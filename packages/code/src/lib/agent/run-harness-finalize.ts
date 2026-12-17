@@ -4,7 +4,6 @@ import {
   buildHarnessInvocation,
   buildPromptArgs,
   resolveExecutablePathWithRetry,
-  spawnAgent,
   UsageLimitError,
 } from "@devintern/agent-harness";
 import { captureError } from "@devintern/utils";
@@ -43,11 +42,15 @@ import {
 } from "./run-harness-git";
 import type { AutoReviewOutcome, FinalizeContext } from "./run-harness-git";
 import { agentSandboxPolicy, getSandbox } from "./sandbox";
+import { agentTimeoutMinutes, runAgentProcess } from "./agent-process";
+import { completedSummaryBeforeLimit, hasCompleteSummary } from "./completed-before-limit";
 import { harnessSpawnEnv } from "./spawn";
 import { createHarnessLogSink, harnessRoundLabel } from "../observability/harness-logs";
 import { currentAgentRound, nextAgentRound } from "./agent-rounds";
 import type { AgentRounds } from "./agent-rounds";
 import { runTaskSteps } from "../task/step-runner";
+import { skipCompletedSteps } from "../task/skip-completed-steps";
+import { restoreDeliveryCheckpoint, withDeliveryCheckpoint } from "../task/delivery-checkpoint";
 import type { TaskStep, TaskStepResult } from "../task/step-runner";
 import type { ReviewFeedback, ReviewPriority } from "../../types/auto-review";
 import type { PipelineContext } from "../task/pipeline-registry";
@@ -63,12 +66,12 @@ import { resolveRunIdentity } from "../task/run-identity";
 import { describeMissingStackBase, ensureStackBase } from "./stack-base-guard";
 import { isConfidentialTask } from "../task/confidential";
 import { neutralizeTaskCommits } from "../task/confidential-commits";
+import { rewordWipCommits } from "../task/wip-commit-message";
 import { confidentialPushHold } from "./confidential-push-hold";
 import { reportPipelineHalt } from "./pipeline-halt-report";
 import type { RunStackDeps } from "../dependencies/stack-run";
 import { recordDeliveredHead } from "./run-delivery-head";
 import { postDeliverySummary, willPostTicketComment } from "./run-delivery-summary-comment";
-import { withAgentGitHubToken } from "../code-host/github/auth";
 
 type GitHelpers = ReturnType<typeof createGitHelpers>;
 
@@ -177,8 +180,8 @@ async function implementPlan(
     effort: resolveAgentEffort(),
   });
   const spawnArgs = [...args, ...buildPromptArgs(ctx.harness, prompt)];
-  const { child, cleanup } = await spawnAgent(
-    await withAgentGitHubToken({
+  const exit = await runAgentProcess(
+    {
       resolvedPath,
       args: spawnArgs,
       spawnOptions: { stdio: ["ignore", "pipe", "pipe"], env: harnessSpawnEnv(agentEnv) },
@@ -191,34 +194,28 @@ async function implementPlan(
         cwd: process.cwd(),
         command: [resolvedPath, ...spawnArgs],
       }),
-    }),
+    },
+    {
+      harness: ctx.harness,
+      timeoutMinutes: agentTimeoutMinutes(),
+      echo: true,
+      completedOutput: completedSummaryBeforeLimit,
+      completeResult: hasCompleteSummary,
+    },
   );
-
-  const output = await new Promise<string | undefined>((resolve) => {
-    let stdout = "";
-    child.stdout?.on("data", (data: Buffer) => {
-      const text = data.toString();
-      stdout += text;
-      process.stdout.write(text);
-    });
-    child.stderr?.on("data", (data: Buffer) => process.stderr.write(data.toString()));
-    child.on("error", (error: Error) => {
-      cleanup().catch(() => {});
-      console.error(`❌ Failed to re-run Agent: ${error.message}`);
-      resolve(undefined);
-    });
-    child.on("close", (code: number | null) => {
-      cleanup().catch(() => {});
-      console.log("\n" + "=".repeat(60));
-      if (code !== 0) {
-        console.log("⚠️  Plan implementation failed");
-        resolve(undefined);
-        return;
-      }
-      resolve(stdout);
-    });
-  });
-  if (output === undefined) return undefined;
+  if (exit.kind === "usage_limited") {
+    throw new UsageLimitError(exit.usage.resetsAt, exit.usage.period, exit.usage.source);
+  }
+  if (exit.kind === "spawn_error") {
+    console.error(`❌ Failed to re-run Agent: ${exit.error.message}`);
+    return undefined;
+  }
+  console.log("\n" + "=".repeat(60));
+  if (exit.kind === "timed_out" || exit.code !== 0) {
+    console.log("⚠️  Plan implementation failed");
+    return undefined;
+  }
+  const output = exit.stdout;
 
   console.log("✅ Plan implementation completed");
   if (output.trim()) {
@@ -333,12 +330,33 @@ function acceptReportedNoChangeOutcome(state: DeliveryState): boolean {
 }
 
 /**
- * Commit the implementation, including the existing plan-only retry. A
- * confidential task's commits, including any the agent made itself, are left
- * with neutral messages.
+ * Give WIP commits saved by a stopped run the implementation message, before
+ * verify and auto-review record the head. `HEAD` moving here is not the agent
+ * committing, so an untouched pre-run baseline moves with it.
+ */
+async function rewordSavedWork(ctx: FinalizeContext): Promise<void> {
+  const { taskKey, taskSummary } = ctx;
+  if (!(taskKey && taskSummary)) return;
+  const head = await readHeadCommit();
+  await rewordWipCommits({
+    taskKey,
+    taskSummary,
+    confidential: isConfidentialTask(ctx.task),
+    baseBranch: ctx.prTargetBranch,
+  });
+  if (head !== undefined && head === ctx.headBeforeRun) {
+    ctx.headBeforeRun = (await readHeadCommit()) ?? head;
+  }
+}
+
+/**
+ * Commit the implementation, including the existing plan-only retry. Saved WIP
+ * commits get the implementation message, and a confidential task's commits,
+ * including any the agent made itself, are left with neutral messages.
  */
 export async function commitImplementation(state: DeliveryState): Promise<boolean> {
   if (!(await commitImplementationChanges(state))) return false;
+  if (state.committed && !state.noChanges) await rewordSavedWork(state.context);
   const { taskKey, task, prTargetBranch } = state.context;
   if (!(taskKey && isConfidentialTask(task))) return true;
   return (await neutralizeTaskCommits({ taskKey, baseBranch: prTargetBranch })).success;
@@ -375,7 +393,9 @@ async function commitImplementationChanges(state: DeliveryState): Promise<boolea
 
   // Only a run whose HEAD never moved can be plan-only. Plan language in the
   // transcript is otherwise just part of an ordinary completion report.
-  const planPath = noChanges && !headAdvanced ? detectPlanOnlyBehavior(state.output) : null;
+  // A resumed delivery ran no agent session: its output is the earlier report.
+  const planPath =
+    noChanges && !headAdvanced && !ctx.resumeFromStep ? detectPlanOnlyBehavior(state.output) : null;
   if (planPath && !ctx.isPlanRetry) {
     const output = await implementPlan(ctx, taskKey, taskSummary, planPath);
     if (output !== undefined) {
@@ -922,7 +942,11 @@ export function finalizeAgentRun(ctx: FinalizeContext): void {
     noChanges: false,
     briefing: new DeliveryBriefing(ctx.stdoutOutput, ctx.taskKey ? outputDir : undefined),
   };
-  runTaskSteps(deliverySteps(state), state)
+  restoreDeliveryCheckpoint(state, ctx.resumeCheckpoint);
+  const steps = skipCompletedSteps(deliverySteps(state), ctx.resumeFromStep, {
+    resultsRestored: ctx.resumeCheckpoint !== undefined,
+  });
+  runTaskSteps(withDeliveryCheckpoint(steps, ctx.taskKey ? outputDir : undefined, state), state)
     .then(async (result) => {
       if (
         result.kind === "halted" &&

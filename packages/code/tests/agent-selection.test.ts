@@ -12,11 +12,8 @@ import {
 } from "../src/lib/agent/selection";
 import { harnessPinnedJobs, parseWorkspaceConfig } from "../src/lib/workspace/config";
 import { HARNESS_CHAIN_ENV, resolveAgentModel } from "../src/lib/agent/model";
-import {
-  resetWorkerFailover,
-  runWithFailover,
-  startWorkerFailover,
-} from "../src/lib/worker/failover";
+import { resetWorkerFailover, startWorkerFailover } from "../src/lib/worker/failover";
+import { runWithFailover } from "../src/lib/worker/failover-run";
 import { USAGE_LIMIT_EXIT_CODE, WORKER_CHILD_ENV } from "../src/lib/worker/usage-limit-protocol";
 import { buildRepoEnv, buildWorkspaceContextEnv } from "../src/lib/workspace/env";
 import { automationRunEnv } from "../src/lib/automation/acquirer";

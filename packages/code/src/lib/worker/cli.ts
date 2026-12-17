@@ -9,7 +9,7 @@ import {
   loadSupabaseConfig,
 } from "../cli/bootstrap";
 import { isPromptAbort } from "../cli/prompt-abort";
-import { exitAfterFlush, writeStdout } from "../cli/stdio";
+import { exitAfterFlush, redirectConsoleToStderr, writeStdout } from "../cli/stdio";
 import { flushAnalytics, trackWorkerConnect } from "../observability/analytics";
 import { initSentryOnce } from "../observability/sentry-init";
 import { beginSetupFunnel } from "../observability/setup-funnel";
@@ -315,6 +315,10 @@ const WORKER_INIT_USAGE = [
   "is saved and a linear_authorize next step connects it. With --no-relay, or a",
   "relay without Linear sign-in, LINEAR_API_KEY or an existing connection is needed.",
   "",
+  "GitHub sign-in comes first. Without a terminal, a `gh` token is used only with",
+  "--no-relay or a relay without GitHub sign-in; otherwise a github_authorize next",
+  "step connects GitHub. A GITHUB_TOKEN you provide is always used.",
+  "",
   "Options:",
   "  --customize         Ask each worker setting (CI repair, conflicts, active hours)",
   "                      and offer Sentry auto-fixes instead of the recommended settings",
@@ -381,11 +385,7 @@ async function runWorkerInitNonInteractive(args: string[]): Promise<never> {
   const { json } = parsed.args;
   if (json) {
     // stdout carries only the JSON document; route library chatter to stderr.
-    const toStderr = (...parts: unknown[]) => console.error(...parts);
-    console.log = toStderr;
-    console.info = toStderr;
-    console.warn = toStderr;
-    console.debug = toStderr;
+    redirectConsoleToStderr(["log", "info", "warn", "debug"]);
   }
   const { trackWorkerInitCompleted, trackWorkerInitFailed, trackWorkerInitStarted } =
     await import("../observability/analytics");
@@ -527,7 +527,10 @@ export async function runInteractiveWorkerInit(args: string[]): Promise<number> 
           // Unreadable workspace .env: the config check reports it.
         }
         return collectWorkerDoctorChecks(
-          { workspacePath: workspaceConfigPath(workspaceDir) },
+          {
+            workspacePath: workspaceConfigPath(workspaceDir),
+            noRelay: args.includes("--no-relay"),
+          },
           { processEnv, checkEntitlement: checkWorkerEntitlement },
         );
       },
@@ -860,7 +863,7 @@ async function runWorkerDashboardSubcommand(subcommand: string, args: string[]):
     if (route.kind === "action") {
       if (route.args.includes("--json")) {
         // stdout carries only the JSON object; route library chatter to stderr.
-        console.log = console.info = console.debug = console.error;
+        redirectConsoleToStderr(["log", "info", "debug"]);
       }
       return exitAfterFlush(await plans.runWorkerPlanAction(route.name, route.args));
     }

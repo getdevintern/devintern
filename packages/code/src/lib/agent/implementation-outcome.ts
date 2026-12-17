@@ -75,7 +75,7 @@ function parseMarkerLine(line: string): ImplementationOutcome | undefined {
 }
 
 /** Mark each line as inside or outside a fenced code block. */
-function classifyLines(lines: string[]): boolean[] {
+export function classifyLines(lines: string[]): boolean[] {
   let fence: { marker: string; length: number } | undefined;
   return lines.map((line) => {
     const delimiter = line.match(/^\s{0,3}(`{3,}|~{3,})/);
@@ -220,6 +220,19 @@ export const PR_DELIVERY_FAILED_REASON_PREFIX = "pushed but PR creation failed: 
 /** Whether a recorded `outcome_reason` marks a run whose PR could not be created. */
 export function isPrDeliveryFailedReason(reason: string | undefined): boolean {
   return reason?.startsWith(PR_DELIVERY_FAILED_REASON_PREFIX) === true;
+}
+
+/** Marks the `outcome_reason` of a deferred run that left secret-looking files uncommitted. */
+export const WITHHELD_SECRETS_REASON_MARKER =
+  "branch is not resumed automatically, secret-looking files may be uncommitted";
+
+/**
+ * Whether a recorded `outcome_reason` marks a deferred run whose branch must be
+ * handed to a human: resuming it would carry the uncommitted secret-looking
+ * files into a delivery commit.
+ */
+export function isWithheldSecretsReason(reason: string | undefined): boolean {
+  return reason?.includes(WITHHELD_SECRETS_REASON_MARKER) === true;
 }
 
 /**

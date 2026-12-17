@@ -13,6 +13,7 @@
  */
 
 import type { ManualTriggerOutcome } from "../automation/acquirer";
+import { listOpenUsageLimitWaits } from "../state/usage-limit-waits";
 import { RUN_OUTCOME_CLASSES, isRunOutcomeClass } from "../state/run-outcome";
 import { hostTimeZone, isValidTimeZone } from "../state/run-activity";
 import type { RunOrigin, RunStatus } from "../state/run-recorder";
@@ -26,6 +27,7 @@ import { relayWorkerView } from "../relay/worker-identity";
 import { parseAgentPrsQuery } from "./dashboard-agent-prs";
 import { MAX_RUNS_LIMIT, RUN_ORIGINS, RUN_STATUSES } from "./dashboard-run-filters";
 import { withAgentStartFailures } from "./agent-start-health";
+import { buildUsageStatus } from "./usage-status";
 import { withDailyCap } from "../worker/daily-cap";
 import { resolveWorkerStatus } from "./dashboard-worker-status";
 import { DashboardData } from "./dashboard-data";
@@ -381,6 +383,11 @@ export function handleStats(data: DashboardData, params: URLSearchParams): ApiRe
   return { status: 200, body: { window, hostTimeZone: hostTimeZone(), stats } };
 }
 
+function withUsageLimitWaits(queueDbPath: string) {
+  const usageLimitWaits = listOpenUsageLimitWaits(queueDbPath);
+  return usageLimitWaits.length > 0 ? { usageLimitWaits } : {};
+}
+
 /**
  * `GET /api/worker` — worker liveness, queue counts, agent PRs, poll cursors,
  * and automation source health.
@@ -421,6 +428,10 @@ export function handleWorkerStatus(data: DashboardData, serverPid?: number): Api
       ...withAgentStartFailures(data.dbPath),
       // Additive, only when a per-day cap is configured: today's usage.
       ...withDailyCap(data.workspaceDir, data.dbPath),
+      // Additive, only when present: tasks waiting for a usage limit to reset.
+      ...withUsageLimitWaits(data.queueDbPath),
+      // Additive: per-harness usage-limit state (including an unconfirmed short window).
+      usage: buildUsageStatus(data.workspaceDir, data.queueDbPath),
     },
   };
 }

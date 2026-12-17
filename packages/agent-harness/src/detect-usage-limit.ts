@@ -35,9 +35,10 @@
  * diagnostic through its logs. On v1 that is a `--print-logs --log-level ERROR`
  * line with an `error.error="AI_APICallError: ..."` field; on v2 the structured
  * log line carries the message under `message`/`cause`, and `--format json`
- * emits a `{"type":"error","error":{"message":...}}` envelope on stdout. Callers
- * should scan output while it streams and terminate the child as soon as this
- * detector reports a limit.
+ * emits a `{"type":"error","error":{"message":...}}` envelope on stdout. A match
+ * alone is not a reason to stop a child: callers classify the exited process
+ * with `classifyUsageLimitAtExit` and watch hanging CLIs with
+ * `createUsageLimitIdleWatch` (see `usage-limit-at-exit.ts`).
  */
 
 import type { OutputLine } from "./output-lines.js";
@@ -126,13 +127,22 @@ export interface UsageLimitResult {
   period?: UsageLimitPeriod;
   /** The line that matched the limit pattern, for logging. */
   matchedLine?: string;
+  /** How the limit was detected; text matches can be quotes. */
+  source?: UsageLimitSource;
 }
+
+/**
+ * How a usage limit was detected: `text` matched a message in the agent's
+ * output (which can be a quote), `event` came from a structured signal.
+ */
+export type UsageLimitSource = "text" | "event";
 
 /** Error raised when a harness reaches an account-wide usage or rate limit. */
 export class UsageLimitError extends Error {
   constructor(
     public readonly resetHint?: string,
     public readonly period?: UsageLimitPeriod,
+    public readonly source: UsageLimitSource = "text",
   ) {
     super(`Agent usage limit reached${resetHint ? ` (resets ${resetHint})` : ""}`);
     this.name = "UsageLimitError";
@@ -611,5 +621,6 @@ export function detectUsageLimit(stdout: string, stderr: string): UsageLimitResu
       extractResetHint(matchedLine.normalized) ||
       extractAdjacentResetHint(stdout, stderr, matchedLine),
     matchedLine: matchedLine.raw.trim(),
+    source: "text",
   };
 }

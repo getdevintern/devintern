@@ -63,6 +63,7 @@ export type {
   RoutingRule,
   SentryErrorMonitorConfig,
   TeamConfig,
+  UsageLimitResume,
   WorkerSettings,
   WorkspaceConfig,
   WorkspaceDefaults,

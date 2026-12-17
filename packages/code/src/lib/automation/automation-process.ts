@@ -14,16 +14,14 @@ import type { AutomationDeferral } from "./state";
 import { pinnedHarnessChildEnv } from "../agent/selection";
 import { readRunOutcomeHint, RUN_OUTCOME_FILE_ENV } from "../worker/run-outcome-protocol";
 import type { RunOutcomeHint } from "../worker/run-outcome-protocol";
-import {
-  getWorkerFailover,
-  harnessRunBlockedUntil,
-  pinnedChildEnvWithHint,
-} from "../worker/failover";
+import { getWorkerFailover, harnessRunBlockedUntil } from "../worker/failover";
+import { pinnedChildEnvWithHint } from "../worker/failover-run";
 import { harnessRoute } from "../worker/harness-route";
 import { jobMemoryLimitReason, jobMemorySpawn } from "../worker/job-cgroup";
 import type { WorkerFailover } from "../worker/failover";
 import {
   HARNESS_UNAVAILABLE_EXIT_CODE,
+  readReportedUsageLimit,
   readUsageLimitHint,
   USAGE_LIMIT_EXIT_CODE,
   USAGE_LIMIT_FILE_ENV,
@@ -184,7 +182,9 @@ export function spawnAutomationProcess(
         return;
       }
       exitResult = code === 0;
-      if (exitResult) getWorkerFailover()?.recordSuccess(env.AGENT_HARNESS);
+      if (!recordCompletedRunLimit(env, options) && exitResult) {
+        getWorkerFailover()?.recordSuccess(env.AGENT_HARNESS);
+      }
       cleanupHint();
       settle(exitResult);
     });
@@ -207,6 +207,29 @@ export function spawnAutomationProcess(
     outcome: () => outcomeHint,
     deferral: () => deferral,
   };
+}
+
+/**
+ * Record a usage limit the child's agent hit after finishing its output (the
+ * child then exits without the usage-limit code).
+ *
+ * @returns True when the child reported one
+ */
+function recordCompletedRunLimit(
+  env: Record<string, string | undefined>,
+  options: { env: Record<string, string | undefined>; harnessPin?: string },
+): boolean {
+  const reported = readReportedUsageLimit(env[USAGE_LIMIT_FILE_ENV]);
+  if (!reported) return false;
+  const failover = getWorkerFailover();
+  if (!failover) return true;
+  if (options.harnessPin) failover.recordLimit(options.harnessPin, reported);
+  else
+    harnessRoute(failover, options.env).usageLimit(
+      env.AGENT_HARNESS ?? failover.activeName,
+      reported,
+    );
+  return true;
 }
 
 /**

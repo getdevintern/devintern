@@ -4,7 +4,10 @@ import { existsSync, mkdirSync, rmSync, utimesSync, writeFileSync } from "fs";
 import { join } from "path";
 import { tmpdir } from "os";
 
-import type { RepoConfig } from "../src/lib/workspace/config";
+import { loadWorkspaceConfig } from "../src/lib/workspace/config";
+import type { RepoConfig, TeamConfig } from "../src/lib/workspace/config";
+import { warnOnPushAuthIssues } from "../src/lib/workspace/worker-startup";
+import { buildRepoRunEnv, buildTeamTaskEnv } from "../src/lib/workspace/env";
 import { RepoManager } from "../src/lib/workspace/repo-manager";
 import { Utils } from "../src/lib/utils";
 import { markWorktreeKept } from "../src/lib/utils/worktree-keep";
@@ -249,6 +252,92 @@ describe("RepoManager", () => {
     for (const call of network) expect(call.token).toBe("per-repo-token");
   });
 
+  test.each([
+    ["a task the team polled", "task"],
+    ["a repo run borrowing the team", "repo-run"],
+  ])("clone and fetch for %s carry a token only its team env_file has", async (_name, kind) => {
+    mkdirSync(workspaceDir, { recursive: true });
+    writeFileSync(join(workspaceDir, "platform.env"), "GITHUB_TOKEN=team-token\n");
+    const team: TeamConfig = {
+      name: "platform",
+      tracker: "jira",
+      taskQuery: "project = PLAT",
+      envFile: "platform.env",
+      env: {},
+      repo: repo.name,
+    } as TeamConfig;
+    const options = { processEnv: {} };
+    const runEnv =
+      kind === "task"
+        ? buildTeamTaskEnv(repo, team, workspaceDir, options)
+        : buildRepoRunEnv(repo, team, workspaceDir, options);
+    const seen: Array<{ args: string[]; token?: string }> = [];
+    const original = Utils.executeGitCommand;
+    const spy = spyOn(Utils, "executeGitCommand").mockImplementation(async (args, options) => {
+      seen.push({ args, token: options?.env?.GITHUB_TOKEN });
+      return original(args, options);
+    });
+    try {
+      await manager.ensureBareClone(repo, { runEnv });
+      await manager.fetch(repo.name, { runEnv });
+      const network = seen.filter(({ args }) => args[0] === "clone" || args[0] === "fetch");
+      expect(network.map(({ args, token }) => [args[0], token])).toEqual([
+        ["clone", "team-token"],
+        ["fetch", "team-token"],
+        ["fetch", "team-token"],
+      ]);
+      // The team's token belongs to that run only.
+      seen.length = 0;
+      await manager.fetch(repo.name);
+      expect(seen.map(({ token }) => token)).toEqual([undefined]);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  test("the startup push probe clones and probes with a routing team's token", async () => {
+    writeFileSync(join(workspaceDir, "platform.env"), "GITHUB_TOKEN=team-token\n");
+    const configPath = join(workspaceDir, "workspace.toml");
+    writeFileSync(
+      configPath,
+      `[defaults]
+tracker = "jira"
+
+[[teams]]
+name = "platform"
+tracker = "jira"
+task_query = "project = PLAT"
+env_file = "platform.env"
+repo = "private"
+
+[[repos]]
+name = "private"
+remote = "https://github.com/acme/private.git"
+`,
+    );
+    const cloneTokens: Array<string | undefined> = [];
+    const pushTokens: Array<string | undefined> = [];
+    const spy = spyOn(Utils, "executeGitCommand").mockImplementation(async (args, options) => {
+      if (args[0] === "push") pushTokens.push(options?.env?.GITHUB_TOKEN);
+      return { success: true, output: "" };
+    });
+    try {
+      await warnOnPushAuthIssues(loadWorkspaceConfig(configPath), workspaceDir, {
+        ensureBareClone: async (
+          _repo: RepoConfig,
+          options?: { runEnv?: Record<string, string | undefined> },
+        ) => {
+          cloneTokens.push(options?.runEnv?.GITHUB_TOKEN);
+          return workspaceDir;
+        },
+      } as unknown as Parameters<typeof warnOnPushAuthIssues>[2]);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(cloneTokens).toEqual(["team-token"]);
+    expect(pushTokens).toEqual(["team-token"]);
+  });
+
   test("resolveDefaultBranch falls back to origin/HEAD when unset in config", async () => {
     await manager.ensureBareClone(repo);
     const noBranchConfigured: RepoConfig = { ...repo, defaultBranch: undefined };
@@ -315,6 +404,27 @@ describe("RepoManager", () => {
     expect(existsSync(stale)).toBe(false);
     expect(existsSync(fresh)).toBe(true);
     expect(existsSync(base)).toBe(true);
+  });
+
+  test("sweepStaleWorktrees never removes base-alt checkouts but sweeps base-kept ones", async () => {
+    await manager.ensureBareClone(repo);
+    const dir = manager.repoWorktreesDir(repo.name);
+    const add = (name: string): string => {
+      const path = join(dir, name);
+      execSync(`git worktree add --detach "${path}" origin/main`, {
+        cwd: manager.bareClonePath(repo.name),
+      });
+      return path;
+    };
+    const persistent = ["base-alt", "base-alt-2", "base-alt-13"].map(add);
+    const setAside = add("base-kept-1-abc");
+    writeFileSync(join(persistent[0]!, "wip.txt"), "running automation\n");
+    const oldTime = new Date(Date.now() - 60 * 24 * 60 * 60 * 1000);
+    for (const path of [...persistent, setAside]) utimesSync(path, oldTime, oldTime);
+
+    expect(await manager.sweepStaleWorktrees(repo.name, 7)).toEqual([setAside]);
+    for (const path of persistent) expect(existsSync(path)).toBe(true);
+    expect(existsSync(join(persistent[0]!, "wip.txt"))).toBe(true);
   });
 
   test("sweepStaleWorktrees keeps a worktree marked as holding unsaved work", async () => {

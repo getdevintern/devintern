@@ -6,6 +6,7 @@ import { GIT_CLEAN_ARGS } from "./constants";
 import { executeGitCommandWithConfigLockRetry } from "./git-exec";
 import { hasUncommittedWork, realWorkStashArgs, uncommittedWorkStatus } from "./git-stage";
 import { Utils } from "./registry";
+import { isPersistentBaseCheckout } from "./worktree-keep";
 
 /**
  * Create and check out a `feature/{task-key}` branch from the default base.
@@ -569,7 +570,7 @@ async function removeWorktreeHoldingBranch(
     if (
       !ownedWorktreeRoot ||
       dirname(realpathSync(worktreeToRemove)) !== realpathSync(ownedWorktreeRoot) ||
-      basename(worktreeToRemove) === "base" ||
+      isPersistentBaseCheckout(basename(worktreeToRemove)) ||
       !lstatSync(join(worktreeToRemove, ".git")).isFile()
     ) {
       return { removed: false };

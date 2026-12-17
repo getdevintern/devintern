@@ -1,5 +1,5 @@
-import { neutralizeCommitMessages } from "../utils/confidential-commits";
-import type { NeutralizeCommitsResult } from "../utils/confidential-commits";
+import { rewordCommitMessages } from "../utils/confidential-commits";
+import type { RewordCommitsResult } from "../utils/confidential-commits";
 import { implementationCommitMessage } from "./confidential";
 
 /**
@@ -10,10 +10,10 @@ export async function neutralizeTaskCommits(input: {
   taskKey: string;
   baseBranch?: string;
   cwd?: string;
-}): Promise<NeutralizeCommitsResult> {
-  const result = await neutralizeCommitMessages({
+}): Promise<RewordCommitsResult> {
+  const result = await rewordCommitMessages({
     message: implementationCommitMessage(input.taskKey, "", true),
-    keepPrefix: `wip(${input.taskKey}):`,
+    shouldReword: (message) => !message.startsWith(`wip(${input.taskKey}):`),
     baseBranch: input.baseBranch,
     cwd: input.cwd,
   });

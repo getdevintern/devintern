@@ -47,6 +47,7 @@ import { PRManager } from "../code-host/manager";
 import type { RepositoryVisibility } from "../code-host/shared";
 import { confidentialPushBlocker } from "./confidential";
 import { neutralizeTaskCommits } from "./confidential-commits";
+import { wipCommitMessage } from "./wip-commit-message";
 
 /** What {@link preserveUnfinishedWork} did. */
 export type PreservedWork =
@@ -93,12 +94,12 @@ export function isSecretLikePath(path: string): boolean {
 }
 
 /** `a, b, c (+N more)` for an outcome note. */
-function listPaths(paths: string[], max = 5): string {
+export function listPaths(paths: string[], max = 5): string {
   const shown = paths.slice(0, max).join(", ");
   return paths.length > max ? `${shown} (+${paths.length - max} more)` : shown;
 }
 
-function tail(text: string): string {
+export function tail(text: string): string {
   return text
     .trim()
     .split("\n")
@@ -108,7 +109,7 @@ function tail(text: string): string {
 }
 
 /** Result of {@link commitUnfinished}: what went into the WIP commit, or why it failed. */
-type WipCommit =
+export type WipCommit =
   | { committedPaths: string[]; withheld: string[]; message?: string }
   | { error: string };
 
@@ -116,10 +117,10 @@ type WipCommit =
  * Stage the worktree's real work, unstage secret-like paths, and commit the
  * rest as the WIP commit. Nothing is committed when only secrets changed.
  */
-async function commitUnfinished(
+export async function commitUnfinished(
   git: Git,
   cwd: string,
-  input: PreserveWorkInput,
+  input: Pick<PreserveWorkInput, "taskKey" | "runId">,
 ): Promise<WipCommit> {
   const staged = stageWorkTreeChanges(cwd);
   if (!staged.success) return { error: tail(staged.error ?? "staging failed") };
@@ -134,19 +135,11 @@ async function commitUnfinished(
   }
   if (committedPaths.length === 0) return { committedPaths, withheld };
 
-  const message = `wip(${input.taskKey}): preserve unfinished work${
-    input.runId === undefined ? "" : ` from run #${input.runId}`
-  }`;
+  const [message, body] = wipCommitMessage(input.taskKey, input.runId);
   // On a host without a git identity, `executeGitCommand` supplies the
   // workspace setting, the token's user, or the DevIntern fallback
   // (`utils/git-identity.ts`), never HEAD's author.
-  const commit = await git([
-    "commit",
-    "-m",
-    message,
-    "-m",
-    "Saved by DevIntern because the run stopped before delivering. Not reviewed.",
-  ]);
+  const commit = await git(["commit", "-m", message, "-m", body]);
   if (!commit.success) return { error: tail(commit.error || commit.output) };
   return { committedPaths, withheld, message };
 }

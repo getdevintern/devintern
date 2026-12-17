@@ -11,6 +11,7 @@ import type { GitHubAuth, GitHubClientToken } from "@devintern/task-trackers";
 
 import { createRelayGitHubRefresh } from "../../relay/github-oauth-token";
 import type { RelayGitHubRefreshOptions } from "../../relay/github-oauth-token";
+import { hasGitHubAppCredentials } from "./app-setup";
 
 type Env = Record<string, string | undefined>;
 
@@ -28,6 +29,16 @@ export function resolveGitHubAuthForApi(
 /** Whether a token or a stored connection is configured. Never refreshes. */
 export function hasGitHubCredential(env: Env = process.env): boolean {
   return resolveGitHubAuth(env) !== null;
+}
+
+/**
+ * Whether this environment resolves a GitHub pull-request credential: an
+ * explicit `GITHUB_TOKEN`, a stored GitHub OAuth connection, or a custom
+ * GitHub App (`GITHUB_APP_ID` plus its private key). Never refreshes or
+ * prints a token.
+ */
+export function hasGitHubPrCredential(env: Env = process.env): boolean {
+  return hasGitHubCredential(env) || hasGitHubAppCredentials(env);
 }
 
 /** What an API client takes: the fixed token, or a getter for a stored connection. */

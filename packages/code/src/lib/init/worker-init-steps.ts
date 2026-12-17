@@ -16,16 +16,10 @@ import { join } from "path";
 
 import { condenseMessage, createPromptAttempts, defaultProbe } from "@devintern/task-trackers";
 
-import {
-  WORKER_PILOT_OFFER,
-  shellQuote,
-  signInCommand,
-  workspaceEnvPrefixFor,
-} from "../account/worker-pilot";
+import { shellQuote, workspaceEnvPrefixFor } from "../account/worker-pilot";
 
 import { trackFunnelStep, trackWorkerInitFailed } from "../observability/analytics";
 import { hasReachedFunnelStep } from "../observability/setup-funnel";
-import { humanText } from "../observability/next-steps-text";
 import { asStartupChecks, renderReadinessReport } from "../observability/readiness";
 import type { ReadinessCheck } from "../observability/readiness";
 import { toReportCheck, queryMatchCount } from "../observability/readiness-json";
@@ -60,6 +54,7 @@ import {
   relayStep,
   serviceStep,
 } from "./worker-init-activation";
+import { flagsSignInStep } from "./worker-init-flags-signin";
 import { readGitHubCliToken } from "./github-cli-token";
 import { pickReadyAgent } from "./worker-init-agent";
 import { flagsCredentialCheck, usesStoredAuth } from "./worker-init-credential-probe";
@@ -69,6 +64,8 @@ import { jiraWizardConnect } from "./worker-init-jira";
 import { linearWizardConnect } from "./worker-init-linear";
 import { githubWizardConnect } from "./worker-init-github-signin";
 import { githubTokenStep } from "./worker-init-github-token";
+import { missingGitHubCredentialCheck } from "./worker-init-noninteractive-github";
+import { readinessBlockers } from "./worker-init-readiness-blockers";
 import { hostStep, withoutRepeatedHostFailures } from "./worker-init-host";
 import { defaultDevinternLabelOps, labelEnv, labelPlan } from "./worker-init-label";
 import { ensurePlannedTasksDir, missingTasksDirFromError } from "./markdown-tasks-dir";
@@ -420,6 +417,12 @@ async function queryStep(run: SetupRun): Promise<StepResult> {
     });
     if (!planned.ok) return failFlags(run, planned);
     run.plan = planned.plan;
+    if (planned.plan.githubSignInPreferred) {
+      run.report.warnings.push(
+        "Found a GitHub CLI (`gh`) token and did not save it, because Sign in with GitHub comes " +
+          "first. To use a token instead, set GITHUB_TOKEN or re-run with --no-relay.",
+      );
+    }
     if (planned.plan.githubTokenProbeFailed) {
       const reason = planned.plan.githubTokenAuthRejected
         ? "was rejected"
@@ -786,6 +789,7 @@ function noteRepo(run: FlagsRun): void {
 async function readinessStep(run: SetupRun): Promise<boolean> {
   if (run.input === "flags") {
     run.report.checks = await runFlagsChecks(run);
+    await flagsSignInStep(run);
     if (run.agentCheck) run.report.checks.push(run.agentCheck);
     if (run.signInCheck) run.report.checks.push(run.signInCheck);
     return true;
@@ -829,6 +833,21 @@ function keepCheckStep(run: FlagsRun, row: InitCheck, check: ReadinessCheck): vo
   (run.checkSteps ??= new Map()).set(row, check.nextStep);
 }
 
+/**
+ * Add setup's extra GitHub credential row, upgrading a same-named doctor row
+ * (for example the optional warning when the sign-in is now required) so the
+ * report never has two `github-credential` checks.
+ */
+function mergeGitHubCredentialCheck(
+  readiness: ReadinessCheck[],
+  check: ReadinessCheck | null,
+): void {
+  if (!check) return;
+  const existing = readiness.findIndex((row) => row.id === check.id);
+  if (existing >= 0) readiness[existing] = check;
+  else readiness.push(check);
+}
+
 /** Flags mode: credential probe plus every `worker doctor` check, as report rows. */
 async function runFlagsChecks(run: FlagsRun): Promise<InitCheck[]> {
   const { deps, workspaceDir } = run;
@@ -839,6 +858,7 @@ async function runFlagsChecks(run: FlagsRun): Promise<InitCheck[]> {
   // The credential probe above already ran; do not repeat it inside doctor.
   const doctorDeps: WorkerDoctorDeps = {
     ...(usesStoredAuth(plan) ? {} : { probeCredentials: async () => {} }),
+    ...(deps.githubOAuthSupport ? { githubOAuthSupport: deps.githubOAuthSupport } : {}),
     ...deps.doctor,
   };
   // The license step already checked the entitlement; report its verdict.
@@ -855,6 +875,14 @@ async function runFlagsChecks(run: FlagsRun): Promise<InitCheck[]> {
     ),
   );
 
+  const githubCredential = missingGitHubCredentialCheck(
+    run,
+    readiness,
+    initRerunCommand(run.args, rerunContext(run, plan.envFilePath), {
+      envFile: plan.envFilePath ?? "<path>",
+    }),
+  );
+  mergeGitHubCredentialCheck(readiness, githubCredential);
   run.outcome.queryMatches = queryMatchCount(readiness);
   const checks: InitCheck[] = [auth];
   const label = authFailed ? undefined : await labelCheck(run, timeoutMs);
@@ -968,31 +996,4 @@ async function labelCheck(run: FlagsRun, timeoutMs: number): Promise<InitCheck |
       hint: `Create the ${DEVINTERN_LABEL} label in ${name} (the token may lack permission to manage labels)`,
     };
   }
-}
-
-export function readinessBlockers(
-  checks: ReadinessCheck[] | undefined,
-  licenseFailure: string | null | undefined,
-): ReadinessBlocker[] {
-  if (checks) {
-    return checks
-      .filter((check) => check.status === "fail" || check.status === "action")
-      .map((check) => ({
-        text: `${check.label}: ${check.hint ? humanText(check.hint) : (check.detail ?? "see the check above")}`,
-        action: check.status === "action",
-        ...(check.status === "action" &&
-        (check.id === "credentials" || check.id === "github-credential")
-          ? { linear: true }
-          : {}),
-      }));
-  }
-  if (licenseFailure) {
-    return [
-      {
-        text: `Automation entitlement: run \`${signInCommand()}\` to begin your ${WORKER_PILOT_OFFER}, or set LICENSE_KEY in the workspace .env`,
-        action: false,
-      },
-    ];
-  }
-  return [];
 }

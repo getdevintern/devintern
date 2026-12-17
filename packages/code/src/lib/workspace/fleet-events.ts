@@ -545,8 +545,8 @@ export type FleetMentionHandler = (
  * (bot-loop safety). A confirmed denial returns `"skipped"` (an intentional
  * no-op). A permission API error propagates: the relay classifies it as
  * transient and retries it within its bounded budget, and the polling sweep
- * retries it through its attempt ledger. A 5xx or rate limit must not
- * permanently drop a valid @mention.
+ * retries it through its attempt ledger. An unreadable PR state throws instead
+ * of replying closed. A 5xx or rate limit must not drop a valid @mention.
  *
  * @returns The review run outcome, or `"skipped"` when the actor lacks access.
  */

@@ -1,4 +1,5 @@
 import type { ResolvedHarness } from "@devintern/agent-harness";
+import type { PrFailureCode } from "../code-host/shared";
 import { RUN_ORIGIN_ENV } from "../observability/analytics";
 import type { HeldLocks } from "../task/ticket-lock";
 import type { ManualWorkspaceRun } from "../workspace/manual-run";
@@ -65,6 +66,8 @@ export interface PrDeliveryFailure {
   message: string;
   /** Auth, not found, validation, or missing config: a re-run cannot fix it. */
   permanent: boolean;
+  /** Structured cause when known, e.g. `github_not_configured`. */
+  failureCode?: PrFailureCode;
 }
 
 /**

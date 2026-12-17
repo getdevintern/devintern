@@ -188,7 +188,7 @@ function successfulEstimationOutput(
     if (exit.usage.matchedLine) {
       console.log(`   Matched output: ${exit.usage.matchedLine}`);
     }
-    throw new UsageLimitError(exit.usage.resetsAt, exit.usage.period);
+    throw new UsageLimitError(exit.usage.resetsAt, exit.usage.period, exit.usage.source);
   }
   if (exit.code !== 0) {
     throw new Error(`Agent estimation exited with code ${exit.code}`);

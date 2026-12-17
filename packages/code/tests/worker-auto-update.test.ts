@@ -633,6 +633,7 @@ describe("createIdleWorkerAutoUpdater", () => {
       },
       resume: () => undefined,
       isDraining: () => false,
+      admissionsBlocked: () => false,
       inFlightCount: () => 0,
       queuedCount: () => 2,
     };

@@ -14,7 +14,7 @@
 import { readFileSync, writeFileSync } from "fs";
 
 import { resetHintToMs, UsageLimitError } from "@devintern/agent-harness";
-import type { UsageLimitPeriod } from "@devintern/agent-harness";
+import type { UsageLimitPeriod, UsageLimitSource } from "@devintern/agent-harness";
 
 /** sysexits EX_TEMPFAIL — the worker retries on the next harness. */
 export const USAGE_LIMIT_EXIT_CODE = 75;
@@ -126,9 +126,15 @@ export interface UsageLimitHint {
   resetsAt?: string;
   /** Quota period the limit message named, if any. */
   period?: UsageLimitPeriod;
+  /** How the limit was detected. Absent is treated as `text`. */
+  source?: UsageLimitSource;
 }
 
 const USAGE_LIMIT_PERIODS: readonly string[] = ["daily", "weekly", "monthly"];
+
+function parseSource(value: unknown): UsageLimitSource | undefined {
+  return value === "text" || value === "event" ? value : undefined;
+}
 
 function parsePeriod(value: unknown): UsageLimitPeriod | undefined {
   return typeof value === "string" && USAGE_LIMIT_PERIODS.includes(value)
@@ -161,6 +167,7 @@ export function writeUsageLimitHint(error: UsageLimitError): void {
       resetsAt: error.resetHint ?? null,
       untilMs,
       period: error.period ?? null,
+      source: error.source,
     }),
   );
 }
@@ -183,7 +190,13 @@ export function readUsageLimitHint(path: string | undefined): UsageLimitHint {
     if (!raw) {
       return {};
     }
-    const parsed = JSON.parse(raw) as { untilMs?: unknown; resetsAt?: unknown; period?: unknown };
+    const parsed = JSON.parse(raw) as {
+      untilMs?: unknown;
+      resetsAt?: unknown;
+      period?: unknown;
+      source?: unknown;
+    };
+    const source = parseSource(parsed.source);
     const resetsAt = typeof parsed.resetsAt === "string" ? parsed.resetsAt : undefined;
     const period = parsePeriod(parsed.period);
     const parsedUntil = typeof parsed.untilMs === "number" ? parsed.untilMs : NaN;
@@ -195,9 +208,26 @@ export function readUsageLimitHint(path: string | undefined): UsageLimitHint {
       ...(untilMs !== undefined ? { untilMs } : {}),
       ...(resetsAt ? { resetsAt } : {}),
       ...(period ? { period } : {}),
+      ...(source ? { source } : {}),
     };
   } catch {
     return {};
+  }
+}
+
+/**
+ * The hint a child left behind without exiting {@link USAGE_LIMIT_EXIT_CODE}:
+ * its agent hit the limit after finishing its output, so the run went on.
+ *
+ * @param path - Hint file path (from {@link USAGE_LIMIT_FILE_ENV})
+ * @returns The hint, or undefined when the child reported no limit
+ */
+export function readReportedUsageLimit(path: string | undefined): UsageLimitHint | undefined {
+  if (!path) return undefined;
+  try {
+    return readFileSync(path, "utf8").trim() ? readUsageLimitHint(path) : undefined;
+  } catch {
+    return undefined;
   }
 }
 

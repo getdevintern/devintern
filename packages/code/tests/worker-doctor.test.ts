@@ -40,12 +40,15 @@ import {
   workerDoctorClosingLine,
 } from "../src/lib/observability/worker-readiness";
 import type { WorkerDoctorDeps } from "../src/lib/observability/worker-readiness";
+import { workspaceHasGitHubAccess } from "../src/lib/init/worker-init-activation";
 
-const JIRA_ENV = [
+const JIRA_ONLY_ENV = [
   "JIRA_BASE_URL=https://acme.atlassian.net",
   "JIRA_EMAIL=bot@acme.com",
   "JIRA_API_TOKEN=secret",
 ].join("\n");
+// The fixture's repository is on GitHub, so it needs a PR credential to be ready.
+const JIRA_ENV = `${JIRA_ONLY_ENV}\nGITHUB_TOKEN=ghp_doctor_fixture`;
 
 const TEAMS_CONFIG = `
 [defaults]
@@ -962,6 +965,163 @@ remote = "git@github.com:acme/backend.git"
     const checks = await collectWorkerDoctorChecks({ workspacePath }, passingDeps());
     expect(byId(checks, "work-sources")[0]?.detail).toContain("1 tracker query,");
   });
+
+  describe("GitHub repository without a PR credential", () => {
+    const reportFor = (checks: ReadinessCheck[]) =>
+      buildWorkerDoctorReport(checks, {
+        workspaceDir,
+        offline: false,
+        env: {},
+        home: workspaceDir,
+      });
+
+    test("is an action with the consequence, and fix-credentials without relay OAuth", async () => {
+      const workspacePath = writeWorkspace(TEAMS_CONFIG, JIRA_ONLY_ENV);
+      const checks = await collectWorkerDoctorChecks(
+        { workspacePath },
+        passingDeps({
+          processEnv: {},
+          githubOAuthSupport: async () => "no",
+        }),
+      );
+      expect(byId(checks, "credentials")[0]?.status).toBe("ok");
+      const repo = byId(checks, "repo")[0];
+      expect(repo?.status).toBe("action");
+      expect(repo?.detail).toContain("branches push, pull requests cannot be opened");
+      expect(repo?.detail).not.toMatch(/ghp_|gho_|ghu_/);
+      expect(repo?.hint).toContain("GITHUB_TOKEN");
+      expect(repo?.nextStep).toBeUndefined();
+      const report = reportFor(checks);
+      expect(report).toMatchObject({ result: "action_required", setup: "action_required" });
+      const fix = report.nextSteps.find((step) => step.id === "fix-credentials");
+      expect(fix?.command).toContain("--env-file");
+      expect(fix?.message).toContain("branches push, pull requests cannot be opened");
+    });
+
+    test("offers the GitHub connect step when the relay supports sign-in", async () => {
+      const workspacePath = writeWorkspace(TEAMS_CONFIG, JIRA_ONLY_ENV);
+      const checks = await collectWorkerDoctorChecks(
+        { workspacePath, noRelay: false },
+        passingDeps({
+          processEnv: {},
+          githubOAuthSupport: async () => "yes",
+        }),
+      );
+      const repo = byId(checks, "repo")[0];
+      expect(repo?.status).toBe("action");
+      expect(repo?.nextStep?.id).toBe("github_authorize");
+      const report = reportFor(checks);
+      expect(report).toMatchObject({ result: "action_required", setup: "action_required" });
+      expect(report.nextSteps.map((step) => step.id)).toEqual(["github_authorize"]);
+      expect(report.nextSteps[0]?.command).toContain(
+        "devintern worker connect github --no-wait --json",
+      );
+    });
+
+    test("--offline still reports the missing PR credential as an action", async () => {
+      const workspacePath = writeWorkspace(TEAMS_CONFIG, JIRA_ONLY_ENV);
+      const checks = await collectWorkerDoctorChecks(
+        { workspacePath, offline: true },
+        passingDeps({ processEnv: {} }),
+      );
+      const repo = byId(checks, "repo")[0];
+      expect(repo?.status).toBe("action");
+      expect(repo?.detail).toContain("skipped (--offline)");
+      expect(repo?.detail).toContain("branches push, pull requests cannot be opened");
+      expect(setupStateFor(checks).setup).toBe("action_required");
+    });
+
+    test.each([
+      ["an explicit GITHUB_TOKEN", () => "GITHUB_TOKEN=ghp_configured\n"],
+      [
+        "a custom GitHub App",
+        () => "GITHUB_APP_ID=12345\nGITHUB_APP_PRIVATE_KEY_PATH=/tmp/devintern-test-key.pem\n",
+      ],
+    ])("is unchanged with %s", async (_name, env) => {
+      const workspacePath = writeWorkspace(TEAMS_CONFIG, `${JIRA_ONLY_ENV}\n${env()}`);
+      const checks = await collectWorkerDoctorChecks(
+        { workspacePath },
+        passingDeps({ processEnv: {} }),
+      );
+      expect(byId(checks, "repo")[0]?.status).toBe("ok");
+      expect(setupStateFor(checks).setup).toBe("ready");
+    });
+
+    test("is unchanged with a stored GitHub OAuth connection", async () => {
+      await saveGitHubOAuthCredential(
+        {
+          version: 1,
+          accessToken: "ghu_stored",
+          clientId: "Iv1.test",
+          login: "octocat",
+          userId: 1,
+        },
+        { workspaceDir },
+      );
+      const workspacePath = writeWorkspace(TEAMS_CONFIG, JIRA_ONLY_ENV);
+      const checks = await collectWorkerDoctorChecks(
+        { workspacePath },
+        passingDeps({ processEnv: {} }),
+      );
+      expect(byId(checks, "repo")[0]?.status).toBe("ok");
+      expect(setupStateFor(checks).setup).toBe("ready");
+    });
+
+    test("the summary names every connection left, once each", () => {
+      const row = { label: "x", status: "action" } as const;
+      const github = { ...row, nextStep: { id: "github_authorize", message: "m", command: "c" } };
+      const { summary } = setupStateFor([
+        { ...row, id: "entitlement" },
+        {
+          ...row,
+          id: "credentials",
+          nextStep: { id: "jira_authorize", message: "m", command: "c" },
+        },
+        { ...github, id: "repo" },
+        { ...github, id: "github-credential" },
+      ]);
+      expect(summary).toBe(
+        "only signing in, connecting Jira, and connecting GitHub are left; nothing is broken.",
+      );
+    });
+
+    test("the wizard finds a token that only a repo or team env layer has", () => {
+      const saved = { ...process.env };
+      for (const key of ["GITHUB_TOKEN", "GITHUB_APP_ID"]) delete process.env[key];
+      try {
+        const repo = '\n[[repos]]\nname = "app"\nremote = "git@github.com:acme/app.git"\n';
+        const defaults = '[defaults]\ntracker = "jira"\ntask_query = "q"\n';
+        writeWorkspace(defaults + repo, JIRA_ONLY_ENV);
+        expect(workspaceHasGitHubAccess(workspaceDir)).toBe(false);
+        writeFileSync(join(workspaceDir, "app.env"), "GITHUB_TOKEN=ghp_repo\n", { mode: 0o600 });
+        writeWorkspace(`${defaults}${repo}env_file = "app.env"\n`, JIRA_ONLY_ENV);
+        expect(workspaceHasGitHubAccess(workspaceDir)).toBe(true);
+        writeWorkspace(
+          `${defaults}${repo}\n[[teams]]\nname = "web"\ntracker = "jira"\ntask_query = "q"\nrepo = "app"\nenv_file = "app.env"\n`,
+          JIRA_ONLY_ENV,
+        );
+        expect(workspaceHasGitHubAccess(workspaceDir)).toBe(true);
+      } finally {
+        process.env = saved;
+      }
+    });
+
+    test("non-GitHub remotes keep pass without a token", async () => {
+      const workspacePath = writeWorkspace(
+        TEAMS_CONFIG.replace(
+          'remote = "git@github.com:acme/backend.git"',
+          'remote = "git@gitlab.com:acme/backend.git"',
+        ),
+        JIRA_ONLY_ENV,
+      );
+      const checks = await collectWorkerDoctorChecks(
+        { workspacePath },
+        passingDeps({ processEnv: {} }),
+      );
+      expect(byId(checks, "repo")[0]?.status).toBe("ok");
+      expect(setupStateFor(checks).setup).toBe("ready");
+    });
+  });
 });
 
 /** Hash every file under `dir` so the test can prove the doctor wrote nothing. */
@@ -1290,7 +1450,7 @@ describe("repository access fixes by credential", () => {
       },
       { workspaceDir },
     );
-    const workspacePath = writeWorkspace(TEAMS_CONFIG, `${JIRA_ENV}\n${options.env ?? ""}`);
+    const workspacePath = writeWorkspace(TEAMS_CONFIG, `${JIRA_ONLY_ENV}\n${options.env ?? ""}`);
     const tokens: string[] = [];
     const checks = await collectWorkerDoctorChecks(
       { workspacePath },
@@ -1531,4 +1691,169 @@ describe("devintern worker doctor CLI", () => {
       }
     },
   );
+});
+
+describe("repository access with team credentials", () => {
+  const remote = "https://github.com/acme/private.git";
+  const team = (name: string, routing = 'repo = "backend"') => `
+[[teams]]
+name = "${name}"
+tracker = "jira"
+task_query = "project = ${name.toUpperCase()}"
+env_file = "${name}.env"
+${routing}
+`;
+  const config = (teams: string, extra = "") => `
+[defaults]
+tracker = "jira"
+${teams}
+[[repos]]
+name = "backend"
+remote = "${remote}"
+${extra}
+`;
+
+  /** A private remote: only `GITHUB_TOKEN=team-token` can clone it. */
+  async function run(
+    toml: string,
+    teamEnvs: Record<string, string>,
+    support: "yes" | "no" = "yes",
+  ) {
+    for (const [name, text] of Object.entries(teamEnvs)) {
+      writeFileSync(join(workspaceDir, `${name}.env`), `${JIRA_ENV}\n${text}\n`);
+    }
+    const probed: Array<string | undefined> = [];
+    const checks = await collectWorkerDoctorChecks(
+      { workspacePath: writeWorkspace(toml, "") },
+      passingDeps({
+        githubOAuthSupport: async () => support,
+        checkRepoAccess: async (_repo, env) => {
+          probed.push(env.GITHUB_TOKEN);
+          return env.GITHUB_TOKEN === "team-token"
+            ? { ok: true }
+            : {
+                ok: false,
+                reason:
+                  "git ls-remote exited 128: fatal: could not read Username for 'https://github.com': terminal prompts disabled",
+              };
+        },
+      }),
+    );
+    return { probed, repos: byId(checks, "repo"), checks };
+  }
+
+  test("a token only in the team env_file is what the repository is probed with", async () => {
+    const { probed, repos } = await run(config(team("platform")), {
+      platform: "GITHUB_TOKEN=team-token",
+    });
+    expect(probed).toEqual(["team-token"]);
+    expect(repos.map((check) => check.status)).toEqual(["ok"]);
+  });
+
+  test("a team whose runs cannot clone fails the repository, naming the team and the fix", async () => {
+    // The routing team is not fixed to the repo, so ad-hoc and automation runs
+    // borrow the single fixed platform team's credentials.
+    const { probed, repos } = await run(config(team("platform") + team("mobile", "")), {
+      platform: "GITHUB_TOKEN=team-token",
+      mobile: "GITHUB_TOKEN=wrong-token",
+    });
+    expect(probed).toEqual(["team-token", "wrong-token"]);
+    expect(repos).toHaveLength(1);
+    expect(repos[0]?.status).toBe("fail");
+    expect(repos[0]?.detail).toContain('runs for team "mobile"');
+    expect(repos[0]?.hint).toContain('team "mobile"');
+    expect(repos[0]?.hint).toContain("env_file");
+  });
+
+  test("an automation without a team env is probed without the team token", async () => {
+    const twoTeams =
+      config(team("platform") + team("mobile")) +
+      `
+[[automations]]
+id = "nightly"
+enabled = true
+interval = "1h"
+prompt = "triage"
+repo = "backend"
+open_pr = true
+`;
+    const { probed, repos } = await run(
+      twoTeams,
+      { platform: "GITHUB_TOKEN=team-token", mobile: "GITHUB_TOKEN=team-token" },
+      "no",
+    );
+    expect(probed).toEqual(["team-token", undefined]);
+    expect(repos.map((check) => check.status)).toEqual(["fail"]);
+    expect(repos[0]?.detail).toContain("runs without a team");
+  });
+
+  test("teams that share one credential are probed once", async () => {
+    const { probed, repos } = await run(config(team("platform") + team("mobile", "")), {
+      platform: "GITHUB_TOKEN=team-token",
+      mobile: "GITHUB_TOKEN=team-token",
+    });
+    expect(probed).toEqual(["team-token"]);
+    expect(repos.map((check) => check.status)).toEqual(["ok"]);
+  });
+
+  test("a token only a routing team has is enough when nothing runs without a team", async () => {
+    const { probed, repos, checks } = await run(config(team("platform", "")), {
+      platform: "GITHUB_TOKEN=team-token",
+    });
+    expect(probed).toEqual(["team-token"]);
+    expect(repos.map((check) => check.status)).toEqual(["ok"]);
+    expect(checks.filter((check) => check.status === "action")).toEqual([]);
+  });
+
+  test("an open_pr = false automation still probes its no-team run env", async () => {
+    const toml =
+      config(team("platform", "")) +
+      `
+[[automations]]
+id = "nightly"
+enabled = true
+interval = "1h"
+prompt = "triage"
+repo = "backend"
+open_pr = false
+`;
+    const { probed, repos } = await run(toml, { platform: "GITHUB_TOKEN=team-token" }, "no");
+    expect(probed).toEqual(["team-token", undefined]);
+    expect(repos.map((check) => check.status)).toEqual(["fail"]);
+    expect(repos[0]?.detail).toContain("runs without a team");
+  });
+
+  test("a team env_file token is probed for a non-GitHub (GitLab) remote too", async () => {
+    const gitlab = `
+[defaults]
+tracker = "jira"
+${team("platform")}
+[[repos]]
+name = "backend"
+remote = "https://gitlab.com/acme/private.git"
+`;
+    writeFileSync(
+      join(workspaceDir, "platform.env"),
+      `${JIRA_ENV}\nGITLAB_CODE_HOST_TOKEN=team-token\n`,
+    );
+    const probed: Array<string | undefined> = [];
+    const checks = await collectWorkerDoctorChecks(
+      { workspacePath: writeWorkspace(gitlab, "") },
+      passingDeps({
+        githubOAuthSupport: async () => "no",
+        checkRepoAccess: async (_repo, env) => {
+          probed.push(env.GITLAB_CODE_HOST_TOKEN);
+          return env.GITLAB_CODE_HOST_TOKEN === "team-token"
+            ? { ok: true }
+            : {
+                ok: false,
+                reason:
+                  "git ls-remote exited 128: fatal: Authentication failed for 'https://gitlab.com/acme/private.git/'",
+              };
+        },
+      }),
+    );
+    expect(probed).toEqual(["team-token"]);
+    expect(byId(checks, "repo").map((check) => check.status)).toEqual(["ok"]);
+  });
 });

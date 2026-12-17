@@ -236,7 +236,21 @@ export {
   resetHintToMs,
   type UsageLimitPeriod,
   type UsageLimitResult,
+  type UsageLimitSource,
 } from "./detect-usage-limit.js";
+
+export {
+  classifyUsageLimitAtExit,
+  createUsageLimitIdleWatch,
+  detectFinalUsageLimit,
+  finalLines,
+  hasCompleteAgentResult,
+  USAGE_LIMIT_IDLE_MS,
+  withoutSandboxReport,
+  type AgentExitOutput,
+  type UsageLimitIdleWatch,
+  type UsageLimitTimers,
+} from "./usage-limit-at-exit.js";
 
 // Incomplete implementation detection
 export {
