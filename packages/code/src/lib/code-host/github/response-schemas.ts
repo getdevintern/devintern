@@ -1,0 +1,262 @@
+/**
+ * Schemas for GitHub REST responses, parsed where the JSON enters the process.
+ *
+ * Only fields that callers cannot work without are required. The others fall
+ * back per field, so one null or mistyped value does not discard the rest of a
+ * payload, and unknown fields pass through untouched.
+ */
+
+import { z } from "zod";
+
+import type { GitHubReviewComment, GitHubUser } from "../../../types/github-webhooks";
+import type {
+  ActionJob,
+  CheckRun,
+  CombinedStatus,
+  FileContent,
+  PullRequestFile,
+  PullRequestInfo,
+  PullRequestMergeResult,
+  WorkflowRunSummary,
+} from "./reviews-types";
+
+const text = z.string().catch("");
+const optionalText = z.string().optional().catch(undefined);
+const nullableText = z.string().nullable().catch(null);
+const id = z.number().catch(0);
+
+/** A parser for one response body; throws when the body is unusable. */
+export type BodyParser<T> = (body: unknown) => T;
+
+/** Parse a body with `schema`, naming the request in the error when it is unusable. */
+export function bodyParser<T>(schema: z.ZodType<T>, what: string): BodyParser<T> {
+  return (body) => {
+    const parsed = schema.safeParse(body);
+    if (!parsed.success) throw new Error(`GitHub returned an unexpected response for ${what}`);
+    return parsed.data;
+  };
+}
+
+/** An array of which only the elements matching `element` are kept. */
+export function listOf<T>(element: z.ZodType<T>): z.ZodType<T[]> {
+  return z.array(z.unknown()).transform((items) =>
+    items.flatMap((item) => {
+      const parsed = element.safeParse(item);
+      return parsed.success ? [parsed.data] : [];
+    }),
+  );
+}
+
+/**
+ * One page of a list. `size` counts malformed elements too: pagination stops
+ * on a short page, and dropping an element must not make a full page look short.
+ */
+export function pageOf<T>(element: z.ZodType<T>): z.ZodType<{ items: T[]; size: number }> {
+  const items = listOf(element);
+  return z.array(z.unknown()).transform((raw) => ({ items: items.parse(raw), size: raw.length }));
+}
+
+/** Error body of a failed REST call. `message` is whatever GitHub sent. */
+const errorBodySchema = z.object({ message: z.unknown().optional() });
+
+/** The detail to report for a failed call: the body's `message`, else the status text. */
+export async function errorDetail(response: Response): Promise<string> {
+  const body: unknown = await response.json().catch(() => ({ message: "Unknown error" }));
+  return String(errorBodySchema.safeParse(body).data?.message || response.statusText);
+}
+
+const loginSchema = z.looseObject({ login: z.string() });
+
+export const authenticatedUserSchema = loginSchema;
+
+export const botUserSchema = z.object({ login: z.string(), type: z.literal("Bot") });
+
+const userSchema: z.ZodType<GitHubUser> = z.looseObject({
+  login: z.string(),
+  id,
+  avatar_url: text,
+  type: z.enum(["User", "Bot", "Organization"]).catch("User"),
+});
+
+export const pullRequestInfoSchema: z.ZodType<PullRequestInfo> = z.looseObject({
+  number: id,
+  title: text,
+  body: nullableText,
+  state: z.enum(["open", "closed"]),
+  merged: z.boolean().optional().catch(undefined),
+  merged_at: z.string().nullish().catch(undefined),
+  head: z
+    .looseObject({
+      ref: text,
+      sha: text,
+      // Only null or absent means "no head repository": an unreadable one must
+      // still fail the callers' same-repository checks.
+      repo: z.looseObject({ full_name: text }).nullish().catch({ full_name: "" }),
+    })
+    .catch({ ref: "", sha: "" }),
+  base: z.looseObject({ ref: text, sha: text }).catch({ ref: "", sha: "" }),
+  html_url: text,
+  maintainer_can_modify: z.boolean().optional().catch(undefined),
+  mergeable_state: optionalText,
+  // An unreadable draft flag counts as a draft, so the PR is not auto-merged.
+  draft: z
+    .boolean()
+    .nullish()
+    .catch(true)
+    .transform((draft) => draft ?? undefined),
+  // No fallback for a mistyped count: auto-merge compares it with the listed files.
+  changed_files: z
+    .number()
+    .nullish()
+    .transform((count) => count ?? undefined),
+});
+
+export const collaboratorPermissionSchema = z.object({
+  permission: text,
+  role_name: optionalText,
+});
+
+export const reviewCommentSchema: z.ZodType<GitHubReviewComment> = z.looseObject({
+  id: z.number(),
+  pull_request_review_id: id,
+  diff_hunk: text,
+  path: text,
+  position: z.number().nullable().catch(null),
+  original_position: z.number().nullable().catch(null),
+  line: z.number().nullable().catch(null),
+  original_line: z.number().nullable().catch(null),
+  start_line: z.number().nullable().catch(null),
+  original_start_line: z.number().nullable().catch(null),
+  side: z.enum(["LEFT", "RIGHT"]).catch("RIGHT"),
+  start_side: z.enum(["LEFT", "RIGHT"]).nullable().catch(null),
+  body: text,
+  user: userSchema,
+  created_at: text,
+  updated_at: text,
+  html_url: text,
+  in_reply_to_id: z.number().optional().catch(undefined),
+});
+
+export const reviewSchema = z.looseObject({
+  id: z.number(),
+  state: text,
+  body: nullableText,
+  user: loginSchema,
+  submitted_at: text,
+});
+
+/** A review as the merge gate reads it, where a review may have no author. */
+export const reviewStateSchema = z.looseObject({
+  state: text,
+  user: loginSchema.nullable().catch(null),
+});
+
+export const issueCommentSchema = z.looseObject({
+  id: z.number(),
+  body: text,
+  user: loginSchema,
+  created_at: text,
+  updated_at: text,
+});
+
+/** An issue comment as the marked-comment upsert reads it. */
+export const markedCommentSchema = z.looseObject({
+  id: z.number(),
+  body: nullableText,
+  user: loginSchema.nullable().catch(null),
+});
+
+export const reactionSchema = z.looseObject({ content: z.string(), user: loginSchema });
+
+/** Web URL of a created comment, or `undefined` when the response has none. */
+export function createdCommentUrl(body: unknown): string | undefined {
+  return z.object({ html_url: z.string() }).safeParse(body).data?.html_url;
+}
+
+const commitStatusSchema = z.looseObject({
+  id,
+  state: text,
+  context: optionalText,
+  target_url: z.string().nullish().catch(undefined),
+});
+
+/** NaN never satisfies `count >= total`, so a missing total reads as incomplete. */
+const totalCount = z.number().catch(Number.NaN);
+
+export const combinedStatusSchema: z.ZodType<CombinedStatus> = z.looseObject({
+  // Consumers treat every value other than `pending` and `success` alike.
+  state: z.enum(["error", "failure", "pending", "success"]).catch("error"),
+  total_count: totalCount,
+  statuses: listOf(commitStatusSchema),
+});
+
+export const combinedStatusPageSchema = z.looseObject({
+  total_count: totalCount,
+  statuses: pageOf(commitStatusSchema),
+});
+
+const checkRunSchema: z.ZodType<CheckRun> = z.looseObject({
+  id,
+  name: text,
+  // Anything but `completed` counts as pending, and a null conclusion as failing.
+  status: text,
+  conclusion: nullableText,
+});
+
+export const checkRunPageSchema = z.looseObject({
+  total_count: totalCount,
+  check_runs: pageOf(checkRunSchema),
+});
+
+const workflowRunSchema: z.ZodType<WorkflowRunSummary> = z.looseObject({
+  id,
+  name: optionalText,
+  status: text,
+  conclusion: nullableText,
+  html_url: optionalText,
+});
+
+export const workflowRunsSchema = z.object({ workflow_runs: listOf(workflowRunSchema) });
+
+const actionJobSchema: z.ZodType<ActionJob> = z.looseObject({
+  id,
+  name: text,
+  status: text,
+  conclusion: nullableText,
+});
+
+export const actionJobsSchema = z.object({ jobs: listOf(actionJobSchema) });
+
+/**
+ * A changed file. An unreadable file or path becomes `""`, which the merge gate
+ * rejects as an invalid path; dropping the file would hide it from that gate.
+ */
+const pullRequestFileSchema: z.ZodType<PullRequestFile> = z.preprocess(
+  (file) => (typeof file === "object" && file !== null ? file : {}),
+  z.looseObject({
+    filename: text,
+    status: text,
+    previous_filename: z
+      .string()
+      .nullish()
+      .catch("")
+      .transform((path) => path ?? undefined),
+  }),
+);
+
+export const pullRequestFilePageSchema = pageOf(pullRequestFileSchema);
+
+export const mergeResultSchema: z.ZodType<PullRequestMergeResult> = z.looseObject({
+  merged: z.boolean().catch(false),
+  sha: optionalText,
+  message: optionalText,
+});
+
+/** `GET /contents/{path}`, decoded. */
+export const fileContentSchema: z.ZodType<FileContent> = z
+  .object({ path: text, sha: text, content: z.string(), encoding: optionalText })
+  .transform(({ path, sha, content, encoding }) => ({
+    path,
+    content: encoding === "base64" ? Buffer.from(content, "base64").toString("utf-8") : content,
+    sha,
+  }));

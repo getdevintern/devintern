@@ -4,8 +4,11 @@
  * truncated list is never mistaken for "no failures".
  */
 
+import { z } from "zod";
 import { Utils } from "../../utils";
 import { apiErrorMessage } from "./github-errors";
+import { bodyParser, checkRunPageSchema, combinedStatusPageSchema } from "./response-schemas";
+import type { BodyParser } from "./response-schemas";
 import type { GitHubReviewsClient } from "./reviews";
 import type { CheckRun, CombinedStatus } from "./reviews-types";
 
@@ -16,10 +19,16 @@ type Getter = Pick<GitHubReviewsClient, "conditionalGet">;
 type TokenSource = Pick<GitHubReviewsClient, "getToken">;
 
 /** GET one page; the response is never a 304 without an ETag. */
-async function getPage<T>(client: Getter, path: string, owner: string, repo: string): Promise<T> {
-  const { data } = await client.conditionalGet<T>(path, owner, repo);
+async function getPage<T>(
+  client: Getter,
+  path: string,
+  owner: string,
+  repo: string,
+  parse: BodyParser<T>,
+): Promise<T> {
+  const { data } = await client.conditionalGet<unknown>(path, owner, repo);
   if (data === null) throw new Error(`GitHub returned no data for ${path}`);
-  return data;
+  return parse(data);
 }
 
 /** Every check run on `ref` (latest per check name). */
@@ -32,15 +41,11 @@ export async function listCheckRunsForRef(
   const checkRuns: CheckRun[] = [];
   let total = 0;
   for (let page = 1; page <= MAX_PAGES; page++) {
-    const batch = await getPage<{ total_count: number; check_runs: CheckRun[] }>(
-      client,
-      `/repos/${owner}/${repo}/commits/${encodeURIComponent(ref)}/check-runs?filter=latest&per_page=100&page=${page}`,
-      owner,
-      repo,
-    );
+    const path = `/repos/${owner}/${repo}/commits/${encodeURIComponent(ref)}/check-runs?filter=latest&per_page=100&page=${page}`;
+    const batch = await getPage(client, path, owner, repo, bodyParser(checkRunPageSchema, path));
     total = batch.total_count;
-    checkRuns.push(...batch.check_runs);
-    if (batch.check_runs.length < 100 || checkRuns.length >= total) break;
+    checkRuns.push(...batch.check_runs.items);
+    if (batch.check_runs.size < 100 || checkRuns.length >= total) break;
   }
   return { checkRuns, complete: checkRuns.length >= total };
 }
@@ -55,15 +60,12 @@ export async function listLatestCommitStatuses(
   const statuses: CombinedStatus["statuses"] = [];
   let total = 0;
   for (let page = 1; page <= MAX_PAGES; page++) {
-    const batch = await getPage<CombinedStatus>(
-      client,
-      `/repos/${owner}/${repo}/commits/${encodeURIComponent(ref)}/status?per_page=100&page=${page}`,
-      owner,
-      repo,
-    );
+    const path = `/repos/${owner}/${repo}/commits/${encodeURIComponent(ref)}/status?per_page=100&page=${page}`;
+    const parse = bodyParser(combinedStatusPageSchema, path);
+    const batch = await getPage(client, path, owner, repo, parse);
     total = batch.total_count;
-    statuses.push(...batch.statuses);
-    if (batch.statuses.length < 100 || statuses.length >= total) break;
+    statuses.push(...batch.statuses.items);
+    if (batch.statuses.size < 100 || statuses.length >= total) break;
   }
   return { statuses, complete: statuses.length >= total };
 }
@@ -76,16 +78,27 @@ const ROLLUP_QUERY = `query($owner: String!, $repo: String!, $sha: GitObjectID!)
   }
 }`;
 
-interface RollupResponse {
-  data?: {
-    repository: {
-      object: {
-        statusCheckRollup: { state: string; contexts: { totalCount: number } } | null;
-      } | null;
-    } | null;
-  } | null;
-  errors?: Array<{ message: string }>;
-}
+/**
+ * The GraphQL envelope. `errors` elements stay `unknown`, so a malformed entry
+ * still counts as a refusal.
+ */
+const rollupResponseSchema = z.object({
+  data: z.unknown().optional(),
+  errors: z.array(z.unknown()).nullish().catch(undefined),
+});
+
+/** A commit that resolved; `statusCheckRollup` is null when it has no checks. */
+const rollupDataSchema = z.object({
+  repository: z.object({
+    object: z.object({
+      statusCheckRollup: z
+        .object({ state: z.string(), contexts: z.object({ totalCount: z.number() }) })
+        .nullish(),
+    }),
+  }),
+});
+
+const graphQLErrorSchema = z.object({ message: z.string() });
 
 /**
  * GitHub's combined CI state for a commit (`statusCheckRollup`), readable
@@ -111,15 +124,18 @@ export async function checkRollupForRef(
     body: JSON.stringify({ query: ROLLUP_QUERY, variables: { owner, repo, sha } }),
   });
   if (!http.ok) throw new Error(apiErrorMessage(http.status, http.statusText));
-  const response = (await http.json()) as RollupResponse;
+  const response = rollupResponseSchema.safeParse(await http.json()).data;
   // A refused field comes back as null next to an error; never read that as "no checks".
-  if (response.errors?.length) {
-    const detail = response.errors.map((error) => error.message).join("; ");
+  if (response?.errors?.length) {
+    const detail = response.errors
+      .map((error) => graphQLErrorSchema.safeParse(error).data?.message ?? "")
+      .join("; ");
     throw new Error(`GitHub refused the CI state for ${sha}: ${detail}`);
   }
-  const commit = response.data?.repository?.object;
-  if (!commit) throw new Error(`GitHub returned no CI state for ${sha}`);
-  const rollup = commit.statusCheckRollup;
+  // A missing commit and an unreadable rollup both throw: neither means "no checks".
+  const data = rollupDataSchema.safeParse(response?.data);
+  if (!data.success) throw new Error(`GitHub returned no CI state for ${sha}`);
+  const rollup = data.data.repository.object.statusCheckRollup;
   return rollup
     ? { state: rollup.state, total: rollup.contexts.totalCount }
     : { state: null, total: 0 };

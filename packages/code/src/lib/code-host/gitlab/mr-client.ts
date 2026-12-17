@@ -5,25 +5,18 @@ import { normalizeCodeHostUrl } from "../provider";
 import { VALIDATED_GITLAB_VERSION } from "../shared";
 import { GitLabApi } from "./api";
 import { upsertArtifactNote } from "./artifact-note";
+import {
+  bodyParser,
+  createdMergeRequestSchema,
+  errorDetailOf,
+  labelSchema,
+  listOf,
+  pageOf,
+  projectSchema,
+  versionSchema,
+} from "./response-schemas";
+import type { GitLabCreatedMergeRequest, GitLabProject } from "./response-schemas";
 import type { PRInfo, PRResult, RepositoryVisibility } from "../shared";
-
-interface GitLabProject {
-  id: number;
-  path_with_namespace: string;
-  default_branch: string | null;
-  visibility?: string;
-  web_url: string;
-}
-
-interface GitLabMergeRequest {
-  iid: number;
-  web_url: string;
-  source_branch: string;
-  target_branch: string;
-  source_project_id: number;
-  target_project_id: number;
-  labels?: string[];
-}
 
 interface GitLabClientOptions {
   caFile?: string;
@@ -112,7 +105,10 @@ export class GitLabMRClient extends PRClient {
         };
       }
 
-      const mergeRequest = (await response.json()) as GitLabMergeRequest;
+      const mergeRequest = bodyParser(
+        createdMergeRequestSchema,
+        "merge request creation",
+      )(await response.json());
       return {
         ...this.successResult(project, mergeRequest, false, warnings),
         ...(await this.publishArtifacts(prInfo, project, mergeRequest, warnings)),
@@ -130,7 +126,7 @@ export class GitLabMRClient extends PRClient {
   private async publishArtifacts(
     prInfo: PRInfo,
     project: GitLabProject,
-    mergeRequest: GitLabMergeRequest,
+    mergeRequest: GitLabCreatedMergeRequest,
     warnings: string[],
   ): Promise<Partial<PRResult>> {
     if (!prInfo.artifactComment) return {};
@@ -171,7 +167,7 @@ export class GitLabMRClient extends PRClient {
     if (!response.ok) {
       throw new Error(`project lookup failed: ${await this.errorMessage(response)}`);
     }
-    return (await response.json()) as GitLabProject;
+    return bodyParser(projectSchema, "project lookup")(await response.json());
   }
 
   private async requireBranch(projectId: number, branch: string, role: string): Promise<void> {
@@ -197,8 +193,8 @@ export class GitLabMRClient extends PRClient {
           `/projects/${projectId}/labels?per_page=100&page=${page}`,
         );
         if (!response.ok) throw new Error(await this.errorMessage(response));
-        const labels = (await response.json()) as Array<{ name: string }>;
-        for (const label of labels) existing.set(label.name.toLowerCase(), label.name);
+        const labels = bodyParser(pageOf(labelSchema), "project labels")(await response.json());
+        for (const label of labels.items) existing.set(label.name.toLowerCase(), label.name);
         const nextPage =
           response.headers.get("x-next-page") ||
           this.nextPageFromLink(response.headers.get("link"));
@@ -244,7 +240,7 @@ export class GitLabMRClient extends PRClient {
     projectId: number,
     sourceBranch: string,
     targetBranch: string,
-  ): Promise<GitLabMergeRequest | null> {
+  ): Promise<GitLabCreatedMergeRequest | null> {
     try {
       const params = new URLSearchParams({
         state: "opened",
@@ -255,7 +251,10 @@ export class GitLabMRClient extends PRClient {
       });
       const response = await this.request(`/projects/${projectId}/merge_requests?${params}`);
       if (!response.ok) return null;
-      const mergeRequests = (await response.json()) as GitLabMergeRequest[];
+      const mergeRequests = bodyParser(
+        listOf(createdMergeRequestSchema),
+        "merge request lookup",
+      )(await response.json());
       return (
         mergeRequests.find(
           (mergeRequest) =>
@@ -272,7 +271,7 @@ export class GitLabMRClient extends PRClient {
 
   private async addLabels(
     projectId: number,
-    mergeRequest: GitLabMergeRequest,
+    mergeRequest: GitLabCreatedMergeRequest,
     labels: string[],
     warnings: string[],
   ): Promise<void> {
@@ -298,7 +297,7 @@ export class GitLabMRClient extends PRClient {
     try {
       const response = await this.request("/version");
       if (!response.ok) throw new Error(await this.errorMessage(response));
-      const data = (await response.json()) as { version?: string };
+      const data = bodyParser(versionSchema, "/version")(await response.json());
       if (data.version && !data.version.startsWith(`${VALIDATED_GITLAB_VERSION}.`)) {
         this.warn(
           warnings,
@@ -312,7 +311,7 @@ export class GitLabMRClient extends PRClient {
 
   private successResult(
     project: GitLabProject,
-    mergeRequest: GitLabMergeRequest,
+    mergeRequest: GitLabCreatedMergeRequest,
     existing: boolean,
     warnings: string[],
   ): PRResult {
@@ -333,14 +332,8 @@ export class GitLabMRClient extends PRClient {
   }
 
   private async errorMessage(response: Response): Promise<string> {
-    const body = (await response.json().catch(() => null)) as {
-      message?: unknown;
-      error?: unknown;
-    } | null;
-    const detail = body?.message ?? body?.error;
-    if (typeof detail === "string") return detail;
-    if (detail && typeof detail === "object") return JSON.stringify(detail);
-    return `${response.status} ${response.statusText}`.trim();
+    const body: unknown = await response.json().catch(() => null);
+    return errorDetailOf(body) ?? `${response.status} ${response.statusText}`.trim();
   }
 
   private warn(warnings: string[], message: string): void {

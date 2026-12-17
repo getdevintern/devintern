@@ -9,6 +9,8 @@ const errorResponseSchema = z.object({
   error: z.object({ message: z.string().nullish() }).nullish(),
 });
 
+const repositorySchema = z.object({ is_private: z.boolean() });
+
 /** The fields of a created pull request that the client reports back. */
 const createdPullRequestSchema = z.object({
   id: z.number().nullish(),
@@ -47,8 +49,8 @@ export class BitbucketPRClient extends PRClient {
       { headers: { Authorization: `Bearer ${this.token}`, Accept: "application/json" } },
     );
     if (!response.ok) return undefined;
-    const body = (await response.json()) as { is_private?: unknown };
-    if (typeof body.is_private !== "boolean") return undefined;
+    const body = repositorySchema.safeParse(await response.json()).data;
+    if (!body) return undefined;
     return body.is_private ? "private" : "public";
   }
 

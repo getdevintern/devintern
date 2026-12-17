@@ -2,6 +2,7 @@ import { z } from "zod";
 import { upsertArtifactComment } from "./artifact-comment";
 import { Utils } from "../../utils";
 import { classifyGitHubAuthError } from "./github-errors";
+import { listOf } from "./response-schemas";
 import { githubTokenGrantHint } from "@devintern/task-trackers";
 import { PRClient } from "../base-client";
 import { prNumberFromUrl } from "../shared";
@@ -16,12 +17,32 @@ const githubErrorSchema = z.object({ message: z.string().optional() });
 
 /** The fields of a created pull request that the run records. */
 const createdPullSchema = z.object({
-  number: z.number().optional(),
-  html_url: z.string().optional(),
+  number: z.number().optional().catch(undefined),
+  html_url: z.string().optional().catch(undefined),
 });
 
 /** Open pull requests listed for a head branch; only their URLs are read. */
-const pullUrlsSchema = z.array(z.object({ html_url: z.string().optional() }));
+const pullUrlsSchema = listOf(z.object({ html_url: z.string().min(1) }));
+
+const repositorySchema = z.object({ private: z.boolean() });
+
+/** Pull requests listed for a head branch, as far as the state lookup reads them. */
+const pullStatesSchema = z.array(
+  z.object({ state: z.unknown().optional() }).catch({ state: undefined }),
+);
+
+/** The fields `parseStackPr` validates, lifted out of a single-PR payload. */
+const stackPrPayloadSchema = z.object({
+  state: z.unknown().optional(),
+  merged: z.unknown().optional(),
+  merged_at: z.unknown().optional(),
+  html_url: z.unknown().optional(),
+  head: z
+    .object({ ref: z.unknown().optional(), sha: z.unknown().optional() })
+    .optional()
+    .catch(undefined),
+  base: z.object({ ref: z.unknown().optional() }).optional().catch(undefined),
+}) satisfies z.ZodType<GitHubPrPayload>;
 
 /** A pull request GitHub reports as created, reduced to what the run uses. */
 interface CreatedPull {
@@ -68,8 +89,8 @@ export class GitHubPRClient extends PRClient {
       },
     });
     if (!response.ok) return undefined;
-    const body = (await response.json()) as { private?: unknown };
-    if (typeof body.private !== "boolean") return undefined;
+    const body = repositorySchema.safeParse(await response.json()).data;
+    if (!body) return undefined;
     return body.private ? "private" : "public";
   }
 
@@ -297,10 +318,10 @@ export class GitHubPRClient extends PRClient {
     if (!response.ok) {
       throw new Error(`GitHub PR lookup failed: ${response.status} ${response.statusText}`);
     }
-    const pulls = (await response.json()) as unknown;
-    if (!Array.isArray(pulls)) throw new Error("GitHub PR lookup returned an unexpected body");
-    if (pulls.length === 0) return "none";
-    return pulls.some((pr) => (pr as { state?: unknown })?.state === "open") ? "open" : "closed";
+    const pulls = pullStatesSchema.safeParse(await response.json());
+    if (!pulls.success) throw new Error("GitHub PR lookup returned an unexpected body");
+    if (pulls.data.length === 0) return "none";
+    return pulls.data.some((pr) => pr.state === "open") ? "open" : "closed";
   }
 
   /**
@@ -331,9 +352,8 @@ export class GitHubPRClient extends PRClient {
     if (!response.ok) {
       throw new Error(`GitHub PR lookup failed: ${response.status} ${response.statusText}`);
     }
-    const data = (await response.json()) as unknown;
-    if (typeof data !== "object" || data === null) return null;
-    return parseStackPr(prNumber, data as GitHubPrPayload);
+    const data = stackPrPayloadSchema.safeParse(await response.json());
+    return data.success ? parseStackPr(prNumber, data.data) : null;
   }
 
   /**
@@ -378,8 +398,7 @@ export class GitHubPRClient extends PRClient {
       if (!response.ok) return null;
       const pulls = pullUrlsSchema.safeParse(await response.json());
       if (!pulls.success) return null;
-      const match = pulls.data.find((pr) => pr.html_url);
-      return match?.html_url ?? null;
+      return pulls.data[0]?.html_url ?? null;
     } catch {
       return null;
     }

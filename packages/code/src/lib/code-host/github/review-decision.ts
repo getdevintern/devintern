@@ -2,6 +2,7 @@
  * Read a pull request's `reviewDecision` (GraphQL; REST has no equivalent).
  */
 
+import { z } from "zod";
 import { Utils } from "../../utils";
 import { apiErrorMessage } from "./github-errors";
 import type { GitHubReviewsClient } from "./reviews";
@@ -10,12 +11,25 @@ const REVIEW_DECISION_QUERY = `query($owner: String!, $repo: String!, $number: I
   repository(owner: $owner, name: $repo) { pullRequest(number: $number) { reviewDecision } }
 }`;
 
-interface ReviewDecisionResponse {
-  data?: {
-    repository?: { pullRequest?: { reviewDecision?: string | null } | null } | null;
-  } | null;
-  errors?: Array<{ message: string }>;
-}
+/**
+ * The GraphQL envelope. `errors` elements stay `unknown`, so a malformed entry
+ * still counts as a refusal.
+ */
+const reviewDecisionResponseSchema = z.object({
+  data: z.unknown().optional(),
+  errors: z.array(z.unknown()).nullish().catch(undefined),
+});
+
+/** The field must be present: an omitted `reviewDecision` is not the same as `null`. */
+const reviewDecisionDataSchema = z.object({
+  repository: z.object({
+    pullRequest: z
+      .looseObject({ reviewDecision: z.string().nullish() })
+      .refine((pullRequest) => "reviewDecision" in pullRequest),
+  }),
+});
+
+const graphQLErrorSchema = z.object({ message: z.string() });
 
 /**
  * GitHub's `reviewDecision` for a pull request: `APPROVED`,
@@ -44,14 +58,14 @@ export async function pullRequestReviewDecision(
     }),
   });
   if (!http.ok) throw new Error(apiErrorMessage(http.status, http.statusText));
-  const response = (await http.json()) as ReviewDecisionResponse;
-  if (response.errors?.length) {
-    const detail = response.errors.map((error) => error.message).join("; ");
+  const response = reviewDecisionResponseSchema.safeParse(await http.json()).data;
+  if (response?.errors?.length) {
+    const detail = response.errors
+      .map((error) => graphQLErrorSchema.safeParse(error).data?.message ?? "")
+      .join("; ");
     throw new Error(`GitHub refused the review decision for #${prNumber}: ${detail}`);
   }
-  const pullRequest = response.data?.repository?.pullRequest;
-  if (!pullRequest || !("reviewDecision" in pullRequest)) {
-    throw new Error(`GitHub returned no review decision for #${prNumber}`);
-  }
-  return pullRequest.reviewDecision ?? null;
+  const data = reviewDecisionDataSchema.safeParse(response?.data);
+  if (!data.success) throw new Error(`GitHub returned no review decision for #${prNumber}`);
+  return data.data.repository.pullRequest.reviewDecision ?? null;
 }
