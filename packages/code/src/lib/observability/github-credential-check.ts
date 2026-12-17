@@ -15,13 +15,13 @@ import type { GitHubCredentialScope } from "@devintern/task-trackers";
 import { workspaceFlagFor } from "../account/worker-pilot";
 import { CREATE_PR_PATTERN } from "../automation/config";
 import { hasGitHubAppCredentials } from "../code-host/github/app-setup";
-import { resolveGitHubAuthForApi } from "../code-host/github/auth";
+import { hasGitHubPrCredential, resolveGitHubAuthForApi } from "../code-host/github/auth";
 import { githubOAuthSupport } from "../relay/github-oauth";
 import { loadRelayState, resolveRelayUrl } from "../relay/state";
-import type { WorkspaceConfig } from "../workspace/config";
+import type { RepoConfig, WorkspaceConfig } from "../workspace/config";
 import { gitHubSlugFromRemote, parseEnvFile, teamTrackerEnv } from "../workspace/env";
 import { fleetTaskArgs } from "../workspace/fleet-executor";
-import { gitHubRepoRunEnvs } from "../workspace/github-run-envs";
+import { gitHubRepoRunEnvs, gitHubRepoRunEnvsFor } from "../workspace/github-run-envs";
 import { workspaceConfigPath, workspaceEnvPath } from "../workspace/paths";
 import { isAutomationsOnly } from "../workspace/worker-mode";
 import { polledSources } from "./polled-sources";
@@ -197,6 +197,30 @@ function githubEnvs(
     envs.push(...issues.map((source) => source.env));
   }
   return envs;
+}
+
+/** Whether every run the worker starts for `repo` resolves a GitHub PR credential. */
+export function repoHasGitHubPrCredential(
+  config: WorkspaceConfig,
+  repo: RepoConfig,
+  workspaceDir: string,
+  processEnv: Env,
+): boolean {
+  const envs = gitHubRepoRunEnvsFor(config, repo, workspaceDir, processEnv);
+  return envs.length > 0 && envs.every((env) => hasGitHubPrCredential(env));
+}
+
+/** Whether `repo` is a GitHub remote with a run that lacks a GitHub PR credential. */
+export function repoMissingPrCredential(
+  config: WorkspaceConfig,
+  repo: RepoConfig,
+  workspaceDir: string,
+  processEnv: Env,
+): boolean {
+  return (
+    Boolean(gitHubSlugFromRemote(repo.remote)) &&
+    !repoHasGitHubPrCredential(config, repo, workspaceDir, processEnv)
+  );
 }
 
 async function oauthRow(

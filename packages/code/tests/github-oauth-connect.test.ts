@@ -1170,20 +1170,41 @@ ${routing}
       };
       const fixed = 'repo = "api"';
 
+      const repoRow = (rows: Awaited<ReturnType<typeof doctor>>) =>
+        rows.find((row) => row.id === "repo");
+
       test("a fixed team's token satisfies --create-pr", async () => {
         const rows = await doctor(ssh, {}, { ...createPr, extra: team("web", fixed, "ghp_team") });
         expect(credentialRow(rows)).toMatchObject({ status: "ok", detail: "pat (GITHUB_TOKEN)" });
+        expect(repoRow(rows)?.status).toBe("ok");
       });
 
       test("a routing team's token satisfies --create-pr", async () => {
         const rows = await doctor(ssh, {}, { ...createPr, extra: team("web", "", "ghp_team") });
         expect(credentialRow(rows)).toMatchObject({ status: "ok", detail: "pat (GITHUB_TOKEN)" });
+        expect(repoRow(rows)?.status).toBe("ok");
       });
 
       test("a fixed team's token also covers an automation with open_pr", async () => {
         const extra = team("web", fixed, "ghp_team") + automation(true);
         const rows = await doctor(ssh, {}, { extra });
         expect(credentialRow(rows)).toMatchObject({ status: "ok", detail: "pat (GITHUB_TOKEN)" });
+        expect(repoRow(rows)?.status).toBe("ok");
+      });
+
+      test("a team-scoped GitHub sign-in satisfies repository access", async () => {
+        await saveGitHubOAuthCredential(
+          {
+            version: 1,
+            accessToken: "ghu_team",
+            clientId: "Iv1.test",
+            login: "octocat",
+            userId: 1,
+          },
+          { workspaceDir, team: "web" },
+        );
+        const rows = await doctor(ssh, {}, { ...createPr, extra: team("web", fixed) });
+        expect(repoRow(rows)?.status).toBe("ok");
       });
 
       test("another team on the repository without a token still requires the sign-in", async () => {

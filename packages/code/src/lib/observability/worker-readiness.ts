@@ -84,10 +84,11 @@ import {
   githubCredentialChecks,
   missingGitHubPrCredentialCheck,
   repoAccessAwaitingSignIn,
+  repoMissingPrCredential,
 } from "./github-credential-check";
 import { repoFailureHint } from "./github-token-readiness";
 import type { PushProbeOutcome } from "./repo-push-probe";
-import { githubTokenEnv, hasGitHubPrCredential } from "../code-host/github/auth";
+import { githubTokenEnv } from "../code-host/github/auth";
 
 type Env = Record<string, string | undefined>;
 
@@ -603,8 +604,7 @@ async function repositoryAccessChecks(ctx: {
       DEVINTERN_WORKSPACE_DIR: workspaceDir,
       DEVINTERN_WORKSPACE_REPO: repo.name,
     };
-    const missingPrCredential =
-      Boolean(gitHubSlugFromRemote(repo.remote)) && !hasGitHubPrCredential(env);
+    const missingPrCredential = repoMissingPrCredential(config, repo, workspaceDir, processEnv);
     if (offline) {
       checks.push(
         missingPrCredential

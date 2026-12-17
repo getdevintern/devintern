@@ -17,6 +17,7 @@ import {
   WORKER_INIT_LOCK_FILE,
   acquireWorkspaceInitLock,
   condenseMessage,
+  emptyInitReport,
   initExitCode,
   parseNonInteractiveInitArgs,
   removeStaleLock,
@@ -26,8 +27,10 @@ import {
 import { sampleTaskAddCommand } from "../src/lib/init/worker-init-first-task";
 import { renderNonInteractiveReport } from "../src/lib/init/worker-init-noninteractive-text";
 import type {
+  InitCheck,
   NonInteractiveInitArgs,
   NonInteractiveInitDeps,
+  NonInteractiveInitReport,
 } from "../src/lib/init/worker-init-noninteractive";
 import { runWorkerSignInFollowUp } from "../src/lib/init/worker-sign-in-followup";
 import { COMPLETE_SIGN_IN_AFTER_FIX } from "../src/lib/observability/next-steps-text";
@@ -1654,6 +1657,71 @@ describe("runNonInteractiveWorkerInit", () => {
     expect(saved).toContain("JIRA_DEFAULT_PROJECT_KEY=APP");
     expect(saved).not.toContain("WEBHOOK_QUEUE_DB");
     expect(saved).not.toContain("other@acme.test");
+  });
+});
+
+describe("worker init --non-interactive action_required closing line", () => {
+  const action = (name: string): InitCheck => ({
+    name,
+    label: name,
+    status: "action",
+    message: `${name} needs a person`,
+  });
+  const authorize = (id: string): NonInteractiveInitReport["nextSteps"][number] => ({
+    id,
+    message: id,
+    command: `devintern worker connect ${id.replace("_authorize", "")}`,
+  });
+  const closingLineFor = (overrides: Partial<NonInteractiveInitReport>) =>
+    renderNonInteractiveReport({
+      ...emptyInitReport("/tmp/workspace"),
+      result: "action_required",
+      persisted: true,
+      ...overrides,
+    }).at(-1);
+
+  test("lists both the tracker and GitHub when credentials, repo, and GitHub credential are actions", () => {
+    const line = closingLineFor({
+      tracker: "jira",
+      checks: [action("credentials"), action("repo"), action("github-credential")],
+      nextSteps: [authorize("jira_authorize"), authorize("github_authorize")],
+    });
+    expect(line).toContain("connect Jira and GitHub");
+  });
+
+  test("names a GitHub Issues tracker GitHub rather than Linear", () => {
+    const line = closingLineFor({
+      tracker: "github",
+      checks: [action("credentials"), action("repo")],
+      nextSteps: [authorize("github_authorize")],
+    });
+    expect(line).toContain("connect GitHub");
+    expect(line).not.toContain("Linear");
+  });
+
+  test("includes sign-in when repository access and entitlement are actions", () => {
+    const line = closingLineFor({
+      checks: [action("entitlement"), action("repo")],
+      nextSteps: [
+        { id: "sign-in", message: "Sign in", command: "devintern worker login github" },
+        authorize("github_authorize"),
+      ],
+    });
+    expect(line).toContain("sign in, then connect GitHub");
+  });
+
+  test("includes sign-in and every connect target", () => {
+    const line = closingLineFor({
+      tracker: "linear",
+      checks: [
+        action("credentials"),
+        action("repo"),
+        action("github-credential"),
+        action("entitlement"),
+      ],
+      nextSteps: [authorize("linear_authorize"), authorize("github_authorize")],
+    });
+    expect(line).toContain("sign in, then connect Linear and GitHub");
   });
 });
 

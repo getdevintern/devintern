@@ -45,6 +45,16 @@ function repoRunEnvs(
   return envs;
 }
 
+/** The run environments for one GitHub repository (see {@link gitHubRepoRunEnvs}). */
+export function gitHubRepoRunEnvsFor(
+  config: WorkspaceConfig,
+  repo: RepoConfig,
+  workspaceDir: string,
+  processEnv: Env,
+): Env[] {
+  return isGitHubRepo(repo) ? repoRunEnvs(config, repo, workspaceDir, processEnv) : [];
+}
+
 /**
  * One env per way the worker runs work in a GitHub repository: the task env of
  * every team that can route to it (`buildTeamTaskEnv`), and the env without an

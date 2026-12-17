@@ -43,35 +43,53 @@ function hostProblemsFirst<T>(items: readonly T[], isHostProblem: (item: T) => b
   return [...items.filter(isHostProblem), ...items.filter((item) => !isHostProblem(item))];
 }
 
+function joinLabels(labels: readonly string[]): string {
+  if (labels.length <= 1) return labels[0] ?? "";
+  return `${labels.slice(0, -1).join(", ")} and ${labels.at(-1)}`;
+}
+
+/**
+ * Distinct connect targets still required by the report's action checks and
+ * next steps. A tracker target comes first, then GitHub when a repository or
+ * GitHub credential still needs a person.
+ */
+function pendingConnectTargets(report: NonInteractiveInitReport): string[] {
+  const actions = report.checks.filter((check) => check.status === "action");
+  const credentialsAction = actions.some((check) => check.name === "credentials");
+  const targets: string[] = [];
+  const add = (target: string) => {
+    if (!targets.includes(target)) targets.push(target);
+  };
+  const hasStep = (id: string) => report.nextSteps.some((step) => step.id === id);
+  if (hasStep("jira_authorize") || (credentialsAction && report.tracker === "jira")) add("Jira");
+  if (hasStep("linear_authorize") || (credentialsAction && report.tracker === "linear")) {
+    add("Linear");
+  }
+  if (
+    actions.some((check) => check.name === "repo" || check.name === "github-credential") ||
+    hasStep("github_authorize") ||
+    (credentialsAction && report.tracker === "github")
+  ) {
+    add("GitHub");
+  }
+  return targets;
+}
+
 /** Closing line when only actions (steps for a person) remain. */
 function actionRequiredClosingLine(report: NonInteractiveInitReport): string {
   const actions = report.checks.filter((check) => check.status === "action");
-  const needsGitHub = actions.some(
-    (check) => check.name === "repo" || check.name === "github-credential",
-  );
-  if (actions.some((check) => check.name === "credentials")) {
-    const signInToo = actions.some((check) => check.name === "entitlement");
-    const jira = report.nextSteps.some((step) => step.id === "jira_authorize");
-    const linear = needsGitHub
-      ? actions.some((check) => check.name === "github-credential")
-        ? "GitHub"
-        : `${jira ? "Jira" : "Linear"} and GitHub`
-      : null;
+  const signIn = actions.some((check) => check.name === "entitlement");
+  const targets = pendingConnectTargets(report);
+  if (targets.length > 0) {
     return (
-      `👉 Configuration saved. Left for you: ${signInToo ? "sign in, then " : ""}connect ${linear ?? (jira ? "Jira" : "Linear")} ` +
-      "(see the next steps above), then `devintern worker doctor`."
+      `👉 Configuration saved. Left for you: ${signIn ? "sign in, then " : ""}` +
+      `connect ${joinLabels(targets)} (see the next steps above), then \`devintern worker doctor\`.`
     );
   }
-  if (needsGitHub) {
-    return (
-      "👉 Configuration saved. Left for you: connect GitHub (see the next steps above), " +
-      "then `devintern worker doctor`."
-    );
-  }
-  const signIn = report.nextSteps.find((step) => step.id === "sign-in");
+  const signInStep = report.nextSteps.find((step) => step.id === "sign-in");
   const how = report.signIn
     ? `open the address above and sign in (if the page asks for a code, enter ${report.signIn.confirmationCode}), then run \`${report.signIn.complete}\` on this host`
-    : `run \`${signIn ? humanNextStep(signIn).command : signInCommand()}\``;
+    : `run \`${signInStep ? humanNextStep(signInStep).command : signInCommand()}\``;
   const then =
     report.start?.result === "after_sign_in"
       ? "; that also installs and starts the worker service"
