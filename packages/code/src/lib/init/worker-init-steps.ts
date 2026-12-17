@@ -53,7 +53,6 @@ import {
   licenseStep,
   relayStep,
   serviceStep,
-  workspaceSignedIn,
 } from "./worker-init-activation";
 import { readGitHubCliToken } from "./github-cli-token";
 import { pickReadyAgent } from "./worker-init-agent";
@@ -412,12 +411,17 @@ async function queryStep(run: SetupRun): Promise<StepResult> {
     const planned = await planQuery(run.args, run.draft!, run, {
       probe: run.deps.probe ?? defaultProbe,
       githubCliToken,
-      signedIn: () => (run.deps.signedIn ?? workspaceSignedIn)(run.workspaceDir),
       ...(run.deps.probeTimeoutMs ? { probeTimeoutMs: run.deps.probeTimeoutMs } : {}),
       ...(run.deps.githubOAuthSupport ? { githubOAuthSupport: run.deps.githubOAuthSupport } : {}),
     });
     if (!planned.ok) return failFlags(run, planned);
     run.plan = planned.plan;
+    if (planned.plan.githubSignInPreferred) {
+      run.report.warnings.push(
+        "Found a GitHub CLI (`gh`) token and did not save it, because Sign in with GitHub comes " +
+          "first. To use a token instead, set GITHUB_TOKEN or re-run with --no-relay.",
+      );
+    }
     if (planned.plan.githubTokenProbeFailed) {
       const reason = planned.plan.githubTokenAuthRejected
         ? "was rejected"

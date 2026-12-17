@@ -28,6 +28,7 @@ import {
   serviceStep,
   tryFirstTaskStep,
   waitingTasksHint,
+  signInForGitHubStep,
 } from "../observability/readiness-json";
 import type { ReadinessResult } from "../observability/readiness-json";
 import { parseGitLabHostAliases, parseGitRemoteUrl } from "../code-host/index";
@@ -35,6 +36,7 @@ import { checkServiceManager } from "../worker/service";
 import { parseEnvFile } from "../workspace/env";
 import { resolveWorkspaceDir, workspaceEnvPath } from "../workspace/paths";
 import { addRunFirstTask, removeFlagsTryTasks } from "./worker-init-try";
+import { workspaceSignedIn } from "./worker-init-activation";
 import { errorMessage } from "./worker-init-fs";
 import { CREATED_TASKS_DIR_WARNING, removeCreatedTasksDirs } from "./markdown-tasks-dir";
 import { rollbackWrites } from "./worker-init-noninteractive-apply";
@@ -374,11 +376,30 @@ async function finishReport(run: FlagsRun): Promise<void> {
     home: run.deps.home,
     which: run.deps.which,
   });
+  report.nextSteps = await withDevInternSignIn(run, report.nextSteps);
   addRunFirstTask(run, result);
   handleEnvFile(args, plan, report, result, workspaceDir, run.log);
   report.result = result === "success" && !report.changed ? "unchanged" : result;
   const code = failureCodeFor(report.checks);
   if (code) report.code = code;
+}
+
+/**
+ * "Sign in with GitHub" needs the DevIntern session. A run whose entitlement
+ * needs none (a paid LICENSE_KEY) has no `sign-in` step yet, so it goes first;
+ * completing it also pairs the relay, so the `connect` step is dropped.
+ */
+async function withDevInternSignIn(run: FlagsRun, steps: InitNextStep[]): Promise<InitNextStep[]> {
+  if (!steps.some((step) => step.id === "github_authorize")) return steps;
+  if (steps.some((step) => step.id === "sign-in" || step.id === "complete-sign-in")) return steps;
+  if (await (run.deps.signedIn ?? workspaceSignedIn)(run.workspaceDir)) return steps;
+  const first = steps.findIndex((step) => step.id.endsWith("_authorize"));
+  const rest = steps.filter((step) => step.id !== "connect");
+  return [
+    ...rest.slice(0, first),
+    signInForGitHubStep(run.workspaceDir, run.deps.home),
+    ...rest.slice(first),
+  ];
 }
 
 /**
