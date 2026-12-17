@@ -253,11 +253,14 @@ export const parseLogsResponse = response(
   }),
 );
 
-export const parseClearHarnessLimitResult = section<ClearHarnessLimitResult>({
-  harness: text,
-  cleared: flag,
-  untilMs: num,
-  workerRunning: flag,
-  activeHarness: str,
-  message: text,
-});
+// The outcome fields are required: defaults would report a clear the server never confirmed.
+export const parseClearHarnessLimitResult = response(
+  object<ClearHarnessLimitResult>({
+    harness: must(str),
+    cleared: must(bool),
+    untilMs: num,
+    workerRunning: flag,
+    activeHarness: str,
+    message: text,
+  }),
+);

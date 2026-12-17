@@ -9,7 +9,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { AutomationActivity, AutomationDeferral } from "@/lib/api-automations";
 import type { RunActivity, StatsShipped } from "@/lib/api-stats";
 import { TASKS_URL } from "@/lib/api-create-task";
-import { errorOf, isRecord, num, str } from "@/lib/parse";
+import { errorOf, isRecord, num, str, UNEXPECTED_RESPONSE } from "@/lib/parse";
 import type { Parser } from "@/lib/parse";
 import { parseClearHarnessLimitResult } from "@/lib/parsers/worker";
 import type { RunSuggestion } from "./api-suggestions";
@@ -489,7 +489,11 @@ export async function clearHarnessLimit(
         : `HTTP ${response.status}`;
     return { ok: false, error };
   }
-  return { ok: true, result: parseClearHarnessLimitResult(body) };
+  try {
+    return { ok: true, result: parseClearHarnessLimitResult(body) };
+  } catch {
+    return { ok: false, error: UNEXPECTED_RESPONSE };
+  }
 }
 
 /**
