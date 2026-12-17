@@ -1,11 +1,11 @@
 {
-  "description": "A reconnect notice followed by a completed turn.",
-  "provenance": "assumed",
+  "description": "A request failed with HTTP 500, the retry succeeded and the turn completed. Codex 0.178.0 against a local mock API; sessionLog holds the turn and token records of its rollout file.",
+  "provenance": "captured",
   "exitCode": 0,
-  "stdout": "{\"type\":\"thread.started\",\"thread_id\":\"00000000-0000-4000-8000-000000000000\"}\n{\"type\":\"error\",\"message\":\"rate limit exceeded\"}\n{\"type\":\"item.completed\",\"item\":{\"id\":\"item_1\",\"type\":\"agent_message\",\"text\":\"Done.\"}}\n{\"type\":\"turn.completed\",\"usage\":{}}\n",
-  "stderr": "",
+  "stdout": "All done.\n",
+  "stderr": "Reading additional input from stdin. Close stdin to start the turn.\nOpenAI Codex v0.178.0\n--------\nworkdir: /repo\nmodel: gpt-5\nprovider: mock\napproval: never\nsandbox: danger-full-access\nreasoning effort: none\nreasoning summaries: none\nsession id: 00000000-0000-4000-8000-000000000000\n--------\nuser\ndo the thing\nwarning: Model metadata for `gpt-5` not found. Defaulting to fallback metadata; this can degrade performance and cause issues.\ncodex\nAll done.\ntokens used\n1,530\n",
+  "sessionLog": "{\"timestamp\":\"2026-12-17T14:27:20.924Z\",\"ordinal\":1,\"type\":\"event_msg\",\"payload\":{\"type\":\"task_started\",\"turn_attribution\":{\"turn_id\":\"00000000-0000-7000-8000-000000000000\",\"turn_trigger\":\"exec\",\"parent_turn_id\":null,\"initiating_agent_path\":null,\"root_turn_id\":\"00000000-0000-7000-8000-000000000000\"},\"turn_id\":\"00000000-0000-7000-8000-000000000000\",\"root_turn_id\":\"00000000-0000-7000-8000-000000000000\",\"started_at\":1797517640,\"model_context_window\":258400,\"collaboration_mode_kind\":\"default\"}}\n{\"timestamp\":\"2026-12-17T14:27:21.159Z\",\"ordinal\":12,\"type\":\"event_msg\",\"payload\":{\"type\":\"token_count\",\"info\":{\"total_token_usage\":{\"input_tokens\":2000,\"cached_input_tokens\":500,\"cache_write_input_tokens\":0,\"output_tokens\":30,\"reasoning_output_tokens\":10,\"total_tokens\":2030},\"last_token_usage\":{\"input_tokens\":2000,\"cached_input_tokens\":500,\"cache_write_input_tokens\":0,\"output_tokens\":30,\"reasoning_output_tokens\":10,\"total_tokens\":2030},\"last_usage_includes_reasoning\":false,\"model_context_window\":258400},\"rate_limits\":{\"limit_id\":\"codex\",\"limit_name\":null,\"primary\":null,\"secondary\":null,\"credits\":null,\"individual_limit\":null,\"spend_control_reached\":null,\"plan_type\":null,\"rate_limit_reached_type\":null}}}\n{\"timestamp\":\"2026-12-17T14:27:21.160Z\",\"ordinal\":13,\"type\":\"event_msg\",\"payload\":{\"type\":\"task_complete\",\"root_turn_id\":\"00000000-0000-7000-8000-000000000000\",\"turn_id\":\"00000000-0000-7000-8000-000000000000\",\"last_agent_message\":\"All done.\",\"started_at\":1797517640,\"completed_at\":1797517641,\"duration_ms\":237,\"time_to_first_token_ms\":234}}\n",
   "expect": {
     "limited": false
-  },
-  "events": true
+  }
 }

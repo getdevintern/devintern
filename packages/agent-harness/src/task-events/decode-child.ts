@@ -12,6 +12,9 @@ import type {
   AgentQuotaSnapshot,
   AgentTaskEvents,
   TaskEventContext,
+  SessionLogResult,
+  SessionLogTaskEventSupport,
+  StdoutTaskEventSupport,
   TaskEventDecoder,
   TaskEventSupport,
 } from "../limit-types.js";
@@ -109,12 +112,52 @@ class StdoutRouter {
 }
 
 /**
- * Replace a freshly spawned child's output streams with decoded ones. Must run
- * before anything else listens to them.
+ * Collect the typed events of a freshly spawned child. Must run before anything
+ * else listens to its output streams.
  */
-export function decodeChildOutput(
+export function followTaskEvents(
   child: ChildProcess,
   support: TaskEventSupport,
+  context: TaskEventContext,
+): DecodedRun {
+  return support.source === "stdout"
+    ? decodeChildOutput(child, support, context)
+    : observeSessionLog(child, support, context);
+}
+
+/** Leaves the child's output alone and reads the CLI's session log once it has closed. */
+function observeSessionLog(
+  child: ChildProcess,
+  support: SessionLogTaskEventSupport,
+  context: TaskEventContext,
+): DecodedRun {
+  const observer = support.createObserver(context);
+  const decoder = new StringDecoder("utf8");
+  child.stderr?.on("data", (data: Buffer) => observer.stderr(decoder.write(data)));
+  let closed = false;
+  child.prependOnceListener("close", () => {
+    closed = true;
+  });
+  let result: SessionLogResult | undefined;
+  const read = (): SessionLogResult | undefined => {
+    if (closed) result ??= observer.read();
+    return result;
+  };
+  return {
+    events: () => {
+      const found = read();
+      // The CLI's own text is the transcript, assistant text included, so none of
+      // it is offered as raw output: a logged turn that never ended is no limit.
+      return found ? { events: found.events, rawStdout: "", rawStderr: "" } : undefined;
+    },
+    quota: () => read()?.quota,
+  };
+}
+
+/** Replaces the child's output streams with plain text decoded from its events. */
+function decodeChildOutput(
+  child: ChildProcess,
+  support: StdoutTaskEventSupport,
   context: TaskEventContext,
 ): DecodedRun {
   const out = textStream();

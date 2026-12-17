@@ -1,0 +1,12 @@
+{
+  "description": "The quota message behind an Error: prefix. Constructed from the known message.",
+  "provenance": "assumed",
+  "exitCode": 1,
+  "stdout": "",
+  "stderr": "Error: RESOURCE_EXHAUSTED (code 429): Individual quota reached. Resets in 2h.\n",
+  "expect": {
+    "limited": true,
+    "source": "text",
+    "resetsAt": "2h"
+  }
+}

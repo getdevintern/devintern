@@ -18,6 +18,8 @@
  * guarantee against MCP-side effects.
  *
  * Assistant features (opt-in; worker runs without them keep the args above):
+ * - Task runs keep plain-text output; their typed events come from the session
+ *   log Codex writes (`task-events/codex.ts`).
  * - `streamEvents` → `--json` (JSONL thread/turn/item events), parsed by
  *   `stream-parsers/codex-json.ts`.
  * - `resumeSessionId` → `exec [options] resume <id> [prompt]` (Codex

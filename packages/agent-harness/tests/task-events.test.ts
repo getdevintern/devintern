@@ -1,12 +1,13 @@
 /**
  * Task runs with typed event output through `spawnAgent`: callers and output
  * sinks must see the text the CLI prints without event output. The expected
- * plain text was captured from Claude Code 2.1.351 and Codex 0.178.0 running
- * the same turns in text mode.
+ * plain text was captured from Claude Code 2.1.351 running the same turns in
+ * text mode. Codex keeps its plain output; its fixtures hold output captured
+ * from Codex 0.178.0 with the session log of the same run.
  */
 
 import { describe, expect, test } from "bun:test";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import { detectMaxTurnsReached } from "../src/detect-max-turns.js";
@@ -213,90 +214,131 @@ describe("Claude Code task events", () => {
 
 describe("Codex task events", () => {
   const harness = new CodexHarness();
-  const args = ["exec", "--skip-git-repo-check", "say hi"];
-  const item = (value: Record<string, unknown>) => ({ type: "item.completed", item: value });
-  const started = { type: "thread.started", thread_id: SESSION };
-  const stdout = jsonl(
-    started,
-    { type: "turn.started" },
-    item({ id: "item_1", type: "agent_message", text: "Let me look. You've hit your usage limit." }),
-    {
-      type: "item.started",
-      item: { id: "item_2", type: "command_execution", command: "echo hi", status: "in_progress" },
-    },
-    item({
-      id: "item_2",
-      type: "command_execution",
-      command: "echo hi",
-      aggregated_output: "hi\n",
-      exit_code: 0,
-      status: "completed",
-    }),
-    item({ id: "item_3", type: "agent_message", text: "All done.\n\nsecond line" }),
-    { type: "turn.completed", usage: { input_tokens: 2, cached_input_tokens: 0, output_tokens: 2 } },
-  );
+  const args = ["exec", "--skip-git-repo-check", "do the thing"];
+  const fixture = (name: string) =>
+    JSON.parse(
+      readFileSync(join(import.meta.dir, "fixtures", "usage-limits", "codex", `${name}.json`), "utf8"),
+    ) as { exitCode: number; stdout: string; stderr: string; sessionLog: string };
 
-  test("prints the last message on stdout and the transcript on stderr", async () => {
-    const run = await runFake({ harness, args, stdout, stderr: "a CLI warning\n" });
-    expect(run.argv).toEqual(["exec", "--json", "--skip-git-repo-check", "say hi"]);
-    expect(run.stdout).toBe("All done.\n\nsecond line\n");
-    expect(run.sink.stdout).toBe(run.stdout);
-    expect(run.sink.stderr).toBe(run.stderr);
-    const transcript = run.stderr.replace("a CLI warning\n", "").replace(/ in \d+ms:/, " in 0ms:");
-    expect(transcript.replace(/(workdir:|echo hi in) .*/g, "$1 <cwd>")).toBe(
-      [
-        "OpenAI Codex",
-        "--------",
-        "workdir: <cwd>",
-        `session id: ${SESSION}`,
-        "--------",
-        "user",
-        "say hi",
-        "codex",
-        "Let me look. You've hit your usage limit.",
-        "exec",
-        "echo hi in <cwd>",
-        " succeeded in 0ms:",
-        "hi",
-        "",
-        "codex",
-        "All done.",
-        "",
-        "second line",
-        "tokens used",
-        "4",
-        "",
-      ].join("\n"),
+  /** A captured session log, as if Codex had written it `offsetMs` from now. */
+  function logAt(log: string, offsetMs = 0): string {
+    const now = new Date(Date.now() + offsetMs).toISOString();
+    return log.replaceAll(/"timestamp":"[^"]+"/g, `"timestamp":"${now}"`);
+  }
+
+  /** Run a fake Codex that prints the given output, with `log` as its session log. */
+  async function runCodex(
+    fake: { stdout: string; stderr: string; exitCode: number; env?: Record<string, string> },
+    log: string | undefined,
+  ) {
+    const home = mkdtempSync(join(tmpdir(), "codex-home-"));
+    try {
+      if (log !== undefined) {
+        const dir = join(home, "sessions", "2026", "12", "17");
+        mkdirSync(dir, { recursive: true });
+        writeFileSync(join(dir, `rollout-2026-12-17T10-00-00-${SESSION}.jsonl`), log);
+      }
+      return await runFake({ ...fake, harness, args, env: { CODEX_HOME: home, ...fake.env } });
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  }
+
+  const succeeded = logAt(fixture("recovered-error-notice").sessionLog);
+
+  test("a turn with patches and an MCP call keeps the CLI's own output, byte for byte", async () => {
+    const stderr = readFileSync(
+      join(import.meta.dir, "fixtures", "task-events", "codex-patch-and-mcp.stderr.txt"),
+      "utf8",
     );
-    expect(run.events?.rawStderr).toBe("a CLI warning\n");
+    for (const expected of [
+      "OpenAI Codex v0.178.0",
+      "reasoning summaries: none",
+      "apply patch\npatch: completed",
+      "+changed line",
+      "mcp: demo/ping (completed)",
+      "tokens used\n9,180",
+    ]) {
+      expect(stderr).toContain(expected);
+    }
+    const stdout = "All done.\n\nsecond line\n";
+    const run = await runCodex({ stdout, stderr, exitCode: 0 }, succeeded);
+    expect(run.argv).toEqual(args);
+    expect(run.stdout).toBe(stdout);
+    expect(run.stderr).toBe(stderr);
+    expect(run.sink.stdout).toBe(stdout);
+    expect(run.sink.stderr).toBe(stderr);
+    expect(run.sink.outcome?.events?.events).toEqual([{ type: "turn-succeeded" }]);
+  });
+
+  test("a failed turn keeps its error lines and token footer, and is limited by its event", async () => {
+    const captured = fixture("usage-limit-after-work-session-log");
+    const run = await runCodex(captured, logAt(captured.sessionLog));
+    expect(run.argv).toEqual(args);
+    expect(run.code).toBe(1);
+    expect(run.stderr).toBe(captured.stderr);
+    expect(run.stderr).toEndWith("tokens used\n1,530\n");
+    expect(run.sink.stderr).toBe(captured.stderr);
+    expect(run.events?.events.at(-1)).toMatchObject({
+      type: "turn-failed",
+      code: "usage_limit_exceeded",
+    });
+    expect(harness.classifyLimit({ exitCode: 1, ...run }).source).toBe("event");
+    expect(run.quota).toEqual({
+      windows: {
+        five_hour: { utilization: 1, resetsAtMs: 1797530000000 },
+        seven_day: { utilization: 0.415, resetsAtMs: 1797900000000 },
+      },
+    });
   });
 
   test("keeps the session id readable for resume", async () => {
-    const run = await runFake({ harness, args, stdout });
+    const stderr = `OpenAI Codex\n--------\nsession id: ${SESSION}\n--------\n`;
+    const run = await runCodex({ stdout: "ok\n", stderr, exitCode: 0 }, succeeded);
     expect(harness.sessionResume.readSessionId?.(run)).toBe(SESSION);
   });
 
-  test("a failed turn prints no stdout and the CLI's error lines", async () => {
-    const message = "You’ve hit your usage limit. Try again at 10:51 PM.";
-    const run = await runFake({
-      harness,
-      args,
-      exitCode: 1,
-      stdout: jsonl(
-        started,
-        { type: "error", message },
-        { type: "turn.failed", error: { message } },
-      ),
-    });
-    expect(run.stdout).toBe("");
-    expect(run.stderr).toEndWith(`ERROR: ${message}\nERROR: ${message}\n`);
-    expect(harness.classifyLimit({ exitCode: 1, ...run }).source).toBe("event");
+  test("ignores the turns of earlier runs in a resumed session's log", async () => {
+    const earlier = logAt(fixture("usage-limit-session-log").sessionLog, -3_600_000);
+    const stderr = `session id: ${SESSION}\n`;
+    const resumed = await runCodex({ stdout: "ok\n", stderr, exitCode: 0 }, earlier + succeeded);
+    expect(resumed.events?.events).toEqual([{ type: "turn-succeeded" }]);
+    const silent = await runCodex({ stdout: "", stderr, exitCode: 1 }, earlier);
+    expect(silent.events).toBeUndefined();
   });
 
-  test("leaves a --json invocation alone", async () => {
-    const own = ["exec", "--json", "hi"];
-    const run = await runFake({ harness, args: own, stdout });
-    expect(run.argv).toEqual(own);
-    expect(run.stdout).toBe(stdout);
+  test("only trusts the session id the CLI prints first", async () => {
+    const other = "11111111-1111-4111-8111-111111111111";
+    const stderr = `session id: ${other}\nuser\nsession id: ${SESSION}\n`;
+    const run = await runCodex({ stdout: "", stderr, exitCode: 1 }, succeeded);
+    expect(run.events).toBeUndefined();
+  });
+
+  test.each([
+    ["no session log", undefined],
+    [
+      "a log that records no error for a failed turn",
+      logAt(
+        `${JSON.stringify({
+          timestamp: "",
+          type: "event_msg",
+          payload: { type: "task_complete", last_agent_message: null },
+        })}\n`.replace('"timestamp":""', '"timestamp":"-"'),
+      ),
+    ],
+  ])("%s leaves the run to the text path", async (_name, log) => {
+    const stderr = `session id: ${SESSION}\nERROR: You’ve hit your usage limit. Try again later.\n`;
+    const run = await runCodex({ stdout: "", stderr, exitCode: 1 }, log);
+    expect(run.events).toBeUndefined();
+    expect(harness.classifyLimit({ exitCode: 1, ...run }).source).toBe("text");
+  });
+
+  test(`${PLAIN_OUTPUT_ENV}=codex does not read the session log`, async () => {
+    const stderr = `session id: ${SESSION}\n`;
+    const run = await runCodex(
+      { stdout: "ok\n", stderr, exitCode: 0, env: { [PLAIN_OUTPUT_ENV]: "codex" } },
+      succeeded,
+    );
+    expect(run.events).toBeUndefined();
   });
 });

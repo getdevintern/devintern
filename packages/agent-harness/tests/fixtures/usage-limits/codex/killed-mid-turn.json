@@ -1,11 +1,11 @@
 {
-  "description": "Killed while the last item was command output holding a limit message.",
-  "provenance": "assumed",
-  "exitCode": 1,
-  "stdout": "{\"type\":\"thread.started\",\"thread_id\":\"00000000-0000-4000-8000-000000000000\"}\n{\"type\":\"item.completed\",\"item\":{\"id\":\"item_2\",\"type\":\"command_execution\",\"command\":\"echo\",\"aggregated_output\":\"You've hit your usage limit.\\n\",\"exit_code\":0,\"status\":\"completed\"}}\n",
-  "stderr": "",
+  "description": "Killed during a command, after an assistant message that is a limit message. The session log has no turn result. Codex 0.178.0 against a local mock API; sessionLog holds the turn and token records of its rollout file.",
+  "provenance": "captured",
+  "exitCode": 137,
+  "stdout": "",
+  "stderr": "Reading additional input from stdin. Close stdin to start the turn.\nOpenAI Codex v0.178.0\n--------\nworkdir: /repo\nmodel: gpt-5\nprovider: mock\napproval: never\nsandbox: danger-full-access\nreasoning effort: none\nreasoning summaries: none\nsession id: 00000000-0000-4000-8000-000000000000\n--------\nuser\ndo the thing\nwarning: Model metadata for `gpt-5` not found. Defaulting to fallback metadata; this can degrade performance and cause issues.\ncodex\nYou’ve hit your usage limit. Try again at 10:51 PM.\nexec\n/usr/bin/bash -lc 'sleep 60' in /repo\n",
+  "sessionLog": "{\"timestamp\":\"2026-12-17T14:27:22.437Z\",\"ordinal\":1,\"type\":\"event_msg\",\"payload\":{\"type\":\"task_started\",\"turn_attribution\":{\"turn_id\":\"00000000-0000-7000-8000-000000000000\",\"turn_trigger\":\"exec\",\"parent_turn_id\":null,\"initiating_agent_path\":null,\"root_turn_id\":\"00000000-0000-7000-8000-000000000000\"},\"turn_id\":\"00000000-0000-7000-8000-000000000000\",\"root_turn_id\":\"00000000-0000-7000-8000-000000000000\",\"started_at\":1797517642,\"model_context_window\":258400,\"collaboration_mode_kind\":\"default\"}}\n",
   "expect": {
     "limited": false
-  },
-  "events": true
+  }
 }

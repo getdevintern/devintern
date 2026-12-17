@@ -16,7 +16,7 @@ import { dirname, isAbsolute, join, resolve } from "path";
 import { StringDecoder } from "string_decoder";
 import type { AgentTaskEvents, TaskEventSupport } from "./limit-types.js";
 import { spawnReapable } from "./process-reaper.js";
-import { decodeChildOutput, taskEventSupport } from "./task-events/decode-child.js";
+import { followTaskEvents, taskEventSupport } from "./task-events/decode-child.js";
 import type { DecodedRun } from "./task-events/decode-child.js";
 import type { AgentHarness } from "./types.js";
 import {
@@ -46,9 +46,9 @@ export interface SpawnAgentOptions {
    */
   sink?: AgentOutputSink;
   /**
-   * Run the agent with this harness's typed event output when it has one (see
-   * `AgentHarness.taskEvents`). The child's `stdout` and `stderr`, and so the
-   * sink, still carry plain text; the events come back as
+   * Collect this harness's typed events when it has them (see
+   * `AgentHarness.taskEvents`), from its event output or its session log. The
+   * child's `stdout` and `stderr`, and so the sink, still carry plain text; the events come back as
    * {@link SpawnedAgent.run}. `AGENT_HARNESS_PLAIN_OUTPUT` turns this off.
    */
   taskEvents?: Pick<AgentHarness, "name" | "taskEvents">;
@@ -358,9 +358,10 @@ export async function spawnAgent(options: SpawnAgentOptions): Promise<SpawnedAge
     const child = spawnReapable(path, argv, opts);
     const run =
       events &&
-      decodeChildOutput(child, events.support, {
+      followTaskEvents(child, events.support, {
         args: options.args,
         cwd: typeof opts.cwd === "string" ? opts.cwd : process.cwd(),
+        env: opts.env ?? process.env,
         now: Date.now,
       });
     attachOutputSink(child, sink, run);
@@ -433,7 +434,7 @@ function eventRun(
 ): { support: TaskEventSupport; args: readonly string[] } | undefined {
   if (!options.taskEvents) return undefined;
   const support = taskEventSupport(options.taskEvents, options.spawnOptions?.env ?? process.env);
-  const args = support?.withEventArgs(options.args);
+  const args = support?.source === "stdout" ? support.withEventArgs(options.args) : options.args;
   return support && args ? { support, args } : undefined;
 }
 

@@ -11,7 +11,8 @@ import { join } from "path";
 import { Readable } from "stream";
 import { classifyHarnessLimit } from "../src/classify-limit.js";
 import { getHarness } from "../src/registry.js";
-import { decodeChildOutput } from "../src/task-events/decode-child.js";
+import { readCodexSessionLog } from "../src/task-events/codex.js";
+import { followTaskEvents } from "../src/task-events/decode-child.js";
 import type { AgentHarness, HarnessLimitExit, UsageLimitResult } from "../src/index.js";
 
 const ROOT = join(import.meta.dir, "fixtures", "usage-limits");
@@ -35,6 +36,13 @@ const SUPPORTED_HARNESSES = [
   "reasonix",
 ];
 
+/**
+ * Harnesses with no captured or reported limit: their limit fixtures are
+ * constructed, so detection of their real limits is unverified. Remove a name
+ * when you add such a fixture (and from the readme's list).
+ */
+const UNVERIFIED_HARNESSES = ["cline", "cursor", "deepseek", "kimi", "reasonix"];
+
 interface RunFixture {
   description: string;
   provenance: "captured" | "reported" | "assumed";
@@ -42,6 +50,7 @@ interface RunFixture {
   stdout: string;
   stderr: string;
   events?: boolean;
+  sessionLog?: string;
   expect: UsageLimitResult;
 }
 
@@ -63,6 +72,16 @@ function load<T>(path: string): T {
 /** A run's output as the classifier sees it, decoded from events when it has them. */
 function exitOf(harness: AgentHarness, fixture: RunFixture): HarnessLimitExit {
   const { exitCode, stdout, stderr } = fixture;
+  if (fixture.sessionLog !== undefined) {
+    const log = readCodexSessionLog(fixture.sessionLog, 0);
+    if (!log) throw new Error("fixture's session log says nothing about the run");
+    return {
+      exitCode,
+      stdout,
+      stderr,
+      events: { events: log.events, rawStdout: "", rawStderr: "" },
+    };
+  }
   if (!fixture.events) return { exitCode, stdout, stderr };
   const support = harness.taskEvents;
   if (!support) throw new Error(`${harness.name} has no task events`);
@@ -70,9 +89,10 @@ function exitOf(harness: AgentHarness, fixture: RunFixture): HarnessLimitExit {
   const rawOut = new Readable({ read() {} });
   const rawErr = new Readable({ read() {} });
   const child = Object.assign(emitter, { stdout: rawOut, stderr: rawErr });
-  const run = decodeChildOutput(child as unknown as ChildProcess, support, {
+  const run = followTaskEvents(child as unknown as ChildProcess, support, {
     args: [],
     cwd: "/repo",
+    env: {},
     now: () => 0,
   });
   let text = "";
@@ -128,6 +148,16 @@ describe("usage-limit corpus", () => {
         hasLimit: true,
       });
     }
+  });
+
+  test("only the harnesses listed as unverified lack a captured or reported limit", () => {
+    const unverified = SUPPORTED_HARNESSES.filter((name) => {
+      const dir = join(ROOT, name);
+      return !jsonFiles(dir)
+        .map((file) => load<RunFixture>(join(dir, file)))
+        .some((f) => f.expect.limited && f.provenance !== "assumed");
+    });
+    expect(unverified).toEqual(UNVERIFIED_HARNESSES);
   });
 
   describe("past false detections", () => {

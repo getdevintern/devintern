@@ -216,13 +216,17 @@ A usage limit must NOT be retried until the reset window passes, and a false
 positive parks a healthy run for hours. Runners decide once, after the agent
 exits, through [`classifyHarnessLimit`](src/classify-limit.ts):
 
-- **Claude Code and Codex** run tasks with their event output
-  ([`taskEvents`](src/limit-types.ts), decoded back into plain text in
-  [`spawnAgent`](src/spawn-agent.ts)) and are classified from typed events and
-  error results only, never from assistant text or tool output.
+- **Claude Code and Codex** are classified from typed events and error results
+  only, never from assistant text or tool output
+  ([`taskEvents`](src/limit-types.ts), collected in
+  [`spawnAgent`](src/spawn-agent.ts)). Claude Code runs with stream-json output,
+  decoded back into plain text. Codex keeps its plain output, and its events are
+  read from the session log it writes under `$CODEX_HOME/sessions`, because
+  `--json` leaves out much of what Codex prints.
   `AGENT_HARNESS_PLAIN_OUTPUT=claude-code,codex` (or `all`) turns this off.
 - **opencode** is classified from its JSON error events or its error log lines.
 - **Grok and agy** match only their own messages in the final output lines.
+- **pi and Muse** add their own quota error line to the shared detector.
 - **A harness without `classifyLimit`** uses the shared text detector in
   [`src/detect-usage-limit.ts`](src/detect-usage-limit.ts).
 

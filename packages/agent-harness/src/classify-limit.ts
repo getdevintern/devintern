@@ -52,7 +52,8 @@ function classifyFailedTurn(failed: FailedTurn, rateLimit: RateLimit | undefined
   // A per-minute 429 is rejected too, but names no subscription window.
   const windowRejected =
     rateLimit?.status === "rejected" && rateLimit.window !== undefined && failed.apiStatus === 429;
-  if (!message.limited && failed.code !== "usage_limit_reached" && !windowRejected) {
+  const limitCode = failed.code === "usage_limit_reached" || failed.code === "usage_limit_exceeded";
+  if (!message.limited && !limitCode && !windowRejected) {
     return NOT_LIMITED;
   }
   const reported = rateLimit?.status === "rejected" ? rateLimit : undefined;
@@ -99,73 +100,143 @@ export function classifyEventHarnessLimit(exit: HarnessLimitExit): UsageLimitRes
     : classifyUsageLimitAtExit(exit);
 }
 
-/**
- * Classifier for a CLI with a known set of limit messages: the shared exit
- * rules, but only a message in `messages` counts. Source stays `text`.
- *
- * @param messages - Patterns matched against single output lines, without ANSI codes
- */
-export function classifyOwnMessages(messages: readonly RegExp[]) {
-  const ownLines = (captured: string): string => {
-    const lines = outputLines(finalLines(captured));
-    const own = (index: number): boolean =>
-      messages.some((pattern) => pattern.test((lines[index]?.normalized ?? "").trim()));
-    return lines
-      .filter((line, i) => own(i) || (own(i - 1) && /^resets?\b/i.test(line.normalized.trim())))
-      .map((line) => line.raw)
-      .join("\n");
-  };
-  return (exit: HarnessLimitExit): UsageLimitResult => {
-    if (!classifyUsageLimitAtExit(exit).limited) return NOT_LIMITED;
-    return detectUsageLimit(ownLines(exit.stdout), ownLines(exit.stderr));
-  };
-}
-
-function parseOpencodeErrorEvent(line: string): { kind: string; message: string } | undefined {
+/** The message in the `error` field of a CLI's JSON error envelope. Other fields hold agent text. */
+function envelopeError(text: string): string | undefined {
+  if (!text.startsWith("{")) return undefined;
   try {
-    const value: unknown = JSON.parse(line);
-    if (typeof value !== "object" || value === null || !("type" in value)) return undefined;
-    if (!("error" in value) || typeof value.error !== "object" || value.error === null) {
-      return value.type === "error" ? undefined : { kind: "", message: "" };
-    }
+    const value: unknown = JSON.parse(text);
+    if (typeof value !== "object" || value === null || !("error" in value)) return undefined;
     const error = value.error;
-    return {
-      kind: "type" in error && typeof error.type === "string" ? error.type : "",
-      message: "message" in error && typeof error.message === "string" ? error.message : "",
-    };
+    if (typeof error === "string") return error;
+    if (typeof error !== "object" || error === null || !("message" in error)) return undefined;
+    return typeof error.message === "string" ? error.message : undefined;
   } catch {
     return undefined;
   }
 }
 
 /**
- * The error events of an `opencode run --format json` stdout, or undefined
- * when stdout is not such a stream. A plain run's stdout is assistant text, so
- * one JSON-looking line in it proves nothing: every line must be an event.
+ * Classifier for a CLI with a known set of limit messages: the shared exit
+ * rules, but only a message in `messages` counts. Source stays `text`.
+ *
+ * @param messages - Patterns matched against single output lines, without ANSI
+ *   codes or a leading `Error:`. A JSON error envelope is matched by its error.
  */
-function opencodeJsonErrors(stdout: string) {
-  const lines = stdout.split(/\r?\n/).filter((line) => line.trim());
-  if (lines.length === 0) return undefined;
-  const errors: { kind: string; message: string }[] = [];
-  for (const line of lines) {
-    if (!/"sessionID"\s*:/.test(line)) return undefined;
-    const event = parseOpencodeErrorEvent(line.trim());
-    if (!event) return undefined;
-    if (event.message) errors.push(event);
-  }
-  return errors;
+export function classifyOwnMessages(messages: readonly RegExp[]) {
+  const isOwn = (text: string): boolean =>
+    messages.some((pattern) => pattern.test(text.trim().replace(/^error:\s*/i, "")));
+  const ownLines = (captured: string): string => {
+    const enveloped = envelopeError(withoutSandboxReport(captured).trim());
+    if (enveloped !== undefined) return isOwn(enveloped) ? `ERROR: ${enveloped}` : "";
+    const lines = outputLines(finalLines(captured));
+    const own = (index: number): string | undefined => {
+      const line = lines[index];
+      if (!line) return undefined;
+      const error = envelopeError(line.normalized.trim());
+      if (error !== undefined) return isOwn(error) ? `ERROR: ${error}` : undefined;
+      return isOwn(line.normalized) ? line.raw : undefined;
+    };
+    return lines
+      .map((line, i) => {
+        const resetHint = own(i - 1) !== undefined && /^resets?\b/i.test(line.normalized.trim());
+        return own(i) ?? (resetHint ? line.raw : undefined);
+      })
+      .filter((line) => line !== undefined)
+      .join("\n");
+  };
+  return (exit: HarnessLimitExit): UsageLimitResult => {
+    const ownStdout = ownLines(exit.stdout);
+    const ownStderr = ownLines(exit.stderr);
+    // A one-object envelope reads as a finished JSON answer, so the exit rules
+    // are applied to the error it carries.
+    const stdout = envelopeError(exit.stdout.trim()) === undefined ? exit.stdout : ownStdout;
+    if (!classifyUsageLimitAtExit({ ...exit, stdout }).limited) return NOT_LIMITED;
+    return detectUsageLimit(ownStdout, ownStderr);
+  };
 }
 
 /**
- * Classifier of opencode: its JSON error events, or the error log lines and
- * `Error:` message it writes to stderr. Plain stdout is assistant text and is
- * not read.
+ * Classifier for a CLI whose own quota error the shared detector does not
+ * recognize: the shared exit rules, plus `messages` among the final stderr
+ * lines of a failed run. Source stays `text`.
+ *
+ * @param messages - Patterns matched against single output lines, without ANSI codes
+ */
+export function classifyWithOwnMessages(messages: readonly RegExp[]) {
+  return (exit: HarnessLimitExit): UsageLimitResult => {
+    const shared = classifyUsageLimitAtExit(exit);
+    if (shared.limited || exit.exitCode === 0) return shared;
+    const line = outputLines(finalLines(exit.stderr))
+      .map((entry) => entry.normalized.trim())
+      .find((text) => messages.some((pattern) => pattern.test(text)));
+    return line ? { limited: true, source: "text", matchedLine: line } : shared;
+  };
+}
+
+type OpencodeEvent =
+  | { kind: "error"; type: string; message: string }
+  /** Output of a model step that worked: text, or a step that finished. */
+  | { kind: "progress" }
+  | { kind: "other" };
+
+function opencodeFinishReason(event: object): string | undefined {
+  if (!("part" in event) || typeof event.part !== "object" || event.part === null) return undefined;
+  const part = event.part;
+  return "reason" in part && typeof part.reason === "string" ? part.reason : undefined;
+}
+
+function parseOpencodeEvent(line: string): OpencodeEvent | undefined {
+  try {
+    const value: unknown = JSON.parse(line);
+    if (typeof value !== "object" || value === null || !("type" in value)) return undefined;
+    if ("error" in value && typeof value.error === "object" && value.error !== null) {
+      const error = value.error;
+      const message = "message" in error && typeof error.message === "string" ? error.message : "";
+      if (!message) return { kind: "other" };
+      const type = "type" in error && typeof error.type === "string" ? error.type : "";
+      return { kind: "error", type, message };
+    }
+    if (value.type === "error") return undefined;
+    if (value.type === "text") return { kind: "progress" };
+    if (value.type === "step_finish" && opencodeFinishReason(value) !== "error") {
+      return { kind: "progress" };
+    }
+    return { kind: "other" };
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The error that ended an `opencode run --format json` stdout: its last error
+ * event, unless text or a finished step followed it (the run recovered).
+ * Undefined too when stdout is not such a stream. A plain run's stdout is
+ * assistant text, so one JSON-looking line in it proves nothing: every line
+ * must be an event.
+ */
+function opencodeFinalError(stdout: string) {
+  let last: Extract<OpencodeEvent, { kind: "error" }> | undefined;
+  for (const line of stdout.split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    if (!/"sessionID"\s*:/.test(line)) return undefined;
+    const event = parseOpencodeEvent(line.trim());
+    if (!event) return undefined;
+    if (event.kind === "error") last = event;
+    else if (event.kind === "progress") last = undefined;
+  }
+  return last;
+}
+
+/**
+ * Classifier of opencode: the JSON error event that ended the run, or the error
+ * log lines and `Error:` message it writes to stderr. Plain stdout is assistant
+ * text and is not read.
  */
 export function classifyOpencodeLimit(exit: HarnessLimitExit): UsageLimitResult {
-  const error = opencodeJsonErrors(exit.stdout)?.at(-1);
+  const error = opencodeFinalError(exit.stdout);
   if (error) {
     const message = detectUsageLimit("", `ERROR: ${error.message}`);
-    if (message.limited || error.kind === "provider.quota") {
+    if (message.limited || error.type === "provider.quota") {
       return { ...message, limited: true, source: "event", matchedLine: error.message };
     }
   }

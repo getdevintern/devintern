@@ -9,7 +9,8 @@ the output that was missed, or the output that was wrongly taken for a limit.
 
 - `<harness>/<case>.json`: a finished run of that harness and the expected result.
   With `"events": true`, `stdout` is the CLI's JSONL event output and is decoded first,
-  as in a task run.
+  as in a task run. A Codex fixture has `sessionLog` instead: the turn and token
+  records of the run's rollout file.
 - `false-detections/<case>.json`: text an agent printed that was once, or could be,
   taken for a limit. It must not be a limit for any harness, on stdout or stderr.
 
@@ -20,6 +21,21 @@ the output that was missed, or the output that was wrongly taken for a limit.
 | `captured` | Output of the real CLI, run against a local mock API                |
 | `reported` | Message from a real run or incident, recorded when support was added |
 | `assumed`  | Constructed. Replace it with a captured one when you have it        |
+
+## Unverified harnesses
+
+No limit of these CLIs has been captured or reported. Their limit fixtures are
+constructed, so they show only that the assumed message is detected, not that a real
+limit is:
+
+- Cline (not installed where the corpus was built; no logs)
+- Cursor (proprietary backend, not tried against a mock; no logs)
+- DeepSeek (CLI not runnable where the corpus was built; no logs)
+- Kimi (CLI not runnable where the corpus was built; no logs)
+- Reasonix (not installed where the corpus was built; no logs)
+
+The pi and Muse fixtures are captures of a provider quota error (`insufficient_quota`);
+their subscription-plan messages, if different, are unverified too.
 
 Redact before committing: no account names, emails, tokens, paths, session ids or
 private code. Never exhaust an account to capture a limit; point the CLI at a local

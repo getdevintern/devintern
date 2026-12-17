@@ -79,10 +79,12 @@ export interface TaskEventOutput {
   stderr(text: string): void;
 }
 
-/** What a decoder knows about the run it reads. */
+/** What a decoder or observer knows about the run it reads. */
 export interface TaskEventContext {
   args: readonly string[];
   cwd: string;
+  /** Environment the CLI runs with. */
+  env: Readonly<Record<string, string | undefined>>;
   now(): number;
 }
 
@@ -101,8 +103,32 @@ export interface TaskEventDecoder {
   quota(): AgentQuotaSnapshot | undefined;
 }
 
-/** How a harness runs tasks with typed event output. */
-export interface TaskEventSupport {
+/** What a CLI's own session log says about one finished run. */
+export interface SessionLogResult {
+  events: readonly AgentLimitEvent[];
+  quota?: AgentQuotaSnapshot;
+}
+
+/** Follows a run whose typed events are in a file the CLI writes. */
+export interface SessionLogObserver {
+  /** A stderr chunk of the running process, unmodified. */
+  stderr(text: string): void;
+  /** Called after the process closed; undefined when the log says nothing usable. */
+  read(): SessionLogResult | undefined;
+}
+
+/** How a harness gets typed events for a task run. */
+export type TaskEventSupport = StdoutTaskEventSupport | SessionLogTaskEventSupport;
+
+/** Events are read from the session log; the CLI's argv and output are untouched. */
+export interface SessionLogTaskEventSupport {
+  source: "session-log";
+  createObserver(context: TaskEventContext): SessionLogObserver;
+}
+
+/** Events replace the CLI's stdout and are decoded back into plain text. */
+export interface StdoutTaskEventSupport {
+  source: "stdout";
   /**
    * The argv that makes the CLI emit events, or undefined when this invocation
    * should stay as it is (it already picks an output format).

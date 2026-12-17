@@ -127,6 +127,7 @@ class ClaudeTaskEventDecoder implements TaskEventDecoder {
 }
 
 export const claudeTaskEvents: TaskEventSupport = {
+  source: "stdout",
   withEventArgs(args) {
     if (args.includes("--output-format")) return undefined;
     return ["--output-format", "stream-json", "--verbose", ...args];

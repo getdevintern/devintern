@@ -14,6 +14,7 @@
  * @see https://pi.dev/docs/latest/quickstart
  */
 
+import { classifyWithOwnMessages } from "../classify-limit.js";
 import { assertModeSupported } from "../modes.js";
 import type { AgentEffort, AgentHarness, AgentRunOptions } from "../types.js";
 
@@ -53,10 +54,14 @@ export function composePiModelWithEffort(
   return `${model}:${effort}`;
 }
 
+/** Pi prints a failed request as its status and the provider's error object. */
+const PI_QUOTA_MESSAGES = [/^429:\s*\{.*"(?:type|code)":\s*"insufficient_quota".*\}$/] as const;
+
 export class PiHarness implements AgentHarness {
   readonly name = "pi";
   readonly displayName = "Pi";
   readonly defaultPath = "pi";
+  readonly classifyLimit = classifyWithOwnMessages(PI_QUOTA_MESSAGES);
   readonly promptFlag = "-p";
   /** No native plan/read-only enforcement documented for headless `pi`. */
   readonly supportedModes = [] as const;
