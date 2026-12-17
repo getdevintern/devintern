@@ -184,6 +184,9 @@ export class FakeRelay {
   readonly connectRequests: Array<FakeRelayAuthedRequest & { action: string | null }> = [];
   readonly sourceRegistrations: FakeRelaySourceRegistration[] = [];
   readonly ingestRequests: FakeRelayIngestRequest[] = [];
+  /** Signing secrets by ingest URL, kept out of {@link sourceRegistrations}. */
+  private readonly sourceSecrets = new Map<string, string>();
+  private sourceRejection: { status: number; error: string } | null = null;
   /** Set false to answer Asana's handshake without echoing `X-Hook-Secret`. */
   echoHookSecret = true;
   readonly url: string;
@@ -393,6 +396,16 @@ export class FakeRelay {
     this.statusFailure = { status, error };
   }
 
+  /** Refuse every later `register-source` with this status and error. */
+  rejectSourceRegistrations(status: number, error: string): void {
+    this.sourceRejection = { status, error };
+  }
+
+  /** The signing secret the source behind `ingestUrl` was registered with, if any. */
+  sourceSecret(ingestUrl: string): string | undefined {
+    return this.sourceSecrets.get(ingestUrl);
+  }
+
   /** Stop the server, releasing held polls first. */
   async cleanup(): Promise<void> {
     this.stop();
@@ -482,12 +495,16 @@ export class FakeRelay {
   }
 
   private registerSource(body: Record<string, unknown>): { status?: number; body: unknown } {
+    if (this.sourceRejection) {
+      return { status: this.sourceRejection.status, body: { error: this.sourceRejection.error } };
+    }
     const text = (value: unknown) => (typeof value === "string" ? value : null);
     const source = text(body.source);
     const team = text(body.team);
     const workerId = text(body.workerId);
     const ingestUrl = `${this.url}/ingest/${source}/${crypto.randomUUID()}`;
     this.sourceRegistrations.push({ source, team, workerId, ingestUrl });
+    if (typeof body.secret === "string") this.sourceSecrets.set(ingestUrl, body.secret);
     return {
       body: {
         customerId: "e2e-customer",

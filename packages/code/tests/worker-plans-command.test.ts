@@ -392,7 +392,7 @@ describe("devintern worker plans actions", () => {
     for (const name of ["propose", "enqueue", "pause", "resume", "cancel", "wait"]) {
       expect(help).toContain(`plans ${name} `);
     }
-    for (const name of ["questions", "answer", "instruct"]) {
+    for (const name of ["questions", "answer", "dismiss", "instruct"]) {
       expect(help).toContain(`plans ${name} <planId>`);
     }
     const wait = await run("wait", ["--help"]);

@@ -1,3 +1,4 @@
+import { z } from "zod";
 import { upsertArtifactComment } from "./artifact-comment";
 import { Utils } from "../../utils";
 import { classifyGitHubAuthError } from "./github-errors";
@@ -9,6 +10,37 @@ import type { ChangeRequestIdentity } from "../provider";
 import { parseStackPr } from "../../dependencies/stack-pr-snapshot";
 import type { GitHubPrPayload } from "../../dependencies/stack-pr-snapshot";
 import type { StackPrSnapshot } from "../../dependencies/stack-maintainer";
+
+/** Error body GitHub returns for a rejected request; only `message` is read. */
+const githubErrorSchema = z.object({ message: z.string().optional() });
+
+/** The fields of a created pull request that the run records. */
+const createdPullSchema = z.object({
+  number: z.number().optional(),
+  html_url: z.string().optional(),
+});
+
+/** Open pull requests listed for a head branch; only their URLs are read. */
+const pullUrlsSchema = z.array(z.object({ html_url: z.string().optional() }));
+
+/** A pull request GitHub reports as created, reduced to what the run uses. */
+interface CreatedPull {
+  number?: number;
+  htmlUrl?: string;
+}
+
+/** The `message` of a GitHub error body, or `undefined` when it has none. */
+function parseGitHubErrorMessage(body: unknown): string | undefined {
+  const parsed = githubErrorSchema.safeParse(body);
+  return parsed.success ? parsed.data.message : undefined;
+}
+
+/** Parse the create-pull-request response; unknown shapes yield no fields. */
+function parseCreatedPull(body: unknown): CreatedPull {
+  const parsed = createdPullSchema.safeParse(body);
+  if (!parsed.success) return {};
+  return { number: parsed.data.number, htmlUrl: parsed.data.html_url };
+}
 
 export class GitHubPRClient extends PRClient {
   /**
@@ -66,9 +98,9 @@ export class GitHubPRClient extends PRClient {
 
       if (!response.ok) {
         if (response.status === 401) await this.onUnauthorized?.();
-        const errorData = (await response
-          .json()
-          .catch(() => ({ message: "Unknown error" }))) as any;
+        const errorMessage = parseGitHubErrorMessage(
+          await response.json().catch(() => ({ message: "Unknown error" })),
+        );
 
         // Idempotency: if the create request reached GitHub but the response
         // was lost and retried, GitHub rejects the duplicate with 422. Treat a
@@ -105,7 +137,7 @@ export class GitHubPRClient extends PRClient {
         const permanent = [400, 404, 422].includes(response.status);
         // A 403 credential denial ("Resource not accessible by ...") fails the
         // same way every time: say what to grant instead of leaving it retryable.
-        const message = errorData.message || response.statusText;
+        const message = errorMessage || response.statusText;
         if (
           response.status === 403 &&
           classifyGitHubAuthError(`GitHub API error (403): ${message}`) === "missing-permission"
@@ -121,25 +153,25 @@ export class GitHubPRClient extends PRClient {
         return {
           success: false,
           ...(permanent ? { permanent: true } : {}),
-          message: `GitHub PR creation failed: ${errorData.message || response.statusText}`,
+          message: `GitHub PR creation failed: ${message}`,
         };
       }
 
-      const data = (await response.json()) as any;
-      await this.applyLabels(owner, repo, data.number, prInfo.labels);
+      const created = parseCreatedPull(await response.json());
+      await this.applyLabels(owner, repo, created.number, prInfo.labels);
       return {
         success: true,
-        ...(await this.publishArtifacts(prInfo, data.number)),
-        url: data.html_url,
-        message: `Pull request created successfully: ${data.html_url}`,
-        ...(data.number
+        ...(await this.publishArtifacts(prInfo, created.number)),
+        url: created.htmlUrl,
+        message: `Pull request created successfully: ${created.htmlUrl}`,
+        ...(created.number && created.htmlUrl
           ? {
               changeRequest: {
                 provider: "github" as const,
                 instanceUrl: "https://github.com",
                 projectPath: prInfo.repository,
-                number: data.number as number,
-                webUrl: data.html_url as string,
+                number: created.number,
+                webUrl: created.htmlUrl,
               },
             }
           : {}),
@@ -344,8 +376,9 @@ export class GitHubPRClient extends PRClient {
         },
       });
       if (!response.ok) return null;
-      const pulls = (await response.json()) as Array<{ html_url?: string }>;
-      const match = pulls.find((pr) => pr.html_url);
+      const pulls = pullUrlsSchema.safeParse(await response.json());
+      if (!pulls.success) return null;
+      const match = pulls.data.find((pr) => pr.html_url);
       return match?.html_url ?? null;
     } catch {
       return null;

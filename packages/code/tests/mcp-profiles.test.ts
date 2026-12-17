@@ -15,6 +15,7 @@ const DELEGATE = [
   "cancel_plan",
   "cancel_task",
   "delegate_task",
+  "dismiss_plan_question",
   "enqueue_plan",
   "get_overview",
   "get_plan",

@@ -24,6 +24,8 @@ import type { RestackResult, StackGit } from "./stack-maintainer";
 /** A checkout to restack in, fetched from `origin`, plus its cleanup. */
 export interface RestackCheckout {
   cwd: string;
+  /** Extra environment for git in this checkout. */
+  env?: NodeJS.ProcessEnv;
   release(): Promise<void>;
 }
 
@@ -203,7 +205,13 @@ export function createGitStack(options: GitStackOptions): StackGit {
       const git: Git = (args, env) =>
         Utils.executeGitCommand(args, {
           cwd: checkout.cwd,
-          env: { GIT_EDITOR: "true", GIT_SEQUENCE_EDITOR: "true", ...options.env, ...env },
+          env: {
+            GIT_EDITOR: "true",
+            GIT_SEQUENCE_EDITOR: "true",
+            ...checkout.env,
+            ...options.env,
+            ...env,
+          },
         });
       try {
         return await restackIn(git, input);

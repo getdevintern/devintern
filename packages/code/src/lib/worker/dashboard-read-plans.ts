@@ -74,6 +74,8 @@ function openQuestionLines(plan: PlanView): string[] {
   lines.push(
     "  Answer in the dashboard (Orchestrator), with the answer_plan_question MCP tool, or with:",
     `    devintern worker plans answer ${plan.id} <questionId> --answer <text>`,
+    "  Or close one that no longer matters:",
+    `    devintern worker plans dismiss ${plan.id} <questionId>`,
   );
   return lines;
 }

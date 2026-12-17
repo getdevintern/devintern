@@ -304,7 +304,15 @@ export interface PromptRun {
   /** How many times the query step has sent the wizard back to the tracker step. */
   trackerRevisits?: number;
   /** Set by the tracker step when "Try it on this repo first" was chosen (a Markdown tracker). */
-  trial?: { tasksDir: string; tasks?: TryTask[] };
+  trial?: {
+    tasksDir: string;
+    tasks?: TryTask[];
+    /**
+     * Set when the first run left the checkout on another branch and it could
+     * not be switched back: that branch is not a `default_branch` candidate.
+     */
+    leftOn?: { runBranch: string; preRunBranch?: string };
+  };
   /** Set by a step that finished setup on purpose: the remaining steps are skipped. */
   finished?: boolean;
   /** Set by the tracker step. */

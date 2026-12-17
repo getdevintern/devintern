@@ -32,6 +32,8 @@ import type {
 
 import {
   DEFAULT_CONFIG,
+  MAX_WEBHOOK_BODY_BYTES,
+  PayloadTooLargeError,
   debugLog,
   handleHealthCheck,
   jsonResponse,
@@ -337,6 +339,96 @@ async function handleIssueComment(
   });
 }
 
+/** Answer 413, then drop the connection instead of draining the rest of the upload. */
+function rejectOversizedBody(req: IncomingMessage, res: ServerResponse): void {
+  res.once("finish", () => req.destroy());
+  res.writeHead(413, { "Content-Type": "application/json", Connection: "close" });
+  res.end(JSON.stringify({ error: "Payload too large" }));
+}
+
+/**
+ * Build the HTTP request listener for the webhook server's routes.
+ *
+ * @param config - Resolved server configuration
+ * @param maxBodyBytes - Largest accepted webhook request body, in bytes
+ */
+export function createWebhookRequestListener(
+  config: WebhookServerConfig,
+  maxBodyBytes: number = MAX_WEBHOOK_BODY_BYTES,
+): (req: IncomingMessage, res: ServerResponse) => Promise<void> {
+  return async (req, res) => {
+    try {
+      const url = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
+      const path = url.pathname;
+      const method = req.method || "GET";
+
+      // Health check endpoint
+      if (path === "/health" && method === "GET") {
+        const response = handleHealthCheck();
+        sendResponse(res, response);
+        return;
+      }
+
+      // Webhook endpoint
+      if (path === "/webhooks/github" && method === "POST") {
+        // Convert Node request to Web Request
+        const body = await readBody(req, maxBodyBytes);
+        const headers = new Headers();
+        for (const [key, value] of Object.entries(req.headers)) {
+          if (value) {
+            headers.set(key, Array.isArray(value) ? value[0] : value);
+          }
+        }
+        const request = new Request(url.toString(), {
+          method: "POST",
+          headers,
+          body,
+        });
+        const response = await handleWebhook(request, config);
+        sendResponse(res, response);
+        return;
+      }
+
+      if (path === "/webhooks/gitlab" && method === "POST") {
+        const body = await readBody(req, maxBodyBytes);
+        const headers = new Headers();
+        for (const [key, value] of Object.entries(req.headers)) {
+          if (value) headers.set(key, Array.isArray(value) ? value[0] : value);
+        }
+        const request = new Request(url.toString(), { method: "POST", headers, body });
+        const response = await handleGitLabWebhook(request, config);
+        sendResponse(res, response);
+        return;
+      }
+
+      // Root endpoint (info)
+      if (path === "/" && method === "GET") {
+        const response = jsonResponse({
+          service: "@devintern/code Webhook Server",
+          endpoints: {
+            githubWebhook: "POST /webhooks/github",
+            gitlabWebhook: "POST /webhooks/gitlab",
+            health: "GET /health",
+          },
+        });
+        sendResponse(res, response);
+        return;
+      }
+
+      // 404 for unknown routes
+      sendResponse(res, jsonResponse({ error: "Not found" }, 404));
+    } catch (error) {
+      if (error instanceof PayloadTooLargeError) {
+        console.log(`⚠️  Rejected webhook request body over ${error.limitBytes} bytes`);
+        rejectOversizedBody(req, res);
+        return;
+      }
+      console.error("Server error:", error);
+      sendResponse(res, jsonResponse({ error: "Internal server error" }, 500));
+    }
+  };
+}
+
 /** `[workspace.execution]` memory settings, or the defaults without a readable workspace.toml. */
 function webhookExecutionMemory(): Pick<
   WorkspaceExecutionSettings,
@@ -528,72 +620,7 @@ export async function startWebhookServer(
 
   console.log("");
 
-  const server = createServer(async (req: IncomingMessage, res: ServerResponse) => {
-    try {
-      const url = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
-      const path = url.pathname;
-      const method = req.method || "GET";
-
-      // Health check endpoint
-      if (path === "/health" && method === "GET") {
-        const response = handleHealthCheck();
-        sendResponse(res, response);
-        return;
-      }
-
-      // Webhook endpoint
-      if (path === "/webhooks/github" && method === "POST") {
-        // Convert Node request to Web Request
-        const body = await readBody(req);
-        const headers = new Headers();
-        for (const [key, value] of Object.entries(req.headers)) {
-          if (value) {
-            headers.set(key, Array.isArray(value) ? value[0] : value);
-          }
-        }
-        const request = new Request(url.toString(), {
-          method: "POST",
-          headers,
-          body,
-        });
-        const response = await handleWebhook(request, finalConfig);
-        sendResponse(res, response);
-        return;
-      }
-
-      if (path === "/webhooks/gitlab" && method === "POST") {
-        const body = await readBody(req);
-        const headers = new Headers();
-        for (const [key, value] of Object.entries(req.headers)) {
-          if (value) headers.set(key, Array.isArray(value) ? value[0] : value);
-        }
-        const request = new Request(url.toString(), { method: "POST", headers, body });
-        const response = await handleGitLabWebhook(request, finalConfig);
-        sendResponse(res, response);
-        return;
-      }
-
-      // Root endpoint (info)
-      if (path === "/" && method === "GET") {
-        const response = jsonResponse({
-          service: "@devintern/code Webhook Server",
-          endpoints: {
-            githubWebhook: "POST /webhooks/github",
-            gitlabWebhook: "POST /webhooks/gitlab",
-            health: "GET /health",
-          },
-        });
-        sendResponse(res, response);
-        return;
-      }
-
-      // 404 for unknown routes
-      sendResponse(res, jsonResponse({ error: "Not found" }, 404));
-    } catch (error) {
-      console.error("Server error:", error);
-      sendResponse(res, jsonResponse({ error: "Internal server error" }, 500));
-    }
-  });
+  const server = createServer(createWebhookRequestListener(finalConfig));
 
   server.listen(finalConfig.port, finalConfig.host);
 

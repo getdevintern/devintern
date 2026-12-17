@@ -105,6 +105,7 @@ cliTest(
         "wait_for_plan",
         "list_plan_questions",
         "answer_plan_question",
+        "dismiss_plan_question",
         "instruct_plan_supervisor",
         "get_queue",
         "list_runs",

@@ -16,6 +16,8 @@ import { createPromptAttempts } from "@devintern/task-trackers";
 
 import { trackFunnelStep } from "../observability/analytics";
 import { isAutomatedEnvironment } from "../config/env-detector";
+import { Utils } from "../utils";
+import { detectCheckoutBranches } from "../workspace/checkout-branches";
 import { parseEnvFile } from "../workspace/env";
 import { resolveWorkspaceDir, workspaceEnvPath } from "../workspace/paths";
 import { SAMPLE_MARKDOWN_STEM } from "./worker-init-first-task";
@@ -63,6 +65,31 @@ function applyWorkspaceEnv(): void {
 }
 
 /**
+ * The run leaves the checkout on the branch it created, which the workspace
+ * step would otherwise offer as `default_branch`. Switch back to the branch the
+ * checkout was on before when that is safe; otherwise record the run's branch
+ * on the trial so the base-branch question skips it.
+ */
+async function leaveRunBranch(run: PromptRun, preRunBranch: string | undefined): Promise<void> {
+  const { branch, defaultBranch } = await detectCheckoutBranches(run.cwd);
+  if (!branch || branch === preRunBranch || !run.trial) return;
+  if (preRunBranch) {
+    const status = await Utils.executeGitCommand(["status", "--porcelain"], { cwd: run.cwd });
+    const clean = status.success && status.output.trim() === "";
+    if (
+      clean &&
+      (await Utils.executeGitCommand(["checkout", preRunBranch, "--"], { cwd: run.cwd })).success
+    ) {
+      // A run that stopped before creating its branch can leave the default branch checked out.
+      const runBranch = branch === defaultBranch ? "" : `; the run's branch is ${branch}`;
+      run.log(`   Back on ${preRunBranch}${runBranch}`);
+      return;
+    }
+  }
+  run.trial.leftOn = { runBranch: branch, ...(preRunBranch ? { preRunBranch } : {}) };
+}
+
+/**
  * Propose, run one, ask about the rest. Does nothing unless the tracker step
  * recorded a try choice. Sets `run.finished` when the user keeps setup short.
  */
@@ -104,6 +131,7 @@ export async function tryStep(run: PromptRun): Promise<boolean> {
       taskKind: "try",
       tryMode: true,
     });
+    const { branch: preRunBranch } = await detectCheckoutBranches(run.cwd);
     let code: number;
     try {
       code = await deps.runForeground({ cwd: run.cwd, taskPath: first.path });
@@ -111,6 +139,7 @@ export async function tryStep(run: PromptRun): Promise<boolean> {
       log(`⚠️  Could not start the run: ${error instanceof Error ? error.message : String(error)}`);
       code = 1;
     }
+    await leaveRunBranch(run, preRunBranch);
     if (code === 0) {
       log("\n✅ The run finished; its result (pull request or branch, summary, caveats) is above.");
     } else {

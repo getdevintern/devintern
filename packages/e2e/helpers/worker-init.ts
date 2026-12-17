@@ -75,7 +75,7 @@ export interface WorkerInitReport {
 /** The parts of `workspace.toml` the init tests assert on. */
 export interface InitWorkspaceToml {
   defaults?: { tracker?: string; task_query?: string };
-  repos?: Array<{ name: string; remote: string }>;
+  repos?: Array<{ name: string; remote: string; default_branch?: string }>;
 }
 
 export interface WorkerInitFixtureOptions {

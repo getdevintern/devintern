@@ -158,6 +158,19 @@ export interface RunDetailResponse {
   blocks?: TaskDependent[];
   /** Follow-ups the run's agent suggested (absent from older servers or when it gave none). */
   suggestions?: RunSuggestion[];
+  /** Newest later run at the same work (absent when there is none or from older servers). */
+  newerAttempt?: NewerAttempt;
+}
+
+/** The newest later run at the same work as the run being viewed. */
+export interface NewerAttempt {
+  id: number;
+  status: RunStatus;
+  startedAt: number;
+  prUrl?: string;
+  prNumber?: number;
+  /** How many later runs attempted the same work, this one included. */
+  count: number;
 }
 
 /** How a run relates to the run it was sourced from. */

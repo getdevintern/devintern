@@ -275,6 +275,71 @@ cliTest(
 );
 
 cliTest(
+  "plans dismiss closes an open question; a second dismiss and an unknown id fail",
+  () =>
+    withPlanFixture({}, async (worker, client) => {
+      const { planId } = await proposePlan(
+        client,
+        chainPlan(worker.repoName, "Dismissed plan", CONTRACT),
+      );
+      const [a] = (await enqueuePlan(client, planId)).tasks.map((task) => task.taskKey);
+      toolJson(await client.callTool("cancel_task", { taskKey: a!, reason: "e2e" }));
+      worker.start();
+      await worker.waitForReady();
+      const blocked = await pollCli<PlanDoc>(worker, "the blocked question", async () => {
+        const plan = await getPlan(client, planId);
+        return plan.questions.length > 0 ? plan : undefined;
+      });
+      const id = blocked.questions[0]!.id;
+
+      const help = await worker.runCli(["worker", "plans", "--help"]);
+      expect(help.stdout).toContain("plans dismiss <planId> <questionId> [--reason <text>]");
+
+      const dismissed = await worker.runCli([
+        "worker",
+        "plans",
+        "dismiss",
+        planId,
+        String(id),
+        "--reason",
+        "not needed",
+        "--json",
+      ]);
+      expect(dismissed.exitCode).toBe(0);
+      expect(singleJson(dismissed)).toEqual({
+        planId,
+        questionId: id,
+        status: "answered",
+        dismissed: true,
+        answeredBy: "dismissed:cli",
+      });
+
+      const listed = await worker.runCli([
+        "worker",
+        "plans",
+        "questions",
+        planId,
+        "--status",
+        "all",
+      ]);
+      expect(listed.stdout).toContain(`#${id} [dismissed]`);
+      expect(listed.stdout).toContain("Reason: not needed");
+
+      const again = await worker.runCli(["worker", "plans", "dismiss", planId, String(id)]);
+      expect(again.exitCode).toBe(1);
+      expect(again.stderr).toContain(`question ${id} was already dismissed`);
+
+      const unknown = await worker.runCli(["worker", "plans", "dismiss", planId, "999999"]);
+      expect(unknown.exitCode).toBe(1);
+      expect(unknown.stderr).toContain(`question 999999 not found on ${planId}`);
+
+      const viaMcp = await client.callTool("dismiss_plan_question", { planId, questionId: id });
+      expect(toolText(viaMcp)).toContain(`question ${id} was already dismissed`);
+    }),
+  180_000,
+);
+
+cliTest(
   "propose_plan rejections store nothing; direct delegation off refuses enqueue_plan",
   () =>
     withPlanFixture(

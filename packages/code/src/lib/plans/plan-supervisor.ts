@@ -38,7 +38,7 @@ import { dashboardUrlFor } from "../worker/service-report";
 import { workspaceDbPath } from "../workspace/paths";
 import { CONFORMANCE_GAPS_TRIGGER, createGhDiffFetcher, createGhHeadFetcher } from "./conformance";
 import type { DiffFetcher, HeadFetcher } from "./conformance";
-import { INTERFACE_MISMATCH_TRIGGER, pairKey } from "./interface-check";
+import { guardSilentTurn, mismatchAcceptance } from "./silent-turn";
 import { pendingPlanWork, runPlanReviews } from "./review-batch";
 import { publishPlanReport } from "./plan-report";
 import { gatherBriefing } from "./supervisor-briefing";
@@ -77,22 +77,6 @@ export interface PlanSupervisorOptions {
   onPlanCompleted?: (planId: string) => void;
   now?: () => number;
   log?: (message: string) => void;
-}
-
-/** Turn-failure kinds the supervisor is called for and must never leave unanswered. */
-const ACTIONABLE = new Set([
-  "failure",
-  "blocked",
-  "partial",
-  "verify_rejected",
-  "escalated",
-  CONFORMANCE_GAPS_TRIGGER,
-  INTERFACE_MISMATCH_TRIGGER,
-]);
-
-/** What makes a question about an interface mismatch one a person can accept. */
-function mismatchAcceptance({ kind, pair }: PlanTrigger) {
-  return kind === INTERFACE_MISMATCH_TRIGGER && pair ? { acceptance: {}, pair } : {};
 }
 
 /** The plan supervisor. */
@@ -272,10 +256,21 @@ export class PlanSupervisor {
       acceptance?: PlanQuestion["acceptance"];
       /** The tasks whose interface mismatch the question is about. */
       pair?: [string, string];
+      /** The question is about an instruction the supervisor did not act on. */
+      instruction?: boolean;
     },
   ): void {
     const { plans, queue } = context;
-    const added = plans.supervision().addQuestion({ planId: plan.id, ...input }, this.now());
+    const { instruction, ...fields } = input;
+    const about = instruction && input.taskKey ? queue.getByTaskKey(input.taskKey) : null;
+    const added = plans.supervision().addQuestion(
+      {
+        planId: plan.id,
+        ...fields,
+        ...(about ? { closesAfter: { taskPending: about.status === "pending" } } : {}),
+      },
+      this.now(),
+    );
     if (!added.created) return;
     plans.appendEvent(
       plan.id,
@@ -285,6 +280,7 @@ export class PlanSupervisor {
         questionId: added.question.id,
         question: input.question,
         ...(input.pair ? { pair: input.pair } : {}),
+        ...(instruction ? { instruction } : {}),
       },
       this.now(),
     );
@@ -729,52 +725,15 @@ export class PlanSupervisor {
         now: this.now(),
         counts,
       });
-      this.guardSilentTurn(context, plan, work, toolbox, result.summary);
+      guardSilentTurn(context, plan, {
+        work,
+        toolbox,
+        summary: result.summary,
+        ask: (question) => this.askQuestion(context, plan, question),
+      });
     } finally {
       plans.close();
       queue.close();
-    }
-  }
-
-  /** A turn that did nothing about a failure must not leave the plan silently stuck. */
-  private guardSilentTurn(
-    context: PassContext,
-    plan: Plan,
-    work: { triggers: readonly PlanTrigger[]; instructions: readonly PlanInstruction[] },
-    toolbox: SupervisorToolbox,
-    summary: string,
-  ): void {
-    if (toolbox.applied + toolbox.asked + toolbox.refused > 0) return;
-    const { triggers, instructions } = work;
-    const { accepted } = toolbox;
-    // Accepting a verdict answers an instruction and that task's gaps, nothing else.
-    for (const instruction of accepted.size > 0 ? [] : instructions) {
-      this.askQuestion(context, plan, {
-        question:
-          `The supervisor did not act on ${instruction.actor}'s instruction${summary ? ` ("${summary}")` : ""}.\n` +
-          `Instruction: ${instruction.message}\nWhat should happen?`,
-        acceptance: {},
-        askedBy: RULES_ACTOR,
-      });
-    }
-    for (const trigger of triggers) {
-      if (!ACTIONABLE.has(trigger.kind)) continue;
-      const gapsAccepted =
-        trigger.kind === CONFORMANCE_GAPS_TRIGGER && accepted.has(trigger.taskKey ?? "");
-      const mismatchAccepted =
-        trigger.kind === INTERFACE_MISMATCH_TRIGGER &&
-        trigger.pair !== undefined &&
-        accepted.has(pairKey(trigger.pair));
-      if (gapsAccepted || mismatchAccepted) continue;
-      this.askQuestion(context, plan, {
-        question:
-          `The supervisor looked at this and changed nothing${summary ? ` ("${summary}")` : ""}. ` +
-          `${trigger.detail}\nWhat should happen?`,
-        ...(trigger.taskKey ? { taskKey: trigger.taskKey } : {}),
-        acceptance: {},
-        ...mismatchAcceptance(trigger),
-        askedBy: RULES_ACTOR,
-      });
     }
   }
 
