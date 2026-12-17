@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import {
   chmodSync,
@@ -22,11 +22,12 @@ import {
   discoverHarnesses,
   probeHarnessInvocation,
 } from "../../helpers/harness-invocation";
+import { afterEachCleanup } from "../../helpers/cleanup-hooks";
 import { buildProbeEnvironment, resolveProbeExecutable } from "../../helpers/harness-probe-safety";
 
 const tempDirs: string[] = [];
 
-afterEach(() => {
+afterEachCleanup(() => {
   for (const dir of tempDirs.splice(0)) {
     rmSync(dir, { recursive: true, force: true });
   }

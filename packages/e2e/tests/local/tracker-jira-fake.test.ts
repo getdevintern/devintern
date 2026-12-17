@@ -1,3 +1,4 @@
+import { AGENT_TEST_TIMEOUT_MS } from "../../helpers/process";
 import { expect, test } from "bun:test";
 import { existsSync } from "node:fs";
 import { cliPath, FixtureWorkspace } from "../../helpers/fixture-workspace";
@@ -110,7 +111,7 @@ test.skipIf(!existsSync(cliPath))(
       run.dispose();
     }
   },
-  120_000,
+  AGENT_TEST_TIMEOUT_MS,
 );
 
 test.skipIf(!existsSync(cliPath))(
@@ -135,5 +136,5 @@ test.skipIf(!existsSync(cliPath))(
       run.dispose();
     }
   },
-  90_000,
+  AGENT_TEST_TIMEOUT_MS,
 );

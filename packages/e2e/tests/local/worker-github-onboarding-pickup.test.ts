@@ -26,7 +26,8 @@
  * through a fetch preload that every Bun child inherits via `BUN_OPTIONS`.
  */
 
-import { afterEach, expect, test } from "bun:test";
+import { expect, test } from "bun:test";
+import { afterEachCleanup } from "../../helpers/cleanup-hooks";
 import {
   chmodSync,
   cpSync,
@@ -64,7 +65,7 @@ const REQUEST_TIMEOUT_MS = 30_000;
 const PICKUP_TIMEOUT_MS = REQUEST_TIMEOUT_MS + 2 * POLL_SECONDS * 1000 + 10_000;
 
 const cleanups: Array<() => Promise<void> | void> = [];
-afterEach(async () => {
+afterEachCleanup(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
 

@@ -31,6 +31,15 @@ const packageRoot = resolve(import.meta.dir, "..");
 const fixture = join(packageRoot, "fixtures/simple-project");
 const runNowFileName = ".run-now";
 
+/** Phases of {@link WorkerFixture.stop}, in the order they can run. */
+const STOP_GRACE_MS = 25_000;
+const STOP_KILL_WAIT_MS = 5_000;
+const DESCENDANT_TERM_WAIT_MS = 5_000;
+const DESCENDANT_KILL_WAIT_MS = 2_000;
+/** Longest {@link WorkerFixture.stop} waits with its default grace period. */
+export const WORKER_STOP_WORST_CASE_MS =
+  STOP_GRACE_MS + STOP_KILL_WAIT_MS + DESCENDANT_TERM_WAIT_MS + DESCENDANT_KILL_WAIT_MS;
+
 /** One row from the worker's durable injected-task queue. */
 export interface WorkerInjectedTask {
   id: number;
@@ -1031,7 +1040,7 @@ export class WorkerFixture {
   }
 
   /** SIGTERM the daemon, wait for a graceful exit, then force-kill its group. */
-  async stop(timeoutMs = 25_000): Promise<void> {
+  async stop(timeoutMs = STOP_GRACE_MS): Promise<void> {
     const child = this.child;
     if (!child) return;
     this.stopTrackingDescendants();
@@ -1048,7 +1057,7 @@ export class WorkerFixture {
         this.signal("SIGTERM");
         if (!(await this.waitForExit(timeoutMs))) {
           this.signal("SIGKILL");
-          if (!(await this.waitForExit(5_000))) {
+          if (!(await this.waitForExit(STOP_KILL_WAIT_MS))) {
             throw new Error(`Worker process did not exit after SIGKILL\n${this.tail()}`);
           }
         }
@@ -1291,11 +1300,11 @@ export class WorkerFixture {
     for (const pid of survivors) {
       this.signalPid(pid, "SIGTERM");
     }
-    await this.waitForPidsToExit(survivors, 5_000);
+    await this.waitForPidsToExit(survivors, DESCENDANT_TERM_WAIT_MS);
     for (const pid of survivors.filter(isAlive)) {
       this.signalPid(pid, "SIGKILL");
     }
-    await this.waitForPidsToExit(survivors, 2_000);
+    await this.waitForPidsToExit(survivors, DESCENDANT_KILL_WAIT_MS);
     return survivors.filter(isAlive);
   }
 

@@ -20,7 +20,7 @@ import {
   statusesFor,
 } from "../../helpers/offline-jira";
 import type { JiraSeed } from "../../helpers/offline-jira";
-import { command } from "../../helpers/process";
+import { command, AGENT_TEST_TIMEOUT_MS } from "../../helpers/process";
 import { assertImplementationComment } from "../../helpers/tracker-lifecycle";
 import type { FakeJiraTracker } from "../../providers/fake-jira";
 
@@ -122,7 +122,7 @@ test.skipIf(!existsSync(cliPath))(
       run.dispose();
     }
   },
-  90_000,
+  AGENT_TEST_TIMEOUT_MS,
 );
 
 test.skipIf(!existsSync(cliPath))(
@@ -165,5 +165,5 @@ test.skipIf(!existsSync(cliPath))(
       run.dispose();
     }
   },
-  90_000,
+  AGENT_TEST_TIMEOUT_MS,
 );

@@ -12,7 +12,7 @@ import { expect, test } from "bun:test";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { FixtureWorkspace, cliPath } from "../../helpers/fixture-workspace";
-import { checkedCommand } from "../../helpers/process";
+import { checkedCommand, AGENT_TEST_TIMEOUT_MS } from "../../helpers/process";
 import { FakeGitHubIssues } from "../../providers/fake-github-issues";
 import { FakeUploadHost } from "../../providers/fake-linear-uploads";
 
@@ -187,5 +187,5 @@ test.skipIf(!existsSync(cliPath))(
       }
     }
   },
-  120_000,
+  AGENT_TEST_TIMEOUT_MS,
 );

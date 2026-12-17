@@ -12,7 +12,7 @@ import { expect, test } from "bun:test";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, join } from "node:path";
 import { cliPath, FixtureWorkspace } from "../../helpers/fixture-workspace";
-import { checkedCommand } from "../../helpers/process";
+import { checkedCommand, AGENT_TEST_TIMEOUT_MS } from "../../helpers/process";
 import { FakeGitLabIssues } from "../../providers/fake-gitlab-issues";
 import { FakeUploadHost } from "../../providers/fake-linear-uploads";
 
@@ -169,7 +169,7 @@ test.skipIf(!existsSync(cliPath))(
       expect(tracker.unexpectedRequests).toEqual([]);
     });
   },
-  120_000,
+  AGENT_TEST_TIMEOUT_MS,
 );
 
 test.skipIf(!existsSync(cliPath))(
@@ -243,5 +243,5 @@ test.skipIf(!existsSync(cliPath))(
       expect(tracker.unexpectedRequests).toEqual([]);
     });
   },
-  120_000,
+  AGENT_TEST_TIMEOUT_MS,
 );

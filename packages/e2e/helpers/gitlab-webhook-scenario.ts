@@ -456,7 +456,7 @@ export function runStandaloneCli(
   scenario: StandaloneScenario,
   args: string[],
 ): Promise<CommandResult> {
-  return command([process.execPath, cliPath, ...args], scenario.seed, scenario.env, 150_000);
+  return command([process.execPath, cliPath, ...args], scenario.seed, scenario.env);
 }
 
 /** Captured CLI output never contains the forge token, raw or URL-encoded. */

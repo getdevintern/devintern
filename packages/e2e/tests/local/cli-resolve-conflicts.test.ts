@@ -9,7 +9,8 @@
  * merge-and-push with current guards.
  */
 
-import { afterEach, expect, test } from "bun:test";
+import { expect, test } from "bun:test";
+import { afterEachCleanup } from "../../helpers/cleanup-hooks";
 import { existsSync } from "node:fs";
 import { cliPath } from "../../helpers/fixture-workspace";
 import {
@@ -37,7 +38,7 @@ const STALE_SHA = "0".repeat(40);
 
 const owned: ScenarioOwner = {};
 
-afterEach(async () => {
+afterEachCleanup(async () => {
   await cleanupScenario(owned);
 });
 

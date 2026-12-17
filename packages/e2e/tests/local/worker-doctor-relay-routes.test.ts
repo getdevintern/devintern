@@ -5,7 +5,8 @@
  * registrations a loopback `FakeRelay` reports on `GET /v1/status`.
  */
 
-import { afterEach, expect, test } from "bun:test";
+import { expect, test } from "bun:test";
+import { afterEachCleanup } from "../../helpers/cleanup-hooks";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { FAKE_RELAY_WORKER_ID, FakeRelay } from "../../helpers/fake-relay";
@@ -18,7 +19,7 @@ const TOKEN = "drt_e2e_relay_routes";
 const INSTALLATION_ID = "e2e-installation";
 
 const cleanups: Array<() => unknown> = [];
-afterEach(async () => {
+afterEachCleanup(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
 

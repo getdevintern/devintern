@@ -1,4 +1,5 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { beforeAll, describe, expect, test } from "bun:test";
+import { afterAllCleanup } from "../../helpers/cleanup-hooks";
 import { Database } from "bun:sqlite";
 import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
@@ -204,7 +205,7 @@ describe.skipIf(!builtCli)("devintern webhook serve", () => {
     });
   }, 60_000);
 
-  afterAll(async () => {
+  afterAllCleanup(async () => {
     await server?.dispose();
   });
 

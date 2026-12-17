@@ -1,6 +1,13 @@
 import { mkdirSync } from "node:fs";
 import { delimiter, dirname, join } from "node:path";
 
+/**
+ * Agent limit for fixture runs. The stub agent finishes in well under a second
+ * when idle; the margin is for a machine running several suites at once. A test
+ * of the timeout itself should override this with a short value.
+ */
+export const STUB_AGENT_TIMEOUT_MINUTES = 3;
+
 export function isolatedEnvironment(
   root: string,
   sourceEnv: NodeJS.ProcessEnv = process.env,
@@ -38,6 +45,6 @@ export function isolatedEnvironment(
     TASK_TRACKER: "markdown",
     AGENT_HARNESS: "claude-code",
     AGENT_SANDBOX: "none",
-    AGENT_HARNESS_TIMEOUT_MINUTES: "1",
+    AGENT_HARNESS_TIMEOUT_MINUTES: String(STUB_AGENT_TIMEOUT_MINUTES),
   };
 }

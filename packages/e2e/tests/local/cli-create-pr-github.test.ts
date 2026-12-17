@@ -9,7 +9,8 @@
  * checkout starts on another branch; with the flag it follows the flag.
  */
 
-import { afterEach, expect, test } from "bun:test";
+import { expect, test } from "bun:test";
+import { afterEachCleanup } from "../../helpers/cleanup-hooks";
 import { Database } from "bun:sqlite";
 import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -22,7 +23,7 @@ import {
   SECOND_BRANCH,
   showFile,
 } from "../../helpers/gitlab-webhook-scenario";
-import { checkedCommand } from "../../helpers/process";
+import { checkedCommand, AGENT_TEST_TIMEOUT_MS } from "../../helpers/process";
 
 const cliTest = test.skipIf(!existsSync(cliPath));
 
@@ -31,7 +32,7 @@ const FEATURE_BRANCH = `feature/${TASK_KEY}`;
 
 let scenario: GitHubStandaloneScenario | undefined;
 
-afterEach(() => {
+afterEachCleanup(() => {
   scenario?.dispose();
   scenario = undefined;
 });
@@ -100,6 +101,6 @@ for (const { name, startBranch, flags, base } of [
       expect(s.leaksToken(result)).toBe(false);
       expect(s.filesContainingToken()).toEqual([]);
     },
-    180_000,
+    AGENT_TEST_TIMEOUT_MS,
   );
 }
