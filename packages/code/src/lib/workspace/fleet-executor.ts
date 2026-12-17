@@ -41,8 +41,8 @@ import { RunStore } from "../state/run-recorder";
 import { resolveRunIdentity } from "../task/run-identity";
 import type { StackBase } from "../dependencies/gate";
 import { encodeStackBaseEnv, STACKED_ON_ENV } from "../dependencies/stacked-base";
-import { worktreeKeepReason } from "../utils/worktree-keep";
-import { deferredSessionDirectory } from "../state/agent-session-record";
+import { releaseSavedDeferredKeep, worktreeKeepReason } from "../utils/worktree-keep";
+import { deferredSession } from "../state/agent-session-record";
 import { failureFromError } from "../state/run-outcome";
 import type { TrackerDependencyGate } from "./tracker-dependency-gate";
 import type { AgentSelection } from "../agent/selection";
@@ -168,7 +168,7 @@ export interface RepoManagerLike {
   createTaskWorktree(
     repo: RepoConfig,
     taskKey: string,
-    options?: { reusePath?: string },
+    options?: { reusePath?: string; takeOverBranch?: string },
   ): Promise<string>;
   removeTaskWorktree(repoName: string, worktreePath: string): Promise<void>;
   sweepStaleWorktrees(repoName: string, ttlDays: number): Promise<string[]>;
@@ -717,6 +717,8 @@ async function settleTaskWorktree(
   result: TaskExecutionResult,
 ): Promise<void> {
   const { repo, path, taskKey } = worktree;
+  // Work a deferred run left here may have been committed by this run.
+  await releaseSavedDeferredKeep(path);
   // A retry-gate skip is a clean outcome: no run was started, so the
   // disposable worktree holds no work to debug.
   if (result !== true && result !== "skipped") {
@@ -737,17 +739,24 @@ async function settleTaskWorktree(
 }
 
 /**
- * Worktree path for a retry of a run a usage limit interrupted: its agent
- * session can only be continued from the directory it ran in.
+ * Worktree options for a retry of a run a usage limit interrupted: its agent
+ * session can only be continued from the directory it ran in. Work that run
+ * could not commit is taken over in place only for the harness that can
+ * resume the session; other harnesses get it through the stash carry-over.
  */
 function interruptedSessionWorktree(
   workspaceDir: string,
   taskKey: string,
   pinnedHarness: string | undefined,
   env: Record<string, string | undefined>,
-): string | undefined {
+): { reusePath?: string; takeOverBranch?: string } {
   const harness = runHarnessForRecording(pinnedHarness, env);
-  return deferredSessionDirectory(workspaceDbPath(workspaceDir), taskKey, harness);
+  const session = deferredSession(workspaceDbPath(workspaceDir), taskKey, harness);
+  if (!session) return {};
+  return {
+    reusePath: session.cwd,
+    ...(session.harness === harness && session.branch ? { takeOverBranch: session.branch } : {}),
+  };
 }
 
 /**
@@ -865,9 +874,11 @@ export function createGatedFleetTaskExecutor(
             await assertGitHubConnectionUsable(repo.remote, childEnv);
             await repoManager.ensureBareClone(repo, { runEnv: childEnv });
             await repoManager.fetch(repo.name, { runEnv: childEnv });
-            worktree = await repoManager.createTaskWorktree(repo, taskKey, {
-              reusePath: interruptedSessionWorktree(workspaceDir, taskKey, pinnedHarness, childEnv),
-            });
+            worktree = await repoManager.createTaskWorktree(
+              repo,
+              taskKey,
+              interruptedSessionWorktree(workspaceDir, taskKey, pinnedHarness, childEnv),
+            );
           } catch (error) {
             // The task subprocess records the run, so a failure before it
             // spawns would otherwise leave no run: the task would be invisible
@@ -886,7 +897,10 @@ export function createGatedFleetTaskExecutor(
             throw error;
           }
           if (options.isCancelled?.()) {
-            await repoManager.removeTaskWorktree(repo.name, worktree);
+            // A taken-over worktree still holds a deferred run's uncommitted work.
+            if (!(await worktreeKeepReason(worktree))) {
+              await repoManager.removeTaskWorktree(repo.name, worktree);
+            }
             return "interrupted";
           }
           // Error-monitor and file-based runs are keyed by their task file.

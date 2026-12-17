@@ -25,7 +25,7 @@ import { runResumableSession } from "../src/lib/agent/session-resume";
 import type { SessionResumeRequest } from "../src/lib/agent/session-resume";
 import { runContext } from "../src/lib/cli/context";
 import type { ProgramOptions } from "../src/lib/cli/program";
-import { deferredSessionDirectory } from "../src/lib/state/agent-session-record";
+import { deferredSession } from "../src/lib/state/agent-session-record";
 import {
   RunStore,
   beginRun,
@@ -254,7 +254,7 @@ describe("retry after a usage limit", () => {
       harness: "claude-code",
       cwd: repo,
     });
-    expect(deferredSessionDirectory(join(dir, "queue.db"), "PROJ-1", "claude-code")).toBe(repo);
+    expect(deferredSession(join(dir, "queue.db"), "PROJ-1", "claude-code")?.cwd).toBe(repo);
   });
 
   test("the same harness gets the session and a prompt with the git state", async () => {
@@ -277,7 +277,7 @@ describe("retry after a usage limit", () => {
     resetRunRecorder();
 
     expect(await resolve()).toBeDefined();
-    expect(deferredSessionDirectory(join(dir, "queue.db"), "PROJ-1", "claude-code")).toBe(repo);
+    expect(deferredSession(join(dir, "queue.db"), "PROJ-1", "claude-code")?.cwd).toBe(repo);
   });
 
   test("a failover that hits its own limit keeps each harness's session", async () => {
@@ -299,9 +299,9 @@ describe("retry after a usage limit", () => {
     resetRunRecorder();
 
     const db = join(dir, "queue.db");
-    expect(deferredSessionDirectory(db, "PROJ-1", "claude-code")).toBe(repo);
-    expect(deferredSessionDirectory(db, "PROJ-1", "codex")).toBe(other);
-    expect(deferredSessionDirectory(db, "PROJ-1", "opencode")).toBe(other);
+    expect(deferredSession(db, "PROJ-1", "claude-code")?.cwd).toBe(repo);
+    expect(deferredSession(db, "PROJ-1", "codex")?.cwd).toBe(other);
+    expect(deferredSession(db, "PROJ-1", "opencode")?.cwd).toBe(other);
 
     const onCodex = await resolve({ harness: codex });
     expect(onCodex?.id).toBe(ID);
@@ -349,9 +349,7 @@ describe("retry after a usage limit", () => {
     resetRunRecorder();
 
     expect(await resolve()).toBeUndefined();
-    expect(
-      deferredSessionDirectory(join(dir, "queue.db"), "PROJ-1", "claude-code"),
-    ).toBeUndefined();
+    expect(deferredSession(join(dir, "queue.db"), "PROJ-1", "claude-code")?.cwd).toBeUndefined();
   });
 });
 

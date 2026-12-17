@@ -29,8 +29,10 @@ import { hasUncommittedWork } from "../utils/git-stage";
 import {
   clearWorktreeKept,
   isPersistentBaseCheckout,
+  releaseSavedDeferredKeep,
   worktreeKeepReason,
 } from "../utils/worktree-keep";
+import { canTakeOverDeferredWorktree } from "./deferred-worktree";
 import type { RepoConfig } from "./config";
 import { reposDir, resolveWorkspaceDir, worktreesDir } from "./paths";
 import { buildRepoCredentialEnv } from "./env";
@@ -449,14 +451,26 @@ export class RepoManager {
    * @param options.reusePath - Path of an earlier worktree of this task to
    *   create this one at, when it is gone or holds nothing unsaved. Agent CLIs
    *   scope their sessions to a directory, so resuming one needs the same path.
+   * @param options.takeOverBranch - Branch of the deferred run that ran in
+   *   `reusePath`. When that worktree still holds the run's uncommitted work on
+   *   this branch, it is handed over as it is instead of being recreated.
    * @returns Absolute worktree path: `reusePath` when it could be taken, else unique per call.
    */
   async createTaskWorktree(
     repo: RepoConfig,
     taskKey: string,
-    options: { reusePath?: string } = {},
+    options: { reusePath?: string; takeOverBranch?: string } = {},
   ): Promise<string> {
     return this.withAdminLock(repo.name, async () => {
+      if (options.reusePath && options.takeOverBranch) {
+        const kept = this.taskWorktreePathOf(repo.name, taskKey, options.reusePath);
+        const takeOver = {
+          workspaceDir: this.workspaceDir,
+          taskPrefix: taskWorktreePrefix(taskKey),
+          branch: options.takeOverBranch,
+        };
+        if (kept && (await canTakeOverDeferredWorktree(kept, takeOver))) return kept;
+      }
       const branch = await this.resolveDefaultBranch(repo);
       const reused = options.reusePath
         ? await this.reuseTaskWorktreePathUnlocked(repo.name, taskKey, options.reusePath)
@@ -491,14 +505,9 @@ export class RepoManager {
     taskKey: string,
     requested: string,
   ): Promise<string | undefined> {
-    const parent = this.repoWorktreesDir(repoName);
-    const name = basename(requested);
-    if (!name.startsWith(`${taskWorktreePrefix(taskKey)}-`) || !existsSync(parent)) return;
-    // A recorded path can outlive its workspace directory (moved or restored elsewhere).
-    if (!existsSync(dirname(requested))) return;
-    if (realpathSync(dirname(requested)) !== realpathSync(parent)) return;
-    const path = join(parent, name);
-    if (!existsSync(path)) return path;
+    const path = this.taskWorktreePathOf(repoName, taskKey, requested);
+    if (!path || !existsSync(path)) return path;
+    await releaseSavedDeferredKeep(path);
     if (await worktreeKeepReason(path)) return;
     const work = hasUncommittedWork(path);
     if (!work.success || work.dirty) return;
@@ -509,6 +518,21 @@ export class RepoManager {
       cwd: this.bareClonePath(repoName),
     });
     return removed.success ? path : undefined;
+  }
+
+  /** `requested` as a path in the repo's worktrees directory, when it is named for `taskKey`. */
+  private taskWorktreePathOf(
+    repoName: string,
+    taskKey: string,
+    requested: string,
+  ): string | undefined {
+    const parent = this.repoWorktreesDir(repoName);
+    const name = basename(requested);
+    if (!name.startsWith(`${taskWorktreePrefix(taskKey)}-`) || !existsSync(parent)) return;
+    // A recorded path can outlive its workspace directory (moved or restored elsewhere).
+    if (!existsSync(dirname(requested))) return;
+    if (realpathSync(dirname(requested)) !== realpathSync(parent)) return;
+    return join(parent, name);
   }
 
   /**
@@ -601,6 +625,7 @@ export class RepoManager {
         continue;
       }
       // A run that could not push its work marked the worktree as its only copy.
+      await releaseSavedDeferredKeep(path);
       const keep = await worktreeKeepReason(path);
       if (keep) {
         console.warn(

@@ -69,8 +69,7 @@ import {
   takeStackBaseFromEnv,
 } from "../dependencies/stacked-base";
 import { resolveDeliveryResume, resolveSessionResume } from "./deferred-resume";
-import { DEFERRED_KEEP_PREFIX } from "./preserve-deferred-work";
-import { clearWorktreeKept } from "../utils/worktree-keep";
+import { setAsideUnresumedWork } from "./set-aside-kept-work";
 import { finishUnfinishedRun } from "./preserve-work";
 import { dropUnusedStackBase, recordConfirmedStackBase, runStackBase } from "./stack-base-run";
 import { deferredChangeRequestPickupOption, reopenSucceededPickupOption } from "./reopen-pickup";
@@ -1029,6 +1028,9 @@ export async function ensureFeatureBranch(input: {
     // Session pickup: a prior attempt's branch is inherited when it still
     // exists, so already-landed work survives. A missing branch falls back to
     // the normal fresh-branch path below.
+    // Before any checkout: uncommitted work of a deferred run belongs to its
+    // branch, and neither another branch nor the fresh-branch cleanup gets it.
+    await setAsideOrAbandon(resumeBranch);
     if (resumeBranch) {
       console.log(`\n♻️  Resuming prior attempt's branch '${resumeBranch}'...`);
       const repo = process.env[WORKSPACE_REPO_ENV];
@@ -1038,14 +1040,15 @@ export async function ensureFeatureBranch(input: {
       if (resumed.success) {
         console.log(`✅ ${resumed.message}`);
         recordRunBranch(resumed.branchName);
-        // This run owns whatever a deferred run left uncommitted here.
-        await clearWorktreeKept(process.cwd(), DEFERRED_KEEP_PREFIX);
+        // A deferred run's keep marker stays until its work is committed
+        // (releaseSavedDeferredKeep): this run can still be stopped first.
         if (process.env[WORKSPACE_REPO_ENV]) {
           await Utils.prepareWorktreeForAgent(process.cwd());
         }
         return true;
       }
       console.warn(`⚠️  ${resumed.message}; starting a fresh branch instead`);
+      await setAsideOrAbandon(undefined);
     }
 
     console.log("\n🌿 Creating feature branch...");
@@ -1095,6 +1098,21 @@ export async function ensureFeatureBranch(input: {
     await Utils.prepareWorktreeForAgent(process.cwd());
   }
   return false;
+}
+
+/**
+ * {@link setAsideUnresumedWork}, ending the run when the work could not be
+ * moved out of the way: going on would clean it away.
+ */
+async function setAsideOrAbandon(resumeBranch: string | undefined): Promise<void> {
+  const result = await setAsideUnresumedWork(resumeBranch);
+  if (result.ok) return;
+  console.error(`\n❌ ${result.message}`);
+  await finishTaskRun("abandoned", "could not set aside a deferred run's uncommitted work", {
+    failure: failureFromError(new Error(result.message), "branch"),
+  });
+  runContext.lockManager?.release();
+  process.exit(1);
 }
 
 /** Move the task to its In Progress status now that implementation is starting. */
