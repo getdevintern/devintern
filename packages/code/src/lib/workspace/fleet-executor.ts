@@ -16,7 +16,7 @@ import type { RunOutcomeHint } from "../worker/run-outcome-protocol";
 import type { RoutingSkipStore } from "./state";
 import { getWorkerFailover, runHarnessForRecording } from "../worker/failover";
 import type { UsageLimitWaitOptions } from "../worker/harness-route";
-import { clearUsageLimitWait } from "../state/usage-limit-waits";
+import { clearUsageLimitWait, pruneUnpolledUsageLimitWaits } from "../state/usage-limit-waits";
 import { usageLimitWaitFor, waitingHarnessFor } from "./usage-limit-resume";
 import { createTaskSupervisor, JobNotStartedError } from "../worker/supervisor";
 import { hostMemorySupervisorOptions } from "../worker/host-memory";
@@ -46,7 +46,7 @@ import { deferredSessionDirectory } from "../state/agent-session-record";
 import { failureFromError } from "../state/run-outcome";
 import type { TrackerDependencyGate } from "./tracker-dependency-gate";
 import type { AgentSelection } from "../agent/selection";
-import { claimTask, tasksClaimedElsewhere } from "./task-claims";
+import { claimTask, findTaskClaim, tasksClaimedElsewhere } from "./task-claims";
 import type { TaskClaim } from "./task-claims";
 
 /** Cap the description snapshot read from an ad-hoc task file. */
@@ -392,11 +392,19 @@ export function createWorkspaceTaskAcquirer(deps: WorkspaceTaskAcquirerDeps): Ta
     queue,
     gate: deps.gate,
     searchTasks: async (q) => {
+      const startedAt = Date.now();
       const { tasks } = await searchTasks(q);
+      const keys = new Set(tasks.map((task) => task.key));
       try {
-        deps.onPolledTasks?.(new Set(tasks.map((task) => task.key)));
+        deps.onPolledTasks?.(keys);
+        pruneUnpolledUsageLimitWaits(workspaceDbPath(deps.workspaceDir), {
+          team: team?.name,
+          keys,
+          startedAt,
+          isActive: (key) => findTaskClaim(deps.workspaceDir, team?.name, key) !== undefined,
+        });
       } catch (error) {
-        console.warn(`⚠️  could not refresh dependency waits: ${(error as Error).message}`);
+        console.warn(`⚠️  could not refresh task waits: ${(error as Error).message}`);
       }
       routables.clear();
       for (const task of tasks) {

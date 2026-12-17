@@ -3,7 +3,11 @@
  * over to the next agent harness or waits for the one it was running on.
  */
 
-import { readUsageLimitWait, recordUsageLimitWait } from "../state/usage-limit-waits";
+import {
+  clearUsageLimitWait,
+  readUsageLimitWait,
+  recordUsageLimitWait,
+} from "../state/usage-limit-waits";
 import type { UsageLimitWaitOptions } from "../worker/harness-route";
 import { findRepo, findTeam } from "./config";
 import type { RepoConfig, TeamConfig, UsageLimitResume, WorkspaceConfig } from "./config";
@@ -69,6 +73,7 @@ export function usageLimitWaitFor(
   });
   const usageLimitWait: UsageLimitWaitOptions = {
     ...(harness ? { harness } : {}),
+    onWaitEnded: () => clearUsageLimitWait(workspaceDbPath(deps.workspaceDir), run.taskKey, team),
     onWait: (limited) => {
       recordUsageLimitWait(workspaceDbPath(deps.workspaceDir), {
         taskKey: run.taskKey,

@@ -59,21 +59,34 @@ export interface UsageLimitWaitOptions {
   harness?: string;
   /** Called with the harness a usage limit just interrupted. */
   onWait: (harness: string) => void;
+  /** Called when `harness` cannot start for another reason, which ends the wait. */
+  onWaitEnded?: () => void;
 }
 
 /**
  * The run's route, narrowed to the one harness it waits for. A harness that
  * left the chain since cannot be waited for, so that run follows the chain.
+ *
+ * A wait is for a usage limit only. A harness that fails to start, or is
+ * cooling down from an earlier start failure with no limit open, ends the wait
+ * (`onWaitEnded`) so the task can fail over instead of being deferred forever.
  */
 export function waitingRoute(
   failover: WorkerFailover,
   env: Record<string, string | undefined>,
-  harness: string | undefined,
+  wait: UsageLimitWaitOptions | undefined,
 ): HarnessRoute & { waitingFor?: string } {
   const route = harnessRoute(failover, env);
+  const harness = wait?.harness;
   if (!harness) return route;
   const chain = runHarnessChain(env) ?? failover.chain.entries.map((entry) => entry.name);
   if (!chain.includes(harness)) return route;
+  const coolingDown =
+    failover.limitedUntil(harness) === null && failover.manager.selectFrom([harness]) === undefined;
+  if (coolingDown) {
+    wait.onWaitEnded?.();
+    return route;
+  }
   return {
     size: 1,
     waitingFor: harness,
@@ -84,6 +97,7 @@ export function waitingRoute(
     },
     startFailure: (name) => {
       failover.reportStartFailure(name);
+      wait.onWaitEnded?.();
       return true;
     },
   };

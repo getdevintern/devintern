@@ -132,6 +132,7 @@ usage_limit_resume = "wait"
 - With `wait`, a tracker or `worker add` task that hits a limit mid-run is pinned to the agent it was running on and resumes there once that agent's limit resets. `devintern worker queue`, `devintern worker status`, and the dashboard show it as `waiting for claude-code usage limit to reset at …`.
 - Only the interrupted task waits. Tasks that have not started yet still run on the fallback agents, and so do PR reviews and automations.
 - There is no cap on the wait, and waiting does not count toward a task's deferral limit. To stop waiting, clear the limit with `devintern worker harness clear-limit <harness>` or set the value back to `failover`. Both apply without a restart.
+- The wait is only for the usage limit. If the agent cannot start when the task is retried (for example, it is logged out), the wait ends and the task follows the normal chain.
 - If the agent is removed from `AGENT_HARNESS` while a task waits, the task runs on the current chain after the limit ends. A task with its own agent selected always waits for that agent, whatever this setting says.
 
 `AGENT_CLI_PATH` and `AGENT_MODEL` apply **only to the first entry**, because model IDs and paths are specific to each provider. Give each fallback its own `<HARNESS>_MODEL` and, if needed, `<HARNESS>_CLI_PATH`.

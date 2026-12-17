@@ -716,7 +716,7 @@ export async function runWithFailover(
   }
 
   const wait = options.usageLimitWait;
-  const route = waitingRoute(failover, baseEnv, wait?.harness);
+  const route = waitingRoute(failover, baseEnv, wait);
   const attempts = Math.max(1, route.size);
   for (let attempt = 0; attempt < attempts; attempt++) {
     // Captured before the spawn: concurrent runs can fail over while this

@@ -27,6 +27,7 @@ import { markCrossRepoFacts } from "../dependencies/gate";
 import { orderStackLinks } from "../dependencies/stack-maintainer";
 import type { StackLink } from "../dependencies/stack-maintainer";
 import { initInjectedTaskSchema } from "./injected-tasks-schema";
+import { clearAdHocUsageLimitWait } from "./usage-limit-waits";
 import { injectedAttachmentsDir } from "./injected-task-files";
 import { InjectedTaskControls } from "./injected-task-controls";
 import { parseDependsOn, rowToInjectedTask } from "./injected-task-row";
@@ -392,6 +393,7 @@ export class InjectedTaskStore {
   cancel(taskKey: string, options: InjectedCancelOptions): InjectedCancelResult {
     const result = this.controls().cancel(taskKey, options);
     if (result.outcome === "cancelled") {
+      clearAdHocUsageLimitWait(this.ensureDb(), taskKey);
       recordPlanTaskEvent(
         this.ensureDb(),
         taskKey,
@@ -422,6 +424,7 @@ export class InjectedTaskStore {
   finishCancelled(id: number, options: InjectedCancelOptions): InjectedTask | null {
     const task = this.controls().finishCancelled(id, options);
     if (task) {
+      clearAdHocUsageLimitWait(this.ensureDb(), task.taskKey);
       recordPlanTaskEvent(
         this.ensureDb(),
         task.taskKey,
@@ -435,6 +438,7 @@ export class InjectedTaskStore {
   cancelRunning(taskKey: string, options: InjectedCancelOptions): InjectedRunningCancelResult {
     const result = this.controls().cancelRunning(taskKey, options);
     if (result.outcome === "cancelled") {
+      clearAdHocUsageLimitWait(this.ensureDb(), taskKey);
       recordPlanTaskEvent(
         this.ensureDb(),
         taskKey,

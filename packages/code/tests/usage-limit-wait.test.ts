@@ -9,6 +9,7 @@ import { collectQueuedWork } from "../src/lib/observability/queued-work";
 import { InjectedTaskStore } from "../src/lib/state/injected-tasks";
 import {
   listOpenUsageLimitWaits,
+  pruneUnpolledUsageLimitWaits,
   readUsageLimitWait,
   recordUsageLimitWait,
 } from "../src/lib/state/usage-limit-waits";
@@ -297,6 +298,59 @@ describe("usage-limit waits", () => {
       }
     });
 
+    test.each(["fails to start", "is already cooling down"])(
+      "a waited-for harness that %s ends the wait, and the task fails over",
+      async (scenario) => {
+        const failover = await startChain();
+        if (scenario === "is already cooling down") failover.reportStartFailure("claude-code");
+        recordUsageLimitWait(dbPath, {
+          taskKey: "T-1",
+          repo: "backend",
+          harness: "claude-code",
+          adHoc: false,
+        });
+        const state = openWorkspaceState(workspaceDir);
+        const spawned: string[] = [];
+        const execute = createFleetTaskExecutor(
+          deps(
+            config({ defaults: WAIT }),
+            state,
+            async (_task, _args, opts) => {
+              const result = await runWithFailover(
+                async (env) => {
+                  spawned.push(env.AGENT_HARNESS ?? "");
+                  return env.AGENT_HARNESS === "claude-code" ? 78 : 0;
+                },
+                {},
+                opts,
+              );
+              return result === "ok" ? true : "deferred";
+            },
+            [],
+          ),
+          { repo: "backend" },
+        );
+        const routable = { key: "T-1", labels: [], components: [] };
+        const log = spyOn(console, "log").mockImplementation(() => {});
+        const warn = spyOn(console, "warn").mockImplementation(() => {});
+        try {
+          if (scenario === "fails to start") {
+            expect(await execute("T-1", routable)).toBe("deferred");
+            expect(spawned).toEqual(["claude-code"]);
+            expect(readUsageLimitWait(dbPath, "T-1")).toBeUndefined();
+          }
+          expect(await execute("T-1", routable)).toBe(true);
+          expect(spawned.at(-1)).toBe("opencode");
+          expect(spawned).toHaveLength(scenario === "fails to start" ? 2 : 1);
+          expect(readUsageLimitWait(dbPath, "T-1")).toBeUndefined();
+        } finally {
+          log.mockRestore();
+          warn.mockRestore();
+          state.close();
+        }
+      },
+    );
+
     test("failover mode passes no wait and ignores a recorded one", async () => {
       const failover = await startChain();
       failover.recordLimit("claude-code", { untilMs: now + 3_600_000 });
@@ -484,6 +538,83 @@ describe("usage-limit waits", () => {
       setLimit(until);
       expect(listOpenUsageLimitWaits(dbPath)).toHaveLength(1);
       expect(listOpenUsageLimitWaits(dbPath, until + 1)).toEqual([]);
+    });
+
+    test("cancelling a waiting ad-hoc task deletes its wait", () => {
+      setLimit(until);
+      const store = new InjectedTaskStore(dbPath);
+      try {
+        store.enqueue({
+          taskKey: "local-a",
+          repo: "backend",
+          title: "a",
+          body: "",
+          taskFile: join(workspaceDir, "local-a.md"),
+        });
+        recordUsageLimitWait(dbPath, {
+          taskKey: "local-a",
+          repo: "backend",
+          harness: "claude-code",
+          adHoc: true,
+        });
+        expect(listOpenUsageLimitWaits(dbPath)).toHaveLength(1);
+        expect(store.cancel("local-a", { actor: "cli" }).outcome).toBe("cancelled");
+        expect(readUsageLimitWait(dbPath, "local-a")).toBeUndefined();
+        expect(listOpenUsageLimitWaits(dbPath)).toEqual([]);
+      } finally {
+        store.close();
+      }
+    });
+
+    test("an ad-hoc task settled outside the executor is not listed as waiting", () => {
+      setLimit(until);
+      const store = new InjectedTaskStore(dbPath);
+      try {
+        store.enqueue({
+          taskKey: "local-a",
+          repo: "backend",
+          title: "a",
+          body: "",
+          taskFile: join(workspaceDir, "local-a.md"),
+        });
+        recordUsageLimitWait(dbPath, {
+          taskKey: "local-a",
+          repo: "backend",
+          harness: "claude-code",
+          adHoc: true,
+        });
+        store.finish(store.claimNext([], Date.now())!.id, "failed", "recovered as failed");
+        expect(listOpenUsageLimitWaits(dbPath)).toEqual([]);
+      } finally {
+        store.close();
+      }
+    });
+
+    test("a polled ticket's wait is dropped once it leaves the poll results", () => {
+      const wait = { repo: "backend", harness: "claude-code", adHoc: false };
+      recordUsageLimitWait(dbPath, { ...wait, taskKey: "ACME-7" });
+      recordUsageLimitWait(dbPath, { ...wait, taskKey: "DELEGATED-1" });
+      recordUsageLimitWait(dbPath, { ...wait, taskKey: "ACME-7", team: "other" });
+      const startedAt = Date.now() + 1;
+      const poll = (keys: string[], options: { startedAt?: number; active?: boolean } = {}) =>
+        pruneUnpolledUsageLimitWaits(dbPath, {
+          keys: new Set(keys),
+          startedAt: options.startedAt ?? startedAt,
+          isActive: () => options.active ?? false,
+        });
+
+      poll(["ACME-7"]);
+      poll([], { active: true });
+      expect(readUsageLimitWait(dbPath, "ACME-7")).toBeDefined();
+      // Recorded after the search began: its results say nothing about it.
+      poll([], { startedAt: 0 });
+      expect(readUsageLimitWait(dbPath, "ACME-7")).toBeDefined();
+
+      poll([]);
+      expect(readUsageLimitWait(dbPath, "ACME-7")).toBeUndefined();
+      // Never returned by this search, and another team's ticket.
+      expect(readUsageLimitWait(dbPath, "DELEGATED-1")).toBeDefined();
+      expect(readUsageLimitWait(dbPath, "ACME-7", "other")).toBeDefined();
     });
 
     test("worker status lists the waits", () => {
