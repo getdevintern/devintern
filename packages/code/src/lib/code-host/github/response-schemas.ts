@@ -25,6 +25,18 @@ const optionalText = z.string().optional().catch(undefined);
 const nullableText = z.string().nullable().catch(null);
 const id = z.number().catch(0);
 
+/**
+ * A GitHub response body that could not be parsed. A dedicated class so
+ * classifiers do not mistake transport-looking words in the request path
+ * (an owner or repo named `network`, `timeout`, ...) for a transient failure.
+ */
+export class GitHubUnexpectedResponseError extends Error {
+  constructor(what: string) {
+    super(`GitHub returned an unexpected response for ${what}`);
+    this.name = "GitHubUnexpectedResponseError";
+  }
+}
+
 /** A parser for one response body; throws when the body is unusable. */
 export type BodyParser<T> = (body: unknown) => T;
 
@@ -32,7 +44,7 @@ export type BodyParser<T> = (body: unknown) => T;
 export function bodyParser<T>(schema: z.ZodType<T>, what: string): BodyParser<T> {
   return (body) => {
     const parsed = schema.safeParse(body);
-    if (!parsed.success) throw new Error(`GitHub returned an unexpected response for ${what}`);
+    if (!parsed.success) throw new GitHubUnexpectedResponseError(what);
     return parsed.data;
   };
 }

@@ -922,6 +922,22 @@ describe("propose_pr_feedback", () => {
     }
   });
 
+  test("an unreadable PR state fails the apply instead of refusing it as closed", async () => {
+    const proposal = propose();
+    const worker = fakeDispatcher();
+    const fake = fakeChannel(RELAY_BOT_LOGIN, { state: "unknown" });
+    await expect(
+      dispatchPrFeedback(
+        workspaceDir,
+        { ...feedbackPayload(proposal), alsoPostComment: true },
+        { proposalId: proposal.id, actor: "cli" },
+        { channel: fake.channel, dispatch: worker.dispatch },
+      ),
+    ).rejects.toThrow("unreadable PR state");
+    expect(worker.dispatched).toHaveLength(0);
+    expect(fake.posted).toHaveLength(0);
+  });
+
   test("apply re-checks the registry, and needs a worker to dispatch to", async () => {
     const proposal = propose();
     const noWorker = await dispatchPrFeedback(
