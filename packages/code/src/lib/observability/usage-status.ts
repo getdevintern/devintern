@@ -11,6 +11,7 @@
 import { parseHarnessList } from "@devintern/agent-harness";
 
 import { readDailyCapStatus } from "../worker/daily-cap";
+import { isUnconfirmedWindow } from "../worker/usage-limit-state";
 import { readDashboardFailoverState } from "./dashboard-db";
 import { readWorkerHarnessPause, resolveHarnessChainSource } from "./harness-pause";
 import type { HarnessChainSource } from "./harness-pause";
@@ -21,6 +22,10 @@ export interface HarnessUsageStatus {
   limited: boolean;
   /** End of the open window (ISO-8601). */
   limitedUntil?: string;
+  /** True while the open window is a short, unconfirmed text-only detection. */
+  unconfirmed?: boolean;
+  /** When the short window will be rechecked (ISO-8601), while `unconfirmed`. */
+  recheckAt?: string;
   /** When the last limit was hit (ISO-8601), open or not. */
   lastLimitHitAt?: string;
 }
@@ -96,17 +101,20 @@ export function buildUsageStatus(
   const failover = readDashboardFailoverState(dbPath);
   const rateLimits = failover?.rateLimits ?? {};
   const lastLimits = failover?.lastLimits ?? {};
+  const limitStates = failover?.limitStates ?? {};
   // Harnesses outside the chain with an open window still matter to
   // per-entry overrides (an automation pinned to another harness).
   const names = [...new Set([...chain, ...Object.keys(rateLimits)])];
   const harnesses = names.map((name): HarnessUsageStatus => {
     const until = rateLimits[name];
     const limited = until !== undefined && until > nowMs;
+    const shortWindow = limited && isUnconfirmedWindow(limitStates[name], until);
     const last = lastLimits[name];
     return {
       name,
       limited,
       ...(limited ? { limitedUntil: iso(until) } : {}),
+      ...(shortWindow ? { unconfirmed: true, recheckAt: iso(until) } : {}),
       ...(last ? { lastLimitHitAt: iso(last.hitAt) } : {}),
     };
   });

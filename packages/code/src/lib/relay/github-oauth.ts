@@ -22,12 +22,13 @@ import { exchangeGitHubOAuthToken } from "./github-oauth-token";
 import {
   connectRequest,
   ensureRelayToken,
+  parseOwnershipConflicts,
   relayConfigDir,
   relayResponseError,
   resolveRelayUrl,
   workerFields,
 } from "./state";
-import type { RelayConnectDeps } from "./state";
+import type { RelayConnectDeps, RelayOwnershipConflict } from "./state";
 
 export const GITHUB_OAUTH_UNAVAILABLE = "GitHub sign-in isn't available on this relay yet";
 
@@ -62,6 +63,14 @@ export interface PendingGitHubAuthorization {
   team?: string;
   /** The relay reported the approval; the exchange is left. */
   authorized?: boolean;
+  /** The App pairing in front of this sign-in was refused, so `--status` reports that too. */
+  ownershipConflict?: GitHubOwnershipConflict;
+}
+
+/** An App pairing refused because other workers on the account serve the repositories. */
+export interface GitHubOwnershipConflict {
+  error: string;
+  conflicts: RelayOwnershipConflict[];
 }
 
 /** Options shared by every step of the flow. */
@@ -73,6 +82,8 @@ export interface GitHubOAuthOptions {
   relayUrl?: string;
   fetchImpl?: typeof fetch;
   workerId?: string;
+  /** Recorded with a sign-in this starts. */
+  ownershipConflict?: GitHubOwnershipConflict;
 }
 
 /** Machine-readable reason a GitHub authorization cannot finish. */
@@ -114,12 +125,18 @@ export function savePendingGitHubAuthorization(
   writeFileAtomic(path, `${JSON.stringify(pending, null, 2)}\n`, 0o600);
 }
 
+function parseOwnershipConflict(value: unknown): GitHubOwnershipConflict | null {
+  if (typeof value !== "object" || value === null) return null;
+  const { error, conflicts } = value as Record<string, unknown>;
+  if (typeof error !== "string") return null;
+  return { error, conflicts: parseOwnershipConflicts(conflicts) };
+}
+
 function parsePending(value: unknown): PendingGitHubAuthorization | null {
   if (typeof value !== "object" || value === null) return null;
-  const { state, clientId, authorizeUrl, expiresAt, relayUrl, team, authorized } = value as Record<
-    string,
-    unknown
-  >;
+  const { state, clientId, authorizeUrl, expiresAt, relayUrl, team, authorized, ...rest } =
+    value as Record<string, unknown>;
+  const ownershipConflict = parseOwnershipConflict(rest.ownershipConflict);
   if (
     typeof state !== "string" ||
     typeof clientId !== "string" ||
@@ -137,6 +154,7 @@ function parsePending(value: unknown): PendingGitHubAuthorization | null {
     relayUrl,
     ...(typeof team === "string" ? { team } : {}),
     ...(authorized === true ? { authorized: true } : {}),
+    ...(ownershipConflict ? { ownershipConflict } : {}),
   };
 }
 
@@ -160,6 +178,14 @@ export function clearPendingGitHubAuthorization(
   if (loadPendingGitHubAuthorization(workingDir, pending.team)?.state === pending.state) {
     rmSync(pendingPath(workingDir, pending.team), { force: true });
   }
+}
+
+/** Drop the recorded ownership conflict once a pairing went through. */
+export function clearPendingGitHubOwnershipConflict(workingDir: string, team?: string): void {
+  const pending = loadPendingGitHubAuthorization(workingDir, team);
+  if (!pending?.ownershipConflict) return;
+  const { ownershipConflict: _resolved, ...rest } = pending;
+  savePendingGitHubAuthorization(rest, workingDir);
 }
 
 /** The authorize address is only trusted when it is an https URL on github.com. */
@@ -221,6 +247,7 @@ export async function startGitHubAuthorization(
     ...parseStartResponse(await response.json()),
     relayUrl: currentRelayUrl(options),
     ...(options.team ? { team: options.team } : {}),
+    ...(options.ownershipConflict ? { ownershipConflict: options.ownershipConflict } : {}),
   };
   savePendingGitHubAuthorization(pending, options.workingDir);
   return pending;

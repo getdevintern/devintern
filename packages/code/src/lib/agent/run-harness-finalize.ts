@@ -43,7 +43,7 @@ import {
 import type { AutoReviewOutcome, FinalizeContext } from "./run-harness-git";
 import { agentSandboxPolicy, getSandbox } from "./sandbox";
 import { agentTimeoutMinutes, runAgentProcess } from "./agent-process";
-import { completedSummaryBeforeLimit } from "./completed-before-limit";
+import { completedSummaryBeforeLimit, hasCompleteSummary } from "./completed-before-limit";
 import { harnessSpawnEnv } from "./spawn";
 import { createHarnessLogSink, harnessRoundLabel } from "../observability/harness-logs";
 import { currentAgentRound, nextAgentRound } from "./agent-rounds";
@@ -199,10 +199,11 @@ async function implementPlan(
       timeoutMinutes: agentTimeoutMinutes(),
       echo: true,
       completedOutput: completedSummaryBeforeLimit,
+      completeResult: hasCompleteSummary,
     },
   );
   if (exit.kind === "usage_limited") {
-    throw new UsageLimitError(exit.usage.resetsAt, exit.usage.period);
+    throw new UsageLimitError(exit.usage.resetsAt, exit.usage.period, exit.usage.source);
   }
   if (exit.kind === "spawn_error") {
     console.error(`❌ Failed to re-run Agent: ${exit.error.message}`);

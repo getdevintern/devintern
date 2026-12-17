@@ -8,6 +8,7 @@
 import { parseArgs } from "util";
 
 import { errorDetails } from "../cli/error-codes";
+import { redirectConsoleToStderr } from "../cli/stdio";
 import { resolveSelectedWorkspace } from "../worker/dashboard-read-cli";
 import { MCP_PROFILES, MCP_PROFILE_ENV, DEFAULT_MCP_PROFILE, isMcpProfile } from "./profiles";
 
@@ -41,14 +42,6 @@ export function mcpUsage(): string {
     "  -h, --help          Display this help message",
     "",
   ].join("\n");
-}
-
-/** Keep stdout for JSON-RPC: route console output to stderr. */
-function redirectConsoleToStderr(): void {
-  const toStderr = (...args: unknown[]): void => console.error(...args);
-  console.log = toStderr;
-  console.info = toStderr;
-  console.debug = toStderr;
 }
 
 /**
@@ -120,7 +113,8 @@ export async function runMcpCommand(args: string[]): Promise<never> {
     process.exit(1);
   }
 
-  redirectConsoleToStderr();
+  // stdout is reserved for JSON-RPC.
+  redirectConsoleToStderr(["log", "info", "debug"]);
   const [{ StdioServerTransport }, { createDevinternMcpServer }] = await Promise.all([
     import("@modelcontextprotocol/sdk/server/stdio.js"),
     import("./server"),

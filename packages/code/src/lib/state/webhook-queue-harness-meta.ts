@@ -7,7 +7,15 @@
 
 import type { Database } from "bun:sqlite";
 
+import { parseUsageLimitState } from "../worker/usage-limit-state";
+import type { UsageLimitState } from "../worker/usage-limit-state";
 import { parseRowObject, requireString } from "./row-parse";
+
+/**
+ * `webhook_meta` key prefix for what is remembered about a harness's last
+ * usage limit. Kept after its window elapses: the next limit needs it.
+ */
+const LIMIT_STATE_KEY_PREFIX = "limit_state:";
 
 /** `webhook_meta` key prefix for the most recent usage-limit hit per harness. */
 const LAST_LIMIT_KEY_PREFIX = "last_limit:";
@@ -105,6 +113,36 @@ export function readAllLastLimits(db: Database): Record<string, LastLimitHit> {
       }
     } catch {
       // Skip a corrupt row; the dashboard treats the harness as never limited.
+    }
+  }
+  return result;
+}
+
+/** Persist or (with `null`) forget what is known about a harness's last usage limit. */
+export function writeUsageLimitState(
+  db: Database,
+  harness: string,
+  state: UsageLimitState | null,
+): void {
+  const key = `${LIMIT_STATE_KEY_PREFIX}${harness}`;
+  if (state) db.run(UPSERT_META, [key, JSON.stringify(state)]);
+  else db.run(`DELETE FROM webhook_meta WHERE key = ?`, [key]);
+}
+
+/** Remembered usage-limit state per harness; corrupt rows are skipped. */
+export function readAllUsageLimitStates(db: Database): Record<string, UsageLimitState> {
+  const rows = db
+    .query(`SELECT key, value FROM webhook_meta WHERE key LIKE '${LIMIT_STATE_KEY_PREFIX}%'`)
+    .all();
+  const result: Record<string, UsageLimitState> = {};
+  for (const row of rows) {
+    try {
+      const record = parseRowObject(row, "webhook_meta row");
+      const key = requireString(record, "key", "webhook_meta row");
+      const state = parseUsageLimitState(requireString(record, "value", "webhook_meta row"));
+      if (state) result[key.slice(LIMIT_STATE_KEY_PREFIX.length)] = state;
+    } catch {
+      // Skip a corrupt row; the harness is treated as never limited.
     }
   }
   return result;

@@ -4,7 +4,7 @@ import { spawn } from "child_process";
 import { mkdtempSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
-import { cliResultToTaskResult, runWithFailover } from "../worker/failover";
+import { cliResultToTaskResult, runWithFailover } from "../worker/failover-run";
 import type { UsageLimitWaitOptions } from "../worker/harness-route";
 import { jobMemoryLimitReason, jobMemorySpawn } from "../worker/job-cgroup";
 import { stopProcessTree } from "../worker/process-group";

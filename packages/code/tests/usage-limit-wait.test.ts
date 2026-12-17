@@ -18,9 +18,9 @@ import { renderQueue, renderStatus } from "../src/lib/worker/dashboard-read-rend
 import {
   getWorkerFailover,
   resetWorkerFailover,
-  runWithFailover,
   startWorkerFailover,
 } from "../src/lib/worker/failover";
+import { runWithFailover } from "../src/lib/worker/failover-run";
 import { USAGE_LIMIT_FILE_ENV } from "../src/lib/worker/usage-limit-protocol";
 import { parseWorkspaceConfig } from "../src/lib/workspace/config";
 import type { WorkspaceConfig } from "../src/lib/workspace/config";

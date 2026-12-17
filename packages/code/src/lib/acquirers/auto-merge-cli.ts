@@ -20,14 +20,14 @@ import { AUTO_MERGE_OUTCOMES } from "../review/auto-merge";
 import type { AutoMergeOutcome, AutoMergePolicy, AutoMergeResult } from "../review/auto-merge";
 import type { CiChecksProblem } from "../review/ci-checks";
 import { runHarnessChain } from "../agent/run-harness-chain";
-import { reportedPinnedRetryAt } from "../worker/pinned-usage-limit";
-import { getWorkerFailover, runWithFailover } from "../worker/failover";
+import { pinnedRetryAt, reportedPinnedRetryAt } from "../worker/pinned-usage-limit";
+import { getWorkerFailover } from "../worker/failover";
+import { runWithFailover } from "../worker/failover-run";
 import { jobMemoryLimitReason, jobMemorySpawn } from "../worker/job-cgroup";
 import {
   AUTOMATION_ACCESS_EXIT_CODE,
   HARNESS_UNAVAILABLE_EXIT_CODE,
   readUsageLimitHint,
-  usageLimitRetryAt,
   USAGE_LIMIT_EXIT_CODE,
   USAGE_LIMIT_FILE_ENV,
 } from "../worker/usage-limit-protocol";
@@ -261,7 +261,7 @@ async function runPinned(
     };
     const spawned = await spawnOnce(prUrl, args, { ...opts, env });
     if (spawned.code === USAGE_LIMIT_EXIT_CODE) {
-      return quotaDeferral(usageLimitRetryAt(readUsageLimitHint(hintPath), Date.now()));
+      return quotaDeferral(pinnedRetryAt(readUsageLimitHint(hintPath), opts.harnessPin));
     }
     const retryAt = reportedPinnedRetryAt(hintPath, opts.harnessPin);
     if (

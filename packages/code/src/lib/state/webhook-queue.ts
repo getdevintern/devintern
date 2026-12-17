@@ -6,6 +6,7 @@
  * and only removed after successful completion.
  */
 
+import type { UsageLimitState } from "../worker/usage-limit-state";
 import { Database } from "bun:sqlite";
 import { copyFileSync, existsSync, mkdirSync } from "fs";
 import { dirname } from "path";
@@ -46,9 +47,11 @@ import {
   readActiveHarness,
   readAllLastLimits,
   readAllRateLimits,
+  readAllUsageLimitStates,
   readRateLimit,
   writeActiveHarness,
   writeRateLimit,
+  writeUsageLimitState,
 } from "./webhook-queue-harness-meta";
 import type { LastLimitHit } from "./webhook-queue-harness-meta";
 import { initWebhookQueueSchema } from "./webhook-queue-schema";
@@ -197,6 +200,16 @@ export class WebhookQueue {
    */
   getAllLastLimits(): Record<string, LastLimitHit> {
     return readAllLastLimits(this.db);
+  }
+
+  /** Persist or (with `null`) forget what is known about a harness's last usage limit. */
+  setUsageLimitState(harness: string, state: UsageLimitState | null): void {
+    writeUsageLimitState(this.db, harness, state);
+  }
+
+  /** Remembered usage-limit state per harness (see `worker/usage-limit-state`). */
+  getAllUsageLimitStates(): Record<string, UsageLimitState> {
+    return readAllUsageLimitStates(this.db);
   }
 
   /** Remove a harness's persisted rate-limit, if any. */
