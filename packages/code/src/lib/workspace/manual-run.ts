@@ -24,6 +24,7 @@ import { Utils } from "../utils";
 import { loadWorkspaceConfig, resolveWorkspacePipelinePath } from "./config";
 import type { RepoConfig, WorkspaceConfig } from "./config";
 import { ANALYTICS_CONFIG_DIR_ENV } from "../observability/analytics";
+import { stripTaskThreadEnv } from "../notifications/task-thread-target";
 import {
   buildRepoCredentialEnv,
   buildRepoEnv,
@@ -219,6 +220,9 @@ export function applyManualWorkspaceRun(
     else process.env[key] = value;
   }
   delete process.env[WORKER_SUBPROCESS_ENV];
+  // A manual run started inside a T3 Code thread shell must not carry that
+  // thread's identity into the agent shell (or a task it delegates).
+  stripTaskThreadEnv(process.env);
   if (options.ensureState !== false) ensureWorkspaceCodeState(run.workspaceDir);
   setManualWorkspaceStateDir(run.workspaceDir);
 }

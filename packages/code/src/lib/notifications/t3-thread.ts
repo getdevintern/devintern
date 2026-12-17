@@ -28,6 +28,8 @@ export type T3ThreadShowResult =
 export type T3ThreadSendResult =
   | { kind: "ok" }
   | { kind: "error"; message: string }
+  /** The CLI timed out after it may already have accepted the message. */
+  | { kind: "uncertain"; message: string }
   | { kind: "permanent"; message: string };
 
 /** Options shared by the two CLI calls. */
@@ -219,7 +221,7 @@ export async function sendT3Thread(
     input: message,
   });
   if (result.spawnError) return spawnFailure(result, "t3 thread send");
-  if (result.timedOut) return { kind: "error", message: "t3 thread send timed out" };
+  if (result.timedOut) return { kind: "uncertain", message: "t3 thread send timed out" };
   if (result.exitCode !== 0) {
     const detail = cliDetail(result);
     return {

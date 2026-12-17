@@ -254,7 +254,7 @@ export class TaskThreadReporter {
           title: task.title,
           result,
         });
-        this.store.ensureReport({
+        const report = this.store.ensureReport({
           taskId: task.id,
           taskKey: task.taskKey,
           startedAt: task.startedAt ?? 0,
@@ -263,7 +263,9 @@ export class TaskThreadReporter {
           message,
           now: this.now(),
         });
-        summary.discovered++;
+        // Null means the task was resumed or opted out while the message was
+        // being prepared; never count or deliver a stale settlement.
+        if (report) summary.discovered++;
       } catch (error) {
         this.log.warn(
           `⚠️  [thread-report] could not prepare report for ${task.taskKey}: ${errorMessage(error)}`,
@@ -294,7 +296,7 @@ export class TaskThreadReporter {
       this.giveUp(report, "retry budget exhausted", summary);
       return;
     }
-    const attempt = this.store.beginAttempt(report.taskId, this.now());
+    const attempt = this.store.beginAttempt(report, this.now());
     if (!attempt) return;
     const target = targetOfReport(attempt);
     const adapter = this.adapterFor(attempt.host);
@@ -344,7 +346,7 @@ export class TaskThreadReporter {
     // Persist the in-flight state before the external send: if this process
     // dies before markSent commits, restart recovery consumes the row instead
     // of sending the same settlement again.
-    const sending = this.store.markSending(attempt.taskId, this.now());
+    const sending = this.store.markSending(attempt, this.now());
     if (!sending) return;
     let sent: T3ThreadSendResult;
     try {
@@ -354,7 +356,7 @@ export class TaskThreadReporter {
       return;
     }
     if (sent.kind === "ok") {
-      this.store.markSent(attempt.taskId, this.now());
+      if (!this.store.markSent(attempt, this.now())) return;
       summary.sent++;
       this.log.info(
         `✅ [thread-report] reported ${attempt.taskKey} to T3 Code thread ${attempt.threadId}`,
@@ -363,6 +365,16 @@ export class TaskThreadReporter {
     }
     if (sent.kind === "permanent") {
       this.giveUp(attempt, sent.message, summary);
+      return;
+    }
+    if (sent.kind === "uncertain") {
+      // The CLI timed out after it may already have posted the message; retry
+      // would risk a duplicate, so close the settlement at most once.
+      this.giveUp(
+        attempt,
+        `${sent.message}; it may already have been delivered, so it is not retried`,
+        summary,
+      );
       return;
     }
     this.retry(attempt, sent.message, summary);
@@ -375,13 +387,13 @@ export class TaskThreadReporter {
     }
     const now = this.now();
     const delay = Math.max(0, this.backoffMs(report.attempts));
-    this.store.markRetry(report.taskId, now, now + delay, clipError(error));
+    if (!this.store.markRetry(report, now, now + delay, clipError(error))) return;
     summary.retried++;
   }
 
   private giveUp(report: TaskThreadReport, error: string, summary: TaskThreadTickSummary): void {
     const safeError = clipError(error);
-    this.store.markGaveUp(report.taskId, this.now(), safeError);
+    if (!this.store.markGaveUp(report, this.now(), safeError)) return;
     summary.gaveUp++;
     this.log.warn(
       `⚠️  [thread-report] gave up reporting ${report.taskKey} to T3 Code thread ${report.threadId}: ${safeError}`,

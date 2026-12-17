@@ -589,25 +589,24 @@ export class InjectedTaskStore {
     taskKey: string,
     options: { includeCancelled?: boolean; notBefore?: number } = {},
   ): InjectedTask | null {
-    const statuses = options.includeCancelled
-      ? "'done', 'failed', 'cancelled'"
-      : "'done', 'failed'";
-    const row = this.ensureDb()
-      .query(
-        `UPDATE injected_tasks
-         SET status = 'pending', started_at = NULL, finished_at = NULL, message = NULL,
-             auto_resume_count = 0, defer_count = 0, not_before = ?,
-             cancelled_by = NULL, cancel_reason = NULL, cancel_requested_at = NULL,
-             cancel_requested_by = NULL
-         WHERE task_key = ? AND status IN (${statuses})
-         RETURNING *`,
-      )
-      .get(options.notBefore ?? null, taskKey) as InjectedTaskRow | null;
-    if (row) {
-      // A resumed settlement is a new delivery; drop the prior result report.
-      this.ensureDb().run("DELETE FROM injected_task_thread_reports WHERE task_id = ?", [row.id]);
-    }
-    return row ? rowToInjectedTask(row) : null;
+    const statuses = options.includeCancelled ? "'done','failed','cancelled'" : "'done','failed'";
+    const db = this.ensureDb();
+    const tx = db.transaction(() => {
+      const row = db
+        .query(
+          `UPDATE injected_tasks
+           SET status = 'pending', started_at = NULL, finished_at = NULL, message = NULL,
+               auto_resume_count = 0, defer_count = 0, not_before = ?,
+               cancelled_by = NULL, cancel_reason = NULL, cancel_requested_at = NULL,
+               cancel_requested_by = NULL
+           WHERE task_key = ? AND status IN (${statuses})
+           RETURNING *`,
+        )
+        .get(options.notBefore ?? null, taskKey) as InjectedTaskRow | null;
+      if (row) db.run("DELETE FROM injected_task_thread_reports WHERE task_id = ?", [row.id]);
+      return row ? rowToInjectedTask(row) : null;
+    });
+    return tx.immediate();
   }
 
   /**
@@ -699,12 +698,16 @@ export class InjectedTaskStore {
 
   /** Forget the delegating thread (a resume with `--no-notify-thread`). */
   clearThreadTarget(taskKey: string): void {
-    this.ensureDb().run(
-      `UPDATE injected_tasks
-       SET thread_host = NULL, thread_id = NULL, thread_cli_path = NULL, thread_home = NULL
-       WHERE task_key = ?`,
-      [taskKey],
-    );
+    const db = this.ensureDb();
+    db.transaction(() => {
+      db.run(
+        `UPDATE injected_tasks
+         SET thread_host = NULL, thread_id = NULL, thread_cli_path = NULL, thread_home = NULL
+         WHERE task_key = ?`,
+        [taskKey],
+      );
+      db.run("DELETE FROM injected_task_thread_reports WHERE task_key = ?", [taskKey]);
+    }).immediate();
   }
 
   /**

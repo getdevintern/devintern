@@ -77,12 +77,21 @@ if [ "$1" = "thread" ] && [ "$2" = "show" ]; then
     not-running) echo "cannot connect to server" >&2; exit 1 ;;
     missing) printf '{"thread":null}\\n'; exit 0 ;;
     invalid) printf 'not json\\n'; exit 0 ;;
+    slow) exec sleep 5 ;;
     *) printf '{"thread":{"id":"%s","pendingRequestCount":0,"archived":false}}\\n' "$3"; exit 0 ;;
   esac
 fi
 if [ "$1" = "thread" ] && [ "$2" = "send" ]; then
   mode=$(cat "$DIR/send-mode" 2>/dev/null || echo ok)
   if [ "$mode" = "fail" ]; then echo "send failed" >&2; exit 1; fi
+  if [ "$mode" = "slow" ]; then exec sleep 5; fi
+  if [ "$mode" = "write-then-slow" ]; then
+    cat > "$DIR/last-message.txt"
+    printf '\\n=== SEND:%s ===\\n' "$3" >> "$DIR/messages.log"
+    cat "$DIR/last-message.txt" >> "$DIR/messages.log"
+    printf '\\n' >> "$DIR/messages.log"
+    exec sleep 5
+  fi
   cat > "$DIR/last-message.txt"
   printf '\\n=== SEND:%s ===\\n' "$3" >> "$DIR/messages.log"
   cat "$DIR/last-message.txt" >> "$DIR/messages.log"
@@ -269,6 +278,16 @@ function readRow(env: TestEnv, taskKey: string) {
   }
 }
 
+function readReport(env: TestEnv, taskKey: string) {
+  const task = readRow(env, taskKey)!;
+  const db = new Database(env.dbPath, { readonly: true });
+  try {
+    return new TaskThreadReportStore(db).get(task.id);
+  } finally {
+    db.close();
+  }
+}
+
 beforeEach(() => {
   process.env.DEVINTERN_SKIP_LICENSE_CHECK = "1";
 });
@@ -426,6 +445,28 @@ describe("thread capture", () => {
     );
     expect(code, err.join("\n")).toBe(0);
     expect(readRow(env, taskKey)!.threadTarget).toBeUndefined();
+  });
+
+  test("--resume --no-notify-thread on an active task clears its captured thread", async () => {
+    const env = setup();
+    const added = await addTask(env, "Active opt out");
+    const taskKey = String(added.json.taskKey);
+    expect(readRow(env, taskKey)!.threadTarget).toBeDefined();
+    const out: string[] = [];
+    const err: string[] = [];
+    const code = await runWorkerAdd(
+      ["--workspace", env.configPath, "--resume", taskKey, "--no-notify-thread", "--json"],
+      {
+        env: t3Env(env),
+        log: (message) => out.push(message),
+        error: (message) => err.push(message),
+      },
+    );
+    expect(code, err.join("\n")).toBe(0);
+    const row = readRow(env, taskKey)!;
+    expect(row.status).toBe("pending");
+    expect(row.threadTarget).toBeUndefined();
+    expect(JSON.parse(out.at(-1) ?? "{}").deduplicated).toBe(true);
   });
 
   test("a legacy queue database migrates thread columns and the report table", () => {
@@ -659,9 +700,18 @@ describe("thread result message and delivery", () => {
       taskResultOptions(env.workspaceDir, "backend"),
     );
     const { reporter } = makeReporter(env, { maxAttempts: 2 });
-    await reporter.tick();
-    await reporter.tick();
-    await reporter.tick();
+    expect(await reporter.tick()).toMatchObject({ discovered: 1, retried: 1, gaveUp: 0 });
+    expect(await reporter.tick()).toMatchObject({ sent: 0, retried: 0, gaveUp: 1 });
+    expect(await reporter.tick()).toMatchObject({
+      discovered: 0,
+      sent: 0,
+      retried: 0,
+      gaveUp: 0,
+    });
+    const report = readReport(env, taskKey);
+    expect(report?.status).toBe("gave_up");
+    expect(report?.attempts).toBe(2);
+    expect(report?.lastError).toContain("t3 thread send exited 1");
     const row = readRow(env, taskKey)!;
     const after = readDelegatedTaskResult(
       env.dbPath,
@@ -796,6 +846,268 @@ describe("thread result message and delivery", () => {
     const second = makeReporter(env, { maxAttempts: 2 }).reporter;
     expect(await second.tick()).toMatchObject({ sent: 0, retried: 0, gaveUp: 1 });
     expect(calls(env)).toHaveLength(2);
+  });
+
+  test("an archived thread is given up without retrying or sending", async () => {
+    const env = setup();
+    const added = await addTask(env, "Archived thread");
+    const taskKey = String(added.json.taskKey);
+    settleTask(env, taskKey, { status: "done" });
+    setMode(env.fakeDir, "show-mode", "archived");
+    const { reporter, warnings } = makeReporter(env, { maxAttempts: 3 });
+    expect(await reporter.tick()).toMatchObject({
+      discovered: 1,
+      sent: 0,
+      retried: 0,
+      gaveUp: 1,
+    });
+    const report = readReport(env, taskKey);
+    expect(report?.status).toBe("gave_up");
+    expect(report?.attempts).toBe(1);
+    expect(report?.lastError).toContain("thread is archived");
+    expect(warnings.join("\n")).toContain("thread is archived");
+    expect(sentCount(env)).toBe(0);
+    expect(calls(env).filter((line) => line.includes("thread send"))).toEqual([]);
+  });
+
+  test("a missing thread is a permanent give-up", async () => {
+    const env = setup();
+    const added = await addTask(env, "Missing thread");
+    const taskKey = String(added.json.taskKey);
+    settleTask(env, taskKey, { status: "done" });
+    setMode(env.fakeDir, "show-mode", "missing");
+    const { reporter, warnings } = makeReporter(env, { maxAttempts: 3 });
+    expect(await reporter.tick()).toMatchObject({
+      discovered: 1,
+      sent: 0,
+      retried: 0,
+      gaveUp: 1,
+    });
+    const report = readReport(env, taskKey);
+    expect(report?.status).toBe("gave_up");
+    expect(report?.attempts).toBe(1);
+    expect(report?.lastError).toContain("was not found");
+    expect(warnings.join("\n")).toContain("was not found");
+    expect(sentCount(env)).toBe(0);
+  });
+
+  test("invalid show JSON is a retryable error and succeeds after recovery", async () => {
+    const env = setup();
+    const added = await addTask(env, "Invalid JSON");
+    const taskKey = String(added.json.taskKey);
+    settleTask(env, taskKey, { status: "done" });
+    setMode(env.fakeDir, "show-mode", "invalid");
+    const { reporter } = makeReporter(env, { maxAttempts: 3 });
+    expect(await reporter.tick()).toMatchObject({
+      discovered: 1,
+      sent: 0,
+      retried: 1,
+      gaveUp: 0,
+    });
+    const retried = readReport(env, taskKey);
+    expect(retried?.status).toBe("pending");
+    expect(retried?.attempts).toBe(1);
+    expect(retried?.lastError).toContain("invalid JSON");
+
+    setMode(env.fakeDir, "show-mode", "ok");
+    expect(await reporter.tick()).toMatchObject({
+      discovered: 0,
+      sent: 1,
+      retried: 0,
+      gaveUp: 0,
+    });
+    const sent = readReport(env, taskKey);
+    expect(sent?.status).toBe("sent");
+    expect(sent?.attempts).toBe(2);
+    expect(sentCount(env)).toBe(1);
+  });
+
+  test("a nonexistent T3 CLI path is a permanent spawn failure", async () => {
+    const env = setup();
+    const missingCli = join(env.root, "missing-t3");
+    const added = await addTask(
+      env,
+      "Missing CLI binary",
+      [],
+      t3Env(env, { [T3_THREAD_ENV.cliPath]: missingCli }),
+    );
+    const taskKey = String(added.json.taskKey);
+    settleTask(env, taskKey, { status: "done" });
+    const { reporter, warnings } = makeReporter(env, { maxAttempts: 3 });
+    expect(await reporter.tick()).toMatchObject({
+      discovered: 1,
+      sent: 0,
+      retried: 0,
+      gaveUp: 1,
+    });
+    const report = readReport(env, taskKey);
+    expect(report?.status).toBe("gave_up");
+    expect(report?.attempts).toBe(1);
+    expect(report?.lastError).toContain("T3 Code CLI not found");
+    expect(warnings.join("\n")).toContain("T3 Code CLI not found");
+    expect(sentCount(env)).toBe(0);
+  });
+
+  test("a timed-out show call retries and later succeeds", async () => {
+    const env = setup();
+    const added = await addTask(env, "Show timeout");
+    const taskKey = String(added.json.taskKey);
+    settleTask(env, taskKey, { status: "done" });
+    setMode(env.fakeDir, "show-mode", "slow");
+    const { reporter } = makeReporter(env, { maxAttempts: 3, cliTimeoutMs: 100 });
+    expect(await reporter.tick()).toMatchObject({
+      discovered: 1,
+      sent: 0,
+      retried: 1,
+      gaveUp: 0,
+    });
+    const retried = readReport(env, taskKey);
+    expect(retried?.status).toBe("pending");
+    expect(retried?.attempts).toBe(1);
+    expect(retried?.lastError).toContain("t3 thread show timed out");
+
+    setMode(env.fakeDir, "show-mode", "ok");
+    expect(await reporter.tick()).toMatchObject({
+      discovered: 0,
+      sent: 1,
+      retried: 0,
+      gaveUp: 0,
+    });
+    const sent = readReport(env, taskKey);
+    expect(sent?.status).toBe("sent");
+    expect(sent?.attempts).toBe(2);
+  });
+
+  test("a timed-out send that already recorded the message is given up without resending", async () => {
+    const env = setup();
+    const added = await addTask(env, "Send timeout");
+    const taskKey = String(added.json.taskKey);
+    settleTask(env, taskKey, { status: "done" });
+    // The CLI persists the message, then hangs past the timeout: it may have
+    // been delivered, so retrying would post a duplicate.
+    setMode(env.fakeDir, "send-mode", "write-then-slow");
+    const { reporter, warnings } = makeReporter(env, { maxAttempts: 3, cliTimeoutMs: 100 });
+    expect(await reporter.tick()).toMatchObject({
+      discovered: 1,
+      sent: 0,
+      retried: 0,
+      gaveUp: 1,
+    });
+    const report = readReport(env, taskKey);
+    expect(report?.status).toBe("gave_up");
+    expect(report?.attempts).toBe(1);
+    expect(report?.lastError).toContain("t3 thread send timed out");
+    expect(report?.lastError).toContain("not retried");
+    expect(warnings.join("\n")).toContain("gave up reporting");
+    expect(sentCount(env)).toBe(1);
+
+    expect(await reporter.tick()).toMatchObject({
+      discovered: 0,
+      sent: 0,
+      retried: 0,
+      gaveUp: 0,
+    });
+    expect(sentCount(env)).toBe(1);
+    expect(calls(env).filter((line) => line.includes("thread send"))).toHaveLength(1);
+  });
+
+  test("a stale in-flight send cannot mutate a newer settlement's report", async () => {
+    const env = setup();
+    const added = await addTask(env, "Race send");
+    const taskKey = String(added.json.taskKey);
+    settleTask(env, taskKey, { status: "done" });
+
+    let releaseSend!: () => void;
+    const sendGate = new Promise<void>((resolve) => {
+      releaseSend = resolve;
+    });
+    let markSendStarted!: () => void;
+    const sendStarted = new Promise<void>((resolve) => {
+      markSendStarted = resolve;
+    });
+    const first = makeReporter(env, {
+      sendThread: async () => {
+        markSendStarted();
+        await sendGate;
+        return { kind: "ok" };
+      },
+    }).reporter;
+    const firstTick = first.tick();
+    await sendStarted;
+
+    // Resume and settle again while the old send is still in flight, then let
+    // a second reporter create the new settlement's report and fail one send
+    // so the new row stays pending.
+    const store = new InjectedTaskStore(env.dbPath);
+    try {
+      expect(store.requeueSettled(taskKey)?.status).toBe("pending");
+    } finally {
+      store.close();
+    }
+    settleTask(env, taskKey, { status: "failed", message: "second attempt failed" });
+    const second = makeReporter(env, {
+      sendThread: async () => ({ kind: "error", message: "second send failed" }),
+    }).reporter;
+    expect(await second.tick()).toMatchObject({
+      discovered: 1,
+      sent: 0,
+      retried: 1,
+      gaveUp: 0,
+    });
+    const beforeRelease = readReport(env, taskKey)!;
+    expect(beforeRelease.status).toBe("pending");
+    expect(beforeRelease.attempts).toBe(1);
+
+    releaseSend();
+    const firstSummary = await firstTick;
+    expect(firstSummary).toMatchObject({ sent: 0, retried: 0, gaveUp: 0 });
+    const afterRelease = readReport(env, taskKey)!;
+    expect(afterRelease.status).toBe("pending");
+    expect(afterRelease.attempts).toBe(1);
+    expect(afterRelease.lastError).toContain("second send failed");
+
+    const third = makeReporter(env).reporter;
+    expect(await third.tick()).toMatchObject({ sent: 1, retried: 0, gaveUp: 0 });
+    expect(readReport(env, taskKey)!.status).toBe("sent");
+    expect(lastMessage(env)).toContain("Error: second attempt failed");
+    expect(sentCount(env)).toBe(1);
+  });
+
+  test("a resume or opt-out during discovery cannot create a stale report", async () => {
+    const env = setup();
+    const added = await addTask(env, "Race resume");
+    const taskKey = String(added.json.taskKey);
+    settleTask(env, taskKey, { status: "done" });
+    const original = TaskThreadReportStore.prototype.ensureReport;
+    let raced = false;
+    TaskThreadReportStore.prototype.ensureReport = function (this: TaskThreadReportStore, input) {
+      if (!raced) {
+        raced = true;
+        const store = new InjectedTaskStore(env.dbPath);
+        try {
+          expect(store.requeueSettled(taskKey)?.status).toBe("pending");
+          store.clearThreadTarget(taskKey);
+        } finally {
+          store.close();
+        }
+      }
+      return original.call(this, input);
+    };
+    try {
+      const { reporter } = makeReporter(env);
+      expect(await reporter.tick()).toEqual({
+        discovered: 0,
+        sent: 0,
+        retried: 0,
+        gaveUp: 0,
+      });
+    } finally {
+      TaskThreadReportStore.prototype.ensureReport = original;
+    }
+    expect(raced).toBe(true);
+    expect(readReport(env, taskKey)).toBeNull();
+    expect(sentCount(env)).toBe(0);
+    expect(calls(env).filter((line) => line.includes("thread send"))).toEqual([]);
   });
 
   test("a resumed task that settles again sends a new result", async () => {

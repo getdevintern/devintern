@@ -11,6 +11,8 @@
 
 import type { Database } from "bun:sqlite";
 
+import { randomUUID } from "node:crypto";
+
 import { rowToInjectedTask } from "./injected-task-row";
 import type { InjectedTask, InjectedTaskRow } from "./injected-task-row";
 import type { TaskThreadHost, TaskThreadTarget } from "../notifications/task-thread-target";
@@ -30,6 +32,8 @@ export interface TaskThreadReport {
   home?: string;
   message: string;
   status: TaskThreadReportStatus;
+  /** Unique per settlement row; stale delivery callbacks must not update a newer one. */
+  settlementToken: string;
   attempts: number;
   nextAttemptAt?: number;
   lastError?: string;
@@ -60,6 +64,7 @@ interface ReportRow {
   target_home: string | null;
   message: string;
   status: string;
+  settlement_token: string;
   attempts: number;
   next_attempt_at: number | null;
   last_error: string | null;
@@ -82,6 +87,7 @@ export function initTaskThreadReportSchema(db: Database): void {
       target_home TEXT,
       message TEXT NOT NULL,
       status TEXT NOT NULL DEFAULT 'pending',
+      settlement_token TEXT NOT NULL DEFAULT '',
       attempts INTEGER NOT NULL DEFAULT 0,
       next_attempt_at INTEGER,
       last_error TEXT,
@@ -90,6 +96,18 @@ export function initTaskThreadReportSchema(db: Database): void {
       sent_at INTEGER
     )
   `);
+  const columns = db.query("PRAGMA table_info(injected_task_thread_reports)").all() as Array<{
+    name: string;
+  }>;
+  if (!columns.some((column) => column.name === "settlement_token")) {
+    try {
+      db.run(
+        "ALTER TABLE injected_task_thread_reports ADD COLUMN settlement_token TEXT NOT NULL DEFAULT ''",
+      );
+    } catch (error) {
+      if (!/duplicate column name/i.test((error as Error).message)) throw error;
+    }
+  }
   db.run(
     `CREATE INDEX IF NOT EXISTS idx_injected_task_thread_reports_due
      ON injected_task_thread_reports(status, next_attempt_at)`,
@@ -116,6 +134,7 @@ function rowToReport(raw: ReportRow): TaskThreadReport {
     home: defined(raw.target_home),
     message: raw.message,
     status: statusOf(raw.status),
+    settlementToken: raw.settlement_token,
     attempts: raw.attempts,
     nextAttemptAt: defined(raw.next_attempt_at),
     lastError: defined(raw.last_error),
@@ -166,54 +185,89 @@ export class TaskThreadReportStore {
     return raw ? rowToReport(raw) : null;
   }
 
-  /** Insert a settlement's report, replacing any older settlement of the same task. */
-  ensureReport(input: EnsureTaskThreadReportInput): TaskThreadReport {
-    const existing = this.get(input.taskId);
-    if (
-      existing &&
-      existing.settlementStartedAt === input.startedAt &&
-      existing.settlementFinishedAt === input.finishedAt
-    ) {
-      return existing;
-    }
-    this.db
-      .query(
-        `INSERT INTO injected_task_thread_reports
-           (task_id, task_key, settlement_started_at, settlement_finished_at, target_host,
-            target_thread_id, target_cli_path, target_home, message, status, attempts,
-            next_attempt_at, last_error, created_at, updated_at, sent_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 0, NULL, NULL, ?, ?, NULL)
-         ON CONFLICT(task_id) DO UPDATE SET
-           task_key = excluded.task_key,
-           settlement_started_at = excluded.settlement_started_at,
-           settlement_finished_at = excluded.settlement_finished_at,
-           target_host = excluded.target_host,
-           target_thread_id = excluded.target_thread_id,
-           target_cli_path = excluded.target_cli_path,
-           target_home = excluded.target_home,
-           message = excluded.message,
-           status = 'pending',
-           attempts = 0,
-           next_attempt_at = NULL,
-           last_error = NULL,
-           created_at = excluded.created_at,
-           updated_at = excluded.updated_at,
-           sent_at = NULL`,
-      )
-      .run(
-        input.taskId,
-        input.taskKey,
-        input.startedAt,
-        input.finishedAt,
-        input.target.host,
-        input.target.threadId,
-        input.target.cliPath ?? null,
-        input.target.home ?? null,
-        input.message,
-        input.now,
-        input.now,
-      );
-    return this.get(input.taskId)!;
+  /**
+   * Insert a settlement's report, replacing any older settlement of the same
+   * task, but only while the task still matches that settlement and captured
+   * thread target. A resume or opt-out committed after discovery (while the
+   * caller built the message) wins: no stale report is created.
+   *
+   * @returns The stored report, or null when the task moved on
+   */
+  ensureReport(input: EnsureTaskThreadReportInput): TaskThreadReport | null {
+    return this.db
+      .transaction(() => {
+        const eligible = this.db
+          .query(
+            `SELECT 1 AS one FROM injected_tasks
+             WHERE id = ?
+               AND status IN ('done', 'failed')
+               AND COALESCE(started_at, 0) = ?
+               AND COALESCE(finished_at, 0) = ?
+               AND thread_host = ?
+               AND thread_id = ?
+               AND COALESCE(thread_cli_path, '') = ?
+               AND COALESCE(thread_home, '') = ?`,
+          )
+          .get(
+            input.taskId,
+            input.startedAt,
+            input.finishedAt,
+            input.target.host,
+            input.target.threadId,
+            input.target.cliPath ?? "",
+            input.target.home ?? "",
+          ) as { one: number } | null;
+        if (!eligible) return null;
+        const existing = this.get(input.taskId);
+        if (
+          existing &&
+          existing.settlementStartedAt === input.startedAt &&
+          existing.settlementFinishedAt === input.finishedAt
+        ) {
+          return existing;
+        }
+        this.db
+          .query(
+            `INSERT INTO injected_task_thread_reports
+               (task_id, task_key, settlement_started_at, settlement_finished_at, target_host,
+                target_thread_id, target_cli_path, target_home, message, status, settlement_token,
+                attempts, next_attempt_at, last_error, created_at, updated_at, sent_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, 0, NULL, NULL, ?, ?, NULL)
+             ON CONFLICT(task_id) DO UPDATE SET
+               task_key = excluded.task_key,
+               settlement_started_at = excluded.settlement_started_at,
+               settlement_finished_at = excluded.settlement_finished_at,
+               target_host = excluded.target_host,
+               target_thread_id = excluded.target_thread_id,
+               target_cli_path = excluded.target_cli_path,
+               target_home = excluded.target_home,
+               message = excluded.message,
+               status = 'pending',
+               settlement_token = excluded.settlement_token,
+               attempts = 0,
+               next_attempt_at = NULL,
+               last_error = NULL,
+               created_at = excluded.created_at,
+               updated_at = excluded.updated_at,
+               sent_at = NULL`,
+          )
+          .run(
+            input.taskId,
+            input.taskKey,
+            input.startedAt,
+            input.finishedAt,
+            input.target.host,
+            input.target.threadId,
+            input.target.cliPath ?? null,
+            input.target.home ?? null,
+            input.message,
+            randomUUID(),
+            input.now,
+            input.now,
+          );
+        return this.get(input.taskId)!;
+      })
+      .immediate();
   }
 
   /** Pending reports whose retry time has arrived, oldest due first. */
@@ -230,15 +284,15 @@ export class TaskThreadReportStore {
   }
 
   /** Count one delivery attempt before calling the host CLI. */
-  beginAttempt(taskId: number, now: number): TaskThreadReport | null {
+  beginAttempt(report: TaskThreadReport, now: number): TaskThreadReport | null {
     const raw = this.db
       .query(
         `UPDATE injected_task_thread_reports
          SET attempts = attempts + 1, updated_at = ?
-         WHERE task_id = ? AND status = 'pending'
+         WHERE task_id = ? AND status = 'pending' AND settlement_token = ?
          RETURNING *`,
       )
-      .get(now, taskId) as ReportRow | null;
+      .get(now, report.taskId, report.settlementToken) as ReportRow | null;
     return raw ? rowToReport(raw) : null;
   }
 
@@ -249,15 +303,15 @@ export class TaskThreadReportStore {
    * {@link markSent} commits leaves the row here; restart recovery consumes it
    * without resending, so one settlement is sent at most once.
    */
-  markSending(taskId: number, now: number): TaskThreadReport | null {
+  markSending(report: TaskThreadReport, now: number): TaskThreadReport | null {
     const raw = this.db
       .query(
         `UPDATE injected_task_thread_reports
          SET status = 'sending', updated_at = ?
-         WHERE task_id = ? AND status = 'pending'
+         WHERE task_id = ? AND status = 'pending' AND settlement_token = ?
          RETURNING *`,
       )
-      .get(now, taskId) as ReportRow | null;
+      .get(now, report.taskId, report.settlementToken) as ReportRow | null;
     return raw ? rowToReport(raw) : null;
   }
 
@@ -277,31 +331,35 @@ export class TaskThreadReportStore {
     return rows.map(rowToReport);
   }
 
-  markSent(taskId: number, now: number): void {
-    this.db.run(
+  /** Mark this settlement's report sent; false when the row was replaced or removed. */
+  markSent(report: TaskThreadReport, now: number): boolean {
+    const result = this.db.run(
       `UPDATE injected_task_thread_reports
        SET status = 'sent', sent_at = ?, next_attempt_at = NULL, last_error = NULL, updated_at = ?
-       WHERE task_id = ? AND status IN ('pending', 'sending')`,
-      [now, now, taskId],
+       WHERE task_id = ? AND settlement_token = ? AND status IN ('pending', 'sending')`,
+      [now, now, report.taskId, report.settlementToken],
     );
+    return Number(result.changes ?? 0) > 0;
   }
 
-  markRetry(taskId: number, now: number, nextAttemptAt: number, error: string): void {
-    this.db.run(
+  markRetry(report: TaskThreadReport, now: number, nextAttemptAt: number, error: string): boolean {
+    const result = this.db.run(
       `UPDATE injected_task_thread_reports
        SET status = 'pending', next_attempt_at = ?, last_error = ?, updated_at = ?
-       WHERE task_id = ? AND status IN ('pending', 'sending')`,
-      [nextAttemptAt, error, now, taskId],
+       WHERE task_id = ? AND settlement_token = ? AND status IN ('pending', 'sending')`,
+      [nextAttemptAt, error, now, report.taskId, report.settlementToken],
     );
+    return Number(result.changes ?? 0) > 0;
   }
 
-  markGaveUp(taskId: number, now: number, error: string): void {
-    this.db.run(
+  markGaveUp(report: TaskThreadReport, now: number, error: string): boolean {
+    const result = this.db.run(
       `UPDATE injected_task_thread_reports
        SET status = 'gave_up', next_attempt_at = NULL, last_error = ?, updated_at = ?
-       WHERE task_id = ? AND status IN ('pending', 'sending')`,
-      [error, now, taskId],
+       WHERE task_id = ? AND settlement_token = ? AND status IN ('pending', 'sending')`,
+      [error, now, report.taskId, report.settlementToken],
     );
+    return Number(result.changes ?? 0) > 0;
   }
 
   /**

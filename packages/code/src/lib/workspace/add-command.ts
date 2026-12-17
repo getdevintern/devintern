@@ -613,6 +613,9 @@ async function resumeTask(
     });
   }
   if (task.status === "pending" || task.status === "running") {
+    // `--no-notify-thread` also applies to a task that is still active: the
+    // captured target is forgotten so its later settlement is not reported.
+    applyResumeThreadOptOut(store, taskKey, ctx.noNotifyThread);
     ctx.status(`ℹ️  ${taskKey} is already ${task.status} (task #${task.id}); not re-queued.`);
     const paused =
       task.status === "pending" ? warnHarnessPause(readHarnessPause(ctx.selectedDir), ctx) : {};
