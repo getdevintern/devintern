@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { cliPath, WorkerFixture } from "../../helpers/worker";
+import { cliPath, isProcessRunning, WorkerFixture } from "../../helpers/worker";
 
 interface RestartDoc {
   schema: string;
@@ -94,7 +94,11 @@ test.skipIf(!existsSync(cliPath))(
       expect(currentPid, worker.tail()).not.toBe(previousPid);
       expect(worker.logs).toContain("Restart-only settings changed ([dashboard])");
       expect(worker.logs).toContain("restart scheduled once running jobs finish");
-      expect(worker.running, worker.tail()).toBe(true);
+      // Handover spawns a detached successor and the fixture's original child
+      // exits, so liveness belongs to the new lock holder, not `worker.running`.
+      expect(currentPid, worker.tail()).toBeDefined();
+      expect(isProcessRunning(currentPid!), worker.tail()).toBe(true);
+      expect(worker.daemonPid()).toBe(currentPid);
     } finally {
       await worker.stopLockHolder();
       await worker.dispose();
