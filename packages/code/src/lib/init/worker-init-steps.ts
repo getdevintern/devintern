@@ -53,8 +53,8 @@ import {
   licenseStep,
   relayStep,
   serviceStep,
-  workspaceSignedIn,
 } from "./worker-init-activation";
+import { flagsSignInStep } from "./worker-init-flags-signin";
 import { readGitHubCliToken } from "./github-cli-token";
 import { pickReadyAgent } from "./worker-init-agent";
 import { flagsCredentialCheck, usesStoredAuth } from "./worker-init-credential-probe";
@@ -412,12 +412,17 @@ async function queryStep(run: SetupRun): Promise<StepResult> {
     const planned = await planQuery(run.args, run.draft!, run, {
       probe: run.deps.probe ?? defaultProbe,
       githubCliToken,
-      signedIn: () => (run.deps.signedIn ?? workspaceSignedIn)(run.workspaceDir),
       ...(run.deps.probeTimeoutMs ? { probeTimeoutMs: run.deps.probeTimeoutMs } : {}),
       ...(run.deps.githubOAuthSupport ? { githubOAuthSupport: run.deps.githubOAuthSupport } : {}),
     });
     if (!planned.ok) return failFlags(run, planned);
     run.plan = planned.plan;
+    if (planned.plan.githubSignInPreferred) {
+      run.report.warnings.push(
+        "Found a GitHub CLI (`gh`) token and did not save it, because Sign in with GitHub comes " +
+          "first. To use a token instead, set GITHUB_TOKEN or re-run with --no-relay.",
+      );
+    }
     if (planned.plan.githubTokenProbeFailed) {
       const reason = planned.plan.githubTokenAuthRejected
         ? "was rejected"
@@ -784,6 +789,7 @@ function noteRepo(run: FlagsRun): void {
 async function readinessStep(run: SetupRun): Promise<boolean> {
   if (run.input === "flags") {
     run.report.checks = await runFlagsChecks(run);
+    await flagsSignInStep(run);
     if (run.agentCheck) run.report.checks.push(run.agentCheck);
     if (run.signInCheck) run.report.checks.push(run.signInCheck);
     return true;
