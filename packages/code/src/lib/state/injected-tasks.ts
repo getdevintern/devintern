@@ -502,6 +502,26 @@ export class InjectedTaskStore {
   }
 
   /**
+   * Return a claimed task that waits for its harness's usage limit to reset
+   * (`usage_limit_resume = "wait"`). No `not_before` is stored: the acquirer
+   * holds the row while the window is open, so clearing the limit or switching
+   * the setting back releases it. Uses none of the deferral budget.
+   */
+  requeueForUsageLimit(id: number, until: number): void {
+    const db = this.ensureDb();
+    const row = db
+      .query(
+        `UPDATE injected_tasks
+         SET status = 'pending', started_at = NULL, child_pid = NULL, child_started_at = NULL,
+             not_before = NULL
+         WHERE id = ? AND status = 'running'
+         RETURNING task_key`,
+      )
+      .get(id) as { task_key: string } | null;
+    if (row) recordPlanTaskEvent(db, row.task_key, "task_usage_limited", { until });
+  }
+
+  /**
    * Requeue a claimed row whose run was deferred, with backoff, or settle it
    * `failed` once its consecutive-deferral budget is spent.
    *

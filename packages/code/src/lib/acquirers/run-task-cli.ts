@@ -5,6 +5,7 @@ import { mkdtempSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import { cliResultToTaskResult, runWithFailover } from "../worker/failover";
+import type { UsageLimitWaitOptions } from "../worker/harness-route";
 import { jobMemoryLimitReason, jobMemorySpawn } from "../worker/job-cgroup";
 import { stopProcessTree } from "../worker/process-group";
 import { readRunOutcomeHint, RUN_OUTCOME_FILE_ENV } from "../worker/run-outcome-protocol";
@@ -58,6 +59,8 @@ export async function runTaskViaCli(
     onChildSpawn?: (pid: number) => void;
     /** Run on this one harness only, bypassing the failover chain. */
     harnessPin?: string;
+    /** Wait for the harness a usage limit interrupts instead of failing over. */
+    usageLimitWait?: UsageLimitWaitOptions;
     /**
      * Called after a clean exit with the status the child recorded, which can
      * still be `escalated` or `failed`.
@@ -163,7 +166,10 @@ export async function runTaskViaCli(
         });
       }),
     opts.env ?? process.env,
-    opts.harnessPin ? { harnessPin: opts.harnessPin } : {},
+    {
+      ...(opts.harnessPin ? { harnessPin: opts.harnessPin } : {}),
+      ...(opts.usageLimitWait ? { usageLimitWait: opts.usageLimitWait } : {}),
+    },
   );
   const outcome = readRunOutcomeHint(outcomePath);
   if (outcomeDir) rmSync(outcomeDir, { recursive: true, force: true });

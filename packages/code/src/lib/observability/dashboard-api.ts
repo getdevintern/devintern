@@ -13,6 +13,7 @@
  */
 
 import type { ManualTriggerOutcome } from "../automation/acquirer";
+import { listOpenUsageLimitWaits } from "../state/usage-limit-waits";
 import { RUN_OUTCOME_CLASSES, isRunOutcomeClass } from "../state/run-outcome";
 import { hostTimeZone, isValidTimeZone } from "../state/run-activity";
 import type { RunOrigin, RunStatus } from "../state/run-recorder";
@@ -381,6 +382,11 @@ export function handleStats(data: DashboardData, params: URLSearchParams): ApiRe
   return { status: 200, body: { window, hostTimeZone: hostTimeZone(), stats } };
 }
 
+function withUsageLimitWaits(queueDbPath: string) {
+  const usageLimitWaits = listOpenUsageLimitWaits(queueDbPath);
+  return usageLimitWaits.length > 0 ? { usageLimitWaits } : {};
+}
+
 /**
  * `GET /api/worker` — worker liveness, queue counts, agent PRs, poll cursors,
  * and automation source health.
@@ -421,6 +427,8 @@ export function handleWorkerStatus(data: DashboardData, serverPid?: number): Api
       ...withAgentStartFailures(data.dbPath),
       // Additive, only when a per-day cap is configured: today's usage.
       ...withDailyCap(data.workspaceDir, data.dbPath),
+      // Additive, only when present: tasks waiting for a usage limit to reset.
+      ...withUsageLimitWaits(data.queueDbPath),
     },
   };
 }

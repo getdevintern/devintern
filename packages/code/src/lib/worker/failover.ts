@@ -40,7 +40,8 @@ import { runHarnessChain } from "../agent/run-harness-chain";
 import { dropForeignHarnessCliPaths, pinnedHarnessChildEnv } from "../agent/selection";
 import { resetSandboxResolutionCache } from "../agent/sandbox";
 import type { WebhookQueue } from "../state/webhook-queue";
-import { harnessRoute } from "./harness-route";
+import { waitingRoute } from "./harness-route";
+import type { UsageLimitWaitOptions } from "./harness-route";
 import {
   AUTOMATION_ACCESS_EXIT_CODE,
   HARNESS_UNAVAILABLE_EXIT_CODE,
@@ -249,9 +250,11 @@ export class WorkerFailover {
   childEnv(
     base: Record<string, string | undefined>,
     hintPath: string,
+    waitingFor?: string,
   ): Record<string, string | undefined> {
     const own = runHarnessChain(base);
-    const harness = own ? (this.manager.selectFrom(own) ?? own[0]!) : this.manager.activeName;
+    const harness =
+      waitingFor ?? (own ? (this.manager.selectFrom(own) ?? own[0]!) : this.manager.activeName);
     const env = {
       ...base,
       AGENT_HARNESS: harness,
@@ -259,7 +262,8 @@ export class WorkerFailover {
       [WORKER_CHILD_ENV]: "1",
       [USAGE_LIMIT_FILE_ENV]: hintPath,
     };
-    if (own) dropForeignHarnessCliPaths(env, harness, own[0]!);
+    const primary = own?.[0] ?? (waitingFor ? this.chain.parsed[0] : undefined);
+    if (primary) dropForeignHarnessCliPaths(env, harness, primary);
     return env;
   }
 
@@ -665,14 +669,21 @@ export function resetWorkerFailover(): void {
  * A usage limit is still recorded for the pinned harness
  * ({@link WorkerFailover.recordLimit}) so later runs see its reset time.
  *
+ * With `options.usageLimitWait` (`usage_limit_resume = "wait"`) the run never
+ * fails over after a usage limit: the limit is recorded, `onWait` is told the
+ * harness that hit it, and the run is `"deferred"`. Passing that harness back
+ * as `usageLimitWait.harness` runs the retry on it alone, as long as it is
+ * still in the run's chain.
+ *
  * @param spawnOnce - Spawn the child with the given env; return its exit code
  * @param baseEnv - Environment to pin the active harness onto
  * @param options.harnessPin - Harness the job pinned (skips failover)
+ * @param options.usageLimitWait - Wait for the interrupted harness instead of failing over
  */
 export async function runWithFailover(
   spawnOnce: (env: Record<string, string | undefined>) => Promise<number>,
   baseEnv: Record<string, string | undefined> = { ...process.env },
-  options: { harnessPin?: string } = {},
+  options: { harnessPin?: string; usageLimitWait?: UsageLimitWaitOptions } = {},
 ): Promise<CliFailoverResult> {
   const failover = getWorkerFailover();
   if (options.harnessPin) {
@@ -704,7 +715,8 @@ export async function runWithFailover(
     return code === 0 ? "ok" : "failed";
   }
 
-  const route = harnessRoute(failover, baseEnv);
+  const wait = options.usageLimitWait;
+  const route = waitingRoute(failover, baseEnv, wait?.harness);
   const attempts = Math.max(1, route.size);
   for (let attempt = 0; attempt < attempts; attempt++) {
     // Captured before the spawn: concurrent runs can fail over while this
@@ -716,7 +728,7 @@ export async function runWithFailover(
     const hintDir = mkdtempSync(join(tmpdir(), "devintern-usage-limit-"));
     const hintPath = join(hintDir, "hint.json");
     try {
-      const code = await spawnOnce(failover.childEnv(baseEnv, hintPath));
+      const code = await spawnOnce(failover.childEnv(baseEnv, hintPath, route.waitingFor));
       if (code === AUTOMATION_ACCESS_EXIT_CODE) return "deferred";
       if (code === WORKTREE_BUSY_EXIT_CODE) return "deferred";
       if (code === TASK_SKIP_EXIT_CODE) return "skipped";
@@ -732,7 +744,16 @@ export async function runWithFailover(
         if (code === 0) failover.recordSuccess(harness);
         return code === 0 ? "ok" : "failed";
       }
-      if (route.usageLimit(harness, readUsageLimitHint(hintPath))) {
+      const exhausted = route.usageLimit(harness, readUsageLimitHint(hintPath));
+      if (wait) {
+        console.log(
+          `⏸️  ${harness} hit a usage limit; usage_limit_resume = "wait", so this task waits ` +
+            `for ${harness} instead of failing over.`,
+        );
+        wait.onWait(harness);
+        return "deferred";
+      }
+      if (exhausted) {
         return "deferred";
       }
     } finally {

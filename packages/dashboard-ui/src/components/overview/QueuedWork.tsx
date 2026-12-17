@@ -32,7 +32,12 @@ const KIND_LABELS: Record<QueuedWorkKind, string> = {
   automation: "Automation",
   "pr-job": "PR job",
   tracker: "Tracker ticket",
+  "usage-limit": "Tracker ticket",
 };
+
+function usageLimitWaitText(wait: NonNullable<QueuedWorkItem["usageLimitWait"]>): string {
+  return `Waiting for ${wait.harness} usage limit to reset at ${formatTime(wait.until)}`;
+}
 
 /** Whether the item is backing off and cannot be picked up yet. */
 function heldUntil(item: QueuedWorkItem, now: number): number | undefined {
@@ -42,6 +47,7 @@ function heldUntil(item: QueuedWorkItem, now: number): number | undefined {
 /** One-line reason under the kind label: backoff, failed attempts, or who queued it. */
 function statusDetail(item: QueuedWorkItem, now: number): string | undefined {
   if (item.cancelling) return "Cancelling";
+  if (item.usageLimitWait) return usageLimitWaitText(item.usageLimitWait);
   if (item.dependencyState) {
     const label = item.dependencyState === "blocked" ? "Blocked" : "Waiting";
     return item.dependencyReason ? `${label}: ${item.dependencyReason}` : label;
@@ -176,6 +182,17 @@ function EditFacts({ item }: { item: QueuedWorkItem }) {
   );
 }
 
+function DeferralFacts({ item }: { item: QueuedWorkItem }) {
+  return (
+    <>
+      {item.usageLimitWait ? (
+        <Fact label="Waiting">{usageLimitWaitText(item.usageLimitWait)}</Fact>
+      ) : null}
+      {item.deferCount ? <Fact label="Deferrals">{item.deferCount}</Fact> : null}
+    </>
+  );
+}
+
 function QueuedDetails({
   item,
   now,
@@ -230,7 +247,7 @@ function QueuedDetails({
             )}
           </Fact>
         ) : null}
-        {item.deferCount ? <Fact label="Deferrals">{item.deferCount}</Fact> : null}
+        <DeferralFacts item={item} />
         <EditFacts item={item} />
         {item.attempts ? <Fact label="Attempts">{item.attempts}</Fact> : null}
         {item.message ? (

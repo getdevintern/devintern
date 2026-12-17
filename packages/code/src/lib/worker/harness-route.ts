@@ -52,3 +52,39 @@ export function harnessRoute(
     },
   };
 }
+
+/** `usage_limit_resume = "wait"` for one {@link runWithFailover} call. */
+export interface UsageLimitWaitOptions {
+  /** Harness an earlier run of this task was interrupted on; unset for a first run. */
+  harness?: string;
+  /** Called with the harness a usage limit just interrupted. */
+  onWait: (harness: string) => void;
+}
+
+/**
+ * The run's route, narrowed to the one harness it waits for. A harness that
+ * left the chain since cannot be waited for, so that run follows the chain.
+ */
+export function waitingRoute(
+  failover: WorkerFailover,
+  env: Record<string, string | undefined>,
+  harness: string | undefined,
+): HarnessRoute & { waitingFor?: string } {
+  const route = harnessRoute(failover, env);
+  if (!harness) return route;
+  const chain = runHarnessChain(env) ?? failover.chain.entries.map((entry) => entry.name);
+  if (!chain.includes(harness)) return route;
+  return {
+    size: 1,
+    waitingFor: harness,
+    next: () => failover.manager.selectFrom([harness]),
+    usageLimit: (name, hint) => {
+      failover.recordLimit(name, hint);
+      return true;
+    },
+    startFailure: (name) => {
+      failover.reportStartFailure(name);
+      return true;
+    },
+  };
+}

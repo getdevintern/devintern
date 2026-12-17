@@ -32,6 +32,7 @@ import type { RunOutcomeHint } from "../worker/run-outcome-protocol";
 import { rewriteInjectedTaskFile } from "./injected-enqueue";
 import { cleanExitFailureReason, queueFailureReason } from "./queue-failure-reason";
 import { settleCancelledAndLog } from "./injected-cancel";
+import { HarnessHold } from "./injected-harness-hold";
 import type { CancelRequestMetadata } from "./injected-cancel";
 
 /**
@@ -133,6 +134,12 @@ export interface InjectedTaskAcquirerOptions {
    */
   harnessLimitedUntil?: (harness: string) => number | null;
   /**
+   * Harness a row waits for after a usage limit interrupted it
+   * (`usage_limit_resume = "wait"`), or undefined. While that harness is
+   * limited the row is gated like a pin and uses none of its deferral budget.
+   */
+  waitingHarness?: (task: InjectedTask) => string | undefined;
+  /**
    * State of an unpinned row's own repo/team harness chain: `undefined` when
    * it follows the worker's chain (and {@link isPaused}), `null` when it can
    * run, else when it can. Gated like a pin.
@@ -229,8 +236,16 @@ export class InjectedTaskAcquirer implements Acquirer {
    */
   private readonly claimed = new Set<string>();
 
+  private readonly harnessHold: HarnessHold;
+
   constructor(options: InjectedTaskAcquirerOptions) {
     this.options = options;
+    this.harnessHold = new HarnessHold(this.name, {
+      store: options.store,
+      waitingHarness: options.waitingHarness,
+      ownChainWait: options.ownChainWait,
+      harnessLimitedUntil: (harness) => this.harnessLimitedUntil(harness),
+    });
   }
 
   /**
@@ -327,7 +342,8 @@ export class InjectedTaskAcquirer implements Acquirer {
     // its own chain, follow those windows (below). The executor keeps its own
     // pre-git guard for work that starts between this check and the run.
     const paused = this.isPaused();
-    const heldByPause = paused ? this.rowsOnWorkerChain() : [];
+    const waiting = this.harnessHold.heldRows();
+    const heldByPause = [...waiting, ...(paused ? this.rowsOnWorkerChain() : [])];
     if (paused && !this.options.store.hasPending({ excludeIds: heldByPause })) {
       return;
     }
@@ -360,7 +376,7 @@ export class InjectedTaskAcquirer implements Acquirer {
         }
         // Avoid re-claiming a row we requeue in this same drain.
         excluded.push(task.id);
-        if (this.holdForOwnHarness(task)) continue;
+        if (this.harnessHold.holdClaimed(task)) continue;
         let decision = ready.get(task.id);
         if (task.dependsOn.length > 0 && !decision) {
           // Enqueued after the gate pass above: gate it now.
@@ -612,22 +628,6 @@ export class InjectedTaskAcquirer implements Acquirer {
       .map((task) => task.id);
   }
 
-  /** Requeue a claimed row while its pinned harness or own chain cannot run. */
-  private holdForOwnHarness(task: InjectedTask): boolean {
-    const pinned = task.agent?.harness;
-    const until = pinned
-      ? this.harnessLimitedUntil(pinned)
-      : (this.options.ownChainWait?.(task) ?? null);
-    if (until === null) return false;
-    this.options.store.requeue(task.id, until);
-    console.log(
-      `⏳ [${this.name}] ${task.taskKey} waits ` +
-        (pinned ? `for ${pinned}'s usage limit to reset ` : "for its repo's agent harness ") +
-        `(${new Date(until).toISOString()})`,
-    );
-    return true;
-  }
-
   /** Window end for a pinned harness's usage limit, or `null` when it can run. */
   private harnessLimitedUntil(harness: string): number | null {
     const gate = this.options.harnessLimitedUntil;
@@ -661,6 +661,7 @@ export class InjectedTaskAcquirer implements Acquirer {
 
   /** Requeue a deferred row with backoff, or fail it once its budget is spent. */
   private settleDeferred(task: InjectedTask): void {
+    if (this.harnessHold.settleDeferred(task)) return;
     const maxDeferrals = this.options.maxDeferrals ?? MAX_INJECTED_DEFERRALS;
     const outcome = this.options.store.defer(task.id, {
       maxDeferrals,

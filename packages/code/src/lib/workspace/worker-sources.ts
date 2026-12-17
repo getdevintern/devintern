@@ -19,10 +19,11 @@ import { getWorkerFailover } from "../worker/failover";
 import type { PickupGate } from "../worker/schedule";
 import type { TaskSupervisor } from "../worker/supervisor";
 import { createOpenFixPrLookup, errorMonitorTaskFileStem } from "./error-monitor-fix-pr";
-import { findRepo, findTeam, requireInjectedTaskTeam } from "./config";
+import { findRepo, findTeam, requireInjectedTaskTeam, resolveCredentialTeam } from "./config";
 import type { WorkspaceConfig } from "./config";
 import { buildErrorMonitorEnv } from "./env";
 import { queuedHarnessWait } from "./repo-harness";
+import { waitingHarnessFor } from "./usage-limit-resume";
 import type { FleetSourceRuntime } from "./fleet-event-acquirers";
 import { createDependencyMergeStateResolver } from "./dependency-merge-state";
 import {
@@ -127,6 +128,13 @@ export function buildInjectedTaskAcquirer(
     isDraining: () => deps.supervisor?.isDraining() ?? false,
     isPaused: isHarnessChainPaused,
     ownChainWait: (task) => queuedHarnessWait(deps.config, deps.workspaceDir, task),
+    waitingHarness: (task) => {
+      const credentials = resolveCredentialTeam(deps.config, task.repo, task.team);
+      return waitingHarnessFor(deps.config, deps.workspaceDir, {
+        taskKey: task.taskKey,
+        settingTeam: credentials.ok ? credentials.team?.name : undefined,
+      });
+    },
     verbose,
   });
 }

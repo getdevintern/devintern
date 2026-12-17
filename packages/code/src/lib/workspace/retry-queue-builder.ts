@@ -15,6 +15,7 @@ import {
 import type { FleetExecutorDeps } from "./fleet-executor";
 import { workspaceDbPath } from "./paths";
 import { repoHarnessWait } from "./repo-harness";
+import { waitingHarnessFor } from "./usage-limit-resume";
 import { RetryQueueAcquirer } from "./retry-acquirer";
 import type { TrackerDependencyGate } from "./tracker-dependency-gate";
 
@@ -77,6 +78,11 @@ export function buildRetryQueueAcquirer(
     intervalSeconds: parseEnvInteger("WORKER_RETRY_INTERVAL_SECONDS", 5, { min: 1 }),
     isPaused: () => getWorkerFailover()?.allExhausted() ?? false,
     ownChainWait: (retry) => {
+      const waitingFor = waitingHarnessFor(deps.config, deps.workspaceDir, {
+        taskKey: retry.taskKey,
+        team: retry.team,
+      });
+      if (waitingFor) return getWorkerFailover()?.limitedUntil(waitingFor) ?? null;
       const repo = retry.repo ? findRepo(deps.config, retry.repo) : undefined;
       const team = retry.team ? findTeam(deps.config, retry.team) : undefined;
       return repo ? repoHarnessWait(repo, team, deps.workspaceDir) : undefined;
