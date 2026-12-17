@@ -11,12 +11,13 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   realpathSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, join, resolve } from "node:path";
 
 import { UsageLimitError, getHarness } from "@devintern/agent-harness";
 import type { AgentHarness } from "@devintern/agent-harness";
@@ -25,6 +26,8 @@ import { runResumableSession } from "../src/lib/agent/session-resume";
 import type { SessionResumeRequest } from "../src/lib/agent/session-resume";
 import { runContext } from "../src/lib/cli/context";
 import type { ProgramOptions } from "../src/lib/cli/program";
+import { LockManager } from "../src/lib/lock-manager";
+import { RUN_ORIGIN_ENV } from "../src/lib/observability/analytics";
 import { deferredSession } from "../src/lib/state/agent-session-record";
 import {
   RunStore,
@@ -38,9 +41,18 @@ import type { RunMeta } from "../src/lib/state/run-types";
 import { resolveSessionPickup } from "../src/lib/state/session-pickup";
 import type { SessionPickupDecision } from "../src/lib/state/session-pickup";
 import { resolveSessionResume } from "../src/lib/task/deferred-resume";
+import { ensureFeatureBranch } from "../src/lib/task/pipeline";
+import { finishDeferredRun } from "../src/lib/task/preserve-deferred-work";
+import { checkoutLockFileName, checkoutLocksDir } from "../src/lib/task/ticket-lock";
+import { Utils } from "../src/lib/utils";
 import { RepoManager } from "../src/lib/workspace/repo-manager";
 import type { RepoConfig } from "../src/lib/workspace/config";
-import { markWorktreeKept } from "../src/lib/utils/worktree-keep";
+import {
+  DEFERRED_KEEP_PREFIX,
+  markWorktreeKept,
+  releaseSavedDeferredKeep,
+  worktreeKeepReason,
+} from "../src/lib/utils/worktree-keep";
 
 const BRANCH = "feature/proj-1";
 const META: RunMeta = { origin: "task", tracker: "jira", taskKey: "PROJ-1" };
@@ -48,7 +60,13 @@ const ID = "0199aaaa-bbbb-7ccc-8ddd-eeeeffff0000";
 const DONE =
   "Implemented the requested feature in src/feature.ts, added unit tests for it, and ran the full test suite. All tests pass and the change is ready for review.";
 
-const ENV_KEYS = ["WEBHOOK_QUEUE_DB", "AGENT_SANDBOX", "AGENT_MODEL", "AGENT_EFFORT"] as const;
+const ENV_KEYS = [
+  "WEBHOOK_QUEUE_DB",
+  "AGENT_SANDBOX",
+  "AGENT_MODEL",
+  "AGENT_EFFORT",
+  RUN_ORIGIN_ENV,
+] as const;
 
 let dir: string;
 let repo: string;
@@ -426,10 +444,329 @@ describe("RepoManager.createTaskWorktree with reusePath", () => {
   test("ignores a path that is not one of the task's worktrees", async () => {
     const other = await manager.createTaskWorktree(config, "PROJ-2");
     inWorktree(other, "switch", "-q", "-c", "feature/other");
+    writeFileSync(join(other, "unsaved.ts"), "other task\n");
+    await markWorktreeKept(other, `${DEFERRED_KEEP_PREFIX}could not commit`);
 
     expect(await manager.createTaskWorktree(config, "PROJ-1", { reusePath: other })).not.toBe(
       other,
     );
     expect(await manager.createTaskWorktree(config, "PROJ-1", { reusePath: repo })).not.toBe(repo);
+    expect(
+      await manager.createTaskWorktree(config, "PROJ-1", {
+        reusePath: other,
+        takeOverBranch: "feature/other",
+      }),
+    ).not.toBe(other);
+    expect(readFileSync(join(other, "unsaved.ts"), "utf8")).toBe("other task\n");
+    expect(await worktreeKeepReason(other)).toContain(DEFERRED_KEEP_PREFIX);
+  });
+
+  const DEFERRED_REASON = `${DEFERRED_KEEP_PREFIX}could not commit: hook rejected it`;
+
+  test("takes over a deferred run's worktree on its branch with its uncommitted work", async () => {
+    const first = await manager.createTaskWorktree(config, "PROJ-1");
+    inWorktree(first, "switch", "-q", "-c", "feature/work");
+    writeFileSync(join(first, "unsaved.ts"), "export const halfDone = true;\n");
+    await markWorktreeKept(first, DEFERRED_REASON);
+
+    const created = await manager.createTaskWorktree(config, "PROJ-1", {
+      reusePath: first,
+      takeOverBranch: "feature/work",
+    });
+
+    expect(created).toBe(first);
+    expect(readFileSync(join(first, "unsaved.ts"), "utf8")).toBe("export const halfDone = true;\n");
+    expect(inWorktree(first, "branch", "--show-current").trim()).toBe("feature/work");
+    expect(await worktreeKeepReason(first)).toBe(DEFERRED_REASON);
+  });
+
+  async function excludedWorktree(input: {
+    reason?: string;
+    branch?: string;
+    dirty?: boolean;
+    lock?: boolean;
+  }): Promise<{ path: string; release?: () => void }> {
+    const path = await manager.createTaskWorktree(config, "PROJ-1");
+    if (input.branch) inWorktree(path, "switch", "-q", "-c", input.branch);
+    if (input.dirty ?? true) writeFileSync(join(path, "unsaved.ts"), "keep me\n");
+    if (input.reason) await markWorktreeKept(path, input.reason);
+    let release: (() => void) | undefined;
+    if (input.lock) {
+      const lock = new LockManager(
+        checkoutLocksDir(join(dir, "workspace")),
+        checkoutLockFileName(path),
+      );
+      expect(lock.acquire().success).toBe(true);
+      release = () => lock.release();
+    }
+    return { path, ...(release ? { release } : {}) };
+  }
+
+  test("does not take over a worktree kept for another reason", async () => {
+    const setup = await excludedWorktree({
+      branch: "feature/work",
+      reason: "secret-like files not committed: .env",
+    });
+    const created = await manager.createTaskWorktree(config, "PROJ-1", {
+      reusePath: setup.path,
+      takeOverBranch: "feature/work",
+    });
+
+    expect(created).not.toBe(setup.path);
+    expect(readFileSync(join(setup.path, "unsaved.ts"), "utf8")).toBe("keep me\n");
+    expect(inWorktree(setup.path, "branch", "--show-current").trim()).toBe("feature/work");
+    expect(await worktreeKeepReason(setup.path)).toBe("secret-like files not committed: .env");
+  });
+
+  test("does not take over a dirty worktree without a deferred marker", async () => {
+    const setup = await excludedWorktree({ branch: "feature/work" });
+    const created = await manager.createTaskWorktree(config, "PROJ-1", {
+      reusePath: setup.path,
+      takeOverBranch: "feature/work",
+    });
+
+    expect(created).not.toBe(setup.path);
+    expect(readFileSync(join(setup.path, "unsaved.ts"), "utf8")).toBe("keep me\n");
+    expect(inWorktree(setup.path, "branch", "--show-current").trim()).toBe("feature/work");
+    expect(await worktreeKeepReason(setup.path)).toBeUndefined();
+  });
+
+  test("does not take over a deferred worktree on another branch", async () => {
+    const setup = await excludedWorktree({
+      branch: "feature/other",
+      reason: DEFERRED_REASON,
+    });
+    const created = await manager.createTaskWorktree(config, "PROJ-1", {
+      reusePath: setup.path,
+      takeOverBranch: "feature/work",
+    });
+
+    expect(created).not.toBe(setup.path);
+    expect(readFileSync(join(setup.path, "unsaved.ts"), "utf8")).toBe("keep me\n");
+    expect(inWorktree(setup.path, "branch", "--show-current").trim()).toBe("feature/other");
+    expect(await worktreeKeepReason(setup.path)).toBe(DEFERRED_REASON);
+  });
+
+  test("does not take over a detached deferred worktree", async () => {
+    const setup = await excludedWorktree({ reason: DEFERRED_REASON });
+    const created = await manager.createTaskWorktree(config, "PROJ-1", {
+      reusePath: setup.path,
+      takeOverBranch: "feature/work",
+    });
+
+    expect(created).not.toBe(setup.path);
+    expect(readFileSync(join(setup.path, "unsaved.ts"), "utf8")).toBe("keep me\n");
+    expect(inWorktree(setup.path, "rev-parse", "--abbrev-ref", "HEAD").trim()).toBe("HEAD");
+    expect(await worktreeKeepReason(setup.path)).toBe(DEFERRED_REASON);
+  });
+
+  test("keeps a deferred marker while work is uncommitted and drops it after the commit", async () => {
+    const first = await manager.createTaskWorktree(config, "PROJ-1");
+    inWorktree(first, "switch", "-q", "-c", "feature/work");
+    writeFileSync(join(first, "unsaved.ts"), "work\n");
+    await markWorktreeKept(first, DEFERRED_REASON);
+
+    await releaseSavedDeferredKeep(first);
+    expect(await worktreeKeepReason(first)).toBe(DEFERRED_REASON);
+
+    inWorktree(first, "add", "unsaved.ts");
+    inWorktree(
+      first,
+      "-c",
+      "user.name=Test",
+      "-c",
+      "user.email=test@example.com",
+      "-c",
+      "commit.gpgsign=false",
+      "commit",
+      "-q",
+      "-m",
+      "work",
+    );
+    await releaseSavedDeferredKeep(first);
+    expect(await worktreeKeepReason(first)).toBeUndefined();
+  });
+
+  test("does not take over a deferred worktree a live run is using", async () => {
+    const setup = await excludedWorktree({
+      branch: "feature/work",
+      reason: DEFERRED_REASON,
+      lock: true,
+    });
+    try {
+      const created = await manager.createTaskWorktree(config, "PROJ-1", {
+        reusePath: setup.path,
+        takeOverBranch: "feature/work",
+      });
+
+      expect(created).not.toBe(setup.path);
+      expect(readFileSync(join(setup.path, "unsaved.ts"), "utf8")).toBe("keep me\n");
+      expect(inWorktree(setup.path, "branch", "--show-current").trim()).toBe("feature/work");
+      expect(await worktreeKeepReason(setup.path)).toBe(DEFERRED_REASON);
+    } finally {
+      setup.release?.();
+    }
+  });
+
+  test("does not reuse a clean deferred worktree a live run is using either", async () => {
+    const setup = await excludedWorktree({
+      branch: "feature/work",
+      reason: DEFERRED_REASON,
+      dirty: false,
+      lock: true,
+    });
+    try {
+      const created = await manager.createTaskWorktree(config, "PROJ-1", {
+        reusePath: setup.path,
+        takeOverBranch: "feature/work",
+      });
+
+      expect(created).not.toBe(setup.path);
+      expect(existsSync(setup.path)).toBe(true);
+      expect(inWorktree(setup.path, "branch", "--show-current").trim()).toBe("feature/work");
+      expect(await worktreeKeepReason(setup.path)).toBe(DEFERRED_REASON);
+    } finally {
+      setup.release?.();
+    }
+  });
+});
+
+describe("retry in a deferred run's worktree after a hook rejected the WIP commit", () => {
+  let manager: RepoManager;
+  let config: RepoConfig;
+  let worktree: string;
+
+  const inWorktree = (path: string, ...args: string[]) =>
+    execFileSync("git", args, { cwd: path, encoding: "utf8" });
+
+  const setCwd = (path: string) => {
+    (process.cwd as unknown as { mockReturnValue(value: string): void }).mockReturnValue(path);
+  };
+
+  beforeEach(async () => {
+    git("checkout", "-q", "main");
+    mkdirSync(join(dir, "workspace"));
+    manager = new RepoManager(join(dir, "workspace"));
+    config = { name: "backend", remote: `file://${repo}`, defaultBranch: "main", env: {} };
+    await manager.ensureBareClone(config);
+    worktree = await manager.createTaskWorktree(config, "PROJ-1");
+    inWorktree(worktree, "checkout", "-q", BRANCH);
+    const hooks = resolve(
+      worktree,
+      inWorktree(worktree, "rev-parse", "--git-path", "hooks").trim(),
+    );
+    mkdirSync(hooks, { recursive: true });
+    writeFileSync(join(hooks, "pre-commit"), "#!/bin/sh\necho 'typecheck failed' >&2\nexit 1\n");
+    chmodSync(join(hooks, "pre-commit"), 0o755);
+  });
+
+  test("the same harness takes the path over, keeps the work and marker, and resumes the session", async () => {
+    setCwd(worktree);
+    process.env[RUN_ORIGIN_ENV] = "worker";
+    writeFileSync(join(worktree, "README.md"), "edited\n");
+    writeFileSync(join(worktree, "feature.ts"), "half done\n");
+    beginRun(META);
+    const id = getActiveRunContext()!.id;
+    recordRunBranch(BRANCH);
+    const limited = stubAgent("echo 'Claude usage limit reached'\nexit 1");
+    const error = await implement(claude, limited, undefined).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(UsageLimitError);
+    const sessionId = /--session-id (\S+)/.exec(calls()[0]!)![1];
+    await finishDeferredRun("usage limit");
+    resetRunRecorder();
+
+    const stored = new RunStore();
+    expect(stored.getRun(id)).toMatchObject({ status: "deferred", workStatus: "kept" });
+    stored.close();
+    expect(readFileSync(join(worktree, "feature.ts"), "utf8")).toBe("half done\n");
+    const marker = await worktreeKeepReason(worktree);
+    expect(marker).toStartWith(DEFERRED_KEEP_PREFIX);
+
+    const session = deferredSession(join(dir, "queue.db"), "PROJ-1", "claude-code");
+    expect(session).toMatchObject({ cwd: worktree, branch: BRANCH });
+    const retryPath = await manager.createTaskWorktree(config, "PROJ-1", {
+      reusePath: session!.cwd,
+      takeOverBranch: session!.branch!,
+    });
+    expect(retryPath).toBe(worktree);
+    expect(readFileSync(join(worktree, "README.md"), "utf8")).toBe("edited\n");
+    expect(readFileSync(join(worktree, "feature.ts"), "utf8")).toBe("half done\n");
+    expect(await worktreeKeepReason(worktree)).toBe(marker);
+
+    const originalContinue = Utils.continueFeatureBranch;
+    Utils.continueFeatureBranch = (branch, options) =>
+      originalContinue(branch, { ...options, cwd: worktree });
+    try {
+      expect(
+        await ensureFeatureBranch({
+          taskKey: "PROJ-1",
+          workflowKey: "PROJ-1",
+          effectiveTargetBranch: "main",
+          resumeBranch: BRANCH,
+        }),
+      ).toBe(true);
+    } finally {
+      Utils.continueFeatureBranch = originalContinue;
+    }
+    expect(readFileSync(join(worktree, "feature.ts"), "utf8")).toBe("half done\n");
+    expect(await worktreeKeepReason(worktree)).toBe(marker);
+
+    const store = new RunStore();
+    let pickup: SessionPickupDecision;
+    try {
+      pickup = await resolveSessionPickup({
+        runStore: store,
+        taskKey: "PROJ-1",
+        scope: { tracker: "jira" },
+      });
+    } finally {
+      store.close();
+    }
+    expect(pickup.kind).toBe("resume");
+    const resume = await resolveSessionResume({ pickup, harness: claude, comments: [] });
+    expect(resume?.id).toBe(sessionId);
+    expect(resume?.prompt).toContain(`Branch: ${BRANCH}`);
+
+    const retryAgent = stubAgent(`echo '${DONE}'`);
+    await implement(claude, retryAgent, resume);
+    expect(calls()[1]).toContain(`--resume ${sessionId}`);
+  });
+
+  test("a fresh-branch decision moves the deferred work aside instead of discarding it", async () => {
+    setCwd(worktree);
+    writeFileSync(join(worktree, "README.md"), "edited\n");
+    writeFileSync(join(worktree, "feature.ts"), "untracked work\n");
+    await markWorktreeKept(worktree, `${DEFERRED_KEEP_PREFIX}auto-commit is disabled`);
+    // The process cwd is mocked to the worktree; chdir would only confirm it.
+    const chdir = spyOn(process, "chdir").mockImplementation(() => {});
+    try {
+      expect(
+        await ensureFeatureBranch({
+          taskKey: "PROJ-1",
+          workflowKey: "PROJ-1",
+          effectiveTargetBranch: "main",
+          resumeBranch: undefined,
+        }),
+      ).toBe(false);
+    } finally {
+      chdir.mockRestore();
+    }
+
+    const worktrees = manager.repoWorktreesDir("backend");
+    const asideName = readdirSync(worktrees).find((entry) =>
+      entry.startsWith(`${basename(worktree)}-kept-`),
+    );
+    expect(asideName).toBeDefined();
+    const aside = join(worktrees, asideName!);
+    expect(readFileSync(join(aside, "README.md"), "utf8")).toBe("edited\n");
+    expect(readFileSync(join(aside, "feature.ts"), "utf8")).toBe("untracked work\n");
+    const asideReason = await worktreeKeepReason(aside);
+    expect(asideReason).toContain("not resumed");
+    expect(asideReason?.startsWith(DEFERRED_KEEP_PREFIX)).toBe(false);
+    expect(inWorktree(aside, "branch", "--show-current").trim()).toBe(BRANCH);
+
+    // The retry got a clean new worktree at the same path and a fresh branch.
+    expect(existsSync(join(worktree, "feature.ts"))).toBe(false);
+    expect(inWorktree(worktree, "branch", "--show-current").trim()).toBe(`${BRANCH}-attempt-2`);
   });
 });

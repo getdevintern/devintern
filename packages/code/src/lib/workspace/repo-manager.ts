@@ -32,7 +32,7 @@ import {
   releaseSavedDeferredKeep,
   worktreeKeepReason,
 } from "../utils/worktree-keep";
-import { canTakeOverDeferredWorktree } from "./deferred-worktree";
+import { canTakeOverDeferredWorktree, isWorktreeInUse } from "./deferred-worktree";
 import type { RepoConfig } from "./config";
 import { reposDir, resolveWorkspaceDir, worktreesDir } from "./paths";
 import { buildRepoCredentialEnv } from "./env";
@@ -507,6 +507,7 @@ export class RepoManager {
   ): Promise<string | undefined> {
     const path = this.taskWorktreePathOf(repoName, taskKey, requested);
     if (!path || !existsSync(path)) return path;
+    if (isWorktreeInUse(path, this.workspaceDir)) return;
     await releaseSavedDeferredKeep(path);
     if (await worktreeKeepReason(path)) return;
     const work = hasUncommittedWork(path);

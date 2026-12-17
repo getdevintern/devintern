@@ -24,6 +24,18 @@ function isTaskWorktreeName(name: string, taskPrefix: string): boolean {
 }
 
 /**
+ * Whether a live run holds `path`'s checkout lock. A run holds it for its
+ * lifetime; "unknown" may be alive, so only a confirmed-dead lock is free.
+ */
+export function isWorktreeInUse(path: string, workspaceDir: string): boolean {
+  const lock = LockManager.readLockStatus(
+    checkoutLocksDir(workspaceDir),
+    checkoutLockFileName(path),
+  );
+  return lock !== null && lock.running !== false;
+}
+
+/**
  * @param path - Existing or recorded path inside the repo's worktrees directory
  * @param input.taskPrefix - Directory-name prefix of the retried task's worktrees
  * @param input.branch - Branch the deferred run was on
@@ -44,10 +56,5 @@ export async function canTakeOverDeferredWorktree(
   if (!reason?.startsWith(DEFERRED_KEEP_PREFIX)) return false;
   const head = await executeGitCommand(["symbolic-ref", "--quiet", "HEAD"], { cwd: path });
   if (!head.success || head.output.trim() !== `refs/heads/${input.branch}`) return false;
-  // A run holds its checkout's lock for its lifetime; "unknown" may be alive.
-  const lock = LockManager.readLockStatus(
-    checkoutLocksDir(input.workspaceDir),
-    checkoutLockFileName(path),
-  );
-  return !lock || lock.running === false;
+  return !isWorktreeInUse(path, input.workspaceDir);
 }

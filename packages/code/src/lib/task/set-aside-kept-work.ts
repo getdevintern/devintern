@@ -33,10 +33,15 @@ export async function setAsideUnresumedWork(
   if (work.success && !work.dirty) return { ok: true };
   if (resumeBranch && (await Utils.getCurrentBranch(cwd)) === resumeBranch) return { ok: true };
 
-  const refuse = (error: string | undefined): SetAsideResult => ({
-    ok: false,
-    message: `This run does not resume the uncommitted work in ${cwd}, and it could not be moved aside (${error}). Nothing was changed; save or move the work by hand.`,
-  });
+  let remarked = false;
+  const refuse = async (error: string | undefined): Promise<SetAsideResult> => {
+    // Leave the deferred marker so a later retry can still take the work over.
+    if (remarked) await markWorktreeKept(cwd, reason);
+    return {
+      ok: false,
+      message: `This run does not resume the uncommitted work in ${cwd}, and it could not be moved aside (${error}). Nothing was changed; save or move the work by hand.`,
+    };
+  };
   // Re-marked before the move: from here on no retry may take this work over,
   // wherever a crash leaves it.
   const detail = reason.slice(DEFERRED_KEEP_PREFIX.length);
@@ -48,6 +53,7 @@ export async function setAsideUnresumedWork(
   ) {
     return refuse("could not update its keep marker");
   }
+  remarked = true;
 
   const common = await Utils.executeGitCommand(
     ["rev-parse", "--path-format=absolute", "--git-common-dir"],
