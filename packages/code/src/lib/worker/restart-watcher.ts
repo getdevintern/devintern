@@ -77,6 +77,7 @@ export function startWorkerRestartWatcher(
       running: counts.running,
       queued: counts.queued,
       timeoutAt: request.requestedAt + request.timeoutMs,
+      ...(request.reason ? { reason: request.reason } : {}),
       ...(message ? { message } : {}),
     };
     writeWorkerRestartStatus(workspaceDir, status);

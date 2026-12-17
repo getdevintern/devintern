@@ -31,6 +31,9 @@ import {
  */
 export const MAX_WORKER_RESTART_TIMEOUT_MS = 24 * 60 * 60 * 1000;
 
+/** Default idle timeout for `worker restart --when-idle` (and config restarts): 1 hour. */
+export const DEFAULT_WORKER_RESTART_TIMEOUT_MS = 60 * 60 * 1000;
+
 /** `waiting` for running jobs, `restarting` after the handover, or `released` on timeout. */
 export type WorkerRestartState = "waiting" | "restarting" | "released";
 
@@ -44,6 +47,8 @@ export interface WorkerRestartRequest {
   requestedAt: number;
   /** How long the worker may wait for running jobs before releasing the hold. */
   timeoutMs: number;
+  /** Why the restart was requested (e.g. a config change); shown in the status/dashboard. */
+  reason?: string;
 }
 
 /** The running worker's answer to one request. */
@@ -60,6 +65,8 @@ export interface WorkerRestartStatus {
   queued: number;
   /** When the worker releases the hold if jobs have not finished (epoch ms). */
   timeoutAt: number;
+  /** Why the restart was requested (copied from the request). */
+  reason?: string;
   /** `released`: why the worker stopped waiting. */
   message?: string;
 }
@@ -87,6 +94,7 @@ function parseWorkerRestartRequest(raw: unknown): WorkerRestartRequest | null {
     pid: value.pid,
     requestedAt: value.requestedAt,
     timeoutMs: value.timeoutMs,
+    ...(typeof value.reason === "string" ? { reason: value.reason } : {}),
   };
 }
 
@@ -113,6 +121,7 @@ function parseWorkerRestartStatus(raw: unknown): WorkerRestartStatus | null {
     running: value.running,
     queued: value.queued,
     timeoutAt: value.timeoutAt as number,
+    ...(typeof value.reason === "string" ? { reason: value.reason } : {}),
     ...(typeof value.message === "string" ? { message: value.message } : {}),
   };
 }

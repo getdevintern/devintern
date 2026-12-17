@@ -1,11 +1,21 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
+import {
+  clearWorkerRestartRequest,
+  readWorkerRestartRequest,
+  writeWorkerRestartStatus,
+} from "../src/lib/worker/restart-request";
 import { parseWorkspaceConfig } from "../src/lib/workspace/config";
 import type { WorkspaceConfig } from "../src/lib/workspace/config";
 import {
   STARTUP_ONLY_SETTINGS,
+  startWorkerConfigReloader,
   validateReloadedWorkspaceConfig,
 } from "../src/lib/workspace/worker-reload";
+import { createWorkerRuntime } from "../src/lib/workspace/worker-runtime";
 
 const BASE_TOML = `
 [defaults]
@@ -94,5 +104,154 @@ describe("STARTUP_ONLY_SETTINGS", () => {
     };
     next.workspace.worktreesTtlDays = 3;
     expect(() => validateReloadedWorkspaceConfig(next, current, CONTEXT)).not.toThrow();
+  });
+});
+
+describe("startWorkerConfigReloader restart-only scheduling", () => {
+  const dirs: string[] = [];
+  afterEach(() => {
+    for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+  });
+
+  function fixture(toml: string, options: { sourceCount?: number } = {}) {
+    const dir = mkdtempSync(join(tmpdir(), "worker-reload-restart-"));
+    dirs.push(dir);
+    const configPath = join(dir, "workspace.toml");
+    writeFileSync(configPath, toml);
+    const config = parseWorkspaceConfig(toml);
+    const runtime = createWorkerRuntime(config);
+    const logs: string[] = [];
+    const reloader = startWorkerConfigReloader({
+      runtime,
+      config,
+      configPath,
+      workspaceDir: dir,
+      multiTeam: false,
+      sourceCount: options.sourceCount ?? 1,
+      pid: 4242,
+      now: () => 1_000,
+      log: (line) => logs.push(line),
+    });
+    return {
+      dir,
+      configPath,
+      config,
+      runtime,
+      logs,
+      reloader,
+      write(next: string) {
+        writeFileSync(configPath, next);
+        return reloader.reload("test");
+      },
+    };
+  }
+
+  test("a restart-only change schedules a when-idle restart with the CLI timeout", () => {
+    const f = fixture(BASE_TOML);
+    try {
+      const outcome = f.write(BASE_TOML.replace('tracker = "markdown"', 'tracker = "jira"'));
+      expect(outcome.applied).toBe(false);
+      expect(outcome.error).toContain("[defaults].tracker is startup-only");
+      expect(f.config.defaults.tracker).toBe("markdown");
+      expect(readWorkerRestartRequest(f.dir)).toMatchObject({
+        pid: 4242,
+        requestedAt: 1_000,
+        timeoutMs: 3_600_000,
+        reason: "config change ([defaults].tracker)",
+      });
+      expect(
+        f.logs.some(
+          (line) =>
+            line.includes("[defaults].tracker") &&
+            line.includes("restart scheduled once running jobs finish"),
+        ),
+      ).toBe(true);
+    } finally {
+      void f.runtime.stop();
+    }
+  });
+
+  test("a reload with real validation errors does not schedule a restart", () => {
+    const f = fixture(BASE_TOML, { sourceCount: 0 });
+    try {
+      const outcome = f.write(
+        BASE_TOML.replace("poll_interval = 60", 'poll_interval = 60\ntask_query = "status = todo"'),
+      );
+      expect(outcome.error).toContain("task_query cannot be enabled live");
+      expect(readWorkerRestartRequest(f.dir)).toBeNull();
+      expect(f.logs.some((line) => line.includes("restart scheduled"))).toBe(false);
+    } finally {
+      void f.runtime.stop();
+    }
+  });
+
+  test("[worker] restart_on_config_change = false keeps the old rejection behavior", () => {
+    const offToml = `${BASE_TOML}\n[worker]\nrestart_on_config_change = false\n`;
+    const f = fixture(offToml);
+    try {
+      const outcome = f.write(offToml.replace('tracker = "markdown"', 'tracker = "jira"'));
+      expect(outcome.error).toContain("[defaults].tracker is startup-only");
+      expect(readWorkerRestartRequest(f.dir)).toBeNull();
+      expect(f.logs.some((line) => line.includes("restart scheduled"))).toBe(false);
+    } finally {
+      void f.runtime.stop();
+    }
+  });
+
+  test("does not stack a second request while a restart is pending", () => {
+    const f = fixture(BASE_TOML);
+    try {
+      f.write(BASE_TOML.replace('tracker = "markdown"', 'tracker = "jira"'));
+      const first = readWorkerRestartRequest(f.dir);
+      expect(first).not.toBeNull();
+      f.reloader.reload("second save");
+      expect(readWorkerRestartRequest(f.dir)).toEqual(first);
+      expect(f.logs.filter((line) => line.includes("restart scheduled"))).toHaveLength(1);
+    } finally {
+      void f.runtime.stop();
+    }
+  });
+
+  test("tries again on a later reload after an idle timeout released the request", () => {
+    const f = fixture(BASE_TOML);
+    try {
+      f.write(BASE_TOML.replace('tracker = "markdown"', 'tracker = "jira"'));
+      const first = readWorkerRestartRequest(f.dir);
+      expect(first).not.toBeNull();
+      // The watcher consumed the request, timed out, and released the hold.
+      clearWorkerRestartRequest(f.dir);
+      writeWorkerRestartStatus(f.dir, {
+        id: first!.id,
+        pid: 4242,
+        state: "released",
+        requestedAt: 1_000,
+        updatedAt: 2_000,
+        running: 1,
+        queued: 0,
+        timeoutAt: 3_601_000,
+        message: "jobs did not finish",
+      });
+      f.reloader.reload("later reload");
+      const second = readWorkerRestartRequest(f.dir);
+      expect(second).not.toBeNull();
+      expect(second!.id).not.toBe(first!.id);
+      expect(f.logs.filter((line) => line.includes("restart scheduled"))).toHaveLength(2);
+    } finally {
+      void f.runtime.stop();
+    }
+  });
+
+  test("reverting the change before the watcher picks it up clears the request", () => {
+    const f = fixture(BASE_TOML);
+    try {
+      f.write(BASE_TOML.replace('tracker = "markdown"', 'tracker = "jira"'));
+      expect(readWorkerRestartRequest(f.dir)).not.toBeNull();
+      const outcome = f.write(BASE_TOML);
+      expect(outcome.unchanged).toBe(true);
+      expect(readWorkerRestartRequest(f.dir)).toBeNull();
+      expect(f.logs.some((line) => line.includes("cancelled the scheduled restart"))).toBe(true);
+    } finally {
+      void f.runtime.stop();
+    }
   });
 });

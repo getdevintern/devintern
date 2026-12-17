@@ -250,6 +250,22 @@ describe("startWorkerRestartWatcher", () => {
     expect(status?.pid).toBe(4242);
   });
 
+  test("carries the request reason into the status for the dashboard", async () => {
+    const fixture = watcherFixture();
+    writeFileSync(
+      join(fixture.dir, ".worker.restart-request.json"),
+      JSON.stringify({
+        id: "req-reason",
+        pid: 4242,
+        requestedAt: Date.now(),
+        timeoutMs: 5_000,
+        reason: "config change ([[teams]])",
+      }),
+    );
+    await fixture.watcher.check();
+    expect(readWorkerRestartStatus(fixture.dir)?.reason).toBe("config change ([[teams]])");
+  });
+
   test("ignores and deletes a request for another worker pid", async () => {
     const fixture = watcherFixture();
     request(9999);

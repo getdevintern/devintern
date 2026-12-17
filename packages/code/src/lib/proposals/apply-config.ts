@@ -72,8 +72,9 @@ function reloadSummary(outcome: ReloadOutcome): string {
     case "restart_required":
       return (
         "workspace.toml written. The change includes startup-only settings, so the running " +
-        "worker keeps its previous config until it restarts: run " +
-        `\`devintern worker restart --when-idle\`. (${outcome.reason})`
+        "worker keeps its previous config until it restarts; the worker will restart itself " +
+        "when idle once running jobs finish (or run `devintern worker restart --when-idle` " +
+        `if \`[worker] restart_on_config_change = false\`). (${outcome.reason})`
       );
     case "no_worker":
       return "workspace.toml written; no worker is running to apply it (it takes effect when the worker starts).";

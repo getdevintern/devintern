@@ -184,6 +184,8 @@ export function parseWorkspaceConfig(
   const schedule = parseWorkerScheduleSection(workerTable.schedule, "[worker.schedule]");
   errors.push(...schedule.errors);
   const autoUpdate = readOptionalBoolean(workerTable, "auto_update", "[worker]", errors) ?? true;
+  const restartOnConfigChange =
+    readOptionalBoolean(workerTable, "restart_on_config_change", "[worker]", errors) ?? true;
 
   const estimations = parseEstimationsSection(document, tracker, teams, errors);
 
@@ -218,7 +220,7 @@ export function parseWorkspaceConfig(
     dashboard,
     assistant,
     orchestrator,
-    worker: { schedule: schedule.config, autoUpdate },
+    worker: { schedule: schedule.config, autoUpdate, restartOnConfigChange },
     notifications,
     defaults,
     teams,
