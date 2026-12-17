@@ -46,6 +46,7 @@ export function initRunsSchema(db: Database): void {
       work_ref TEXT,
       push_branch TEXT,
       push_sha TEXT,
+      push_before TEXT,
       push_confirmed INTEGER
     )
   `);
@@ -115,6 +116,7 @@ export function initRunsSchema(db: Database): void {
     "work_ref TEXT",
     "push_branch TEXT",
     "push_sha TEXT",
+    "push_before TEXT",
     "push_confirmed INTEGER",
   ]) {
     if (!columns.some((c) => c.name === column.split(" ")[0])) {

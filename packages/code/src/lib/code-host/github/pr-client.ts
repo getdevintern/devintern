@@ -7,7 +7,7 @@ import { githubTokenGrantHint } from "@devintern/task-trackers";
 import { PRClient } from "../base-client";
 import { cancelledPrResult, prNumberFromUrl } from "../shared";
 import type { PRInfo, PRResult, RepositoryVisibility } from "../shared";
-import type { ChangeRequestIdentity } from "../provider";
+import type { ChangeRequestIdentity, OpenChangeRequest } from "../provider";
 import { parseStackPr } from "../../dependencies/stack-pr-snapshot";
 import type { GitHubPrPayload } from "../../dependencies/stack-pr-snapshot";
 import type { StackPrSnapshot } from "../../dependencies/stack-maintainer";
@@ -32,7 +32,9 @@ const matchingRefsSchema = z.array(
 );
 
 /** Open pull requests for a head branch, where "none" must be a confirmed answer. */
-const openPullsSchema = z.array(z.object({ number: z.number(), html_url: z.string().min(1) }));
+const openPullsSchema = z.array(
+  z.object({ number: z.number(), html_url: z.string().min(1), created_at: z.iso.datetime() }),
+);
 
 /** Pull requests listed for a head branch, as far as the state lookup reads them. */
 const pullStatesSchema = z.array(
@@ -322,7 +324,7 @@ export class GitHubPRClient extends PRClient {
   async getOpenChangeRequest(
     repository: string,
     sourceBranch: string,
-  ): Promise<ChangeRequestIdentity | null> {
+  ): Promise<OpenChangeRequest | null> {
     const owner = repository.split("/")[0];
     const head = encodeURIComponent(`${owner}:${sourceBranch}`);
     const [pull] = openPullsSchema.parse(
@@ -330,11 +332,14 @@ export class GitHubPRClient extends PRClient {
     );
     if (!pull) return null;
     return {
-      provider: "github",
-      instanceUrl: "https://github.com",
-      projectPath: repository,
-      number: pull.number,
-      webUrl: pull.html_url,
+      change: {
+        provider: "github",
+        instanceUrl: "https://github.com",
+        projectPath: repository,
+        number: pull.number,
+        webUrl: pull.html_url,
+      },
+      createdAt: Date.parse(pull.created_at),
     };
   }
 

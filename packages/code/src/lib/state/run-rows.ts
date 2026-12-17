@@ -37,7 +37,15 @@ function pushFromRow(row: Record<string, unknown>): Pick<RunRecord, "push"> {
   const branch = stringColumn(row.push_branch);
   const sha = stringColumn(row.push_sha);
   if (!branch || !sha) return {};
-  return { push: { branch, sha, ...(row.push_confirmed === 1 ? { confirmed: true } : {}) } };
+  const before = stringColumn(row.push_before);
+  return {
+    push: {
+      branch,
+      sha,
+      ...(before ? { before } : {}),
+      ...(row.push_confirmed === 1 ? { confirmed: true } : {}),
+    },
+  };
 }
 
 export function runFromRow(row: Record<string, unknown>): RunRecord {

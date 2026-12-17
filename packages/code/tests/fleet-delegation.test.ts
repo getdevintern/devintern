@@ -408,17 +408,76 @@ describe("fleet delegation wiring", () => {
       );
     });
 
+    const otherSha = "b".repeat(40);
+    const otherRefs = [{ ref: refs[0]!.ref, object: { sha: otherSha } }];
+    const pull = (createdAt = new Date()) => ({
+      number: 9,
+      html_url: prUrl,
+      created_at: createdAt.toISOString(),
+    });
+
     test.each([
-      ["no such branch", []],
-      ["branch at another commit", [{ ref: refs[0]!.ref, object: { sha: "b".repeat(40) } }]],
-    ])("a push that never landed reads as nothing pushed (%s)", async (_name, remoteRefs) => {
-      github = answer(remoteRefs, []);
-      const { body } = await stopAfter((records, id) => records.setRunPush(id, { branch, sha }));
+      ["no such branch", [], undefined],
+      ["branch still at its earlier commit", otherRefs, otherSha],
+    ])("a push that never landed reads as nothing pushed (%s)", async (_name, remote, before) => {
+      github = answer(remote, []);
+      const { body } = await stopAfter((records, id) =>
+        records.setRunPush(id, { branch, sha, before }),
+      );
       expect(body).toBe("Stopped. No pull request was opened.");
     });
 
+    test("an amended commit the hook-fix agent pushed is not reported as nothing pushed", async () => {
+      github = answer(otherRefs, []);
+      const { body } = await stopAfter((records, id) => records.setRunPush(id, { branch, sha }));
+      expect(body).toBe(
+        "Stopped. No pull request was opened. DevIntern could not check whether the branch feature/eng-1 was pushed.",
+      );
+    });
+
+    test("an open pull request is linked when the branch is at a commit the run did not record", async () => {
+      github = answer(otherRefs, [pull()]);
+      const { body } = await stopAfter((records, id) => records.setRunPush(id, { branch, sha }));
+      expect(body).toBe(`Stopped. The pull request was left as is: ${prUrl}`);
+    });
+
+    test("an open pull request is linked, not recorded, when the run pushed nothing", async () => {
+      github = answer(otherRefs, [pull()]);
+      const { body, run } = await stopAfter((records, id) =>
+        records.setRunPush(id, { branch, sha, before: otherSha }),
+      );
+      expect(body).toBe(`Stopped. The pull request was left as is: ${prUrl}`);
+      expect(run.prUrl).toBeUndefined();
+    });
+
+    test("a pull request older than the stopped run is linked but not attached to it", async () => {
+      github = answer(refs, [pull(new Date(Date.now() - 3_600_000))]);
+      const { body, run } = await stopAfter((records, id) =>
+        records.setRunPush(id, { branch, sha, confirmed: true }),
+      );
+      expect(body).toBe(`Stopped. The pull request was left as is: ${prUrl}`);
+      expect(run.prUrl).toBeUndefined();
+      expect(state.workerState.listOpenAgentPrs("acme/api")).toEqual([]);
+    });
+
+    test("a pull request an earlier run recorded is linked but not attached", async () => {
+      github = answer(refs, [pull()]);
+      const { body, run } = await stopAfter(
+        (records, id) => records.setRunPush(id, { branch, sha, confirmed: true }),
+        {
+          earlier: (records) =>
+            records.finishRun(
+              records.createRun({ origin: "task", taskKey: "ENG-1", prUrl }),
+              "succeeded",
+            ),
+        },
+      );
+      expect(body).toBe(`Stopped. The pull request was left as is: ${prUrl}`);
+      expect(run.prUrl).toBeUndefined();
+    });
+
     test("a pull request created but not recorded is linked and recorded", async () => {
-      github = answer(refs, [{ number: 9, html_url: prUrl }]);
+      github = answer(refs, [pull()]);
       const { body, run } = await stopAfter((records, id) =>
         records.setRunPush(id, { branch, sha, confirmed: true }),
       );

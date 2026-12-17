@@ -9,11 +9,14 @@
  */
 
 import type { BranchReader } from "../code-host/branch-reader";
-import type { ChangeRequestIdentity } from "../code-host/provider";
+import type { ChangeRequestIdentity, OpenChangeRequest } from "../code-host/provider";
 import type { RunPush, RunRecord } from "../state/run-types";
 
 /** Upper bound on all code-host reads for one stop; the answer waits for them. */
 const LOOKUP_TIMEOUT_MS = 10_000;
+
+/** How far the code host's clock may be behind this machine's when dating a pull request. */
+const CLOCK_SKEW_MS = 60_000;
 
 export interface StoppedRunDeps {
   /** Opens the stopped run's code host; absent when it cannot be read. */
@@ -25,7 +28,17 @@ export interface StoppedRunDeps {
 
 type Pushed = boolean | "unknown";
 /** `null`: confirmed that no pull request is open for the branch. */
-type Change = ChangeRequestIdentity | null | "unknown";
+type Change = OpenChangeRequest | null | "unknown";
+
+/**
+ * Whether the remote branch shows the push landed. Only a missing branch or
+ * one still at its earlier commit proves it did not: a hook-fix agent may have
+ * pushed an amended commit, so any other head is not known.
+ */
+function pushedAt(head: string | null, push: RunPush): Pushed {
+  if (head === null || head === push.before) return false;
+  return head === push.sha || "unknown";
+}
 
 async function inspect(
   push: RunPush,
@@ -36,7 +49,7 @@ async function inspect(
   const [pushed, change] = await Promise.all([
     push.confirmed ||
       reader.branchHead(push.branch).then(
-        (head) => head === push.sha,
+        (head) => pushedAt(head, push),
         () => "unknown" as const,
       ),
     reader.openChangeRequest(push.branch).catch(() => "unknown" as const),
@@ -76,6 +89,19 @@ function describe(push: RunPush, pushed: "unknown" | true, change: null | "unkno
     : `Stopped. DevIntern could not check whether the branch ${branch} was pushed or a pull request was opened.`;
 }
 
+function recordFound(
+  run: RunRecord,
+  branch: string,
+  change: ChangeRequestIdentity,
+  deps: StoppedRunDeps,
+): void {
+  try {
+    deps.recordFound?.(run, branch, change);
+  } catch (error) {
+    console.warn(`⚠️  [relay] could not record ${change.webUrl}: ${(error as Error).message}`);
+  }
+}
+
 /**
  * The final message for a session whose running task was stopped. Never
  * rejects because of the code host: a failed or slow lookup is reported as
@@ -105,15 +131,19 @@ export async function stoppedRunMessage(
   if (!run?.push) return nothingPushed;
   const { push } = run;
   const { pushed, change } = await inspectWithin(push, deps);
-  if (pushed === false) return nothingPushed;
   if (change !== null && change !== "unknown") {
-    try {
-      deps.recordFound?.(run, push.branch, change);
-    } catch (error) {
-      console.warn(`⚠️  [relay] could not record ${change.webUrl}: ${(error as Error).message}`);
-    }
-    return `Stopped. The pull request was left as is: ${change.webUrl}`;
+    const { webUrl } = change.change;
+    if (pushed === false && webUrl === earlierUrl) return nothingPushed;
+    // Linked either way, but only attached to this run when it can be its own:
+    // the branch may carry a pull request from earlier work or from a person.
+    const opened =
+      pushed !== false &&
+      change.createdAt >= run.startedAt - CLOCK_SKEW_MS &&
+      !runs.some((other) => other.prUrl === webUrl);
+    if (opened) recordFound(run, push.branch, change.change, deps);
+    return `Stopped. The pull request was left as is: ${webUrl}`;
   }
+  if (pushed === false) return nothingPushed;
   const message = describe(push, pushed, change);
   return existing ? `${message} ${existing}` : message;
 }

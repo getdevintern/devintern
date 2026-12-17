@@ -15,6 +15,13 @@ export interface CodeHostRepository {
 }
 
 /** Durable identity for a pull or merge request. */
+/** An open pull or merge request, with when the code host says it was created. */
+export interface OpenChangeRequest {
+  change: ChangeRequestIdentity;
+  /** Epoch milliseconds. */
+  createdAt: number;
+}
+
 export interface ChangeRequestIdentity {
   provider: CodeHostProvider;
   instanceUrl: string;

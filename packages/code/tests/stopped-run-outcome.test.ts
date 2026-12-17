@@ -46,11 +46,14 @@ describe("stoppedRunMessage", () => {
       openReader: async () => ({
         branchHead: async () => sha,
         openChangeRequest: async () => ({
-          provider: "github",
-          instanceUrl: "https://github.com",
-          projectPath: "acme/api",
-          number: 9,
-          webUrl,
+          change: {
+            provider: "github",
+            instanceUrl: "https://github.com",
+            projectPath: "acme/api",
+            number: 9,
+            webUrl,
+          },
+          createdAt: 3_000,
         }),
       }),
       recordFound: () => {
@@ -86,17 +89,28 @@ describe("openBranchReader on GitLab", () => {
     const webUrl = "https://gitlab.com/acme/api/-/merge_requests/3";
     gitlab(
       () => Response.json({ commit: { id: sha } }),
-      [{ iid: 3, web_url: webUrl, source_branch: branch, source_project_id: 7 }],
+      [
+        {
+          iid: 3,
+          web_url: webUrl,
+          source_branch: branch,
+          source_project_id: 7,
+          created_at: "2026-12-17T07:21:40.691+07:00",
+        },
+      ],
     );
     const reader = (await openBranchReader(remote, env))!;
     expect(await reader.branchHead(branch)).toBe(sha);
     expect(await reader.openChangeRequest(branch)).toEqual({
-      provider: "gitlab",
-      instanceUrl: "https://gitlab.com",
-      projectId: "7",
-      projectPath: "acme/api",
-      number: 3,
-      webUrl,
+      change: {
+        provider: "gitlab",
+        instanceUrl: "https://gitlab.com",
+        projectId: "7",
+        projectPath: "acme/api",
+        number: 3,
+        webUrl,
+      },
+      createdAt: Date.parse("2026-12-17T00:21:40.691Z"),
     });
   });
 

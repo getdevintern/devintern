@@ -36,7 +36,7 @@
 import { isWorkerTaskProcess, runContext } from "../cli/context";
 import { isShuttingDown } from "../cli/shutdown-state";
 import type { Git } from "../dependencies/stack-git";
-import { getActiveRunContext, hasRunStage } from "../state/run-recorder";
+import { getActiveRunContext, hasRunStage, recordRunPush } from "../state/run-recorder";
 import { finishTaskRun } from "../state/task-run";
 import { formatFailureCause } from "../state/run-outcome";
 import type { RunFailure, RunWork } from "../state/run-outcome";
@@ -280,6 +280,12 @@ export async function preserveUnfinishedWork(input: PreserveWorkInput): Promise<
     return keep([blocked + committedNote, withheldDetail].filter(Boolean).join("; "));
   }
 
+  const head = await git(["rev-parse", "HEAD"]);
+  const sha = head.success ? head.output.trim() : "";
+  // Re-checked here: the commit and the checks above can take a while.
+  if (isShuttingDown()) return keep(`the run is being stopped: branch '${branch}' was not pushed`);
+  // Recorded before the push, so a stop that lands during it still reports the branch.
+  if (sha) recordRunPush({ branch, sha });
   const push = await git(["push", "origin", `HEAD:refs/heads/${branch}`]);
   if (!push.success) {
     return keep(
@@ -288,6 +294,7 @@ export async function preserveUnfinishedWork(input: PreserveWorkInput): Promise<
         .join("; "),
     );
   }
+  if (sha) recordRunPush({ branch, sha, confirmed: true });
   console.log(`📤 Pushed unfinished work to '${branch}' so a re-run continues from it`);
   const resume = resumeHint(input);
   let keptNote = "";

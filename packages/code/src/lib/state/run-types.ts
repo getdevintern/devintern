@@ -98,6 +98,8 @@ export interface RunPush {
   branch: string;
   /** Commit the push would leave the remote branch at. */
   sha: string;
+  /** Commit the remote branch was at before the run pushed anything, when known. */
+  before?: string;
   /** Whether git reported the push as done; unset while it could still go either way. */
   confirmed?: boolean;
 }

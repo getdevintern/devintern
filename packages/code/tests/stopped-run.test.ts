@@ -10,6 +10,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { publishImplementation } from "../src/lib/agent/run-harness-finalize";
+// oxlint-disable-next-line import/no-namespace -- spied on by the hook-fix test
+import * as gitHookFixer from "../src/lib/agent/git-hook-fixer";
+// oxlint-disable-next-line import/no-namespace -- spied on by the hook-fix test
+import * as plan from "../src/lib/agent/plan";
 import { createGitHelpers } from "../src/lib/agent/run-harness-git";
 import { PRManager } from "../src/lib/code-host";
 import { Utils } from "../src/lib/utils";
@@ -25,7 +29,7 @@ import {
   resetRunRecorder,
 } from "../src/lib/state/run-recorder";
 import { settleImplementationRun } from "../src/lib/task/pipeline";
-import { finishUnfinishedRun } from "../src/lib/task/preserve-work";
+import { finishUnfinishedRun, preserveUnfinishedWork } from "../src/lib/task/preserve-work";
 import { handleTaskFailure } from "../src/lib/task/task-failure";
 import type { TaskTrackerClient } from "../src/lib/trackers/client";
 
@@ -172,6 +176,45 @@ describe("stopped run", () => {
   });
 
   test.each([
+    { stopDuring: "rev-parse", pushes: 0, push: undefined },
+    { stopDuring: "push", pushes: 1, push: { branch: "feature/eng-keep", sha: "abc123" } },
+    {
+      stopDuring: "never",
+      pushes: 1,
+      push: { branch: "feature/eng-keep", sha: "abc123", confirmed: true },
+    },
+  ])("the preservation push is recorded and re-checks for a stop: %p", async (row) => {
+    const cwd = mkdtempSync(join(tmpdir(), "stopped-run-preserve-"));
+    dirs.push(cwd);
+    execFileSync("git", ["init", "--quiet", cwd]);
+    beginRun({ origin: "task", taskKey: "ENG-KEEP" });
+    const runId = getActiveRunContext()!.id;
+    let pushes = 0;
+    await preserveUnfinishedWork({
+      taskKey: "ENG-KEEP",
+      cwd,
+      git: async (args) => {
+        const command = args[0]!;
+        if (command === row.stopDuring) beginShutdown();
+        if (command === "push") pushes++;
+        const output =
+          { branch: "feature/eng-keep", "rev-list": "1", "rev-parse": "abc123" }[command] ?? "";
+        // A push the stop killed: git never reported success.
+        const success = !(command === "push" && row.stopDuring === "push");
+        return { success, output, error: "" };
+      },
+    });
+
+    expect(pushes).toBe(row.pushes);
+    const store = new RunStore();
+    try {
+      expect(store.getRun(runId)?.push).toEqual(row.push);
+    } finally {
+      store.close();
+    }
+  });
+
+  test.each([
     { stopped: true, creates: 0 },
     { stopped: false, creates: 1 },
   ])("a stop after the pre-PR check is honored before the create request: %p", async (row) => {
@@ -255,6 +298,37 @@ describe("stopped run", () => {
     }).trim();
     expect(during).toEqual({ branch: "feature/eng-push", sha });
     expect(read()).toEqual({ branch: "feature/eng-push", sha, ...row.after });
+  });
+
+  test("the push intent is recorded before a hook-fix agent that may push", async () => {
+    beginRun({ origin: "task", taskKey: "ENG-HOOK" });
+    const runId = getActiveRunContext()!.id;
+    let during: unknown;
+    spyOn(Utils, "getCurrentBranch").mockResolvedValue("feature/eng-hook");
+    spyOn(Utils, "runPrePushHookLocally").mockResolvedValue({
+      success: false,
+      message: "hook failed",
+      hookError: "lint",
+    });
+    spyOn(gitHookFixer, "runAgentHarnessToFixGitHook").mockImplementation(async () => {
+      const store = new RunStore();
+      try {
+        during = store.getRun(runId)?.push;
+      } finally {
+        store.close();
+      }
+      return false;
+    });
+    spyOn(plan, "logHookErrorToFile").mockImplementation(() => {});
+    const { validatePrePushHook } = createGitHelpers({
+      hookRetries: 1,
+      publishedBeforeRun: { branch: "feature/eng-hook", sha: "earlier" },
+    } as unknown as Parameters<typeof createGitHelpers>[0]);
+
+    await validatePrePushHook("test");
+
+    expect(during).toMatchObject({ branch: "feature/eng-hook", before: "earlier" });
+    expect(during).not.toHaveProperty("confirmed");
   });
 
   test("a stop that arrives during the push opens no pull request", async () => {

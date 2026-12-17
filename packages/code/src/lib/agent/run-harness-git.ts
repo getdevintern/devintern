@@ -242,6 +242,17 @@ export function createGitHelpers(ctx: FinalizeContext) {
         : ctx.publishedBeforeRun?.branch,
     lease: ctx.publishedBeforeRun,
   });
+  // Recorded before anything that may push: a stop can kill this process after
+  // the remote took the commits and before it gets to say so.
+  const recordPushIntent = async () => {
+    const branch = await Utils.getCurrentBranch();
+    const sha = readHeadSha();
+    if (!branch || !sha) return undefined;
+    const published = ctx.publishedBeforeRun;
+    const push = { branch, sha, before: published?.branch === branch ? published.sha : undefined };
+    recordRunPush(push);
+    return push;
+  };
   const validatePrePushHook = async (phase: string) => {
     let attempt = 0;
     while (attempt <= hookRetries) {
@@ -262,6 +273,8 @@ export function createGitHelpers(ctx: FinalizeContext) {
           `\n⚠️  Pre-push hook failed during ${phase} (attempt ${attempt}/${hookRetries + 1})`,
         );
         const target = publishTarget();
+        // The fix agent is told to re-run `git push`, so it can publish.
+        await recordPushIntent();
         const fixed = await runAgentHarnessToFixGitHook("push", harness, executablePath, maxTurns, {
           expectedBranch: target.expectedBranch,
           lease: target.lease,
@@ -306,17 +319,14 @@ export function createGitHelpers(ctx: FinalizeContext) {
         const neutral = await neutralizeTaskCommits({ taskKey, baseBranch: ctx.prTargetBranch });
         if (!neutral.success) return { success: false, result: { message: neutral.error } };
       }
-      // Recorded before the push: a stop can kill this process after the remote
-      // took the commits and before git returns here.
-      const branch = await Utils.getCurrentBranch();
-      const sha = readHeadSha();
-      if (branch && sha) recordRunPush({ branch, sha });
+      // Stays unconfirmed through a hook fix, whose agent may push an amended commit.
+      const intent = await recordPushIntent();
       const pushResult = await Utils.pushCurrentBranch({
         verbose: runContext.options.verbose,
         ...publishTarget(),
       });
       if (pushResult.success) {
-        if (branch && sha) recordRunPush({ branch, sha, confirmed: true });
+        if (intent) recordRunPush({ ...intent, confirmed: true });
         console.log(`✅ ${pushResult.message}`);
         return { success: true, result: pushResult };
       }

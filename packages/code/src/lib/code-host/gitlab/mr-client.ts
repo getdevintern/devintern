@@ -4,7 +4,7 @@ import { PRClient } from "../base-client";
 import { normalizeCodeHostUrl } from "../provider";
 import { cancelledPrResult, VALIDATED_GITLAB_VERSION } from "../shared";
 import { z } from "zod";
-import type { ChangeRequestIdentity } from "../provider";
+import type { OpenChangeRequest } from "../provider";
 import { GitLabApi } from "./api";
 import { upsertArtifactNote } from "./artifact-note";
 import {
@@ -30,6 +30,7 @@ const openMergeRequestsSchema = z.array(
     web_url: z.string().min(1),
     source_branch: z.string(),
     source_project_id: z.number(),
+    created_at: z.iso.datetime({ offset: true }),
   }),
 );
 
@@ -93,7 +94,7 @@ export class GitLabMRClient extends PRClient {
   async getOpenChangeRequest(
     projectPath: string,
     sourceBranch: string,
-  ): Promise<ChangeRequestIdentity | null> {
+  ): Promise<OpenChangeRequest | null> {
     const project = await this.resolveProject(projectPath);
     const params = new URLSearchParams({
       state: "opened",
@@ -110,12 +111,15 @@ export class GitLabMRClient extends PRClient {
       .find((mr) => mr.source_project_id === project.id && mr.source_branch === sourceBranch);
     if (!found) return null;
     return {
-      provider: "gitlab",
-      instanceUrl: this.baseUrl,
-      projectId: String(project.id),
-      projectPath: project.path_with_namespace,
-      number: found.iid,
-      webUrl: found.web_url,
+      change: {
+        provider: "gitlab",
+        instanceUrl: this.baseUrl,
+        projectId: String(project.id),
+        projectPath: project.path_with_namespace,
+        number: found.iid,
+        webUrl: found.web_url,
+      },
+      createdAt: Date.parse(found.created_at),
     };
   }
 

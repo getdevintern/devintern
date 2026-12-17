@@ -3,7 +3,7 @@ import { resolveGitHubAuthForApi } from "./github/auth";
 import { GitHubPRClient } from "./github/pr-client";
 import { GitLabMRClient } from "./gitlab/mr-client";
 import { parseGitLabHostAliases, parseGitRemoteUrl } from "./provider";
-import type { ChangeRequestIdentity, CodeHostRepository } from "./provider";
+import type { CodeHostRepository, OpenChangeRequest } from "./provider";
 import { resolveGitLabCodeHostConfig } from "./shared";
 
 /** Read-only view of a branch on a repository's code host. Both reads throw when they fail. */
@@ -11,7 +11,7 @@ export interface BranchReader {
   /** Commit the branch points at, or `null` when it does not exist. */
   branchHead(branch: string): Promise<string | null>;
   /** The branch's open pull or merge request, or `null` when there is none. */
-  openChangeRequest(branch: string): Promise<ChangeRequestIdentity | null>;
+  openChangeRequest(branch: string): Promise<OpenChangeRequest | null>;
 }
 
 type Env = Record<string, string | undefined>;
