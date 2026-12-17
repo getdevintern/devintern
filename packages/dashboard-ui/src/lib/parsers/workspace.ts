@@ -14,8 +14,10 @@ import type {
   WorkspaceTimeWindow,
 } from "@/lib/api-workspace";
 import {
+  UNEXPECTED_RESPONSE,
   bool,
   count,
+  errorOf,
   flag,
   isRecord,
   list,
@@ -199,8 +201,15 @@ const workspaceResponse: Parser<WorkspaceResponse | undefined> = (value) => {
     case "invalid":
       return invalid(value);
     default:
-      return undefined;
+      // The discriminant is closed on purpose: the view has no way to render a
+      // state this build does not know. The worker's own explanation is shown.
+      throw new Error(unknownStatusMessage(value));
   }
 };
+
+function unknownStatusMessage(value: unknown): string {
+  if (!isRecord(value)) return UNEXPECTED_RESPONSE;
+  return errorOf(value)?.trim() || strings(value.problems).join("; ") || UNEXPECTED_RESPONSE;
+}
 
 export const parseWorkspaceResponse = response(workspaceResponse);

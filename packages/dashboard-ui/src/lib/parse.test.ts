@@ -208,6 +208,15 @@ describe("workspace", () => {
   test("rejects a body without a known status", () => {
     expect(() => parseWorkspaceResponse({})).toThrow(UNEXPECTED_RESPONSE);
   });
+
+  test("an unknown status shows the worker's explanation", () => {
+    expect(() => parseWorkspaceResponse({ status: "reloading", error: "reload running" })).toThrow(
+      "reload running",
+    );
+    expect(() => parseWorkspaceResponse({ status: "locked", problems: ["a", "b"] })).toThrow(
+      "a; b",
+    );
+  });
 });
 
 describe("notifications", () => {

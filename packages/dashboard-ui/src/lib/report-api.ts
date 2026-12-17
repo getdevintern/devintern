@@ -3,6 +3,9 @@
  * send exactly the previewed payload.
  */
 
+import { errorOf } from "@/lib/parse";
+import { parseReportPreview, parseReportSubmitResult } from "@/lib/parsers/report";
+
 /** What the user typed in the "Report a problem" form. */
 export interface ReportDraft {
   title: string;
@@ -86,17 +89,15 @@ export type ReportSubmitResult =
 
 /** Read an error message from a JSON error body. */
 function errorMessage(body: unknown, fallback: string): string {
-  if (body !== null && typeof body === "object" && "error" in body) {
-    const { error } = body as { error: unknown };
-    if (typeof error === "string" && error.trim()) return error;
-  }
-  return fallback;
+  const error = errorOf(body);
+  return error?.trim() ? error : fallback;
 }
 
 /**
  * Build the redacted report without sending it, for a run or (with a null
  * run id) for the worker as a whole. Throws with the server's message on
- * failure.
+ * failure, and when a 2xx body is not a usable preview (nothing could be
+ * reviewed or sent from it).
  */
 export async function previewReport(
   runId: number | null,
@@ -112,7 +113,7 @@ export async function previewReport(
   if (!response.ok) {
     throw new Error(errorMessage(body, `Preview failed (HTTP ${response.status})`));
   }
-  return body as ReportPreview;
+  return parseReportPreview(body);
 }
 
 /**
@@ -127,9 +128,7 @@ export async function submitReport(previewId: string, email?: string): Promise<R
     body: JSON.stringify(email ? { previewId, email } : { previewId }),
   });
   const body: unknown = await response.json().catch(() => ({}));
-  if (body !== null && typeof body === "object" && "status" in body) {
-    const { status } = body as { status: unknown };
-    if (status === "sent" || status === "saved") return body as ReportSubmitResult;
-  }
+  const result = parseReportSubmitResult(body);
+  if (result) return result;
   throw new Error(errorMessage(body, `Send failed (HTTP ${response.status})`));
 }
