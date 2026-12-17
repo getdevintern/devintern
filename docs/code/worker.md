@@ -154,7 +154,7 @@ The daemon takes few flags. Durable settings live in [`workspace.toml`](./worksp
 | `-v, --verbose`      | Verbose logging                                                                                |
 | `--no-update`        | Skip the self-update check for this run                                                        |
 
-The worker serves the [dashboard](./dashboard.md) on `http://localhost:4400`. Set `[workspace].dashboard = false` to disable it or `[workspace].dashboard_port` to move it. `devintern dashboard` also works while the worker is stopped.
+The worker serves the [dashboard](./dashboard.md) on `http://localhost:4400`. Set `[workspace].dashboard = false` to disable it or `[workspace].dashboard_port` to move it. `devintern dashboard` also works while the worker is stopped. If another process holds the port when the worker starts, the worker keeps running and retries in the background until the port is free; the warning names the process holding it when it can be determined. Stop that process or set `dashboard_port` to use the port elsewhere.
 
 ## Running as a service
 
