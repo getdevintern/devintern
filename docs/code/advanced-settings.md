@@ -59,7 +59,7 @@ You can open a run's logs from its page in the [dashboard](./dashboard.md), or r
 ## Output directory
 
 ```bash
-DEVINTERN_OUTPUT_DIR=./devintern-output   # default: /tmp/devintern-tasks
+DEVINTERN_OUTPUT_DIR=./devintern-output   # default: <tmpdir>/devintern-tasks-<uid>
 ```
 
 Each task gets `{output-dir}/{task-key}/` containing the formatted task (`task-details.md`), the clarity check result, the implementation summary (`implementation-summary.md`, or `implementation-summary-incomplete.md` on failure), verify and auto-review results, and any downloaded attachments. These are debug files and safe to delete. Retry state and run history live in `~/.devintern/state/queue.db` instead.

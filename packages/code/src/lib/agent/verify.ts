@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "fs";
 import { dirname, isAbsolute, join, resolve } from "path";
 import { UsageLimitError } from "@devintern/agent-harness";
-import { resolveOutputDir } from "../config/output-dir";
+import { ensureOutputDir } from "../config/output-dir";
 import {
   filterByPriority,
   getPRDiff,
@@ -111,7 +111,7 @@ export function buildRepairPrompt(
 /** Directory holding the task's verification artifacts. */
 function taskArtifactDir(state: DeliveryState): string {
   const ctx = state.context;
-  return ctx.taskKey ? join(resolveOutputDir(), ctx.taskKey.toLowerCase()) : dirname(ctx.taskFile);
+  return ctx.taskKey ? join(ensureOutputDir(), ctx.taskKey.toLowerCase()) : dirname(ctx.taskFile);
 }
 
 async function saveVerification(
@@ -119,9 +119,9 @@ async function saveVerification(
   prompt: string,
   feedback: ReviewFeedback,
 ): Promise<void> {
-  const taskDir = taskArtifactDir(state);
   try {
-    mkdirSync(taskDir, { recursive: true });
+    const taskDir = taskArtifactDir(state);
+    mkdirSync(taskDir, { recursive: true, mode: 0o700 });
     writeFileSync(join(taskDir, "verify-prompt.txt"), prompt);
     writeFileSync(join(taskDir, "verify-feedback.json"), JSON.stringify(feedback, null, 2));
     await state.artifacts.addFile({
@@ -208,9 +208,9 @@ async function saveVerificationFailure(
   prompt: string,
   output: string,
 ): Promise<void> {
-  const taskDir = taskArtifactDir(state);
   try {
-    mkdirSync(taskDir, { recursive: true });
+    const taskDir = taskArtifactDir(state);
+    mkdirSync(taskDir, { recursive: true, mode: 0o700 });
     writeFileSync(join(taskDir, "verify-prompt.txt"), prompt);
     writeFileSync(join(taskDir, "verify-output.txt"), output);
     await state.artifacts.addFile({

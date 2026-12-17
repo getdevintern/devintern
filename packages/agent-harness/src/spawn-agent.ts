@@ -14,6 +14,7 @@ import { existsSync } from "fs";
 import { tmpdir } from "os";
 import { dirname, isAbsolute, join, resolve } from "path";
 import { StringDecoder } from "string_decoder";
+import { resolveOutputBaseDir } from "./private-dir.js";
 import { spawnReapable } from "./process-reaper.js";
 import {
   defaultMuseCredentialPath,
@@ -177,7 +178,7 @@ export function buildDefaultSandboxPolicy(workingDir: string): SandboxPolicy {
   return {
     writablePaths: [
       workingDir,
-      process.env.DEVINTERN_OUTPUT_DIR || "/tmp/devintern-tasks",
+      resolveOutputBaseDir(),
       tempScope,
       ...browserCaches,
       ...extraWritable,
