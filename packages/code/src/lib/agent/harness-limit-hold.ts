@@ -1,0 +1,62 @@
+/**
+ * Harnesses that hit a usage limit after finishing their output.
+ *
+ * Such a limit does not throw: the finished stage is accepted and the run
+ * continues with its deterministic steps. The limit still has to be recorded,
+ * here for this process (no further agent session starts on the harness) and
+ * with whoever owns failover: in a worker child the hint file the parent reads
+ * when the child exits, in a long-lived process its own failover controller.
+ */
+
+import { UsageLimitError } from "@devintern/agent-harness";
+import type { AgentHarness, detectUsageLimit } from "@devintern/agent-harness";
+import { getWorkerFailover } from "../worker/failover";
+import {
+  isWorkerChild,
+  usageLimitRetryAt,
+  writeUsageLimitHint,
+} from "../worker/usage-limit-protocol";
+
+type UsageLimit = ReturnType<typeof detectUsageLimit>;
+
+const held = new Map<string, { usage: UsageLimit; untilMs: number }>();
+
+/**
+ * Record that `harness` is out of quota although its last session completed.
+ *
+ * @param harness - Harness that printed the limit message
+ * @param usage - The detected limit, with its reset hint when there was one
+ */
+export function holdLimitedHarness(harness: Pick<AgentHarness, "name">, usage: UsageLimit): void {
+  const now = Date.now();
+  const hint = {
+    ...(usage.resetsAt ? { resetsAt: usage.resetsAt } : {}),
+    ...(usage.period ? { period: usage.period } : {}),
+  };
+  // Without a parsable reset time the hold lasts for the fallback cooldown:
+  // a long-lived process (`webhook serve`) must get the harness back.
+  held.set(harness.name, { usage, untilMs: usageLimitRetryAt(hint, now) });
+  if (!isWorkerChild()) {
+    getWorkerFailover()?.recordLimit(harness.name, hint);
+    return;
+  }
+  try {
+    writeUsageLimitHint(new UsageLimitError(usage.resetsAt, usage.period));
+  } catch (error) {
+    console.warn(`⚠️  Could not report the usage limit to the worker: ${(error as Error).message}`);
+  }
+}
+
+/** The limit still holding `harness` back, if any. */
+export function heldUsageLimit(harness: Pick<AgentHarness, "name">): UsageLimit | undefined {
+  const entry = held.get(harness.name);
+  if (!entry) return undefined;
+  if (entry.untilMs > Date.now()) return entry.usage;
+  held.delete(harness.name);
+  return undefined;
+}
+
+/** Drop every hold (tests). */
+export function resetHeldUsageLimits(): void {
+  held.clear();
+}

@@ -20,6 +20,7 @@ import { AUTO_MERGE_OUTCOMES } from "../review/auto-merge";
 import type { AutoMergeOutcome, AutoMergePolicy, AutoMergeResult } from "../review/auto-merge";
 import type { CiChecksProblem } from "../review/ci-checks";
 import { runHarnessChain } from "../agent/run-harness-chain";
+import { reportedPinnedRetryAt } from "../worker/pinned-usage-limit";
 import { getWorkerFailover, runWithFailover } from "../worker/failover";
 import { jobMemoryLimitReason, jobMemorySpawn } from "../worker/job-cgroup";
 import {
@@ -262,11 +263,15 @@ async function runPinned(
     if (spawned.code === USAGE_LIMIT_EXIT_CODE) {
       return quotaDeferral(usageLimitRetryAt(readUsageLimitHint(hintPath), Date.now()));
     }
+    const retryAt = reportedPinnedRetryAt(hintPath, opts.harnessPin);
     if (
       spawned.code === AUTOMATION_ACCESS_EXIT_CODE ||
       spawned.code === HARNESS_UNAVAILABLE_EXIT_CODE
     ) {
-      return quotaDeferral(undefined);
+      return quotaDeferral(retryAt);
+    }
+    if (spawned.result?.outcome === "deferred" && retryAt !== undefined) {
+      return { ...spawned.result, retryAt: Math.max(spawned.result.retryAt ?? 0, retryAt) };
     }
     return (
       spawned.result ?? {
