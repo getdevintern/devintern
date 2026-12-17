@@ -120,6 +120,18 @@ export function buildFleetDelegation(options: FleetDelegationOptions) {
         .map(toSource),
     taskRuns: (taskKey, team) =>
       runs.listRuns({ taskKey }).filter((run) => (run.team ?? "") === team),
+    recordStoppedRunChange: (run, branch, change) => {
+      runs.setRunPr(run.id, {
+        repo: change.projectPath,
+        prNumber: change.number,
+        url: change.webUrl,
+      });
+      state.workerState.recordAgentChangeRequest(change, {
+        branch,
+        taskKey: run.taskKey,
+        ticketUrl: run.ticketUrl,
+      });
+    },
     isAgentPrOpen: (slug, prNumber) =>
       state.workerState.listOpenAgentPrs(slug).some((pr) => pr.prNumber === prNumber),
     addressPr: options.addressPr,

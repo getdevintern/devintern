@@ -45,6 +45,7 @@ import type {
   RunFilter,
   RunMeta,
   RunOutcomeDetail,
+  RunPush,
   RunRecord,
   RunStage,
   RunStageRecord,
@@ -290,6 +291,23 @@ export class RunStore {
       redactText(message).slice(0, 2_000),
       runId,
     ]);
+  }
+
+  /**
+   * Record a push of the run's work branch: without `confirmed` before the push
+   * starts, with it once git reported success. A confirmed push stays
+   * confirmed when a later push of the same branch is recorded.
+   *
+   * @param runId - Run id
+   * @param push - Branch, commit, and whether the push is known to have landed
+   */
+  setRunPush(runId: number, push: RunPush): void {
+    this.db.run(
+      `UPDATE runs SET push_branch = ?1, push_sha = ?2, push_before = ?3,
+         push_confirmed = CASE WHEN push_branch = ?1 AND push_confirmed = 1 THEN 1 ELSE ?4 END
+       WHERE id = ?5`,
+      [push.branch, push.sha, push.before ?? null, push.confirmed ? 1 : 0, runId],
+    );
   }
 
   /**

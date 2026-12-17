@@ -117,6 +117,17 @@ export interface RunMeta {
   ownerStartedAt?: number;
 }
 
+/** A push of a run's work branch. */
+export interface RunPush {
+  branch: string;
+  /** Commit the push would leave the remote branch at. */
+  sha: string;
+  /** Commit the remote branch was at before the run pushed anything, when known. */
+  before?: string;
+  /** Whether git reported the push as done; unset while it could still go either way. */
+  confirmed?: boolean;
+}
+
 export interface RunRecord extends RunMeta {
   id: number;
   /** 1-based attempt number for the task (null-ish for pr_mention runs). */
@@ -143,6 +154,11 @@ export interface RunRecord extends RunMeta {
    * deliver its work to the default branch, even though it has no PR.
    */
   prFailure?: string;
+  /**
+   * The run's latest push of its work branch, recorded before the push starts
+   * so a process killed mid-push still leaves evidence that it may have landed.
+   */
+  push?: RunPush;
   /** Explicit current/last step; never inferred from completed stage records. */
   step?: string;
   stepStartedAt?: number;

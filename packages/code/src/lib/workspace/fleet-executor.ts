@@ -800,6 +800,7 @@ async function runFleetTaskAttempt(input: {
   claim.stop = () => stopper.abort({ cancelGraceMs: STOP_GRACE_MS });
   claim.started = true;
   const startedAt = Date.now();
+  claim.run = { startedAt, remote: repo.remote, env: childEnv };
 
   activeTaskWorktrees.add(worktree);
   let ok: TaskExecutionResult;

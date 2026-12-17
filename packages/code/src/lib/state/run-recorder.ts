@@ -25,6 +25,7 @@ import type {
   RunMeta,
   RunOrigin,
   RunOutcomeDetail,
+  RunPush,
   RunStage,
   RunStageRecord,
   RunStatus,
@@ -343,6 +344,24 @@ export function recordRunPrFailure(message: string): void {
     currentStore.setRunPrFailure(currentRunId, message);
   } catch (error) {
     warnRunRecordingFailure("pr-failure", error);
+  }
+}
+
+/**
+ * Record a push of the current run's work branch (no-op when no run is
+ * active). Called before the push with no `confirmed`, and again once it
+ * succeeded: a stop request reads this to say what the run left behind.
+ *
+ * @param push - Branch, commit, and whether the push is known to have landed
+ */
+export function recordRunPush(push: RunPush): void {
+  if (currentStore === null || currentRunId === null) {
+    return;
+  }
+  try {
+    currentStore.setRunPush(currentRunId, push);
+  } catch (error) {
+    warnRunRecordingFailure("push", error);
   }
 }
 
