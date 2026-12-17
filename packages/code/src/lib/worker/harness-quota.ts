@@ -192,12 +192,15 @@ function isFreshWindow(
 
 function isOverReserve(window: AgentQuotaWindow, reservePercent: number): boolean {
   if (reservePercent <= 0) return false;
+  // A rejected window means the provider refuses requests regardless of the
+  // reported utilization.
+  if (window.status === "rejected") return true;
   if (window.utilization !== undefined) {
     return window.utilization >= 1 - reservePercent / 100 - 1e-9;
   }
-  // Older/simpler event shapes report only a status; a warning or rejection
-  // is the best signal available in that case.
-  return window.status === "allowed_warning" || window.status === "rejected";
+  // Older/simpler event shapes report only a status; a warning is the best
+  // signal available in that case.
+  return window.status === "allowed_warning";
 }
 
 function windowBlockedUntil(

@@ -185,6 +185,7 @@ describe("Claude Code task events", () => {
       ),
     });
     expect(run.quota).toEqual({
+      observedAtMs: expect.any(Number),
       windows: {
         five_hour: { utilization: 0.36, resetsAtMs: 1797487200000, status: "allowed" },
         seven_day: { utilization: 0.23, resetsAtMs: 1797696000000 },
@@ -294,6 +295,7 @@ describe("Codex task events", () => {
     });
     expect(harness.classifyLimit({ exitCode: 1, ...run }).source).toBe("event");
     expect(run.quota).toEqual({
+      observedAtMs: expect.any(Number),
       windows: {
         five_hour: { utilization: 1, resetsAtMs: 1797530000000 },
         seven_day: { utilization: 0.415, resetsAtMs: 1797900000000 },

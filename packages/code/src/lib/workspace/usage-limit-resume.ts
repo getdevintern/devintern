@@ -8,9 +8,12 @@ import {
   readUsageLimitWait,
   recordUsageLimitWait,
 } from "../state/usage-limit-waits";
+import { getWorkerFailover } from "../worker/failover";
+import { quotaHeldPreferredHarness } from "../worker/harness-route";
 import type { UsageLimitWaitOptions } from "../worker/harness-route";
 import { findRepo, findTeam } from "./config";
 import type { RepoConfig, TeamConfig, UsageLimitResume, WorkspaceConfig } from "./config";
+import { buildRepoRunEnv } from "./env";
 import { workspaceDbPath } from "./paths";
 
 /** Team entry over repo entry over `[defaults]`, matching how their env layers. */
@@ -84,5 +87,20 @@ export function usageLimitWaitFor(
       });
     },
   };
-  return { pinnedHarness: harness, runOptions: { usageLimitWait } };
+  // A task that has not started yet follows the same quota hold its child
+  // route would apply: record the wait and gate before a worktree is made.
+  let heldHarness: string | undefined;
+  if (!harness) {
+    const failover = getWorkerFailover();
+    if (failover) {
+      try {
+        const env = buildRepoRunEnv(run.repo, run.team, deps.workspaceDir);
+        heldHarness = quotaHeldPreferredHarness(failover, env);
+      } catch {
+        // An unreadable env file fails the run itself, with its own message.
+      }
+    }
+  }
+  if (heldHarness) usageLimitWait.onWait(heldHarness);
+  return { pinnedHarness: harness ?? heldHarness, runOptions: { usageLimitWait } };
 }

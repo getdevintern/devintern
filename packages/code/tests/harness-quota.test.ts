@@ -24,7 +24,9 @@ import {
   WorkerFailover,
 } from "../src/lib/worker/failover";
 import { runWithFailover } from "../src/lib/worker/failover-run";
-import { reportHarnessQuota } from "../src/lib/worker/quota-report";
+import type { AgentQuotaSnapshot } from "@devintern/agent-harness";
+
+import { reportHarnessQuota, trackHarnessQuota } from "../src/lib/worker/quota-report";
 import { parseWorkspaceConfig } from "../src/lib/workspace/config";
 import { workspaceConfigPath, workspaceDbPath } from "../src/lib/workspace/paths";
 
@@ -107,6 +109,15 @@ describe("quota snapshot evaluation", () => {
     expect(quotaBlockedUntilMs(snapshot, 10, now)).toBe(now + HOUR);
   });
 
+  test("a rejected status blocks even when utilization is below the reserve", () => {
+    const snapshot = record(
+      { five_hour: { utilization: 0.5, status: "rejected", resetsAtMs: now + HOUR } },
+      now - 60_000,
+    );
+    expect(quotaBlockedUntilMs(snapshot, 10, now)).toBe(now + HOUR);
+    expect(quotaBlockedUntilMs(snapshot, 0, now)).toBeNull();
+  });
+
   test("parses persisted snapshots and rejects malformed shapes", () => {
     const parsed = parsePersistedQuotaSnapshot({
       observedAtMs: now,
@@ -170,6 +181,13 @@ describe("persisted quota snapshots", () => {
       expect(queue.getAllQuotaSnapshots()).toEqual({ "claude-code": snapshot });
       expect(queue.getQuotaSnapshot("claude-code")).toEqual(snapshot);
 
+      const older = toPersistedQuotaSnapshot(
+        { windows: { five_hour: { utilization: 0.5, resetsAtMs: Date.now() + HOUR } } },
+        999,
+      );
+      queue.setQuotaSnapshot("claude-code", older);
+      expect(queue.getQuotaSnapshot("claude-code")).toEqual(snapshot);
+
       const raw = new (require("bun:sqlite").Database)(dbPath);
       raw.run(`INSERT INTO webhook_meta (key, value) VALUES ('quota:broken', '{bad json')`);
       raw.close();
@@ -179,6 +197,42 @@ describe("persisted quota snapshots", () => {
       expect(queue.getAllQuotaSnapshots()).toEqual({});
     } finally {
       queue.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("a child's older quota report does not overwrite a newer persisted snapshot", () => {
+    const dir = mkdtempSync(join(tmpdir(), "quota-stale-child-"));
+    const dbPath = join(dir, "queue.db");
+    const savedDb = process.env.WEBHOOK_QUEUE_DB;
+    const now = 1_800_000_000_000;
+    resetWorkerFailover();
+    process.env.WEBHOOK_QUEUE_DB = dbPath;
+    const queue = new WebhookQueue({ dbPath });
+    try {
+      reportHarnessQuota(
+        { name: "claude-code" },
+        {
+          observedAtMs: now,
+          windows: { five_hour: { utilization: 0.95, resetsAtMs: now + HOUR } },
+        },
+      );
+      reportHarnessQuota(
+        { name: "claude-code" },
+        {
+          observedAtMs: now - 60_000,
+          windows: { five_hour: { utilization: 0.5, resetsAtMs: now + HOUR } },
+        },
+      );
+      expect(queue.getQuotaSnapshot("claude-code")).toMatchObject({
+        observedAtMs: now,
+        windows: { five_hour: { utilization: 0.95 } },
+      });
+    } finally {
+      queue.close();
+      resetWorkerFailover();
+      if (savedDb === undefined) delete process.env.WEBHOOK_QUEUE_DB;
+      else process.env.WEBHOOK_QUEUE_DB = savedDb;
       rmSync(dir, { recursive: true, force: true });
     }
   });
@@ -454,6 +508,109 @@ describe("quota-aware routing", () => {
     }
   });
 
+  test("a later-closing run's older observation does not clear a newer quota hold", async () => {
+    const clock = { now: 1_800_000_000_000 };
+    const failover = await startWorkerFailover({
+      checkInstalled: false,
+      sandboxName: "none",
+      raw: "claude-code,codex",
+      log: () => {},
+      now: () => clock.now,
+    });
+    try {
+      const newer: AgentQuotaSnapshot = {
+        observedAtMs: clock.now,
+        windows: { five_hour: { utilization: 0.95, resetsAtMs: clock.now + HOUR } },
+      };
+      const older: AgentQuotaSnapshot = {
+        observedAtMs: clock.now - 60_000,
+        windows: { five_hour: { utilization: 0.5, resetsAtMs: clock.now + HOUR } },
+      };
+      let current = newer;
+      const run = {
+        onQuota: (listener: (snapshot: AgentQuotaSnapshot) => void) => {
+          listener(current);
+          return () => {};
+        },
+        quota: () => current,
+      };
+      const stop = trackHarnessQuota({ name: "claude-code" }, run);
+      current = older;
+      stop();
+      expect(failover.activeName).toBe("codex");
+      expect(failover.limitedUntil("claude-code")).toBe(clock.now + HOUR);
+    } finally {
+      failover.stop();
+    }
+  });
+
+  test("a newer snapshot below the reserve resumes a paused chain", async () => {
+    const clock = { now: 1_800_000_000_000 };
+    let pauses = 0;
+    let resumes = 0;
+    const failover = await startWorkerFailover({
+      checkInstalled: false,
+      sandboxName: "none",
+      raw: "claude-code,codex",
+      onPause: () => {
+        pauses += 1;
+      },
+      onResume: () => {
+        resumes += 1;
+      },
+      log: () => {},
+      now: () => clock.now,
+    });
+    try {
+      const blocked = {
+        windows: { five_hour: { utilization: 0.92, resetsAtMs: clock.now + HOUR } },
+      };
+      failover.recordQuota("claude-code", blocked, clock.now);
+      failover.recordQuota("codex", blocked, clock.now);
+      expect(pauses).toBe(1);
+
+      failover.recordQuota(
+        "claude-code",
+        { windows: { five_hour: { utilization: 0.5, resetsAtMs: clock.now + HOUR } } },
+        clock.now + 1_000,
+      );
+      expect(resumes).toBe(1);
+      expect(failover.activeName).toBe("claude-code");
+    } finally {
+      failover.stop();
+    }
+  });
+
+  test("a quota persistence failure does not escape reportHarnessQuota", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "quota-busy-"));
+    const dbPath = join(dir, "queue.db");
+    const queue = new WebhookQueue({ dbPath });
+    const now = Date.now();
+    const failover = await startWorkerFailover({
+      queue,
+      checkInstalled: false,
+      sandboxName: "none",
+      raw: "claude-code,codex",
+      log: () => {},
+    });
+    try {
+      queue.setQuotaSnapshot = () => {
+        throw new Error("SQLITE_BUSY");
+      };
+      expect(() =>
+        reportHarnessQuota(
+          { name: "claude-code" },
+          { windows: { five_hour: { utilization: 0.92, resetsAtMs: now + HOUR } } },
+          now,
+        ),
+      ).not.toThrow();
+    } finally {
+      failover.stop();
+      queue.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test("a live reserve change re-selects and pauses/resumes from cached snapshots", async () => {
     const dir = mkdtempSync(join(tmpdir(), "quota-live-reserve-"));
     const queue = new WebhookQueue({ dbPath: join(dir, "queue.db") });
@@ -572,6 +729,30 @@ describe("quota in usage status and dashboard", () => {
       usage: status,
     } as unknown as Parameters<typeof renderStatus>[0]);
     expect(rendered).toContain(`Harness:    claude-code: ${entry?.quota?.summary}`);
+  });
+
+  test("an unconfirmed short window rechecks at the short-window end despite a later quota hold", () => {
+    const shortUntil = now + 10 * 60_000;
+    const quotaReset = now + 2 * HOUR;
+    seedQuota("claude-code", 0.92, quotaReset);
+    const queue = new WebhookQueue({ dbPath });
+    try {
+      queue.setRateLimit("claude-code", shortUntil);
+      queue.setUsageLimitState("claude-code", {
+        source: "text",
+        confirmed: false,
+        unconfirmedUntilMs: shortUntil,
+      });
+    } finally {
+      queue.close();
+    }
+
+    const status = buildUsageStatus(workspaceDir, dbPath, now);
+    const entry = status.harnesses.find((harness) => harness.name === "claude-code");
+    expect(entry?.limited).toBe(true);
+    expect(entry?.limitedUntil).toBe(new Date(quotaReset).toISOString());
+    expect(entry?.unconfirmed).toBe(true);
+    expect(entry?.recheckAt).toBe(new Date(shortUntil).toISOString());
   });
 
   test("dashboard overview marks the quota-held harness limited and picks the fallback", () => {

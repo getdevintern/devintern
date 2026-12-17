@@ -131,7 +131,7 @@ export function buildUsageStatus(
       name,
       limited,
       ...(limited ? { limitedUntil: iso(blockedUntil) } : {}),
-      ...(shortWindow ? { unconfirmed: true, recheckAt: iso(blockedUntil) } : {}),
+      ...(shortWindow ? { unconfirmed: true, recheckAt: iso(until!) } : {}),
       ...(last ? { lastLimitHitAt: iso(last.hitAt) } : {}),
       ...(quota ? { quota } : {}),
     };

@@ -24,7 +24,6 @@ import {
 import type {
   AgentQuotaSnapshot,
   HarnessChainEntry,
-  HarnessSandboxProbeResult,
   ResolvedHarness,
   ResolvedHarnessChain,
 } from "@devintern/agent-harness";
@@ -48,9 +47,9 @@ import type { UsageLimitHint } from "./usage-limit-protocol";
 import { describeQuotaSnapshot } from "./harness-quota";
 import type { PersistedQuotaSnapshot, QuotaSnapshotInput } from "./harness-quota";
 import { decideLimitWindow, isUnconfirmedWindow } from "./usage-limit-state";
+import type { HarnessExhaustionCause, WorkerFailoverOptions } from "./failover-types";
 
-/** Why no harness in the chain can run ({@link WorkerFailover.exhaustionCause}). */
-export type HarnessExhaustionCause = "usage_limit" | "start_failure" | "mixed";
+export type { HarnessExhaustionCause, WorkerFailoverOptions } from "./failover-types";
 
 /**
  * How long a harness that could not start is first skipped for this process.
@@ -58,41 +57,6 @@ export type HarnessExhaustionCause = "usage_limit" | "start_failure" | "mixed";
  * repeated failures back off from here ({@link WorkerFailover.reportStartFailure}).
  */
 export const HARNESS_UNAVAILABLE_COOLDOWN_MS = AGENT_START_RETRY_BASE_MS;
-
-export interface WorkerFailoverOptions {
-  /** Queue used to persist windows and the active harness across restarts. */
-  queue?: WebhookQueue | null;
-  /**
-   * Probe installability at startup (default true). Tests that do not want
-   * PATH checks pass false, matching webhook-server's lazy fallback.
-   */
-  checkInstalled?: boolean;
-  /** Override `AGENT_HARNESS` (tests). */
-  raw?: string;
-  /** Called when every chain entry is limited (pause new agent work). */
-  onPause?: (info: {
-    untilMs: number;
-    harness: string;
-    resetHint?: string;
-    reason?: "quota";
-  }) => void;
-  /** Called when a window elapses and at least one harness is available. */
-  onResume?: () => void;
-  log?: (message: string) => void;
-  /** Pre-resolved chain (tests/async startup); otherwise resolved internally. */
-  chain?: ResolvedHarnessChain;
-  /** Sandbox readiness probe override (tests). */
-  probeSandbox?: (entry: {
-    name: string;
-    path: string;
-  }) => HarnessSandboxProbeResult | Promise<HarnessSandboxProbeResult>;
-  /** Effective sandbox name override (tests). Defaults to `AGENT_SANDBOX`. */
-  sandboxName?: string;
-  /** Clock for usage-limit windows (tests). */
-  now?: () => number;
-  /** Stop new runs within this percent of a quota limit (`0` disables). */
-  quotaReservePercent?: number | (() => number);
-}
 
 /**
  * In-process failover controller: chain resolution, persistence, failback
@@ -217,10 +181,11 @@ export class WorkerFailover {
           `${until !== null ? ` until ${new Date(until).toISOString()}` : ""}.`,
       );
     }
+    const nowMs = this.now();
     if (this.manager.noneAvailable() && !this.paused) {
       this.paused = true;
-      const untilMs = this.manager.earliestResetMs() ?? this.now();
-      this.onPause?.({ untilMs, harness: previous, reason: "quota" });
+      const untilMs = this.manager.availableAtMs() ?? nowMs;
+      this.onPause?.(this.pauseInfo(untilMs, previous, nowMs));
     } else if (this.paused && !this.manager.noneAvailable()) {
       this.paused = false;
       this.onResume?.();
@@ -240,6 +205,14 @@ export class WorkerFailover {
     snapshot: QuotaSnapshotInput | AgentQuotaSnapshot,
     observedAtMs: number = this.now(),
   ): number | null {
+    if (this.queue) {
+      try {
+        const persisted = this.queue.getQuotaSnapshot(harness);
+        if (persisted) this.manager.restoreQuotas({ [harness]: persisted });
+      } catch {
+        // A busy or unreadable queue must not block routing; keep in-memory state.
+      }
+    }
     const previousActive = this.manager.activeName;
     const wasBlocked = this.manager.quotaBlockedUntil(harness) !== null;
     const record = this.manager.recordQuota(harness, snapshot, observedAtMs);
@@ -258,11 +231,36 @@ export class WorkerFailover {
     }
     if (this.manager.noneAvailable() && !this.paused) {
       this.paused = true;
-      const untilMs = this.manager.earliestResetMs() ?? blockedUntil ?? nowMs;
-      this.onPause?.({ untilMs, harness, reason: "quota" });
+      const untilMs = this.manager.availableAtMs() ?? blockedUntil ?? nowMs;
+      this.onPause?.(this.pauseInfo(untilMs, harness, nowMs));
+    } else if (this.paused && !this.manager.noneAvailable()) {
+      this.paused = false;
+      this.onResume?.();
     }
     this.armTimers();
     return blockedUntil;
+  }
+
+  /**
+   * Whether any chain entry is currently held by its quota reserve, so a pause
+   * caused only by startup-failure cooldowns is not labeled as a quota pause.
+   */
+  private chainQuotaHeld(nowMs: number): boolean {
+    return this.chain.entries.some(
+      (entry) => this.manager.quotaBlockedUntil(entry.name, nowMs) !== null,
+    );
+  }
+
+  private pauseInfo(
+    untilMs: number,
+    harness: string,
+    nowMs: number,
+  ): { untilMs: number; harness: string; reason?: "quota" } {
+    return {
+      untilMs,
+      harness,
+      ...(this.chainQuotaHeld(nowMs) ? { reason: "quota" as const } : {}),
+    };
   }
 
   /**
@@ -637,8 +635,9 @@ export class WorkerFailover {
   pauseIfExhaustedOnRestore(): void {
     if (this.manager.allLimited()) {
       this.paused = true;
-      const untilMs = this.manager.earliestResetMs() ?? Date.now();
-      this.onPause?.({ untilMs, harness: this.manager.activeName });
+      const nowMs = this.now();
+      const untilMs = this.manager.earliestResetMs() ?? this.manager.availableAtMs() ?? nowMs;
+      this.onPause?.(this.pauseInfo(untilMs, this.manager.activeName, nowMs));
     }
     this.armTimers();
   }

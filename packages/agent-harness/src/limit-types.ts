@@ -17,6 +17,8 @@ export interface AgentQuotaWindow {
 
 /** Account quota a run reported, keyed by the provider's window name (`five_hour`). */
 export interface AgentQuotaSnapshot {
+  /** When the provider emitted this snapshot, epoch ms, when known. */
+  observedAtMs?: number;
   windows: Readonly<Record<string, AgentQuotaWindow>>;
 }
 

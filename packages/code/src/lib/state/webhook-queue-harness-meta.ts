@@ -160,8 +160,13 @@ export function writeQuotaSnapshot(
   snapshot: PersistedQuotaSnapshot | null,
 ): void {
   const key = `${QUOTA_KEY_PREFIX}${harness}`;
-  if (snapshot) db.run(UPSERT_META, [key, JSON.stringify(snapshot)]);
-  else db.run(`DELETE FROM webhook_meta WHERE key = ?`, [key]);
+  if (!snapshot) {
+    db.run(`DELETE FROM webhook_meta WHERE key = ?`, [key]);
+    return;
+  }
+  const existing = readQuotaSnapshot(db, harness);
+  if (existing && existing.observedAtMs > snapshot.observedAtMs) return;
+  db.run(UPSERT_META, [key, JSON.stringify(snapshot)]);
 }
 
 /** Latest reported quota snapshot per harness; corrupt rows are skipped. */

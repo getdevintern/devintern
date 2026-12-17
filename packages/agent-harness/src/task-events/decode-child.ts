@@ -145,9 +145,6 @@ function observeSessionLog(
   const decoder = new StringDecoder("utf8");
   child.stderr?.on("data", (data: Buffer) => observer.stderr(decoder.write(data)));
   let closed = false;
-  child.prependOnceListener("close", () => {
-    closed = true;
-  });
   const quotaListeners = new Set<(quota: AgentQuotaSnapshot) => void>();
   let result: SessionLogResult | undefined;
   let quotaNotified = false;
@@ -163,6 +160,10 @@ function observeSessionLog(
     }
     return result;
   };
+  child.prependOnceListener("close", () => {
+    closed = true;
+    read();
+  });
   return {
     events: () => {
       const found = read();

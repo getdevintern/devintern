@@ -25,14 +25,21 @@ export function reportHarnessQuota(
 ): void {
   const failover = getWorkerFailover();
   if (failover) {
-    failover.recordQuota(harness.name, snapshot, observedAtMs);
+    try {
+      failover.recordQuota(harness.name, snapshot, observedAtMs);
+    } catch {
+      // Quota reporting is best-effort: a busy queue must not fail an agent run.
+    }
     return;
   }
   try {
     const dbPath = resolveQueueDbPath();
     const queue = new WebhookQueue({ dbPath });
     try {
-      queue.setQuotaSnapshot(harness.name, toPersistedQuotaSnapshot(snapshot, observedAtMs));
+      const record = toPersistedQuotaSnapshot(snapshot, observedAtMs);
+      const existing = queue.getQuotaSnapshot(harness.name);
+      if (existing && existing.observedAtMs > record.observedAtMs) return;
+      queue.setQuotaSnapshot(harness.name, record);
     } finally {
       queue.close();
     }

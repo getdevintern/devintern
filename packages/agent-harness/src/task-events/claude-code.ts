@@ -64,9 +64,13 @@ function resultText(line: Record<string, unknown>, errors: readonly string[]): s
 class ClaudeTaskEventDecoder implements TaskEventDecoder {
   private readonly events: AgentLimitEvent[] = [];
   private windows: Record<string, AgentQuotaWindow> = {};
+  private observedAtMs: number | undefined;
   private printed = false;
 
-  constructor(private readonly output: TaskEventOutput) {}
+  constructor(
+    private readonly output: TaskEventOutput,
+    private readonly now: () => number,
+  ) {}
 
   event(value: unknown): boolean {
     const line = asObject(value);
@@ -78,7 +82,11 @@ class ClaudeTaskEventDecoder implements TaskEventDecoder {
   }
 
   private onRateLimit(info: Record<string, unknown>): void {
-    this.windows = { ...this.windows, ...parseQuotaWindows(info) };
+    const windows = parseQuotaWindows(info);
+    if (Object.keys(windows).length > 0) {
+      this.windows = { ...this.windows, ...windows };
+      this.observedAtMs = this.now();
+    }
     const window = asString(info.rateLimitType);
     const resetsAtMs = secondsToMs(info.resetsAt);
     this.events.push({
@@ -124,7 +132,11 @@ class ClaudeTaskEventDecoder implements TaskEventDecoder {
   }
 
   quota(): AgentQuotaSnapshot | undefined {
-    return Object.keys(this.windows).length > 0 ? { windows: this.windows } : undefined;
+    if (Object.keys(this.windows).length === 0) return undefined;
+    return {
+      ...(this.observedAtMs === undefined ? {} : { observedAtMs: this.observedAtMs }),
+      windows: this.windows,
+    };
   }
 }
 
@@ -134,5 +146,5 @@ export const claudeTaskEvents: TaskEventSupport = {
     if (args.includes("--output-format")) return undefined;
     return ["--output-format", "stream-json", "--verbose", ...args];
   },
-  createDecoder: (output) => new ClaudeTaskEventDecoder(output),
+  createDecoder: (output, context) => new ClaudeTaskEventDecoder(output, context.now),
 };

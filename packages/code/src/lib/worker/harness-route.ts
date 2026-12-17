@@ -57,6 +57,27 @@ export function harnessRoute(
   };
 }
 
+/**
+ * Preferred harness of a wait-mode run that has not started yet when only its
+ * quota reserve holds it: the first chain entry that is not rate-limited or
+ * cooling down, provided its quota reserve blocks it now.
+ */
+export function quotaHeldPreferredHarness(
+  failover: WorkerFailover,
+  env: Record<string, string | undefined>,
+): string | undefined {
+  failover.refreshQuotas();
+  const chain = runHarnessChain(env) ?? failover.chain.entries.map((entry) => entry.name);
+  // In wait mode a task that has not started yet waits for its preferred
+  // harness when only the quota reserve blocks it, instead of silently
+  // moving to a weaker fallback.
+  const preferred = chain.find(
+    (name) => !failover.manager.isRateLimited(name) && !failover.manager.isUnavailable(name),
+  );
+  if (!preferred || failover.manager.quotaBlockedUntil(preferred) === null) return undefined;
+  return preferred;
+}
+
 /** `usage_limit_resume = "wait"` for one {@link runWithFailover} call. */
 export interface UsageLimitWaitOptions {
   /** Harness an earlier run of this task was interrupted on; unset for a first run. */
@@ -85,14 +106,8 @@ export function waitingRoute(
   const harness = wait?.harness;
   if (!harness) {
     if (!wait) return route;
-    const chain = runHarnessChain(env) ?? failover.chain.entries.map((entry) => entry.name);
-    // In wait mode a task that has not started yet waits for its preferred
-    // harness when only the quota reserve blocks it, instead of silently
-    // moving to a weaker fallback.
-    const preferred = chain.find(
-      (name) => !failover.manager.isRateLimited(name) && !failover.manager.isUnavailable(name),
-    );
-    if (!preferred || failover.manager.quotaBlockedUntil(preferred) === null) return route;
+    const preferred = quotaHeldPreferredHarness(failover, env);
+    if (!preferred) return route;
     return {
       size: 1,
       usageLimit: (name, hint) => {
