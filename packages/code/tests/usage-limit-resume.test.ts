@@ -448,6 +448,20 @@ describe("a retry whose agent CLI cannot start", () => {
       expect(readFileSync(join(repo, "feature.ts"), "utf8")).toBe("taken over\n");
     });
   }
+
+  test("secret-looking files left when start attempts run out block a resume", async () => {
+    process.env[AGENT_START_MAX_ATTEMPTS_ENV] = "1";
+    writeFileSync(join(repo, "feature.ts"), "taken over\n");
+    writeFileSync(join(repo, ".env"), "TOKEN=x\n");
+    const id = await runUntilStartFailure(1);
+
+    expect(getRun(id).status).toBe("failed");
+    expect(git("show", "--name-only", "--format=", "HEAD")).toBe("feature.ts");
+    expect(await resolvePickup()).toMatchObject({
+      kind: "fresh",
+      reason: expect.stringContaining("secret-looking"),
+    });
+  });
 });
 
 describe("how far a deferred attempt got", () => {

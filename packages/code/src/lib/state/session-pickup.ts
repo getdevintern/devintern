@@ -451,7 +451,8 @@ function readDeferredProgress(
 }
 
 /**
- * Whether any deferred run on `branch` left secret-looking files uncommitted.
+ * Whether any run on `branch` left secret-looking files uncommitted when its
+ * agent became unavailable (deferred, or failed once start attempts ran out).
  * Checked per branch, not per candidate run: a retry pinned to an older run
  * would otherwise still resume the branch. An unreadable store counts as yes.
  */
@@ -463,7 +464,7 @@ function branchWithholdsSecrets(
 ): boolean {
   try {
     return runStore
-      .listRuns({ taskKey: run.taskKey, status: "deferred" })
+      .listRuns({ taskKey: run.taskKey })
       .some(
         (attempt) =>
           attempt.branch?.trim() === branch &&
@@ -644,7 +645,7 @@ export async function resolveSessionPickup(
   if (branchWithholdsSecrets(runStore, run, branch, scope)) {
     return {
       kind: "fresh",
-      reason: `a deferred run left secret-looking files uncommitted on '${branch}'; it needs a human`,
+      reason: `an earlier run left secret-looking files uncommitted on '${branch}'; it needs a human`,
     };
   }
 
