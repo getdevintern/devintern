@@ -127,6 +127,7 @@ export interface BaseSyncSettings {
   conflictSchedule?: CronOrIntervalSchedule;
   quietPeriodSeconds?: number;
   maxConcurrentBaseSyncs?: number | (() => number);
+  admissionsBlocked?: () => boolean;
   runStore?: Pick<RunStore, "createRun" | "finishRun">;
   harness?: string | ((repo: string) => string | undefined);
   now?: () => number;
@@ -667,10 +668,12 @@ export class BaseSyncScheduler {
   }
 
   /**
-   * False while the event waits for harness capacity, or while the poller is
-   * at its base-sync limit; either way the event stays pending for a later tick.
+   * False while the worker is not starting new jobs, the event waits for
+   * harness capacity, or the poller is at its base-sync limit; in each case
+   * the event stays pending for a later tick (or the next worker).
    */
   private canStartBaseSync(externalId: string, now: number): boolean {
+    if (this.settings.admissionsBlocked?.()) return false;
     const capacityRetryAt = this.capacityRetryAt.get(externalId);
     if (capacityRetryAt !== undefined && now < capacityRetryAt) return false;
     return this.inFlightBaseSyncs.size < this.baseSyncLimit();
