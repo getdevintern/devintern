@@ -169,18 +169,25 @@ function isGitHubUrl(value: unknown): value is string {
   return url.protocol === "https:" && url.hostname === "github.com";
 }
 
+/** The relay's `clientId` when it sends one; the deployed relay only puts it in the URL. */
+function startClientId(clientId: unknown, authorizeUrl: string): string | null {
+  if (typeof clientId === "string" && clientId) return clientId;
+  return new URL(authorizeUrl).searchParams.get("client_id") || null;
+}
+
 function parseStartResponse(body: unknown): {
   authorizeUrl: string;
   clientId: string;
   expiresAt: number;
 } {
   const data = (typeof body === "object" && body !== null ? body : {}) as Record<string, unknown>;
-  const { authorizeUrl, clientId } = data;
+  const { authorizeUrl } = data;
+  const clientId = isGitHubUrl(authorizeUrl) ? startClientId(data.clientId, authorizeUrl) : null;
   const expiresAt =
     typeof data.expiresAt === "string" ? Date.parse(data.expiresAt) : data.expiresAt;
   if (
     !isGitHubUrl(authorizeUrl) ||
-    typeof clientId !== "string" ||
+    clientId === null ||
     typeof expiresAt !== "number" ||
     !Number.isFinite(expiresAt)
   ) {

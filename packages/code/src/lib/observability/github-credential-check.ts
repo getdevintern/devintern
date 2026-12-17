@@ -13,6 +13,7 @@ import {
 import type { GitHubCredentialScope } from "@devintern/task-trackers";
 
 import { workspaceFlagFor } from "../account/worker-pilot";
+import { CREATE_PR_PATTERN } from "../automation/config";
 import { resolveGitHubAuthForApi } from "../code-host/github/auth";
 import { githubOAuthSupport } from "../relay/github-oauth";
 import { loadRelayState, resolveRelayUrl } from "../relay/state";
@@ -23,6 +24,7 @@ import {
   parseEnvFile,
   teamTrackerEnv,
 } from "../workspace/env";
+import { fleetTaskArgs } from "../workspace/fleet-executor";
 import { workspaceConfigPath, workspaceEnvPath } from "../workspace/paths";
 import { isAutomationsOnly } from "../workspace/worker-mode";
 import type { PolledSource } from "./polled-sources";
@@ -187,10 +189,33 @@ async function oauthRow(
 }
 
 /**
+ * Whether the worker is configured to open pull requests in one of `repos`:
+ * `--create-pr` in `[defaults].worker_task_args`, or an automation with
+ * `open_pr`. The built-in default task args do not count: a workspace that
+ * never asked for pull requests stays ready without a GitHub credential.
+ */
+function opensPullRequests(
+  config: WorkspaceConfig,
+  repos: ReadonlySet<string | undefined>,
+): boolean {
+  const createPr =
+    Boolean(config.defaults.workerTaskArgs?.trim()) &&
+    fleetTaskArgs(config).some((arg) => CREATE_PR_PATTERN.test(arg)) &&
+    config.repos.some((repo) => !repo.manualOnly && repos.has(repo.name));
+  return (
+    createPr ||
+    config.automations.some(
+      (automation) =>
+        automation.enabled && automation.openPr && (!automation.repo || repos.has(automation.repo)),
+    )
+  );
+}
+
+/**
  * The row for GitHub repositories with no credential. A token is optional for
  * a worker that takes its tasks elsewhere, so this only blocks when a remote
- * waits for the sign-in or an automation asks for pull requests; otherwise it
- * warns, and polling-only workspaces get no row at all.
+ * waits for the sign-in or the worker is configured to open pull requests;
+ * otherwise it warns, and polling-only workspaces get no row at all.
  *
  * @param repos - Names of the GitHub repositories without a credential
  */
@@ -199,15 +224,10 @@ function unconnectedRow(
   ctx: RelayQuestion,
   repos: ReadonlySet<string | undefined>,
 ): ReadinessCheck | null {
-  if (!ctx.repoWaits) {
+  const required = ctx.repoWaits || opensPullRequests(config, repos);
+  if (!required) {
     if (isAutomationsOnly(config) || !loadRelayState(ctx.workspaceDir)?.relayToken) return null;
   }
-  const required =
-    ctx.repoWaits ||
-    config.automations.some(
-      (automation) =>
-        automation.enabled && automation.openPr && (!automation.repo || repos.has(automation.repo)),
-    );
   const flags = commandFlags(ctx.workspaceDir, undefined);
   return {
     ...ROW,

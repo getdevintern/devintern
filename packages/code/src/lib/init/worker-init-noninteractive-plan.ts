@@ -507,9 +507,11 @@ async function githubCliTokenForPlan(
   } catch {
     token = null;
   }
-  // Signing in comes first: with it on offer the checks ask for that, and no
-  // `gh` token is saved over it. Asked only when there is a token to decide on.
-  if (!token || (await deps.signInAvailable())) return {};
+  if (!token) return {};
+  // GitHub Issues waits for the sign-in when it is on offer, and no `gh` token
+  // is saved over it. With another tracker the token is only the pull request
+  // credential, and a signed-in `gh` already provides that.
+  if (tracker === "github" && (await deps.signInAvailable())) return {};
 
   const slug = githubSlugForToken(draft, credentialEnv);
   const probeEnv: Record<string, string> = { GITHUB_TOKEN: token.token };
@@ -611,8 +613,8 @@ export async function planQuery(
     envFileValues = await resolveMarkdownTasksDir(args, envFileValues, credentialEnv, ctx, notes);
   }
 
-  // A saved `gh` token would take precedence over a sign-in, so `gh` is read
-  // only when no sign-in is stored and none can be offered.
+  // A saved `gh` token would take precedence over a sign-in, so `gh` is not
+  // read while a sign-in is stored.
   const githubCli = hasStoredGitHubSignIn(credentialEnv, ctx.workspaceDir)
     ? {}
     : await githubCliTokenForPlan(

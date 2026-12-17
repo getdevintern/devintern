@@ -57,6 +57,8 @@ interface MockRelay {
   fetchImpl: typeof fetch;
   actions: string[];
   poll: "pending" | "authorized" | "denied" | "expired";
+  /** Replaces the `github-oauth-start` body. */
+  start?: Record<string, unknown>;
 }
 
 function mockRelay(mode: RelayMode): MockRelay {
@@ -71,19 +73,20 @@ function mockRelay(mode: RelayMode): MockRelay {
       const body = JSON.parse(String(init?.body ?? "{}")) as { action?: string };
       relay.actions.push(body.action ?? "");
       switch (body.action) {
+        // The shapes below are the deployed relay's: no `clientId` on start,
+        // epoch-millisecond expiries, and only `status` on poll.
         case "github-oauth-start":
-          return Response.json({
-            authorizeUrl: AUTHORIZE_URL,
-            clientId: "Iv1.test",
-            expiresAt: Date.now() + 600_000,
-          });
+          return Response.json(
+            relay.start ?? { authorizeUrl: AUTHORIZE_URL, expiresAt: Date.now() + 600_000 },
+          );
         case "github-oauth-poll":
           return Response.json({ status: relay.poll });
         case "github-oauth-token":
           return Response.json({
             accessToken: "ghu_test",
+            expiresAt: Date.now() + 8 * 3600_000,
             refreshToken: "ghr_test",
-            expiresIn: 8 * 3600,
+            refreshTokenExpiresAt: Date.now() + 182 * 24 * 3600_000,
             login: "octocat",
             userId: 583231,
           });
@@ -204,6 +207,43 @@ describe("worker connect github", () => {
       clientId: "Iv1.test",
     });
     expect(statSync(githubOAuthCredentialPath({ workspaceDir })).mode & 0o777).toBe(0o600);
+  });
+
+  describe("client id of the authorization", () => {
+    const start = (authorizeUrl: string, extra: Record<string, unknown> = {}) => ({
+      authorizeUrl,
+      expiresAt: Date.now() + 600_000,
+      ...extra,
+    });
+
+    test("comes from the authorize URL when the relay sends none", async () => {
+      const relay = mockRelay("supported");
+      relay.start = start("https://github.com/login/oauth/authorize?state=s&client_id=Iv23.real");
+
+      expect(await connect(relay)).toBe(0);
+      expect(stored()?.clientId).toBe("Iv23.real");
+    });
+
+    test("prefers the relay's clientId when present", async () => {
+      const relay = mockRelay("supported");
+      relay.start = start(AUTHORIZE_URL, { clientId: "Iv1.explicit" });
+
+      expect(await connect(relay)).toBe(0);
+      expect(stored()?.clientId).toBe("Iv1.explicit");
+    });
+
+    test.each([
+      ["neither has one", "https://github.com/login/oauth/authorize?state=s"],
+      ["the URL's is empty", "https://github.com/login/oauth/authorize?client_id="],
+      ["the URL is not on github.com", "https://evil.test/authorize?client_id=Iv1.evil"],
+    ])("fails when %s", async (_case, authorizeUrl) => {
+      const relay = mockRelay("supported");
+      relay.start = start(authorizeUrl);
+
+      expect(await connect(relay)).toBe(1);
+      expect(logs.join("\n")).toContain("relay returned an invalid GitHub authorization");
+      expect(stored()).toBeNull();
+    });
   });
 
   test("does not ask again while the stored sign-in works, unless --reauthorize", async () => {
@@ -701,6 +741,127 @@ describe("worker init --non-interactive with GitHub Issues and no token", () => 
   });
 });
 
+describe("worker init --non-interactive with a non-GitHub tracker and --create-pr", () => {
+  const trackers = {
+    markdown: () => ({ taskQuery: "status=todo", env: { MARKDOWN_TASKS_DIR: workspaceDir } }),
+    jira: () => ({
+      taskQuery: "labels = devintern",
+      env: {
+        JIRA_BASE_URL: "https://acme.atlassian.net",
+        JIRA_EMAIL: "dev@example.test",
+        JIRA_API_TOKEN: "jira_fake",
+      },
+    }),
+  };
+
+  function init(
+    tracker: keyof typeof trackers,
+    options: {
+      origin?: string;
+      githubCliToken?: () => { token: string } | null;
+      probe?: (trackerId: string) => Promise<void>;
+      checkRepoAccess?: () => Promise<{ ok: true } | { ok: false; reason: string }>;
+    } = {},
+  ) {
+    // Fresh machine: no relay pairing yet.
+    rmSync(join(workspaceDir, "state"), { recursive: true, force: true });
+    const repoDir = join(workspaceDir, "checkout");
+    mkdirSync(repoDir, { recursive: true });
+    const origin = options.origin ?? "git@github.com:acme/api.git";
+    execSync(`git init -q -b main && git remote add origin ${origin}`, { cwd: repoDir });
+    process.env.DEVINTERN_WORKSPACE_DIR = home();
+    const ok = (id: string) => ({ id, label: id, status: "ok" as const });
+    const { taskQuery, env } = trackers[tracker]();
+    return runNonInteractiveWorkerInit(
+      {
+        tracker,
+        taskQuery,
+        repoFromCwd: true,
+        yes: true,
+        json: true,
+      } as Parameters<typeof runNonInteractiveWorkerInit>[0],
+      {
+        cwd: repoDir,
+        processEnv: env,
+        githubCliToken: (options.githubCliToken ?? (() => null)) as () => null,
+        githubOAuthSupport: async () => "yes",
+        probe: options.probe ?? (async () => {}),
+        devinternLabelOps: () => undefined,
+        doctor: {
+          githubOAuthSupport: async () => "yes",
+          dryRunQuery: async () => 1,
+          probeCredentials: async () => {},
+          checkRepoAccess: options.checkRepoAccess ?? (async () => ({ ok: true })),
+          checkEntitlement: async () => ({ valid: true, source: "entitlement", message: "" }),
+          checkHarness: async () => ok("harness"),
+          checkSandbox: async () => ok("sandbox"),
+          checkGitIdentity: async () => ok("git-identity"),
+          isPortInUse: async () => false,
+          workerStatus: () => ({ status: "stopped" }),
+        },
+      },
+    );
+  }
+  const home = () => join(workspaceDir, "init-workspace");
+  const savedEnv = () => {
+    const path = join(home(), ".env");
+    return existsSync(path) ? readFileSync(path, "utf8") : "";
+  };
+
+  for (const tracker of ["markdown", "jira"] as const) {
+    test(`${tracker}: a signed-in GitHub CLI's token is still saved`, async () => {
+      const report = await init(tracker, { githubCliToken: () => ({ token: "gho_fake" }) });
+
+      expect(report.tokenSource).toBe("gh");
+      expect(savedEnv()).toContain("gho_fake");
+      expect(report.nextSteps.map((step) => step.id)).not.toContain("github_authorize");
+    });
+
+    test(`${tracker}: no credential returns the authorize step, not success`, async () => {
+      const report = await init(tracker);
+
+      expect(readFileSync(join(home(), "workspace.toml"), "utf8")).toContain(
+        'worker_task_args = "--create-pr"',
+      );
+      expect(report.code).toBeUndefined();
+      expect(report.result).toBe("action_required");
+      expect(initExitCode(report.result)).toBe(2);
+      expect(report.nextSteps.map((step) => step.id)).toContain("github_authorize");
+    });
+
+    test(`${tracker}: a private HTTPS remote keeps the workspace the authorize step needs`, async () => {
+      const report = await init(tracker, {
+        origin: "https://github.com/acme/api.git",
+        checkRepoAccess: async () => ({
+          ok: false,
+          reason:
+            "git ls-remote exited 128: fatal: could not read Username for 'https://github.com': terminal prompts disabled",
+        }),
+      });
+
+      expect(report.code).toBeUndefined();
+      expect(report.result).toBe("action_required");
+      expect(report.persisted).toBe(true);
+      expect(existsSync(join(home(), "workspace.toml"))).toBe(true);
+      expect(report.checks.find((check) => check.name === "repo")?.status).toBe("warn");
+      expect(report.nextSteps.map((step) => step.id)).toContain("github_authorize");
+    });
+  }
+
+  test("a GitHub CLI token GitHub rejects is not saved and the sign-in is asked for", async () => {
+    const report = await init("markdown", {
+      githubCliToken: () => ({ token: "gho_fake" }),
+      probe: async (trackerId) => {
+        if (trackerId === "github") throw new Error("GitHub API error (401): Bad credentials");
+      },
+    });
+
+    expect(savedEnv()).not.toContain("gho_fake");
+    expect(report.result).not.toBe("success");
+    expect(report.nextSteps.map((step) => step.id)).toContain("github_authorize");
+  });
+});
+
 describe("worker doctor GitHub credential", () => {
   const checks = (support: "yes" | "no" = "yes", processEnv: Record<string, string> = {}) =>
     githubCredentialChecks(loadWorkspaceConfig(join(workspaceDir, "workspace.toml")), {
@@ -787,16 +948,23 @@ open_pr = true
   });
 
   describe("readiness of a tokenless worker with a non-GitHub tracker", () => {
-    const doctor = (remote: string, overrides: WorkerDoctorDeps = {}) => {
+    const doctor = (
+      remote: string,
+      overrides: WorkerDoctorDeps = {},
+      toml: { defaults?: string; repo?: string; extra?: string } = {},
+    ) => {
       writeFileSync(
         join(workspaceDir, "workspace.toml"),
         `[defaults]
 tracker = "markdown"
 task_query = "status=todo"
+${toml.defaults ?? ""}
 
 [[repos]]
 name = "api"
 remote = "${remote}"
+${toml.repo ?? ""}
+${toml.extra ?? ""}
 `,
       );
       writeFileSync(join(workspaceDir, ".env"), `MARKDOWN_TASKS_DIR=${workspaceDir}\n`, {
@@ -860,6 +1028,102 @@ remote = "${remote}"
         },
       );
       expect(report.result).toBe("running");
+    });
+
+    const ssh = "git@github.com:acme/api.git";
+    const automation = (openPr: boolean) => `
+[[automations]]
+id = "deps"
+enabled = true
+repo = "api"
+interval = "24h"
+prompt = "Update dependencies"
+open_pr = ${openPr}
+`;
+    const unpair = () => rmSync(join(workspaceDir, "state"), { recursive: true, force: true });
+    const credentialRow = (rows: Awaited<ReturnType<typeof doctor>>) =>
+      rows.find((row) => row.id === "github-credential");
+
+    for (const paired of [true, false]) {
+      const label = paired ? "paired" : "polling only";
+
+      test(`${label}: --create-pr in worker_task_args requires the sign-in`, async () => {
+        if (!paired) unpair();
+        const rows = await doctor(ssh, {}, { defaults: 'worker_task_args = "--create-pr"' });
+        expect(credentialRow(rows)?.status).toBe("action");
+        expect(credentialRow(rows)?.nextStep?.id).toBe("github_authorize");
+      });
+
+      test(`${label}: an automation with open_pr requires the sign-in`, async () => {
+        if (!paired) unpair();
+        const rows = await doctor(
+          ssh,
+          {},
+          { defaults: 'worker_task_args = "--auto-commit"', extra: automation(true) },
+        );
+        expect(credentialRow(rows)?.status).toBe("action");
+      });
+
+      test(`${label}: no --create-pr and no open_pr stays ready`, async () => {
+        if (!paired) unpair();
+        const rows = await doctor(
+          ssh,
+          {},
+          { defaults: 'worker_task_args = "--auto-commit"', extra: automation(false) },
+        );
+        expect(blockers(rows)).toEqual([]);
+      });
+    }
+
+    test("polling only with the implicit task args stays ready", async () => {
+      unpair();
+      expect(blockers(await doctor(ssh))).toEqual([]);
+    });
+
+    test("--create-pr=false does not require the sign-in", async () => {
+      unpair();
+      const rows = await doctor(ssh, {}, { defaults: 'worker_task_args = "--create-pr=false"' });
+      expect(blockers(rows)).toEqual([]);
+    });
+
+    test("--create-pr does not count for a manual_only repository", async () => {
+      unpair();
+      const rows = await doctor(
+        ssh,
+        {},
+        { defaults: 'worker_task_args = "--create-pr"', repo: "manual_only = true" },
+      );
+      expect(credentialRow(rows)?.status).not.toBe("action");
+    });
+
+    test("--create-pr with a GITHUB_TOKEN is ready", async () => {
+      unpair();
+      const rows = await doctor(
+        ssh,
+        { processEnv: { GITHUB_TOKEN: "ghp_x" } },
+        { defaults: 'worker_task_args = "--create-pr"' },
+      );
+      expect(credentialRow(rows)).toMatchObject({ status: "ok", detail: "pat (GITHUB_TOKEN)" });
+    });
+
+    test("--create-pr against a relay without sign-in gets no sign-in step", async () => {
+      unpair();
+      const rows = await doctor(
+        ssh,
+        { githubOAuthSupport: async () => "no" },
+        { defaults: 'worker_task_args = "--create-pr"' },
+      );
+      expect(credentialRow(rows)).toBeUndefined();
+    });
+
+    test("an automations-only workspace stays ready", async () => {
+      unpair();
+      const rows = await doctor(
+        ssh,
+        {},
+        { extra: `${automation(false)}\n[workspace]\nmode = "automations_only"` },
+      );
+      expect(blockers(rows)).toEqual([]);
     });
 
     test("a remote refused as Repository not found waits for sign-in and questions the URL", async () => {
