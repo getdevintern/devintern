@@ -342,6 +342,39 @@ repo = "api"
     expect((doc.warnings as string[])[0]).toContain("isn't available on this relay yet");
   });
 
+  test.each([
+    ["an old relay without sign-in", "old"] as const,
+    ["a relay whose capabilities cannot be checked", "unknown"] as const,
+  ])("--reauthorize keeps the stored sign-in with %s", async (_name, mode) => {
+    await saveGitHubOAuthCredential(
+      {
+        version: 1,
+        accessToken: "ghu_stored",
+        clientId: "Iv1.test",
+        login: "octocat",
+        userId: 583231,
+      },
+      { workspaceDir },
+    );
+    const relay = mockRelay(mode === "old" ? "old" : "supported");
+    if (mode === "unknown") relay.capabilityFailures = "always";
+
+    const { code, doc } = await connectJson(relay, ["--reauthorize"]);
+
+    expect(code).toBe(0);
+    expect(relay.actions).toEqual([]);
+    expect(doc).toMatchObject({
+      result: "connected",
+      credential: { kind: "oauth" },
+      login: "octocat",
+    });
+    expect((doc.warnings as string[])[0]).toMatch(
+      mode === "old"
+        ? /isn't available on this relay yet/
+        : /Could not check whether this relay offers GitHub sign-in/,
+    );
+  });
+
   describe("when the relay cannot be asked about GitHub sign-in", () => {
     test("retries briefly and signs in when the check succeeds on retry", async () => {
       const relay = mockRelay("supported");
@@ -409,7 +442,7 @@ repo = "api"
       expect(relay.capabilityRequests).toBe(0);
     });
 
-    test("keeps the connected result when a custom GitHub App is configured", async () => {
+    test("treats a custom GitHub App as no credential and asks for sign-in", async () => {
       process.env.GITHUB_APP_ID = "12345";
       process.env.GITHUB_APP_PRIVATE_KEY_PATH = "/tmp/devintern-test-app.pem";
       const relay = mockRelay("supported");
@@ -417,12 +450,31 @@ repo = "api"
 
       const { code, doc } = await connectJson(relay, ["--no-wait"]);
 
-      expect(code).toBe(0);
-      expect(doc.result).toBe("connected");
+      expect(code).toBe(2);
+      expect(doc).toMatchObject({
+        result: "action_required",
+        code: "github_oauth_unknown",
+      });
       expect((doc.warnings as string[])[0]).toContain(
         "Could not check whether this relay offers GitHub sign-in",
       );
-      expect(doc.nextSteps).toBeUndefined();
+      const [step] = doc.nextSteps as Array<{ id: string }>;
+      expect(step?.id).toBe("github_authorize");
+    });
+
+    test("starts the sign-in on a relay that offers it even with a custom GitHub App", async () => {
+      process.env.GITHUB_APP_ID = "12345";
+      process.env.GITHUB_APP_PRIVATE_KEY_PATH = "/tmp/devintern-test-app.pem";
+      const relay = mockRelay("supported");
+
+      const { code, doc } = await connectJson(relay, ["--no-wait"]);
+
+      expect(code).toBe(2);
+      expect(relay.actions).toContain("github-oauth-start");
+      expect(doc).toMatchObject({
+        result: "action_required",
+        authorization: { state: "pending", authorizeUrl: AUTHORIZE_URL },
+      });
     });
 
     test("keeps the connected result when a usable sign-in is stored", async () => {
@@ -503,6 +555,18 @@ env_file = "${name}.env"
     expect(await connect(relay, ["--pat"])).toBe(0);
     expect(relay.actions).toEqual([]);
     expect(logs.join("\n")).toContain("GitHub sign-in skipped (--pat)");
+  });
+
+  test("--pat without GITHUB_TOKEN warns in --json", async () => {
+    const relay = mockRelay("supported");
+
+    const { code, doc } = await connectJson(relay, ["--pat"]);
+
+    expect(code).toBe(0);
+    expect(relay.actions).toEqual([]);
+    expect(doc.result).toBe("connected");
+    expect(doc.credential).toBeUndefined();
+    expect((doc.warnings as string[])[0]).toContain("GitHub sign-in skipped (--pat)");
   });
 
   test("--pat and --reauthorize are GitHub-only and exclusive", async () => {
@@ -711,6 +775,42 @@ describe("worker connect github when another worker owns the repository", () => 
     expect(steps).toEqual(["takeover"]);
   });
 
+  test.each([
+    ["an old relay without sign-in", "old"] as const,
+    ["a relay whose capabilities cannot be checked", "unknown"] as const,
+  ])("--reauthorize keeps the stored sign-in on the conflict with %s", async (_name, mode) => {
+    await saveGitHubOAuthCredential(
+      {
+        version: 1,
+        accessToken: "ghu_stored",
+        clientId: "Iv1.test",
+        login: "octocat",
+        userId: 583231,
+      },
+      { workspaceDir },
+    );
+    const relay = mockRelay(mode === "old" ? "old" : "supported");
+    if (mode === "unknown") relay.capabilityFailures = "always";
+
+    const { code, doc, steps } = await run(relay, ["--reauthorize"]);
+
+    expect(code).toBe(0);
+    expect(relay.actions).toEqual([]);
+    expect(doc).toMatchObject({
+      ...conflictFields,
+      result: "connected",
+      credential: { kind: "oauth" },
+      login: "octocat",
+    });
+    expect((doc.warnings as string[])[0]).toContain("served elsewhere");
+    expect((doc.warnings as string[])[1]).toMatch(
+      mode === "old"
+        ? /isn't available on this relay yet/
+        : /Could not check whether this relay offers GitHub sign-in/,
+    );
+    expect(steps).toEqual(["takeover"]);
+  });
+
   test("GITHUB_TOKEN is reported with the conflict and no sign-in starts", async () => {
     process.env.GITHUB_TOKEN = "ghp_explicit";
     const relay = mockRelay("supported");
@@ -743,37 +843,62 @@ describe("worker connect github when another worker owns the repository", () => 
     process.env.GITHUB_APP_PRIVATE_KEY_PATH = "/tmp/devintern-test-app.pem";
   };
 
-  test("a custom GitHub App with no relay sign-in reports connected with the conflict", async () => {
+  test("--pat with a custom GitHub App fails on the conflict", async () => {
+    useCustomGitHubApp();
+    const relay = mockRelay("supported");
+    const { code, doc, steps } = await run(relay, ["--pat"]);
+
+    expect(code).toBe(1);
+    expect(doc).toMatchObject({ ...conflictFields, result: "failure" });
+    expect(doc.credential).toBeUndefined();
+    expect((doc.warnings as string[])[0]).toContain("skipped (--pat)");
+    expect(steps).toEqual(["takeover"]);
+    expect(await connect(relay, ["--pat"], { runConnect: owned })).toBe(1);
+  });
+
+  test("--pat with a custom GitHub App reports connected with a warning", async () => {
+    useCustomGitHubApp();
+    const relay = mockRelay("supported");
+
+    const { code, doc } = await connectJson(relay, ["--pat"]);
+
+    expect(code).toBe(0);
+    expect(doc.result).toBe("connected");
+    expect((doc.warnings as string[])[0]).toContain("GitHub sign-in skipped (--pat)");
+  });
+
+  test("a custom GitHub App with no relay sign-in fails on the conflict", async () => {
     useCustomGitHubApp();
     const relay = mockRelay("old");
     const { code, doc, steps } = await run(relay, ["--no-wait"]);
 
-    expect(code).toBe(0);
+    expect(code).toBe(1);
     expect(relay.actions).toEqual([]);
-    expect(doc).toMatchObject({ ...conflictFields, result: "connected" });
-    expect(doc.error).toBeUndefined();
-    expect((doc.warnings as string[])[0]).toContain("served elsewhere");
+    expect(doc).toMatchObject({ ...conflictFields, result: "failure" });
+    expect((doc.warnings as string[])[0]).toContain("isn't available on this relay yet");
     expect(steps).toEqual(["takeover"]);
-    expect(await connect(relay, ["--no-wait"], { runConnect: owned })).toBe(0);
+    expect(await connect(relay, ["--no-wait"], { runConnect: owned })).toBe(1);
   });
 
-  test("a custom GitHub App with an unknown capability check reports connected with the conflict", async () => {
+  test("a custom GitHub App with an unknown capability check reports github_oauth_unknown with the conflict", async () => {
     useCustomGitHubApp();
     const relay = mockRelay("supported");
     relay.capabilityFailures = "always";
     const { code, doc, steps } = await run(relay, ["--no-wait"]);
 
-    expect(code).toBe(0);
+    expect(code).toBe(2);
     expect(relay.actions).toEqual([]);
-    expect(doc).toMatchObject({ ...conflictFields, result: "connected" });
+    expect(doc).toMatchObject({
+      ...conflictFields,
+      result: "action_required",
+      code: "github_oauth_unknown",
+    });
     expect(doc.error).toBeUndefined();
-    const warnings = doc.warnings as string[];
-    expect(warnings[0]).toContain("served elsewhere");
-    expect(warnings.some((warning) => warning.includes("Could not check whether this relay"))).toBe(
-      true,
+    expect((doc.warnings as string[])[0]).toContain(
+      "Could not check whether this relay offers GitHub sign-in",
     );
-    expect(steps).toEqual(["takeover"]);
-    expect(await connect(relay, ["--no-wait"], { runConnect: owned })).toBe(0);
+    expect(steps).toEqual(["github_authorize", "takeover"]);
+    expect(await connect(relay, ["--no-wait"], { runConnect: owned })).toBe(2);
   });
 
   test("an unknown capability check without a credential reports github_oauth_unknown with the conflict", async () => {

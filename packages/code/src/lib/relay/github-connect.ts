@@ -53,8 +53,6 @@ export interface GitHubSignInOptions {
   pat?: boolean;
   /** `GITHUB_TOKEN` is configured for everything this workspace does on GitHub. */
   explicitToken?: boolean;
-  /** A customer-owned GitHub App supplies GitHub access for this workspace. */
-  customApp?: boolean;
   /** `--reauthorize`: sign in again even though a working connection is stored. */
   reauthorize?: boolean;
   /** No App pairing came before this, so a relay without sign-in connects nothing. */
@@ -80,7 +78,13 @@ export function githubConnectCommand(
 
 function reportPat(options: GitHubSignInOptions): number {
   if (options.pat && !options.explicitToken) {
-    console.log("GitHub sign-in skipped (--pat). Set GITHUB_TOKEN in the workspace .env.");
+    const notice = "GitHub sign-in skipped (--pat). Set GITHUB_TOKEN in the workspace .env.";
+    console.log(notice);
+    options.onOutcome?.({
+      kind: "github_sign_in_unavailable",
+      target: "github",
+      notice,
+    });
     return 0;
   }
   console.log("GitHub: using the personal access token in GITHUB_TOKEN.");
@@ -166,7 +170,7 @@ async function checkSupport(options: GitHubSignInOptions): Promise<"yes" | "no" 
 function unavailable(
   support: "no" | "unknown",
   options: GitHubSignInOptions,
-  credentialConfigured: boolean,
+  storedConnection: GitHubConnection | null,
 ): number {
   const notice =
     support === "no"
@@ -174,7 +178,7 @@ function unavailable(
         "uses a personal access token: set GITHUB_TOKEN in the workspace .env."
       : "Could not check whether this relay offers GitHub sign-in. Run " +
         `\`${githubConnectCommand(options)}\` again later, or set GITHUB_TOKEN in the workspace .env.`;
-  if (support === "unknown" && !credentialConfigured) {
+  if (support === "unknown" && !storedConnection) {
     const pending = loadPendingGitHubAuthorization(options.workingDir, options.team);
     const command = `${githubConnectCommand(options)} ${pending ? "--status" : "--no-wait"}`;
     console.log(`ℹ️  ${notice}`);
@@ -208,7 +212,12 @@ function unavailable(
     kind: "github_sign_in_unavailable",
     target: "github",
     notice,
-    ...(credentialConfigured ? { usableCredential: true } : {}),
+    ...(storedConnection
+      ? {
+          usableCredential: true,
+          ...(storedConnection.login ? { login: storedConnection.login } : {}),
+        }
+      : {}),
   });
   return 0;
 }
@@ -350,7 +359,7 @@ async function startSignIn(
  */
 export async function connectGitHubSignIn(options: GitHubSignInOptions): Promise<number> {
   if (options.pat || options.explicitToken) return reportPat(options);
-  let credentialConfigured = Boolean(options.customApp);
+  let storedConnection: GitHubConnection | null = null;
   try {
     const pending = options.reauthorize
       ? null
@@ -359,9 +368,9 @@ export async function connectGitHubSignIn(options: GitHubSignInOptions): Promise
     if (!resuming) {
       const existing = options.reauthorize ? null : await usableConnection(options);
       if (existing) return reportConnected(existing, options);
-      if (options.reauthorize && (await usableConnection(options))) credentialConfigured = true;
+      if (options.reauthorize) storedConnection = await usableConnection(options);
       const support = await checkSupport(options);
-      if (support !== "yes") return unavailable(support, options, credentialConfigured);
+      if (support !== "yes") return unavailable(support, options, storedConnection);
     }
     const relay: GitHubOAuthOptions = {
       accessToken: await options.getAccessToken(),
@@ -374,7 +383,7 @@ export async function connectGitHubSignIn(options: GitHubSignInOptions): Promise
     return await (resuming ? checkStatus(pending, relay, options) : startSignIn(relay, options));
   } catch (error) {
     if (error instanceof GitHubAuthorizationError && error.code === "github_oauth_unavailable") {
-      return unavailable("no", options, credentialConfigured);
+      return unavailable("no", options, storedConnection);
     }
     const { message } = error as Error;
     console.error(`❌ GitHub sign-in failed: ${message}`);

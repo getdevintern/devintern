@@ -52,7 +52,10 @@ function pendingResult(
 
 function connectedWithConflict(
   doc: ConnectTargetJson,
-  details: { credential?: CredentialOutcome; warnings?: string[] } = {},
+  details: {
+    credential?: Pick<CredentialOutcome, "credential" | "login">;
+    warnings?: string[];
+  } = {},
 ): ConnectTargetJson {
   const warning = doc.error ?? conflictsWarning(doc);
   const { error: _error, ...rest } = doc;
@@ -92,9 +95,25 @@ function unavailableResult(
   workspaceSuffix: string,
 ): ConnectTargetJson {
   if (!outcome.actionRequired) {
-    return owned && outcome.usableCredential
-      ? connectedWithConflict(doc, { warnings: [outcome.notice] })
-      : { ...doc, warnings: [outcome.notice] };
+    const credential = outcome.usableCredential
+      ? {
+          credential: "oauth" as const,
+          ...(outcome.login ? { login: outcome.login } : {}),
+        }
+      : undefined;
+    if (owned && credential) {
+      return connectedWithConflict(doc, { credential, warnings: [outcome.notice] });
+    }
+    return {
+      ...doc,
+      ...(credential
+        ? {
+            credential: { kind: credential.credential },
+            ...(credential.login ? { login: credential.login } : {}),
+          }
+        : {}),
+      warnings: [outcome.notice],
+    };
   }
   const team = outcome.team ? ` --team ${outcome.team}` : "";
   const flag = outcome.pending ? "--status" : "--no-wait";

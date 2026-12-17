@@ -482,6 +482,32 @@ export function refreshWorkerOwned(
   };
 }
 
+/** Add one registration this worker owns to `worker.owned`, keeping the others. */
+export function appendOwnedRegistration(
+  state: RelayConnectState,
+  registration: RelayRegistration,
+): RelayConnectState {
+  const worker = state.worker;
+  if (!worker || registration.ownerWorkerId !== worker.workerId) return state;
+  const owned = worker.owned ?? [];
+  if (
+    owned.some(
+      (ref) =>
+        ref.kind === registration.kind &&
+        ref.key === registration.key &&
+        (ref.team ?? "") === (registration.team ?? ""),
+    )
+  ) {
+    return state;
+  }
+  const ref: RelayRegistrationRef = {
+    kind: registration.kind,
+    key: registration.key,
+    ...(registration.team ? { team: registration.team } : {}),
+  };
+  return { ...state, worker: { ...worker, owned: [...owned, ref] } };
+}
+
 export function mergeConnectState(
   workingDir: string,
   relayUrl: string,

@@ -17,6 +17,7 @@ import type { GitLabProjectHook, GitLabWebhookProject } from "../code-host/gitla
 import { resolveGitLabCodeHostConfig } from "../code-host/index";
 import { isWorkspaceHome } from "../workspace/paths";
 import {
+  appendOwnedRegistration,
   authSessionPath,
   connectRequest,
   ensureRelayToken,
@@ -311,7 +312,7 @@ export async function completeGitLabRelayRegistration(options: {
         registration.projectId === repository.projectId
       ),
   );
-  registrations.push({
+  const registration: RelayRegistration = {
     kind: "code-host",
     key: `gitlab:${repository.instanceUrl}:${repository.projectId}`,
     createdAt: data.registration.activatedAt ?? Date.now(),
@@ -320,11 +321,12 @@ export async function completeGitLabRelayRegistration(options: {
     ...(previous.worker?.workerId && data.registration.ownerWorkerId === undefined
       ? { ownerWorkerId: previous.worker.workerId }
       : {}),
-  });
-  const state = refreshWorkerOwned(
-    { ...previous, registrations, gitlabRepositories },
-    Array.isArray(data.registrations) ? (data.registrations as RelayRegistration[]) : registrations,
-  );
+  };
+  registrations.push(registration);
+  const base = { ...previous, registrations, gitlabRepositories };
+  const state = Array.isArray(data.registrations)
+    ? refreshWorkerOwned(base, data.registrations as RelayRegistration[])
+    : appendOwnedRegistration(base, registration);
   saveRelayState(state, workingDir);
   return state;
 }

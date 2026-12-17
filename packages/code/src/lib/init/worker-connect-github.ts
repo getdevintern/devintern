@@ -6,7 +6,6 @@
 
 import { explicitGitHubToken } from "@devintern/task-trackers";
 
-import { hasGitHubAppCredentials } from "../code-host/github/app-setup";
 import {
   OWNERSHIP_CONFLICT_CODE,
   RelayOwnershipConflictError,
@@ -41,12 +40,17 @@ export interface GitHubSignInDeps {
   sleep?: (ms: number) => Promise<void>;
 }
 
-/** The environments the workspace's GitHub runs (and pollers) resolve a credential from. */
-function githubCredentialEnvs(
+/**
+ * Whether a `GITHUB_TOKEN` is configured for everything the workspace (or the
+ * selected team) does on GitHub, resolved from the envs its runs get, team
+ * layers included. A repository run, GitHub Issues team, or `[defaults]` GitHub
+ * Issues poller without one still needs the sign-in.
+ */
+export function githubTokenConfigured(
   config: WorkspaceConfig,
   workspaceDir: string,
   team?: string,
-): Record<string, string | undefined>[] {
+): boolean {
   const selected = team ? config.teams.find((candidate) => candidate.name === team) : undefined;
   const envs = gitHubRepoRunEnvs(config, workspaceDir, process.env, selected);
   // GitHub Issues teams poll with their own env; a team without a GitHub
@@ -65,34 +69,7 @@ function githubCredentialEnvs(
     envs.push(...sources.filter((s) => s.tracker === "github").map((s) => s.env));
   }
   if (envs.length === 0) envs.push(process.env);
-  return envs;
-}
-
-/**
- * Whether a `GITHUB_TOKEN` is configured for everything the workspace (or the
- * selected team) does on GitHub, resolved from the envs its runs get, team
- * layers included. A repository run, GitHub Issues team, or `[defaults]` GitHub
- * Issues poller without one still needs the sign-in.
- */
-export function githubTokenConfigured(
-  config: WorkspaceConfig,
-  workspaceDir: string,
-  team?: string,
-): boolean {
-  return githubCredentialEnvs(config, workspaceDir, team).every(
-    (env) => explicitGitHubToken(env) !== undefined,
-  );
-}
-
-/** Whether a customer-owned GitHub App credentials every GitHub run of this workspace. */
-function githubAppConfigured(
-  config: WorkspaceConfig,
-  workspaceDir: string,
-  team?: string,
-): boolean {
-  return githubCredentialEnvs(config, workspaceDir, team).every((env) =>
-    hasGitHubAppCredentials(env),
-  );
+  return envs.every((env) => explicitGitHubToken(env) !== undefined);
 }
 
 /**
@@ -199,8 +176,7 @@ export async function runGitHubConnectWithSignIn(options: {
     );
   }
   let approvalPending = false;
-  const appConfigured = githubAppConfigured(config, workspaceDir, team);
-  let credentialConfigured = appConfigured;
+  let credentialConfigured = false;
   const tokenConfigured = githubTokenConfigured(config, workspaceDir, team);
   const code = await connectGitHubSignIn({
     workingDir: workspaceDir,
@@ -211,7 +187,6 @@ export async function runGitHubConnectWithSignIn(options: {
     workspaceFlag: connectDeps.workspaceFlag,
     pat: flags.pat,
     explicitToken: tokenConfigured,
-    customApp: appConfigured,
     reauthorize: flags.reauthorize,
     signInRequired: nothingToPair,
     noWait: flags.noWait,
