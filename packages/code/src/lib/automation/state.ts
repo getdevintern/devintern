@@ -23,6 +23,10 @@ export interface AutomationScheduleState {
    */
   deferredUntil?: number;
   deferredHarness?: string;
+  /** `nextDueAt` is a queued usage-limit catch-up, not a scheduled occurrence. */
+  catchUpPending: boolean;
+  /** The schedule the cursor was computed from (`cron:…` or `interval:…`). */
+  scheduleSpec: string;
 }
 
 /** A usage-limit deferral recorded on a schedule row. */
@@ -137,6 +141,8 @@ export class AutomationStateStore {
       heartbeatAt: (row.heartbeat_at as number | null) ?? undefined,
       deferredUntil: (row.deferred_until as number | null) ?? undefined,
       deferredHarness: (row.deferred_harness as string | null) ?? undefined,
+      catchUpPending: row.catch_up_pending === 1,
+      scheduleSpec: row.schedule_spec as string,
     };
   }
 
@@ -158,6 +164,45 @@ export class AutomationStateStore {
       [nextDueAt, owner, now + leaseMs, now, automationId, now, now],
     );
     return result.changes === 1;
+  }
+
+  /**
+   * Undo {@link claim} for an occurrence that never started: the row becomes
+   * due again exactly as `before` (read just before the claim) had it, and the
+   * lease is given back in the same statement, so another worker sees either
+   * the held claim or the restored occurrence. No-op when `owner` no longer
+   * holds the lease or the schedule changed since.
+   */
+  unclaim(owner: string, before: AutomationScheduleState): boolean {
+    const result = this.db.run(
+      `UPDATE automation_schedules
+       SET last_scheduled_at = ?, next_due_at = ?, deferred_until = ?, deferred_harness = ?,
+           catch_up_pending = ?, lease_owner = NULL, lease_expires_at = NULL, heartbeat_at = NULL
+       WHERE automation_id = ? AND lease_owner = ? AND schedule_spec = ?`,
+      [
+        before.lastScheduledAt ?? null,
+        before.nextDueAt,
+        before.deferredUntil ?? null,
+        before.deferredHarness ?? null,
+        before.catchUpPending ? 1 : 0,
+        before.automationId,
+        owner,
+        before.scheduleSpec,
+      ],
+    );
+    return result.changes === 1;
+  }
+
+  /**
+   * {@link unclaim}, or give back only the lease when it does not apply: a
+   * reschedule since the claim owns the cursor, but nothing is running.
+   *
+   * @returns Whether the occurrence was restored
+   */
+  unclaimOrRelease(owner: string, before: AutomationScheduleState): boolean {
+    if (this.unclaim(owner, before)) return true;
+    this.release(before.automationId, owner);
+    return false;
   }
 
   /**
