@@ -435,10 +435,28 @@ describe("fleet delegation wiring", () => {
       );
     });
 
-    test("an open pull request is linked when the branch is at a commit the run did not record", async () => {
-      github = answer(otherRefs, [pull()]);
-      const { body } = await stopAfter((records, id) => records.setRunPush(id, { branch, sha }));
+    test.each([
+      ["the branch is at a commit the run did not record", answer(otherRefs, [pull()])],
+      [
+        "the branch head lookup failed",
+        (url: URL) =>
+          url.pathname.includes("/matching-refs/") ? unreachable() : Response.json([pull()]),
+      ],
+    ])("an open pull request is linked, not recorded, when %s", async (_name, host) => {
+      github = host;
+      const { body, run } = await stopAfter((records, id) =>
+        records.setRunPush(id, { branch, sha }),
+      );
       expect(body).toBe(`Stopped. The pull request was left as is: ${prUrl}`);
+      expect(run.prUrl).toBeUndefined();
+      expect(state.workerState.listOpenAgentPrs("acme/api")).toEqual([]);
+    });
+
+    test("an unconfirmed push the remote branch shows landed records its pull request", async () => {
+      github = answer(refs, [pull()]);
+      const { run } = await stopAfter((records, id) => records.setRunPush(id, { branch, sha }));
+      expect(run.prUrl).toBe(prUrl);
+      expect(state.workerState.listOpenAgentPrs("acme/api").map((pr) => pr.prNumber)).toEqual([9]);
     });
 
     test("an open pull request is linked, not recorded, when the run pushed nothing", async () => {

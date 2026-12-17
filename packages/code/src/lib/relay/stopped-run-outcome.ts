@@ -134,10 +134,11 @@ export async function stoppedRunMessage(
   if (change !== null && change !== "unknown") {
     const { webUrl } = change.change;
     if (pushed === false && webUrl === earlierUrl) return nothingPushed;
-    // Linked either way, but only attached to this run when it can be its own:
-    // the branch may carry a pull request from earlier work or from a person.
+    // Linked either way, but recording it makes it an agent PR (review runs,
+    // auto-merge), so only with proof the run's push landed: the branch may
+    // carry a pull request from earlier work or from a person.
     const opened =
-      pushed !== false &&
+      pushed === true &&
       change.createdAt >= run.startedAt - CLOCK_SKEW_MS &&
       !runs.some((other) => other.prUrl === webUrl);
     if (opened) recordFound(run, push.branch, change.change, deps);
