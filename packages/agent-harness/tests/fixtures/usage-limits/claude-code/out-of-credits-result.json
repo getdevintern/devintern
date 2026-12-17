@@ -6,7 +6,7 @@
   "stderr": "",
   "expect": {
     "limited": true,
-    "source": "event"
+    "source": "text"
   },
   "events": true
 }

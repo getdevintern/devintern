@@ -1,0 +1,11 @@
+{
+  "description": "A 400 whose message holds provider rate-limit vocabulary.",
+  "provenance": "assumed",
+  "exitCode": 1,
+  "stdout": "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":true,\"api_error_status\":400,\"result\":\"API Error: 400 tools.0: invalid value rate_limit_error\",\"session_id\":\"00000000-0000-4000-8000-000000000000\"}\n",
+  "stderr": "",
+  "expect": {
+    "limited": false
+  },
+  "events": true
+}

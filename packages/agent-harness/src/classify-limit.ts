@@ -5,7 +5,7 @@
  * `tests/fixtures/usage-limits/` (see the readme there).
  */
 
-import { detectUsageLimit } from "./detect-usage-limit.js";
+import { detectUsageLimit, isSubscriptionLimitMessage } from "./detect-usage-limit.js";
 import type { UsageLimitPeriod, UsageLimitResult } from "./detect-usage-limit.js";
 import type { AgentLimitEvent, AgentTaskEvents, HarnessLimitExit } from "./limit-types.js";
 import { outputLines } from "./output-lines.js";
@@ -45,18 +45,41 @@ function lastTurn(events: readonly AgentLimitEvent[]) {
   return end;
 }
 
+/**
+ * Limit a failed request's error message names. It is read as the error line
+ * plain mode prints, but that prefix is ours, so a bare `429` in it counts only
+ * with a reported 429. With any other status only a known subscription or
+ * credit message counts. A message is text, never an `event`.
+ */
+function errorMessageLimit(message: string, apiStatus: number | undefined): UsageLimitResult {
+  if (apiStatus !== undefined && apiStatus !== 429 && !isSubscriptionLimitMessage(message)) {
+    return NOT_LIMITED;
+  }
+  const searched =
+    apiStatus === 429 ? message : message.replace(/\b429\b(?!\s+too many requests)/gi, "");
+  return detectUsageLimit("", `ERROR: ${searched}`);
+}
+
+/**
+ * Whether a rejected subscription window is what stops requests. A per-minute
+ * 429 is rejected too, but names no window, or comes while usage credits are
+ * already carrying the run past the rejected one.
+ */
+function blocksOnWindow(rateLimit: RateLimit | undefined): boolean {
+  return (
+    rateLimit?.status === "rejected" && rateLimit.window !== undefined && !rateLimit.isUsingOverage
+  );
+}
+
 function classifyFailedTurn(failed: FailedTurn, rateLimit: RateLimit | undefined) {
-  // The message is the CLI's own, so the known limit messages decide what the
-  // typed fields do not: it is read as the error line plain mode prints.
-  const message = detectUsageLimit("", `ERROR: ${failed.message}`);
-  // A per-minute 429 is rejected too, but names no subscription window.
-  const windowRejected =
-    rateLimit?.status === "rejected" && rateLimit.window !== undefined && failed.apiStatus === 429;
+  const message = errorMessageLimit(failed.message, failed.apiStatus);
+  const windowRejected = failed.apiStatus === 429 && blocksOnWindow(rateLimit);
   const limitCode = failed.code === "usage_limit_reached" || failed.code === "usage_limit_exceeded";
   if (!message.limited && !limitCode && !windowRejected) {
     return NOT_LIMITED;
   }
-  const reported = rateLimit?.status === "rejected" ? rateLimit : undefined;
+  const typed = limitCode || windowRejected;
+  const reported = typed && rateLimit?.status === "rejected" ? rateLimit : undefined;
   // The event's timestamp beats a clock time from the message: it has a date.
   const resetsAt =
     reported?.resetsAtMs === undefined
@@ -65,7 +88,7 @@ function classifyFailedTurn(failed: FailedTurn, rateLimit: RateLimit | undefined
   const period = periodOfWindow(reported?.window) ?? message.period;
   return {
     limited: true,
-    source: "event",
+    source: typed ? "event" : "text",
     matchedLine: failed.message.split("\n")[0]?.trim(),
     ...(resetsAt ? { resetsAt } : {}),
     ...(period ? { period } : {}),
@@ -102,6 +125,8 @@ export function classifyEventHarnessLimit(exit: HarnessLimitExit): UsageLimitRes
 
 /** A line with which plain `codex exec` opens an assistant or tool block on stderr. */
 const CODEX_BLOCK_START = /^(?:exec|codex|apply patch|mcp: .*|web search:.*)$/;
+/** A header of a block that holds other text: a message, or a tool's output. */
+const CODEX_TEXT_BLOCK_START = /^(?:exec|codex|apply patch)$/;
 /** Lines after which codex is between blocks. A finished command block ends with a blank line. */
 const CODEX_BETWEEN_BLOCKS = /^(?:$|warning: |mcp: .*\((?:completed|failed)\)$)/;
 const CODEX_TOKEN_FOOTER = /(^|\n)tokens used\r?\n[\d,.]+[ \t]*(?:\r?\n)*$/;
@@ -111,7 +136,8 @@ const CODEX_TOKEN_FOOTER = /(^|\n)tokens used\r?\n[\d,.]+[ \t]*(?:\r?\n)*$/;
  * CLI's own. Codex prints a failed turn's error twice, so one error line is
  * the end of a message or of a command's output, wherever a blank line falls
  * in it. A repeated error counts between blocks or under an assistant
- * message, but not at the end of a command's output.
+ * message, but not in a command or patch block that no blank line has closed.
+ * One-line entries (`web search:`, `mcp:`, a reasoning summary) own no text.
  */
 function codexFinalErrors(lines: readonly string[]): string | undefined {
   let start = lines.length;
@@ -121,11 +147,10 @@ function codexFinalErrors(lines: readonly string[]): string | undefined {
   if (errors.length < 2 || errors.at(-1) !== errors.at(-2)) return undefined;
   const before = start > 0 ? (lines[start - 1] ?? "") : "";
   if (CODEX_BETWEEN_BLOCKS.test(before)) return run.join("\n");
-  const block = lines
-    .slice(0, start)
-    .filter((line) => CODEX_BLOCK_START.test(line))
-    .at(-1);
-  return block === "codex" ? run.join("\n") : undefined;
+  const above = lines.slice(0, start);
+  const header = above.reduce((at, line, i) => (CODEX_TEXT_BLOCK_START.test(line) ? i : at), -1);
+  const toolOpen = header >= 0 && above[header] !== "codex" && !above.slice(header).includes("");
+  return toolOpen ? undefined : run.join("\n");
 }
 
 /**
@@ -232,7 +257,7 @@ export function classifyOwnStderrMessages(messages: readonly RegExp[]) {
 }
 
 type OpencodeEvent =
-  | { kind: "error"; type: string; message: string }
+  | { kind: "error"; type: string; message: string; status?: number }
   /** Output of a model step that worked: text, or a step that finished. */
   | { kind: "progress" }
   | { kind: "other" };
@@ -252,7 +277,9 @@ function parseOpencodeEvent(line: string): OpencodeEvent | undefined {
       const message = "message" in error && typeof error.message === "string" ? error.message : "";
       if (!message) return { kind: "other" };
       const type = "type" in error && typeof error.type === "string" ? error.type : "";
-      return { kind: "error", type, message };
+      const status =
+        "status" in error && typeof error.status === "number" ? error.status : undefined;
+      return { kind: "error", type, message, status };
     }
     if (value.type === "error") return undefined;
     if (value.type === "text") return { kind: "progress" };
@@ -293,9 +320,17 @@ function opencodeFinalError(stdout: string) {
 export function classifyOpencodeLimit(exit: HarnessLimitExit): UsageLimitResult {
   const error = opencodeFinalError(exit.stdout);
   if (error) {
-    const message = detectUsageLimit("", `ERROR: ${error.message}`);
-    if (message.limited || error.type === "provider.quota") {
-      return { ...message, limited: true, source: "event", matchedLine: error.message };
+    const quota = error.type === "provider.quota";
+    const message = quota
+      ? detectUsageLimit("", `ERROR: ${error.message}`)
+      : errorMessageLimit(error.message, error.status);
+    if (message.limited || quota) {
+      return {
+        ...message,
+        limited: true,
+        source: quota ? "event" : "text",
+        matchedLine: error.message,
+      };
     }
   }
   return classifyUsageLimitAtExit({

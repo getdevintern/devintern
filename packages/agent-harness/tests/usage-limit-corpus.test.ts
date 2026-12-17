@@ -105,7 +105,11 @@ function exitOf(harness: AgentHarness, fixture: RunFixture): HarnessLimitExit {
 }
 
 const harnessDirs = readdirSync(ROOT, { withFileTypes: true })
-  .filter((entry) => entry.isDirectory() && entry.name !== "false-detections")
+  // Dot-directories are never harnesses: agent tooling drops `.claude/` into its cwd.
+  .filter(
+    (entry) =>
+      entry.isDirectory() && !entry.name.startsWith(".") && entry.name !== "false-detections",
+  )
   .map((entry) => entry.name)
   .sort();
 

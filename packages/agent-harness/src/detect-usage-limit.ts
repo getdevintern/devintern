@@ -275,6 +275,20 @@ function isLikelyProviderDiagnostic(line: OutputLine): boolean {
   );
 }
 
+/**
+ * Whether an error message is a known subscription or credit message, as
+ * opposed to one that only mentions provider rate-limit vocabulary.
+ */
+export function isSubscriptionLimitMessage(message: string): boolean {
+  return outputLines(message).some((line) => {
+    const text = line.normalized.trim().replace(/^(?:error:\s*)/i, "");
+    return (
+      /\binsufficient balance\b/i.test(text) ||
+      USAGE_LIMIT_PATTERNS.some((pattern) => pattern.test(text) || pattern.test(`ERROR: ${text}`))
+    );
+  });
+}
+
 /** Read a reset-only line immediately following the matched diagnostic. */
 function extractAdjacentResetHint(
   stdout: string,

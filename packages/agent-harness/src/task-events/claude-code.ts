@@ -86,6 +86,7 @@ class ClaudeTaskEventDecoder implements TaskEventDecoder {
       status: asString(info.status) ?? "unknown",
       ...(window === undefined ? {} : { window }),
       ...(resetsAtMs === undefined ? {} : { resetsAtMs }),
+      ...(info.isUsingOverage === true ? { isUsingOverage: true } : {}),
     });
   }
 

@@ -114,6 +114,18 @@ function exhaustedWindow(windows: Record<string, AgentQuotaWindow>): AgentLimitE
   };
 }
 
+/**
+ * Whether a used-up window explains the failure. A window stays at 100% while
+ * credits carry turns on, and those turns can fail for any other reason.
+ */
+function isLimitFailure(failed: { code?: string; apiStatus?: number }): boolean {
+  return (
+    failed.code === "usage_limit_reached" ||
+    failed.code === "usage_limit_exceeded" ||
+    failed.apiStatus === 429
+  );
+}
+
 function turnEnd(payload: Record<string, unknown>): AgentLimitEvent | "unknown" {
   if (asString(payload.type) === "turn_aborted") {
     return { type: "turn-failed", message: `turn aborted: ${asString(payload.reason) ?? ""}` };
@@ -179,7 +191,7 @@ export function readCodexSessionLog(text: string, sinceMs: number): SessionLogRe
   // log): there is no result to classify from, so the run goes to the text path.
   if (end === "unknown" || (!started && !end)) return undefined;
   const events: AgentLimitEvent[] = [];
-  if (end?.type === "turn-failed") {
+  if (end?.type === "turn-failed" && isLimitFailure(end)) {
     const rejected = exhaustedWindow(windows);
     if (rejected) events.push(rejected);
   }

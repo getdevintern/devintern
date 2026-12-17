@@ -1,0 +1,4 @@
+{
+  "description": "A transport error that mentions line 429.",
+  "text": "stream disconnected before completion: see line 429"
+}

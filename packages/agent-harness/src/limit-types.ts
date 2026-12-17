@@ -32,6 +32,8 @@ export type AgentLimitEvent =
       /** The subscription window the status is about (`five_hour`, `seven_day`, ...). */
       window?: string;
       resetsAtMs?: number;
+      /** Requests are being paid for with usage credits, past the window. */
+      isUsingOverage?: boolean;
     }
   | { type: "turn-succeeded" }
   | {
