@@ -194,6 +194,18 @@ export class AutomationStateStore {
   }
 
   /**
+   * {@link unclaim}, or give back only the lease when it does not apply: a
+   * reschedule since the claim owns the cursor, but nothing is running.
+   *
+   * @returns Whether the occurrence was restored
+   */
+  unclaimOrRelease(owner: string, before: AutomationScheduleState): boolean {
+    if (this.unclaim(owner, before)) return true;
+    this.release(before.automationId, owner);
+    return false;
+  }
+
+  /**
    * Skip a due occurrence without running it (no lease taken), advancing the
    * cursor. Used when no agent harness can start a run right now; `deferral`
    * records the usage limit that blocked it so the dashboard can show it.

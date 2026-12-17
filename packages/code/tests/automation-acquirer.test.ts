@@ -1261,7 +1261,7 @@ describe("AutomationAcquirer admission hold (restart / self-update)", () => {
     dbPath: string,
     now: { value: number },
     supervisor: TaskSupervisor,
-    options: { busy?: boolean; beforeAdmission?: () => void } = {},
+    options: { busy?: boolean; beforeAdmission?: () => void; gate?: Promise<void> } = {},
   ) {
     let runs = 0;
     const delays: number[] = [];
@@ -1279,7 +1279,10 @@ describe("AutomationAcquirer admission hold (restart / self-update)", () => {
       resolveContext: () => {
         options.beforeAdmission?.();
         return withSupervisorSlot(
-          async () => (options.busy ? null : { cwd: tmpdir(), env: {}, release() {} }),
+          async () => {
+            await options.gate;
+            return options.busy ? null : { cwd: tmpdir(), env: {}, release() {} };
+          },
           supervisor,
           { source: "automation:daily", kind: "automation", checkoutClass: "workspace" },
         );
@@ -1434,6 +1437,73 @@ describe("AutomationAcquirer admission hold (restart / self-update)", () => {
     supervisor.resume();
     await acquirer.tick();
     expect(runs()).toBe(1);
+  });
+
+  const rescheduled: AutomationConfig = {
+    id: "daily",
+    enabled: true,
+    prompt: "p",
+    interval: "2h",
+    intervalMs: 2 * HOUR,
+  };
+
+  test("a reschedule while queued does not leak the lease when a hold rejects the job", async () => {
+    const dbPath = newDb();
+    const now = { value: 0 };
+    const supervisor = createTaskSupervisor({ maxConcurrency: 1, maxConcurrencyPerRepo: 1 });
+    const { acquirer, runs } = build(dbPath, now, supervisor);
+    await acquirer.start();
+    const blocker = await withSupervisorSlot(
+      async () => ({ cwd: tmpdir(), env: {}, release() {} }),
+      supervisor,
+      { source: "blocker", kind: "automation", checkoutClass: "workspace" },
+    );
+
+    now.value = HOUR;
+    const ticking = acquirer.tick();
+    await settle();
+    expect(row(dbPath)?.leaseOwner).toBeDefined();
+
+    acquirer.applyAutomations([rescheduled]);
+    supervisor.holdAdmissions();
+    await ticking;
+
+    expect(runs()).toBe(0);
+    expect(row(dbPath)?.leaseOwner).toBeUndefined();
+    // The reload's cursor wins over the pre-claim one.
+    expect(row(dbPath)?.scheduleSpec).toBe("interval:2h");
+    expect(row(dbPath)?.nextDueAt).toBe(3 * HOUR);
+
+    await blocker?.release();
+    supervisor.resume();
+    expect(await acquirer.triggerManual("daily")).not.toEqual({
+      ok: false,
+      reason: 'automation "daily" is already running',
+    });
+  });
+
+  test("a reschedule while waiting does not leak the lease when the acquirer stops", async () => {
+    const dbPath = newDb();
+    const now = { value: 0 };
+    let admit!: () => void;
+    const gate = new Promise<void>((resolve) => (admit = resolve));
+    const { acquirer, runs } = build(dbPath, now, newSupervisor(), { gate });
+    await acquirer.start();
+
+    now.value = HOUR;
+    const ticking = acquirer.tick();
+    await settle();
+    expect(row(dbPath)?.leaseOwner).toBeDefined();
+
+    acquirer.applyAutomations([rescheduled]);
+    const stopping = acquirer.stop();
+    admit();
+    await Promise.all([ticking, stopping]);
+
+    expect(runs()).toBe(0);
+    expect(row(dbPath)?.leaseOwner).toBeUndefined();
+    expect(row(dbPath)?.scheduleSpec).toBe("interval:2h");
+    expect(row(dbPath)?.nextDueAt).toBe(3 * HOUR);
   });
 
   test("a manual run refused by a hold reports the hold, not a busy repository", async () => {

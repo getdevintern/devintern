@@ -461,7 +461,7 @@ export class AutomationAcquirer implements Acquirer {
           continue;
         }
         if (this.stopped || this.paused) {
-          if (this.stopped) this.store.unclaim(this.owner, unclaimed);
+          if (this.stopped) this.store.unclaimOrRelease(this.owner, unclaimed);
           else this.store.release(stateId, this.owner);
           await context.release();
           continue;
@@ -505,7 +505,7 @@ export class AutomationAcquirer implements Acquirer {
     const label = `${this.jobKind()}:${automation.id}`;
     if (context === null && error instanceof JobNotStartedError) {
       // The hold (or drain) began after the claim: nothing ran.
-      if (this.store.unclaim(this.owner, unclaimed)) this.hold.report(label);
+      if (this.store.unclaimOrRelease(this.owner, unclaimed)) this.hold.report(label);
       return;
     }
     this.store.release(unclaimed.automationId, this.owner);
