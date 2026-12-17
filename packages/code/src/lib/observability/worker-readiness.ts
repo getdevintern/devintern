@@ -80,7 +80,12 @@ import type { CiPermissionDoctorDeps } from "./ci-permission-readiness";
 import { probePullRequestAccess } from "./repo-pr-probe";
 import type { PrProbeOutcome } from "./repo-pr-probe";
 import { gitPushDryRun, readRepoInfo } from "./repo-push-probe";
-import { githubCredentialChecks, repoAccessAwaitingSignIn } from "./github-credential-check";
+import {
+  githubCredentialChecks,
+  missingGitHubPrCredentialCheck,
+  repoAccessAwaitingSignIn,
+  repoMissingPrCredential,
+} from "./github-credential-check";
 import { repoFailureHint } from "./github-token-readiness";
 import type { PushProbeOutcome } from "./repo-push-probe";
 import { githubTokenEnv } from "../code-host/github/auth";
@@ -593,24 +598,33 @@ async function repositoryAccessChecks(ctx: {
   const checks: ReadinessCheck[] = [];
   for (const repo of config.repos) {
     const name = `[[repos]] "${repo.name}" (${repo.remote})`;
+    const env: Env = {
+      ...processEnv,
+      ...buildRepoCredentialEnv(repo, workspaceDir),
+      DEVINTERN_WORKSPACE_DIR: workspaceDir,
+      DEVINTERN_WORKSPACE_REPO: repo.name,
+    };
+    const missingPrCredential = repoMissingPrCredential(config, repo, workspaceDir, processEnv);
     if (offline) {
-      checks.push({
-        ...row,
-        status: "warn",
-        detail: `${name}: skipped (--offline)`,
-        hint: "Rerun `devintern worker doctor` without --offline to check repository access",
-      });
+      checks.push(
+        missingPrCredential
+          ? await missingGitHubPrCredentialCheck(name, "skipped (--offline)", ctx)
+          : {
+              ...row,
+              status: "warn",
+              detail: `${name}: skipped (--offline)`,
+              hint: "Rerun `devintern worker doctor` without --offline to check repository access",
+            },
+      );
       continue;
     }
     try {
-      const env: Env = {
-        ...processEnv,
-        ...buildRepoCredentialEnv(repo, workspaceDir),
-        DEVINTERN_WORKSPACE_DIR: workspaceDir,
-        DEVINTERN_WORKSPACE_REPO: repo.name,
-      };
       const result = await withTimeout(checkRepoAccess(repo, env), timeoutMs, "repository check");
       if (result.ok) {
+        if (missingPrCredential) {
+          checks.push(await missingGitHubPrCredentialCheck(name, result.detail ?? "", ctx));
+          continue;
+        }
         checks.push({
           ...row,
           status: "ok",

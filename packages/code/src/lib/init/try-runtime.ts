@@ -15,6 +15,9 @@
  */
 
 import { spawn } from "child_process";
+import { mkdtempSync, rmSync } from "fs";
+import { tmpdir } from "os";
+import { join } from "path";
 
 import {
   isModeSupported,
@@ -34,8 +37,9 @@ import { isAutomatedEnvironment } from "../config/env-detector";
 import { SETUP_ID_ENV } from "../observability/analytics";
 import { funnelProps } from "../observability/setup-funnel";
 import { gitStatusPorcelain } from "./try-git";
-import type { TryDeps } from "./try-mode";
+import type { TryDeps, TryRunResult } from "./try-mode";
 import { withAgentGitHubToken } from "../code-host/github/auth";
+import { readRunOutcomeHint, RUN_OUTCOME_FILE_ENV } from "../worker/run-outcome-protocol";
 
 /** Turn cap for the scan: enough to read around, not to wander. */
 const SCAN_MAX_TURNS = 30;
@@ -100,16 +104,35 @@ function childEnv(): NodeJS.ProcessEnv {
   return setupId ? { ...process.env, [SETUP_ID_ENV]: setupId } : process.env;
 }
 
-/** Spawn this CLI on one task file with the terminal attached; resolves to its exit code. */
-export function runForegroundTask(input: { cwd: string; taskPath: string }): Promise<number> {
+/** Spawn this CLI on one task file with the terminal attached; resolves to its exit code and outcome. */
+export function runForegroundTask(input: { cwd: string; taskPath: string }): Promise<TryRunResult> {
+  const outcomeDir = mkdtempSync(join(tmpdir(), "devintern-try-outcome-"));
+  const outcomePath = join(outcomeDir, "outcome.json");
+  const cleanup = () => rmSync(outcomeDir, { recursive: true, force: true });
   return new Promise((resolve, reject) => {
+    let settled = false;
     const child = spawn(
       process.execPath,
       [...process.execArgv, process.argv[1] as string, input.taskPath, "--create-pr"],
-      { cwd: input.cwd, stdio: "inherit", env: childEnv() },
+      {
+        cwd: input.cwd,
+        stdio: "inherit",
+        env: { ...childEnv(), [RUN_OUTCOME_FILE_ENV]: outcomePath },
+      },
     );
-    child.on("error", reject);
-    child.on("close", (code) => resolve(code ?? 1));
+    child.on("error", (error) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(error);
+    });
+    child.on("close", (code) => {
+      if (settled) return;
+      settled = true;
+      const outcome = readRunOutcomeHint(outcomePath);
+      cleanup();
+      resolve({ code: code ?? 1, ...(outcome ? { outcome } : {}) });
+    });
   });
 }
 

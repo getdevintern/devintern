@@ -174,7 +174,9 @@ describe("worker init interactive default_branch", () => {
     const RUN_BRANCH = "feature/try-1-sample";
 
     /** The wizard through "Try it on this repo first"; the run pushes its branch and stays on it. */
-    async function runTryWizard(options: { dirty?: boolean; logs?: string[] } = {}) {
+    async function runTryWizard(
+      options: { dirty?: boolean; logs?: string[]; missingGithubClient?: boolean } = {},
+    ) {
       const questions: string[] = [];
       const saved = { ...process.env };
       let ran = false;
@@ -199,7 +201,17 @@ describe("worker init interactive default_branch", () => {
               git(`checkout -q -b ${RUN_BRANCH}`);
               git(`update-ref refs/remotes/origin/${RUN_BRANCH} HEAD`);
               if (options.dirty) writeFileSync(join(repoDir, "leftover.txt"), "wip\n");
-              return 0;
+              return options.missingGithubClient
+                ? {
+                    code: 0,
+                    outcome: {
+                      status: "failed" as const,
+                      reason:
+                        "pushed but PR creation failed: GitHub client not configured. Please set GITHUB_TOKEN or configure GitHub App (GITHUB_APP_ID + GITHUB_APP_PRIVATE_KEY_PATH).",
+                      prFailureCode: "github_not_configured" as const,
+                    },
+                  }
+                : 0;
             },
           },
           // A signed-in `gh` on the host would preselect GitHub Issues instead of "Try".
@@ -233,6 +245,18 @@ describe("worker init interactive default_branch", () => {
       expect(currentBranch()).toBe("main");
       expect(logs.join("\n")).toContain(`Back on main; the run's branch is ${RUN_BRANCH}`);
       expect(config().repos[0]?.defaultBranch).toBe("main");
+    });
+
+    test("a zero-exit run with no GitHub client prints the token guidance and compare URL", async () => {
+      const logs: string[] = [];
+      await runTryWizard({ logs, missingGithubClient: true });
+      const all = logs.join("\n");
+      expect(all).toContain("no GitHub token");
+      expect(all).toContain("set GITHUB_TOKEN and run again");
+      expect(all).toContain("Open the pull request in your browser:");
+      expect(all).toContain("The branch was pushed");
+      expect(all).not.toContain("push it yourself");
+      expect(all).toContain(`https://github.com/acme/app/compare/main...${RUN_BRANCH}?expand=1`);
     });
 
     test("a dirty tree keeps the checkout on the run's branch, still without asking", async () => {

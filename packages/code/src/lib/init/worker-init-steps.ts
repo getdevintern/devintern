@@ -839,6 +839,7 @@ async function runFlagsChecks(run: FlagsRun): Promise<InitCheck[]> {
   // The credential probe above already ran; do not repeat it inside doctor.
   const doctorDeps: WorkerDoctorDeps = {
     ...(usesStoredAuth(plan) ? {} : { probeCredentials: async () => {} }),
+    ...(deps.githubOAuthSupport ? { githubOAuthSupport: deps.githubOAuthSupport } : {}),
     ...deps.doctor,
   };
   // The license step already checked the entitlement; report its verdict.
@@ -981,7 +982,7 @@ export function readinessBlockers(
         text: `${check.label}: ${check.hint ? humanText(check.hint) : (check.detail ?? "see the check above")}`,
         action: check.status === "action",
         ...(check.status === "action" &&
-        (check.id === "credentials" || check.id === "github-credential")
+        (check.id === "credentials" || check.id === "github-credential" || check.id === "repo")
           ? { linear: true }
           : {}),
       }));

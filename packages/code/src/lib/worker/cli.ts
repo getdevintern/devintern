@@ -527,7 +527,10 @@ export async function runInteractiveWorkerInit(args: string[]): Promise<number> 
           // Unreadable workspace .env: the config check reports it.
         }
         return collectWorkerDoctorChecks(
-          { workspacePath: workspaceConfigPath(workspaceDir) },
+          {
+            workspacePath: workspaceConfigPath(workspaceDir),
+            noRelay: args.includes("--no-relay"),
+          },
           { processEnv, checkEntitlement: checkWorkerEntitlement },
         );
       },
