@@ -51,7 +51,7 @@ export function parseProjects(value: unknown) {
 }
 
 const workItemTypesSchema = z.object({
-  value: listOf(z.object({ name: text, description: optionalText })),
+  value: listOf(z.object({ name: text, description: z.string().nullish().catch(undefined) })),
 });
 
 export function parseWorkItemTypes(value: unknown) {

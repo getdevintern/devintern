@@ -94,7 +94,7 @@ export interface JiraIssueDetails {
 export interface JiraIssueType {
   id: string;
   name: string;
-  description?: string;
+  description?: string | null;
   subtask: boolean;
 }
 
@@ -102,7 +102,7 @@ export interface JiraProject {
   id: string;
   key: string;
   name: string;
-  projectTypeKey: string;
+  projectTypeKey?: string | null;
 }
 
 export interface JiraComment {

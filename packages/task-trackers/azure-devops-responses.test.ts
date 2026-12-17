@@ -85,8 +85,18 @@ describe("Azure DevOps list parsing", () => {
     expect(parseProjects({ value: [{ id: "p1", name: null }, 3] })).toEqual([
       { id: "p1", name: "" },
     ]);
-    expect(parseWorkItemTypes({ value: [{ name: "Bug", description: null }] })).toEqual([
-      { name: "Bug", description: undefined },
+    expect(
+      parseWorkItemTypes({
+        value: [
+          { name: "Bug", description: null },
+          { name: "Task" },
+          { name: "Epic", description: 3 },
+        ],
+      }),
+    ).toStrictEqual([
+      { name: "Bug", description: null },
+      { name: "Task" },
+      { name: "Epic", description: undefined },
     ]);
   });
 

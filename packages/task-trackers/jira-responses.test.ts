@@ -1,9 +1,13 @@
 import { describe, expect, test } from "bun:test";
 import { JiraClient } from "./src/clients/jira.ts";
+import { extractLinkedResources, getRelatedWorkItems } from "./src/jira/issue-utils.ts";
+import type { JiraIssue } from "./src/jira/types.ts";
 import { findEstimationComment } from "./src/clients/jira-estimation.ts";
 import {
   parseJiraComments,
   parseJiraIssue,
+  parseJiraIssueTypes,
+  parseJiraProjects,
   parseJiraSearchResponse,
 } from "./src/clients/jira-responses.ts";
 
@@ -77,6 +81,42 @@ describe("parseJiraIssue", () => {
     });
   });
 
+  describe.each([
+    ["type.name is a number", { name: 5 }, {}],
+    ["type.name is an object", { name: {} }, {}],
+    ["the linked key is a number", {}, { key: 5 }],
+    ["the linked fields are a string", {}, { fields: "broken" }],
+  ])("a link where %s", (_label, typePatch, issuePatch) => {
+    const type = { name: "Blocks", inward: "is blocked by", outward: "blocks", ...typePatch };
+    const valid = { key: "A-3", fields: { summary: "Valid" } };
+    const linked = { key: "A-2", fields: { summary: "Linked" }, ...issuePatch };
+    const parse = (side: "inwardIssue" | "outwardIssue") => {
+      const other = side === "inwardIssue" ? "outwardIssue" : "inwardIssue";
+      return parseJiraIssue({
+        key: "A-1",
+        fields: { issuelinks: [{ type, [side]: linked, [other]: valid }] },
+      }) as JiraIssue;
+    };
+
+    test.each(["inwardIssue", "outwardIssue"] as const)("survives as %s", async (side) => {
+      const link = parse(side).fields.issuelinks[0];
+      expect(link?.type?.inward).toBe("is blocked by");
+      expect(link?.type?.outward).toBe("blocks");
+      expect(link?.[side]).toBeDefined();
+
+      const resources = extractLinkedResources(parse(side));
+      expect(resources.map((resource) => resource.issueKey)).toContain("A-3");
+
+      const related = await getRelatedWorkItems(parse(side), async (key) => {
+        return { key, fields: {} } as unknown as JiraIssue;
+      });
+      // Without a usable key there is nothing to fetch for that side.
+      expect(related.map((item) => item.key).sort()).toEqual(
+        "key" in issuePatch ? ["A-3"] : ["A-2", "A-3"],
+      );
+    });
+  });
+
   test("returns null for a payload that is not an object", () => {
     expect(parseJiraIssue(null)).toBeNull();
     expect(parseJiraIssue("oops")).toBeNull();
@@ -114,6 +154,30 @@ describe("Jira list parsing", () => {
         updated: "",
       },
     ]);
+  });
+});
+
+describe("Jira optional metadata", () => {
+  test("projects keep a null or absent projectTypeKey", () => {
+    expect(
+      parseJiraProjects({
+        values: [
+          { id: "1", key: "A", name: "A", projectTypeKey: null },
+          { id: "2", key: "B", name: "B" },
+        ],
+      }),
+    ).toStrictEqual([
+      { id: "1", key: "A", name: "A", projectTypeKey: null },
+      { id: "2", key: "B", name: "B" },
+    ]);
+  });
+
+  test("issue types keep a null description", () => {
+    expect(
+      parseJiraIssueTypes({
+        issueTypes: [{ id: "1", name: "Bug", description: null, subtask: false }],
+      }),
+    ).toStrictEqual([{ id: "1", name: "Bug", description: null, subtask: false }]);
   });
 });
 

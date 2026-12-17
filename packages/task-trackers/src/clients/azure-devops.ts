@@ -52,7 +52,7 @@ export interface AzureDevOpsTag {
 
 export interface AzureDevOpsWorkItemType {
   name: string;
-  description?: string;
+  description?: string | null;
 }
 
 export interface AzureDevOpsWorkItemDetail {

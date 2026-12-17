@@ -597,7 +597,7 @@
   },
   "packages/task-trackers/src/jira/issue-utils.ts": {
     "complexity": 2,
-    "max-depth": 4
+    "max-depth": 2
   },
   "packages/text-formatter/src/index.ts": {
     "complexity": 1,

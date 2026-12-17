@@ -70,15 +70,30 @@ const attachmentShape = {
   size: z.number().nullish(),
 };
 
-const linkedIssueValue = z
-  .looseObject({ key: nullableText, fields: z.record(z.string(), z.unknown()).nullish() })
-  .nullish();
+const linkTypeShape = { name: nullableText, inward: nullableText, outward: nullableText };
 
-const issueLinkShape = {
-  type: namedValue,
-  inwardIssue: linkedIssueValue,
-  outwardIssue: linkedIssueValue,
-};
+/**
+ * Parse one issue link key by key: a malformed `type.name` or linked `key` must
+ * not take its valid siblings with it. A `type` or linked `fields` of the wrong
+ * shape becomes `{}`, because consumers skip links where those are absent.
+ */
+function parseIssueLink(value: Record<string, unknown>): Record<string, unknown> {
+  const link = { ...value };
+  if (link.type != null) {
+    link.type = isRecord(link.type) ? dropMalformed(link.type, linkTypeShape) : {};
+  }
+  for (const side of ["inwardIssue", "outwardIssue"] as const) {
+    const linked = link[side];
+    if (isRecord(linked)) {
+      const issue = dropMalformed(linked, { key: nullableText });
+      if (issue.fields != null && !isRecord(issue.fields)) issue.fields = {};
+      link[side] = issue;
+    } else if (linked != null) {
+      delete link[side];
+    }
+  }
+  return link;
+}
 
 /** Object elements of a list, each minus its malformed known keys. */
 function parseObjectElements(
@@ -108,7 +123,7 @@ function parseIssueFields(value: Record<string, unknown>): Record<string, unknow
     fields.attachment = parseObjectElements(fields.attachment, attachmentShape);
   }
   if (Array.isArray(fields.issuelinks)) {
-    fields.issuelinks = parseObjectElements(fields.issuelinks, issueLinkShape);
+    fields.issuelinks = fields.issuelinks.filter(isRecord).map(parseIssueLink);
   }
   return fields;
 }
@@ -126,10 +141,9 @@ export function parseJiraIssue(value: unknown): JiraIssue | null {
   if (isRecord(issue.renderedFields)) {
     issue.renderedFields = dropMalformed(issue.renderedFields, { description: nullableText });
   }
-  // Every known field is now absent, null or of the right outer type, and list
-  // elements that consumers dereference are objects. `JiraIssue` still declares
-  // fields non-null that Jira may omit; it is the public type, so consumers keep
-  // reading those with fallbacks.
+  // Every known field is now absent, null or of the right outer type. `JiraIssue`
+  // still declares top-level fields non-null that Jira may omit, so consumers read
+  // those with fallbacks; `JiraIssueLink` declares its own optional properties.
   return issue as unknown as JiraIssue;
 }
 
@@ -208,7 +222,10 @@ export function parseJiraUser(value: unknown) {
   return userSchema.parse(value);
 }
 
-const projectSchema = z.object({ id, key: text, name: text, projectTypeKey: text });
+/** A string, or the `null` / absence Jira sent; anything else reads as absent. */
+const passthroughText = z.string().nullish().catch(undefined);
+
+const projectSchema = z.object({ id, key: text, name: text, projectTypeKey: passthroughText });
 
 export function parseJiraProjects(value: unknown) {
   if (!isRecord(value)) throw new Error("Unexpected Jira projects response");
@@ -218,7 +235,7 @@ export function parseJiraProjects(value: unknown) {
 const issueTypeSchema = z.object({
   id,
   name: text,
-  description: optionalText,
+  description: passthroughText,
   subtask: z.boolean().catch(false),
 });
 
