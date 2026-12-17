@@ -23,6 +23,9 @@ import {
 } from "@devintern/task-trackers";
 import type { LinearOAuthCredential } from "@devintern/task-trackers";
 
+import { workspaceFlagFor } from "../src/lib/account/worker-pilot";
+import { repoFailureWording } from "../src/lib/observability/repo-access-failure";
+import { workspaceConfigPath } from "../src/lib/workspace/paths";
 import type { ReadinessCheck } from "../src/lib/observability/readiness";
 import { buildWorkerDoctorReport, setupStateFor } from "../src/lib/observability/readiness-json";
 import { renderReadinessReport } from "../src/lib/observability/readiness";
@@ -1369,6 +1372,28 @@ describe("repository access fixes by credential", () => {
     expect(step?.url).toBeUndefined();
     expect(step?.message).not.toContain("personal access token");
   });
+
+  test.each([
+    ["team", "payments", " --team payments"],
+    ["workspace-wide", undefined, ""],
+  ])(
+    "sign-in token, API 401: reauthorizes the %s connection that was probed",
+    async (_name, team, teamFlag) => {
+      await saveGitHubOAuthCredential(
+        { version: 1, accessToken: "ghu_probe", clientId: "Iv1.test", login: "bot", userId: 2 },
+        { workspaceDir, ...(team ? { team } : {}) },
+      );
+      const wording = repoFailureWording("acme/backend", {
+        DEVINTERN_WORKSPACE_DIR: workspaceDir,
+        ...(team ? { DEVINTERN_WORKSPACE_TEAM: team } : {}),
+      });
+      const flags = `${teamFlag}${workspaceFlagFor(workspaceConfigPath(workspaceDir))}`;
+      expect(flags).toContain(" --workspace ");
+      expect(wording.apiRejected(401).signInFix?.hint).toBe(
+        `Run \`devintern worker connect github --reauthorize${flags}\` to sign in again`,
+      );
+    },
+  );
 
   test("explicit GITHUB_TOKEN, PR denied: unchanged message and the token settings link", async () => {
     const { check, step, tokens } = await diagnose({ env: "GITHUB_TOKEN=ghp_configured\n" });

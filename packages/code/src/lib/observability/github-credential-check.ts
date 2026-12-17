@@ -31,7 +31,8 @@ type Env = Record<string, string | undefined>;
 
 const ROW = { id: "github-credential", label: "GitHub credential" } as const;
 
-function commandFlags(workspaceDir: string, team: string | undefined): string {
+/** ` --team …` / ` --workspace …` for a command about one stored connection. */
+export function commandFlags(workspaceDir: string, team: string | undefined): string {
   return `${team ? ` --team ${team}` : ""}${workspaceFlagFor(workspaceConfigPath(workspaceDir))}`;
 }
 

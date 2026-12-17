@@ -10,7 +10,10 @@ import {
   resolveGitHubAuth,
 } from "@devintern/task-trackers";
 
+import { resolveWorkspaceDir } from "@devintern/workspace";
+
 import { GITHUB_APP_INSTALL_URL } from "../code-host/github/app-setup";
+import { commandFlags } from "./github-credential-check";
 
 type Env = Record<string, string | undefined>;
 
@@ -86,7 +89,8 @@ function installationSettings(slug: string, owner: RepoOwnerType): SignInRepoFix
   };
 }
 
-function signInWording(slug: string, login: string | undefined): RepoFailureWording {
+/** @param flags - ` --team …` / ` --workspace …` of the stored connection that was probed */
+function signInWording(slug: string, login: string | undefined, flags: string): RepoFailureWording {
   const who = `the GitHub sign-in (DevIntern AI${login ? `, ${login}` : ""})`;
   return {
     apiRejected: (status) => {
@@ -106,7 +110,7 @@ function signInWording(slug: string, login: string | undefined): RepoFailureWord
         signInFix: {
           hint:
             status === 401
-              ? "Run `devintern worker connect github --reauthorize` to sign in again"
+              ? `Run \`devintern worker connect github --reauthorize${flags}\` to sign in again`
               : `Check the remote URL and that ${who} can read ${slug}`,
         },
       };
@@ -146,5 +150,7 @@ export function repoFailureWording(slug: string, env: Env): RepoFailureWording {
   if (explicitGitHubToken(env)) return configuredTokenWording(slug);
   // Read after token resolution, which backfills the login.
   const auth = resolveGitHubAuth(env);
-  return signInWording(slug, auth?.kind === "oauth" ? auth.credential.login : undefined);
+  if (auth?.kind !== "oauth") return signInWording(slug, undefined, "");
+  const { workspaceDir = resolveWorkspaceDir(), team } = auth.scope;
+  return signInWording(slug, auth.credential.login, commandFlags(workspaceDir, team));
 }
