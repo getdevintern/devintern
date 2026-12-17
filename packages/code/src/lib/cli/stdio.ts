@@ -37,6 +37,22 @@ export function writeStderr(text: string): void {
   trackedWrite(process.stderr, text);
 }
 
+/**
+ * Route the given console methods to stderr, for a command whose stdout carries
+ * only machine-readable output (`--json`, MCP).
+ *
+ * `console.error` is bound now, not looked up per call: code that later replaces
+ * `console.error` with a writer ending up back in `console.log` (`worker connect
+ * --json` run from `worker login --json`) would otherwise recurse forever.
+ */
+export function redirectConsoleToStderr(
+  methods: readonly ("log" | "info" | "warn" | "debug")[],
+): void {
+  const error = console.error.bind(console);
+  const toStderr = (...parts: unknown[]): void => error(...parts);
+  for (const method of methods) console[method] = toStderr;
+}
+
 /** Resolve once every {@link writeStdout} / {@link writeStderr} write so far has been flushed. */
 export async function flushStdio(): Promise<void> {
   while (pendingWrites.size > 0) await Promise.all(pendingWrites);

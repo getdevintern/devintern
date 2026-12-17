@@ -7,16 +7,15 @@ import { UsageLimitError } from "@devintern/agent-harness";
 
 import { WebhookQueue } from "../src/lib/state/webhook-queue";
 import {
-  cliResultToTaskResult,
   getWorkerFailover,
   harnessBlockedReason,
   harnessChainBlockedUntil,
   WorkerFailover,
   resetWorkerFailover,
   runHarnessForRecording,
-  runWithFailover,
   startWorkerFailover,
 } from "../src/lib/worker/failover";
+import { cliResultToTaskResult, runWithFailover } from "../src/lib/worker/failover-run";
 import {
   AUTOMATION_ACCESS_EXIT_CODE,
   HARNESS_UNAVAILABLE_EXIT_CODE,
@@ -300,7 +299,10 @@ describe("runWithFailover harness pin usage limits", () => {
     const result = await runWithFailover(
       async (env) => {
         envs.push(env);
-        writeFileSync(env[USAGE_LIMIT_FILE_ENV] as string, JSON.stringify({ untilMs }));
+        writeFileSync(
+          env[USAGE_LIMIT_FILE_ENV] as string,
+          JSON.stringify({ untilMs, source: "event" }),
+        );
         return USAGE_LIMIT_EXIT_CODE;
       },
       { ...process.env },
@@ -324,9 +326,9 @@ describe("runWithFailover harness pin usage limits", () => {
       log: () => {},
     });
     const before = Date.now();
-    failover.recordLimit("claude-code", {});
+    failover.recordLimit("claude-code", { source: "event" });
     expect(failover.limitedUntil("claude-code")).toBeGreaterThanOrEqual(before + 3_600_000);
-    failover.recordLimit("claude-code", {});
+    failover.recordLimit("claude-code", { source: "event" });
     expect(failover.limitedUntil("claude-code")).toBeGreaterThanOrEqual(before + 2 * 3_600_000);
     expect(failover.activeName).toBe("codex");
   });
@@ -339,8 +341,8 @@ describe("runWithFailover harness pin usage limits", () => {
       log: () => {},
     });
     const now = Date.now();
-    failover.recordLimit("claude-code", { untilMs: now + 60_000 });
-    failover.reportFromHint({ untilMs: now + 3_600_000 }, "codex");
+    failover.recordLimit("claude-code", { untilMs: now + 60_000, source: "event" });
+    failover.reportFromHint({ untilMs: now + 3_600_000, source: "event" }, "codex");
     expect(harnessChainBlockedUntil(failover, now)).toBe(now + 3_600_000);
   });
 
@@ -355,8 +357,11 @@ describe("runWithFailover harness pin usage limits", () => {
     });
     try {
       const now = Date.now();
-      failover.recordLimit("claude-code", { untilMs: now + 60_000 });
-      const outcome = failover.reportFromHint({ untilMs: now + 3_600_000 }, "codex");
+      failover.recordLimit("claude-code", { untilMs: now + 60_000, source: "event" });
+      const outcome = failover.reportFromHint(
+        { untilMs: now + 3_600_000, source: "event" },
+        "codex",
+      );
       expect(outcome).toEqual({ kind: "exhausted", untilMs: now + 3_600_000 });
       expect(pauses.map((p) => p.untilMs)).toEqual([now + 3_600_000]);
     } finally {
@@ -551,11 +556,16 @@ describe("usage-limit hint file", () => {
       const hint = readUsageLimitHint(path);
       expect(hint.resetsAt).toBe("2h");
       expect(hint.period).toBe("monthly");
+      expect(hint.source).toBe("text");
       expect(hint.untilMs).toBeGreaterThan(Date.now());
 
       // No reset time: the child leaves the window to the parent's fallback.
       writeUsageLimitHint(new UsageLimitError(undefined, "monthly"));
-      expect(readUsageLimitHint(path)).toEqual({ period: "monthly" });
+      expect(readUsageLimitHint(path)).toEqual({ period: "monthly", source: "text" });
+
+      // A structured signal records its source.
+      writeUsageLimitHint(new UsageLimitError("2h", undefined, "event"));
+      expect(readUsageLimitHint(path)).toMatchObject({ resetsAt: "2h", source: "event" });
     } finally {
       if (previous === undefined) {
         delete process.env[USAGE_LIMIT_FILE_ENV];
@@ -583,7 +593,9 @@ describe("usage limit without a reset time", () => {
     const now = Date.now();
     const failover = singleHarness(() => now);
     try {
-      const windows = [1, 2, 3, 4, 5, 6, 7].map(() => windowMs(failover.reportFromHint({}), now));
+      const windows = [1, 2, 3, 4, 5, 6, 7].map(() =>
+        windowMs(failover.reportFromHint({ source: "event" }), now),
+      );
       expect(windows).toEqual([1, 2, 4, 8, 16, 24, 24].map((hours) => hours * HOUR));
     } finally {
       failover.stop();
@@ -599,7 +611,9 @@ describe("usage limit without a reset time", () => {
     ] as const) {
       const failover = singleHarness(() => now);
       try {
-        expect(windowMs(failover.reportFromHint({ period }), now)).toBe(hours * HOUR);
+        expect(windowMs(failover.reportFromHint({ period, source: "event" }), now)).toBe(
+          hours * HOUR,
+        );
       } finally {
         failover.stop();
       }
@@ -617,19 +631,190 @@ describe("usage limit without a reset time", () => {
     });
     const lastCooldown = () => logs.filter((line) => line.includes("re-checking in")).at(-1);
     try {
-      failover.reportFromHint({});
-      failover.reportFromHint({});
+      failover.reportFromHint({ source: "event" });
+      failover.reportFromHint({ source: "event" });
       expect(lastCooldown()).toContain("(2 in a row); re-checking in 2h");
-      failover.reportFromHint({ resetsAt: "30m" });
-      failover.reportFromHint({});
+      failover.reportFromHint({ resetsAt: "30m", source: "event" });
+      failover.reportFromHint({ source: "event" });
       expect(lastCooldown()).toContain("(1 in a row); re-checking in 1h");
 
-      failover.reportFromHint({});
+      failover.reportFromHint({ source: "event" });
       failover.recordSuccess();
-      failover.reportFromHint({});
+      failover.reportFromHint({ source: "event" });
       expect(lastCooldown()).toContain("(1 in a row); re-checking in 1h");
     } finally {
       failover.stop();
+    }
+  });
+});
+
+describe("text-only usage limits", () => {
+  const MINUTE = 60_000;
+  const HOUR = 60 * MINUTE;
+
+  function singleHarness(clock: { now: number }, logs: string[] = []) {
+    return new WorkerFailover({
+      checkInstalled: false,
+      raw: "opencode",
+      log: (message) => logs.push(message),
+      now: () => clock.now,
+    });
+  }
+
+  function untilMs(outcome: ReturnType<WorkerFailover["reportFromHint"]>): number {
+    if (outcome.kind !== "exhausted") throw new Error(`expected exhausted, got ${outcome.kind}`);
+    return outcome.untilMs;
+  }
+
+  test("a first text limit sidelines the harness for about 10 minutes even with a later reset", () => {
+    const clock = { now: 1_000_000 };
+    const logs: string[] = [];
+    const failover = singleHarness(clock, logs);
+    try {
+      const outcome = failover.reportFromHint({
+        resetsAt: "resets in 5 hours",
+        untilMs: clock.now + 5 * HOUR,
+        source: "text",
+      });
+      expect(untilMs(outcome)).toBe(clock.now + 10 * MINUTE);
+      expect(failover.manager.limitState("opencode")).toEqual({
+        source: "text",
+        confirmed: false,
+        unconfirmedUntilMs: clock.now + 10 * MINUTE,
+      });
+      const notice = logs.find((line) => line.includes("may be usage-limited"));
+      expect(notice).toContain("unconfirmed");
+      expect(notice).toContain("rechecking at");
+    } finally {
+      failover.stop();
+    }
+  });
+
+  test("a hint without a source is treated as text", () => {
+    const clock = { now: 1_000_000 };
+    const failover = singleHarness(clock);
+    try {
+      const outcome = failover.reportFromHint({ untilMs: clock.now + 5 * HOUR });
+      expect(untilMs(outcome)).toBe(clock.now + 10 * MINUTE);
+      expect(failover.manager.limitState("opencode")?.source).toBe("text");
+    } finally {
+      failover.stop();
+    }
+  });
+
+  test("a repeated text limit trusts the stated reset time", () => {
+    const clock = { now: 1_000_000 };
+    const failover = singleHarness(clock);
+    try {
+      failover.reportFromHint({ untilMs: clock.now + 5 * HOUR, source: "text" });
+      clock.now += 10 * MINUTE + 1;
+      const outcome = failover.reportFromHint({
+        untilMs: clock.now + 3 * HOUR,
+        source: "text",
+      });
+      expect(untilMs(outcome)).toBe(clock.now + 3 * HOUR);
+      expect(failover.manager.limitState("opencode")).toMatchObject({
+        source: "text",
+        confirmed: true,
+      });
+    } finally {
+      failover.stop();
+    }
+  });
+
+  test("a repeated text limit without a reset uses the escalating fallback", () => {
+    const clock = { now: 1_000_000 };
+    const failover = singleHarness(clock);
+    try {
+      expect(untilMs(failover.reportFromHint({ source: "text" }))).toBe(clock.now + 10 * MINUTE);
+      clock.now += 10 * MINUTE + 1;
+      expect(untilMs(failover.reportFromHint({ source: "text" }))).toBe(clock.now + HOUR);
+      clock.now += HOUR + 1;
+      expect(untilMs(failover.reportFromHint({ source: "text" }))).toBe(clock.now + 2 * HOUR);
+    } finally {
+      failover.stop();
+    }
+  });
+
+  test("an event limit uses its reset time at once", () => {
+    const clock = { now: 1_000_000 };
+    const failover = singleHarness(clock);
+    try {
+      const outcome = failover.reportFromHint({
+        untilMs: clock.now + 5 * HOUR,
+        source: "event",
+      });
+      expect(untilMs(outcome)).toBe(clock.now + 5 * HOUR);
+      expect(failover.manager.limitState("opencode")).toEqual({ source: "event" });
+    } finally {
+      failover.stop();
+    }
+  });
+
+  test("a successful run clears the suspicion", () => {
+    const clock = { now: 1_000_000 };
+    const failover = singleHarness(clock);
+    try {
+      failover.reportFromHint({ untilMs: clock.now + 5 * HOUR, source: "text" });
+      expect(failover.manager.limitState("opencode")?.source).toBe("text");
+      failover.recordSuccess("opencode");
+      expect(failover.manager.limitState("opencode")).toBeUndefined();
+      clock.now += 10 * MINUTE + 1;
+      const outcome = failover.reportFromHint({
+        untilMs: clock.now + 5 * HOUR,
+        source: "text",
+      });
+      expect(untilMs(outcome)).toBe(clock.now + 10 * MINUTE);
+      expect(failover.manager.limitState("opencode")).toMatchObject({
+        source: "text",
+        confirmed: false,
+      });
+    } finally {
+      failover.stop();
+    }
+  });
+
+  test("the remembered limit state survives a restart", () => {
+    const dir = mkdtempSync(join(tmpdir(), "devintern-limit-state-"));
+    const dbPath = join(dir, "queue.db");
+    const clock = { now: 1_000_000 };
+    try {
+      const firstQueue = new WebhookQueue({ dbPath });
+      const first = new WorkerFailover({
+        queue: firstQueue,
+        checkInstalled: false,
+        raw: "opencode",
+        log: () => {},
+        now: () => clock.now,
+      });
+      first.reportFromHint({ untilMs: clock.now + 5 * HOUR, source: "text" });
+      first.stop();
+      expect(firstQueue.getAllUsageLimitStates().opencode).toEqual({
+        source: "text",
+        confirmed: false,
+        unconfirmedUntilMs: clock.now + 10 * MINUTE,
+      });
+      firstQueue.close();
+
+      clock.now += 10 * MINUTE + 1;
+      const secondQueue = new WebhookQueue({ dbPath });
+      const second = new WorkerFailover({
+        queue: secondQueue,
+        checkInstalled: false,
+        raw: "opencode",
+        log: () => {},
+        now: () => clock.now,
+      });
+      second.reportFromHint({ untilMs: clock.now + 3 * HOUR, source: "text" });
+      second.stop();
+      expect(second.limitedUntil("opencode")).toBe(clock.now + 3 * HOUR);
+      expect(secondQueue.getAllUsageLimitStates().opencode).toMatchObject({
+        source: "text",
+        confirmed: true,
+      });
+      secondQueue.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });
@@ -681,7 +866,7 @@ describe("mixed exhaustion (usage limit + start-failure cooldown)", () => {
       log: (message) => logs.push(message),
       now: () => clock.now,
     });
-    failover.reportFromHint({ untilMs: clock.now + 20 * MINUTE }, "claude-code");
+    failover.reportFromHint({ untilMs: clock.now + 20 * MINUTE, source: "event" }, "claude-code");
     const outcome = failover.reportStartFailure("opencode");
     return { failover, clock, outcome };
   }
@@ -741,7 +926,10 @@ describe("mixed exhaustion (usage limit + start-failure cooldown)", () => {
     });
     try {
       failover.reportStartFailure("opencode");
-      const outcome = failover.reportFromHint({ untilMs: clock.now + 60 * MINUTE }, "claude-code");
+      const outcome = failover.reportFromHint(
+        { untilMs: clock.now + 60 * MINUTE, source: "event" },
+        "claude-code",
+      );
       expect(outcome).toEqual({ kind: "exhausted", untilMs: clock.now + MINUTE });
       expect(pauses).toEqual([clock.now + MINUTE]);
     } finally {
@@ -759,7 +947,7 @@ describe("mixed exhaustion (usage limit + start-failure cooldown)", () => {
       now: () => clock.now,
     });
     try {
-      failover.reportFromHint({ untilMs: clock.now + 60 * MINUTE }, "claude-code");
+      failover.reportFromHint({ untilMs: clock.now + 60 * MINUTE, source: "event" }, "claude-code");
       failover.reportStartFailure("opencode");
       let spawns = 0;
       const result = await runWithFailover(async () => {

@@ -590,7 +590,7 @@ describe.skipIf(!enabled)("onboarding golden path", () => {
       const wizard = await runWizard();
       const output = wizard.output;
       expect(wizard.seen, output).toEqual(
-        expect.arrayContaining(["tracker", "tasks-dir", "query", "sign-in"]),
+        expect.arrayContaining(["tracker", "tasks-dir", "token", "query", "sign-in"]),
       );
       expect(output).toContain("✅ Query works: 1 task(s) match right now.");
       // No settings question: the recommended settings are written.
@@ -657,6 +657,13 @@ describe.skipIf(!enabled)("onboarding golden path", () => {
         /Directory containing markdown task files[^\n]*: $/,
         `/home/${NEWCOMER}/tasks\r`,
       ],
+      // Asked only when the relay offers GitHub sign-in. Option 2 is the token
+      // path, which the next rule then leaves empty.
+      [
+        "github-connect",
+        /How should DevIntern connect to GitHub\?[\s\S]*Enter 1 or 2 \[1\]: $/,
+        "2\r",
+      ],
       ["token", /GitHub token for creating pull requests[^\n]*: $/, "\r"],
       ["query", /Ready-tasks query[^\n]*: $/, "status=todo\r"],
       ["ci-repair", /Automatically repair failing CI[^\n]*\]: $/, "n\r"],
@@ -664,6 +671,8 @@ describe.skipIf(!enabled)("onboarding golden path", () => {
       ["sentry", /Sentry[^\n]*\]: $/, "n\r"],
       // One sign-in step: declining it also leaves relay pairing out.
       ["sign-in", /Sign in with GitHub now to start the Worker Pilot[^\n]*\]: $/, "n\r"],
+      // Any other GitHub sign-in question: its default would start a browser flow.
+      ["github-sign-in", /sign[ -]in with GitHub[^\n]*\]: $/i, "n\r"],
       ["service", /background service[^\n]*\]: $/, "n\r"],
       ["default", /\]: $/, "\r"],
     ];

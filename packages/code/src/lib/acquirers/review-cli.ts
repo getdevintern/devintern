@@ -26,15 +26,15 @@ import {
   taskProcessDeathReason,
 } from "../worker/dead-run";
 import { jobMemoryLimitReason, jobMemorySpawn } from "../worker/job-cgroup";
-import { reportedPinnedRetryAt } from "../worker/pinned-usage-limit";
+import { pinnedRetryAt, reportedPinnedRetryAt } from "../worker/pinned-usage-limit";
 import { stopProcessTree } from "../worker/process-group";
 import type { TaskExecutionResult } from "./task-polling";
-import { cliResultToTaskResult, harnessRunBlockedUntil, runWithFailover } from "../worker/failover";
+import { harnessRunBlockedUntil } from "../worker/failover";
+import { cliResultToTaskResult, runWithFailover } from "../worker/failover-run";
 import {
   AUTOMATION_ACCESS_EXIT_CODE,
   HARNESS_UNAVAILABLE_EXIT_CODE,
   readUsageLimitHint,
-  usageLimitRetryAt,
   USAGE_LIMIT_EXIT_CODE,
   USAGE_LIMIT_FILE_ENV,
   WORKTREE_BUSY_EXIT_CODE,
@@ -360,7 +360,7 @@ async function runPinnedResolve(
         outcome: "deferred",
         message: `agent usage limit on pinned harness ${harnessPin}; waiting for it to reset`,
         capacity: true,
-        retryAt: usageLimitRetryAt(readUsageLimitHint(hintPath), Date.now()),
+        retryAt: pinnedRetryAt(readUsageLimitHint(hintPath), harnessPin),
       };
     }
     const retryAt = reportedPinnedRetryAt(hintPath, harnessPin);

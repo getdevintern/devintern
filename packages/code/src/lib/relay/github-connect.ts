@@ -30,6 +30,7 @@ import type {
   GitHubAuthorizationPoll,
   GitHubConnection,
   GitHubOAuthOptions,
+  GitHubOwnershipConflict,
   PendingGitHubAuthorization,
 } from "./github-oauth";
 import { createRelayGitHubRefresh } from "./github-oauth-token";
@@ -55,6 +56,8 @@ export interface GitHubSignInOptions {
   /** No App pairing came before this, so a relay without sign-in connects nothing. */
   signInRequired?: boolean;
   noWait?: boolean;
+  /** The App pairing before this was refused; kept with a sign-in this starts. */
+  ownershipConflict?: GitHubOwnershipConflict;
   /** `--status`: finish the recorded sign-in, never start a waiting one. */
   status?: boolean;
   sleep?: (ms: number) => Promise<void>;
@@ -290,11 +293,6 @@ async function startSignIn(
   return waitForApproval(pending, relay, options);
 }
 
-/** Whether a sign-in for this scope was started and not finished. */
-export function hasPendingGitHubSignIn(workingDir: string, team?: string): boolean {
-  return loadPendingGitHubAuthorization(workingDir, team) !== null;
-}
-
 /**
  * Make sure this workspace has a GitHub credential, signing in with GitHub
  * when the relay offers it and no `GITHUB_TOKEN` is configured.
@@ -321,6 +319,7 @@ export async function connectGitHubSignIn(options: GitHubSignInOptions): Promise
       team: options.team,
       relayUrl: options.relayUrl,
       fetchImpl: options.fetchImpl,
+      ownershipConflict: options.ownershipConflict,
     };
     return await (resuming ? checkStatus(pending, relay, options) : startSignIn(relay, options));
   } catch (error) {

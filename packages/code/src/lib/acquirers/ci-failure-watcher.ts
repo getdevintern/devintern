@@ -51,7 +51,7 @@ import {
   forwardChildOutput,
   forwardedOutputEnv,
 } from "../observability/child-output";
-import { runWithFailover } from "../worker/failover";
+import { runWithFailover } from "../worker/failover-run";
 import { settleJobChildClose } from "../worker/dead-run";
 import { jobMemoryLimitReason, jobMemorySpawn } from "../worker/job-cgroup";
 import { parseMaxAttemptsFromEnv } from "./ci-fix-attempts";

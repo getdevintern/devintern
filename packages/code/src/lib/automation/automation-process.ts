@@ -14,11 +14,8 @@ import type { AutomationDeferral } from "./state";
 import { pinnedHarnessChildEnv } from "../agent/selection";
 import { readRunOutcomeHint, RUN_OUTCOME_FILE_ENV } from "../worker/run-outcome-protocol";
 import type { RunOutcomeHint } from "../worker/run-outcome-protocol";
-import {
-  getWorkerFailover,
-  harnessRunBlockedUntil,
-  pinnedChildEnvWithHint,
-} from "../worker/failover";
+import { getWorkerFailover, harnessRunBlockedUntil } from "../worker/failover";
+import { pinnedChildEnvWithHint } from "../worker/failover-run";
 import { harnessRoute } from "../worker/harness-route";
 import { settleJobChildClose } from "../worker/dead-run";
 import { jobMemoryLimitReason, jobMemorySpawn } from "../worker/job-cgroup";
