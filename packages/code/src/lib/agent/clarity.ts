@@ -11,7 +11,7 @@ import {
 } from "@devintern/agent-harness";
 import type { AgentHarness, AgentRunOptions } from "@devintern/agent-harness";
 import { agentTimeoutMinutes, runAgentProcess } from "./agent-process";
-import { completedJsonBeforeLimit } from "./completed-before-limit";
+import { completedJsonBeforeLimit, hasCompleteJson } from "./completed-before-limit";
 import { ReadonlyAnalysisError } from "./analysis-mode";
 import { HarnessUnavailableError, detectHarnessStartupFailure } from "./harness-startup";
 import { parseAgentJsonObject } from "./json";
@@ -111,6 +111,7 @@ export async function runClarityCheck(
       harness,
       timeoutMinutes: agentTimeoutMinutes(),
       completedOutput: completedJsonBeforeLimit(parseClarityResponse),
+      completeResult: hasCompleteJson(parseClarityResponse),
     },
   );
 
@@ -129,7 +130,7 @@ export async function runClarityCheck(
     );
   }
   if (exit.kind === "usage_limited") {
-    throw new UsageLimitError(exit.usage.resetsAt, exit.usage.period);
+    throw new UsageLimitError(exit.usage.resetsAt, exit.usage.period, exit.usage.source);
   }
 
   const { code, stdout, stderr } = exit;

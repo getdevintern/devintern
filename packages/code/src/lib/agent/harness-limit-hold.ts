@@ -9,13 +9,14 @@
  */
 
 import { UsageLimitError } from "@devintern/agent-harness";
-import type { AgentHarness, detectUsageLimit } from "@devintern/agent-harness";
+import type { AgentHarness, detectUsageLimit, UsageLimitSource } from "@devintern/agent-harness";
 import { getWorkerFailover } from "../worker/failover";
 import {
   isWorkerChild,
   usageLimitRetryAt,
   writeUsageLimitHint,
 } from "../worker/usage-limit-protocol";
+import { UNCONFIRMED_LIMIT_MS } from "../worker/usage-limit-state";
 
 type UsageLimit = ReturnType<typeof detectUsageLimit>;
 
@@ -29,19 +30,26 @@ const held = new Map<string, { usage: UsageLimit; untilMs: number }>();
  */
 export function holdLimitedHarness(harness: Pick<AgentHarness, "name">, usage: UsageLimit): void {
   const now = Date.now();
+  const source: UsageLimitSource = usage.source ?? "text";
   const hint = {
     ...(usage.resetsAt ? { resetsAt: usage.resetsAt } : {}),
     ...(usage.period ? { period: usage.period } : {}),
+    source,
   };
-  // Without a parsable reset time the hold lasts for the fallback cooldown:
-  // a long-lived process (`webhook serve`) must get the harness back.
-  held.set(harness.name, { usage, untilMs: usageLimitRetryAt(hint, now) });
-  if (!isWorkerChild()) {
-    getWorkerFailover()?.recordLimit(harness.name, hint);
-    return;
-  }
+  // With its own failover, the process holds for the recorded window.
+  // Otherwise the same rule applies here: a limit read from text is held
+  // briefly, because it may be a quote.
+  const failover = isWorkerChild() ? null : getWorkerFailover();
+  const untilMs = failover
+    ? failover.recordLimit(harness.name, hint)
+    : Math.min(
+        usageLimitRetryAt(hint, now),
+        source === "text" ? now + UNCONFIRMED_LIMIT_MS : Infinity,
+      );
+  held.set(harness.name, { usage, untilMs });
+  if (!isWorkerChild()) return;
   try {
-    writeUsageLimitHint(new UsageLimitError(usage.resetsAt, usage.period));
+    writeUsageLimitHint(new UsageLimitError(usage.resetsAt, usage.period, source));
   } catch (error) {
     console.warn(`⚠️  Could not report the usage limit to the worker: ${(error as Error).message}`);
   }

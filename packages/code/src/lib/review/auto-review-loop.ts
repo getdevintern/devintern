@@ -19,6 +19,8 @@ import { agentTimeoutMinutes, runAgentProcess } from "../agent/agent-process";
 import {
   completedJsonBeforeLimit,
   completedSummaryBeforeLimit,
+  hasCompleteJson,
+  hasCompleteSummary,
 } from "../agent/completed-before-limit";
 import { parseAgentJsonObject } from "../agent/json";
 import {
@@ -367,6 +369,7 @@ export async function runAgentPrompt(
   });
 
   const timeoutMinutes = agentTimeoutMinutes();
+  const parseVerdict = (output: string) => parseReviewFeedback(output, { enforceApproval: false });
   const { args: agentArgs, env: agentEnv } = await buildHeadlessAgentInvocation(
     harness,
     resolvedPath,
@@ -403,11 +406,12 @@ export async function runAgentPrompt(
       timeoutMinutes,
       // A verdict is complete once its JSON parses; other prompts that ask for
       // a summary block (fix passes) are complete once that block is closed.
-      completedOutput: options.verdict
-        ? completedJsonBeforeLimit((output) =>
-            parseReviewFeedback(output, { enforceApproval: false }),
-          )
-        : completedSummaryBeforeLimit,
+      ...(options.verdict
+        ? {
+            completedOutput: completedJsonBeforeLimit(parseVerdict),
+            completeResult: hasCompleteJson(parseVerdict),
+          }
+        : { completedOutput: completedSummaryBeforeLimit, completeResult: hasCompleteSummary }),
     },
   );
   switch (exit.kind) {
@@ -416,7 +420,7 @@ export async function runAgentPrompt(
     case "timed_out":
       throw new Error(`${harness.displayName} timed out after ${exit.timeoutMinutes} minutes`);
     case "usage_limited":
-      throw new UsageLimitError(exit.usage.resetsAt, exit.usage.period);
+      throw new UsageLimitError(exit.usage.resetsAt, exit.usage.period, exit.usage.source);
     case "exited":
       if (exit.code !== 0) {
         throw new Error(`${harness.displayName} exited with code ${exit.code}: ${exit.stderr}`);

@@ -634,7 +634,7 @@ async function processOpenPrReviewAsync(
     // signal the wrapper to fail over to the next harness (or pause the queue
     // and re-queue the event for after reset).
     if (agentResult.usageLimited) {
-      throw new UsageLimitError(agentResult.usageResetHint);
+      throw new UsageLimitError(agentResult.usageResetHint, undefined, agentResult.usageSource);
     }
 
     if (!agentResult.success) {
