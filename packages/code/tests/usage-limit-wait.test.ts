@@ -7,6 +7,7 @@ import { tmpdir } from "os";
 
 import { collectQueuedWork } from "../src/lib/observability/queued-work";
 import { InjectedTaskStore } from "../src/lib/state/injected-tasks";
+import { ScheduledRetryStore } from "../src/lib/state/run-retry";
 import {
   listOpenUsageLimitWaits,
   pruneUnpolledUsageLimitWaits,
@@ -31,6 +32,7 @@ import type {
 } from "../src/lib/workspace/fleet-executor";
 import { InjectedTaskAcquirer } from "../src/lib/workspace/injected-acquirer";
 import { workspaceDbPath } from "../src/lib/workspace/paths";
+import { buildRetryQueueAcquirer } from "../src/lib/workspace/retry-queue-builder";
 import { openWorkspaceState } from "../src/lib/workspace/state";
 import {
   resolveUsageLimitResume,
@@ -350,6 +352,51 @@ describe("usage-limit waits", () => {
         }
       },
     );
+
+    test("a scheduled retry is held while its harness is limited, without blocking later retries", async () => {
+      const failover = await startChain();
+      failover.recordLimit("claude-code", { untilMs: now + 3_600_000 });
+      recordUsageLimitWait(dbPath, {
+        taskKey: "T-1",
+        repo: "backend",
+        harness: "claude-code",
+        adHoc: false,
+      });
+      const state = openWorkspaceState(workspaceDir);
+      const store = new ScheduledRetryStore(dbPath);
+      for (const [index, taskKey] of ["T-1", "T-2"].entries()) {
+        store.schedule({ taskKey, runId: index + 1, repo: "backend", actor: "test" });
+      }
+      const ran: string[] = [];
+      const acquirer = buildRetryQueueAcquirer(
+        deps(
+          config({ defaults: WAIT }),
+          state,
+          async (taskKey) => {
+            ran.push(taskKey);
+            return true;
+          },
+          [],
+        ),
+        store,
+      );
+      const log = spyOn(console, "log").mockImplementation(() => {});
+      try {
+        // The fallback is free, so the later retry runs past the waiting one.
+        await acquirer.tick();
+        expect(ran).toEqual(["T-2"]);
+        expect(store.listPending().map((retry) => retry.taskKey)).toEqual(["T-1"]);
+
+        now += 3_600_001;
+        await acquirer.tick();
+        expect(ran).toEqual(["T-2", "T-1"]);
+        expect(store.listPending()).toEqual([]);
+      } finally {
+        log.mockRestore();
+        store.close();
+        state.close();
+      }
+    });
 
     test("failover mode passes no wait and ignores a recorded one", async () => {
       const failover = await startChain();
