@@ -3,6 +3,9 @@ import { STUB_AGENT_TIMEOUT_MINUTES } from "./environment";
 /** Outlasts the agent limit, so a stuck agent is reported by the CLI and not as a killed command. */
 const COMMAND_TIMEOUT_MS = (STUB_AGENT_TIMEOUT_MINUTES + 1) * 60_000;
 
+/** For a test that awaits an agent run through {@link command}: outlasts the command timeout. */
+export const AGENT_TEST_TIMEOUT_MS = COMMAND_TIMEOUT_MS + 60_000;
+
 export interface CommandResult {
   exitCode: number;
   stdout: string;

@@ -8,6 +8,7 @@
  * `--expected-head`.
  */
 
+import { AGENT_TEST_TIMEOUT_MS } from "../../helpers/process";
 import { expect, test } from "bun:test";
 import { afterEachCleanup } from "../../helpers/cleanup-hooks";
 import { randomBytes } from "node:crypto";
@@ -136,7 +137,7 @@ cliTest(
     expectNoGitHubWrites(s);
     expectCleanFake(s);
   },
-  180_000,
+  AGENT_TEST_TIMEOUT_MS,
 );
 
 cliTest(

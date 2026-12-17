@@ -81,7 +81,7 @@ export class GitHubStandaloneScenario {
   /** Run the built CLI from the seeded checkout. */
   run(args: string[], extraEnv: Record<string, string> = {}): Promise<CommandResult> {
     const env = { ...this.env, ...extraEnv };
-    return command([process.execPath, cliPath, ...args], this.seed, env, 150_000);
+    return command([process.execPath, cliPath, ...args], this.seed, env);
   }
 
   /** Whether the raw CLI output holds the token, raw or URL-encoded. */

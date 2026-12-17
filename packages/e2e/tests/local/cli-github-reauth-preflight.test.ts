@@ -13,7 +13,7 @@ import { join } from "node:path";
 import { cliPath } from "../../helpers/fixture-workspace";
 import { writeGitHubOAuthCredential } from "../../helpers/github-oauth-credential";
 import { GitHubStandaloneScenario } from "../../helpers/github-standalone-scenario";
-import { checkedCommand, command } from "../../helpers/process";
+import { checkedCommand, command, AGENT_TEST_TIMEOUT_MS } from "../../helpers/process";
 
 const cliTest = test.skipIf(!existsSync(cliPath));
 
@@ -130,6 +130,6 @@ for (const { name, remote, flags, gitIdentity, stopped } of cases) {
         expect(result.exitCode, output).toBe(0);
       }
     },
-    120_000,
+    AGENT_TEST_TIMEOUT_MS,
   );
 }

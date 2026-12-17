@@ -10,6 +10,7 @@
  * `https://api.github.com`.
  */
 
+import { AGENT_TEST_TIMEOUT_MS } from "../../helpers/process";
 import { expect, test } from "bun:test";
 import { afterEachCleanup } from "../../helpers/cleanup-hooks";
 import { randomBytes } from "node:crypto";
@@ -191,7 +192,7 @@ cliTest(
     expectCleanForge(scenario);
     expectNoTokenInCliOutput(scenario, result);
   },
-  180_000,
+  AGENT_TEST_TIMEOUT_MS,
 );
 
 cliTest(
@@ -258,5 +259,5 @@ cliTest(
     expectNoTokenInCliOutput(scenario, stale);
     expectNoTokenInCliOutput(scenario, result);
   },
-  180_000,
+  AGENT_TEST_TIMEOUT_MS,
 );

@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { command } from "../../helpers/process";
+import { command, AGENT_TEST_TIMEOUT_MS } from "../../helpers/process";
 import type { CommandResult } from "../../helpers/process";
 import { cliPath, FixtureWorkspace } from "../../helpers/fixture-workspace";
 import {
@@ -151,7 +151,7 @@ test.skipIf(!existsSync(cliPath))(
       run.dispose();
     }
   },
-  120_000,
+  AGENT_TEST_TIMEOUT_MS,
 );
 
 test.skipIf(!existsSync(cliPath))(
@@ -232,7 +232,7 @@ test.skipIf(!existsSync(cliPath))(
       run.dispose();
     }
   },
-  120_000,
+  AGENT_TEST_TIMEOUT_MS,
 );
 
 test.skipIf(!existsSync(cliPath))(
@@ -285,7 +285,7 @@ test.skipIf(!existsSync(cliPath))(
       run.dispose();
     }
   },
-  120_000,
+  AGENT_TEST_TIMEOUT_MS,
 );
 
 test.skipIf(!existsSync(cliPath))(
@@ -366,5 +366,5 @@ test.skipIf(!existsSync(cliPath))(
       run.dispose();
     }
   },
-  120_000,
+  AGENT_TEST_TIMEOUT_MS,
 );

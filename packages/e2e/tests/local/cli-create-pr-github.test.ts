@@ -23,7 +23,7 @@ import {
   SECOND_BRANCH,
   showFile,
 } from "../../helpers/gitlab-webhook-scenario";
-import { checkedCommand } from "../../helpers/process";
+import { checkedCommand, AGENT_TEST_TIMEOUT_MS } from "../../helpers/process";
 
 const cliTest = test.skipIf(!existsSync(cliPath));
 
@@ -101,6 +101,6 @@ for (const { name, startBranch, flags, base } of [
       expect(s.leaksToken(result)).toBe(false);
       expect(s.filesContainingToken()).toEqual([]);
     },
-    180_000,
+    AGENT_TEST_TIMEOUT_MS,
   );
 }
