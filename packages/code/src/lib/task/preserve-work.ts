@@ -47,6 +47,7 @@ import { PRManager } from "../code-host/manager";
 import type { RepositoryVisibility } from "../code-host/shared";
 import { confidentialPushBlocker } from "./confidential";
 import { neutralizeTaskCommits } from "./confidential-commits";
+import { wipCommitMessage } from "./wip-commit-message";
 
 /** What {@link preserveUnfinishedWork} did. */
 export type PreservedWork =
@@ -134,19 +135,11 @@ export async function commitUnfinished(
   }
   if (committedPaths.length === 0) return { committedPaths, withheld };
 
-  const message = `wip(${input.taskKey}): preserve unfinished work${
-    input.runId === undefined ? "" : ` from run #${input.runId}`
-  }`;
+  const [message, body] = wipCommitMessage(input.taskKey, input.runId);
   // On a host without a git identity, `executeGitCommand` supplies the
   // workspace setting, the token's user, or the DevIntern fallback
   // (`utils/git-identity.ts`), never HEAD's author.
-  const commit = await git([
-    "commit",
-    "-m",
-    message,
-    "-m",
-    "Saved by DevIntern because the run stopped before delivering. Not reviewed.",
-  ]);
+  const commit = await git(["commit", "-m", message, "-m", body]);
   if (!commit.success) return { error: tail(commit.error || commit.output) };
   return { committedPaths, withheld, message };
 }

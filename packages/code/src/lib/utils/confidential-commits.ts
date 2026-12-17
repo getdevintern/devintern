@@ -1,24 +1,24 @@
 /**
  * Rewrite the messages of a branch's unpublished commits. Used for
- * confidential tasks: DevIntern's own commits already use neutral text, but
- * agents (and the hook fixer) commit with messages of their own, which may
- * quote the ticket.
+ * confidential tasks (DevIntern's own commits already use neutral text, but
+ * agents and the hook fixer commit with messages of their own, which may quote
+ * the ticket) and for the WIP commits of a stopped run whose work is delivered.
  */
 
 import { executeGitCommand } from "./git-exec";
 import { Utils } from "./registry";
 
-export interface NeutralizeCommitsInput {
+export interface RewordCommitsInput {
   /** Message every rewritten commit gets. */
   message: string;
-  /** Message prefix that is already neutral and is left as it is. */
-  keepPrefix?: string;
+  /** Whether a commit with this (trimmed) message gets `message`. */
+  shouldReword: (message: string) => boolean;
   /** Branch the task branch was cut from; its commits are never rewritten. */
   baseBranch?: string;
   cwd?: string;
 }
 
-export type NeutralizeCommitsResult =
+export type RewordCommitsResult =
   | { success: true; rewritten: number }
   | { success: false; error: string };
 
@@ -51,7 +51,7 @@ async function unpublishedCommits(
 }
 
 /**
- * Recreate `sha` with the neutral message on top of its already rewritten
+ * Recreate `sha`, reworded if selected, on top of its already rewritten
  * parents.
  *
  * @returns The replacement, or `undefined` when the commit can stay as it is
@@ -60,7 +60,7 @@ async function rewriteCommit(
   git: RunGit,
   sha: string,
   replaced: ReadonlyMap<string, string>,
-  options: { message: string; keepPrefix?: string; signArgs: string[] },
+  options: Pick<RewordCommitsInput, "message" | "shouldReword"> & { signArgs: string[] },
 ): Promise<string | undefined> {
   const shown = await git([
     "show",
@@ -73,10 +73,9 @@ async function rewriteCommit(
   const parents = parentList.split(" ").filter(Boolean);
   const mapped = parents.map((parent) => replaced.get(parent) ?? parent);
   const original = body.join("\0").trim();
-  const { message, keepPrefix, signArgs } = options;
-  const neutral =
-    original === message || (keepPrefix !== undefined && original.startsWith(keepPrefix));
-  if (neutral && mapped.every((parent, index) => parent === parents[index])) return undefined;
+  const { message, shouldReword, signArgs } = options;
+  const keep = original === message || !shouldReword(original);
+  if (keep && mapped.every((parent, index) => parent === parents[index])) return undefined;
   return git(
     [
       "commit-tree",
@@ -84,7 +83,7 @@ async function rewriteCommit(
       ...mapped.flatMap((parent) => ["-p", parent]),
       ...signArgs,
       "-m",
-      neutral ? original : message,
+      keep ? original : message,
     ],
     {
       GIT_AUTHOR_NAME: an ?? "",
@@ -98,17 +97,17 @@ async function rewriteCommit(
 }
 
 /**
- * Give every commit on the current branch that is on neither `origin` nor the
- * base branch the neutral message. Trees, parents, authors, committers, and
+ * Give the selected commits on the current branch that are on neither `origin`
+ * nor the base branch a new message. Trees, parents, authors, committers, and
  * dates are preserved, so the working tree and index are untouched. Commits
  * already on `origin` are published and are never rewritten.
  *
  * @returns How many commits were rewritten, or why they could not be
  */
-export async function neutralizeCommitMessages(
-  input: NeutralizeCommitsInput,
-): Promise<NeutralizeCommitsResult> {
-  const { message, keepPrefix, cwd } = input;
+export async function rewordCommitMessages(
+  input: RewordCommitsInput,
+): Promise<RewordCommitsResult> {
+  const { message, shouldReword, cwd } = input;
   const git: RunGit = async (args, env) => {
     const result = await executeGitCommand(args, { cwd, env });
     if (!result.success) {
@@ -130,14 +129,14 @@ export async function neutralizeCommitMessages(
     const signArgs = sign.output.trim() === "true" ? ["-S"] : [];
     const replaced = new Map<string, string>();
     for (const sha of commits) {
-      const created = await rewriteCommit(git, sha, replaced, { message, keepPrefix, signArgs });
+      const created = await rewriteCommit(git, sha, replaced, { message, shouldReword, signArgs });
       if (created) replaced.set(sha, created);
     }
 
     const tip = replaced.get(head);
     // Compare-and-swap on the old tip so a concurrent commit is never dropped.
     if (tip) {
-      await git(["update-ref", "-m", "devintern: neutral commit messages", "HEAD", tip, head]);
+      await git(["update-ref", "-m", "devintern: reword commit messages", "HEAD", tip, head]);
     }
     return { success: true, rewritten: replaced.size };
   } catch (error) {
