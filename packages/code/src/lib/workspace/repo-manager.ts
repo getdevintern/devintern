@@ -560,8 +560,9 @@ export class RepoManager {
    * A task that keeps failing (an agent CLI that cannot start, say) keeps one
    * worktree per attempt until the TTL sweep, which can mean dozens of copies
    * of the repository. Keep only the newest `keep` of them; a worktree in
-   * `inUse` (a run still owns it) or marked as holding unsaved work
-   * (`utils/worktree-keep.ts`) is never removed and does not count.
+   * `inUse` or held by a live run's checkout lock, or marked as holding
+   * unsaved work (`utils/worktree-keep.ts`), is never removed and does not
+   * count.
    *
    * @param repoName - Workspace repo
    * @param taskKey - Task whose worktrees to prune
@@ -583,7 +584,7 @@ export class RepoManager {
       .map((entry) => ({ entry, match: pattern.exec(entry) }))
       .filter((item): item is { entry: string; match: RegExpExecArray } => item.match !== null)
       .map(({ entry, match }) => ({ path: join(dir, entry), createdAt: Number(match[1]) }))
-      .filter(({ path }) => !options.inUse?.has(path))
+      .filter(({ path }) => !options.inUse?.has(path) && !isWorktreeInUse(path, this.workspaceDir))
       .sort((a, b) => b.createdAt - a.createdAt);
     const removable: string[] = [];
     for (const { path } of candidates) {
@@ -602,7 +603,8 @@ export class RepoManager {
    * Remove leftover task worktrees older than the TTL.
    *
    * Runs on worker start. The base checkouts (including `base-alt` siblings)
-   * and the PR-job worktree are never swept, nor is a worktree marked as holding unsaved work (`utils/worktree-keep.ts`).
+   * and the PR-job worktree are never swept, nor is a worktree a live run holds
+   * the checkout lock on or one marked as holding unsaved work (`utils/worktree-keep.ts`).
    *
    * @returns Paths that were removed.
    */
@@ -625,6 +627,9 @@ export class RepoManager {
       } catch {
         continue;
       }
+      // A live run may hold the checkout lock on a deferred worktree for the
+      // whole retry; never drop its marker or remove it under that run.
+      if (isWorktreeInUse(path, this.workspaceDir)) continue;
       // A run that could not push its work marked the worktree as its only copy.
       await releaseSavedDeferredKeep(path);
       const keep = await worktreeKeepReason(path);

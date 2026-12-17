@@ -4,10 +4,16 @@ import { existsSync, mkdirSync, rmSync, utimesSync, writeFileSync } from "fs";
 import { join } from "path";
 import { tmpdir } from "os";
 
+import { LockManager } from "../src/lib/lock-manager";
+import { checkoutLockFileName, checkoutLocksDir } from "../src/lib/task/ticket-lock";
 import type { RepoConfig } from "../src/lib/workspace/config";
 import { RepoManager } from "../src/lib/workspace/repo-manager";
 import { Utils } from "../src/lib/utils";
-import { markWorktreeKept } from "../src/lib/utils/worktree-keep";
+import {
+  DEFERRED_KEEP_PREFIX,
+  markWorktreeKept,
+  worktreeKeepReason,
+} from "../src/lib/utils/worktree-keep";
 
 function git(cwd: string, command: string): string {
   return execSync(`git ${command}`, { cwd, encoding: "utf8" }).trim();
@@ -144,6 +150,48 @@ describe("RepoManager", () => {
     expect(existsSync(created[3]!)).toBe(true);
     expect(existsSync(other)).toBe(true);
     expect(existsSync(longer)).toBe(true);
+  });
+
+  test("pruneTaskWorktrees keeps a worktree a live run holds the checkout lock on", async () => {
+    await manager.ensureBareClone(repo);
+    const created: string[] = [];
+    for (let i = 0; i < 3; i++) {
+      created.push(await manager.createTaskWorktree(repo, "LOCK-7"));
+      await Bun.sleep(2);
+    }
+    const lock = new LockManager(checkoutLocksDir(workspaceDir), checkoutLockFileName(created[0]!));
+    expect(lock.acquire().success).toBe(true);
+    try {
+      const removed = await manager.pruneTaskWorktrees(repo.name, "LOCK-7", { keep: 1 });
+
+      expect(removed).toEqual([created[1]!]);
+      expect(existsSync(created[0]!)).toBe(true);
+      expect(existsSync(created[1]!)).toBe(false);
+      expect(existsSync(created[2]!)).toBe(true);
+    } finally {
+      lock.release();
+    }
+  });
+
+  test("sweepStaleWorktrees keeps a deferred worktree a live run is using", async () => {
+    await manager.ensureBareClone(repo);
+    await manager.ensureBaseWorktree(repo);
+    const kept = await manager.createTaskWorktree(repo, "BUSY-1");
+    git(kept, "checkout -q -b feature/work");
+    expect(
+      await markWorktreeKept(kept, `${DEFERRED_KEEP_PREFIX}hook rejected the WIP commit`),
+    ).toBe(true);
+    const oldTime = new Date(Date.now() - 10 * 24 * 60 * 60 * 1000);
+    utimesSync(kept, oldTime, oldTime);
+    const lock = new LockManager(checkoutLocksDir(workspaceDir), checkoutLockFileName(kept));
+    expect(lock.acquire().success).toBe(true);
+    try {
+      expect(await manager.sweepStaleWorktrees(repo.name, 7)).toEqual([]);
+      expect(existsSync(kept)).toBe(true);
+      expect(await worktreeKeepReason(kept)).toStartWith(DEFERRED_KEEP_PREFIX);
+    } finally {
+      lock.release();
+    }
   });
 
   test("task worktrees automatically isolate hooks from the bare clone", async () => {
