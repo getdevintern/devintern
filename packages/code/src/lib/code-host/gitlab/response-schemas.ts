@@ -190,24 +190,37 @@ export const discussionSchema = z.looseObject({
 export const branchSchema = z.looseObject({ name: text, can_push: optionalFlag });
 
 // CI entries keep their status even when another field is unreadable: dropping
-// a failed job would let the snapshot read as green.
-export const pipelineSchema = z.looseObject({ id, status: text, web_url: optionalText });
+// a failed job would let the snapshot read as green. An unreadable entry keeps
+// its slot with empty fields so its empty status still blocks a success.
+const keepEntry = (entry: unknown): unknown =>
+  typeof entry === "object" && entry !== null && !Array.isArray(entry) ? entry : {};
 
-export const jobSchema = z.looseObject({
-  id,
-  name: text,
-  status: text,
-  allow_failure: optionalFlag,
-  web_url: optionalText,
-});
+export const pipelineSchema = z.preprocess(
+  keepEntry,
+  z.looseObject({ id, status: text, web_url: optionalText }),
+);
 
-export const commitStatusSchema = z.looseObject({
-  id,
-  name: optionalText,
-  status: text,
-  allow_failure: optionalFlag,
-  target_url: nullishText,
-});
+export const jobSchema = z.preprocess(
+  keepEntry,
+  z.looseObject({
+    id,
+    name: text,
+    status: text,
+    allow_failure: optionalFlag,
+    web_url: optionalText,
+  }),
+);
+
+export const commitStatusSchema = z.preprocess(
+  keepEntry,
+  z.looseObject({
+    id,
+    name: optionalText,
+    status: text,
+    allow_failure: optionalFlag,
+    target_url: nullishText,
+  }),
+);
 
 /** A project member; an unreadable access level reads as not a member. */
 export const memberSchema = z.object({ access_level: z.number().nullable().catch(null) });
