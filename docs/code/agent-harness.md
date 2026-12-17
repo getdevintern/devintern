@@ -110,13 +110,32 @@ GROK_MODEL=grok-4.7
 
 If the agent had already finished when the limit message appeared (it wrote its complete summary, or its complete verification or review result), the run keeps that result and continues: commit, push, and the pull request need no agent. The agent is still marked as limited, and the run is deferred only if a later step needs an agent.
 
-A task run stopped by a usage limit is recorded as deferred, not failed. Its uncommitted changes are committed to the task branch as a `wip(<taskKey>)` commit and are not pushed. The retry, on the next agent or after the reset, continues on the same branch:
+A task run stopped by a usage limit is recorded as deferred, not failed. Its uncommitted changes are committed to the task branch as a `wip(<taskKey>)` commit, which is not pushed and gets the normal implementation commit message when the task is delivered. The retry, on the next agent or after the reset, continues on the same branch:
 
 - If the limit hit during implementation, the agent continues from the work already on the branch. With Claude Code and Codex, a retry on the same agent also continues the agent's own session, so it keeps what it had read and planned. If the session is gone, the task changed or got a new comment, or the original worktree path is not free, the retry starts a new session.
 - If implementation had finished (the limit hit in verification, a verification fix, or auto-review), the retry goes straight back to that step. A task whose description changed, or that got a new comment, in the meantime is implemented again.
 - If the branch's pull request was merged or closed while the task waited, the retry starts on a new branch.
 
 If the work cannot be committed (a Git hook rejects it, there are conflicts or secret-looking files, or you use `--no-auto-commit`), it stays uncommitted and the worker keeps the worktree. When secret-looking files are left uncommitted, the branch is not resumed: the retry starts on a new branch, and you finish or discard the old work by hand. This applies to tracker tickets, delegated tasks, and `devintern TASK-123` runs.
+
+### Wait for the same agent instead
+
+By default a task stopped by a usage limit moves to the next agent in the chain. If you would rather wait, for example because the fallback runs a weaker model, set `usage_limit_resume` in `workspace.toml`:
+
+```toml
+[defaults]
+usage_limit_resume = "wait"
+```
+
+| Setting              | Values                   | Default    | Where                                                                  |
+| -------------------- | ------------------------ | ---------- | ---------------------------------------------------------------------- |
+| `usage_limit_resume` | `"failover"` or `"wait"` | `failover` | `[defaults]`, `[[repos]]` (overrides it), `[[teams]]` (overrides both) |
+
+- With `wait`, a tracker or `worker add` task that hits a limit mid-run is pinned to the agent it was running on and resumes there once that agent's limit resets. `devintern worker queue`, `devintern worker status`, and the dashboard show it as `waiting for claude-code usage limit to reset at …`.
+- Only the interrupted task waits. Tasks that have not started yet still run on the fallback agents, and so do PR reviews and automations.
+- There is no cap on the wait, and waiting does not count toward a task's deferral limit. To stop waiting, clear the limit with `devintern worker harness clear-limit <harness>` or set the value back to `failover`. Both apply without a restart.
+- The wait is only for the usage limit. If the agent cannot start when the task is retried (for example, it is logged out), the wait ends and the task follows the normal chain.
+- If the agent is removed from `AGENT_HARNESS` while a task waits, the task runs on the current chain after the limit ends. A task with its own agent selected always waits for that agent, whatever this setting says.
 
 `AGENT_CLI_PATH` and `AGENT_MODEL` apply **only to the first entry**, because model IDs and paths are specific to each provider. Give each fallback its own `<HARNESS>_MODEL` and, if needed, `<HARNESS>_CLI_PATH`.
 

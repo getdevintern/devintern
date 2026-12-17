@@ -241,9 +241,11 @@ export class WorkerFailover {
   childEnv(
     base: Record<string, string | undefined>,
     hintPath: string,
+    waitingFor?: string,
   ): Record<string, string | undefined> {
     const own = runHarnessChain(base);
-    const harness = own ? (this.manager.selectFrom(own) ?? own[0]!) : this.manager.activeName;
+    const harness =
+      waitingFor ?? (own ? (this.manager.selectFrom(own) ?? own[0]!) : this.manager.activeName);
     const env = {
       ...base,
       AGENT_HARNESS: harness,
@@ -251,7 +253,8 @@ export class WorkerFailover {
       [WORKER_CHILD_ENV]: "1",
       [USAGE_LIMIT_FILE_ENV]: hintPath,
     };
-    if (own) dropForeignHarnessCliPaths(env, harness, own[0]!);
+    const primary = own?.[0] ?? (waitingFor ? this.chain.parsed[0] : undefined);
+    if (primary) dropForeignHarnessCliPaths(env, harness, primary);
     return env;
   }
 

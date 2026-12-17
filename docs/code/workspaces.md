@@ -72,21 +72,22 @@ Running `devintern <TASK>` inside a checkout whose `origin` matches a `[[repos]]
 
 Keys not shown here are documented on the page for their feature:
 
-| Keys                                                                                                     | Page                                                                               |
-| -------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
-| `[[automations]]`                                                                                        | [Recurring Automations](./automations.md)                                          |
-| `[[estimations]]`                                                                                        | [Story Points Estimation](./story-points-estimation.md#scheduled-estimation-with-the-worker) |
-| `[[error_monitors]]`                                                                                     | [Sentry Auto-fixes](./sentry-integration.md)                                       |
-| `[workspace].conflict_resolution*`, `auto_merge*`, `ci_failure_fix`; `[[repos]].sync_team_prs`, `auto_merge_team_prs`, `auto_merge_safe_paths`, `auto_merge_deny_paths`, `auto_merge_review_paths` | [PR Follow-up](./pr-follow-up.md) |
-| `[worker.schedule]`, `[worker].auto_update`, `[workspace].dashboard_port`                                | [Worker Daemon](./worker.md)                                                       |
-| `[dashboard].allowed_origins`, `tailscale_autodetect`                                                    | [Dashboard](./dashboard-access.md#allowed-origins)                                        |
-| `[dashboard.access]`                                                                                     | [Dashboard access levels](./dashboard-access.md)                                   |
-| `[reporting].auto_report`, `contact_email`                                                               | [Reporting Bugs](./reporting-bugs.md#automatic-defect-reports)                     |
-| `[mcp].allow_direct_delegation`                                                                          | [Agent Skills: Delegate tasks through MCP](./agent-skills.md#delegate-tasks-through-mcp) |
-| `[workspace].git_author_name`, `git_author_email` (also per `[[repos]]`)                                 | [Configuration: Commit identity](./configuration.md#commit-identity)               |
-| `[defaults].dependency_mode`                                                                             | [Delegation: Dependent tasks](./delegation.md#dependent-tasks---after)             |
-| `[[teams]].dependency_mode`                                                                              | [Worker Daemon: Ticket dependencies](./worker.md#ticket-dependencies)              |
-| `pipeline_file`                                                                                          | [below](#pipelines-for-the-fleet-and-per-repository)                               |
+| Keys                                                                                                                                                                                               | Page                                                                                                 |
+| -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| `[[automations]]`                                                                                                                                                                                  | [Recurring Automations](./automations.md)                                                            |
+| `[[estimations]]`                                                                                                                                                                                  | [Story Points Estimation](./story-points-estimation.md#scheduled-estimation-with-the-worker)         |
+| `[[error_monitors]]`                                                                                                                                                                               | [Sentry Auto-fixes](./sentry-integration.md)                                                         |
+| `[workspace].conflict_resolution*`, `auto_merge*`, `ci_failure_fix`; `[[repos]].sync_team_prs`, `auto_merge_team_prs`, `auto_merge_safe_paths`, `auto_merge_deny_paths`, `auto_merge_review_paths` | [PR Follow-up](./pr-follow-up.md)                                                                    |
+| `[worker.schedule]`, `[worker].auto_update`, `[workspace].dashboard_port`                                                                                                                          | [Worker Daemon](./worker.md)                                                                         |
+| `[dashboard].allowed_origins`, `tailscale_autodetect`                                                                                                                                              | [Dashboard](./dashboard-access.md#allowed-origins)                                                   |
+| `[dashboard.access]`                                                                                                                                                                               | [Dashboard access levels](./dashboard-access.md)                                                     |
+| `[reporting].auto_report`, `contact_email`                                                                                                                                                         | [Reporting Bugs](./reporting-bugs.md#automatic-defect-reports)                                       |
+| `[mcp].allow_direct_delegation`                                                                                                                                                                    | [Agent Skills: Delegate tasks through MCP](./agent-skills.md#delegate-tasks-through-mcp)             |
+| `[workspace].git_author_name`, `git_author_email` (also per `[[repos]]`)                                                                                                                           | [Configuration: Commit identity](./configuration.md#commit-identity)                                 |
+| `[defaults].dependency_mode`                                                                                                                                                                       | [Delegation: Dependent tasks](./delegation.md#dependent-tasks---after)                               |
+| `[[teams]].dependency_mode`                                                                                                                                                                        | [Worker Daemon: Ticket dependencies](./worker.md#ticket-dependencies)                                |
+| `usage_limit_resume` (in `[defaults]`, `[[repos]]`, `[[teams]]`)                                                                                                                                   | [Agent Harness: Wait for the same agent instead](./agent-harness.md#wait-for-the-same-agent-instead) |
+| `pipeline_file`                                                                                                                                                                                    | [below](#pipelines-for-the-fleet-and-per-repository)                                                 |
 
 Notes on the keys above:
 
@@ -117,12 +118,12 @@ In this mode, whatever credentials are set (including `GITHUB_TOKEN` and a relay
 
 A one-repo workspace needs no routing rules. With several repositories, each task must match rules that agree on exactly one repo. Tasks that match none, or match rules naming different repos, are recorded as skipped and not run; fix the rules or the task's labels, then edit the task.
 
-| Rule key     | Matches                                                         |
-| ------------ | --------------------------------------------------------------- |
-| `repo`       | Target repository (required)                                    |
-| `project`    | Key prefix for `PROJ-123` style keys (Jira, Linear)            |
-| `labels`     | Any of the listed labels                                        |
-| `components` | Any of the listed components                                    |
+| Rule key     | Matches                                                           |
+| ------------ | ----------------------------------------------------------------- |
+| `repo`       | Target repository (required)                                      |
+| `project`    | Key prefix for `PROJ-123` style keys (Jira, Linear)               |
+| `labels`     | Any of the listed labels                                          |
+| `components` | Any of the listed components                                      |
 | `team`       | Limits the rule to one [team](#multiple-teams-and-tracker-boards) |
 
 Criteria in one rule are ANDed, and comparisons are case-insensitive. Trackers with numeric ids route by labels or components.
@@ -214,10 +215,10 @@ max_runs_per_day = 20             # agent jobs started per day
 max_agent_minutes_per_day = 480   # total run time per day, in minutes
 ```
 
-| Setting                     | What counts                                                                                                                                                                                                                                                   |
-| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Setting                     | What counts                                                                                                                                                                                                                                                                                                                        |
+| --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `max_runs_per_day`          | Every run the worker starts: task runs, ad-hoc tasks, PR jobs (review replies, mentions, conflict resolution, CI fixes, auto-merge checks), automations, and estimations. A task's verification and auto-review rounds are part of its run and count once. A run deferred by an agent usage limit counts once, when it runs again. |
-| `max_agent_minutes_per_day` | The wall-clock time of those runs, from start to finish, including running ones.                                                                                                                                                                              |
+| `max_agent_minutes_per_day` | The wall-clock time of those runs, from start to finish, including running ones.                                                                                                                                                                                                                                                   |
 
 The day is the worker host's local calendar day, and the counts come from the run history, so a restart keeps them. Runs you start by hand with `devintern <TASK>` on this machine count too. When a cap is reached, new jobs wait until local midnight; running jobs are never stopped, so the minutes cap can be exceeded by the jobs already running when it is reached. Raising or removing a cap applies as soon as the worker reloads `workspace.toml`. `devintern worker status` and the dashboard header show today's usage, and the dashboard Overview shows a banner while a cap holds new work.
 

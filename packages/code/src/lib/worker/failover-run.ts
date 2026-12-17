@@ -10,7 +10,8 @@ import { join } from "path";
 import { pinnedHarnessChildEnv } from "../agent/selection";
 import { getWorkerFailover } from "./failover";
 import type { WorkerFailover } from "./failover";
-import { harnessRoute } from "./harness-route";
+import { waitingRoute } from "./harness-route";
+import type { UsageLimitWaitOptions } from "./harness-route";
 import {
   AUTOMATION_ACCESS_EXIT_CODE,
   HARNESS_UNAVAILABLE_EXIT_CODE,
@@ -53,14 +54,21 @@ function resultFromExit(code: number): CliFailoverResult {
  * A usage limit is still recorded for the pinned harness
  * ({@link WorkerFailover.recordLimit}) so later runs see its reset time.
  *
+ * With `options.usageLimitWait` (`usage_limit_resume = "wait"`) the run never
+ * fails over after a usage limit: the limit is recorded, `onWait` is told the
+ * harness that hit it, and the run is `"deferred"`. Passing that harness back
+ * as `usageLimitWait.harness` runs the retry on it alone, as long as it is
+ * still in the run's chain.
+ *
  * @param spawnOnce - Spawn the child with the given env; return its exit code
  * @param baseEnv - Environment to pin the active harness onto
  * @param options.harnessPin - Harness the job pinned (skips failover)
+ * @param options.usageLimitWait - Wait for the interrupted harness instead of failing over
  */
 export async function runWithFailover(
   spawnOnce: (env: Record<string, string | undefined>) => Promise<number>,
   baseEnv: Record<string, string | undefined> = { ...process.env },
-  options: { harnessPin?: string } = {},
+  options: { harnessPin?: string; usageLimitWait?: UsageLimitWaitOptions } = {},
 ): Promise<CliFailoverResult> {
   const failover = getWorkerFailover();
   if (options.harnessPin) return runPinned(spawnOnce, baseEnv, options.harnessPin, failover);
@@ -69,7 +77,8 @@ export async function runWithFailover(
     return resultFromExit(code);
   }
 
-  const route = harnessRoute(failover, baseEnv);
+  const wait = options.usageLimitWait;
+  const route = waitingRoute(failover, baseEnv, wait);
   const attempts = Math.max(1, route.size);
   for (let attempt = 0; attempt < attempts; attempt++) {
     // Captured before the spawn: concurrent runs can fail over while this
@@ -81,7 +90,7 @@ export async function runWithFailover(
     const hintDir = mkdtempSync(join(tmpdir(), "devintern-usage-limit-"));
     const hintPath = join(hintDir, "hint.json");
     try {
-      const code = await spawnOnce(failover.childEnv(baseEnv, hintPath));
+      const code = await spawnOnce(failover.childEnv(baseEnv, hintPath, route.waitingFor));
       // A limit hit after the agent finished: the run went on without exiting 75.
       const reported =
         code === USAGE_LIMIT_EXIT_CODE ? undefined : readReportedUsageLimit(hintPath);
@@ -98,7 +107,16 @@ export async function runWithFailover(
         if (code === 0 && !reported) failover.recordSuccess(harness);
         return resultFromExit(code);
       }
-      if (route.usageLimit(harness, readUsageLimitHint(hintPath))) {
+      const exhausted = route.usageLimit(harness, readUsageLimitHint(hintPath));
+      if (wait) {
+        console.log(
+          `⏸️  ${harness} hit a usage limit; usage_limit_resume = "wait", so this task waits ` +
+            `for ${harness} instead of failing over.`,
+        );
+        wait.onWait(harness);
+        return "deferred";
+      }
+      if (exhausted) {
         return "deferred";
       }
     } finally {

@@ -10,6 +10,7 @@ import {
   taskProcessDeathReason,
   TASK_PROCESS_DIED_FAILURE,
 } from "../worker/dead-run";
+import type { UsageLimitWaitOptions } from "../worker/harness-route";
 import { jobMemoryLimitReason, jobMemorySpawn } from "../worker/job-cgroup";
 import { stopProcessTree } from "../worker/process-group";
 import { isProtocolExitCode } from "../worker/usage-limit-protocol";
@@ -68,6 +69,8 @@ export async function runTaskViaCli(
     harnessPin?: string;
     /** Override the CLI entrypoint (tests). */
     entrypoint?: string;
+    /** Wait for the harness a usage limit interrupts instead of failing over. */
+    usageLimitWait?: UsageLimitWaitOptions;
     /**
      * Called after a clean exit with the status the child recorded, which can
      * still be `escalated` or `failed`.
@@ -195,7 +198,10 @@ export async function runTaskViaCli(
         });
       }),
     opts.env ?? process.env,
-    opts.harnessPin ? { harnessPin: opts.harnessPin } : {},
+    {
+      ...(opts.harnessPin ? { harnessPin: opts.harnessPin } : {}),
+      ...(opts.usageLimitWait ? { usageLimitWait: opts.usageLimitWait } : {}),
+    },
   );
   const outcome = readRunOutcomeHint(outcomePath);
   if (outcomeDir) rmSync(outcomeDir, { recursive: true, force: true });
