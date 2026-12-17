@@ -37,6 +37,16 @@ describe("completedSummaryBeforeLimit", () => {
     expect(completedSummaryBeforeLimit(SUMMARY, stderr, () => LIMIT)).toBe(SUMMARY);
   });
 
+  test("keeps a closed suggestions block and a reset line after the summary", () => {
+    const suggestions =
+      "<!-- devintern:suggestions:start -->\n[]\n<!-- devintern:suggestions:end -->";
+    const output = completedSummaryBeforeLimit(
+      `${SUMMARY}\n${suggestions}\nClaude usage limit reached\nresets 1pm`,
+      "",
+    );
+    expect(output).toContain(suggestions);
+  });
+
   test.each([
     ["no summary", `All done.\n${LIMIT}`],
     ["an unclosed summary", `${START}\n## Why\nFixed\n${LIMIT}`],
@@ -48,6 +58,14 @@ describe("completedSummaryBeforeLimit", () => {
       `${START}\n## Why\nExplain the problem and the resulting behavior.\n${END}\n${LIMIT}`,
     ],
     ["work that continued after the summary", `${SUMMARY}\n${"editing\n".repeat(30)}${LIMIT}`],
+    [
+      "one line of continued work",
+      `${SUMMARY}\nWait, the auth test is failing. Let me fix that before I finish.\n${LIMIT}`,
+    ],
+    [
+      "an unclosed suggestions block",
+      `${SUMMARY}\n<!-- devintern:suggestions:start -->\nWait, let me fix a test.\n${LIMIT}`,
+    ],
     ["a limit phrase only inside the summary", `${START}\n## Why\n${LIMIT}\n${END}\n`],
   ])("rejects %s", (_name, stdout) => {
     expect(completedSummaryBeforeLimit(stdout, "")).toBeUndefined();
@@ -73,6 +91,29 @@ describe("completedJsonBeforeLimit", () => {
 
   test("rejects a verdict followed by tool activity on stderr", () => {
     expect(verdict(json, LIMIT, () => `${"| Read file.ts\n".repeat(6)}${LIMIT}`)).toBeUndefined();
+  });
+
+  describe.each(["\n", "\r\n"])("with a JSON limit envelope (%j line endings)", (eol) => {
+    const envelope =
+      '{"type":"error","error":{"type":"rate_limit_error","message":"Claude usage limit reached"}}';
+    const answer = `\`\`\`json${eol}${json}${eol}\`\`\``;
+    const stdout = `Reviewing.${eol}${answer}${eol}${envelope}${eol}`;
+    const answerEnd = stdout.indexOf(envelope) - eol.length;
+    const activity = "| Read file.ts\n".repeat(8);
+
+    test("rejects a verdict followed by tool activity on stderr", () => {
+      const offsets: number[] = [];
+      const output = verdict(stdout, "", (offset) => {
+        offsets.push(offset);
+        return offset <= answerEnd ? activity : "";
+      });
+      expect(offsets).toEqual([answerEnd]);
+      expect(output).toBeUndefined();
+    });
+
+    test("accepts the verdict when nothing followed it", () => {
+      expect(verdict(stdout, "", () => "")).toBeDefined();
+    });
   });
 
   describe("a limit phrase inside the answer", () => {

@@ -12,20 +12,14 @@ import {
   IMPLEMENTATION_SUMMARY_END as SUMMARY_END,
   IMPLEMENTATION_SUMMARY_START as SUMMARY_START,
 } from "@devintern/agent-harness";
-import { classifyLines } from "./implementation-outcome";
+import { classifyLines, parseImplementationOutcome } from "./implementation-outcome";
 import { SUGGESTIONS_END, SUGGESTIONS_START } from "./run-suggestions";
 
 /**
- * Most non-blank lines an agent may print between its summary and the limit
- * message. More than this reads as work that continued after the summary.
- */
-const MAX_LINES_AFTER_SUMMARY = 15;
-
-/**
  * Most non-blank stderr lines that may follow the result, limit messages aside.
- * Much lower than the stdout allowance: harnesses such as opencode print
- * assistant text on stdout and one line or so per tool call on stderr, so a few
- * lines here already mean the agent kept working.
+ * Harnesses such as opencode print assistant text on stdout and one line or so
+ * per tool call on stderr, so a few lines here already mean the agent kept
+ * working.
  */
 const MAX_STDERR_LINES_AFTER_RESULT = 3;
 
@@ -49,17 +43,37 @@ function isLimitLine(line: string): boolean {
   return detectUsageLimit(line, "").limited;
 }
 
-/** Non-blank lines in `lines`, not counting a suggestions block. */
-function proseLineCount(lines: readonly string[]): number {
-  let count = 0;
+/** A reset time printed on its own line, under the limit message. */
+const RESET_LINE = /^resets?\s+(?:at\s+|in\s+)?[0-9]/i;
+
+/**
+ * Whether `lines` hold only what may follow a finished summary: blank lines,
+ * the outcome marker, closed suggestions blocks, and limit and reset lines.
+ * Any other text, even one line, reads as work that continued.
+ */
+function onlyClosingLines(lines: readonly string[]): boolean {
   let inSuggestions = false;
   for (const line of lines) {
-    const trimmed = line.trim();
-    if (trimmed === SUGGESTIONS_START) inSuggestions = true;
-    else if (trimmed === SUGGESTIONS_END) inSuggestions = false;
-    else if (trimmed && !inSuggestions) count++;
+    const trimmed = line.replace(ANSI_ESCAPE, "").trim();
+    if (inSuggestions) inSuggestions = trimmed !== SUGGESTIONS_END;
+    else if (trimmed === SUGGESTIONS_START) inSuggestions = true;
+    else if (
+      trimmed &&
+      !isLimitLine(line) &&
+      !RESET_LINE.test(trimmed) &&
+      !parseImplementationOutcome(trimmed)
+    ) {
+      return false;
+    }
   }
-  return count;
+  return !inSuggestions;
+}
+
+/** Offset in `stdout` just past the text of its line `index`, whatever the line endings. */
+function lineEndOffset(stdout: string, lines: readonly string[], index: number): number {
+  let start = 0;
+  for (let i = 0; i < index; i++) start = stdout.indexOf("\n", start) + 1;
+  return start + lines[index].trimEnd().length;
 }
 
 /** Line indexes of the last complete summary block, unless a later one was left open. */
@@ -103,10 +117,11 @@ export function completedSummaryBeforeLimit(
   // A limit phrase inside the summary itself (a report about usage limits) is
   // not the harness's message.
   if (!detectUsageLimit(after.join("\n"), stderr).limited) return undefined;
+  if (!onlyClosingLines(after)) return undefined;
   const kept = after.filter((line) => !isLimitLine(line));
-  if (proseLineCount(kept) > MAX_LINES_AFTER_SUMMARY) return undefined;
-  const summaryEnd = stdout.lastIndexOf(SUMMARY_END) + SUMMARY_END.length;
-  if (workContinuedOnStderr(stderrAfter(summaryEnd))) return undefined;
+  if (workContinuedOnStderr(stderrAfter(lineEndOffset(stdout, lines, bounds.end)))) {
+    return undefined;
+  }
   return [...lines.slice(0, bounds.end + 1), ...kept].join("\n");
 }
 
@@ -184,7 +199,7 @@ export function completedJsonBeforeLimit(parse: (output: string) => unknown) {
     // means the object may be a draft or a quote.
     const answer = trailingJsonAnswer(lines.slice(0, end).join("\n").trimEnd());
     if (answer === undefined) return undefined;
-    if (workContinuedOnStderr(stderrAfter(stdout.lastIndexOf("}") + 1))) return undefined;
+    if (workContinuedOnStderr(stderrAfter(lineEndOffset(stdout, lines, end - 1)))) return undefined;
     try {
       parse(answer);
     } catch {
