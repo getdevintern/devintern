@@ -16,11 +16,12 @@ function namesToken(text: string, token: string): boolean {
   return new RegExp(`(?<![\\w-])${escapeRegExp(token)}(?![\\w-])`, "i").test(text);
 }
 
-/** A local id that is an ordinary word (`api`, `docs`) only counts when it is quoted as code. */
-function namesLocalId(text: string, localId: string): boolean {
-  if (/[\d_-]/.test(localId)) return namesToken(text, localId);
-  return new RegExp(`[\`"']${escapeRegExp(localId)}[\`"']`, "i").test(text);
-}
+/**
+ * Wording that addresses the plan as a whole, where a named task is only an
+ * example. A false match only leaves a question open until a person closes it.
+ */
+const PLAN_WIDE =
+  /\b(?:every|each|all|any|other)\b[^.\n]*\btasks?\b|\b(?:whole|entire|this|the)\s+plan\b|\bplan[- ]wide\b|\beverywhere\b|\bincluding\b/i;
 
 function namedQueueIds(text: string): Set<number> {
   const found = text.matchAll(/\b(?:task|queue(?:\s+id)?)\s*#?\s*(\d+)\b/gi);
@@ -29,20 +30,17 @@ function namedQueueIds(text: string): Set<number> {
 
 /**
  * The task key of the one plan task the instruction concerns, or undefined when
- * it is plan-wide. A task key or queue id named in the message decides (naming
- * several means plan-wide); otherwise the single task the supervisor's reply
- * mentions.
- *
- * @param input - `reply` is the turn's closing text, empty when it cannot be
- *   attributed to this instruction
+ * it is plan-wide: it is worded for the plan, or it does not name exactly one
+ * task by key or queue id. The supervisor's reply is not consulted, since it
+ * may mention a task in passing.
  */
 export function instructionTaskKey(input: {
   message: string;
-  reply: string;
   tasks: readonly PlanTask[];
   queue: Pick<InjectedTaskStore, "getByTaskKey">;
 }): string | undefined {
-  const { message, reply, tasks, queue } = input;
+  const { message, tasks, queue } = input;
+  if (PLAN_WIDE.test(message)) return undefined;
   const queueIds = namedQueueIds(message);
   const named: string[] = [];
   for (const { taskKey } of tasks) {
@@ -52,10 +50,5 @@ export function instructionTaskKey(input: {
       named.push(taskKey);
     }
   }
-  if (named.length > 0) return named.length === 1 ? named[0] : undefined;
-  const mentioned = tasks.filter(
-    (task) =>
-      task.taskKey && (namesToken(reply, task.taskKey) || namesLocalId(reply, task.localId)),
-  );
-  return mentioned.length === 1 ? mentioned[0]!.taskKey : undefined;
+  return named.length === 1 ? named[0] : undefined;
 }

@@ -110,12 +110,18 @@ export class PlanEventRules {
     const row = taskKey ? queue.getByTaskKey(taskKey) : null;
     if (!task || !taskKey || !row) return;
     if (event.kind === "task_started") {
-      this.closeRuleQuestions(context, plan, taskKey, "The task started again.");
+      this.closeRuleQuestions(context, plan, taskKey, "The task started again.", {
+        id: event.id,
+        start: true,
+      });
       return;
     }
     // Before the decision below: a cancellation that blocks dependents asks a new question.
     if (event.kind === "task_cancelled") {
-      this.closeRuleQuestions(context, plan, taskKey, "The run was cancelled.");
+      this.closeRuleQuestions(context, plan, taskKey, "The run was cancelled.", {
+        id: event.id,
+        start: false,
+      });
     }
     // The event may be stale: a person already resumed the task, or it moved on.
     if (event.kind === "task_failed" && row.status !== "failed") return;
@@ -335,6 +341,7 @@ export class PlanEventRules {
         plan,
         task.taskKey,
         `The task was superseded by follow-up task ${String(event.detail.localId)}.`,
+        { id: event.id, start: false },
       );
     }
   }
@@ -363,10 +370,11 @@ export class PlanEventRules {
     plan: Plan,
     taskKey: string,
     note: string,
+    event?: { id: number; start: boolean },
   ): void {
     const closed = context.plans
       .supervision()
-      .closeRuleQuestions(plan.id, taskKey, note, this.deps.now());
+      .closeRuleQuestions(plan.id, taskKey, note, this.deps.now(), event);
     if (closed.length === 0) return;
     context.queue.immediateTransactionOn((db) => {
       for (const question of closed) resolvePlanQuestionNotification(db, question.id);

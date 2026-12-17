@@ -59,8 +59,6 @@ export function guardSilentTurn(
   for (const instruction of accepted.size > 0 ? [] : instructions) {
     const taskKey = instructionTaskKey({
       message: instruction.message,
-      // One reply for several instructions cannot say which task each is about.
-      reply: instructions.length === 1 ? summary : "",
       tasks: context.plans.tasks(plan.id),
       queue: context.queue,
     });

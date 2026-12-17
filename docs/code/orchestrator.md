@@ -170,7 +170,7 @@ A question can be answered from the dashboard, through MCP, or with `devintern w
 
 If a question no longer matters, dismiss it instead: **Dismiss** on its card, `dismiss_plan_question`, or `devintern worker plans dismiss <planId> <questionId> [--reason <text>]`. It stops blocking the plan, no supervisor turn runs for it, and later turns see it as dismissed.
 
-Questions DevIntern itself raised about a task also close on their own when that task starts again, its run is cancelled, or a fix-up task supersedes it (unless other tasks still wait on it). This includes the question raised when the supervisor does not act on an instruction about one task, for example one that names the task's key. Plan-wide questions and questions the supervisor wrote itself stay open until you answer or dismiss them.
+Questions DevIntern itself raised about a task also close on their own when that task starts again, its run is cancelled, or a fix-up task supersedes it (unless other tasks still wait on it). This includes the question raised when the supervisor does not act on an instruction that names one task by its key or queue id and is not worded for the whole plan. If that task had not started yet, its first start leaves the question open. Plan-wide questions and questions the supervisor wrote itself stay open until you answer or dismiss them.
 
 ## Attach from a terminal agent
 

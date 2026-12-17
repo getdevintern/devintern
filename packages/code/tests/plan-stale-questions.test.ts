@@ -155,8 +155,7 @@ describe("instructionTaskKey", () => {
   const queue = {
     getByTaskKey: (key: string) => ({ id: ids[key] }) as never,
   };
-  const link = (message: string, reply = "") =>
-    instructionTaskKey({ message, reply, tasks, queue });
+  const link = (message: string) => instructionTaskKey({ message, tasks, queue });
 
   test("a task key or queue id in the message names the task", () => {
     expect(link("rewrite local-first please")).toBe("local-first");
@@ -165,16 +164,15 @@ describe("instructionTaskKey", () => {
     expect(link("stop queue id 41")).toBe("local-first");
   });
 
-  test("naming several tasks is plan-wide, whatever the reply says", () => {
-    expect(link("do local-first before local-first-docs", "t-1 is running")).toBeUndefined();
+  test("naming several tasks, or none, is plan-wide", () => {
+    expect(link("do local-first before local-first-docs")).toBeUndefined();
+    expect(link("make it faster")).toBeUndefined();
   });
 
-  test("otherwise the single task the reply is about", () => {
-    expect(link("make it faster", "t-1 is already running")).toBe("local-first");
-    expect(link("make it faster", "`docs` is already running")).toBe("local-first-docs");
-    expect(link("make it faster", "I did not touch the docs")).toBeUndefined();
-    expect(link("make it faster", "t-1 and `docs` are running")).toBeUndefined();
-    expect(link("make it faster")).toBeUndefined();
+  test("plan-wide wording is plan-wide even when it names one task", () => {
+    expect(link("Use tabs in every task of this plan, including local-first")).toBeUndefined();
+    expect(link("Use tabs everywhere, e.g. in local-first")).toBeUndefined();
+    expect(link("Apply what local-first does to the whole plan")).toBeUndefined();
   });
 });
 
@@ -221,6 +219,74 @@ describe("closing stale questions", () => {
     startTask();
     await pass();
     cancelRun();
+    await pass();
+    expect(open().map((q) => q.id)).toContain(question.id);
+  });
+
+  function failAndRequeue(): void {
+    withQueue((queue) => {
+      queue.finish(queue.getByTaskKey(apiKey)!.id, "failed", "boom");
+      expect(queue.requeueSettled(apiKey)).toBeTruthy();
+    });
+    // The failure's own handling is not under test: skip past it.
+    withPlans((plans) =>
+      plans.supervision().setEventCursor(planId, plans.events(planId, 100).at(-1)!.id),
+    );
+  }
+
+  test("an instruction about a pending task survives its first start and closes on a restart", async () => {
+    const question = await decline(`Before ${apiKey} starts, it must use exponential backoff`);
+    expect(question.taskKey).toBe(apiKey);
+    startTask();
+    await pass();
+    expect(open().map((q) => q.id)).toContain(question.id);
+
+    failAndRequeue();
+    startTask();
+    await pass();
+    expect(view().questions.find((q) => q.id === question.id)).toMatchObject({
+      status: "answered",
+      answer: "The task started again.",
+    });
+  });
+
+  test("an instruction about a pending task closes when the task is cancelled", async () => {
+    const question = await decline(`Change the brief of ${apiKey}`);
+    startTask();
+    cancelRun();
+    await pass();
+    expect(view().questions.find((q) => q.id === question.id)!.answer).toBe(
+      "The run was cancelled.",
+    );
+  });
+
+  test.each(["start", "cancel"])(
+    "a task %s recorded before the instruction question was asked does not close it",
+    async (event) => {
+      startTask();
+      if (event === "cancel") cancelRun();
+      const id = withPlans(
+        (plans) =>
+          plans.supervision().addQuestion({
+            planId,
+            taskKey: apiKey,
+            question: "Asked after the event?",
+            askedBy: "rules",
+            closesAfter: { taskPending: false },
+          }).question.id,
+      );
+      await pass();
+      expect(open().map((q) => q.id)).toContain(id);
+    },
+  );
+
+  test("a plan-wide instruction naming one task stays open when that task restarts", async () => {
+    startTask();
+    await pass();
+    const question = await decline(`Use tabs in every task of this plan, including ${apiKey}`);
+    expect(question.taskKey).toBeUndefined();
+    failAndRequeue();
+    startTask();
     await pass();
     expect(open().map((q) => q.id)).toContain(question.id);
   });

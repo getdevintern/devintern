@@ -262,7 +262,15 @@ export class PlanSupervisor {
   ): void {
     const { plans, queue } = context;
     const { instruction, ...fields } = input;
-    const added = plans.supervision().addQuestion({ planId: plan.id, ...fields }, this.now());
+    const about = instruction && input.taskKey ? queue.getByTaskKey(input.taskKey) : null;
+    const added = plans.supervision().addQuestion(
+      {
+        planId: plan.id,
+        ...fields,
+        ...(about ? { closesAfter: { taskPending: about.status === "pending" } } : {}),
+      },
+      this.now(),
+    );
     if (!added.created) return;
     plans.appendEvent(
       plan.id,
