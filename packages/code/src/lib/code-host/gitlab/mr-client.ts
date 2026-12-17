@@ -130,6 +130,10 @@ export class GitLabMRClient extends PRClient {
     warnings: string[],
   ): Promise<Partial<PRResult>> {
     if (!prInfo.artifactComment) return {};
+    if (mergeRequest.iid === undefined) {
+      this.warn(warnings, "GitLab returned no merge request IID; artifacts were not published");
+      return {};
+    }
     const artifactPublication = await upsertArtifactNote({
       api: new GitLabApi({
         token: this.token,
@@ -278,6 +282,10 @@ export class GitLabMRClient extends PRClient {
     const applied = new Set((mergeRequest.labels ?? []).map((label) => label.toLowerCase()));
     const missing = labels.filter((label) => !applied.has(label.toLowerCase()));
     if (missing.length === 0) return;
+    if (mergeRequest.iid === undefined) {
+      this.warn(warnings, "GitLab returned no merge request IID; labels were not applied");
+      return;
+    }
     try {
       const response = await this.request(
         `/projects/${projectId}/merge_requests/${mergeRequest.iid}`,
@@ -319,14 +327,18 @@ export class GitLabMRClient extends PRClient {
       success: true,
       url: mergeRequest.web_url,
       message: `Merge request ${existing ? "already exists" : "created successfully"}: ${mergeRequest.web_url}`,
-      changeRequest: {
-        provider: "gitlab",
-        instanceUrl: this.baseUrl,
-        projectId: String(project.id),
-        projectPath: project.path_with_namespace,
-        number: mergeRequest.iid,
-        webUrl: mergeRequest.web_url,
-      },
+      ...(mergeRequest.iid === undefined
+        ? {}
+        : {
+            changeRequest: {
+              provider: "gitlab",
+              instanceUrl: this.baseUrl,
+              projectId: String(project.id),
+              projectPath: project.path_with_namespace,
+              number: mergeRequest.iid,
+              webUrl: mergeRequest.web_url,
+            },
+          }),
       warnings,
     };
   }

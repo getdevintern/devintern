@@ -11,6 +11,7 @@ import {
 import { GitHubPRClient } from "../src/lib/code-host/github/pr-client";
 import { pullRequestReviewDecision } from "../src/lib/code-host/github/review-decision";
 import { GitHubReviewsClient } from "../src/lib/code-host/github/reviews";
+import { forkHeadRepoName } from "../src/lib/review/fork-head";
 import { GitLabApi, gitLabErrorMessage } from "../src/lib/code-host/gitlab/api";
 import { upsertArtifactNote } from "../src/lib/code-host/gitlab/artifact-note";
 import { GitLabMRClient } from "../src/lib/code-host/gitlab/mr-client";
@@ -146,12 +147,53 @@ describe("GitHubReviewsClient", () => {
     expect(pr).toHaveProperty("mergeable", true);
   });
 
-  test("unreadable safety fields fail closed", async () => {
-    respond(() => json({ state: "open", draft: "yes", head: { repo: { full_name: null } } }));
+  test.each([
+    { head: { repo: { full_name: null } } },
+    { head: { repo: { full_name: "" } } },
+    { head: { repo: {} } },
+    { head: { repo: "junk" } },
+    { head: null },
+    { head: "junk" },
+    {},
+  ])("an unreadable head repository never reaches the fork guard: %p", async (body) => {
+    respond(() => json({ state: "open", ...body }));
+    await expect(client().getPullRequest("o", "r", 1)).rejects.toThrow("unexpected response");
+  });
+
+  test.each([
+    [null, "an unavailable fork"],
+    [{ full_name: "evil/r" }, "evil/r"],
+    [{ full_name: "o/r" }, undefined],
+  ])("fork guard for head.repo %p", async (repo, expected) => {
+    respond(() => json({ state: "open", head: { ref: "main", sha: "a", repo } }));
     const pr = await client().getPullRequest("o", "r", 1);
-    expect(pr.draft).toBe(true);
-    expect(pr.head.repo?.full_name).toBe("");
-    respond(() => json({ state: "open", changed_files: "many" }));
+    expect(forkHeadRepoName(pr.head.repo, "o/r")).toBe(expected as string | undefined);
+  });
+
+  test.each([null, {}, { id: null, user: null }])(
+    "a posted comment with body %p is not reported as a failure",
+    async (body) => {
+      respond(() => json(body, 201));
+      const reply = await client().replyToComment("o", "r", 1, 2, "done");
+      expect(reply).toMatchObject({ id: 0, user: { login: "" } });
+      const created = await client().createReviewComment({
+        owner: "o",
+        repo: "r",
+        prNumber: 1,
+        body: "b",
+        commitId: "c",
+        path: "a.ts",
+        line: 1,
+      });
+      expect(created.id).toBe(0);
+    },
+  );
+
+  test("unreadable safety fields fail closed", async () => {
+    const head = { ref: "f", sha: "abc" };
+    respond(() => json({ state: "open", draft: "yes", head }));
+    expect((await client().getPullRequest("o", "r", 1)).draft).toBe(true);
+    respond(() => json({ state: "open", head, changed_files: "many" }));
     await expect(client().getPullRequest("o", "r", 1)).rejects.toThrow("unexpected response");
   });
 
@@ -510,6 +552,67 @@ describe("GitLab", () => {
     expect(result.success).toBe(true);
     expect(result.changeRequest?.number).toBe(4);
     expect(applied).toEqual({ add_labels: "Bot" });
+  });
+
+  test.each([null, undefined])(
+    "a created MR with iid %p gets no fabricated number",
+    async (iid) => {
+      const writes: string[] = [];
+      respond((url, init) => {
+        if (url.includes("/labels?")) return json([]);
+        if (url.includes("/branches/")) return json({});
+        if (init?.method) {
+          writes.push(`${init.method} ${url}`);
+          return json({ iid, web_url: "https://gitlab.com/g/p/-/merge_requests/3" }, 201);
+        }
+        return json({ id: 5, path_with_namespace: "g/p" });
+      });
+      const result = await new GitLabMRClient("token").createPullRequest({
+        ...prInfo,
+        repository: "g/p",
+        artifactComment: "artifacts",
+      });
+      expect(result.success).toBe(true);
+      expect(result.url).toBe("https://gitlab.com/g/p/-/merge_requests/3");
+      expect(result.changeRequest).toBeUndefined();
+      expect(result.warnings).toContain(
+        "GitLab returned no merge request IID; artifacts were not published",
+      );
+      expect(writes).toEqual(["POST https://gitlab.com/api/v4/projects/5/merge_requests"]);
+    },
+  );
+
+  test("an existing MR without an iid is not labelled", async () => {
+    const methods: string[] = [];
+    respond((url, init) => {
+      if (url.includes("/labels?")) return json([{ name: "bot" }]);
+      if (url.includes("/branches/")) return json({});
+      if (init?.method) {
+        methods.push(init.method);
+        return json({ message: "exists" }, 409);
+      }
+      if (url.includes("/merge_requests?"))
+        return json([
+          {
+            web_url: "u",
+            source_branch: "feature",
+            target_branch: "main",
+            source_project_id: 5,
+            target_project_id: 5,
+          },
+        ]);
+      return json({ id: 5, path_with_namespace: "g/p" });
+    });
+    const result = await new GitLabMRClient("token").createPullRequest({
+      ...prInfo,
+      repository: "g/p",
+      labels: ["bot"],
+    });
+    expect(result.success).toBe(true);
+    expect(result.warnings).toContain(
+      "GitLab returned no merge request IID; labels were not applied",
+    );
+    expect(methods).toEqual(["POST"]);
   });
 
   test("artifact note search skips malformed notes", async () => {

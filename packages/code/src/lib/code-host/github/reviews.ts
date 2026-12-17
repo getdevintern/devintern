@@ -34,6 +34,7 @@ import {
   mergeResultSchema,
   pageOf,
   pullRequestFilePageSchema,
+  postedReviewCommentSchema,
   pullRequestInfoSchema,
   reactionSchema,
   reviewCommentSchema,
@@ -415,7 +416,7 @@ export class GitHubReviewsClient {
   ): Promise<GitHubReviewComment> {
     const path = `/repos/${owner}/${repo}/pulls/${prNumber}/comments/${commentId}/replies`;
     return bodyParser(
-      reviewCommentSchema,
+      postedReviewCommentSchema,
       path,
     )(await this.apiRequest("POST", path, owner, repo, { body }));
   }
@@ -429,7 +430,7 @@ export class GitHubReviewsClient {
     const { owner, repo, prNumber, body, commitId, path, line, side = "RIGHT" } = options;
     const apiPath = `/repos/${owner}/${repo}/pulls/${prNumber}/comments`;
     return bodyParser(
-      reviewCommentSchema,
+      postedReviewCommentSchema,
       apiPath,
     )(
       await this.apiRequest("POST", apiPath, owner, repo, {

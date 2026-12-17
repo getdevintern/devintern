@@ -148,7 +148,8 @@ export type GitLabMergeRequest = z.infer<typeof mergeRequestSchema>;
 
 /** A merge request as the merge-request creator reads it. */
 export const createdMergeRequestSchema = z.looseObject({
-  iid: id,
+  // No numeric fallback: the iid is reported and used in label and note paths.
+  iid: z.number().optional().catch(undefined),
   web_url: text,
   source_branch: text,
   target_branch: text,

@@ -85,15 +85,14 @@ export const pullRequestInfoSchema: z.ZodType<PullRequestInfo> = z.looseObject({
   state: z.enum(["open", "closed"]),
   merged: z.boolean().optional().catch(undefined),
   merged_at: z.string().nullish().catch(undefined),
-  head: z
-    .looseObject({
-      ref: text,
-      sha: text,
-      // Only null or absent means "no head repository": an unreadable one must
-      // still fail the callers' same-repository checks.
-      repo: z.looseObject({ full_name: text }).nullish().catch({ full_name: "" }),
-    })
-    .catch({ ref: "", sha: "" }),
+  // No fallback for `head` or a present `repo`: the fork guards read a missing
+  // repository or an empty name as "same repository", and the run would then
+  // push the head branch name to the base repository. Unreadable fails the parse.
+  head: z.looseObject({
+    ref: text,
+    sha: text,
+    repo: z.looseObject({ full_name: z.string().min(1) }).nullish(),
+  }),
   base: z.looseObject({ ref: text, sha: text }).catch({ ref: "", sha: "" }),
   html_url: text,
   maintainer_can_modify: z.boolean().optional().catch(undefined),
@@ -116,8 +115,7 @@ export const collaboratorPermissionSchema = z.object({
   role_name: optionalText,
 });
 
-export const reviewCommentSchema: z.ZodType<GitHubReviewComment> = z.looseObject({
-  id: z.number(),
+const reviewCommentFields = {
   pull_request_review_id: id,
   diff_hunk: text,
   path: text,
@@ -135,6 +133,11 @@ export const reviewCommentSchema: z.ZodType<GitHubReviewComment> = z.looseObject
   updated_at: text,
   html_url: text,
   in_reply_to_id: z.number().optional().catch(undefined),
+};
+
+export const reviewCommentSchema: z.ZodType<GitHubReviewComment> = z.looseObject({
+  id: z.number(),
+  ...reviewCommentFields,
 });
 
 export const reviewSchema = z.looseObject({
@@ -167,6 +170,20 @@ export const markedCommentSchema = z.looseObject({
 });
 
 export const reactionSchema = z.looseObject({ content: z.string(), user: loginSchema });
+
+/**
+ * The comment returned by a create or reply call. The write has already
+ * happened, so an unreadable body falls back per field instead of throwing:
+ * reporting a failure here would invite a retry that posts a duplicate.
+ */
+export const postedReviewCommentSchema: z.ZodType<GitHubReviewComment> = z.preprocess(
+  (body) => (typeof body === "object" && body !== null ? body : {}),
+  z.looseObject({
+    ...reviewCommentFields,
+    id,
+    user: userSchema.catch({ login: "", id: 0, avatar_url: "", type: "User" }),
+  }),
+);
 
 /** Web URL of a created comment, or `undefined` when the response has none. */
 export function createdCommentUrl(body: unknown): string | undefined {

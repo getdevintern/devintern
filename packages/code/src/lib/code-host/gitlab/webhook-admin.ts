@@ -113,8 +113,14 @@ export class GitLabWebhookAdminClient {
     }
     if (!response.ok)
       throw new Error(`GitLab hook setup failed: ${await this.errorMessage(response)}`);
+    // An update already knows its hook, so an unreadable body does not fail it.
+    // A created hook without an id cannot be tested or remembered: that throws.
+    const responseBody: unknown = await response.json();
     return {
-      hook: bodyParser(projectHookSchema, "project hook setup")(await response.json()),
+      hook:
+        updateExisting && !projectHookSchema.safeParse(responseBody).success
+          ? existing
+          : bodyParser(projectHookSchema, "project hook setup")(responseBody),
       standardSigning: usedStandardSigning,
     };
   }
