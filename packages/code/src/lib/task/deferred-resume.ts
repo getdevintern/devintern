@@ -1,11 +1,16 @@
 /**
- * Decide whether a retry of a deferred run can skip the implementation session
- * and resume delivery (commit, verify, auto-review, publish) at the step the
- * usage limit interrupted.
+ * Decide how much of a deferred run a retry can take over: skip the
+ * implementation session and resume delivery (commit, verify, auto-review,
+ * publish) at the step the usage limit interrupted, or, when the limit
+ * interrupted the implementation session itself, continue that agent session.
  */
 
 import { readFileSync, statSync } from "fs";
 import { join } from "path";
+import type { AgentHarness } from "@devintern/agent-harness";
+import type { SessionResumeRequest } from "../agent/session-resume";
+import { untrustedContentBlock } from "../prompts/untrusted-content";
+import { sessionDirectory } from "../state/agent-session-record";
 import { runContext } from "../cli/context";
 import { getActiveRunContext, RunStore } from "../state/run-recorder";
 import type { DeferredProgress, SessionPickupDecision } from "../state/session-pickup";
@@ -107,4 +112,57 @@ export async function resolveDeliveryResume(input: {
   if (!hasWork) return undefined;
   const checkpoint = readDeliveryCheckpoint(input.taskDir, implementation.runStartedAt);
   return { step: implementation.step, summary, ...(checkpoint ? { checkpoint } : {}) };
+}
+
+/** Branch, recent commits, and uncommitted paths, for a continuation prompt. */
+async function describeGitState(branch: string): Promise<string> {
+  const cwd = process.cwd();
+  const [log, status] = await Promise.all([
+    Utils.executeGitCommand(["log", "--oneline", "-n", "10"], { cwd }),
+    Utils.executeGitCommand(["status", "--short"], { cwd }),
+  ]);
+  const changes = status.output.trimEnd().split("\n").filter(Boolean);
+  const shown = changes.slice(0, 50);
+  if (changes.length > shown.length) shown.push(`(+${changes.length - shown.length} more)`);
+  return [
+    `Branch: ${branch}`,
+    "Latest commits:",
+    log.output.trim() || "(none)",
+    "Uncommitted changes:",
+    shown.join("\n") || "(none)",
+  ].join("\n");
+}
+
+/**
+ * @param input.pickup - Session pickup decision, after branch preparation
+ * @param input.harness - The harness this retry runs on
+ * @param input.comments - Human ticket comments as fetched for this run
+ * @returns The agent session to continue and its continuation prompt, or
+ *   undefined when the retry must start a fresh session
+ */
+export async function resolveSessionResume(input: {
+  pickup: SessionPickupDecision | undefined;
+  harness: Pick<AgentHarness, "name" | "sessionResume">;
+  comments: readonly Comment[];
+}): Promise<SessionResumeRequest | undefined> {
+  const { pickup, harness } = input;
+  if (pickup?.kind !== "resume" || !runContext.options?.git) return undefined;
+  const session = pickup.session.deferred?.interruptedSession;
+  if (!session || !harness.sessionResume || session.harness !== harness.name) return undefined;
+  if (session.cwd !== sessionDirectory(process.cwd())) return undefined;
+  const branch = pickup.session.branch;
+  if ((await Utils.getCurrentBranch(process.cwd())) !== branch) return undefined;
+  // The session holds the task as it was; a changed one needs the full prompt.
+  if (session.taskDescription && session.taskDescription !== currentTaskDescription()) {
+    return undefined;
+  }
+  if (hasCommentsSince(input.comments, session.runStartedAt)) return undefined;
+
+  const prompt = [
+    "You were interrupted by a usage limit while working on this task. Continue where you left off and finish it.",
+    "Changes that were uncommitted when you were interrupted may since have been committed on this branch as a `wip(...)` commit; they are your work. Check the files before repeating a step.",
+    "Current git state:",
+    untrustedContentBlock(await describeGitState(branch), "git state"),
+  ].join("\n\n");
+  return { id: session.id, prompt };
 }

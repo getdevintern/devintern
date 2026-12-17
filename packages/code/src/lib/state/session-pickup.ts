@@ -41,6 +41,8 @@ import {
   isPrDeliveryFailedReason,
   isWithheldSecretsReason,
 } from "../agent/implementation-outcome";
+import { interruptedAgentSession } from "./agent-session-record";
+import type { RecordedAgentSession } from "./agent-session-record";
 import type { RunRecord, RunStatus, RunStore, StageStatus } from "./run-recorder";
 
 /** Terminal statuses whose runs are candidates for pickup. */
@@ -108,6 +110,13 @@ export function pickupSelection(
 export interface DeferredProgress {
   /** The feasibility check is behind it, so a retry does not repeat it. */
   feasibilityDone: boolean;
+  /** Set when the limit interrupted the implementation session and its agent session is known. */
+  interruptedSession?: RecordedAgentSession & {
+    /** When the interrupted run started (epoch ms). */
+    runStartedAt: number;
+    /** Ticket snapshot of that run, to detect a task edited since. */
+    taskDescription?: string;
+  };
   /** Set when the agent's implementation session completed: delivery can resume. */
   implementation?: {
     /** When the run that recorded the implementation started (epoch ms). */
@@ -431,6 +440,14 @@ function readDeferredProgress(
       }
       if (!implementation) continue;
       // The newest recorded implementation decides; an incomplete one is redone.
+      const session = interruptedAgentSession(stages);
+      if (session) {
+        progress.interruptedSession = {
+          ...session,
+          runStartedAt: attempt.startedAt,
+          ...(attempt.taskDescription ? { taskDescription: attempt.taskDescription } : {}),
+        };
+      }
       if (implementation.status === "succeeded" && attempt.step) {
         const report = readImplementationStage(runStore, attempt.id).report;
         const briefing = stageBriefing(implementation.detail);

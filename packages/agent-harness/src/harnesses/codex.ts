@@ -48,6 +48,7 @@ import type {
   AgentEffort,
   AgentHarness,
   AgentRunOptions,
+  AgentSessionResume,
   AgentStreamLineParser,
   AgentStreamParserSink,
   McpServerConfig,
@@ -178,6 +179,19 @@ export class CodexHarness implements AgentHarness {
   readonly endOfOptionsMarker = "--";
   readonly supportsStreamEvents = true;
   readonly supportsResume = true;
+  /**
+   * `codex exec` picks the id and prints it in the startup header on stderr
+   * (`session id: <uuid>`), before the prompt is echoed. Resuming an unknown
+   * id exits 1 with `no rollout found for thread id <id>` (Codex 0.178).
+   */
+  readonly sessionResume: AgentSessionResume = {
+    readSessionId: ({ stderr }) =>
+      /^session id:[ \t]*([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})[ \t]*$/im.exec(
+        stderr,
+      )?.[1],
+    isSessionMissing: ({ stdout, stderr }, sessionId) =>
+      `${stdout}\n${stderr}`.includes(`no rollout found for thread id ${sessionId}`),
+  };
   readonly supportsMcpConfig = true;
 
   createStreamParser(sink: AgentStreamParserSink): AgentStreamLineParser {

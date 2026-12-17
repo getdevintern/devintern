@@ -67,7 +67,7 @@ import {
   stackBaseFromEnv,
   takeStackBaseFromEnv,
 } from "../dependencies/stacked-base";
-import { resolveDeliveryResume } from "./deferred-resume";
+import { resolveDeliveryResume, resolveSessionResume } from "./deferred-resume";
 import { DEFERRED_KEEP_PREFIX } from "./preserve-deferred-work";
 import { clearWorktreeKept } from "../utils/worktree-keep";
 import { finishUnfinishedRun } from "./preserve-work";
@@ -252,6 +252,13 @@ async function runImplementation(input: ImplementationInput): Promise<void> {
     targetBranch: effectiveTargetBranch,
     comments: taskDetails.comments,
   });
+  const resumeSession = resumeDelivery
+    ? undefined
+    : await resolveSessionResume({
+        pickup: input.pickup,
+        harness: resolvedAgent.harness,
+        comments: taskDetails.comments,
+      });
 
   if (isMarkdownTaskTracker(tracker)) {
     for (const summaryName of [
@@ -293,6 +300,7 @@ async function runImplementation(input: ImplementationInput): Promise<void> {
     resumeBranch: input.resumeBranch,
     stackBase: input.stackBase,
     resumeDelivery,
+    resumeSession,
   });
 
   // An incomplete-summary file written during this run means the agent

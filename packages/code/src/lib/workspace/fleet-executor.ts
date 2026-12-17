@@ -39,6 +39,7 @@ import { resolveRunIdentity } from "../task/run-identity";
 import type { StackBase } from "../dependencies/gate";
 import { encodeStackBaseEnv, STACKED_ON_ENV } from "../dependencies/stacked-base";
 import { worktreeKeepReason } from "../utils/worktree-keep";
+import { deferredSessionDirectory } from "../state/agent-session-record";
 import { failureFromError } from "../state/run-outcome";
 import type { TrackerDependencyGate } from "./tracker-dependency-gate";
 import type { AgentSelection } from "../agent/selection";
@@ -138,7 +139,11 @@ export interface RepoManagerLike {
   ): Promise<void>;
   ensureBaseWorktree(repo: RepoConfig): Promise<string>;
   ensurePrJobWorktree(repo: RepoConfig): Promise<string>;
-  createTaskWorktree(repo: RepoConfig, taskKey: string): Promise<string>;
+  createTaskWorktree(
+    repo: RepoConfig,
+    taskKey: string,
+    options?: { reusePath?: string },
+  ): Promise<string>;
   removeTaskWorktree(repoName: string, worktreePath: string): Promise<void>;
   sweepStaleWorktrees(repoName: string, ttlDays: number): Promise<string[]>;
   /** Bound the debug worktrees kept for one task (optional for test fakes). */
@@ -800,7 +805,11 @@ export function createGatedFleetTaskExecutor(
             await assertGitHubConnectionUsable(repo.remote, childEnv);
             await repoManager.ensureBareClone(repo, { runEnv: childEnv });
             await repoManager.fetch(repo.name, { runEnv: childEnv });
-            worktree = await repoManager.createTaskWorktree(repo, taskKey);
+            worktree = await repoManager.createTaskWorktree(repo, taskKey, {
+              // A retry of a run a usage limit interrupted can only continue
+              // its agent session from the same directory.
+              reusePath: deferredSessionDirectory(workspaceDbPath(workspaceDir), taskKey),
+            });
           } catch (error) {
             // The task subprocess records the run, so a failure before it
             // spawns would otherwise leave no run: the task would be invisible

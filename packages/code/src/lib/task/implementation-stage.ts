@@ -1,3 +1,4 @@
+import { parseRecordedAgentSession } from "../state/agent-session-record";
 import { readImplementationReport } from "../agent/implementation-report";
 import { parseRunSuggestions } from "../agent/run-suggestions";
 import { loadDashboardWorkspaceConfig } from "../observability/dashboard-workspace";
@@ -118,10 +119,12 @@ export function recordImplementationStage(
     const reportChanged =
       report !== undefined && (report !== recordedReport || briefing !== recordedBriefing);
     if (recorded.status !== stage.status || reportChanged) {
+      const session = parseRecordedAgentSession(recorded.detail);
       replaceRunStage("implementation", {
         ...stage,
         detail: {
           ...stage.detail,
+          ...(session === undefined ? {} : { session }),
           // Keep the agent's own time from the early record; this pass runs
           // after verify and self-review, so its clock covers the whole run.
           ...(recordedDuration === undefined ? {} : { durationMs: recordedDuration }),
