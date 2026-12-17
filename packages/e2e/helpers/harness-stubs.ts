@@ -85,6 +85,48 @@ function eventLimitAndExit(resetsAt: Date): string[] {
   ];
 }
 
+/**
+ * Shell lines that report a nearly-full quota window the way Claude Code does
+ * with stream-json output, while the run itself succeeds via the fixture agent.
+ */
+function quotaEventThenDelegate(resetsAt: Date): string[] {
+  const session = "00000000-0000-4000-8000-000000000000";
+  const event = {
+    type: "rate_limit_event",
+    session_id: session,
+    rate_limit_info: {
+      status: "allowed_warning",
+      rateLimitType: "five_hour",
+      resetsAt: Math.floor(resetsAt.getTime() / 1000),
+      unifiedWindows: {
+        five_hour: {
+          utilization: 0.92,
+          resetsAt: Math.floor(resetsAt.getTime() / 1000),
+          status: "allowed_warning",
+        },
+      },
+    },
+  };
+  return ["cat <<'E2E_QUOTA_UPDATE'", JSON.stringify(event), "E2E_QUOTA_UPDATE"];
+}
+
+/** Stub that reports 92% of the 5h window, then delegates to the fixture agent. */
+function createQuotaDelegateStub(
+  dir: string,
+  name: string,
+  invocations: string,
+  agentPath: string,
+): string {
+  const path = join(dir, name);
+  writeStub(path, [
+    "#!/bin/sh",
+    recordInvocation(invocations),
+    ...quotaEventThenDelegate(new Date(Date.now() + 2 * 60 * 60_000)),
+    delegateTo(agentPath),
+  ]);
+  return path;
+}
+
 /** Stub that reports a usage limit through typed events and exits non-zero. */
 function createEventLimitStub(dir: string, name: string, invocations: string): string {
   const path = join(dir, name);
@@ -195,11 +237,11 @@ export interface ConfigureFailoverOptions {
   fallbackResetHint?: string;
   /**
    * Primary (`claude-code`) behavior: `limit` on every spawn (default, a text
-   * message), `limit-once`, which delegates after the first spawn, or
+   * message), `limit-once`, which delegates after the first spawn,
    * `event-limit`, which reports the limit as stream-json events with a reset
-   * an hour away.
+   * an hour away, or `quota`, which reports 92% of the 5h window and delegates.
    */
-  primary?: "event-limit" | "limit" | "limit-once";
+  primary?: "event-limit" | "limit" | "limit-once" | "quota";
   /** Reset hint the primary prints; defaults to {@link ONE_HOUR_RESET}. */
   primaryResetHint?: string;
   /**
@@ -243,7 +285,9 @@ export function configureFailover(
         )
       : options.primary === "event-limit"
         ? createEventLimitStub(dir, "claude-code-event-limit.sh", primaryInvocations)
-        : createLimitStub(dir, "claude-code-limit.sh", primaryInvocations, resetHint);
+        : options.primary === "quota"
+          ? createQuotaDelegateStub(dir, "claude-code-quota.sh", primaryInvocations, agentPath)
+          : createLimitStub(dir, "claude-code-limit.sh", primaryInvocations, resetHint);
   const fallback =
     options.fallback === "limit"
       ? createLimitStub(

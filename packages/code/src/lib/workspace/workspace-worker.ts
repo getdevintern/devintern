@@ -69,6 +69,7 @@ import { assertTeamPrSyncSandbox } from "./team-pr-sync";
 import { createWorkerRuntime } from "./worker-runtime";
 import type { WorkerRuntime } from "./worker-runtime";
 import { resolveFleetAutomations, startWorkerConfigReloader } from "./worker-reload";
+import { DEFAULT_HARNESS_QUOTA_RESERVE_PERCENT } from "../worker/harness-quota";
 import {
   migrateWorkspaceTrackerSettings,
   recoverOrphanedWorkspaceRuns,
@@ -411,7 +412,10 @@ export async function runWorkspaceWorker(options: RunWorkspaceWorkerOptions): Pr
   // that loses the lock race never double-sends.
   const notificationDelivery = startNotificationMaintenance(state.dbPath, () => config);
   runtime.onStop("notification delivery", () => notificationDelivery.stop());
-  await startLoggedWorkerFailover(state.queue);
+  await startLoggedWorkerFailover(
+    state.queue,
+    () => config.defaults.harnessQuotaReservePercent ?? DEFAULT_HARNESS_QUOTA_RESERVE_PERCENT,
+  );
   const repoManager = new RepoManager(workspaceDir);
   const supervisor = createWorkerSupervisor(runtime, config, state.dbPath);
 
@@ -557,8 +561,14 @@ export async function runWorkspaceWorker(options: RunWorkspaceWorkerOptions): Pr
       store: queues.injectedTasks,
       requestCancel: (taskKey, options) => injectedAcquirer.requestCancel(taskKey, options),
       failover: () => getWorkerFailover(),
-      clearPersistedLimit: (harness) => state.queue.clearRateLimit(harness),
-      persistLimit: (harness, untilMs) => state.queue.setRateLimit(harness, untilMs),
+      clearPersistedLimit: (harness) => {
+        state.queue.clearRateLimit(harness);
+        state.queue.setQuotaSnapshot(harness, null);
+      },
+      persistLimit: (harness, untilMs) => {
+        state.queue.setRateLimit(harness, untilMs);
+        state.queue.setQuotaSnapshot(harness, null);
+      },
     },
     isShuttingDown: () => supervisor.isDraining(),
     onTick: (() => {

@@ -22,6 +22,7 @@ import {
   resolveHarnessChainSync,
 } from "@devintern/agent-harness";
 import type {
+  AgentQuotaSnapshot,
   HarnessChainEntry,
   HarnessSandboxProbeResult,
   ResolvedHarness,
@@ -44,6 +45,8 @@ import {
   WORKER_CHILD_ENV,
 } from "./usage-limit-protocol";
 import type { UsageLimitHint } from "./usage-limit-protocol";
+import { describeQuotaSnapshot } from "./harness-quota";
+import type { PersistedQuotaSnapshot, QuotaSnapshotInput } from "./harness-quota";
 import { decideLimitWindow, isUnconfirmedWindow } from "./usage-limit-state";
 
 /** Why no harness in the chain can run ({@link WorkerFailover.exhaustionCause}). */
@@ -67,7 +70,12 @@ export interface WorkerFailoverOptions {
   /** Override `AGENT_HARNESS` (tests). */
   raw?: string;
   /** Called when every chain entry is limited (pause new agent work). */
-  onPause?: (info: { untilMs: number; harness: string; resetHint?: string }) => void;
+  onPause?: (info: {
+    untilMs: number;
+    harness: string;
+    resetHint?: string;
+    reason?: "quota";
+  }) => void;
   /** Called when a window elapses and at least one harness is available. */
   onResume?: () => void;
   log?: (message: string) => void;
@@ -82,6 +90,8 @@ export interface WorkerFailoverOptions {
   sandboxName?: string;
   /** Clock for usage-limit windows (tests). */
   now?: () => number;
+  /** Stop new runs within this percent of a quota limit (`0` disables). */
+  quotaReservePercent?: number | (() => number);
 }
 
 /**
@@ -106,6 +116,8 @@ export class WorkerFailover {
   /** Consecutive start failures per harness (in memory; see {@link reportStartFailure}). */
   private readonly startFailureStreak = new Map<string, number>();
   private readonly now: () => number;
+  /** Shared queue used to pick up quota snapshots written by worker children. */
+  private readonly queue: WebhookQueue | null;
 
   constructor(options: WorkerFailoverOptions = {}) {
     this.now = options.now ?? Date.now;
@@ -120,6 +132,7 @@ export class WorkerFailover {
     this.log = options.log ?? ((message) => console.log(message));
 
     const queue = options.queue;
+    this.queue = queue ?? null;
     this.manager = new HarnessFailover({
       entries: this.chain.entries,
       persistLimit: queue ? (harness, untilMs) => queue.setRateLimit(harness, untilMs) : undefined,
@@ -128,6 +141,12 @@ export class WorkerFailover {
       persistLimitState: queue
         ? (harness, state) => queue.setUsageLimitState(harness, state)
         : undefined,
+      persistQuota: queue
+        ? (harness, snapshot) => queue.setQuotaSnapshot(harness, snapshot)
+        : undefined,
+      ...(options.quotaReservePercent === undefined
+        ? {}
+        : { quotaReservePercent: options.quotaReservePercent }),
       log: this.log,
       now: this.now,
     });
@@ -148,6 +167,7 @@ export class WorkerFailover {
           );
         }
         this.manager.restoreLimitStates(queue.getAllUsageLimitStates());
+        this.manager.restoreQuotas(queue.getAllQuotaSnapshots());
         for (const warning of this.manager.restore(limits, active)) {
           console.warn(`⚠️  ${warning}`);
         }
@@ -170,6 +190,91 @@ export class WorkerFailover {
     return this.manager.active;
   }
 
+  /**
+   * Pick up quota snapshots worker children wrote to the shared queue while
+   * this process was running, so the next route decision sees them.
+   */
+  refreshQuotas(): void {
+    if (!this.queue) return;
+    let snapshots: Record<string, PersistedQuotaSnapshot>;
+    try {
+      snapshots = this.queue.getAllQuotaSnapshots();
+    } catch {
+      // A busy or unreadable queue must not block routing; keep in-memory state.
+      return;
+    }
+    if (!this.manager.restoreQuotas(snapshots)) return;
+    const previous = this.manager.activeName;
+    this.manager.ensureAvailableActive();
+    if (this.manager.activeName !== previous && this.manager.quotaBlockedUntil(previous) !== null) {
+      const snapshot = this.manager.quotaSnapshot(previous);
+      const summary = snapshot
+        ? describeQuotaSnapshot(snapshot, this.manager.quotaReserve(), this.now())
+        : "";
+      const until = this.manager.quotaBlockedUntil(previous);
+      this.log(
+        `⏳ ${previous} is close to its usage limit${summary ? ` (${summary})` : ""}; ` +
+          `failing over to ${this.manager.activeName}` +
+          `${until !== null ? ` until ${new Date(until).toISOString()}` : ""}.`,
+      );
+    }
+    if (this.manager.noneAvailable() && !this.paused) {
+      this.paused = true;
+      const untilMs = this.manager.earliestResetMs() ?? this.now();
+      this.onPause?.({ untilMs, harness: previous, reason: "quota" });
+    } else if (this.paused && !this.manager.noneAvailable()) {
+      this.paused = false;
+      this.onResume?.();
+    }
+    this.armTimers();
+  }
+
+  /**
+   * Record a quota snapshot reported by a run on `harness`. The harness is
+   * left alone when it is already running; only selection of new runs moves
+   * away from a harness whose quota is inside the configured reserve.
+   *
+   * @returns Epoch ms until which the harness is held by the reserve, or null
+   */
+  recordQuota(
+    harness: string,
+    snapshot: QuotaSnapshotInput | AgentQuotaSnapshot,
+    observedAtMs: number = this.now(),
+  ): number | null {
+    const previousActive = this.manager.activeName;
+    const wasBlocked = this.manager.quotaBlockedUntil(harness) !== null;
+    const record = this.manager.recordQuota(harness, snapshot, observedAtMs);
+    const blockedUntil = this.manager.quotaBlockedUntil(harness);
+    const nowMs = this.now();
+    if (blockedUntil !== null && !wasBlocked) {
+      const summary = describeQuotaSnapshot(record, this.manager.quotaReserve(), nowMs);
+      this.log(
+        `⏳ ${harness} is close to its usage limit${summary ? ` (${summary})` : ""}; ` +
+          `routing new runs elsewhere until ${new Date(blockedUntil).toISOString()}.`,
+      );
+    }
+    this.manager.ensureAvailableActive();
+    if (this.manager.activeName !== previousActive && blockedUntil !== null) {
+      this.log(`🔁 ${harness} quota reserve reached — failing over to ${this.manager.activeName}.`);
+    }
+    if (this.manager.noneAvailable() && !this.paused) {
+      this.paused = true;
+      const untilMs = this.manager.earliestResetMs() ?? blockedUntil ?? nowMs;
+      this.onPause?.({ untilMs, harness, reason: "quota" });
+    }
+    this.armTimers();
+    return blockedUntil;
+  }
+
+  /**
+   * All harnesses in the chain are blocked by a limit window, quota reserve or
+   * start cooldown; new work pauses until the earliest returns.
+   */
+  allBlocked(): boolean {
+    this.refreshQuotas();
+    return this.manager.noneAvailable();
+  }
+
   /** Resolved harness + path for in-process spawns (webhook serve). */
   resolvedHarness(): ResolvedHarness {
     return { harness: this.active.harness, path: this.active.path };
@@ -180,10 +285,12 @@ export class WorkerFailover {
   }
 
   windows(): Record<string, number> {
+    this.refreshQuotas();
     return this.manager.windows();
   }
 
   allLimited(): boolean {
+    this.refreshQuotas();
     return this.manager.allLimited();
   }
 
@@ -196,6 +303,7 @@ export class WorkerFailover {
    * no child will use.
    */
   allExhausted(): boolean {
+    this.refreshQuotas();
     return this.manager.noneAvailable();
   }
 
@@ -205,6 +313,7 @@ export class WorkerFailover {
    * usage-limit windows and startup-failure cooldowns alike.
    */
   chainUsableAtMs(): number | undefined {
+    this.refreshQuotas();
     return this.manager.availableAtMs() ?? undefined;
   }
 
@@ -214,6 +323,7 @@ export class WorkerFailover {
    * every entry is cooling down after failing to start, `mixed` otherwise.
    */
   exhaustionCause(): HarnessExhaustionCause | null {
+    this.refreshQuotas();
     if (!this.manager.noneAvailable()) return null;
     if (this.manager.allLimited()) return "usage_limit";
     if (this.manager.allUnavailable()) return "start_failure";
@@ -243,6 +353,7 @@ export class WorkerFailover {
     hintPath: string,
     waitingFor?: string,
   ): Record<string, string | undefined> {
+    this.refreshQuotas();
     const own = runHarnessChain(base);
     const harness =
       waitingFor ?? (own ? (this.manager.selectFrom(own) ?? own[0]!) : this.manager.activeName);
@@ -311,8 +422,8 @@ export class WorkerFailover {
    * open window. Covers chain entries and harnesses only pinned runs use.
    */
   limitedUntil(harness: string): number | null {
-    const until = this.manager.windows()[harness];
-    return until !== undefined && until > this.now() ? until : null;
+    this.refreshQuotas();
+    return this.manager.blockedUntil(harness, this.now());
   }
 
   /**
@@ -321,10 +432,22 @@ export class WorkerFailover {
    * nothing about when the chain can run again.
    */
   earliestChainResetMs(now: number = this.now()): number | undefined {
+    this.refreshQuotas();
     const windows = this.manager.windows();
+    const manager = this.manager as {
+      quotaBlockedUntil?: (harness: string, nowMs: number) => number | null;
+    };
     const open = this.chain.entries
-      .map((entry) => windows[entry.name])
-      .filter((until): until is number => until !== undefined && until > now);
+      .map((entry) => {
+        const rate = windows[entry.name];
+        const rateUntil = rate !== undefined && rate > now ? rate : 0;
+        const quota =
+          typeof manager.quotaBlockedUntil === "function"
+            ? (manager.quotaBlockedUntil(entry.name, now) ?? 0)
+            : 0;
+        return Math.max(rateUntil, quota);
+      })
+      .filter((until) => until > now);
     return open.length > 0 ? Math.min(...open) : undefined;
   }
 
@@ -418,6 +541,7 @@ export class WorkerFailover {
     // usable before any usage window does (a mixed pause), so wake for it too.
     const candidates = [
       this.manager.earliestWindowEndMs(),
+      this.manager.earliestQuotaEndMs(),
       this.paused ? this.manager.earliestCooldownEndMs() : null,
     ].filter((ms): ms is number => ms !== null);
     if (candidates.length === 0) {
@@ -427,7 +551,7 @@ export class WorkerFailover {
     this.timer = setTimeout(
       () => {
         this.timer = null;
-        const nowMs = Date.now();
+        const nowMs = this.now();
         // Falling back may select a harness whose sandbox readiness changed
         // (binary updated/reconfigured); re-probe it on the next readiness
         // resolution instead of trusting the cached failure.
@@ -437,13 +561,20 @@ export class WorkerFailover {
             this.manager.windowElapsed(harness);
           }
         }
+        // Quota holds expire by clock without a row to clear: reselect the
+        // highest-priority harness that is usable again.
+        const previous = this.manager.activeName;
+        const selected = this.manager.ensureAvailableActive();
+        if (selected.name !== previous) {
+          this.log(`🔁 Quota window elapsed — resuming on ${selected.name} (from ${previous}).`);
+        }
         if (this.paused && !this.manager.noneAvailable()) {
           this.paused = false;
           this.onResume?.();
         }
         this.armTimers();
       },
-      Math.max(0, nextMs - Date.now()),
+      Math.max(0, nextMs - this.now()),
     );
   }
 
@@ -461,6 +592,7 @@ export class WorkerFailover {
    */
   clearLimit(harness: string): string {
     this.manager.setLimitState(harness, null);
+    this.manager.clearQuota(harness);
     this.manager.windowElapsed(harness);
     if (this.paused && !this.manager.allLimited()) {
       this.paused = false;
@@ -481,6 +613,7 @@ export class WorkerFailover {
    */
   setLimit(harness: string, untilMs: number): string {
     this.manager.setLimitState(harness, null);
+    this.manager.clearQuota(harness);
     this.manager.recordWindow(harness, untilMs);
     this.manager.ensureAvailableActive();
     if (this.manager.allLimited() && !this.paused) {

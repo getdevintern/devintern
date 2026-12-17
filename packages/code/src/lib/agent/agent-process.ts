@@ -17,6 +17,7 @@ import type {
 import { withAgentGitHubToken } from "../code-host/github/auth";
 import type { StderrAfter } from "./completed-before-limit";
 import { heldUsageLimit, holdLimitedHarness } from "./harness-limit-hold";
+import { trackHarnessQuota } from "../worker/quota-report";
 
 type UsageLimit = UsageLimitResult;
 
@@ -126,6 +127,7 @@ export async function runAgentProcess(
       settled = true;
       resolve(exit);
     };
+    const stopQuotaWatch = trackHarnessQuota(harness, run);
 
     let stdout = "";
     let stderr = "";
@@ -177,6 +179,7 @@ export async function runAgentProcess(
     child.on("error", (error: NodeJS.ErrnoException) => {
       clearTimeout(timeout);
       idleWatch.dispose();
+      stopQuotaWatch();
       settle({ kind: "spawn_error", error });
     });
 
@@ -184,12 +187,13 @@ export async function runAgentProcess(
       clearTimeout(timeout);
       idleWatch.dispose();
       sandboxCleanup().catch(() => {});
+      stopQuotaWatch();
+      const snapshot = run?.quota();
       if (timedOut) {
         settle({ kind: "timed_out", timeoutMinutes, stdout, stderr });
         return;
       }
       const events = run?.events();
-      const snapshot = run?.quota();
       const quota = snapshot ? { quota: snapshot } : {};
       const output = { stdout, stderr, ...(events ? { events } : {}) };
       // Typed events say how the run ended. Text can show a limit whatever the

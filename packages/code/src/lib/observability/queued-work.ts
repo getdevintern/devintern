@@ -22,6 +22,7 @@ import { resolve } from "path";
 import type { InjectedTask } from "../state/injected-tasks";
 import { readTrackerDependencyWaits } from "../state/tracker-dependencies";
 import { listOpenUsageLimitWaits } from "../state/usage-limit-waits";
+import { readConfiguredHarnessQuotaReservePercent } from "../worker/harness-quota-config";
 import type { OpenUsageLimitWait } from "../state/usage-limit-waits";
 import type { TrackerDependencyWait } from "../state/tracker-dependencies";
 import type { RunRecord } from "../state/run-recorder";
@@ -465,6 +466,8 @@ export interface QueuedWorkSources {
   dbPath: string;
   /** Durable queue database. */
   queueDbPath: string;
+  /** Workspace home, for reading the quota reserve setting when known. */
+  workspaceDir?: string;
   /** Pending ad-hoc rows in pickup order; may throw when the DB is missing. */
   listInjected: (limit: number) => InjectedTask[];
   /** Running ad-hoc rows whose cancellation is in flight; may throw. */
@@ -699,7 +702,13 @@ export function collectQueuedWork(sources: QueuedWorkSources): QueuedWorkRespons
   );
   const listed = withUsageLimitWaits(
     [...adHoc, ...cancelling, ...retries, ...webhooks, ...automations, ...prJobs, ...tracker],
-    listOpenUsageLimitWaits(sources.queueDbPath),
+    listOpenUsageLimitWaits(
+      sources.queueDbPath,
+      Date.now(),
+      sources.workspaceDir
+        ? readConfiguredHarnessQuotaReservePercent(sources.workspaceDir)
+        : undefined,
+    ),
   );
   const waitingTickets = listed.filter((item) => item.kind === "usage-limit").length;
   const items = attachDependencyLinks(
@@ -739,6 +748,7 @@ export function handleQueuedWork(data: DashboardData): ApiResponse {
   const body = collectQueuedWork({
     dbPath: data.dbPath,
     queueDbPath: data.queueDbPath,
+    workspaceDir: data.workspaceDir,
     listInjected: (limit) => data.getInjectedTaskReadStore().listPending(limit),
     listCancelling: (limit) => data.getInjectedTaskReadStore().listCancelling(limit),
     lookupRun: (id) => data.getRunDetail(id)?.run ?? null,

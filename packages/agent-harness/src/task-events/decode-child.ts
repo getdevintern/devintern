@@ -45,6 +45,13 @@ export interface DecodedRun {
   /** The typed events, or undefined while the CLI has emitted none. */
   events(): AgentTaskEvents | undefined;
   quota(): AgentQuotaSnapshot | undefined;
+  /**
+   * Follow quota updates while the CLI emits them. The listener is called for
+   * each new snapshot, and once immediately when one already exists.
+   *
+   * @returns Unsubscribe function.
+   */
+  onQuota(listener: (quota: AgentQuotaSnapshot) => void): () => void;
 }
 
 function textStream(): { stream: Readable; write(text: string): void } {
@@ -77,6 +84,7 @@ class StdoutRouter {
   constructor(
     private readonly decoder: TaskEventDecoder,
     private readonly write: (text: string) => void,
+    private readonly onEvent?: () => void,
   ) {}
 
   push(text: string): void {
@@ -101,8 +109,10 @@ class StdoutRouter {
     this.buffer = "";
     if (!line) return;
     const value = parseJson(line);
-    if (value !== undefined && this.decoder.event(value)) this.eventCount++;
-    else this.passThrough(line);
+    if (value !== undefined && this.decoder.event(value)) {
+      this.eventCount++;
+      this.onEvent?.();
+    } else this.passThrough(line);
   }
 
   private passThrough(text: string): void {
@@ -138,9 +148,19 @@ function observeSessionLog(
   child.prependOnceListener("close", () => {
     closed = true;
   });
+  const quotaListeners = new Set<(quota: AgentQuotaSnapshot) => void>();
   let result: SessionLogResult | undefined;
+  let quotaNotified = false;
+  const notifyQuota = (): void => {
+    if (quotaNotified || !result?.quota) return;
+    quotaNotified = true;
+    for (const listener of quotaListeners) listener(result.quota);
+  };
   const read = (): SessionLogResult | undefined => {
-    if (closed) result ??= observer.read();
+    if (closed) {
+      result ??= observer.read();
+      notifyQuota();
+    }
     return result;
   };
   return {
@@ -153,6 +173,14 @@ function observeSessionLog(
         : undefined;
     },
     quota: () => read()?.quota,
+    onQuota: (listener) => {
+      quotaListeners.add(listener);
+      const quota = read()?.quota;
+      if (quota) listener(quota);
+      return () => {
+        quotaListeners.delete(listener);
+      };
+    },
   };
 }
 
@@ -165,7 +193,17 @@ function decodeChildOutput(
   const out = textStream();
   const err = textStream();
   const decoder = support.createDecoder({ stdout: out.write, stderr: err.write }, context);
-  const router = new StdoutRouter(decoder, out.write);
+  const quotaListeners = new Set<(quota: AgentQuotaSnapshot) => void>();
+  let lastQuotaJson: string | undefined;
+  const notifyQuota = (): void => {
+    const quota = decoder.quota();
+    if (!quota) return;
+    const json = JSON.stringify(quota);
+    if (json === lastQuotaJson) return;
+    lastQuotaJson = json;
+    for (const listener of quotaListeners) listener(quota);
+  };
+  const router = new StdoutRouter(decoder, out.write, notifyQuota);
   let rawStderr = "";
 
   const rawOut = child.stdout;
@@ -180,6 +218,7 @@ function decodeChildOutput(
     router.push(stdoutDecoder.end());
     router.flush();
     decoder.end();
+    notifyQuota();
   };
   const writeStderr = (text: string): void => {
     rawStderr = tail(rawStderr, text);
@@ -202,5 +241,13 @@ function decodeChildOutput(
         ? { events: decoder.limitEvents(), rawStdout: router.raw, rawStderr }
         : undefined,
     quota: () => decoder.quota(),
+    onQuota: (listener) => {
+      quotaListeners.add(listener);
+      const quota = decoder.quota();
+      if (quota) listener(quota);
+      return () => {
+        quotaListeners.delete(listener);
+      };
+    },
   };
 }

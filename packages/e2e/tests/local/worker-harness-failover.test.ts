@@ -157,6 +157,49 @@ cliTest(
 );
 
 cliTest(
+  "worker routes new runs to the fallback when the primary reports a nearly-full quota",
+  async () => {
+    const worker = new WorkerFixture();
+    try {
+      await worker.prepare();
+      const stubs = configureFailover(worker, { primary: "quota" });
+      const first = await worker.addTask({
+        title: "First task near its quota",
+        body: "Change the greeting to Hello, world! and run bun test.",
+      });
+      const second = await worker.addTask({
+        title: "Second task after quota reserve",
+        body: "Change the greeting to Hello, world! and run bun test.",
+      });
+
+      worker.start();
+      await worker.waitForReady();
+      const [one, two] = await Promise.all([
+        worker.waitForSettled(first.id),
+        worker.waitForSettled(second.id),
+      ]);
+      expect(one.task.status, worker.tail()).toBe("done");
+      expect(two.task.status, worker.tail()).toBe("done");
+
+      // The first task ran on the primary, reported 92% of the 5h window, and
+      // the second was routed to the fallback without hitting a limit.
+      expect(invocationCount(stubs.primaryInvocations), worker.tail()).toBe(1);
+      expect(invocationCount(stubs.fallbackInvocations), worker.tail()).toBe(1);
+      expect(worker.activeHarness()).toBe("codex");
+      expect(worker.logs).toContain("is close to its usage limit");
+      expect(worker.logs).toContain("92% of 5h window");
+
+      const status = await worker.runCli(["worker", "status"]);
+      expect(status.exitCode).toBe(0);
+      expect(status.stdout).toContain("claude-code: 92% of 5h window, resets ");
+    } finally {
+      await worker.dispose();
+    }
+  },
+  180_000,
+);
+
+cliTest(
   "worker defers the task and stays alive when every harness is usage-limited",
   async () => {
     const worker = new WorkerFixture();

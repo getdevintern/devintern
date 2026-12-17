@@ -11,6 +11,9 @@
 import { parseHarnessList } from "@devintern/agent-harness";
 
 import { readDailyCapStatus } from "../worker/daily-cap";
+import { evaluateQuota, toHarnessQuotaStatus } from "../worker/harness-quota";
+import type { HarnessQuotaStatus } from "../worker/harness-quota";
+import { readConfiguredHarnessQuotaReservePercent } from "../worker/harness-quota-config";
 import { isUnconfirmedWindow } from "../worker/usage-limit-state";
 import { readDashboardFailoverState } from "./dashboard-db";
 import { readWorkerHarnessPause, resolveHarnessChainSource } from "./harness-pause";
@@ -28,6 +31,8 @@ export interface HarnessUsageStatus {
   recheckAt?: string;
   /** When the last limit was hit (ISO-8601), open or not. */
   lastLimitHitAt?: string;
+  /** Latest reported quota windows, when the harness reports quota and it is fresh. */
+  quota?: HarnessQuotaStatus;
 }
 
 export interface DailyCapUsage {
@@ -102,20 +107,33 @@ export function buildUsageStatus(
   const rateLimits = failover?.rateLimits ?? {};
   const lastLimits = failover?.lastLimits ?? {};
   const limitStates = failover?.limitStates ?? {};
+  const quotaSnapshots = failover?.quotas ?? {};
+  const reservePercent = readConfiguredHarnessQuotaReservePercent(workspaceDir);
   // Harnesses outside the chain with an open window still matter to
   // per-entry overrides (an automation pinned to another harness).
-  const names = [...new Set([...chain, ...Object.keys(rateLimits)])];
+  const names = [
+    ...new Set([...chain, ...Object.keys(rateLimits), ...Object.keys(quotaSnapshots)]),
+  ];
   const harnesses = names.map((name): HarnessUsageStatus => {
     const until = rateLimits[name];
-    const limited = until !== undefined && until > nowMs;
-    const shortWindow = limited && isUnconfirmedWindow(limitStates[name], until);
+    const rateLimited = until !== undefined && until > nowMs;
+    const quotaAssessment = evaluateQuota(quotaSnapshots[name], reservePercent, nowMs);
+    const quota = quotaAssessment ? toHarnessQuotaStatus(quotaAssessment) : undefined;
+    const quotaUntil =
+      quotaAssessment?.blocked && quotaAssessment.blockedUntilMs !== undefined
+        ? quotaAssessment.blockedUntilMs
+        : 0;
+    const blockedUntil = Math.max(rateLimited ? until! : 0, quotaUntil);
+    const limited = blockedUntil > nowMs;
+    const shortWindow = rateLimited && isUnconfirmedWindow(limitStates[name], until);
     const last = lastLimits[name];
     return {
       name,
       limited,
-      ...(limited ? { limitedUntil: iso(until) } : {}),
-      ...(shortWindow ? { unconfirmed: true, recheckAt: iso(until) } : {}),
+      ...(limited ? { limitedUntil: iso(blockedUntil) } : {}),
+      ...(shortWindow ? { unconfirmed: true, recheckAt: iso(blockedUntil) } : {}),
       ...(last ? { lastLimitHitAt: iso(last.hitAt) } : {}),
+      ...(quota ? { quota } : {}),
     };
   });
   // The same check `worker add` uses to warn that a new task cannot start yet.
