@@ -93,7 +93,7 @@ async function chooseGitHubCredential(
   for (;;) {
     run.log("\nHow should DevIntern connect to GitHub?");
     run.log("   1. Sign in with GitHub (recommended; pull requests will appear as your account,");
-    run.log("      with a “via DevIntern AI” badge)");
+    run.log("      marked “with DevIntern AI”)");
     run.log(
       token === "paste"
         ? "   2. Use a token (paste one)"
