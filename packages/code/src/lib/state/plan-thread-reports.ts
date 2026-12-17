@@ -90,6 +90,22 @@ export function recordEnqueuerThread(db: Database, planId: string, target: TaskT
   );
 }
 
+/** Stop reporting a plan: forget its thread, keep later enqueues from adding one, drop unsent messages. */
+export function optOutPlanThread(db: Database, planId: string, now: number): void {
+  db.run(
+    `UPDATE plans
+     SET thread_host = NULL, thread_id = NULL, thread_cli_path = NULL, thread_home = NULL,
+         thread_opt_out = 1
+     WHERE id = ?`,
+    [planId],
+  );
+  db.run(
+    `UPDATE plan_thread_reports SET status = 'dropped', next_attempt_at = NULL, updated_at = ?
+     WHERE plan_id = ? AND status = 'pending'`,
+    [now, planId],
+  );
+}
+
 /** The thread a plan reports back to, if it has one. */
 export function planThreadTarget(db: Database, planId: string): TaskThreadTarget | undefined {
   const row = db

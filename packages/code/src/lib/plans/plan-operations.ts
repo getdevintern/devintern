@@ -59,7 +59,8 @@ const ENQUEUE_DESCRIPTION = [
   "contract appended to its brief, dependencies mapped to task keys, and the plan becomes active.",
   "Retrying is safe: an already enqueued plan returns its task keys unchanged.",
   "The plan keeps the T3 Code thread its proposer recorded; only a plan without one records yours",
-  "(thread_id, or T3CODE_THREAD_ID).",
+  "(thread_id, or T3CODE_THREAD_ID). notify_thread: false stops reporting the plan, including",
+  "to the proposer's thread.",
   "Call it only after the person agreed to the plan. When direct delegation is off, the person",
   "enqueues it from the dashboard instead. Track progress with get_plan.",
 ].join(" ");
@@ -124,6 +125,7 @@ const enqueueOperation = definePlanOperation({
       planId,
       actor: OPERATOR_ACTOR,
       ...(thread.target ? { threadTarget: thread.target } : {}),
+      ...(thread.choice.optOut ? { threadOptOut: true } : {}),
       ...(runId !== undefined ? { parentRunId: runId } : {}),
     });
     if (!outcome.ok) {

@@ -31,7 +31,11 @@ import { PLAN_OPERATIONS } from "../src/lib/plans/plan-operations";
 import { PlanSupervisor } from "../src/lib/plans/plan-supervisor";
 import type { PlanTaskView } from "../src/lib/plans/plan-view";
 import { InjectedTaskStore } from "../src/lib/state/injected-tasks";
-import { planThreadTarget, PlanThreadReportStore } from "../src/lib/state/plan-thread-reports";
+import {
+  planThreadTarget,
+  PlanThreadReportStore,
+  queuePlanThreadReport,
+} from "../src/lib/state/plan-thread-reports";
 import { PlanStore } from "../src/lib/state/plans";
 import { RunStore } from "../src/lib/state/run-recorder";
 import { runWorkerPlanAction } from "../src/lib/worker/plans-command";
@@ -308,6 +312,30 @@ describe("the plan's thread", () => {
     expect(withDb((db) => planThreadTarget(db, planId))).toBeUndefined();
   });
 
+  test.each([{ notify_thread: false }, { no_notify_thread: true }])(
+    "enqueue_plan with %p opts out a plan proposed with a thread",
+    async (optOut) => {
+      const planId = await propose();
+      await operation("enqueue_plan", { planId, ...optOut }, threadEnv());
+      withDb((db) => {
+        expect(planThreadTarget(db, planId)).toBeUndefined();
+        queuePlanThreadReport(db, planId, { kind: "end" }, Date.now());
+      });
+      expect(reportRows(planId)).toEqual([]);
+    },
+  );
+
+  test("an opt-out on an enqueue_plan retry clears the thread and drops waiting messages", async () => {
+    const planId = await propose();
+    enqueueFromDashboard(planId);
+    withDb((db) => queuePlanThreadReport(db, planId, { kind: "end" }, Date.now()));
+    expect(reportRows(planId).map((row) => row.status)).toEqual(["pending"]);
+    const result = await operation("enqueue_plan", { planId, no_notify_thread: true }, threadEnv());
+    expect(result.alreadyEnqueued).toBe(true);
+    expect(withDb((db) => planThreadTarget(db, planId))).toBeUndefined();
+    expect(reportRows(planId).map((row) => row.status)).toEqual(["dropped"]);
+  });
+
   test("thread_id wins over the environment", async () => {
     const planId = await propose(threadEnv(), { thread_id: "thread-explicit" });
     expect(withDb((db) => planThreadTarget(db, planId))?.threadId).toBe("thread-explicit");
@@ -345,6 +373,9 @@ describe("the plan's thread", () => {
     const bare = await propose({});
     await run("enqueue", [bare, "--no-notify-thread"]);
     expect(withDb((db) => planThreadTarget(db, bare))).toBeUndefined();
+
+    await run("enqueue", [captured, "--no-notify-thread"]);
+    expect(withDb((db) => planThreadTarget(db, captured))).toBeUndefined();
   });
 
   test("an existing database without the thread columns migrates", () => {

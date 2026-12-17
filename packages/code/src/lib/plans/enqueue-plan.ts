@@ -15,7 +15,7 @@ import { resolveDependencyMode } from "../dependencies/gate";
 import { InjectedTaskStore } from "../state/injected-tasks";
 import { PlanStore } from "../state/plans";
 import type { Plan, PlanTask } from "../state/plans";
-import { recordEnqueuerThread } from "../state/plan-thread-reports";
+import { optOutPlanThread, recordEnqueuerThread } from "../state/plan-thread-reports";
 import type { TaskThreadTarget } from "../notifications/task-thread-target";
 import { enqueueInjectedTask, InjectedTaskDependencyError } from "../workspace/injected-enqueue";
 import { workspaceDbPath } from "../workspace/paths";
@@ -57,6 +57,8 @@ export interface EnqueuePlanOptions {
   parentRunId?: number;
   /** The caller's host thread, recorded only when the plan has none from its proposer. */
   threadTarget?: TaskThreadTarget;
+  /** The caller opted out: stop reporting the plan, including to the proposer's thread. */
+  threadOptOut?: boolean;
   /** Policy override (tests); read from the workspace config otherwise. */
   policy?: PlanPolicy;
 }
@@ -153,6 +155,15 @@ function enqueueTasks(
   return results;
 }
 
+function persistThreadOptOut(dbPath: string, planId: string): void {
+  const injected = new InjectedTaskStore(dbPath);
+  try {
+    injected.immediateTransactionOn((db) => optOutPlanThread(db, planId, Date.now()));
+  } finally {
+    injected.close();
+  }
+}
+
 /**
  * Enqueue a draft plan's tasks atomically and set it `active`.
  *
@@ -172,6 +183,7 @@ export function enqueuePlan(options: EnqueuePlanOptions): EnqueuePlanOutcome {
   if (!plan) return { ok: false, code: "not_found", error: `plan ${options.planId} not found` };
   if (plan.status !== "draft") {
     const existing = plan.status !== "cancelled" ? existingResult(plan, tasks) : undefined;
+    if (existing && options.threadOptOut) persistThreadOptOut(dbPath, plan.id);
     return (
       existing ?? {
         ok: false,
@@ -200,6 +212,7 @@ export function enqueuePlan(options: EnqueuePlanOptions): EnqueuePlanOutcome {
       const current = plans.get(plan.id);
       if (current?.status !== "draft") {
         const existing = current ? existingResult(current, plans.tasks(plan.id)) : undefined;
+        if (existing && options.threadOptOut) optOutPlanThread(db, plan.id, Date.now());
         return (
           existing ?? {
             ok: false as const,
@@ -211,7 +224,8 @@ export function enqueuePlan(options: EnqueuePlanOptions): EnqueuePlanOutcome {
       const enqueued = enqueueTasks({ injected, options, policy, createdFiles }, plan, tasks);
       for (const task of enqueued) plans.setTaskKey(plan.id, task.localId, task.taskKey);
       plans.transition(plan.id, ["draft"], "active");
-      if (options.threadTarget) recordEnqueuerThread(db, plan.id, options.threadTarget);
+      if (options.threadOptOut) optOutPlanThread(db, plan.id, Date.now());
+      else if (options.threadTarget) recordEnqueuerThread(db, plan.id, options.threadTarget);
       plans.appendEvent(plan.id, "enqueued", options.actor, {
         tasks: enqueued.map((task) => ({ localId: task.localId, taskKey: task.taskKey })),
       });
