@@ -18,7 +18,7 @@ export async function upsertArtifactNote(input: {
   api: GitLabApi;
   projectId: number;
   mergeRequestIid: number;
-  webUrl: string;
+  webUrl: string | null | undefined;
   body: string;
 }): Promise<ArtifactPublication> {
   try {

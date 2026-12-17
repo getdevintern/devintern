@@ -150,7 +150,7 @@ export type GitLabMergeRequest = z.infer<typeof mergeRequestSchema>;
 export const createdMergeRequestSchema = z.looseObject({
   // No numeric fallback: the iid is reported and used in label and note paths.
   iid: z.number().optional().catch(undefined),
-  web_url: text,
+  web_url: z.string().nullish().catch(undefined),
   source_branch: text,
   target_branch: text,
   source_project_id: z.number().catch(-1),

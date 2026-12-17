@@ -325,7 +325,7 @@ export class GitLabMRClient extends PRClient {
   ): PRResult {
     return {
       success: true,
-      url: mergeRequest.web_url,
+      url: mergeRequest.web_url ?? undefined,
       message: `Merge request ${existing ? "already exists" : "created successfully"}: ${mergeRequest.web_url}`,
       ...(mergeRequest.iid === undefined
         ? {}
@@ -336,7 +336,8 @@ export class GitLabMRClient extends PRClient {
               projectId: String(project.id),
               projectPath: project.path_with_namespace,
               number: mergeRequest.iid,
-              webUrl: mergeRequest.web_url,
+              // The identity requires a string; the IID still identifies the MR.
+              webUrl: mergeRequest.web_url ?? "",
             },
           }),
       warnings,

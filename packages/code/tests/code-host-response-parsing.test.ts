@@ -11,6 +11,8 @@ import {
 import { GitHubPRClient } from "../src/lib/code-host/github/pr-client";
 import { pullRequestReviewDecision } from "../src/lib/code-host/github/review-decision";
 import { GitHubReviewsClient } from "../src/lib/code-host/github/reviews";
+import { autoMergePr } from "../src/lib/review/auto-merge";
+import type { AutoMergeOptions } from "../src/lib/review/auto-merge";
 import { forkHeadRepoName } from "../src/lib/review/fork-head";
 import { GitLabApi, gitLabErrorMessage } from "../src/lib/code-host/gitlab/api";
 import { upsertArtifactNote } from "../src/lib/code-host/gitlab/artifact-note";
@@ -296,6 +298,48 @@ describe("GitHubReviewsClient", () => {
     expect(await client().getWorkflowRunsForSha("o", "r", "sha")).toMatchObject([
       { id: 3, conclusion: "failure" },
     ]);
+  });
+
+  test.each([
+    ["a null state", { state: null }],
+    ["a missing state", {}],
+    ["an unexpected state", { state: "draft" }],
+  ])("a PR with %s keeps the rest and is not auto-merged", async (_name, state) => {
+    respond(() =>
+      json({
+        number: 1,
+        ...state,
+        head: { ref: "f", sha: "abc", repo: { full_name: "o/r" } },
+        base: { ref: "main", sha: "d" },
+      }),
+    );
+    const getPullRequest = () => client().getPullRequest("o", "r", 1);
+    expect(await getPullRequest()).toMatchObject({
+      number: 1,
+      state: "unknown",
+      head: { ref: "f", sha: "abc" },
+      base: { ref: "main", sha: "d" },
+    });
+    const merge = mock();
+    const result = await autoMergePr("https://github.com/o/r/pull/1", {
+      policy: {},
+      github: { getPullRequest, merge },
+    } as unknown as AutoMergeOptions);
+    expect(result).toMatchObject({ outcome: "skipped", message: "PR is unknown" });
+    expect(merge).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    [{ state: "failure", total_count: 0, statuses: null }, "failure", 0],
+    [{ state: "failure", total_count: 3 }, "failure", 3],
+    [{ state: "pending", total_count: 1, statuses: "broken" }, "pending", 1],
+    [{ state: "success", total_count: 2, statuses: null }, "error", 2],
+    [{ state: "success", total_count: 2 }, "error", 2],
+    [{ state: "success", total_count: 0, statuses: [] }, "success", 0],
+  ])("combined status %p reads as %s", async (body, state, total) => {
+    respond(() => json(body));
+    const { data } = await client().getCombinedStatus("o", "r", "sha");
+    expect(data).toMatchObject({ state, total_count: total, statuses: [] });
   });
 
   test("merge result and file content", async () => {
@@ -584,6 +628,8 @@ describe("GitLab", () => {
     });
     expect(result.success).toBe(true);
     expect(result.changeRequest?.number).toBe(4);
+    expect(result.url).toBeUndefined();
+    expect(result.message).toBe("Merge request already exists: null");
     expect(applied).toEqual({ add_labels: "Bot" });
   });
 

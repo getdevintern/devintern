@@ -89,7 +89,9 @@ export const pullRequestInfoSchema: z.ZodType<PullRequestInfo> = z.looseObject({
   number: id,
   title: text,
   body: nullableText,
-  state: z.enum(["open", "closed"]),
+  // An unreadable state is neither: open-only gates such as auto-merge skip
+  // the PR, and checks for `closed` do not fire.
+  state: z.enum(["open", "closed", "unknown"]).catch("unknown"),
   merged: z.boolean().optional().catch(undefined),
   merged_at: z.string().nullish().catch(undefined),
   // An unreadable head or head repository must not pass for "same repository":
@@ -214,12 +216,19 @@ const commitStatusSchema = z.looseObject({
 /** NaN never satisfies `count >= total`, so a missing total reads as incomplete. */
 const totalCount = z.number().catch(Number.NaN);
 
-export const combinedStatusSchema: z.ZodType<CombinedStatus> = z.looseObject({
-  // Consumers treat every value other than `pending` and `success` alike.
-  state: z.enum(["error", "failure", "pending", "success"]).catch("error"),
-  total_count: totalCount,
-  statuses: listOf(commitStatusSchema),
-});
+export const combinedStatusSchema: z.ZodType<CombinedStatus> = z
+  .looseObject({
+    // Consumers treat every value other than `pending` and `success` alike.
+    state: z.enum(["error", "failure", "pending", "success"]).catch("error"),
+    total_count: totalCount,
+    statuses: listOf(commitStatusSchema).optional().catch(undefined),
+  })
+  .transform(({ statuses, ...status }) =>
+    statuses
+      ? { ...status, statuses }
+      : // Without the list, a `success` cannot be confirmed and must not read as green.
+        { ...status, state: status.state === "success" ? "error" : status.state, statuses: [] },
+  );
 
 export const combinedStatusPageSchema = z.looseObject({
   total_count: totalCount,
