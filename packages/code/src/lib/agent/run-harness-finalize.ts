@@ -30,9 +30,9 @@ import {
 } from "../state/run-outcome";
 import type { RunFailure } from "../state/run-outcome";
 import { Utils } from "../utils";
-import { isCommitAlreadyComplete, runAgentHarnessToFixGitHook } from "./git-hook-fixer";
+import { commitWithHookRetry } from "./commit-with-hook-retry";
 import { resolveAgentEffort, resolveAgentModel } from "./model";
-import { createPlanImplementationPrompt, detectPlanOnlyBehavior, logHookErrorToFile } from "./plan";
+import { createPlanImplementationPrompt, detectPlanOnlyBehavior } from "./plan";
 import {
   createGitHelpers,
   headAdvancedDuringRun,
@@ -65,6 +65,7 @@ import { resolveRunIdentity } from "../task/run-identity";
 import { describeMissingStackBase, ensureStackBase } from "./stack-base-guard";
 import { isConfidentialTask } from "../task/confidential";
 import { neutralizeTaskCommits } from "../task/confidential-commits";
+import { rewordWipCommits } from "../task/wip-commit-message";
 import { confidentialPushHold } from "./confidential-push-hold";
 import { reportPipelineHalt } from "./pipeline-halt-report";
 import type { RunStackDeps } from "../dependencies/stack-run";
@@ -99,57 +100,6 @@ export interface DeliveryState extends PipelineContext {
   agentRounds: AgentRounds;
   /** Plugin step running now: the default label of its `runAgentPrompt` transcripts. */
   activeStep?: string;
-}
-
-/** Commit once, allowing the agent to repair pre-commit hook failures. */
-async function commitWithHookRetry(ctx: FinalizeContext, taskKey: string, taskSummary: string) {
-  let attempt = 0;
-  while (attempt <= ctx.hookRetries) {
-    attempt++;
-    const result = await Utils.commitChanges(taskKey, taskSummary, {
-      verbose: runContext.options.verbose,
-      author: ctx.gitAuthor,
-      confidential: isConfidentialTask(ctx.task),
-    });
-    if (result.success) {
-      console.log(`✅ ${result.message}`);
-      return { success: true, result };
-    }
-    if (result.configError) {
-      // Host configuration, not a hook: an agent cannot fix it, so fail fast.
-      console.log(`\n❌ ${result.message}`);
-      return { success: false, result };
-    }
-    if (result.hookError && attempt <= ctx.hookRetries) {
-      console.log(`\n⚠️  Git hook failed (attempt ${attempt}/${ctx.hookRetries + 1})`);
-      const fixed = await runAgentHarnessToFixGitHook(
-        "commit",
-        ctx.harness,
-        ctx.executablePath,
-        ctx.maxTurns,
-      );
-      logHookErrorToFile(taskKey, "commit", attempt, result.hookError, fixed);
-      if (fixed) {
-        if (await isCommitAlreadyComplete()) {
-          console.log("✅ Commit already completed during hook fix");
-          return {
-            success: true,
-            result: { message: `Successfully committed changes for ${taskKey} (via hook fix)` },
-          };
-        }
-        console.log("\n🔄 Retrying commit after Agent fixed the issues...");
-        continue;
-      }
-      console.log("\n❌ Could not fix git hook errors automatically");
-      return { success: false, result };
-    }
-    if (attempt > ctx.hookRetries) {
-      console.log(`\n❌ Max retries (${ctx.hookRetries}) exceeded for git hook fixes`);
-    }
-    console.log(`⚠️  ${result.message}`);
-    return { success: false, result };
-  }
-  return { success: false, result: { message: "Max retries exceeded" } };
 }
 
 /** Retry a plan-only agent once and commit its implementation. */
@@ -333,12 +283,33 @@ function acceptReportedNoChangeOutcome(state: DeliveryState): boolean {
 }
 
 /**
- * Commit the implementation, including the existing plan-only retry. A
- * confidential task's commits, including any the agent made itself, are left
- * with neutral messages.
+ * Give WIP commits saved by a stopped run the implementation message, before
+ * verify and auto-review record the head. `HEAD` moving here is not the agent
+ * committing, so an untouched pre-run baseline moves with it.
+ */
+async function rewordSavedWork(ctx: FinalizeContext): Promise<void> {
+  const { taskKey, taskSummary } = ctx;
+  if (!(taskKey && taskSummary)) return;
+  const head = await readHeadCommit();
+  await rewordWipCommits({
+    taskKey,
+    taskSummary,
+    confidential: isConfidentialTask(ctx.task),
+    baseBranch: ctx.prTargetBranch,
+  });
+  if (head !== undefined && head === ctx.headBeforeRun) {
+    ctx.headBeforeRun = (await readHeadCommit()) ?? head;
+  }
+}
+
+/**
+ * Commit the implementation, including the existing plan-only retry. Saved WIP
+ * commits get the implementation message, and a confidential task's commits,
+ * including any the agent made itself, are left with neutral messages.
  */
 export async function commitImplementation(state: DeliveryState): Promise<boolean> {
   if (!(await commitImplementationChanges(state))) return false;
+  if (state.committed && !state.noChanges) await rewordSavedWork(state.context);
   const { taskKey, task, prTargetBranch } = state.context;
   if (!(taskKey && isConfidentialTask(task))) return true;
   return (await neutralizeTaskCommits({ taskKey, baseBranch: prTargetBranch })).success;

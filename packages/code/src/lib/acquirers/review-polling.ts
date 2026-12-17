@@ -198,6 +198,8 @@ export interface ReviewPollingAcquirerOptions {
    * and the supervisor applies the per-repo limit. A factory picks up reloads.
    */
   maxConcurrentBaseSyncs?: number | (() => number);
+  /** Whether the worker is not starting new jobs; no base sync starts meanwhile. */
+  admissionsBlocked?: () => boolean;
   /** Best-effort automatic-attempt run recorder. */
   runStore?: Pick<RunStore, "createRun" | "finishRun">;
   /**

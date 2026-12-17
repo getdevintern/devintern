@@ -162,3 +162,51 @@ cliTest(
   },
   120_000,
 );
+
+cliTest(
+  'with usage_limit_resume = "wait" the task waits for the limited harness and resumes on it',
+  async () => {
+    // Inserted directly after the fixture's [defaults] keys.
+    const worker = new WorkerFixture({ workspaceTomlExtra: 'usage_limit_resume = "wait"' });
+    try {
+      await worker.prepare();
+      const stubs = configureFailover(worker, { primary: "limit-once" });
+      const task = await worker.addTask({
+        title: "Wait for the primary harness",
+        body: "Change the greeting to Hello, world! and run bun test.",
+      });
+
+      worker.start();
+      await worker.waitForReady();
+      await worker.waitForOutput(/waits for claude-code's usage limit to reset/);
+
+      const row = worker.injectedTask(task.id);
+      expect(row?.status).toBe("pending");
+      expect(invocationCount(stubs.primaryInvocations)).toBe(1);
+      expect(invocationCount(stubs.fallbackInvocations)).toBe(0);
+
+      const waiting = `${task.task_key}  waiting for claude-code usage limit to reset at `;
+      for (const command of ["queue", "status"]) {
+        const output = await worker.runCli(["worker", command]);
+        expect(output.exitCode).toBe(0);
+        expect(output.stdout).toContain("Waiting for a usage limit to reset:");
+        expect(output.stdout).toContain(waiting);
+      }
+
+      // Ending the window releases the task, on the harness it started on.
+      const cleared = await worker.runCli(["worker", "harness", "clear-limit", "claude-code"]);
+      expect(cleared.exitCode).toBe(0);
+      const { task: settled, runs } = await worker.waitForSettled(task.id);
+      expect(settled.status, worker.tail()).toBe("done");
+      expect(runs.map((run) => run.status)).toEqual(["deferred", "succeeded"]);
+      expect(invocationCount(stubs.primaryInvocations)).toBe(2);
+      expect(invocationCount(stubs.fallbackInvocations)).toBe(0);
+
+      const after = await worker.runCli(["worker", "status"]);
+      expect(after.stdout).not.toContain("Waiting for a usage limit to reset");
+    } finally {
+      await worker.dispose();
+    }
+  },
+  180_000,
+);

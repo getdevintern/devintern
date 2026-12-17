@@ -875,32 +875,99 @@ cliTest(
   120_000,
 );
 
+/** A logged-in `gh` that prints `token`; returns the directory to put on PATH. */
+function fakeGitHubCli(fixture: WorkerInitFixture, token: string): string {
+  const ghDir = join(fixture.root, "fake-gh");
+  mkdirSync(ghDir, { recursive: true });
+  const gh = join(ghDir, "gh");
+  writeFileSync(
+    gh,
+    [
+      "#!/bin/sh",
+      'if [ "$1" = "auth" ] && [ "$2" = "token" ]; then',
+      `  echo '${token}'`,
+      "  exit 0",
+      "fi",
+      'if [ "$1" = "auth" ] && [ "$2" = "status" ]; then',
+      "  echo 'Logged in to github.com account octocat'",
+      "  exit 0",
+      "fi",
+      "exit 1",
+      "",
+    ].join("\n"),
+  );
+  chmodSync(gh, 0o755);
+  return ghDir;
+}
+
+for (const signInFlag of [[], ["--sign-in", "github"]]) {
+  cliTest(
+    `worker init --non-interactive: with a logged-in gh and nobody signed in yet, GitHub sign-in comes before the gh token${signInFlag.length > 0 ? " (--sign-in)" : ""}`,
+    async () => {
+      const relay = startCapabilitiesRelay(false, false, true);
+      const auth = new FakeSupabaseAuth(fakeAccessToken("e2e-user"));
+      const fixture = new WorkerInitFixture({ tasks: 0 });
+      try {
+        await fixture.seedRepository();
+        seedGitHubRemoteWorkspace(fixture);
+        const ghToken = "gho_e2e_must_not_be_saved";
+        const env = {
+          MARKDOWN_TASKS_DIR: fixture.tasksDir,
+          WORKER_RELAY_URL: relay.url,
+          // A new user: no license and no DevIntern session.
+          DEVINTERN_SKIP_LICENSE_CHECK: "",
+          PATH: `${fakeGitHubCli(fixture, ghToken)}${delimiter}${fixture.env.PATH}`,
+          BUN_OPTIONS: `--preload ${SUPABASE_PRELOAD}`,
+          E2E_SUPABASE_URL: auth.url,
+        };
+        const result = await fixture.run(
+          [
+            "worker",
+            "init",
+            "--non-interactive",
+            "--tracker",
+            "markdown",
+            "--task-query",
+            "status=todo",
+            "--yes",
+            "--json",
+            ...signInFlag,
+          ],
+          { env },
+        );
+        expect(result.exitCode, result.stdout + result.stderr).toBe(2);
+        expectNoStackTrace(result);
+        const report = parseReport(result.stdout);
+        expect(report.result).toBe("action_required");
+        expect(report.persisted).toBe(true);
+        expect(report.tokenSource).toBeUndefined();
+        expect(report.nextSteps.map((step) => step.id).slice(0, 2)).toEqual([
+          signInFlag.length > 0 ? "complete-sign-in" : "sign-in",
+          "github_authorize",
+        ]);
+        expect(report.warnings).toContainEqual(
+          "Found a GitHub CLI (`gh`) token and did not save it, because Sign in with GitHub comes " +
+            "first. To use a token instead, set GITHUB_TOKEN or re-run with --no-relay.",
+        );
+        expect(readFileSync(fixture.envPath, "utf8")).not.toContain("GITHUB_TOKEN=");
+        expect(result.stdout + result.stderr).not.toContain(ghToken);
+      } finally {
+        auth.stop();
+        await relay.cleanup();
+        fixture.release();
+      }
+    },
+    120_000,
+  );
+}
+
 cliTest(
   "worker init --non-interactive: without GitHub sign-in the GitHub CLI token is validated and saved",
   async () => {
+    const relay = startCapabilitiesRelay(false, false, false);
     const github = new FakeGitHubIssues([]);
     const fixture = new WorkerInitFixture({ tasks: 0 });
     try {
-      const ghDir = join(fixture.root, "fake-gh");
-      mkdirSync(ghDir, { recursive: true });
-      const gh = join(ghDir, "gh");
-      writeFileSync(
-        gh,
-        [
-          "#!/bin/sh",
-          'if [ "$1" = "auth" ] && [ "$2" = "token" ]; then',
-          `  echo '${github.token}'`,
-          "  exit 0",
-          "fi",
-          'if [ "$1" = "auth" ] && [ "$2" = "status" ]; then',
-          "  echo 'Logged in to github.com account octocat'",
-          "  exit 0",
-          "fi",
-          "exit 1",
-          "",
-        ].join("\n"),
-      );
-      chmodSync(gh, 0o755);
       await fixture.seedRepository();
       seedGitHubRemoteWorkspace(fixture, github.slug);
       const result = await fixture.run(
@@ -918,7 +985,8 @@ cliTest(
         {
           env: {
             MARKDOWN_TASKS_DIR: fixture.tasksDir,
-            PATH: `${ghDir}${delimiter}${fixture.env.PATH}`,
+            WORKER_RELAY_URL: relay.url,
+            PATH: `${fakeGitHubCli(fixture, github.token)}${delimiter}${fixture.env.PATH}`,
             BUN_OPTIONS: `--preload ${GITHUB_PRELOAD}`,
             E2E_GITHUB_API_URL: github.url,
           },
@@ -933,6 +1001,7 @@ cliTest(
       expect(readFileSync(fixture.envPath, "utf8")).toContain(`GITHUB_TOKEN=${github.token}`);
     } finally {
       github.stop();
+      await relay.cleanup();
       fixture.release();
     }
   },

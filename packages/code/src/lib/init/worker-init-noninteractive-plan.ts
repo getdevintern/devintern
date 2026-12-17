@@ -442,8 +442,6 @@ export interface PlanQueryDeps {
   probeTimeoutMs?: number;
   /** Whether the relay offers "Sign in with GitHub"; defaults to asking it. */
   githubOAuthSupport?: (relayUrl: string) => Promise<"yes" | "no" | "unknown">;
-  /** Whether someone is signed in to DevIntern, which that sign-in needs. */
-  signedIn?: () => Promise<boolean>;
 }
 
 /** `owner/repo` of a GitHub remote this setup knows about, if any. */
@@ -513,7 +511,8 @@ async function githubCliTokenForPlan(
     token = null;
   }
   if (!token) return {};
-  // `gh` is the last option: a saved GITHUB_TOKEN would override the sign-in.
+  // `gh` is the last option, also before the DevIntern sign-in: a saved
+  // GITHUB_TOKEN would override "Sign in with GitHub".
   if (await deps.signInAvailable()) return { signInPreferred: true };
 
   const slug = githubSlugForToken(draft, credentialEnv);
@@ -631,9 +630,8 @@ export async function planQuery(
         credentialEnv,
         {
           ...deps,
-          signInAvailable: async () =>
-            (await githubSignInAvailable(args, credentialEnv, deps.githubOAuthSupport)) &&
-            ((await deps.signedIn?.()) ?? false),
+          signInAvailable: () =>
+            githubSignInAvailable(args, credentialEnv, deps.githubOAuthSupport),
         },
         notes,
       );
