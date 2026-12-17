@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, mock, test, spyOn } from "bun:test";
-import { mkdtempSync, readFileSync, existsSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, existsSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import {
@@ -45,8 +45,17 @@ mock.module("@devintern/auth", () => ({
   },
 }));
 
+const tempDirs: string[] = [];
+
+afterEach(() => {
+  for (const dir of tempDirs.splice(0)) {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 function freshSupabaseConfig() {
   const dir = mkdtempSync(join(tmpdir(), "license-check-test-"));
+  tempDirs.push(dir);
   return {
     url: "https://x.supabase.co",
     publishableKey: "pk",
