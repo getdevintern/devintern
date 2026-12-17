@@ -147,8 +147,12 @@ export async function resolveSessionResume(input: {
 }): Promise<SessionResumeRequest | undefined> {
   const { pickup, harness } = input;
   if (pickup?.kind !== "resume" || !runContext.options?.git) return undefined;
-  const session = pickup.session.deferred?.interruptedSession;
-  if (!session || !harness.sessionResume || session.harness !== harness.name) return undefined;
+  const sessions = pickup.session.deferred?.interruptedSessions ?? [];
+  const index = sessions.findIndex((candidate) => candidate.harness === harness.name);
+  const session = sessions[index];
+  if (!session || !harness.sessionResume) return undefined;
+  // Newest first: the ones before it ran on this branch after it was interrupted.
+  const laterHarnesses = sessions.slice(0, index).map((later) => later.harness);
   if (session.cwd !== sessionDirectory(process.cwd())) return undefined;
   const branch = pickup.session.branch;
   if ((await Utils.getCurrentBranch(process.cwd())) !== branch) return undefined;
@@ -161,6 +165,11 @@ export async function resolveSessionResume(input: {
   const prompt = [
     "You were interrupted by a usage limit while working on this task. Continue where you left off and finish it.",
     "Changes that were uncommitted when you were interrupted may since have been committed on this branch as a `wip(...)` commit; they are your work. Check the files before repeating a step.",
+    ...(laterHarnesses.length > 0
+      ? [
+          `After you were interrupted, another agent (${laterHarnesses.join(", ")}) worked on this task and was interrupted too. It may have changed or committed files on this branch; review the current state before relying on what you remember.`,
+        ]
+      : []),
     "Current git state:",
     untrustedContentBlock(await describeGitState(branch), "git state"),
   ].join("\n\n");

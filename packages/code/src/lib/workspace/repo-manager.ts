@@ -494,6 +494,8 @@ export class RepoManager {
     const parent = this.repoWorktreesDir(repoName);
     const name = basename(requested);
     if (!name.startsWith(`${taskWorktreePrefix(taskKey)}-`) || !existsSync(parent)) return;
+    // A recorded path can outlive its workspace directory (moved or restored elsewhere).
+    if (!existsSync(dirname(requested))) return;
     if (realpathSync(dirname(requested)) !== realpathSync(parent)) return;
     const path = join(parent, name);
     if (!existsSync(path)) return path;

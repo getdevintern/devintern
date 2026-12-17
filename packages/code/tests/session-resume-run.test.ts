@@ -16,7 +16,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 
 import { UsageLimitError, getHarness } from "@devintern/agent-harness";
 import type { AgentHarness } from "@devintern/agent-harness";
@@ -254,7 +254,7 @@ describe("retry after a usage limit", () => {
       harness: "claude-code",
       cwd: repo,
     });
-    expect(deferredSessionDirectory(join(dir, "queue.db"), "PROJ-1")).toBe(repo);
+    expect(deferredSessionDirectory(join(dir, "queue.db"), "PROJ-1", "claude-code")).toBe(repo);
   });
 
   test("the same harness gets the session and a prompt with the git state", async () => {
@@ -277,7 +277,40 @@ describe("retry after a usage limit", () => {
     resetRunRecorder();
 
     expect(await resolve()).toBeDefined();
-    expect(deferredSessionDirectory(join(dir, "queue.db"), "PROJ-1")).toBe(repo);
+    expect(deferredSessionDirectory(join(dir, "queue.db"), "PROJ-1", "claude-code")).toBe(repo);
+  });
+
+  test("a failover that hits its own limit keeps each harness's session", async () => {
+    await runUntilLimit();
+    const claudeId = /--session-id (\S+)/.exec(calls()[0]!)![1];
+    beginRun(META);
+    recordRunBranch(BRANCH);
+    // Codex runs in another directory, so the directory lookup has to choose too.
+    const other = join(dir, "other");
+    execFileSync("git", ["clone", "-q", "-b", BRANCH, repo, other]);
+    const cwd = process.cwd as unknown as { mockReturnValue(value: string): void };
+    cwd.mockReturnValue(other);
+    const agent = stubAgent(
+      `echo 'session id: ${ID}' >&2\necho "You've hit your usage limit." >&2\nexit 1`,
+    );
+    const error = await implement(codex, agent, undefined).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(UsageLimitError);
+    endRun("deferred", "usage limit");
+    resetRunRecorder();
+
+    const db = join(dir, "queue.db");
+    expect(deferredSessionDirectory(db, "PROJ-1", "claude-code")).toBe(repo);
+    expect(deferredSessionDirectory(db, "PROJ-1", "codex")).toBe(other);
+    expect(deferredSessionDirectory(db, "PROJ-1", "opencode")).toBe(other);
+
+    const onCodex = await resolve({ harness: codex });
+    expect(onCodex?.id).toBe(ID);
+    expect(onCodex?.prompt).not.toContain("another agent");
+
+    cwd.mockReturnValue(repo);
+    const onClaude = await resolve();
+    expect(onClaude?.id).toBe(claudeId);
+    expect(onClaude?.prompt).toContain("another agent (codex)");
   });
 
   test("no resume on a different harness", async () => {
@@ -316,7 +349,9 @@ describe("retry after a usage limit", () => {
     resetRunRecorder();
 
     expect(await resolve()).toBeUndefined();
-    expect(deferredSessionDirectory(join(dir, "queue.db"), "PROJ-1")).toBeUndefined();
+    expect(
+      deferredSessionDirectory(join(dir, "queue.db"), "PROJ-1", "claude-code"),
+    ).toBeUndefined();
   });
 });
 
@@ -378,6 +413,16 @@ describe("RepoManager.createTaskWorktree with reusePath", () => {
       first,
     );
     expect(existsSync(first)).toBe(true);
+  });
+
+  test("uses a new path when the recorded parent directory is gone", async () => {
+    const first = await manager.createTaskWorktree(config, "PROJ-1");
+    const stale = join(dir, "gone", basename(first));
+
+    const created = await manager.createTaskWorktree(config, "PROJ-1", { reusePath: stale });
+    expect(created).not.toBe(stale);
+    expect(existsSync(created)).toBe(true);
+    expect(existsSync(join(dir, "gone"))).toBe(false);
   });
 
   test("ignores a path that is not one of the task's worktrees", async () => {

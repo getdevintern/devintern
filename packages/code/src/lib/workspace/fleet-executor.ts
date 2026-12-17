@@ -14,7 +14,7 @@ import type { WebhookQueue } from "../state/webhook-queue";
 import type { WorkerState } from "../state/worker-state";
 import type { RunOutcomeHint } from "../worker/run-outcome-protocol";
 import type { RoutingSkipStore } from "./state";
-import { getWorkerFailover } from "../worker/failover";
+import { getWorkerFailover, runHarnessForRecording } from "../worker/failover";
 import { createTaskSupervisor, JobNotStartedError } from "../worker/supervisor";
 import { hostMemorySupervisorOptions } from "../worker/host-memory";
 import type { TaskSupervisor } from "../worker/supervisor";
@@ -694,6 +694,20 @@ async function settleTaskWorktree(
 }
 
 /**
+ * Worktree path for a retry of a run a usage limit interrupted: its agent
+ * session can only be continued from the directory it ran in.
+ */
+function interruptedSessionWorktree(
+  workspaceDir: string,
+  taskKey: string,
+  pinnedHarness: string | undefined,
+  env: Record<string, string | undefined>,
+): string | undefined {
+  const harness = runHarnessForRecording(pinnedHarness, env);
+  return deferredSessionDirectory(workspaceDbPath(workspaceDir), taskKey, harness);
+}
+
+/**
  * {@link createFleetTaskExecutor} with an optional native-blocker gate
  * (`options.dependencyGate`): a held-back ticket resolves to `"waiting"`.
  * `onOutcome` receives the status a cleanly exited run recorded.
@@ -806,9 +820,7 @@ export function createGatedFleetTaskExecutor(
             await repoManager.ensureBareClone(repo, { runEnv: childEnv });
             await repoManager.fetch(repo.name, { runEnv: childEnv });
             worktree = await repoManager.createTaskWorktree(repo, taskKey, {
-              // A retry of a run a usage limit interrupted can only continue
-              // its agent session from the same directory.
-              reusePath: deferredSessionDirectory(workspaceDbPath(workspaceDir), taskKey),
+              reusePath: interruptedSessionWorktree(workspaceDir, taskKey, pinnedHarness, childEnv),
             });
           } catch (error) {
             // The task subprocess records the run, so a failure before it

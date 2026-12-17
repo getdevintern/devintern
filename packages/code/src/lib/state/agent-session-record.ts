@@ -60,24 +60,33 @@ export function interruptedAgentSession(
 
 /**
  * Directory of the agent session a retry of `taskKey` could continue: that of
- * the newest interrupted implementation in the task's trailing deferred runs.
- * Best-effort; undefined when there is none or the database cannot be read.
+ * `harness`'s newest interrupted implementation in the task's trailing deferred
+ * runs, else that of the newest one by any harness. Best-effort; undefined when
+ * there is none or the database cannot be read.
  *
  * @param dbPath - Queue database holding the run records
  * @param taskKey - Task about to be retried
+ * @param harness - Harness the retry is expected to run on
  */
-export function deferredSessionDirectory(dbPath: string, taskKey: string): string | undefined {
+export function deferredSessionDirectory(
+  dbPath: string,
+  taskKey: string,
+  harness: string,
+): string | undefined {
   let store: RunStore | undefined;
+  let newest: string | undefined;
   try {
     store = new RunStore(dbPath, { readonly: true });
     for (const run of store.listRuns({ taskKey })) {
-      if (run.status !== "deferred") return undefined;
+      if (run.status !== "deferred") break;
       const stages = store.listStages(run.id);
-      if (stages.some((stage) => stage.stage === "implementation")) {
-        return interruptedAgentSession(stages)?.cwd;
-      }
+      if (!stages.some((stage) => stage.stage === "implementation")) continue;
+      const session = interruptedAgentSession(stages);
+      if (!session) break;
+      if (session.harness === harness) return session.cwd;
+      newest ??= session.cwd;
     }
-    return undefined;
+    return newest;
   } catch {
     return undefined;
   } finally {
