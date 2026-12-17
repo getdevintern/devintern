@@ -15,7 +15,7 @@ import {
   progressLabel,
 } from "@/components/plans/plan-status";
 import { QuestionCards } from "@/components/plans/QuestionCards";
-import type { AnswerHandler } from "@/components/plans/QuestionCards";
+import type { AnswerHandler, DismissHandler } from "@/components/plans/QuestionCards";
 import { Button } from "@/components/ui/button";
 import { useAccessGate } from "@/lib/access";
 import { usePoll } from "@/lib/api";
@@ -23,6 +23,7 @@ import { isDemoMode } from "@/lib/demo";
 import { CodeAndLinks, Markdown, MarkdownText } from "@/lib/markdown";
 import {
   answerQuestion,
+  dismissQuestion,
   cancelPlan,
   dependencyOutline,
   instructSupervisor,
@@ -174,6 +175,7 @@ export function PlanDetail({
   onCancel,
   onTogglePause,
   onAnswer,
+  onDismiss,
   onInstruct,
   cancelNotice,
   cancelDisabled,
@@ -184,6 +186,7 @@ export function PlanDetail({
   /** Pause the supervisor, or resume it when the plan is paused. */
   onTogglePause?: () => void;
   onAnswer?: AnswerHandler;
+  onDismiss?: DismissHandler;
   /** Send an instruction to the supervisor. */
   onInstruct?: InstructHandler;
   cancelNotice?: string | null;
@@ -228,6 +231,7 @@ export function PlanDetail({
       <QuestionCards
         questions={plan.questions}
         onAnswer={onAnswer}
+        onDismiss={onDismiss}
         disabled={cancelDisabled}
         hint={cancelHint}
       />
@@ -335,6 +339,11 @@ function LivePlan({ planId }: { planId: string }) {
     refresh();
     return result.ok ? null : result.error;
   };
+  const dismiss: DismissHandler = async (questionId) => {
+    const result = await dismissQuestion(planId, questionId);
+    refresh();
+    return result.ok ? null : result.error;
+  };
   const instruct: InstructHandler = async (message) => {
     const result = await instructSupervisor(planId, message);
     refresh();
@@ -346,6 +355,7 @@ function LivePlan({ planId }: { planId: string }) {
       onCancel={() => void cancel()}
       onTogglePause={() => void togglePause()}
       onAnswer={answer}
+      onDismiss={dismiss}
       onInstruct={instruct}
       cancelNotice={notice}
       cancelDisabled={busy || !gate.allowed}

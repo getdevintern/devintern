@@ -46,6 +46,7 @@ const DELEGATE_TOOLS: ReadonlySet<string> = new Set([
   "wait_for_plan",
   "list_plan_questions",
   "answer_plan_question",
+  "dismiss_plan_question",
   "instruct_plan_supervisor",
 ]);
 
@@ -178,7 +179,7 @@ const DELEGATE_INSTRUCTIONS = [
   "stop and restart its supervisor, and instruct_plan_supervisor relays the person's changes to it.",
   "Stay attached with wait_for_plan (bounded waits): it returns on completion, on a new question, or",
   "on timeout; relay open questions to the person (list_plan_questions) and pass their answer to",
-  "answer_plan_question.",
+  "answer_plan_question, or close one they say no longer matters with dismiss_plan_question.",
   'Call get_overview for "how is the worker doing?" (queue, daemon health, and agent rate limits:',
   "when allPaused is true the agent subscription is rate-limited). This profile has no workspace",
   "config, run, log, or stats tools; restart the server with --profile full to inspect or configure the worker.",
@@ -210,7 +211,7 @@ const FULL_INSTRUCTIONS = [
   "brief (conformance review) and a final report closes the plan; get_plan returns both. Stay attached",
   "with wait_for_plan (bounded waits): it returns on completion, on a new question, or on timeout;",
   "relay open questions to the person (list_plan_questions) and pass their answer to",
-  "answer_plan_question. To change a running plan, relay the person's request with",
+  "answer_plan_question (or dismiss_plan_question when they say it no longer matters). To change a running plan, relay the person's request with",
   "instruct_plan_supervisor: the supervisor acts within its usual rules and asks when unsure.",
   "Call get_usage_status before long work: when allPaused is true the agent subscription is rate-limited.",
 ].join(" ");
