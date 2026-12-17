@@ -39,7 +39,7 @@ import {
   reactionSchema,
   reviewCommentSchema,
   reviewSchema,
-  reviewStateSchema,
+  reviewStatePageSchema,
   workflowRunsSchema,
 } from "./response-schemas";
 import { selectReviewsCredential } from "./reviews-auth";
@@ -745,11 +745,11 @@ export class GitHubReviewsClient {
     for (let page = 1; page <= 10; page++) {
       const path = `/repos/${owner}/${repo}/pulls/${prNumber}/reviews?per_page=100&page=${page}`;
       const batch = bodyParser(
-        pageOf(reviewStateSchema),
+        reviewStatePageSchema,
         path,
       )(await this.apiRequest("GET", path, owner, repo));
-      reviews.push(...batch.items);
-      if (batch.size < 100) break;
+      reviews.push(...batch);
+      if (batch.length < 100) break;
     }
     return reviews;
   }

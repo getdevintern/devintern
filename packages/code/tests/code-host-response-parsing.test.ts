@@ -238,11 +238,10 @@ describe("GitHubReviewsClient", () => {
     expect(files.map((file) => file.filename)).toEqual(["a.ts", "", ""]);
   });
 
-  test("merge-gate reviews accept a null author and skip a null element", async () => {
+  test("merge-gate reviews accept a null author", async () => {
     respond(() =>
       json([
         { state: "APPROVED", user: null },
-        null,
         { state: "CHANGES_REQUESTED", user: { login: "bob" } },
       ]),
     );
@@ -250,6 +249,38 @@ describe("GitHubReviewsClient", () => {
       { state: "APPROVED", user: null },
       { state: "CHANGES_REQUESTED", user: { login: "bob" } },
     ]);
+  });
+
+  test.each<[string, unknown]>([
+    ["a null element", null],
+    ["a mistyped login", { state: "CHANGES_REQUESTED", user: { login: 5 } }],
+    ["an empty login", { state: "CHANGES_REQUESTED", user: { login: "" } }],
+    ["a mistyped user", { state: "CHANGES_REQUESTED", user: "bob" }],
+    ["a missing user", { state: "CHANGES_REQUESTED" }],
+    ["a null state", { state: null, user: { login: "bob" } }],
+    ["a missing state", { user: { login: "bob" } }],
+  ])("auto-merge does not proceed past a review with %s", async (_name, review) => {
+    respond(() => json([review]));
+    const getReviewDecision = mock();
+    const merge = mock();
+    const run = autoMergePr("https://github.com/o/r/pull/1", {
+      policy: {},
+      github: {
+        getPullRequest: async () => ({
+          state: "open",
+          head: { ref: "f", sha: "abc", repo: { full_name: "o/r" } },
+          base: { ref: "main", sha: "d" },
+        }),
+        listReviews: () => client().listPullRequestReviews("o", "r", 1),
+        getReviewDecision,
+        merge,
+      },
+    } as unknown as AutoMergeOptions);
+    await expect(run).rejects.toThrow(
+      "unexpected response for /repos/o/r/pulls/1/reviews?per_page=100&page=1",
+    );
+    expect(getReviewDecision).not.toHaveBeenCalled();
+    expect(merge).not.toHaveBeenCalled();
   });
 
   test("reviews, issue comments and reactions keep the valid elements", async () => {

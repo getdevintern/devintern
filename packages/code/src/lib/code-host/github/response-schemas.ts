@@ -163,11 +163,17 @@ export const reviewSchema = z.looseObject({
   submitted_at: text,
 });
 
-/** A review as the merge gate reads it, where a review may have no author. */
-export const reviewStateSchema = z.looseObject({
-  state: text,
-  user: loginSchema.nullable().catch(null),
-});
+/**
+ * A page of reviews as the merge gate reads it. Strict: a dropped review, or one
+ * whose author or state cannot be read, could be a change request the gate would
+ * miss. Only an explicit `user: null` is a review without an author.
+ */
+export const reviewStatePageSchema = z.array(
+  z.looseObject({
+    state: z.string().min(1),
+    user: z.looseObject({ login: z.string().min(1) }).nullable(),
+  }),
+);
 
 export const issueCommentSchema = z.looseObject({
   id: z.number(),
