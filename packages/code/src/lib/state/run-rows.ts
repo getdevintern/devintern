@@ -68,6 +68,10 @@ export function runFromRow(row: Record<string, unknown>): RunRecord {
     failureCause: stringColumn(row.failure_cause),
     workStatus: isRunWorkStatus(row.work_status) ? row.work_status : undefined,
     workRef: stringColumn(row.work_ref),
+    ...(numberColumn(row.owner_pid) !== undefined ? { ownerPid: numberColumn(row.owner_pid) } : {}),
+    ...(numberColumn(row.owner_started_at) !== undefined
+      ? { ownerStartedAt: numberColumn(row.owner_started_at) }
+      : {}),
   };
 }
 

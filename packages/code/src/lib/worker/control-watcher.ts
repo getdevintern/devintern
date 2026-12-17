@@ -36,6 +36,8 @@ export interface WorkerControlWatcherOptions {
   now?: () => number;
   /** A shutdown drain began; stop consuming new requests. */
   isShuttingDown?: () => boolean;
+  /** Hook run on each poll tick, reusing this watcher's timer. */
+  onTick?: () => void;
   log?: (message: string) => void;
   warn?: (message: string) => void;
 }
@@ -85,6 +87,11 @@ export function startWorkerControlWatcher(
 
   const check = async (): Promise<void> => {
     if (stopped || options.isShuttingDown?.()) return;
+    try {
+      options.onTick?.();
+    } catch (error) {
+      warn(`⚠️  [control] tick hook failed: ${(error as Error).message}`);
+    }
     const started: Promise<void>[] = [];
     try {
       if (now() - lastPrune >= PRUNE_INTERVAL_MS) {

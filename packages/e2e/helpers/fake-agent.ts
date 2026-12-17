@@ -51,7 +51,7 @@ if (incompletePromptMarker && !/^[A-Za-z0-9]+$/.test(incompletePromptMarker)) {
 }
 const markerMode =
   incompletePromptMarker && agentInput.includes(incompletePromptMarker) ? "incomplete" : undefined;
-const mode =
+let mode =
   promptMode ??
   markerMode ??
   process.env.E2E_AGENT_MODE ??
@@ -163,6 +163,49 @@ if (gatePath) {
 }
 // Opt-in hang for one mode, so a test can interrupt the run during that turn.
 if (mode === process.env.E2E_AGENT_HANG_MODE) await Bun.sleep(60_000);
+// Kill the running DevIntern pipeline process (the task child) from inside the
+// agent, leaving an uncommitted edit and an in_progress run behind. The worker
+// must settle the run failed and keep the work resumable.
+if (mode === "kill-pipeline") {
+  const once = process.env.E2E_KILL_PIPELINE_ONCE_FILE;
+  if (!once || existsSync(once)) {
+    if (once) unlinkSync(once);
+    writeFileSync("src/dead-run-marker.ts", 'export const deadRunMarker = "preserved";\n');
+    const killPipeline = (): void => {
+      let pid = process.ppid;
+      for (let depth = 0; depth < 12 && pid > 1; depth += 1) {
+        let cmdline = "";
+        let ppid = 0;
+        try {
+          cmdline = readFileSync(`/proc/${pid}/cmdline`, "utf8").replaceAll("\0", " ");
+          const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+          const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+          ppid = Number(fields[1]);
+        } catch {
+          break;
+        }
+        if (cmdline.includes("dist/index.js") && !cmdline.includes(" worker")) {
+          try {
+            process.kill(pid, "SIGKILL");
+          } catch {
+            // Already gone.
+          }
+          return;
+        }
+        pid = ppid;
+      }
+      try {
+        process.kill(process.ppid, "SIGKILL");
+      } catch {
+        // Already gone.
+      }
+    };
+    killPipeline();
+    await Bun.sleep(100);
+    process.exit(0);
+  }
+  mode = "implement";
+}
 // Clarity assessment (a run that does not pass --skip-clarity-check): approve, change nothing.
 if (agentInput.includes('"isImplementable"')) {
   console.log(

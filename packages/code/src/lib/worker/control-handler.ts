@@ -22,6 +22,7 @@ import type {
 } from "./control-request";
 import { interruptedChildStillRunning } from "../workspace/injected-recovery";
 import { cancelInjectedTask, cancelRunningInjectedTask } from "../workspace/injected-cancel";
+import { settleDeadRunsForTask } from "./dead-run";
 import { stopProcessTree } from "./process-group";
 
 export interface WorkerControlHandlerDeps {
@@ -99,9 +100,17 @@ async function handleCancelTask(
     return done(report.outcome, report.message);
   }
   if (task.status === "cancelled") {
+    settleDeadRunsForTask(deps.dbPath, request.taskKey, {
+      workspaceDir: deps.workspaceDir,
+      ...(deps.now ? { now: now } : {}),
+    });
     return done("already_cancelled", `${request.taskKey} is already cancelled`);
   }
   if (task.status !== "running") {
+    settleDeadRunsForTask(deps.dbPath, request.taskKey, {
+      workspaceDir: deps.workspaceDir,
+      ...(deps.now ? { now: now } : {}),
+    });
     return done(
       "already_finished",
       `${request.taskKey} already finished (${task.status}); nothing to cancel`,

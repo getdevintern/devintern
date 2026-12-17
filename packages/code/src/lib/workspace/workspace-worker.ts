@@ -38,6 +38,7 @@ import { startWorkerRestartWatcher } from "../worker/restart-watcher";
 import type { WorkerRestartWatcher } from "../worker/restart-watcher";
 import { startWorkerControlWatcher } from "../worker/control-watcher";
 import type { WorkerControlWatcher } from "../worker/control-watcher";
+import { sweepDeadRuns } from "../worker/dead-run";
 import { getWorkerFailover } from "../worker/failover";
 import { cleanUpClosedPrs } from "./closed-pr-cleanup";
 import { loadWorkerWorkspaceConfig } from "./config";
@@ -560,6 +561,20 @@ export async function runWorkspaceWorker(options: RunWorkspaceWorkerOptions): Pr
       persistLimit: (harness, untilMs) => state.queue.setRateLimit(harness, untilMs),
     },
     isShuttingDown: () => supervisor.isDraining(),
+    onTick: (() => {
+      let lastSweep = 0;
+      const suspects = new Set<number>();
+      return () => {
+        const now = Date.now();
+        if (now - lastSweep < 10_000) return;
+        lastSweep = now;
+        try {
+          sweepDeadRuns({ dbPath: state.dbPath, workspaceDir, suspects });
+        } catch (error) {
+          console.warn(`⚠️  [fleet] dead-run sweep failed: ${(error as Error).message}`);
+        }
+      };
+    })(),
   });
   controlWatcher.start();
 }
