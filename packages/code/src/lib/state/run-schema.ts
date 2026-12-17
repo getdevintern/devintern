@@ -43,7 +43,9 @@ export function initRunsSchema(db: Database): void {
       failure_stage TEXT,
       failure_cause TEXT,
       work_status TEXT,
-      work_ref TEXT
+      work_ref TEXT,
+      owner_pid INTEGER,
+      owner_started_at INTEGER
     )
   `);
 
@@ -110,6 +112,7 @@ export function initRunsSchema(db: Database): void {
       db.run(`ALTER TABLE runs ADD COLUMN ${column} TEXT`);
     }
   }
+  ensureRunOwnerColumns(db, columns);
   // Not unique: one queue claim can produce several runs when the worker changes harnesses.
   db.run("CREATE INDEX IF NOT EXISTS idx_runs_queue_claim ON runs(queue_claim)");
   db.run("CREATE INDEX IF NOT EXISTS idx_runs_automation_id ON runs(automation_id)");
@@ -143,6 +146,15 @@ export function initRunsSchema(db: Database): void {
   repairSupersededRunFinishTimes(db);
   initRunOutputsSchema(db);
   initRunSuggestionsSchema(db);
+}
+
+/** Add the owning-process columns to databases created before them. */
+function ensureRunOwnerColumns(db: Database, columns: Array<{ name: string }>): void {
+  for (const column of ["owner_pid", "owner_started_at"]) {
+    if (!columns.some((c) => c.name === column)) {
+      db.run(`ALTER TABLE runs ADD COLUMN ${column} INTEGER`);
+    }
+  }
 }
 
 /**

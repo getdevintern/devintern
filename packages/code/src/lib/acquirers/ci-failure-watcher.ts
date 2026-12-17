@@ -52,7 +52,9 @@ import {
   forwardedOutputEnv,
 } from "../observability/child-output";
 import { runWithFailover } from "../worker/failover";
+import { settleJobChildClose } from "../worker/dead-run";
 import { jobMemoryLimitReason, jobMemorySpawn } from "../worker/job-cgroup";
+import { parseMaxAttemptsFromEnv } from "./ci-fix-attempts";
 import { PR_HEAD_MOVED_EXIT_CODE } from "../worker/usage-limit-protocol";
 import { describeGitHubAuthFailure, isGitHubAuthError } from "../code-host/github/github-errors";
 
@@ -271,6 +273,7 @@ export function runCiFixViaCli(
           }
           const detached = process.platform !== "win32";
           const output = childOutputMode();
+          const spawnedAt = Date.now();
           const job = jobMemorySpawn(
             process.execPath,
             [
@@ -309,10 +312,21 @@ export function runCiFixViaCli(
             killTimer.unref?.();
           };
           opts.signal?.addEventListener("abort", abort, { once: true });
-          child.on("close", (code) => {
+          child.on("close", (code, signal) => {
             const memory = job.onClose();
             if (memory.exceeded && !opts.signal?.aborted) {
               console.warn(`⚠️  ci-fix for ${prUrl}: ${jobMemoryLimitReason(memory.label)}`);
+            }
+            if (!opts.signal?.aborted) {
+              settleJobChildClose({
+                env,
+                selector: { repo, prNumber },
+                spawnedAt,
+                memory,
+                signal,
+                code,
+                ...(child.pid !== undefined ? { childPid: child.pid } : {}),
+              });
             }
             finish(code ?? 1);
           });
@@ -393,7 +407,7 @@ export class CiFailureWatcherAcquirer implements Acquirer {
   constructor(options: CiFailureWatcherAcquirerOptions) {
     this.options = {
       ...options,
-      maxAttempts: options.maxAttempts ?? parseMaxAttemptsFromEnv(),
+      maxAttempts: options.maxAttempts ?? parseMaxAttemptsFromEnv(DEFAULT_CI_FIX_MAX_ATTEMPTS),
     };
   }
 
@@ -983,10 +997,4 @@ export class CiFailureWatcherAcquirer implements Acquirer {
   private describe(repo: string, prNumber: number): string {
     return this.options.describeChange?.(repo, prNumber) ?? `${repo}#${prNumber}`;
   }
-}
-
-/** Read `CI_FIX_MAX_ATTEMPTS` (default {@link DEFAULT_CI_FIX_MAX_ATTEMPTS}). */
-function parseMaxAttemptsFromEnv(): number {
-  const parsed = parseInt(process.env.CI_FIX_MAX_ATTEMPTS || "", 10);
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : DEFAULT_CI_FIX_MAX_ATTEMPTS;
 }

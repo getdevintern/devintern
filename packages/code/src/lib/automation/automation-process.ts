@@ -20,6 +20,7 @@ import {
   pinnedChildEnvWithHint,
 } from "../worker/failover";
 import { harnessRoute } from "../worker/harness-route";
+import { settleJobChildClose } from "../worker/dead-run";
 import { jobMemoryLimitReason, jobMemorySpawn } from "../worker/job-cgroup";
 import type { WorkerFailover } from "../worker/failover";
 import {
@@ -32,6 +33,30 @@ import {
 } from "../worker/usage-limit-protocol";
 
 const TERMINATION_GRACE_MS = 5_000;
+
+/** Settle an automation child's open run unless this worker is stopping it. */
+function settleAutomationChildClose(input: {
+  env: Record<string, string | undefined>;
+  spawnedAt: number;
+  pid: number | undefined;
+  exceeded: boolean;
+  label: string | undefined;
+  signal: NodeJS.Signals | null;
+  code: number | null;
+  terminating: boolean;
+}): void {
+  if (input.terminating) return;
+  const automationId = input.env.DEVINTERN_AUTOMATION_ID;
+  settleJobChildClose({
+    env: input.env,
+    selector: automationId ? { automationId } : {},
+    spawnedAt: input.spawnedAt,
+    memory: { exceeded: input.exceeded, ...(input.label ? { label: input.label } : {}) },
+    signal: input.signal,
+    code: input.code,
+    ...(input.pid !== undefined ? { childPid: input.pid } : {}),
+  });
+}
 
 export interface SpawnedAutomationRun {
   completion: Promise<boolean>;
@@ -129,6 +154,7 @@ export function spawnAutomationProcess(
   const start = (env: Record<string, string | undefined>): void => {
     // A failover re-spawn must not inherit the previous attempt's status.
     rmSync(outcomePath, { force: true });
+    const spawnedAt = Date.now();
     const job = jobMemorySpawn(executable, args, { ...env, [RUN_OUTCOME_FILE_ENV]: outcomePath });
     const spawned = spawn(job.command, job.args, {
       cwd: options.cwd,
@@ -137,9 +163,19 @@ export function spawnAutomationProcess(
       detached,
     });
     child = spawned;
-    spawned.once("close", (code) => {
+    spawned.once("close", (code, signal) => {
       const { exceeded, label } = job.onClose();
       if (exceeded && !terminating) console.warn(`⚠️  ${jobMemoryLimitReason(label)}`);
+      settleAutomationChildClose({
+        env,
+        spawnedAt,
+        pid: spawned.pid,
+        exceeded,
+        label,
+        signal,
+        code,
+        terminating,
+      });
       if (terminating) {
         if (!processGroupAlive()) {
           if (terminationTimer) clearTimeout(terminationTimer);

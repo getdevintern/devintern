@@ -33,6 +33,7 @@ import type {
 
 export { RunStore } from "./run-store";
 export type {
+  DeadRunSelector,
   ReapOrphanedRunsOptions,
   RunFilter,
   RunMeta,
