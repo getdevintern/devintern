@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "fs";
 import type { StackBase } from "../dependencies/gate";
 import { join } from "path";
+import type { DeliveryCheckpoint } from "../task/delivery-checkpoint";
 import {
   buildHarnessInvocation,
   buildPromptArgs,
@@ -94,7 +95,7 @@ interface RunAgentHarnessOptions {
    * Skip the implementation session and resume delivery: a prior run completed
    * it (`summary` is its report) and was deferred during `step`.
    */
-  resumeDelivery?: { step: string; summary: string };
+  resumeDelivery?: { step: string; summary: string; checkpoint?: DeliveryCheckpoint };
 }
 
 /** Outcome reason of each way a session halts before delivery. */
@@ -307,6 +308,7 @@ async function resumedSession(
     context: {
       ...options,
       resumeFromStep: resume.step,
+      resumeCheckpoint: resume.checkpoint,
       headBeforeRun: await readHeadCommit(),
       startedBranch: options.enableGit
         ? ((await Utils.getCurrentBranch()) ?? undefined)

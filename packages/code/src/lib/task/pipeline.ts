@@ -250,6 +250,7 @@ async function runImplementation(input: ImplementationInput): Promise<void> {
     pickup: input.pickup,
     taskDir,
     targetBranch: effectiveTargetBranch,
+    comments: taskDetails.comments,
   });
 
   if (isMarkdownTaskTracker(tracker)) {

@@ -11,6 +11,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   realpathSync,
   rmSync,
   utimesSync,
@@ -38,10 +39,23 @@ import type { SessionPickupDecision } from "../src/lib/state/session-pickup";
 import { resolveDeliveryResume } from "../src/lib/task/deferred-resume";
 import { ensureFeatureBranch, taskSteps } from "../src/lib/task/pipeline";
 import { handleTaskFailure } from "../src/lib/task/task-failure";
+import { preserveDeferredWork } from "../src/lib/task/preserve-deferred-work";
 import { Utils } from "../src/lib/utils";
 import { markWorktreeKept, worktreeKeepReason } from "../src/lib/utils/worktree-keep";
 import { USAGE_LIMIT_EXIT_CODE, WORKER_CHILD_ENV } from "../src/lib/worker/usage-limit-protocol";
 import { WORKSPACE_REPO_ENV } from "../src/lib/workspace/env";
+import { RepoManager } from "../src/lib/workspace/repo-manager";
+import type { RepoConfig } from "../src/lib/workspace/config";
+import type { Comment } from "../src/types/task-tracker";
+import { DeliveryBriefing } from "../src/lib/agent/delivery-summary";
+import {
+  readDeliveryCheckpoint,
+  restoreDeliveryCheckpoint,
+  withDeliveryCheckpoint,
+} from "../src/lib/task/delivery-checkpoint";
+import { skipCompletedSteps } from "../src/lib/task/skip-completed-steps";
+import { runTaskSteps } from "../src/lib/task/step-runner";
+import type { TaskStep } from "../src/lib/task/step-runner";
 
 const BRANCH = "feature/proj-1";
 const META: RunMeta = { origin: "task", tracker: "jira", taskKey: "PROJ-1" };
@@ -412,8 +426,42 @@ describe("resuming delivery", () => {
     git("commit", "-q", "-m", "wip");
   }
 
-  const resolve = (decision: SessionPickupDecision) =>
-    resolveDeliveryResume({ pickup: decision, taskDir: dir, targetBranch: "main" });
+  const resolve = (decision: SessionPickupDecision, comments: Comment[] = []) =>
+    resolveDeliveryResume({ pickup: decision, taskDir: dir, targetBranch: "main", comments });
+
+  function comment(created: number, updated = created): Comment {
+    return {
+      id: "1",
+      author: "Reporter",
+      body: "also handle X",
+      created: new Date(created).toISOString(),
+      updated: new Date(updated).toISOString(),
+    };
+  }
+
+  test("implementation runs again when a comment arrived since the deferral", async () => {
+    commitWork();
+    expect(await resolve(pickup(), [comment(Date.now() + 60_000)])).toBeUndefined();
+    expect(await resolve(pickup(), [comment(0, Date.now() + 60_000)])).toBeUndefined();
+    expect(await resolve(pickup(), [comment(0)])).toBeDefined();
+  });
+
+  test("carries the results of the delivery steps the deferred run completed", async () => {
+    commitWork();
+    const decision = pickup();
+    const results = {
+      autoReviewOutcome: { unresolvedFindings: 1, openFindings: "- race in the poller" },
+      remainingWork: [["verify", [{ requirement: "enable the webhook" }]]],
+    };
+    const path = join(dir, "delivery-checkpoint.json");
+    writeFileSync(path, JSON.stringify(results));
+    const later = new Date(Date.now() + 5_000);
+    utimesSync(path, later, later);
+    expect((await resolve(decision))?.checkpoint as unknown).toEqual(results);
+
+    utimesSync(path, new Date(0), new Date(0));
+    expect((await resolve(decision))?.checkpoint).toBeUndefined();
+  });
 
   test("uses the summary file the deferred run left", async () => {
     commitWork();
@@ -452,5 +500,129 @@ describe("resuming delivery", () => {
     await step.run({ skipClarityCheck: false, pickup: pickup() } as unknown as Parameters<
       typeof step.run
     >[0]);
+  });
+});
+
+describe("automation base worktree", () => {
+  const config = () => ({ name: "app", remote: repo, defaultBranch: "main" }) as RepoConfig;
+
+  async function baseOnTaskBranch(): Promise<{ manager: RepoManager; base: string }> {
+    git("checkout", "-q", "main");
+    const manager = new RepoManager(dir);
+    await manager.ensureBareClone(config());
+    const base = await manager.ensureBaseWorktree(config());
+    execFileSync("git", ["checkout", "-q", "-b", "feature/auto"], { cwd: base });
+    return { manager, base };
+  }
+
+  for (const [name, autoCommit] of [
+    ["a rejecting hook", true],
+    ["--no-auto-commit", false],
+  ] as const) {
+    test(`the next sync keeps work a deferred run could not commit (${name})`, async () => {
+      const { manager, base } = await baseOnTaskBranch();
+      const inBase = (...args: string[]) =>
+        execFileSync("git", args, { cwd: base, encoding: "utf8" }).trim();
+      const hooks = join(dir, "hooks");
+      mkdirSync(hooks);
+      writeFileSync(join(hooks, "pre-commit"), "#!/bin/sh\nexit 1\n");
+      chmodSync(join(hooks, "pre-commit"), 0o755);
+      inBase("config", "--worktree", "core.hooksPath", hooks);
+      writeFileSync(join(base, "README.md"), "deferred agent work\n");
+      writeFileSync(join(base, "feature.ts"), "untracked work\n");
+
+      const preserved = await preserveDeferredWork({
+        taskKey: "auto",
+        branch: "feature/auto",
+        autoCommit,
+        disposable: true,
+        cwd: base,
+      });
+      expect(preserved.kind).toBe("kept");
+
+      expect(await manager.ensureBaseWorktree(config())).toBe(base);
+      expect(readFileSync(join(base, "README.md"), "utf8")).toBe("base\n");
+      expect(await worktreeKeepReason(base)).toBeUndefined();
+
+      // The retry resumes the branch in the fresh base and gets the work back.
+      const resumed = await Utils.continueFeatureBranch("feature/auto", {
+        cwd: base,
+        ownedWorktreeRoot: manager.repoWorktreesDir("app"),
+      });
+      expect(resumed.success).toBe(true);
+      expect(readFileSync(join(base, "README.md"), "utf8")).toBe("deferred agent work\n");
+      expect(readFileSync(join(base, "feature.ts"), "utf8")).toBe("untracked work\n");
+    });
+  }
+
+  test("a marked but clean checkout is synced in place", async () => {
+    const { manager, base } = await baseOnTaskBranch();
+    await markWorktreeKept(base, "push failed");
+
+    expect(await manager.ensureBaseWorktree(config())).toBe(base);
+    expect(await worktreeKeepReason(base)).toBeUndefined();
+    const entries = readdirSync(manager.repoWorktreesDir("app"));
+    expect(entries.filter((entry) => entry.startsWith("base-kept-"))).toEqual([]);
+  });
+});
+
+describe("delivery results across a deferral", () => {
+  type State = Parameters<typeof restoreDeliveryCheckpoint>[0];
+  const fresh = (): State => ({
+    autoReviewOutcome: null,
+    briefing: new DeliveryBriefing("implemented"),
+  });
+
+  test("findings and remaining work from completed steps reach the resumed publish", async () => {
+    const state = fresh();
+    const steps: TaskStep<State>[] = [
+      {
+        name: "verify",
+        run: async (current) => {
+          current.briefing.setRemainingWork("verify", [
+            { requirement: "enable the webhook" } as ReturnType<
+              DeliveryBriefing["remainingWork"]
+            >[number],
+          ]);
+        },
+      },
+      {
+        name: "auto-review",
+        run: async (current) => {
+          current.autoReviewOutcome = { unresolvedFindings: 1, openFindings: "- race" };
+        },
+      },
+      {
+        name: "publish",
+        run: async () => {
+          throw new UsageLimitError("in 2h");
+        },
+      },
+    ];
+    await runTaskSteps(withDeliveryCheckpoint(steps, dir, state), state).catch(() => {});
+
+    const resumed = fresh();
+    restoreDeliveryCheckpoint(resumed, readDeliveryCheckpoint(dir, 0));
+    expect(resumed.autoReviewOutcome).toEqual({ unresolvedFindings: 1, openFindings: "- race" });
+    expect(resumed.briefing.remainingWork().map((item) => item.requirement)).toEqual([
+      "enable the webhook",
+    ]);
+  });
+
+  test.each([
+    [true, ["commit", "publish"]],
+    [false, ["commit", "verify", "auto-review", "publish"]],
+  ])("with results restored: %p, runs %p", async (resultsRestored, expected) => {
+    const ran: string[] = [];
+    const steps: TaskStep<object>[] = ["commit", "verify", "auto-review", "publish"].map(
+      (name) => ({
+        name,
+        run: async () => {
+          ran.push(name);
+        },
+      }),
+    );
+    await runTaskSteps(skipCompletedSteps(steps, "publish", { resultsRestored }), {});
+    expect(ran).toEqual(expected);
   });
 });

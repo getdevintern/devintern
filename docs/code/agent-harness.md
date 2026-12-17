@@ -111,7 +111,7 @@ GROK_MODEL=grok-4.7
 A task run stopped by a usage limit is recorded as deferred, not failed. Its uncommitted changes are committed to the task branch as a `wip(<taskKey>)` commit and are not pushed. The retry, on the next agent or after the reset, continues on the same branch:
 
 - If the limit hit during implementation, the agent continues from the work already on the branch.
-- If implementation had finished (the limit hit in verification, a verification fix, or auto-review), the retry goes straight back to that step. A task whose description changed in the meantime is implemented again.
+- If implementation had finished (the limit hit in verification, a verification fix, or auto-review), the retry goes straight back to that step. A task whose description changed, or that got a new comment, in the meantime is implemented again.
 
 If the work cannot be committed (a Git hook rejects it, there are conflicts or secret-looking files, or you use `--no-auto-commit`), it stays uncommitted and the worker keeps the worktree. This applies to tracker tickets, delegated tasks, and `devintern TASK-123` runs.
 

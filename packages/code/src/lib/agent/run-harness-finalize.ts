@@ -49,6 +49,7 @@ import { currentAgentRound, nextAgentRound } from "./agent-rounds";
 import type { AgentRounds } from "./agent-rounds";
 import { runTaskSteps } from "../task/step-runner";
 import { skipCompletedSteps } from "../task/skip-completed-steps";
+import { restoreDeliveryCheckpoint, withDeliveryCheckpoint } from "../task/delivery-checkpoint";
 import type { TaskStep, TaskStepResult } from "../task/step-runner";
 import type { ReviewFeedback, ReviewPriority } from "../../types/auto-review";
 import type { PipelineContext } from "../task/pipeline-registry";
@@ -925,7 +926,11 @@ export function finalizeAgentRun(ctx: FinalizeContext): void {
     noChanges: false,
     briefing: new DeliveryBriefing(ctx.stdoutOutput, ctx.taskKey ? outputDir : undefined),
   };
-  runTaskSteps(skipCompletedSteps(deliverySteps(state), ctx.resumeFromStep), state)
+  restoreDeliveryCheckpoint(state, ctx.resumeCheckpoint);
+  const steps = skipCompletedSteps(deliverySteps(state), ctx.resumeFromStep, {
+    resultsRestored: ctx.resumeCheckpoint !== undefined,
+  });
+  runTaskSteps(withDeliveryCheckpoint(steps, ctx.taskKey ? outputDir : undefined, state), state)
     .then(async (result) => {
       if (
         result.kind === "halted" &&

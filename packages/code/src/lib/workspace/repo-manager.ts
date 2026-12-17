@@ -25,7 +25,8 @@ import { randomUUID } from "crypto";
 
 import { Utils } from "../utils";
 import { withRepoGitLock } from "../utils/repo-git-lock";
-import { worktreeKeepReason } from "../utils/worktree-keep";
+import { hasUncommittedWork } from "../utils/git-stage";
+import { clearWorktreeKept, worktreeKeepReason } from "../utils/worktree-keep";
 import type { RepoConfig } from "./config";
 import { reposDir, resolveWorkspaceDir, worktreesDir } from "./paths";
 import { buildRepoCredentialEnv } from "./env";
@@ -305,6 +306,11 @@ export class RepoManager {
    * automation can leave it on its own feature branch at an old commit;
    * without the reset the next automation would start from that stale head
    * instead of the default branch.
+   *
+   * A checkout marked as holding uncommitted work (a deferred or failed run
+   * that could not commit) is never reset: it is moved aside, still on its
+   * branch and still marked, and a fresh base checkout takes its place. The
+   * run that resumes the branch takes the work back from there.
    */
   async ensureBaseWorktree(repo: RepoConfig): Promise<string> {
     return this.withAdminLock(repo.name, async () => {
@@ -314,9 +320,44 @@ export class RepoManager {
         await this.addWorktreeUnlocked(repo.name, path, `origin/${branch}`);
         return path;
       }
+      if (await this.setAsideKeptWorktreeUnlocked(repo.name, path)) {
+        await this.addWorktreeUnlocked(repo.name, path, `origin/${branch}`);
+        return path;
+      }
       await this.syncBaseWorktreeUnlocked(path, branch);
       return path;
     });
+  }
+
+  /**
+   * Move a marked worktree with uncommitted work out of `path`. A marker on a
+   * clean worktree is dropped instead: its commits live on their branch.
+   *
+   * @returns whether the worktree was moved
+   * @throws When the worktree holds work and cannot be moved.
+   */
+  private async setAsideKeptWorktreeUnlocked(repoName: string, path: string): Promise<boolean> {
+    const reason = await worktreeKeepReason(path);
+    if (!reason) return false;
+    const work = hasUncommittedWork(path);
+    if (work.success && !work.dirty) {
+      await clearWorktreeKept(path, "");
+      return false;
+    }
+    const aside = join(
+      this.repoWorktreesDir(repoName),
+      `${BASE_WORKTREE_NAME}-kept-${Date.now()}-${randomUUID()}`,
+    );
+    const moved = await Utils.executeGitCommand(["worktree", "move", path, aside], {
+      cwd: this.bareClonePath(repoName),
+    });
+    if (!moved.success) {
+      throw new Error(
+        `Not syncing base worktree at ${path}: it holds unsaved work (${reason}) and could not be moved aside: ${moved.error}`,
+      );
+    }
+    console.warn(`⚠️  [fleet] base worktree holds unsaved work (${reason}); moved it to ${aside}`);
+    return true;
   }
 
   /**

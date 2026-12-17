@@ -11,7 +11,21 @@ import { getActiveRunContext, RunStore } from "../state/run-recorder";
 import type { DeferredProgress, SessionPickupDecision } from "../state/session-pickup";
 import { Utils } from "../utils";
 import { hasUncommittedWork } from "../utils/git-stage";
+import type { Comment } from "../../types/task-tracker";
 import { WORKSPACE_REPO_ENV } from "../workspace/env";
+import { readDeliveryCheckpoint } from "./delivery-checkpoint";
+import type { DeliveryCheckpoint } from "./delivery-checkpoint";
+
+/** Whether any comment was posted or edited after `since` (epoch ms). */
+function hasCommentsSince(comments: readonly Comment[], since: number): boolean {
+  return comments.some((comment) => {
+    const created = Date.parse(comment.created);
+    // Unparseable timestamps count as new, as in the retry gate.
+    if (Number.isNaN(created)) return true;
+    const updated = Date.parse(comment.updated);
+    return Math.max(created, Number.isNaN(updated) ? created : updated) > since;
+  });
+}
 
 /**
  * The deferred run's implementation summary: its summary file while it is
@@ -52,6 +66,7 @@ function currentTaskDescription(): string | undefined {
  * @param input.pickup - Session pickup decision, after branch preparation
  * @param input.taskDir - Per-task output directory holding the summary files
  * @param input.targetBranch - PR target the task branch is compared against
+ * @param input.comments - Human ticket comments as fetched for this run
  * @returns The step and report to resume delivery with, or undefined when the
  *   implementation session must run
  */
@@ -59,7 +74,8 @@ export async function resolveDeliveryResume(input: {
   pickup: SessionPickupDecision | undefined;
   taskDir: string;
   targetBranch: string;
-}): Promise<{ step: string; summary: string } | undefined> {
+  comments: readonly Comment[];
+}): Promise<{ step: string; summary: string; checkpoint?: DeliveryCheckpoint } | undefined> {
   const { pickup } = input;
   if (pickup?.kind !== "resume") return undefined;
   const implementation = pickup.session.deferred?.implementation;
@@ -73,6 +89,10 @@ export async function resolveDeliveryResume(input: {
     console.log("\nℹ️  The task changed since the run was deferred; running implementation again");
     return undefined;
   }
+  if (hasCommentsSince(input.comments, implementation.runStartedAt)) {
+    console.log("\nℹ️  New comments since the run was deferred; running implementation again");
+    return undefined;
+  }
   const summary = priorSummary(input.taskDir, implementation);
   if (!summary) return undefined;
   const hasWork =
@@ -81,5 +101,7 @@ export async function resolveDeliveryResume(input: {
       cwd: process.cwd(),
       basePreference: process.env[WORKSPACE_REPO_ENV] ? "remote-first" : "local-first",
     }));
-  return hasWork ? { step: implementation.step, summary } : undefined;
+  if (!hasWork) return undefined;
+  const checkpoint = readDeliveryCheckpoint(input.taskDir, implementation.runStartedAt);
+  return { step: implementation.step, summary, ...(checkpoint ? { checkpoint } : {}) };
 }

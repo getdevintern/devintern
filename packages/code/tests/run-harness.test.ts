@@ -680,13 +680,30 @@ describe("runAgentHarness git delivery", () => {
         createPr: true,
         verify: {},
         autoReview: true,
-        resumeDelivery: { step: "auto-review", summary },
+        resumeDelivery: {
+          step: "auto-review",
+          summary,
+          checkpoint: { autoReviewOutcome: null, remainingWork: [] },
+        },
       });
 
       expect(agentPrompts).toEqual([]);
       expect(verifyCalls).toBe(0);
       expect(autoReviewCalls).toBe(1);
       expect(deliveryEvents).toContain("push");
+    });
+
+    test("verification runs again when its earlier results were not saved", async () => {
+      await runAgentHarness({
+        ...baseInput(),
+        createPr: true,
+        verify: {},
+        autoReview: true,
+        resumeDelivery: { step: "auto-review", summary },
+      });
+
+      expect(verifyCalls).toBe(1);
+      expect(autoReviewCalls).toBe(1);
     });
 
     test("an unknown step re-runs every delivery step", async () => {
