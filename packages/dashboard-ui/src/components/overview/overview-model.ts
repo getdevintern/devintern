@@ -140,9 +140,22 @@ export function harnessSummary(harnesses: OverviewHarnesses): {
       tone: "warning",
     };
   }
-  const limited = harnesses.entries.filter((entry) => entry.state === "limited").length;
-  if (limited > 0) {
-    return { label: `${limited} of ${harnesses.entries.length} limited`, tone: "warning" };
+  const limitedEntries = harnesses.entries.filter((entry) => entry.state === "limited");
+  const confirmedLimited = limitedEntries.filter((entry) => !entry.unconfirmed);
+  if (confirmedLimited.length > 0) {
+    return {
+      label: `${limitedEntries.length} of ${harnesses.entries.length} limited`,
+      tone: "warning",
+    };
+  }
+  if (limitedEntries.length > 0) {
+    return {
+      label:
+        harnesses.entries.length === 1
+          ? "limit unconfirmed"
+          : `${limitedEntries.length} of ${harnesses.entries.length} limit unconfirmed`,
+      tone: "warning",
+    };
   }
   const unconfirmed = harnesses.entries.filter((entry) => entry.state === "unconfirmed").length;
   if (unconfirmed > 0) {
@@ -164,7 +177,12 @@ export function harnessSummary(harnesses: OverviewHarnesses): {
 export function harnessAlert(harnesses: OverviewHarnesses): HarnessAlert | null {
   if (harnesses.allExhausted) return { kind: "exhausted", resumesAt: harnesses.resumesAt };
   const limited = harnesses.entries.filter((entry) => entry.state === "limited");
-  if (limited.length > 0) return { kind: "limited", names: limited.map((entry) => entry.name) };
+  if (limited.some((entry) => !entry.unconfirmed)) {
+    return { kind: "limited", names: limited.map((entry) => entry.name) };
+  }
+  if (limited.length > 0) {
+    return { kind: "unconfirmed", names: limited.map((entry) => entry.name) };
+  }
   const unconfirmed = harnesses.entries.filter((entry) => entry.state === "unconfirmed");
   return unconfirmed.length > 0
     ? { kind: "unconfirmed", names: unconfirmed.map((entry) => entry.name) }

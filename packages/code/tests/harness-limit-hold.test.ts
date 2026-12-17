@@ -10,11 +10,8 @@ import {
   getWorkerFailover,
   resetWorkerFailover,
 } from "../src/lib/worker/failover";
-import {
-  RATE_LIMIT_FALLBACK_MS,
-  RATE_LIMIT_PERIOD_FLOOR_MS,
-  WORKER_CHILD_ENV,
-} from "../src/lib/worker/usage-limit-protocol";
+import { UNCONFIRMED_LIMIT_MS } from "../src/lib/worker/usage-limit-state";
+import { WORKER_CHILD_ENV } from "../src/lib/worker/usage-limit-protocol";
 
 const harness = { name: "claude-code" };
 
@@ -36,20 +33,20 @@ describe("holdLimitedHarness in a long-lived process", () => {
     else process.env[WORKER_CHILD_ENV] = ambientChild;
   });
 
-  for (const [name, period, cooldownMs] of [
-    ["no reset time", undefined, RATE_LIMIT_FALLBACK_MS],
-    ["only a quota period", "weekly", RATE_LIMIT_PERIOD_FLOOR_MS.weekly],
+  for (const [name, period] of [
+    ["no reset time", undefined],
+    ["only a quota period", "weekly"],
   ] as const) {
-    test(`a limit with ${name} is held for the fallback cooldown only`, () => {
+    test(`a first text limit with ${name} is held for the short unconfirmed window`, () => {
       delete process.env[WORKER_CHILD_ENV];
       resetWorkerFailover();
       const start = Date.now();
       at(start);
       holdLimitedHarness(harness, { limited: true, ...(period ? { period } : {}) });
 
-      at(start + cooldownMs - 1);
+      at(start + UNCONFIRMED_LIMIT_MS - 1);
       expect(heldUsageLimit(harness)).toBeDefined();
-      at(start + cooldownMs);
+      at(start + UNCONFIRMED_LIMIT_MS);
       expect(heldUsageLimit(harness)).toBeUndefined();
     });
   }

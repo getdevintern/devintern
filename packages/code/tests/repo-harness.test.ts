@@ -9,9 +9,9 @@ import {
   resetWorkerFailover,
   WorkerFailover,
   runHarnessForRecording,
-  runWithFailover,
   startWorkerFailover,
 } from "../src/lib/worker/failover";
+import { runWithFailover } from "../src/lib/worker/failover-run";
 import { HARNESS_CHAIN_ENV, resolveAgentModel } from "../src/lib/agent/model";
 import { automationRunEnv } from "../src/lib/automation/acquirer";
 import { spawnAutomationProcess } from "../src/lib/automation/automation-process";

@@ -26,7 +26,7 @@ class FakeChild extends EventEmitter {
   killed = false;
 }
 
-const LIMIT = "usage limit reached";
+const LIMIT = "Claude usage limit reached\nresets 5pm";
 
 let signals: string[] = [];
 let spawnFailure: Error | undefined;
@@ -44,10 +44,6 @@ mock.module("@devintern/agent-harness", () => ({
   resolveExecutablePathWithRetry: async (path: string) => path,
   buildHarnessInvocation: async () => ({ args: [], env: {} }),
   buildPromptArgs: () => [],
-  detectUsageLimit: (stdout: string, stderr: string) =>
-    (stdout + stderr).includes(LIMIT)
-      ? { limited: true, resetsAt: "5pm", matchedLine: LIMIT }
-      : { limited: false },
   detectMaxTurnsReached: (stdout: string) => stdout.includes("max turns"),
   findMaxTurnsReachedLine: () => undefined,
   reapTree: (_child: unknown, signal: string) => {
@@ -161,10 +157,10 @@ describe("clarity check", () => {
     expect(signals).toContain("SIGTERM");
   });
 
-  test("rejects with UsageLimitError and stops the agent", async () => {
+  test("rejects with UsageLimitError without killing the exited process", async () => {
     exits(0, "", LIMIT);
     await expect(clarity()).rejects.toBeInstanceOf(realHarness.UsageLimitError);
-    expect(signals).toEqual(["SIGTERM"]);
+    expect(signals).toEqual([]);
   });
 
   test("reports a missing CLI as an unavailable harness", async () => {
@@ -264,6 +260,7 @@ describe("webhook review", () => {
       output: LIMIT,
       usageLimited: true,
       usageResetHint: "5pm",
+      usageSource: "text",
     });
   });
 

@@ -1,5 +1,6 @@
 /** What the GitHub sign-in adds to the `--json` document of `connect github`. */
 
+import { OWNERSHIP_CONFLICT_CODE } from "../relay/connect";
 import type { ConnectOutcome } from "../relay/connect";
 import type { ConnectTargetJson } from "./worker-connect-json";
 
@@ -14,9 +15,10 @@ export function describeGitHubSignIn(
   outcomes: ConnectOutcome[],
   workspaceSuffix: string,
 ): ConnectTargetJson {
-  if (doc.target !== "github" || doc.result === "failure" || doc.code === "not_signed_in") {
-    return doc;
-  }
+  // A repository another worker serves fails the pairing and still gets the sign-in.
+  const owned = doc.code === OWNERSHIP_CONFLICT_CODE;
+  if (doc.target !== "github" || (doc.result === "failure" && !owned)) return doc;
+  if (doc.code === "not_signed_in") return doc;
   for (const outcome of outcomes) {
     if (outcome.kind === "github_authorize_pending") {
       const team = outcome.team ? ` --team ${outcome.team}` : "";
@@ -38,6 +40,7 @@ export function describeGitHubSignIn(
             command: `devintern worker connect github${team} --status --json${workspaceSuffix}`,
             url: outcome.authorizeUrl,
           },
+          ...(owned ? (doc.nextSteps ?? []) : []),
         ],
       };
     }
@@ -52,5 +55,10 @@ export function describeGitHubSignIn(
       return { ...doc, warnings: [outcome.notice] };
     }
   }
-  return doc;
+  const signInFailure = owned
+    ? outcomes.find(
+        (outcome) => outcome.kind === "failed" && outcome.code !== OWNERSHIP_CONFLICT_CODE,
+      )
+    : undefined;
+  return signInFailure?.kind === "failed" ? { ...doc, warnings: [signInFailure.error] } : doc;
 }

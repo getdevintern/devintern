@@ -6,9 +6,19 @@
 
 import { explicitGitHubToken } from "@devintern/task-trackers";
 
-import { resolveAccessToken } from "../relay/connect";
+import {
+  OWNERSHIP_CONFLICT_CODE,
+  RelayOwnershipConflictError,
+  resolveAccessToken,
+} from "../relay/connect";
 import type { ConnectOutcome, WorkspaceRelayConnectDeps } from "../relay/connect";
-import { connectGitHubSignIn, hasPendingGitHubSignIn } from "../relay/github-connect";
+import { failureOutcome } from "../relay/connect-worker";
+import { connectGitHubSignIn } from "../relay/github-connect";
+import {
+  clearPendingGitHubOwnershipConflict,
+  loadPendingGitHubAuthorization,
+} from "../relay/github-oauth";
+import type { GitHubOwnershipConflict } from "../relay/github-oauth";
 import { polledSources } from "../observability/polled-sources";
 import { loadPendingGitHubPairing } from "../relay/github-pairing";
 import type { WorkspaceConfig } from "../workspace/config";
@@ -75,11 +85,50 @@ function issuesWithoutRepositories(config: WorkspaceConfig, team?: string): bool
   return config.defaults.tracker === "github" || config.teams.some((t) => t.tracker === "github");
 }
 
+/** What the App pairing left for the sign-in step. */
+type PairingResult =
+  | { kind: "stop"; code: number }
+  | { kind: "paired" }
+  | { kind: "owned"; conflict: GitHubOwnershipConflict };
+
+/**
+ * Run the App pairing and decide whether the sign-in follows. Repositories
+ * another worker serves do not hold it up: the sign-in is this workspace's own
+ * credential and needs no events. Any other failure does.
+ */
+async function runPairing(
+  connectDeps: WorkspaceRelayConnectDeps,
+  pair: (connectDeps: WorkspaceRelayConnectDeps) => Promise<number>,
+): Promise<PairingResult> {
+  const outcomes: ConnectOutcome[] = [];
+  const code = await pair({
+    ...connectDeps,
+    onOutcome(outcome: ConnectOutcome) {
+      outcomes.push(outcome);
+      connectDeps.onOutcome?.(outcome);
+    },
+  });
+  const failures = outcomes.filter(
+    (outcome) => outcome.kind === "failed" || outcome.kind === "not_signed_in",
+  );
+  const owned = failures.filter(
+    (outcome) => outcome.kind === "failed" && outcome.code === OWNERSHIP_CONFLICT_CODE,
+  );
+  const [first] = owned;
+  if (first?.kind === "failed" && owned.length === failures.length) {
+    return { kind: "owned", conflict: { error: first.error, conflicts: first.conflicts ?? [] } };
+  }
+  const pending = outcomes.some((outcome) => outcome.kind === "pending");
+  const paired = outcomes.some((outcome) => outcome.kind === "connected");
+  return code !== 0 || pending || !paired ? { kind: "stop", code } : { kind: "paired" };
+}
+
 /**
  * Run `connect github`.
  *
  * @param pair - The App pairing of the workspace repositories
- * @returns Process exit code; 2 when a person still has to approve the sign-in
+ * @returns Process exit code; 2 when a person still has to approve the sign-in,
+ *          1 when the sign-in is done but another worker serves the repositories
  */
 export async function runGitHubConnectWithSignIn(options: {
   flags: GitHubConnectFlags;
@@ -96,24 +145,38 @@ export async function runGitHubConnectWithSignIn(options: {
     return 1;
   }
   const nothingToPair = issuesWithoutRepositories(config, team);
+  const pendingSignIn = loadPendingGitHubAuthorization(workspaceDir, team);
   // `--status` after the pairing finished is about the sign-in alone.
   const signInOnly =
     !(flags.status && loadPendingGitHubPairing(workspaceDir)) &&
-    (nothingToPair || (flags.status && hasPendingGitHubSignIn(workspaceDir, team)));
-  if (!signInOnly) {
-    let paired = false;
-    let pairingPending = false;
-    const code = await options.pair({
-      ...connectDeps,
-      onOutcome(outcome: ConnectOutcome) {
-        if (outcome.kind === "pending") pairingPending = true;
-        if (outcome.kind === "connected") paired = true;
-        connectDeps.onOutcome?.(outcome);
-      },
-    });
-    if (code !== 0 || pairingPending || !paired) return code;
+    (nothingToPair || (flags.status && pendingSignIn !== null));
+  let conflict: GitHubOwnershipConflict | undefined;
+  if (signInOnly) {
+    // The pairing is not tried again here, so repeat what refused it.
+    conflict = flags.status ? pendingSignIn?.ownershipConflict : undefined;
+    if (conflict) {
+      console.error(`❌ Relay connect failed: ${conflict.error}`);
+      connectDeps.onOutcome?.(
+        failureOutcome(
+          "github",
+          new RelayOwnershipConflictError(conflict.error, conflict.conflicts),
+        ),
+      );
+    }
+  } else {
+    const pairing = await runPairing(connectDeps, options.pair);
+    if (pairing.kind === "stop") return pairing.code;
+    if (pairing.kind === "owned") conflict = pairing.conflict;
+    else clearPendingGitHubOwnershipConflict(workspaceDir, team);
   }
-  return connectGitHubSignIn({
+  if (conflict) {
+    console.log(
+      "ℹ️  The GitHub sign-in is separate from these events: this worker can poll and open " +
+        "pull requests while the other worker serves them.",
+    );
+  }
+  let approvalPending = false;
+  const code = await connectGitHubSignIn({
     workingDir: workspaceDir,
     team,
     relayUrl: connectDeps.relayUrl,
@@ -126,7 +189,13 @@ export async function runGitHubConnectWithSignIn(options: {
     signInRequired: nothingToPair,
     noWait: flags.noWait,
     status: flags.status,
+    ownershipConflict: conflict,
     ...options.deps,
-    onOutcome: connectDeps.onOutcome,
+    onOutcome(outcome) {
+      if (outcome.kind === "github_authorize_pending") approvalPending = true;
+      connectDeps.onOutcome?.(outcome);
+    },
   });
+  // The repositories are still not paired, so only an open approval outranks the conflict.
+  return conflict && code === 0 && !approvalPending ? 1 : code;
 }

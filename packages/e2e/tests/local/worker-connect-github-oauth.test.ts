@@ -187,3 +187,139 @@ test.skipIf(!existsSync(cliPath))(
   },
   120_000,
 );
+
+test.skipIf(!existsSync(cliPath))(
+  "connect github --no-wait --json offers the sign-in when another worker owns the repository",
+  async () => {
+    const root = mkdtempSync(join(tmpdir(), "devintern-e2e-github-oauth-owned-"));
+    const sessionToken = fakeAccessToken("e2e-user");
+    let poll = "pending";
+    let relay: FakeRelay | undefined;
+    let auth: FakeSupabaseAuth | undefined;
+    let proxy: RecordingProxy | undefined;
+    const takeovers: unknown[] = [];
+    try {
+      relay = new FakeRelay({
+        token: `drt_e2e${crypto.randomUUID().replace(/-/g, "")}`,
+        accessToken: sessionToken,
+        capabilities: { githubUserTokens: true },
+        connectActions: (action, body) => {
+          if (body.takeover) takeovers.push(body.takeover);
+          switch (action) {
+            case "verify-github-repos":
+              return {
+                status: 409,
+                body: {
+                  error: "owned by another worker",
+                  code: "registration_owned_by_other_worker",
+                  conflicts: [
+                    {
+                      kind: "repo",
+                      key: "acme/app",
+                      ownerWorkerId: "wkr_first",
+                      ownerLabel: "first-host",
+                      lastSeenAt: Date.now(),
+                    },
+                  ],
+                },
+              };
+            case "github-oauth-start":
+              return { body: { authorizeUrl: AUTHORIZE_URL, expiresAt: Date.now() + 600_000 } };
+            case "github-oauth-poll":
+              return { body: { status: poll } };
+            case "github-oauth-token":
+              return {
+                body: {
+                  accessToken: "ghu_e2e_owned",
+                  expiresAt: Date.now() + 8 * 3_600_000,
+                  refreshToken: "ghr_e2e_owned",
+                  refreshTokenExpiresAt: Date.now() + 182 * 24 * 3_600_000,
+                  login: "octocat",
+                  userId: 583231,
+                },
+              };
+            default:
+              return undefined;
+          }
+        },
+      });
+      auth = new FakeSupabaseAuth(sessionToken);
+      proxy = await startRecordingProxy();
+      const env: Record<string, string> = {
+        ...isolatedEnvironment(root),
+        ...proxyEnvironment(proxy.url),
+        WORKER_RELAY_URL: relay.url,
+        E2E_SUPABASE_URL: auth.url,
+        BUN_OPTIONS: `--preload ${SUPABASE_PRELOAD}`,
+      };
+      const workspaceDir = env.DEVINTERN_WORKSPACE_DIR!;
+      mkdirSync(workspaceDir, { recursive: true });
+      writeFileSync(
+        join(workspaceDir, "workspace.toml"),
+        [
+          "[defaults]",
+          'tracker = "markdown"',
+          "",
+          "[[repos]]",
+          'name = "app"',
+          'remote = "git@github.com:acme/app.git"',
+          "",
+        ].join("\n"),
+      );
+      storeSession(join(workspaceDir, "state", "code", ".auth-session.json"), {
+        accessToken: sessionToken,
+        refreshToken: "e2e-session-refresh",
+      });
+      const connect = (flag: string) =>
+        command(
+          [process.execPath, cliPath, "worker", "connect", "github", flag, "--json"],
+          root,
+          env,
+        );
+      const conflict = {
+        code: "registration_owned_by_other_worker",
+        conflicts: [{ kind: "repo", key: "acme/app", ownerLabel: "first-host" }],
+      };
+      const stepIds = (result: CommandResult) => document(result).nextSteps?.map((step) => step.id);
+
+      const started = await connect("--no-wait");
+      expect(started.exitCode, started.stderr).toBe(2);
+      expect(document(started)).toMatchObject({
+        ...conflict,
+        target: "github",
+        result: "action_required",
+        authorization: { state: "pending", authorizeUrl: AUTHORIZE_URL },
+      });
+      expect(stepIds(started)).toEqual(["github_authorize", "takeover"]);
+      expect(document(started).nextSteps![0]).toMatchObject({ url: AUTHORIZE_URL });
+
+      const waiting = await connect("--status");
+      expect(waiting.exitCode, waiting.stderr).toBe(0);
+      expect(document(waiting)).toMatchObject({ ...conflict, result: "pending" });
+      expect(stepIds(waiting)).toEqual(["github_authorize", "takeover"]);
+
+      poll = "authorized";
+      const finished = await connect("--status");
+      expect(finished.exitCode, finished.stderr).toBe(1);
+      expect(document(finished)).toMatchObject({
+        ...conflict,
+        result: "failure",
+        credential: { kind: "oauth" },
+        login: "octocat",
+      });
+      expect(stepIds(finished)).toEqual(["takeover"]);
+      expect(
+        JSON.parse(readFileSync(join(workspaceDir, "credentials", "github.json"), "utf8")),
+      ).toMatchObject({ login: "octocat" });
+
+      expect(takeovers).toEqual([]);
+      expect(proxy.requests()).toEqual([]);
+    } finally {
+      await relay?.cleanup();
+      auth?.stop();
+      await proxy?.close();
+      rmSync(root, { recursive: true, force: true });
+    }
+  },
+  120_000,
+);
