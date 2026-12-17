@@ -50,6 +50,26 @@ function pendingResult(
   };
 }
 
+function connectedWithConflict(
+  doc: ConnectTargetJson,
+  details: { credential?: CredentialOutcome; warnings?: string[] } = {},
+): ConnectTargetJson {
+  const warning = doc.error ?? conflictsWarning(doc);
+  const { error: _error, ...rest } = doc;
+  const extra = (details.warnings ?? []).filter((entry) => entry !== warning);
+  return {
+    ...rest,
+    result: "connected",
+    ...(details.credential
+      ? {
+          credential: { kind: details.credential.credential },
+          ...(details.credential.login ? { login: details.credential.login } : {}),
+        }
+      : {}),
+    warnings: [warning, ...extra],
+  };
+}
+
 function credentialResult(
   doc: ConnectTargetJson,
   outcome: CredentialOutcome,
@@ -62,15 +82,7 @@ function credentialResult(
       ...(outcome.login ? { login: outcome.login } : {}),
     };
   }
-  const warning = doc.error ?? conflictsWarning(doc);
-  const { error: _error, ...rest } = doc;
-  return {
-    ...rest,
-    result: "connected",
-    credential: { kind: outcome.credential },
-    ...(outcome.login ? { login: outcome.login } : {}),
-    warnings: [warning],
-  };
+  return connectedWithConflict(doc, { credential: outcome });
 }
 
 function unavailableResult(
@@ -79,15 +91,20 @@ function unavailableResult(
   owned: boolean,
   workspaceSuffix: string,
 ): ConnectTargetJson {
-  if (!outcome.actionRequired) return { ...doc, warnings: [outcome.notice] };
+  if (!outcome.actionRequired) {
+    return owned && outcome.usableCredential
+      ? connectedWithConflict(doc, { warnings: [outcome.notice] })
+      : { ...doc, warnings: [outcome.notice] };
+  }
   const team = outcome.team ? ` --team ${outcome.team}` : "";
   const flag = outcome.pending ? "--status" : "--no-wait";
   const command = `devintern worker connect github${team} ${flag} --json${workspaceSuffix}`;
   const action = outcome.pending ? "finish the pending" : "start the";
+  const { error: _error, ...rest } = doc;
   return {
-    ...doc,
+    ...rest,
     result: "action_required",
-    ...(doc.code ? {} : { code: "github_oauth_unknown" }),
+    code: "github_oauth_unknown",
     warnings: [outcome.notice],
     nextSteps: [
       {

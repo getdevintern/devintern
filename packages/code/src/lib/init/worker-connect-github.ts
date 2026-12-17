@@ -199,7 +199,8 @@ export async function runGitHubConnectWithSignIn(options: {
     );
   }
   let approvalPending = false;
-  let credentialConfigured = false;
+  const appConfigured = githubAppConfigured(config, workspaceDir, team);
+  let credentialConfigured = appConfigured;
   const tokenConfigured = githubTokenConfigured(config, workspaceDir, team);
   const code = await connectGitHubSignIn({
     workingDir: workspaceDir,
@@ -210,7 +211,7 @@ export async function runGitHubConnectWithSignIn(options: {
     workspaceFlag: connectDeps.workspaceFlag,
     pat: flags.pat,
     explicitToken: tokenConfigured,
-    customApp: githubAppConfigured(config, workspaceDir, team),
+    customApp: appConfigured,
     reauthorize: flags.reauthorize,
     signInRequired: nothingToPair,
     noWait: flags.noWait,
@@ -220,8 +221,9 @@ export async function runGitHubConnectWithSignIn(options: {
     onOutcome(outcome) {
       if (outcome.kind === "github_authorize_pending") approvalPending = true;
       if (
-        outcome.kind === "github_credential" &&
-        (outcome.credential === "oauth" || tokenConfigured)
+        (outcome.kind === "github_credential" &&
+          (outcome.credential === "oauth" || tokenConfigured)) ||
+        (outcome.kind === "github_sign_in_unavailable" && outcome.usableCredential)
       ) {
         credentialConfigured = true;
       }

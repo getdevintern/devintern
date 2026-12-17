@@ -109,6 +109,8 @@ export type ConnectOutcome =
       actionRequired?: boolean;
       /** A recorded sign-in can be finished with `--status`. */
       pending?: boolean;
+      /** The workspace still has a usable credential (custom App or stored sign-in). */
+      usableCredential?: boolean;
       team?: string;
     }
   | { kind: "disconnected"; target: "jira" }

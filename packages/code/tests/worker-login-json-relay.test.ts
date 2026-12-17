@@ -203,7 +203,7 @@ describe("worker login --complete --json with relay pairing", () => {
     }
   });
 
-  test("an ownership conflict is reported with its next step", async () => {
+  test("an ownership conflict without a credential reports github_oauth_unknown with its steps", async () => {
     const { code, stderr, document } = await login([
       {
         kind: "repo",
@@ -223,7 +223,7 @@ describe("worker login --complete --json with relay pairing", () => {
           {
             target: "github",
             result: "action_required",
-            code: "registration_owned_by_other_worker",
+            code: "github_oauth_unknown",
             conflicts: [{ kind: "repo", key: "acme/app", ownerLabel: "other-box" }],
           },
         ],

@@ -81,13 +81,13 @@ export function githubConnectCommand(
 function reportPat(options: GitHubSignInOptions): number {
   if (options.pat && !options.explicitToken) {
     console.log("GitHub sign-in skipped (--pat). Set GITHUB_TOKEN in the workspace .env.");
-  } else {
-    console.log("GitHub: using the personal access token in GITHUB_TOKEN.");
-    console.log(
-      "   To sign in with GitHub instead, remove GITHUB_TOKEN from your environment, the workspace " +
-        `.env and any repo or team env files, then run \`${githubConnectCommand(options)}\`.`,
-    );
+    return 0;
   }
+  console.log("GitHub: using the personal access token in GITHUB_TOKEN.");
+  console.log(
+    "   To sign in with GitHub instead, remove GITHUB_TOKEN from your environment, the workspace " +
+      `.env and any repo or team env files, then run \`${githubConnectCommand(options)}\`.`,
+  );
   options.onOutcome?.({ kind: "github_credential", target: "github", credential: "pat" });
   return 0;
 }
@@ -204,7 +204,12 @@ function unavailable(
     return 1;
   }
   console.log(`ℹ️  ${notice}`);
-  options.onOutcome?.({ kind: "github_sign_in_unavailable", target: "github", notice });
+  options.onOutcome?.({
+    kind: "github_sign_in_unavailable",
+    target: "github",
+    notice,
+    ...(credentialConfigured ? { usableCredential: true } : {}),
+  });
   return 0;
 }
 
