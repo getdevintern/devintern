@@ -62,6 +62,7 @@ import { clearWorkerStartIntent, saveWorkerStartIntent } from "../worker/start-i
 import { trackFunnelStep } from "../observability/analytics";
 import { serviceInstallCommand } from "../observability/readiness-json";
 import { renderStartCheck } from "../worker/service-report";
+import { gitHubRepoRunEnvs } from "../workspace/github-run-envs";
 import { workspaceCodeStateDir, workspaceConfigPath, workspaceEnvPath } from "../workspace/paths";
 import { workspaceGitLabRelayProjects } from "./worker-connect";
 import { errorMessage } from "./worker-init-fs";
@@ -501,8 +502,24 @@ export async function currentUser(
   }
 }
 
-/** Whether the workspace resolves any GitHub PR credential (token, sign-in, or App). */
+/**
+ * Whether the workspace resolves any GitHub PR credential (token, sign-in, or
+ * App), in the workspace environment or in that of a registered repository's
+ * runs (repo and team env layers included).
+ */
 export function workspaceHasGitHubAccess(workspaceDir: string): boolean {
+  let config: WorkspaceConfig | undefined;
+  try {
+    config = loadWorkspaceConfig(workspaceConfigPath(workspaceDir));
+  } catch {
+    // Missing or invalid workspace.toml: only the workspace environment is known.
+  }
+  if (
+    config &&
+    gitHubRepoRunEnvs(config, workspaceDir, process.env).some((env) => hasGitHubPrCredential(env))
+  ) {
+    return true;
+  }
   return hasGitHubPrCredential({
     ...process.env,
     ...parseEnvFile(workspaceEnvPath(workspaceDir)),

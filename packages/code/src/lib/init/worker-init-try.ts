@@ -45,19 +45,19 @@ export function tryCompareUrl(slug: string, base: string, branch: string): strin
   return `https://github.com/${slug}/compare/${base}...${branch}?expand=1`;
 }
 
-/** The existing guidance after a try run that could not open its PR. */
-function logTryRunGuidance(
+/** After a try run that pushed its branch but had no GitHub client to open the PR with. */
+function logMissingGithubClient(
   log: (message: string) => void,
   first: TryTask,
   compareUrl?: string,
 ): void {
-  log("   If it could not push or open a pull request (for example, no GitHub token), the");
-  log("   branch stays in this checkout: push it yourself, or set GITHUB_TOKEN and run again:");
-  log(`   ${tryRunCommand(first)}`);
+  log("\n⚠️  The branch was pushed, but there is no GitHub token to open the pull request with.");
   if (compareUrl) {
     log("   Open the pull request in your browser:");
     log(`   ${compareUrl}`);
   }
+  log(`   ${compareUrl ? "Or set" : "Set"} GITHUB_TOKEN and run again:`);
+  log(`   ${tryRunCommand(first)}`);
 }
 
 /** Ask which suggestion runs first; Enter picks the first. */
@@ -197,19 +197,18 @@ export async function tryStep(run: PromptRun): Promise<boolean> {
     const runResult = await runTryForeground(run, first, deps.runForeground);
     if (runResult.code === 0) {
       log("\n✅ The run finished; its result (pull request or branch, summary, caveats) is above.");
-      if (runResult.missingGithubClient) {
-        log(
-          "\n⚠️  The branch was pushed, but no GitHub client is configured to open the pull request.",
-        );
-        logTryRunGuidance(log, first, runResult.compareUrl);
-      }
     } else {
       log(`\n⚠️  The run ended with exit code ${runResult.code}; what it did is above.`);
-      logTryRunGuidance(
-        log,
-        first,
-        runResult.missingGithubClient ? runResult.compareUrl : undefined,
-      );
+      if (!runResult.missingGithubClient) {
+        log("   If it could not push or open a pull request (for example, no GitHub token), the");
+        log(
+          "   branch stays in this checkout: push it yourself, or set GITHUB_TOKEN and run again:",
+        );
+        log(`   ${tryRunCommand(first)}`);
+      }
+    }
+    if (runResult.missingGithubClient) {
+      logMissingGithubClient(log, first, runResult.compareUrl);
     }
   }
 

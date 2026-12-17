@@ -40,6 +40,7 @@ import {
   workerDoctorClosingLine,
 } from "../src/lib/observability/worker-readiness";
 import type { WorkerDoctorDeps } from "../src/lib/observability/worker-readiness";
+import { workspaceHasGitHubAccess } from "../src/lib/init/worker-init-activation";
 
 const JIRA_ONLY_ENV = [
   "JIRA_BASE_URL=https://acme.atlassian.net",
@@ -1064,6 +1065,45 @@ remote = "git@github.com:acme/backend.git"
       );
       expect(byId(checks, "repo")[0]?.status).toBe("ok");
       expect(setupStateFor(checks).setup).toBe("ready");
+    });
+
+    test("the summary names every connection left, once each", () => {
+      const row = { label: "x", status: "action" } as const;
+      const github = { ...row, nextStep: { id: "github_authorize", message: "m", command: "c" } };
+      const { summary } = setupStateFor([
+        { ...row, id: "entitlement" },
+        {
+          ...row,
+          id: "credentials",
+          nextStep: { id: "jira_authorize", message: "m", command: "c" },
+        },
+        { ...github, id: "repo" },
+        { ...github, id: "github-credential" },
+      ]);
+      expect(summary).toBe(
+        "only signing in, connecting Jira, and connecting GitHub are left; nothing is broken.",
+      );
+    });
+
+    test("the wizard finds a token that only a repo or team env layer has", () => {
+      const saved = { ...process.env };
+      for (const key of ["GITHUB_TOKEN", "GITHUB_APP_ID"]) delete process.env[key];
+      try {
+        const repo = '\n[[repos]]\nname = "app"\nremote = "git@github.com:acme/app.git"\n';
+        const defaults = '[defaults]\ntracker = "jira"\ntask_query = "q"\n';
+        writeWorkspace(defaults + repo, JIRA_ONLY_ENV);
+        expect(workspaceHasGitHubAccess(workspaceDir)).toBe(false);
+        writeFileSync(join(workspaceDir, "app.env"), "GITHUB_TOKEN=ghp_repo\n", { mode: 0o600 });
+        writeWorkspace(`${defaults}${repo}env_file = "app.env"\n`, JIRA_ONLY_ENV);
+        expect(workspaceHasGitHubAccess(workspaceDir)).toBe(true);
+        writeWorkspace(
+          `${defaults}${repo}\n[[teams]]\nname = "web"\ntracker = "jira"\ntask_query = "q"\nrepo = "app"\nenv_file = "app.env"\n`,
+          JIRA_ONLY_ENV,
+        );
+        expect(workspaceHasGitHubAccess(workspaceDir)).toBe(true);
+      } finally {
+        process.env = saved;
+      }
     });
 
     test("non-GitHub remotes keep pass without a token", async () => {

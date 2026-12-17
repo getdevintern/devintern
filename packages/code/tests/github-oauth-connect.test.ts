@@ -1103,17 +1103,17 @@ open_pr = ${openPr}
           { defaults: 'worker_task_args = "--auto-commit"', extra: automation(true) },
         );
         expect(credentialRow(rows)?.status).toBe("action");
+        expect(rows.find((row) => row.id === "repo")?.status).toBe("action");
       });
 
-      test(`${label}: no --create-pr and no open_pr still needs a GitHub PR credential`, async () => {
+      test(`${label}: no --create-pr and no open_pr stays ready`, async () => {
         if (!paired) unpair();
         const rows = await doctor(
           ssh,
           {},
           { defaults: 'worker_task_args = "--auto-commit"', extra: automation(false) },
         );
-        expect(blockers(rows).map((row) => row.id)).toEqual(["repo"]);
-        expect(credentialRow(rows)?.status).not.toBe("action");
+        expect(blockers(rows)).toEqual([]);
       });
     }
 
@@ -1127,8 +1127,7 @@ open_pr = ${openPr}
     test("--create-pr=false does not require the sign-in", async () => {
       unpair();
       const rows = await doctor(ssh, {}, { defaults: 'worker_task_args = "--create-pr=false"' });
-      expect(blockers(rows).map((row) => row.id)).toEqual(["repo"]);
-      expect(credentialRow(rows)).toBeUndefined();
+      expect(blockers(rows)).toEqual([]);
     });
 
     test("--create-pr does not count for a manual_only repository", async () => {
@@ -1227,14 +1226,14 @@ ${routing}
       expect(credentialRow(rows)).toBeUndefined();
     });
 
-    test("an automations-only workspace still needs a GitHub PR credential", async () => {
+    test("an automations-only workspace stays ready", async () => {
       unpair();
       const rows = await doctor(
         ssh,
         {},
         { extra: `${automation(false)}\n[workspace]\nmode = "automations_only"` },
       );
-      expect(blockers(rows).map((row) => row.id)).toEqual(["repo"]);
+      expect(blockers(rows)).toEqual([]);
     });
 
     test("a remote refused as Repository not found waits for sign-in and questions the URL", async () => {

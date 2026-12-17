@@ -254,6 +254,8 @@ describe("worker init interactive default_branch", () => {
       expect(all).toContain("no GitHub token");
       expect(all).toContain("set GITHUB_TOKEN and run again");
       expect(all).toContain("Open the pull request in your browser:");
+      expect(all).toContain("The branch was pushed");
+      expect(all).not.toContain("push it yourself");
       expect(all).toContain(`https://github.com/acme/app/compare/main...${RUN_BRANCH}?expand=1`);
     });
 

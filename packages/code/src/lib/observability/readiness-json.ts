@@ -534,17 +534,18 @@ export function setupStateFor(
   if (actions.length > 0) {
     const left = [
       ...(actions.some((check) => check.id === "entitlement") ? ["signing in"] : []),
-      ...actions
-        .filter(
-          (check) =>
-            check.id === "credentials" || check.id === "github-credential" || check.id === "repo",
-        )
-        .map((check) => connectingLabel(check))
-        .slice(0, 1),
+      ...new Set(
+        actions
+          .filter(
+            (check) =>
+              check.id === "credentials" || check.id === "github-credential" || check.id === "repo",
+          )
+          .map((check) => connectingLabel(check)),
+      ),
     ];
     return {
       setup: "action_required",
-      summary: `only ${left.join(" and ")} ${left.length > 1 ? "are" : "is"} left; nothing is broken.`,
+      summary: `only ${new Intl.ListFormat("en").format(left)} ${left.length > 1 ? "are" : "is"} left; nothing is broken.`,
     };
   }
   const warnings = checks.filter((check) => check.status === "warn").length;

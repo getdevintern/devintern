@@ -21,7 +21,11 @@ import { loadRelayState, resolveRelayUrl } from "../relay/state";
 import type { RepoConfig, WorkspaceConfig } from "../workspace/config";
 import { gitHubSlugFromRemote, parseEnvFile, teamTrackerEnv } from "../workspace/env";
 import { fleetTaskArgs } from "../workspace/fleet-executor";
-import { gitHubRepoRunEnvs, gitHubRepoRunEnvsFor } from "../workspace/github-run-envs";
+import {
+  gitHubRepoRunEnvs,
+  gitHubRepoRunEnvsFor,
+  hasPullRequestAutomation,
+} from "../workspace/github-run-envs";
 import { workspaceConfigPath, workspaceEnvPath } from "../workspace/paths";
 import { isAutomationsOnly } from "../workspace/worker-mode";
 import { polledSources } from "./polled-sources";
@@ -210,7 +214,22 @@ export function repoHasGitHubPrCredential(
   return envs.length > 0 && envs.every((env) => hasGitHubPrCredential(env));
 }
 
-/** Whether `repo` is a GitHub remote with a run that lacks a GitHub PR credential. */
+/**
+ * Whether the worker's runs in `repo` open pull requests: the task args in
+ * effect (the built-in `--create-pr` default included, PR flags dropped in
+ * automations-only mode), or an automation with `open_pr`.
+ */
+function repoOpensPullRequests(config: WorkspaceConfig, repo: RepoConfig): boolean {
+  return (
+    fleetTaskArgs(config).some((arg) => CREATE_PR_PATTERN.test(arg)) ||
+    hasPullRequestAutomation(config, repo)
+  );
+}
+
+/**
+ * Whether `repo` is a GitHub remote where the worker opens pull requests but a
+ * run lacks a GitHub PR credential. A worker that never opens them needs none.
+ */
 export function repoMissingPrCredential(
   config: WorkspaceConfig,
   repo: RepoConfig,
@@ -219,6 +238,7 @@ export function repoMissingPrCredential(
 ): boolean {
   return (
     Boolean(gitHubSlugFromRemote(repo.remote)) &&
+    repoOpensPullRequests(config, repo) &&
     !repoHasGitHubPrCredential(config, repo, workspaceDir, processEnv)
   );
 }
