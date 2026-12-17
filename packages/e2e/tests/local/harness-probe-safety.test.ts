@@ -14,7 +14,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
+import { delimiter, join, relative } from "node:path";
 import { getHarness } from "@devintern/agent-harness";
 import { cleanupStaleHarnessProbeDirs } from "../../helpers/harness-probe-cleanup";
 import {
@@ -251,6 +251,26 @@ test("probe environment shadows an interpreter shim beside the resolved CLI", ()
   expect(result.status).toBe(0);
   expect(readFileSync(invocationLog, "utf8")).toContain(mycli);
   expect(readFileSync(invocationLog, "utf8")).toContain("--hello");
+  expect(existsSync(fake.installLog)).toBe(false);
+});
+
+test("probe environment keeps executable entries from a relative PATH segment beside a shim", () => {
+  const root = tempRoot();
+  const fake = createFakeMise(root, { node: join(root, "real-node") });
+  const relBin = join(root, "rel-bin");
+  mkdirSync(relBin);
+  writeExecutable(join(relBin, "foo"), "#!/bin/sh\nprintf 'foo-ok\\n'\n");
+  symlinkSync(join(root, "bin", "mise"), join(relBin, "node"));
+  // A relative PATH segment like `bin` must keep its executable entries
+  // resolvable from the shadow directory under the probe root.
+  const relativeBin = relative(process.cwd(), relBin);
+  const env = { ...fake.env, PATH: [relativeBin, "/usr/bin", "/bin"].join(delimiter) };
+
+  const probeEnv = buildProbeEnvironment(root, "/bin/ls", env);
+  const result = spawnSync("/bin/sh", ["-c", "foo"], { env: probeEnv, encoding: "utf8" });
+
+  expect(result.status).toBe(0);
+  expect(result.stdout).toBe("foo-ok\n");
   expect(existsSync(fake.installLog)).toBe(false);
 });
 

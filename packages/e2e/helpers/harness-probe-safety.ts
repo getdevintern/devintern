@@ -222,7 +222,9 @@ function createShadowDirectory(
   mkdirSync(shadow, { recursive: true });
   for (const name of names) {
     try {
-      symlinkSync(join(sourceDir, name), join(shadow, name));
+      // Resolve relative PATH segments against the cwd so the shadow link does
+      // not resolve relative to its own directory under the probe root.
+      symlinkSync(resolve(sourceDir, name), join(shadow, name));
     } catch {
       // Best-effort: an entry that cannot be shadowed is simply unavailable.
     }
