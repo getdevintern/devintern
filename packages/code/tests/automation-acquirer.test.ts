@@ -185,7 +185,7 @@ describe("AutomationAcquirer", () => {
       expect(defaultHarnessBlockedUntil(hourly())).toBeNull();
       const { getWorkerFailover } = await import("../src/lib/worker/failover");
       const until = Date.now() + 3_600_000;
-      getWorkerFailover()?.reportFromHint({ untilMs: until });
+      getWorkerFailover()?.reportFromHint({ untilMs: until, source: "event" });
       expect(defaultHarnessBlockedUntil(hourly())).toBe(until);
       expect(defaultHarnessBlockedUntil(hourly({ harness: "codex" }))).toBe(until);
       expect(defaultHarnessBlockedUntil(hourly({ harness: "grok" }))).toBeNull();
@@ -1324,7 +1324,11 @@ process.exit(75);
       cwd: process.cwd(),
       env: cleanBase({
         PROBE_LOG: probeLog,
-        PROBE_HINT: JSON.stringify({ resetsAt: "2am (Asia/Ho_Chi_Minh)", untilMs }),
+        PROBE_HINT: JSON.stringify({
+          resetsAt: "2am (Asia/Ho_Chi_Minh)",
+          untilMs,
+          source: "event",
+        }),
       }),
       harnessPin: "claude-code",
     });
@@ -1400,7 +1404,10 @@ process.exit(75);
 
     const run = spawnAutomationProcess(process.execPath, [probePath], {
       cwd: process.cwd(),
-      env: cleanBase({ PROBE_LOG: probeLog, PROBE_HINT: JSON.stringify({ untilMs }) }),
+      env: cleanBase({
+        PROBE_LOG: probeLog,
+        PROBE_HINT: JSON.stringify({ untilMs, source: "event" }),
+      }),
       harnessPin: "claude-code",
     });
     expect(await run.completion).toBe(false);
@@ -1421,7 +1428,10 @@ process.exit(75);
 
     const run = spawnAutomationProcess(process.execPath, [probePath], {
       cwd: process.cwd(),
-      env: cleanBase({ PROBE_LOG: probeLog, PROBE_HINT: JSON.stringify({ untilMs }) }),
+      env: cleanBase({
+        PROBE_LOG: probeLog,
+        PROBE_HINT: JSON.stringify({ untilMs, source: "event" }),
+      }),
       harnessPin: "claude-code",
     });
     expect(await run.completion).toBe(false);
@@ -1443,7 +1453,10 @@ process.exit(75);
     const before = Date.now();
     const run = spawnAutomationProcess(process.execPath, [probePath], {
       cwd: process.cwd(),
-      env: cleanBase({ PROBE_LOG: probeLog }),
+      env: cleanBase({
+        PROBE_LOG: probeLog,
+        PROBE_HINT: JSON.stringify({ source: "event" }),
+      }),
       harnessPin: "claude-code",
     });
     expect(await run.completion).toBe(false);

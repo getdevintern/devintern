@@ -12,12 +12,8 @@ import type { RelayEnvelope } from "../src/lib/relay/acquirer";
 import { AgentSessionStore } from "../src/lib/state/agent-sessions";
 import { reportAgentSessionOutcome } from "../src/lib/task/agent-session-report";
 import { acquireTicketLocks, isTicketLocked, ticketLocksDir } from "../src/lib/task/ticket-lock";
-import {
-  cliResultToTaskResult,
-  resetWorkerFailover,
-  runWithFailover,
-  startWorkerFailover,
-} from "../src/lib/worker/failover";
+import { resetWorkerFailover, startWorkerFailover } from "../src/lib/worker/failover";
+import { cliResultToTaskResult, runWithFailover } from "../src/lib/worker/failover-run";
 import { HARNESS_UNAVAILABLE_EXIT_CODE } from "../src/lib/worker/usage-limit-protocol";
 import { RunStore } from "../src/lib/state/run-recorder";
 import type { TaskTrackerClient } from "../src/lib/trackers/client";

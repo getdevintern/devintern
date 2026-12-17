@@ -66,9 +66,6 @@ interface Scenario {
   spawnError?: NodeJS.ErrnoException;
   /** Emit `close` after this many ms (used to close after a timeout fires). */
   closeDelayMs?: number;
-  usage?: { limited: boolean; resetsAt?: string; matchedLine?: string };
-  /** Report a usage limit only for text containing this line. */
-  usageLine?: string;
   maxTurns?: boolean;
   incomplete?: { incomplete: boolean; reasons: string[] };
   openQuestions?: { awaitingInput: boolean; questions: string[] };
@@ -171,13 +168,6 @@ mock.module("@devintern/agent-harness", () => ({
       setImmediate(emitClose);
     }
     return { child, cleanup: async () => {} };
-  },
-  detectUsageLimit: (stdout: string, stderr: string) => {
-    const line = scenario.usageLine;
-    if (line === undefined) return scenario.usage ?? { limited: false };
-    return `${stdout}\n${stderr}`.includes(line)
-      ? { limited: true, matchedLine: line }
-      : { limited: false };
   },
   detectMaxTurnsReached: () => scenario.maxTurns ?? false,
   findMaxTurnsReachedLine: () => undefined,
@@ -516,7 +506,8 @@ describe("runAgentHarness early failures", () => {
   });
 
   test("rejects with UsageLimitError when the harness hits a limit", async () => {
-    scenario.usage = { limited: true, resetsAt: "10:00", matchedLine: "usage limit reached" };
+    scenario.closeCode = 1;
+    scenario.stderr = "Claude usage limit reached\nresets 10am";
     await expect(runAgentHarness(baseInput())).rejects.toThrow(realHarness.UsageLimitError);
   });
 
@@ -539,7 +530,6 @@ describe("runAgentHarness early failures", () => {
       };
       process.env.DEVINTERN_WORKER_CHILD = "1";
       process.env.DEVINTERN_USAGE_LIMIT_FILE = join(outDir, "hint.json");
-      scenario.usageLine = limitLine;
       scenario.closeCode = 143;
     });
 
@@ -599,7 +589,6 @@ describe("runAgentHarness early failures", () => {
       ["no summary", "Working on it.", false],
     ] as const) {
       test(`a plan retry that hit the limit after ${name}`, async () => {
-        scenario.usageLine = limitLine;
         scenario.closeCode = 0;
         scenario.stdout = "I've created a plan for the requested change.";
         scenario.laterSpawns = [{ closeCode: 143, stdout: `${retryOutput}\n${limitLine}\n` }];

@@ -4,6 +4,7 @@ import {
   findMaxTurnsReachedLine,
   resolveExecutablePathWithRetry,
 } from "@devintern/agent-harness";
+import type { UsageLimitSource } from "@devintern/agent-harness";
 import { agentTimeoutMinutes, runAgentProcess } from "../agent/agent-process";
 import type { AgentProcessExit } from "../agent/agent-process";
 import {
@@ -25,6 +26,7 @@ interface ReviewAgentResult {
   maxTurnsReached?: boolean;
   usageLimited?: boolean;
   usageResetHint?: string;
+  usageSource?: UsageLimitSource;
 }
 
 /**
@@ -131,6 +133,7 @@ function toReviewResult(exit: AgentProcessExit, supportsMaxTurns: boolean): Revi
       output,
       usageLimited: true,
       usageResetHint: usage.resetsAt,
+      usageSource: usage.source,
     };
   }
   if (maxTurnsReached) {

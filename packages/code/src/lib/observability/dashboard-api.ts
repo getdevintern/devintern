@@ -26,6 +26,7 @@ import { relayWorkerView } from "../relay/worker-identity";
 import { parseAgentPrsQuery } from "./dashboard-agent-prs";
 import { MAX_RUNS_LIMIT, RUN_ORIGINS, RUN_STATUSES } from "./dashboard-run-filters";
 import { withAgentStartFailures } from "./agent-start-health";
+import { buildUsageStatus } from "./usage-status";
 import { withDailyCap } from "../worker/daily-cap";
 import { resolveWorkerStatus } from "./dashboard-worker-status";
 import { DashboardData } from "./dashboard-data";
@@ -421,6 +422,8 @@ export function handleWorkerStatus(data: DashboardData, serverPid?: number): Api
       ...withAgentStartFailures(data.dbPath),
       // Additive, only when a per-day cap is configured: today's usage.
       ...withDailyCap(data.workspaceDir, data.dbPath),
+      // Additive: per-harness usage-limit state (including an unconfirmed short window).
+      usage: buildUsageStatus(data.workspaceDir, data.queueDbPath),
     },
   };
 }

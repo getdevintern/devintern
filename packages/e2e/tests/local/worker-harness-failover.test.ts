@@ -100,6 +100,10 @@ cliTest(
         (worker.rateLimits()["claude-code"] ?? 0) > Date.now() ? worker.rateLimits() : undefined,
       );
       expect(limits["claude-code"]).toBeGreaterThan(Date.now());
+      // The message names a reset an hour away, but a first limit read from
+      // text is only trusted for about 10 minutes.
+      expect(limits["claude-code"]).toBeLessThan(Date.now() + 11 * 60_000);
+      expect(worker.logs).toContain("claude-code may be usage-limited (unconfirmed");
       expect(worker.activeHarness()).toBe("codex");
       expect(worker.running, diagnostics()).toBe(true);
     } finally {

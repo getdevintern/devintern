@@ -16,6 +16,7 @@ import { getHarness, parseHarnessList } from "@devintern/agent-harness";
 
 import type { RunOrigin, RunRecord } from "../state/run-recorder";
 import { getWorkerFailover } from "../worker/failover";
+import { isUnconfirmedWindow } from "../worker/usage-limit-state";
 import type { WorkspaceConfig } from "../workspace/config";
 import { workspaceConfigPath } from "../workspace/paths";
 import type { ApiResponse, DashboardData, WorkerStatusView } from "./dashboard-api";
@@ -70,7 +71,9 @@ export interface OverviewCapacity {
 /**
  * `unconfirmed`: the harness's last usage-limit window has elapsed, but no run
  * on it has succeeded since, so the quota may still be exhausted (the worker
- * only learns otherwise when its next agent run hits the limit again).
+ * only learns otherwise when its next agent run hits the limit again). A
+ * `limited` entry with `unconfirmed: true` is the open short window of a
+ * first text-only detection, rechecked at `recheckAt`.
  */
 export type OverviewHarnessState = "healthy" | "limited" | "unconfirmed" | "unknown";
 
@@ -87,6 +90,13 @@ export interface OverviewHarnessEntry {
   state: OverviewHarnessState;
   /** Usage-limit window end (epoch ms), only while `limited`. */
   limitedUntil?: number;
+  /**
+   * True while the open window is a short, unconfirmed text-only detection
+   * (a limit event is trusted at once).
+   */
+  unconfirmed?: boolean;
+  /** When the short window will be rechecked (epoch ms), while `unconfirmed`. */
+  recheckAt?: number;
   /** When the last usage limit was hit (epoch ms), only while `unconfirmed`. */
   lastLimitedAt?: number;
   /** When that last limit window ended (epoch ms), only while `unconfirmed`. */
@@ -310,6 +320,8 @@ export function buildHarnesses(
   const entries = names.map((name, index): OverviewHarnessEntry => {
     const until = limitedUntil(name);
     const unconfirmed = until === undefined ? unconfirmedLimit(name) : undefined;
+    const shortWindow =
+      until !== undefined && isUnconfirmedWindow(state?.limitStates?.[name], until);
     return {
       name,
       priority: index,
@@ -324,6 +336,7 @@ export function buildHarnesses(
               ? "unconfirmed"
               : "healthy",
       limitedUntil: until,
+      ...(shortWindow ? { unconfirmed: true, recheckAt: until } : {}),
       lastLimitedAt: unconfirmed?.hitAt,
       limitEndedAt: unconfirmed?.untilMs,
     };

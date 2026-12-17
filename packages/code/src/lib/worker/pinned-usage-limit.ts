@@ -1,5 +1,18 @@
 import { getWorkerFailover } from "./failover";
 import { readReportedUsageLimit, usageLimitRetryAt } from "./usage-limit-protocol";
+import type { UsageLimitHint } from "./usage-limit-protocol";
+
+/**
+ * Retry time for a child pinned to `harnessPin` that hit a usage limit. The
+ * limit is recorded with this process's failover when there is one, so an
+ * unconfirmed limit is retried after its short window.
+ *
+ * @param hint - Hint read from the child's usage-limit file
+ * @param harnessPin - Harness the child was pinned to
+ */
+export function pinnedRetryAt(hint: UsageLimitHint, harnessPin: string): number {
+  return getWorkerFailover()?.recordLimit(harnessPin, hint) ?? usageLimitRetryAt(hint, Date.now());
+}
 
 /**
  * Retry time from the usage limit a pinned child reported without exiting
@@ -12,9 +25,5 @@ import { readReportedUsageLimit, usageLimitRetryAt } from "./usage-limit-protoco
  */
 export function reportedPinnedRetryAt(hintPath: string, harnessPin: string): number | undefined {
   const reported = readReportedUsageLimit(hintPath);
-  if (!reported) return undefined;
-  return (
-    getWorkerFailover()?.recordLimit(harnessPin, reported) ??
-    usageLimitRetryAt(reported, Date.now())
-  );
+  return reported ? pinnedRetryAt(reported, harnessPin) : undefined;
 }
