@@ -143,17 +143,21 @@ export class GitLabMRClient extends PRClient {
       const labels = await this.filterExistingLabels(project.id, prInfo.labels ?? [], warnings);
 
       if (prInfo.isCancelled?.()) return cancelledPrResult();
-      const response = await this.request(`/projects/${project.id}/merge_requests`, {
-        method: "POST",
-        body: JSON.stringify({
-          title: prInfo.title,
-          description: prInfo.body,
-          source_branch: prInfo.sourceBranch,
-          target_branch: targetBranch,
-          remove_source_branch: false,
-          ...(labels.length > 0 ? { labels: labels.join(",") } : {}),
-        }),
-      });
+      const response = await this.request(
+        `/projects/${project.id}/merge_requests`,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            title: prInfo.title,
+            description: prInfo.body,
+            source_branch: prInfo.sourceBranch,
+            target_branch: targetBranch,
+            remove_source_branch: false,
+            ...(labels.length > 0 ? { labels: labels.join(",") } : {}),
+          }),
+        },
+        { shouldRetry: () => !prInfo.isCancelled?.() },
+      );
 
       if (!response.ok) {
         if ([400, 409, 422].includes(response.status)) {
@@ -223,7 +227,11 @@ export class GitLabMRClient extends PRClient {
     return { artifactPublication };
   }
 
-  private async request(path: string, init: RequestInit = {}): Promise<Response> {
+  private async request(
+    path: string,
+    init: RequestInit = {},
+    retry?: { shouldRetry?: () => boolean },
+  ): Promise<Response> {
     const requestInit = {
       ...init,
       headers: {
@@ -235,7 +243,7 @@ export class GitLabMRClient extends PRClient {
       ...(this.ca ? { tls: { ca: this.ca } } : {}),
       ...(this.proxy ? { proxy: this.proxy } : {}),
     } as RequestInit;
-    return await Utils.fetchWithRetry(`${this.apiUrl}${path}`, requestInit);
+    return await Utils.fetchWithRetry(`${this.apiUrl}${path}`, requestInit, retry);
   }
 
   private async resolveProject(projectPath: string): Promise<GitLabProject> {

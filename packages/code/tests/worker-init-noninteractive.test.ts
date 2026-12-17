@@ -342,6 +342,33 @@ describe("runNonInteractiveWorkerInit", () => {
     expect(existsSync(join(workspaceDir, WORKER_INIT_LOCK_FILE))).toBe(false);
   });
 
+  test("a rejecting entitlement check is not an unhandled rejection while later probes run", async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => unhandled.push(reason);
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      const report = await run(
+        { tracker: "jira", taskQuery: "project = APP", repoFromCwd: true },
+        {
+          processEnv: { ...JIRA_ENV },
+          doctorOverrides: {
+            checkEntitlement: () =>
+              new Promise((_, reject) =>
+                setTimeout(() => reject(new Error("entitlement boom")), 10),
+              ),
+            dryRunQuery: () => new Promise((resolve) => setTimeout(() => resolve(3), 100)),
+          },
+        },
+      );
+      expect(report.result).toBe("failure");
+      expect(report.checks.find((check) => check.name === "entitlement")?.status).toBe("fail");
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+    }
+  });
+
   test("a host without a git identity gets a Git commit identity warning, not a failure", async () => {
     const report = await run(
       { tracker: "jira", taskQuery: "project = APP", repoFromCwd: true, json: true },
@@ -1628,7 +1655,8 @@ describe("runNonInteractiveWorkerInit", () => {
       },
     );
     expect(report.error).toBeUndefined();
-    expect(probed[0]).toMatchObject(JIRA_ENV);
+    const { GITHUB_TOKEN: _github, ...jiraOnly } = JIRA_ENV;
+    expect(probed[0]).toMatchObject(jiraOnly);
     const saved = readFileSync(join(workspaceDir, ".env"), "utf8");
     // The quoted token equals the parsed value, so it is not rewritten.
     expect(saved).toContain(`JIRA_API_TOKEN="${JIRA_ENV.JIRA_API_TOKEN}"`);

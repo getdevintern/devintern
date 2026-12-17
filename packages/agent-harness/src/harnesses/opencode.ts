@@ -21,6 +21,10 @@
  * When the version cannot be determined the harness assumes v1 (the baseline),
  * so a probe failure degrades to today's behavior instead of breaking a run.
  *
+ * No `sessionResume`: `opencode run --session <id>` can continue a session, but
+ * a plain-text `run` does not print its session id (only `--format json` events
+ * carry it), so an unattended run has no id to resume with.
+ *
  * Modes:
  * - plan / readonly → `--agent plan` (built-in plan agent; edits denied)
  * - Never pass `--dangerously-skip-permissions` in constrained modes.
@@ -45,6 +49,8 @@ export class OpencodeHarness implements AgentHarness {
   readonly supportedModes = ["plan", "readonly"] as const;
   /** `--format json` streams raw JSON events (one object per line) to stdout. */
   readonly supportsStructuredOutput = true;
+  /** `opencode run` can keep running after a provider error. */
+  readonly hangsAfterUsageLimit = true;
   /**
    * The prompt is a positional argument parsed by yargs; without this marker a
    * prompt starting with `-` (e.g. markdown frontmatter) fails with a usage

@@ -4,11 +4,20 @@ import { spawn } from "child_process";
 import { mkdtempSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
-import { cliResultToTaskResult, runWithFailover } from "../worker/failover";
+import { cliResultToTaskResult, runWithFailover } from "../worker/failover-run";
+import {
+  settleDeadRun,
+  taskProcessDeathReason,
+  TASK_PROCESS_DIED_FAILURE,
+} from "../worker/dead-run";
+import type { UsageLimitWaitOptions } from "../worker/harness-route";
 import { jobMemoryLimitReason, jobMemorySpawn } from "../worker/job-cgroup";
 import { stopProcessTree } from "../worker/process-group";
+import { isProtocolExitCode } from "../worker/usage-limit-protocol";
 import { readRunOutcomeHint, RUN_OUTCOME_FILE_ENV } from "../worker/run-outcome-protocol";
 import type { RunOutcomeHint } from "../worker/run-outcome-protocol";
+import { QUEUE_CLAIM_ENV } from "../workspace/queue-failure-reason";
+import type { RunRecord } from "../state/run-recorder";
 
 /**
  * Outcome of one task execution. `true` means the run completed; `"deferred"`
@@ -58,11 +67,21 @@ export async function runTaskViaCli(
     onChildSpawn?: (pid: number) => void;
     /** Run on this one harness only, bypassing the failover chain. */
     harnessPin?: string;
+    /** Override the CLI entrypoint (tests). */
+    entrypoint?: string;
+    /** Wait for the harness a usage limit interrupts instead of failing over. */
+    usageLimitWait?: UsageLimitWaitOptions;
     /**
      * Called after a clean exit with the status the child recorded, which can
      * still be `escalated` or `failed`.
      */
     onOutcome?: (outcome: RunOutcomeHint) => void;
+    /**
+     * Called when the worker itself had to settle this child's still-open run
+     * after an abnormal close (memory limit, signal, or a non-zero exit without
+     * a recorded outcome).
+     */
+    onDeadRun?: (run: RunRecord) => void;
   } = {},
 ): Promise<TaskExecutionResult> {
   // Distinguishes "the drain killed this run" from "the run failed and the
@@ -97,9 +116,10 @@ export async function runTaskViaCli(
         const detached = process.platform !== "win32";
         // A failover re-spawn must not inherit the previous attempt's status.
         if (outcomePath) rmSync(outcomePath, { force: true });
+        const spawnedAt = Date.now();
         const job = jobMemorySpawn(
           process.execPath,
-          [process.argv[1], taskKey, ...extraArgs],
+          [opts.entrypoint ?? process.argv[1], taskKey, ...extraArgs],
           outcomePath ? { ...env, [RUN_OUTCOME_FILE_ENV]: outcomePath } : env,
         );
         const child = spawn(job.command, job.args, {
@@ -151,6 +171,21 @@ export async function runTaskViaCli(
           if (memory.exceeded && !interrupted) {
             console.warn(`⚠️  ${taskKey}: ${jobMemoryLimitReason(memory.label)}`);
           }
+          if (!interrupted && (signal || !isProtocolExitCode(code))) {
+            const queueClaim = env[QUEUE_CLAIM_ENV];
+            const settled = settleDeadRun({
+              env: opts.env ?? env,
+              selector: {
+                ...(queueClaim ? { queueClaim } : { taskKey }),
+                spawnedAt,
+                closedAt: Date.now(),
+              },
+              reason: taskProcessDeathReason({ memory, signal, code }),
+              failure: TASK_PROCESS_DIED_FAILURE,
+              ...(child.pid !== undefined ? { childPid: child.pid } : {}),
+            });
+            if (settled) opts.onDeadRun?.(settled);
+          }
           // An aborted run settles only once its harness groups are gone, so
           // the next claim never races a surviving agent in the worktree.
           if (stopping) void stopping.finally(() => finish(code ?? 1));
@@ -163,7 +198,10 @@ export async function runTaskViaCli(
         });
       }),
     opts.env ?? process.env,
-    opts.harnessPin ? { harnessPin: opts.harnessPin } : {},
+    {
+      ...(opts.harnessPin ? { harnessPin: opts.harnessPin } : {}),
+      ...(opts.usageLimitWait ? { usageLimitWait: opts.usageLimitWait } : {}),
+    },
   );
   const outcome = readRunOutcomeHint(outcomePath);
   if (outcomeDir) rmSync(outcomeDir, { recursive: true, force: true });

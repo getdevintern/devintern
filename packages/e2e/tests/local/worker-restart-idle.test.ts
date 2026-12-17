@@ -127,3 +127,68 @@ test.skipIf(!existsSync(cliPath))(
   // Readiness + one restart handover (successor startup included).
   90_000,
 );
+
+test.skipIf(!existsSync(cliPath))(
+  "a task added during the restart hold stays untouched and runs promptly after the restart",
+  async () => {
+    const worker = new WorkerFixture({
+      // Room for both tasks, so only the hold keeps the second one from starting.
+      maxConcurrency: 2,
+      maxConcurrencyPerRepo: 2,
+      env: { E2E_AGENT_DELAY_MS: "10000" },
+      workspaceTomlExtra: 'task_query = "status=todo"',
+    });
+    let restart: ReturnType<WorkerFixture["spawnCli"]> | undefined;
+    try {
+      await worker.prepare();
+      const tasksDir = join(worker.root, "markdown-tasks");
+      mkdirSync(tasksDir, { recursive: true });
+      worker.env.MARKDOWN_TASKS_DIR = tasksDir;
+      await worker.addTask({
+        title: "Keep the worker busy",
+        body: "Change the greeting to Hello, world! and run bun test.",
+      });
+
+      worker.start();
+      await worker.waitForReady();
+      await worker.waitFor(
+        "the agent run to start",
+        () => (worker.agentInvocations().length > 0 ? true : undefined),
+        30_000,
+      );
+
+      restart = worker.spawnCli(["worker", "restart", "--when-idle", "--timeout", "60", "--json"]);
+      await worker.waitForOutput(/holding new admissions/, 20_000, "the admission hold");
+      const held = await worker.addTask({
+        title: "Queued during the hold",
+        body: "Change the greeting to Hello, world! and run bun test.",
+      });
+      // Several drain ticks (1s each) while the first task is still running.
+      await Bun.sleep(3500);
+      expect(worker.injectedTask(held.id), worker.tail()).toMatchObject({
+        status: "pending",
+        started_at: null,
+      });
+      expect(worker.injectedDeferral(held.id)).toEqual({ defer_count: 0, not_before: null });
+      expect(worker.logs).not.toContain(`running ${held.task_key}`);
+
+      const result = await restart.result;
+      expect(result.exitCode, `${result.stdout}\n${result.stderr}\n${worker.tail()}`).toBe(0);
+      expect((JSON.parse(result.stdout.trim()) as RestartDoc).result).toBe("restarted");
+
+      // Well under the first deferral backoff (1m). The original daemon is
+      // gone, so poll the queue directly instead of through `waitFor`.
+      const deadline = Date.now() + 30_000;
+      while (worker.injectedTask(held.id)?.started_at === null && Date.now() < deadline) {
+        await Bun.sleep(200);
+      }
+      expect(worker.injectedTask(held.id)?.started_at).toBeNumber();
+      expect(worker.injectedDeferral(held.id)).toEqual({ defer_count: 0, not_before: null });
+    } finally {
+      restart?.kill();
+      await worker.stopLockHolder();
+      await worker.dispose();
+    }
+  },
+  150_000,
+);

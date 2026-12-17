@@ -667,7 +667,14 @@ export interface SourcesResponse {
 }
 
 /** Where a queued item came from. */
-export type QueuedWorkKind = "ad-hoc" | "retry" | "webhook" | "automation" | "pr-job" | "tracker";
+export type QueuedWorkKind =
+  | "ad-hoc"
+  | "retry"
+  | "webhook"
+  | "automation"
+  | "pr-job"
+  | "tracker"
+  | "usage-limit";
 
 /** Where a dependency stands; `unknown` when nothing is recorded for its key (e.g. pruned). */
 export type TaskLinkStatus = "pending" | "running" | "done" | "failed" | "cancelled" | "unknown";
@@ -748,6 +755,8 @@ export interface QueuedWorkItem {
   tracker?: string;
   /** Tracker: the team that polled it. */
   team?: string;
+  /** The task waits for this harness's usage limit to reset at `until` (epoch ms). */
+  usageLimitWait?: { harness: string; until: number };
 }
 
 /** A recently cancelled ad-hoc task (audit trail; it will not run). */

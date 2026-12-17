@@ -18,7 +18,7 @@ import { createGitHelpers } from "../src/lib/agent/run-harness-git";
 import { PRManager } from "../src/lib/code-host";
 import { Utils } from "../src/lib/utils";
 import { runContext } from "../src/lib/cli/context";
-import { beginShutdown, resetShutdownState } from "../src/lib/cli/shutdown-state";
+import { beginShutdown, isShuttingDown, resetShutdownState } from "../src/lib/cli/shutdown-state";
 import { RUN_ORIGIN_ENV } from "../src/lib/observability/analytics";
 import { getRetryState, recordIncompleteAttempt } from "../src/lib/state/retry-state";
 import {
@@ -263,6 +263,64 @@ describe("stopped run", () => {
       expect(store.getRun(runId)?.prFailure !== undefined).toBe(!row.stopped);
     } finally {
       store.close();
+    }
+  });
+
+  test.each([
+    { platform: "github", lost: false },
+    { platform: "github", lost: true },
+    { platform: "gitlab", lost: false },
+    { platform: "bitbucket", lost: false },
+  ] as const)("a stop while a create is being retried sends no second one: %p", async (row) => {
+    const originalFetch = globalThis.fetch;
+    const env = { ...process.env };
+    Object.assign(process.env, {
+      GITHUB_TOKEN: "test",
+      GITLAB_CODE_HOST_TOKEN: "test",
+      BITBUCKET_TOKEN: "test",
+      DEVINTERN_EXPERIMENTAL_GITLAB_CODE_HOST: "true",
+    });
+    delete process.env.DEVINTERN_FETCH_MAX_RETRIES;
+    let creates = 0;
+    globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
+      if (init?.method === "POST") {
+        creates++;
+        beginShutdown();
+        if (row.lost) throw new TypeError("fetch failed");
+        return new Response("{}", { status: 503, headers: { "Retry-After": "0" } });
+      }
+      if (String(input).endsWith("/version")) return Response.json({ version: "18.0.0" });
+      return Response.json({
+        id: 1,
+        name: "main",
+        default_branch: "main",
+        path_with_namespace: "acme/api",
+        web_url: "https://gitlab.com/acme/api",
+      });
+    }) as typeof fetch;
+    const manager = new PRManager();
+    spyOn(manager, "detectRepository").mockResolvedValue({
+      platform: row.platform,
+      provider: row.platform,
+      instanceUrl: `https://${row.platform}.com`,
+      projectPath: "acme/api",
+      repository: row.platform === "bitbucket" ? "api" : "acme/api",
+      workspace: "acme",
+    } as never);
+    try {
+      const result = await manager.createPullRequest(
+        { key: "ENG-RETRY", summary: "Add search" } as never,
+        "feature/eng-retry",
+        "main",
+        "done",
+        { isCancelled: isShuttingDown },
+      );
+      expect(result).toMatchObject({ success: false, cancelled: true });
+      expect(creates).toBe(1);
+    } finally {
+      globalThis.fetch = originalFetch;
+      for (const key of Object.keys(process.env)) if (!(key in env)) delete process.env[key];
+      Object.assign(process.env, env);
     }
   });
 

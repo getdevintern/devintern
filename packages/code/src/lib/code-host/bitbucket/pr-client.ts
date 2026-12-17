@@ -61,29 +61,33 @@ export class BitbucketPRClient extends PRClient {
       const url = `${this.baseUrl}/repositories/${this.workspace}/${prInfo.repository}/pullrequests`;
 
       if (prInfo.isCancelled?.()) return cancelledPrResult();
-      const response = await Utils.fetchWithRetry(url, {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${this.token}`,
-          Accept: "application/json",
-          "Content-Type": "application/json",
+      const response = await Utils.fetchWithRetry(
+        url,
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${this.token}`,
+            Accept: "application/json",
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            title: prInfo.title,
+            description: prInfo.body,
+            source: {
+              branch: {
+                name: prInfo.sourceBranch,
+              },
+            },
+            destination: {
+              branch: {
+                name: prInfo.targetBranch,
+              },
+            },
+            close_source_branch: false,
+          }),
         },
-        body: JSON.stringify({
-          title: prInfo.title,
-          description: prInfo.body,
-          source: {
-            branch: {
-              name: prInfo.sourceBranch,
-            },
-          },
-          destination: {
-            branch: {
-              name: prInfo.targetBranch,
-            },
-          },
-          close_source_branch: false,
-        }),
-      });
+        { shouldRetry: () => !prInfo.isCancelled?.() },
+      );
 
       if (!response.ok) {
         const errorMessage = await errorMessageOf(response);

@@ -19,8 +19,8 @@
  * default-branch resolution behave like a normal clone.
  */
 
-import { existsSync, mkdirSync, readdirSync, statSync } from "fs";
-import { join } from "path";
+import { existsSync, mkdirSync, readdirSync, realpathSync, statSync } from "fs";
+import { basename, dirname, join } from "path";
 import { randomUUID } from "crypto";
 
 import { Utils } from "../utils";
@@ -35,7 +35,6 @@ import type { RepoConfig } from "./config";
 import { reposDir, resolveWorkspaceDir, worktreesDir } from "./paths";
 import { buildRepoCredentialEnv } from "./env";
 import { pickGitCredentialEnv } from "../utils/git-credentials";
-import { storedGitHubReauthError } from "../code-host/github/reauth-guard";
 import { migrateCommittedTrackerSettings } from "./migrate-checkout";
 
 type Env = Record<string, string | undefined>;
@@ -58,17 +57,17 @@ function pickGitHubSelectionEnv(env: Env): Record<string, string> {
 }
 
 /**
- * Credential variables of a run's environment, for git calls made on the run's
- * behalf from this process. Only returned when `baseEnv` alone would be refused
- * for a stored GitHub connection that needs re-authorization and the run selects
- * something usable (a team's token or App); otherwise git keeps `baseEnv`.
+ * Environment for git calls made from this process on behalf of one run:
+ * `baseEnv` with the credential selection of the run's own environment, so the
+ * clone and fetch authenticate like the run itself (a token that only the
+ * routing team's `env_file` has, a team's App or stored sign-in). Undefined
+ * without a run.
  */
-export function runGitEnvPastStaleConnection(
+export function runGitEnv(
   baseEnv: Env,
   runEnv: Env | undefined,
 ): Record<string, string> | undefined {
-  if (!runEnv || !storedGitHubReauthError({ ...process.env, ...baseEnv })) return undefined;
-  if (storedGitHubReauthError(runEnv)) return undefined;
+  if (!runEnv) return undefined;
   const picked = pickGitHubSelectionEnv(runEnv);
   for (const key of ["DEVINTERN_WORKSPACE_TEAM", "DEVINTERN_GITHUB_CREDENTIAL_TEAM"]) {
     const value = runEnv[key];
@@ -134,7 +133,7 @@ export class RepoManager {
 
   private gitEnvOption(repoName: string, runEnv?: Env): { env?: NodeJS.ProcessEnv } {
     const remembered = this.gitEnvs.get(repoName);
-    const env = runGitEnvPastStaleConnection(remembered ?? {}, runEnv) ?? remembered;
+    const env = runGitEnv(remembered ?? {}, runEnv) ?? remembered;
     return env ? { env } : {};
   }
 
@@ -164,8 +163,8 @@ export class RepoManager {
    * Clones on first use, then fixes the missing fetch refspec and resolves
    * `origin/HEAD`. Idempotent; cheap when the clone already exists.
    *
-   * @param options.runEnv - Environment of the run this clone is for, so a team
-   *   token or App it selects is not refused over a stale stored connection
+   * @param options.runEnv - Environment of the run this clone is for; its code-host
+   *   credentials (for example a team's token or App) are what git uses
    * @throws When cloning or configuring the repository fails.
    */
   async ensureBareClone(repo: RepoConfig, options: { runEnv?: Env } = {}): Promise<string> {
@@ -446,11 +445,31 @@ export class RepoManager {
    *
    * @param repo - Workspace repo the task routed to
    * @param taskKey - Task key; used in the directory name for debuggability
-   * @returns Absolute worktree path (unique per call).
+   * @param options.reusePath - Path of an earlier worktree of this task to
+   *   create this one at, when it is gone or holds nothing unsaved. Agent CLIs
+   *   scope their sessions to a directory, so resuming one needs the same path.
+   * @returns Absolute worktree path: `reusePath` when it could be taken, else unique per call.
    */
-  async createTaskWorktree(repo: RepoConfig, taskKey: string): Promise<string> {
+  async createTaskWorktree(
+    repo: RepoConfig,
+    taskKey: string,
+    options: { reusePath?: string } = {},
+  ): Promise<string> {
     return this.withAdminLock(repo.name, async () => {
       const branch = await this.resolveDefaultBranch(repo);
+      const reused = options.reusePath
+        ? await this.reuseTaskWorktreePathUnlocked(repo.name, taskKey, options.reusePath)
+        : undefined;
+      if (reused) {
+        try {
+          await this.addWorktreeUnlocked(repo.name, reused, `origin/${branch}`);
+          return reused;
+        } catch (error) {
+          console.warn(
+            `⚠️  [fleet] could not recreate the worktree at ${reused}; using a new path (${(error as Error).message})`,
+          );
+        }
+      }
       const path = join(
         this.repoWorktreesDir(repo.name),
         `${taskWorktreePrefix(taskKey)}-${Date.now()}-${randomUUID()}`,
@@ -458,6 +477,37 @@ export class RepoManager {
       await this.addWorktreeUnlocked(repo.name, path, `origin/${branch}`);
       return path;
     });
+  }
+
+  /**
+   * Free `requested` for a new worktree of `taskKey`.
+   *
+   * @returns The free path, or undefined when it is not a worktree path of this
+   *   task or what is there must stay (unsaved work, a detached HEAD)
+   */
+  private async reuseTaskWorktreePathUnlocked(
+    repoName: string,
+    taskKey: string,
+    requested: string,
+  ): Promise<string | undefined> {
+    const parent = this.repoWorktreesDir(repoName);
+    const name = basename(requested);
+    if (!name.startsWith(`${taskWorktreePrefix(taskKey)}-`) || !existsSync(parent)) return;
+    // A recorded path can outlive its workspace directory (moved or restored elsewhere).
+    if (!existsSync(dirname(requested))) return;
+    if (realpathSync(dirname(requested)) !== realpathSync(parent)) return;
+    const path = join(parent, name);
+    if (!existsSync(path)) return path;
+    if (await worktreeKeepReason(path)) return;
+    const work = hasUncommittedWork(path);
+    if (!work.success || work.dirty) return;
+    // Commits on a branch outlive the worktree; a detached HEAD's may not.
+    const head = await Utils.executeGitCommand(["symbolic-ref", "--quiet", "HEAD"], { cwd: path });
+    if (!head.success) return;
+    const removed = await Utils.executeGitCommand(["worktree", "remove", "--force", path], {
+      cwd: this.bareClonePath(repoName),
+    });
+    return removed.success ? path : undefined;
   }
 
   /**

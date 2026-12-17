@@ -111,22 +111,26 @@ export class GitHubPRClient extends PRClient {
       const url = `${this.baseUrl}/repos/${owner}/${repo}/pulls`;
 
       if (prInfo.isCancelled?.()) return cancelledPrResult();
-      const response = await Utils.fetchWithRetry(url, {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${this.token}`,
-          Accept: "application/vnd.github.v3+json",
-          "Content-Type": "application/json",
-          "User-Agent": "devintern",
+      const response = await Utils.fetchWithRetry(
+        url,
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${this.token}`,
+            Accept: "application/vnd.github.v3+json",
+            "Content-Type": "application/json",
+            "User-Agent": "devintern",
+          },
+          body: JSON.stringify({
+            title: prInfo.title,
+            body: prInfo.body,
+            head: prInfo.sourceBranch,
+            base: prInfo.targetBranch,
+            draft: false,
+          }),
         },
-        body: JSON.stringify({
-          title: prInfo.title,
-          body: prInfo.body,
-          head: prInfo.sourceBranch,
-          base: prInfo.targetBranch,
-          draft: false,
-        }),
-      });
+        { shouldRetry: () => !prInfo.isCancelled?.() },
+      );
 
       if (!response.ok) {
         if (response.status === 401) await this.onUnauthorized?.();

@@ -78,6 +78,14 @@ export type { HarnessChainEvaluation, HarnessEntryReadiness } from "./harness-ch
 
 // Prompt argument construction
 export { buildPromptArgs } from "./prompt-args.js";
+export {
+  UnsafePrivateDirectoryError,
+  defaultOutputDir,
+  ensureOutputBaseDir,
+  ensurePrivateDirectory,
+  perUserTempDir,
+  resolveOutputBaseDir,
+} from "./private-dir.js";
 
 // Harness capability probing (version-dependent flags, e.g. Opencode v1/v2)
 export {
@@ -236,7 +244,21 @@ export {
   resetHintToMs,
   type UsageLimitPeriod,
   type UsageLimitResult,
+  type UsageLimitSource,
 } from "./detect-usage-limit.js";
+
+export {
+  classifyUsageLimitAtExit,
+  createUsageLimitIdleWatch,
+  detectFinalUsageLimit,
+  finalLines,
+  hasCompleteAgentResult,
+  USAGE_LIMIT_IDLE_MS,
+  withoutSandboxReport,
+  type AgentExitOutput,
+  type UsageLimitIdleWatch,
+  type UsageLimitTimers,
+} from "./usage-limit-at-exit.js";
 
 // Incomplete implementation detection
 export {

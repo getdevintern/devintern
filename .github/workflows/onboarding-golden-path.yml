@@ -180,7 +180,9 @@ jobs:
             fi
             exit 0
           fi
-          failed="$(grep -E '^\(fail\)' "$log" | grep -v 'Not run: the earlier step' | head -n 1 | sed -E 's/^\(fail\) onboarding golden path > //; s/ \[[0-9.]+m?s\]$//')"
+          # `bun run --filter` prefixes each line with the package and script.
+          # `|| true`: a log without a (fail) line must reach the fallback below.
+          failed="$(grep -E '^(@devintern/e2e test:e2e:golden-path: )?\(fail\)' "$log" | grep -v 'Not run: the earlier step' | head -n 1 | sed -E 's/^(@devintern\/e2e test:e2e:golden-path: )?\(fail\) (onboarding golden path > )?//; s/ \[[0-9.]+m?s\]$//' || true)"
           [ -n "$failed" ] || failed="the suite did not reach a test (see the run log)"
           body="$RUNNER_TEMP/issue.md"
           {

@@ -5,11 +5,7 @@
  */
 
 import { existsSync } from "fs";
-import {
-  detectUsageLimit,
-  resolveExecutablePathWithRetry,
-  UsageLimitError,
-} from "@devintern/agent-harness";
+import { resolveExecutablePathWithRetry, UsageLimitError } from "@devintern/agent-harness";
 import type { AgentHarness } from "@devintern/agent-harness";
 import { agentTimeoutMinutes, runAgentProcess } from "./agent-process";
 import { buildHeadlessAgentInvocation, harnessSpawnEnv, HEADLESS_AGENT_STDIO } from "./spawn";
@@ -444,10 +440,7 @@ export async function runAgentHarnessToFixGitHook(
       return false;
     }
     if (exit.kind === "usage_limited") {
-      // Re-read the whole output: the reset time can arrive after the line
-      // that first showed the limit.
-      const usage = detectUsageLimit(exit.stdout, exit.stderr);
-      throw new UsageLimitError(usage.resetsAt, usage.period);
+      throw new UsageLimitError(exit.usage.resetsAt, exit.usage.period, exit.usage.source);
     }
     if (exit.code !== 0) {
       console.log(

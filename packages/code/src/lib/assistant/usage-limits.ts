@@ -14,6 +14,7 @@ import { buildUsageStatus } from "../observability/usage-status";
 import { WebhookQueue } from "../state/webhook-queue";
 import { getWorkerFailover } from "../worker/failover";
 import { usageLimitRetryAt } from "../worker/usage-limit-protocol";
+import { decideLimitWindow } from "../worker/usage-limit-state";
 import type { UsageLimitHint } from "../worker/usage-limit-protocol";
 
 /** Read and record a harness's usage-limit pause. */
@@ -30,6 +31,7 @@ function hintFrom(error: UsageLimitError, now: number): UsageLimitHint {
     ...(untilMs !== null ? { untilMs } : {}),
     ...(error.resetHint ? { resetsAt: error.resetHint } : {}),
     ...(error.period ? { period: error.period } : {}),
+    source: error.source,
   };
 }
 
@@ -63,9 +65,17 @@ export function workerUsageLimits(
       // In the worker process: the same path a limited worker child takes,
       // which also persists the window and fails the chain over.
       if (failover) return failover.recordLimit(harness, hint);
-      const until = usageLimitRetryAt(hint, current);
       const queue = new WebhookQueue({ dbPath: queueDbPath });
+      let until: number;
       try {
+        const decision = decideLimitWindow(queue.getAllUsageLimitStates()[harness], {
+          source: hint.source,
+          now: current,
+          statedUntilMs: hint.untilMs ?? null,
+          fallbackMs: () => usageLimitRetryAt(hint, current) - current,
+        });
+        until = decision.untilMs;
+        queue.setUsageLimitState(harness, decision.state);
         queue.setRateLimit(harness, Math.max(until, queue.getRateLimit(harness) ?? 0), current);
       } finally {
         queue.close();

@@ -9,7 +9,9 @@
  * (`POST /auth/v1/token?grant_type=refresh_token`): once {@link
  * FakeSupabaseAuth.allowRefresh} arms it, the matching refresh token buys a new
  * session exactly once, and only the new access token is accepted afterwards.
- * Any other refresh attempt is `invalid_grant`. Pair it with
+ * Any other refresh attempt is `invalid_grant`. The PKCE grant that finishes a
+ * sign-in (`grant_type=pkce`) works for the one code armed with {@link
+ * FakeSupabaseAuth.allowCodeExchange}. Pair it with
  * `helpers/supabase-redirect-preload.cjs`, which sends the CLI's hardcoded
  * Supabase origin here.
  *
@@ -69,6 +71,7 @@ export class FakeSupabaseAuth {
 
   private readonly server: ReturnType<typeof Bun.serve>;
   private refresh: FakeSupabaseRefresh | undefined;
+  private authCode: string | undefined;
 
   constructor(private accessToken: string) {
     this.server = Bun.serve({
@@ -82,6 +85,11 @@ export class FakeSupabaseAuth {
   /** Accept one refresh of `refresh.from`. */
   allowRefresh(refresh: FakeSupabaseRefresh): void {
     this.refresh = refresh;
+  }
+
+  /** Exchange `code` once for a session holding the accepted access token. */
+  allowCodeExchange(code: string): void {
+    this.authCode = code;
   }
 
   stop(): void {
@@ -98,6 +106,13 @@ export class FakeSupabaseAuth {
     ) {
       return this.handleRefresh(request, path);
     }
+    if (
+      request.method === "POST" &&
+      path === "/auth/v1/token" &&
+      url.searchParams.get("grant_type") === "pkce"
+    ) {
+      return this.handleCodeExchange(request, path);
+    }
     const authorized = request.headers.get("authorization") === `Bearer ${this.accessToken}`;
     this.requests.push({ method: request.method, path, authorized });
     if (request.method !== "GET" || path !== "/auth/v1/user") {
@@ -110,6 +125,31 @@ export class FakeSupabaseAuth {
       );
     }
     return Response.json(USER);
+  }
+
+  private async handleCodeExchange(request: Request, path: string): Promise<Response> {
+    const body = (await request.json().catch(() => null)) as { auth_code?: unknown } | null;
+    const authorized = this.authCode !== undefined && body?.auth_code === this.authCode;
+    this.requests.push({ method: request.method, path, authorized });
+    if (!authorized) {
+      return Response.json(
+        { code: 400, error_code: "flow_state_not_found", msg: "invalid flow state" },
+        { status: 400 },
+      );
+    }
+    this.authCode = undefined;
+    return this.session(this.accessToken, "e2e-session-refresh");
+  }
+
+  private session(accessToken: string, refreshToken: string): Response {
+    return Response.json({
+      access_token: accessToken,
+      refresh_token: refreshToken,
+      token_type: "bearer",
+      expires_in: 3_600,
+      expires_at: Math.floor(Date.now() / 1000) + 3_600,
+      user: USER,
+    });
   }
 
   private async handleRefresh(request: Request, path: string): Promise<Response> {
@@ -125,13 +165,6 @@ export class FakeSupabaseAuth {
     }
     this.refresh = undefined;
     this.accessToken = refresh.accessToken;
-    return Response.json({
-      access_token: refresh.accessToken,
-      refresh_token: refresh.refreshToken,
-      token_type: "bearer",
-      expires_in: 3_600,
-      expires_at: Math.floor(Date.now() / 1000) + 3_600,
-      user: USER,
-    });
+    return this.session(refresh.accessToken, refresh.refreshToken);
   }
 }

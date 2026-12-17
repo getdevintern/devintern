@@ -14,7 +14,7 @@
 import { readFileSync, writeFileSync } from "fs";
 
 import { resetHintToMs, UsageLimitError } from "@devintern/agent-harness";
-import type { UsageLimitPeriod } from "@devintern/agent-harness";
+import type { UsageLimitPeriod, UsageLimitSource } from "@devintern/agent-harness";
 
 /** sysexits EX_TEMPFAIL — the worker retries on the next harness. */
 export const USAGE_LIMIT_EXIT_CODE = 75;
@@ -77,6 +77,28 @@ export class WorktreeBusyError extends Error {
  */
 export const PR_HEAD_MOVED_EXIT_CODE = 5;
 
+/** Exit code of a PR command that reported its result as `deferred` (retry on a later pass). */
+const DEFERRED_RESULT_EXIT_CODE = 2;
+
+const PROTOCOL_EXIT_CODES: ReadonlySet<number> = new Set([
+  DEFERRED_RESULT_EXIT_CODE,
+  TASK_SKIP_EXIT_CODE,
+  WORKTREE_BUSY_EXIT_CODE,
+  PR_HEAD_MOVED_EXIT_CODE,
+  USAGE_LIMIT_EXIT_CODE,
+  AUTOMATION_ACCESS_EXIT_CODE,
+  HARNESS_UNAVAILABLE_EXIT_CODE,
+]);
+
+/**
+ * Whether a child exited on purpose with a code that tells its parent what to
+ * do next (defer, skip, try another harness). Such a child did not die, and
+ * its job may still go on in another child.
+ */
+export function isProtocolExitCode(code: number | null | undefined): boolean {
+  return code !== null && code !== undefined && PROTOCOL_EXIT_CODES.has(code);
+}
+
 /**
  * Raised when a PR job's `--expected-head` no longer matches the PR head.
  * The CLI entrypoint exits with {@link PR_HEAD_MOVED_EXIT_CODE}.
@@ -126,9 +148,15 @@ export interface UsageLimitHint {
   resetsAt?: string;
   /** Quota period the limit message named, if any. */
   period?: UsageLimitPeriod;
+  /** How the limit was detected. Absent is treated as `text`. */
+  source?: UsageLimitSource;
 }
 
 const USAGE_LIMIT_PERIODS: readonly string[] = ["daily", "weekly", "monthly"];
+
+function parseSource(value: unknown): UsageLimitSource | undefined {
+  return value === "text" || value === "event" ? value : undefined;
+}
 
 function parsePeriod(value: unknown): UsageLimitPeriod | undefined {
   return typeof value === "string" && USAGE_LIMIT_PERIODS.includes(value)
@@ -161,6 +189,7 @@ export function writeUsageLimitHint(error: UsageLimitError): void {
       resetsAt: error.resetHint ?? null,
       untilMs,
       period: error.period ?? null,
+      source: error.source,
     }),
   );
 }
@@ -183,7 +212,13 @@ export function readUsageLimitHint(path: string | undefined): UsageLimitHint {
     if (!raw) {
       return {};
     }
-    const parsed = JSON.parse(raw) as { untilMs?: unknown; resetsAt?: unknown; period?: unknown };
+    const parsed = JSON.parse(raw) as {
+      untilMs?: unknown;
+      resetsAt?: unknown;
+      period?: unknown;
+      source?: unknown;
+    };
+    const source = parseSource(parsed.source);
     const resetsAt = typeof parsed.resetsAt === "string" ? parsed.resetsAt : undefined;
     const period = parsePeriod(parsed.period);
     const parsedUntil = typeof parsed.untilMs === "number" ? parsed.untilMs : NaN;
@@ -195,9 +230,26 @@ export function readUsageLimitHint(path: string | undefined): UsageLimitHint {
       ...(untilMs !== undefined ? { untilMs } : {}),
       ...(resetsAt ? { resetsAt } : {}),
       ...(period ? { period } : {}),
+      ...(source ? { source } : {}),
     };
   } catch {
     return {};
+  }
+}
+
+/**
+ * The hint a child left behind without exiting {@link USAGE_LIMIT_EXIT_CODE}:
+ * its agent hit the limit after finishing its output, so the run went on.
+ *
+ * @param path - Hint file path (from {@link USAGE_LIMIT_FILE_ENV})
+ * @returns The hint, or undefined when the child reported no limit
+ */
+export function readReportedUsageLimit(path: string | undefined): UsageLimitHint | undefined {
+  if (!path) return undefined;
+  try {
+    return readFileSync(path, "utf8").trim() ? readUsageLimitHint(path) : undefined;
+  } catch {
+    return undefined;
   }
 }
 

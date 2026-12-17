@@ -32,7 +32,7 @@ function numberColumn(value: unknown): number | undefined {
   return typeof value === "number" ? value : undefined;
 }
 
-/** Map a `runs` row to a {@link RunRecord}. */
+/** The push recorded on a `runs` row, when there is one. */
 function pushFromRow(row: Record<string, unknown>): Pick<RunRecord, "push"> {
   const branch = stringColumn(row.push_branch);
   const sha = stringColumn(row.push_sha);
@@ -48,6 +48,7 @@ function pushFromRow(row: Record<string, unknown>): Pick<RunRecord, "push"> {
   };
 }
 
+/** Map a `runs` row to a {@link RunRecord}. */
 export function runFromRow(row: Record<string, unknown>): RunRecord {
   return {
     id: row.id as number,
@@ -84,6 +85,10 @@ export function runFromRow(row: Record<string, unknown>): RunRecord {
     failureCause: stringColumn(row.failure_cause),
     workStatus: isRunWorkStatus(row.work_status) ? row.work_status : undefined,
     workRef: stringColumn(row.work_ref),
+    ...(numberColumn(row.owner_pid) !== undefined ? { ownerPid: numberColumn(row.owner_pid) } : {}),
+    ...(numberColumn(row.owner_started_at) !== undefined
+      ? { ownerStartedAt: numberColumn(row.owner_started_at) }
+      : {}),
   };
 }
 

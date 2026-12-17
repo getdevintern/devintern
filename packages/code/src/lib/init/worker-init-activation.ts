@@ -17,16 +17,13 @@ import {
   login,
   requireAuthenticatedUser,
   extractLoginFromArgv,
-  startPendingLogin,
 } from "@devintern/auth";
-import type { ResolvedLogin, StartedPendingLogin } from "@devintern/auth";
 import {
   PromptAttemptsExceededError,
   resolveJiraAuth,
   resolveLinearAuth,
 } from "@devintern/task-trackers";
 
-import { pendingSignInSummary } from "../account/cli";
 import {
   WORKER_PILOT_OFFER,
   WORKER_SIGN_IN_STEP,
@@ -316,6 +313,20 @@ async function defaultGetUser(
   workspaceDir?: string,
 ): Promise<InitUserLike | null> {
   return getAuthenticatedUser(projectAuthConfig(projectRoot, workspaceDir));
+}
+
+/**
+ * Whether the workspace has a usable DevIntern session, which "Sign in with
+ * GitHub" needs. Lookup errors count as signed out.
+ */
+export async function workspaceSignedIn(workspaceDir: string): Promise<boolean> {
+  const path = workerAuthSessionPath(workspaceDir, workspaceDir);
+  if (!existsSync(path)) return false;
+  try {
+    return (await getAuthenticatedUser(createDefaultSupabaseAuthConfig(path))) !== null;
+  } catch {
+    return false;
+  }
 }
 
 async function defaultSignIn(
@@ -630,32 +641,10 @@ async function flagsLicenseStep(run: FlagsRun): Promise<void> {
     deps.probeTimeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS,
     "license check",
   );
-  // An error becomes the readiness step's failed entitlement row.
-  const entitlement = await run.entitlement.catch(() => undefined);
-  if (!run.args.signIn) return;
-  if (entitlement?.valid === true || entitlement?.signInRequired !== true) {
-    run.log(
-      entitlement?.valid === true
-        ? "ℹ️  --sign-in: not needed, this workspace already has an entitlement."
-        : "ℹ️  --sign-in: not started; signing in would not fix the entitlement check above.",
-    );
-    return;
-  }
-  const loginCommand = workerLoginCommandFor(workspaceConfigPath(workspaceDir), deps.home);
-  try {
-    const started = await (deps.startSignIn ?? defaultStartSignIn)(workspaceDir, run.args.signIn);
-    // The completing `worker login` pairs the relay unless told otherwise.
-    const signIn = pendingSignInSummary(started, loginCommand, { noRelay: run.args.noRelay });
-    run.report.signIn = signIn;
-  } catch (error) {
-    run.signInCheck = {
-      name: "sign-in",
-      label: "Sign-in",
-      status: "fail",
-      message: `Could not start the sign-in: ${errorMessage(error)}`,
-      hint: `Retry with \`${signInCommand(loginCommand)} --no-wait --json\``,
-    };
-  }
+  // The readiness step awaits this promise later (after the credential and
+  // repo probes); attach a handler now so an early rejection or timeout is not
+  // reported as an unhandled rejection. Consumers still see the rejection.
+  void run.entitlement.catch(() => undefined);
 }
 
 /**
@@ -682,15 +671,6 @@ export async function checkWorkerEntitlement(
     loginCommand: "devintern worker login",
     env,
   });
-}
-
-/** Start a `--no-wait` sign-in for the workspace session. */
-async function defaultStartSignIn(
-  workspaceDir: string,
-  resolved: ResolvedLogin,
-): Promise<StartedPendingLogin> {
-  const { loadSupabaseConfig } = await import("../cli/bootstrap");
-  return startPendingLogin(loadSupabaseConfig(workspaceCodeStateDir(workspaceDir)), resolved);
 }
 
 /** Where and how the service would run. */

@@ -41,6 +41,8 @@ import {
   isPrDeliveryFailedReason,
   isWithheldSecretsReason,
 } from "../agent/implementation-outcome";
+import { interruptedAgentSession } from "./agent-session-record";
+import type { RecordedAgentSession } from "./agent-session-record";
 import type { RunRecord, RunStatus, RunStore, StageStatus } from "./run-recorder";
 
 /** Terminal statuses whose runs are candidates for pickup. */
@@ -104,10 +106,23 @@ export function pickupSelection(
   return runId !== undefined ? { runId } : { excludeRunId: currentRunId };
 }
 
+/** An agent session a usage limit interrupted, and the run it was recorded on. */
+export interface InterruptedSession extends RecordedAgentSession {
+  /** When the interrupted run started (epoch ms). */
+  runStartedAt: number;
+  /** Ticket snapshot of that run, to detect a task edited since. */
+  taskDescription?: string;
+}
+
 /** How far a deferred attempt (and the deferred attempts before it) got. */
 export interface DeferredProgress {
   /** The feasibility check is behind it, so a retry does not repeat it. */
   feasibilityDone: boolean;
+  /**
+   * Agent sessions usage limits interrupted during implementation, newest
+   * first and at most one per harness. Set when any is known.
+   */
+  interruptedSessions?: InterruptedSession[];
   /** Set when the agent's implementation session completed: delivery can resume. */
   implementation?: {
     /** When the run that recorded the implementation started (epoch ms). */
@@ -430,8 +445,21 @@ function readDeferredProgress(
         progress.feasibilityDone = true;
       }
       if (!implementation) continue;
-      // The newest recorded implementation decides; an incomplete one is redone.
-      if (implementation.status === "succeeded" && attempt.step) {
+      // A failover can be limited too: keep walking for each harness's session.
+      const session = interruptedAgentSession(stages);
+      if (session) {
+        const sessions = (progress.interruptedSessions ??= []);
+        if (!sessions.some((newer) => newer.harness === session.harness)) {
+          sessions.push({
+            ...session,
+            runStartedAt: attempt.startedAt,
+            ...(attempt.taskDescription ? { taskDescription: attempt.taskDescription } : {}),
+          });
+        }
+        continue;
+      }
+      // Otherwise the newest recorded implementation decides; an incomplete one is redone.
+      if (!progress.interruptedSessions && implementation.status === "succeeded" && attempt.step) {
         const report = readImplementationStage(runStore, attempt.id).report;
         const briefing = stageBriefing(implementation.detail);
         progress.implementation = {
@@ -564,12 +592,21 @@ async function prBlocksDeferred(
  * answer, and without one when the report alone is not enough. A deferred run
  * is exempt, because its work may still be uncommitted, or not begun.
  */
+/** Whether a failed run's uncommitted work was kept in a worktree. */
+function isKeptFailedRun(run: RunRecord): boolean {
+  return run.status === "failed" && run.workStatus === "kept";
+}
+
 function needsLandedCommits(
   status: SessionPickup["status"],
   implementation: RecordedImplementation,
-  input: { hasProbe: boolean; reopening: boolean },
+  input: { hasProbe: boolean; reopening: boolean; keptWorktree?: boolean },
 ): boolean {
   if (status === "deferred") return false;
+  // A failed run whose uncommitted work was kept in a worktree is also
+  // resumable without a commit: the resume path stashes and restores that work
+  // when it takes the branch over (#1057).
+  if (status === "failed" && input.keptWorktree) return false;
   return (
     input.hasProbe ||
     input.reopening ||
@@ -678,7 +715,13 @@ export async function resolveSessionPickup(
   // empty. A supplied commit probe is therefore authoritative for every
   // status; without one, a failed stage (incomplete handoff or a delivery halt
   // after the early success record) still requires commits ahead of the base.
-  if (needsLandedCommits(status, implementation, { hasProbe: !!hasLandedCommits, reopening })) {
+  if (
+    needsLandedCommits(status, implementation, {
+      hasProbe: !!hasLandedCommits,
+      reopening,
+      keptWorktree: isKeptFailedRun(run),
+    })
+  ) {
     let landedCommits = false;
     if (hasLandedCommits) {
       try {

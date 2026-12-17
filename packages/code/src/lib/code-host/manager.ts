@@ -8,6 +8,7 @@ import { buildPrBody, stackedOnFromDescription } from "./pr-body";
 import { parseGitLabHostAliases, parseGitRemoteUrl } from "./provider";
 import type { ChangeRequestIdentity, CodeHostRepository } from "./provider";
 import {
+  cancelledPrResult,
   isTransientPrFailure,
   parsePrAttribution,
   parsePrLabels,
@@ -165,9 +166,10 @@ export class PRManager {
         };
         result.warnings = [...(result.warnings ?? []), result.artifactPublication.message!];
       }
-      if (result.success || result.cancelled || !isTransientPrFailure(result.message)) {
-        return result;
-      }
+      if (result.success || result.cancelled) return result;
+      // Stopped while the request was being retried: not a failure to report.
+      if (!result.permanent && options.isCancelled?.()) return cancelledPrResult();
+      if (!isTransientPrFailure(result.message)) return result;
       if (attempt < maxAttempts) {
         const delayMs = 2000 * 2 ** (attempt - 1);
         console.warn(

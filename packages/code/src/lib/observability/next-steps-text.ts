@@ -77,6 +77,9 @@ export function humanText(text: string, options: HumanNextStepOptions = {}): str
 export const COMPLETE_SIGN_IN_AFTER_FIX =
   "Only after the fixes above and a successful re-run: the re-run reuses this sign-in.";
 
+/** Opens the `sign-in` message when only "Sign in with GitHub" needs the DevIntern session. */
+export const SIGN_IN_FOR_GITHUB_LEAD = "Sign in to DevIntern first: Sign in with GitHub needs it";
+
 /** Messages for a person, by step id, when the JSON one is written for a program. */
 const HUMAN_MESSAGES: Record<string, string> = {
   "sign-in":
@@ -117,7 +120,11 @@ export function humanNextStep<T extends NextStep>(step: T, options: HumanNextSte
         ? humanSignInCommand(step.command, options)
         : humanCommand(step.command, options),
   };
-  const message = HUMAN_MESSAGES[step.id];
+  const message =
+    step.id === "sign-in" && step.message.startsWith(SIGN_IN_FOR_GITHUB_LEAD)
+      ? `${SIGN_IN_FOR_GITHUB_LEAD}. It asks how to sign in (GitHub, or ${OTHER_LOGIN_METHODS}) ` +
+        "and opens your browser. To skip both sign-ins, set GITHUB_TOKEN instead"
+      : HUMAN_MESSAGES[step.id];
   // A kept --no-wait means the user wants the url-and-complete flow the JSON
   // message describes.
   if (message && !human.command.includes("--no-wait")) {

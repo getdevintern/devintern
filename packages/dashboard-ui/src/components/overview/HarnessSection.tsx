@@ -26,6 +26,33 @@ function HarnessNotice({ notice }: { notice?: string }) {
   );
 }
 
+/** Status text of a harness with an open usage-limit window. */
+function LimitedStatus({ entry, now }: { entry: OverviewHarnessEntry; now: number }) {
+  return (
+    <>
+      <span className="inline-flex items-center gap-1.5 font-medium text-warning">
+        <span className="status-dot" aria-hidden="true" />
+        {entry.unconfirmed
+          ? "limit unconfirmed"
+          : entry.limitedUntil !== undefined
+            ? `limited until ${formatClock(entry.limitedUntil, now)}`
+            : "limited"}
+      </span>
+      {entry.unconfirmed ? (
+        <span className="text-xs text-subtle-foreground tabular-nums">
+          {entry.recheckAt !== undefined
+            ? `rechecking at ${formatClock(entry.recheckAt, now)}`
+            : "rechecking soon"}
+        </span>
+      ) : entry.limitedUntil !== undefined ? (
+        <span className="text-xs text-subtle-foreground tabular-nums">
+          {formatIn(entry.limitedUntil, now)}
+        </span>
+      ) : null}
+    </>
+  );
+}
+
 function HarnessRow({
   entry,
   last,
@@ -109,17 +136,7 @@ function HarnessRow({
           </span>
         ) : entry.state === "limited" ? (
           <>
-            <span className="inline-flex items-center gap-1.5 font-medium text-warning">
-              <span className="status-dot" aria-hidden="true" />
-              {entry.limitedUntil !== undefined
-                ? `limited until ${formatClock(entry.limitedUntil, now)}`
-                : "limited"}
-            </span>
-            {entry.limitedUntil !== undefined ? (
-              <span className="text-xs text-subtle-foreground tabular-nums">
-                {formatIn(entry.limitedUntil, now)}
-              </span>
-            ) : null}
+            <LimitedStatus entry={entry} now={now} />
             {confirming ? (
               <span className="mt-1 flex flex-col items-end gap-1 whitespace-normal text-xs">
                 <span className="text-warning">

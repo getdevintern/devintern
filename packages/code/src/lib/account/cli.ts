@@ -18,7 +18,11 @@ import type {
   SupabaseAuthConfig,
 } from "@devintern/auth";
 import { loadSupabaseConfig } from "../cli/bootstrap";
-import { exitAfterFlush, writeStdout as writeTrackedStdout } from "../cli/stdio";
+import {
+  exitAfterFlush,
+  redirectConsoleToStderr,
+  writeStdout as writeTrackedStdout,
+} from "../cli/stdio";
 import { hasHelpArg } from "../cli/help";
 import { flushAnalytics, trackLoginResult } from "../observability/analytics";
 import { parseLoginArgs } from "./login-args";
@@ -405,7 +409,7 @@ export async function runLoginCommand(
   argv: string[],
   configDir?: string,
   commandName = "devintern login",
-  followUp: Pick<LoginCommandDeps, "afterSignIn" | "currentUser"> = {},
+  followUp: Pick<LoginCommandDeps, "afterSignIn" | "completePendingLogin" | "currentUser"> = {},
 ): Promise<never> {
   const loginIndex = argv.indexOf("login");
   const rest = loginIndex >= 0 ? argv.slice(loginIndex + 1) : [];
@@ -435,10 +439,7 @@ export async function runLoginCommand(
   }
   if (parsed.args.json) {
     // stdout carries only the JSON document; progress messages go to stderr.
-    const toStderr = (...parts: unknown[]) => console.error(...parts);
-    console.log = toStderr;
-    console.info = toStderr;
-    console.warn = toStderr;
+    redirectConsoleToStderr(["log", "info", "warn"]);
   }
   const code = await executeLogin(parsed.args, loadSupabaseConfig(configDir), commandName, {
     ...followUp,

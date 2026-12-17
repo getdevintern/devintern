@@ -162,6 +162,15 @@ export interface FakeRelayRegistration {
   cursor: number;
 }
 
+/** A registration another worker of the account owns (`/v1/worker/register` `conflicts`). */
+export interface FakeRelayOwnershipConflict {
+  kind: "repo" | "source" | "code-host";
+  key: string;
+  ownerWorkerId: string;
+  ownerLabel: string;
+  lastSeenAt: number;
+}
+
 /** Worker id the fake hands out. */
 export const FAKE_RELAY_WORKER_ID = `wkr_${"e2".repeat(16)}`;
 
@@ -209,6 +218,7 @@ export class FakeRelay {
   private readonly sources: boolean;
   private statusOverrides: Record<string, unknown> = {};
   private statusFailure: { status: number; error: string } | null = null;
+  private registrationConflicts: FakeRelayOwnershipConflict[] = [];
 
   constructor(options: FakeRelayOptions) {
     this.token = options.token;
@@ -386,6 +396,11 @@ export class FakeRelay {
     this.failureStatus = status;
   }
 
+  /** Report these registrations as owned by another worker on every later registration. */
+  scriptRegistrationConflicts(conflicts: FakeRelayOwnershipConflict[]): void {
+    this.registrationConflicts = conflicts.map((conflict) => ({ ...conflict }));
+  }
+
   /** Replace top-level fields of the `/v1/status` body. */
   scriptStatus(fields: Record<string, unknown>): void {
     this.statusOverrides = fields;
@@ -447,7 +462,7 @@ export class FakeRelay {
       // A new identity starts here; a known one is told the current head.
       cursor: created ? this.identityCursor : this.lastSeq,
       claimed: [],
-      conflicts: [],
+      conflicts: this.registrationConflicts,
     });
   }
 

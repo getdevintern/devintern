@@ -485,7 +485,7 @@ export function createGitHelpers(ctx: FinalizeContext) {
       );
 
       if (prResult.cancelled) {
-        console.log("⏹️  Stopping: no pull request was requested");
+        console.log("⏹️  Stopping: pull request creation was called off");
         return;
       }
 
