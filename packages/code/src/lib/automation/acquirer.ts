@@ -6,8 +6,10 @@ import type { Acquirer } from "../../worker";
 import type { AutomationConfig } from "./config";
 import type { AgentSelection } from "../agent/selection";
 import { automationTaskArgs, nextScheduleOccurrence } from "./config";
+import { AdmissionHold } from "./admission-hold";
 import { AutomationStateStore } from "./state";
-import type { AutomationDeferral } from "./state";
+import type { AutomationDeferral, AutomationScheduleState } from "./state";
+import { JobNotStartedError } from "../worker/supervisor";
 import { spawnAutomationProcess } from "./automation-process";
 import type { SpawnedAutomationRun } from "./automation-process";
 import { automationDeferralMessage, usageLimitNextDue } from "./usage-limit-catch-up";
@@ -147,7 +149,17 @@ export interface AutomationAcquirerOptions {
    * flags for PR-opening automations, `--no-git` for the rest).
    */
   automationArgs?: (automation: AutomationConfig) => string[];
+  /**
+   * Resolve where one occurrence runs; `null` means it is skipped as busy. A
+   * {@link JobNotStartedError} means admission was refused (hold or shutdown):
+   * a scheduled occurrence then becomes due again.
+   */
   resolveContext: (automation: AutomationConfig) => Promise<AutomationRunContext | null>;
+  /**
+   * Whether the worker rejects new admissions right now. Due occurrences are
+   * not claimed while it does. Defaults to never.
+   */
+  admissionsBlocked?: () => boolean;
   now?: () => number;
   spawnRun?: (automation: AutomationConfig, context: AutomationRunContext) => SpawnedAutomationRun;
   /** Test-only runner override for manual ("Run now") runs. */
@@ -244,9 +256,11 @@ export class AutomationAcquirer implements Acquirer {
   private tickPromise: Promise<void> | null = null;
   private stopped = true;
   private paused = false;
+  private hold: AdmissionHold;
 
   constructor(options: AutomationAcquirerOptions) {
     this.options = options;
+    this.hold = new AdmissionHold(() => options.admissionsBlocked?.() ?? false);
     this.name = options.name ?? "scheduled-automations";
     this.store = new AutomationStateStore(options.dbPath);
   }
@@ -369,6 +383,12 @@ export class AutomationAcquirer implements Acquirer {
         if (!state) continue;
       }
       if (this.paused || state.nextDueAt > this.now()) continue;
+      // Before the usage-limit gate, which advances the cursor. An occurrence
+      // overlapping a live run is still coalesced below.
+      if (this.hold.blocked() && !this.hasLiveLease(state)) {
+        this.hold.report(`${kind}:${automation.id}`);
+        continue;
+      }
 
       const blockedUntil = this.harnessBlockedUntil(automation);
       if (blockedUntil !== null) {
@@ -397,8 +417,7 @@ export class AutomationAcquirer implements Acquirer {
         continue;
       }
 
-      const overlapNow = this.now();
-      if (state.leaseOwner && (state.leaseExpiresAt ?? 0) > overlapNow) {
+      if (this.hasLiveLease(state)) {
         const skipNow = this.now();
         const nextDue = nextAutomationDue(automation, skipNow);
         if (this.store.skipOverlap(stateId, skipNow, nextDue)) {
@@ -408,6 +427,8 @@ export class AutomationAcquirer implements Acquirer {
       }
       const claimNow = this.now();
       const nextDue = nextAutomationDue(automation, claimNow);
+      const unclaimed = this.store.get(stateId);
+      if (!unclaimed) continue;
       if (!this.store.claim(stateId, this.owner, claimNow, nextDue, leaseMs)) continue;
 
       let context: AutomationRunContext | null = null;
@@ -440,7 +461,8 @@ export class AutomationAcquirer implements Acquirer {
           continue;
         }
         if (this.stopped || this.paused) {
-          this.store.release(stateId, this.owner);
+          if (this.stopped) this.store.unclaim(this.owner, unclaimed);
+          else this.store.release(stateId, this.owner);
           await context.release();
           continue;
         }
@@ -463,12 +485,32 @@ export class AutomationAcquirer implements Acquirer {
             );
         this.trackActiveRun(automation, stateId, context, run, "scheduled");
       } catch (error) {
-        this.store.release(stateId, this.owner);
-        await context?.release();
-        console.error(`❌ [${kind}:${automation.id}] ${(error as Error).message}`);
+        await this.settleStartFailure(automation, unclaimed, context, error);
       }
     }
     this.scheduleNext();
+  }
+
+  private hasLiveLease(state: AutomationScheduleState): boolean {
+    return Boolean(state.leaseOwner) && (state.leaseExpiresAt ?? 0) > this.now();
+  }
+
+  /** Give back a claimed occurrence whose run could not be started. */
+  private async settleStartFailure(
+    automation: AutomationConfig,
+    unclaimed: AutomationScheduleState,
+    context: AutomationRunContext | null,
+    error: unknown,
+  ): Promise<void> {
+    const label = `${this.jobKind()}:${automation.id}`;
+    if (context === null && error instanceof JobNotStartedError) {
+      // The hold (or drain) began after the claim: nothing ran.
+      if (this.store.unclaim(this.owner, unclaimed)) this.hold.report(label);
+      return;
+    }
+    this.store.release(unclaimed.automationId, this.owner);
+    await context?.release();
+    console.error(`❌ [${label}] ${(error as Error).message}`);
   }
 
   private now(): number {
@@ -662,7 +704,13 @@ export class AutomationAcquirer implements Acquirer {
     try {
       context = await this.options.resolveContext(automation);
     } catch (error) {
-      return { ok: false, reason: (error as Error).message };
+      return {
+        ok: false,
+        reason:
+          error instanceof JobNotStartedError
+            ? "the worker is waiting to restart or shutting down; try again after it restarts"
+            : (error as Error).message,
+      };
     } finally {
       clearHeartbeatInterval(preparationHeartbeat);
       this.waiting.delete(automation.id);
@@ -828,7 +876,8 @@ export class AutomationAcquirer implements Acquirer {
     const dueTimes = this.options.automations
       .filter((item) => item.enabled && !this.paused)
       .map((item) => this.store.get(this.stateId(item))?.nextDueAt)
-      .filter((value): value is number => value !== undefined);
+      .filter((value): value is number => value !== undefined)
+      .map((value) => this.hold.wakeAt(value, now));
     const heartbeatAt =
       this.active.size > 0 ? now + (this.options.heartbeatMs ?? HEARTBEAT_MS) : Infinity;
     const wakeAt = Math.min(heartbeatAt, ...dueTimes);
