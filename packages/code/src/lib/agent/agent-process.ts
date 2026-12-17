@@ -2,6 +2,7 @@ import { detectUsageLimit, reapTree, spawnAgent } from "@devintern/agent-harness
 import { shouldEchoAgentOutput } from "../observability/child-output";
 import type { AgentHarness, SpawnAgentOptions } from "@devintern/agent-harness";
 import { withAgentGitHubToken } from "../code-host/github/auth";
+import type { StderrAfter } from "./completed-before-limit";
 import { heldUsageLimit, holdLimitedHarness } from "./harness-limit-hold";
 
 type UsageLimit = ReturnType<typeof detectUsageLimit>;
@@ -34,9 +35,14 @@ interface RunAgentProcessOptions {
   /**
    * Asked when the output shows a usage limit: the stage's finished output, or
    * undefined when it is not complete. Finished output is returned as a clean
-   * exit, and the harness is held as limited.
+   * exit, and the harness is held as limited. `stderrAfter` tells the stage
+   * what the agent printed on stderr after a point in its stdout.
    */
-  completedOutput?: (stdout: string, stderr: string) => string | undefined;
+  completedOutput?: (
+    stdout: string,
+    stderr: string,
+    stderrAfter: StderrAfter,
+  ) => string | undefined;
 }
 
 /** `AGENT_HARNESS_TIMEOUT_MINUTES`, default 60. */
@@ -80,6 +86,10 @@ export async function runAgentProcess(
 
     let stdout = "";
     let stderr = "";
+    // How much stderr had arrived by each stdout chunk, to order the two streams.
+    const arrivals: Array<{ stdoutLength: number; stderrLength: number }> = [];
+    const stderrAfter: StderrAfter = (offset) =>
+      stderr.slice(arrivals.find((at) => at.stdoutLength >= offset)?.stderrLength ?? stderr.length);
     let timedOut = false;
     let usageLimit: UsageLimit | undefined;
 
@@ -112,6 +122,7 @@ export async function runAgentProcess(
     child.stdout?.on("data", (data: Buffer) => {
       const text = data.toString();
       stdout += text;
+      arrivals.push({ stdoutLength: stdout.length, stderrLength: stderr.length });
       stopOnUsageLimit();
       if (echo) process.stdout.write(text);
     });
@@ -137,7 +148,7 @@ export async function runAgentProcess(
       }
       const usage = usageLimit ?? detectUsageLimit(stdout, stderr);
       if (usage.limited) {
-        const completed = options.completedOutput?.(stdout, stderr);
+        const completed = options.completedOutput?.(stdout, stderr, stderrAfter);
         if (completed === undefined) {
           settle({ kind: "usage_limited", usage, stdout, stderr });
           return;

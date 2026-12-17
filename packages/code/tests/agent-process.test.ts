@@ -109,6 +109,27 @@ describe("runAgentProcess", () => {
       expect(cleanups).toBe(1);
     });
 
+    test("the stage can read what arrived on stderr after a point in stdout", async () => {
+      limitedOn = "rate limit";
+      script = (c) => {
+        c.stderr.emit("data", Buffer.from("before\n"));
+        c.stdout.emit("data", Buffer.from("summary"));
+        c.stderr.emit("data", Buffer.from("tool call\n"));
+        c.stdout.emit("data", Buffer.from("hit a rate limit"));
+        c.emit("close", 143);
+      };
+      let after = "";
+      await runAgentProcess(spawn, {
+        harness,
+        timeoutMinutes: 60,
+        completedOutput: (_stdout, _stderr, stderrAfter) => {
+          after = stderrAfter("summary".length);
+          return undefined;
+        },
+      });
+      expect(after).toBe("tool call\n");
+    });
+
     test("incomplete output stays a usage limit", async () => {
       limitedOn = "rate limit";
       script = (c) => {

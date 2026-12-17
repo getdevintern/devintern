@@ -1,3 +1,4 @@
+import { detectUsageLimit } from "@devintern/agent-harness";
 import { describe, expect, test } from "bun:test";
 import {
   completedJsonBeforeLimit,
@@ -24,6 +25,18 @@ describe("completedSummaryBeforeLimit", () => {
     expect(completedSummaryBeforeLimit(SUMMARY, LIMIT)).toBe(SUMMARY);
   });
 
+  test("rejects a summary followed by tool activity on stderr", () => {
+    const activity = "\u001b[0m| Edit src/index.ts\n".repeat(6);
+    expect(
+      completedSummaryBeforeLimit(SUMMARY, `${activity}${LIMIT}`, () => `${activity}${LIMIT}`),
+    ).toBeUndefined();
+  });
+
+  test("ignores stderr printed before the summary", () => {
+    const stderr = `${"| Edit src/index.ts\n".repeat(30)}${LIMIT}`;
+    expect(completedSummaryBeforeLimit(SUMMARY, stderr, () => LIMIT)).toBe(SUMMARY);
+  });
+
   test.each([
     ["no summary", `All done.\n${LIMIT}`],
     ["an unclosed summary", `${START}\n## Why\nFixed\n${LIMIT}`],
@@ -48,8 +61,75 @@ describe("completedJsonBeforeLimit", () => {
   const json = JSON.stringify({ summary: "looks right", items: [], approved: true });
 
   test("accepts a verify verdict followed by the message", () => {
-    expect(verdict(`${json}\n${LIMIT}\n`)).toBe(json);
-    expect(verdict(`\`\`\`json\n${json}\n\`\`\`\n${LIMIT}`)).toBe(`\`\`\`json\n${json}\n\`\`\``);
+    expect(verdict(`${json}\n${LIMIT}\n`, "")).toBe(json);
+    expect(verdict(`\`\`\`json\n${json}\n\`\`\`\n${LIMIT}`, "")).toBe(
+      `\`\`\`json\n${json}\n\`\`\``,
+    );
+  });
+
+  test("accepts a message printed on stderr", () => {
+    expect(verdict(json, LIMIT)).toBe(json);
+  });
+
+  test("rejects a verdict followed by tool activity on stderr", () => {
+    expect(verdict(json, LIMIT, () => `${"| Read file.ts\n".repeat(6)}${LIMIT}`)).toBeUndefined();
+  });
+
+  describe("a limit phrase inside the answer", () => {
+    // One item per line; the phrase makes the detector match that line.
+    const phrase = "Request failed: too many requests is swallowed";
+    const items = [
+      `{"priority":"low","category":"bug","issue":"rename the helper","suggestion":"fix it"}`,
+      `{"priority":"high","category":"bug","issue":"${phrase}","suggestion":"fix it"}`,
+      `{"priority":"medium","category":"bug","issue":"add a test","suggestion":"fix it"}`,
+    ];
+    const multiline = [
+      "{",
+      `  "summary": "three findings",`,
+      `  "approved": false,`,
+      `  "items": [`,
+      ...items.map((item, i) => `    ${item}${i < items.length - 1 ? "," : ""}`),
+      "  ]",
+      "}",
+    ].join("\n");
+    const fenced = `\`\`\`json\n${multiline}\n\`\`\``;
+
+    test("the fixture line is one the detector matches", () => {
+      expect(detectUsageLimit(`    ${items[1]},`, "").limited).toBe(true);
+    });
+
+    test.each([
+      ["bare", multiline],
+      ["fenced", fenced],
+    ])("keeps every item of a %s verdict before a trailing message", (_name, answer) => {
+      const output = verdict(`${answer}\n${LIMIT}\n`, "");
+      expect(output).toBe(answer);
+      expect(parseReviewFeedback(output!, { enforceApproval: false }).items).toEqual(
+        items.map((item) => JSON.parse(item)),
+      );
+    });
+
+    test("keeps every item when the message is on stderr", () => {
+      expect(verdict(multiline, LIMIT)).toBe(multiline);
+    });
+
+    test.each([
+      ["bare", multiline],
+      ["fenced", fenced],
+      ["single-line", JSON.stringify(JSON.parse(multiline))],
+    ])("does not take this path for a %s verdict without a real message", (_name, answer) => {
+      expect(verdict(answer, "")).toBeUndefined();
+    });
+
+    test("does not fall back to a draft when the final answer is cut off", () => {
+      const cut = `{"approved":false,"items":[{"issue":"${phrase}"`;
+      expect(verdict(`${json}\n${cut}\n${LIMIT}`, "")).toBeUndefined();
+    });
+
+    test("does not accept the last item of a cut-off verdict as the answer", () => {
+      const cut = multiline.split("\n").slice(0, 7).join("\n");
+      expect(verdict(`\`\`\`json\n${json}\n\`\`\`\n${cut}\n${LIMIT}`, "")).toBeUndefined();
+    });
   });
 
   test.each([
@@ -58,7 +138,7 @@ describe("completedJsonBeforeLimit", () => {
     ["a verdict followed by more work", `${json}\nLet me check one more file.\n${LIMIT}`],
     ["JSON of another shape", `{"ok":true}\n${LIMIT}`],
   ])("rejects %s", (_name, stdout) => {
-    expect(verdict(stdout)).toBeUndefined();
+    expect(verdict(stdout, "")).toBeUndefined();
   });
 
   test("accepts a finished feasibility assessment", () => {
@@ -69,7 +149,7 @@ describe("completedJsonBeforeLimit", () => {
       recommendations: [],
       summary: "clear",
     });
-    expect(completedJsonBeforeLimit(parseClarityResponse)(`${assessment}\n${LIMIT}`)).toBe(
+    expect(completedJsonBeforeLimit(parseClarityResponse)(`${assessment}\n${LIMIT}`, "")).toBe(
       assessment,
     );
   });
