@@ -34,7 +34,7 @@ For trackers, set the tracker credentials (see the table below), then run `devin
 | Command                                        | Description                                                              |
 | ---------------------------------------------- | ------------------------------------------------------------------------ |
 | `devintern worker connect`                     | Connect every GitHub and GitLab repository in the workspace              |
-| `devintern worker connect github`              | Verify every unpaired GitHub repository through the DevIntern AI App, then [sign in with GitHub](./configuration.md#sign-in-with-github-recommended) unless `GITHUB_TOKEN` is set (`--pat` skips the sign-in, `--reauthorize` repeats it, `--team <name>` signs in for one team) |
+| `devintern worker connect github`              | Verify every unpaired GitHub repository through the DevIntern AI App, then [sign in with GitHub](./configuration.md#sign-in-with-github-recommended) unless `GITHUB_TOKEN` is set (`--pat` skips the sign-in, `--reauthorize` repeats it, `--team <name>` signs in for one team). With GitHub Issues and no GitHub-hosted repository, it only signs in |
 | `devintern worker connect gitlab`              | Install or rotate managed hooks for all configured GitLab projects        |
 | `devintern worker connect gitlab --disconnect` | Delete remembered GitLab hooks and routes; keep polling                   |
 | `devintern worker connect linear`              | Authorize Linear with OAuth (`--api-key` registers a webhook instead)     |

@@ -52,6 +52,8 @@ export interface GitHubSignInOptions {
   explicitToken?: boolean;
   /** `--reauthorize`: sign in again even though a working connection is stored. */
   reauthorize?: boolean;
+  /** No App pairing came before this, so a relay without sign-in connects nothing. */
+  signInRequired?: boolean;
   noWait?: boolean;
   /** `--status`: finish the recorded sign-in, never start a waiting one. */
   status?: boolean;
@@ -145,6 +147,16 @@ function unavailable(support: "no" | "unknown", options: GitHubSignInOptions): n
         "uses a personal access token: set GITHUB_TOKEN in the workspace .env."
       : "Could not check whether this relay offers GitHub sign-in. Run " +
         `\`${githubConnectCommand(options)}\` again later, or set GITHUB_TOKEN in the workspace .env.`;
+  if (options.signInRequired) {
+    console.error(`❌ ${notice}`);
+    options.onOutcome?.({
+      kind: "failed",
+      target: "github",
+      error: notice,
+      code: "github_oauth_unavailable",
+    });
+    return 1;
+  }
   console.log(`ℹ️  ${notice}`);
   options.onOutcome?.({ kind: "github_sign_in_unavailable", target: "github", notice });
   return 0;
@@ -315,7 +327,13 @@ export async function connectGitHubSignIn(options: GitHubSignInOptions): Promise
     if (error instanceof GitHubAuthorizationError && error.code === "github_oauth_unavailable") {
       return unavailable("no", options);
     }
-    console.error(`❌ GitHub sign-in failed: ${(error as Error).message}`);
+    const { message } = error as Error;
+    console.error(`❌ GitHub sign-in failed: ${message}`);
+    if (message.startsWith("Not authenticated")) {
+      // Without an App pairing before it, this is where the DevIntern sign-in is first needed.
+      options.onOutcome?.({ kind: "not_signed_in", target: "github", error: message });
+      return 1;
+    }
     const outcome = failureOutcome("github", error);
     if (outcome.kind === "failed") {
       options.onOutcome?.({

@@ -56,6 +56,19 @@ export function githubTokenConfigured(
 }
 
 /**
+ * Whether GitHub is only the issue tracker here: the workspace (or the selected
+ * team) takes tasks from GitHub Issues and no repository is hosted on GitHub,
+ * so there is nothing to pair with the App.
+ */
+function issuesWithoutRepositories(config: WorkspaceConfig, team?: string): boolean {
+  if (config.repos.some((repo) => repo.env.GITHUB_REPO ?? gitHubSlugFromRemote(repo.remote))) {
+    return false;
+  }
+  if (team) return config.teams.some((t) => t.name === team && t.tracker === "github");
+  return config.defaults.tracker === "github" || config.teams.some((t) => t.tracker === "github");
+}
+
+/**
  * Run `connect github`.
  *
  * @param pair - The App pairing of the workspace repositories
@@ -75,11 +88,11 @@ export async function runGitHubConnectWithSignIn(options: {
     console.error(`❌ Unknown workspace team '${team}'.`);
     return 1;
   }
+  const nothingToPair = issuesWithoutRepositories(config, team);
   // `--status` after the pairing finished is about the sign-in alone.
   const signInOnly =
-    flags.status &&
-    !loadPendingGitHubPairing(workspaceDir) &&
-    hasPendingGitHubSignIn(workspaceDir, team);
+    !(flags.status && loadPendingGitHubPairing(workspaceDir)) &&
+    (nothingToPair || (flags.status && hasPendingGitHubSignIn(workspaceDir, team)));
   if (!signInOnly) {
     let paired = false;
     let pairingPending = false;
@@ -103,6 +116,7 @@ export async function runGitHubConnectWithSignIn(options: {
     pat: flags.pat,
     explicitToken: githubTokenConfigured(config, workspaceDir, team),
     reauthorize: flags.reauthorize,
+    signInRequired: nothingToPair,
     noWait: flags.noWait,
     status: flags.status,
     ...options.deps,

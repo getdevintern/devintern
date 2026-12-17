@@ -1217,3 +1217,265 @@ describe("init label and sample issue with a stored GitHub sign-in", () => {
     expect(location).toBe("acme/api");
   });
 });
+
+describe("GitHub Issues with no GitHub-hosted repository", () => {
+  const remote = "git@bitbucket.org:acme/api.git";
+
+  beforeEach(() => {
+    rmSync(join(workspaceDir, "state"), { recursive: true, force: true });
+    writeFileSync(
+      join(workspaceDir, "workspace.toml"),
+      `[defaults]
+tracker = "github"
+task_query = "is:open label:devintern"
+
+[[repos]]
+name = "api"
+remote = "${remote}"
+`,
+    );
+    writeFileSync(join(workspaceDir, ".env"), "TASK_TRACKER=github\nGITHUB_REPO=acme/issues\n", {
+      mode: 0o600,
+    });
+  });
+
+  afterEach(() => {
+    // `connect` layers the workspace `.env` into the process environment.
+    delete process.env.TASK_TRACKER;
+    delete process.env.GITHUB_REPO;
+  });
+
+  /** The relay, plus the token mint an unpaired workspace needs first. */
+  function unpairedRelay(mode: RelayMode): MockRelay {
+    const relay = mockRelay(mode);
+    const oauth = relay.fetchImpl;
+    relay.fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body ?? "{}")) as { action?: string };
+      if (body.action === "issue-token") {
+        return Response.json({ relayToken: "drt_minted", customerId: "customer-1" });
+      }
+      return oauth(input, init);
+    }) as typeof fetch;
+    return relay;
+  }
+
+  const noPairing: Partial<WorkerConnectCommandDeps> = {
+    runConnect: async () => {
+      throw new Error("there is nothing to pair");
+    },
+  };
+
+  async function json(
+    relay: MockRelay,
+    args: string[],
+    extra: Partial<WorkerConnectCommandDeps> = {},
+  ) {
+    let stdout = "";
+    const code = await connect(relay, [...args, "--json"], {
+      ...noPairing,
+      writeStdout: (text) => {
+        stdout += text;
+      },
+      writeStderr: () => {},
+      ...extra,
+    });
+    return { code, doc: JSON.parse(stdout) as Record<string, unknown> };
+  }
+
+  test("connect github goes straight to the sign-in", async () => {
+    const relay = unpairedRelay("supported");
+
+    expect(await connect(relay, [], noPairing)).toBe(0);
+    expect(stored()?.login).toBe("octocat");
+    expect(logs.join("\n")).not.toContain("No GitHub repositories found");
+  });
+
+  test("--no-wait --json starts the sign-in and --status --json finishes it", async () => {
+    const relay = unpairedRelay("supported");
+    const started = await json(relay, ["--no-wait"]);
+    expect(started.code).toBe(2);
+    expect(started.doc).toMatchObject({
+      target: "github",
+      result: "action_required",
+      authorization: { state: "pending", authorizeUrl: AUTHORIZE_URL },
+    });
+    expect((started.doc.nextSteps as Array<{ id: string }>)[0]?.id).toBe("github_authorize");
+
+    relay.poll = "pending";
+    expect((await json(relay, ["--status"])).doc.result).toBe("pending");
+
+    relay.poll = "authorized";
+    const finished = await json(relay, ["--status"]);
+    expect(finished.code).toBe(0);
+    expect(finished.doc).toMatchObject({
+      result: "connected",
+      credential: { kind: "oauth" },
+      login: "octocat",
+    });
+  });
+
+  test("--status with nothing recorded starts the sign-in", async () => {
+    const relay = unpairedRelay("supported");
+
+    expect((await json(relay, ["--status"])).code).toBe(2);
+    expect(relay.actions).toEqual(["github-oauth-start"]);
+  });
+
+  test("a GitHub Issues team signs in with --team", async () => {
+    writeFileSync(
+      join(workspaceDir, "workspace.toml"),
+      `[[teams]]
+name = "platform"
+tracker = "github"
+task_query = "is:open"
+repo = "api"
+
+[[repos]]
+name = "api"
+remote = "${remote}"
+`,
+    );
+    const relay = unpairedRelay("supported");
+
+    expect(await connect(relay, ["--team", "platform"], noPairing)).toBe(0);
+    expect(loadGitHubOAuthCredential({ workspaceDir, team: "platform" })?.login).toBe("octocat");
+  });
+
+  test("an old relay fails with the reason, because nothing was connected", async () => {
+    const { code, doc } = await json(unpairedRelay("old"), ["--no-wait"]);
+
+    expect(code).toBe(1);
+    expect(doc).toMatchObject({ result: "failure", code: "github_oauth_unavailable" });
+    expect(doc.error).toContain("set GITHUB_TOKEN");
+  });
+
+  test("an explicit GITHUB_TOKEN is reported without asking the relay", async () => {
+    process.env.GITHUB_TOKEN = "ghp_explicit";
+    const relay = unpairedRelay("supported");
+
+    const { code, doc } = await json(relay, ["--no-wait"]);
+    expect(code).toBe(0);
+    expect(doc.credential).toEqual({ kind: "pat" });
+    expect(relay.actions).toEqual([]);
+  });
+
+  test("without a DevIntern sign-in --json returns the sign-in step", async () => {
+    const { code, doc } = await json(unpairedRelay("supported"), ["--no-wait"], {
+      getAccessToken: async () => {
+        throw new Error("Not authenticated. Run `devintern worker login`.");
+      },
+    });
+
+    expect(code).toBe(2);
+    expect(doc).toMatchObject({ result: "action_required", code: "not_signed_in" });
+    expect((doc.nextSteps as Array<{ id: string }>)[0]?.id).toBe("sign-in");
+  });
+
+  test("another tracker with no GitHub repository still has nothing to connect", async () => {
+    writeFileSync(
+      join(workspaceDir, "workspace.toml"),
+      `[defaults]
+tracker = "linear"
+task_query = "label:devintern"
+
+[[repos]]
+name = "api"
+remote = "${remote}"
+`,
+    );
+    const relay = unpairedRelay("supported");
+
+    expect(await connect(relay, [], { runConnect: undefined })).toBe(1);
+    expect(logs.join("\n")).toContain("No GitHub repositories found");
+    expect(relay.actions).toEqual([]);
+  });
+
+  test("doctor reports the sign-in and its login", async () => {
+    expect(await connect(unpairedRelay("supported"), [], noPairing)).toBe(0);
+
+    const rows = await githubCredentialChecks(
+      loadWorkspaceConfig(join(workspaceDir, "workspace.toml")),
+      { workspaceDir, processEnv: {}, offline: false, githubOAuthSupport: async () => "yes" },
+    );
+    expect(rows).toEqual([
+      {
+        id: "github-credential",
+        label: "GitHub credential",
+        status: "ok",
+        detail: "oauth, login octocat",
+      },
+    ]);
+  });
+
+  test("the github_authorize command doctor prints can be run", async () => {
+    const rows = await collectWorkerDoctorChecks(
+      { workspacePath: join(workspaceDir, "workspace.toml") },
+      {
+        processEnv: {},
+        dryRunQuery: async () => 1,
+        checkRepoAccess: async () => ({ ok: true }),
+        checkEntitlement: async () => ({ valid: true, source: "license-key", message: "ok" }),
+        checkHarness: async () => ({ id: "harness", label: "Agent harness", status: "ok" }),
+        checkSandbox: async () => ({ id: "sandbox", label: "Agent sandbox", status: "ok" }),
+        checkGitIdentity: async () => ({ id: "git-identity", label: "Git identity", status: "ok" }),
+        isPortInUse: async () => false,
+        workerStatus: () => ({ status: "stopped" }),
+        githubOAuthSupport: async () => "yes",
+      },
+    );
+    const row = rows.find((candidate) => candidate.nextStep?.id === "github_authorize");
+    expect(row?.status).toBe("action");
+
+    const command = row!.nextStep!.command!;
+    expect(command).toStartWith("devintern worker connect github --no-wait --json");
+    expect((await json(unpairedRelay("supported"), ["--no-wait"])).code).toBe(2);
+  });
+
+  test("the github_authorize step of worker init --non-interactive can be run", async () => {
+    const repoDir = join(workspaceDir, "checkout");
+    mkdirSync(repoDir);
+    execSync(`git init -q -b main && git remote add origin ${remote}`, { cwd: repoDir });
+    const home = join(workspaceDir, "init-workspace");
+    process.env.DEVINTERN_WORKSPACE_DIR = home;
+    const ok = (id: string) => ({ id, label: id, status: "ok" as const });
+    const report = await runNonInteractiveWorkerInit(
+      {
+        tracker: "github",
+        taskQuery: "is:open label:devintern",
+        repoFromCwd: true,
+        yes: true,
+        json: true,
+      } as Parameters<typeof runNonInteractiveWorkerInit>[0],
+      {
+        cwd: repoDir,
+        processEnv: { GITHUB_REPO: "acme/issues" },
+        githubCliToken: () => null,
+        githubOAuthSupport: async () => "yes",
+        probe: async () => {},
+        devinternLabelOps: () => undefined,
+        doctor: {
+          githubOAuthSupport: async () => "yes",
+          dryRunQuery: async () => 0,
+          checkRepoAccess: async () => ({ ok: true }),
+          checkEntitlement: async () => ({ valid: true, source: "entitlement", message: "" }),
+          checkHarness: async () => ok("harness"),
+          checkSandbox: async () => ok("sandbox"),
+          checkGitIdentity: async () => ok("git-identity"),
+          isPortInUse: async () => false,
+          workerStatus: () => ({ status: "stopped" }),
+        },
+      },
+    );
+
+    expect(report.code).toBeUndefined();
+    expect(report.result).toBe("action_required");
+    expect(report.nextSteps.map((step) => step.id)).toContain("github_authorize");
+
+    const { code, doc } = await json(unpairedRelay("supported"), ["--no-wait"], {
+      workspaceDir: home,
+    });
+    expect(code).toBe(2);
+    expect(doc).toMatchObject({ result: "action_required" });
+    expect((doc.nextSteps as Array<{ id: string }>)[0]?.id).toBe("github_authorize");
+  });
+});

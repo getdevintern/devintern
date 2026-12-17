@@ -27,6 +27,7 @@ import {
 import { fleetTaskArgs } from "../workspace/fleet-executor";
 import { workspaceConfigPath, workspaceEnvPath } from "../workspace/paths";
 import { isAutomationsOnly } from "../workspace/worker-mode";
+import { polledSources } from "./polled-sources";
 import type { PolledSource } from "./polled-sources";
 import type { ReadinessCheck } from "./readiness";
 
@@ -127,7 +128,10 @@ export async function repoAccessAwaitingSignIn(
   };
 }
 
-/** Environments that decide a GitHub credential: each GitHub repository and Issues team. */
+/**
+ * Environments that decide a GitHub credential: each GitHub repository and
+ * Issues team, or the `[defaults]` Issues source when there is neither.
+ */
 function githubEnvs(
   config: WorkspaceConfig,
   workspaceDir: string,
@@ -144,6 +148,12 @@ function githubEnvs(
   for (const team of config.teams) {
     if (team.tracker !== "github") continue;
     envs.push({ ...processEnv, ...teamTrackerEnv(team, workspaceDir) });
+  }
+  if (envs.length === 0) {
+    const issues = polledSources(config, workspaceDir, processEnv).filter(
+      (source) => source.tracker === "github",
+    );
+    envs.push(...issues.map((source) => source.env));
   }
   return envs;
 }
