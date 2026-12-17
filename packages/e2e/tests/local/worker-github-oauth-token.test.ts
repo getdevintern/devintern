@@ -46,6 +46,19 @@ function expectDeliveredWith(
   ).toEqual([]);
 }
 
+/** Branch names on the bare remote; a pushed commit would add one. */
+function remoteBranches(rig: GitHubOAuthWorker): string[] {
+  const result = Bun.spawnSync([
+    "git",
+    `--git-dir=${rig.worker.remote}`,
+    "for-each-ref",
+    "--format=%(refname:short)",
+    "refs/heads",
+  ]);
+  expect(result.exitCode, result.stderr.toString()).toBe(0);
+  return result.stdout.toString().split("\n").filter(Boolean);
+}
+
 cliTest(
   "a stored user token pushes the branch, opens the PR and names the commit author",
   async () => {
@@ -192,13 +205,15 @@ describe("a refused refresh marks the connection for re-authorization", () => {
             // The dead grant is not retried, by this process or a later one.
             expect(rig.refreshRequests.length, rig.detail()).toBe(1);
 
-            // No token of any kind: nothing reached GitHub, and git was handed no credential.
+            // The run stops in preflight: no agent, no commit, and no fallback to
+            // another identity or to ambient git credentials.
+            expect(rig.worker.agentInvocations(), rig.detail()).toEqual([]);
+            expect(remoteBranches(rig), rig.detail()).toEqual([rig.worker.baseBranch]);
             expect(rig.github.requestCount, rig.detail()).toBe(0);
             expect(rig.github.sawToken(stale.accessToken)).toBe(false);
-            expect(
-              rig.gitProbes().filter((probe) => probe.password !== "none"),
-              rig.detail(),
-            ).toEqual([]);
+            // No network git command at all: no clone, fetch or push.
+            expect(rig.gitProbes(), rig.detail()).toEqual([]);
+            expect(rig.worker.logs).toContain("devintern worker connect github");
 
             const shown = await rig.worker.runCli([
               "worker",

@@ -161,9 +161,9 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 ### Relay refusal of a GitHub refresh marks the connection for re-authorization
 
 - Surface: External dependency: source control
-- Status: `partial`
-- Evidence: `tests/local/worker-github-oauth-token.test.ts`, one scenario each for a relay `400 { "error": "reauth_required" }` and `400 { "error": "bad_refresh_token" }`. Asserts: `needsReauth: true` persisted at mode 0600 after exactly one refresh request; the task and run fail with no PR and no PR creation attempt; `worker runs show --json` names `devintern worker connect github`; GitHub receives no request at all, and no network git command has a credential for `https://github.com`; no token appears raw or URL-encoded in the worker log, fixture files, `runs show` output or the dashboard API.
-- Missing: Product bug: the run does not stop at the refused refresh. It runs the agent, commits as the placeholder identity `DevIntern <devintern@users.noreply.github.com>` (`FALLBACK_COMMIT_IDENTITY`) and runs `git push` without an injected credential, failing only at PR creation ("pushed but PR creation failed: ..."). The local remote accepts that push; on a real host it would fail, or succeed as whoever owns any other git credential available to it. So "no fallback identity" is pinned for tokens only, and the commit author and pre-PR push are deliberately not asserted. A fix should fail the run before the agent starts, then this test should assert no agent run, commit or push. Not covered: a team-scoped connection needing re-authorization while a workspace-wide one is valid.
+- Status: `default`
+- Evidence: `tests/local/worker-github-oauth-token.test.ts`, one scenario each for a relay `400 { "error": "reauth_required" }` and `400 { "error": "bad_refresh_token" }`. Asserts: `needsReauth: true` persisted at mode 0600 after exactly one refresh request; the task and run fail before the agent starts, with no agent invocation, no branch or commit on the remote, no network git command (clone, fetch or push), and no PR creation attempt; `worker runs show --json` and the worker log name `devintern worker connect github`; GitHub receives no request at all; no token appears raw or URL-encoded in the worker log, fixture files, `runs show` output or the dashboard API.
+- Missing: Not covered: a team-scoped connection needing re-authorization while a workspace-wide one is valid, and a grant revoked in the middle of a run. Known gap: with a GitHub App configured alongside a stored connection that needs re-authorization, the run is not stopped (an App keeps its precedence), but PR creation still selects the stored connection ahead of the App, so the run can push and then fail at PR creation.
 - Last reviewed: 2026-12-16
 
 ## Backlog
@@ -233,6 +233,12 @@ Run: `bun run --filter @getdevintern/code build`, then `bun test tests/local/wor
 ### `tests/local/worker-github-pr-create-403.test.ts` (default offline suite)
 
 Proves that a credential-denying 403 from PR creation ends the run `failed` once, after the branch was pushed, with the `Pull requests: Read and write` hint, and is not retried (the fake's `createResponse` option, and its `pullCreateAttempts` count). Run and prerequisites as above, with the test file name replaced.
+
+### `tests/local/cli-github-reauth-preflight.test.ts` (default offline suite)
+
+Runs the built CLI as a one-shot `devintern <task>` with a seeded `needsReauth` connection and no other GitHub credential. The run stops before the agent for `--create-pr` (HTTPS and SSH), for HTTPS without a PR, and for SSH without a PR when git has no commit identity; it reaches the agent for SSH without a PR when git has an identity, and with `--no-git`.
+
+Run: `bun run --filter @getdevintern/code build`, then `bun test tests/local/cli-github-reauth-preflight.test.ts` from `packages/e2e`. No credentials or network. About 10 s.
 
 ### `tests/local/worker-github-oauth-token.test.ts` (default offline suite)
 

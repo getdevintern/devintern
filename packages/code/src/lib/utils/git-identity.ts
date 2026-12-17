@@ -31,6 +31,7 @@ import { dirname, join } from "path";
 import { parseGitHubIdentityFields } from "@devintern/task-trackers";
 
 import { githubTokenEnv } from "../code-host/github/auth";
+import { isGitHubRemote, storedGitHubReauthError } from "../code-host/github/reauth-guard";
 import { workspaceCodeStateDir } from "../workspace/paths";
 import { gitCredentialSources, gitSubcommand, withStoredGitHubToken } from "./git-credentials";
 import { writeSecretFile } from "./secret-file";
@@ -471,6 +472,9 @@ export async function commitIdentityEnv(
     const configured = readConfiguredIdentity(cwd, env, leadingConfigArgs(args));
     if (isIdentityComplete(configured)) return undefined;
     const identity = await resolveCommitIdentity(env, { cwd, deps });
+    if (identity.source === "fallback" && needsStoredGitHubIdentity(cwd, env, deps)) {
+      return undefined;
+    }
     if (identity.source === "fallback" && !fallbackWarned) {
       fallbackWarned = true;
       (deps?.warn ?? testDeps.warn ?? console.warn)(
@@ -482,6 +486,36 @@ export async function commitIdentityEnv(
   } catch {
     return undefined;
   }
+}
+
+/**
+ * Whether the checkout's commits belong to a stored GitHub user whose
+ * connection needs re-authorization: no placeholder author stands in for them.
+ */
+function needsStoredGitHubIdentity(
+  cwd: string | undefined,
+  env: Env,
+  deps?: IdentityDeps,
+): boolean {
+  if (!storedGitHubReauthError(env)) return false;
+  const remote = ({ ...testDeps, ...deps }.remoteUrl ?? defaultRemoteUrl)(cwd, env);
+  return remote !== undefined && isGitHubRemote(remote);
+}
+
+/**
+ * The error for a checkout where {@link commitIdentityEnv} would supply no
+ * identity because of a stored GitHub connection that needs re-authorization:
+ * git would refuse the run's commits. `undefined` when commits can be authored.
+ */
+export async function commitIdentityReauthError(
+  cwd: string,
+  env: Env = process.env,
+): Promise<ReturnType<typeof storedGitHubReauthError>> {
+  if (isIdentityComplete(readConfiguredIdentity(cwd, env))) return undefined;
+  // Refreshes a connection that is due, so a revoked grant is marked by now.
+  const identity = await resolveCommitIdentity(env, { cwd });
+  if (identity.source !== "fallback" || !needsStoredGitHubIdentity(cwd, env)) return undefined;
+  return storedGitHubReauthError(env);
 }
 
 /** Git's messages for a missing or unusable commit identity. */
