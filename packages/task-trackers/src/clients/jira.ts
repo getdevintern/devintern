@@ -45,7 +45,7 @@ import {
   updateEstimationComment,
   updateStoryPoints,
 } from "./jira-estimation.ts";
-import type { JiraEstimationResult } from "./jira-estimation.ts";
+import type { JiraEstimationCommentInput } from "./jira-estimation.ts";
 
 export type { JiraAttachment } from "./jira-attachments.ts";
 export type { JiraClientConfig } from "./jira-connection.ts";
@@ -207,12 +207,14 @@ export class JiraClient {
     )}&expand=names,schema`;
 
     try {
-      const result = parseJiraSearchResponse(await this.jiraApiCall("GET", url));
+      const { issues, total, received } = parseJiraSearchResponse(
+        await this.jiraApiCall("GET", url),
+      );
       if (this.verbose) {
-        console.log(`🔍 Found ${result.issues.length} issues (${result.total} total)`);
+        console.log(`🔍 Found ${received.count} issues (${received.total} total)`);
       }
 
-      return result;
+      return { issues, total };
     } catch (error) {
       if (this.verbose) {
         console.error("Failed to search issues:", error);
@@ -626,7 +628,7 @@ export class JiraClient {
    * @param result - Estimation payload from the agent
    * @throws When the API request fails
    */
-  async postEstimationComment(issueKey: string, result: JiraEstimationResult): Promise<void> {
+  async postEstimationComment(issueKey: string, result: JiraEstimationCommentInput): Promise<void> {
     return postEstimationComment(this, issueKey, result);
   }
 
@@ -641,7 +643,7 @@ export class JiraClient {
   async updateEstimationComment(
     issueKey: string,
     commentId: string,
-    result: JiraEstimationResult,
+    result: JiraEstimationCommentInput,
   ): Promise<void> {
     return updateEstimationComment(this, issueKey, commentId, result);
   }

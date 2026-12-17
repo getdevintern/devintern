@@ -156,12 +156,21 @@ function parseElements<T>(values: unknown, schema: z.ZodType<T>): T[] {
   });
 }
 
-export function parseJiraSearchResponse(value: unknown): { issues: JiraIssue[]; total: number } {
+/**
+ * Parse a search page. `received` carries the element count and `total` as Jira
+ * sent them (`/search/jql` sends no `total`), for logging.
+ */
+export function parseJiraSearchResponse(value: unknown): {
+  issues: JiraIssue[];
+  total: number;
+  received: { count: number; total: unknown };
+} {
   if (!isRecord(value)) throw new Error("Unexpected Jira search response");
   const issues = Array.isArray(value.issues) ? value.issues : [];
   return {
     issues: issues.flatMap((issue) => parseJiraIssue(issue) ?? []),
     total: z.number().catch(0).parse(value.total),
+    received: { count: issues.length, total: value.total },
   };
 }
 
@@ -203,7 +212,8 @@ const issueDetailsSchema = z.object({
   key: text,
   fields: z.object({
     summary: text,
-    description: z.union([z.string(), z.looseObject({ type: z.string() })]).catch(""),
+    // Any object or list is handed to the ADF text extractor, root `type` or not.
+    description: z.union([z.string(), z.looseObject({}), z.array(z.unknown())]).catch(""),
     issuetype: z.object({ name: text }).catch({ name: "" }),
     status: z.object({ name: text }).catch({ name: "" }),
   }),

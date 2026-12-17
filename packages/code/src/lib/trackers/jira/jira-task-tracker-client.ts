@@ -39,8 +39,9 @@ const estimationResultSchema = z.object({
   confidence: z.enum(["high", "medium", "low"]),
   implementationConfidence: z.number().optional().catch(undefined),
   reasoning: z.string().catch(""),
-  risks: z.array(z.coerce.string()).catch([]),
-  unclearAreas: z.array(z.coerce.string()).catch([]),
+  // Elements are unchecked agent JSON and reach the ADF as received.
+  risks: z.array(z.unknown()).catch([]),
+  unclearAreas: z.array(z.unknown()).catch([]),
   summary: z.string().catch(""),
 });
 

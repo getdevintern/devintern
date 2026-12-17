@@ -87,3 +87,38 @@ describe("Jira issue normalization", () => {
     });
   });
 });
+
+describe("Jira estimation comment", () => {
+  test("agent list items reach the ADF as received", async () => {
+    const client = new JiraTaskTrackerClient("https://acme.atlassian.net", "user@example.com", "t");
+    let body: unknown;
+    client.jiraApiCall = async (_method, _url, sent) => {
+      body = sent;
+      return {};
+    };
+    await client.postEstimationComment("ACME-1", {
+      storyPoints: 3,
+      confidence: "high",
+      implementationConfidence: 7,
+      reasoning: "small",
+      risks: [{ description: "db migration" }, "downtime"],
+      unclearAreas: [5],
+      summary: "",
+    });
+    const item = (text: unknown) => ({
+      type: "listItem",
+      content: [{ type: "paragraph", content: [{ type: "text", text }] }],
+    });
+    expect(body).toMatchObject({
+      body: {
+        content: expect.arrayContaining([
+          {
+            type: "bulletList",
+            content: [item({ description: "db migration" }), item("downtime")],
+          },
+          { type: "bulletList", content: [item(5)] },
+        ]),
+      },
+    });
+  });
+});

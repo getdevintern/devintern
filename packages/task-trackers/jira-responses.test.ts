@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { JiraClient } from "./src/clients/jira.ts";
 import { extractLinkedResources, getRelatedWorkItems } from "./src/jira/issue-utils.ts";
 import type { JiraIssue } from "./src/jira/types.ts";
@@ -127,7 +127,7 @@ describe("Jira list parsing", () => {
   test("search keeps the valid issues of a mixed page", () => {
     expect(
       parseJiraSearchResponse({ issues: [{ key: "A-1" }, null, "x", { key: "A-2" }], total: 4 }),
-    ).toEqual({
+    ).toMatchObject({
       issues: [{ key: "A-1" }, { key: "A-2" }] as unknown as ReturnType<
         typeof parseJiraSearchResponse
       >["issues"],
@@ -136,6 +136,7 @@ describe("Jira list parsing", () => {
     expect(parseJiraSearchResponse({ issues: null, total: null })).toEqual({
       issues: [],
       total: 0,
+      received: { count: 0, total: null },
     });
   });
 
@@ -255,5 +256,41 @@ describe("JiraClient.transitionIssue", () => {
     await expect(client.transitionIssue("ACME-1", "Done")).rejects.toThrow(
       "Unexpected Jira transitions response for ACME-1",
     );
+  });
+});
+
+describe("JiraClient.getIssueDetails description", () => {
+  const url = "/rest/api/3/issue/ACME-1?fields=summary,description,issuetype,status";
+  const paragraph = { type: "paragraph", content: [{ type: "text", text: "hi" }] };
+
+  test.each([
+    ["an object without a root type", { content: [paragraph] }, "hi"],
+    ["a bare node list", [paragraph], "hi"],
+    ["null", null, ""],
+  ])("%s", async (_name, description, expected) => {
+    const { client } = clientReturning({ [url]: { key: "ACME-1", fields: { description } } });
+    expect((await client.getIssueDetails("ACME-1")).description).toBe(expected);
+  });
+});
+
+describe("JiraClient.searchIssues verbose log", () => {
+  test.each([
+    ["without a total", { issues: [{ key: "A-1", fields: {} }], isLast: true }, "undefined"],
+    ["with a total", { issues: [{ key: "A-1", fields: {} }], total: 7 }, "7"],
+  ])("prints the total as received %s", async (_name, response, total) => {
+    const client = new JiraClient({
+      baseUrl: "https://acme.atlassian.net",
+      email: "user@example.com",
+      apiToken: "t",
+      verbose: true,
+    });
+    client.jiraApiCall = async () => response;
+    const log = spyOn(console, "log").mockImplementation(() => {});
+    try {
+      await client.searchIssues("project = A");
+      expect(log).toHaveBeenCalledWith(`🔍 Found 1 issues (${total} total)`);
+    } finally {
+      log.mockRestore();
+    }
   });
 });

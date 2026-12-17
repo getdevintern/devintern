@@ -20,6 +20,21 @@ export interface JiraEstimationResult {
   summary: string;
 }
 
+/**
+ * What the estimation comment is built from. List items come from agent JSON
+ * unchecked and are written into the ADF as received.
+ */
+export type JiraEstimationCommentInput = Omit<JiraEstimationResult, "risks" | "unclearAreas"> & {
+  risks: readonly unknown[];
+  unclearAreas: readonly unknown[];
+};
+
+/** An ADF node whose `text` may be an unchecked agent list item. */
+type EstimationADFNode = Omit<ADFNode, "text" | "content"> & {
+  text?: unknown;
+  content?: EstimationADFNode[];
+};
+
 export interface JiraEstimationContext {
   readonly verbose: boolean;
   jiraApiCall(method: string, url: string, body?: unknown): Promise<unknown>;
@@ -242,11 +257,11 @@ export async function updateStoryPoints(
 }
 
 /** Build ADF block nodes for a story-points estimation comment body. */
-export function buildEstimationCommentADF(result: JiraEstimationResult): ADFNode[] {
+export function buildEstimationCommentADF(result: JiraEstimationCommentInput): EstimationADFNode[] {
   const confidenceEmoji =
     result.confidence === "high" ? "🟢" : result.confidence === "medium" ? "🟡" : "🔴";
 
-  const content: ADFNode[] = [
+  const content: EstimationADFNode[] = [
     {
       type: "heading",
       attrs: { level: 3 },
@@ -400,7 +415,7 @@ export function buildEstimationCommentADF(result: JiraEstimationResult): ADFNode
 export async function postEstimationComment(
   ctx: JiraEstimationContext,
   issueKey: string,
-  result: JiraEstimationResult,
+  result: JiraEstimationCommentInput,
 ): Promise<void> {
   try {
     if (ctx.verbose) {
@@ -440,7 +455,7 @@ export async function updateEstimationComment(
   ctx: JiraEstimationContext,
   issueKey: string,
   commentId: string,
-  result: JiraEstimationResult,
+  result: JiraEstimationCommentInput,
 ): Promise<void> {
   try {
     if (ctx.verbose) {
