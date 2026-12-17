@@ -1,3 +1,4 @@
+import type { DeliveryCheckpoint } from "../task/delivery-checkpoint";
 import { captureError, redactText } from "@devintern/utils";
 import type { AgentHarness } from "@devintern/agent-harness";
 import { isWorkerTaskProcess, runContext } from "../cli/context";
@@ -43,6 +44,13 @@ export interface FinalizeContext {
   enableGit: boolean;
   /** Branch successfully inherited from a prior attempt. */
   resumeBranch?: string;
+  /**
+   * Set when delivery resumes a deferred run whose implementation had
+   * completed: the delivery step that run was in. Earlier steps are skipped.
+   */
+  resumeFromStep?: string;
+  /** What the skipped delivery steps had produced; absent when it was not saved. */
+  resumeCheckpoint?: DeliveryCheckpoint;
   task?: Task;
   createPr: boolean;
   /** Treat a run that makes no repository changes as a successful no-op. */

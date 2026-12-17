@@ -68,9 +68,12 @@ import {
   stackBaseFromEnv,
   takeStackBaseFromEnv,
 } from "../dependencies/stacked-base";
+import { resolveDeliveryResume } from "./deferred-resume";
+import { DEFERRED_KEEP_PREFIX } from "./preserve-deferred-work";
+import { clearWorktreeKept } from "../utils/worktree-keep";
 import { finishUnfinishedRun } from "./preserve-work";
 import { dropUnusedStackBase, recordConfirmedStackBase, runStackBase } from "./stack-base-run";
-import { reopenSucceededPickupOption } from "./reopen-pickup";
+import { deferredChangeRequestPickupOption, reopenSucceededPickupOption } from "./reopen-pickup";
 import type { RetryPromptContext } from "../task/formatter";
 import { buildTicketUrl } from "../task/ticket-url";
 import type { TaskTrackerClient } from "../trackers/client";
@@ -214,6 +217,8 @@ interface ImplementationInput {
   resumeBranch?: string;
   /** The PR this run is stacked on, when `effectiveTargetBranch` is its branch. */
   stackBase?: StackBase;
+  /** Session pickup decision, for resuming a deferred run's delivery. */
+  pickup?: SessionPickupDecision;
 }
 
 /**
@@ -240,6 +245,14 @@ async function runImplementation(input: ImplementationInput): Promise<void> {
       }
     }
   }
+
+  // Read before the summary files of earlier attempts are removed below.
+  const resumeDelivery = await resolveDeliveryResume({
+    pickup: input.pickup,
+    taskDir,
+    targetBranch: effectiveTargetBranch,
+    comments: taskDetails.comments,
+  });
 
   if (isMarkdownTaskTracker(tracker)) {
     for (const summaryName of [
@@ -280,6 +293,7 @@ async function runImplementation(input: ImplementationInput): Promise<void> {
     requestedPrTargetBranch: options.requestedPrTargetBranch,
     resumeBranch: input.resumeBranch,
     stackBase: input.stackBase,
+    resumeDelivery,
   });
 
   // An incomplete-summary file written during this run means the agent
@@ -1016,6 +1030,8 @@ export async function ensureFeatureBranch(input: {
       if (resumed.success) {
         console.log(`✅ ${resumed.message}`);
         recordRunBranch(resumed.branchName);
+        // This run owns whatever a deferred run left uncommitted here.
+        await clearWorktreeKept(process.cwd(), DEFERRED_KEEP_PREFIX);
         if (process.env[WORKSPACE_REPO_ENV]) {
           await Utils.prepareWorktreeForAgent(process.cwd());
         }
@@ -1159,7 +1175,12 @@ export const taskSteps: readonly TaskStep<TaskExecutionContext>[] = [
       attachmentMap,
       totalTasks,
       skipClarityCheck,
+      pickup,
     }) => {
+      if (pickup?.kind === "resume" && pickup.session.deferred?.feasibilityDone) {
+        console.log("\n⏭️  Feasibility check passed before the run was deferred; skipping");
+        return;
+      }
       if (!skipClarityCheck) {
         await runFeasibilityCheck({ taskDetails, workflowKey, tracker, attachmentMap, totalTasks });
       }
@@ -1182,8 +1203,10 @@ export const taskSteps: readonly TaskStep<TaskExecutionContext>[] = [
       effectiveTargetBranch,
       resumeBranch,
       stackBase,
+      pickup,
     }) =>
       runImplementation({
+        pickup,
         outputFile,
         taskDir,
         workflowKey,
@@ -1333,6 +1356,9 @@ export async function processSingleTask(
           origin: scope.origin,
           gitEnabled: Boolean(runContext.options.git),
         }),
+        // A deferred run may have waited past the merge or close of its
+        // branch's PR; that branch is finished.
+        ...deferredChangeRequestPickupOption({ gitEnabled: Boolean(runContext.options.git) }),
         branchExists: async (branch) =>
           (await Utils.gitRefExists(`refs/heads/${branch}`)) ||
           (await Utils.gitRefExists(`refs/remotes/origin/${branch}`)),

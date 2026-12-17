@@ -587,6 +587,11 @@ export class DeliveryBriefing {
     this.persist();
   }
 
+  /** Remaining work per verify step, for a delivery checkpoint. */
+  remainingWorkByStep(): [string, readonly RemainingWorkItem[]][] {
+    return [...this.remaining];
+  }
+
   /** Remaining work across all verify steps, without repeats. */
   remainingWork(): RemainingWorkItem[] {
     const unique = new Map<string, RemainingWorkItem>();
