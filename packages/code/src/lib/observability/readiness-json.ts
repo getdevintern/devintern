@@ -408,6 +408,13 @@ function fixStep(
         command: fixes.query,
       };
     case "repo": {
+      if (check.status === "action") {
+        return {
+          id: "fix-credentials",
+          message: `${summary}. Put a GitHub token for opening pull requests in a 0600 file and re-run setup with it`,
+          command: fixes.credentials,
+        };
+      }
       if (check.signInFix) {
         const { url } = check.signInFix;
         return {
@@ -472,8 +479,10 @@ export function blockerNextSteps(
   const steps: NextStep[] = [];
   const add = (step: NextStep) => {
     const same = steps.find((s) => s.id === step.id && s.command === step.command);
-    if (same) same.message = `${same.message}; ${step.message}`;
-    else steps.push(step);
+    if (!same) steps.push(step);
+    else if (!same.message.includes(step.message)) {
+      same.message = `${same.message}; ${step.message}`;
+    }
   };
   for (const check of checks) {
     if (check.status !== "action" && check.status !== "fail") continue;
@@ -526,8 +535,11 @@ export function setupStateFor(
     const left = [
       ...(actions.some((check) => check.id === "entitlement") ? ["signing in"] : []),
       ...actions
-        .filter((check) => check.id === "credentials" || check.id === "github-credential")
-        .map((check) => connectingLabel(check.nextStep?.id))
+        .filter(
+          (check) =>
+            check.id === "credentials" || check.id === "github-credential" || check.id === "repo",
+        )
+        .map((check) => connectingLabel(check))
         .slice(0, 1),
     ];
     return {
@@ -565,8 +577,11 @@ export function setupStateFor(
 }
 
 /** What an open authorize step is called in the summary line. */
-function connectingLabel(stepId: string | undefined): string {
-  if (stepId === "github_authorize") return "connecting GitHub";
+function connectingLabel(check: Pick<ReadinessCheck, "id" | "nextStep">): string {
+  const stepId = check.nextStep?.id;
+  if (stepId === "github_authorize" || check.id === "repo" || check.id === "github-credential") {
+    return "connecting GitHub";
+  }
   return stepId === "jira_authorize" ? "connecting Jira" : "connecting Linear";
 }
 

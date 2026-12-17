@@ -42,6 +42,8 @@ const JIRA_ENV = {
   JIRA_BASE_URL: "https://acme.atlassian.net",
   JIRA_EMAIL: "bot@acme.test",
   JIRA_API_TOKEN: "ATATT-very-secret-token",
+  // The default fixture checkout is a GitHub remote, so it needs a PR credential to be ready.
+  GITHUB_TOKEN: "ghp_test-pr-token",
 };
 
 function git(cwd: string, command: string): void {
@@ -1616,6 +1618,7 @@ describe("runNonInteractiveWorkerInit", () => {
     const report = await run(
       { tracker: "jira", taskQuery: "q", envFile },
       {
+        processEnv: { GITHUB_TOKEN: "ghp_test-pr-token" },
         probe: async (_tracker, env) => {
           probed.push(env);
         },

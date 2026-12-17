@@ -14,6 +14,7 @@ import type { GitHubCredentialScope } from "@devintern/task-trackers";
 
 import { workspaceFlagFor } from "../account/worker-pilot";
 import { CREATE_PR_PATTERN } from "../automation/config";
+import { hasGitHubAppCredentials } from "../code-host/github/app-setup";
 import { resolveGitHubAuthForApi } from "../code-host/github/auth";
 import { githubOAuthSupport } from "../relay/github-oauth";
 import { loadRelayState, resolveRelayUrl } from "../relay/state";
@@ -67,12 +68,8 @@ function needsReauthRow(
   };
 }
 
-/** What the relay question needs from the doctor run. */
-interface RelayQuestion {
-  /** A GitHub Issues source already reports the missing sign-in. */
-  trackerWaits?: boolean;
-  /** A GitHub HTTPS remote could not be checked until someone signs in. */
-  repoWaits?: boolean;
+/** What deciding whether "Sign in with GitHub" is on offer needs. */
+export interface GitHubSignInContext {
   /** Whether the relay offers "Sign in with GitHub"; defaults to asking it. */
   githubOAuthSupport?: (relayUrl: string) => Promise<"yes" | "no" | "unknown">;
   offline: boolean;
@@ -81,8 +78,16 @@ interface RelayQuestion {
   workspaceDir: string;
 }
 
+/** What the relay question needs from the doctor run. */
+interface RelayQuestion extends GitHubSignInContext {
+  /** A GitHub Issues source already reports the missing sign-in. */
+  trackerWaits?: boolean;
+  /** A GitHub HTTPS remote could not be checked until someone signs in. */
+  repoWaits?: boolean;
+}
+
 /** Whether "Sign in with GitHub" is an option here. `--offline` cannot ask the relay. */
-async function signInAvailable(ctx: RelayQuestion): Promise<boolean> {
+export async function signInAvailable(ctx: GitHubSignInContext): Promise<boolean> {
   if (ctx.noRelay || ctx.offline) return false;
   const relayUrl = resolveRelayUrl({
     WORKER_RELAY_URL:
@@ -90,6 +95,46 @@ async function signInAvailable(ctx: RelayQuestion): Promise<boolean> {
       parseEnvFile(workspaceEnvPath(ctx.workspaceDir)).WORKER_RELAY_URL,
   });
   return (await (ctx.githubOAuthSupport ?? githubOAuthSupport)(relayUrl)) === "yes";
+}
+
+/**
+ * The Repository access row for a reachable GitHub remote with no PR
+ * credential: branches push, pull requests cannot be opened. Offers the
+ * GitHub connect step when the relay supports sign-in; otherwise the caller
+ * maps it to `fix-credentials`.
+ */
+export async function missingGitHubPrCredentialCheck(
+  name: string,
+  leading: string,
+  ctx: {
+    workspaceDir: string;
+    offline: boolean;
+    noRelay?: boolean;
+    processEnv: Env;
+    deps: { githubOAuthSupport?: GitHubSignInContext["githubOAuthSupport"] };
+  },
+): Promise<ReadinessCheck> {
+  const canSignIn = await signInAvailable({
+    workspaceDir: ctx.workspaceDir,
+    offline: ctx.offline,
+    noRelay: ctx.noRelay,
+    processEnv: ctx.processEnv,
+    githubOAuthSupport: ctx.deps.githubOAuthSupport,
+  });
+  const flags = commandFlags(ctx.workspaceDir, undefined);
+  const envPath = workspaceEnvPath(ctx.workspaceDir);
+  const consequence =
+    "branches push, pull requests cannot be opened (no GITHUB_TOKEN, GitHub sign-in, or GitHub App)";
+  return {
+    id: "repo",
+    label: "Repository access",
+    status: "action",
+    detail: `${name}: ${leading ? `${leading}; ` : ""}${consequence}`,
+    hint: canSignIn
+      ? `Run \`devintern worker connect github${flags}\` to sign in with GitHub, or set GITHUB_TOKEN in ${envPath}`
+      : `Set GITHUB_TOKEN in ${envPath} or configure a GitHub App (GITHUB_APP_ID + GITHUB_APP_PRIVATE_KEY_PATH), then run \`devintern worker doctor\``,
+    ...(canSignIn ? { nextStep: githubAuthorizeStep(flags) } : {}),
+  };
 }
 
 /** How git reports an HTTPS remote that wants credentials it was not given. */
@@ -264,7 +309,7 @@ export async function githubCredentialChecks(
     const auth = resolveGitHubAuth(env);
     if (auth?.kind === "oauth") scopes.set(auth.scope.team ?? "", { scope: auth.scope, env });
     else if (auth) pat = true;
-    else if (!env.GITHUB_APP_ID) unconnected.add(env.DEVINTERN_WORKSPACE_REPO);
+    else if (!hasGitHubAppCredentials(env)) unconnected.add(env.DEVINTERN_WORKSPACE_REPO);
   }
   if (pat) checks.push({ ...ROW, status: "ok", detail: "pat (GITHUB_TOKEN)" });
   for (const { scope, env } of scopes.values()) checks.push(await oauthRow(scope, env, ctx));

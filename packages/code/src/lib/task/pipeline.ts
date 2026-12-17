@@ -25,6 +25,7 @@ import { confidentialPromptSection, isConfidentialTask } from "./confidential";
 import { moveToInProgress } from "./in-progress-transition";
 import { isShuttingDown } from "../cli/shutdown-state";
 import { runContext } from "../cli/context";
+import type { PrDeliveryFailure } from "../cli/context";
 import { GitHubAppAuth } from "../code-host/github/app-auth";
 import { resolveOutputDir } from "../config/output-dir";
 import {
@@ -365,6 +366,17 @@ function settledRunDisposition(outcome: ReturnType<typeof readImplementationRepo
   return disposition;
 }
 
+/** Finishing outcome for a delivered attempt, with any PR failure cause. */
+function deliveryRunOutcome(
+  status: "succeeded" | "escalated" | "failed",
+  prFailure: PrDeliveryFailure | undefined,
+) {
+  return {
+    failure: deliveryDispositionFailure(status, prFailure?.message, prFailure?.permanent === true),
+    ...(prFailure?.failureCode ? { prFailureCode: prFailure.failureCode } : {}),
+  };
+}
+
 /**
  * Finish the run record after the agent session and clear the active task
  * context: mark a markdown task Done only on success, record a delivered
@@ -449,13 +461,11 @@ export async function settleImplementationRun(input: {
       console.log(`\nℹ️  Agent reported the goal as ${disposition.reason}`);
     }
     // The run delivered (pushed, PR attempted), so there is nothing to preserve.
-    await finishTaskRun(disposition.status, disposition.reason, {
-      failure: deliveryDispositionFailure(
-        disposition.status,
-        runContext.activeTaskContext?.prDeliveryFailure?.message,
-        runContext.activeTaskContext?.prDeliveryFailure?.permanent === true,
-      ),
-    });
+    await finishTaskRun(
+      disposition.status,
+      disposition.reason,
+      deliveryRunOutcome(disposition.status, runContext.activeTaskContext?.prDeliveryFailure),
+    );
     // A later reopen of the ticket starts with a clean retry slate.
     clearRetryState(workflowKey);
   }

@@ -41,11 +41,13 @@ import {
 } from "../src/lib/observability/worker-readiness";
 import type { WorkerDoctorDeps } from "../src/lib/observability/worker-readiness";
 
-const JIRA_ENV = [
+const JIRA_ONLY_ENV = [
   "JIRA_BASE_URL=https://acme.atlassian.net",
   "JIRA_EMAIL=bot@acme.com",
   "JIRA_API_TOKEN=secret",
 ].join("\n");
+// The fixture's repository is on GitHub, so it needs a PR credential to be ready.
+const JIRA_ENV = `${JIRA_ONLY_ENV}\nGITHUB_TOKEN=ghp_doctor_fixture`;
 
 const TEAMS_CONFIG = `
 [defaults]
@@ -962,6 +964,124 @@ remote = "git@github.com:acme/backend.git"
     const checks = await collectWorkerDoctorChecks({ workspacePath }, passingDeps());
     expect(byId(checks, "work-sources")[0]?.detail).toContain("1 tracker query,");
   });
+
+  describe("GitHub repository without a PR credential", () => {
+    const reportFor = (checks: ReadinessCheck[]) =>
+      buildWorkerDoctorReport(checks, {
+        workspaceDir,
+        offline: false,
+        env: {},
+        home: workspaceDir,
+      });
+
+    test("is an action with the consequence, and fix-credentials without relay OAuth", async () => {
+      const workspacePath = writeWorkspace(TEAMS_CONFIG, JIRA_ONLY_ENV);
+      const checks = await collectWorkerDoctorChecks(
+        { workspacePath },
+        passingDeps({
+          processEnv: {},
+          githubOAuthSupport: async () => "no",
+        }),
+      );
+      expect(byId(checks, "credentials")[0]?.status).toBe("ok");
+      const repo = byId(checks, "repo")[0];
+      expect(repo?.status).toBe("action");
+      expect(repo?.detail).toContain("branches push, pull requests cannot be opened");
+      expect(repo?.detail).not.toMatch(/ghp_|gho_|ghu_/);
+      expect(repo?.hint).toContain("GITHUB_TOKEN");
+      expect(repo?.nextStep).toBeUndefined();
+      const report = reportFor(checks);
+      expect(report).toMatchObject({ result: "action_required", setup: "action_required" });
+      const fix = report.nextSteps.find((step) => step.id === "fix-credentials");
+      expect(fix?.command).toContain("--env-file");
+      expect(fix?.message).toContain("branches push, pull requests cannot be opened");
+    });
+
+    test("offers the GitHub connect step when the relay supports sign-in", async () => {
+      const workspacePath = writeWorkspace(TEAMS_CONFIG, JIRA_ONLY_ENV);
+      const checks = await collectWorkerDoctorChecks(
+        { workspacePath, noRelay: false },
+        passingDeps({
+          processEnv: {},
+          githubOAuthSupport: async () => "yes",
+        }),
+      );
+      const repo = byId(checks, "repo")[0];
+      expect(repo?.status).toBe("action");
+      expect(repo?.nextStep?.id).toBe("github_authorize");
+      const report = reportFor(checks);
+      expect(report).toMatchObject({ result: "action_required", setup: "action_required" });
+      expect(report.nextSteps.map((step) => step.id)).toEqual(["github_authorize"]);
+      expect(report.nextSteps[0]?.command).toContain(
+        "devintern worker connect github --no-wait --json",
+      );
+    });
+
+    test("--offline still reports the missing PR credential as an action", async () => {
+      const workspacePath = writeWorkspace(TEAMS_CONFIG, JIRA_ONLY_ENV);
+      const checks = await collectWorkerDoctorChecks(
+        { workspacePath, offline: true },
+        passingDeps({ processEnv: {} }),
+      );
+      const repo = byId(checks, "repo")[0];
+      expect(repo?.status).toBe("action");
+      expect(repo?.detail).toContain("skipped (--offline)");
+      expect(repo?.detail).toContain("branches push, pull requests cannot be opened");
+      expect(setupStateFor(checks).setup).toBe("action_required");
+    });
+
+    test.each([
+      ["an explicit GITHUB_TOKEN", () => "GITHUB_TOKEN=ghp_configured\n"],
+      [
+        "a custom GitHub App",
+        () => "GITHUB_APP_ID=12345\nGITHUB_APP_PRIVATE_KEY_PATH=/tmp/devintern-test-key.pem\n",
+      ],
+    ])("is unchanged with %s", async (_name, env) => {
+      const workspacePath = writeWorkspace(TEAMS_CONFIG, `${JIRA_ONLY_ENV}\n${env()}`);
+      const checks = await collectWorkerDoctorChecks(
+        { workspacePath },
+        passingDeps({ processEnv: {} }),
+      );
+      expect(byId(checks, "repo")[0]?.status).toBe("ok");
+      expect(setupStateFor(checks).setup).toBe("ready");
+    });
+
+    test("is unchanged with a stored GitHub OAuth connection", async () => {
+      await saveGitHubOAuthCredential(
+        {
+          version: 1,
+          accessToken: "ghu_stored",
+          clientId: "Iv1.test",
+          login: "octocat",
+          userId: 1,
+        },
+        { workspaceDir },
+      );
+      const workspacePath = writeWorkspace(TEAMS_CONFIG, JIRA_ONLY_ENV);
+      const checks = await collectWorkerDoctorChecks(
+        { workspacePath },
+        passingDeps({ processEnv: {} }),
+      );
+      expect(byId(checks, "repo")[0]?.status).toBe("ok");
+      expect(setupStateFor(checks).setup).toBe("ready");
+    });
+
+    test("non-GitHub remotes keep pass without a token", async () => {
+      const workspacePath = writeWorkspace(
+        TEAMS_CONFIG.replace(
+          'remote = "git@github.com:acme/backend.git"',
+          'remote = "git@gitlab.com:acme/backend.git"',
+        ),
+        JIRA_ONLY_ENV,
+      );
+      const checks = await collectWorkerDoctorChecks(
+        { workspacePath },
+        passingDeps({ processEnv: {} }),
+      );
+      expect(byId(checks, "repo")[0]?.status).toBe("ok");
+      expect(setupStateFor(checks).setup).toBe("ready");
+    });
+  });
 });
 
 /** Hash every file under `dir` so the test can prove the doctor wrote nothing. */
@@ -1290,7 +1410,7 @@ describe("repository access fixes by credential", () => {
       },
       { workspaceDir },
     );
-    const workspacePath = writeWorkspace(TEAMS_CONFIG, `${JIRA_ENV}\n${options.env ?? ""}`);
+    const workspacePath = writeWorkspace(TEAMS_CONFIG, `${JIRA_ONLY_ENV}\n${options.env ?? ""}`);
     const tokens: string[] = [];
     const checks = await collectWorkerDoctorChecks(
       { workspacePath },

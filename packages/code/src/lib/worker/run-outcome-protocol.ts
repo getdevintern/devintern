@@ -11,6 +11,7 @@
  */
 import { readFileSync, writeFileSync } from "fs";
 
+import type { PrFailureCode } from "../code-host/shared";
 import type { RunStatus } from "../state/run-recorder";
 
 /** Absolute path the child writes its terminal run status into. */
@@ -35,7 +36,11 @@ export interface RunOutcomeHint {
   reason?: string;
   /** Web URL of the pull/merge request the run opened or updated. */
   prUrl?: string;
+  /** Structured cause when a requested PR could not be created. */
+  prFailureCode?: PrFailureCode;
 }
+
+const PR_FAILURE_CODES: ReadonlySet<string> = new Set(["github_not_configured"]);
 
 /** A single http(s) URL of sane length, else undefined. */
 function parsePrUrl(value: unknown): string | undefined {
@@ -78,19 +83,26 @@ export function readRunOutcomeHint(path: string | undefined): RunOutcomeHint | u
     status,
     reason,
     prUrl: rawPrUrl,
+    prFailureCode: rawPrFailureCode,
   } = parsed as {
     status?: unknown;
     reason?: unknown;
     prUrl?: unknown;
+    prFailureCode?: unknown;
   };
   const prUrl = parsePrUrl(rawPrUrl);
   if (typeof status !== "string" || !TERMINAL_STATUSES.has(status)) return undefined;
+  const prFailureCode =
+    typeof rawPrFailureCode === "string" && PR_FAILURE_CODES.has(rawPrFailureCode)
+      ? (rawPrFailureCode as PrFailureCode)
+      : undefined;
   return {
     status: status as RunOutcomeHint["status"],
     ...(typeof reason === "string" && reason.trim()
       ? { reason: reason.trim().slice(0, MAX_REASON_LENGTH) }
       : {}),
     ...(prUrl ? { prUrl } : {}),
+    ...(prFailureCode ? { prFailureCode } : {}),
   };
 }
 

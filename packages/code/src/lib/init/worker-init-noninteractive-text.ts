@@ -43,6 +43,45 @@ function hostProblemsFirst<T>(items: readonly T[], isHostProblem: (item: T) => b
   return [...items.filter(isHostProblem), ...items.filter((item) => !isHostProblem(item))];
 }
 
+/** Closing line when only actions (steps for a person) remain. */
+function actionRequiredClosingLine(report: NonInteractiveInitReport): string {
+  const actions = report.checks.filter((check) => check.status === "action");
+  const needsGitHub = actions.some(
+    (check) => check.name === "repo" || check.name === "github-credential",
+  );
+  if (actions.some((check) => check.name === "credentials")) {
+    const signInToo = actions.some((check) => check.name === "entitlement");
+    const jira = report.nextSteps.some((step) => step.id === "jira_authorize");
+    const linear = needsGitHub
+      ? actions.some((check) => check.name === "github-credential")
+        ? "GitHub"
+        : `${jira ? "Jira" : "Linear"} and GitHub`
+      : null;
+    return (
+      `👉 Configuration saved. Left for you: ${signInToo ? "sign in, then " : ""}connect ${linear ?? (jira ? "Jira" : "Linear")} ` +
+      "(see the next steps above), then `devintern worker doctor`."
+    );
+  }
+  if (needsGitHub) {
+    return (
+      "👉 Configuration saved. Left for you: connect GitHub (see the next steps above), " +
+      "then `devintern worker doctor`."
+    );
+  }
+  const signIn = report.nextSteps.find((step) => step.id === "sign-in");
+  const how = report.signIn
+    ? `open the address above and sign in (if the page asks for a code, enter ${report.signIn.confirmationCode}), then run \`${report.signIn.complete}\` on this host`
+    : `run \`${signIn ? humanNextStep(signIn).command : signInCommand()}\``;
+  const then =
+    report.start?.result === "after_sign_in"
+      ? "; that also installs and starts the worker service"
+      : ", then `devintern worker doctor`";
+  return (
+    `👉 Configuration saved. One step left: sign in to begin your ${WORKER_PILOT_OFFER}: ` +
+    `${how}${then}.`
+  );
+}
+
 /** Last line of the text report: ready, only sign-in left, or failed checks to fix. */
 function closingLine(report: NonInteractiveInitReport, failed: InitCheck[]): string {
   const started = report.start?.result === "installed";
@@ -61,29 +100,7 @@ function closingLine(report: NonInteractiveInitReport, failed: InitCheck[]): str
       (started ? serviceNote : "")
     );
   }
-  if (report.result === "action_required") {
-    const actions = report.checks.filter((check) => check.status === "action");
-    if (actions.some((check) => check.name === "credentials")) {
-      const signInToo = actions.some((check) => check.name === "entitlement");
-      const jira = report.nextSteps.some((step) => step.id === "jira_authorize");
-      return (
-        `👉 Configuration saved. Left for you: ${signInToo ? "sign in, then " : ""}connect ${jira ? "Jira" : "Linear"} ` +
-        "(see the next steps above), then `devintern worker doctor`."
-      );
-    }
-    const signIn = report.nextSteps.find((step) => step.id === "sign-in");
-    const how = report.signIn
-      ? `open the address above and sign in (if the page asks for a code, enter ${report.signIn.confirmationCode}), then run \`${report.signIn.complete}\` on this host`
-      : `run \`${signIn ? humanNextStep(signIn).command : signInCommand()}\``;
-    const then =
-      report.start?.result === "after_sign_in"
-        ? "; that also installs and starts the worker service"
-        : ", then `devintern worker doctor`";
-    return (
-      `👉 Configuration saved. One step left: sign in to begin your ${WORKER_PILOT_OFFER}: ` +
-      `${how}${then}.`
-    );
-  }
+  if (report.result === "action_required") return actionRequiredClosingLine(report);
   return `❌ Worker setup incomplete: ${failed.length} check(s) failed${report.persisted ? "" : "; nothing was saved"}. Follow the next steps above, then re-run the same command.`;
 }
 

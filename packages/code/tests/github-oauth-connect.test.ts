@@ -1032,13 +1032,17 @@ ${toml.extra ?? ""}
     const blockers = (rows: Awaited<ReturnType<typeof doctor>>) =>
       rows.filter((row) => row.status === "action" || row.status === "fail");
 
-    test("doctor stays ready against a relay that supports sign-in", async () => {
+    test("doctor asks for a GitHub credential against a relay that supports sign-in", async () => {
       const rows = await doctor("git@github.com:acme/api.git");
-      expect(blockers(rows)).toEqual([]);
+      expect(blockers(rows).map((row) => row.id)).toEqual(["repo"]);
+      const repo = rows.find((row) => row.id === "repo");
+      expect(repo?.status).toBe("action");
+      expect(repo?.detail).toContain("branches push, pull requests cannot be opened");
+      expect(repo?.nextStep?.id).toBe("github_authorize");
       expect(rows.find((row) => row.id === "github-credential")?.status).toBe("warn");
     });
 
-    test("service install is not refused", async () => {
+    test("service install waits for the GitHub credential", async () => {
       const home = join(workspaceDir, "home");
       mkdirSync(home);
       const report = await runServiceAction(
@@ -1062,7 +1066,9 @@ ${toml.extra ?? ""}
           waitForStart: async () => ({ state: "running", pid: process.pid }),
         },
       );
-      expect(report.result).toBe("running");
+      expect(report.result).toBe("action_required");
+      expect(report.error).toContain("worker would not start");
+      expect(report.nextSteps.map((step) => step.id)).toContain("github_authorize");
     });
 
     const ssh = "git@github.com:acme/api.git";
@@ -1099,26 +1105,30 @@ open_pr = ${openPr}
         expect(credentialRow(rows)?.status).toBe("action");
       });
 
-      test(`${label}: no --create-pr and no open_pr stays ready`, async () => {
+      test(`${label}: no --create-pr and no open_pr still needs a GitHub PR credential`, async () => {
         if (!paired) unpair();
         const rows = await doctor(
           ssh,
           {},
           { defaults: 'worker_task_args = "--auto-commit"', extra: automation(false) },
         );
-        expect(blockers(rows)).toEqual([]);
+        expect(blockers(rows).map((row) => row.id)).toEqual(["repo"]);
+        expect(credentialRow(rows)?.status).not.toBe("action");
       });
     }
 
-    test("polling only with the implicit task args stays ready", async () => {
+    test("polling only with the implicit task args still needs a GitHub PR credential", async () => {
       unpair();
-      expect(blockers(await doctor(ssh))).toEqual([]);
+      const rows = await doctor(ssh);
+      expect(blockers(rows).map((row) => row.id)).toEqual(["repo"]);
+      expect(credentialRow(rows)).toBeUndefined();
     });
 
     test("--create-pr=false does not require the sign-in", async () => {
       unpair();
       const rows = await doctor(ssh, {}, { defaults: 'worker_task_args = "--create-pr=false"' });
-      expect(blockers(rows)).toEqual([]);
+      expect(blockers(rows).map((row) => row.id)).toEqual(["repo"]);
+      expect(credentialRow(rows)).toBeUndefined();
     });
 
     test("--create-pr does not count for a manual_only repository", async () => {
@@ -1196,14 +1206,14 @@ ${routing}
       expect(credentialRow(rows)).toBeUndefined();
     });
 
-    test("an automations-only workspace stays ready", async () => {
+    test("an automations-only workspace still needs a GitHub PR credential", async () => {
       unpair();
       const rows = await doctor(
         ssh,
         {},
         { extra: `${automation(false)}\n[workspace]\nmode = "automations_only"` },
       );
-      expect(blockers(rows)).toEqual([]);
+      expect(blockers(rows).map((row) => row.id)).toEqual(["repo"]);
     });
 
     test("a remote refused as Repository not found waits for sign-in and questions the URL", async () => {

@@ -282,6 +282,14 @@ ptyTest(
       expect(run.output).toContain(`Back on main; the run's branch is ${pushed.trim()}`);
       expect((await git("branch", "--show-current")).trim()).toBe("main");
       expect(fixture.config().repos?.[0]?.default_branch).toBe("main");
+      // Pushed without a GitHub client: the exit is 0, but the guidance and a
+      // browser compare link are printed so a person can open the PR.
+      expect(run.output).toContain("no GitHub token");
+      expect(run.output).toContain("set GITHUB_TOKEN and run again");
+      expect(run.output).toContain("Open the pull request in your browser:");
+      expect(run.output).toContain(
+        `https://github.com/example-group/demo/compare/main...${pushed.trim()}?expand=1`,
+      );
     }),
   240_000,
 );

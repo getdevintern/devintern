@@ -1,6 +1,7 @@
 import { captureError, redactText } from "@devintern/utils";
 import type { AgentHarness } from "@devintern/agent-harness";
 import { isWorkerTaskProcess, runContext } from "../cli/context";
+import type { PrDeliveryFailure } from "../cli/context";
 import { PRManager } from "../code-host";
 import { isFinalPrDeliveryAttempt, MAX_PR_DELIVERY_ATTEMPTS } from "../task/actioned-without-pr";
 import { loadProjectSettings } from "../config/project-settings";
@@ -354,7 +355,11 @@ export function createGitHelpers(ctx: FinalizeContext) {
   // interactive CLI run gets neutral re-run guidance instead.
   const notePrCreationFailure = async (
     message: string,
-    options: { branch?: string; permanent?: boolean } = {},
+    options: {
+      branch?: string;
+      permanent?: boolean;
+      failureCode?: PrDeliveryFailure["failureCode"];
+    } = {},
   ) => {
     // Always on the run record (permanent or not): positive evidence for the
     // dashboard that this run asked for a PR and did not get one (so its branch
@@ -365,6 +370,7 @@ export function createGitHelpers(ctx: FinalizeContext) {
       runContext.activeTaskContext.prDeliveryFailure = {
         message,
         permanent: options.permanent === true,
+        ...(options.failureCode ? { failureCode: options.failureCode } : {}),
       };
       if (!options.permanent) runContext.activeTaskContext.prCreationFailure = message;
     }
@@ -521,6 +527,7 @@ export function createGitHelpers(ctx: FinalizeContext) {
           await notePrCreationFailure(prResult.message || "PR creation failed", {
             branch: branchForPr,
             permanent: prResult.permanent === true,
+            ...(prResult.failureCode ? { failureCode: prResult.failureCode } : {}),
           });
         }
       }
