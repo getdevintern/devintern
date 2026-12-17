@@ -24,6 +24,7 @@ import { pinnedRetryAt, reportedPinnedRetryAt } from "../worker/pinned-usage-lim
 import { getWorkerFailover } from "../worker/failover";
 import { runWithFailover } from "../worker/failover-run";
 import {
+  reclaimRunFromChild,
   recordRunChildOwner,
   settleJobChildClose,
   taskProcessDeathReason,
@@ -33,6 +34,7 @@ import {
   AUTOMATION_ACCESS_EXIT_CODE,
   HARNESS_UNAVAILABLE_EXIT_CODE,
   readUsageLimitHint,
+  isProtocolExitCode,
   USAGE_LIMIT_EXIT_CODE,
   USAGE_LIMIT_FILE_ENV,
 } from "../worker/usage-limit-protocol";
@@ -170,6 +172,8 @@ function autoMergeFailureResult(input: {
 }): AutoMergeResult | null {
   if (input.parsed) return input.parsed;
   if (input.aborted) return null;
+  // The caller maps a protocol exit to a deferral or the next harness.
+  if (!input.memory.exceeded && !input.signal && isProtocolExitCode(input.code)) return null;
   const abnormal = input.memory.exceeded || input.signal !== null || input.code !== 0;
   if (!abnormal) return null;
   const message = input.timedOut
@@ -255,6 +259,7 @@ function spawnOnce(
           ...(child.pid !== undefined ? { childPid: child.pid } : {}),
         });
       }
+      reclaimRunFromChild(opts.runId, opts.env);
       // oxlint-disable-next-line promise/no-multiple-resolved -- settled guards a single resolution.
       resolve({ code, result });
     };

@@ -1,10 +1,13 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { runAutoMergeViaCli } from "../src/lib/acquirers/auto-merge-cli";
+import { runResolveConflictsViaCli } from "../src/lib/acquirers/review-cli";
 import { runTaskViaCli } from "../src/lib/acquirers/run-task-cli";
+import type { AutoMergePolicy } from "../src/lib/review/auto-merge";
 import { InjectedTaskStore } from "../src/lib/state/injected-tasks";
 import { RunStore } from "../src/lib/state/run-recorder";
 import { cancelTaskAction } from "../src/lib/workspace/cancel-task";
@@ -16,6 +19,9 @@ import {
   TASK_PROCESS_DIED_FAILURE,
   TASK_PROCESS_DIED_SIGKILL_REASON,
 } from "../src/lib/worker/dead-run";
+import { processAliveWithStart } from "../src/lib/utils/process-liveness";
+import { abandonStoppedRun } from "../src/lib/workspace/fleet-run-records";
+import { cancelInjectedTask } from "../src/lib/workspace/injected-cancel";
 import { QUEUE_CLAIM_ENV } from "../src/lib/workspace/queue-failure-reason";
 import { workspaceDbPath } from "../src/lib/workspace/paths";
 
@@ -45,7 +51,8 @@ store.close();
 const mode = process.env.E2E_JOB_MODE ?? "sleep";
 if (mode === "sigkill") process.kill(process.pid, "SIGKILL");
 if (mode === "segv") process.kill(process.pid, "SIGSEGV");
-if (mode === "exit") process.exit(3);
+if (mode === "exit") process.exit(9);
+if (mode === "protocol") process.exit(75);
 if (mode === "succeed" || mode === "fail") {
   const after = new RunStore();
   after.finishRun(id, mode === "succeed" ? "succeeded" : "failed", mode === "succeed" ? "all good" : "boom");
@@ -172,8 +179,20 @@ describe("worker settlement on child close", () => {
       });
       expect(store.listRuns({ taskKey: "EXIT-1" })[0]).toMatchObject({
         status: "failed",
-        outcomeReason: "the task process died (exit code 3)",
+        outcomeReason: "the task process died (exit code 9)",
       });
+    } finally {
+      store.close();
+    }
+  });
+
+  test("a protocol exit is not a death: the run is left for the parent", async () => {
+    const protocolScript = childScript("protocol");
+    await runTaskViaCli("LIMIT-1", [], { entrypoint: protocolScript, env: childEnv("protocol") });
+
+    const store = new RunStore(dbPath);
+    try {
+      expect(store.listRuns({ taskKey: "LIMIT-1" })[0]?.status).toBe("in_progress");
     } finally {
       store.close();
     }
@@ -247,6 +266,96 @@ describe("worker settlement on child close", () => {
       store.close();
     }
   });
+});
+
+describe("runs the worker created for its child", () => {
+  const policy = { method: "squash", review: true, safePaths: [], denyPaths: [] };
+  const jobs = {
+    "auto-merge": (entrypoint: string, runId: number, harnessPin?: string) =>
+      runAutoMergeViaCli("acme/widgets", 7, {
+        entrypoint,
+        runId,
+        expectedHeadSha: "abc123",
+        policy: policy as unknown as AutoMergePolicy,
+        env: childEnv("parent-owned"),
+        ...(harnessPin ? { harnessPin } : {}),
+      }),
+    "resolve-conflicts": (entrypoint: string, runId: number, harnessPin?: string) =>
+      runResolveConflictsViaCli("acme/widgets", 7, {
+        entrypoint,
+        runId,
+        env: childEnv("parent-owned"),
+        ...(harnessPin ? { harnessPin } : {}),
+      }),
+  };
+
+  function seedParentRun(): number {
+    const store = new RunStore(dbPath);
+    try {
+      return store.createRun({ origin: "conflict_resolution", repo: "acme/widgets", prNumber: 7 });
+    } finally {
+      store.close();
+    }
+  }
+
+  function readRun(id: number) {
+    const store = new RunStore(dbPath);
+    try {
+      return store.getRun(id);
+    } finally {
+      store.close();
+    }
+  }
+
+  for (const [name, start] of Object.entries(jobs)) {
+    for (const code of [2, 4, 75, 77, 78]) {
+      test(`${name}: exit ${code} leaves the run open and owned by the worker`, async () => {
+        const runId = seedParentRun();
+        const entrypoint = join(dir, "exit.ts");
+        writeFileSync(entrypoint, `process.exit(${code});`);
+        await start(entrypoint, runId, "claude-code");
+        expect(readRun(runId)).toMatchObject({ status: "in_progress", ownerPid: process.pid });
+
+        // The worker may still be posting the result: neither sweep fails the run.
+        const suspects = new Set<number>();
+        for (let i = 0; i < 2; i++) {
+          sweepDeadRuns({ dbPath, workspaceDir, suspects, log: () => undefined });
+        }
+        expect(readRun(runId)?.status).toBe("in_progress");
+      });
+    }
+
+    test(`${name}: a killed child settles the run as failed`, async () => {
+      const runId = seedParentRun();
+      const entrypoint = join(dir, "killed.ts");
+      writeFileSync(
+        entrypoint,
+        'process.kill(process.pid, "SIGKILL");\nsetInterval(() => {}, 1000);',
+      );
+      expect(await start(entrypoint, runId)).toMatchObject({ outcome: "failed" });
+      expect(readRun(runId)).toMatchObject({
+        status: "failed",
+        outcomeReason: TASK_PROCESS_DIED_SIGKILL_REASON,
+      });
+    });
+
+    test(`${name}: the child owns the run while it works`, async () => {
+      const runId = seedParentRun();
+      const entrypoint = join(dir, "owner.ts");
+      const seen = join(dir, "owner.txt");
+      writeFileSync(
+        entrypoint,
+        `import { writeFileSync } from "node:fs";
+import { RunStore } from ${JSON.stringify(RUN_RECORDER)};
+const store = new RunStore();
+writeFileSync(${JSON.stringify(seen)}, String(store.getRun(${runId})?.ownerPid === process.pid));
+store.close();
+`,
+      );
+      await start(entrypoint, runId);
+      expect(readFileSync(seen, "utf8")).toBe("true");
+    });
+  }
 });
 
 describe("run selection", () => {
@@ -325,7 +434,77 @@ describe("run selection", () => {
   });
 });
 
+test("a process's start time does not depend on the host's time zone", () => {
+  // bun test runs in UTC while `ps` follows the host's zone.
+  const child = spawn("sleep", ["5"]);
+  try {
+    expect(processAliveWithStart(child.pid!, Date.now())).toBe(true);
+    expect(processAliveWithStart(child.pid!, Date.now() - 3_600_000)).toBe(false);
+  } finally {
+    child.kill("SIGKILL");
+  }
+});
+
+describe("sweep confirmation", () => {
+  test("a dead owner is failed on the second sweep, not the first", () => {
+    const store = new RunStore(dbPath);
+    try {
+      const ownerPid = spawnSync("/bin/true").pid!;
+      const settling = store.createRun({ origin: "task", taskKey: "GRACE-1", ownerPid });
+      const dead = store.createRun({ origin: "task", taskKey: "GRACE-2", ownerPid });
+      const suspects = new Set<number>();
+      const sweep = () => sweepDeadRuns({ dbPath, workspaceDir, suspects, log: () => undefined });
+
+      expect(sweep()).toBe(0);
+      // The cancel or close handler records its outcome between the sweeps.
+      store.finishRun(settling, "abandoned", "cancelled");
+      expect(sweep()).toBe(1);
+      expect(store.getRun(settling)?.status).toBe("abandoned");
+      expect(store.getRun(dead)?.status).toBe("failed");
+    } finally {
+      store.close();
+    }
+  });
+});
+
+test("recording a stopped run never throws when the database cannot be opened", () => {
+  const blocked = join(dir, "not-a-directory");
+  writeFileSync(blocked, "");
+  expect(() => abandonStoppedRun(join(blocked, "queue.db"), "STOP-1", 0)).not.toThrow();
+});
+
 describe("cancel settles a dead open run on a finished task", () => {
+  test("an already cancelled task's dead run is settled too", () => {
+    const taskFile = join(dir, "cancelled.md");
+    writeFileSync(taskFile, "prompt");
+    const store = new InjectedTaskStore(dbPath);
+    const runs = new RunStore(dbPath);
+    try {
+      store.enqueue({
+        taskKey: "local-cancelled",
+        repo: "backend",
+        title: "t",
+        body: "body",
+        taskFile,
+      });
+      expect(cancelInjectedTask(store, "local-cancelled", { actor: "cli" }).outcome).toBe(
+        "cancelled",
+      );
+      const deadRun = runs.createRun({
+        origin: "local",
+        taskKey: "local-cancelled",
+        ownerPid: spawnSync("/bin/true").pid!,
+      });
+      expect(cancelInjectedTask(store, "local-cancelled", { actor: "cli" }).outcome).toBe(
+        "already_cancelled",
+      );
+      expect(runs.getRun(deadRun)?.status).toBe("failed");
+    } finally {
+      runs.close();
+      store.close();
+    }
+  });
+
   function seedFinished(key: string): void {
     const taskFile = join(dir, `${key}.md`);
     writeFileSync(taskFile, "prompt");

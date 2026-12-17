@@ -85,10 +85,10 @@ export function cancelInjectedTask(
 ): InjectedCancelReport {
   const { outcome, task } = store.cancel(taskKey, options);
   if (cancelSucceeded(outcome) && task) settleDeferredRun(store.path, task);
-  // A finished task (already done/failed) can still have an in_progress run
+  // A settled task (done, failed or cancelled) can still have an in_progress run
   // row left by a child whose process died before it could close the row.
   // Cancel is the user's only way to clear it without restarting the worker.
-  if (outcome === "already_finished") {
+  if (outcome === "already_finished" || outcome === "already_cancelled") {
     settleDeadRunsForTask(
       store.path,
       taskKey,

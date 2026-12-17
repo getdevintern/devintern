@@ -68,12 +68,13 @@ export function recordSetupFailedRun(input: {
 
 /** Settle a stopped task's run `abandoned`, as `worker cancel` does. Best-effort. */
 export function abandonStoppedRun(dbPath: string, taskKey: string, notBefore: number): void {
-  const runs = new RunStore(dbPath);
+  let runs: RunStore | undefined;
   try {
+    runs = new RunStore(dbPath);
     runs.cancelRunForTask(taskKey, { reason: "stopped from Linear", notBefore });
   } catch (error) {
     console.warn(`⚠️  could not record the stop of ${taskKey}: ${(error as Error).message}`);
   } finally {
-    runs.close();
+    runs?.close();
   }
 }

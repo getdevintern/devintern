@@ -12,6 +12,7 @@ import {
 } from "../worker/dead-run";
 import { jobMemoryLimitReason, jobMemorySpawn } from "../worker/job-cgroup";
 import { stopProcessTree } from "../worker/process-group";
+import { isProtocolExitCode } from "../worker/usage-limit-protocol";
 import { readRunOutcomeHint, RUN_OUTCOME_FILE_ENV } from "../worker/run-outcome-protocol";
 import type { RunOutcomeHint } from "../worker/run-outcome-protocol";
 import { QUEUE_CLAIM_ENV } from "../workspace/queue-failure-reason";
@@ -167,7 +168,7 @@ export async function runTaskViaCli(
           if (memory.exceeded && !interrupted) {
             console.warn(`⚠️  ${taskKey}: ${jobMemoryLimitReason(memory.label)}`);
           }
-          if (!interrupted) {
+          if (!interrupted && (signal || !isProtocolExitCode(code))) {
             const queueClaim = env[QUEUE_CLAIM_ENV];
             const settled = settleDeadRun({
               env: opts.env ?? env,

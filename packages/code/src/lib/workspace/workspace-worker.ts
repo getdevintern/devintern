@@ -563,12 +563,13 @@ export async function runWorkspaceWorker(options: RunWorkspaceWorkerOptions): Pr
     isShuttingDown: () => supervisor.isDraining(),
     onTick: (() => {
       let lastSweep = 0;
+      const suspects = new Set<number>();
       return () => {
         const now = Date.now();
         if (now - lastSweep < 10_000) return;
         lastSweep = now;
         try {
-          sweepDeadRuns({ dbPath: state.dbPath, workspaceDir });
+          sweepDeadRuns({ dbPath: state.dbPath, workspaceDir, suspects });
         } catch (error) {
           console.warn(`⚠️  [fleet] dead-run sweep failed: ${(error as Error).message}`);
         }

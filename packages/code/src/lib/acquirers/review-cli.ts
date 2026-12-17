@@ -21,6 +21,7 @@ import { harnessLogRunEnv } from "../observability/harness-logs";
 import { DASHBOARD_FEEDBACK_ENV, formatMentionArg } from "../review/mention-trigger";
 import type { DashboardFeedbackTrigger, MentionTrigger } from "../review/mention-trigger";
 import {
+  reclaimRunFromChild,
   recordRunChildOwner,
   settleJobChildClose,
   taskProcessDeathReason,
@@ -563,6 +564,7 @@ function spawnResolveOnce(
       finish(resolverCloseResult({ result, timedOut, timeoutMs, code, signal, memory }));
     };
     child.on("close", (code, signal) => {
+      reclaimRunFromChild(opts.runId, opts.env ?? process.env);
       // A stopped run settles only once the agent is gone too, so nothing else
       // claims the PR's worktree while it is still being edited.
       if (stopping) void stopping.finally(() => settleClosed(code, signal));

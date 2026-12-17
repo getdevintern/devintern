@@ -77,6 +77,28 @@ export class WorktreeBusyError extends Error {
  */
 export const PR_HEAD_MOVED_EXIT_CODE = 5;
 
+/** Exit code of a PR command that reported its result as `deferred` (retry on a later pass). */
+const DEFERRED_RESULT_EXIT_CODE = 2;
+
+const PROTOCOL_EXIT_CODES: ReadonlySet<number> = new Set([
+  DEFERRED_RESULT_EXIT_CODE,
+  TASK_SKIP_EXIT_CODE,
+  WORKTREE_BUSY_EXIT_CODE,
+  PR_HEAD_MOVED_EXIT_CODE,
+  USAGE_LIMIT_EXIT_CODE,
+  AUTOMATION_ACCESS_EXIT_CODE,
+  HARNESS_UNAVAILABLE_EXIT_CODE,
+]);
+
+/**
+ * Whether a child exited on purpose with a code that tells its parent what to
+ * do next (defer, skip, try another harness). Such a child did not die, and
+ * its job may still go on in another child.
+ */
+export function isProtocolExitCode(code: number | null | undefined): boolean {
+  return code !== null && code !== undefined && PROTOCOL_EXIT_CODES.has(code);
+}
+
 /**
  * Raised when a PR job's `--expected-head` no longer matches the PR head.
  * The CLI entrypoint exits with {@link PR_HEAD_MOVED_EXIT_CODE}.

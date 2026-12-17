@@ -169,11 +169,11 @@ export class RunStore {
   }
 
   /** Point an in-progress run at the child process that now owns it. */
-  setRunOwnerProcess(runId: number, pid: number, startedAt: number = Date.now()): void {
+  setRunOwnerProcess(runId: number, pid: number, startedAt: number | undefined): void {
     this.db.run(
       `UPDATE runs SET owner_pid = ?, owner_started_at = ?
        WHERE id = ? AND status = 'in_progress'`,
-      [pid, startedAt, runId],
+      [pid, startedAt ?? null, runId],
     );
   }
 

@@ -34,8 +34,10 @@ export function readProcessStartTime(pid: number): number | undefined {
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"],
       timeout: 2_000,
+      // `ps` prints a zone-less, localized date: pin both so it parses anywhere.
+      env: { ...process.env, TZ: "UTC", LC_ALL: "C" },
     }).trim();
-    const startedAt = Date.parse(output);
+    const startedAt = Date.parse(`${output} UTC`);
     return Number.isFinite(startedAt) ? startedAt : undefined;
   } catch {
     return undefined;

@@ -17,12 +17,17 @@ import type { DeadRunSelector, RunRecord, RunStore } from "../state/run-recorder
 import { RunStore as RunStoreClass } from "../state/run-recorder";
 import type { RunFailure } from "../state/run-outcome";
 import { resolveQueueDbPath } from "../state/webhook-queue";
-import { processAliveWithStart, processExists } from "../utils/process-liveness";
+import {
+  currentProcessStartedAt,
+  processAliveWithStart,
+  processExists,
+} from "../utils/process-liveness";
 import { LEGACY_REVIEW_WORKTREE_BASE } from "../utils/review-worktree-location";
 import { reviewWorktreeLeaseDir } from "../utils/review-worktree-lease";
 import { locksDir, resolveWorkspaceDir } from "../workspace/paths";
 import { jobMemoryLimitReason } from "./job-cgroup";
 import type { JobMemoryClose } from "./job-cgroup";
+import { isProtocolExitCode } from "./usage-limit-protocol";
 
 /** Generic reason for a run whose process died without a more specific cause. */
 export const TASK_PROCESS_DIED_SIGKILL_REASON = "the task process died (SIGKILL)";
@@ -148,7 +153,9 @@ export interface SettleDeadRunInput {
 /**
  * Settle the run of a job subprocess that just closed, using the close's
  * memory/signal/exit information for the reason and the spawn time for the
- * task/PR-key selector.
+ * task/PR-key selector. A child that exited with a protocol code (usage limit,
+ * harness unavailable, deferred, ...) did not die: its run is left for the
+ * parent, which may continue the job on another harness.
  */
 export function settleJobChildClose(input: {
   env?: Record<string, string | undefined>;
@@ -161,6 +168,7 @@ export function settleJobChildClose(input: {
   /** Override the process-death reason (for example a timed-out job). */
   reason?: string;
 }): RunRecord | null {
+  if (!input.signal && isProtocolExitCode(input.code)) return null;
   return settleDeadRun({
     env: input.env,
     selector: { ...input.selector, spawnedAt: input.spawnedAt, closedAt: Date.now() },
@@ -224,14 +232,36 @@ export function recordRunChildOwner(
   startedAt: number = Date.now(),
 ): void {
   if (runId === undefined || pid === undefined) return;
+  setRunOwner(runId, { pid, startedAt }, env);
+}
+
+/**
+ * Take a parent-created run back once its job child closed. The parent still
+ * has to record the outcome, or continue on another harness; without this the
+ * sweep would see a dead owner and fail the run in between.
+ */
+export function reclaimRunFromChild(
+  runId: number | undefined,
+  env: Record<string, string | undefined> = process.env,
+): void {
+  if (runId === undefined) return;
+  setRunOwner(runId, { pid: process.pid, startedAt: currentProcessStartedAt() }, env);
+}
+
+/** Best-effort ownership marker: a failed write must not disturb the job. */
+function setRunOwner(
+  runId: number,
+  owner: { pid: number; startedAt: number | undefined },
+  env: Record<string, string | undefined>,
+): void {
   const dbPath = env.WEBHOOK_QUEUE_DB ?? resolveQueueDbPath();
   if (!existsSync(dbPath)) return;
   let store: RunStore | undefined;
   try {
     store = new RunStoreClass(dbPath);
-    store.setRunOwnerProcess(runId, pid, startedAt);
+    store.setRunOwnerProcess(runId, owner.pid, owner.startedAt);
   } catch {
-    // Best-effort ownership marker; the close handler still settles the run.
+    // The close handler still settles the run.
   } finally {
     try {
       store?.close();
@@ -241,17 +271,42 @@ export function recordRunChildOwner(
   }
 }
 
+function hasLiveOwner(run: RunRecord): boolean {
+  return run.ownerPid !== undefined && processAliveWithStart(run.ownerPid, run.ownerStartedAt);
+}
+
+/**
+ * In-progress runs without a live owner. With `suspects`, only those the
+ * previous call already reported; `suspects` then holds this call's finds.
+ */
+function confirmedDeadRuns(store: RunStore, suspects: Set<number> | undefined): RunRecord[] {
+  const dead = store
+    .listRuns({ status: "in_progress", limit: 10_000 })
+    .filter((run) => !hasLiveOwner(run));
+  if (!suspects) return dead;
+  const confirmed = dead.filter((run) => suspects.has(run.id));
+  suspects.clear();
+  for (const run of dead) suspects.add(run.id);
+  return confirmed;
+}
+
 /**
  * Fail every in-progress run with no live owner process. Used by the running
  * worker's periodic sweep so a dead child's row cannot stay active until the
  * next restart. A live owner (including a foreground CLI run in the same DB)
  * is skipped.
+ *
+ * With `suspects`, a run is settled only when the previous sweep already found
+ * its owner dead. A cancel or a close handler that is still recording the
+ * outcome then gets one interval to finish.
  */
 export function sweepDeadRuns(
   options: {
     dbPath?: string;
     workspaceDir?: string;
     now?: number;
+    /** Run ids the previous sweep found without a live owner; updated in place. */
+    suspects?: Set<number>;
     log?: (message: string) => void;
     warn?: (message: string) => void;
   } = {},
@@ -268,11 +323,7 @@ export function sweepDeadRuns(
   let settledCount = 0;
   try {
     store = new RunStoreClass(dbPath);
-    const runs = store.listRuns({ status: "in_progress", limit: 10_000 });
-    for (const run of runs) {
-      if (run.ownerPid !== undefined && processAliveWithStart(run.ownerPid, run.ownerStartedAt)) {
-        continue;
-      }
+    for (const run of confirmedDeadRuns(store, options.suspects)) {
       try {
         const settled = store.settleInProgressRun({
           selector: { runId: run.id },
@@ -320,9 +371,7 @@ export function settleDeadRunsForTask(
   try {
     store = new RunStoreClass(dbPath);
     for (const run of store.listRuns({ taskKey, status: "in_progress", limit: 1_000 })) {
-      if (run.ownerPid !== undefined && processAliveWithStart(run.ownerPid, run.ownerStartedAt)) {
-        continue;
-      }
+      if (hasLiveOwner(run)) continue;
       const settled = store.settleInProgressRun({
         selector: { runId: run.id },
         reason: TASK_PROCESS_DIED_SIGKILL_REASON,
