@@ -36,6 +36,7 @@ import {
   table,
 } from "./dashboard-read-format";
 import type { DailyCapStatus } from "./daily-cap";
+import type { UsageStatus } from "../observability/usage-status";
 
 function runSubject(run: RunRecord): string {
   return run.taskKey ?? run.automationId ?? (run.prNumber ? `PR #${run.prNumber}` : "-");
@@ -411,6 +412,7 @@ export function renderStatus(body: {
   relay?: RelayWorkerView | null;
   agentStartFailures?: AgentStartFailureView[];
   dailyCap?: DailyCapStatus;
+  usage?: UsageStatus;
 }): string {
   const { queue } = body;
   const lines = [
@@ -422,6 +424,7 @@ export function renderStatus(body: {
     `Retries:    ${queue.retries.pending} pending, ${queue.retries.running} running`,
     `Agent PRs:  ${body.agentPrs.open} open, ${body.agentPrs.closed} closed`,
     ...dailyCapLines(body.dailyCap),
+    ...harnessUsageLines(body.usage),
     ...agentStartSection(body.agentStartFailures),
   ];
   if (body.cursors.length > 0) {
@@ -431,6 +434,18 @@ export function renderStatus(body: {
     }
   }
   return lines.join("\n");
+}
+
+/** `Harness:` lines for `worker status`: open limits, with unconfirmed short windows named. */
+function harnessUsageLines(usage: UsageStatus | undefined): string[] {
+  if (!usage) return [];
+  return usage.harnesses
+    .filter((harness) => harness.limited)
+    .map((harness) =>
+      harness.unconfirmed && harness.recheckAt
+        ? `Harness:    ${harness.name} usage limit unconfirmed (rechecking at ${harness.recheckAt})`
+        : `Harness:    ${harness.name} usage-limited until ${harness.limitedUntil}`,
+    );
 }
 
 /** `Daily cap:` line for `worker status`, when a per-day cap is configured. */

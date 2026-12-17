@@ -106,6 +106,41 @@ function finalSummaryBounds(lines: string[]): { start: number; end: number } | u
   return open === undefined ? last : undefined;
 }
 
+function hasReportBody(lines: readonly string[], bounds: { start: number; end: number }): boolean {
+  const body = lines.slice(bounds.start + 1, bounds.end);
+  return body.join("").trim() !== "" && !body.some((line) => line.trim() === TEMPLATE_LINE);
+}
+
+/** Whether stdout holds a complete implementation summary, closing marker included. */
+export function hasCompleteSummary(stdout: string): boolean {
+  const lines = stdout.split(/\r?\n/);
+  const bounds = finalSummaryBounds(lines);
+  return bounds !== undefined && hasReportBody(lines, bounds);
+}
+
+/**
+ * A check for whether stdout ends with a JSON answer the stage's parser
+ * accepts. Text may follow the answer unless it reports a usage limit.
+ *
+ * @param parse - The stage's own parser; throws when the answer is unusable
+ */
+export function hasCompleteJson(parse: (output: string) => unknown) {
+  return (stdout: string): boolean => {
+    const lines = stdout.split(/\r?\n/);
+    let end = lines.length;
+    while (end > 0 && !/(?:\}|```)\s*$/.test(lines[end - 1])) end--;
+    if (end === 0 || detectUsageLimit(lines.slice(end).join("\n"), "").limited) return false;
+    const answer = trailingJsonAnswer(lines.slice(0, end).join("\n").trimEnd());
+    if (answer === undefined) return false;
+    try {
+      parse(answer);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+}
+
 /**
  * Output of an agent whose final summary block was complete before the usage
  * limit message, without that message.
@@ -121,11 +156,7 @@ export function completedSummaryBeforeLimit(
 ): string | undefined {
   const lines = stdout.split(/\r?\n/);
   const bounds = finalSummaryBounds(lines);
-  if (!bounds) return undefined;
-  const body = lines.slice(bounds.start + 1, bounds.end);
-  if (!body.join("").trim() || body.some((line) => line.trim() === TEMPLATE_LINE)) {
-    return undefined;
-  }
+  if (!bounds || !hasReportBody(lines, bounds)) return undefined;
   const after = lines.slice(bounds.end + 1);
   // A limit phrase inside the summary itself (a report about usage limits) is
   // not the harness's message.

@@ -522,7 +522,7 @@ process.exit(75);
       const untilMs = Date.now() + 2 * HOUR;
       const env: Record<string, string | undefined> = {
         ...process.env,
-        PROBE_HINT: JSON.stringify({ untilMs }),
+        PROBE_HINT: JSON.stringify({ untilMs, source: "event" }),
       };
       delete env[WORKER_CHILD_ENV];
       delete env[USAGE_LIMIT_FILE_ENV];
@@ -608,7 +608,7 @@ process.exit(0);
       const untilMs = Date.now() + 2 * HOUR;
       const env: Record<string, string | undefined> = {
         ...process.env,
-        PROBE_HINT: JSON.stringify({ untilMs }),
+        PROBE_HINT: JSON.stringify({ untilMs, source: "event" }),
       };
       delete env[WORKER_CHILD_ENV];
       delete env[USAGE_LIMIT_FILE_ENV];

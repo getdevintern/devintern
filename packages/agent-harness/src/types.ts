@@ -347,6 +347,13 @@ export interface AgentHarness {
    */
   readonly supportsMaxTurns?: boolean;
   /**
+   * Whether this harness's CLI can stay alive after it hit a usage limit.
+   * Runners then stop the process once the limit message has been its last
+   * output for a while. Omitted / false means the process is left to exit (or
+   * time out) on its own.
+   */
+  readonly hangsAfterUsageLimit?: boolean;
+  /**
    * Whether this harness's CLI can emit machine-readable structured (JSON)
    * output when {@link AgentRunOptions.structuredOutput} is requested
    * (e.g. Claude Code `--output-format json`, Codex `--json`, Cline

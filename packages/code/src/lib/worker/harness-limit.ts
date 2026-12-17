@@ -123,6 +123,7 @@ function persistWindow(
   let queue: WebhookQueue | undefined;
   try {
     queue = new WebhookQueue({ dbPath });
+    queue.setUsageLimitState(harness, null);
     if (untilMs !== undefined) queue.setRateLimit(harness, untilMs);
     else queue.clearRateLimit(harness);
     return null;
