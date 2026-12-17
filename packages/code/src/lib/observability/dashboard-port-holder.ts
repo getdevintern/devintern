@@ -47,8 +47,8 @@ async function runLookupCommand(
   }
 }
 
-/** Parse `lsof -F pc` output (one `p<pid>` line per process, then `c<name>`). */
-function parseLsofHolder(output: string): DashboardPortHolder | null {
+/** Parse `lsof -F pc` output (one `p<pid>` line per process, then `c<name>`). Exported for tests. */
+export function parseLsofHolder(output: string): DashboardPortHolder | null {
   let pid: number | undefined;
   for (const line of output.split(/\r?\n/)) {
     if (line.startsWith("p")) {
@@ -78,8 +78,8 @@ async function findHolderWithLsof(port: number): Promise<DashboardPortHolder | n
   return output === null ? null : parseLsofHolder(output);
 }
 
-/** Listening socket inodes for `port` from one `/proc/net/tcp{6}` table. */
-async function listeningSocketInodes(tablePath: string, portHex: string): Promise<string[]> {
+/** Listening socket inodes for `port` from one `/proc/net/tcp{6}` table. Exported for tests. */
+export async function listeningSocketInodes(tablePath: string, portHex: string): Promise<string[]> {
   let table: string;
   try {
     table = await readFile(tablePath, "utf8");
@@ -93,7 +93,7 @@ async function listeningSocketInodes(tablePath: string, portHex: string): Promis
     if (fields.length < 10 || fields[3] !== "0A") continue;
     if (!fields[1]?.endsWith(`:${portHex}`)) continue;
     const inode = fields[9];
-    if (inode && inode !== "0") inodes.push(inode);
+    if (inode && inode !== "0" && /^\d+$/.test(inode)) inodes.push(inode);
   }
   return inodes;
 }
@@ -143,6 +143,35 @@ async function findHolderViaProc(port: number): Promise<DashboardPortHolder | nu
   return { pid, name };
 }
 
+export interface PortHolderLookups {
+  platform: NodeJS.Platform;
+  viaProc: (port: number) => Promise<DashboardPortHolder | null>;
+  viaLsof: (port: number) => Promise<DashboardPortHolder | null>;
+}
+
+/**
+ * Platform fallback order: `/proc` first, then `lsof` on non-Windows, with
+ * any lookup error treated as "not found". Exported for tests.
+ */
+export async function resolvePortHolder(
+  port: number,
+  lookups: PortHolderLookups,
+): Promise<DashboardPortHolder | null> {
+  let viaProc: DashboardPortHolder | null = null;
+  try {
+    viaProc = await lookups.viaProc(port);
+  } catch {
+    viaProc = null;
+  }
+  if (viaProc) return viaProc;
+  if (lookups.platform === "win32") return null;
+  try {
+    return await lookups.viaLsof(port);
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Find the process listening on loopback `port`, best effort.
  *
@@ -150,12 +179,9 @@ async function findHolderViaProc(port: number): Promise<DashboardPortHolder | nu
  * other Unixes use `lsof`; unsupported platforms return null. Never throws.
  */
 export async function findDashboardPortHolder(port: number): Promise<DashboardPortHolder | null> {
-  try {
-    const viaProc = await findHolderViaProc(port);
-    if (viaProc) return viaProc;
-    if (process.platform !== "win32") return await findHolderWithLsof(port);
-    return null;
-  } catch {
-    return null;
-  }
+  return resolvePortHolder(port, {
+    platform: process.platform,
+    viaProc: findHolderViaProc,
+    viaLsof: findHolderWithLsof,
+  });
 }
