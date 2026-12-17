@@ -629,6 +629,16 @@ describe("GitLab", () => {
     ["a mistyped status field", [], [{ id: 9, status: false }], undefined],
     ["a null pipeline entry", [], [], [null]],
     ["an array pipeline entry", [], [], [[1]]],
+    ["a successful pipeline with an unreadable id", [], [], [{ id: null, status: "success" }]],
+    [
+      "a failed pipeline with an unreadable id",
+      [],
+      [],
+      [
+        { id: null, status: "failed" },
+        { id: 1, status: "success" },
+      ],
+    ],
   ])(
     "CI snapshot is not success with %s next to a successful pipeline",
     async (_name, jobs, statuses, pipelines) => {

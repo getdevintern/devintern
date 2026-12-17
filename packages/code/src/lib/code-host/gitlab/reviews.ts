@@ -451,8 +451,13 @@ export class GitLabReviewsClient {
       });
     }
 
+    // A pipeline without a usable id had no jobs read, so its own status cannot
+    // vouch for it: count it as unreadable.
+    const statePipelines = pipelines.map((pipeline) =>
+      pipeline.id > 0 ? pipeline : { ...pipeline, status: "" },
+    );
     return {
-      state: ciSnapshotState(pipelines, jobs, statuses, failures.length > 0),
+      state: ciSnapshotState(statePipelines, jobs, statuses, failures.length > 0),
       failures,
       jobIds: [...failedJobIds],
     };
