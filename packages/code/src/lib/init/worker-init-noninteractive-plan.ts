@@ -153,6 +153,8 @@ export interface Plan {
   githubTokenAuthRejected?: boolean;
   /** Why the probe failed, for the warning and failed-check message. */
   githubTokenFailure?: string;
+  /** A `gh` token was left unsaved because "Sign in with GitHub" is available. */
+  githubSignInPreferred?: boolean;
   /** One-line notes for the text output (for example a path made absolute). */
   notes: string[];
   /** Snapshot of workspace.toml when validated (null when absent). */
@@ -440,6 +442,8 @@ export interface PlanQueryDeps {
   probeTimeoutMs?: number;
   /** Whether the relay offers "Sign in with GitHub"; defaults to asking it. */
   githubOAuthSupport?: (relayUrl: string) => Promise<"yes" | "no" | "unknown">;
+  /** Whether someone is signed in to DevIntern, which that sign-in needs. */
+  signedIn?: () => Promise<boolean>;
 }
 
 /** `owner/repo` of a GitHub remote this setup knows about, if any. */
@@ -497,6 +501,7 @@ async function githubCliTokenForPlan(
   token?: string;
   source?: GitHubTokenSource;
   failure?: { rejected: boolean; message: string };
+  signInPreferred?: boolean;
 }> {
   if (!needsGitHubToken(tracker, draft, credentialEnv) || credentialEnv.GITHUB_TOKEN) {
     return {};
@@ -508,10 +513,8 @@ async function githubCliTokenForPlan(
     token = null;
   }
   if (!token) return {};
-  // GitHub Issues waits for the sign-in when it is on offer, and no `gh` token
-  // is saved over it. With another tracker the token is only the pull request
-  // credential, and a signed-in `gh` already provides that.
-  if (tracker === "github" && (await deps.signInAvailable())) return {};
+  // `gh` is the last option: a saved GITHUB_TOKEN would override the sign-in.
+  if (await deps.signInAvailable()) return { signInPreferred: true };
 
   const slug = githubSlugForToken(draft, credentialEnv);
   const probeEnv: Record<string, string> = { GITHUB_TOKEN: token.token };
@@ -554,10 +557,15 @@ async function registeredRepoEnv(
   return registered ? buildRepoCredentialEnv(registered.repo, ctx.workspaceDir) : {};
 }
 
-/** The plan fields that report a GitHub CLI token the probe refused or could not verify. */
-function githubTokenFailureFields(
-  failure: { rejected: boolean; message: string } | undefined,
-): Partial<Plan> {
+/** The plan fields that say why a GitHub CLI token was not used. */
+function githubCliPlanFields({
+  failure,
+  signInPreferred,
+}: {
+  failure?: { rejected: boolean; message: string };
+  signInPreferred?: boolean;
+}): Partial<Plan> {
+  if (signInPreferred) return { githubSignInPreferred: true };
   if (!failure) return {};
   return {
     githubTokenProbeFailed: true,
@@ -623,8 +631,9 @@ export async function planQuery(
         credentialEnv,
         {
           ...deps,
-          signInAvailable: () =>
-            githubSignInAvailable(args, credentialEnv, deps.githubOAuthSupport),
+          signInAvailable: async () =>
+            (await githubSignInAvailable(args, credentialEnv, deps.githubOAuthSupport)) &&
+            ((await deps.signedIn?.()) ?? false),
         },
         notes,
       );
@@ -684,7 +693,7 @@ export async function planQuery(
       credentialEnv,
       envUpdates,
       ...(tokenSource ? { tokenSource } : {}),
-      ...githubTokenFailureFields(githubCli.failure),
+      ...githubCliPlanFields(githubCli),
       notes,
       configSnapshot,
       writeRecommendedPolicy: false,

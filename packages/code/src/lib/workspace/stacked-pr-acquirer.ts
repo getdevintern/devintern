@@ -26,7 +26,7 @@ import {
   createFleetGitHubClientResolver,
   resolveFleetGitHubHosting,
 } from "./fleet-event-acquirers";
-import { runGitEnvPastStaleConnection } from "./repo-manager";
+import { runGitEnv } from "./repo-manager";
 import type { RepoManager } from "./repo-manager";
 
 export { parseStackPr };
@@ -236,7 +236,7 @@ export async function buildStackedPrAcquirer(options: {
         await repoManager.ensureBareClone(repo, { runEnv });
         await repoManager.fetch(repo.name, { runEnv });
         const cwd = await repoManager.createTaskWorktree(repo, "restack");
-        const env = runGitEnvPastStaleConnection({}, runEnv);
+        const env = runGitEnv({}, runEnv);
         return {
           cwd,
           ...(env ? { env } : {}),
