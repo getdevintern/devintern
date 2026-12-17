@@ -2,6 +2,7 @@ import { z } from "zod";
 
 import { Utils } from "../../utils";
 import { PRClient } from "../base-client";
+import { cancelledPrResult } from "../shared";
 import type { PRInfo, PRResult, RepositoryVisibility } from "../shared";
 
 /** Error body Bitbucket returns for a rejected API request. */
@@ -59,29 +60,34 @@ export class BitbucketPRClient extends PRClient {
     try {
       const url = `${this.baseUrl}/repositories/${this.workspace}/${prInfo.repository}/pullrequests`;
 
-      const response = await Utils.fetchWithRetry(url, {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${this.token}`,
-          Accept: "application/json",
-          "Content-Type": "application/json",
+      if (prInfo.isCancelled?.()) return cancelledPrResult();
+      const response = await Utils.fetchWithRetry(
+        url,
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${this.token}`,
+            Accept: "application/json",
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            title: prInfo.title,
+            description: prInfo.body,
+            source: {
+              branch: {
+                name: prInfo.sourceBranch,
+              },
+            },
+            destination: {
+              branch: {
+                name: prInfo.targetBranch,
+              },
+            },
+            close_source_branch: false,
+          }),
         },
-        body: JSON.stringify({
-          title: prInfo.title,
-          description: prInfo.body,
-          source: {
-            branch: {
-              name: prInfo.sourceBranch,
-            },
-          },
-          destination: {
-            branch: {
-              name: prInfo.targetBranch,
-            },
-          },
-          close_source_branch: false,
-        }),
-      });
+        { shouldRetry: () => !prInfo.isCancelled?.() },
+      );
 
       if (!response.ok) {
         const errorMessage = await errorMessageOf(response);

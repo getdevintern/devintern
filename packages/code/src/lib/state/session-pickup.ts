@@ -592,12 +592,21 @@ async function prBlocksDeferred(
  * answer, and without one when the report alone is not enough. A deferred run
  * is exempt, because its work may still be uncommitted, or not begun.
  */
+/** Whether a failed run's uncommitted work was kept in a worktree. */
+function isKeptFailedRun(run: RunRecord): boolean {
+  return run.status === "failed" && run.workStatus === "kept";
+}
+
 function needsLandedCommits(
   status: SessionPickup["status"],
   implementation: RecordedImplementation,
-  input: { hasProbe: boolean; reopening: boolean },
+  input: { hasProbe: boolean; reopening: boolean; keptWorktree?: boolean },
 ): boolean {
   if (status === "deferred") return false;
+  // A failed run whose uncommitted work was kept in a worktree is also
+  // resumable without a commit: the resume path stashes and restores that work
+  // when it takes the branch over (#1057).
+  if (status === "failed" && input.keptWorktree) return false;
   return (
     input.hasProbe ||
     input.reopening ||
@@ -706,7 +715,13 @@ export async function resolveSessionPickup(
   // empty. A supplied commit probe is therefore authoritative for every
   // status; without one, a failed stage (incomplete handoff or a delivery halt
   // after the early success record) still requires commits ahead of the base.
-  if (needsLandedCommits(status, implementation, { hasProbe: !!hasLandedCommits, reopening })) {
+  if (
+    needsLandedCommits(status, implementation, {
+      hasProbe: !!hasLandedCommits,
+      reopening,
+      keptWorktree: isKeptFailedRun(run),
+    })
+  ) {
     let landedCommits = false;
     if (hasLandedCommits) {
       try {

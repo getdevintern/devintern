@@ -13,6 +13,13 @@ export interface TaskClaim {
   started: boolean;
   /** Stop the task process like `worker cancel` does; set once it has started. */
   stop?: () => void;
+  /** The started task process: when, and the repository it works on. */
+  run?: {
+    startedAt: number;
+    remote: string;
+    /** Environment the process got, which carries its code-host credentials. */
+    env: Record<string, string | undefined>;
+  };
   /** Resolves when the claim is released, with the run over either way. */
   released: Promise<void>;
 }

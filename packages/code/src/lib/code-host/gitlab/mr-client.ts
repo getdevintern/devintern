@@ -2,7 +2,9 @@ import { readFileSync } from "fs";
 import { Utils } from "../../utils";
 import { PRClient } from "../base-client";
 import { normalizeCodeHostUrl } from "../provider";
-import { VALIDATED_GITLAB_VERSION } from "../shared";
+import { cancelledPrResult, VALIDATED_GITLAB_VERSION } from "../shared";
+import { z } from "zod";
+import type { OpenChangeRequest } from "../provider";
 import { GitLabApi } from "./api";
 import { upsertArtifactNote } from "./artifact-note";
 import {
@@ -17,6 +19,20 @@ import {
 } from "./response-schemas";
 import type { GitLabCreatedMergeRequest, GitLabProject } from "./response-schemas";
 import type { PRInfo, PRResult, RepositoryVisibility } from "../shared";
+
+/** A branch, as far as the head lookup reads it. */
+const branchHeadSchema = z.object({ commit: z.object({ id: z.string().min(1) }) });
+
+/** Open merge requests for a branch, where "none" must be a confirmed answer. */
+const openMergeRequestsSchema = z.array(
+  z.object({
+    iid: z.number(),
+    web_url: z.string().min(1),
+    source_branch: z.string(),
+    source_project_id: z.number(),
+    created_at: z.iso.datetime({ offset: true }),
+  }),
+);
 
 interface GitLabClientOptions {
   caFile?: string;
@@ -52,6 +68,61 @@ export class GitLabMRClient extends PRClient {
     return visibility === "public" ? "public" : "private";
   }
 
+  /**
+   * Commit a branch points at.
+   *
+   * @returns The SHA, or `null` when the project has no such branch
+   * @throws When the lookup fails, including a project the token cannot see
+   */
+  async getBranchHead(projectPath: string, branch: string): Promise<string | null> {
+    // Resolved first: a 404 on the branch then means the branch is absent.
+    const project = await this.resolveProject(projectPath);
+    const response = await this.request(
+      `/projects/${project.id}/repository/branches/${encodeURIComponent(branch)}`,
+    );
+    if (response.status === 404) return null;
+    if (!response.ok) throw new Error(`branch lookup failed: ${await this.errorMessage(response)}`);
+    return branchHeadSchema.parse(await response.json()).commit.id;
+  }
+
+  /**
+   * The open merge request from a branch of this project, whatever its target.
+   *
+   * @returns The merge request, or `null` when GitLab confirms there is none
+   * @throws When the lookup fails
+   */
+  async getOpenChangeRequest(
+    projectPath: string,
+    sourceBranch: string,
+  ): Promise<OpenChangeRequest | null> {
+    const project = await this.resolveProject(projectPath);
+    const params = new URLSearchParams({
+      state: "opened",
+      source_branch: sourceBranch,
+      scope: "all",
+      per_page: "100",
+    });
+    const response = await this.request(`/projects/${project.id}/merge_requests?${params}`);
+    if (!response.ok) {
+      throw new Error(`merge request lookup failed: ${await this.errorMessage(response)}`);
+    }
+    const found = openMergeRequestsSchema
+      .parse(await response.json())
+      .find((mr) => mr.source_project_id === project.id && mr.source_branch === sourceBranch);
+    if (!found) return null;
+    return {
+      change: {
+        provider: "gitlab",
+        instanceUrl: this.baseUrl,
+        projectId: String(project.id),
+        projectPath: project.path_with_namespace,
+        number: found.iid,
+        webUrl: found.web_url,
+      },
+      createdAt: Date.parse(found.created_at),
+    };
+  }
+
   /** @inheritdoc PRClient.createPullRequest */
   async createPullRequest(prInfo: PRInfo): Promise<PRResult> {
     const warnings: string[] = [];
@@ -71,17 +142,22 @@ export class GitLabMRClient extends PRClient {
       await this.requireBranch(project.id, targetBranch, "target");
       const labels = await this.filterExistingLabels(project.id, prInfo.labels ?? [], warnings);
 
-      const response = await this.request(`/projects/${project.id}/merge_requests`, {
-        method: "POST",
-        body: JSON.stringify({
-          title: prInfo.title,
-          description: prInfo.body,
-          source_branch: prInfo.sourceBranch,
-          target_branch: targetBranch,
-          remove_source_branch: false,
-          ...(labels.length > 0 ? { labels: labels.join(",") } : {}),
-        }),
-      });
+      if (prInfo.isCancelled?.()) return cancelledPrResult();
+      const response = await this.request(
+        `/projects/${project.id}/merge_requests`,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            title: prInfo.title,
+            description: prInfo.body,
+            source_branch: prInfo.sourceBranch,
+            target_branch: targetBranch,
+            remove_source_branch: false,
+            ...(labels.length > 0 ? { labels: labels.join(",") } : {}),
+          }),
+        },
+        { shouldRetry: () => !prInfo.isCancelled?.() },
+      );
 
       if (!response.ok) {
         if ([400, 409, 422].includes(response.status)) {
@@ -151,7 +227,11 @@ export class GitLabMRClient extends PRClient {
     return { artifactPublication };
   }
 
-  private async request(path: string, init: RequestInit = {}): Promise<Response> {
+  private async request(
+    path: string,
+    init: RequestInit = {},
+    retry?: { shouldRetry?: () => boolean },
+  ): Promise<Response> {
     const requestInit = {
       ...init,
       headers: {
@@ -163,7 +243,7 @@ export class GitLabMRClient extends PRClient {
       ...(this.ca ? { tls: { ca: this.ca } } : {}),
       ...(this.proxy ? { proxy: this.proxy } : {}),
     } as RequestInit;
-    return await Utils.fetchWithRetry(`${this.apiUrl}${path}`, requestInit);
+    return await Utils.fetchWithRetry(`${this.apiUrl}${path}`, requestInit, retry);
   }
 
   private async resolveProject(projectPath: string): Promise<GitLabProject> {

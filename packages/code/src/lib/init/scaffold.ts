@@ -229,8 +229,8 @@ const ENV_COMMON_TAIL = `${ENV_HARNESS_DOCS}
 # AGENT_ANALYSIS_ALLOWED_TOOLS=mcp__notion,mcp__figma__get_design_context
 
 # Optional: Output Directory Configuration
-# Base directory for saving task-related files (defaults to /tmp/devintern-tasks)
-# DEVINTERN_OUTPUT_DIR=/tmp/devintern-tasks
+# Base directory for saving task-related files (defaults to a private per-user directory, <tmpdir>/devintern-tasks-<uid>)
+# DEVINTERN_OUTPUT_DIR=/tmp/devintern-tasks-1000
 
 # Optional: Enable verbose logging by default
 # VERBOSE=true
