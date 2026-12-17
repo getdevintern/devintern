@@ -85,7 +85,7 @@ function useRelay(mode: JiraCapabilityMode): void {
   process.env.WORKER_RELAY_URL = relay.url;
 }
 
-const relayEnv = () => ({ WORKER_RELAY_URL: relay.url });
+const relayEnv = () => ({ WORKER_RELAY_URL: relay.url, GITHUB_TOKEN: "ghp_test" });
 
 /** The wizard's own credential check calls Jira: answer it locally, pass the relay through. */
 async function withJiraApi<T>(run: () => Promise<T>): Promise<T> {
@@ -408,7 +408,13 @@ describe("worker init --non-interactive with Jira and no API token", () => {
 
   test("an API token setup never asks the relay about OAuth", async () => {
     const report = await init(
-      { JIRA_BASE_URL: CLOUD_URL, JIRA_EMAIL: "me@acme.test", JIRA_API_TOKEN: "t" },
+      {
+        JIRA_BASE_URL: CLOUD_URL,
+        JIRA_EMAIL: "me@acme.test",
+        JIRA_API_TOKEN: "t",
+        // Without it the doctor asks the relay about "Sign in with GitHub".
+        GITHUB_TOKEN: "ghp_test",
+      },
       { probe: async () => {}, doctor: { ...doctorStubs(), probeCredentials: async () => {} } },
     );
     expect(report.result).toBe("success");

@@ -18,7 +18,8 @@
   "dependencies": {
     "@devintern/text-formatter": "workspace:*",
     "@devintern/utils": "workspace:*",
-    "@devintern/workspace": "workspace:*"
+    "@devintern/workspace": "workspace:*",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/bun": "1.4.5",

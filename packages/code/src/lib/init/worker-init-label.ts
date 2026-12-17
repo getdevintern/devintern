@@ -8,6 +8,7 @@
 
 import { GitHubClient, GitLabClient, sanitizeGitlabBaseUrl } from "@devintern/task-trackers";
 
+import { githubClientToken, resolveGitHubAuthForApi } from "../code-host/github/auth";
 import { DEVINTERN_LABEL, supportsLabelCreation } from "../trackers/capabilities";
 
 /**
@@ -26,6 +27,23 @@ export type DevinternLabelOpsFactory = (
   tracker: string,
   env: Record<string, string | undefined>,
 ) => DevinternLabelOps | undefined;
+
+/** `env` for label operations: a stored GitHub sign-in belongs to the run's workspace. */
+export function labelEnv(
+  run: { workspaceDir: string },
+  env: Record<string, string | undefined>,
+): Record<string, string | undefined> {
+  return { ...env, DEVINTERN_WORKSPACE_DIR: run.workspaceDir };
+}
+
+/** The run's plan, with {@link labelEnv} applied to its credentials. */
+export function labelPlan<P extends { credentialEnv: Record<string, string | undefined> }>(run: {
+  workspaceDir: string;
+  plan?: P;
+}): P {
+  const plan = run.plan!;
+  return { ...plan, credentialEnv: labelEnv(run, plan.credentialEnv) };
+}
 
 const LABEL_COLOR = "5319e7";
 const DEVINTERN_LABEL_DESCRIPTION =
@@ -46,8 +64,9 @@ export const defaultDevinternLabelOps: DevinternLabelOpsFactory = (tracker, env)
   if (!supportsLabelCreation(tracker)) return undefined;
   if (tracker === "github") {
     const [owner, repo] = (env.GITHUB_REPO ?? "").split("/");
-    if (!env.GITHUB_TOKEN || !owner || !repo) return undefined;
-    const client = new GitHubClient({ token: env.GITHUB_TOKEN, owner, repo });
+    const auth = resolveGitHubAuthForApi(env);
+    if (!auth || !owner || !repo) return undefined;
+    const client = new GitHubClient({ token: githubClientToken(auth), owner, repo });
     return {
       location: `${owner}/${repo}`,
       exists: (name = DEVINTERN_LABEL) => client.hasLabel(name),

@@ -1,7 +1,23 @@
+import { z } from "zod";
 import { Utils } from "../../utils";
 import type { ArtifactUploader, RunArtifact } from "../../artifacts/types";
+import type { GitHubClientToken } from "@devintern/task-trackers";
 
 const MB = 1024 * 1024;
+
+const repositorySchema = z.object({
+  id: z.number().optional().catch(undefined),
+  permissions: z
+    .object({ admin: z.unknown(), maintain: z.unknown(), push: z.unknown() })
+    .partial()
+    .nullish()
+    // Present but unreadable grants nothing.
+    .catch({}),
+});
+
+const rejectionSchema = z.object({ message: z.string() });
+
+const uploadedAssetSchema = z.object({ url: z.string() });
 
 /**
  * Media accepted by GitHub's native attachment flow and its per-type limits
@@ -51,7 +67,8 @@ export const GITHUB_APP_INSTALLATION_UNSUPPORTED =
   "GitHub App installation tokens are not supported for native attachments. Set GITHUB_TOKEN to an OAuth or personal access token with write access, or use the files-sdk or a custom uploader.";
 
 export interface GitHubAttachmentUploaderOptions {
-  token: string;
+  /** A fixed token, or a getter called before each upload. */
+  token: GitHubClientToken;
   /** `owner/repo` on github.com. */
   repository: string;
   apiBaseUrl?: string;
@@ -77,18 +94,20 @@ export function createGitHubAttachmentUploader(
 ): ArtifactUploader {
   const apiBaseUrl = (options.apiBaseUrl ?? "https://api.github.com").replace(/\/+$/, "");
   const uploadBaseUrl = (options.uploadBaseUrl ?? "https://uploads.github.com").replace(/\/+$/, "");
-  const headers = {
-    Authorization: `Bearer ${options.token}`,
+  const token = async () =>
+    typeof options.token === "string" ? options.token : await options.token();
+  const requestHeaders = async () => ({
+    Authorization: `Bearer ${await token()}`,
     Accept: "application/vnd.github+json",
     "User-Agent": "devintern",
-  };
+  });
   let repositoryId: Promise<number> | undefined;
 
   const resolveRepositoryId = async (): Promise<number> => {
-    if (classifyGitHubToken(options.token) === "app-installation")
+    if (classifyGitHubToken(await token()) === "app-installation")
       throw new Error(GITHUB_APP_INSTALLATION_UNSUPPORTED);
     const response = await Utils.fetchWithRetry(`${apiBaseUrl}/repos/${options.repository}`, {
-      headers,
+      headers: await requestHeaders(),
     });
     if (response.status === 401) throw new Error("GitHub rejected GITHUB_TOKEN (401)");
     if (response.status === 403 || response.status === 404)
@@ -96,18 +115,15 @@ export function createGitHubAttachmentUploader(
         `GitHub repository ${options.repository} is not accessible with GITHUB_TOKEN (${response.status})`,
       );
     if (!response.ok) throw new Error(`GitHub repository lookup failed (${response.status})`);
-    const repo = (await response.json()) as {
-      id?: number;
-      permissions?: { admin?: boolean; maintain?: boolean; push?: boolean };
-    };
-    if (!Number.isSafeInteger(repo.id) || repo.id! <= 0)
+    const repo = repositorySchema.safeParse(await response.json()).data;
+    if (!repo?.id || !Number.isSafeInteger(repo.id) || repo.id <= 0)
       throw new Error("GitHub did not return a repository ID");
     const permissions = repo.permissions;
     if (permissions && !permissions.admin && !permissions.maintain && !permissions.push)
       throw new Error(
         `Native GitHub attachments require write access to ${options.repository}; GITHUB_TOKEN has read-only access`,
       );
-    return repo.id!;
+    return repo.id;
   };
 
   return {
@@ -137,7 +153,7 @@ export function createGitHubAttachmentUploader(
         `${uploadBaseUrl}/user-attachments/assets?${params}`,
         {
           method: "POST",
-          headers: { ...headers, "Content-Type": "application/octet-stream" },
+          headers: { ...(await requestHeaders()), "Content-Type": "application/octet-stream" },
           body: bytes,
         },
         { maxRetries: 0 },
@@ -149,7 +165,7 @@ export function createGitHubAttachmentUploader(
             `Native GitHub attachments require write access to ${options.repository} (${response.status})`,
           );
         if (response.status === 422) {
-          const body = (await response.json().catch(() => null)) as { message?: string } | null;
+          const body = rejectionSchema.safeParse(await response.json().catch(() => null)).data;
           throw new Error(
             `GitHub rejected the attachment: ${(body?.message ?? "validation failed").replace(/\s*\n\s*/g, "; ")}`,
           );
@@ -162,7 +178,7 @@ export function createGitHubAttachmentUploader(
         }
         throw new Error(`GitHub attachment upload failed (${response.status})`);
       }
-      const { url } = (await response.json()) as { url?: string };
+      const url = uploadedAssetSchema.safeParse(await response.json()).data?.url;
       if (!url) throw new Error("GitHub returned no attachment URL");
       return { url };
     },

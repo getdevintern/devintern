@@ -97,6 +97,22 @@ describe("continueFeatureBranch", () => {
     expect(await Utils.getCurrentBranch(holder)).toBe("feature/locked");
   });
 
+  for (const name of ["base", "base-alt", "base-alt-2"]) {
+    test(`never frees a branch held by the persistent ${name} checkout`, async () => {
+      const holder = join(testDir, name);
+      execSync(`git worktree add -b feature/auto "${holder}" main`, { cwd: repoDir });
+      writeFileSync(join(holder, "wip.txt"), "running automation\n");
+      const result = await Utils.continueFeatureBranch("feature/auto", {
+        cwd: repoDir,
+        ownedWorktreeRoot: testDir,
+      });
+      expect(result.success).toBe(false);
+      expect(existsSync(join(holder, "wip.txt"))).toBe(true);
+      expect(await Utils.getCurrentBranch(holder)).toBe("feature/auto");
+      expect(execSync("git stash list", { cwd: repoDir, encoding: "utf8" })).toBe("");
+    });
+  }
+
   test("frees a branch held by another worktree and resumes it", async () => {
     // Mirrors a fleet run interrupted by a crash: it keeps its worktree for
     // debugging, and that worktree still holds the recorded branch. A plain

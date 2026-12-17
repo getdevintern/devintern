@@ -52,6 +52,7 @@ import type {
   ReviewFeedbackItem,
   ReviewPriority,
 } from "../../types/auto-review.js";
+import { refreshGitHubToken } from "../code-host/github/auth";
 
 // Kept exported here because callers and tests import them from this module.
 export { amendCommit, commitChanges } from "./auto-review-git";
@@ -533,6 +534,7 @@ export async function runAutoReviewLoop(
     } else {
       console.log(`📥 Fetching updated PR diff (after iteration ${iteration - 1} fixes)...`);
     }
+    await refreshGitHubToken();
     const prDiff = deps.getPRDiff(baseBranch, workingDir);
     // The review describes HEAD as it is now, before this round's fixes.
     reviewCommitSha = deps.readHeadSha(workingDir);
@@ -696,6 +698,7 @@ export async function runAutoReviewLoop(
     // After amending (iteration 2+), force-with-lease is needed
     if (!skipPush) {
       console.log("📤 Pushing changes...");
+      await refreshGitHubToken();
       deps.pushChanges(prBranch, workingDir, iteration > 1);
     } else {
       console.log("⏸️  Skipping push (deferred mode)");

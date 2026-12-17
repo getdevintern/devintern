@@ -38,7 +38,7 @@
     },
     "packages/code": {
       "name": "@getdevintern/code",
-      "version": "2.49.0",
+      "version": "2.50.0",
       "bin": {
         "devintern": "dist/index.js",
       },
@@ -218,6 +218,7 @@
         "@devintern/text-formatter": "workspace:*",
         "@devintern/utils": "workspace:*",
         "@devintern/workspace": "workspace:*",
+        "zod": "^4.6.7",
       },
       "devDependencies": {
         "@types/bun": "1.4.5",

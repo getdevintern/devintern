@@ -100,10 +100,21 @@ GROK_MODEL=grok-4.7
 - At startup the worker checks each entry and skips any that are unknown, not installed, or unable to start under the configured sandbox. It then logs the resulting chain and each entry's model.
 - When an agent reports a usage limit, the worker waits until the reset time in the limit message. A clock time such as `resets 2am (Asia/Ho_Chi_Minh)` is read in the named timezone (or the worker's local time without one), and a time already past today means tomorrow. If the message has none, it waits 1 hour, doubling up to 24 hours on repeated limits. Meanwhile it retries the work on the next agent that has capacity, and returns to the first agent once that agent's limit resets.
 - If every agent is limited, new work waits until the first limit resets. Failover state survives worker restarts.
+- A task run that hits a limit keeps its work. See [When a task hits a usage limit](#when-a-task-hits-a-usage-limit).
 - An agent that fails to start is skipped for 1 minute, doubling up to 30 minutes on repeated failures. While every agent is either limited or skipped, new work stays queued without using up its start attempts, until the first agent becomes usable again. The skip resets when the worker restarts.
 - If a limit is wrong (the quota came back early, or detection was mistaken), clear it without a restart with `devintern worker harness clear-limit <harness>`. Selection follows this priority again; a real limit is simply recorded again on the next run. See [Clear a harness usage limit](./delegation-control.md#clear-a-harness-usage-limit).
 - Failover applies to every worker job: tracker tasks, PR reviews, `@mentions`, conflict resolution, automations, estimations, retries, and `devintern webhook serve`. Interactive `devintern TASK-123` runs always use the first entry.
 - Run records show which harness ran each job. The webhook server's `/health` endpoint shows the active harness and any open limits.
+
+### When a task hits a usage limit
+
+A task run stopped by a usage limit is recorded as deferred, not failed. Its uncommitted changes are committed to the task branch as a `wip(<taskKey>)` commit and are not pushed. The retry, on the next agent or after the reset, continues on the same branch:
+
+- If the limit hit during implementation, the agent continues from the work already on the branch. With Claude Code and Codex, a retry on the same agent also continues the agent's own session, so it keeps what it had read and planned. If the session is gone, the task changed or got a new comment, or the original worktree path is not free, the retry starts a new session.
+- If implementation had finished (the limit hit in verification, a verification fix, or auto-review), the retry goes straight back to that step. A task whose description changed, or that got a new comment, in the meantime is implemented again.
+- If the branch's pull request was merged or closed while the task waited, the retry starts on a new branch.
+
+If the work cannot be committed (a Git hook rejects it, there are conflicts or secret-looking files, or you use `--no-auto-commit`), it stays uncommitted and the worker keeps the worktree. When secret-looking files are left uncommitted, the branch is not resumed: the retry starts on a new branch, and you finish or discard the old work by hand. This applies to tracker tickets, delegated tasks, and `devintern TASK-123` runs.
 
 `AGENT_CLI_PATH` and `AGENT_MODEL` apply **only to the first entry**, because model IDs and paths are specific to each provider. Give each fallback its own `<HARNESS>_MODEL` and, if needed, `<HARNESS>_CLI_PATH`.
 

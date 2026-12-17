@@ -4,6 +4,7 @@
  * (and polling hides that). Compares local state against one `GET /v1/status`.
  */
 
+import { hasGitHubCredential } from "../code-host/github/auth";
 import {
   loadJiraOAuthCredential,
   loadLinearOAuthCredential,
@@ -248,7 +249,7 @@ function canPollGitHub(ctx: RouteContext, slug: string): boolean {
   );
   if (!repo) return false;
   try {
-    return Boolean(buildFleetEventEnv(ctx.config, repo, ctx.workspaceDir).GITHUB_TOKEN);
+    return hasGitHubCredential(buildFleetEventEnv(ctx.config, repo, ctx.workspaceDir));
   } catch {
     // An unreadable env file is reported by the config checks; do not claim polling.
     return false;

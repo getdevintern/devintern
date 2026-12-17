@@ -22,6 +22,7 @@ import { join, resolve } from "path";
 
 import { GitHubClient, GitLabClient, sanitizeGitlabBaseUrl } from "@devintern/task-trackers";
 
+import { githubClientToken, resolveGitHubAuthForApi } from "../code-host/github/auth";
 import { shellQuote, workspaceEnvPrefixFor } from "../account/worker-pilot";
 import { trackFunnelStep } from "../observability/analytics";
 import { RunStore } from "../state/run-recorder";
@@ -224,8 +225,9 @@ function freeSamplePath(dir: string): { path: string; key: string } {
 export const defaultSampleTicketOps: SampleTicketOpsFactory = (tracker, env) => {
   if (tracker === "github") {
     const [owner, repo] = (env.GITHUB_REPO ?? "").split("/");
-    if (!env.GITHUB_TOKEN || !owner || !repo) return undefined;
-    const client = new GitHubClient({ token: env.GITHUB_TOKEN, owner, repo });
+    const auth = resolveGitHubAuthForApi(env);
+    if (!auth || !owner || !repo) return undefined;
+    const client = new GitHubClient({ token: githubClientToken(auth), owner, repo });
     return {
       location: `${owner}/${repo}`,
       noun: "issue",
@@ -432,7 +434,11 @@ export async function offerFirstTask(
   ctx: FirstTaskContext,
 ): Promise<CreatedSampleTask | undefined> {
   const { deps, log, trackerType, trackerName, workspaceDir } = ctx;
-  const ops = deps.sampleTicketOps?.(trackerType, ctx.env);
+  const ops = deps.sampleTicketOps?.(trackerType, {
+    ...ctx.env,
+    // A stored GitHub sign-in belongs to this workspace.
+    DEVINTERN_WORKSPACE_DIR: workspaceDir,
+  });
   const since = (deps.now ?? Date.now)();
   if (!ops) return offerAdHoc(ctx, since);
 

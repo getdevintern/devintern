@@ -80,6 +80,29 @@ export type ConnectOutcome =
       sites: Array<{ url: string; name: string; cloudId: string }>;
       team?: string;
     }
+  | {
+      /** Which credential GitHub API calls, pushes and pull requests use. */
+      kind: "github_credential";
+      target: "github";
+      credential: "oauth" | "pat";
+      /** OAuth: the GitHub user pull requests appear as; absent until GitHub has answered. */
+      login?: string;
+    }
+  | {
+      kind: "github_authorize_pending";
+      target: "github";
+      authorizeUrl: string;
+      expiresAt: number;
+      /** A sign-in just started (exit 2), rather than `--status` finding it unfinished. */
+      actionRequired: boolean;
+      team?: string;
+    }
+  | {
+      /** The relay has no GitHub sign-in (or could not be asked): a PAT is needed. */
+      kind: "github_sign_in_unavailable";
+      target: "github";
+      notice: string;
+    }
   | { kind: "disconnected"; target: "jira" }
   | { kind: "not_signed_in"; target: string; error: string }
   | {

@@ -225,7 +225,7 @@ async function fleetPrCommentChannel(
   slug: string,
 ): Promise<PrCommentChannel> {
   const [
-    { createFleetGitHubClientResolver, fleetGitHubTokenForRepo, resolveFleetGitHubHosting },
+    { createFleetGitHubClientResolver, fleetGitHubEnvForRepo, resolveFleetGitHubHosting },
     { GitHubReviewsClient },
   ] = await Promise.all([
     import("../workspace/fleet-event-acquirers"),
@@ -239,8 +239,10 @@ async function fleetPrCommentChannel(
     usesHostedApp,
     GitHubReviewsClient,
   )(slug);
-  const token = fleetGitHubTokenForRepo(config, workspaceDir, slug) || process.env.GITHUB_TOKEN;
-  const poster = new GitHubReviewsClient({ authMode: "token-only", token });
+  const poster = new GitHubReviewsClient({
+    authMode: "token-only",
+    env: fleetGitHubEnvForRepo(config, workspaceDir, slug),
+  });
   const [owner, name] = slug.split("/") as [string, string];
   return {
     client: {

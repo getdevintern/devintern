@@ -56,7 +56,7 @@ The worker reads all of this with the repository's own credentials:
 
 | Host      | Needs                                                                    |
 | --------- | ------------------------------------------------------------------------ |
-| GitHub    | `GITHUB_TOKEN`, or your GitHub App                                       |
+| GitHub    | `GITHUB_TOKEN`, your GitHub connection, or your GitHub App               |
 | GitLab    | The [GitLab code-host settings](gitlab-integration.md), including its token |
 | Bitbucket | `BITBUCKET_TOKEN`                                                        |
 
@@ -104,6 +104,8 @@ A run of an [automation](./automations.md#suggestions-from-automation-runs) can 
 ## Retry a failed run
 
 Fix the cause first (missing credentials, unclear task details, a temporary agent failure), then open the run and choose **Retry**. The worker queues a fresh attempt with the same routing and checks for queued retries every 5 seconds (`WORKER_RETRY_INTERVAL_SECONDS`). A run that already has an attempt queued or running cannot be retried again. The run's **Retry history** links each retry to the run it started, with that run's status (for example deferred on a usage limit), or shows "no run recorded yet" until one begins. A retry that fails before its run starts stays that way: check the worker log.
+
+If the same task or PR was attempted again since, the older run links to the newest attempt and its PR. An automation run links only to re-runs started from its page, not to other runs of the automation. When that attempt succeeded or is still running, you can still retry, but the confirmation names it first.
 
 Ad-hoc tasks from `devintern worker add` show **Re-queue task** instead. It resumes the prior attempt on its existing branch rather than opening a second PR. It is also offered on a successful run that pushed its branch but failed to open the PR (for example on bad credentials); the re-queued run opens the PR from that branch. A fresh branch is used only when the old branch is gone or its PR was merged or closed. The worker also resumes an interrupted ad-hoc task once on its own at startup when there is work to resume. If a task cannot be re-queued, for example because its queue entry expired after 30 days, the run explains why; use `devintern worker add` to submit it again.
 

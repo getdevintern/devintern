@@ -3,6 +3,8 @@ import { mkdtempSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 
+import { saveGitHubOAuthCredential } from "@devintern/task-trackers";
+
 import { startDashboardServer } from "../src/dashboard-server";
 import {
   DIFF_READ_TIMEOUT_MS,
@@ -354,6 +356,27 @@ describe("GET /api/agent-prs/diff", () => {
       prUrl: "https://github.com/acme/backend/7",
       reason: "No GitHub token or GitHub App is configured for this repository.",
     });
+  });
+
+  test("reads a GitHub diff with the stored OAuth connection", async () => {
+    writeFileSync(join(dir, "workspace.toml"), "");
+    await saveGitHubOAuthCredential(
+      {
+        version: 1,
+        accessToken: "ghu_storedConnectionToken",
+        userId: 7,
+        login: "octocat",
+        clientId: "Iv1.test",
+      },
+      { workspaceDir: dir },
+    );
+    host = githubHost([githubFile("src/a.ts")]);
+
+    const { body, text } = await getDiff(GITHUB_QUERY);
+
+    expect(available(body).totalFiles).toBe(1);
+    expect(hostRequests[0]?.headers.get("authorization")).toBe("Bearer ghu_storedConnectionToken");
+    expect(text).not.toContain("ghu_storedConnectionToken");
   });
 
   test("GitLab merge requests: counts from hunks, omissions, and pagination", async () => {

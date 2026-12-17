@@ -11,7 +11,7 @@
 import { existsSync, readFileSync } from "fs";
 import { isAbsolute, join } from "path";
 
-import { withoutOAuthSatisfiedKeys } from "@devintern/task-trackers";
+import { GITHUB_CREDENTIAL_TEAM_ENV, withoutOAuthSatisfiedKeys } from "@devintern/task-trackers";
 import { parseEnvText, repoCredentialEnv } from "@devintern/workspace";
 
 import {
@@ -276,6 +276,8 @@ export function buildRepoEnv(
     actionedSource?: string;
     pipelineDefaultFile?: string;
     agentSelection?: AgentSelection;
+    /** Environment below the workspace layers; defaults to `process.env`. */
+    processEnv?: Record<string, string | undefined>;
   } = {},
 ): Record<string, string | undefined> {
   const { env, repoLayers, workspaceHarness } = composeRepoEnv(repo, workspaceDir, options);
@@ -295,6 +297,7 @@ function composeRepoEnv(
     actionedSource?: string;
     pipelineDefaultFile?: string;
     agentSelection?: AgentSelection;
+    processEnv?: Record<string, string | undefined>;
   },
 ): ComposedRepoEnv {
   const workspaceEnv = parseEnvFile(workspaceEnvPath(workspaceDir));
@@ -303,7 +306,7 @@ function composeRepoEnv(
     : {};
 
   const env: Record<string, string | undefined> = {
-    ...process.env,
+    ...(options.processEnv ?? process.env),
     ...workspaceEnv,
     ...repoFileEnv,
     ...repo.env,
@@ -318,6 +321,7 @@ function composeRepoEnv(
   delete env[WORKSPACE_TEAM_ENV];
   delete env[LINEAR_CREDENTIAL_TEAM_ENV];
   delete env[JIRA_CREDENTIAL_TEAM_ENV];
+  delete env[GITHUB_CREDENTIAL_TEAM_ENV];
   if (options.actionedSource) {
     env[ACTIONED_SOURCE_ENV] = options.actionedSource;
   }
@@ -505,6 +509,7 @@ export function buildTeamTaskEnv(
     actionedSource?: string;
     pipelineDefaultFile?: string;
     agentSelection?: AgentSelection;
+    processEnv?: Record<string, string | undefined>;
   } = {},
 ): Record<string, string | undefined> {
   const composed = composeRepoEnv(repo, workspaceDir, options);
@@ -599,6 +604,8 @@ export function buildRepoRunEnv(
   delete env[WORKSPACE_TEAM_ENV];
   if (team.tracker === "linear") env[LINEAR_CREDENTIAL_TEAM_ENV] = team.name;
   if (team.tracker === "jira") env[JIRA_CREDENTIAL_TEAM_ENV] = team.name;
+  // GitHub is the code host for teams of any tracker.
+  env[GITHUB_CREDENTIAL_TEAM_ENV] = team.name;
   return env;
 }
 

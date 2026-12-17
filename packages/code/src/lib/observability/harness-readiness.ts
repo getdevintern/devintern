@@ -42,9 +42,9 @@ import {
 } from "@devintern/agent-harness";
 import type { HarnessChainEntry } from "@devintern/agent-harness";
 import { applyRunHarnessChain, runHarnessChain } from "../agent/run-harness-chain";
-import type { TeamConfig, WorkspaceConfig } from "../workspace/config";
+import type { WorkspaceConfig } from "../workspace/config";
 import { namespacedTeamEnv, parseEnvFile } from "../workspace/env";
-import { effectiveRoutingRules } from "../workspace/router";
+import { teamRepoNames } from "../workspace/router";
 import { workspaceEnvPath } from "../workspace/paths";
 import { withEnvOverlay } from "./readiness";
 import type { ReadinessCheck } from "./readiness";
@@ -84,17 +84,6 @@ function fileLayer(path: string): HarnessEnvLayer {
 
 /** Workspace config fields that decide which spawn environments exist. */
 export type HarnessScopeConfig = Pick<WorkspaceConfig, "repos" | "teams" | "routing">;
-
-/**
- * Repos a team's tasks can route to: its fixed `repo`, else the repos its
- * effective routing rules name, else (one-repo workspace) the only repo.
- */
-function teamRepoNames(config: HarnessScopeConfig, team: TeamConfig): Set<string> {
-  if (team.repo) return new Set([team.repo]);
-  const names = new Set(effectiveRoutingRules(config, team.name).map((rule) => rule.repo));
-  if (config.repos.length === 1) names.add(config.repos[0]!.name);
-  return names;
-}
 
 /**
  * Harness scopes for a workspace: one per spawn environment the worker can

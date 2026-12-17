@@ -23,7 +23,7 @@
  * - `streamEvents` → `--output-format stream-json --verbose
  *   --include-partial-messages` (stream-json requires `--verbose` in print
  *   mode); parsed by `stream-parsers/claude-stream-json.ts`.
- * - `resumeSessionId` → `--resume <id>`.
+ * - `resumeSessionId` → `--resume <id>`; `newSessionId` → `--session-id <uuid>`.
  * - `mcpServers` → `--mcp-config <temp file> --strict-mcp-config`, so only
  *   the injected servers load (not the user's own MCP config).
  *
@@ -51,11 +51,13 @@
  * @see https://code.claude.com/docs/en/permission-modes
  */
 
+import { randomUUID } from "crypto";
 import { effectiveSkipPermissions, isConstrainedMode, assertModeSupported } from "../modes.js";
 import { createClaudeStreamParser } from "../stream-parsers/claude-stream-json.js";
 import type {
   AgentHarness,
   AgentRunOptions,
+  AgentSessionResume,
   AgentStreamLineParser,
   AgentStreamParserSink,
   HarnessBuildContext,
@@ -134,6 +136,8 @@ function assistantArgs(options: AgentRunOptions, context: HarnessBuildContext): 
   }
   if (options.resumeSessionId !== undefined) {
     args.push("--resume", options.resumeSessionId);
+  } else if (options.newSessionId !== undefined) {
+    args.push("--session-id", options.newSessionId);
   }
   if (options.mcpServers) {
     if (!context.mcpConfigPath) {
@@ -166,6 +170,16 @@ export class ClaudeCodeHarness implements AgentHarness {
   readonly supportsEffort = true;
   readonly supportsStreamEvents = true;
   readonly supportsResume = true;
+  /**
+   * Print mode does not report its session id, so the caller picks it.
+   * Sessions are stored per working directory; `--resume` from another one
+   * prints the same "No conversation found" error as an expired session.
+   */
+  readonly sessionResume: AgentSessionResume = {
+    createSessionId: () => randomUUID(),
+    isSessionMissing: ({ stdout, stderr }, sessionId) =>
+      `${stdout}\n${stderr}`.includes(`No conversation found with session ID: ${sessionId}`),
+  };
   readonly supportsMcpConfig = true;
   /** Allow-lists render as `--allowedTools` rules; see the module comment. */
   readonly supportsMcpToolAllowList = true;

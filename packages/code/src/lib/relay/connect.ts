@@ -164,7 +164,8 @@ const RELAY_CONNECT_TARGETS = new Set<RelayConnectTarget>([
   "status",
 ]);
 
-async function resolveAccessToken(deps: RelayConnectDeps = {}): Promise<string> {
+/** The DevIntern session token a connect run signs relay requests with. */
+export async function resolveAccessToken(deps: RelayConnectDeps = {}): Promise<string> {
   if (deps.getAccessToken) {
     return deps.getAccessToken();
   }
@@ -807,7 +808,6 @@ async function connectGitHubTarget(
         "   Add them to the App installation, then run `devintern worker connect github` again.",
       );
     }
-    console.log("   Keep GITHUB_TOKEN configured locally for GitHub API reads/writes.");
     console.log("   Run the worker as usual: devintern worker");
     if (missing.length > 0) {
       deps.onOutcome?.({

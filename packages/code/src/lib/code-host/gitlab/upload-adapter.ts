@@ -1,20 +1,8 @@
 import type { ArtifactUploader, RunArtifact } from "../../artifacts/types";
 import { GitLabApi, gitLabErrorMessage } from "./api";
 import type { GitLabApiOptions } from "./api";
-
-interface GitLabUploadProject {
-  id: number;
-  path_with_namespace: string;
-  visibility?: "public" | "internal" | "private";
-  /** "Require authentication to view media files" (GitLab 16.x+; absent on older versions). */
-  enforce_auth_checks_on_uploads?: boolean;
-}
-
-interface GitLabUploadResponse {
-  id?: number;
-  url?: string;
-  full_path?: string;
-}
+import { bodyParser, uploadProjectSchema, uploadSchema } from "./response-schemas";
+import type { GitLabUploadProject, GitLabUploadResponse } from "./response-schemas";
 
 /** Describe who can open uploaded files; settings are reported, never changed. */
 export function gitLabMediaAccessNotice(project: GitLabUploadProject): string {
@@ -79,7 +67,7 @@ export function createGitLabUploadAdapter(options: GitLabUploadAdapterOptions): 
       throw new Error(
         `GitLab project ${options.projectPath} lookup failed: ${await gitLabErrorMessage(response)}`,
       );
-    return (await response.json()) as GitLabUploadProject;
+    return bodyParser(uploadProjectSchema, "project lookup")(await response.json());
   };
 
   return {
@@ -107,7 +95,7 @@ export function createGitLabUploadAdapter(options: GitLabUploadAdapterOptions): 
           );
         throw new Error(`GitLab upload failed: ${await gitLabErrorMessage(response)}`);
       }
-      const upload = (await response.json()) as GitLabUploadResponse;
+      const upload = bodyParser(uploadSchema, "file upload")(await response.json());
       return {
         url: normalizeGitLabUploadUrl(api.instanceUrl, resolved.path_with_namespace, upload),
         ...(upload.id ? { remoteId: `gitlab-upload:${resolved.id}:${upload.id}` } : {}),

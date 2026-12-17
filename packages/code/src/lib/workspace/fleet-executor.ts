@@ -4,6 +4,7 @@ import { basename } from "path";
 
 import { isMarkdownFilePath } from "@devintern/task-trackers";
 
+import { assertGitHubConnectionUsable } from "../code-host/github/reauth-guard";
 import { TaskPollingAcquirer } from "../acquirers/task-polling";
 import { runTaskViaCli, workerTaskArgs } from "../acquirers/run-task-cli";
 import type { TaskExecutionResult, TaskPollOutcome } from "../acquirers/task-polling";
@@ -13,7 +14,7 @@ import type { WebhookQueue } from "../state/webhook-queue";
 import type { WorkerState } from "../state/worker-state";
 import type { RunOutcomeHint } from "../worker/run-outcome-protocol";
 import type { RoutingSkipStore } from "./state";
-import { getWorkerFailover } from "../worker/failover";
+import { getWorkerFailover, runHarnessForRecording } from "../worker/failover";
 import { createTaskSupervisor, JobNotStartedError } from "../worker/supervisor";
 import { hostMemorySupervisorOptions } from "../worker/host-memory";
 import type { TaskSupervisor } from "../worker/supervisor";
@@ -38,6 +39,7 @@ import { resolveRunIdentity } from "../task/run-identity";
 import type { StackBase } from "../dependencies/gate";
 import { encodeStackBaseEnv, STACKED_ON_ENV } from "../dependencies/stacked-base";
 import { worktreeKeepReason } from "../utils/worktree-keep";
+import { deferredSessionDirectory } from "../state/agent-session-record";
 import { failureFromError } from "../state/run-outcome";
 import type { TrackerDependencyGate } from "./tracker-dependency-gate";
 import type { AgentSelection } from "../agent/selection";
@@ -127,11 +129,21 @@ export interface FleetTask {
 
 /** Structural slice of {@link RepoManager} the acquirer uses (injectable). */
 export interface RepoManagerLike {
-  ensureBareClone(repo: RepoConfig): Promise<string>;
-  fetch(repoName: string, options?: { timeoutMs?: number }): Promise<void>;
+  ensureBareClone(
+    repo: RepoConfig,
+    options?: { runEnv?: Record<string, string | undefined> },
+  ): Promise<string>;
+  fetch(
+    repoName: string,
+    options?: { timeoutMs?: number; runEnv?: Record<string, string | undefined> },
+  ): Promise<void>;
   ensureBaseWorktree(repo: RepoConfig): Promise<string>;
   ensurePrJobWorktree(repo: RepoConfig): Promise<string>;
-  createTaskWorktree(repo: RepoConfig, taskKey: string): Promise<string>;
+  createTaskWorktree(
+    repo: RepoConfig,
+    taskKey: string,
+    options?: { reusePath?: string },
+  ): Promise<string>;
   removeTaskWorktree(repoName: string, worktreePath: string): Promise<void>;
   sweepStaleWorktrees(repoName: string, ttlDays: number): Promise<string[]>;
   /** Bound the debug worktrees kept for one task (optional for test fakes). */
@@ -682,6 +694,20 @@ async function settleTaskWorktree(
 }
 
 /**
+ * Worktree path for a retry of a run a usage limit interrupted: its agent
+ * session can only be continued from the directory it ran in.
+ */
+function interruptedSessionWorktree(
+  workspaceDir: string,
+  taskKey: string,
+  pinnedHarness: string | undefined,
+  env: Record<string, string | undefined>,
+): string | undefined {
+  const harness = runHarnessForRecording(pinnedHarness, env);
+  return deferredSessionDirectory(workspaceDbPath(workspaceDir), taskKey, harness);
+}
+
+/**
  * {@link createFleetTaskExecutor} with an optional native-blocker gate
  * (`options.dependencyGate`): a held-back ticket resolves to `"waiting"`.
  * `onOutcome` receives the status a cleanly exited run recorded.
@@ -790,9 +816,12 @@ export function createGatedFleetTaskExecutor(
 
           let worktree: string;
           try {
-            await repoManager.ensureBareClone(repo);
-            await repoManager.fetch(repo.name);
-            worktree = await repoManager.createTaskWorktree(repo, taskKey);
+            await assertGitHubConnectionUsable(repo.remote, childEnv);
+            await repoManager.ensureBareClone(repo, { runEnv: childEnv });
+            await repoManager.fetch(repo.name, { runEnv: childEnv });
+            worktree = await repoManager.createTaskWorktree(repo, taskKey, {
+              reusePath: interruptedSessionWorktree(workspaceDir, taskKey, pinnedHarness, childEnv),
+            });
           } catch (error) {
             // The task subprocess records the run, so a failure before it
             // spawns would otherwise leave no run: the task would be invisible

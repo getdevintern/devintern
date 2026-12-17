@@ -25,6 +25,7 @@ import { confidentialPromptSection, isConfidentialTask } from "./confidential";
 import { moveToInProgress } from "./in-progress-transition";
 import { isShuttingDown } from "../cli/shutdown-state";
 import { runContext } from "../cli/context";
+import type { PrDeliveryFailure } from "../cli/context";
 import { GitHubAppAuth } from "../code-host/github/app-auth";
 import { resolveOutputDir } from "../config/output-dir";
 import {
@@ -67,9 +68,12 @@ import {
   stackBaseFromEnv,
   takeStackBaseFromEnv,
 } from "../dependencies/stacked-base";
+import { resolveDeliveryResume, resolveSessionResume } from "./deferred-resume";
+import { DEFERRED_KEEP_PREFIX } from "./preserve-deferred-work";
+import { clearWorktreeKept } from "../utils/worktree-keep";
 import { finishUnfinishedRun } from "./preserve-work";
 import { dropUnusedStackBase, recordConfirmedStackBase, runStackBase } from "./stack-base-run";
-import { reopenSucceededPickupOption } from "./reopen-pickup";
+import { deferredChangeRequestPickupOption, reopenSucceededPickupOption } from "./reopen-pickup";
 import type { RetryPromptContext } from "../task/formatter";
 import { buildTicketUrl } from "../task/ticket-url";
 import type { TaskTrackerClient } from "../trackers/client";
@@ -85,6 +89,12 @@ import { resolveRunIdentity } from "./run-identity";
 import { runTaskSteps } from "./step-runner";
 import { downloadTaskAttachments } from "./task-attachments";
 import type { TaskStep } from "./step-runner";
+import { hasGitHubCredential } from "../code-host/github/auth";
+import {
+  assertGitHubConnectionUsable,
+  isGitHubHttpsRemote,
+} from "../code-host/github/reauth-guard";
+import { commitIdentityReauthError } from "../utils/git-identity";
 
 /** Inputs for {@link runFeasibilityCheck}. */
 interface FeasibilityCheckInput {
@@ -207,6 +217,8 @@ interface ImplementationInput {
   resumeBranch?: string;
   /** The PR this run is stacked on, when `effectiveTargetBranch` is its branch. */
   stackBase?: StackBase;
+  /** Session pickup decision, for resuming a deferred run's delivery. */
+  pickup?: SessionPickupDecision;
 }
 
 /**
@@ -221,7 +233,7 @@ async function runImplementation(input: ImplementationInput): Promise<void> {
 
   // Get GitHub App author info for commits if configured
   let gitAuthor: { name: string; email: string } | undefined;
-  if (options.git && options.autoCommit && !process.env.GITHUB_TOKEN) {
+  if (options.git && options.autoCommit && !hasGitHubCredential()) {
     const githubAppAuth = GitHubAppAuth.fromEnvironment();
     if (githubAppAuth) {
       try {
@@ -233,6 +245,21 @@ async function runImplementation(input: ImplementationInput): Promise<void> {
       }
     }
   }
+
+  // Read before the summary files of earlier attempts are removed below.
+  const resumeDelivery = await resolveDeliveryResume({
+    pickup: input.pickup,
+    taskDir,
+    targetBranch: effectiveTargetBranch,
+    comments: taskDetails.comments,
+  });
+  const resumeSession = resumeDelivery
+    ? undefined
+    : await resolveSessionResume({
+        pickup: input.pickup,
+        harness: resolvedAgent.harness,
+        comments: taskDetails.comments,
+      });
 
   if (isMarkdownTaskTracker(tracker)) {
     for (const summaryName of [
@@ -273,6 +300,8 @@ async function runImplementation(input: ImplementationInput): Promise<void> {
     requestedPrTargetBranch: options.requestedPrTargetBranch,
     resumeBranch: input.resumeBranch,
     stackBase: input.stackBase,
+    resumeDelivery,
+    resumeSession,
   });
 
   // An incomplete-summary file written during this run means the agent
@@ -359,6 +388,17 @@ function settledRunDisposition(outcome: ReturnType<typeof readImplementationRepo
   return disposition;
 }
 
+/** Finishing outcome for a delivered attempt, with any PR failure cause. */
+function deliveryRunOutcome(
+  status: "succeeded" | "escalated" | "failed",
+  prFailure: PrDeliveryFailure | undefined,
+) {
+  return {
+    failure: deliveryDispositionFailure(status, prFailure?.message, prFailure?.permanent === true),
+    ...(prFailure?.failureCode ? { prFailureCode: prFailure.failureCode } : {}),
+  };
+}
+
 /**
  * Finish the run record after the agent session and clear the active task
  * context: mark a markdown task Done only on success, record a delivered
@@ -443,13 +483,11 @@ export async function settleImplementationRun(input: {
       console.log(`\nℹ️  Agent reported the goal as ${disposition.reason}`);
     }
     // The run delivered (pushed, PR attempted), so there is nothing to preserve.
-    await finishTaskRun(disposition.status, disposition.reason, {
-      failure: deliveryDispositionFailure(
-        disposition.status,
-        runContext.activeTaskContext?.prDeliveryFailure?.message,
-        runContext.activeTaskContext?.prDeliveryFailure?.permanent === true,
-      ),
-    });
+    await finishTaskRun(
+      disposition.status,
+      disposition.reason,
+      deliveryRunOutcome(disposition.status, runContext.activeTaskContext?.prDeliveryFailure),
+    );
     // A later reopen of the ticket starts with a clean retry slate.
     clearRetryState(workflowKey);
   }
@@ -758,6 +796,25 @@ function displayTaskSummary(input: {
 }
 
 /**
+ * Fail a run that needs GitHub (a PR, an HTTPS github.com remote, or commits
+ * only the connected user can author) before any network git command or agent
+ * work when the stored connection needs re-authorization.
+ */
+async function assertGitHubDeliveryCredential(): Promise<void> {
+  const options = runContext.options;
+  if (!options.git) return;
+  const origin = await Utils.executeGitCommand(["remote", "get-url", "origin"]);
+  if (!origin.success) return;
+  const remote = origin.output.trim();
+  if (options.createPr || isGitHubHttpsRemote(remote)) {
+    await assertGitHubConnectionUsable(remote, process.env);
+    return;
+  }
+  const error = await commitIdentityReauthError(process.cwd());
+  if (error) throw error;
+}
+
+/**
  * Resolve the PR target branch: per-task override from the description, else the
  * CLI option, validated against the remote default branch.
  */
@@ -981,6 +1038,8 @@ export async function ensureFeatureBranch(input: {
       if (resumed.success) {
         console.log(`✅ ${resumed.message}`);
         recordRunBranch(resumed.branchName);
+        // This run owns whatever a deferred run left uncommitted here.
+        await clearWorktreeKept(process.cwd(), DEFERRED_KEEP_PREFIX);
         if (process.env[WORKSPACE_REPO_ENV]) {
           await Utils.prepareWorktreeForAgent(process.cwd());
         }
@@ -1124,7 +1183,12 @@ export const taskSteps: readonly TaskStep<TaskExecutionContext>[] = [
       attachmentMap,
       totalTasks,
       skipClarityCheck,
+      pickup,
     }) => {
+      if (pickup?.kind === "resume" && pickup.session.deferred?.feasibilityDone) {
+        console.log("\n⏭️  Feasibility check passed before the run was deferred; skipping");
+        return;
+      }
       if (!skipClarityCheck) {
         await runFeasibilityCheck({ taskDetails, workflowKey, tracker, attachmentMap, totalTasks });
       }
@@ -1147,8 +1211,10 @@ export const taskSteps: readonly TaskStep<TaskExecutionContext>[] = [
       effectiveTargetBranch,
       resumeBranch,
       stackBase,
+      pickup,
     }) =>
       runImplementation({
+        pickup,
         outputFile,
         taskDir,
         workflowKey,
@@ -1219,6 +1285,8 @@ export async function processSingleTask(
     } = prepared;
 
     displayTaskSummary({ taskDetails, tracker, linkedResources, relatedIssues, comments });
+
+    await assertGitHubDeliveryCredential();
 
     resetStackBaseRelease();
     // Set only for a tracker ticket the worker stacked (see prepareTask).
@@ -1296,6 +1364,9 @@ export async function processSingleTask(
           origin: scope.origin,
           gitEnabled: Boolean(runContext.options.git),
         }),
+        // A deferred run may have waited past the merge or close of its
+        // branch's PR; that branch is finished.
+        ...deferredChangeRequestPickupOption({ gitEnabled: Boolean(runContext.options.git) }),
         branchExists: async (branch) =>
           (await Utils.gitRefExists(`refs/heads/${branch}`)) ||
           (await Utils.gitRefExists(`refs/remotes/origin/${branch}`)),

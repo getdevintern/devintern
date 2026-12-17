@@ -81,10 +81,14 @@ export function prJobEnv(
  * starts from the PR-job checkout, which supplies the default branch's project
  * settings and the repository to create the PR worktree from.
  */
-async function preparePrJobRepo(repoManager: RepoManagerLike, repo: RepoConfig): Promise<string> {
-  await repoManager.ensureBareClone(repo);
-  await repoManager.fetch(repo.name, { timeoutMs: PR_JOB_FETCH_TIMEOUT_MS });
-  return repoManager.ensurePrJobWorktree(repo);
+async function preparePrJobRepo(
+  deps: Pick<FleetEventDeps, "config" | "workspaceDir" | "repoManager">,
+  repo: RepoConfig,
+): Promise<string> {
+  const runEnv = buildFleetEventEnv(deps.config, repo, deps.workspaceDir);
+  await deps.repoManager.ensureBareClone(repo, { runEnv });
+  await deps.repoManager.fetch(repo.name, { timeoutMs: PR_JOB_FETCH_TIMEOUT_MS, runEnv });
+  return deps.repoManager.ensurePrJobWorktree(repo);
 }
 
 export interface FleetEventDeps {
@@ -250,7 +254,7 @@ export function fleetGitHubSlugs(config: WorkspaceConfig): string[] {
  * @returns Handler resolving false when the slug maps to no workspace repo.
  */
 export function createFleetAddressPr(deps: FleetEventDeps): AddressPr {
-  const { config, workspaceDir, repoManager } = deps;
+  const { config, workspaceDir } = deps;
   const runReview = deps.runReview ?? runAddressReviewViaCli;
 
   return async (slug, prNumber, mention) => {
@@ -262,7 +266,7 @@ export function createFleetAddressPr(deps: FleetEventDeps): AddressPr {
       return false;
     }
     const invoke = async (signal?: AbortSignal) => {
-      const base = await preparePrJobRepo(repoManager, repo);
+      const base = await preparePrJobRepo(deps, repo);
       return runReview(slug, prNumber, {
         cwd: base,
         env: prJobEnv(config, buildFleetEventEnv(config, repo, workspaceDir)),
@@ -293,7 +297,7 @@ export function createFleetAddressPr(deps: FleetEventDeps): AddressPr {
 
 /** Build the fleet base-sync runner using the same per-repo checkout/env as reviews. */
 export function createFleetResolveConflicts(deps: FleetEventDeps): ResolveConflicts {
-  const { config, workspaceDir, repoManager } = deps;
+  const { config, workspaceDir } = deps;
   const runResolve = deps.runResolve ?? runResolveConflictsViaCli;
   return async (slug, prNumber, expected, runId, cancel) => {
     const repo = repoBySlug(config, slug);
@@ -303,7 +307,7 @@ export function createFleetResolveConflicts(deps: FleetEventDeps): ResolveConfli
     const invoke = async (jobSignal?: AbortSignal): Promise<AutomaticResolveResult> => {
       // The PR may have closed while this job waited for a slot.
       if (cancel?.aborted) return { outcome: "skipped", message: "PR closed" };
-      const base = await preparePrJobRepo(repoManager, repo);
+      const base = await preparePrJobRepo(deps, repo);
       // Read at run time so a live reload of the conflict agent applies.
       const agentSelection = config.workspace.conflictAgent;
       return runResolve(slug, prNumber, {
@@ -404,7 +408,7 @@ export function createFleetAutoMerge(deps: FleetEventDeps): (
     team?: boolean;
   },
 ) => Promise<AutoMergeResult> {
-  const { config, workspaceDir, repoManager } = deps;
+  const { config, workspaceDir } = deps;
   const runAutoMerge = deps.runAutoMerge ?? runAutoMergeViaCli;
   return async (slug, prNumber, expectedHeadSha, options) => {
     const repo = repoBySlug(config, slug);
@@ -418,7 +422,7 @@ export function createFleetAutoMerge(deps: FleetEventDeps): (
     const invoke = async (signal?: AbortSignal) => {
       // Admitted: the repo's slot is ours, so the check is no longer waiting.
       options?.onStart?.();
-      const base = await preparePrJobRepo(repoManager, repo);
+      const base = await preparePrJobRepo(deps, repo);
       // Read at run time so live reloads of the policy and agent apply.
       const settings = config.workspace.autoMerge;
       const agentSelection = settings.agent;
@@ -486,7 +490,7 @@ export function createFleetCiFix(
       return false;
     }
     const invoke = async (signal?: AbortSignal) => {
-      const base = await preparePrJobRepo(deps.repoManager, repo);
+      const base = await preparePrJobRepo(deps, repo);
       return runCiFix(slug, prNumber, feedbackPath, {
         cwd: base,
         env: prJobEnv(deps.config, buildFleetEventEnv(deps.config, repo, deps.workspaceDir)),
@@ -541,8 +545,8 @@ export type FleetMentionHandler = (
  * (bot-loop safety). A confirmed denial returns `"skipped"` (an intentional
  * no-op). A permission API error propagates: the relay classifies it as
  * transient and retries it within its bounded budget, and the polling sweep
- * retries it through its attempt ledger. A 5xx or rate limit must not
- * permanently drop a valid @mention.
+ * retries it through its attempt ledger. An unreadable PR state throws instead
+ * of replying closed. A 5xx or rate limit must not drop a valid @mention.
  *
  * @returns The review run outcome, or `"skipped"` when the actor lacks access.
  */

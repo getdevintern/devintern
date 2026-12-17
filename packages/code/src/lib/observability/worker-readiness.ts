@@ -15,7 +15,6 @@
  */
 
 import { execFile } from "child_process";
-import { createServer } from "net";
 import { dirname, resolve } from "path";
 import { existsSync, readFileSync } from "fs";
 import {
@@ -37,14 +36,17 @@ import { automationPromptFileChecks } from "../automation/prompt";
 import type { RepoConfig, WorkspaceConfig } from "../workspace/config";
 import { buildRepoCredentialEnv, gitHubSlugFromRemote, parseEnvFile } from "../workspace/env";
 import { resolveWorkspaceDir, workspaceConfigPath, workspaceEnvPath } from "../workspace/paths";
-import { getTrackerDisplayName, githubTokenGrantHint } from "@devintern/task-trackers";
+import { getTrackerDisplayName } from "@devintern/task-trackers";
+import { repoFailureWording } from "./repo-access-failure";
+import type { RepoAccessFailure } from "./repo-access-failure";
 import {
   WORKER_PILOT_OFFER,
   signInCommand,
   workerLoginCommandFor,
   workspaceFlagFor,
 } from "../account/worker-pilot";
-import { resolveDashboardPort } from "./dashboard-port";
+import { dashboardPortCheck } from "./dashboard-port-readiness";
+import type { DashboardPortDeps } from "./dashboard-port-readiness";
 import { entitlementCheck } from "./worker-entitlement";
 import type { WorkerEntitlementLike } from "./worker-entitlement";
 import { credentialCheck, errorMessage } from "./tracker-credential-readiness";
@@ -78,9 +80,16 @@ import { ciPermissionChecks } from "./ci-permission-readiness";
 import type { CiPermissionDoctorDeps } from "./ci-permission-readiness";
 import { probePullRequestAccess } from "./repo-pr-probe";
 import type { PrProbeOutcome } from "./repo-pr-probe";
-import { gitPushDryRun, readRepoPermissions } from "./repo-push-probe";
+import { gitPushDryRun, readRepoInfo } from "./repo-push-probe";
+import {
+  githubCredentialChecks,
+  missingGitHubPrCredentialCheck,
+  repoAccessAwaitingSignIn,
+  repoMissingPrCredential,
+} from "./github-credential-check";
 import { repoFailureHint } from "./github-token-readiness";
 import type { PushProbeOutcome } from "./repo-push-probe";
+import { githubTokenEnv } from "../code-host/github/auth";
 
 type Env = Record<string, string | undefined>;
 
@@ -92,7 +101,7 @@ export { workerDoctorClosingLine } from "./worker-liveness-readiness";
 export { defaultCheckHarness } from "./harness-readiness";
 
 /** Outcome of one repository access probe. */
-export type RepoAccessResult = { ok: true; detail?: string } | { ok: false; reason: string };
+export type RepoAccessResult = { ok: true; detail?: string } | RepoAccessFailure;
 
 export interface WorkerDoctorOptions {
   /** Explicit `workspace.toml` path (`--workspace`). */
@@ -105,7 +114,7 @@ export interface WorkerDoctorOptions {
   testNotifications?: boolean;
 }
 
-export interface WorkerDoctorDeps extends CiPermissionDoctorDeps {
+export interface WorkerDoctorDeps extends CiPermissionDoctorDeps, DashboardPortDeps {
   /** Environment of the doctor process. Defaults to `process.env`. */
   processEnv?: Env;
   /** Workspace home when `--workspace` is not given. */
@@ -124,42 +133,18 @@ export interface WorkerDoctorDeps extends CiPermissionDoctorDeps {
   checkSandbox?: (env: Env) => Promise<ReadinessCheck>;
   /** Which identity the worker's commits will carry (see `git-identity-readiness.ts`). */
   checkGitIdentity?: (input: GitIdentityCheckInput) => Promise<ReadinessCheck>;
-  /** True when the TCP port is already bound on the dashboard host. */
-  isPortInUse?: (port: number) => Promise<boolean>;
+  /** Whether the relay offers "Sign in with GitHub"; defaults to asking it. */
+  githubOAuthSupport?: (relayUrl: string) => Promise<"yes" | "no" | "unknown">;
   /** `GET /v1/status` behind the Relay routes check (one call per run). */
   fetchRelayStatus?: FetchRelayStatus;
   /** Timeout for each query/repository probe. */
   probeTimeoutMs?: number;
   /** Liveness of a worker already running on this workspace (lock file, local only). */
   workerStatus?: (workspaceDir: string) => WorkerStatusView;
-  /**
-   * Pid of the process serving a DevIntern dashboard on `port` (from
-   * `GET /api/worker`); `undefined` when nothing answers like a dashboard.
-   */
-  dashboardServerPid?: (port: number) => Promise<number | undefined>;
   /** Side effects of notification channels (env is replaced by the workspace env). */
   notificationChannelDeps?: Parameters<typeof notificationDoctorCheck>[3];
 }
 
-/** Timeout for asking a busy dashboard port who owns it. */
-const DASHBOARD_PROBE_TIMEOUT_MS = 2_000;
-
-/** Default ownership probe: `serverPid` from the loopback dashboard's `/api/worker`. */
-async function defaultDashboardServerPid(port: number): Promise<number | undefined> {
-  try {
-    const response = await fetch(`http://127.0.0.1:${port}/api/worker`, {
-      signal: AbortSignal.timeout(DASHBOARD_PROBE_TIMEOUT_MS),
-    });
-    if (!response.ok) return undefined;
-    const body: unknown = await response.json();
-    if (typeof body !== "object" || body === null || !("serverPid" in body)) return undefined;
-    return typeof body.serverPid === "number" ? body.serverPid : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-/** Default liveness: the same lock lookup `devintern worker status` uses. */
 function defaultWorkerStatus(workspaceDir: string): WorkerStatusView {
   return resolveWorkerStatus(workspaceDir);
 }
@@ -307,8 +292,10 @@ export function createDefaultRepoAccessCheck(
   const prProbe =
     probes.prProbe ??
     ((slug: string, token: string, ms: number) => probePullRequestAccess(slug, token, ms, fetchFn));
-  return async (repo, env) => {
+  return async (repo, repoEnv) => {
     const slug = gitHubSlugFromRemote(repo.remote);
+    // Probe with the stored GitHub connection when no GITHUB_TOKEN is set.
+    const env = slug ? await githubTokenEnv(repoEnv) : repoEnv;
     const token = env.GITHUB_TOKEN;
     if (slug && token) {
       // In parallel: the caller bounds the whole check with one timeout.
@@ -331,44 +318,25 @@ export function createDefaultRepoAccessCheck(
           reason: errorMessage(error),
         })),
       ]);
-      if (!response.ok) {
-        return {
-          ok: false,
-          reason: `GitHub API ${response.status} for ${slug}${
-            response.status === 404 ? " (missing or not visible to GITHUB_TOKEN)" : ""
-          }`,
-        };
-      }
+      const wording = repoFailureWording(slug, env);
+      if (!response.ok) return wording.apiRejected(response.status);
       // `permissions` is the token owner's role; the dry run is what the token itself may do.
-      const permissions = await readRepoPermissions(response);
-      const pushDenied = permissions?.push === false || push.status === "denied";
+      const { push: pushPermission, ownerType } = await readRepoInfo(response);
+      const pushDenied = pushPermission === false || push.status === "denied";
       // A refused clone names its own cause (helper precedence, Contents access);
       // a clone that only timed out says less than a definite push denial.
       if (!git.ok && !(pushDenied && /timed out/.test(git.reason))) {
-        return {
-          ok: false,
-          reason: gitRefusedReason(
-            slug,
-            git.reason,
-            hasHelper("https://github.com", gitProbeEnv(env)),
-          ),
-        };
+        return wording.gitRefused(
+          git.reason,
+          hasHelper("https://github.com", gitProbeEnv(env)),
+          ownerType,
+        );
       }
       if (pushDenied) {
         const cause = push.status === "denied" ? ` (dry-run push: ${push.reason})` : "";
-        return {
-          ok: false,
-          reason: `GITHUB_TOKEN can read ${slug} but cannot push branches or open pull requests${cause}`,
-        };
+        return wording.pushDenied(cause, ownerType);
       }
-      if (pr.status === "denied") {
-        return {
-          ok: false,
-          reason:
-            `GITHUB_TOKEN can push to ${slug} but cannot open pull requests (GitHub: ${pr.reason}). ` +
-            `Grant Pull requests: Read and write. ${githubTokenGrantHint(slug)}`,
-        };
-      }
+      if (pr.status === "denied") return wording.prDenied(pr.reason, ownerType);
       const prAllowed = pr.status === "allowed";
       if (push.status === "ok") {
         return {
@@ -385,14 +353,6 @@ export function createDefaultRepoAccessCheck(
     }
     return lsRemote(repo.remote, env, timeoutMs);
   };
-}
-
-/** Why git was refused a repo the API can see: the user's helper answered first, or the token lacks Contents access. */
-function gitRefusedReason(slug: string, gitReason: string, userHelper: boolean): string {
-  const fix = userHelper
-    ? "A git credential helper configured for github.com takes precedence over GITHUB_TOKEN: sign it in again (for example `gh auth login`), or remove it so DevIntern uses GITHUB_TOKEN"
-    : `Git used GITHUB_TOKEN and was refused. ${githubTokenGrantHint(slug)}`;
-  return `GITHUB_TOKEN can read ${slug} through the API, but git cannot clone it (${gitReason}). ${fix}`;
 }
 
 /** Default entitlement probe: the same automation check the daemon gates on. */
@@ -512,20 +472,6 @@ export async function defaultCheckSandbox(env: Env): Promise<ReadinessCheck> {
   }
 }
 
-/** True when nothing else holds `port` on the dashboard's loopback host. */
-function defaultIsPortInUse(port: number): Promise<boolean> {
-  return new Promise((resolvePromise) => {
-    const server = createServer();
-    server.once("error", (error: NodeJS.ErrnoException) => {
-      resolvePromise(error.code === "EADDRINUSE" || error.code === "EACCES");
-    });
-    server.once("listening", () => {
-      server.close(() => resolvePromise(false));
-    });
-    server.listen(port, "127.0.0.1");
-  });
-}
-
 interface LoadedWorkspace {
   workspaceDir: string;
   configPath: string;
@@ -594,6 +540,93 @@ function loadWorkspace(
     }
     return { workspaceDir, configPath };
   }
+}
+
+/** One "Repository access" row per registered repository. */
+async function repositoryAccessChecks(ctx: {
+  config: WorkspaceConfig;
+  workspaceDir: string;
+  processEnv: Env;
+  offline: boolean;
+  noRelay?: boolean;
+  timeoutMs: number;
+  deps: WorkerDoctorDeps;
+}): Promise<{ checks: ReadinessCheck[]; awaitingSignIn: boolean }> {
+  const { config, workspaceDir, processEnv, offline, timeoutMs, deps } = ctx;
+  let waits = false;
+  const checkRepoAccess = deps.checkRepoAccess ?? createDefaultRepoAccessCheck(timeoutMs);
+  const row = { id: "repo", label: "Repository access" } as const;
+  const checks: ReadinessCheck[] = [];
+  for (const repo of config.repos) {
+    const name = `[[repos]] "${repo.name}" (${repo.remote})`;
+    const env: Env = {
+      ...processEnv,
+      ...buildRepoCredentialEnv(repo, workspaceDir),
+      DEVINTERN_WORKSPACE_DIR: workspaceDir,
+      DEVINTERN_WORKSPACE_REPO: repo.name,
+    };
+    const missingPrCredential = repoMissingPrCredential(config, repo, workspaceDir, processEnv);
+    if (offline) {
+      checks.push(
+        missingPrCredential
+          ? await missingGitHubPrCredentialCheck(name, "skipped (--offline)", ctx)
+          : {
+              ...row,
+              status: "warn",
+              detail: `${name}: skipped (--offline)`,
+              hint: "Rerun `devintern worker doctor` without --offline to check repository access",
+            },
+      );
+      continue;
+    }
+    try {
+      const result = await withTimeout(checkRepoAccess(repo, env), timeoutMs, "repository check");
+      if (result.ok) {
+        if (missingPrCredential) {
+          checks.push(await missingGitHubPrCredentialCheck(name, result.detail ?? "", ctx));
+          continue;
+        }
+        checks.push({
+          ...row,
+          status: "ok",
+          detail: `${name}${result.detail ? `: ${result.detail}` : ""}`,
+        });
+        continue;
+      }
+      if (result.signInFix) {
+        const { hint, url } = result.signInFix;
+        checks.push({
+          ...row,
+          status: "fail",
+          detail: `${name}: ${result.reason}`,
+          hint,
+          signInFix: url ? { url } : {},
+        });
+        continue;
+      }
+      const awaitingSignIn = await repoAccessAwaitingSignIn(repo.remote, name, env, result.reason, {
+        ...ctx,
+        githubOAuthSupport: deps.githubOAuthSupport,
+      });
+      waits ||= awaitingSignIn !== null;
+      checks.push(
+        awaitingSignIn ?? {
+          ...row,
+          status: "fail",
+          detail: `${name}: ${result.reason}`,
+          hint: repoFailureHint(repo.name, result.reason),
+        },
+      );
+    } catch (error) {
+      checks.push({
+        ...row,
+        status: "fail",
+        detail: `${name}: ${errorMessage(error)}`,
+        hint: `Check the remote URL for "${repo.name}" and your network / credentials`,
+      });
+    }
+  }
+  return { checks, awaitingSignIn: waits };
 }
 
 /** Checks that need a parsed config: work sources, credentials, queries, repos. */
@@ -720,101 +753,24 @@ async function collectConfigScopedChecks(
   }
 
   // 4. Repository access
-  const checkRepoAccess = deps.checkRepoAccess ?? createDefaultRepoAccessCheck(timeoutMs);
-  for (const repo of config.repos) {
-    const name = `[[repos]] "${repo.name}" (${repo.remote})`;
-    if (offline) {
-      checks.push({
-        id: "repo",
-        label: "Repository access",
-        status: "warn",
-        detail: `${name}: skipped (--offline)`,
-        hint: "Rerun `devintern worker doctor` without --offline to check repository access",
-      });
-      continue;
-    }
-    try {
-      const env: Env = { ...processEnv, ...buildRepoCredentialEnv(repo, workspaceDir) };
-      const result = await withTimeout(checkRepoAccess(repo, env), timeoutMs, "repository check");
-      checks.push(
-        result.ok
-          ? {
-              id: "repo",
-              label: "Repository access",
-              status: "ok",
-              detail: `${name}${result.detail ? `: ${result.detail}` : ""}`,
-            }
-          : {
-              id: "repo",
-              label: "Repository access",
-              status: "fail",
-              detail: `${name}: ${result.reason}`,
-              hint: repoFailureHint(repo.name, result.reason),
-            },
-      );
-    } catch (error) {
-      checks.push({
-        id: "repo",
-        label: "Repository access",
-        status: "fail",
-        detail: `${name}: ${errorMessage(error)}`,
-        hint: `Check the remote URL for "${repo.name}" and your network / credentials`,
-      });
-    }
-  }
+  const repoAccess = await repositoryAccessChecks(ctx);
+  checks.push(...repoAccess.checks);
 
-  // 4a. CI status access (auto-merge / CI fixes only)
+  // 4a. Which GitHub credential the worker uses (after the probes, which may refresh it)
+  const trackerWaits = [...unconnected].some((source) => source.tracker === "github");
+  checks.push(
+    ...(await githubCredentialChecks(config, {
+      ...ctx,
+      trackerWaits,
+      repoWaits: repoAccess.awaitingSignIn,
+      githubOAuthSupport: deps.githubOAuthSupport,
+    })),
+  );
+
+  // 4b. CI status access (auto-merge / CI fixes only)
   if (!isAutomationsOnly(config)) {
     checks.push(...(await ciPermissionChecks({ config, workspaceDir, offline, timeoutMs, deps })));
   }
-}
-
-/**
- * Dashboard port row. A busy port is reported ok only when the dashboard on it
- * says it is served by the live worker's own process; anything else warns.
- */
-async function dashboardPortCheck(
-  config: WorkspaceConfig,
-  workspaceEnv: Env,
-  worker: WorkerStatusView,
-  deps: WorkerDoctorDeps,
-): Promise<ReadinessCheck> {
-  const base = { id: "dashboard-port", label: "Dashboard port" } as const;
-  if (!config.workspace.dashboard) {
-    return { ...base, status: "ok", detail: "dashboard disabled" };
-  }
-  const port = resolveDashboardPort(config.workspace.dashboardPort, workspaceEnv);
-  let busy = false;
-  try {
-    busy = await (deps.isPortInUse ?? defaultIsPortInUse)(port);
-  } catch {
-    busy = false;
-  }
-  if (!busy) return { ...base, status: "ok", detail: `127.0.0.1:${port} free` };
-  if (worker.status === "running" && worker.pid !== undefined) {
-    // The port may not be the worker's: dashboard settings are startup-only, so
-    // an edited port, or a dashboard that failed to bind, leaves someone else on it.
-    const serverPid = await (deps.dashboardServerPid ?? defaultDashboardServerPid)(port).catch(
-      () => undefined,
-    );
-    if (serverPid === worker.pid) {
-      return { ...base, status: "ok", detail: `127.0.0.1:${port} in use by the running worker` };
-    }
-    return {
-      ...base,
-      status: "warn",
-      detail: `127.0.0.1:${port} is in use by another process, not the running worker (pid ${worker.pid})`,
-      hint:
-        "Dashboard settings take effect only at worker start: stop the process holding the port " +
-        "or pick another [workspace].dashboard_port, then restart the worker",
-    };
-  }
-  return {
-    ...base,
-    status: "warn",
-    detail: `127.0.0.1:${port} is already in use (another worker or dashboard running?)`,
-    hint: "Stop the process holding the port or set [workspace].dashboard_port in workspace.toml",
-  };
 }
 
 /**

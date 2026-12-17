@@ -170,6 +170,128 @@ describe("worker init interactive default_branch", () => {
     expect(config().repos[0]?.defaultBranch).toBe("main");
   });
 
+  describe("after the try first run", () => {
+    const RUN_BRANCH = "feature/try-1-sample";
+
+    /** The wizard through "Try it on this repo first"; the run pushes its branch and stays on it. */
+    async function runTryWizard(
+      options: { dirty?: boolean; logs?: string[]; missingGithubClient?: boolean } = {},
+    ) {
+      const questions: string[] = [];
+      const saved = { ...process.env };
+      let ran = false;
+      delete process.env.TASK_TRACKER;
+      delete process.env.MARKDOWN_TASKS_DIR;
+      try {
+        const result = await runWorkerInit({
+          cwd: repoDir,
+          log: (message) => options.logs?.push(message),
+          prompt: async (question) => {
+            questions.push(question);
+            return "";
+          },
+          tryMode: {
+            scan: async () => {
+              throw new Error("no agent");
+            },
+            isAutomated: () => false,
+            isTty: () => true,
+            runForeground: async () => {
+              ran = true;
+              git(`checkout -q -b ${RUN_BRANCH}`);
+              git(`update-ref refs/remotes/origin/${RUN_BRANCH} HEAD`);
+              if (options.dirty) writeFileSync(join(repoDir, "leftover.txt"), "wip\n");
+              return options.missingGithubClient
+                ? {
+                    code: 0,
+                    outcome: {
+                      status: "failed" as const,
+                      reason:
+                        "pushed but PR creation failed: GitHub client not configured. Please set GITHUB_TOKEN or configure GitHub App (GITHUB_APP_ID + GITHUB_APP_PRIVATE_KEY_PATH).",
+                      prFailureCode: "github_not_configured" as const,
+                    },
+                  }
+                : 0;
+            },
+          },
+          // A signed-in `gh` on the host would preselect GitHub Issues instead of "Try".
+          githubCliToken: () => null,
+          detectGithubRepo: async () => null,
+          checkAutomationLicense: async () => null,
+          getUser: async () => null,
+          signIn: async () => null,
+          noService: true,
+        });
+        expect(result.ok).toBe(true);
+      } finally {
+        for (const key of Object.keys(process.env)) {
+          if (!(key in saved)) delete process.env[key];
+        }
+        Object.assign(process.env, saved);
+      }
+      expect(ran).toBe(true);
+      return questions;
+    }
+
+    function currentBranch(): string {
+      return execSync("git branch --show-current", { cwd: repoDir, encoding: "utf8" }).trim();
+    }
+
+    test("switches back and saves the remote default without asking", async () => {
+      const logs: string[] = [];
+      const questions = await runTryWizard({ logs });
+
+      expect(questions.some((q) => q.startsWith("Base tasks and PRs on"))).toBe(false);
+      expect(currentBranch()).toBe("main");
+      expect(logs.join("\n")).toContain(`Back on main; the run's branch is ${RUN_BRANCH}`);
+      expect(config().repos[0]?.defaultBranch).toBe("main");
+    });
+
+    test("a zero-exit run with no GitHub client prints the token guidance and compare URL", async () => {
+      const logs: string[] = [];
+      await runTryWizard({ logs, missingGithubClient: true });
+      const all = logs.join("\n");
+      expect(all).toContain("no GitHub token");
+      expect(all).toContain("set GITHUB_TOKEN and run again");
+      expect(all).toContain("Open the pull request in your browser:");
+      expect(all).toContain("The branch was pushed");
+      expect(all).not.toContain("push it yourself");
+      expect(all).toContain(`https://github.com/acme/app/compare/main...${RUN_BRANCH}?expand=1`);
+    });
+
+    test("a dirty tree keeps the checkout on the run's branch, still without asking", async () => {
+      const logs: string[] = [];
+      const questions = await runTryWizard({ dirty: true, logs });
+
+      expect(questions.some((q) => q.startsWith("Base tasks and PRs on"))).toBe(false);
+      expect(currentBranch()).toBe(RUN_BRANCH);
+      expect(logs.join("\n")).not.toContain("Back on");
+      expect(config().repos[0]?.defaultBranch).toBe("main");
+    });
+
+    test("a detached HEAD before the run is left alone, without asking", async () => {
+      git("checkout -q --detach");
+      const questions = await runTryWizard();
+
+      expect(questions.some((q) => q.startsWith("Base tasks and PRs on"))).toBe(false);
+      expect(currentBranch()).toBe(RUN_BRANCH);
+      expect(config().repos[0]?.defaultBranch).toBe("main");
+    });
+
+    for (const dirty of [false, true]) {
+      test(`a pushed non-default starting branch is still asked about (dirty: ${dirty})`, async () => {
+        git("checkout -q -b feature/pr-base");
+        publishCurrentBranch();
+        const questions = await runTryWizard({ dirty });
+
+        expect(questions.filter((q) => q.startsWith("Base tasks and PRs on"))).toEqual([
+          "Base tasks and PRs on feature/pr-base or main? [main]: ",
+        ]);
+        expect(currentBranch()).toBe(dirty ? RUN_BRANCH : "feature/pr-base");
+      });
+    }
+  });
+
   test("a checkout on an unpushed branch is not saved", async () => {
     git("checkout -q -b feature/unpushed");
     const logs: string[] = [];

@@ -477,6 +477,19 @@ function completeSignInStep(
   };
 }
 
+/** Whether the run has only the optional GitHub CLI token warning left to offer. */
+function needsOptionalGithubTokenStep(
+  checks: readonly InitCheck[],
+  steps: readonly InitNextStep[],
+  failed: boolean,
+): boolean {
+  return (
+    !failed &&
+    !steps.some((step) => step.id === "fix-credentials") &&
+    checks.some((check) => check.name === "github-token" && check.status === "warn")
+  );
+}
+
 function nextStepsFor(options: {
   args: NonInteractiveInitArgs;
   cwd: string;
@@ -556,10 +569,8 @@ function nextStepsFor(options: {
   );
   // A non-GitHub tracker still runs without the optional PR token, so the
   // warning comes with the same fix step a required credential failure uses.
-  if (
-    !failed &&
-    options.checks.some((check) => check.name === "github-token" && check.status === "warn")
-  ) {
+  // A GitHub remote without a credential already has its own fix-credentials.
+  if (needsOptionalGithubTokenStep(options.checks, steps, failed)) {
     steps.push({
       id: "fix-credentials",
       message:

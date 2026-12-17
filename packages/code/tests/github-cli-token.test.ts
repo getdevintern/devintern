@@ -451,12 +451,13 @@ describe("non-interactive setup", () => {
       },
       { tracker: "jira", taskQuery: "project = APP" },
     );
-    expect(report.result).toBe("success");
+    expect(report.result).toBe("action_required");
     expect(report.code).toBeUndefined();
     expect(report.persisted).toBe(true);
     expect(report.tokenSource).toBeUndefined();
     const fix = report.nextSteps.find((step) => step.id === "fix-credentials");
-    expect(fix?.message).toStartWith("Optional:");
+    expect(fix?.command).toContain("--env-file");
+    expect(fix?.message).toContain("branches push, pull requests cannot be opened");
     expect(
       report.warnings.some((warning) => warning.includes("GitHub CLI token was rejected")),
     ).toBe(true);
@@ -611,11 +612,12 @@ describe("non-interactive setup", () => {
       },
       { tracker: "jira", taskQuery: "project = APP" },
     );
-    expect(report.result).toBe("success");
+    expect(report.result).toBe("action_required");
     expect(report.code).toBeUndefined();
     expect(report.persisted).toBe(true);
     const fix = report.nextSteps.find((step) => step.id === "fix-credentials");
-    expect(fix?.message).toStartWith("Optional:");
+    expect(fix?.command).toContain("--env-file");
+    expect(fix?.message).toContain("branches push, pull requests cannot be opened");
     expect(report.warnings.some((warning) => warning.includes("could not be verified"))).toBe(true);
     const githubToken = report.checks.find((check) => check.name === "github-token");
     expect(githubToken?.status).toBe("warn");

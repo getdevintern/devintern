@@ -113,20 +113,28 @@ export function extractLinkedResources(issue: JiraIssue): JiraLinkedResource[] {
       fields.issuelinks.forEach((link) => {
         try {
           if (link.outwardIssue) {
+            const { key, fields: linkedFields } = link.outwardIssue;
+            if (!link.type || !linkedFields) {
+              throw new Error("Issue link is missing its type or linked issue fields");
+            }
             linkedResources.push({
               type: "issue_link",
-              linkType: link.type.outward,
-              issueKey: link.outwardIssue.key,
-              summary: link.outwardIssue.fields.summary,
+              linkType: link.type.outward ?? undefined,
+              issueKey: key ?? undefined,
+              summary: linkedFields.summary,
               description: `${link.type.outward} issue`,
             });
           }
           if (link.inwardIssue) {
+            const { key, fields: linkedFields } = link.inwardIssue;
+            if (!link.type || !linkedFields) {
+              throw new Error("Issue link is missing its type or linked issue fields");
+            }
             linkedResources.push({
               type: "issue_link",
-              linkType: link.type.inward,
-              issueKey: link.inwardIssue.key,
-              summary: link.inwardIssue.fields.summary,
+              linkType: link.type.inward ?? undefined,
+              issueKey: key ?? undefined,
+              summary: linkedFields.summary,
               description: `${link.type.inward} issue`,
             });
           }
@@ -225,6 +233,32 @@ function categorizeLink(url: string): string {
   return "External Link";
 }
 
+/** Fetch both ends of each link; a link that fails to load is skipped on its own. */
+async function fetchLinkedWorkItems(
+  links: JiraIssueLink[],
+  getIssueFunction: (key: string) => Promise<JiraIssue>,
+): Promise<JiraRelatedWorkItem[]> {
+  const items: JiraRelatedWorkItem[] = [];
+  for (const link of links) {
+    const { type } = link;
+    if (!type) continue;
+    try {
+      if (link.outwardIssue?.key) {
+        const detailedIssue = await getIssueFunction(link.outwardIssue.key);
+        items.push(formatRelatedIssue(detailedIssue, type.outward ?? "", "outward"));
+      }
+
+      if (link.inwardIssue?.key) {
+        const detailedIssue = await getIssueFunction(link.inwardIssue.key);
+        items.push(formatRelatedIssue(detailedIssue, type.inward ?? "", "inward"));
+      }
+    } catch (linkError) {
+      console.warn(`Failed to fetch linked issue details: ${linkError}`);
+    }
+  }
+  return items;
+}
+
 export async function getRelatedWorkItems(
   issue: JiraIssue,
   getIssueFunction: (key: string) => Promise<JiraIssue>,
@@ -236,21 +270,7 @@ export async function getRelatedWorkItems(
     if (fields.issuelinks && fields.issuelinks.length > 0) {
       console.log(`🔗 Found ${fields.issuelinks.length} linked issues, fetching details...`);
 
-      for (const link of fields.issuelinks) {
-        try {
-          if (link.outwardIssue) {
-            const detailedIssue = await getIssueFunction(link.outwardIssue.key);
-            relatedIssues.push(formatRelatedIssue(detailedIssue, link.type.outward, "outward"));
-          }
-
-          if (link.inwardIssue) {
-            const detailedIssue = await getIssueFunction(link.inwardIssue.key);
-            relatedIssues.push(formatRelatedIssue(detailedIssue, link.type.inward, "inward"));
-          }
-        } catch (linkError) {
-          console.warn(`Failed to fetch linked issue details: ${linkError}`);
-        }
-      }
+      relatedIssues.push(...(await fetchLinkedWorkItems(fields.issuelinks, getIssueFunction)));
     }
 
     if (fields.subtasks && Array.isArray(fields.subtasks) && fields.subtasks.length > 0) {

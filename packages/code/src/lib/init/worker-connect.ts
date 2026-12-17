@@ -36,6 +36,7 @@ import {
 } from "./worker-connect-json";
 import type { ConnectJsonDocument, ConnectTargetJson } from "./worker-connect-json";
 import { WORKER_CONNECT_HELP } from "./worker-connect-help";
+import { runGitHubConnectWithSignIn } from "./worker-connect-github";
 import { runSentryConnectTarget } from "./worker-connect-sentry";
 import type { SentrySetupPromptFn, SentryValidationOptions } from "./worker-sentry-setup";
 
@@ -64,8 +65,10 @@ export interface WorkerConnectCommandDeps {
   cwd?: string;
   prompt?: SentrySetupPromptFn;
   validateSentry?: (options: SentryValidationOptions) => Promise<number>;
-  /** Opens the Sentry install page (tests); defaults to the system browser when there is one. */
+  /** Opens the Sentry install or GitHub sign-in page (tests); defaults to the system browser when there is one. */
   openUrl?: (url: string) => Promise<void>;
+  /** Delay between GitHub sign-in checks (tests). */
+  sleep?: (ms: number) => Promise<void>;
   /**
    * Reuse a `parseConnectArgs` result from the caller so analytics attribution
    * and command execution share one parse instead of drifting apart.
@@ -103,6 +106,10 @@ export interface ParsedConnectArgs {
   apiKey: boolean;
   /** Jira: use the API-token ingest-URL flow instead of OAuth. */
   apiToken: boolean;
+  /** GitHub: keep the personal access token; no sign-in. */
+  pat: boolean;
+  /** GitHub: sign in again although a working connection is stored. */
+  reauthorize: boolean;
   /** Jira: Atlassian site to connect. */
   site?: string;
   /** Linear and Jira: pasted OAuth callback address. */
@@ -149,6 +156,8 @@ const BOOLEAN_FLAGS = new Map<
   | "status"
   | "apiKey"
   | "apiToken"
+  | "pat"
+  | "reauthorize"
   | "takeover"
   | "token"
   | "nonInteractive"
@@ -163,6 +172,8 @@ const BOOLEAN_FLAGS = new Map<
   ["--resume", "status"],
   ["--api-key", "apiKey"],
   ["--api-token", "apiToken"],
+  ["--pat", "pat"],
+  ["--reauthorize", "reauthorize"],
   ["--takeover", "takeover"],
   ["--token", "token"],
   ["--non-interactive", "nonInteractive"],
@@ -207,6 +218,8 @@ export function parseConnectArgs(args: string[]): ParsedConnectArgs {
     status: false,
     apiKey: false,
     apiToken: false,
+    pat: false,
+    reauthorize: false,
     takeover: false,
     token: false,
     nonInteractive: false,
@@ -401,6 +414,16 @@ function validateSentryArgs(parsed: ParsedConnectArgs): string | undefined {
   return tokenFlag ? `${flag} and ${tokenFlag} cannot be combined.` : undefined;
 }
 
+/** Flags of the GitHub sign-in. */
+function validateGitHubArgs(parsed: ParsedConnectArgs): string | undefined {
+  const flag = (parsed.pat && "--pat") || (parsed.reauthorize && "--reauthorize");
+  if (!flag) return undefined;
+  if (parsed.target !== "github") return `${flag} is only valid for the GitHub connect target.`;
+  if (parsed.pat && parsed.reauthorize) return "--pat and --reauthorize cannot be combined.";
+  if (parsed.reauthorize && parsed.status) return "--reauthorize and --status cannot be combined.";
+  return undefined;
+}
+
 /** Validate the parsed flags; returns an error message or undefined when valid. */
 function validateConnectArgs(parsed: ParsedConnectArgs): string | undefined {
   if (!WORKER_CONNECT_TARGETS.has(parsed.target)) {
@@ -409,15 +432,16 @@ function validateConnectArgs(parsed: ParsedConnectArgs): string | undefined {
       "Available: github, gitlab, linear, asana, trello, azure-devops, jira, sentry, status."
     );
   }
+  const githubFlagError = validateGitHubArgs(parsed);
+  if (githubFlagError) return githubFlagError;
   if (
     parsed.team &&
-    (parsed.target === "github" ||
-      parsed.target === "gitlab" ||
+    (parsed.target === "gitlab" ||
       parsed.target === "all" ||
       parsed.target === "status" ||
       parsed.target === "sentry")
   ) {
-    return "--team is only valid for tracker connect targets.";
+    return "--team is only valid for the GitHub and tracker connect targets.";
   }
   if (parsed.repo && parsed.target !== "sentry") {
     return "--repo is only valid for Sentry connect.";
@@ -545,12 +569,14 @@ async function runAllConnectTargets(
       : undefined,
   };
   let failures = 0;
+  let actionRequired = false;
   const takeoverArgs = takeover ? ["--takeover"] : [];
   if (workspaceRelayRepos(config).length > 0) {
     const githubArgs = noWait ? ["github", "--no-wait"] : ["github"];
-    if ((await runWorkerConnectCommand([...githubArgs, ...takeoverArgs], sharedDeps)) !== 0) {
-      failures++;
-    }
+    const code = await runWorkerConnectCommand([...githubArgs, ...takeoverArgs], sharedDeps);
+    // 2: paired, and a person still has to approve the GitHub sign-in.
+    if (code === 2) actionRequired = true;
+    else if (code !== 0) failures++;
   } else {
     console.log("   No GitHub repositories found; skipping GitHub relay setup.");
   }
@@ -559,7 +585,8 @@ async function runAllConnectTargets(
   } else {
     console.log("   No GitLab repositories found; skipping GitLab relay setup.");
   }
-  return failures === 0 ? 0 : 1;
+  if (failures > 0) return 1;
+  return actionRequired ? 2 : 0;
 }
 
 /** Resolve a tracker target's team selection into an env overlay, or an error. */
@@ -853,7 +880,17 @@ async function runParsedConnect(
   connectDeps.onOutcome = (outcome) => outcomes.push(outcome);
   const errorsBefore = deps.sink?.errors.length ?? 0;
 
-  const code = await runRelayTarget(target, parsed, config, workspaceDir, runConnect, connectDeps);
+  const code =
+    target === "github"
+      ? await runGitHubConnectWithSignIn({
+          flags: parsed,
+          config,
+          workspaceDir,
+          connectDeps,
+          deps: { openUrl: deps.openUrl, sleep: deps.sleep },
+          pair: (pairDeps) => runGitHubConnectTargets(config, workspaceDir, runConnect, pairDeps),
+        })
+      : await runRelayTarget(target, parsed, config, workspaceDir, runConnect, connectDeps);
   if (deps.sink) {
     deps.sink.docs.push(
       buildTargetDocument({
@@ -912,9 +949,6 @@ async function runRelayTarget(
       runConnect,
       connectDeps,
     );
-  }
-  if (target === "github") {
-    return runGitHubConnectTargets(config, workspaceDir, runConnect, connectDeps);
   }
   return runConnect(target, connectDeps);
 }

@@ -88,15 +88,22 @@ export function gitPushDryRun(
 /** Fix named when the token can read a GitHub repository but not push to it. */
 export const PUSH_FIX = githubTokenWriteHint();
 
-/** `permissions` from a `GET /repos/{owner}/{repo}` response, when it has them. */
-export async function readRepoPermissions(
+/** Push permission and owner type from a `GET /repos/{slug}` response; absent fields are unknown. */
+export async function readRepoInfo(
   response: Response,
-): Promise<{ push?: boolean } | undefined> {
+): Promise<{ push?: boolean; ownerType?: "Organization" | "User" }> {
   try {
-    const body = (await response.json()) as { permissions?: { push?: unknown } } | null;
+    const body = (await response.json()) as {
+      permissions?: { push?: unknown };
+      owner?: { type?: unknown };
+    } | null;
     const push = body?.permissions?.push;
-    return typeof push === "boolean" ? { push } : undefined;
+    const type = body?.owner?.type;
+    return {
+      ...(typeof push === "boolean" ? { push } : {}),
+      ...(type === "Organization" || type === "User" ? { ownerType: type } : {}),
+    };
   } catch {
-    return undefined;
+    return {};
   }
 }

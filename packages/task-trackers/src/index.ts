@@ -26,6 +26,7 @@ export {
 export { fetchWithRetry } from "@devintern/utils";
 
 export * from "./clients/index.ts";
+export * from "./github-oauth/index.ts";
 export {
   credentialFilePath,
   withCredentialLock,

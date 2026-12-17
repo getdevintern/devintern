@@ -17,6 +17,22 @@ import { readFileSync } from "node:fs";
 import { basename } from "node:path";
 import { markdownToHtmlDescription } from "@devintern/text-formatter";
 import { mimeTypeFromFilename } from "./mime.ts";
+import {
+  parseComments,
+  parseCreatedCommentId,
+  parseProjects,
+  parseRepository,
+  parseResourceId,
+  parseTags,
+  parseUploadedAttachmentUrl,
+  parseWiqlIds,
+  parseWorkItemBatch,
+  parseWorkItemDetail,
+  parseWorkItemId,
+  parseWorkItemRelations,
+  parseWorkItemTypeStates,
+  parseWorkItemTypes,
+} from "./azure-devops-responses.ts";
 
 export interface AzureDevOpsWorkItem {
   id: number;
@@ -36,7 +52,7 @@ export interface AzureDevOpsTag {
 
 export interface AzureDevOpsWorkItemType {
   name: string;
-  description?: string;
+  description?: string | null;
 }
 
 export interface AzureDevOpsWorkItemDetail {
@@ -135,12 +151,12 @@ export class AzureDevOpsClient {
    * @returns Parsed JSON response body.
    * @throws When the response status is not OK.
    */
-  private async request<T>(
+  private async request(
     url: string,
     method: string = "GET",
     body?: unknown,
     contentType: string = "application/json",
-  ): Promise<T> {
+  ): Promise<unknown> {
     const headers: Record<string, string> = {
       Authorization: `Basic ${this.auth}`,
       Accept: "application/json",
@@ -163,7 +179,7 @@ export class AzureDevOpsClient {
       throw new Error(`Azure DevOps API error (${response.status}): ${errorText}`);
     }
 
-    return response.json() as T;
+    return response.json();
   }
 
   /**
@@ -181,16 +197,16 @@ export class AzureDevOpsClient {
    */
   async createWorkItemWebhooks(targetUrl: string, project?: string): Promise<{ ids: string[] }> {
     const targetProject = project || this.defaultProject;
-    const { id: projectId } = await this.request<{ id: string }>(
-      `${this.baseUrl}/_apis/projects/${encodeURIComponent(targetProject)}?api-version=7.0`,
+    const projectId = parseResourceId(
+      await this.request(
+        `${this.baseUrl}/_apis/projects/${encodeURIComponent(targetProject)}?api-version=7.0`,
+      ),
     );
 
     const ids: string[] = [];
     for (const eventType of ["workitem.created", "workitem.updated"]) {
-      const subscription = await this.request<{ id: string }>(
-        `${this.baseUrl}/_apis/hooks/subscriptions?api-version=7.0`,
-        "POST",
-        {
+      const subscriptionId = parseResourceId(
+        await this.request(`${this.baseUrl}/_apis/hooks/subscriptions?api-version=7.0`, "POST", {
           publisherId: "tfs",
           eventType,
           resourceVersion: "1.0",
@@ -198,9 +214,9 @@ export class AzureDevOpsClient {
           consumerActionId: "httpRequest",
           publisherInputs: { projectId },
           consumerInputs: { url: targetUrl },
-        },
+        }),
       );
-      ids.push(subscription.id);
+      if (subscriptionId) ids.push(subscriptionId);
     }
     return { ids };
   }
@@ -237,19 +253,16 @@ export class AzureDevOpsClient {
       },
     ];
 
-    const result = await this.request<any>(
-      url,
-      "POST",
-      patchDocument,
-      "application/json-patch+json",
+    const id = parseWorkItemId(
+      await this.request(url, "POST", patchDocument, "application/json-patch+json"),
     );
 
     const workItem = {
-      id: result.id,
-      url: `${this.baseUrl}/${encodeURIComponent(targetProject)}/_workitems/edit/${result.id}`,
+      id,
+      url: `${this.baseUrl}/${encodeURIComponent(targetProject)}/_workitems/edit/${id}`,
     };
 
-    this.workItemCache.set(String(result.id), workItem);
+    this.workItemCache.set(String(id), workItem);
 
     return workItem;
   }
@@ -299,16 +312,13 @@ export class AzureDevOpsClient {
       },
     });
 
-    const result = await this.request<any>(
-      url,
-      "POST",
-      patchDocument,
-      "application/json-patch+json",
+    const id = parseWorkItemId(
+      await this.request(url, "POST", patchDocument, "application/json-patch+json"),
     );
 
     return {
-      id: result.id,
-      url: `${this.baseUrl}/${encodeURIComponent(targetProject)}/_workitems/edit/${result.id}`,
+      id,
+      url: `${this.baseUrl}/${encodeURIComponent(targetProject)}/_workitems/edit/${id}`,
     };
   }
 
@@ -369,13 +379,13 @@ export class AzureDevOpsClient {
       throw new Error(`Invalid work item key: ${key}`);
     }
 
-    const result = await this.request<any>(
-      `${this.baseUrl}/_apis/wit/workitems/${id}?api-version=7.0`,
+    const workItemId = parseWorkItemId(
+      await this.request(`${this.baseUrl}/_apis/wit/workitems/${id}?api-version=7.0`),
     );
 
     const workItem = {
-      id: result.id,
-      url: `${this.baseUrl}/${encodeURIComponent(this.defaultProject)}/_workitems/edit/${result.id}`,
+      id: workItemId,
+      url: `${this.baseUrl}/${encodeURIComponent(this.defaultProject)}/_workitems/edit/${workItemId}`,
     };
 
     this.workItemCache.set(key, workItem);
@@ -393,13 +403,9 @@ export class AzureDevOpsClient {
       return this.projectsCache;
     }
 
-    const result = await this.request<any>(`${this.baseUrl}/_apis/projects?api-version=7.0`);
-
-    const projects: AzureDevOpsProject[] =
-      result.value?.map((project: any) => ({
-        id: project.id,
-        name: project.name,
-      })) || [];
+    const projects: AzureDevOpsProject[] = parseProjects(
+      await this.request(`${this.baseUrl}/_apis/projects?api-version=7.0`),
+    );
 
     this.projectsCache = projects;
     return projects;
@@ -420,15 +426,11 @@ export class AzureDevOpsClient {
       return cached;
     }
 
-    const result = await this.request<any>(
-      `${this.baseUrl}/${encodeURIComponent(targetProject)}/_apis/wit/workitemtypes?api-version=7.0`,
+    const types: AzureDevOpsWorkItemType[] = parseWorkItemTypes(
+      await this.request(
+        `${this.baseUrl}/${encodeURIComponent(targetProject)}/_apis/wit/workitemtypes?api-version=7.0`,
+      ),
     );
-
-    const types: AzureDevOpsWorkItemType[] =
-      result.value?.map((type: any) => ({
-        name: type.name,
-        description: type.description,
-      })) || [];
 
     this.workItemTypesCache.set(targetProject, types);
     return types;
@@ -450,15 +452,15 @@ export class AzureDevOpsClient {
       throw new Error(`Invalid work item key: ${key}`);
     }
 
-    const result = await this.request<any>(
-      `${this.baseUrl}/_apis/wit/workitems/${id}?$expand=all&api-version=7.0`,
+    const result = parseWorkItemDetail(
+      await this.request(`${this.baseUrl}/_apis/wit/workitems/${id}?$expand=all&api-version=7.0`),
     );
 
     return {
       id: result.id,
       url: `${this.baseUrl}/${encodeURIComponent(this.defaultProject)}/_workitems/edit/${result.id}`,
-      fields: result.fields || {},
-      relations: result.relations || [],
+      fields: result.fields,
+      relations: result.relations,
     };
   }
 
@@ -471,13 +473,15 @@ export class AzureDevOpsClient {
    * @throws When a work item request fails.
    */
   async listPredecessors(id: number): Promise<AzureDevOpsPredecessor[]> {
-    const item = await this.request<{ relations?: Array<{ rel?: string; url?: string }> }>(
-      `${this.baseUrl}/_apis/wit/workitems/${id}?$expand=relations&api-version=7.0`,
+    const relations = parseWorkItemRelations(
+      await this.request(
+        `${this.baseUrl}/_apis/wit/workitems/${id}?$expand=relations&api-version=7.0`,
+      ),
     );
     const ids: number[] = [];
-    for (const relation of item.relations ?? []) {
+    for (const relation of relations) {
       if (relation.rel !== PREDECESSOR_RELATION) continue;
-      const match = relation.url?.match(/\/workItems\/(\d+)$/i);
+      const match = relation.url.match(/\/workItems\/(\d+)$/i);
       const predecessorId = match ? Number(match[1]) : NaN;
       if (Number.isInteger(predecessorId) && !ids.includes(predecessorId)) {
         ids.push(predecessorId);
@@ -490,15 +494,13 @@ export class AzureDevOpsClient {
       const chunk = ids.slice(i, i + 200);
       // `errorPolicy=omit` keeps one deleted or unreadable predecessor from
       // failing the whole batch; it is then reported without a state.
-      const details = await this.request<{
-        value?: Array<{ id: number; fields?: Record<string, unknown> } | null>;
-      }>(
-        `${this.baseUrl}/_apis/wit/workitems?ids=${chunk.join(",")}` +
-          `&fields=System.State,System.WorkItemType,System.TeamProject&errorPolicy=omit&api-version=7.0`,
+      const details = parseWorkItemBatch(
+        await this.request(
+          `${this.baseUrl}/_apis/wit/workitems?ids=${chunk.join(",")}` +
+            `&fields=System.State,System.WorkItemType,System.TeamProject&errorPolicy=omit&api-version=7.0`,
+        ),
       );
-      for (const detail of details.value ?? []) {
-        if (detail && typeof detail.id === "number") fieldsById.set(detail.id, detail.fields ?? {});
-      }
+      for (const detail of details) fieldsById.set(detail.id, detail.fields);
     }
 
     const predecessors: AzureDevOpsPredecessor[] = [];
@@ -537,14 +539,14 @@ export class AzureDevOpsClient {
     let categories = this.stateCategoryCache.get(cacheKey);
     if (!categories) {
       try {
-        const result = await this.request<{
-          value?: Array<{ name?: string; category?: string }>;
-        }>(
-          `${this.baseUrl}/${encodeURIComponent(project)}/_apis/wit/workitemtypes/` +
-            `${encodeURIComponent(type)}/states?api-version=7.0`,
+        const states = parseWorkItemTypeStates(
+          await this.request(
+            `${this.baseUrl}/${encodeURIComponent(project)}/_apis/wit/workitemtypes/` +
+              `${encodeURIComponent(type)}/states?api-version=7.0`,
+          ),
         );
         categories = new Map();
-        for (const entry of result.value ?? []) {
+        for (const entry of states) {
           if (entry.name && entry.category) {
             categories.set(entry.name.toLowerCase(), entry.category);
           }
@@ -565,11 +567,13 @@ export class AzureDevOpsClient {
    * @throws When reading or updating the work item fails.
    */
   async linkPullRequest(id: number, link: PullRequestLink): Promise<void> {
-    const item = await this.request<{ relations?: Array<{ url?: string }> }>(
-      `${this.baseUrl}/_apis/wit/workitems/${id}?$expand=relations&api-version=7.0`,
+    const relations = parseWorkItemRelations(
+      await this.request(
+        `${this.baseUrl}/_apis/wit/workitems/${id}?$expand=relations&api-version=7.0`,
+      ),
     );
     const artifactUrl = await this.pullRequestArtifactUrl(link.url);
-    const linked = new Set(item.relations?.map((relation) => relation.url?.toLowerCase()));
+    const linked = new Set(relations.map((relation) => relation.url.toLowerCase()));
     if (linked.has(link.url.toLowerCase())) return;
     if (artifactUrl && linked.has(artifactUrl.toLowerCase())) return;
 
@@ -597,8 +601,10 @@ export class AzureDevOpsClient {
     if (!match) return undefined;
     const [, project, repository, pullRequestId] = match;
     try {
-      const repo = await this.request<{ id?: string; project?: { id?: string } }>(
-        `${this.baseUrl}/${project}/_apis/git/repositories/${repository}?api-version=7.0`,
+      const repo = parseRepository(
+        await this.request(
+          `${this.baseUrl}/${project}/_apis/git/repositories/${repository}?api-version=7.0`,
+        ),
       );
       if (!repo.id || !repo.project?.id) return undefined;
       return `vstfs:///Git/PullRequestId/${repo.project.id}%2F${repo.id}%2F${pullRequestId}`;
@@ -616,11 +622,12 @@ export class AzureDevOpsClient {
    * @throws When the Azure DevOps API request fails.
    */
   async getComments(id: number): Promise<AzureDevOpsComment[]> {
-    const result = await this.request<{ comments?: AzureDevOpsComment[] }>(
-      `${this.baseUrl}/${encodeURIComponent(this.defaultProject)}/_apis/wit/workItems/${id}/comments?api-version=${COMMENTS_API_VERSION}`,
+    const comments: AzureDevOpsComment[] = parseComments(
+      await this.request(
+        `${this.baseUrl}/${encodeURIComponent(this.defaultProject)}/_apis/wit/workItems/${id}/comments?api-version=${COMMENTS_API_VERSION}`,
+      ),
     );
-    const comments = result.comments || [];
-    return [...comments].sort((a, b) => a.createdDate.localeCompare(b.createdDate));
+    return comments.sort((a, b) => a.createdDate.localeCompare(b.createdDate));
   }
 
   /**
@@ -632,12 +639,12 @@ export class AzureDevOpsClient {
    * @throws When the Azure DevOps API request fails.
    */
   async addComment(id: number, htmlText: string): Promise<number> {
-    const result = await this.request<{ id: number }>(
+    const result = await this.request(
       `${this.baseUrl}/${encodeURIComponent(this.defaultProject)}/_apis/wit/workItems/${id}/comments?api-version=${COMMENTS_API_VERSION}`,
       "POST",
       { text: htmlText },
     );
-    return result.id;
+    return parseCreatedCommentId(result);
   }
 
   /**
@@ -707,12 +714,14 @@ export class AzureDevOpsClient {
     maxLabels: number = 500,
   ): Promise<{ tags: AzureDevOpsTag[]; truncated: boolean }> {
     const targetProject = project || this.defaultProject;
-    const result = await this.request<{ value?: Array<{ id?: string; name?: string }> }>(
-      `${this.baseUrl}/${encodeURIComponent(targetProject)}/_apis/wit/tags?api-version=7.1`,
+    const result = parseTags(
+      await this.request(
+        `${this.baseUrl}/${encodeURIComponent(targetProject)}/_apis/wit/tags?api-version=7.1`,
+      ),
     );
 
     const tags: AzureDevOpsTag[] = [];
-    for (const tag of result.value || []) {
+    for (const tag of result) {
       const name = tag.name?.trim();
       if (!name) continue;
       tags.push({ id: tag.id || name, name });
@@ -812,7 +821,7 @@ export class AzureDevOpsClient {
       );
     }
 
-    const uploaded = (await uploadResponse.json()) as { url: string };
+    const uploadedUrl = parseUploadedAttachmentUrl(await uploadResponse.json());
     const id = typeof workItemId === "string" ? Number(workItemId) : workItemId;
     if (!Number.isFinite(id)) {
       throw new Error(`Invalid Azure DevOps work item id: ${workItemId}`);
@@ -827,7 +836,7 @@ export class AzureDevOpsClient {
           path: "/relations/-",
           value: {
             rel: "AttachedFile",
-            url: uploaded.url,
+            url: uploadedUrl,
             attributes: { comment: mimeType },
           },
         },
@@ -860,13 +869,13 @@ export class AzureDevOpsClient {
     workItems: Array<AzureDevOpsWorkItem & { title?: string; changedDate?: string }>;
     total: number;
   }> {
-    const result = await this.request<{ workItems?: Array<{ id: number }> }>(
-      `${this.baseUrl}/${encodeURIComponent(this.defaultProject)}/_apis/wit/wiql?api-version=7.0&$top=100`,
-      "POST",
-      { query: wiql },
+    const ids = parseWiqlIds(
+      await this.request(
+        `${this.baseUrl}/${encodeURIComponent(this.defaultProject)}/_apis/wit/wiql?api-version=7.0&$top=100`,
+        "POST",
+        { query: wiql },
+      ),
     );
-
-    const ids = (result.workItems || []).map((item) => item.id);
     if (ids.length === 0) {
       return { workItems: [], total: 0 };
     }
@@ -875,18 +884,20 @@ export class AzureDevOpsClient {
     const workItems: Array<AzureDevOpsWorkItem & { title?: string; changedDate?: string }> = [];
     for (let i = 0; i < ids.length; i += 200) {
       const chunk = ids.slice(i, i + 200);
-      const details = await this.request<{
-        value?: Array<{ id: number; fields?: Record<string, unknown> }>;
-      }>(
-        `${this.baseUrl}/_apis/wit/workitems?ids=${chunk.join(",")}&fields=System.Id,System.Title,System.ChangedDate&api-version=7.0`,
+      const details = parseWorkItemBatch(
+        await this.request(
+          `${this.baseUrl}/_apis/wit/workitems?ids=${chunk.join(",")}&fields=System.Id,System.Title,System.ChangedDate&api-version=7.0`,
+        ),
       );
 
-      for (const item of details.value || []) {
+      for (const item of details) {
+        const title = item.fields["System.Title"];
+        const changedDate = item.fields["System.ChangedDate"];
         workItems.push({
           id: item.id,
           url: `${this.baseUrl}/${encodeURIComponent(this.defaultProject)}/_workitems/edit/${item.id}`,
-          title: item.fields?.["System.Title"] as string | undefined,
-          changedDate: item.fields?.["System.ChangedDate"] as string | undefined,
+          title: typeof title === "string" ? title : undefined,
+          changedDate: typeof changedDate === "string" ? changedDate : undefined,
         });
       }
     }

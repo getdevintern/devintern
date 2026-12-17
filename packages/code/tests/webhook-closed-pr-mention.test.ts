@@ -13,7 +13,7 @@ import type { IssueCommentEvent } from "../src/types/github-webhooks";
 
 const realReviews = { ...(await import("../src/lib/code-host/github/reviews")) };
 
-let prState: { state: "open" | "closed"; merged?: boolean } = { state: "closed", merged: true };
+let prState: { state: string; merged?: boolean } = { state: "closed", merged: true };
 let pushAccess = true;
 const posted: Array<{ prNumber: number; body: string }> = [];
 const runStarts: number[] = [];
@@ -52,6 +52,7 @@ mock.module("../src/lib/code-host/github/reviews", () => ({
 const { WebhookQueue } = await import("../src/lib/state/webhook-queue");
 const { processIssueCommentWithPersistence } = await import("../src/lib/webhook/review-pipeline");
 const { DEFAULT_CONFIG, runtime } = await import("../src/lib/webhook/runtime");
+const { closedPrState } = await import("../src/lib/review/closed-pr-mention");
 
 afterAll(() => {
   mock.module("../src/lib/code-host/github/reviews", () => ({ ...realReviews }));
@@ -127,6 +128,33 @@ describe("webhook mention on a closed PR", () => {
     );
     expect(posted).toHaveLength(1);
     expect(posted[0]!.body).toContain("already closed");
+  });
+
+  test("an unreadable PR state throws as a read failure, posts nothing, and stays retryable", async () => {
+    prState = { state: "unknown" };
+    const queue = runtime.queue!;
+    expect(queue.beginDelivery("github", "d-2")).toBe("started");
+    await expect(
+      processIssueCommentWithPersistence(
+        "evt-2",
+        commentEvent(5, "@devintern-ai fix"),
+        DEFAULT_CONFIG,
+        { source: "github", externalId: "d-2" },
+      ),
+    ).rejects.toThrow("unreadable PR state");
+    expect(posted).toEqual([]);
+    expect(runStarts).toEqual([]);
+    expect(queue.beginDelivery("github", "d-2")).toBe("started");
+  });
+
+  test("closedPrState treats only open, closed, and merged PRs as readable", () => {
+    expect(closedPrState({ state: "open" })).toBeNull();
+    expect(closedPrState({ state: "closed" })).toBe("closed");
+    expect(closedPrState({ state: "closed", merged: true })).toBe("merged");
+    expect(closedPrState({ state: "closed", merged_at: "2026-12-17T00:00:00Z" })).toBe("merged");
+    for (const state of ["unknown", "", undefined, null, "locked"]) {
+      expect(() => closedPrState({ state } as never)).toThrow("unreadable PR state");
+    }
   });
 
   test("a comment without a mention, or from a user without push access, posts nothing", async () => {

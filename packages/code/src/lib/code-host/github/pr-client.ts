@@ -1,6 +1,8 @@
+import { z } from "zod";
 import { upsertArtifactComment } from "./artifact-comment";
 import { Utils } from "../../utils";
 import { classifyGitHubAuthError } from "./github-errors";
+import { listOf } from "./response-schemas";
 import { githubTokenGrantHint } from "@devintern/task-trackers";
 import { PRClient } from "../base-client";
 import { prNumberFromUrl } from "../shared";
@@ -10,15 +12,69 @@ import { parseStackPr } from "../../dependencies/stack-pr-snapshot";
 import type { GitHubPrPayload } from "../../dependencies/stack-pr-snapshot";
 import type { StackPrSnapshot } from "../../dependencies/stack-maintainer";
 
+/** Error body GitHub returns for a rejected request; only `message` is read. */
+const githubErrorSchema = z.object({ message: z.string().optional() });
+
+/** The fields of a created pull request that the run records. */
+const createdPullSchema = z.object({
+  number: z.number().optional().catch(undefined),
+  html_url: z.string().optional().catch(undefined),
+});
+
+/** Open pull requests listed for a head branch; only their URLs are read. */
+const pullUrlsSchema = listOf(z.object({ html_url: z.string().min(1) }));
+
+const repositorySchema = z.object({ private: z.boolean() });
+
+/** Pull requests listed for a head branch, as far as the state lookup reads them. */
+const pullStatesSchema = z.array(
+  z.object({ state: z.unknown().optional() }).catch({ state: undefined }),
+);
+
+/** The fields `parseStackPr` validates, lifted out of a single-PR payload. */
+const stackPrPayloadSchema = z.object({
+  state: z.unknown().optional(),
+  merged: z.unknown().optional(),
+  merged_at: z.unknown().optional(),
+  html_url: z.unknown().optional(),
+  head: z
+    .object({ ref: z.unknown().optional(), sha: z.unknown().optional() })
+    .optional()
+    .catch(undefined),
+  base: z.object({ ref: z.unknown().optional() }).optional().catch(undefined),
+}) satisfies z.ZodType<GitHubPrPayload>;
+
+/** A pull request GitHub reports as created, reduced to what the run uses. */
+interface CreatedPull {
+  number?: number;
+  htmlUrl?: string;
+}
+
+/** The `message` of a GitHub error body, or `undefined` when it has none. */
+function parseGitHubErrorMessage(body: unknown): string | undefined {
+  const parsed = githubErrorSchema.safeParse(body);
+  return parsed.success ? parsed.data.message : undefined;
+}
+
+/** Parse the create-pull-request response; unknown shapes yield no fields. */
+function parseCreatedPull(body: unknown): CreatedPull {
+  const parsed = createdPullSchema.safeParse(body);
+  if (!parsed.success) return {};
+  return { number: parsed.data.number, htmlUrl: parsed.data.html_url };
+}
+
 export class GitHubPRClient extends PRClient {
   /**
    * @param token - GitHub personal access token or installation token
    * @param baseUrl - GitHub API base URL
+   * @param authorLogin - Login that owns the artifact comment
+   * @param onUnauthorized - Called when GitHub rejects the token on PR creation
    */
   constructor(
     token: string,
     baseUrl = "https://api.github.com",
     private authorLogin?: string,
+    private onUnauthorized?: () => Promise<void>,
   ) {
     super(token, baseUrl);
   }
@@ -33,8 +89,8 @@ export class GitHubPRClient extends PRClient {
       },
     });
     if (!response.ok) return undefined;
-    const body = (await response.json()) as { private?: unknown };
-    if (typeof body.private !== "boolean") return undefined;
+    const body = repositorySchema.safeParse(await response.json()).data;
+    if (!body) return undefined;
     return body.private ? "private" : "public";
   }
 
@@ -62,9 +118,10 @@ export class GitHubPRClient extends PRClient {
       });
 
       if (!response.ok) {
-        const errorData = (await response
-          .json()
-          .catch(() => ({ message: "Unknown error" }))) as any;
+        if (response.status === 401) await this.onUnauthorized?.();
+        const errorMessage = parseGitHubErrorMessage(
+          await response.json().catch(() => ({ message: "Unknown error" })),
+        );
 
         // Idempotency: if the create request reached GitHub but the response
         // was lost and retried, GitHub rejects the duplicate with 422. Treat a
@@ -101,7 +158,7 @@ export class GitHubPRClient extends PRClient {
         const permanent = [400, 404, 422].includes(response.status);
         // A 403 credential denial ("Resource not accessible by ...") fails the
         // same way every time: say what to grant instead of leaving it retryable.
-        const message = errorData.message || response.statusText;
+        const message = errorMessage || response.statusText;
         if (
           response.status === 403 &&
           classifyGitHubAuthError(`GitHub API error (403): ${message}`) === "missing-permission"
@@ -117,25 +174,25 @@ export class GitHubPRClient extends PRClient {
         return {
           success: false,
           ...(permanent ? { permanent: true } : {}),
-          message: `GitHub PR creation failed: ${errorData.message || response.statusText}`,
+          message: `GitHub PR creation failed: ${message}`,
         };
       }
 
-      const data = (await response.json()) as any;
-      await this.applyLabels(owner, repo, data.number, prInfo.labels);
+      const created = parseCreatedPull(await response.json());
+      await this.applyLabels(owner, repo, created.number, prInfo.labels);
       return {
         success: true,
-        ...(await this.publishArtifacts(prInfo, data.number)),
-        url: data.html_url,
-        message: `Pull request created successfully: ${data.html_url}`,
-        ...(data.number
+        ...(await this.publishArtifacts(prInfo, created.number)),
+        url: created.htmlUrl,
+        message: `Pull request created successfully: ${created.htmlUrl}`,
+        ...(created.number && created.htmlUrl
           ? {
               changeRequest: {
                 provider: "github" as const,
                 instanceUrl: "https://github.com",
                 projectPath: prInfo.repository,
-                number: data.number as number,
-                webUrl: data.html_url as string,
+                number: created.number,
+                webUrl: created.htmlUrl,
               },
             }
           : {}),
@@ -261,10 +318,10 @@ export class GitHubPRClient extends PRClient {
     if (!response.ok) {
       throw new Error(`GitHub PR lookup failed: ${response.status} ${response.statusText}`);
     }
-    const pulls = (await response.json()) as unknown;
-    if (!Array.isArray(pulls)) throw new Error("GitHub PR lookup returned an unexpected body");
-    if (pulls.length === 0) return "none";
-    return pulls.some((pr) => (pr as { state?: unknown })?.state === "open") ? "open" : "closed";
+    const pulls = pullStatesSchema.safeParse(await response.json());
+    if (!pulls.success) throw new Error("GitHub PR lookup returned an unexpected body");
+    if (pulls.data.length === 0) return "none";
+    return pulls.data.some((pr) => pr.state === "open") ? "open" : "closed";
   }
 
   /**
@@ -295,9 +352,8 @@ export class GitHubPRClient extends PRClient {
     if (!response.ok) {
       throw new Error(`GitHub PR lookup failed: ${response.status} ${response.statusText}`);
     }
-    const data = (await response.json()) as unknown;
-    if (typeof data !== "object" || data === null) return null;
-    return parseStackPr(prNumber, data as GitHubPrPayload);
+    const data = stackPrPayloadSchema.safeParse(await response.json());
+    return data.success ? parseStackPr(prNumber, data.data) : null;
   }
 
   /**
@@ -340,9 +396,9 @@ export class GitHubPRClient extends PRClient {
         },
       });
       if (!response.ok) return null;
-      const pulls = (await response.json()) as Array<{ html_url?: string }>;
-      const match = pulls.find((pr) => pr.html_url);
-      return match?.html_url ?? null;
+      const pulls = pullUrlsSchema.safeParse(await response.json());
+      if (!pulls.success) return null;
+      return pulls.data[0]?.html_url ?? null;
     } catch {
       return null;
     }

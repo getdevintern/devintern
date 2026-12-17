@@ -18,14 +18,15 @@ import type { PromptRun } from "./worker-init-run";
  * exists on origin, because worktrees come from `origin/<branch>`. When the
  * checkout is on the remote's default branch it is saved silently; otherwise
  * the wizard asks, offering the saved value (or the remote default) on Enter so
- * a re-run keeps the earlier verified answer.
+ * a re-run keeps the earlier verified answer. A branch the try first run left
+ * the checkout on is never offered: the pre-run branch stands in for it.
  */
 export async function recordRepoDefaultBranch(
   run: PromptRun,
   workspaceDir: string,
   repoName: string,
 ): Promise<void> {
-  const { branch, defaultBranch } = await detectCheckoutBranches(run.cwd);
+  const { branch, checkoutVerb, defaultBranch } = await baseBranchCandidates(run);
   if (!branch && !defaultBranch) return;
   const saved = loadWorkspaceConfig(workspaceConfigPath(workspaceDir)).repos.find(
     (repo) => repo.name === repoName,
@@ -61,7 +62,7 @@ export async function recordRepoDefaultBranch(
       return;
     }
     run.log(
-      `⚠️  The checkout is on "${branch}", but that branch is not on origin; ` +
+      `⚠️  The checkout ${checkoutVerb} on "${branch}", but that branch is not on origin; ` +
         `using "${savedOnOrigin ? saved : defaultBranch}" instead.`,
     );
   }
@@ -70,6 +71,23 @@ export async function recordRepoDefaultBranch(
   if (!chosen || chosen === saved) return;
   writeRepoDefaultBranch(workspaceDir, repoName, chosen);
   run.log(`💾 Wrote default_branch = "${chosen}" to workspace.toml`);
+}
+
+/**
+ * The branch to offer next to the remote default: the checkout's own, or the
+ * pre-run one when the try first run left the checkout on the branch it created.
+ */
+async function baseBranchCandidates(
+  run: PromptRun,
+): Promise<{ branch?: string; checkoutVerb: "is" | "was"; defaultBranch?: string }> {
+  const detected = await detectCheckoutBranches(run.cwd);
+  const leftOn = run.trial?.leftOn;
+  if (!leftOn || leftOn.runBranch !== detected.branch) return { ...detected, checkoutVerb: "is" };
+  return {
+    branch: leftOn.preRunBranch,
+    checkoutVerb: "was",
+    defaultBranch: detected.defaultBranch,
+  };
 }
 
 /** Ask which branch task worktrees and PRs use; Enter keeps the saved or remote default. */
