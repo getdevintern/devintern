@@ -50,7 +50,7 @@ writeFileSync(join(locks, taskKey + ".lock"), JSON.stringify({ pid: process.pid,
 store.close();
 const mode = process.env.E2E_JOB_MODE ?? "sleep";
 if (mode === "sigkill") process.kill(process.pid, "SIGKILL");
-if (mode === "segv") process.kill(process.pid, "SIGSEGV");
+if (mode === "sigterm") process.kill(process.pid, "SIGTERM");
 if (mode === "exit") process.exit(9);
 if (mode === "protocol") process.exit(75);
 if (mode === "succeed" || mode === "fail") {
@@ -165,17 +165,18 @@ describe("worker settlement on child close", () => {
     expect(existsSync(join(workspaceDir, "locks/tasks", `${taskKey}.lock`))).toBe(false);
   });
 
-  test("a segfault and a non-zero exit without a recorded outcome are settled too", async () => {
-    const segvScript = childScript("segv");
-    await runTaskViaCli("SEGV-1", [], { entrypoint: segvScript, env: childEnv("segv") });
+  test("another signal and a non-zero exit without a recorded outcome are settled too", async () => {
+    // Not SIGSEGV: Bun installs its own handler, so raising it is not always fatal.
+    const signalScript = childScript("sigterm");
+    await runTaskViaCli("SIGNAL-1", [], { entrypoint: signalScript, env: childEnv("sigterm") });
     const exitScript = childScript("exit");
     await runTaskViaCli("EXIT-1", [], { entrypoint: exitScript, env: childEnv("exit") });
 
     const store = new RunStore(dbPath);
     try {
-      expect(store.listRuns({ taskKey: "SEGV-1" })[0]).toMatchObject({
+      expect(store.listRuns({ taskKey: "SIGNAL-1" })[0]).toMatchObject({
         status: "failed",
-        outcomeReason: "the task process died (SIGSEGV)",
+        outcomeReason: "the task process died (SIGTERM)",
       });
       expect(store.listRuns({ taskKey: "EXIT-1" })[0]).toMatchObject({
         status: "failed",
