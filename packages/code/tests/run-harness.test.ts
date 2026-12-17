@@ -13,7 +13,15 @@
 
 import { afterAll, afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import { EventEmitter } from "node:events";
-import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import {
   WORKSPACE_PIPELINE_DEFAULT_ENV,
   WORKSPACE_PIPELINE_REPO_ENV,
@@ -59,12 +67,15 @@ interface Scenario {
   /** Emit `close` after this many ms (used to close after a timeout fires). */
   closeDelayMs?: number;
   usage?: { limited: boolean; resetsAt?: string; matchedLine?: string };
+  /** Report a usage limit only for text containing this line. */
+  usageLine?: string;
   maxTurns?: boolean;
   incomplete?: { incomplete: boolean; reasons: string[] };
   openQuestions?: { awaitingInput: boolean; questions: string[] };
 }
 
 let scenario: Scenario;
+let spawnCalls: number;
 let outDir: string;
 let taskFile: string;
 let tracker: {
@@ -141,6 +152,7 @@ mock.module("@devintern/agent-harness", () => ({
   },
   reapTree: () => {},
   spawnAgent: async () => {
+    spawnCalls++;
     const child = new FakeChild();
     const emitClose = () => {
       if (scenario.stdout) child.stdout.emit("data", Buffer.from(scenario.stdout));
@@ -156,7 +168,13 @@ mock.module("@devintern/agent-harness", () => ({
     }
     return { child, cleanup: async () => {} };
   },
-  detectUsageLimit: () => scenario.usage ?? { limited: false },
+  detectUsageLimit: (stdout: string, stderr: string) => {
+    const line = scenario.usageLine;
+    if (line === undefined) return scenario.usage ?? { limited: false };
+    return `${stdout}\n${stderr}`.includes(line)
+      ? { limited: true, matchedLine: line }
+      : { limited: false };
+  },
   detectMaxTurnsReached: () => scenario.maxTurns ?? false,
   findMaxTurnsReachedLine: () => undefined,
   detectIncompleteImplementation: () => scenario.incomplete ?? { incomplete: false, reasons: [] },
@@ -374,6 +392,8 @@ mock.module("@devintern/utils", () => ({
 }));
 
 const { runAgentHarness } = await import("../src/lib/agent/run-harness");
+const { heldUsageLimit, resetHeldUsageLimits } =
+  await import("../src/lib/agent/harness-limit-hold");
 
 const harness = {
   name: "claude-code",
@@ -404,6 +424,7 @@ beforeEach(() => {
   headMovedDuringRun = false;
   lsRemoteFails = false;
   scenario = {};
+  spawnCalls = 0;
   commitResult = { success: true, message: "committed" };
   commitResults = [];
   commitCalls = 0;
@@ -450,6 +471,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  resetHeldUsageLimits();
   rmSync(outDir, { recursive: true, force: true });
   delete process.env.DEVINTERN_WORKSPACE_PIPELINE_REPO;
   delete process.env.DEVINTERN_WORKSPACE_PIPELINE_DEFAULT;
@@ -492,6 +514,100 @@ describe("runAgentHarness early failures", () => {
   test("rejects with UsageLimitError when the harness hits a limit", async () => {
     scenario.usage = { limited: true, resetsAt: "10:00", matchedLine: "usage limit reached" };
     await expect(runAgentHarness(baseInput())).rejects.toThrow(realHarness.UsageLimitError);
+  });
+
+  describe("usage limit after the agent's output", () => {
+    const limitLine = "You've hit your 5-hour limit · resets 1pm";
+    const summary = [
+      "<!-- devintern:summary:start -->",
+      "## Why",
+      "The bug is fixed.",
+      "## Verification",
+      "Tests pass.",
+      "<!-- devintern:summary:end -->",
+    ].join("\n");
+    let savedEnv: { child?: string; file?: string };
+
+    beforeEach(() => {
+      savedEnv = {
+        child: process.env.DEVINTERN_WORKER_CHILD,
+        file: process.env.DEVINTERN_USAGE_LIMIT_FILE,
+      };
+      process.env.DEVINTERN_WORKER_CHILD = "1";
+      process.env.DEVINTERN_USAGE_LIMIT_FILE = join(outDir, "hint.json");
+      scenario.usageLine = limitLine;
+      scenario.closeCode = 143;
+    });
+
+    afterEach(() => {
+      for (const [key, value] of [
+        ["DEVINTERN_WORKER_CHILD", savedEnv.child],
+        ["DEVINTERN_USAGE_LIMIT_FILE", savedEnv.file],
+      ] as const) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    });
+
+    test("a complete summary is delivered and the limit is recorded", async () => {
+      scenario.stdout = `${summary}\n${limitLine}\n`;
+      await runAgentHarness({ ...baseInput(), createPr: true });
+
+      expect(deliveryEvents).toEqual(["commit", "push"]);
+      expect(prCreateOptions).toBeDefined();
+      expect(recordedStages.find((entry) => entry.stage === "implementation")?.data).toMatchObject({
+        status: "succeeded",
+      });
+      expect(heldUsageLimit(harness)).toBeDefined();
+      expect(existsSync(join(outDir, "hint.json"))).toBe(true);
+      expect(
+        readFileSync(join(outDir, "task-1", "implementation-summary.md"), "utf8"),
+      ).not.toContain(limitLine);
+    });
+
+    test("the message on stderr counts too", async () => {
+      scenario.stdout = summary;
+      scenario.stderr = limitLine;
+      await runAgentHarness({ ...baseInput(), createPr: true });
+      expect(deliveryEvents).toEqual(["commit", "push"]);
+    });
+
+    test("a verify fix is not started on the limited harness", async () => {
+      scenario.stdout = `${summary}\n${limitLine}\n`;
+      verifyVerdicts = [
+        {
+          summary: "broken",
+          approved: false,
+          items: [
+            { priority: "high", category: "bug", issue: "still broken", suggestion: "fix it" },
+          ],
+        } as unknown as ReviewFeedback,
+      ];
+      await expect(
+        runAgentHarness({ ...baseInput(), verify: { onFail: "loopback" } }),
+      ).rejects.toThrow(realHarness.UsageLimitError);
+      expect(deliveryEvents).toEqual(["commit", "verify"]);
+      expect(spawnCalls).toBe(1);
+    });
+
+    for (const [name, stdout] of [
+      ["no summary", `Working on it.\n${limitLine}\n`],
+      ["a truncated summary", `<!-- devintern:summary:start -->\n## Why\nThe bug\n${limitLine}\n`],
+      [
+        "a second summary left open",
+        `${summary}\n<!-- devintern:summary:start -->\n## Why\n${limitLine}\n`,
+      ],
+    ] as const) {
+      test(`${name} keeps the deferral path`, async () => {
+        scenario.stdout = stdout;
+        await expect(runAgentHarness({ ...baseInput(), createPr: true })).rejects.toThrow(
+          realHarness.UsageLimitError,
+        );
+        expect(deliveryEvents).toEqual([]);
+        expect(heldUsageLimit(harness)).toBeUndefined();
+        expect(existsSync(join(outDir, "hint.json"))).toBe(false);
+      });
+    }
   });
 
   test("rejects on a non-zero exit code after the agent ran", async () => {

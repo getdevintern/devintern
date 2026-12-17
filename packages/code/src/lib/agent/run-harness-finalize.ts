@@ -43,6 +43,7 @@ import {
 } from "./run-harness-git";
 import type { AutoReviewOutcome, FinalizeContext } from "./run-harness-git";
 import { agentSandboxPolicy, getSandbox } from "./sandbox";
+import { heldUsageLimit } from "./harness-limit-hold";
 import { harnessSpawnEnv } from "./spawn";
 import { createHarnessLogSink, harnessRoundLabel } from "../observability/harness-logs";
 import { currentAgentRound, nextAgentRound } from "./agent-rounds";
@@ -163,6 +164,9 @@ async function implementPlan(
     "\n🔄 Agent created a plan but didn't implement it. Re-running to execute the plan...",
   );
   if (planPath !== "PLAN_DETECTED_NO_PATH") console.log(`   Plan file detected: ${planPath}`);
+  // This spawn does not go through `runAgentProcess`, which holds the others back.
+  const held = heldUsageLimit(ctx.harness);
+  if (held) throw new UsageLimitError(held.resetsAt, held.period);
   const prompt = withImplementationSummary(
     createPlanImplementationPrompt(planPath, ctx.taskContent),
     // A plan retry only comments when it opens a PR (see postDeliverySummary).

@@ -16,6 +16,10 @@ import { join } from "path";
 import { UsageLimitError, resolveExecutablePathWithRetry } from "@devintern/agent-harness";
 import type { AgentHarness } from "@devintern/agent-harness";
 import { agentTimeoutMinutes, runAgentProcess } from "../agent/agent-process";
+import {
+  completedJsonBeforeLimit,
+  completedSummaryBeforeLimit,
+} from "../agent/completed-before-limit";
 import { parseAgentJsonObject } from "../agent/json";
 import {
   buildHeadlessAgentInvocation,
@@ -394,7 +398,17 @@ export async function runAgentPrompt(
         command: [resolvedPath, ...agentArgs],
       }),
     },
-    { harness, timeoutMinutes },
+    {
+      harness,
+      timeoutMinutes,
+      // A verdict is complete once its JSON parses; other prompts that ask for
+      // a summary block (fix passes) are complete once that block is closed.
+      completedOutput: options.verdict
+        ? completedJsonBeforeLimit((output) =>
+            parseReviewFeedback(output, { enforceApproval: false }),
+          )
+        : completedSummaryBeforeLimit,
+    },
   );
   switch (exit.kind) {
     case "spawn_error":

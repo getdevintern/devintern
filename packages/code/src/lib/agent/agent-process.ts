@@ -2,6 +2,7 @@ import { detectUsageLimit, reapTree, spawnAgent } from "@devintern/agent-harness
 import { shouldEchoAgentOutput } from "../observability/child-output";
 import type { AgentHarness, SpawnAgentOptions } from "@devintern/agent-harness";
 import { withAgentGitHubToken } from "../code-host/github/auth";
+import { heldUsageLimit, holdLimitedHarness } from "./harness-limit-hold";
 
 type UsageLimit = ReturnType<typeof detectUsageLimit>;
 
@@ -10,7 +11,8 @@ type UsageLimit = ReturnType<typeof detectUsageLimit>;
  * (max turns, startup failure, incomplete work) is applied.
  *
  * Checks run in a fixed order: a timeout wins over a usage limit, and a usage
- * limit wins over the exit code.
+ * limit wins over the exit code, unless the caller recognized the output as
+ * complete before the limit ({@link RunAgentProcessOptions.completedOutput}).
  */
 export type AgentProcessExit =
   | { kind: "spawn_error"; error: NodeJS.ErrnoException }
@@ -19,7 +21,7 @@ export type AgentProcessExit =
   | { kind: "exited"; code: number | null; stdout: string; stderr: string };
 
 interface RunAgentProcessOptions {
-  harness: Pick<AgentHarness, "displayName">;
+  harness: Pick<AgentHarness, "name" | "displayName">;
   /** Kill the process tree after this many minutes. */
   timeoutMinutes: number;
   /** What the timeout message says timed out. Default `process`. */
@@ -29,6 +31,12 @@ interface RunAgentProcessOptions {
    * Skipped in worker-forwarded children when the transcript goes to a harness log.
    */
   echo?: boolean;
+  /**
+   * Asked when the output shows a usage limit: the stage's finished output, or
+   * undefined when it is not complete. Finished output is returned as a clean
+   * exit, and the harness is held as limited.
+   */
+  completedOutput?: (stdout: string, stderr: string) => string | undefined;
 }
 
 /** `AGENT_HARNESS_TIMEOUT_MINUTES`, default 60. */
@@ -55,6 +63,9 @@ export async function runAgentProcess(
 ): Promise<AgentProcessExit> {
   const { harness, timeoutMinutes, activity = "process" } = options;
   const echo = (options.echo ?? false) && shouldEchoAgentOutput(spawnOptions.sink !== undefined);
+  // A session that finished on this harness's last quota left it limited.
+  const held = heldUsageLimit(harness);
+  if (held) return { kind: "usage_limited", usage: held, stdout: "", stderr: "" };
   const { child, cleanup: sandboxCleanup } = await spawnAgent(
     await withAgentGitHubToken(spawnOptions),
   );
@@ -126,7 +137,20 @@ export async function runAgentProcess(
       }
       const usage = usageLimit ?? detectUsageLimit(stdout, stderr);
       if (usage.limited) {
-        settle({ kind: "usage_limited", usage, stdout, stderr });
+        const completed = options.completedOutput?.(stdout, stderr);
+        if (completed === undefined) {
+          settle({ kind: "usage_limited", usage, stdout, stderr });
+          return;
+        }
+        // Re-read the whole output: the reset time can arrive after the line
+        // that first showed the limit.
+        const full = detectUsageLimit(stdout, stderr);
+        holdLimitedHarness(harness, full.limited && full.resetsAt ? full : usage);
+        console.log(
+          `\n⏳ ${harness.displayName} hit a usage limit after finishing its output; ` +
+            "keeping the output and starting no more agent work on it",
+        );
+        settle({ kind: "exited", code: 0, stdout: completed, stderr: "" });
         return;
       }
       settle({ kind: "exited", code, stdout, stderr });

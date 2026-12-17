@@ -39,12 +39,13 @@ mock.module("@devintern/agent-harness", () => ({
 }));
 
 const { runAgentProcess } = await import("../src/lib/agent/agent-process");
+const { resetHeldUsageLimits } = await import("../src/lib/agent/harness-limit-hold");
 
 afterAll(() => {
   mock.module("@devintern/agent-harness", () => ({ ...realHarness }));
 });
 
-const harness = { displayName: "Fake Agent" };
+const harness = { name: "fake", displayName: "Fake Agent" };
 const spawn = { resolvedPath: "/bin/fake", args: [] };
 
 function run(drive: typeof script, timeoutMinutes = 60) {
@@ -78,6 +79,49 @@ describe("runAgentProcess", () => {
     });
     expect(exit.kind).toBe("usage_limited");
     if (exit.kind === "usage_limited") expect(exit.usage.resetsAt).toBe("5pm");
+  });
+
+  describe("output completed before a usage limit", () => {
+    afterEach(() => resetHeldUsageLimits());
+
+    test("is returned as a clean exit, and the harness starts nothing else", async () => {
+      limitedOn = "rate limit";
+      script = (c) => {
+        c.stdout.emit("data", Buffer.from("result\nhit a rate limit"));
+        c.emit("close", 143);
+      };
+      const exit = await runAgentProcess(spawn, {
+        harness,
+        timeoutMinutes: 60,
+        completedOutput: () => "result",
+      });
+      expect(exit).toEqual({ kind: "exited", code: 0, stdout: "result", stderr: "" });
+
+      script = () => {
+        throw new Error("must not spawn");
+      };
+      expect(await runAgentProcess(spawn, { harness, timeoutMinutes: 60 })).toEqual({
+        kind: "usage_limited",
+        usage: { limited: true, resetsAt: "5pm", matchedLine: "rate limit" },
+        stdout: "",
+        stderr: "",
+      });
+      expect(cleanups).toBe(1);
+    });
+
+    test("incomplete output stays a usage limit", async () => {
+      limitedOn = "rate limit";
+      script = (c) => {
+        c.stdout.emit("data", Buffer.from("hit a rate limit"));
+        c.emit("close", 143);
+      };
+      const exit = await runAgentProcess(spawn, {
+        harness,
+        timeoutMinutes: 60,
+        completedOutput: () => undefined,
+      });
+      expect(exit.kind).toBe("usage_limited");
+    });
   });
 
   test("a timeout wins over a usage limit in the output", async () => {
