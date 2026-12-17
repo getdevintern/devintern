@@ -10,9 +10,7 @@ import { captureError } from "@devintern/utils";
 import { runContext } from "../cli/context";
 import { isShuttingDown } from "../cli/shutdown-state";
 import { reportAgentSessionOpeningPullRequest } from "../task/agent-session-report";
-import { uploadSelectedArtifacts } from "../artifacts/upload";
 import { RunArtifactRegistry } from "../artifacts/registry";
-import { buildArtifactComment } from "../artifacts/publication";
 import { resolveOutputDir } from "../config/output-dir";
 import {
   filterByPriority,
@@ -66,7 +64,9 @@ import { resolveRunIdentity } from "../task/run-identity";
 import { describeMissingStackBase, ensureStackBase } from "./stack-base-guard";
 import { isConfidentialTask } from "../task/confidential";
 import { neutralizeTaskCommits } from "../task/confidential-commits";
+import { rewordWipCommits } from "../task/wip-commit-message";
 import { confidentialPushHold } from "./confidential-push-hold";
+import { prepareArtifactPublication, recordArtifactPublication } from "./pr-artifacts";
 import { reportPipelineHalt } from "./pipeline-halt-report";
 import type { RunStackDeps } from "../dependencies/stack-run";
 import { recordDeliveredHead } from "./run-delivery-head";
@@ -329,12 +329,33 @@ function acceptReportedNoChangeOutcome(state: DeliveryState): boolean {
 }
 
 /**
- * Commit the implementation, including the existing plan-only retry. A
- * confidential task's commits, including any the agent made itself, are left
- * with neutral messages.
+ * Give WIP commits saved by a stopped run the implementation message, before
+ * verify and auto-review record the head. `HEAD` moving here is not the agent
+ * committing, so an untouched pre-run baseline moves with it.
+ */
+async function rewordSavedWork(ctx: FinalizeContext): Promise<void> {
+  const { taskKey, taskSummary } = ctx;
+  if (!(taskKey && taskSummary)) return;
+  const head = await readHeadCommit();
+  await rewordWipCommits({
+    taskKey,
+    taskSummary,
+    confidential: isConfidentialTask(ctx.task),
+    baseBranch: ctx.prTargetBranch,
+  });
+  if (head !== undefined && head === ctx.headBeforeRun) {
+    ctx.headBeforeRun = (await readHeadCommit()) ?? head;
+  }
+}
+
+/**
+ * Commit the implementation, including the existing plan-only retry. Saved WIP
+ * commits get the implementation message, and a confidential task's commits,
+ * including any the agent made itself, are left with neutral messages.
  */
 export async function commitImplementation(state: DeliveryState): Promise<boolean> {
   if (!(await commitImplementationChanges(state))) return false;
+  if (state.committed && !state.noChanges) await rewordSavedWork(state.context);
   const { taskKey, task, prTargetBranch } = state.context;
   if (!(taskKey && isConfidentialTask(task))) return true;
   return (await neutralizeTaskCommits({ taskKey, baseBranch: prTargetBranch })).success;
@@ -503,36 +524,6 @@ export async function reviewImplementation(
   return true;
 }
 
-/** Prepare optional evidence without coupling its failures to PR creation. */
-async function prepareArtifactPublication(
-  state: DeliveryState,
-): Promise<ReturnType<typeof buildArtifactComment>> {
-  // Evidence (summaries, review output) quotes the ticket.
-  if (isConfidentialTask(state.context.task)) return undefined;
-  try {
-    const failures = new Map<string, string>();
-    const urls =
-      state.artifacts instanceof RunArtifactRegistry
-        ? await uploadSelectedArtifacts(
-            state.artifacts,
-            state.context.artifactPolicy,
-            state.context.artifactUploader,
-            failures,
-          )
-        : new Map<string, string>();
-    return buildArtifactComment(state.artifacts, state.context.artifactPolicy, urls, failures);
-  } catch (error) {
-    console.warn(`⚠️ Artifact publication preparation failed: ${(error as Error).message}`);
-    if (state.artifacts instanceof RunArtifactRegistry) {
-      state.artifacts.recordPublication(
-        state.artifacts.list().map((artifact) => artifact.id),
-        { status: "failed", message: "Artifact publication preparation failed" },
-      );
-    }
-  }
-  return undefined;
-}
-
 /**
  * Classify a failed push: a pre-push hook the agent could not satisfy is the
  * agent's work failing; any other push failure is DevIntern's git step (or
@@ -599,25 +590,22 @@ export async function publishImplementation(state: DeliveryState): Promise<TaskS
   }
 
   await postDeliverySummary(ctx, state);
-  if (ctx.createPr && ctx.task) {
-    if (isShuttingDown()) return INTERRUPTED_BEFORE_PUBLISH;
-    const comment = await prepareArtifactPublication(state);
-    const result = await state.helpers.createPrAndTransition(
-      state.briefing.render(state.output),
-      state.autoReviewOutcome,
-      comment?.body,
-    );
-    if (comment && state.artifacts instanceof RunArtifactRegistry) {
-      state.artifacts.recordPublication(
-        comment.ids,
-        result?.artifactPublication ?? {
-          status: "failed",
-          message: "Pull request or artifact publication did not complete",
-        },
-      );
-    }
-  }
+  if (ctx.createPr && ctx.task) return openPullRequest(state);
 }
+
+/** Create the pull request for a pushed branch, unless the run is being stopped. */
+async function openPullRequest(state: DeliveryState): Promise<TaskStepResult | void> {
+  if (isShuttingDown()) return INTERRUPTED_BEFORE_PUBLISH;
+  const comment = await prepareArtifactPublication(state);
+  const result = await state.helpers.createPrAndTransition(
+    state.briefing.render(state.output),
+    state.autoReviewOutcome,
+    comment?.body,
+  );
+  recordArtifactPublication(state, comment, result?.artifactPublication);
+  if (!result && isShuttingDown()) return INTERRUPTED_BEFORE_PUBLISH;
+}
+
 async function repairImplementation(state: DeliveryState) {
   const feedback = state.pendingFeedback;
   if (!feedback) return;

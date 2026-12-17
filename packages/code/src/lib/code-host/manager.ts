@@ -8,6 +8,7 @@ import { buildPrBody, stackedOnFromDescription } from "./pr-body";
 import { parseGitLabHostAliases, parseGitRemoteUrl } from "./provider";
 import type { ChangeRequestIdentity, CodeHostRepository } from "./provider";
 import {
+  cancelledPrResult,
   isTransientPrFailure,
   parsePrAttribution,
   parsePrLabels,
@@ -93,7 +94,8 @@ export class PRManager {
    *   user supplied --pr-target-branch), `requestedTargetBranch` (original
    *   explicit target before Git fallback resolution), `artifactComment`
    *   (explicitly selected run artifacts published separately from the PR body),
-   *   and `openReviewFindings` (auto-review findings left open, shown in the body)
+   *   `openReviewFindings` (auto-review findings left open, shown in the body),
+   *   and `isCancelled` (asked right before each create request)
    */
   async createPullRequest(
     task: Task | JiraIssue,
@@ -106,6 +108,7 @@ export class PRManager {
       requestedTargetBranch?: string;
       artifactComment?: string;
       openReviewFindings?: string;
+      isCancelled?: () => boolean;
     } = {},
   ): Promise<PRResult> {
     const labels = options.labels ?? parsePrLabels(process.env.PR_LABELS);
@@ -140,6 +143,7 @@ export class PRManager {
             : ""
           : targetBranch,
       repository: repoInfo.repository,
+      ...(options.isCancelled ? { isCancelled: options.isCancelled } : {}),
       ...(labels.length > 0 ? { labels } : {}),
     };
 
@@ -162,9 +166,10 @@ export class PRManager {
         };
         result.warnings = [...(result.warnings ?? []), result.artifactPublication.message!];
       }
-      if (result.success || !isTransientPrFailure(result.message)) {
-        return result;
-      }
+      if (result.success || result.cancelled) return result;
+      // Stopped while the request was being retried: not a failure to report.
+      if (!result.permanent && options.isCancelled?.()) return cancelledPrResult();
+      if (!isTransientPrFailure(result.message)) return result;
       if (attempt < maxAttempts) {
         const delayMs = 2000 * 2 ** (attempt - 1);
         console.warn(

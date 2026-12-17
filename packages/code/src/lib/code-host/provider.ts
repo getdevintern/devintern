@@ -25,6 +25,13 @@ export interface ChangeRequestIdentity {
   webUrl: string;
 }
 
+/** An open pull or merge request, with when the code host says it was created. */
+export interface OpenChangeRequest {
+  change: ChangeRequestIdentity;
+  /** Epoch milliseconds. */
+  createdAt: number;
+}
+
 export interface GitRemoteParseOptions {
   /** GitLab browser instance root, including a relative installation path. */
   gitlabBaseUrl?: string;

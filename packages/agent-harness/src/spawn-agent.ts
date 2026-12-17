@@ -15,6 +15,7 @@ import { tmpdir } from "os";
 import { dirname, isAbsolute, join, resolve } from "path";
 import { StringDecoder } from "string_decoder";
 import type { AgentTaskEvents, TaskEventSupport } from "./limit-types.js";
+import { resolveOutputBaseDir } from "./private-dir.js";
 import { spawnReapable } from "./process-reaper.js";
 import { followTaskEvents, taskEventSupport } from "./task-events/decode-child.js";
 import type { DecodedRun } from "./task-events/decode-child.js";
@@ -192,7 +193,7 @@ export function buildDefaultSandboxPolicy(workingDir: string): SandboxPolicy {
   return {
     writablePaths: [
       workingDir,
-      process.env.DEVINTERN_OUTPUT_DIR || "/tmp/devintern-tasks",
+      resolveOutputBaseDir(),
       tempScope,
       ...browserCaches,
       ...extraWritable,

@@ -78,6 +78,14 @@ export type { HarnessChainEvaluation, HarnessEntryReadiness } from "./harness-ch
 
 // Prompt argument construction
 export { buildPromptArgs } from "./prompt-args.js";
+export {
+  UnsafePrivateDirectoryError,
+  defaultOutputDir,
+  ensureOutputBaseDir,
+  ensurePrivateDirectory,
+  perUserTempDir,
+  resolveOutputBaseDir,
+} from "./private-dir.js";
 
 // Harness capability probing (version-dependent flags, e.g. Opencode v1/v2)
 export {

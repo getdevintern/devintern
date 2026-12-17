@@ -20,6 +20,12 @@ import {
 import { harnessLogRunEnv } from "../observability/harness-logs";
 import { DASHBOARD_FEEDBACK_ENV, formatMentionArg } from "../review/mention-trigger";
 import type { DashboardFeedbackTrigger, MentionTrigger } from "../review/mention-trigger";
+import {
+  reclaimRunFromChild,
+  recordRunChildOwner,
+  settleJobChildClose,
+  taskProcessDeathReason,
+} from "../worker/dead-run";
 import { jobMemoryLimitReason, jobMemorySpawn } from "../worker/job-cgroup";
 import { pinnedRetryAt, reportedPinnedRetryAt } from "../worker/pinned-usage-limit";
 import { stopProcessTree } from "../worker/process-group";
@@ -386,6 +392,39 @@ async function runPinnedResolve(
   }
 }
 
+/** Outcome of a stopped or finished resolver child. */
+function resolverCloseResult(input: {
+  result: AutomaticResolveResult | null;
+  timedOut: boolean;
+  timeoutMs: number;
+  code: number | null;
+  signal: NodeJS.Signals | null;
+  memory: { exceeded: boolean; label?: string };
+}): { code: number; result: AutomaticResolveResult } {
+  const { result, timedOut, timeoutMs, code, signal, memory } = input;
+  if (timedOut) {
+    return {
+      code: 1,
+      result: { outcome: "failed", message: `resolver timed out after ${timeoutMs}ms` },
+    };
+  }
+  if (result) return { code: code ?? 1, result };
+  if (code === 0) return { code: 0, result: { outcome: "skipped", message: "resolver completed" } };
+  if (code === 2) return { code: 2, result: { outcome: "deferred", message: "resolver deferred" } };
+  const deathReason = taskProcessDeathReason({ memory, signal, code });
+  return {
+    code: code ?? 1,
+    result: {
+      outcome: "failed",
+      message: memory.exceeded
+        ? jobMemoryLimitReason(memory.label)
+        : signal !== null
+          ? deathReason
+          : `resolver exited with code ${code}`,
+    },
+  };
+}
+
 /** The last well-formed result record the resolver wrote, if any. */
 function parseResolveRecord(output: string): AutomaticResolveResult | null {
   let result: AutomaticResolveResult | null = null;
@@ -444,6 +483,7 @@ function spawnResolveOnce(
     // Detached so cancel and timeout can signal the resolver's process group
     // without reaching the worker's.
     const output = childOutputMode(opts.outputStdio);
+    const spawnedAt = Date.now();
     const job = jobMemorySpawn(
       process.execPath,
       [opts.entrypoint ?? process.argv[1], "resolve-conflicts", prUrl, ...extraArgs],
@@ -460,6 +500,7 @@ function spawnResolveOnce(
       cwd: opts.cwd,
       env: job.env,
     });
+    recordRunChildOwner(opts.runId, child.pid, opts.env ?? process.env, spawnedAt);
     forwardChildOutput(child, `resolve-conflicts ${prUrl}`);
     let aborted = false;
     let stopping: Promise<boolean> | undefined;
@@ -495,7 +536,7 @@ function spawnResolveOnce(
       }
       resultOutput += chunk.toString();
     });
-    const settleClosed = (code: number | null): void => {
+    const settleClosed = (code: number | null, signal: NodeJS.Signals | null): void => {
       const memory = job.onClose();
       // A merge the resolver reported before the abort reached it has landed.
       const result = resultOverflow ? null : parseResolveRecord(resultOutput);
@@ -508,33 +549,26 @@ function spawnResolveOnce(
         );
         return;
       }
-      if (timedOut) {
-        finish({
-          code: 1,
-          result: { outcome: "failed", message: `resolver timed out after ${timeoutMs}ms` },
+      const abnormal = memory.exceeded || signal !== null || (code !== null && code !== 0);
+      if (!timedOut && !result && abnormal) {
+        settleJobChildClose({
+          env: opts.env ?? process.env,
+          selector: opts.runId !== undefined ? { runId: opts.runId } : { repo, prNumber },
+          spawnedAt,
+          memory: { ...memory },
+          signal,
+          code,
+          ...(child.pid !== undefined ? { childPid: child.pid } : {}),
         });
-        return;
       }
-      finish({
-        code: code ?? 1,
-        result: result ?? {
-          outcome: code === 0 ? "skipped" : code === 2 ? "deferred" : "failed",
-          message:
-            code === 0
-              ? "resolver completed"
-              : code === 2
-                ? "resolver deferred"
-                : memory.exceeded
-                  ? jobMemoryLimitReason(memory.label)
-                  : `resolver exited with code ${code}`,
-        },
-      });
+      finish(resolverCloseResult({ result, timedOut, timeoutMs, code, signal, memory }));
     };
-    child.on("close", (code) => {
+    child.on("close", (code, signal) => {
+      reclaimRunFromChild(opts.runId, opts.env ?? process.env);
       // A stopped run settles only once the agent is gone too, so nothing else
       // claims the PR's worktree while it is still being edited.
-      if (stopping) void stopping.finally(() => settleClosed(code));
-      else settleClosed(code);
+      if (stopping) void stopping.finally(() => settleClosed(code, signal));
+      else settleClosed(code, signal);
     });
     child.on("error", (error) => {
       job.onClose();
@@ -575,6 +609,7 @@ async function runSubcommandViaCli(
           return;
         }
         const output = childOutputMode(opts.outputStdio);
+        const spawnedAt = Date.now();
         const job = jobMemorySpawn(
           process.execPath,
           [opts.entrypoint ?? process.argv[1], subcommand, prUrl, ...(opts.extraArgs ?? [])],
@@ -599,10 +634,21 @@ async function runSubcommandViaCli(
           resolve(code);
         };
         opts.signal?.addEventListener("abort", abort, { once: true });
-        child.on("close", (code) => {
+        child.on("close", (code, signal) => {
           const memory = job.onClose();
           if (memory.exceeded && !interrupted) {
             console.warn(`⚠️  ${subcommand} for ${prUrl}: ${jobMemoryLimitReason(memory.label)}`);
+          }
+          if (!interrupted) {
+            settleJobChildClose({
+              env,
+              selector: prNumber > 0 ? { repo, prNumber } : { prUrl },
+              spawnedAt,
+              memory: { ...memory },
+              signal,
+              code,
+              ...(child.pid !== undefined ? { childPid: child.pid } : {}),
+            });
           }
           finish(code ?? 1);
         });
