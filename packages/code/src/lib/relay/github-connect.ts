@@ -36,6 +36,8 @@ import type {
 import { createRelayGitHubRefresh } from "./github-oauth-token";
 
 const POLL_INTERVAL_MS = 2000;
+const SUPPORT_CHECK_ATTEMPTS = 3;
+const SUPPORT_RETRY_DELAY_MS = 250;
 
 /** How one run of the GitHub sign-in step behaves. */
 export interface GitHubSignInOptions {
@@ -51,6 +53,8 @@ export interface GitHubSignInOptions {
   pat?: boolean;
   /** `GITHUB_TOKEN` is configured for everything this workspace does on GitHub. */
   explicitToken?: boolean;
+  /** A customer-owned GitHub App supplies GitHub access for this workspace. */
+  customApp?: boolean;
   /** `--reauthorize`: sign in again even though a working connection is stored. */
   reauthorize?: boolean;
   /** No App pairing came before this, so a relay without sign-in connects nothing. */
@@ -143,13 +147,52 @@ async function usableConnection(options: GitHubSignInOptions): Promise<GitHubCon
   };
 }
 
-function unavailable(support: "no" | "unknown", options: GitHubSignInOptions): number {
+function sleepFor(options: GitHubSignInOptions): (ms: number) => Promise<void> {
+  return options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+}
+
+async function checkSupport(options: GitHubSignInOptions): Promise<"yes" | "no" | "unknown"> {
+  let support = await githubOAuthSupport(options.relayUrl, { fetchImpl: options.fetchImpl });
+  for (let attempt = 1; attempt < SUPPORT_CHECK_ATTEMPTS && support === "unknown"; attempt++) {
+    await sleepFor(options)(SUPPORT_RETRY_DELAY_MS);
+    support = await githubOAuthSupport(options.relayUrl, {
+      fetchImpl: options.fetchImpl,
+      fresh: true,
+    });
+  }
+  return support;
+}
+
+function unavailable(
+  support: "no" | "unknown",
+  options: GitHubSignInOptions,
+  credentialConfigured: boolean,
+): number {
   const notice =
     support === "no"
       ? `${GITHUB_OAUTH_UNAVAILABLE} (the relay is older, or not set up for it), so DevIntern ` +
         "uses a personal access token: set GITHUB_TOKEN in the workspace .env."
       : "Could not check whether this relay offers GitHub sign-in. Run " +
         `\`${githubConnectCommand(options)}\` again later, or set GITHUB_TOKEN in the workspace .env.`;
+  if (support === "unknown" && !credentialConfigured) {
+    const pending = loadPendingGitHubAuthorization(options.workingDir, options.team);
+    const command = `${githubConnectCommand(options)} ${pending ? "--status" : "--no-wait"}`;
+    console.log(`ℹ️  ${notice}`);
+    console.log(
+      pending
+        ? `   Finish the pending GitHub sign-in with \`${command}\`.`
+        : `   Start the GitHub sign-in with \`${command}\`.`,
+    );
+    options.onOutcome?.({
+      kind: "github_sign_in_unavailable",
+      target: "github",
+      notice,
+      actionRequired: true,
+      ...(pending ? { pending: true } : {}),
+      ...(options.team ? { team: options.team } : {}),
+    });
+    return 2;
+  }
   if (options.signInRequired) {
     console.error(`❌ ${notice}`);
     options.onOutcome?.({
@@ -302,6 +345,7 @@ async function startSignIn(
  */
 export async function connectGitHubSignIn(options: GitHubSignInOptions): Promise<number> {
   if (options.pat || options.explicitToken) return reportPat(options);
+  let credentialConfigured = Boolean(options.customApp);
   try {
     const pending = options.reauthorize
       ? null
@@ -310,8 +354,9 @@ export async function connectGitHubSignIn(options: GitHubSignInOptions): Promise
     if (!resuming) {
       const existing = options.reauthorize ? null : await usableConnection(options);
       if (existing) return reportConnected(existing, options);
-      const support = await githubOAuthSupport(options.relayUrl, { fetchImpl: options.fetchImpl });
-      if (support !== "yes") return unavailable(support, options);
+      if (options.reauthorize && (await usableConnection(options))) credentialConfigured = true;
+      const support = await checkSupport(options);
+      if (support !== "yes") return unavailable(support, options, credentialConfigured);
     }
     const relay: GitHubOAuthOptions = {
       accessToken: await options.getAccessToken(),
@@ -324,7 +369,7 @@ export async function connectGitHubSignIn(options: GitHubSignInOptions): Promise
     return await (resuming ? checkStatus(pending, relay, options) : startSignIn(relay, options));
   } catch (error) {
     if (error instanceof GitHubAuthorizationError && error.code === "github_oauth_unavailable") {
-      return unavailable("no", options);
+      return unavailable("no", options, credentialConfigured);
     }
     const { message } = error as Error;
     console.error(`❌ GitHub sign-in failed: ${message}`);

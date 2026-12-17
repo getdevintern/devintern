@@ -98,10 +98,18 @@ export type ConnectOutcome =
       team?: string;
     }
   | {
-      /** The relay has no GitHub sign-in (or could not be asked): a PAT is needed. */
+      /**
+       * The relay has no GitHub sign-in, or could not be asked and the workspace
+       * has a credential: a PAT is needed.
+       */
       kind: "github_sign_in_unavailable";
       target: "github";
       notice: string;
+      /** The relay could not be asked and there is no credential: sign in first. */
+      actionRequired?: boolean;
+      /** A recorded sign-in can be finished with `--status`. */
+      pending?: boolean;
+      team?: string;
     }
   | { kind: "disconnected"; target: "jira" }
   | { kind: "not_signed_in"; target: string; error: string }

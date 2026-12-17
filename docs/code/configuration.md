@@ -72,7 +72,8 @@ After pairing the [relay](./relay.md), the command opens GitHub for you to appro
 - A configured `GITHUB_TOKEN` always wins. Remove it and run the command again to switch to sign-in, or pass `--pat` to skip sign-in.
 - Change the GitHub account with `devintern worker connect github --reauthorize`. A team with its own credentials signs in with `--team <name>`.
 - `devintern worker doctor` shows the method and username in its **GitHub credential** row, and the command to run if the sign-in was revoked.
-- If the command says GitHub sign-in is not available, use a token.
+- If another worker on your DevIntern account already serves a repository, the sign-in or token still connects and the command reports `connected` with a warning and the `--takeover` command that moves its events.
+- If the command says GitHub sign-in is not available on this relay, use a token. If it cannot check the relay and you have no credential, it returns `action_required` with a `github_authorize` step instead of reporting success; run that command (or `--status` when a sign-in is pending), or set `GITHUB_TOKEN`.
 
 Sign-in tokens can do what both you and the App are allowed to do in a repository. The App asks for these repository permissions (plus the organization permission Members: Read):
 

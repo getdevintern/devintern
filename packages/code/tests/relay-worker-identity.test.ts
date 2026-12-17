@@ -38,6 +38,10 @@ function fakeRelay(options: {
   conflictKeys?: string[];
   registerStatus?: number;
   sourceConflict?: boolean;
+  /** The `/v1/status` registrations; defaults to the fixture's owned and unowned repos. */
+  statusRegistrations?: Array<Record<string, unknown>>;
+  /** Mark the `register-source` registration as owned by the requesting worker. */
+  registerSourceOwned?: boolean;
   created?: boolean;
   cursor?: number;
 }): typeof fetch {
@@ -75,7 +79,7 @@ function fakeRelay(options: {
         customerId: "user_1",
         licenseSource: "solo-automation",
         buffered: 0,
-        registrations: [
+        registrations: options.statusRegistrations ?? [
           {
             kind: "repo",
             key: "acme/web",
@@ -106,7 +110,17 @@ function fakeRelay(options: {
         customerId: "user_1",
         licenseSource: "solo-automation",
         ingestUrl: `${RELAY_URL}/ingest/jira/${"c".repeat(64)}`,
-        registrations: [{ kind: "source", key: "jira", createdAt: 1, lastEventAt: null }],
+        registrations: [
+          {
+            kind: "source",
+            key: "jira",
+            createdAt: 1,
+            lastEventAt: null,
+            ...(options.registerSourceOwned && typeof body?.workerId === "string"
+              ? { ownerWorkerId: body.workerId }
+              : {}),
+          },
+        ],
       });
     }
     return reply(404, { error: "not found" });
@@ -257,6 +271,24 @@ describe("relay worker identity", () => {
       true,
     );
     expect(outcomes[0]).toMatchObject({ kind: "connected", repos: ["acme/web"] });
+  });
+
+  test("connect refreshes worker.owned from the registrations the relay returns", async () => {
+    seedState({ sources: [] });
+    const code = await connectRelayTarget("jira", {
+      workingDir: dir,
+      jiraApiToken: true,
+      relayUrl: RELAY_URL,
+      fetchImpl: fakeRelay({
+        calls,
+        registerSourceOwned: true,
+        statusRegistrations: [],
+      }),
+      getAccessToken: async () => "supa-access",
+    });
+
+    expect(code).toBe(0);
+    expect(loadRelayState(dir)?.worker?.owned).toEqual([{ kind: "source", key: "jira" }]);
   });
 
   test("tracker registration sends the worker id and surfaces a 409 conflict", async () => {

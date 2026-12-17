@@ -158,9 +158,13 @@ export function buildTargetDocument(input: TargetDocumentInput): ConnectTargetJs
   };
 }
 
-/** A started GitHub sign-in exits 2 without having failed. */
+/** A started or unfinished GitHub sign-in exits 2 without having failed. */
 function awaitsGitHubSignIn(outcomes: ConnectOutcome[]): boolean {
-  return outcomes.some((outcome) => outcome.kind === "github_authorize_pending");
+  return outcomes.some(
+    (outcome) =>
+      outcome.kind === "github_authorize_pending" ||
+      (outcome.kind === "github_sign_in_unavailable" && outcome.actionRequired === true),
+  );
 }
 
 function describeLinearPending(

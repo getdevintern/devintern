@@ -6,6 +6,7 @@
 
 import { explicitGitHubToken } from "@devintern/task-trackers";
 
+import { hasGitHubAppCredentials } from "../code-host/github/app-setup";
 import {
   OWNERSHIP_CONFLICT_CODE,
   RelayOwnershipConflictError,
@@ -40,17 +41,12 @@ export interface GitHubSignInDeps {
   sleep?: (ms: number) => Promise<void>;
 }
 
-/**
- * Whether a `GITHUB_TOKEN` is configured for everything the workspace (or the
- * selected team) does on GitHub, resolved from the envs its runs get, team
- * layers included. A repository run, GitHub Issues team, or `[defaults]` GitHub
- * Issues poller without one still needs the sign-in.
- */
-export function githubTokenConfigured(
+/** The environments the workspace's GitHub runs (and pollers) resolve a credential from. */
+function githubCredentialEnvs(
   config: WorkspaceConfig,
   workspaceDir: string,
   team?: string,
-): boolean {
+): Record<string, string | undefined>[] {
   const selected = team ? config.teams.find((candidate) => candidate.name === team) : undefined;
   const envs = gitHubRepoRunEnvs(config, workspaceDir, process.env, selected);
   // GitHub Issues teams poll with their own env; a team without a GitHub
@@ -69,7 +65,34 @@ export function githubTokenConfigured(
     envs.push(...sources.filter((s) => s.tracker === "github").map((s) => s.env));
   }
   if (envs.length === 0) envs.push(process.env);
-  return envs.every((env) => explicitGitHubToken(env) !== undefined);
+  return envs;
+}
+
+/**
+ * Whether a `GITHUB_TOKEN` is configured for everything the workspace (or the
+ * selected team) does on GitHub, resolved from the envs its runs get, team
+ * layers included. A repository run, GitHub Issues team, or `[defaults]` GitHub
+ * Issues poller without one still needs the sign-in.
+ */
+export function githubTokenConfigured(
+  config: WorkspaceConfig,
+  workspaceDir: string,
+  team?: string,
+): boolean {
+  return githubCredentialEnvs(config, workspaceDir, team).every(
+    (env) => explicitGitHubToken(env) !== undefined,
+  );
+}
+
+/** Whether a customer-owned GitHub App credentials every GitHub run of this workspace. */
+function githubAppConfigured(
+  config: WorkspaceConfig,
+  workspaceDir: string,
+  team?: string,
+): boolean {
+  return githubCredentialEnvs(config, workspaceDir, team).every((env) =>
+    hasGitHubAppCredentials(env),
+  );
 }
 
 /**
@@ -127,8 +150,8 @@ async function runPairing(
  * Run `connect github`.
  *
  * @param pair - The App pairing of the workspace repositories
- * @returns Process exit code; 2 when a person still has to approve the sign-in,
- *          1 when the sign-in is done but another worker serves the repositories
+ * @returns Process exit code; 2 when a person still has to approve the sign-in
+ *          or the relay could not be checked; 1 on failure
  */
 export async function runGitHubConnectWithSignIn(options: {
   flags: GitHubConnectFlags;
@@ -176,6 +199,8 @@ export async function runGitHubConnectWithSignIn(options: {
     );
   }
   let approvalPending = false;
+  let credentialConfigured = false;
+  const tokenConfigured = githubTokenConfigured(config, workspaceDir, team);
   const code = await connectGitHubSignIn({
     workingDir: workspaceDir,
     team,
@@ -184,7 +209,8 @@ export async function runGitHubConnectWithSignIn(options: {
     getAccessToken: connectDeps.getAccessToken ?? (() => resolveAccessToken(connectDeps)),
     workspaceFlag: connectDeps.workspaceFlag,
     pat: flags.pat,
-    explicitToken: githubTokenConfigured(config, workspaceDir, team),
+    explicitToken: tokenConfigured,
+    customApp: githubAppConfigured(config, workspaceDir, team),
     reauthorize: flags.reauthorize,
     signInRequired: nothingToPair,
     noWait: flags.noWait,
@@ -193,9 +219,16 @@ export async function runGitHubConnectWithSignIn(options: {
     ...options.deps,
     onOutcome(outcome) {
       if (outcome.kind === "github_authorize_pending") approvalPending = true;
+      if (
+        outcome.kind === "github_credential" &&
+        (outcome.credential === "oauth" || tokenConfigured)
+      ) {
+        credentialConfigured = true;
+      }
       connectDeps.onOutcome?.(outcome);
     },
   });
-  // The repositories are still not paired, so only an open approval outranks the conflict.
-  return conflict && code === 0 && !approvalPending ? 1 : code;
+  // The repositories are still not paired: only a usable credential or an open
+  // approval outranks the ownership conflict.
+  return conflict && code === 0 && !approvalPending && !credentialConfigured ? 1 : code;
 }

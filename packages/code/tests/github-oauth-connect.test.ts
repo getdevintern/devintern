@@ -55,7 +55,15 @@ import { loadWorkspaceConfig } from "../src/lib/workspace/config";
 
 const RELAY_URL = "https://relay.test";
 const AUTHORIZE_URL = "https://github.com/login/oauth/authorize?client_id=Iv1.test";
-const ENV_KEYS = ["DEVINTERN_WORKSPACE_DIR", "GITHUB_TOKEN", "WORKER_RELAY_URL", "LINEAR_API_KEY"];
+const ENV_KEYS = [
+  "DEVINTERN_WORKSPACE_DIR",
+  "GITHUB_TOKEN",
+  "WORKER_RELAY_URL",
+  "LINEAR_API_KEY",
+  "GITHUB_APP_ID",
+  "GITHUB_APP_PRIVATE_KEY_PATH",
+  "GITHUB_APP_PRIVATE_KEY_BASE64",
+];
 
 type RelayMode = "supported" | "old";
 
@@ -65,15 +73,28 @@ interface MockRelay {
   poll: "pending" | "authorized" | "denied" | "expired";
   /** Replaces the `github-oauth-start` body. */
   start?: Record<string, unknown>;
+  /** How many capability checks fail with 503; `"always"` fails every one. */
+  capabilityFailures?: number | "always";
+  /** Number of `GET /v1/capabilities` requests received. */
+  capabilityRequests: number;
 }
 
 function mockRelay(mode: RelayMode): MockRelay {
   const relay: MockRelay = {
     actions: [],
     poll: "authorized",
+    capabilityRequests: 0,
     fetchImpl: (async (input: string | URL | Request, init?: RequestInit) => {
       const url = String(input);
       if (url.endsWith("/v1/capabilities")) {
+        relay.capabilityRequests++;
+        if (relay.capabilityFailures === "always") {
+          return new Response("unavailable", { status: 503 });
+        }
+        if (typeof relay.capabilityFailures === "number" && relay.capabilityFailures > 0) {
+          relay.capabilityFailures--;
+          return new Response("unavailable", { status: 503 });
+        }
         return Response.json(mode === "old" ? {} : { githubUserTokens: true });
       }
       const body = JSON.parse(String(init?.body ?? "{}")) as { action?: string };
@@ -321,6 +342,108 @@ repo = "api"
     expect((doc.warnings as string[])[0]).toContain("isn't available on this relay yet");
   });
 
+  describe("when the relay cannot be asked about GitHub sign-in", () => {
+    test("retries briefly and signs in when the check succeeds on retry", async () => {
+      const relay = mockRelay("supported");
+      relay.capabilityFailures = 1;
+
+      const { code, doc } = await connectJson(relay, ["--no-wait"]);
+
+      expect(code).toBe(2);
+      expect(relay.capabilityRequests).toBe(2);
+      expect(relay.actions).toContain("github-oauth-start");
+      expect(doc).toMatchObject({
+        result: "action_required",
+        authorization: { state: "pending", authorizeUrl: AUTHORIZE_URL },
+      });
+      expect((doc.warnings as string[] | undefined)?.[0]).toBeUndefined();
+    });
+
+    test("is action_required with a start next step when no credential exists", async () => {
+      const relay = mockRelay("supported");
+      relay.capabilityFailures = "always";
+
+      const { code, doc } = await connectJson(relay, ["--takeover"]);
+
+      expect(code).toBe(2);
+      expect(relay.actions).toEqual([]);
+      expect(doc).toMatchObject({
+        result: "action_required",
+        code: "github_oauth_unknown",
+      });
+      expect((doc.warnings as string[])[0]).toContain(
+        "Could not check whether this relay offers GitHub sign-in",
+      );
+      const [step] = doc.nextSteps as Array<{ id: string; command: string }>;
+      expect(step?.id).toBe("github_authorize");
+      expect(step?.command).toContain("devintern worker connect github");
+      expect(step?.command).toContain("--no-wait --json");
+    });
+
+    test("is action_required with a --status next step when a sign-in is pending", async () => {
+      const relay = mockRelay("supported");
+      expect((await connectJson(relay, ["--no-wait"])).code).toBe(2);
+      resetGitHubOAuthAvailability();
+      relay.capabilityFailures = "always";
+      relay.actions.length = 0;
+
+      const { code, doc } = await connectJson(relay, ["--takeover"]);
+
+      expect(code).toBe(2);
+      expect(relay.actions).toEqual([]);
+      expect(doc.result).toBe("action_required");
+      const [step] = doc.nextSteps as Array<{ id: string; command: string }>;
+      expect(step?.id).toBe("github_authorize");
+      expect(step?.command).toContain("--status --json");
+    });
+
+    test("keeps the connected result when GITHUB_TOKEN is configured", async () => {
+      process.env.GITHUB_TOKEN = "ghp_explicit";
+      const relay = mockRelay("supported");
+      relay.capabilityFailures = "always";
+
+      const { code, doc } = await connectJson(relay, ["--no-wait"]);
+
+      expect(code).toBe(0);
+      expect(doc).toMatchObject({ result: "connected", credential: { kind: "pat" } });
+      expect(relay.capabilityRequests).toBe(0);
+    });
+
+    test("keeps the connected result when a custom GitHub App is configured", async () => {
+      process.env.GITHUB_APP_ID = "12345";
+      process.env.GITHUB_APP_PRIVATE_KEY_PATH = "/tmp/devintern-test-app.pem";
+      const relay = mockRelay("supported");
+      relay.capabilityFailures = "always";
+
+      const { code, doc } = await connectJson(relay, ["--no-wait"]);
+
+      expect(code).toBe(0);
+      expect(doc.result).toBe("connected");
+      expect((doc.warnings as string[])[0]).toContain(
+        "Could not check whether this relay offers GitHub sign-in",
+      );
+      expect(doc.nextSteps).toBeUndefined();
+    });
+
+    test("keeps the connected result when a usable sign-in is stored", async () => {
+      const relay = mockRelay("supported");
+      expect((await connectJson(relay, [])).code).toBe(0);
+      resetGitHubOAuthAvailability();
+      relay.capabilityFailures = "always";
+      relay.actions.length = 0;
+
+      const { code, doc } = await connectJson(relay, []);
+
+      expect(code).toBe(0);
+      expect(doc).toMatchObject({
+        result: "connected",
+        credential: { kind: "oauth" },
+        login: "octocat",
+      });
+      expect(relay.actions).toEqual([]);
+    });
+  });
+
   test("an explicit GITHUB_TOKEN wins and the output says how to switch", async () => {
     process.env.GITHUB_TOKEN = "ghp_explicit";
     const relay = mockRelay("supported");
@@ -522,13 +645,14 @@ describe("worker connect github when another worker owns the repository", () => 
 
     relay.poll = "authorized";
     const finished = await run(relay, ["--status"]);
-    expect(finished.code).toBe(1);
+    expect(finished.code).toBe(0);
     expect(finished.doc).toMatchObject({
       ...conflictFields,
-      result: "failure",
+      result: "connected",
       credential: { kind: "oauth" },
       login: "octocat",
     });
+    expect((finished.doc.warnings as string[])[0]).toContain("served elsewhere");
     expect(finished.doc.authorization).toBeUndefined();
     expect(finished.steps).toEqual(["takeover"]);
     expect(stored()?.login).toBe("octocat");
@@ -563,9 +687,9 @@ describe("worker connect github when another worker owns the repository", () => 
     expect(finished.doc.code).toBeUndefined();
   });
 
-  test("without --no-wait it waits for the approval and still exits 1", async () => {
+  test("without --no-wait it waits for the approval and exits 0 once signed in", async () => {
     const relay = mockRelay("supported");
-    expect(await connect(relay, [], { runConnect: owned })).toBe(1);
+    expect(await connect(relay, [], { runConnect: owned })).toBe(0);
     expect(stored()?.login).toBe("octocat");
   });
 
@@ -575,14 +699,15 @@ describe("worker connect github when another worker owns the repository", () => 
     relay.actions.length = 0;
 
     const { code, doc, steps } = await run(relay, ["--no-wait"]);
-    expect(code).toBe(1);
+    expect(code).toBe(0);
     expect(relay.actions).toEqual([]);
     expect(doc).toMatchObject({
       ...conflictFields,
-      result: "failure",
+      result: "connected",
       credential: { kind: "oauth" },
       login: "octocat",
     });
+    expect((doc.warnings as string[])[0]).toContain("served elsewhere");
     expect(steps).toEqual(["takeover"]);
   });
 
@@ -591,13 +716,14 @@ describe("worker connect github when another worker owns the repository", () => 
     const relay = mockRelay("supported");
 
     const { code, doc, steps } = await run(relay, ["--no-wait"]);
-    expect(code).toBe(1);
+    expect(code).toBe(0);
     expect(relay.actions).toEqual([]);
     expect(doc).toMatchObject({
       ...conflictFields,
-      result: "failure",
+      result: "connected",
       credential: { kind: "pat" },
     });
+    expect((doc.warnings as string[])[0]).toContain("served elsewhere");
     expect(steps).toEqual(["takeover"]);
   });
 

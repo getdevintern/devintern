@@ -219,6 +219,7 @@ export class FakeRelay {
   private statusOverrides: Record<string, unknown> = {};
   private statusFailure: { status: number; error: string } | null = null;
   private registrationConflicts: FakeRelayOwnershipConflict[] = [];
+  private capabilityFailuresRemaining = 0;
 
   constructor(options: FakeRelayOptions) {
     this.token = options.token;
@@ -411,6 +412,11 @@ export class FakeRelay {
     this.statusFailure = { status, error };
   }
 
+  /** Answer the next `count` capability probes with 503 (`Infinity`: always). */
+  failCapabilitiesNext(count = 1): void {
+    this.capabilityFailuresRemaining = count;
+  }
+
   /** Refuse every later `register-source` with this status and error. */
   rejectSourceRegistrations(status: number, error: string): void {
     this.sourceRejection = { status, error };
@@ -560,6 +566,12 @@ export class FakeRelay {
     const url = new URL(request.url);
     this.received.push(`${request.method} ${url.pathname}`);
     if (request.method === "GET" && url.pathname === "/v1/capabilities" && this.capabilities) {
+      if (this.capabilityFailuresRemaining > 0) {
+        if (this.capabilityFailuresRemaining !== Number.POSITIVE_INFINITY) {
+          this.capabilityFailuresRemaining -= 1;
+        }
+        return Response.json({ error: "scripted capability outage" }, { status: 503 });
+      }
       return Response.json(this.capabilities);
     }
     if (this.sources && url.pathname.startsWith("/ingest/")) return this.handleIngest(request);

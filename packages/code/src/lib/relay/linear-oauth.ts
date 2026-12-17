@@ -31,6 +31,7 @@ import { createRelayLinearRefresh, exchangeLinearOAuthToken } from "./linear-oau
 import {
   connectRequest,
   ensureRelayToken,
+  refreshWorkerOwned,
   relayConfigDir,
   relayResponseError,
   resolveRelayUrl,
@@ -448,7 +449,7 @@ function recordLinearRegistration(
     (entry) => !(entry.source === "linear" && (entry.team ?? "") === (options.team ?? "")),
   );
   sources.push({ source: "linear", ...(options.team ? { team: options.team } : {}) });
-  const next = { ...state, registrations, sources };
+  const next = refreshWorkerOwned({ ...state, registrations, sources }, registrations);
   saveRelayState(next, options.workingDir);
   return next;
 }
