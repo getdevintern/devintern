@@ -120,7 +120,7 @@ export interface PlanSupervisionState {
 }
 
 /** Add a column a database created by an older version lacks. */
-function addColumn(db: Database, table: string, definition: string): void {
+export function addColumn(db: Database, table: string, definition: string): void {
   const name = definition.split(" ", 1)[0];
   const columns = db.query(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
   if (columns.some((column) => column.name === name)) return;

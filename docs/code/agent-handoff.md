@@ -63,6 +63,8 @@ When a coding agent running in a [T3 Code](https://t3.codes) thread delegates a 
 
 Opt out for one task with `devintern worker add --no-notify-thread`, or with `notify_thread: false` on the `delegate_task` MCP tool. A `--resume` that settles again reports again. No `workspace.toml` setting is needed.
 
+An [orchestrator plan](orchestrator.md) proposed from a T3 Code thread reports to that thread as a whole instead of per task: once when it ends completed or blocked (with each task's PR), and whenever it needs you to answer a question or unblock it, but not when you cancel it. The proposer's thread is kept when someone else enqueues the plan; opt out with `notify_thread: false` on `propose_plan` or `--no-notify-thread` on `devintern worker plans propose`.
+
 To let a T3 Code agent call `delegate_task` directly, add the MCP server in **Settings → Tools** (or `mcpServers` in `~/.t3/userdata/settings.json`):
 
 ```json

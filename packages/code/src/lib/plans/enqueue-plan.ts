@@ -15,6 +15,8 @@ import { resolveDependencyMode } from "../dependencies/gate";
 import { InjectedTaskStore } from "../state/injected-tasks";
 import { PlanStore } from "../state/plans";
 import type { Plan, PlanTask } from "../state/plans";
+import { recordEnqueuerThread } from "../state/plan-thread-reports";
+import type { TaskThreadTarget } from "../notifications/task-thread-target";
 import { enqueueInjectedTask, InjectedTaskDependencyError } from "../workspace/injected-enqueue";
 import { workspaceDbPath } from "../workspace/paths";
 import { composeTaskBody } from "./plan-brief";
@@ -53,6 +55,8 @@ export interface EnqueuePlanOptions {
   actor: string;
   /** Agent run that is enqueueing, for run lineage. */
   parentRunId?: number;
+  /** The caller's host thread, recorded only when the plan has none from its proposer. */
+  threadTarget?: TaskThreadTarget;
   /** Policy override (tests); read from the workspace config otherwise. */
   policy?: PlanPolicy;
 }
@@ -207,6 +211,7 @@ export function enqueuePlan(options: EnqueuePlanOptions): EnqueuePlanOutcome {
       const enqueued = enqueueTasks({ injected, options, policy, createdFiles }, plan, tasks);
       for (const task of enqueued) plans.setTaskKey(plan.id, task.localId, task.taskKey);
       plans.transition(plan.id, ["draft"], "active");
+      if (options.threadTarget) recordEnqueuerThread(db, plan.id, options.threadTarget);
       plans.appendEvent(plan.id, "enqueued", options.actor, {
         tasks: enqueued.map((task) => ({ localId: task.localId, taskKey: task.taskKey })),
       });

@@ -114,6 +114,18 @@ export function initTaskThreadReportSchema(db: Database): void {
   );
 }
 
+/**
+ * SQL condition that leaves out tasks of an orchestrator plan (the supervisor's
+ * additions included): their thread hears about the plan, not about each task.
+ */
+function notAPlanTask(db: Database, taskKeyColumn: string): string {
+  const hasPlans = db
+    .query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'plan_tasks'")
+    .get();
+  if (!hasPlans) return "";
+  return `AND NOT EXISTS (SELECT 1 FROM plan_tasks pt WHERE pt.task_key = ${taskKeyColumn})`;
+}
+
 function defined<T>(value: T | null | undefined): T | undefined {
   return value ?? undefined;
 }
@@ -144,16 +156,6 @@ function rowToReport(raw: ReportRow): TaskThreadReport {
   };
 }
 
-/** The captured target stored on a report row. */
-export function targetOfReport(report: TaskThreadReport): TaskThreadTarget {
-  return {
-    host: report.host,
-    threadId: report.threadId,
-    ...(report.cliPath ? { cliPath: report.cliPath } : {}),
-    ...(report.home ? { home: report.home } : {}),
-  };
-}
-
 /** SQL access for the thread-report outbox on a caller-owned connection. */
 export class TaskThreadReportStore {
   constructor(private readonly db: Database) {}
@@ -166,6 +168,7 @@ export class TaskThreadReportStore {
          LEFT JOIN injected_task_thread_reports r ON r.task_id = t.id
          WHERE t.status IN ('done', 'failed')
            AND t.thread_id IS NOT NULL AND t.thread_id != ''
+           ${notAPlanTask(this.db, "t.task_key")}
            AND (
              r.task_id IS NULL
              OR r.settlement_started_at != COALESCE(t.started_at, 0)
@@ -206,7 +209,8 @@ export class TaskThreadReportStore {
                AND thread_host = ?
                AND thread_id = ?
                AND COALESCE(thread_cli_path, '') = ?
-               AND COALESCE(thread_home, '') = ?`,
+               AND COALESCE(thread_home, '') = ?
+               ${notAPlanTask(this.db, "injected_tasks.task_key")}`,
           )
           .get(
             input.taskId,
