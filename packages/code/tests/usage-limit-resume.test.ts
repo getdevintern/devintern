@@ -20,7 +20,8 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { UsageLimitError } from "@devintern/agent-harness";
+import { HarnessUnavailableError, UsageLimitError } from "@devintern/agent-harness";
+import { AGENT_START_MAX_ATTEMPTS_ENV } from "../src/lib/agent/agent-start-failure";
 import { runContext } from "../src/lib/cli/context";
 import type { ProgramOptions } from "../src/lib/cli/program";
 import { RUN_ORIGIN_ENV } from "../src/lib/observability/analytics";
@@ -42,7 +43,11 @@ import { handleTaskFailure } from "../src/lib/task/task-failure";
 import { preserveDeferredWork } from "../src/lib/task/preserve-deferred-work";
 import { Utils } from "../src/lib/utils";
 import { markWorktreeKept, worktreeKeepReason } from "../src/lib/utils/worktree-keep";
-import { USAGE_LIMIT_EXIT_CODE, WORKER_CHILD_ENV } from "../src/lib/worker/usage-limit-protocol";
+import {
+  HARNESS_UNAVAILABLE_EXIT_CODE,
+  USAGE_LIMIT_EXIT_CODE,
+  WORKER_CHILD_ENV,
+} from "../src/lib/worker/usage-limit-protocol";
 import { WORKSPACE_REPO_ENV } from "../src/lib/workspace/env";
 import { RepoManager } from "../src/lib/workspace/repo-manager";
 import type { RepoConfig } from "../src/lib/workspace/config";
@@ -64,6 +69,7 @@ const ENV_KEYS = [
   WORKER_CHILD_ENV,
   "WEBHOOK_QUEUE_DB",
   RUN_ORIGIN_ENV,
+  AGENT_START_MAX_ATTEMPTS_ENV,
   WORKSPACE_REPO_ENV,
   "DEVINTERN_WORKSPACE_DIR",
   "GIT_AUTHOR_NAME",
@@ -400,6 +406,48 @@ describe("worktree reuse on retry", () => {
     expect(await prepare()).toBe(true);
     expect(await worktreeKeepReason(repo)).toContain("secret-like");
   });
+});
+
+describe("a retry whose agent CLI cannot start", () => {
+  async function runUntilStartFailure(exitCode: number): Promise<number> {
+    beginRun(META);
+    const id = getActiveRunContext()!.id;
+    recordRunBranch(BRANCH);
+    const thrown = await handleTaskFailure(new HarnessUnavailableError("codex is not logged in"), {
+      taskKey: "PROJ-1",
+      taskIndex: 0,
+      totalTasks: 1,
+    }).catch((error: unknown) => error);
+    expect((thrown as ExitCalled).code).toBe(exitCode);
+    return id;
+  }
+
+  for (const [status, maxAttempts, exitCode] of [
+    ["deferred", "5", HARNESS_UNAVAILABLE_EXIT_CODE],
+    ["failed", "1", 1],
+  ] as const) {
+    test(`commits the work it took over (${status})`, async () => {
+      process.env[AGENT_START_MAX_ATTEMPTS_ENV] = maxAttempts;
+      writeFileSync(join(repo, "feature.ts"), "taken over\n");
+      const id = await runUntilStartFailure(exitCode);
+
+      expect(git("show", "HEAD:feature.ts")).toBe("taken over");
+      expect(getRun(id)).toMatchObject({ status, workStatus: "saved" });
+      expect(getRun(id).outcomeReason).toStartWith("agent_start: ");
+      expect(await resolvePickup()).toMatchObject({ kind: "resume", session: { branch: BRANCH } });
+    });
+
+    test(`marks the worktree again when the work cannot be committed (${status})`, async () => {
+      process.env[AGENT_START_MAX_ATTEMPTS_ENV] = maxAttempts;
+      runContext.options = { git: true, autoCommit: false } as ProgramOptions;
+      writeFileSync(join(repo, "feature.ts"), "taken over\n");
+      const id = await runUntilStartFailure(exitCode);
+
+      expect(getRun(id)).toMatchObject({ status, workStatus: "kept" });
+      expect(await worktreeKeepReason(repo)).toContain("auto-commit is disabled");
+      expect(readFileSync(join(repo, "feature.ts"), "utf8")).toBe("taken over\n");
+    });
+  }
 });
 
 describe("how far a deferred attempt got", () => {

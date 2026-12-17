@@ -17,7 +17,7 @@ import { isWorkerTaskProcess, runContext } from "../cli/context";
 import { isShuttingDown } from "../cli/shutdown-state";
 import type { Git } from "../dependencies/stack-git";
 import { formatFailureCause } from "../state/run-outcome";
-import type { RunWork } from "../state/run-outcome";
+import type { RunFailure, RunWork } from "../state/run-outcome";
 import { currentRunBranch, getActiveRunContext } from "../state/run-recorder";
 import { finishTaskRun } from "../state/task-run";
 import { Utils } from "../utils";
@@ -98,7 +98,7 @@ export async function preserveDeferredWork(input: PreserveDeferredInput): Promis
  * kept them there. A checkout that cannot be inspected is treated as holding
  * some.
  */
-export function withheldSecretsNote(): string | undefined {
+function withheldSecretsNote(): string | undefined {
   if (!currentRunBranch() || !runContext.options?.git) return undefined;
   const cwd = process.cwd();
   const work = uncommittedWorkPaths(cwd);
@@ -120,11 +120,16 @@ function workStatus(preserved: DeferredWork): RunWork {
 }
 
 /**
- * Settle the active run `deferred` after a usage limit, saving its work first.
+ * Settle the active run after its agent became unavailable (a usage limit, or
+ * a CLI that could not start), saving its work first. A run that never started
+ * its own agent can still hold work: it takes over what the previous attempt
+ * left uncommitted, along with the job of protecting it.
  *
- * @param reason - The usage-limit message
+ * @param reason - Outcome reason
+ * @param failure - Settles the run `failed` with this classification instead
+ *   of `deferred`
  */
-export async function finishDeferredRun(reason: string): Promise<void> {
+export async function finishDeferredRun(reason: string, failure?: RunFailure): Promise<void> {
   const run = getActiveRunContext();
   const branch = currentRunBranch();
   let note: string | undefined;
@@ -155,8 +160,9 @@ export async function finishDeferredRun(reason: string): Promise<void> {
   // After preservation, so what is left uncommitted is what a retry would see.
   const withheld = withheldSecretsNote();
   if (withheld) note = note ? `${note}; ${withheld}` : withheld;
-  await finishTaskRun("deferred", reason, {
+  await finishTaskRun(failure ? "failed" : "deferred", reason, {
     ...(note ? { note } : {}),
     ...(work ? { work } : {}),
+    ...(failure ? { failure } : {}),
   });
 }
