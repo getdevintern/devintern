@@ -16,7 +16,9 @@ import { join } from "path";
 
 import {
   getLinearAccessToken,
+  githubTokenGrantHint,
   LinearTokenError,
+  saveGitHubOAuthCredential,
   saveLinearOAuthCredential,
 } from "@devintern/task-trackers";
 import type { LinearOAuthCredential } from "@devintern/task-trackers";
@@ -1260,6 +1262,127 @@ describe("default repository access check", () => {
       ok: false,
       reason: "GitHub API 404 for acme/backend (missing or not visible to GITHUB_TOKEN)",
     });
+  });
+});
+
+describe("repository access fixes by credential", () => {
+  const PAT_URL = "https://github.com/settings/personal-access-tokens";
+  const signIn = "the GitHub sign-in (DevIntern AI, octocat)";
+
+  /** Doctor over the real repository probe, with its network calls stubbed. */
+  async function diagnose(options: {
+    ownerType?: "Organization" | "User";
+    apiStatus?: number;
+    pushDenied?: boolean;
+    gitRefused?: boolean;
+    env?: string;
+  }) {
+    await saveGitHubOAuthCredential(
+      {
+        version: 1,
+        accessToken: "ghu_signin",
+        clientId: "Iv1.test",
+        login: "octocat",
+        userId: 1,
+      },
+      { workspaceDir },
+    );
+    const workspacePath = writeWorkspace(TEAMS_CONFIG, `${JIRA_ENV}\n${options.env ?? ""}`);
+    const tokens: string[] = [];
+    const checks = await collectWorkerDoctorChecks(
+      { workspacePath },
+      passingDeps({
+        checkRepoAccess: createDefaultRepoAccessCheck(1_000, {
+          fetch: async (_url, init) => {
+            tokens.push(new Headers(init.headers).get("Authorization") ?? "");
+            return Response.json(
+              { owner: { type: options.ownerType ?? "Organization" } },
+              { status: options.apiStatus ?? 200 },
+            );
+          },
+          lsRemote: async () =>
+            options.gitRefused ? { ok: false, reason: "git ls-remote exited 128" } : { ok: true },
+          hasHelper: () => false,
+          pushDryRun: async () =>
+            options.pushDenied ? { status: "denied", reason: "remote: denied" } : { status: "ok" },
+          prProbe: async () => ({
+            status: "denied",
+            reason: "Resource not accessible by integration",
+          }),
+        }),
+      }),
+    );
+    const check = byId(checks, "repo")[0];
+    const report = buildWorkerDoctorReport(checks, {
+      workspaceDir,
+      offline: false,
+      env: {},
+      home: workspaceDir,
+    });
+    const step = report.nextSteps.find((next) => next.id === "fix-repo-access");
+    return { check, step, tokens };
+  }
+
+  test("sign-in token, PR denied on an organization repo: the organization's installations", async () => {
+    const { check, step, tokens } = await diagnose({ ownerType: "Organization" });
+    expect(tokens).toEqual(["Bearer ghu_signin"]);
+    const url = "https://github.com/organizations/acme/settings/installations";
+    expect(check?.status).toBe("fail");
+    expect(check?.detail).toContain(
+      `${signIn} can push to acme/backend but cannot open pull requests (GitHub: Resource not accessible by integration)`,
+    );
+    expect(check?.hint).toContain("An owner of acme must approve");
+    expect(step).toMatchObject({ command: url, url });
+    expect(`${check?.detail} ${step?.message}`).not.toContain("GITHUB_TOKEN");
+    expect(step?.message).not.toContain("personal access token");
+  });
+
+  test("sign-in token, PR denied on a user repo: the user's installations", async () => {
+    const { check, step } = await diagnose({ ownerType: "User" });
+    const url = "https://github.com/settings/installations";
+    expect(check?.hint).toContain(url);
+    expect(step).toMatchObject({ command: url, url });
+  });
+
+  test.each([
+    ["push denied", { pushDenied: true }, "cannot push branches or open pull requests"],
+    ["git refused", { gitRefused: true }, "git cannot clone it"],
+  ])("sign-in token, %s: the organization's installations", async (_name, options, reason) => {
+    const { check, step } = await diagnose(options);
+    expect(check?.detail).toContain(signIn);
+    expect(check?.detail).toContain(reason);
+    expect(check?.detail).not.toContain("GITHUB_TOKEN");
+    expect(step?.url).toBe("https://github.com/organizations/acme/settings/installations");
+  });
+
+  test("sign-in token, API 404: the App install page", async () => {
+    const { check, step } = await diagnose({ apiStatus: 404 });
+    const url = "https://github.com/apps/devintern-ai/installations/new";
+    expect(check?.detail).toContain(`(missing or not visible to ${signIn})`);
+    expect(check?.hint).toContain("not installed on acme/backend");
+    expect(step).toMatchObject({ command: url, url });
+  });
+
+  test("sign-in token, another API failure: no token settings link", async () => {
+    const { check, step } = await diagnose({ apiStatus: 401 });
+    expect(check?.hint).toContain("devintern worker connect github --reauthorize");
+    expect(step?.url).toBeUndefined();
+    expect(step?.message).not.toContain("personal access token");
+  });
+
+  test("explicit GITHUB_TOKEN, PR denied: unchanged message and the token settings link", async () => {
+    const { check, step, tokens } = await diagnose({ env: "GITHUB_TOKEN=ghp_configured\n" });
+    expect(tokens).toEqual(["Bearer ghp_configured"]);
+    expect(check?.detail).toBe(
+      '[[repos]] "backend" (git@github.com:acme/backend.git): ' +
+        "GITHUB_TOKEN can push to acme/backend but cannot open pull requests (GitHub: Resource not accessible by integration). " +
+        `Grant Pull requests: Read and write. ${githubTokenGrantHint("acme/backend")}`,
+    );
+    expect(check?.hint).toBe(
+      'Check the remote URL for "backend" and that GITHUB_TOKEN (or your git credentials) can read it',
+    );
+    expect(check?.signInFix).toBeUndefined();
+    expect(step).toMatchObject({ command: PAT_URL, url: PAT_URL });
   });
 });
 

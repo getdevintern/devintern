@@ -37,7 +37,9 @@ import { automationPromptFileChecks } from "../automation/prompt";
 import type { RepoConfig, WorkspaceConfig } from "../workspace/config";
 import { buildRepoCredentialEnv, gitHubSlugFromRemote, parseEnvFile } from "../workspace/env";
 import { resolveWorkspaceDir, workspaceConfigPath, workspaceEnvPath } from "../workspace/paths";
-import { getTrackerDisplayName, githubTokenGrantHint } from "@devintern/task-trackers";
+import { getTrackerDisplayName } from "@devintern/task-trackers";
+import { repoFailureWording } from "./repo-access-failure";
+import type { RepoAccessFailure } from "./repo-access-failure";
 import {
   WORKER_PILOT_OFFER,
   signInCommand,
@@ -77,7 +79,7 @@ import { ciPermissionChecks } from "./ci-permission-readiness";
 import type { CiPermissionDoctorDeps } from "./ci-permission-readiness";
 import { probePullRequestAccess } from "./repo-pr-probe";
 import type { PrProbeOutcome } from "./repo-pr-probe";
-import { gitPushDryRun, readRepoPermissions } from "./repo-push-probe";
+import { gitPushDryRun, readRepoInfo } from "./repo-push-probe";
 import { githubCredentialChecks, repoAccessAwaitingSignIn } from "./github-credential-check";
 import { repoFailureHint } from "./github-token-readiness";
 import type { PushProbeOutcome } from "./repo-push-probe";
@@ -93,7 +95,7 @@ export { workerDoctorClosingLine } from "./worker-liveness-readiness";
 export { defaultCheckHarness } from "./harness-readiness";
 
 /** Outcome of one repository access probe. */
-export type RepoAccessResult = { ok: true; detail?: string } | { ok: false; reason: string };
+export type RepoAccessResult = { ok: true; detail?: string } | RepoAccessFailure;
 
 export interface WorkerDoctorOptions {
   /** Explicit `workspace.toml` path (`--workspace`). */
@@ -336,44 +338,25 @@ export function createDefaultRepoAccessCheck(
           reason: errorMessage(error),
         })),
       ]);
-      if (!response.ok) {
-        return {
-          ok: false,
-          reason: `GitHub API ${response.status} for ${slug}${
-            response.status === 404 ? " (missing or not visible to GITHUB_TOKEN)" : ""
-          }`,
-        };
-      }
+      const wording = repoFailureWording(slug, env);
+      if (!response.ok) return wording.apiRejected(response.status);
       // `permissions` is the token owner's role; the dry run is what the token itself may do.
-      const permissions = await readRepoPermissions(response);
-      const pushDenied = permissions?.push === false || push.status === "denied";
+      const { push: pushPermission, ownerType } = await readRepoInfo(response);
+      const pushDenied = pushPermission === false || push.status === "denied";
       // A refused clone names its own cause (helper precedence, Contents access);
       // a clone that only timed out says less than a definite push denial.
       if (!git.ok && !(pushDenied && /timed out/.test(git.reason))) {
-        return {
-          ok: false,
-          reason: gitRefusedReason(
-            slug,
-            git.reason,
-            hasHelper("https://github.com", gitProbeEnv(env)),
-          ),
-        };
+        return wording.gitRefused(
+          git.reason,
+          hasHelper("https://github.com", gitProbeEnv(env)),
+          ownerType,
+        );
       }
       if (pushDenied) {
         const cause = push.status === "denied" ? ` (dry-run push: ${push.reason})` : "";
-        return {
-          ok: false,
-          reason: `GITHUB_TOKEN can read ${slug} but cannot push branches or open pull requests${cause}`,
-        };
+        return wording.pushDenied(cause, ownerType);
       }
-      if (pr.status === "denied") {
-        return {
-          ok: false,
-          reason:
-            `GITHUB_TOKEN can push to ${slug} but cannot open pull requests (GitHub: ${pr.reason}). ` +
-            `Grant Pull requests: Read and write. ${githubTokenGrantHint(slug)}`,
-        };
-      }
+      if (pr.status === "denied") return wording.prDenied(pr.reason, ownerType);
       const prAllowed = pr.status === "allowed";
       if (push.status === "ok") {
         return {
@@ -390,14 +373,6 @@ export function createDefaultRepoAccessCheck(
     }
     return lsRemote(repo.remote, env, timeoutMs);
   };
-}
-
-/** Why git was refused a repo the API can see: the user's helper answered first, or the token lacks Contents access. */
-function gitRefusedReason(slug: string, gitReason: string, userHelper: boolean): string {
-  const fix = userHelper
-    ? "A git credential helper configured for github.com takes precedence over GITHUB_TOKEN: sign it in again (for example `gh auth login`), or remove it so DevIntern uses GITHUB_TOKEN"
-    : `Git used GITHUB_TOKEN and was refused. ${githubTokenGrantHint(slug)}`;
-  return `GITHUB_TOKEN can read ${slug} through the API, but git cannot clone it (${gitReason}). ${fix}`;
 }
 
 /** Default entitlement probe: the same automation check the daemon gates on. */
@@ -640,6 +615,17 @@ async function repositoryAccessChecks(ctx: {
           ...row,
           status: "ok",
           detail: `${name}${result.detail ? `: ${result.detail}` : ""}`,
+        });
+        continue;
+      }
+      if (result.signInFix) {
+        const { hint, url } = result.signInFix;
+        checks.push({
+          ...row,
+          status: "fail",
+          detail: `${name}: ${result.reason}`,
+          hint,
+          signInFix: url ? { url } : {},
         });
         continue;
       }
