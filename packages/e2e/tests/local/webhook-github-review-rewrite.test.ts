@@ -8,7 +8,8 @@
  * while the agent runs must survive.
  */
 
-import { afterEach, expect, test } from "bun:test";
+import { expect, test } from "bun:test";
+import { afterEachCleanup } from "../../helpers/cleanup-hooks";
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -34,7 +35,7 @@ const BARE_FORCE = /--force(\s|$)|\s-f(\s|$)|\s\+\S/;
 let scenario: GitHubWebhookScenario | undefined;
 const gateDirs: string[] = [];
 
-afterEach(async () => {
+afterEachCleanup(async () => {
   const open = scenario;
   scenario = undefined;
   try {

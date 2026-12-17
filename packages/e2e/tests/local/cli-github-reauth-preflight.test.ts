@@ -6,7 +6,8 @@
  * remote, or commits that have no other author), and only then.
  */
 
-import { afterEach, expect, test } from "bun:test";
+import { expect, test } from "bun:test";
+import { afterEachCleanup } from "../../helpers/cleanup-hooks";
 import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { cliPath } from "../../helpers/fixture-workspace";
@@ -21,7 +22,7 @@ const HINT =
 
 let scenario: GitHubStandaloneScenario | undefined;
 
-afterEach(() => {
+afterEachCleanup(() => {
   scenario?.dispose();
   scenario = undefined;
 });

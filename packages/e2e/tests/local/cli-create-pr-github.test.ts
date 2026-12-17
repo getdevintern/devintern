@@ -9,7 +9,8 @@
  * checkout starts on another branch; with the flag it follows the flag.
  */
 
-import { afterEach, expect, test } from "bun:test";
+import { expect, test } from "bun:test";
+import { afterEachCleanup } from "../../helpers/cleanup-hooks";
 import { Database } from "bun:sqlite";
 import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -31,7 +32,7 @@ const FEATURE_BRANCH = `feature/${TASK_KEY}`;
 
 let scenario: GitHubStandaloneScenario | undefined;
 
-afterEach(() => {
+afterEachCleanup(() => {
   scenario?.dispose();
   scenario = undefined;
 });

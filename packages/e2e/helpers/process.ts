@@ -1,3 +1,8 @@
+import { STUB_AGENT_TIMEOUT_MINUTES } from "./environment";
+
+/** Outlasts the agent limit, so a stuck agent is reported by the CLI and not as a killed command. */
+const COMMAND_TIMEOUT_MS = (STUB_AGENT_TIMEOUT_MINUTES + 1) * 60_000;
+
 export interface CommandResult {
   exitCode: number;
   stdout: string;
@@ -8,7 +13,7 @@ export async function command(
   args: string[],
   cwd: string,
   env: Record<string, string>,
-  timeout = 120_000,
+  timeout = COMMAND_TIMEOUT_MS,
 ): Promise<CommandResult> {
   const child = Bun.spawn(args, { cwd, env, stdout: "pipe", stderr: "pipe" });
   let timedOut = false;

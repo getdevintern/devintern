@@ -13,7 +13,8 @@
  * waiting and skipped; 1 for failed; 2 for deferred.
  */
 
-import { afterEach, expect, test } from "bun:test";
+import { expect, test } from "bun:test";
+import { afterEachCleanup } from "../../helpers/cleanup-hooks";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -33,7 +34,7 @@ const GREEN = [{ name: "ci", status: "completed", conclusion: "success" }] as co
 const cliTest = test.skipIf(!existsSync(cliPath));
 
 const cleanups: Array<{ label: string; run: () => void }> = [];
-afterEach(() => {
+afterEachCleanup(() => {
   const residue: string[] = [];
   for (const cleanup of cleanups.splice(0).reverse()) {
     try {

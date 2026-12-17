@@ -8,7 +8,8 @@
  * `--expected-head`.
  */
 
-import { afterEach, expect, test } from "bun:test";
+import { expect, test } from "bun:test";
+import { afterEachCleanup } from "../../helpers/cleanup-hooks";
 import { randomBytes } from "node:crypto";
 import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -32,7 +33,7 @@ const PR_HEAD_MOVED_EXIT_CODE = 5;
 
 let scenario: GitHubStandaloneScenario | undefined;
 
-afterEach(() => {
+afterEachCleanup(() => {
   scenario?.dispose();
   scenario = undefined;
 });

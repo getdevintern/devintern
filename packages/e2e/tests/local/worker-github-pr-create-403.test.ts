@@ -6,7 +6,8 @@
  * fake `providers/fake-github-worker-pulls.ts`.
  */
 
-import { afterEach, expect, test } from "bun:test";
+import { expect, test } from "bun:test";
+import { afterEachCleanup } from "../../helpers/cleanup-hooks";
 import { existsSync } from "node:fs";
 import { cliPath } from "../../helpers/fixture-workspace";
 import { GitHubOfflineWorker } from "../../helpers/github-offline-worker";
@@ -14,7 +15,7 @@ import { GitHubOfflineWorker } from "../../helpers/github-offline-worker";
 const cliTest = test.skipIf(!existsSync(cliPath));
 
 let fixture: GitHubOfflineWorker | undefined;
-afterEach(async () => {
+afterEachCleanup(async () => {
   await fixture?.dispose();
   fixture = undefined;
 });
