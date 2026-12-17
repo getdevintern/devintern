@@ -199,10 +199,37 @@ export class TaskThreadReporter {
 
   private async runTick(): Promise<TaskThreadTickSummary> {
     const summary = emptySummary();
+    this.recoverInterruptedSending(summary);
     this.discover(summary);
     await this.deliverDue(summary);
     this.maybePrune();
     return summary;
+  }
+
+  /**
+   * Close reports left in-flight by a crashed worker without resending: the
+   * external CLI call may already have delivered the message, so at-most-once
+   * delivery wins over a duplicate.
+   */
+  private recoverInterruptedSending(summary: TaskThreadTickSummary): void {
+    let interrupted: TaskThreadReport[];
+    try {
+      interrupted = this.store.recoverInterruptedSending(
+        this.now(),
+        "delivery was interrupted before it was confirmed; not resent to avoid a duplicate",
+      );
+    } catch (error) {
+      this.log.warn(
+        `⚠️  [thread-report] could not recover in-flight reports: ${errorMessage(error)}`,
+      );
+      return;
+    }
+    for (const report of interrupted) {
+      summary.gaveUp++;
+      this.log.warn(
+        `⚠️  [thread-report] gave up reporting ${report.taskKey} to T3 Code thread ${report.threadId}: ${report.lastError ?? "delivery was interrupted"}`,
+      );
+    }
   }
 
   private discover(summary: TaskThreadTickSummary): void {
@@ -287,45 +314,58 @@ export class TaskThreadReporter {
       timeoutMs: this.cliTimeoutMs,
       env: this.options.env ?? process.env,
     };
+    let shown: T3ThreadShowResult;
     try {
-      const shown = await adapter.show(target, callOptions);
-      if (shown.kind === "permanent") {
-        this.giveUp(attempt, shown.message, summary);
-        return;
-      }
-      if (shown.kind === "error") {
-        this.retry(attempt, shown.message, summary);
-        return;
-      }
-      if (shown.archived) {
-        this.giveUp(attempt, "thread is archived", summary);
-        return;
-      }
-      if (shown.pendingRequestCount > 0) {
-        this.retry(
-          attempt,
-          `thread is waiting for an answer (${shown.pendingRequestCount} pending)`,
-          summary,
-        );
-        return;
-      }
-      const sent = await adapter.send(target, attempt.message, callOptions);
-      if (sent.kind === "ok") {
-        this.store.markSent(attempt.taskId, this.now());
-        summary.sent++;
-        this.log.info(
-          `✅ [thread-report] reported ${attempt.taskKey} to T3 Code thread ${attempt.threadId}`,
-        );
-        return;
-      }
-      if (sent.kind === "permanent") {
-        this.giveUp(attempt, sent.message, summary);
-        return;
-      }
-      this.retry(attempt, sent.message, summary);
+      shown = await adapter.show(target, callOptions);
     } catch (error) {
       this.retry(attempt, errorMessage(error), summary);
+      return;
     }
+    if (shown.kind === "permanent") {
+      this.giveUp(attempt, shown.message, summary);
+      return;
+    }
+    if (shown.kind === "error") {
+      this.retry(attempt, shown.message, summary);
+      return;
+    }
+    if (shown.archived) {
+      this.giveUp(attempt, "thread is archived", summary);
+      return;
+    }
+    if (shown.pendingRequestCount > 0) {
+      this.retry(
+        attempt,
+        `thread is waiting for an answer (${shown.pendingRequestCount} pending)`,
+        summary,
+      );
+      return;
+    }
+    // Persist the in-flight state before the external send: if this process
+    // dies before markSent commits, restart recovery consumes the row instead
+    // of sending the same settlement again.
+    const sending = this.store.markSending(attempt.taskId, this.now());
+    if (!sending) return;
+    let sent: T3ThreadSendResult;
+    try {
+      sent = await adapter.send(target, sending.message, callOptions);
+    } catch (error) {
+      this.retry(attempt, errorMessage(error), summary);
+      return;
+    }
+    if (sent.kind === "ok") {
+      this.store.markSent(attempt.taskId, this.now());
+      summary.sent++;
+      this.log.info(
+        `✅ [thread-report] reported ${attempt.taskKey} to T3 Code thread ${attempt.threadId}`,
+      );
+      return;
+    }
+    if (sent.kind === "permanent") {
+      this.giveUp(attempt, sent.message, summary);
+      return;
+    }
+    this.retry(attempt, sent.message, summary);
   }
 
   private retry(report: TaskThreadReport, error: string, summary: TaskThreadTickSummary): void {

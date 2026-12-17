@@ -15,8 +15,8 @@ import { rowToInjectedTask } from "./injected-task-row";
 import type { InjectedTask, InjectedTaskRow } from "./injected-task-row";
 import type { TaskThreadHost, TaskThreadTarget } from "../notifications/task-thread-target";
 
-/** Delivery state of one settlement's report. */
-export type TaskThreadReportStatus = "pending" | "sent" | "gave_up";
+/** Delivery state of one settlement's report (`sending` is an in-flight CLI send). */
+export type TaskThreadReportStatus = "pending" | "sending" | "sent" | "gave_up";
 
 /** One durable report row. */
 export interface TaskThreadReport {
@@ -101,7 +101,7 @@ function defined<T>(value: T | null | undefined): T | undefined {
 }
 
 function statusOf(value: string): TaskThreadReportStatus {
-  return value === "sent" || value === "gave_up" ? value : "pending";
+  return value === "sending" || value === "sent" || value === "gave_up" ? value : "pending";
 }
 
 function rowToReport(raw: ReportRow): TaskThreadReport {
@@ -242,11 +242,46 @@ export class TaskThreadReportStore {
     return raw ? rowToReport(raw) : null;
   }
 
+  /**
+   * Record a durable in-flight state before invoking the host CLI send.
+   *
+   * A process that dies after the CLI accepted the message but before
+   * {@link markSent} commits leaves the row here; restart recovery consumes it
+   * without resending, so one settlement is sent at most once.
+   */
+  markSending(taskId: number, now: number): TaskThreadReport | null {
+    const raw = this.db
+      .query(
+        `UPDATE injected_task_thread_reports
+         SET status = 'sending', updated_at = ?
+         WHERE task_id = ? AND status = 'pending'
+         RETURNING *`,
+      )
+      .get(now, taskId) as ReportRow | null;
+    return raw ? rowToReport(raw) : null;
+  }
+
+  /**
+   * Consume every in-flight report left behind by a crashed delivery process.
+   * Its send may already have succeeded, so it is closed without retrying.
+   */
+  recoverInterruptedSending(now: number, error: string): TaskThreadReport[] {
+    const rows = this.db
+      .query(
+        `UPDATE injected_task_thread_reports
+         SET status = 'gave_up', next_attempt_at = NULL, last_error = ?, updated_at = ?
+         WHERE status = 'sending'
+         RETURNING *`,
+      )
+      .all(error, now) as ReportRow[];
+    return rows.map(rowToReport);
+  }
+
   markSent(taskId: number, now: number): void {
     this.db.run(
       `UPDATE injected_task_thread_reports
        SET status = 'sent', sent_at = ?, next_attempt_at = NULL, last_error = NULL, updated_at = ?
-       WHERE task_id = ? AND status = 'pending'`,
+       WHERE task_id = ? AND status IN ('pending', 'sending')`,
       [now, now, taskId],
     );
   }
@@ -254,8 +289,8 @@ export class TaskThreadReportStore {
   markRetry(taskId: number, now: number, nextAttemptAt: number, error: string): void {
     this.db.run(
       `UPDATE injected_task_thread_reports
-       SET next_attempt_at = ?, last_error = ?, updated_at = ?
-       WHERE task_id = ? AND status = 'pending'`,
+       SET status = 'pending', next_attempt_at = ?, last_error = ?, updated_at = ?
+       WHERE task_id = ? AND status IN ('pending', 'sending')`,
       [nextAttemptAt, error, now, taskId],
     );
   }
@@ -264,17 +299,25 @@ export class TaskThreadReportStore {
     this.db.run(
       `UPDATE injected_task_thread_reports
        SET status = 'gave_up', next_attempt_at = NULL, last_error = ?, updated_at = ?
-       WHERE task_id = ? AND status = 'pending'`,
+       WHERE task_id = ? AND status IN ('pending', 'sending')`,
       [error, now, taskId],
     );
   }
 
-  /** Drop finished report rows older than the retention cutoff. */
+  /**
+   * Drop finished report rows older than the retention cutoff once the task
+   * row they guard is gone. A retained settled task still needs its report row
+   * as the "already handled this settlement" marker, or discovery would treat
+   * it as unreported and send the result again.
+   */
   prune(now: number, olderThanMs: number): number {
     const cutoff = now - olderThanMs;
     const result = this.db.run(
       `DELETE FROM injected_task_thread_reports
-       WHERE status IN ('sent', 'gave_up') AND updated_at < ?`,
+       WHERE status IN ('sent', 'gave_up') AND updated_at < ?
+         AND NOT EXISTS (
+           SELECT 1 FROM injected_tasks t WHERE t.id = injected_task_thread_reports.task_id
+         )`,
       [cutoff],
     );
     return Number(result.changes ?? 0);

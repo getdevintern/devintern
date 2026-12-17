@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
@@ -26,6 +26,7 @@ import {
 import type { TaskThreadTarget } from "../src/lib/notifications/task-thread-target";
 import { InjectedTaskStore } from "../src/lib/state/injected-tasks";
 import { RunStore } from "../src/lib/state/run-recorder";
+import { TaskThreadReportStore } from "../src/lib/state/task-thread-reports";
 import { applyWorkspaceEnv } from "../src/lib/workspace/worker-startup";
 import { parseWorkspaceConfig } from "../src/lib/workspace/config";
 import { readDelegatedTaskResult, taskResultOptions } from "../src/lib/workspace/task-result";
@@ -693,6 +694,93 @@ describe("thread result message and delivery", () => {
     expect(calls(env).filter((line) => line.includes("thread send"))).toHaveLength(1);
   });
 
+  test("a sent report is not rediscovered after report retention while its task remains", async () => {
+    const env = setup();
+    const added = await addTask(env, "Keep sent report");
+    const taskKey = String(added.json.taskKey);
+    settleTask(env, taskKey, { status: "done" });
+    let now = Date.now();
+    const { reporter } = makeReporter(env, { now: () => now });
+    expect(await reporter.tick()).toMatchObject({ discovered: 1, sent: 1 });
+    expect(sentCount(env)).toBe(1);
+
+    // Advance past the 30-day report retention; the settled injected task row
+    // (retained separately) still exists, so the sent row must survive.
+    now += 31 * 24 * 60 * 60 * 1000;
+    expect(await reporter.tick()).toMatchObject({
+      discovered: 0,
+      sent: 0,
+      retried: 0,
+      gaveUp: 0,
+    });
+    expect(await reporter.tick()).toMatchObject({
+      discovered: 0,
+      sent: 0,
+      retried: 0,
+      gaveUp: 0,
+    });
+    expect(sentCount(env)).toBe(1);
+    expect(calls(env).filter((line) => line.includes("thread send"))).toHaveLength(1);
+  });
+
+  test("a crash after the CLI send is consumed on restart without a second send", async () => {
+    const env = setup();
+    const added = await addTask(env, "Crash after send");
+    const taskKey = String(added.json.taskKey);
+    settleTask(env, taskKey, { status: "done" });
+    const taskId = readRow(env, taskKey)!.id;
+
+    let releaseSend!: () => void;
+    const sendGate = new Promise<void>((resolve) => {
+      releaseSend = resolve;
+    });
+    let markSendStarted!: () => void;
+    const sendStarted = new Promise<void>((resolve) => {
+      markSendStarted = resolve;
+    });
+    let sends = 0;
+    const first = makeReporter(env, {
+      sendThread: async () => {
+        sends++;
+        // The external T3 CLI accepts the message, then this "process" hangs
+        // before markSent commits (simulating a crash at that point).
+        writeFileSync(join(env.fakeDir, "messages.log"), "\n=== SEND:thread-test-1 ===\n");
+        markSendStarted();
+        await sendGate;
+        return { kind: "ok" };
+      },
+    }).reporter;
+    const firstTick = first.tick();
+    await sendStarted;
+
+    const inspectDb = new Database(env.dbPath, { readonly: true });
+    try {
+      const reports = new TaskThreadReportStore(inspectDb);
+      expect(reports.get(taskId)?.status).toBe("sending");
+    } finally {
+      inspectDb.close();
+    }
+
+    // Restart: the new reporter consumes the in-flight row and never calls send.
+    const restarted = makeReporter(env, {
+      sendThread: async () => {
+        sends++;
+        return { kind: "ok" };
+      },
+    }).reporter;
+    expect(await restarted.tick()).toMatchObject({
+      discovered: 0,
+      sent: 0,
+      retried: 0,
+      gaveUp: 1,
+    });
+    expect(sends).toBe(1);
+    expect(sentCount(env)).toBe(1);
+
+    releaseSend();
+    await firstTick;
+  });
+
   test("pending retry state survives a restart and stays bounded", async () => {
     const env = setup();
     const added = await addTask(env, "Restart retry");
@@ -746,6 +834,33 @@ describe("worker environment", () => {
     };
     stripTaskThreadEnv(env);
     expect(env).toEqual({ PATH: "/usr/bin", HOME: "/home/tester" });
+  });
+
+  test("the standalone dashboard strips inherited T3CODE_* variables at startup", async () => {
+    const env = setup();
+    const keys = ["T3CODE_THREAD_ID", "T3CODE_CLI_PATH", "T3CODE_HOME", "T3CODE_OTHER"];
+    const saved: Record<string, string | undefined> = {};
+    for (const key of keys) saved[key] = process.env[key];
+    process.env.T3CODE_THREAD_ID = "thread-dashboard";
+    process.env.T3CODE_CLI_PATH = env.fakePath;
+    process.env.T3CODE_HOME = env.homeDir;
+    process.env.T3CODE_OTHER = "inherited";
+    const log = spyOn(console, "log").mockImplementation(() => {});
+    const exit = spyOn(process, "exit").mockImplementation(((code?: number) => {
+      throw new Error(`exit:${code}`);
+    }) as typeof process.exit);
+    try {
+      const { runDashboardCommand } = await import("../src/lib/observability/cli");
+      await expect(runDashboardCommand(["--help"])).rejects.toThrow("exit:0");
+      for (const key of keys) expect(process.env[key]).toBeUndefined();
+    } finally {
+      log.mockRestore();
+      exit.mockRestore();
+      for (const key of keys) {
+        if (saved[key] === undefined) delete process.env[key];
+        else process.env[key] = saved[key];
+      }
+    }
   });
 
   test("the worker environment strip runs in applyWorkspaceEnv", () => {

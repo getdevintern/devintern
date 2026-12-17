@@ -373,16 +373,6 @@ function logWorkerBanner(config: WorkspaceConfig, configPath: string, multiTeam:
   );
 }
 
-/**
- * Assemble and start the worker in workspace (fleet) mode.
- *
- * Loads the workspace config and shared `.env` (applied to this process so
- * the tracker client can be constructed), recovers what a previous worker
- * left behind, sweeps stale worktrees, and runs every acquirer under the
- * workspace-wide lock.
- *
- * The caller has already passed the license gate.
- */
 /** Open the thread-result reporter and release its connection on worker stop. */
 function createTaskThreadReporter(
   runtime: WorkerRuntime,
@@ -394,6 +384,16 @@ function createTaskThreadReporter(
   return reporter;
 }
 
+/**
+ * Assemble and start the worker in workspace (fleet) mode.
+ *
+ * Loads the workspace config and shared `.env` (applied to this process so
+ * the tracker client can be constructed), recovers what a previous worker
+ * left behind, sweeps stale worktrees, and runs every acquirer under the
+ * workspace-wide lock.
+ *
+ * The caller has already passed the license gate.
+ */
 export async function runWorkspaceWorker(options: RunWorkspaceWorkerOptions): Promise<void> {
   stripTaskThreadEnv(process.env); // inherited T3 Code thread context stays out
   const configPath = options.workspacePath
