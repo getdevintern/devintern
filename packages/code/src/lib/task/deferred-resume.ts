@@ -1,0 +1,85 @@
+/**
+ * Decide whether a retry of a deferred run can skip the implementation session
+ * and resume delivery (commit, verify, auto-review, publish) at the step the
+ * usage limit interrupted.
+ */
+
+import { readFileSync, statSync } from "fs";
+import { join } from "path";
+import { runContext } from "../cli/context";
+import { getActiveRunContext, RunStore } from "../state/run-recorder";
+import type { DeferredProgress, SessionPickupDecision } from "../state/session-pickup";
+import { Utils } from "../utils";
+import { hasUncommittedWork } from "../utils/git-stage";
+import { WORKSPACE_REPO_ENV } from "../workspace/env";
+
+/**
+ * The deferred run's implementation summary: its summary file while it is
+ * still the one that run (or a later one) wrote, else the report recorded on
+ * its implementation stage.
+ */
+function priorSummary(
+  taskDir: string,
+  implementation: NonNullable<DeferredProgress["implementation"]>,
+): string | undefined {
+  const path = join(taskDir, "implementation-summary.md");
+  try {
+    if (statSync(path).mtimeMs >= implementation.runStartedAt) {
+      const content = readFileSync(path, "utf8");
+      if (content.trim()) return content;
+    }
+  } catch {
+    // Missing (cleaned output directory): use the recorded report.
+  }
+  return implementation.briefing ?? implementation.report;
+}
+
+/** Ticket snapshot of the run now in progress. */
+function currentTaskDescription(): string | undefined {
+  const id = getActiveRunContext()?.id;
+  if (id === undefined) return undefined;
+  const store = new RunStore();
+  try {
+    return store.getRun(id)?.taskDescription;
+  } catch {
+    return undefined;
+  } finally {
+    store.close();
+  }
+}
+
+/**
+ * @param input.pickup - Session pickup decision, after branch preparation
+ * @param input.taskDir - Per-task output directory holding the summary files
+ * @param input.targetBranch - PR target the task branch is compared against
+ * @returns The step and report to resume delivery with, or undefined when the
+ *   implementation session must run
+ */
+export async function resolveDeliveryResume(input: {
+  pickup: SessionPickupDecision | undefined;
+  taskDir: string;
+  targetBranch: string;
+}): Promise<{ step: string; summary: string } | undefined> {
+  const { pickup } = input;
+  if (pickup?.kind !== "resume") return undefined;
+  const implementation = pickup.session.deferred?.implementation;
+  const options = runContext.options;
+  if (!implementation || !options?.git || !options.autoCommit) return undefined;
+
+  if (
+    implementation.taskDescription &&
+    implementation.taskDescription !== currentTaskDescription()
+  ) {
+    console.log("\nℹ️  The task changed since the run was deferred; running implementation again");
+    return undefined;
+  }
+  const summary = priorSummary(input.taskDir, implementation);
+  if (!summary) return undefined;
+  const hasWork =
+    hasUncommittedWork(process.cwd()).dirty ||
+    (await Utils.hasCommitsAhead(pickup.session.branch, input.targetBranch, {
+      cwd: process.cwd(),
+      basePreference: process.env[WORKSPACE_REPO_ENV] ? "remote-first" : "local-first",
+    }));
+  return hasWork ? { step: implementation.step, summary } : undefined;
+}

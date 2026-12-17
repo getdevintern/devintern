@@ -18,6 +18,12 @@
  * an empty branch. Incomplete state (no branch, no report and no landed
  * commits, or a branch that no longer exists) falls back to a fresh run.
  *
+ * A `deferred` run (usage limit, agent CLI that could not start) is resumed on
+ * its branch whenever that branch still exists: its work may be a local WIP
+ * commit, uncommitted in a kept worktree, or not begun yet, and the retry must
+ * not cut a new branch next to it. {@link SessionPickup.deferred} says how far
+ * the interrupted attempt got.
+ *
  * A `succeeded` run is normally final. Explicit re-queues of ad-hoc tasks opt
  * in to resuming one whose branch was pushed without a PR or whose PR is still
  * open (see {@link SessionPickupOptions.reopenSucceeded}).
@@ -30,10 +36,15 @@ import { isBlockedOutcomeReason, isPrDeliveryFailedReason } from "../agent/imple
 import type { RunRecord, RunStatus, RunStore, StageStatus } from "./run-recorder";
 
 /** Terminal statuses whose runs are candidates for pickup. */
-export const PICKUP_STATUSES: readonly RunStatus[] = ["failed", "escalated", "abandoned"];
+export const PICKUP_STATUSES: readonly RunStatus[] = [
+  "failed",
+  "escalated",
+  "abandoned",
+  "deferred",
+];
 
 /** Run statuses that qualify a run as a pickup candidate. */
-export type PickupRunStatus = "failed" | "escalated" | "abandoned";
+export type PickupRunStatus = "failed" | "escalated" | "abandoned" | "deferred";
 
 /** Code-host PR/MR state for a branch: any open, all merged/closed, or none. */
 export type ChangeRequestState = "open" | "closed" | "none";
@@ -85,6 +96,23 @@ export function pickupSelection(
   return runId !== undefined ? { runId } : { excludeRunId: currentRunId };
 }
 
+/** How far a deferred attempt (and the deferred attempts before it) got. */
+export interface DeferredProgress {
+  /** The feasibility check is behind it, so a retry does not repeat it. */
+  feasibilityDone: boolean;
+  /** Set when the agent's implementation session completed: delivery can resume. */
+  implementation?: {
+    /** When the run that recorded the implementation started (epoch ms). */
+    runStartedAt: number;
+    /** Step that was running when that run was deferred. */
+    step: string;
+    report?: string;
+    briefing?: string;
+    /** Ticket snapshot of that run, to detect a task edited since. */
+    taskDescription?: string;
+  };
+}
+
 /** Reconstructed state from a prior, interrupted run. */
 export interface SessionPickup {
   runId: number;
@@ -108,6 +136,8 @@ export interface SessionPickup {
   outcomeReason?: string;
   repo?: string;
   team?: string;
+  /** Set when the prior run was deferred. */
+  deferred?: DeferredProgress;
 }
 
 /** Resume the recorded session, or start fresh because state is incomplete. */
@@ -287,10 +317,13 @@ type CandidateRun = { kind: "found"; run: RunRecord } | { kind: "none"; reason: 
 
 /**
  * The run to pick up: the explicitly requested one, else the task's latest
- * attempt. Only the latest run's state is authoritative — a successful or
- * deferred run that followed a failure means the task moved on, so an older
- * failed run is never resumed. `excludeRunId` drops the current run (opened by
- * the pipeline before resolution) so the immediately preceding attempt wins.
+ * attempt. Only the latest run's state is authoritative — a run that followed
+ * a failure means the task moved on, so an older failed run is never resumed.
+ * `excludeRunId` drops the current run (opened by the pipeline before
+ * resolution) so the immediately preceding attempt wins.
+ *
+ * A pinned run gives way to a newer deferred run on the same branch: the
+ * retry it was pinned for already ran and was interrupted by a usage limit.
  *
  * A pinned run (from {@link PICKUP_RUN_ID_ENV}) is only accepted when it belongs
  * to `taskKey`: a stale or mis-propagated pin must never let a task resume
@@ -315,11 +348,87 @@ function findCandidateRun(
     if (!inScope(run)) {
       return { kind: "none", reason: "pinned run belongs to another task context" };
     }
-    return { kind: "found", run };
+    return { kind: "found", run: newerDeferredRun(runStore, run, inScope) ?? run };
   }
   const runs = runStore.listRuns({ taskKey });
   const run = runs.find((candidate) => candidate.id !== excludeRunId && inScope(candidate));
   return run ? { kind: "found", run } : { kind: "none", reason: "no prior attempt on record" };
+}
+
+/** The latest settled run after `pinned`, when it is a deferral on the same branch. */
+function newerDeferredRun(
+  runStore: SessionPickupRunStore,
+  pinned: RunRecord,
+  inScope: (run: RunRecord) => boolean,
+): RunRecord | undefined {
+  const latest = runStore
+    .listRuns({ taskKey: pinned.taskKey })
+    .find((run) => run.status !== "in_progress" && inScope(run));
+  if (!latest || latest.id <= pinned.id || latest.status !== "deferred") return undefined;
+  return latest.branch && latest.branch === pinned.branch ? latest : undefined;
+}
+
+/** Steps a run is in before, or while, its feasibility check runs. */
+const PRE_FEASIBILITY_STEPS = new Set(["prepare-branch", "prepare-prompt", "feasibility"]);
+
+/** `detail.briefing` of a stage row, when it parses. */
+function stageBriefing(detail: string | undefined): string | undefined {
+  try {
+    const parsed = JSON.parse(detail ?? "") as { briefing?: unknown };
+    return typeof parsed.briefing === "string" && parsed.briefing.trim()
+      ? parsed.briefing
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * How far the deferred attempt ending in `run` got. Consecutive deferred runs
+ * on the same branch are one attempt: a failover to the next harness can hit
+ * its own limit before doing anything, and must not hide the earlier progress.
+ */
+function readDeferredProgress(
+  runStore: SessionPickupRunStore,
+  run: RunRecord,
+  scope: SessionPickupOptions["scope"],
+): DeferredProgress {
+  const progress: DeferredProgress = { feasibilityDone: false };
+  try {
+    const earlier = runStore
+      .listRuns({ taskKey: run.taskKey })
+      .filter((candidate) => candidate.id < run.id && matchesScope(candidate, scope))
+      .sort((a, b) => b.id - a.id);
+    for (const attempt of [run, ...earlier]) {
+      if (attempt.status !== "deferred" || attempt.branch !== run.branch) break;
+      const stages = runStore.listStages(attempt.id);
+      const implementation = stages.filter((stage) => stage.stage === "implementation").at(-1);
+      if (
+        stages.some((stage) => stage.stage === "feasibility" && stage.status === "succeeded") ||
+        implementation ||
+        (attempt.step !== undefined && !PRE_FEASIBILITY_STEPS.has(attempt.step))
+      ) {
+        progress.feasibilityDone = true;
+      }
+      if (!implementation) continue;
+      // The newest recorded implementation decides; an incomplete one is redone.
+      if (implementation.status === "succeeded" && attempt.step) {
+        const report = readImplementationStage(runStore, attempt.id).report;
+        const briefing = stageBriefing(implementation.detail);
+        progress.implementation = {
+          runStartedAt: attempt.startedAt,
+          step: attempt.step,
+          ...(report ? { report } : {}),
+          ...(briefing ? { briefing } : {}),
+          ...(attempt.taskDescription ? { taskDescription: attempt.taskDescription } : {}),
+        };
+      }
+      break;
+    }
+  } catch {
+    // Unknown progress: the retry still resumes the branch and re-runs the stages.
+  }
+  return progress;
 }
 
 /**
@@ -362,6 +471,25 @@ async function prBlocksReopen(
   return state === "closed"
     ? `prior run's PR for '${branch}' is no longer open`
     : `could not confirm prior run's PR for '${branch}' is still open`;
+}
+
+/**
+ * Whether resume needs proof of commits on the branch: whenever a probe can
+ * answer, and without one when the report alone is not enough. A deferred run
+ * is exempt, because its work may still be uncommitted, or not begun.
+ */
+function needsLandedCommits(
+  status: SessionPickup["status"],
+  implementation: RecordedImplementation,
+  input: { hasProbe: boolean; reopening: boolean },
+): boolean {
+  if (status === "deferred") return false;
+  return (
+    input.hasProbe ||
+    input.reopening ||
+    !implementation.report ||
+    implementation.status === "failed"
+  );
 }
 
 /**
@@ -454,7 +582,7 @@ export async function resolveSessionPickup(
   // empty. A supplied commit probe is therefore authoritative for every
   // status; without one, a failed stage (incomplete handoff or a delivery halt
   // after the early success record) still requires commits ahead of the base.
-  if (hasLandedCommits || !report || implementation.status === "failed" || reopening) {
+  if (needsLandedCommits(status, implementation, { hasProbe: !!hasLandedCommits, reopening })) {
     let landedCommits = false;
     if (hasLandedCommits) {
       try {
@@ -498,6 +626,7 @@ export async function resolveSessionPickup(
       outcomeReason: run.outcomeReason,
       repo: run.repo,
       team: run.team,
+      ...(status === "deferred" ? { deferred: readDeferredProgress(runStore, run, scope) } : {}),
     },
   };
 }

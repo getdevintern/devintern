@@ -10,7 +10,7 @@
  * the worktree once someone removes it.
  */
 
-import { existsSync, readFileSync, writeFileSync } from "fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { isAbsolute, join } from "path";
 import { executeGitCommand } from "./git-exec";
 
@@ -46,5 +46,21 @@ export async function worktreeKeepReason(worktree: string): Promise<string | und
     return readFileSync(path, "utf8").trim() || "unsaved work";
   } catch {
     return "unsaved work";
+  }
+}
+
+/**
+ * Drop `worktree`'s keep marker when its reason starts with `reasonPrefix`, for
+ * a run that has taken over the work the marker protected. Best-effort.
+ */
+export async function clearWorktreeKept(worktree: string, reasonPrefix: string): Promise<void> {
+  const reason = await worktreeKeepReason(worktree);
+  if (!reason?.startsWith(reasonPrefix)) return;
+  const path = await markerPath(worktree);
+  if (!path) return;
+  try {
+    rmSync(path, { force: true });
+  } catch {
+    // A marker left behind only means the worktree is kept longer.
   }
 }

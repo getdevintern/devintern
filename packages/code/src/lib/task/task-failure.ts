@@ -28,6 +28,7 @@ import {
   writeUsageLimitHint,
 } from "../worker/usage-limit-protocol";
 import { reportDevInternDefect } from "./defect-report";
+import { finishDeferredRun } from "./preserve-deferred-work";
 import { finishUnfinishedRun } from "./preserve-work";
 import { reportProcessingFailure, returnDeferredTaskToReady } from "./processing-failure";
 
@@ -52,7 +53,8 @@ export async function handleTaskFailure(error: unknown, attempt: TaskAttempt): P
   const options = runContext.options;
 
   if (error instanceof UsageLimitError) {
-    await finishTaskRun("deferred", error.message);
+    // Before anything else: the retry continues from the work saved here.
+    await finishDeferredRun(error.message);
     if (isWorkerChild()) {
       console.warn(`\n⏳ ${error.message}. Signaling worker to fail over.`);
       await returnDeferredTaskToReady();

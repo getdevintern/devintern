@@ -42,6 +42,11 @@ export interface FinalizeContext {
   enableGit: boolean;
   /** Branch successfully inherited from a prior attempt. */
   resumeBranch?: string;
+  /**
+   * Set when delivery resumes a deferred run whose implementation had
+   * completed: the delivery step that run was in. Earlier steps are skipped.
+   */
+  resumeFromStep?: string;
   task?: Task;
   createPr: boolean;
   /** Treat a run that makes no repository changes as a successful no-op. */

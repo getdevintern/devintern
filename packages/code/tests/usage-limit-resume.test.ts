@@ -1,0 +1,456 @@
+/**
+ * A usage limit mid-run keeps the run's work: it is committed to the task
+ * branch, and the retry resumes that branch instead of cutting `-attempt-2`.
+ */
+
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import { execFileSync } from "node:child_process";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { UsageLimitError } from "@devintern/agent-harness";
+import { runContext } from "../src/lib/cli/context";
+import type { ProgramOptions } from "../src/lib/cli/program";
+import { RUN_ORIGIN_ENV } from "../src/lib/observability/analytics";
+import {
+  RunStore,
+  beginRun,
+  endRun,
+  getActiveRunContext,
+  recordRunBranch,
+  recordRunTicket,
+  resetRunRecorder,
+} from "../src/lib/state/run-recorder";
+import type { RunMeta } from "../src/lib/state/run-types";
+import { pickupSelection, resolveSessionPickup } from "../src/lib/state/session-pickup";
+import type { SessionPickupDecision } from "../src/lib/state/session-pickup";
+import { resolveDeliveryResume } from "../src/lib/task/deferred-resume";
+import { ensureFeatureBranch, taskSteps } from "../src/lib/task/pipeline";
+import { handleTaskFailure } from "../src/lib/task/task-failure";
+import { Utils } from "../src/lib/utils";
+import { markWorktreeKept, worktreeKeepReason } from "../src/lib/utils/worktree-keep";
+import { USAGE_LIMIT_EXIT_CODE, WORKER_CHILD_ENV } from "../src/lib/worker/usage-limit-protocol";
+import { WORKSPACE_REPO_ENV } from "../src/lib/workspace/env";
+
+const BRANCH = "feature/proj-1";
+const META: RunMeta = { origin: "task", tracker: "jira", taskKey: "PROJ-1" };
+
+const ENV_KEYS = [
+  WORKER_CHILD_ENV,
+  "WEBHOOK_QUEUE_DB",
+  RUN_ORIGIN_ENV,
+  WORKSPACE_REPO_ENV,
+  "DEVINTERN_WORKSPACE_DIR",
+  "GIT_AUTHOR_NAME",
+  "GIT_AUTHOR_EMAIL",
+  "GIT_COMMITTER_NAME",
+  "GIT_COMMITTER_EMAIL",
+] as const;
+
+class ExitCalled extends Error {
+  constructor(readonly code: number | undefined) {
+    super(`process.exit(${code})`);
+  }
+}
+
+let dir: string;
+let repo: string;
+let savedEnv: Record<string, string | undefined>;
+let savedOptions: ProgramOptions;
+let spies: { mockRestore(): void }[];
+
+function git(...args: string[]): string {
+  return execFileSync("git", args, { cwd: repo, encoding: "utf8" }).trim();
+}
+
+beforeEach(() => {
+  savedEnv = Object.fromEntries(ENV_KEYS.map((key) => [key, process.env[key]]));
+  savedOptions = runContext.options;
+  dir = realpathSync(mkdtempSync(join(tmpdir(), "usage-limit-resume-")));
+  repo = join(dir, "repo");
+  mkdirSync(repo);
+  git("init", "-q", "-b", "main");
+  git("config", "user.email", "test@example.com");
+  git("config", "user.name", "Test");
+  git("config", "commit.gpgsign", "false");
+  writeFileSync(join(repo, "README.md"), "base\n");
+  git("add", "README.md");
+  git("commit", "-q", "-m", "base");
+  git("checkout", "-q", "-b", BRANCH);
+
+  for (const key of ENV_KEYS) delete process.env[key];
+  process.env[WORKER_CHILD_ENV] = "1";
+  process.env[RUN_ORIGIN_ENV] = "worker";
+  process.env.WEBHOOK_QUEUE_DB = join(dir, "queue.db");
+  process.env.DEVINTERN_WORKSPACE_DIR = dir;
+  runContext.options = { git: true, autoCommit: true } as ProgramOptions;
+  runContext.activeTaskContext = null;
+  resetRunRecorder();
+  // Every git call under test takes its directory from `process.cwd()`.
+  spies = [
+    spyOn(process, "cwd").mockReturnValue(repo),
+    spyOn(process, "exit").mockImplementation(((code?: number) => {
+      throw new ExitCalled(code);
+    }) as typeof process.exit),
+    spyOn(console, "log").mockImplementation(() => {}),
+    spyOn(console, "warn").mockImplementation(() => {}),
+  ];
+});
+
+afterEach(() => {
+  for (const spy of spies) spy.mockRestore();
+  resetRunRecorder();
+  for (const key of ENV_KEYS) {
+    if (savedEnv[key] === undefined) delete process.env[key];
+    else process.env[key] = savedEnv[key];
+  }
+  runContext.options = savedOptions;
+  runContext.activeTaskContext = null;
+  rmSync(dir, { recursive: true, force: true });
+});
+
+/** A run on {@link BRANCH} that hits a usage limit; returns its id. */
+async function runUntilLimit(): Promise<number> {
+  beginRun(META);
+  const id = getActiveRunContext()!.id;
+  recordRunBranch(BRANCH);
+  const thrown = await handleTaskFailure(new UsageLimitError("in 2h"), {
+    taskKey: "PROJ-1",
+    taskIndex: 0,
+    totalTasks: 1,
+  }).catch((error: unknown) => error);
+  expect(thrown).toBeInstanceOf(ExitCalled);
+  expect((thrown as ExitCalled).code).toBe(USAGE_LIMIT_EXIT_CODE);
+  return id;
+}
+
+async function resolvePickup(): Promise<SessionPickupDecision> {
+  const store = new RunStore();
+  try {
+    return await resolveSessionPickup({
+      runStore: store,
+      taskKey: "PROJ-1",
+      scope: { tracker: "jira" },
+      branchExists: (branch) => Utils.gitRefExists(`refs/heads/${branch}`, { cwd: repo }),
+      hasLandedCommits: ({ branch }) =>
+        Utils.hasCommitsAhead(branch, "main", { cwd: repo, basePreference: "local-first" }),
+    });
+  } finally {
+    store.close();
+  }
+}
+
+function getRun(id: number) {
+  const store = new RunStore();
+  try {
+    return store.getRun(id)!;
+  } finally {
+    store.close();
+  }
+}
+
+describe("usage limit during implementation", () => {
+  test("commits the work locally, defers the run, and the retry resumes the branch", async () => {
+    writeFileSync(join(repo, "feature.ts"), "export const done = true;\n");
+    const id = await runUntilLimit();
+
+    expect(git("log", "-1", "--format=%s")).toBe(
+      `wip(PROJ-1): preserve unfinished work from run #${id}`,
+    );
+    expect(git("status", "--porcelain", "--untracked-files=no")).toBe("");
+    const run = getRun(id);
+    expect(run.status).toBe("deferred");
+    expect(run.workStatus).toBe("saved");
+    expect(run.workRef).toBe(BRANCH);
+    expect(run.outcomeReason).toContain(`work committed locally on branch '${BRANCH}'`);
+
+    const decision = await resolvePickup();
+    expect(decision).toMatchObject({
+      kind: "resume",
+      session: { runId: id, status: "deferred", branch: BRANCH },
+    });
+    expect(decision.kind === "resume" && decision.session.deferred?.implementation).toBeFalsy();
+  });
+
+  test("never pushes the WIP commit", async () => {
+    const remote = join(dir, "origin.git");
+    execFileSync("git", ["init", "-q", "--bare", remote]);
+    git("remote", "add", "origin", remote);
+    writeFileSync(join(repo, "feature.ts"), "work\n");
+    await runUntilLimit();
+
+    expect(execFileSync("git", ["branch", "--list"], { cwd: remote, encoding: "utf8" })).toBe("");
+  });
+
+  test("a clean branch with no commits yet is still resumed, not replaced", async () => {
+    const id = await runUntilLimit();
+
+    expect(getRun(id).workStatus).toBe("none");
+    expect(await resolvePickup()).toMatchObject({ kind: "resume", session: { branch: BRANCH } });
+  });
+
+  test("foreground runs commit the work too", async () => {
+    delete process.env[WORKER_CHILD_ENV];
+    delete process.env[RUN_ORIGIN_ENV];
+    writeFileSync(join(repo, "feature.ts"), "work\n");
+    beginRun(META);
+    recordRunBranch(BRANCH);
+    await handleTaskFailure(new UsageLimitError("in 2h"), {
+      taskKey: "PROJ-1",
+      taskIndex: 0,
+      totalTasks: 2,
+    }).catch(() => {});
+
+    expect(git("log", "-1", "--format=%s")).toStartWith("wip(PROJ-1)");
+  });
+
+  test("work on a branch the run did not record is left alone", async () => {
+    git("checkout", "-q", "-b", "someone-elses");
+    writeFileSync(join(repo, "feature.ts"), "work\n");
+    await runUntilLimit();
+
+    expect(git("log", "-1", "--format=%s")).toBe("base");
+    expect(existsSync(join(repo, "feature.ts"))).toBe(true);
+  });
+});
+
+describe("work that cannot be committed", () => {
+  test("a rejecting hook leaves it uncommitted in a kept worktree", async () => {
+    const hook = join(repo, ".git", "hooks", "pre-commit");
+    writeFileSync(hook, "#!/bin/sh\necho 'typecheck failed' >&2\nexit 1\n");
+    chmodSync(hook, 0o755);
+    git("config", "core.hooksPath", join(repo, ".git", "hooks"));
+    writeFileSync(join(repo, "feature.ts"), "half done\n");
+    const id = await runUntilLimit();
+
+    expect(getRun(id).workStatus).toBe("kept");
+    expect(readFileSync(join(repo, "feature.ts"), "utf8")).toBe("half done\n");
+    expect(await worktreeKeepReason(repo)).toContain("could not commit");
+    // No commits, but the retry must still take this branch.
+    expect(await resolvePickup()).toMatchObject({ kind: "resume", session: { branch: BRANCH } });
+  });
+
+  test("--no-auto-commit keeps the worktree instead of committing", async () => {
+    runContext.options = { git: true, autoCommit: false } as ProgramOptions;
+    writeFileSync(join(repo, "feature.ts"), "work\n");
+    await runUntilLimit();
+
+    expect(git("log", "-1", "--format=%s")).toBe("base");
+    expect(await worktreeKeepReason(repo)).toContain("auto-commit is disabled");
+  });
+
+  test("secret-looking files stay uncommitted and keep the worktree", async () => {
+    writeFileSync(join(repo, "feature.ts"), "work\n");
+    writeFileSync(join(repo, ".env"), "TOKEN=x\n");
+    await runUntilLimit();
+
+    expect(git("show", "--name-only", "--format=", "HEAD")).toBe("feature.ts");
+    expect(await worktreeKeepReason(repo)).toContain("secret-like files not committed: .env");
+  });
+});
+
+describe("worktree reuse on retry", () => {
+  const prepare = async () => {
+    const original = Utils.continueFeatureBranch;
+    Utils.continueFeatureBranch = (branch, options) => original(branch, { ...options, cwd: repo });
+    try {
+      return await ensureFeatureBranch({
+        taskKey: "PROJ-1",
+        workflowKey: "PROJ-1",
+        effectiveTargetBranch: "main",
+        resumeBranch: BRANCH,
+      });
+    } finally {
+      Utils.continueFeatureBranch = original;
+    }
+  };
+
+  test("resuming in the same worktree keeps a deferred run's uncommitted work", async () => {
+    runContext.options = { git: true, autoCommit: false } as ProgramOptions;
+    writeFileSync(join(repo, "README.md"), "edited\n");
+    writeFileSync(join(repo, "feature.ts"), "untracked\n");
+    await runUntilLimit();
+
+    expect(await prepare()).toBe(true);
+    expect(git("branch", "--show-current")).toBe(BRANCH);
+    expect(readFileSync(join(repo, "README.md"), "utf8")).toBe("edited\n");
+    expect(readFileSync(join(repo, "feature.ts"), "utf8")).toBe("untracked\n");
+    expect(git("branch", "--list", "feature/*-attempt-*")).toBe("");
+    // The retry owns the work now, so the marker no longer pins the worktree.
+    expect(await worktreeKeepReason(repo)).toBeUndefined();
+  });
+
+  test("resuming does not clear a marker protecting other work", async () => {
+    await markWorktreeKept(repo, "secret-like files not committed: .env");
+    expect(await prepare()).toBe(true);
+    expect(await worktreeKeepReason(repo)).toContain("secret-like");
+  });
+});
+
+describe("how far a deferred attempt got", () => {
+  function deferredRun(input: {
+    step: string;
+    stages?: [stage: "feasibility" | "implementation", status: "succeeded" | "failed"][];
+    branch?: string;
+  }): number {
+    const store = new RunStore();
+    try {
+      const id = store.createRun({ ...META, branch: input.branch ?? BRANCH });
+      store.startStep(id, input.step);
+      for (const [stage, status] of input.stages ?? []) {
+        store.addStage(id, stage, status, "stage", JSON.stringify({ report: "the report" }));
+      }
+      store.finishRun(id, "deferred", "usage limit");
+      return id;
+    } finally {
+      store.close();
+    }
+  }
+
+  const progress = async () => {
+    const decision = await resolvePickup();
+    return decision.kind === "resume" ? decision.session.deferred : undefined;
+  };
+
+  test("a limit during the feasibility check repeats it", async () => {
+    deferredRun({ step: "feasibility" });
+    expect(await progress()).toEqual({ feasibilityDone: false });
+  });
+
+  test("a limit during implementation skips only the feasibility check", async () => {
+    deferredRun({ step: "implement", stages: [["feasibility", "succeeded"]] });
+    expect(await progress()).toEqual({ feasibilityDone: true });
+  });
+
+  test("a limit after implementation names the step to resume at", async () => {
+    deferredRun({ step: "verify", stages: [["implementation", "succeeded"]] });
+    expect(await progress()).toMatchObject({
+      feasibilityDone: true,
+      implementation: { step: "verify", report: "the report" },
+    });
+  });
+
+  test("a later failover that hit its own limit does not hide earlier progress", async () => {
+    deferredRun({ step: "verify", stages: [["implementation", "succeeded"]] });
+    deferredRun({ step: "prepare-prompt" });
+    expect(await progress()).toMatchObject({ implementation: { step: "verify" } });
+  });
+
+  test("an incomplete implementation is not resumed at delivery", async () => {
+    deferredRun({ step: "commit", stages: [["implementation", "failed"]] });
+    expect((await progress())?.implementation).toBeUndefined();
+  });
+
+  test("progress on another branch is not inherited", async () => {
+    git("branch", "feature/other");
+    deferredRun({
+      step: "verify",
+      stages: [["implementation", "succeeded"]],
+      branch: "feature/other",
+    });
+    deferredRun({ step: "prepare-prompt" });
+    expect(await progress()).toEqual({ feasibilityDone: false });
+  });
+
+  test("a pinned retry target gives way to a newer deferred run on its branch", async () => {
+    const store = new RunStore();
+    const failed = store.createRun({ ...META, branch: BRANCH });
+    store.finishRun(failed, "failed", "boom");
+    const deferred = deferredRun({ step: "verify", stages: [["implementation", "succeeded"]] });
+    try {
+      const decision = await resolveSessionPickup({
+        runStore: store,
+        taskKey: "PROJ-1",
+        scope: { tracker: "jira" },
+        ...pickupSelection(undefined, {
+          DEVINTERN_PICKUP_RUN_ID: String(failed),
+        } as NodeJS.ProcessEnv),
+      });
+      expect(decision).toMatchObject({ kind: "resume", session: { runId: deferred } });
+    } finally {
+      store.close();
+    }
+  });
+});
+
+describe("resuming delivery", () => {
+  function pickup(taskDescription?: string): SessionPickupDecision {
+    return {
+      kind: "resume",
+      session: {
+        runId: 1,
+        taskKey: "PROJ-1",
+        status: "deferred",
+        branch: BRANCH,
+        deferred: {
+          feasibilityDone: true,
+          implementation: {
+            runStartedAt: Date.now(),
+            step: "verify",
+            report: "recorded report",
+            ...(taskDescription ? { taskDescription } : {}),
+          },
+        },
+      },
+    };
+  }
+
+  function commitWork(): void {
+    writeFileSync(join(repo, "feature.ts"), "work\n");
+    git("add", "feature.ts");
+    git("commit", "-q", "-m", "wip");
+  }
+
+  const resolve = (decision: SessionPickupDecision) =>
+    resolveDeliveryResume({ pickup: decision, taskDir: dir, targetBranch: "main" });
+
+  test("uses the summary file the deferred run left", async () => {
+    commitWork();
+    const decision = pickup();
+    const path = join(dir, "implementation-summary.md");
+    writeFileSync(path, "full summary");
+    const later = new Date(Date.now() + 5_000);
+    utimesSync(path, later, later);
+    expect(await resolve(decision)).toEqual({ step: "verify", summary: "full summary" });
+  });
+
+  test("falls back to the recorded report when the file is older or gone", async () => {
+    commitWork();
+    const path = join(dir, "implementation-summary.md");
+    writeFileSync(path, "stale summary");
+    utimesSync(path, new Date(0), new Date(0));
+    expect(await resolve(pickup())).toEqual({ step: "verify", summary: "recorded report" });
+  });
+
+  test("implementation runs again when the branch holds no work", async () => {
+    expect(await resolve(pickup())).toBeUndefined();
+  });
+
+  test("implementation runs again when the task changed since the deferral", async () => {
+    commitWork();
+    beginRun(META);
+    recordRunTicket({ description: "the new ask" });
+    expect(await resolve(pickup("the old ask"))).toBeUndefined();
+    expect(await resolve(pickup("the new ask"))).toBeDefined();
+    endRun("succeeded");
+  });
+
+  test("the feasibility step is skipped for a deferred run that was past it", async () => {
+    const step = taskSteps.find((candidate) => candidate.name === "feasibility")!;
+    // Without the skip this would spawn the clarity agent from an empty context.
+    await step.run({ skipClarityCheck: false, pickup: pickup() } as unknown as Parameters<
+      typeof step.run
+    >[0]);
+  });
+});
