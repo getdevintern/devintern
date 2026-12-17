@@ -49,6 +49,11 @@ export interface ReadinessCheck {
   items?: string[];
   /** The fix for a failed check, when the generic one for its id does not apply. */
   nextStep?: { id: string; message: string; command: string; url?: string };
+  /**
+   * Set on a `repo` check that failed with a "Sign in with GitHub" token: the
+   * fix is `url` (the App installation) or the hint alone, never token settings.
+   */
+  signInFix?: { url?: string };
   /** Tasks a `query` check's dry run found; absent when it was skipped or failed. */
   matches?: number;
 }

@@ -408,6 +408,15 @@ function fixStep(
         command: fixes.query,
       };
     case "repo": {
+      if (check.signInFix) {
+        const { url } = check.signInFix;
+        return {
+          id: "fix-repo-access",
+          message: `${summary}. Then run \`${fixes.recheck}\``,
+          command: url ?? fixes.recheck,
+          ...(url ? { url } : {}),
+        };
+      }
       const github = /github/i.test(check.detail ?? "");
       return {
         id: "fix-repo-access",
