@@ -14,6 +14,7 @@
 import { existsSync, mkdirSync, writeFileSync } from "fs";
 import { basename, join } from "path";
 
+import type { RunOutcomeHint } from "../worker/run-outcome-protocol";
 import {
   SAMPLE_MARKDOWN_STEM,
   SAMPLE_TASK_BODY,
@@ -55,6 +56,12 @@ export interface TryTask {
   path: string;
 }
 
+/** What the foreground try run returns: its exit code and, when recorded, its outcome. */
+export interface TryRunResult {
+  code: number;
+  outcome?: RunOutcomeHint;
+}
+
 /** Everything a try-mode step needs besides the user's answers; tests inject fakes. */
 export interface TryDeps {
   /**
@@ -66,9 +73,10 @@ export interface TryDeps {
   scanTimeoutMs?: number;
   /**
    * Run one task in the foreground the way `devintern <TASK> --create-pr` runs
-   * in a terminal. Resolves to the exit code.
+   * in a terminal. Resolves to the exit code, or the exit code and recorded
+   * outcome.
    */
-  runForeground?: (input: { cwd: string; taskPath: string }) => Promise<number>;
+  runForeground?: (input: { cwd: string; taskPath: string }) => Promise<number | TryRunResult>;
   /** Whether this process counts as an automated run (default: the licence check's own test). */
   isAutomated?: () => boolean;
   /** Whether stdin and stdout are a terminal (default: the process's own). */

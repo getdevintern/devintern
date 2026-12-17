@@ -24,6 +24,7 @@ import {
 } from "../account/worker-pilot";
 import { sampleTaskAddCommand } from "../init/worker-init-first-task";
 import { workspaceConfigPath, workspaceEnvPath } from "../workspace/paths";
+import { SIGN_IN_FOR_GITHUB_LEAD } from "./next-steps-text";
 import type { ReadinessCheck } from "./readiness";
 import type { WorkerPlan } from "./worker-plan";
 
@@ -246,6 +247,22 @@ export function signInStep(
   };
 }
 
+/**
+ * The sign-in step for a workspace whose entitlement needs no session (a paid
+ * LICENSE_KEY) but that still has to sign in with GitHub, which does.
+ */
+export function signInForGitHubStep(workspaceDir: string, home?: string): NextStep {
+  return {
+    id: "sign-in",
+    message:
+      `${SIGN_IN_FOR_GITHUB_LEAD}. The command prints a sign-in url for a person to open, a ` +
+      "confirmation code to enter if the page asks, and the --complete command to finish on this host. " +
+      `Other methods: ${OTHER_LOGIN_METHODS}. ` +
+      "To skip both sign-ins, set GITHUB_TOKEN instead",
+    command: signInNoWaitCommand(workspaceDir, home),
+  };
+}
+
 /** The background-service step (the foreground worker is named only as an alternative). */
 export function serviceStep(workspaceDir: string, home?: string): NextStep {
   return {
@@ -408,6 +425,22 @@ function fixStep(
         command: fixes.query,
       };
     case "repo": {
+      if (check.status === "action") {
+        return {
+          id: "fix-credentials",
+          message: `${summary}. Put a GitHub token for opening pull requests in a 0600 file and re-run setup with it`,
+          command: fixes.credentials,
+        };
+      }
+      if (check.signInFix) {
+        const { url } = check.signInFix;
+        return {
+          id: "fix-repo-access",
+          message: `${summary}. Then run \`${fixes.recheck}\``,
+          command: url ?? fixes.recheck,
+          ...(url ? { url } : {}),
+        };
+      }
       const github = /github/i.test(check.detail ?? "");
       return {
         id: "fix-repo-access",
@@ -463,8 +496,10 @@ export function blockerNextSteps(
   const steps: NextStep[] = [];
   const add = (step: NextStep) => {
     const same = steps.find((s) => s.id === step.id && s.command === step.command);
-    if (same) same.message = `${same.message}; ${step.message}`;
-    else steps.push(step);
+    if (!same) steps.push(step);
+    else if (!same.message.includes(step.message)) {
+      same.message = `${same.message}; ${step.message}`;
+    }
   };
   for (const check of checks) {
     if (check.status !== "action" && check.status !== "fail") continue;
@@ -476,11 +511,13 @@ export function blockerNextSteps(
       add(check.nextStep ?? fixStep(check, options, fixes));
     }
   }
-  // Connecting Linear goes through the relay, so signing in comes first.
+  // Connecting Linear, Jira, or Sentry goes through the relay, so signing in comes first.
   if (steps.some((step) => step.id === "sign-in")) {
-    const isLinear = (step: NextStep) =>
-      step.id === "linear_authorize" || step.id === "jira_authorize";
-    return [...steps.filter((step) => !isLinear(step)), ...steps.filter(isLinear)];
+    const needsSignIn = (step: NextStep) =>
+      ["github_authorize", "linear_authorize", "jira_authorize", "sentry_authorize"].includes(
+        step.id,
+      );
+    return [...steps.filter((step) => !needsSignIn(step)), ...steps.filter(needsSignIn)];
   }
   return steps;
 }
@@ -514,16 +551,18 @@ export function setupStateFor(
   if (actions.length > 0) {
     const left = [
       ...(actions.some((check) => check.id === "entitlement") ? ["signing in"] : []),
-      ...actions
-        .filter((check) => check.id === "credentials")
-        .map((check) =>
-          check.nextStep?.id === "jira_authorize" ? "connecting Jira" : "connecting Linear",
-        )
-        .slice(0, 1),
+      ...new Set(
+        actions
+          .filter(
+            (check) =>
+              check.id === "credentials" || check.id === "github-credential" || check.id === "repo",
+          )
+          .map((check) => connectingLabel(check)),
+      ),
     ];
     return {
       setup: "action_required",
-      summary: `only ${left.join(" and ")} ${left.length > 1 ? "are" : "is"} left; nothing is broken.`,
+      summary: `only ${new Intl.ListFormat("en").format(left)} ${left.length > 1 ? "are" : "is"} left; nothing is broken.`,
     };
   }
   const warnings = checks.filter((check) => check.status === "warn").length;
@@ -553,6 +592,15 @@ export function setupStateFor(
     setup: "ready",
     summary: `every check passed${withWarnings}; start the worker (background service) to finish setup.`,
   };
+}
+
+/** What an open authorize step is called in the summary line. */
+function connectingLabel(check: Pick<ReadinessCheck, "id" | "nextStep">): string {
+  const stepId = check.nextStep?.id;
+  if (stepId === "github_authorize" || check.id === "repo" || check.id === "github-credential") {
+    return "connecting GitHub";
+  }
+  return stepId === "jira_authorize" ? "connecting Jira" : "connecting Linear";
 }
 
 /** `schema` value of the `worker doctor --json` document. Bump `version` on breaking changes. */

@@ -25,6 +25,8 @@ export interface CLIArgs {
   issueType: string;
   /** Local files for agent context and post-create upload. */
   attachments?: Array<{ path: string }>;
+  /** Existing tracker labels to apply to the created issue (`--label`). */
+  labels?: string[];
 }
 
 /** A ticket the caller already wrote (`--title`/`--description`): no agent runs. */
@@ -33,6 +35,7 @@ export interface DirectCreateArgs {
   epicKey?: string;
   issueType: string;
   attachments?: Array<{ path: string }>;
+  labels?: string[];
 }
 
 export type ParsedArgs =
@@ -63,6 +66,7 @@ const FLAG_ALIASES: Record<string, string> = {
   "--custom": "custom",
   "-c": "custom",
   "--attach": "attach",
+  "--label": "label",
   "--style": "style",
   "-s": "style",
   "--model": "model",
@@ -113,7 +117,7 @@ Source (one required for non-interactive mode):
 Ticket you already wrote (no AI agent runs; created as is):
   --title <text>       Ticket title
   --description <markdown>
-                       Ticket body. Takes only --type, --epic, and --attach.
+                       Ticket body. Takes only --type, --epic, --label, and --attach.
 
 Options:
   --epic, -e <key>     Epic key to link the story to (e.g., PROJ-100)
@@ -123,6 +127,9 @@ Options:
   --attach <path>      Attach a local file for agent context (and upload on create when
                         the tracker supports it). Repeatable. Supported: images, text/docs,
                         pdf (not .docx/.xlsx). Max 10 files.
+  --label <name>       Apply an existing tracker label to the created ticket (not to
+                        subtasks). Repeatable, or comma-separated. If a label cannot be
+                        applied, the ticket is still created and devpm exits non-zero.
   --style, -s <type>   Prompt style: "pm" (default) or "technical"
                         - pm: User stories with Given/When/Then acceptance criteria,
                               non-goals, and success metrics
@@ -193,6 +200,7 @@ Examples:
   devpm --prompt "Implement OAuth login" --style technical --decompose
   devpm --prompt "..." --harness codex
   devpm --prompt "Refine checkout" --attach ./notes.md --attach ./shot.png
+  devpm --prompt "Update the pricing page" --label site
 
   # Ticket you already wrote
   devpm --title "Fix login redirect" --description "$(cat ticket.md)" --type Bug
@@ -224,6 +232,30 @@ function readOptionValue(args: string[], index: number, message: string): string
     process.exit(1);
   }
   return args[index + 1]!;
+}
+
+/** Read the label names from the value following a `--label` flag (comma-separated). */
+function readLabelValue(args: string[], index: number): string[] {
+  const message = "Error: --label requires a value";
+  const names = readOptionValue(args, index, message)
+    .split(",")
+    .map((name) => name.trim())
+    .filter(Boolean);
+  // An empty value (e.g. an unset shell variable) must not create an unlabeled ticket.
+  if (names.length === 0) {
+    console.error(message);
+    process.exit(1);
+  }
+  return names;
+}
+
+/**
+ * Collect `--label` values from raw argv, for interactive mode (where
+ * {@link parseArgs} returns `null` before reading any options).
+ */
+export function extractLabelFlags(args: string[]): string[] | undefined {
+  const labels = args.flatMap((arg, i) => (arg === "--label" ? readLabelValue(args, i) : []));
+  return labels.length > 0 ? [...new Set(labels)] : undefined;
 }
 
 /** Error shown when a source flag is missing its value. */
@@ -275,16 +307,25 @@ function parsePromptStyle(value: string): "technical" | "pm" {
   process.exit(1);
 }
 
+/** Collected repeatable options, with empty collections normalized to `undefined`. */
+function listOptions(
+  attachments: Array<{ path: string }>,
+  labels: Set<string>,
+): Pick<CLIArgs, "attachments" | "labels"> {
+  return {
+    attachments: attachments.length > 0 ? attachments : undefined,
+    labels: labels.size > 0 ? [...labels] : undefined,
+  };
+}
+
 /**
  * Parse CLI arguments from an argv slice (typically `getArgs()`).
  *
- * @param argv - Raw argv without the node/bun binary and script path.
+ * @param args - Raw argv without the node/bun binary and script path.
  * @returns Parsed task-creation args (agent-drafted or direct), `null` for interactive mode, a command sentinel,
  *   or exits the process on `--help`/validation errors.
  */
-export function parseArgs(argv: string[]): ParsedArgs {
-  const args = argv;
-
+export function parseArgs(args: string[]): ParsedArgs {
   const command = detectCommand(args);
   if (command !== undefined) return command;
 
@@ -307,6 +348,7 @@ export function parseArgs(argv: string[]): ParsedArgs {
   let effort: AgentEffort | undefined;
   let issueType = "Task"; // Default to Task
   const attachments: Array<{ path: string }> = [];
+  const labels = new Set<string>();
 
   let i = 0;
   while (i < args.length) {
@@ -333,8 +375,12 @@ export function parseArgs(argv: string[]): ParsedArgs {
       customInstructions = readOptionValue(args, i, "Error: --custom requires a value");
       consumed = 2;
     } else if (flag === "attach") {
-      const path = readOptionValue(args, i, "Error: --attach requires a file path");
-      attachments.push({ path: resolve(path) });
+      attachments.push({
+        path: resolve(readOptionValue(args, i, "Error: --attach requires a file path")),
+      });
+      consumed = 2;
+    } else if (flag === "label") {
+      readLabelValue(args, i).forEach((name) => labels.add(name));
       consumed = 2;
     } else if (flag === "style") {
       promptStyle = parsePromptStyle(readOptionValue(args, i, "Error: --style requires a value"));
@@ -380,11 +426,7 @@ export function parseArgs(argv: string[]): ParsedArgs {
         "--decompose": decompose,
         "--confirm": confirm,
       },
-      {
-        epicKey,
-        issueType,
-        attachments: attachments.length > 0 ? attachments : undefined,
-      },
+      { epicKey, issueType, ...listOptions(attachments, labels) },
     );
   }
 
@@ -403,7 +445,7 @@ export function parseArgs(argv: string[]): ParsedArgs {
     effort,
     issueType,
     extraInstructions: customInstructions,
-    attachments: attachments.length > 0 ? attachments : undefined,
+    ...listOptions(attachments, labels),
   };
 }
 

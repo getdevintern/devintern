@@ -7,6 +7,8 @@
 import { createPickupGate } from "../worker/schedule";
 import type { PickupGate, ScheduleSnapshot } from "../worker/schedule";
 import { exitWorkerStartupPermanently } from "../worker/startup";
+import { resolveGitHubAuth } from "@devintern/task-trackers";
+
 import { probePushAccess } from "../code-host/github/push-probe";
 import { warnUninstalledHarnessPins } from "../agent/selection";
 import { startWorkerFailover } from "../worker/failover";
@@ -14,7 +16,9 @@ import { harnessPinnedJobs } from "./config";
 import type { WorkspaceConfig } from "./config";
 import { applyWorkspaceProcessEnv } from "./env";
 import type { RepoManagerLike } from "./fleet-executor";
+import { repoCloneEnvs } from "./github-run-envs";
 import { workspaceDbPath, workspaceRunNowPath } from "./paths";
+import { runGitEnv } from "./repo-manager";
 
 /**
  * Working windows (quiet hours): gate only the ready-task drain; reviews,
@@ -48,6 +52,7 @@ const PUSH_PERMISSION_HINT =
  */
 export async function warnOnPushAuthIssues(
   config: WorkspaceConfig,
+  workspaceDir: string,
   repoManager: RepoManagerLike,
 ): Promise<void> {
   for (const repo of config.repos) {
@@ -55,8 +60,12 @@ export async function warnOnPushAuthIssues(
       continue;
     }
     try {
-      const clonePath = await repoManager.ensureBareClone(repo);
-      const probe = await probePushAccess({ cwd: clonePath });
+      // As a run would: the credential may only be in a routing team's env.
+      const runEnvs = repoCloneEnvs(config, repo, workspaceDir, process.env);
+      const runEnv = runEnvs.find((env) => resolveGitHubAuth(env)) ?? runEnvs[0];
+      const clonePath = await repoManager.ensureBareClone(repo, { runEnv });
+      const env = runGitEnv({}, runEnv);
+      const probe = await probePushAccess({ cwd: clonePath, ...(env ? { env } : {}) });
       if (probe.status === "ok") {
         console.log(`✅ [fleet] push access verified for ${repo.name}`);
         continue;

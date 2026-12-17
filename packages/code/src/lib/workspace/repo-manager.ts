@@ -19,18 +19,62 @@
  * default-branch resolution behave like a normal clone.
  */
 
-import { existsSync, mkdirSync, readdirSync, statSync } from "fs";
-import { join } from "path";
+import { existsSync, mkdirSync, readdirSync, realpathSync, statSync } from "fs";
+import { basename, dirname, join } from "path";
 import { randomUUID } from "crypto";
 
 import { Utils } from "../utils";
 import { withRepoGitLock } from "../utils/repo-git-lock";
-import { worktreeKeepReason } from "../utils/worktree-keep";
+import { hasUncommittedWork } from "../utils/git-stage";
+import {
+  clearWorktreeKept,
+  isPersistentBaseCheckout,
+  worktreeKeepReason,
+} from "../utils/worktree-keep";
 import type { RepoConfig } from "./config";
 import { reposDir, resolveWorkspaceDir, worktreesDir } from "./paths";
 import { buildRepoCredentialEnv } from "./env";
 import { pickGitCredentialEnv } from "../utils/git-credentials";
 import { migrateCommittedTrackerSettings } from "./migrate-checkout";
+
+type Env = Record<string, string | undefined>;
+
+/** Variables besides the git tokens that decide whether a stored GitHub connection is selected. */
+const GITHUB_SELECTION_ENV_KEYS = [
+  "GITHUB_APP_ID",
+  "GITHUB_APP_PRIVATE_KEY_PATH",
+  "GITHUB_APP_PRIVATE_KEY_BASE64",
+  "DEVINTERN_GITHUB_OAUTH",
+];
+
+function pickGitHubSelectionEnv(env: Env): Record<string, string> {
+  const picked: Record<string, string> = pickGitCredentialEnv(env);
+  for (const key of GITHUB_SELECTION_ENV_KEYS) {
+    const value = env[key];
+    if (value !== undefined) picked[key] = value;
+  }
+  return picked;
+}
+
+/**
+ * Environment for git calls made from this process on behalf of one run:
+ * `baseEnv` with the credential selection of the run's own environment, so the
+ * clone and fetch authenticate like the run itself (a token that only the
+ * routing team's `env_file` has, a team's App or stored sign-in). Undefined
+ * without a run.
+ */
+export function runGitEnv(
+  baseEnv: Env,
+  runEnv: Env | undefined,
+): Record<string, string> | undefined {
+  if (!runEnv) return undefined;
+  const picked = pickGitHubSelectionEnv(runEnv);
+  for (const key of ["DEVINTERN_WORKSPACE_TEAM", "DEVINTERN_GITHUB_CREDENTIAL_TEAM"]) {
+    const value = runEnv[key];
+    if (value !== undefined) picked[key] = value;
+  }
+  return { ...baseEnv, ...picked } as Record<string, string>;
+}
 
 /** Name of the persistent per-repo worktree used for review/mention runs. */
 export const BASE_WORKTREE_NAME = "base";
@@ -75,16 +119,21 @@ export class RepoManager {
 
   private rememberGitEnv(repo: RepoConfig): void {
     try {
-      const env = pickGitCredentialEnv(buildRepoCredentialEnv(repo, this.workspaceDir));
-      if (Object.keys(env).length > 0) this.gitEnvs.set(repo.name, env);
-      else this.gitEnvs.delete(repo.name);
+      const env = pickGitHubSelectionEnv(buildRepoCredentialEnv(repo, this.workspaceDir));
+      // Without a repo token, name the repo so its OAuth connection is found.
+      const context = {
+        DEVINTERN_WORKSPACE_DIR: this.workspaceDir,
+        DEVINTERN_WORKSPACE_REPO: repo.name,
+      };
+      this.gitEnvs.set(repo.name, { ...env, ...context });
     } catch {
       // An unreadable env file leaves git on the process environment.
     }
   }
 
-  private gitEnvOption(repoName: string): { env?: NodeJS.ProcessEnv } {
-    const env = this.gitEnvs.get(repoName);
+  private gitEnvOption(repoName: string, runEnv?: Env): { env?: NodeJS.ProcessEnv } {
+    const remembered = this.gitEnvs.get(repoName);
+    const env = runGitEnv(remembered ?? {}, runEnv) ?? remembered;
     return env ? { env } : {};
   }
 
@@ -114,14 +163,16 @@ export class RepoManager {
    * Clones on first use, then fixes the missing fetch refspec and resolves
    * `origin/HEAD`. Idempotent; cheap when the clone already exists.
    *
+   * @param options.runEnv - Environment of the run this clone is for; its code-host
+   *   credentials (for example a team's token or App) are what git uses
    * @throws When cloning or configuring the repository fails.
    */
-  async ensureBareClone(repo: RepoConfig): Promise<string> {
+  async ensureBareClone(repo: RepoConfig, options: { runEnv?: Env } = {}): Promise<string> {
     this.rememberGitEnv(repo);
-    return this.withAdminLock(repo.name, () => this.ensureBareCloneUnlocked(repo));
+    return this.withAdminLock(repo.name, () => this.ensureBareCloneUnlocked(repo, options.runEnv));
   }
 
-  private async ensureBareCloneUnlocked(repo: RepoConfig): Promise<string> {
+  private async ensureBareCloneUnlocked(repo: RepoConfig, runEnv?: Env): Promise<string> {
     const clonePath = this.bareClonePath(repo.name);
     if (existsSync(clonePath)) {
       const currentRemote = await Utils.executeGitCommand(["remote", "get-url", "origin"], {
@@ -160,7 +211,7 @@ export class RepoManager {
 
     const clone = await Utils.executeGitCommand(["clone", "--bare", repo.remote, clonePath], {
       cwd: parent,
-      ...this.gitEnvOption(repo.name),
+      ...this.gitEnvOption(repo.name, runEnv),
     });
     if (!clone.success) {
       throw new Error(`Failed to clone ${repo.remote} for repo "${repo.name}": ${clone.error}`);
@@ -181,13 +232,13 @@ export class RepoManager {
       );
     }
 
-    await this.fetchUnlocked(repo.name);
+    await this.fetchUnlocked(repo.name, { runEnv });
 
     // origin/HEAD backs Utils.getMainBranchName; ignore failure (repos with
     // an explicit default_branch never consult it).
     await Utils.executeGitCommand(["remote", "set-head", "origin", "-a"], {
       cwd: clonePath,
-      ...this.gitEnvOption(repo.name),
+      ...this.gitEnvOption(repo.name, runEnv),
     });
 
     return clonePath;
@@ -205,19 +256,23 @@ export class RepoManager {
    * @param repoName - Configured repository name
    * @param options.timeoutMs - Bound the network operation (startup probes
    *   that must not block on an unreachable remote, and PR jobs)
+   * @param options.runEnv - As for {@link ensureBareClone}
    * @throws When the fetch fails (network, auth, missing clone, timeout).
    */
-  async fetch(repoName: string, options?: { timeoutMs?: number }): Promise<void> {
+  async fetch(repoName: string, options?: { timeoutMs?: number; runEnv?: Env }): Promise<void> {
     await this.withAdminLock(repoName, () => this.fetchUnlocked(repoName, options), {
       crossProcess: false,
     });
   }
 
-  private async fetchUnlocked(repoName: string, options?: { timeoutMs?: number }): Promise<void> {
+  private async fetchUnlocked(
+    repoName: string,
+    options?: { timeoutMs?: number; runEnv?: Env },
+  ): Promise<void> {
     const gitOptions = {
       cwd: this.bareClonePath(repoName),
       ...(options?.timeoutMs ? { timeoutMs: options.timeoutMs } : {}),
-      ...this.gitEnvOption(repoName),
+      ...this.gitEnvOption(repoName, options?.runEnv),
     };
     for (let attempt = 1; ; attempt++) {
       const result = await Utils.executeGitCommand(["fetch", "--prune", "origin"], gitOptions);
@@ -254,18 +309,77 @@ export class RepoManager {
    * automation can leave it on its own feature branch at an old commit;
    * without the reset the next automation would start from that stale head
    * instead of the default branch.
+   *
+   * A checkout marked as holding uncommitted work (a deferred or failed run
+   * that could not commit) is never reset: it is moved aside, still on its
+   * branch and still marked, and a fresh base checkout takes its place. The
+   * run that resumes the branch takes the work back from there. A checkout git
+   * refuses to move (initialized submodules, a locked worktree) stays where it
+   * is, untouched, and the next free sibling (`base-alt`, `base-alt-2`, ...)
+   * serves as the base checkout until someone removes it.
+   *
+   * @returns Absolute path of the checkout to use
    */
   async ensureBaseWorktree(repo: RepoConfig): Promise<string> {
     return this.withAdminLock(repo.name, async () => {
-      const path = this.baseWorktreePath(repo.name);
       const branch = await this.resolveDefaultBranch(repo);
-      if (!existsSync(path)) {
-        await this.addWorktreeUnlocked(repo.name, path, `origin/${branch}`);
+      for (let index = 0; ; index++) {
+        const path = this.baseWorktreeCandidate(repo.name, index);
+        if (!existsSync(path)) {
+          await this.addWorktreeUnlocked(repo.name, path, `origin/${branch}`);
+          return path;
+        }
+        const kept = await this.setAsideKeptWorktreeUnlocked(repo.name, path);
+        if (kept === "stuck") continue;
+        if (kept === "moved") {
+          await this.addWorktreeUnlocked(repo.name, path, `origin/${branch}`);
+        } else {
+          await this.syncBaseWorktreeUnlocked(path, branch);
+        }
         return path;
       }
-      await this.syncBaseWorktreeUnlocked(path, branch);
-      return path;
     });
+  }
+
+  private baseWorktreeCandidate(repoName: string, index: number): string {
+    const base = this.baseWorktreePath(repoName);
+    if (index === 0) return base;
+    return index === 1 ? `${base}-alt` : `${base}-alt-${index}`;
+  }
+
+  /**
+   * Move a marked worktree with uncommitted work out of `path`. A marker on a
+   * clean worktree is dropped instead: its commits live on their branch.
+   *
+   * @returns `free` when `path` can be synced in place, `moved` when the
+   *   worktree was moved away, `stuck` when it holds work and git refused the move
+   */
+  private async setAsideKeptWorktreeUnlocked(
+    repoName: string,
+    path: string,
+  ): Promise<"free" | "moved" | "stuck"> {
+    const reason = await worktreeKeepReason(path);
+    if (!reason) return "free";
+    const work = hasUncommittedWork(path);
+    if (work.success && !work.dirty) {
+      await clearWorktreeKept(path, "");
+      return "free";
+    }
+    const aside = join(
+      this.repoWorktreesDir(repoName),
+      `${BASE_WORKTREE_NAME}-kept-${Date.now()}-${randomUUID()}`,
+    );
+    const moved = await Utils.executeGitCommand(["worktree", "move", path, aside], {
+      cwd: this.bareClonePath(repoName),
+    });
+    if (!moved.success) {
+      console.warn(
+        `⚠️  [fleet] base worktree at ${path} holds unsaved work (${reason}) and could not be moved aside (${moved.error}); leaving it in place and using another checkout. Remove it by hand once the work is saved.`,
+      );
+      return "stuck";
+    }
+    console.warn(`⚠️  [fleet] base worktree holds unsaved work (${reason}); moved it to ${aside}`);
+    return "moved";
   }
 
   /**
@@ -331,11 +445,31 @@ export class RepoManager {
    *
    * @param repo - Workspace repo the task routed to
    * @param taskKey - Task key; used in the directory name for debuggability
-   * @returns Absolute worktree path (unique per call).
+   * @param options.reusePath - Path of an earlier worktree of this task to
+   *   create this one at, when it is gone or holds nothing unsaved. Agent CLIs
+   *   scope their sessions to a directory, so resuming one needs the same path.
+   * @returns Absolute worktree path: `reusePath` when it could be taken, else unique per call.
    */
-  async createTaskWorktree(repo: RepoConfig, taskKey: string): Promise<string> {
+  async createTaskWorktree(
+    repo: RepoConfig,
+    taskKey: string,
+    options: { reusePath?: string } = {},
+  ): Promise<string> {
     return this.withAdminLock(repo.name, async () => {
       const branch = await this.resolveDefaultBranch(repo);
+      const reused = options.reusePath
+        ? await this.reuseTaskWorktreePathUnlocked(repo.name, taskKey, options.reusePath)
+        : undefined;
+      if (reused) {
+        try {
+          await this.addWorktreeUnlocked(repo.name, reused, `origin/${branch}`);
+          return reused;
+        } catch (error) {
+          console.warn(
+            `⚠️  [fleet] could not recreate the worktree at ${reused}; using a new path (${(error as Error).message})`,
+          );
+        }
+      }
       const path = join(
         this.repoWorktreesDir(repo.name),
         `${taskWorktreePrefix(taskKey)}-${Date.now()}-${randomUUID()}`,
@@ -343,6 +477,37 @@ export class RepoManager {
       await this.addWorktreeUnlocked(repo.name, path, `origin/${branch}`);
       return path;
     });
+  }
+
+  /**
+   * Free `requested` for a new worktree of `taskKey`.
+   *
+   * @returns The free path, or undefined when it is not a worktree path of this
+   *   task or what is there must stay (unsaved work, a detached HEAD)
+   */
+  private async reuseTaskWorktreePathUnlocked(
+    repoName: string,
+    taskKey: string,
+    requested: string,
+  ): Promise<string | undefined> {
+    const parent = this.repoWorktreesDir(repoName);
+    const name = basename(requested);
+    if (!name.startsWith(`${taskWorktreePrefix(taskKey)}-`) || !existsSync(parent)) return;
+    // A recorded path can outlive its workspace directory (moved or restored elsewhere).
+    if (!existsSync(dirname(requested))) return;
+    if (realpathSync(dirname(requested)) !== realpathSync(parent)) return;
+    const path = join(parent, name);
+    if (!existsSync(path)) return path;
+    if (await worktreeKeepReason(path)) return;
+    const work = hasUncommittedWork(path);
+    if (!work.success || work.dirty) return;
+    // Commits on a branch outlive the worktree; a detached HEAD's may not.
+    const head = await Utils.executeGitCommand(["symbolic-ref", "--quiet", "HEAD"], { cwd: path });
+    if (!head.success) return;
+    const removed = await Utils.executeGitCommand(["worktree", "remove", "--force", path], {
+      cwd: this.bareClonePath(repoName),
+    });
+    return removed.success ? path : undefined;
   }
 
   /**
@@ -410,8 +575,8 @@ export class RepoManager {
   /**
    * Remove leftover task worktrees older than the TTL.
    *
-   * Runs on worker start. The base and PR-job worktrees are never swept, nor
-   * is a worktree marked as holding unsaved work (`utils/worktree-keep.ts`).
+   * Runs on worker start. The base checkouts (including `base-alt` siblings)
+   * and the PR-job worktree are never swept, nor is a worktree marked as holding unsaved work (`utils/worktree-keep.ts`).
    *
    * @returns Paths that were removed.
    */
@@ -423,7 +588,7 @@ export class RepoManager {
     const cutoff = Date.now() - ttlDays * 24 * 60 * 60 * 1000;
     const removed: string[] = [];
     for (const entry of readdirSync(dir)) {
-      if (entry === BASE_WORKTREE_NAME || entry === PR_JOB_WORKTREE_NAME) {
+      if (isPersistentBaseCheckout(entry) || entry === PR_JOB_WORKTREE_NAME) {
         continue;
       }
       const path = join(dir, entry);

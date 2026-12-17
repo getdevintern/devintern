@@ -6,6 +6,7 @@
  * and only removed after successful completion.
  */
 
+import type { UsageLimitState } from "../worker/usage-limit-state";
 import { Database } from "bun:sqlite";
 import { copyFileSync, existsSync, mkdirSync } from "fs";
 import { dirname } from "path";
@@ -38,6 +39,7 @@ import {
   deleteProcessedEvent,
   hasProcessedEvent,
   insertProcessedEvent,
+  latestProcessedEventAt,
 } from "./webhook-queue-processed-events";
 import {
   deleteActiveHarness,
@@ -45,9 +47,11 @@ import {
   readActiveHarness,
   readAllLastLimits,
   readAllRateLimits,
+  readAllUsageLimitStates,
   readRateLimit,
   writeActiveHarness,
   writeRateLimit,
+  writeUsageLimitState,
 } from "./webhook-queue-harness-meta";
 import type { LastLimitHit } from "./webhook-queue-harness-meta";
 import { initWebhookQueueSchema } from "./webhook-queue-schema";
@@ -198,6 +202,16 @@ export class WebhookQueue {
     return readAllLastLimits(this.db);
   }
 
+  /** Persist or (with `null`) forget what is known about a harness's last usage limit. */
+  setUsageLimitState(harness: string, state: UsageLimitState | null): void {
+    writeUsageLimitState(this.db, harness, state);
+  }
+
+  /** Remembered usage-limit state per harness (see `worker/usage-limit-state`). */
+  getAllUsageLimitStates(): Record<string, UsageLimitState> {
+    return readAllUsageLimitStates(this.db);
+  }
+
   /** Remove a harness's persisted rate-limit, if any. */
   clearRateLimit(harness: string): void {
     deleteRateLimit(this.db, harness);
@@ -292,6 +306,11 @@ export class WebhookQueue {
    */
   tryMarkProcessed(source: string, externalId: string): boolean {
     return insertProcessedEvent(this.db, source, externalId);
+  }
+
+  /** When an id, or any `<externalId><suffix>…` id, was last recorded as handled (epoch ms). */
+  latestProcessedAt(source: string, externalId: string, suffix: string): number | null {
+    return latestProcessedEventAt(this.db, source, externalId, suffix);
   }
 
   /** Release a provisional processed marker when work was deferred before execution. */

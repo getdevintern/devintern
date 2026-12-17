@@ -4,6 +4,7 @@ import { tmpdir } from "os";
 import path from "path";
 import { AzureDevOpsClient, JiraClient } from "@devintern/task-trackers";
 import { AsanaTaskTrackerClient } from "../src/lib/trackers/asana/asana-task-tracker-client";
+import { GitHubTaskTrackerClient } from "../src/lib/trackers/github/github-task-tracker-client";
 import { GitLabTaskTrackerClient } from "../src/lib/trackers/gitlab/gitlab-task-tracker-client";
 import { TrelloTaskTrackerClient } from "../src/lib/trackers/trello/trello-task-tracker-client";
 
@@ -64,7 +65,7 @@ describe("attachment downloads keep credentials on the tracker's host", () => {
     const adapter = new GitLabTaskTrackerClient("pat", "acme/webapp");
 
     await adapter.downloadAttachmentsFromContent(
-      "https://gitlab.com/acme/webapp/uploads/hash/..%2F..%2Fevil.sh",
+      "https://gitlab.com/acme/webapp/uploads/0123456789abcdef0123456789abcdef/..%2F..%2Fevil.sh",
       outputDir,
     );
 
@@ -80,11 +81,107 @@ describe("attachment downloads keep credentials on the tracker's host", () => {
     const adapter = new GitLabTaskTrackerClient("pat", "acme/webapp");
 
     await adapter.downloadAttachmentsFromContent(
-      "https://gitlab.com/acme/webapp/uploads/hash/a.png",
+      "https://gitlab.com/acme/webapp/uploads/0123456789abcdef0123456789abcdef/a.png",
       outputDir,
     );
 
     expect(calls.map((c) => c.headers.get("PRIVATE-TOKEN"))).toEqual(["pat", null]);
+  });
+
+  test("GitLab never turns a crafted link into another API request", async () => {
+    mockFetch();
+    const adapter = new GitLabTaskTrackerClient("pat", "acme/webapp");
+    const secret = "0123456789abcdef0123456789abcdef";
+
+    const result = await adapter.downloadAttachmentsFromContent(
+      [
+        "https://gitlab.com/api/v4/projects/42/variables?x=/uploads/a",
+        `https://gitlab.com/api/v4/projects/42/variables?x=/uploads/${secret}/a`,
+        `https://gitlab.com/api/v4/projects/42/variables#/uploads/${secret}/a`,
+        "https://gitlab.com/acme/uploads/../../api/v4/projects/42/variables/DEPLOY_KEY",
+        "https://gitlab.com/acme/uploads/%2e%2e/%2E%2E/api/v4/projects/42/variables/DEPLOY_KEY",
+        `https://gitlab.com/api/v4/projects/42/uploads/${secret}/a`,
+        "https://gitlab.com/acme/webapp/uploads/not-a-secret/a",
+        `https://gitlab.com/acme/webapp/uploads/${secret}/a/../../../../../api/v4/user`,
+      ].join("\n"),
+      outputDir,
+    );
+
+    expect(calls).toEqual([]);
+    expect(result.size).toBe(0);
+  });
+
+  test("GitLab downloads uploads through the configured project's API", async () => {
+    mockFetch();
+    const adapter = new GitLabTaskTrackerClient("pat", "acme/webapp", {
+      baseUrl: "https://host.example/gitlab",
+    });
+    const secret = "0123456789abcdef0123456789abcdef";
+
+    await adapter.downloadAttachmentsFromContent(
+      [
+        `https://host.example/gitlab/acme/webapp/uploads/${secret}/a%20b.png`,
+        `https://host.example/gitlab/-/project/7/uploads/${secret}/c.png?x=1`,
+      ].join("\n"),
+      outputDir,
+    );
+
+    const api = `https://host.example/gitlab/api/v4/projects/acme%2Fwebapp/uploads/${secret}`;
+    expect(calls.map((c) => c.url)).toEqual([`${api}/a%20b.png`, `${api}/c.png`]);
+  });
+
+  test.each(["/users/sign_in", "/api/v4/projects/42/variables"])(
+    "GitLab keeps the token off a same-instance redirect to %s and saves no HTML page",
+    async (location) => {
+      mockFetch((url) =>
+        url.includes("/uploads/")
+          ? new Response(null, { status: 302, headers: { Location: location } })
+          : new Response("<html>Sign in</html>", {
+              headers: { "Content-Type": "text/html; charset=utf-8" },
+            }),
+      );
+      const adapter = new GitLabTaskTrackerClient("pat", "acme/webapp");
+
+      const result = await adapter.downloadAttachmentsFromContent(
+        "https://gitlab.com/acme/webapp/uploads/0123456789abcdef0123456789abcdef/shot.png",
+        outputDir,
+      );
+
+      expect(calls.map((c) => c.headers.get("PRIVATE-TOKEN"))).toEqual(["pat", null]);
+      expect(result.size).toBe(0);
+    },
+  );
+
+  test("GitHub ignores links that normalize away from an attachment path", async () => {
+    mockFetch();
+    const adapter = new GitHubTaskTrackerClient("token", "acme", "webapp");
+
+    await adapter.downloadAttachmentsFromContent(
+      [
+        "https://github.com/user-attachments/assets/../../acme/secret",
+        "https://github.com/user-attachments/files/%2e%2e/%2E%2E/acme/secret",
+        "https://github.com/user-attachments/assets/..%2F..%2Facme/secret",
+      ].join("\n"),
+      outputDir,
+    );
+
+    expect(calls).toEqual([]);
+  });
+
+  test("GitHub keeps the token off a redirect to another github.com path", async () => {
+    mockFetch((url) =>
+      url.includes("/user-attachments/")
+        ? new Response(null, { status: 302, headers: { Location: "/acme/secret" } })
+        : new Response("bytes"),
+    );
+    const adapter = new GitHubTaskTrackerClient("token", "acme", "webapp");
+
+    await adapter.downloadAttachmentsFromContent(
+      "https://github.com/user-attachments/assets/1111",
+      outputDir,
+    );
+
+    expect(calls.map((c) => c.headers.get("Authorization"))).toEqual(["Bearer token", null]);
   });
 
   test("Jira ignores attachment links to other hosts in content", async () => {

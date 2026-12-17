@@ -228,7 +228,8 @@ async function buildWorkerAcquirers(deps: WorkerAcquirerDeps): Promise<{
   acquirers.push(scheduled.automations, scheduled.estimations);
 
   const sourceDeps = { runtime, config, workspaceDir, state, repoManager, supervisor, verbose };
-  acquirers.push(...(await buildErrorMonitorAcquirers(sourceDeps)));
+  const errorMonitors = await buildErrorMonitorAcquirers(sourceDeps);
+  acquirers.push(...errorMonitors.acquirers);
 
   // Tracker identities and credentials are startup-only; none in automations-only mode.
   const sources = await buildTrackerSources({
@@ -260,6 +261,7 @@ async function buildWorkerAcquirers(deps: WorkerAcquirerDeps): Promise<{
     runtime,
     supervisor,
     isStackedBase: createStackedBaseChecker(config, deps.injectedTasks),
+    sentryTargets: errorMonitors.sentryTargets,
   });
   acquirers.push(...fleetEvents.acquirers);
 
@@ -431,7 +433,7 @@ export async function runWorkspaceWorker(options: RunWorkspaceWorkerOptions): Pr
   const pickupGate = startWorkspacePickupGate(config, workspaceDir);
   await startWorktreeMaintenance(runtime, config, repoManager);
   if (!isAutomationsOnly(config)) {
-    await warnOnPushAuthIssues(config, repoManager);
+    await warnOnPushAuthIssues(config, workspaceDir, repoManager);
     // Runs in the background: CI-read permission problems are warnings only.
     void warnOnCiPermissionIssues(config, workspaceDir);
   }

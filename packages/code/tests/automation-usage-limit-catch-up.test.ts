@@ -522,7 +522,7 @@ process.exit(75);
       const untilMs = Date.now() + 2 * HOUR;
       const env: Record<string, string | undefined> = {
         ...process.env,
-        PROBE_HINT: JSON.stringify({ untilMs }),
+        PROBE_HINT: JSON.stringify({ untilMs, source: "event" }),
       };
       delete env[WORKER_CHILD_ENV];
       delete env[USAGE_LIMIT_FILE_ENV];
@@ -578,5 +578,47 @@ describe("on_usage_limit config", () => {
     expect(result.errors).toEqual([
       '[[automations]][0].on_usage_limit must be one of "catch_up", "skip"; got "retry".',
     ]);
+  });
+});
+
+describe("a limit reported by a child that finished", () => {
+  afterEach(() => resetWorkerFailover());
+
+  test.each([
+    ["pinned", "claude-code"],
+    ["unpinned", undefined],
+  ])("records the harness window and no success (%s)", async (_name, harnessPin) => {
+    const dir = mkdtempSync(join(tmpdir(), "acq-completed-limit-"));
+    try {
+      const probe = join(dir, "probe.cjs");
+      writeFileSync(
+        probe,
+        `const fs = require("node:fs");
+fs.writeFileSync(process.env[${JSON.stringify(USAGE_LIMIT_FILE_ENV)}], process.env.PROBE_HINT);
+process.exit(0);
+`,
+      );
+      const failover = await startWorkerFailover({
+        raw: "claude-code,codex",
+        checkInstalled: false,
+        log: () => {},
+      });
+      if (!failover) throw new Error("failover did not start");
+      const success = spyOn(failover, "recordSuccess");
+      const untilMs = Date.now() + 2 * HOUR;
+      const env: Record<string, string | undefined> = {
+        ...process.env,
+        PROBE_HINT: JSON.stringify({ untilMs, source: "event" }),
+      };
+      delete env[WORKER_CHILD_ENV];
+      delete env[USAGE_LIMIT_FILE_ENV];
+      const run = spawnAutomationProcess(process.execPath, [probe], { cwd: dir, env, harnessPin });
+      expect(await run.completion).toBe(true);
+      expect(run.deferral?.()).toBeUndefined();
+      expect(failover.limitedUntil("claude-code")).toBe(untilMs);
+      expect(success).not.toHaveBeenCalled();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

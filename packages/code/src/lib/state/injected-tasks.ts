@@ -27,6 +27,7 @@ import { markCrossRepoFacts } from "../dependencies/gate";
 import { orderStackLinks } from "../dependencies/stack-maintainer";
 import type { StackLink } from "../dependencies/stack-maintainer";
 import { initInjectedTaskSchema } from "./injected-tasks-schema";
+import { clearAdHocUsageLimitWait } from "./usage-limit-waits";
 import { injectedAttachmentsDir } from "./injected-task-files";
 import { InjectedTaskControls } from "./injected-task-controls";
 import { parseDependsOn, rowToInjectedTask } from "./injected-task-row";
@@ -392,6 +393,7 @@ export class InjectedTaskStore {
   cancel(taskKey: string, options: InjectedCancelOptions): InjectedCancelResult {
     const result = this.controls().cancel(taskKey, options);
     if (result.outcome === "cancelled") {
+      clearAdHocUsageLimitWait(this.ensureDb(), taskKey);
       recordPlanTaskEvent(
         this.ensureDb(),
         taskKey,
@@ -422,6 +424,7 @@ export class InjectedTaskStore {
   finishCancelled(id: number, options: InjectedCancelOptions): InjectedTask | null {
     const task = this.controls().finishCancelled(id, options);
     if (task) {
+      clearAdHocUsageLimitWait(this.ensureDb(), task.taskKey);
       recordPlanTaskEvent(
         this.ensureDb(),
         task.taskKey,
@@ -435,6 +438,7 @@ export class InjectedTaskStore {
   cancelRunning(taskKey: string, options: InjectedCancelOptions): InjectedRunningCancelResult {
     const result = this.controls().cancelRunning(taskKey, options);
     if (result.outcome === "cancelled") {
+      clearAdHocUsageLimitWait(this.ensureDb(), taskKey);
       recordPlanTaskEvent(
         this.ensureDb(),
         taskKey,
@@ -499,6 +503,26 @@ export class InjectedTaskStore {
     if (row && notBefore !== undefined) {
       recordPlanTaskEvent(db, row.task_key, "task_usage_limited", { until: notBefore });
     }
+  }
+
+  /**
+   * Return a claimed task that waits for its harness's usage limit to reset
+   * (`usage_limit_resume = "wait"`). No `not_before` is stored: the acquirer
+   * holds the row while the window is open, so clearing the limit or switching
+   * the setting back releases it. Uses none of the deferral budget.
+   */
+  requeueForUsageLimit(id: number, until: number): void {
+    const db = this.ensureDb();
+    const row = db
+      .query(
+        `UPDATE injected_tasks
+         SET status = 'pending', started_at = NULL, child_pid = NULL, child_started_at = NULL,
+             not_before = NULL
+         WHERE id = ? AND status = 'running'
+         RETURNING task_key`,
+      )
+      .get(id) as { task_key: string } | null;
+    if (row) recordPlanTaskEvent(db, row.task_key, "task_usage_limited", { until });
   }
 
   /**

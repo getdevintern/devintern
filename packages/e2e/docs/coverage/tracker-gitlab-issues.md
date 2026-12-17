@@ -86,6 +86,14 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Missing: Instance URLs that differ only in form (trailing slash, case, default port), which `normalizeCodeHostUrl` treats as equal; the token-reuse branch for the relay, review-conflict, and artifact-upload callers of `resolveGitLabCodeHostConfig`.
 - Last reviewed: 2026-11-30
 
+### GitLab Issues: full-URL uploads download through the project uploads API with a pinned PRIVATE-TOKEN
+
+- Surface: External dependency: task trackers
+- Status: `default`
+- Evidence: `tests/local/tracker-gitlab-issues-attachments.test.ts`, `providers/fake-gitlab-issues.ts` (`serveUpload`, `uploadRequests`), `providers/fake-linear-uploads.ts` (redirect target); run with `bun run --filter @devintern/e2e test`
+- Missing: A live GitLab.com or Self-Managed instance (real uploads API, sign-in and object-storage behaviour, and the 17.4+ version requirement); an instance under a base path; numeric `GITLAB_PROJECT`; uploads of another project (the download always asks the configured project); uploads in related issues (GitLab returns none).
+- Last reviewed: 2026-12-12
+
 ## Tracker plan status
 
 ### Local GitLab Issues
@@ -111,7 +119,7 @@ bun run --filter @getdevintern/code build
 bun run --filter @devintern/e2e test
 ```
 
-`providers/fake-gitlab-issues.ts` is a loopback GitLab REST v4 stand-in (`127.0.0.1:0`) that serves only the issue endpoints the worker calls: issue list (`state`, `labels`, `search`, `updated_after`, `X-Total`), single issue get/update (`add_labels`, `remove_labels`, `state_event`), project labels, notes, issue links, and `/user`. It checks `PRIVATE-TOKEN` against a random per-run token (401 otherwise), answers any other route or project with 404, and records method, path, and status only.
+`providers/fake-gitlab-issues.ts` is a loopback GitLab REST v4 stand-in (`127.0.0.1:0`) that serves only the issue endpoints the worker calls: issue list (`state`, `labels`, `search`, `updated_after`, `X-Total`), single issue get/update (`add_labels`, `remove_labels`, `state_event`), project labels, notes, issue links, and `/user`, and project uploads (bytes, redirect, HTML page, or 404 as each test configures; only how the token header compared is recorded). It checks `PRIVATE-TOKEN` against a random per-run token (401 otherwise), answers any other route or project with 404, and records method, path, and status only.
 
 Scenarios:
 
@@ -140,7 +148,18 @@ Prerequisites are the built CLI and `git`. The test owns its temporary root, the
 
 `tests/local/tracker-gitlab-issues-url-forms.test.ts` passes three issue URLs to one batch run: `<base>/<project>/-/issues/<iid>`, the legacy `<base>/<project>/issues/<iid>/` with a trailing slash, and `…/-/issues/<iid>?scope=all#note_…`. Each resolves to its own issue, the same as the bare iid. Each gets a run record keyed by the iid, a `feature/<iid>` branch, its own prompt, a status-label swap, and one implementation note. A decoy carrying the ready label is never written to. A `/-/work_items/<iid>` URL fails with `Invalid GitLab issue reference` and makes no writes or agent call.
 
-All three files need only the built CLI. Each test owns a temporary root (HOME, workspace, state databases, output directory, and bare remote), a loopback fake on `127.0.0.1:0` with a random token, and the deterministic `helpers/fake-agent.ts`. All of it is removed in `finally`. The tests assert that the token never appears in CLI output or the worker log.
+`tests/local/tracker-gitlab-issues-attachments.test.ts` runs one-shot `devintern <iid>` against the fake, with `127.0.0.1` as the instance and a second loopback host addressed as `localhost`. It reads the prompt the fake agent received (`E2E_AGENT_PROMPT_FILE`). It proves:
+
+- Full-URL uploads in the description and in comments (`<project>/uploads/…`, `<project>/-/uploads/…`, `-/project/<id>/uploads/…`, a percent-encoded name, and an `.html` file) are each requested once from `GET /api/v4/projects/<project>/uploads/<secret>/<filename>` with `PRIVATE-TOKEN`. They are written to `<output>/<iid>/attachments` (a repeated name gets a `-2` suffix), and the prompt links the local paths.
+- A redirect from the uploads API to the second host is followed and saved, and that host receives the token in no header.
+- A relative `/uploads/…` link, an upload URL on another origin, and an instance URL under `/api/…` cause no upload request.
+- A 200 `text/html` sign-in page for `diagram.png` and a 404 save nothing; the prompt keeps the original links and the run succeeds.
+- A name that decodes to `../escape.png` is saved as `escape.png` inside the attachment directory and nowhere else.
+- The token appears in neither CLI output nor any file under the test root.
+
+Run it alone with `bun test tests/local/tracker-gitlab-issues-attachments.test.ts` from `packages/e2e` after building the CLI.
+
+All these files need only the built CLI and `git`. Each test owns a temporary root (HOME, workspace, state databases, output directory, and bare remote), a loopback fake on `127.0.0.1:0` with a random token, and the deterministic `helpers/fake-agent.ts`. All of it is removed in `finally`. The tests assert that the token never appears in CLI output or the worker log.
 
 `tests/local/worker-gitlab-issues-gitlab-pr.test.ts` covers the worker PR path for a polled GitLab issue. The repo remote is a loopback GitLab project (`helpers/fake-gitlab-forge.ts`), so the real MR client opens an MR. The poll query is `is:open <marker>`, so it matches the issue in every status label and only the actioned gate keeps it from running again. `GITLAB_STATUS_LABELS` lists the todo, in-progress, review, and missing-review labels.
 

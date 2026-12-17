@@ -51,7 +51,7 @@ import {
   forwardChildOutput,
   forwardedOutputEnv,
 } from "../observability/child-output";
-import { runWithFailover } from "../worker/failover";
+import { runWithFailover } from "../worker/failover-run";
 import { jobMemoryLimitReason, jobMemorySpawn } from "../worker/job-cgroup";
 import { PR_HEAD_MOVED_EXIT_CODE } from "../worker/usage-limit-protocol";
 import { describeGitHubAuthFailure, isGitHubAuthError } from "../code-host/github/github-errors";

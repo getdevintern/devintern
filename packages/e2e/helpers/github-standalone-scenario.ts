@@ -10,7 +10,7 @@
  * request leaves the machine. The repository layout is the GitLab fixture's.
  */
 
-import { chmodSync, cpSync, mkdtempSync, rmSync } from "node:fs";
+import { chmodSync, cpSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { FakeGitHubWorkerPulls } from "../providers/fake-github-worker-pulls";
@@ -39,8 +39,12 @@ export class GitHubStandaloneScenario {
   github!: FakeGitHubWorkerPulls;
   env: Record<string, string> = {};
 
-  /** Seed the repository, serve its agent branch as PR #7, and build the CLI environment. */
-  async open(baseChange?: ScenarioOptions["baseChange"]): Promise<void> {
+  /**
+   * Seed the repository and build the CLI environment. The agent branch is
+   * served as PR #7 unless `servePull` is false, which leaves the fake with no
+   * pull request until the CLI creates one.
+   */
+  async open(baseChange?: ScenarioOptions["baseChange"], { servePull = true } = {}): Promise<void> {
     const gitBin = Bun.which("git");
     if (!gitBin) throw new Error("git is required for the GitHub standalone fixture");
     this.gitBin = gitBin;
@@ -52,7 +56,7 @@ export class GitHubStandaloneScenario {
       baseChange,
     ));
     this.github = new FakeGitHubWorkerPulls(this.remote, BASE_BRANCH);
-    this.github.servePull(AGENT_BRANCH, BASE_BRANCH);
+    if (servePull) this.github.servePull(AGENT_BRANCH, BASE_BRANCH);
     const url = `https://github.com/${this.github.slug}.git`;
     await checkedCommand(["git", "remote", "set-url", "origin", url], this.seed, baseEnv);
     const agent = join(this.root, "agent.ts");
@@ -75,8 +79,29 @@ export class GitHubStandaloneScenario {
   }
 
   /** Run the built CLI from the seeded checkout. */
-  run(args: string[]): Promise<CommandResult> {
-    return command([process.execPath, cliPath, ...args], this.seed, this.env, 150_000);
+  run(args: string[], extraEnv: Record<string, string> = {}): Promise<CommandResult> {
+    const env = { ...this.env, ...extraEnv };
+    return command([process.execPath, cliPath, ...args], this.seed, env, 150_000);
+  }
+
+  /** Whether the raw CLI output holds the token, raw or URL-encoded. */
+  leaksToken(result: CommandResult): boolean {
+    const text = result.stdout + result.stderr;
+    return [this.github.token, encodeURIComponent(this.github.token)].some((form) =>
+      text.includes(form),
+    );
+  }
+
+  /** Paths under the fixture root whose content holds the token, raw or URL-encoded. */
+  filesContainingToken(): string[] {
+    const forms = [this.github.token, encodeURIComponent(this.github.token)];
+    return readdirSync(this.root, { recursive: true, withFileTypes: true })
+      .filter((entry) => entry.isFile())
+      .map((entry) => join(entry.parentPath, entry.name))
+      .filter((path) => {
+        const content = readFileSync(path);
+        return forms.some((form) => content.includes(form));
+      });
   }
 
   /** CLI output with the token (raw and URL-encoded) redacted, for failure messages. */

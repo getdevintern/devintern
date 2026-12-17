@@ -4,20 +4,19 @@
  * prompt for one.
  */
 
-import { existsSync, mkdirSync, readFileSync } from "fs";
-import { dirname } from "path";
+import { existsSync, readFileSync } from "fs";
 
 import { defaultProbe, parseEnvContent, promptSteps } from "@devintern/task-trackers";
-import { upsertEnvVars } from "@devintern/utils";
 
 import { Utils } from "../utils";
-import { writeSecretFile } from "../utils/secret-file";
 import { loadWorkspaceConfig } from "../workspace/config";
 import { gitHubSlugFromRemote } from "../workspace/env";
 import { workspaceConfigPath, workspaceEnvPath } from "../workspace/paths";
 import { describeGitHubCliToken, readGitHubCliToken } from "./github-cli-token";
 import type { GitHubCliToken } from "./github-cli-token";
 import { GITHUB_PR_TOKEN_STEP, TRACKER_SETUP } from "./scaffold";
+import { githubWizardConnect } from "./worker-init-github-signin";
+import { nonGitHubTokenStep, saveEnvToken } from "./worker-init-code-host-token";
 import type { LogFn } from "./worker-init-policy";
 import type { PromptRun, SetupRun } from "./worker-init-run";
 import { logGitHubPrTokenIntro, offerGitHubCliToken } from "./wizard";
@@ -38,6 +37,15 @@ export async function githubTokenStep(run: SetupRun): Promise<boolean> {
   if (run.input === "flags") return true;
   const envPath = workspaceEnvPath(run.workspaceDir);
   const existing = existsSync(envPath) ? parseEnvContent(readFileSync(envPath, "utf8")) : {};
+  // A non-GitHub checkout is handled by its own host's step. The GitHub tracker
+  // needs its token wherever the code is.
+  if (run.trackerType !== "github" && (await nonGitHubTokenStep(run))) {
+    // Other repositories in the workspace may be on GitHub: still keep a shell token.
+    if (!existing.GITHUB_TOKEN && process.env.GITHUB_TOKEN) {
+      saveGitHubToken(envPath, process.env.GITHUB_TOKEN, run.log);
+    }
+    return true;
+  }
   if (existing.GITHUB_TOKEN) return true;
   if (process.env.GITHUB_TOKEN) {
     // The installed service carries only PATH and DEVINTERN_WORKSPACE_DIR, so a
@@ -49,14 +57,11 @@ export async function githubTokenStep(run: SetupRun): Promise<boolean> {
   // step returns early for an existing workspace whose `.env` has TASK_TRACKER.
   const githubTracker = run.trackerType === "github";
   if (!githubTracker) logGitHubPrTokenIntro(run.log);
+  const choice = await githubWizardConnect(run)();
+  if (choice === "oauth") return true;
   const repoSlug = await githubSlugForWorkspace(run);
 
-  let token: GitHubCliToken | null;
-  try {
-    token = (run.deps.githubCliToken ?? readGitHubCliToken)();
-  } catch {
-    token = null;
-  }
+  const token = choice === "paste" ? null : readCliToken(run);
   const offer = await offerGitHubCliToken({
     token,
     prompt: run.prompt,
@@ -82,6 +87,14 @@ export async function githubTokenStep(run: SetupRun): Promise<boolean> {
   return true;
 }
 
+function readCliToken(run: PromptRun): GitHubCliToken | null {
+  try {
+    return (run.deps.githubCliToken ?? readGitHubCliToken)();
+  } catch {
+    return null;
+  }
+}
+
 /** `owner/repo` of this workspace's GitHub remote, for the PR-token probe. */
 async function githubSlugForWorkspace(run: PromptRun): Promise<string | undefined> {
   const origin = await originGitHubSlug(run.cwd);
@@ -98,24 +111,9 @@ async function githubSlugForWorkspace(run: PromptRun): Promise<string | undefine
   return undefined;
 }
 
-/**
- * Save `GITHUB_TOKEN` to the workspace `.env` with owner-only permissions.
- *
- * Every earlier assignment is removed first (including a commented template
- * placeholder): `upsertEnvVars` replaces only the first match, and
- * `parseEnvFile` reads the last, so leaving a duplicate would make a later
- * `--env-file` rotation rewrite one line while the old token still won.
- */
+/** Save `GITHUB_TOKEN` to the workspace `.env` with owner-only permissions. */
 function saveGitHubToken(envPath: string, token: string, log: LogFn): void {
-  const existingText = existsSync(envPath) ? readFileSync(envPath, "utf8") : "";
-  const withoutToken = existingText
-    .split("\n")
-    .filter((line) => !/^\s*#?\s*(?:export\s+)?GITHUB_TOKEN=/.test(line))
-    .join("\n");
-  mkdirSync(dirname(envPath), { recursive: true, mode: 0o700 });
-  writeSecretFile(envPath, upsertEnvVars(withoutToken, { GITHUB_TOKEN: token }));
-  process.env.GITHUB_TOKEN = token;
-  log(`💾 Saved GITHUB_TOKEN to ${envPath}`);
+  saveEnvToken(envPath, "GITHUB_TOKEN", token, log);
 }
 
 /** `owner/repo` of the checkout's GitHub `origin`, or null (no origin, not GitHub). */

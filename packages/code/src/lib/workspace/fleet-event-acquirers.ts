@@ -3,6 +3,7 @@ import { createGitHubCiProvider } from "../code-host/github/ci-provider";
 import { parseEnvInteger } from "../config/env-integer";
 import { RunStore } from "../state/run-recorder";
 import { settleInProgressCiFixRun } from "../state/orphaned-follow-ups";
+import type { SentryPollTarget } from "../relay/sentry-events";
 import type { TaskExecutionResult } from "../acquirers/task-polling";
 import type {
   ConflictWindowStatus,
@@ -23,6 +24,8 @@ import { runHarnessForRecording } from "../worker/failover";
 import type { TaskTrackerClient } from "../trackers/client";
 import type { WorkerReloadRegistry } from "./worker-runtime";
 import { manageMentionSweeps } from "./mention-sweep-manager";
+import { explicitGitHubToken, resolveGitHubAuth } from "@devintern/task-trackers";
+import { hasGitHubCredential } from "../code-host/github/auth";
 
 type FleetGitHubClient = import("../code-host/github/reviews").GitHubReviewsClient;
 type AutoMergeWatcherAcquirer = import("../acquirers/auto-merge-watcher").AutoMergeWatcherAcquirer;
@@ -96,20 +99,31 @@ export type RelayTaskSourceRuntime = Pick<
 >;
 
 /**
- * Resolve the GitHub credential used for events in one workspace repository.
- *
- * Uses the same credentials as the follow-up runs that push to the PR
+ * The environment whose GitHub credential events in one workspace repository
+ * use: the same one as the follow-up runs that push to the PR
  * ({@link buildFleetEventEnv}), so API calls read PRs with the account that
  * pushed them.
+ */
+export function fleetGitHubEnvForRepo(
+  config: WorkspaceConfig,
+  workspaceDir: string,
+  slug: string,
+): Record<string, string | undefined> {
+  const repo = findRepoBySlug(config, slug);
+  if (!repo) return { ...process.env, DEVINTERN_WORKSPACE_DIR: workspaceDir };
+  return buildFleetEventEnv(config, repo, workspaceDir);
+}
+
+/**
+ * The configured `GITHUB_TOKEN` for events in one workspace repository;
+ * undefined when it relies on a stored OAuth connection or has nothing.
  */
 export function fleetGitHubTokenForRepo(
   config: WorkspaceConfig,
   workspaceDir: string,
   slug: string,
 ): string | undefined {
-  const repo = findRepoBySlug(config, slug);
-  if (!repo) return process.env.GITHUB_TOKEN;
-  return buildFleetEventEnv(config, repo, workspaceDir).GITHUB_TOKEN;
+  return explicitGitHubToken(fleetGitHubEnvForRepo(config, workspaceDir, slug));
 }
 
 function findRepoBySlug(config: WorkspaceConfig, slug: string) {
@@ -164,14 +178,25 @@ export function createFleetGitHubClientResolver(
 ): (slug: string) => import("../code-host/github/reviews").GitHubReviewsClient {
   const clients = new Map<
     string,
-    { token: string | undefined; client: import("../code-host/github/reviews").GitHubReviewsClient }
+    { credential: string; client: import("../code-host/github/reviews").GitHubReviewsClient }
   >();
   return (slug) => {
-    const token = fleetGitHubTokenForRepo(config, workspaceDir, slug);
+    const env = fleetGitHubEnvForRepo(config, workspaceDir, slug);
+    // A client picks its credential once, so build a new one when the answer
+    // changes: another token, or a connection added or removed since.
+    const auth = resolveGitHubAuth(env);
+    const credential =
+      auth?.kind === "oauth" ? `oauth:${auth.scope.team ?? ""}` : `token:${auth?.token ?? ""}`;
     const cached = clients.get(slug);
-    if (cached && cached.token === token) return cached.client;
-    const client = new Client({ authMode: usesHostedApp ? "token-only" : "app-first", token });
-    clients.set(slug, { token, client });
+    if (cached && cached.credential === credential) return cached.client;
+    const token = explicitGitHubToken(env);
+    // Without a configured token the client resolves the OAuth connection per request.
+    const client = new Client({
+      authMode: usesHostedApp ? "token-only" : "app-first",
+      token,
+      ...(token ? {} : { env }),
+    });
+    clients.set(slug, { credential, client });
     return client;
   };
 }
@@ -187,9 +212,9 @@ function hasFleetGitHubCredentials(
     (process.env.GITHUB_APP_PRIVATE_KEY_PATH || process.env.GITHUB_APP_PRIVATE_KEY_BASE64),
   );
   return (
-    Boolean(process.env.GITHUB_TOKEN) ||
+    hasGitHubCredential({ ...process.env, DEVINTERN_WORKSPACE_DIR: workspaceDir }) ||
     (!usesHostedApp && hasCustomAppCredentials) ||
-    slugs.some((slug) => Boolean(fleetGitHubTokenForRepo(config, workspaceDir, slug)))
+    slugs.some((slug) => hasGitHubCredential(fleetGitHubEnvForRepo(config, workspaceDir, slug)))
   );
 }
 
@@ -432,6 +457,8 @@ export interface FleetEventAcquirerOptions {
   isStackedBase?: (slug: string, baseRef: string) => boolean;
   /** Shared admission supervisor for every fleet execution path. */
   supervisor?: TaskSupervisor;
+  /** Error monitors a relayed Sentry event can poll immediately. */
+  sentryTargets?: SentryPollTarget[];
 }
 
 /**
@@ -648,11 +675,11 @@ async function buildPrAndRelayAcquirers(options: FleetEventAcquirerOptions): Pro
       conflictSchedule: config.workspace.conflictSchedule,
       conflictResolution: config.workspace.conflictResolution,
       quietPeriodSeconds: parseEnvInteger("WORKER_BASE_SYNC_QUIET_SECONDS", 30, { min: 0 }),
-      // Syncs run in the background; the supervisor admits them as
-      // `pr_worktree` jobs (per-repo limit, one job per PR). Without a
-      // supervisor nothing else bounds them, so keep them one at a time.
+      // Background syncs: the supervisor admits them as `pr_worktree` jobs (per-repo
+      // limit, one job per PR). Without one nothing else bounds them: one at a time.
       maxConcurrentBaseSyncs: () =>
         options.supervisor ? config.workspace.execution.maxConcurrency : 1,
+      admissionsBlocked: () => options.supervisor?.admissionsBlocked() ?? false,
       runStore,
       // Factory form: repos added at runtime become watchable without a
       // restart (a static list would pin the startup slug set).
@@ -829,6 +856,7 @@ async function buildPrAndRelayAcquirers(options: FleetEventAcquirerOptions): Pro
       await startRelayAutoVerify(options, relayUrl, relayToken);
       const { RelayAcquirer } = await import("../relay/acquirer");
       const { createRelayMentionHandlers } = await import("../relay/mention-handlers");
+      const { createSentryEventHandler } = await import("../relay/sentry-events");
       const relayGitHub = githubFor;
       const relayHandleMention = handleMention;
       const relayMentions =
@@ -936,6 +964,11 @@ async function buildPrAndRelayAcquirers(options: FleetEventAcquirerOptions): Pro
             },
             evaluateTask,
             ...delegation?.handlers,
+            handleSentryEvent: createSentryEventHandler({
+              workspaceDir,
+              targets: options.sentryTargets ?? [],
+              verbose,
+            }),
             reconcileCodeHost: async (envelope) => {
               if (envelope.codeHost.provider !== "gitlab") return;
               if (!reconcileGitLabRelay) {

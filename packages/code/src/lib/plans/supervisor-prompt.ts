@@ -5,6 +5,7 @@
  */
 
 import { singleLineText, untrustedContentBlock } from "../prompts/untrusted-content";
+import { dismissedBy, isDismissedQuestion } from "../state/plan-supervision";
 import type { PlanQuestion } from "../state/plan-supervision";
 
 /** One task a turn is about. */
@@ -163,9 +164,12 @@ function focusSection(task: TaskBriefing): string {
 function questionSection(questions: readonly PlanQuestion[]): string[] {
   if (questions.length === 0) return [];
   const lines = questions.map((q) =>
-    q.status === "answered"
-      ? `- (answered by ${q.answeredBy ?? "a person"}) ${q.question}\n  Answer: ${untrustedContentBlock(q.answer ?? "", "answer")}`
-      : `- (still open) ${q.question}`,
+    isDismissedQuestion(q)
+      ? `- (dismissed by ${dismissedBy(q)}: not answered, and nothing to act on) ${q.question}` +
+        (q.answer ? `\n  Reason: ${untrustedContentBlock(q.answer, "dismissal reason")}` : "")
+      : q.status === "answered"
+        ? `- (answered by ${q.answeredBy ?? "a person"}) ${q.question}\n  Answer: ${untrustedContentBlock(q.answer ?? "", "answer")}`
+        : `- (still open) ${q.question}`,
   );
   return ["## Questions so far", ...lines];
 }

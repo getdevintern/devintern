@@ -8,6 +8,7 @@
  * from `requiredEnv`).
  */
 
+import { resolveGitHubAuth } from "../github-oauth/resolve.ts";
 import { resolveJiraAuth } from "../jira-oauth/resolve.ts";
 import { resolveLinearAuth } from "../linear-oauth/resolve.ts";
 import type { TrackerType } from "./types.ts";
@@ -185,6 +186,11 @@ export function withoutOAuthSatisfiedKeys(
   if (trackerId === "jira" && keys.some((key) => JIRA_TOKEN_KEYS.includes(key))) {
     return resolveJiraAuth(env)?.kind === "oauth"
       ? keys.filter((key) => !JIRA_TOKEN_KEYS.includes(key))
+      : [...keys];
+  }
+  if (trackerId === "github" && keys.includes("GITHUB_TOKEN")) {
+    return resolveGitHubAuth(env)?.kind === "oauth"
+      ? keys.filter((key) => key !== "GITHUB_TOKEN")
       : [...keys];
   }
   return [...keys];

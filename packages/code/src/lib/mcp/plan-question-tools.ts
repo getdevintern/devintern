@@ -1,6 +1,7 @@
 /**
  * MCP tools that keep a terminal agent attached to a plan: `list_plan_questions`,
- * `answer_plan_question`, `instruct_plan_supervisor` and `wait_for_plan`,
+ * `answer_plan_question`, `dismiss_plan_question`, `instruct_plan_supervisor` and
+ * `wait_for_plan`,
  * generated from the definitions in `plans/plan-question-operations.ts`.
  */
 

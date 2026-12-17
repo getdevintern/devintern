@@ -28,6 +28,8 @@
 import { spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
+import { serveMrRead } from "../providers/fake-gitlab-mr-reads";
+import type { FakeGitlabMrReads } from "../providers/fake-gitlab-mr-reads";
 
 export const FAKE_GITLAB_TOKEN = "e2e-local-forge-token";
 
@@ -178,6 +180,8 @@ export class FakeGitlabForge {
   private readonly options: Required<Pick<FakeGitlabForgeOptions, "token">> &
     FakeGitlabForgeOptions;
   private ciStatus: FakeGitlabCiStatus = "failed";
+  /** Set to serve the dashboard's diff and discussion reads of a held MR. */
+  reads?: FakeGitlabMrReads;
 
   constructor(options: FakeGitlabForgeOptions) {
     this.options = { token: FAKE_GITLAB_TOKEN, ...options };
@@ -255,6 +259,11 @@ export class FakeGitlabForge {
     this.server.stop(true);
   }
 
+  /** Accept only `token` from now on. */
+  setToken(token: string): void {
+    this.options.token = token;
+  }
+
   private requireMergeRequest(iid: number): FakeGitlabMergeRequest {
     const held = this.findMergeRequest(iid);
     if (!held) throw new Error(`The fake GitLab forge holds no MR !${iid}`);
@@ -310,6 +319,11 @@ export class FakeGitlabForge {
     if (creation) {
       const served = await this.routeCreation(request, rest, creation);
       if (served) return served;
+    }
+
+    if (this.reads && request.method === "GET") {
+      const read = serveMrRead(this.reads, new URL(request.url), rest);
+      if (read) return read;
     }
 
     const served = await this.routeMergeRequest(request, rest);

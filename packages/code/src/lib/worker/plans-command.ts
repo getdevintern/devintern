@@ -66,13 +66,19 @@ interface QuestionDoc {
   status: string;
   taskKey?: string;
   answer?: string;
+  dismissed?: boolean;
+}
+
+function closingLines(question: QuestionDoc): string[] {
+  if (question.dismissed) return question.answer ? [`      Reason: ${question.answer}`] : [];
+  return question.answer === undefined ? [] : [`      Answer: ${question.answer}`];
 }
 
 function questionLines(questions: readonly QuestionDoc[]): string[] {
   return questions.flatMap((question) => [
-    `  #${question.id} [${question.status}]${question.taskKey ? ` ${question.taskKey}` : ""} ${question.question}`,
+    `  #${question.id} [${question.dismissed ? "dismissed" : question.status}]${question.taskKey ? ` ${question.taskKey}` : ""} ${question.question}`,
     ...question.options.map((option) => `      - ${option}`),
-    ...(question.answer === undefined ? [] : [`      Answer: ${question.answer}`]),
+    ...closingLines(question),
   ]);
 }
 
@@ -172,6 +178,10 @@ function renderAnswered(document: { planId: string; questionId: number }): strin
   return [`✅ Answered question #${document.questionId} on ${document.planId}.`];
 }
 
+function renderDismissed(document: { planId: string; questionId: number }): string[] {
+  return [`✅ Dismissed question #${document.questionId} on ${document.planId}.`];
+}
+
 function renderInstructed(document: { planId: string }): string[] {
   return [`✅ Instruction recorded; ${document.planId}'s supervisor handles it in its next turn.`];
 }
@@ -244,6 +254,15 @@ const PLAN_ACTIONS = {
     flags: { answer: "answer" },
     numbers: ["questionId"],
     render: renderAnswered,
+  },
+  dismiss: {
+    operation: "dismiss_plan_question",
+    usage: "dismiss <planId> <questionId> [--reason <text>]",
+    summary: "Close an open question without answering it",
+    positionals: ["planId", "questionId"],
+    flags: { reason: "reason" },
+    numbers: ["questionId"],
+    render: renderDismissed,
   },
   instruct: {
     operation: "instruct_plan_supervisor",

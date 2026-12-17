@@ -19,6 +19,8 @@
 import { SearchRejections, linearAuthenticationError, linearValidationError } from "./fake-auth";
 import { FakeLinearAgentSessions } from "./fake-linear-agent-sessions";
 import { applyAttachmentCreate } from "./fake-linear-attachments";
+import { asRecord, json } from "./fake-linear-json";
+import { FakeLinearWebhooks } from "./fake-linear-webhooks";
 import type { FakeLinearAttachment } from "./fake-linear-attachments";
 import {
   compileDateCondition,
@@ -195,6 +197,9 @@ export class FakeLinearTracker implements TrackerFixture {
 
   /** Linear Agent API state: delegates, session activities, plans, URLs, and prompts. */
   readonly agentSessions = new FakeLinearAgentSessions();
+
+  /** `webhookCreate` mutations received, with failure scripting. */
+  readonly webhooks = new FakeLinearWebhooks();
 
   /** Failure injected into blocker reads; see {@link setBlockerFailure}. */
   private blockerFailure: FakeLinearBlockerFailure;
@@ -489,7 +494,9 @@ export class FakeLinearTracker implements TrackerFixture {
     const response =
       operation === "IssueById" && /\binverseRelations\b/.test(query)
         ? this.issueBlockers(query, variables)
-        : this.route(operation, variables);
+        : operation === "CreateWebhook" && /\bwebhookCreate\s*\(/.test(query)
+          ? this.webhooks.create(variables.input, request.headers.get("authorization"))
+          : this.route(operation, variables);
     this.operations.push(operation ?? "<anonymous>");
     return response;
   }
@@ -982,17 +989,4 @@ function compileIssueFilter(value: unknown, context: FilterContext): IssueMatche
   }
 
   return (issue) => matchers.every((matcher) => matcher(issue));
-}
-
-function json(value: unknown, status = 200): Response {
-  return new Response(JSON.stringify(value), {
-    status,
-    headers: { "content-type": "application/json; charset=utf-8" },
-  });
-}
-
-function asRecord(value: unknown): Record<string, unknown> | undefined {
-  return value !== null && typeof value === "object"
-    ? (value as Record<string, unknown>)
-    : undefined;
 }

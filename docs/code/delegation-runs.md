@@ -223,7 +223,8 @@ Under `--json`, a wait that did not succeed adds `errorCode` and `nextSteps`; se
   exponential backoff (1 minute, doubling, capped at 1 hour). After 24
   consecutive deferrals the task is settled `failed` with a message pointing
   at `devintern worker add --resume <taskKey>`, which re-queues it with a fresh
-  budget.
+  budget. Work done before a usage limit is kept; see
+  [When a task hits a usage limit](./agent-harness.md#when-a-task-hits-a-usage-limit).
 - **Licensing.** Enqueuing automation work runs the same entitlement check as
   the daemon (paid automation license, or the no-card Worker Pilot). The
   dashboard's **New task** relies on the same check, which the dashboard runs

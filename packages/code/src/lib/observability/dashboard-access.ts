@@ -188,6 +188,7 @@ export const DASHBOARD_ROUTE_LEVELS: readonly DashboardRouteLevel[] = [
   { method: "POST", pattern: /^\/api\/plans\/[^/]+\/(enqueue|cancel|pause|resume)$/, level: "act" },
   // Answering the supervisor's question steers what it does next, like Apply.
   { method: "POST", pattern: /^\/api\/plans\/[^/]+\/questions\/\d+\/answer$/, level: "act" },
+  { method: "POST", pattern: /^\/api\/plans\/[^/]+\/questions\/\d+\/dismiss$/, level: "act" },
   // Assistant proposals: delegating a proposed task or running a proposed
   // automation is `act`, like the same buttons elsewhere. Applying or
   // discarding a config proposal needs admin, checked in the handler once

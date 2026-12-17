@@ -26,6 +26,7 @@ import { resolveJiraAuthForApi } from "../trackers/jira/auth";
 import { resolveLinearAuthForApi } from "../trackers/linear/auth";
 import { trackerRequiredEnv } from "../trackers/manager";
 import { workspaceConfigPath } from "../workspace/paths";
+import { githubTrackerCredentialRow } from "./github-credential-check";
 import { credentialFailure } from "./github-token-readiness";
 import {
   describeLinearAuth,
@@ -41,6 +42,7 @@ import {
 import { withTimeout } from "./polled-sources";
 import type { PolledSource } from "./polled-sources";
 import type { ReadinessCheck } from "./readiness";
+import { githubTokenEnv } from "../code-host/github/auth";
 
 type Env = Record<string, string | undefined>;
 
@@ -61,9 +63,10 @@ async function probeTrackerCredentials(tracker: string, env: Env): Promise<void>
     await probeJiraOAuth(jira);
     return;
   }
+  const probeEnv = tracker === "github" ? await githubTokenEnv(env) : env;
   await defaultProbe(
     tracker,
-    Object.fromEntries(Object.entries(env).filter((e): e is [string, string] => !!e[1])),
+    Object.fromEntries(Object.entries(probeEnv).filter((e): e is [string, string] => !!e[1])),
   );
 }
 
@@ -287,20 +290,19 @@ async function runCredentialProbe(
   }
 }
 
-/** One source's "Tracker credentials" row. */
-export async function credentialCheck(
+/**
+ * The row of a source whose credential is an OAuth sign-in a person still has
+ * to make (or, for GitHub, make again).
+ *
+ * @returns Null when the usual credential checks apply
+ */
+async function signInRow(
   source: PolledSource,
   ctx: RelayContext & {
-    timeoutMs: number;
-    deps: { probeCredentials?: (tracker: string, env: Env) => Promise<void> };
+    deps: { githubOAuthSupport?: (relayUrl: string) => Promise<"yes" | "no" | "unknown"> };
   },
-): Promise<{ check: ReadinessCheck; outcome: "ok" | "unconnected" | "missing" | "rejected" }> {
-  const row = { id: "credentials", label: "Tracker credentials" } as const;
-  const missing = withoutOAuthSatisfiedKeys(
-    source.tracker,
-    trackerRequiredEnv(source.tracker).filter((key) => !source.env[key]),
-    source.env,
-  );
+  missing: readonly string[],
+): Promise<{ check: ReadinessCheck; outcome: "unconnected" | "rejected" } | null> {
   if (
     source.tracker === "linear" &&
     missing.includes("LINEAR_API_KEY") &&
@@ -318,6 +320,36 @@ export async function credentialCheck(
   ) {
     return { outcome: "unconnected", check: jiraNotConnected(source, ctx.workspaceDir) };
   }
+  return githubTrackerCredentialRow(
+    source,
+    {
+      ...ctx,
+      processEnv: ctx.processEnv ?? process.env,
+      githubOAuthSupport: ctx.deps.githubOAuthSupport,
+    },
+    missing,
+  );
+}
+
+/** One source's "Tracker credentials" row. */
+export async function credentialCheck(
+  source: PolledSource,
+  ctx: RelayContext & {
+    timeoutMs: number;
+    deps: {
+      probeCredentials?: (tracker: string, env: Env) => Promise<void>;
+      githubOAuthSupport?: (relayUrl: string) => Promise<"yes" | "no" | "unknown">;
+    };
+  },
+): Promise<{ check: ReadinessCheck; outcome: "ok" | "unconnected" | "missing" | "rejected" }> {
+  const row = { id: "credentials", label: "Tracker credentials" } as const;
+  const missing = withoutOAuthSatisfiedKeys(
+    source.tracker,
+    trackerRequiredEnv(source.tracker).filter((key) => !source.env[key]),
+    source.env,
+  );
+  const waiting = await signInRow(source, ctx, missing);
+  if (waiting) return waiting;
   if (missing.length > 0) {
     return {
       outcome: "missing",

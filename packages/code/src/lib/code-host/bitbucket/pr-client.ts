@@ -1,6 +1,33 @@
+import { z } from "zod";
+
 import { Utils } from "../../utils";
 import { PRClient } from "../base-client";
 import type { PRInfo, PRResult, RepositoryVisibility } from "../shared";
+
+/** Error body Bitbucket returns for a rejected API request. */
+const errorResponseSchema = z.object({
+  error: z.object({ message: z.string().nullish() }).nullish(),
+});
+
+const repositorySchema = z.object({ is_private: z.boolean() });
+
+/** The fields of a created pull request that the client reports back. */
+const createdPullRequestSchema = z.object({
+  id: z.number().nullish(),
+  links: z.object({ html: z.object({ href: z.string() }) }),
+});
+
+/**
+ * Error message from a failed request's body: "Unknown error" when the body is
+ * not JSON, `undefined` when it is JSON without a message.
+ */
+async function errorMessageOf(response: Response): Promise<string | undefined> {
+  const body: unknown = await response
+    .json()
+    .catch(() => ({ error: { message: "Unknown error" } }));
+  const parsed = errorResponseSchema.safeParse(body);
+  return parsed.success ? (parsed.data.error?.message ?? undefined) : undefined;
+}
 
 export class BitbucketPRClient extends PRClient {
   private workspace: string;
@@ -22,8 +49,8 @@ export class BitbucketPRClient extends PRClient {
       { headers: { Authorization: `Bearer ${this.token}`, Accept: "application/json" } },
     );
     if (!response.ok) return undefined;
-    const body = (await response.json()) as { is_private?: unknown };
-    if (typeof body.is_private !== "boolean") return undefined;
+    const body = repositorySchema.safeParse(await response.json()).data;
+    if (!body) return undefined;
     return body.is_private ? "private" : "public";
   }
 
@@ -57,30 +84,27 @@ export class BitbucketPRClient extends PRClient {
       });
 
       if (!response.ok) {
-        const errorData = (await response
-          .json()
-          .catch(() => ({ error: { message: "Unknown error" } }))) as any;
+        const errorMessage = await errorMessageOf(response);
         return {
           success: false,
-          message: `Bitbucket PR creation failed: ${
-            errorData.error?.message || response.statusText
-          }`,
+          message: `Bitbucket PR creation failed: ${errorMessage || response.statusText}`,
         };
       }
 
-      const data = (await response.json()) as any;
+      const pullRequest = createdPullRequestSchema.parse(await response.json());
+      const webUrl = pullRequest.links.html.href;
       return {
         success: true,
-        url: data.links.html.href,
-        message: `Pull request created successfully: ${data.links.html.href}`,
-        ...(data.id
+        url: webUrl,
+        message: `Pull request created successfully: ${webUrl}`,
+        ...(pullRequest.id
           ? {
               changeRequest: {
                 provider: "bitbucket" as const,
                 instanceUrl: "https://bitbucket.org",
                 projectPath: `${this.workspace}/${prInfo.repository}`,
-                number: data.id as number,
-                webUrl: data.links.html.href as string,
+                number: pullRequest.id,
+                webUrl,
               },
             }
           : {}),

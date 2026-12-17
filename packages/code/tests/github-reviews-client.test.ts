@@ -5,6 +5,11 @@ import {
   isGitHubAuthError,
   isGitHubTransientError,
 } from "../src/lib/code-host/github/github-errors";
+import {
+  bodyParser,
+  GitHubUnexpectedResponseError,
+  pullRequestInfoSchema,
+} from "../src/lib/code-host/github/response-schemas";
 
 const originalFetch = globalThis.fetch;
 const originalRetryEnv = process.env.DEVINTERN_FETCH_MAX_RETRIES;
@@ -272,6 +277,21 @@ describe("GitHubReviewsClient auth failure path", () => {
       expect(isGitHubTransientError(new Error(message))).toBe(true);
     }
     expect(isGitHubTransientError(new Error("Invalid private key"))).toBe(false);
+  });
+
+  test("parse failures are non-transient regardless of repo name", () => {
+    for (const repo of ["network-tools", "timeout-tools", "widgets"]) {
+      const what = `/repos/acme/${repo}/pulls/1`;
+      let thrown: unknown;
+      try {
+        bodyParser(pullRequestInfoSchema, what)(null);
+      } catch (error) {
+        thrown = error;
+      }
+      expect(thrown).toBeInstanceOf(GitHubUnexpectedResponseError);
+      expect((thrown as Error).message).toContain(what);
+      expect(isGitHubTransientError(thrown)).toBe(false);
+    }
   });
 
   test("App-auth HTTP failures carry the status used for classification", async () => {

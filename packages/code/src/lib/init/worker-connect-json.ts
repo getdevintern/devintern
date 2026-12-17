@@ -9,6 +9,7 @@ import type { ConnectOutcome } from "../relay/connect";
 import type { RelayRegistrationRef } from "../relay/state";
 import { takeoverCommand } from "../relay/worker-identity";
 import type { JiraConnectMode, LinearConnectMode } from "../relay/worker-identity";
+import { describeGitHubSignIn } from "./worker-connect-json-github";
 import { describeJiraOutcome } from "./worker-connect-json-jira";
 import type { SentryMonitorReport } from "./worker-sentry-noninteractive";
 
@@ -73,9 +74,11 @@ export interface ConnectTargetJson {
   site?: { url: string; name: string; cloudId?: string };
   /** Jira: the Atlassian account that authorized; actions appear as it. */
   account?: { id: string; name: string };
-  /** Jira: which credential serves the connection. */
-  credential?: { kind: "oauth" | "api-token" };
-  /** Linear or Jira OAuth authorization that is not finished yet. */
+  /** GitHub, Jira and Sentry: which credential serves the connection. */
+  credential?: { kind: "oauth" | "api-token" | "pat" };
+  /** GitHub OAuth: the user pull requests, comments and commits appear as, once known. */
+  login?: string;
+  /** GitHub, Linear, Jira or Sentry authorization that is not finished yet. */
   authorization?: { state: "pending"; authorizeUrl: string; expiresAt: string };
   monitors?: SentryMonitorReport[];
   warnings?: string[];
@@ -135,7 +138,12 @@ export function buildTargetDocument(input: TargetDocumentInput): ConnectTargetJs
   const doc =
     linear?.kind === "linear_pending"
       ? describeLinearPending(linear, input.workspaceSuffix)
-      : (describeJiraOutcome(input.outcomes, input.workspaceSuffix) ?? describeTarget(input));
+      : (describeJiraOutcome(input.outcomes, input.workspaceSuffix) ??
+        describeGitHubSignIn(
+          describeTarget(awaitsGitHubSignIn(input.outcomes) ? { ...input, exitCode: 0 } : input),
+          input.outcomes,
+          input.workspaceSuffix,
+        ));
   const fallback = input.outcomes.find(
     (outcome) =>
       outcome.kind === "linear_api_key_fallback" || outcome.kind === "jira_api_token_fallback",
@@ -148,6 +156,11 @@ export function buildTargetDocument(input: TargetDocumentInput): ConnectTargetJs
       : {}),
     ...(input.workerId ? { workerId: input.workerId } : {}),
   };
+}
+
+/** A started GitHub sign-in exits 2 without having failed. */
+function awaitsGitHubSignIn(outcomes: ConnectOutcome[]): boolean {
+  return outcomes.some((outcome) => outcome.kind === "github_authorize_pending");
 }
 
 function describeLinearPending(

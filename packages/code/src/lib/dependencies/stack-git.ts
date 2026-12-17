@@ -4,10 +4,18 @@
  *   git rebase --onto origin/<new base> <old base tip> <stacked branch>
  *   git push --force-with-lease=<branch>:<expected head>
  *
+ * If the rebase conflicts, the new base is merged into the branch instead and
+ * pushed with the same lease. A rebase drops merge commits, so once conflict
+ * resolution (which merges) has resolved a conflict on the branch, rebasing it
+ * hits that conflict again although a merge is clean. The merge is not pushed
+ * when the base dropped commits the branch was built on (it would bring them
+ * back). After a squash merge, the merge is computed against what the branch
+ * was built on, so work the new base has since reverted stays reverted.
+ *
  * The rebase runs on a detached HEAD in a checkout the caller provides
  * (fleet mode: a disposable worktree of the repo's bare clone), so the branch
  * is never checked out and no other worktree's branch is touched. A conflict
- * aborts the rebase and pushes nothing.
+ * is aborted and pushes nothing.
  */
 
 import { Utils } from "../utils";
@@ -16,6 +24,8 @@ import type { RestackResult, StackGit } from "./stack-maintainer";
 /** A checkout to restack in, fetched from `origin`, plus its cleanup. */
 export interface RestackCheckout {
   cwd: string;
+  /** Extra environment for git in this checkout. */
+  env?: NodeJS.ProcessEnv;
   release(): Promise<void>;
 }
 
@@ -80,6 +90,24 @@ export type RebaseOntoResult =
     };
 
 /**
+ * The base tip `head` was built on: the first of `oldBaseCandidates` it
+ * contains, else its merge base with `onto`.
+ */
+async function findOldBase(
+  git: Git,
+  input: { head: string; ontoSha: string; onto: string; oldBaseCandidates: readonly string[] },
+): Promise<string> {
+  const { head, ontoSha, onto } = input;
+  for (const candidate of input.oldBaseCandidates) {
+    const sha = await revParse(git, candidate);
+    if (sha && (await isAncestor(git, sha, head))) return sha;
+  }
+  const mergeBase = await git(["merge-base", ontoSha, head]);
+  if (!mergeBase.success) throw new Error(`no merge base between ${onto} and ${head}`);
+  return mergeBase.output.trim();
+}
+
+/**
  * Rebase the checked-out `HEAD` (`head`) onto `ontoSha`, dropping every commit
  * reachable from the first of `oldBaseCandidates` the branch contains (falling
  * back to the merge base with `onto`). A conflict aborts the rebase and leaves
@@ -101,21 +129,7 @@ export async function rebaseOntoBase(
   const { head, ontoSha, onto } = input;
   if (await isAncestor(git, ontoSha, head)) return { kind: "up-to-date", baseSha: ontoSha };
 
-  // Strip everything up to the base tip the branch was built on; the merge
-  // base is the fallback when no recorded tip is in the branch's history.
-  let oldBase: string | undefined;
-  for (const candidate of input.oldBaseCandidates) {
-    const sha = await revParse(git, candidate);
-    if (sha && (await isAncestor(git, sha, head))) {
-      oldBase = sha;
-      break;
-    }
-  }
-  if (!oldBase) {
-    const mergeBase = await git(["merge-base", ontoSha, head]);
-    if (!mergeBase.success) throw new Error(`no merge base between ${onto} and ${head}`);
-    oldBase = mergeBase.output.trim();
-  }
+  const oldBase = await findOldBase(git, input);
 
   const rebase = await git(
     ["rebase", ...(input.autostash ? ["--autostash"] : []), "--onto", ontoSha, oldBase],
@@ -186,15 +200,21 @@ async function restoreAfterStashConflict(
 /** {@link StackGit} backed by the git CLI. */
 export function createGitStack(options: GitStackOptions): StackGit {
   return {
-    async restack({ repo, branch, expectedHeadSha, onto, oldBaseCandidates }) {
+    async restack({ repo, ...input }) {
       const checkout = await options.checkout(repo);
       const git: Git = (args, env) =>
         Utils.executeGitCommand(args, {
           cwd: checkout.cwd,
-          env: { GIT_EDITOR: "true", GIT_SEQUENCE_EDITOR: "true", ...options.env, ...env },
+          env: {
+            GIT_EDITOR: "true",
+            GIT_SEQUENCE_EDITOR: "true",
+            ...checkout.env,
+            ...options.env,
+            ...env,
+          },
         });
       try {
-        return await restackIn(git, { branch, expectedHeadSha, onto, oldBaseCandidates });
+        return await restackIn(git, input);
       } finally {
         await checkout.release();
       }
@@ -202,10 +222,9 @@ export function createGitStack(options: GitStackOptions): StackGit {
   };
 }
 
-async function restackIn(
-  git: Git,
-  input: { branch: string; expectedHeadSha: string; onto: string; oldBaseCandidates: string[] },
-): Promise<RestackResult> {
+type RestackInput = Omit<Parameters<StackGit["restack"]>[0], "repo">;
+
+async function restackIn(git: Git, input: RestackInput): Promise<RestackResult> {
   const { branch, expectedHeadSha, onto } = input;
   const head = await revParse(git, `refs/remotes/origin/${branch}`);
   if (head !== expectedHeadSha) {
@@ -224,9 +243,125 @@ async function restackIn(
     onto,
     oldBaseCandidates: input.oldBaseCandidates,
   });
-  if (rebase.kind !== "rebased") return rebase;
-  const rebased = rebase.headSha;
+  if (rebase.kind === "up-to-date") return rebase;
+  if (rebase.kind === "conflict") return mergeBaseIn(git, input, { head, ontoSha, rebase });
+  return pushRestacked(git, input, {
+    kind: "restacked",
+    headSha: rebase.headSha,
+    baseSha: ontoSha,
+  });
+}
 
+/**
+ * The fallback for a conflicting rebase: merge the new base into the branch
+ * (on the same detached checkout) and push that. A merge conflict is left for
+ * conflict resolution, which the code host's mergeability verdict triggers.
+ */
+async function mergeBaseIn(
+  git: Git,
+  input: RestackInput,
+  state: { head: string; ontoSha: string; rebase: { detail: string } },
+): Promise<RestackResult> {
+  const { branch, onto } = input;
+  const { head, ontoSha, rebase } = state;
+  const committer = await committerEnv(git, head);
+  // A merge commit needs an author too; the same fallback identity serves both.
+  const identity = committer && {
+    ...committer,
+    GIT_AUTHOR_NAME: committer.GIT_COMMITTER_NAME,
+    GIT_AUTHOR_EMAIL: committer.GIT_COMMITTER_EMAIL,
+  };
+  const message = `Merge branch '${onto}' into ${branch}`;
+  const merge = await tryMerge(git, ontoSha, message, identity);
+  if (!merge.clean) return { kind: "conflict", detail: merge.detail };
+  const merged = await mergeKeepingDrops(git, input, { head, ontoSha, identity, message });
+  if (!merged) return { kind: "conflict", detail: rebase.detail, mergesCleanly: true };
+  return pushRestacked(git, input, {
+    kind: "restacked",
+    headSha: merged,
+    baseSha: ontoSha,
+    merged: true,
+  });
+}
+
+/**
+ * The commit to push after `HEAD` merged `ontoSha` cleanly, or `null` when
+ * pushing a merge would restore work the base dropped.
+ */
+async function mergeKeepingDrops(
+  git: Git,
+  input: RestackInput,
+  merge: { head: string; ontoSha: string; identity?: NodeJS.ProcessEnv; message: string },
+): Promise<string | null> {
+  const { head, ontoSha, identity, message } = merge;
+  const oldBase = await findOldBase(git, { ...input, head, ontoSha });
+  // The new base only moved forward from what the branch was built on, so
+  // git's own merge base already accounts for everything it dropped since.
+  if (await isAncestor(git, oldBase, ontoSha)) return revParse(git, "HEAD");
+  // Otherwise the base PR must have been squash-merged with `oldBase` in it.
+  // After a rewrite, a merge would bring the dropped commits back.
+  const { mergedBaseHead } = input;
+  if (!mergedBaseHead || !(await hasCommit(git, mergedBaseHead))) return null;
+  if (!(await isAncestor(git, oldBase, mergedBaseHead))) return null;
+
+  // A squash merge leaves `oldBase` out of git's merge base, so work the new
+  // base reverted afterwards would look unchanged and the branch's copy would
+  // win. Merge instead a stand-in carrying the new base's tree, whose parents
+  // are what the branch already contains: `oldBase` and the merged-in part of
+  // the new base. Git then merges against both, as `rebase --onto` would.
+  const forks = await git(["merge-base", "--all", head, ontoSha]);
+  if (!forks.success) throw new Error(`no merge base between ${input.onto} and ${head}`);
+  const parents = [oldBase, ...forks.output.trim().split("\n")].flatMap((sha) => ["-p", sha]);
+  const standIn = await git(
+    ["commit-tree", `${ontoSha}^{tree}`, ...parents, "-m", "restack merge base"],
+    identity,
+  );
+  if (!standIn.success) throw new Error(`commit-tree: ${standIn.error ?? standIn.output}`);
+  const reset = await git(["reset", "--hard", "--quiet", head]);
+  if (!reset.success) throw new Error(`reset to ${head}: ${reset.error ?? reset.output}`);
+  if (!(await tryMerge(git, standIn.output.trim(), message, identity)).clean) return null;
+  // Record the real new base as the second parent, not the stand-in.
+  const commit = await git(
+    ["commit-tree", "HEAD^{tree}", "-p", head, "-p", ontoSha, "-m", message],
+    identity,
+  );
+  if (!commit.success) throw new Error(`commit-tree: ${commit.error ?? commit.output}`);
+  const sha = commit.output.trim();
+  const checkout = await git(["checkout", "--force", "--detach", sha]);
+  if (!checkout.success) throw new Error(`checkout ${sha}: ${checkout.error ?? checkout.output}`);
+  return sha;
+}
+
+/** Whether `sha` is available, fetching it when a deleted branch took it along. */
+async function hasCommit(git: Git, sha: string): Promise<boolean> {
+  if (await revParse(git, sha)) return true;
+  await git(["fetch", "--quiet", "origin", sha]);
+  return (await revParse(git, sha)) !== null;
+}
+
+/** Merge `commit` into `HEAD`; a conflict is aborted and reported. */
+async function tryMerge(
+  git: Git,
+  commit: string,
+  message: string,
+  identity: NodeJS.ProcessEnv | undefined,
+): Promise<{ clean: true } | { clean: false; detail: string }> {
+  // --no-verify: like the rebase, run no commit hooks.
+  const merge = await git(["merge", "--no-ff", "--no-verify", "-m", message, commit], identity);
+  if (merge.success) return { clean: true };
+  const conflicted = (await git(["diff", "--name-only", "--diff-filter=U"])).output.trim() !== "";
+  const output = `${merge.output}\n${merge.error ?? ""}`;
+  await git(["merge", "--abort"]);
+  if (!conflicted && !/CONFLICT/i.test(output)) throw new Error(`merge failed: ${tail(output)}`);
+  return { clean: false, detail: tail(output) };
+}
+
+/** Push the restacked `HEAD`, only if the branch is still where it was read. */
+async function pushRestacked(
+  git: Git,
+  { branch, expectedHeadSha }: RestackInput,
+  restacked: Extract<RestackResult, { kind: "restacked" }>,
+): Promise<RestackResult> {
   const push = await git([
     "push",
     `--force-with-lease=refs/heads/${branch}:${expectedHeadSha}`,
@@ -246,5 +381,5 @@ async function restackIn(
     }
     throw new Error(`push failed: ${tail(output)}`);
   }
-  return { kind: "restacked", headSha: rebased, baseSha: ontoSha };
+  return restacked;
 }

@@ -46,6 +46,8 @@ export interface WorkerInitReport {
   taskQuery: string | null;
   repo: { name: string; remote: string; added: boolean } | null;
   filesWritten: string[];
+  persisted?: boolean;
+  tokenSource?: "env" | "env-file" | "gh";
   warnings?: string[];
   /** `--remove-env-file`: the `--env-file` was deleted after a successful run. */
   envFileRemoved?: boolean;
@@ -75,7 +77,7 @@ export interface WorkerInitReport {
 /** The parts of `workspace.toml` the init tests assert on. */
 export interface InitWorkspaceToml {
   defaults?: { tracker?: string; task_query?: string };
-  repos?: Array<{ name: string; remote: string }>;
+  repos?: Array<{ name: string; remote: string; default_branch?: string }>;
 }
 
 export interface WorkerInitFixtureOptions {

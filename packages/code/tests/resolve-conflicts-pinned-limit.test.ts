@@ -49,4 +49,34 @@ describe("runResolveConflictsViaCli with a pinned harness", () => {
     expect(result.retryAt).toBe(resetAt);
     expect(readFileSync(statePath, "utf8").trim().split("\n")).toEqual(["claude-code"]);
   });
+
+  test("honors a reset time reported by a child that did not exit on the limit", async () => {
+    dir = mkdtempSync(join(tmpdir(), "resolve-pinned-limit-"));
+    const script = join(dir, "child.ts");
+    const resetAt = Date.now() + 3_600_000;
+    writeFileSync(
+      script,
+      `
+import { writeFileSync } from "node:fs";
+
+writeFileSync(
+  process.env.DEVINTERN_USAGE_LIMIT_FILE,
+  JSON.stringify({ untilMs: Number(process.env.RESET_AT) }),
+);
+writeFileSync(3, JSON.stringify({ outcome: "deferred", message: "finish later" }) + "\\n");
+`,
+    );
+
+    const result = await runResolveConflictsViaCli("acme/widgets", 7, {
+      entrypoint: script,
+      harnessPin: "claude-code",
+      env: { ...process.env, RESET_AT: String(resetAt) },
+    });
+
+    expect(result).toMatchObject({
+      outcome: "deferred",
+      message: "finish later",
+      retryAt: resetAt,
+    });
+  });
 });

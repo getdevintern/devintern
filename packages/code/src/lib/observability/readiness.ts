@@ -49,8 +49,29 @@ export interface ReadinessCheck {
   items?: string[];
   /** The fix for a failed check, when the generic one for its id does not apply. */
   nextStep?: { id: string; message: string; command: string; url?: string };
+  /**
+   * Set on a `repo` check that failed with a "Sign in with GitHub" token: the
+   * fix is `url` (the App installation) or the hint alone, never token settings.
+   */
+  signInFix?: { url?: string };
   /** Tasks a `query` check's dry run found; absent when it was skipped or failed. */
   matches?: number;
+}
+
+/** Checks that `worker doctor` may fail but that do not stop the worker from starting. */
+const NON_STARTUP_CHECKS = new Set(["relay-routes"]);
+
+/**
+ * The checks as setup and `worker service install` should weigh them: a failure
+ * that does not stop the worker from starting becomes a warning, so it is still
+ * shown but never refuses the install.
+ */
+export function asStartupChecks(checks: ReadinessCheck[]): ReadinessCheck[] {
+  return checks.map((check) =>
+    check.status === "fail" && NON_STARTUP_CHECKS.has(check.id)
+      ? { ...check, status: "warn" }
+      : check,
+  );
 }
 
 export interface ReadinessUserLike {

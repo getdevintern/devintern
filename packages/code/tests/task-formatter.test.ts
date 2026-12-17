@@ -107,7 +107,6 @@ describe("TaskFormatter untrusted-content framing", () => {
       undefined,
       undefined,
       undefined,
-      undefined,
       { attempt: 2, previousFailureSummary: INJECTION },
     );
     expect(prompt).toContain("<!-- BEGIN UNTRUSTED EXTERNAL CONTENT: previous attempt failure -->");
@@ -119,7 +118,6 @@ describe("TaskFormatter untrusted-content framing", () => {
   test("session pickup tells the agent to continue from the resumed branch", () => {
     const prompt = TaskFormatter.formatTaskForAgent(
       mockTaskDetails({ comments: [] }),
-      undefined,
       undefined,
       undefined,
       undefined,
@@ -145,7 +143,6 @@ describe("TaskFormatter untrusted-content framing", () => {
   test("session pickup omits the report section when no report was inherited", () => {
     const prompt = TaskFormatter.formatTaskForAgent(
       mockTaskDetails({ comments: [] }),
-      undefined,
       undefined,
       undefined,
       undefined,

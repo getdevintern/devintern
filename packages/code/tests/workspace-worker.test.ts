@@ -596,6 +596,33 @@ describe("createFleetTaskExecutor serialization", () => {
     }
   });
 
+  test("the start line names a file-keyed task by its file name", async () => {
+    const logs: string[] = [];
+    const originalLog = console.log;
+    console.log = (...args: unknown[]) => void logs.push(args.join(" "));
+    try {
+      const executor = createFleetTaskExecutor(
+        {
+          config: CONFIG,
+          workspaceDir,
+          skips: state.skips,
+          repoManager,
+          runTask: async () => true,
+        },
+        { repo: "backend" },
+      );
+      await executor(
+        join(workspaceDir, "error-fixes", "sentry-demo-DEMO-1.md"),
+        toRoutableTask({ key: "12345", labels: [], components: [] }),
+      );
+    } finally {
+      console.log = originalLog;
+    }
+    expect(logs.find((line) => line.includes("🏗️"))).toStartWith(
+      "🏗️  [fleet] sentry-demo-DEMO-1 → backend (",
+    );
+  });
+
   test("task runs wait for held supervisor slots", async () => {
     const supervisor = createTaskSupervisor({ maxConcurrency: 1, maxConcurrencyPerRepo: 1 });
     let agentStarted = false;
@@ -1767,6 +1794,7 @@ GITLAB_CODE_HOST_PROXY = ""
             holdAdmissions() {},
             resume() {},
             isDraining: () => false,
+            admissionsBlocked: () => false,
             inFlightCount: () => 0,
             queuedCount: () => 0,
           },
@@ -1889,6 +1917,7 @@ GITLAB_CODE_HOST_PROXY = ""
             holdAdmissions() {},
             resume() {},
             isDraining: () => false,
+            admissionsBlocked: () => false,
             inFlightCount: () => 0,
             queuedCount: () => 0,
           },

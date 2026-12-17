@@ -1,6 +1,7 @@
+import type { PrFailureCode } from "../code-host/shared";
 import { flushAnalytics, trackWorkerTaskRun } from "../observability/analytics";
 import { reportAgentSessionOutcome } from "../task/agent-session-report";
-import { endRun, getActiveRunContext, pendingRunFailure } from "./run-recorder";
+import { endRun, getActiveRunContext, getActiveRunPrUrl, pendingRunFailure } from "./run-recorder";
 import type { RunOutcomeDetail, RunStatus } from "./run-recorder";
 import { describeRunFailure } from "./run-outcome";
 import { VERSION } from "../cli/bootstrap";
@@ -10,6 +11,8 @@ import { writeRunOutcomeHint } from "../worker/run-outcome-protocol";
 export interface TaskRunOutcome extends RunOutcomeDetail {
   /** Appended after the reason (`<reason>; <note>`), e.g. where unfinished work went. */
   note?: string;
+  /** Structured cause when a requested PR could not be created. */
+  prFailureCode?: PrFailureCode;
 }
 
 /**
@@ -41,13 +44,19 @@ export async function finishTaskRun(
 ): Promise<void> {
   const recorded = composeOutcomeReason(status, reason, outcome);
   const run = getActiveRunContext();
+  const prUrl = getActiveRunPrUrl();
   // Without the note: it can name local paths, which must not reach Linear.
   const shared = composeOutcomeReason(status, reason, { failure: outcome.failure });
   endRun(status, recorded, {
     ...(outcome.failure ? { failure: outcome.failure } : {}),
     ...(outcome.work ? { work: outcome.work } : {}),
   });
-  writeRunOutcomeHint(recorded === undefined ? { status } : { status, reason: recorded });
+  writeRunOutcomeHint({
+    status,
+    ...(recorded === undefined ? {} : { reason: recorded }),
+    ...(prUrl ? { prUrl } : {}),
+    ...(outcome.prFailureCode ? { prFailureCode: outcome.prFailureCode } : {}),
+  });
   if (run) await reportAgentSessionOutcome(run, status, shared);
   const tracked = trackWorkerTaskRun(status, {
     cliVersion: VERSION,

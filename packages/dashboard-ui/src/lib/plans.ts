@@ -278,6 +278,22 @@ export function answerQuestion(
   return postControl(`${planUrl(planId)}/questions/${questionId}/answer`, { answer });
 }
 
+/** Close a question without answering it; no supervisor turn runs for it. */
+export function dismissQuestion(planId: string, questionId: number): Promise<PlanControlResult> {
+  return postControl(`${planUrl(planId)}/questions/${questionId}/dismiss`, {});
+}
+
+/** `answeredBy` of a dismissed question is this prefix followed by who dismissed it. */
+const DISMISSED_BY_PREFIX = "dismissed:";
+
+/** How a closed question was closed, for display (`answered by …`, `dismissed by …`). */
+export function closedByLabel(question: Pick<PlanQuestion, "answeredBy">): string {
+  const by = question.answeredBy;
+  if (by?.startsWith(DISMISSED_BY_PREFIX))
+    return `dismissed by ${by.slice(DISMISSED_BY_PREFIX.length)}`;
+  return `answered by ${by ?? "a person"}`;
+}
+
 /** Instruct the plan's supervisor; its next turn handles it. */
 export function instructSupervisor(planId: string, message: string): Promise<PlanControlResult> {
   return postControl(`${planUrl(planId)}/instruct`, { message });

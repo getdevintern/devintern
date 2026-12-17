@@ -26,7 +26,8 @@ export interface GitHubPullRequest {
   number: number;
   title: string;
   body: string | null;
-  state: "open" | "closed";
+  /** `unknown` only on an event built from a REST payload with no readable state. */
+  state: "open" | "closed" | "unknown";
   /** Whether a closed PR was merged. */
   merged?: boolean;
   merged_at?: string | null;

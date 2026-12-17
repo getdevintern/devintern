@@ -9,7 +9,8 @@ import { assertCurrentGitLabOrigin } from "../code-host/change-origin";
 
 import {
   detectMaxTurnsReached,
-  detectUsageLimit,
+  classifyUsageLimitAtExit,
+  createUsageLimitIdleWatch,
   resolveHarness,
   spawnAgent,
   reapTree,
@@ -44,6 +45,7 @@ import { PrHeadMovedError, WorktreeBusyError } from "../worker/usage-limit-proto
 import { restoreWorktreeGitIdentity, setWorktreeGitIdentity } from "../utils/worktree-setup";
 import type { GitIdentityRestore } from "../utils/worktree-setup";
 import { isCommitAlreadyComplete, runAgentHarnessToFixGitHook } from "../agent/git-hook-fixer";
+import { withAgentGitHubToken } from "../code-host/github/auth";
 import type { PushFixLease } from "../agent/git-hook-fixer";
 import { readPublishedBranch } from "../agent/run-harness-git";
 
@@ -167,7 +169,6 @@ export async function runAgent(
       let stdoutOutput = "";
       let stderrOutput = "";
       let timedOut = false;
-      let usageLimited = false;
 
       const logSink = createHarnessLogSink({
         harness,
@@ -178,26 +179,22 @@ export async function runAgent(
       });
       const echoAgent = shouldEchoAgentOutput(logSink !== undefined);
 
-      const { child: agent, cleanup: sandboxCleanup } = await spawnAgent({
-        resolvedPath,
-        args: agentArgs,
-        spawnOptions: {
-          cwd: workDir,
-          stdio: HEADLESS_AGENT_STDIO,
-          env: harnessSpawnEnv(agentEnv),
-        },
-        sandbox: await getSandbox(harness.name),
-        policy: agentSandboxPolicy(),
-        sink: logSink,
-      });
+      const { child: agent, cleanup: sandboxCleanup } = await spawnAgent(
+        await withAgentGitHubToken({
+          resolvedPath,
+          args: agentArgs,
+          spawnOptions: {
+            cwd: workDir,
+            stdio: HEADLESS_AGENT_STDIO,
+            env: harnessSpawnEnv(agentEnv),
+          },
+          sandbox: await getSandbox(harness.name),
+          policy: agentSandboxPolicy(),
+          sink: logSink,
+        }),
+      );
 
-      const stopOnUsageLimit = (): void => {
-        if (usageLimited) return;
-        if (detectUsageLimit(stdoutOutput, stderrOutput).limited) {
-          usageLimited = true;
-          reapTree(agent, "SIGTERM");
-        }
-      };
+      const idleWatch = createUsageLimitIdleWatch(harness, () => reapTree(agent, "SIGTERM"));
 
       const timeout = setTimeout(
         () => {
@@ -220,7 +217,7 @@ export async function runAgent(
         agent.stdout.on("data", (data: Buffer) => {
           const text = data.toString();
           stdoutOutput += text;
-          stopOnUsageLimit();
+          idleWatch.onOutput("stdout", stdoutOutput);
           if (echoAgent) process.stdout.write(text);
         });
       }
@@ -229,13 +226,14 @@ export async function runAgent(
         agent.stderr.on("data", (data: Buffer) => {
           const text = data.toString();
           stderrOutput += text;
-          stopOnUsageLimit();
+          idleWatch.onOutput("stderr", stderrOutput);
           if (echoAgent) process.stderr.write(text);
         });
       }
 
       agent.on("error", (error: NodeJS.ErrnoException) => {
         clearTimeout(timeout);
+        idleWatch.dispose();
         sandboxCleanup().catch(() => {});
         resolve({
           success: false,
@@ -247,10 +245,15 @@ export async function runAgent(
 
       agent.on("close", (code: number | null) => {
         clearTimeout(timeout);
+        idleWatch.dispose();
         sandboxCleanup().catch(() => {});
-        if (usageLimited) {
-          const usage = detectUsageLimit(stdoutOutput, stderrOutput);
-          reject(new UsageLimitError(usage.resetsAt, usage.period));
+        const usage = classifyUsageLimitAtExit({
+          exitCode: code,
+          stdout: stdoutOutput,
+          stderr: stderrOutput,
+        });
+        if (usage.limited && !timedOut) {
+          reject(new UsageLimitError(usage.resetsAt, usage.period, usage.source));
           return;
         }
         const maxTurnsReached = detectMaxTurnsReached(

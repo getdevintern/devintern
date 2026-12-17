@@ -13,7 +13,7 @@ Targets:
   trello             Register a Trello webhook
   azure-devops       Register Azure DevOps hooks
   jira                Authorize Jira Cloud with OAuth (or an ingest-URL webhook with --api-token)
-  sentry              Add and validate a Sentry auto-fix project
+  sentry              Add and validate Sentry auto-fix projects (integration or auth token)
   status              Show relay status and unverified workspace repositories
 
 Options:
@@ -27,10 +27,16 @@ Options:
   --json               Print one JSON document on stdout (text goes to stderr)
   -h, --help           Display this help message
 
-GitHub without waiting for the browser:
-  --no-wait            Print the App install URL, record the pairing, and exit 0
-  --status             Check the recorded pairing once and finish registration
-                       when it is complete (alias: --resume)
+GitHub (App pairing, then "Sign in with GitHub" unless GITHUB_TOKEN is set; pull
+requests, comments and commits appear as the GitHub account that approves):
+  --no-wait            Print the App install URL, record the pairing, and exit 0.
+                       Already paired: print the sign-in URL and exit 2
+  --status             Check the recorded pairing or sign-in once and finish it
+                       when it is complete (alias: --resume). Exits 2 when the
+                       pairing just finished and the sign-in still needs approval
+  --pat                Skip the sign-in and use a personal access token
+  --reauthorize        Sign in again, for example as another GitHub account
+  --team <name>        Store the sign-in for one team
 
 Linear (OAuth by default; a workspace admin approves it):
   --no-wait            Print the authorize URL, record it, and exit 2
@@ -51,7 +57,16 @@ account that approves):
                        (used automatically for relays without Jira sign-in).
                        Jira Data Center and Server are not supported
 
-Sentry without a terminal (token from SENTRY_AUTH_TOKEN or --env-file, never a flag):
+Sentry (installs the DevIntern integration by default when the relay offers it):
+  --no-wait            Print the install URL, record it, and exit 2
+  --status             Finish the recorded authorization (alias: --resume)
+  --claim <code>       Connect an install started in Sentry, using the code its
+                       page showed
+  --token              Use an auth token instead (used automatically with
+                       SENTRY_AUTH_TOKEN, --env-file, a self-hosted --sentry-url,
+                       or a relay without the integration)
+
+Sentry without a terminal (a token comes from SENTRY_AUTH_TOKEN or --env-file, never a flag):
   --org <slug>         Sentry organization slug
   --project <slug>     Sentry project slug (repeat or comma-separate for several)
   --sentry-url <url>   Self-hosted or regional Sentry URL (default https://sentry.io)

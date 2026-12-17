@@ -1,8 +1,9 @@
 import { StatusBadge } from "@/components/shared";
 import { Button } from "@/components/ui/button";
-import type { RetryAuditEntry, RetryResultRun } from "@/lib/api";
+import type { NewerAttempt, RetryAuditEntry, RetryResultRun } from "@/lib/api";
 import { runHash } from "@/lib/routes";
 import { cn, formatTime } from "@/lib/utils";
+import { supersedesRetry } from "./NewerAttempt";
 
 /** First line of a result run's outcome reason, shown for runs that did not succeed. */
 export function resultReasonLine(result: RetryResultRun): string | undefined {
@@ -85,12 +86,15 @@ export function RetryFeedback({
 export function RetryConfirm({
   taskKey,
   kind = "task",
+  newerAttempt,
   busy,
   onCancel,
   onConfirm,
 }: {
   taskKey?: string;
   kind?: "task" | "automation" | "injected";
+  /** Newest later run at the same work; named when it succeeded or is in progress. */
+  newerAttempt?: NewerAttempt;
   busy: boolean;
   onCancel: () => void;
   onConfirm: () => void;
@@ -99,6 +103,17 @@ export function RetryConfirm({
   const injected = kind === "injected";
   return (
     <div className="rounded-md border border-border bg-muted px-3 py-2.5">
+      {newerAttempt && supersedesRetry(newerAttempt) ? (
+        <p className="mb-1.5 max-w-[72ch] text-[0.8125rem] text-foreground">
+          This work was already retried:{" "}
+          <a href={runHash(newerAttempt.id)} className="ref-link font-medium">
+            Run #{newerAttempt.id}
+          </a>{" "}
+          {newerAttempt.status === "in_progress" ? "is in progress" : "succeeded"}
+          {newerAttempt.prNumber !== undefined ? ` (PR #${newerAttempt.prNumber})` : ""}. Retrying
+          can duplicate that work.
+        </p>
+      ) : null}
       <p className="max-w-[72ch] text-[0.8125rem] text-muted-foreground">
         {automation ? (
           <>Start a new run of this automation? The current run stays in history.</>

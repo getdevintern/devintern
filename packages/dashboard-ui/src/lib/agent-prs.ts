@@ -57,3 +57,31 @@ export type PrDiffResponse =
       moreFiles: boolean;
     }
   | { available: false; prUrl: string; reason: string };
+
+export interface PrComment {
+  id: string;
+  kind: "conversation" | "review" | "inline";
+  author: string;
+  createdAt: string;
+  body: string;
+  bodyTruncated?: boolean;
+  path?: string;
+  line?: number;
+  outdated?: boolean;
+  reviewState?: "approved" | "changes_requested" | "commented" | "dismissed";
+}
+
+/** Wire type of `GET /api/agent-prs/discussion`. */
+export type PrDiscussionResponse =
+  | {
+      available: true;
+      prUrl: string;
+      /** Null when it could not be read. */
+      description: string | null;
+      descriptionTruncated: boolean;
+      comments: PrComment[];
+      commentsTruncated: boolean;
+      /** Parts that could not be read. */
+      errors: string[];
+    }
+  | { available: false; prUrl: string; reason: string };

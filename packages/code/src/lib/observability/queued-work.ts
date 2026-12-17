@@ -21,6 +21,8 @@ import { resolve } from "path";
 
 import type { InjectedTask } from "../state/injected-tasks";
 import { readTrackerDependencyWaits } from "../state/tracker-dependencies";
+import { listOpenUsageLimitWaits } from "../state/usage-limit-waits";
+import type { OpenUsageLimitWait } from "../state/usage-limit-waits";
 import type { TrackerDependencyWait } from "../state/tracker-dependencies";
 import type { RunRecord } from "../state/run-recorder";
 import { configureSqliteConnection } from "../state/sqlite";
@@ -36,7 +38,14 @@ import { resolveTaskLinks, withTaskLinkDatabases } from "./task-links";
 import type { TaskLink } from "./task-links";
 
 /** Where a queued item came from. */
-export type QueuedWorkKind = "ad-hoc" | "retry" | "webhook" | "automation" | "pr-job" | "tracker";
+export type QueuedWorkKind =
+  | "ad-hoc"
+  | "retry"
+  | "webhook"
+  | "automation"
+  | "pr-job"
+  | "tracker"
+  | "usage-limit";
 
 /** One queued item as served by `GET /api/queue`. */
 export interface QueuedWorkItem {
@@ -109,6 +118,11 @@ export interface QueuedWorkItem {
   tracker?: string;
   /** Tracker: the team that polled it (multi-team workspaces). */
   team?: string;
+  /**
+   * The task waits for the harness a usage limit interrupted it on
+   * (`usage_limit_resume = "wait"`); `until` is when that limit resets.
+   */
+  usageLimitWait?: { harness: string; until: number };
 }
 
 /** A recently cancelled ad-hoc task (audit trail; it will not run). */
@@ -215,6 +229,44 @@ export function trackerWaitToQueuedItem(wait: TrackerDependencyWait): QueuedWork
     dependencyReason: wait.reason,
     ...(wait.stackedOn ? { stackedOn: wait.stackedOn } : {}),
   };
+}
+
+/**
+ * Mark the queued rows of tasks waiting for a usage limit to reset, and list
+ * the waiting tasks that have no queue row of their own (polled tickets). An
+ * ad-hoc wait without a pending row belongs to a cancelled or running task and
+ * is left out.
+ */
+function withUsageLimitWaits(
+  items: QueuedWorkItem[],
+  waits: readonly OpenUsageLimitWait[],
+): QueuedWorkItem[] {
+  if (waits.length === 0) return items;
+  const unlisted = new Set(waits);
+  const marked = items.map((item) => {
+    if (item.kind !== "ad-hoc" && item.kind !== "retry") return item;
+    if (item.cancelling) return item;
+    const wait = waits.find(
+      (candidate) =>
+        candidate.taskKey === item.taskKey && candidate.adHoc === (item.kind === "ad-hoc"),
+    );
+    if (!wait) return item;
+    unlisted.delete(wait);
+    return { ...item, usageLimitWait: { harness: wait.harness, until: wait.until } };
+  });
+  const tickets = [...unlisted]
+    .filter((wait) => !wait.adHoc)
+    .map((wait): QueuedWorkItem => ({
+      id: `usage-limit:${wait.team ?? ""}:${wait.taskKey}`,
+      kind: "usage-limit",
+      title: wait.taskKey,
+      taskKey: wait.taskKey,
+      repo: wait.repo,
+      createdAt: wait.since,
+      ...(wait.team ? { team: wait.team } : {}),
+      usageLimitWait: { harness: wait.harness, until: wait.until },
+    }));
+  return [...marked, ...tickets];
 }
 
 /** One-line dependency status of a queued item (`waiting: local-foo PR #12 not merged`). */
@@ -645,10 +697,13 @@ export function collectQueuedWork(sources: QueuedWorkSources): QueuedWorkRespons
   const tracker = readTrackerDependencyWaits(sources.queueDbPath, QUEUED_SOURCE_LIMIT).map(
     trackerWaitToQueuedItem,
   );
+  const listed = withUsageLimitWaits(
+    [...adHoc, ...cancelling, ...retries, ...webhooks, ...automations, ...prJobs, ...tracker],
+    listOpenUsageLimitWaits(sources.queueDbPath),
+  );
+  const waitingTickets = listed.filter((item) => item.kind === "usage-limit").length;
   const items = attachDependencyLinks(
-    [...adHoc, ...cancelling, ...retries, ...webhooks, ...automations, ...prJobs, ...tracker].sort(
-      (a, b) => queuedEligibleAt(a) - queuedEligibleAt(b),
-    ),
+    listed.sort((a, b) => queuedEligibleAt(a) - queuedEligibleAt(b)),
     sources.resolveLinks,
   );
   let cancelled: CancelledTaskItem[] = [];
@@ -660,13 +715,13 @@ export function collectQueuedWork(sources: QueuedWorkSources): QueuedWorkRespons
     // Missing DB or table: nothing cancelled yet.
   }
   const agentStartFailures = readAgentStartFailures(sources.dbPath);
-  // Waiting automations, supervisor jobs, and held-back tracker tickets are not
+  // Waiting automations, supervisor jobs, and held-back or usage-limited tickets are not
   // counted by the durable queues behind pendingTotal.
   return {
     items,
     total: Math.max(
       items.length,
-      sources.pendingTotal + automations.length + prJobs.length + tracker.length,
+      sources.pendingTotal + automations.length + prJobs.length + tracker.length + waitingTickets,
     ),
     cancelled,
     ...(agentStartFailures.length > 0 ? { agentStartFailures } : {}),

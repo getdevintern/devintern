@@ -7,7 +7,15 @@
  * repository, and a refusing proxy proves no HTTP(S) request was made.
  */
 import { expect, test } from "bun:test";
-import { existsSync, readFileSync, readdirSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { cliPath } from "../../helpers/fixture-workspace";
 import { proxyEnvironment, startRecordingProxy } from "../../helpers/recording-proxy";
@@ -35,6 +43,7 @@ const WORKER_PROMPT = /Let the worker do the other 2 in the background\? \[Y\/n\
 const SINGLE_WORKER_PROMPT =
   /Set up the background worker so it keeps picking up tasks\? \[Y\/n\]: $/;
 const TOKEN_PROMPT = /GitHub token for creating pull requests[^\n]*: $/;
+const GITLAB_TOKEN_PROMPT = /GitLab token for creating merge requests[^\n]*: $/;
 const QUERY_PROMPT = /Ready-tasks query( \[status=todo\])?: $/;
 const SIGN_IN_PROMPT = /Sign in with GitHub now to start the Worker Pilot\? \[Y\/n\]: $/;
 
@@ -129,6 +138,24 @@ async function withFixture(
   }
 }
 
+/**
+ * Make the checkout's `origin` read as `url` while fetch and push still reach
+ * the local bare remote: every git call but `remote get-url` rewrites it.
+ */
+async function useHostedOrigin(fixture: WorkerInitFixture, url: string): Promise<void> {
+  await checkedCommand(["git", "remote", "set-url", "origin", url], fixture.repoDir, fixture.env);
+  const wrapper = join(fixture.root, "tools", "git");
+  rmSync(wrapper);
+  writeFileSync(
+    wrapper,
+    `#!/bin/sh
+case "$1 $2" in "remote get-url") exec '${Bun.which("git")}' "$@" ;; esac
+exec '${Bun.which("git")}' -c 'url.${fixture.remoteDir}.insteadOf=${url}' "$@"
+`,
+  );
+  chmodSync(wrapper, 0o755);
+}
+
 const tryDir = (fixture: WorkerInitFixture) =>
   join(fixture.workspaceDir, "try", "acme-app", "tasks");
 
@@ -216,6 +243,76 @@ ptyTest(
         /status:\s*todo/.test(readFileSync(join(tryDir(fixture), name), "utf8")),
       );
       expect(ready.length).toBe(2);
+    }),
+  240_000,
+);
+
+ptyTest(
+  "try mode: a first run that pushes its branch does not cause a base-branch prompt",
+  () =>
+    withFixture({}, async ({ fixture, proxy }) => {
+      // A GitHub origin that fetch and push reach, so the run really pushes its branch.
+      await useHostedOrigin(fixture, "https://github.com/example-group/demo.git");
+      // What `git clone` records; without it the wizard never compares against the default.
+      await checkedCommand(
+        ["git", "remote", "set-head", "origin", "main"],
+        fixture.repoDir,
+        fixture.env,
+      );
+      // `runWizard` answers exactly these prompts: an extra one stalls the wizard and fails.
+      const answers: Answer[] = [
+        [TRACKER_PROMPT, "\r"],
+        [FIRST_PROMPT, "\r"],
+        [WORKER_PROMPT, "\r"],
+        [TOKEN_PROMPT, "\r"],
+        [SIGN_IN_PROMPT, "n\r"],
+      ];
+      const run = await runWizard(fixture, proxy, answers);
+      expect(run.output).not.toContain("Base tasks and PRs on");
+      // Every question ends in "]: " or a hidden-input colon; only the expected ones appeared.
+      expect(run.output.match(/\[[^\]\n]*\]: /g) ?? []).toHaveLength(answers.length - 1);
+      const git = (...args: string[]) =>
+        checkedCommand(["git", ...args], fixture.repoDir, fixture.env);
+      const pushed = await git(
+        "for-each-ref",
+        "--format=%(refname:strip=3)",
+        "refs/remotes/origin/feature/",
+      );
+      expect(pushed, run.output).toContain("feature/try-1-");
+      expect(run.output).toContain(`Back on main; the run's branch is ${pushed.trim()}`);
+      expect((await git("branch", "--show-current")).trim()).toBe("main");
+      expect(fixture.config().repos?.[0]?.default_branch).toBe("main");
+      // Pushed without a GitHub client: the exit is 0, but the guidance and a
+      // browser compare link are printed so a person can open the PR.
+      expect(run.output).toContain("no GitHub token");
+      expect(run.output).toContain("set GITHUB_TOKEN and run again");
+      expect(run.output).toContain("Open the pull request in your browser:");
+      expect(run.output).toContain(
+        `https://github.com/example-group/demo/compare/main...${pushed.trim()}?expand=1`,
+      );
+    }),
+  240_000,
+);
+
+ptyTest(
+  "try mode: a GitLab checkout is asked for a GitLab token, not a GitHub one",
+  () =>
+    withFixture({}, async ({ fixture, proxy }) => {
+      await useHostedOrigin(fixture, "https://gitlab.com/example-group/demo.git");
+      const token = "glpat-e2e-placeholder";
+      const run = await runWizard(fixture, proxy, [
+        [TRACKER_PROMPT, "\r"],
+        [FIRST_PROMPT, "\r"],
+        [WORKER_PROMPT, "\r"],
+        [GITLAB_TOKEN_PROMPT, `${token}\r`],
+        [SIGN_IN_PROMPT, "n\r"],
+      ]);
+      expect(run.output).not.toContain("GitHub token");
+      expect(run.output).not.toContain("DevIntern opens pull requests on GitHub");
+      expect(run.output).not.toContain(token);
+      expect(run.output).toContain("DEVINTERN_EXPERIMENTAL_GITLAB_CODE_HOST=true");
+      expect(readFileSync(fixture.envPath, "utf8")).toContain(`GITLAB_CODE_HOST_TOKEN=${token}`);
+      expect(statSync(fixture.envPath).mode & 0o777).toBe(0o600);
     }),
   240_000,
 );

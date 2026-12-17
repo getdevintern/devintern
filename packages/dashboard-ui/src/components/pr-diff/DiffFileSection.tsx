@@ -2,6 +2,7 @@ import { PatchDiff } from "@pierre/diffs/react";
 import { ChevronDown, ChevronRight } from "lucide-react";
 
 import { RenderBoundary } from "@/components/RenderBoundary";
+import { Checkbox } from "@/components/ui/checkbox";
 import type { PrDiffFile } from "@/lib/agent-prs";
 import { omissionText } from "@/lib/pr-diff";
 
@@ -36,32 +37,42 @@ export function LineCounts({
   );
 }
 
-/** One collapsible file; its diff is only rendered while open. */
+/** One collapsible file with its "Viewed" mark; its diff is only rendered while open. */
 export function DiffFileSection({
   id,
   file,
   open,
   diffStyle,
   onToggle,
+  viewed,
+  onViewedChange,
 }: {
   id: string;
   file: PrDiffFile;
   open: boolean;
   diffStyle: DiffStyle;
   onToggle: () => void;
+  viewed: boolean;
+  onViewedChange: (viewed: boolean) => void;
 }) {
   const Chevron = open ? ChevronDown : ChevronRight;
   return (
     <section id={id} className="prd-file" aria-label={file.path}>
-      <button type="button" className="prd-file-head" aria-expanded={open} onClick={onToggle}>
-        <Chevron className="size-4 shrink-0" aria-hidden="true" />
-        <span className="prd-path">
-          {file.oldPath && file.oldPath !== file.path ? `${file.oldPath} → ` : ""}
-          {file.path}
-        </span>
-        <span className="subtle-text">{file.status}</span>
-        <LineCounts additions={file.additions} deletions={file.deletions} />
-      </button>
+      <div className="prd-file-bar" data-open={open}>
+        <button type="button" className="prd-file-head" aria-expanded={open} onClick={onToggle}>
+          <Chevron className="size-4 shrink-0" aria-hidden="true" />
+          <span className="prd-path">
+            {file.oldPath && file.oldPath !== file.path ? `${file.oldPath} → ` : ""}
+            {file.path}
+          </span>
+          <span className="subtle-text">{file.status}</span>
+          <LineCounts additions={file.additions} deletions={file.deletions} />
+        </button>
+        <label className="prd-viewed">
+          <Checkbox checked={viewed} onCheckedChange={(state) => onViewedChange(state === true)} />
+          Viewed
+        </label>
+      </div>
       {open ? (
         file.patch === undefined ? (
           <p className="muted-text px-3 py-2 text-sm">{omissionText(file.omitted)}</p>

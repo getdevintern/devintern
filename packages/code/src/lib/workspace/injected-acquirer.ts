@@ -32,6 +32,8 @@ import type { RunOutcomeHint } from "../worker/run-outcome-protocol";
 import { rewriteInjectedTaskFile } from "./injected-enqueue";
 import { cleanExitFailureReason, queueFailureReason } from "./queue-failure-reason";
 import { settleCancelledAndLog } from "./injected-cancel";
+import { HarnessHold } from "./injected-harness-hold";
+import { settleDeferredInjectedTask } from "./injected-deferral";
 import type { CancelRequestMetadata } from "./injected-cancel";
 
 /**
@@ -63,28 +65,6 @@ export interface UnknownMergeStateLookup {
 /** Source label surfaced in worker logs, run records, and the dashboard. */
 export const INJECTED_TASK_SOURCE = "local:add";
 
-/**
- * Consecutive deferrals after which an injected task is settled `failed`.
- * A real usage limit pauses the drain for its whole window, so a healthy task
- * defers about once per window; dozens of deferrals mean the harness keeps
- * failing in a way the worker does not recognize.
- */
-export const MAX_INJECTED_DEFERRALS = 24;
-
-/** Backoff cap between deferred attempts of one injected task. */
-export const MAX_INJECTED_DEFER_BACKOFF_MS = 60 * 60_000;
-
-/**
- * Exponential backoff after the Nth consecutive deferral: 1m, 2m, 4m, ...,
- * capped at {@link MAX_INJECTED_DEFER_BACKOFF_MS}.
- *
- * @param deferCount - Consecutive deferrals including this one (1-based).
- */
-export function injectedDeferBackoffMs(deferCount: number): number {
-  const exponent = Math.min(Math.max(0, deferCount - 1), 20);
-  return Math.min(60_000 * 2 ** exponent, MAX_INJECTED_DEFER_BACKOFF_MS);
-}
-
 export interface InjectedTaskAcquirerOptions {
   store: InjectedTaskStore;
   /** Shared workspace queue DB, for best-effort failed-run diagnostics. */
@@ -93,7 +73,12 @@ export interface InjectedTaskAcquirerOptions {
   execute: (
     task: InjectedTask,
     queueClaim: string,
-    options?: { signal?: AbortSignal; onOutcome?: (outcome: RunOutcomeHint) => void },
+    options?: {
+      signal?: AbortSignal;
+      onOutcome?: (outcome: RunOutcomeHint) => void;
+      /** The run was rejected before it started because admissions are blocked. */
+      onNotAdmitted?: () => void;
+    },
   ) => Promise<TaskExecutionResult>;
   intervalSeconds: number;
   /**
@@ -117,6 +102,11 @@ export interface InjectedTaskAcquirerOptions {
    */
   isDraining?: () => boolean;
   /**
+   * Whether the worker is not starting new jobs (restart or update hold, or a
+   * shutdown drain). No row is claimed meanwhile; dependency checks continue.
+   */
+  admissionsBlocked?: () => boolean;
+  /**
    * Whether the harness chain is exhausted (usage-limited or cooling down).
    * A paused drain leaves every row pending instead of claiming, running, and
    * requeueing it on each interval tick, which otherwise floods the log with
@@ -133,14 +123,20 @@ export interface InjectedTaskAcquirerOptions {
    */
   harnessLimitedUntil?: (harness: string) => number | null;
   /**
+   * Harness a row waits for after a usage limit interrupted it
+   * (`usage_limit_resume = "wait"`), or undefined. While that harness is
+   * limited the row is gated like a pin and uses none of its deferral budget.
+   */
+  waitingHarness?: (task: InjectedTask) => string | undefined;
+  /**
    * State of an unpinned row's own repo/team harness chain: `undefined` when
    * it follows the worker's chain (and {@link isPaused}), `null` when it can
    * run, else when it can. Gated like a pin.
    */
   ownChainWait?: (task: InjectedTask) => number | null | undefined;
-  /** Consecutive-deferral budget (defaults to {@link MAX_INJECTED_DEFERRALS}). */
+  /** Consecutive-deferral budget (defaults to `MAX_INJECTED_DEFERRALS`). */
   maxDeferrals?: number;
-  /** Backoff after a deferral (defaults to {@link injectedDeferBackoffMs}). */
+  /** Backoff after a deferral (defaults to `injectedDeferBackoffMs`). */
   deferBackoffMs?: (deferCount: number) => number;
   /**
    * Ask the code host whether a dependency PR merged or closed, and record
@@ -229,8 +225,16 @@ export class InjectedTaskAcquirer implements Acquirer {
    */
   private readonly claimed = new Set<string>();
 
+  private readonly harnessHold: HarnessHold;
+
   constructor(options: InjectedTaskAcquirerOptions) {
     this.options = options;
+    this.harnessHold = new HarnessHold(this.name, {
+      store: options.store,
+      waitingHarness: options.waitingHarness,
+      ownChainWait: options.ownChainWait,
+      harnessLimitedUntil: (harness) => this.harnessLimitedUntil(harness),
+    });
   }
 
   /**
@@ -327,7 +331,8 @@ export class InjectedTaskAcquirer implements Acquirer {
     // its own chain, follow those windows (below). The executor keeps its own
     // pre-git guard for work that starts between this check and the run.
     const paused = this.isPaused();
-    const heldByPause = paused ? this.rowsOnWorkerChain() : [];
+    const waiting = this.harnessHold.heldRows();
+    const heldByPause = [...waiting, ...(paused ? this.rowsOnWorkerChain() : [])];
     if (paused && !this.options.store.hasPending({ excludeIds: heldByPause })) {
       return;
     }
@@ -346,7 +351,8 @@ export class InjectedTaskAcquirer implements Acquirer {
       const ready = paused
         ? new Map<number, DependencyGateDecision>()
         : this.gatePendingDependencies(excluded, lookups);
-      while (this.hasCapacity()) {
+      const admitting = !this.options.admissionsBlocked?.();
+      while (admitting && this.hasCapacity()) {
         // `stop()` closes the store immediately after returning, but in-flight
         // `execute` calls may resolve later; writing then would reopen the
         // connection the successor worker has taken over. Leave those rows
@@ -360,7 +366,7 @@ export class InjectedTaskAcquirer implements Acquirer {
         }
         // Avoid re-claiming a row we requeue in this same drain.
         excluded.push(task.id);
-        if (this.holdForOwnHarness(task)) continue;
+        if (this.harnessHold.holdClaimed(task)) continue;
         let decision = ready.get(task.id);
         if (task.dependsOn.length > 0 && !decision) {
           // Enqueued after the gate pass above: gate it now.
@@ -612,22 +618,6 @@ export class InjectedTaskAcquirer implements Acquirer {
       .map((task) => task.id);
   }
 
-  /** Requeue a claimed row while its pinned harness or own chain cannot run. */
-  private holdForOwnHarness(task: InjectedTask): boolean {
-    const pinned = task.agent?.harness;
-    const until = pinned
-      ? this.harnessLimitedUntil(pinned)
-      : (this.options.ownChainWait?.(task) ?? null);
-    if (until === null) return false;
-    this.options.store.requeue(task.id, until);
-    console.log(
-      `⏳ [${this.name}] ${task.taskKey} waits ` +
-        (pinned ? `for ${pinned}'s usage limit to reset ` : "for its repo's agent harness ") +
-        `(${new Date(until).toISOString()})`,
-    );
-    return true;
-  }
-
   /** Window end for a pinned harness's usage limit, or `null` when it can run. */
   private harnessLimitedUntil(harness: string): number | null {
     const gate = this.options.harnessLimitedUntil;
@@ -659,30 +649,18 @@ export class InjectedTaskAcquirer implements Acquirer {
     }
   }
 
-  /** Requeue a deferred row with backoff, or fail it once its budget is spent. */
-  private settleDeferred(task: InjectedTask): void {
-    const maxDeferrals = this.options.maxDeferrals ?? MAX_INJECTED_DEFERRALS;
-    const outcome = this.options.store.defer(task.id, {
-      maxDeferrals,
-      backoffMs: this.options.deferBackoffMs ?? injectedDeferBackoffMs,
-      exhaustedMessage:
-        `deferred ${maxDeferrals} times in a row without the agent harness doing the work; ` +
-        `check the harness logs, then re-queue with \`devintern worker add --resume ${task.taskKey}\``,
-      now: this.now(),
+  /**
+   * Put a deferred row back in the queue. An admitted run that waits for the
+   * harness a usage limit interrupted it on is held outside its budget.
+   */
+  private settleDeferred(task: InjectedTask, notAdmitted: boolean): void {
+    if (!notAdmitted && this.harnessHold.settleDeferred(task)) return;
+    settleDeferredInjectedTask(task, {
+      ...this.options,
+      name: this.name,
+      notAdmitted,
+      now: () => this.now(),
     });
-    if (!outcome) return;
-    if (outcome.requeued) {
-      const retryAt = outcome.task.notBefore ?? this.now();
-      console.log(
-        `⏳ [${this.name}] ${task.taskKey} deferred (${outcome.task.deferCount}/${maxDeferrals}); ` +
-          `next attempt after ${new Date(retryAt).toISOString()}`,
-      );
-    } else {
-      console.error(
-        `❌ [${this.name}] ${task.taskKey} failed: deferred ${outcome.task.deferCount} times in a row; ` +
-          "giving up until it is re-queued",
-      );
-    }
   }
 
   /** Run one claimed task and settle its row. */
@@ -703,10 +681,14 @@ export class InjectedTaskAcquirer implements Acquirer {
     console.log(`📥 [${this.name}] running ${task.taskKey} → ${task.repo}`);
     try {
       let recorded: RunOutcomeHint | undefined;
+      let notAdmitted = false;
       const result = await execute(task, queueClaim, {
         signal: controller.signal,
         onOutcome: (outcome) => {
           recorded = outcome;
+        },
+        onNotAdmitted: () => {
+          notAdmitted = true;
         },
       });
       if (store.isClosed()) {
@@ -742,7 +724,8 @@ export class InjectedTaskAcquirer implements Acquirer {
         // Harness exhausted or unable to start: back to the queue with backoff,
         // under a durable consecutive-deferral budget so an unrecognized
         // harness failure cannot re-run the task every tick forever.
-        this.settleDeferred(task);
+        // A run rejected by an admission hold costs no budget or backoff.
+        this.settleDeferred(task, notAdmitted);
       } else if (result === "interrupted") {
         // A graceful shutdown aborted this run's child, so its failure is an
         // artifact of the drain, not the pipeline. Leave the row claimed: the

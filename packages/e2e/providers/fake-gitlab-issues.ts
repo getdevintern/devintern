@@ -2,7 +2,8 @@
  * In-process GitLab Issues (REST v4) fake for offline worker suites.
  *
  * Implements only the issue endpoints the built Code CLI calls while the
- * worker polls GitLab Issues and gates tickets on blocking links:
+ * worker polls GitLab Issues, gates tickets on blocking links, and downloads
+ * issue uploads:
  *
  * - `GET  /user`
  * - `GET  /projects/:id/issues` (`state`, `labels`, `search`, `updated_after`,
@@ -13,6 +14,9 @@
  *   `POST /projects/:id/labels` (recorded in {@link FakeGitLabIssues.labelCreations})
  * - `GET|POST /projects/:id/issues/:iid/notes`, `PUT …/notes/:note_id`
  * - `GET  /projects/:id/issues/:iid/links` (`link_type` relative to `:iid`)
+ * - `GET  /projects/:id/uploads/:secret/:filename`, answering what
+ *   {@link FakeGitLabIssues.serveUpload} configured (recorded in
+ *   {@link FakeGitLabIssues.uploadRequests}); unconfigured uploads are unrouted
  *
  * Tests can backdate an issue's `created_at` (one-shot `--estimate` skips
  * issues younger than 24 hours) and make one issue's links read answer an
@@ -93,6 +97,20 @@ export interface FakeGitLabSearch {
   at: number;
 }
 
+/** What the uploads API answers for one `secret/filename`. */
+export type FakeGitLabUpload =
+  | { body: string; contentType: string }
+  | { redirect: string }
+  | { status: 404 };
+
+/** One uploads API request; the token header is compared, never stored. */
+export interface FakeGitLabUploadRequest {
+  secret: string;
+  /** File name as sent, still percent-encoded. */
+  filename: string;
+  privateToken: "none" | "expected" | "other";
+}
+
 export interface FakeGitLabIssuesOptions {
   /** Project path (`group/sub/repo`); the client URL-encodes it. */
   projectPath?: string;
@@ -131,6 +149,9 @@ export class FakeGitLabIssues {
   private readonly createdLabels: FakeGitLabLabelCreation[] = [];
   /** Per-issue HTTP status the links endpoint answers instead of the links. */
   private readonly linkFaults = new Map<number, number>();
+  /** Keyed by `<secret>/<decoded filename>`. */
+  private readonly uploads = new Map<string, FakeGitLabUpload>();
+  private readonly uploadLog: FakeGitLabUploadRequest[] = [];
   private nextIid = 1;
   private nextNoteId = 1000;
   private nextLinkId = 1;
@@ -224,6 +245,21 @@ export class FakeGitLabIssues {
     this.linkFaults.delete(iid);
   }
 
+  /** Add a human note, bumping `updated_at`. */
+  addNote(iid: number, body: string): void {
+    this.appendNote(this.require(iid), body);
+  }
+
+  /** Configure the uploads API answer for `secret` and a decoded file name. */
+  serveUpload(secret: string, filename: string, upload: FakeGitLabUpload): void {
+    this.uploads.set(`${secret}/${filename}`, upload);
+  }
+
+  /** Every uploads API request, including unauthenticated ones. */
+  get uploadRequests(): FakeGitLabUploadRequest[] {
+    return [...this.uploadLog];
+  }
+
   closeIssue(iid: number): void {
     const issue = this.require(iid);
     issue.state = "closed";
@@ -310,14 +346,48 @@ export class FakeGitLabIssues {
       at: Date.now(),
     };
     this.log.push(entry);
+    this.recordUpload(request, url);
     let response: Response;
     if (request.headers.get("private-token") !== this.token) {
       response = json({ message: "401 Unauthorized" }, 401);
     } else {
-      response = (await this.route(request, url)) ?? this.notFound(entry);
+      response =
+        this.serve(request.method, url.pathname) ??
+        (await this.route(request, url)) ??
+        this.notFound(entry);
     }
     entry.status = response.status;
     return response;
+  }
+
+  private parseUploadPath(path: string): { secret: string; filename: string } | undefined {
+    if (!path.startsWith(`${this.projectPrefix}uploads/`)) return undefined;
+    const [secret, filename, ...rest] = path
+      .slice(`${this.projectPrefix}uploads/`.length)
+      .split("/");
+    return secret && filename && rest.length === 0 ? { secret, filename } : undefined;
+  }
+
+  private recordUpload(request: Request, url: URL): void {
+    const upload = this.parseUploadPath(url.pathname);
+    if (!upload) return;
+    const header = request.headers.get("private-token");
+    this.uploadLog.push({
+      ...upload,
+      privateToken: header === null ? "none" : header === this.token ? "expected" : "other",
+    });
+  }
+
+  private serve(method: string, path: string): Response | undefined {
+    const request = method === "GET" ? this.parseUploadPath(path) : undefined;
+    if (!request) return undefined;
+    const upload = this.uploads.get(`${request.secret}/${decodeURIComponent(request.filename)}`);
+    if (!upload) return undefined;
+    if ("redirect" in upload) {
+      return new Response(null, { status: 302, headers: { location: upload.redirect } });
+    }
+    if ("status" in upload) return json({ message: "404 Not Found" }, upload.status);
+    return new Response(upload.body, { headers: { "Content-Type": upload.contentType } });
   }
 
   private notFound(entry: FakeGitLabRequest): Response {
@@ -369,17 +439,7 @@ export class FakeGitLabIssues {
       if (method === "POST") {
         const body = await readBody(request);
         if (typeof body.body !== "string" || !body.body) return json({ message: "body" }, 400);
-        const stamp = this.stamp();
-        const note: FakeGitLabNote = {
-          id: this.nextNoteId++,
-          body: body.body,
-          system: false,
-          created_at: stamp,
-          updated_at: stamp,
-        };
-        issue.notes.push(note);
-        issue.updated_at = stamp;
-        return json({ ...note, author: USER }, 201);
+        return json({ ...this.appendNote(issue, body.body), author: USER }, 201);
       }
       return undefined;
     }
@@ -394,6 +454,20 @@ export class FakeGitLabIssues {
       return json({ ...note, author: USER });
     }
     return undefined;
+  }
+
+  private appendNote(issue: FakeGitLabIssueRecord, body: string): FakeGitLabNote {
+    const stamp = this.stamp();
+    const note: FakeGitLabNote = {
+      id: this.nextNoteId++,
+      body,
+      system: false,
+      created_at: stamp,
+      updated_at: stamp,
+    };
+    issue.notes.push(note);
+    issue.updated_at = stamp;
+    return note;
   }
 
   private listLabels(): Response {

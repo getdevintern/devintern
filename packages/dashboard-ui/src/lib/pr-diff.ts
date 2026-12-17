@@ -27,12 +27,17 @@ export function omissionText(omitted: PrDiffOmission | undefined): string {
 
 /**
  * Paths expanded when the view opens: small text diffs, in order, until the
- * line budget is spent. Lockfiles, test files and big files stay collapsed.
+ * line budget is spent. Lockfiles, test files and big files stay collapsed, as
+ * do files already marked viewed, which also spend none of the budget.
  */
-export function initiallyOpenFiles(files: readonly PrDiffFile[]): Set<string> {
+export function initiallyOpenFiles(
+  files: readonly PrDiffFile[],
+  viewed: ReadonlySet<string> = new Set(),
+): Set<string> {
   const open = new Set<string>();
   let lines = 0;
   for (const file of files) {
+    if (viewed.has(file.path)) continue;
     const changed = (file.additions ?? 0) + (file.deletions ?? 0);
     const big = changed > BIG_FILE_LINES || (file.patch?.length ?? 0) > BIG_FILE_CHARS;
     const skipped = LOCKFILE.test(file.path) || TEST_FILE.test(file.path);

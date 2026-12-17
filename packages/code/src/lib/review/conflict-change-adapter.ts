@@ -5,6 +5,7 @@ import { GitLabReviewsClient } from "../code-host/gitlab/reviews";
 import { resolveGitLabCodeHostConfig } from "../code-host/index";
 import { GitHubAppAuth } from "../code-host/github/app-auth";
 import { setWorktreeGitIdentity } from "../utils/worktree-setup";
+import { hasGitHubCredential } from "../code-host/github/auth";
 
 /** State needed by the conflict workflow. */
 export interface ChangeRequestInfo {
@@ -85,7 +86,7 @@ export function createConflictChangeAdapter(
     fetchChange,
     postComment,
     async configureCommitAuthor(cwd) {
-      if (identity.provider === "github" && !process.env.GITHUB_TOKEN) {
+      if (identity.provider === "github" && !hasGitHubCredential()) {
         const appAuth = GitHubAppAuth.fromEnvironment();
         if (appAuth) {
           try {

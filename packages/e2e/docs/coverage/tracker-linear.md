@@ -122,10 +122,9 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 ### Linear: issue attachments and embedded uploads download to the output dir with the credential pinned to uploads.linear.app (gap `e2e-tracker-linear-attachment-auth-pinning`)
 
 - Surface: External dependency: Linear uploads host (`uploads.linear.app`)
-- Status: `partial`
-- Evidence: `tests/local/tracker-linear-attachments.test.ts`, `bun run --filter @devintern/e2e test`. The production tracker client (from source, in a child process) covers download, credential pinning, redirect, and path confinement over loopback HTTP; the built CLI run covers only that nothing reaches a foreign host with the key and nothing escapes the output dir.
-- Missing: Downloads through the built CLI and the agent prompt referencing the downloaded files (the product does not do either, see below); live Linear upload URL shapes and signed-URL redirects.
-- Observed (unconfirmed intent): a run on a Linear issue never downloads attachments. `LinearTaskTrackerClient.formatTaskDetails` returns `attachments: []` and sets no `renderedDescription` or comment `renderedBody`, so `materializeTaskPrompt` calls neither `downloadAttachments` nor `downloadAttachmentsFromContent`. The agent prompt keeps the remote `https://uploads.linear.app/...` URLs. Worker runs use the same pipeline (read from code, not run).
+- Status: `default`
+- Evidence: `tests/local/tracker-linear-attachments.test.ts`, `bun run --filter @devintern/e2e test`. The production tracker client (from source, in a child process) covers download, credential pinning, redirect, and path confinement over loopback HTTP; the built CLI run covers the same fetches, the files saved under the task's `attachments` dir, and the agent input referencing them.
+- Missing: Live Linear upload URL shapes and signed-URL redirects; an upload embedded only in a comment through the built CLI (unit-tested); worker runs (same pipeline, not run).
 - Last reviewed: 2026-12-11
 
 ## Tracker plan status
@@ -474,9 +473,9 @@ path and whether the Linear key arrived, never the header value.
   as `escape.txt` and `..` falls back to the URL's base name; nothing is
   written outside the output dir.
 - Built CLI test: a one-shot run on the same issue succeeds, never prints the
-  key, sends nothing to the foreign host with it, and writes no `escape.txt`
-  outside the attachments dir. It does not assert that files are downloaded,
-  because the run currently downloads none (see the coverage row).
+  key, fetches each upload with it, sends nothing to the foreign host with it,
+  saves the files only under the task's `attachments` dir, and writes
+  `task-details.md` that links the local files instead of the upload URLs.
 
 The client test needs no build; the CLI test skips when
 `packages/code/dist/index.js` is absent. Run them with

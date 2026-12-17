@@ -13,7 +13,7 @@ import { transitionIssueStatus } from "../shared/issue-status-policy";
  */
 
 import { fetchWithPinnedAuth, GitHubClient } from "@devintern/task-trackers";
-import type { GitHubIssue, PullRequestLink } from "@devintern/task-trackers";
+import type { GitHubClientToken, GitHubIssue, PullRequestLink } from "@devintern/task-trackers";
 import type {
   Comment,
   DetailedRelatedIssue,
@@ -38,13 +38,26 @@ import type {
   ClarityAssessmentLike,
   EstimationResultLike,
 } from "../shared/markdown-comment-formatter";
-import { resolveAttachmentPath } from "../shared/attachment-path";
+import { resolveAttachmentPath, uniqueAttachmentTarget } from "../shared/attachment-path";
 import { mkdirSync, writeFileSync } from "fs";
 import path from "path";
 
 /** URL patterns for GitHub-hosted attachments embedded in issue markdown. */
 const GITHUB_ATTACHMENT_URL_REGEX =
   /https:\/\/(?:github\.com\/user-attachments\/(?:assets|files)\/[^\s)"'\]]+|user-images\.githubusercontent\.com\/[^\s)"'\]]+)/g;
+
+/**
+ * Whether the token may be sent to a URL. Checks the normalized path, so `..`
+ * segments cannot turn an attachment link into another github.com request.
+ */
+function isGitHubAttachmentUrl(url: URL): boolean {
+  if (url.protocol !== "https:") return false;
+  if (url.hostname === "user-images.githubusercontent.com") return true;
+  return (
+    url.hostname === "github.com" &&
+    /^\/user-attachments\/(?:assets|files)\/(?!.*%(?:2f|5c))./i.test(url.pathname)
+  );
+}
 
 /**
  * Extract a GitHub issue number from a raw CLI argument, accepting `123`,
@@ -65,13 +78,18 @@ export function parseGitHubIssueReference(value: string): string | null {
 
 export class GitHubTaskTrackerClient implements TaskTrackerClient {
   private githubClient: GitHubClient;
-  private token: string;
+  private token: GitHubClientToken;
   /** Mutually exclusive status label names swapped on transition. */
   private statusLabels: string[];
   /** `owner/repo` of the configured issues repository. */
   private repoSlug: string;
 
-  constructor(token: string, owner: string, repo: string, options?: { statusLabels?: string[] }) {
+  constructor(
+    token: GitHubClientToken,
+    owner: string,
+    repo: string,
+    options?: { statusLabels?: string[] },
+  ) {
     this.token = token;
     this.repoSlug = `${owner}/${repo}`;
     this.githubClient = new GitHubClient({ token, owner, repo });
@@ -240,22 +258,25 @@ export class GitHubTaskTrackerClient implements TaskTrackerClient {
     const urls = htmlContent.match(GITHUB_ATTACHMENT_URL_REGEX) || [];
 
     for (const url of urls) {
-      const target = resolveAttachmentPath(outputDir, path.basename(new URL(url).pathname));
-      if (!target || result.has(target.filename)) continue;
+      if (result.has(url)) continue;
+      const parsed = new URL(url);
+      if (!isGitHubAttachmentUrl(parsed)) continue;
+      const resolved = resolveAttachmentPath(outputDir, path.basename(parsed.pathname));
+      if (!resolved) continue;
+      const { filePath } = uniqueAttachmentTarget(resolved, result);
       try {
+        const token = typeof this.token === "string" ? this.token : await this.token();
         // Uploads redirect to signed storage URLs, which must not see the token.
         const response = await fetchWithPinnedAuth(
           url,
-          { Authorization: `Bearer ${this.token}` },
-          (hop) =>
-            hop.protocol === "https:" &&
-            (hop.hostname === "github.com" || hop.hostname === "user-images.githubusercontent.com"),
+          { Authorization: `Bearer ${token}` },
+          isGitHubAttachmentUrl,
         );
         if (!response.ok) continue;
         const buffer = await response.arrayBuffer();
         mkdirSync(outputDir, { recursive: true });
-        writeFileSync(target.filePath, Buffer.from(buffer));
-        result.set(target.filename, target.filePath);
+        writeFileSync(filePath, Buffer.from(buffer));
+        result.set(url, filePath);
       } catch {
         // Skip attachments that fail to download
       }

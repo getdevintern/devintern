@@ -13,7 +13,15 @@
 
 import { afterAll, afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import { EventEmitter } from "node:events";
-import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import {
   WORKSPACE_PIPELINE_DEFAULT_ENV,
   WORKSPACE_PIPELINE_REPO_ENV,
@@ -58,13 +66,15 @@ interface Scenario {
   spawnError?: NodeJS.ErrnoException;
   /** Emit `close` after this many ms (used to close after a timeout fires). */
   closeDelayMs?: number;
-  usage?: { limited: boolean; resetsAt?: string; matchedLine?: string };
   maxTurns?: boolean;
   incomplete?: { incomplete: boolean; reasons: string[] };
   openQuestions?: { awaitingInput: boolean; questions: string[] };
+  /** Overrides applied when the second, third, ... agent session spawns. */
+  laterSpawns?: Scenario[];
 }
 
 let scenario: Scenario;
+let spawnCalls: number;
 let outDir: string;
 let taskFile: string;
 let tracker: {
@@ -141,6 +151,9 @@ mock.module("@devintern/agent-harness", () => ({
   },
   reapTree: () => {},
   spawnAgent: async () => {
+    spawnCalls++;
+    const next = scenario.laterSpawns?.[spawnCalls - 2];
+    if (next) scenario = { ...scenario, ...next };
     const child = new FakeChild();
     const emitClose = () => {
       if (scenario.stdout) child.stdout.emit("data", Buffer.from(scenario.stdout));
@@ -156,7 +169,6 @@ mock.module("@devintern/agent-harness", () => ({
     }
     return { child, cleanup: async () => {} };
   },
-  detectUsageLimit: () => scenario.usage ?? { limited: false },
   detectMaxTurnsReached: () => scenario.maxTurns ?? false,
   findMaxTurnsReachedLine: () => undefined,
   detectIncompleteImplementation: () => scenario.incomplete ?? { incomplete: false, reasons: [] },
@@ -374,6 +386,8 @@ mock.module("@devintern/utils", () => ({
 }));
 
 const { runAgentHarness } = await import("../src/lib/agent/run-harness");
+const { heldUsageLimit, resetHeldUsageLimits } =
+  await import("../src/lib/agent/harness-limit-hold");
 
 const harness = {
   name: "claude-code",
@@ -404,6 +418,7 @@ beforeEach(() => {
   headMovedDuringRun = false;
   lsRemoteFails = false;
   scenario = {};
+  spawnCalls = 0;
   commitResult = { success: true, message: "committed" };
   commitResults = [];
   commitCalls = 0;
@@ -450,6 +465,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  resetHeldUsageLimits();
   rmSync(outDir, { recursive: true, force: true });
   delete process.env.DEVINTERN_WORKSPACE_PIPELINE_REPO;
   delete process.env.DEVINTERN_WORKSPACE_PIPELINE_DEFAULT;
@@ -490,8 +506,125 @@ describe("runAgentHarness early failures", () => {
   });
 
   test("rejects with UsageLimitError when the harness hits a limit", async () => {
-    scenario.usage = { limited: true, resetsAt: "10:00", matchedLine: "usage limit reached" };
+    scenario.closeCode = 1;
+    scenario.stderr = "Claude usage limit reached\nresets 10am";
     await expect(runAgentHarness(baseInput())).rejects.toThrow(realHarness.UsageLimitError);
+  });
+
+  describe("usage limit after the agent's output", () => {
+    const limitLine = "You've hit your 5-hour limit · resets 1pm";
+    const summary = [
+      "<!-- devintern:summary:start -->",
+      "## Why",
+      "The bug is fixed.",
+      "## Verification",
+      "Tests pass.",
+      "<!-- devintern:summary:end -->",
+    ].join("\n");
+    let savedEnv: { child?: string; file?: string };
+
+    beforeEach(() => {
+      savedEnv = {
+        child: process.env.DEVINTERN_WORKER_CHILD,
+        file: process.env.DEVINTERN_USAGE_LIMIT_FILE,
+      };
+      process.env.DEVINTERN_WORKER_CHILD = "1";
+      process.env.DEVINTERN_USAGE_LIMIT_FILE = join(outDir, "hint.json");
+      scenario.closeCode = 143;
+    });
+
+    afterEach(() => {
+      for (const [key, value] of [
+        ["DEVINTERN_WORKER_CHILD", savedEnv.child],
+        ["DEVINTERN_USAGE_LIMIT_FILE", savedEnv.file],
+      ] as const) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    });
+
+    test("a complete summary is delivered and the limit is recorded", async () => {
+      scenario.stdout = `${summary}\n${limitLine}\n`;
+      await runAgentHarness({ ...baseInput(), createPr: true });
+
+      expect(deliveryEvents).toEqual(["commit", "push"]);
+      expect(prCreateOptions).toBeDefined();
+      expect(recordedStages.find((entry) => entry.stage === "implementation")?.data).toMatchObject({
+        status: "succeeded",
+      });
+      expect(heldUsageLimit(harness)).toBeDefined();
+      expect(existsSync(join(outDir, "hint.json"))).toBe(true);
+      expect(
+        readFileSync(join(outDir, "task-1", "implementation-summary.md"), "utf8"),
+      ).not.toContain(limitLine);
+    });
+
+    test("the message on stderr counts too", async () => {
+      scenario.stdout = summary;
+      scenario.stderr = limitLine;
+      await runAgentHarness({ ...baseInput(), createPr: true });
+      expect(deliveryEvents).toEqual(["commit", "push"]);
+    });
+
+    test("a verify fix is not started on the limited harness", async () => {
+      scenario.stdout = `${summary}\n${limitLine}\n`;
+      verifyVerdicts = [
+        {
+          summary: "broken",
+          approved: false,
+          items: [
+            { priority: "high", category: "bug", issue: "still broken", suggestion: "fix it" },
+          ],
+        } as unknown as ReviewFeedback,
+      ];
+      await expect(
+        runAgentHarness({ ...baseInput(), verify: { onFail: "loopback" } }),
+      ).rejects.toThrow(realHarness.UsageLimitError);
+      expect(deliveryEvents).toEqual(["commit", "verify"]);
+      expect(spawnCalls).toBe(1);
+    });
+
+    for (const [name, retryOutput, accepted] of [
+      ["a complete summary", summary, true],
+      ["no summary", "Working on it.", false],
+    ] as const) {
+      test(`a plan retry that hit the limit after ${name}`, async () => {
+        scenario.closeCode = 0;
+        scenario.stdout = "I've created a plan for the requested change.";
+        scenario.laterSpawns = [{ closeCode: 143, stdout: `${retryOutput}\n${limitLine}\n` }];
+        commitResults = [{ success: false, message: "No changes to commit" }];
+
+        const run = runAgentHarness({ ...baseInput(), createPr: true });
+        if (accepted) {
+          await run;
+          expect(deliveryEvents).toContain("push");
+          expect(heldUsageLimit(harness)).toBeDefined();
+        } else {
+          await expect(run).rejects.toThrow(realHarness.UsageLimitError);
+          expect(deliveryEvents).not.toContain("push");
+        }
+        expect(spawnCalls).toBe(2);
+      });
+    }
+
+    for (const [name, stdout] of [
+      ["no summary", `Working on it.\n${limitLine}\n`],
+      ["a truncated summary", `<!-- devintern:summary:start -->\n## Why\nThe bug\n${limitLine}\n`],
+      [
+        "a second summary left open",
+        `${summary}\n<!-- devintern:summary:start -->\n## Why\n${limitLine}\n`,
+      ],
+    ] as const) {
+      test(`${name} keeps the deferral path`, async () => {
+        scenario.stdout = stdout;
+        await expect(runAgentHarness({ ...baseInput(), createPr: true })).rejects.toThrow(
+          realHarness.UsageLimitError,
+        );
+        expect(deliveryEvents).toEqual([]);
+        expect(heldUsageLimit(harness)).toBeUndefined();
+        expect(existsSync(join(outDir, "hint.json"))).toBe(false);
+      });
+    }
   });
 
   test("rejects on a non-zero exit code after the agent ran", async () => {
@@ -646,6 +779,77 @@ describe("runAgentHarness git delivery", () => {
     expect(deliveryEvents).toEqual(["commit", "verify", "push"]);
     expect(hookCalls).toBeGreaterThan(0);
     expect(tracker.transitionStatus).toHaveBeenCalledWith("TASK-1", "In Review");
+  });
+
+  describe("delivery resumed after a usage limit", () => {
+    const summary = "Implemented the parser before the limit hit.";
+
+    beforeEach(() => {
+      // The WIP commit is already on the branch: nothing left to commit.
+      commitResult = { success: false, message: "No changes to commit" };
+      inheritedCommitCount = 1;
+    });
+
+    test("starts at verify without running the implementation agent", async () => {
+      await runAgentHarness({
+        ...baseInput(),
+        createPr: true,
+        verify: {},
+        resumeDelivery: { step: "verify", summary },
+      });
+
+      expect(agentPrompts).toEqual([]);
+      expect(deliveryEvents).toEqual(["commit", "verify", "push"]);
+      const implementation = recordedStages.find((entry) => entry.stage === "implementation");
+      expect(implementation?.data).toMatchObject({
+        status: "succeeded",
+        detail: { report: summary },
+      });
+    });
+
+    test("a limit in auto-review does not repeat the verification that passed", async () => {
+      await runAgentHarness({
+        ...baseInput(),
+        createPr: true,
+        verify: {},
+        autoReview: true,
+        resumeDelivery: {
+          step: "auto-review",
+          summary,
+          checkpoint: { autoReviewOutcome: null, remainingWork: [] },
+        },
+      });
+
+      expect(agentPrompts).toEqual([]);
+      expect(verifyCalls).toBe(0);
+      expect(autoReviewCalls).toBe(1);
+      expect(deliveryEvents).toContain("push");
+    });
+
+    test("verification runs again when its earlier results were not saved", async () => {
+      await runAgentHarness({
+        ...baseInput(),
+        createPr: true,
+        verify: {},
+        autoReview: true,
+        resumeDelivery: { step: "auto-review", summary },
+      });
+
+      expect(verifyCalls).toBe(1);
+      expect(autoReviewCalls).toBe(1);
+    });
+
+    test("an unknown step re-runs every delivery step", async () => {
+      await runAgentHarness({
+        ...baseInput(),
+        createPr: true,
+        verify: {},
+        resumeDelivery: { step: "a-plugin-since-removed", summary },
+      });
+
+      expect(agentPrompts).toEqual([]);
+      expect(deliveryEvents).toEqual(["commit", "verify", "push"]);
+    });
   });
 
   test("publishes commits the agent created on a fresh run", async () => {

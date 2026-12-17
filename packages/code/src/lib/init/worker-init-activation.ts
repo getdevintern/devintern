@@ -17,16 +17,13 @@ import {
   login,
   requireAuthenticatedUser,
   extractLoginFromArgv,
-  startPendingLogin,
 } from "@devintern/auth";
-import type { ResolvedLogin, StartedPendingLogin } from "@devintern/auth";
 import {
   PromptAttemptsExceededError,
   resolveJiraAuth,
   resolveLinearAuth,
 } from "@devintern/task-trackers";
 
-import { pendingSignInSummary } from "../account/cli";
 import {
   WORKER_PILOT_OFFER,
   WORKER_SIGN_IN_STEP,
@@ -35,6 +32,7 @@ import {
 } from "../account/worker-pilot";
 import { isPromptAbort } from "../cli/prompt-abort";
 import { hasGitHubAppCredentials, loadGitHubAppRecord } from "../code-host/github/app-setup";
+import { hasGitHubPrCredential } from "../code-host/github/auth";
 import { PRManager } from "../code-host/index";
 import type { WorkerEntitlementLike } from "../observability/worker-readiness";
 import { connectRelayTarget, hasGitHubRelayRegistration, loadRelayState } from "../relay/connect";
@@ -44,7 +42,7 @@ import { loadWorkspaceConfig } from "../workspace/config";
 import type { WorkspaceConfig } from "../workspace/config";
 import { DEFAULT_MEMORY_BUDGET } from "../worker/memory-budget";
 import type { MemoryBudgetPercentages } from "../worker/memory-budget";
-import { gitHubSlugFromRemote } from "../workspace/env";
+import { gitHubSlugFromRemote, parseEnvFile } from "../workspace/env";
 import {
   checkServiceManager,
   detectWorkerService,
@@ -61,7 +59,8 @@ import { clearWorkerStartIntent, saveWorkerStartIntent } from "../worker/start-i
 import { trackFunnelStep } from "../observability/analytics";
 import { serviceInstallCommand } from "../observability/readiness-json";
 import { renderStartCheck } from "../worker/service-report";
-import { workspaceCodeStateDir, workspaceConfigPath } from "../workspace/paths";
+import { gitHubRepoRunEnvs } from "../workspace/github-run-envs";
+import { workspaceCodeStateDir, workspaceConfigPath, workspaceEnvPath } from "../workspace/paths";
 import { workspaceGitLabRelayProjects } from "./worker-connect";
 import { errorMessage } from "./worker-init-fs";
 import {
@@ -316,6 +315,20 @@ async function defaultGetUser(
   return getAuthenticatedUser(projectAuthConfig(projectRoot, workspaceDir));
 }
 
+/**
+ * Whether the workspace has a usable DevIntern session, which "Sign in with
+ * GitHub" needs. Lookup errors count as signed out.
+ */
+export async function workspaceSignedIn(workspaceDir: string): Promise<boolean> {
+  const path = workerAuthSessionPath(workspaceDir, workspaceDir);
+  if (!existsSync(path)) return false;
+  try {
+    return (await getAuthenticatedUser(createDefaultSupabaseAuthConfig(path))) !== null;
+  } catch {
+    return false;
+  }
+}
+
 async function defaultSignIn(
   projectRoot: string,
   workspaceDir?: string,
@@ -500,6 +513,31 @@ export async function currentUser(
   }
 }
 
+/**
+ * Whether the workspace resolves any GitHub PR credential (token, sign-in, or
+ * App), in the workspace environment or in that of a registered repository's
+ * runs (repo and team env layers included).
+ */
+export function workspaceHasGitHubAccess(workspaceDir: string): boolean {
+  let config: WorkspaceConfig | undefined;
+  try {
+    config = loadWorkspaceConfig(workspaceConfigPath(workspaceDir));
+  } catch {
+    // Missing or invalid workspace.toml: only the workspace environment is known.
+  }
+  if (
+    config &&
+    gitHubRepoRunEnvs(config, workspaceDir, process.env).some((env) => hasGitHubPrCredential(env))
+  ) {
+    return true;
+  }
+  return hasGitHubPrCredential({
+    ...process.env,
+    ...parseEnvFile(workspaceEnvPath(workspaceDir)),
+    DEVINTERN_WORKSPACE_DIR: workspaceDir,
+  });
+}
+
 /** No-relay path: only a customer-owned App can deliver @mentions. */
 function noRelayGitHubApp(ctx: PromptRun, githubRepo: string): GitHubAppOutcome {
   ctx.log(`   GitHub App on ${githubRepo} (advanced no-relay mode)`);
@@ -509,7 +547,16 @@ function noRelayGitHubApp(ctx: PromptRun, githubRepo: string): GitHubAppOutcome 
     return "existing";
   }
   ctx.log("   Relay is not connected, so the hosted DevIntern App cannot deliver events here.");
-  ctx.log("   GITHUB_TOKEN still supports task PRs and review polling on the worker's own PRs.");
+  if (workspaceHasGitHubAccess(ctx.workspaceDir)) {
+    ctx.log("   GitHub access still supports task PRs and review polling on the worker's own PRs.");
+  } else {
+    ctx.log(
+      "   No GitHub access is configured yet: branches push, but pull requests cannot be opened.",
+    );
+    ctx.log(
+      `   Add it with \`devintern worker connect github\`, or set GITHUB_TOKEN in ${workspaceEnvPath(ctx.workspaceDir)}.`,
+    );
+  }
   ctx.log("   For air-gapped @mentions or direct webhooks, configure a customer-owned GitHub App");
   ctx.log("   with GITHUB_APP_ID plus GITHUB_APP_PRIVATE_KEY_PATH/BASE64.");
   return "skipped";
@@ -522,8 +569,19 @@ function relayGitHubApp(
   githubRepo: string,
 ): GitHubAppOutcome {
   ctx.log(`   DevIntern AI GitHub App on ${githubRepo} (@mentions)`);
-  ctx.log("   The central App delivers events through the relay; your GITHUB_TOKEN remains local");
-  ctx.log("   and handles GitHub API reads/writes. No App ID or private key is needed here.");
+  if (workspaceHasGitHubAccess(workspaceDir)) {
+    ctx.log(
+      "   The central App delivers events through the relay; your GitHub credential remains local",
+    );
+    ctx.log("   and handles GitHub API reads/writes. No App ID or private key is needed here.");
+  } else {
+    ctx.log("   The central App delivers events through the relay, but no GitHub credential is");
+    ctx.log("   configured for GitHub API reads/writes yet. Add one with");
+    ctx.log(
+      `   \`devintern worker connect github\`, or set GITHUB_TOKEN in ${workspaceEnvPath(workspaceDir)}.`,
+    );
+    ctx.log("   No App ID or private key is needed here.");
+  }
   const existing = loadGitHubAppRecord(workspaceDir, githubRepo);
   if (
     existing?.enabled &&
@@ -583,32 +641,10 @@ async function flagsLicenseStep(run: FlagsRun): Promise<void> {
     deps.probeTimeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS,
     "license check",
   );
-  // An error becomes the readiness step's failed entitlement row.
-  const entitlement = await run.entitlement.catch(() => undefined);
-  if (!run.args.signIn) return;
-  if (entitlement?.valid === true || entitlement?.signInRequired !== true) {
-    run.log(
-      entitlement?.valid === true
-        ? "ℹ️  --sign-in: not needed, this workspace already has an entitlement."
-        : "ℹ️  --sign-in: not started; signing in would not fix the entitlement check above.",
-    );
-    return;
-  }
-  const loginCommand = workerLoginCommandFor(workspaceConfigPath(workspaceDir), deps.home);
-  try {
-    const started = await (deps.startSignIn ?? defaultStartSignIn)(workspaceDir, run.args.signIn);
-    // The completing `worker login` pairs the relay unless told otherwise.
-    const signIn = pendingSignInSummary(started, loginCommand, { noRelay: run.args.noRelay });
-    run.report.signIn = signIn;
-  } catch (error) {
-    run.signInCheck = {
-      name: "sign-in",
-      label: "Sign-in",
-      status: "fail",
-      message: `Could not start the sign-in: ${errorMessage(error)}`,
-      hint: `Retry with \`${signInCommand(loginCommand)} --no-wait --json\``,
-    };
-  }
+  // The readiness step awaits this promise later (after the credential and
+  // repo probes); attach a handler now so an early rejection or timeout is not
+  // reported as an unhandled rejection. Consumers still see the rejection.
+  void run.entitlement.catch(() => undefined);
 }
 
 /**
@@ -635,15 +671,6 @@ export async function checkWorkerEntitlement(
     loginCommand: "devintern worker login",
     env,
   });
-}
-
-/** Start a `--no-wait` sign-in for the workspace session. */
-async function defaultStartSignIn(
-  workspaceDir: string,
-  resolved: ResolvedLogin,
-): Promise<StartedPendingLogin> {
-  const { loadSupabaseConfig } = await import("../cli/bootstrap");
-  return startPendingLogin(loadSupabaseConfig(workspaceCodeStateDir(workspaceDir)), resolved);
 }
 
 /** Where and how the service would run. */

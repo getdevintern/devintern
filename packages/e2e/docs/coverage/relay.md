@@ -18,10 +18,41 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 
 - Surface: External dependency: relay, auth, licensing, and observability services
 - Status: `partial`
-- Evidence: `status` offline by default (gap `e2e-relay-worker-connect-status`): `tests/local/worker-connect-status.test.ts` (built CLI, fake Supabase auth, loopback relay; `bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test`). `gitlab` live only: `tests/code/gitlab-relay.test.ts`
-- Missing: `github`, `linear`, `asana`, `trello`, `azure-devops`, and `jira` connect flows; offline `gitlab`. For `status`: refreshing an expired session, the "Unverified workspace repositories" and GitLab project footer lines (the fixture workspace has no repositories), and an unreachable relay.
+- Evidence: `status` offline by default (gap `e2e-relay-worker-connect-status`): `tests/local/worker-connect-status.test.ts` (built CLI, fake Supabase auth, loopback relay; `bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test`). `trello`, `asana`, and `azure-devops` offline by default: `tests/local/worker-connect-trackers.test.ts` (next three rows). `linear --api-key` and `jira --api-token` offline by default, in the same file: see the rows "`worker connect linear --api-key` registers the relay source and a Linear webhook" and "`worker connect jira --api-token` registers the relay source and prints the ingest-URL admin steps". Linear and Jira OAuth sign-in offline by default: `tests/local/worker-linear-oauth.test.ts` ([tracker-linear](tracker-linear.md)) and `tests/local/worker-jira-oauth.test.ts` ([tracker-jira](tracker-jira.md)). `gitlab` live only: `tests/code/gitlab-relay.test.ts`
+- Missing: the `github` connect flow; offline `gitlab`. For `status`: refreshing an expired session, the "Unverified workspace repositories" and GitLab project footer lines (the fixture workspace has no repositories), and an unreachable relay.
 - Observed (unconfirmed intent), not asserted beyond the error text and exit code: when the relay rejects the stored relay token, `status` reuses it and prints only `Relay status failed: <relay error>`. No product caller passes `force` to `ensureRelayToken`, so a new token is not requested and no recovery step is named.
-- Last reviewed: 2026-12-08
+- Last reviewed: 2026-12-15
+
+### `worker connect trello` (offline): relay source, then the board webhook
+
+- Gap id: `e2e-relay-connect-trello-webhook`
+- Surface: External dependency: relay `register-source`, Trello webhooks
+- Status: `default`
+- Evidence: `tests/local/worker-connect-trackers.test.ts`; `bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test`. Text and `--json` success with a short board id, missing variables, and a 401 on webhook creation
+- Missing: the live Trello and relay contracts; `--team`; connecting a board that already has the webhook; an unknown board id; a callback URL that fails Trello's `HEAD` probe.
+- Observed (unconfirmed intent), asserted: when webhook creation fails, the relay source stays registered and stays in `relay.json`.
+- Last reviewed: 2026-12-15
+
+### `worker connect asana` (offline): relay source, then the project webhook with its handshake
+
+- Gap id: `e2e-relay-connect-asana-webhook`
+- Surface: External dependency: relay `register-source`, Asana webhooks (`X-Hook-Secret` handshake)
+- Status: `default`
+- Evidence: `tests/local/worker-connect-trackers.test.ts`; `bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test`. Text and `--json` success, missing variables, a 403 on webhook creation, and a relay that does not echo `X-Hook-Secret`
+- Missing: the live Asana and relay contracts (the fakes only model the handshake: the fake Asana posts a secret to the fake ingest route, which echoes it); `X-Hook-Signature` on later deliveries; `--team`; connecting a project that already has the webhook.
+- Observed (unconfirmed intent), asserted: when webhook creation fails, the relay source stays registered and stays in `relay.json`.
+- Last reviewed: 2026-12-15
+
+### `worker connect azure-devops` (offline): relay source, then two service-hook subscriptions
+
+- Gap id: `e2e-relay-connect-azure-devops-service-hooks`
+- Surface: External dependency: relay `register-source`, Azure DevOps service-hooks subscriptions
+- Status: `default`
+- Evidence: `tests/local/worker-connect-trackers.test.ts`; `bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test`. Text and `--json` success, missing variables, and a 403 on the second subscription
+- Missing: the live Azure DevOps and relay contracts; `--team`; running connect again (existing subscriptions).
+- Observed (unconfirmed intent), asserted: when the second subscription fails, the first one remains in Azure DevOps (its id is not printed) and the relay source stays registered.
+- Observed (unconfirmed intent), from the code: connect builds its client without `AZURE_DEVOPS_BASE_URL`, so the fake opt-in that other Azure DevOps commands honor does not apply; the test redirects `https://dev.azure.com` with a Bun preload instead.
+- Last reviewed: 2026-12-15
 
 ### Relay instant events
 
@@ -79,6 +110,54 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Evidence: `tests/local/worker-relay-task-events.test.ts` (fake Linear + loopback relay; `bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test`)
 - Missing: New `deliveryId` for an unchanged task and relay/poll-sweep dedupe (both need the post-PR actioned marker, and the bare remote opens no PR); real tracker webhooks into the hosted relay.
 - Last reviewed: 2026-11-17
+
+### Sentry relay: `issue.*` envelope polls the matching error monitor at once
+
+- Gap id: `e2e-relay-sentry-issue-event-instant-poll`
+- Surface: `devintern worker` surface
+- Status: `default`
+- Evidence: `tests/local/worker-relay-sentry-events.test.ts` ("a relayed Sentry issue event polls the matching monitor at once …"); `bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test`. With `poll_interval = 3600` and the default sentry.io `base_url` (redirected by `helpers/sentry-redirect-preload.cjs`), an `issue.created` burst for the watched project makes one issue-list read within the bound and runs the issue that crossed `min_occurrences`; the issue below it is read but not run. An envelope for another project logs `ignoring Sentry event for unwatched project` and causes no read.
+- Missing: the 30-second minimum gap between requested polls (`REQUESTED_POLL_MIN_GAP_MS`) has no environment override, so only "four envelopes, one read" is asserted, not that a later burst waits out the gap; regional `*.sentry.io` hosts are redirected by the preload but not exercised; a monitor on a self-hosted `base_url` being ignored; real Sentry webhooks into the hosted relay.
+- Last reviewed: 2026-12-15
+
+### Sentry relay: `installation.deleted` marks the stored integration as needing re-authorization
+
+- Gap id: `e2e-relay-sentry-installation-deleted`
+- Surface: `devintern worker` surface
+- Status: `default`
+- Evidence: `tests/local/worker-relay-sentry-events.test.ts` ("a relayed installation.deleted flags the stored Sentry integration …"); same run commands. A seeded `credentials/sentry.json` is flagged `needsReauth` by a deletion carrying only `ref.installation`, and again (after re-seeding) by one carrying only `ref.org`, in a different letter case. Each prints the `🔒 [relay] … Run \`devintern worker connect sentry --org e2e-org\`` line. A deletion for an unknown installation id, and one naming neither id nor organization, leave the file unchanged and log nothing. The worker stays up and no token reaches its output.
+- Missing: an uninstall older than the stored `connectedAt` (ignored by the store); what the monitor then does on its next poll (`SentryReauthRequiredError` health state); several installations in one file.
+- Last reviewed: 2026-12-15
+
+### `worker connect sentry` registers the saved installation with the relay
+
+- Gap id: `e2e-relay-sentry-register-installation`
+- Surface: External dependency: relay `register-sentry-app`, Sentry integration
+- Status: `default`
+- Evidence: `tests/local/worker-connect-sentry-register.test.ts`; same run commands. A seeded installation stands in for the browser OAuth hand-off, so the run reuses it (fake Supabase session, `FakeRelay` with `capabilities.sentryIntegration`, `FakeSentryServer` behind the sentry.io redirect, refusing proxy). It asserts one `register-sentry-app` request with the installation id and organization and no token-like field; a 403 `sentry_installation_not_verified` prints the "instant events are off" warning while the monitor is still written and the exit code is 0; a 409 `sentry_installation_owned_by_other_account` names `devintern worker connect sentry --takeover`.
+- Observed (unconfirmed intent), asserted: re-running with `--takeover` does not re-register the saved installation. `authorizeSentry` skips saved installations when `takeover` is set, so the run asks the relay for a new authorization (`sentry-oauth-start` with `takeover: true`) and exits 2 with an `action_required` document, which is not the path the 409 hint suggests for a saved installation.
+- Missing: finishing that takeover authorization (`--status`, the relay token exchange) and the `takeover` flag on the `register-sentry-app` request that follows; the interactive OAuth hand-off; a 5xx or malformed registration answer; the real relay contract.
+- Last reviewed: 2026-12-15
+
+### worker connect linear --api-key registers the relay source and a Linear webhook
+
+- Gap id: `e2e-relay-worker-connect-linear-api-key`
+- Surface: External dependency: relay `register-source`, Linear GraphQL `webhookCreate`
+- Status: `default`
+- Evidence: `tests/local/worker-connect-trackers.test.ts`; `bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test`. Success: one `register-source` for `linear` with a generated 64-hex-character secret, then one `webhookCreate` with the returned ingest URL, that same secret, `allPublicTeams: true`, `resourceTypes: ["Issue"]`, and the API key as `Authorization`. Failures, each exit 1 with one error line and no stack trace: `LINEAR_API_KEY` unset, `webhookCreate.success: false`, a GraphQL `AUTHENTICATION_ERROR`, and an HTTP 401 for a wrong key. Neither the key nor the secret appears in output or fixture files.
+- Missing: the live Linear and relay contracts; `Linear-Signature` verification of later deliveries; `--team`; `--json`; connecting a workspace that already has the webhook; the automatic API-key fallback on a relay without Linear OAuth.
+- Observed (unconfirmed intent), asserted: when webhook creation fails (all three Linear failures above), the relay source stays registered with its secret and stays in `relay.json`.
+- Observed (unconfirmed intent), asserted: without `LINEAR_API_KEY` no source is registered, but the key is checked only after relay requests have been sent (`issue-token` and the worker registration).
+- Last reviewed: 2026-12-16
+
+### worker connect jira --api-token registers the relay source and prints the ingest-URL admin steps
+
+- Gap id: `e2e-relay-worker-connect-jira-api-token`
+- Surface: External dependency: relay `register-source`
+- Status: `default`
+- Evidence: `tests/local/worker-connect-trackers.test.ts`; same run commands. Success: exit 0, one `register-source` for `jira` with this worker's id, the four numbered admin steps with exactly the ingest URL the fake relay returned, the "Keep the URL secret" line, and the source in `relay.json`. No capability probe, `jira-oauth-*` action, or Atlassian authorize URL, with a Cloud `JIRA_BASE_URL` set. A 403 on `register-source` exits 1 with one `Jira connect failed:` line and stores no source.
+- Missing: the live relay contract; a real Jira webhook posting to the ingest URL; `--team`; `--json`; the automatic fallbacks to this flow (Data Center site, relay without Jira OAuth).
+- Last reviewed: 2026-12-16
 
 ## Test notes
 
@@ -248,6 +327,98 @@ Prerequisite: the built CLI only. No account, relay, or network access.
 bun run --filter @getdevintern/code build
 bun run --filter @devintern/e2e test
 ```
+
+### `worker connect trello`, `asana`, and `azure-devops` (offline)
+
+`tests/local/worker-connect-trackers.test.ts` runs the built CLI in a workspace
+made by `worker scaffold` with a stored session, checked against
+`providers/fake-supabase-auth.ts`. `helpers/fake-relay.ts` (option `sources`)
+accepts `register-source`, returns a per-registration ingest URL plus a
+`source` registration, and serves that URL. The tracker fakes add the webhook
+routes: `providers/fake-trello-webhooks.ts` probes the callback with `HEAD`,
+`fake-asana-webhooks.ts` posts `X-Hook-Secret` and requires the echo (both
+through `fake-webhook-probe.ts`, loopback targets only), and
+`fake-azure-devops-hooks.ts` takes the project lookup and subscription posts.
+`helpers/azure-devops-redirect-preload.cjs` sends `https://dev.azure.com` to the
+Azure DevOps fake. For each tracker the test proves:
+
+- success, in text and `--json`: exit 0, one `register-source` with that
+  source, this worker's id, and a valid bearer; the webhook (or both
+  `workitem.created` and `workitem.updated` subscriptions) targets exactly the
+  returned ingest URL, Trello's `idModel` being the 24-character id resolved
+  from the short URL id; the success line names every created id; `relay.json`
+  lists the source;
+- with the tracker variables unset: exit 1 naming all of them, no
+  `register-source`, and no tracker request. Observed: the sign-in check, relay
+  token mint, and worker registration still happen first;
+- a tracker API error: exit 1 with `<Tracker> connect failed: …`, and the
+  relay source stays registered;
+- no unrouted relay or tracker request, the refusing proxy records nothing, no
+  tracker credential (raw, URL-encoded, or the Basic form) appears in output or
+  any fixture file, and no session or relay token appears outside its store.
+
+Prerequisite: the built CLI only. No account, board, project, or network
+access.
+
+```sh
+bun run --filter @getdevintern/code build
+bun run --filter @devintern/e2e test
+```
+
+### `worker connect linear --api-key` and `jira --api-token` (offline)
+
+Both live in `tests/local/worker-connect-trackers.test.ts` and reuse the fixture
+described in the previous section. `providers/fake-linear.ts` answers
+`webhookCreate` through `providers/fake-linear-webhooks.ts`, which records each
+mutation's input and `Authorization` header and can answer `success: false` or a
+GraphQL authentication error; `LINEAR_API_URL` points at the fake. `FakeRelay`
+keeps each source's signing secret out of its registration log
+(`sourceSecret(ingestUrl)`) and can refuse `register-source`
+(`rejectSourceRegistrations`). Secrets are compared as booleans, so a failing
+assertion does not print them.
+
+Prerequisite: the built CLI only. No account, Linear workspace, Jira site, or
+network access.
+
+```sh
+bun run --filter @getdevintern/code build
+bun run --filter @devintern/e2e test
+```
+
+### Relayed Sentry events and registration (offline)
+
+Three Sentry paths share one loopback pattern: the monitor keeps the default
+sentry.io `base_url` (relayed events only match sentry.io monitors), and
+`helpers/sentry-redirect-preload.cjs` sends `https://sentry.io` and
+`https://<region>.sentry.io` to `FakeSentryServer` when `E2E_SENTRY_API_URL` is
+a loopback URL. `FakeRelay.bufferSentryEvent` buffers `source: "sentry"`
+envelopes with any of `org`, `project`, `issueId`, and `installation`.
+`helpers/sentry-installation.ts` seeds and reads `credentials/sentry.json`
+(0600) and never returns tokens. Prerequisite: `bun run --filter @getdevintern/code build`.
+Run with `bun test tests/local/worker-relay-sentry-events.test.ts` or
+`tests/local/worker-connect-sentry-register.test.ts` from `packages/e2e`.
+
+- `worker-relay-sentry-events.test.ts`, issue events: a worker with
+  `poll_interval = 3600` and `min_occurrences = 5` reads two issues at startup
+  (both below the threshold, no run). The test raises one issue's count, then
+  buffers an `issue.created` for another project and three events for the
+  watched one. It proves one extra read, timestamped within 20s of buffering
+  (the acquirer waits 5s), one run for the issue above the threshold, none for
+  the other, and the verbose `ignoring Sentry event for unwatched project` line.
+  The worker authenticates with `SENTRY_AUTH_TOKEN`; the tests need no relay or
+  Sentry account.
+- `worker-relay-sentry-events.test.ts`, uninstall: see the row above. The
+  worker needs a task source to start, so an idle monitor with its own token is
+  configured; the installation file is re-seeded between the id-only and
+  organization-only deletions.
+- `worker-connect-sentry-register.test.ts`: runs the built CLI
+  (`worker connect sentry --org e2e-org --project e2e-project`) three times
+  against the fakes above plus `FakeSupabaseAuth` (the session is checked at
+  `/auth/v1/user`). The relay's `connectActions` hook records each
+  `register-sentry-app` and `sentry-oauth-start` body and scripts its answer.
+  `FakeSentryServer` gained `GET /api/0/organizations/<org>/projects/` for the
+  project check. Output and request bodies are checked for the Sentry tokens,
+  and the recording proxy must see no request.
 
 ### GitLab relay (live)
 

@@ -158,6 +158,19 @@ export interface RunDetailResponse {
   blocks?: TaskDependent[];
   /** Follow-ups the run's agent suggested (absent from older servers or when it gave none). */
   suggestions?: RunSuggestion[];
+  /** Newest later run at the same work (absent when there is none or from older servers). */
+  newerAttempt?: NewerAttempt;
+}
+
+/** The newest later run at the same work as the run being viewed. */
+export interface NewerAttempt {
+  id: number;
+  status: RunStatus;
+  startedAt: number;
+  prUrl?: string;
+  prNumber?: number;
+  /** How many later runs attempted the same work, this one included. */
+  count: number;
 }
 
 /** How a run relates to the run it was sourced from. */
@@ -654,7 +667,14 @@ export interface SourcesResponse {
 }
 
 /** Where a queued item came from. */
-export type QueuedWorkKind = "ad-hoc" | "retry" | "webhook" | "automation" | "pr-job" | "tracker";
+export type QueuedWorkKind =
+  | "ad-hoc"
+  | "retry"
+  | "webhook"
+  | "automation"
+  | "pr-job"
+  | "tracker"
+  | "usage-limit";
 
 /** Where a dependency stands; `unknown` when nothing is recorded for its key (e.g. pruned). */
 export type TaskLinkStatus = "pending" | "running" | "done" | "failed" | "cancelled" | "unknown";
@@ -735,6 +755,8 @@ export interface QueuedWorkItem {
   tracker?: string;
   /** Tracker: the team that polled it. */
   team?: string;
+  /** The task waits for this harness's usage limit to reset at `until` (epoch ms). */
+  usageLimitWait?: { harness: string; until: number };
 }
 
 /** A recently cancelled ad-hoc task (audit trail; it will not run). */

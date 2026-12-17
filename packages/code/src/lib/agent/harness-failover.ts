@@ -17,6 +17,7 @@
  */
 
 import type { HarnessChainEntry } from "@devintern/agent-harness";
+import type { UsageLimitState } from "../worker/usage-limit-state";
 
 /** What happened after a harness reported a usage limit. */
 export type FailoverOutcome =
@@ -53,6 +54,8 @@ export interface HarnessFailoverOptions {
   clearPersistedLimit?: (harness: string) => void;
   /** Persist the current active harness name. */
   persistActive?: (harness: string) => void;
+  /** Persist, or with `null` forget, what is known about a harness's last limit. */
+  persistLimitState?: (harness: string, state: UsageLimitState | null) => void;
   /** Log line override (tests). Defaults to `console.log`. */
   log?: (message: string) => void;
 }
@@ -69,11 +72,17 @@ export class HarnessFailover {
    * a config reload should get a fresh probe.
    */
   private readonly unavailable = new Map<string, number>();
+  /**
+   * Source and confirmation of each harness's last usage limit. Outlives the
+   * limit window, until a run succeeds on the harness or the limit is cleared.
+   */
+  private readonly limitStates = new Map<string, UsageLimitState>();
   private activeIndex = 0;
   private readonly now: () => number;
   private readonly persistLimit?: (harness: string, untilMs: number) => void;
   private readonly clearPersistedLimit?: (harness: string) => void;
   private readonly persistActive?: (harness: string) => void;
+  private readonly persistLimitState?: (harness: string, state: UsageLimitState | null) => void;
   private readonly log: (message: string) => void;
 
   constructor(options: HarnessFailoverOptions) {
@@ -85,7 +94,25 @@ export class HarnessFailover {
     this.persistLimit = options.persistLimit;
     this.clearPersistedLimit = options.clearPersistedLimit;
     this.persistActive = options.persistActive;
+    this.persistLimitState = options.persistLimitState;
     this.log = options.log ?? ((message: string) => console.log(message));
+  }
+
+  /** What is remembered about `harness`'s last usage limit. */
+  limitState(harness: string): UsageLimitState | undefined {
+    return this.limitStates.get(harness);
+  }
+
+  /** Remember (or with `null` forget) `harness`'s last usage limit. */
+  setLimitState(harness: string, state: UsageLimitState | null): void {
+    if (state) this.limitStates.set(harness, state);
+    else if (!this.limitStates.delete(harness)) return;
+    this.persistLimitState?.(harness, state);
+  }
+
+  /** Seed the remembered limit states from persistence after a restart. */
+  restoreLimitStates(states: Record<string, UsageLimitState>): void {
+    for (const [harness, state] of Object.entries(states)) this.limitStates.set(harness, state);
   }
 
   /** The currently active chain entry. */

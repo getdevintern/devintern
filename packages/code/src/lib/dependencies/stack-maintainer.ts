@@ -9,7 +9,8 @@
  *   restacked): rebase the stacked branch onto the base's new head, stripping
  *   the commits of the base head it was last built on, and force-push with a
  *   lease. This also covers chains A → B → C: restacking B moves B's head, so
- *   C is restacked onto it on the same (or next) pass.
+ *   C is restacked onto it on the same (or next) pass. If the rebase
+ *   conflicts, the new base head is merged into the stacked branch instead.
  * - **Base merged**: retarget the stacked PR to the branch the base merged
  *   into (normally the default branch) unless the host already did (GitHub
  *   retargets on its own when the base branch is deleted), then rebase it
@@ -25,9 +26,14 @@
  *   notice is also cleared once the PR is retargeted by hand off the base's
  *   branch, or the stacked PR itself merges or closes.
  *
- * A rebase that conflicts is aborted and left to the review poller's base
- * sync (a conflict-resolution agent run), which picks the PR up once the code
- * host reports it conflicting. Only providers whose {@link StackHost} answers
+ * The merge fallback (see `stack-git.ts`) covers rebases that conflict only
+ * because they drop an earlier conflict resolution's merge commit; the code
+ * host reports such a PR as mergeable, so nothing else would ever update it.
+ * When the merge conflicts too, the PR is left to the review poller's base
+ * sync (a conflict-resolution agent run), which picks it up once the code host
+ * reports it conflicting. When the rebase conflicts and a merge would be clean
+ * but could bring back changes the base dropped, nothing is pushed and the log
+ * asks for a restack by hand. Only providers whose {@link StackHost} answers
  * are maintained (GitHub today); others are skipped. A PR with a follow-up
  * agent run in progress (review fixes, CI fix, base sync) is not restacked
  * until that run finishes ({@link StackMaintainerOptions.isPrBusy}).
@@ -98,12 +104,19 @@ export interface StackHost {
 
 /** Outcome of one restack attempt. */
 export type RestackResult =
-  /** Rebased and force-pushed; `baseSha` is the base tip it now sits on. */
-  | { kind: "restacked"; headSha: string; baseSha: string }
+  /**
+   * Rebased (or, with `merged`, the base merged in) and pushed; `baseSha` is
+   * the base tip the branch now contains.
+   */
+  | { kind: "restacked"; headSha: string; baseSha: string; merged?: true }
   /** Already built on the base tip; nothing pushed. */
   | { kind: "up-to-date"; baseSha: string }
-  /** The rebase conflicted and was aborted; nothing pushed. */
-  | { kind: "conflict"; detail: string; cached?: true }
+  /**
+   * The rebase conflicted and so did a merge; nothing pushed. With
+   * `mergesCleanly` a merge would apply but must not be pushed, so no
+   * conflict resolution will run for it.
+   */
+  | { kind: "conflict"; detail: string; mergesCleanly?: true; cached?: true }
   /** The branch moved (or the lease failed); retry on a later pass. */
   | { kind: "stale"; detail: string }
   /** The remote refused the push (hook, protection, permission); nothing pushed. */
@@ -115,7 +128,8 @@ export interface StackGit {
    * Rebase `branch` onto `origin/<onto>`, dropping every commit reachable
    * from the first of `oldBaseCandidates` that the branch contains (falling
    * back to its merge base with `onto`), then push with
-   * `--force-with-lease=<branch>:<expectedHeadSha>`.
+   * `--force-with-lease=<branch>:<expectedHeadSha>`. A conflicting rebase
+   * falls back to merging `onto` into the branch.
    */
   restack(input: {
     repo: string;
@@ -123,6 +137,8 @@ export interface StackGit {
     expectedHeadSha: string;
     onto: string;
     oldBaseCandidates: string[];
+    /** Final head of the base PR, when it has merged. */
+    mergedBaseHead?: string;
   }): Promise<RestackResult>;
 }
 
@@ -205,7 +221,8 @@ export function renderStackBlockedNotice(input: {
 export class StackMaintainer {
   /**
    * Restacks that cannot succeed until a head or base moves (a conflict handed
-   * to base sync, or a push the remote refused), per `repo#pr:head:base`.
+   * to base sync or a person, or a push the remote refused), per PR head,
+   * target branch and base head.
    */
   private readonly settled = new Map<string, RestackResult>();
   /** Stacked PRs seen merged this process (final); never re-fetched. */
@@ -285,7 +302,10 @@ export class StackMaintainer {
       }
       const baseHead = pushed.get(`${link.repo}#${basePr.headRef}`) ?? basePr.headSha;
       if (link.baseHeadSha === baseHead) return "unchanged";
-      const result = await this.restack(link, pr, basePr.headRef, [link.baseHeadSha]);
+      const result = await this.restack(link, pr, basePr.headRef, {
+        oldBaseCandidates: [link.baseHeadSha],
+        baseHead,
+      });
       return this.settleOpenRestack(link, pr, result, pushed, `${baseLabel} moved`);
     }
 
@@ -314,19 +334,22 @@ export class StackMaintainer {
     } else {
       this.log(`   [stacked-prs] ${label} already targets ${target} (${baseLabel} merged)`);
     }
-    const result = await this.restack(link, pr, target, [basePr.headSha, link.baseHeadSha]);
+    const result = await this.restack(link, pr, target, {
+      oldBaseCandidates: [basePr.headSha, link.baseHeadSha],
+      mergedBaseHead: basePr.headSha,
+    });
     if (result.kind === "stale") {
       this.log(`   [stacked-prs] ${label} moved while restacking; retrying next pass`);
       return "stale";
     }
     if (result.kind === "restacked") {
       pushed.set(`${link.repo}#${pr.headRef}`, result.headSha);
-      this.log(`🧱 [stacked-prs] ${label} restacked onto ${target} (${short(result.baseSha)})`);
-    } else if (result.kind === "conflict" && !result.cached) {
       this.log(
-        `⚠️  [stacked-prs] ${label} conflicts with ${target}; leaving it to base sync ` +
-          `(conflict resolution): ${result.detail}`,
+        `🧱 [stacked-prs] ${label} restacked onto ${target} (${short(result.baseSha)})` +
+          (result.merged ? " by merging it" : ""),
       );
+    } else if (result.kind === "conflict") {
+      this.reportConflict(label, pr, target, result);
     }
     // A rejected push was already warned about in restack(); hand the link off
     // like a conflict so it is not rebased and refused again every pass.
@@ -346,12 +369,18 @@ export class StackMaintainer {
     link: StackLink,
     pr: StackPrSnapshot,
     onto: string,
-    candidates: Array<string | undefined>,
+    input: {
+      oldBaseCandidates: Array<string | undefined>;
+      /** Head of a still-open base; a new one earns a settled restack a retry. */
+      baseHead?: string;
+      mergedBaseHead?: string;
+    },
   ): Promise<RestackResult> {
-    const key = `${link.repo}#${pr.number}:${pr.headSha}:${onto}:${candidates.join(",")}`;
+    const { oldBaseCandidates: candidates, baseHead, mergedBaseHead } = input;
+    const key = `${link.repo}#${pr.number}:${pr.headSha}:${onto}:${baseHead ?? ""}:${candidates.join(",")}`;
     const settled = this.settled.get(key);
     if (settled?.kind === "conflict")
-      return { kind: "conflict", detail: "already handed to base sync", cached: true };
+      return { kind: "conflict", detail: "already reported", cached: true };
     if (settled) return { kind: "push-rejected", detail: "already reported" };
     const result = await this.options.git.restack({
       repo: link.repo,
@@ -359,6 +388,7 @@ export class StackMaintainer {
       expectedHeadSha: pr.headSha,
       onto,
       oldBaseCandidates: candidates.filter((sha): sha is string => Boolean(sha)),
+      mergedBaseHead,
     });
     if (result.kind === "conflict") this.settled.set(key, result);
     if (result.kind === "push-rejected") {
@@ -384,25 +414,46 @@ export class StackMaintainer {
       case "restacked":
         pushed.set(`${link.repo}#${pr.headRef}`, result.headSha);
         this.options.store.setStackBaseSha(link.id, result.baseSha);
-        this.log(`🧱 [stacked-prs] ${label} restacked onto ${short(result.baseSha)}: ${why}`);
+        this.log(
+          `🧱 [stacked-prs] ${label} restacked onto ${short(result.baseSha)}` +
+            `${result.merged ? " by merging it" : ""}: ${why}`,
+        );
         return "restacked";
       case "up-to-date":
         this.options.store.setStackBaseSha(link.id, result.baseSha);
         return "unchanged";
       case "conflict":
-        // A cached conflict was logged when it was first found; stay quiet.
-        if (!result.cached) {
-          this.log(
-            `⚠️  [stacked-prs] ${label} conflicts with its base; leaving it to base sync ` +
-              `(conflict resolution): ${result.detail}`,
-          );
-        }
+        this.reportConflict(label, pr, "its base", result);
         return "conflict";
       case "stale":
         return "stale";
       case "push-rejected":
         return "rejected";
     }
+  }
+
+  /** Say once who resolves a conflicting restack. */
+  private reportConflict(
+    label: string,
+    pr: StackPrSnapshot,
+    onto: string,
+    result: Extract<RestackResult, { kind: "conflict" }>,
+  ): void {
+    // A cached conflict was logged when it was first found; stay quiet.
+    if (result.cached) return;
+    if (result.mergesCleanly) {
+      this.warn(
+        `⚠️  [stacked-prs] ${label} cannot be restacked onto ${onto} automatically, and no ` +
+          `conflict resolution will run: the rebase conflicts, and a plain merge could bring ` +
+          `back changes the base dropped. Rebase ${pr.headRef} by hand: ${result.detail}`,
+      );
+      return;
+    }
+    this.log(
+      `⚠️  [stacked-prs] ${label} conflicts with ${onto}; leaving it to base sync ` +
+        `(conflict resolution; if that is turned off, run ` +
+        `\`devintern resolve-conflicts ${pr.url ?? "<pr-url>"}\`): ${result.detail}`,
+    );
   }
 
   private async notifyClosedBase(
