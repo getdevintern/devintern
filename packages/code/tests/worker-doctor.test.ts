@@ -1532,3 +1532,105 @@ describe("devintern worker doctor CLI", () => {
     },
   );
 });
+
+describe("repository access with team credentials", () => {
+  const remote = "https://github.com/acme/private.git";
+  const team = (name: string) => `
+[[teams]]
+name = "${name}"
+tracker = "jira"
+task_query = "project = ${name.toUpperCase()}"
+env_file = "${name}.env"
+repo = "backend"
+`;
+  const config = (teams: string, extra = "") => `
+[defaults]
+tracker = "jira"
+${teams}
+[[repos]]
+name = "backend"
+remote = "${remote}"
+${extra}
+`;
+
+  /** A private remote: only `GITHUB_TOKEN=team-token` can clone it. */
+  async function run(
+    toml: string,
+    teamEnvs: Record<string, string>,
+    support: "yes" | "no" = "yes",
+  ) {
+    for (const [name, text] of Object.entries(teamEnvs)) {
+      writeFileSync(join(workspaceDir, `${name}.env`), `${JIRA_ENV}\n${text}\n`);
+    }
+    const probed: Array<string | undefined> = [];
+    const checks = await collectWorkerDoctorChecks(
+      { workspacePath: writeWorkspace(toml, "") },
+      passingDeps({
+        githubOAuthSupport: async () => support,
+        checkRepoAccess: async (_repo, env) => {
+          probed.push(env.GITHUB_TOKEN);
+          return env.GITHUB_TOKEN === "team-token"
+            ? { ok: true }
+            : {
+                ok: false,
+                reason:
+                  "git ls-remote exited 128: fatal: could not read Username for 'https://github.com': terminal prompts disabled",
+              };
+        },
+      }),
+    );
+    return { probed, repos: byId(checks, "repo"), checks };
+  }
+
+  test("a token only in the team env_file is what the repository is probed with", async () => {
+    const { probed, repos } = await run(config(team("platform")), {
+      platform: "GITHUB_TOKEN=team-token",
+    });
+    expect(probed).toEqual(["team-token"]);
+    expect(repos.map((check) => check.status)).toEqual(["ok"]);
+  });
+
+  test("a team whose runs cannot clone fails the repository, naming the team and the fix", async () => {
+    const { probed, repos } = await run(config(team("platform") + team("mobile")), {
+      platform: "GITHUB_TOKEN=team-token",
+      mobile: "GITHUB_TOKEN=wrong-token",
+    });
+    expect(probed).toEqual(["team-token", "wrong-token"]);
+    expect(repos).toHaveLength(1);
+    expect(repos[0]?.status).toBe("fail");
+    expect(repos[0]?.detail).toContain('runs for team "mobile"');
+    expect(repos[0]?.hint).toContain('team "mobile"');
+    expect(repos[0]?.hint).toContain("env_file");
+  });
+
+  test("an automation without a team env is probed without the team token", async () => {
+    const twoTeams =
+      config(team("platform") + team("mobile")) +
+      `
+[[automations]]
+id = "nightly"
+enabled = true
+interval = "1h"
+prompt = "triage"
+repo = "backend"
+open_pr = true
+`;
+    const { probed, repos } = await run(
+      twoTeams,
+      { platform: "GITHUB_TOKEN=team-token", mobile: "GITHUB_TOKEN=team-token" },
+      "no",
+    );
+    expect(probed).toEqual(["team-token", undefined]);
+    expect(repos.map((check) => check.status)).toEqual(["fail"]);
+    expect(repos[0]?.detail).toContain("runs without a team");
+  });
+
+  test("teams that share one credential are probed once", async () => {
+    const { probed, repos } = await run(config(team("platform") + team("mobile")), {
+      platform: "GITHUB_TOKEN=team-token",
+      mobile: "GITHUB_TOKEN=team-token",
+    });
+    expect(probed).toEqual(["team-token"]);
+    expect(repos.map((check) => check.status)).toEqual(["ok"]);
+  });
+});

@@ -218,6 +218,46 @@ function opensPullRequests(
 }
 
 /**
+ * The `action` row for GitHub repositories whose runs have no credential while
+ * setup must not finish without one: the workspace opens pull requests there,
+ * or setup left a `gh` token unsaved for "Sign in with GitHub".
+ *
+ * @param ctx.signIn - Signing in is possible now; otherwise the fix is a token
+ * @param ctx.rerun - The setup command to run again with a token
+ */
+export function uncredentialedGitHubCheck(
+  config: WorkspaceConfig,
+  ctx: { workspaceDir: string; processEnv: Env; signIn: boolean; rerun: string },
+): ReadinessCheck | null {
+  const unconnected = new Set(
+    gitHubRepoRunEnvs(config, ctx.workspaceDir, ctx.processEnv)
+      .filter((env) => !resolveGitHubAuth(env) && !env.GITHUB_APP_ID)
+      .map((env) => env.DEVINTERN_WORKSPACE_REPO),
+  );
+  if (unconnected.size === 0) return null;
+  if (!ctx.signIn && !opensPullRequests(config, unconnected)) return null;
+  const flags = commandFlags(ctx.workspaceDir, undefined);
+  const envPath = workspaceEnvPath(ctx.workspaceDir);
+  return {
+    ...ROW,
+    status: "action",
+    detail: "GitHub is not connected yet",
+    hint: ctx.signIn
+      ? `Run \`devintern worker connect github${flags}\` to sign in with GitHub, or set GITHUB_TOKEN in ${envPath}`
+      : `Set GITHUB_TOKEN in ${envPath} (or pass it with --env-file) so the worker can open pull requests`,
+    nextStep: ctx.signIn
+      ? githubAuthorizeStep(flags)
+      : {
+          id: "fix-credentials",
+          message:
+            "The worker is configured to open pull requests but has no GitHub credential. " +
+            "Set GITHUB_TOKEN and re-run setup",
+          command: ctx.rerun,
+        },
+  };
+}
+
+/**
  * The row for GitHub repositories with no credential. A token is optional for
  * a worker that takes its tasks elsewhere, so this only blocks when a remote
  * waits for the sign-in or the worker is configured to open pull requests;

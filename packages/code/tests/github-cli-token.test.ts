@@ -451,12 +451,14 @@ describe("non-interactive setup", () => {
       },
       { tracker: "jira", taskQuery: "project = APP" },
     );
-    expect(report.result).toBe("success");
+    // The workspace opens pull requests, so setup is saved but not done.
+    expect(report.result).toBe("action_required");
     expect(report.code).toBeUndefined();
     expect(report.persisted).toBe(true);
     expect(report.tokenSource).toBeUndefined();
-    const fix = report.nextSteps.find((step) => step.id === "fix-credentials");
-    expect(fix?.message).toStartWith("Optional:");
+    const fixes = report.nextSteps.filter((step) => step.id === "fix-credentials");
+    expect(fixes).toHaveLength(1);
+    expect(fixes[0]?.message).toContain("no GitHub credential");
     expect(
       report.warnings.some((warning) => warning.includes("GitHub CLI token was rejected")),
     ).toBe(true);
@@ -611,11 +613,12 @@ describe("non-interactive setup", () => {
       },
       { tracker: "jira", taskQuery: "project = APP" },
     );
-    expect(report.result).toBe("success");
+    expect(report.result).toBe("action_required");
     expect(report.code).toBeUndefined();
     expect(report.persisted).toBe(true);
-    const fix = report.nextSteps.find((step) => step.id === "fix-credentials");
-    expect(fix?.message).toStartWith("Optional:");
+    const fixes = report.nextSteps.filter((step) => step.id === "fix-credentials");
+    expect(fixes).toHaveLength(1);
+    expect(fixes[0]?.message).toContain("no GitHub credential");
     expect(report.warnings.some((warning) => warning.includes("could not be verified"))).toBe(true);
     const githubToken = report.checks.find((check) => check.name === "github-token");
     expect(githubToken?.status).toBe("warn");

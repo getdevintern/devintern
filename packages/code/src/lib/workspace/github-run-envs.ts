@@ -24,7 +24,12 @@ function hasPullRequestAutomation(config: WorkspaceConfig, repo: RepoConfig): bo
   );
 }
 
-function repoRunEnvs(
+/**
+ * One env per way the worker runs work in `repo`: the task env of every team
+ * that can route to it, and the env without an acquiring team when no team
+ * does or an automation opens pull requests there.
+ */
+export function repoRunEnvs(
   config: WorkspaceConfig,
   repo: RepoConfig,
   workspaceDir: string,

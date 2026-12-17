@@ -42,6 +42,8 @@ const JIRA_ENV = {
   JIRA_BASE_URL: "https://acme.atlassian.net",
   JIRA_EMAIL: "bot@acme.test",
   JIRA_API_TOKEN: "ATATT-very-secret-token",
+  // Setup is not done while pull requests have no GitHub credential.
+  GITHUB_TOKEN: "ghp_jira_setup",
 };
 
 function git(cwd: string, command: string): void {
@@ -1622,7 +1624,8 @@ describe("runNonInteractiveWorkerInit", () => {
       },
     );
     expect(report.error).toBeUndefined();
-    expect(probed[0]).toMatchObject(JIRA_ENV);
+    const { GITHUB_TOKEN: _github, ...jiraOnly } = JIRA_ENV;
+    expect(probed[0]).toMatchObject(jiraOnly);
     const saved = readFileSync(join(workspaceDir, ".env"), "utf8");
     // The quoted token equals the parsed value, so it is not rewritten.
     expect(saved).toContain(`JIRA_API_TOKEN="${JIRA_ENV.JIRA_API_TOKEN}"`);

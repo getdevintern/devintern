@@ -16,16 +16,10 @@ import { join } from "path";
 
 import { condenseMessage, createPromptAttempts, defaultProbe } from "@devintern/task-trackers";
 
-import {
-  WORKER_PILOT_OFFER,
-  shellQuote,
-  signInCommand,
-  workspaceEnvPrefixFor,
-} from "../account/worker-pilot";
+import { shellQuote, workspaceEnvPrefixFor } from "../account/worker-pilot";
 
 import { trackFunnelStep, trackWorkerInitFailed } from "../observability/analytics";
 import { hasReachedFunnelStep } from "../observability/setup-funnel";
-import { humanText } from "../observability/next-steps-text";
 import { asStartupChecks, renderReadinessReport } from "../observability/readiness";
 import type { ReadinessCheck } from "../observability/readiness";
 import { toReportCheck, queryMatchCount } from "../observability/readiness-json";
@@ -59,6 +53,7 @@ import {
   licenseStep,
   relayStep,
   serviceStep,
+  workspaceSignedIn,
 } from "./worker-init-activation";
 import { readGitHubCliToken } from "./github-cli-token";
 import { pickReadyAgent } from "./worker-init-agent";
@@ -69,6 +64,8 @@ import { jiraWizardConnect } from "./worker-init-jira";
 import { linearWizardConnect } from "./worker-init-linear";
 import { githubWizardConnect } from "./worker-init-github-signin";
 import { githubTokenStep } from "./worker-init-github-token";
+import { missingGitHubCredentialCheck } from "./worker-init-noninteractive-github";
+import { readinessBlockers } from "./worker-init-readiness-blockers";
 import { hostStep, withoutRepeatedHostFailures } from "./worker-init-host";
 import { defaultDevinternLabelOps, labelEnv, labelPlan } from "./worker-init-label";
 import { ensurePlannedTasksDir, missingTasksDirFromError } from "./markdown-tasks-dir";
@@ -415,6 +412,7 @@ async function queryStep(run: SetupRun): Promise<StepResult> {
     const planned = await planQuery(run.args, run.draft!, run, {
       probe: run.deps.probe ?? defaultProbe,
       githubCliToken,
+      signedIn: () => (run.deps.signedIn ?? workspaceSignedIn)(run.workspaceDir),
       ...(run.deps.probeTimeoutMs ? { probeTimeoutMs: run.deps.probeTimeoutMs } : {}),
       ...(run.deps.githubOAuthSupport ? { githubOAuthSupport: run.deps.githubOAuthSupport } : {}),
     });
@@ -855,6 +853,14 @@ async function runFlagsChecks(run: FlagsRun): Promise<InitCheck[]> {
     ),
   );
 
+  const githubCredential = missingGitHubCredentialCheck(
+    run,
+    readiness,
+    initRerunCommand(run.args, rerunContext(run, plan.envFilePath), {
+      envFile: plan.envFilePath ?? "<path>",
+    }),
+  );
+  if (githubCredential) readiness.push(githubCredential);
   run.outcome.queryMatches = queryMatchCount(readiness);
   const checks: InitCheck[] = [auth];
   const label = authFailed ? undefined : await labelCheck(run, timeoutMs);
@@ -968,31 +974,4 @@ async function labelCheck(run: FlagsRun, timeoutMs: number): Promise<InitCheck |
       hint: `Create the ${DEVINTERN_LABEL} label in ${name} (the token may lack permission to manage labels)`,
     };
   }
-}
-
-export function readinessBlockers(
-  checks: ReadinessCheck[] | undefined,
-  licenseFailure: string | null | undefined,
-): ReadinessBlocker[] {
-  if (checks) {
-    return checks
-      .filter((check) => check.status === "fail" || check.status === "action")
-      .map((check) => ({
-        text: `${check.label}: ${check.hint ? humanText(check.hint) : (check.detail ?? "see the check above")}`,
-        action: check.status === "action",
-        ...(check.status === "action" &&
-        (check.id === "credentials" || check.id === "github-credential")
-          ? { linear: true }
-          : {}),
-      }));
-  }
-  if (licenseFailure) {
-    return [
-      {
-        text: `Automation entitlement: run \`${signInCommand()}\` to begin your ${WORKER_PILOT_OFFER}, or set LICENSE_KEY in the workspace .env`,
-        action: false,
-      },
-    ];
-  }
-  return [];
 }

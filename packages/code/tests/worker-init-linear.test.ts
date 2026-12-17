@@ -470,7 +470,7 @@ describe("worker init --non-interactive with Linear and no API key", () => {
       {
         cwd: repoDir,
         workspaceDir,
-        processEnv: {},
+        processEnv: { GITHUB_TOKEN: "ghp_test" },
         githubCliToken: () => null,
         checkServiceManager: async () => ({ available: true }),
         doctor: { ...doctorStubs(), probeCredentials: async () => {} },
@@ -641,6 +641,7 @@ describe("worker init --non-interactive with Linear and no API key", () => {
     await connectStoredCredential();
     const probed: string[] = [];
     const report = await init({
+      processEnv: { ...relayEnv(), GITHUB_TOKEN: "ghp_test" },
       doctor: { ...doctorStubs(), probeCredentials: async (tracker) => void probed.push(tracker) },
     });
     expect(report.result).toBe("success");

@@ -638,6 +638,8 @@ describe("worker init --non-interactive with GitHub Issues and no token", () => 
       checkRepoAccess?: () => Promise<{ ok: true } | { ok: false; reason: string }>;
       /** Pass `--create-label`, with the real label operations. */
       createLabel?: boolean;
+      /** Whether someone is signed in to DevIntern (default yes). */
+      signedIn?: boolean;
     } = {},
   ) {
     const repoDir = join(workspaceDir, "checkout");
@@ -660,6 +662,7 @@ describe("worker init --non-interactive with GitHub Issues and no token", () => 
         cwd: repoDir,
         processEnv: {},
         githubCliToken: (options.githubCliToken ?? (() => null)) as () => null,
+        signedIn: async () => options.signedIn ?? true,
         githubOAuthSupport: async () => support,
         probe: async () => {},
         devinternLabelOps: options.createLabel ? defaultDevinternLabelOps : () => undefined,
@@ -732,6 +735,15 @@ describe("worker init --non-interactive with GitHub Issues and no token", () => 
     expect(existsSync(envPath) ? readFileSync(envPath, "utf8") : "").not.toContain("gho_fake");
   });
 
+  test("uses the GitHub CLI token when nobody is signed in to DevIntern", async () => {
+    const report = await init("yes", {
+      signedIn: false,
+      githubCliToken: () => ({ token: "gho_fake" }),
+    });
+
+    expect(report.tokenSource).toBe("gh");
+  });
+
   test("uses the GitHub CLI token when the relay has no sign-in", async () => {
     const report = await init("no", { githubCliToken: () => ({ token: "gho_fake" }) });
 
@@ -796,6 +808,11 @@ describe("worker init --non-interactive with a non-GitHub tracker and --create-p
       githubCliToken?: () => { token: string } | null;
       probe?: (trackerId: string) => Promise<void>;
       checkRepoAccess?: () => Promise<{ ok: true } | { ok: false; reason: string }>;
+      relay?: "yes" | "no";
+      noRelay?: boolean;
+      signedIn?: boolean;
+      /** Makes the tracker query check fail, so the run restores what it wrote. */
+      queryError?: string;
     } = {},
   ) {
     // Fresh machine: no relay pairing yet.
@@ -814,17 +831,22 @@ describe("worker init --non-interactive with a non-GitHub tracker and --create-p
         repoFromCwd: true,
         yes: true,
         json: true,
+        noRelay: options.noRelay,
       } as Parameters<typeof runNonInteractiveWorkerInit>[0],
       {
         cwd: repoDir,
         processEnv: env,
         githubCliToken: (options.githubCliToken ?? (() => null)) as () => null,
-        githubOAuthSupport: async () => "yes",
+        signedIn: async () => options.signedIn ?? true,
+        githubOAuthSupport: async () => options.relay ?? "yes",
         probe: options.probe ?? (async () => {}),
         devinternLabelOps: () => undefined,
         doctor: {
-          githubOAuthSupport: async () => "yes",
-          dryRunQuery: async () => 1,
+          githubOAuthSupport: async () => options.relay ?? "yes",
+          dryRunQuery: async () => {
+            if (options.queryError) throw new Error(options.queryError);
+            return 1;
+          },
           probeCredentials: async () => {},
           checkRepoAccess: options.checkRepoAccess ?? (async () => ({ ok: true })),
           checkEntitlement: async () => ({ valid: true, source: "entitlement", message: "" }),
@@ -844,12 +866,68 @@ describe("worker init --non-interactive with a non-GitHub tracker and --create-p
   };
 
   for (const tracker of ["markdown", "jira"] as const) {
-    test(`${tracker}: a signed-in GitHub CLI's token is still saved`, async () => {
-      const report = await init(tracker, { githubCliToken: () => ({ token: "gho_fake" }) });
+    const gh = () => ({ token: "gho_fake" });
 
-      expect(report.tokenSource).toBe("gh");
-      expect(savedEnv()).toContain("gho_fake");
-      expect(report.nextSteps.map((step) => step.id)).not.toContain("github_authorize");
+    test(`${tracker}: sign-in available returns github_authorize and saves no gh token`, async () => {
+      const report = await init(tracker, { githubCliToken: gh });
+
+      expect(report.result).toBe("action_required");
+      expect(initExitCode(report.result)).toBe(2);
+      expect(report.persisted).toBe(true);
+      expect(report.tokenSource).toBeUndefined();
+      expect(savedEnv()).not.toContain("gho_fake");
+      expect(report.nextSteps.map((step) => step.id)).toContain("github_authorize");
+    });
+
+    test(`${tracker}: sign-in available returns github_authorize even without --create-pr`, async () => {
+      mkdirSync(home(), { recursive: true });
+      writeFileSync(
+        join(home(), "workspace.toml"),
+        `[defaults]\ntracker = "${tracker}"\nworker_task_args = "--skip-clarity-check"\n`,
+      );
+
+      const report = await init(tracker, { githubCliToken: gh });
+
+      expect(report.result).toBe("action_required");
+      expect(savedEnv()).not.toContain("gho_fake");
+      expect(report.nextSteps.map((step) => step.id)).toContain("github_authorize");
+    });
+
+    for (const [why, options] of [
+      ["the relay has no GitHub sign-in", { relay: "no" }],
+      ["--no-relay", { noRelay: true }],
+      ["nobody is signed in to DevIntern", { signedIn: false }],
+    ] as const) {
+      test(`${tracker}: sign-in unavailable (${why}) saves the gh token`, async () => {
+        const report = await init(tracker, { ...options, githubCliToken: gh });
+
+        expect(report.tokenSource).toBe("gh");
+        expect(savedEnv()).toContain("gho_fake");
+        expect(report.nextSteps.map((step) => step.id)).not.toContain("github_authorize");
+      });
+    }
+
+    test(`${tracker}: no sign-in and no gh token is not success with --create-pr`, async () => {
+      const report = await init(tracker, { relay: "no" });
+
+      expect(report.result).toBe("action_required");
+      expect(initExitCode(report.result)).toBe(2);
+      expect(report.persisted).toBe(true);
+      expect(report.nextSteps.map((step) => step.id)).toContain("fix-credentials");
+    });
+
+    test(`${tracker}: no sign-in and no gh token is not success with an open_pr automation`, async () => {
+      mkdirSync(home(), { recursive: true });
+      writeFileSync(
+        join(home(), "workspace.toml"),
+        `[defaults]\ntracker = "${tracker}"\nworker_task_args = "--skip-clarity-check"\n\n` +
+          `[[automations]]\nid = "nightly"\nenabled = true\ninterval = "1h"\nprompt = "tidy"\nopen_pr = true\n`,
+      );
+
+      const report = await init(tracker, { relay: "no" });
+
+      expect(report.result).toBe("action_required");
+      expect(report.nextSteps.map((step) => step.id)).toContain("fix-credentials");
     });
 
     test(`${tracker}: no credential returns the authorize step, not success`, async () => {
@@ -883,8 +961,17 @@ describe("worker init --non-interactive with a non-GitHub tracker and --create-p
     });
   }
 
+  test("a run that is restored does not point github_authorize at the removed workspace", async () => {
+    const report = await init("jira", { queryError: "JQL is invalid" });
+
+    expect(report.result).toBe("failure");
+    expect(report.persisted).toBe(false);
+    expect(report.nextSteps.map((step) => step.id)).not.toContain("github_authorize");
+  });
+
   test("a GitHub CLI token GitHub rejects is not saved and the sign-in is asked for", async () => {
     const report = await init("markdown", {
+      signedIn: false,
       githubCliToken: () => ({ token: "gho_fake" }),
       probe: async (trackerId) => {
         if (trackerId === "github") throw new Error("GitHub API error (401): Bad credentials");

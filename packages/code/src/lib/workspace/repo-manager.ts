@@ -30,7 +30,6 @@ import type { RepoConfig } from "./config";
 import { reposDir, resolveWorkspaceDir, worktreesDir } from "./paths";
 import { buildRepoCredentialEnv } from "./env";
 import { pickGitCredentialEnv } from "../utils/git-credentials";
-import { storedGitHubReauthError } from "../code-host/github/reauth-guard";
 import { migrateCommittedTrackerSettings } from "./migrate-checkout";
 
 type Env = Record<string, string | undefined>;
@@ -53,17 +52,17 @@ function pickGitHubSelectionEnv(env: Env): Record<string, string> {
 }
 
 /**
- * Credential variables of a run's environment, for git calls made on the run's
- * behalf from this process. Only returned when `baseEnv` alone would be refused
- * for a stored GitHub connection that needs re-authorization and the run selects
- * something usable (a team's token or App); otherwise git keeps `baseEnv`.
+ * Environment for git calls made from this process on behalf of one run:
+ * `baseEnv` with the credential selection of the run's own environment, so the
+ * clone and fetch authenticate like the run itself (a token that only the
+ * routing team's `env_file` has, a team's App or stored sign-in). Undefined
+ * without a run.
  */
-export function runGitEnvPastStaleConnection(
+export function runGitEnv(
   baseEnv: Env,
   runEnv: Env | undefined,
 ): Record<string, string> | undefined {
-  if (!runEnv || !storedGitHubReauthError({ ...process.env, ...baseEnv })) return undefined;
-  if (storedGitHubReauthError(runEnv)) return undefined;
+  if (!runEnv) return undefined;
   const picked = pickGitHubSelectionEnv(runEnv);
   for (const key of ["DEVINTERN_WORKSPACE_TEAM", "DEVINTERN_GITHUB_CREDENTIAL_TEAM"]) {
     const value = runEnv[key];
@@ -129,7 +128,7 @@ export class RepoManager {
 
   private gitEnvOption(repoName: string, runEnv?: Env): { env?: NodeJS.ProcessEnv } {
     const remembered = this.gitEnvs.get(repoName);
-    const env = runGitEnvPastStaleConnection(remembered ?? {}, runEnv) ?? remembered;
+    const env = runGitEnv(remembered ?? {}, runEnv) ?? remembered;
     return env ? { env } : {};
   }
 
@@ -159,8 +158,8 @@ export class RepoManager {
    * Clones on first use, then fixes the missing fetch refspec and resolves
    * `origin/HEAD`. Idempotent; cheap when the clone already exists.
    *
-   * @param options.runEnv - Environment of the run this clone is for, so a team
-   *   token or App it selects is not refused over a stale stored connection
+   * @param options.runEnv - Environment of the run this clone is for; its code-host
+   *   credentials (for example a team's token or App) are what git uses
    * @throws When cloning or configuring the repository fails.
    */
   async ensureBareClone(repo: RepoConfig, options: { runEnv?: Env } = {}): Promise<string> {
