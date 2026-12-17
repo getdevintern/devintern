@@ -226,8 +226,15 @@ exits, through [`classifyHarnessLimit`](src/classify-limit.ts):
   `AGENT_HARNESS_PLAIN_OUTPUT=claude-code,codex` (or `all`) turns this off.
   Claude Code leaves some of its own stderr notices out in stream-json mode (such
   as a retired-model warning), so those do not appear in harness logs.
-  When no Codex session log can be read, only the `ERROR:` lines Codex itself
-  ended the transcript with count as a text match.
+  When the session log is missing, unreadable or holds no turn result, the plain
+  transcript is read instead. There a limit counts only from the same `ERROR:`
+  line printed twice at the end of a failed run (Codex prints a failed turn's
+  error twice), and never from a killed run or from the final answer on stdout.
+  A transcript with no message or command block goes to the shared detector.
+  Plain text cannot separate everything: if a run fails without printing an
+  error of its own, right after an intermediate assistant message that ends with
+  that error line twice, or after command output that holds a blank line and
+  then that line twice, the two lines read the same as a real limit.
 - **opencode** is classified from its JSON error events or its error log lines.
 - **Grok and agy** match only their own messages in the final output lines.
 - **pi and Muse** match only their own messages in the final stderr lines of a

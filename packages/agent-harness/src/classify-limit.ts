@@ -108,40 +108,49 @@ const CODEX_TOKEN_FOOTER = /(^|\n)tokens used\r?\n[\d,.]+[ \t]*(?:\r?\n)*$/;
 
 /**
  * The `ERROR:` lines a plain codex transcript ends with, when they are the
- * CLI's own: between blocks, or the same error twice under an assistant
- * message (codex prints a failed turn's error twice). Lines at the end of a
- * command's output or of an assistant message are not.
+ * CLI's own. Codex prints a failed turn's error twice, so one error line is
+ * the end of a message or of a command's output, wherever a blank line falls
+ * in it. A repeated error counts between blocks or under an assistant
+ * message, but not at the end of a command's output.
  */
 function codexFinalErrors(lines: readonly string[]): string | undefined {
   let start = lines.length;
   while (start > 0 && /^(?:error:|resets?\b)/i.test(lines[start - 1] ?? "")) start--;
   const run = lines.slice(start);
   const errors = run.filter((line) => /^error:/i.test(line));
-  if (errors.length === 0) return undefined;
+  if (errors.length < 2 || errors.at(-1) !== errors.at(-2)) return undefined;
   const before = start > 0 ? (lines[start - 1] ?? "") : "";
   if (CODEX_BETWEEN_BLOCKS.test(before)) return run.join("\n");
   const block = lines
     .slice(0, start)
     .filter((line) => CODEX_BLOCK_START.test(line))
     .at(-1);
-  const repeated = errors.length >= 2 && errors.at(-1) === errors.at(-2);
-  return block === "codex" && repeated ? run.join("\n") : undefined;
+  return block === "codex" ? run.join("\n") : undefined;
 }
 
 /**
- * Classifier of Codex. Without a session log, the run's stderr is the whole
- * plain transcript, assistant messages and command output included, so only
- * the error lines the CLI ended it with count. Output without any such block
- * has nothing to mistake and goes to the shared detector.
+ * Classifier of Codex. Without a turn result from the session log, the run's
+ * stderr is the whole plain transcript, assistant messages and command output
+ * included, so only the error lines the CLI ended it with count. Output without
+ * any such block has nothing to mistake and goes to the shared detector.
  */
 export function classifyCodexLimit(exit: HarnessLimitExit): UsageLimitResult {
   if (exit.events) return classifyTaskEvents(exit.exitCode, exit.events);
   const lines = outputLines(withoutSandboxReport(exit.stderr)).map((line) => line.normalized);
   if (!lines.some((line) => CODEX_BLOCK_START.test(line))) return classifyUsageLimitAtExit(exit);
-  if (exit.exitCode === 0) return NOT_LIMITED;
+  // A killed codex did not report a failed turn: a message or command block is
+  // still open, and whatever it ends with is that block's text.
+  if (exit.exitCode === 0 || exit.exitCode === null || exit.exitCode > 128) return NOT_LIMITED;
   const text = lines.join("\n").replace(CODEX_TOKEN_FOOTER, "$1");
   const errors = codexFinalErrors(text.replace(/\n$/, "").split("\n"));
-  return errors === undefined ? NOT_LIMITED : detectUsageLimit("", errors);
+  if (errors === undefined) return NOT_LIMITED;
+  // Codex prints a completed turn's answer on stdout, and nothing for a failed one.
+  const last = errors
+    .split("\n")
+    .filter((line) => /^error:/i.test(line))
+    .at(-1);
+  if (last !== undefined && exit.stdout.includes(last)) return NOT_LIMITED;
+  return detectUsageLimit("", errors);
 }
 
 /** The message in the `error` field of a CLI's JSON error envelope. Other fields hold agent text. */

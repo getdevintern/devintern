@@ -1,0 +1,10 @@
+{
+  "description": "No session log. The final answer, which Codex also prints on stdout, ends with a limit message twice.",
+  "provenance": "assumed",
+  "exitCode": 1,
+  "stdout": "The fixture prints:\nERROR: You’ve hit your usage limit. Try again at 10:51 PM.\nERROR: You’ve hit your usage limit. Try again at 10:51 PM.\n",
+  "stderr": "session id: 00000000-0000-4000-8000-000000000000\n--------\nuser\ndo the thing\ncodex\nThe fixture prints:\nERROR: You’ve hit your usage limit. Try again at 10:51 PM.\nERROR: You’ve hit your usage limit. Try again at 10:51 PM.\ntokens used\n1,530\n",
+  "expect": {
+    "limited": false
+  }
+}

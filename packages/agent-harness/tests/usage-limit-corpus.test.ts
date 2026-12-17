@@ -68,6 +68,8 @@ function exitOf(harness: AgentHarness, fixture: RunFixture): HarnessLimitExit {
   if (fixture.sessionLog !== undefined) {
     const log = readCodexSessionLog(fixture.sessionLog, 0);
     if (!log) throw new Error("fixture's session log says nothing about the run");
+    // A turn that never ended: the run is classified from its transcript.
+    if (log.events.length === 0) return { exitCode, stdout, stderr };
     return {
       exitCode,
       stdout,

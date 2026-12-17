@@ -146,9 +146,11 @@ function observeSessionLog(
   return {
     events: () => {
       const found = read();
-      // The CLI's own text is the transcript, assistant text included, so none of
-      // it is offered as raw output: a logged turn that never ended is no limit.
-      return found ? { events: found.events, rawStdout: "", rawStderr: "" } : undefined;
+      // A log without a turn result decides nothing: the run is classified from
+      // its transcript, like one without a log. Its quota still counts.
+      return found && found.events.length > 0
+        ? { events: found.events, rawStdout: "", rawStderr: "" }
+        : undefined;
     },
     quota: () => read()?.quota,
   };

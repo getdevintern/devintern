@@ -175,6 +175,8 @@ export function readCodexSessionLog(text: string, sinceMs: number): SessionLogRe
         break;
     }
   }
+  // No events for a turn that never ended (crash, another version, incomplete
+  // log): there is no result to classify from, so the run goes to the text path.
   if (end === "unknown" || (!started && !end)) return undefined;
   const events: AgentLimitEvent[] = [];
   if (end?.type === "turn-failed") {

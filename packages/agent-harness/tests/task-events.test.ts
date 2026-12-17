@@ -342,6 +342,23 @@ describe("Codex task events", () => {
     expect(harness.classifyLimit({ exitCode: 1, ...run }).source).toBe("text");
   });
 
+  test("a session log without a turn end leaves the run to the text path, keeping its quota", async () => {
+    const log = logAt(fixture("usage-limit-session-log").sessionLog)
+      .split("\n")
+      .filter((line) => !line.includes('"task_complete"'))
+      .join("\n");
+    const line = "ERROR: You’ve hit your usage limit. Try again at 10:51 PM.\n";
+    const stderr = `session id: ${SESSION}\n${line}${line}`;
+    const run = await runCodex({ stdout: "", stderr, exitCode: 1 }, log);
+    expect(run.events).toBeUndefined();
+    expect(run.quota?.windows.five_hour?.utilization).toBe(1);
+    expect(harness.classifyLimit({ exitCode: 1, ...run })).toMatchObject({
+      limited: true,
+      source: "text",
+      resetsAt: "10:51 PM",
+    });
+  });
+
   test(`${PLAIN_OUTPUT_ENV}=codex does not read the session log`, async () => {
     const stderr = `session id: ${SESSION}\n`;
     const run = await runCodex(
