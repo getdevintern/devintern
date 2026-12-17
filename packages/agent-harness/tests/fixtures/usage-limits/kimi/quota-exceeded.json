@@ -1,9 +1,9 @@
 {
-  "description": "No limit of this CLI has been captured; a provider error in the form the shared detector matches.",
-  "provenance": "assumed",
-  "exitCode": 1,
-  "stdout": "",
-  "stderr": "Error: quota exceeded for this account\n",
+  "description": "Kimi CLI 1.48.0 (`kimi --print`) against a local mock provider answering 429 exceeded_current_quota_error, after its retries.",
+  "provenance": "captured",
+  "exitCode": 75,
+  "stdout": "say hi\nTurnBegin(user_input='say hi')\nStepBegin(n=1)\nStepRetry(\n    n=1,\n    next_attempt=2,\n    max_attempts=3,\n    wait_s=0.3,\n    error_type='APIStatusError',\n    status_code=429\n)\nStepRetry(\n    n=1,\n    next_attempt=3,\n    max_attempts=3,\n    wait_s=0.6,\n    error_type='APIStatusError',\n    status_code=429\n)\nStepInterrupted()\nError code: 429 - {'error': {'message': 'You exceeded your current quota, please\ncheck your plan and billing details.', 'type': 'exceeded_current_quota_error', '\ncode': 'exceeded_current_quota_error'}}\n",
+  "stderr": "\nTo resume this session: kimi -r 00000000-0000-4000-8000-000000000000\n",
   "expect": {
     "limited": true,
     "source": "text"

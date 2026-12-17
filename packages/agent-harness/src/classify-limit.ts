@@ -91,13 +91,57 @@ function classifyTaskEvents(exitCode: number | null, events: AgentTaskEvents): U
 }
 
 /**
- * Classifier of Claude Code and Codex: typed events and error results when the
+ * Classifier of Claude Code: typed events and error results when the
  * run has them, the shared text detector for a plain-text run.
  */
 export function classifyEventHarnessLimit(exit: HarnessLimitExit): UsageLimitResult {
   return exit.events
     ? classifyTaskEvents(exit.exitCode, exit.events)
     : classifyUsageLimitAtExit(exit);
+}
+
+/** A line with which plain `codex exec` opens an assistant or tool block on stderr. */
+const CODEX_BLOCK_START = /^(?:exec|codex|apply patch|mcp: .*|web search:.*)$/;
+/** Lines after which codex is between blocks. A finished command block ends with a blank line. */
+const CODEX_BETWEEN_BLOCKS = /^(?:$|warning: |mcp: .*\((?:completed|failed)\)$)/;
+const CODEX_TOKEN_FOOTER = /(^|\n)tokens used\r?\n[\d,.]+[ \t]*(?:\r?\n)*$/;
+
+/**
+ * The `ERROR:` lines a plain codex transcript ends with, when they are the
+ * CLI's own: between blocks, or the same error twice under an assistant
+ * message (codex prints a failed turn's error twice). Lines at the end of a
+ * command's output or of an assistant message are not.
+ */
+function codexFinalErrors(lines: readonly string[]): string | undefined {
+  let start = lines.length;
+  while (start > 0 && /^(?:error:|resets?\b)/i.test(lines[start - 1] ?? "")) start--;
+  const run = lines.slice(start);
+  const errors = run.filter((line) => /^error:/i.test(line));
+  if (errors.length === 0) return undefined;
+  const before = start > 0 ? (lines[start - 1] ?? "") : "";
+  if (CODEX_BETWEEN_BLOCKS.test(before)) return run.join("\n");
+  const block = lines
+    .slice(0, start)
+    .filter((line) => CODEX_BLOCK_START.test(line))
+    .at(-1);
+  const repeated = errors.length >= 2 && errors.at(-1) === errors.at(-2);
+  return block === "codex" && repeated ? run.join("\n") : undefined;
+}
+
+/**
+ * Classifier of Codex. Without a session log, the run's stderr is the whole
+ * plain transcript, assistant messages and command output included, so only
+ * the error lines the CLI ended it with count. Output without any such block
+ * has nothing to mistake and goes to the shared detector.
+ */
+export function classifyCodexLimit(exit: HarnessLimitExit): UsageLimitResult {
+  if (exit.events) return classifyTaskEvents(exit.exitCode, exit.events);
+  const lines = outputLines(withoutSandboxReport(exit.stderr)).map((line) => line.normalized);
+  if (!lines.some((line) => CODEX_BLOCK_START.test(line))) return classifyUsageLimitAtExit(exit);
+  if (exit.exitCode === 0) return NOT_LIMITED;
+  const text = lines.join("\n").replace(CODEX_TOKEN_FOOTER, "$1");
+  const errors = codexFinalErrors(text.replace(/\n$/, "").split("\n"));
+  return errors === undefined ? NOT_LIMITED : detectUsageLimit("", errors);
 }
 
 /** The message in the `error` field of a CLI's JSON error envelope. Other fields hold agent text. */
@@ -156,20 +200,25 @@ export function classifyOwnMessages(messages: readonly RegExp[]) {
 }
 
 /**
- * Classifier for a CLI whose own quota error the shared detector does not
- * recognize: the shared exit rules, plus `messages` among the final stderr
- * lines of a failed run. Source stays `text`.
+ * Classifier for a CLI that prints its own limit messages on stderr and exits
+ * non-zero. Only a message in `messages` among the final stderr lines of a
+ * failed run counts, whether or not the shared detector knows it; stdout is
+ * assistant text and is not read. Source stays `text`.
  *
- * @param messages - Patterns matched against single output lines, without ANSI codes
+ * @param messages - Patterns matched against single output lines, without ANSI
+ *   codes or a leading `Error:`
  */
-export function classifyWithOwnMessages(messages: readonly RegExp[]) {
+export function classifyOwnStderrMessages(messages: readonly RegExp[]) {
   return (exit: HarnessLimitExit): UsageLimitResult => {
-    const shared = classifyUsageLimitAtExit(exit);
-    if (shared.limited || exit.exitCode === 0) return shared;
+    if (exit.exitCode === 0) return NOT_LIMITED;
     const line = outputLines(finalLines(exit.stderr))
       .map((entry) => entry.normalized.trim())
-      .find((text) => messages.some((pattern) => pattern.test(text)));
-    return line ? { limited: true, source: "text", matchedLine: line } : shared;
+      .filter((text) => messages.some((pattern) => pattern.test(text.replace(/^error:\s*/i, ""))))
+      .at(-1);
+    if (line === undefined) return NOT_LIMITED;
+    // The shared detector reads the reset time and period of messages it knows.
+    const known = detectUsageLimit("", line);
+    return known.limited ? known : { limited: true, source: "text", matchedLine: line };
   };
 }
 

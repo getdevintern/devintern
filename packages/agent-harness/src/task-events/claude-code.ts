@@ -1,9 +1,9 @@
 /**
  * Task runs of Claude Code with `--output-format stream-json --verbose`.
  *
- * Plain print mode writes only the text of each `result` event: the first one
- * followed by a newline, later ones (a background task that finished) after a
- * blank line. Error results without text have fixed messages. This decoder
+ * Plain print mode writes only the text of each `result` event, ended with a
+ * newline unless it already ends with one; a later result (a background task
+ * that finished) follows after one more newline. Error results without text have fixed messages. This decoder
  * reproduces that, and keeps the rate-limit and result events for limit
  * classification. Shapes verified against Claude Code 2.1.351.
  */
@@ -95,7 +95,8 @@ class ClaudeTaskEventDecoder implements TaskEventDecoder {
       .filter((entry): entry is string => Boolean(entry));
     const text = resultText(line, errors);
     if (text !== undefined) {
-      this.output.stdout(`${this.printed ? "\n" : ""}${text}\n`);
+      const separator = this.printed ? "\n" : "";
+      this.output.stdout(`${separator}${text}${text.endsWith("\n") ? "" : "\n"}`);
       this.printed = true;
     }
     if (line.startup_failure_reason !== undefined && errors.length > 0) {

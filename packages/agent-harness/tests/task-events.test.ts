@@ -116,6 +116,15 @@ describe("Claude Code task events", () => {
     expect(run.stdout).toBe("THE REPORT\n\nLATE REPLY\n");
   });
 
+  test.each([
+    [["Ends with newline\n"], "Ends with newline\n"],
+    [["First ends with newline\n", "Second"], "First ends with newline\n\nSecond\n"],
+    [["First plain", "Second ends with newline\n"], "First plain\n\nSecond ends with newline\n"],
+  ])("adds no newline to a result that ends with one: %j", async (texts, expected) => {
+    const run = await runFake({ harness, args, stdout: jsonl(...texts.map(result)) });
+    expect(run.stdout).toBe(expected);
+  });
+
   test("prints the max-turns diagnostic the detector reads", async () => {
     const run = await runFake({
       harness,

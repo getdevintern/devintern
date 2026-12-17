@@ -224,9 +224,14 @@ exits, through [`classifyHarnessLimit`](src/classify-limit.ts):
   read from the session log it writes under `$CODEX_HOME/sessions`, because
   `--json` leaves out much of what Codex prints.
   `AGENT_HARNESS_PLAIN_OUTPUT=claude-code,codex` (or `all`) turns this off.
+  Claude Code leaves some of its own stderr notices out in stream-json mode (such
+  as a retired-model warning), so those do not appear in harness logs.
+  When no Codex session log can be read, only the `ERROR:` lines Codex itself
+  ended the transcript with count as a text match.
 - **opencode** is classified from its JSON error events or its error log lines.
 - **Grok and agy** match only their own messages in the final output lines.
-- **pi and Muse** add their own quota error line to the shared detector.
+- **pi and Muse** match only their own messages in the final stderr lines of a
+  failed run.
 - **A harness without `classifyLimit`** uses the shared text detector in
   [`src/detect-usage-limit.ts`](src/detect-usage-limit.ts).
 

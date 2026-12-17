@@ -48,7 +48,7 @@
  * @see https://dev.meta.ai/docs/muse-code/permissions
  */
 
-import { classifyWithOwnMessages } from "../classify-limit.js";
+import { classifyOwnStderrMessages } from "../classify-limit.js";
 import { assertModeSupported, effectiveSkipPermissions, isConstrainedMode } from "../modes.js";
 import { parseVersion, readCliVersion } from "../probe.js";
 import type { AgentHarness, AgentRunOptions, HarnessProbe, HarnessProbeOptions } from "../types.js";
@@ -86,16 +86,14 @@ function supportsRequestUserInputFlag(probe?: HarnessProbe): boolean {
   return (probe.patch ?? 0) >= MUSE_MIN_VERSION.patch;
 }
 
-/** Muse prints the provider's quota error behind its own prefix, after its retries. */
-const MUSE_QUOTA_MESSAGES = [
-  /^agent loop failed: model failed: API error 429: .*\(insufficient_quota\)(?: \(after \d+ provider attempts\))?$/,
-] as const;
+/** Muse prints a provider's quota or rate-limit error behind its own prefix, after its retries. */
+const MUSE_LIMIT_MESSAGES = [/^agent loop failed: model failed: API error 429\b/] as const;
 
 export class MuseHarness implements AgentHarness {
   readonly name = "muse";
   readonly displayName = "Muse Code";
   readonly defaultPath = "muse";
-  readonly classifyLimit = classifyWithOwnMessages(MUSE_QUOTA_MESSAGES);
+  readonly classifyLimit = classifyOwnStderrMessages(MUSE_LIMIT_MESSAGES);
   /**
    * `muse exec --prompt-file <path>` reads the prompt from a file. The shared
    * prompt builder only uses it when a prompt exceeds the argv budget.

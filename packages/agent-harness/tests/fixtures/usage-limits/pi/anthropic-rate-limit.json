@@ -1,0 +1,11 @@
+{
+  "description": "pi 1.10.0 (`pi -p`, retries off, Anthropic Messages provider) against a local mock answering 429 rate_limit_error.",
+  "provenance": "captured",
+  "exitCode": 1,
+  "stdout": "",
+  "stderr": "429 {\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\",\"message\":\"This request would exceed your account rate limit. Please try again later.\"}}\n",
+  "expect": {
+    "limited": true,
+    "source": "text"
+  }
+}

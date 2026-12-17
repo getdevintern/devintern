@@ -1,9 +1,9 @@
 {
-  "description": "No limit of this CLI has been captured; a provider error in the form the shared detector matches.",
-  "provenance": "assumed",
+  "description": "Cline 3.0.77 (OpenAI-compatible provider) against a local mock answering 429 rate_limit_exceeded, after its retries.",
+  "provenance": "captured",
   "exitCode": 1,
   "stdout": "",
-  "stderr": "API Error: 429 Too Many Requests\n",
+  "stderr": "\u001b[31merror:\u001b[0m Rate limit reached for requests\n",
   "expect": {
     "limited": true,
     "source": "text"

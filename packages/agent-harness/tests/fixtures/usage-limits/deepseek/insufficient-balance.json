@@ -1,9 +1,9 @@
 {
-  "description": "No limit of this CLI has been captured; a provider error in the form the shared detector matches.",
-  "provenance": "assumed",
+  "description": "dsh 0.2.1-rc.2 (`dsh headless`) against a local mock API answering 402 Insufficient Balance.",
+  "provenance": "captured",
   "exitCode": 1,
-  "stdout": "",
-  "stderr": "Error: Insufficient balance. Please add credits to continue.\n",
+  "stdout": "\n",
+  "stderr": "dsh: QUOTA: Insufficient Balance\n",
   "expect": {
     "limited": true,
     "source": "text"

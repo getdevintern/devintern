@@ -36,13 +36,6 @@ const SUPPORTED_HARNESSES = [
   "reasonix",
 ];
 
-/**
- * Harnesses with no captured or reported limit: their limit fixtures are
- * constructed, so detection of their real limits is unverified. Remove a name
- * when you add such a fixture (and from the readme's list).
- */
-const UNVERIFIED_HARNESSES = ["cline", "cursor", "deepseek", "kimi", "reasonix"];
-
 interface RunFixture {
   description: string;
   provenance: "captured" | "reported" | "assumed";
@@ -150,14 +143,14 @@ describe("usage-limit corpus", () => {
     }
   });
 
-  test("only the harnesses listed as unverified lack a captured or reported limit", () => {
+  test("every harness has a captured or reported limit", () => {
     const unverified = SUPPORTED_HARNESSES.filter((name) => {
       const dir = join(ROOT, name);
       return !jsonFiles(dir)
         .map((file) => load<RunFixture>(join(dir, file)))
         .some((f) => f.expect.limited && f.provenance !== "assumed");
     });
-    expect(unverified).toEqual(UNVERIFIED_HARNESSES);
+    expect(unverified).toEqual([]);
   });
 
   describe("past false detections", () => {

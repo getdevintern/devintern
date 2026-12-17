@@ -85,6 +85,12 @@ const USAGE_LIMIT_PATTERNS = [
   /^(?:error:\s*)?credits exhausted:\s+[^\n]+$/i,
   /^(?:⚠\s*)?individual quota reached\.\s+please upgrade your subscription to increase your limits[.]?$/i,
   /^resource_exhausted\s*\(code 429\):\s*individual quota reached\.\s+contact your administrator to enable overages(?:\.\s+resets?\b[^\n]*)?[.]?$/i,
+  // OpenAI's insufficient_quota message, which Cline prints behind `error:`.
+  /^error:\s*you exceeded your current quota, please check your plan and billing details[.]?$/i,
+  // Cursor prints a failed request as its Connect status code and the backend's message.
+  /^(?:retriable)?error:\s*\[resource_exhausted\]\s+\S[^\n]*$/i,
+  // DeepSeek Harness (`dsh headless`) prints its error code and the provider's message.
+  /^dsh:\s+(?:QUOTA|RATE_LIMIT):\s+\S[^\n]*$/,
 ] as const;
 
 // These are intentionally evaluated line-by-line and only when the line looks

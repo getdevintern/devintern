@@ -22,20 +22,19 @@ the output that was missed, or the output that was wrongly taken for a limit.
 | `reported` | Message from a real run or incident, recorded when support was added |
 | `assumed`  | Constructed. Replace it with a captured one when you have it        |
 
-## Unverified harnesses
+## What is not verified
 
-No limit of these CLIs has been captured or reported. Their limit fixtures are
-constructed, so they show only that the assumed message is detected, not that a real
-limit is:
+Every harness has a captured or reported limit, but a capture proves the form the CLI
+prints for the error the mock returned, not every message it can print:
 
-- Cline (not installed where the corpus was built; no logs)
-- Cursor (proprietary backend, not tried against a mock; no logs)
-- DeepSeek (CLI not runnable where the corpus was built; no logs)
-- Kimi (CLI not runnable where the corpus was built; no logs)
-- Reasonix (not installed where the corpus was built; no logs)
-
-The pi and Muse fixtures are captures of a provider quota error (`insufficient_quota`);
-their subscription-plan messages, if different, are unverified too.
+- The message after Cursor's `[resource_exhausted]` comes from Cursor's backend. The
+  capture proves the prefix only.
+- Cline, DeepSeek, Kimi, pi, Reasonix and Muse were captured with a provider's 429 or
+  402. Messages for a subscription plan, if different, are unverified (pi's ChatGPT
+  message is taken from its binary, not from a run).
+- Kimi was captured with `kimi-cli` 1.48.0, which takes the `--print` flag this harness
+  passes. Kimi Code 2.10.1 prints only `Prompt turn ended with reason: failed` at a 429,
+  so its limits cannot be told from other failures.
 
 Redact before committing: no account names, emails, tokens, paths, session ids or
 private code. Never exhaust an account to capture a limit; point the CLI at a local
