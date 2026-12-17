@@ -127,6 +127,7 @@ export interface BaseSyncSettings {
   conflictSchedule?: CronOrIntervalSchedule;
   quietPeriodSeconds?: number;
   maxConcurrentBaseSyncs?: number | (() => number);
+  admissionsBlocked?: () => boolean;
   runStore?: Pick<RunStore, "createRun" | "finishRun">;
   harness?: string | ((repo: string) => string | undefined);
   now?: () => number;
@@ -667,13 +668,21 @@ export class BaseSyncScheduler {
   }
 
   /**
-   * False while the event waits for harness capacity, or while the poller is
-   * at its base-sync limit; either way the event stays pending for a later tick.
+   * False while the worker is not starting new jobs, the event waits for
+   * harness capacity, or the poller is at its base-sync limit; in each case
+   * the event stays pending for a later tick (or the next worker). An event
+   * held back only by blocked admissions keeps a scheduled window draining,
+   * so it can still run once the hold lifts or in the successor worker.
    */
   private canStartBaseSync(externalId: string, now: number): boolean {
     const capacityRetryAt = this.capacityRetryAt.get(externalId);
     if (capacityRetryAt !== undefined && now < capacityRetryAt) return false;
-    return this.inFlightBaseSyncs.size < this.baseSyncLimit();
+    if (this.inFlightBaseSyncs.size >= this.baseSyncLimit()) return false;
+    if (this.settings.admissionsBlocked?.()) {
+      this.window.extendForDrain(now);
+      return false;
+    }
+    return true;
   }
 
   /**

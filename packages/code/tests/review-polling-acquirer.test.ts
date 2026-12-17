@@ -91,12 +91,14 @@ describe("ReviewPollingAcquirer", () => {
       resolveImpl?: ResolveConflicts;
       shouldPollFeedback?: () => boolean;
       feedbackFallbackIntervalSeconds?: number;
+      admissionsBlocked?: () => boolean;
     } = {},
   ) {
     const addressed: string[] = [];
     const resolved: string[] = [];
     const acquirer = new ReviewPollingAcquirer({
       intervalSeconds: 60,
+      admissionsBlocked: options.admissionsBlocked,
       shouldPollFeedback: options.shouldPollFeedback,
       feedbackFallbackIntervalSeconds: options.feedbackFallbackIntervalSeconds,
       workerState,
@@ -1658,6 +1660,66 @@ describe("ReviewPollingAcquirer", () => {
     await restarted.acquirer.tick();
     expect(restarted.resolved).toEqual(["acme/widgets#42"]);
     expect(windowState().windowCapAt).toBe(windowAt + 120 * MIN);
+  });
+
+  for (const successor of [false, true]) {
+    const where = successor ? "in the successor worker" : "once the hold lifts";
+    test(`a conflict held past the window's original close syncs ${where}`, async () => {
+      workerState.recordAgentPr({ repo: "acme/widgets", prNumber: 42 });
+      const clock = { now: 1_750_000_000_000 };
+      const gh = { ...conflictGh(), mergeableState: "clean" };
+      const options = {
+        conflictSchedule: dailySchedule,
+        conflictWindowGraceMs: 60 * MIN,
+        now: () => clock.now,
+      };
+      let blocked = true;
+      const made = makeAcquirer(gh, { ...options, admissionsBlocked: () => blocked });
+      await made.acquirer.tick();
+      clock.now += DAY_MS;
+      const windowAt = clock.now;
+      await made.acquirer.tick();
+      expect(windowState().windowOpenUntil).toBe(windowAt + 60 * MIN);
+
+      gh.mergeableState = "dirty";
+      for (let minute = 40; minute <= 80; minute++) {
+        clock.now = windowAt + minute * MIN;
+        await made.acquirer.tick();
+      }
+      expect(made.resolved).toEqual([]);
+      expect(windowState().windowOpenUntil).toBe(windowAt + 95 * MIN);
+
+      blocked = false;
+      const next = successor ? makeAcquirer(gh, options) : made;
+      clock.now = windowAt + 81 * MIN;
+      await next.acquirer.tick();
+      expect(next.resolved).toEqual(["acme/widgets#42"]);
+    });
+  }
+
+  test("a restart hold never keeps the window open past its hard cap", async () => {
+    workerState.recordAgentPr({ repo: "acme/widgets", prNumber: 42 });
+    const clock = { now: 1_750_000_000_000 };
+    let blocked = true;
+    const made = makeAcquirer(conflictGh(), {
+      conflictSchedule: dailySchedule,
+      conflictWindowGraceMs: 60 * MIN,
+      now: () => clock.now,
+      admissionsBlocked: () => blocked,
+    });
+    await made.acquirer.tick();
+    clock.now += DAY_MS;
+    const windowAt = clock.now;
+    for (let minute = 0; minute <= 130; minute++) {
+      clock.now = windowAt + minute * MIN;
+      await made.acquirer.tick();
+      expect(windowState().windowOpenUntil).toBeLessThanOrEqual(windowAt + 120 * MIN);
+    }
+
+    blocked = false;
+    clock.now = windowAt + 131 * MIN;
+    await made.acquirer.tick();
+    expect(made.resolved).toEqual([]);
   });
 
   test("disabled mode never detects or resolves conflicts", async () => {
