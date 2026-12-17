@@ -64,3 +64,19 @@ export function reopenSucceededPickupOption(input: {
     },
   };
 }
+
+/**
+ * Session-pickup option that keeps a deferred run from resuming a branch whose
+ * PR was merged or closed while the task waited. Applies to tracker and ad-hoc
+ * tasks; omitted without git delivery, where no branch is checked out.
+ *
+ * @param input.gitEnabled - Whether the feature branch will be checked out
+ * @param input.lookup - PR state lookup override (tests)
+ */
+export function deferredChangeRequestPickupOption(input: {
+  gitEnabled: boolean;
+  lookup?: Parameters<typeof isChangeRequestOpen>[1];
+}): Pick<SessionPickupOptions, "deferredChangeRequest"> {
+  if (!input.gitEnabled) return {};
+  return { deferredChangeRequest: ({ branch }) => isChangeRequestOpen(branch, input.lookup) };
+}

@@ -172,6 +172,28 @@ export function hasUncommittedWork(dir: string): {
 }
 
 /**
+ * Root-relative paths of the worktree's real uncommitted work: staged and
+ * unstaged changes to tracked files plus the new files
+ * {@link stageWorkTreeChanges} would stage. Does not touch the index.
+ *
+ * @param dir - Any directory inside the worktree
+ */
+export function uncommittedWorkPaths(dir: string): GitFailure | { success: true; paths: string[] } {
+  const listing = listRealUntracked(dir);
+  if (!listing.success) return listing;
+  const tracked = spawnSync("git", ["diff", "--name-only", "--no-renames", "-z", "HEAD"], {
+    cwd: listing.cwd,
+    encoding: "utf8",
+    maxBuffer: 64 * 1024 * 1024,
+  });
+  if (tracked.status !== 0) {
+    return { success: false, error: tracked.stderr || tracked.error?.message };
+  }
+  const changed = tracked.stdout.split("\0").filter((path) => path !== "");
+  return { success: true, paths: [...new Set([...changed, ...listing.untracked])] };
+}
+
+/**
  * `git status --porcelain` for real uncommitted work: like
  * {@link hasUncommittedWork}, it sees new files at paths the worktree's
  * sandbox excludes file hides (a real `.claude/skills/...`) and leaves out the
