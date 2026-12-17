@@ -27,6 +27,26 @@ import { workspaceDbPath } from "../src/lib/workspace/paths";
 
 const RUN_RECORDER = join(import.meta.dir, "../src/lib/state/run-recorder.ts");
 
+// On Linux a child that dies from a core-generating signal (SIGSEGV) must set
+// PR_SET_DUMPABLE=0 first, or systemd-coredump stores a core and fires its
+// crash notification even when core_pattern is a pipe. Other platforms have no
+// prctl, so the child just raises the signal there.
+const LINUX_PRCTL_IMPORT =
+  process.platform === "linux" ? 'import { dlopen, FFIType } from "bun:ffi";\n' : "";
+const LINUX_DISABLE_CORE_DUMPS =
+  process.platform === "linux"
+    ? `  const libc = dlopen("libc.so.6", {
+    prctl: {
+      args: [FFIType.i32, FFIType.u64, FFIType.u64, FFIType.u64, FFIType.u64],
+      returns: FFIType.i32,
+    },
+  });
+  if (libc.symbols.prctl(4, 0, 0, 0, 0) !== 0) {
+    throw new Error("prctl(PR_SET_DUMPABLE, 0) failed");
+  }
+`
+    : "";
+
 let dir: string;
 let workspaceDir: string;
 let dbPath: string;
@@ -36,7 +56,7 @@ function childScript(mode: string): string {
   const path = join(dir, `job-${mode}.ts`);
   writeFileSync(
     path,
-    `import { mkdirSync, writeFileSync } from "node:fs";
+    `${LINUX_PRCTL_IMPORT}import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { RunStore } from ${JSON.stringify(RUN_RECORDER)};
 const taskKey = process.argv[2] ?? "TASK-1";
@@ -50,6 +70,9 @@ writeFileSync(join(locks, taskKey + ".lock"), JSON.stringify({ pid: process.pid,
 store.close();
 const mode = process.env.E2E_JOB_MODE ?? "sleep";
 if (mode === "sigkill") process.kill(process.pid, "SIGKILL");
+if (mode === "segv") {
+${LINUX_DISABLE_CORE_DUMPS}  process.kill(process.pid, "SIGSEGV");
+}
 if (mode === "sigterm") process.kill(process.pid, "SIGTERM");
 if (mode === "exit") process.exit(9);
 if (mode === "protocol") process.exit(75);
@@ -165,8 +188,22 @@ describe("worker settlement on child close", () => {
     expect(existsSync(join(workspaceDir, "locks/tasks", `${taskKey}.lock`))).toBe(false);
   });
 
+  test("a child that dies from SIGSEGV is settled failed without dumping core", async () => {
+    const segvScript = childScript("segv");
+    await runTaskViaCli("SEGV-1", [], { entrypoint: segvScript, env: childEnv("segv") });
+
+    const store = new RunStore(dbPath);
+    try {
+      expect(store.listRuns({ taskKey: "SEGV-1" })[0]).toMatchObject({
+        status: "failed",
+        outcomeReason: "the task process died (SIGSEGV)",
+      });
+    } finally {
+      store.close();
+    }
+  });
+
   test("another signal and a non-zero exit without a recorded outcome are settled too", async () => {
-    // Not SIGSEGV: Bun installs its own handler, so raising it is not always fatal.
     const signalScript = childScript("sigterm");
     await runTaskViaCli("SIGNAL-1", [], { entrypoint: signalScript, env: childEnv("sigterm") });
     const exitScript = childScript("exit");
