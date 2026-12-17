@@ -9,7 +9,7 @@
 
 import type { Stats } from "node:fs";
 import { chmodSync, lstatSync, mkdirSync } from "node:fs";
-import { tmpdir, userInfo } from "node:os";
+import os from "node:os";
 import { join } from "node:path";
 
 const PRIVATE_DIR_MODE = 0o700;
@@ -37,12 +37,12 @@ function currentUid(): number | undefined {
 export function userKey(): string {
   const uid = currentUid();
   if (uid !== undefined) return String(uid);
-  return userInfo().username.replace(/[^a-zA-Z0-9._-]+/g, "-") || "user";
+  return os.userInfo().username.replace(/[^a-zA-Z0-9._-]+/g, "-") || "user";
 }
 
 /** Per-user directory path `<tmpdir>/<name>-<uid>`. */
 export function perUserTempDir(name: string): string {
-  return join(tmpdir(), `${name}-${userKey()}`);
+  return join(os.tmpdir(), `${name}-${userKey()}`);
 }
 
 /** Default task output directory: `<tmpdir>/devintern-tasks-<uid>`. */

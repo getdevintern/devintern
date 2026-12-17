@@ -8,8 +8,8 @@ import {
   statSync,
   symlinkSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import os, { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 
 import { buildPromptArgs, MAX_PROMPT_ARG_BYTES } from "../src/prompt-args.js";
 import {
@@ -24,18 +24,21 @@ import { OpencodeHarness } from "../src/harnesses/opencode.js";
 
 let root: string;
 const savedOut = process.env.DEVINTERN_OUTPUT_DIR;
+const realTmpdir = Object.getOwnPropertyDescriptor(os, "tmpdir")!;
 
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), "private-dir-test-"));
-  // os.tmpdir() ignores TMPDIR changes after startup, so the per-user dirs are the real ones.
-  rmSync(defaultOutputDir(), { recursive: true, force: true });
-  rmSync(perUserTempDir("devintern-prompts"), { recursive: true, force: true });
+  // The real per-user directories belong to a live worker's running tasks, so
+  // resolve them under this test's own root and refuse to run if that fails.
+  // Bun cannot spyOn this accessor, and TMPDIR stops working once any test
+  // file replaces process.env.
+  Object.defineProperty(os, "tmpdir", { configurable: true, value: () => root });
   delete process.env.DEVINTERN_OUTPUT_DIR;
+  if (dirname(defaultOutputDir()) !== root) throw new Error("tmpdir stub is not in effect");
 });
 
 afterEach(() => {
-  rmSync(defaultOutputDir(), { recursive: true, force: true });
-  rmSync(perUserTempDir("devintern-prompts"), { recursive: true, force: true });
+  Object.defineProperty(os, "tmpdir", realTmpdir);
   if (savedOut === undefined) delete process.env.DEVINTERN_OUTPUT_DIR;
   else process.env.DEVINTERN_OUTPUT_DIR = savedOut;
   rmSync(root, { recursive: true, force: true });
@@ -78,7 +81,7 @@ describe("output directory", () => {
   test("default is per-user and private", () => {
     const dir = ensureOutputBaseDir();
     expect(dir).toBe(defaultOutputDir());
-    expect(dir).toBe(join(tmpdir(), `devintern-tasks-${process.getuid!()}`));
+    expect(dir).toBe(join(root, `devintern-tasks-${process.getuid!()}`));
     expect(mode(dir)).toBe(0o700);
   });
 

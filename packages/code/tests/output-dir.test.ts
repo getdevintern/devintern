@@ -1,24 +1,30 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, statSync, symlinkSync } from "fs";
-import { tmpdir } from "os";
-import { join } from "path";
+import os, { tmpdir } from "os";
+import { dirname, join } from "path";
 
 import { defaultOutputDir } from "@devintern/agent-harness";
 import { ensureOutputDir, resolveOutputDir, taskOutputDir } from "../src/lib/config/output-dir";
 
 let root: string;
-const saved = process.env.DEVINTERN_OUTPUT_DIR;
+const savedOut = process.env.DEVINTERN_OUTPUT_DIR;
+const realTmpdir = Object.getOwnPropertyDescriptor(os, "tmpdir")!;
 
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), "output-dir-test-"));
+  // The real per-user directory belongs to a live worker's running tasks, so
+  // resolve it under this test's own root and refuse to run if that fails.
+  // Bun cannot spyOn this accessor, and TMPDIR stops working once any test
+  // file replaces process.env.
+  Object.defineProperty(os, "tmpdir", { configurable: true, value: () => root });
   delete process.env.DEVINTERN_OUTPUT_DIR;
-  rmSync(defaultOutputDir(), { recursive: true, force: true });
+  if (dirname(defaultOutputDir()) !== root) throw new Error("tmpdir stub is not in effect");
 });
 
 afterEach(() => {
-  if (saved === undefined) delete process.env.DEVINTERN_OUTPUT_DIR;
-  else process.env.DEVINTERN_OUTPUT_DIR = saved;
-  rmSync(defaultOutputDir(), { recursive: true, force: true });
+  Object.defineProperty(os, "tmpdir", realTmpdir);
+  if (savedOut === undefined) delete process.env.DEVINTERN_OUTPUT_DIR;
+  else process.env.DEVINTERN_OUTPUT_DIR = savedOut;
   rmSync(root, { recursive: true, force: true });
 });
 
