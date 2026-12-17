@@ -9,6 +9,7 @@ import { existsSync, readFileSync, statSync } from "fs";
 import {
   PROBE_TIMEOUT_MS,
   defaultProbe,
+  resolveGitHubAuth,
   resolveLinearAuth,
   withTimeout,
 } from "@devintern/task-trackers";
@@ -19,6 +20,7 @@ import {
   defaultTaskQuery,
   isDefaultTaskQuery,
 } from "../trackers/capabilities";
+import { githubOAuthSupport } from "../relay/github-oauth";
 import { linearOAuthAvailability } from "../relay/linear-oauth-availability";
 import { resolveRelayUrl } from "../relay/state";
 import { trackerRequiredEnv } from "../trackers/manager";
@@ -230,13 +232,45 @@ async function linearKeyRequired(
   return !(await linearOAuthAvailability(relayUrl, { noRelay: args.noRelay }));
 }
 
+/**
+ * GitHub Issues without a token needs `GITHUB_TOKEN` up front only when
+ * signing in with GitHub is not an option (`--no-relay`, a relay without it)
+ * and no sign-in is stored; otherwise the checks ask for the sign-in.
+ */
+async function githubTokenRequired(
+  tracker: string | undefined,
+  args: { noRelay?: boolean },
+  credentialEnv: Env,
+  workspaceDir: string,
+  support: PlanQueryDeps["githubOAuthSupport"],
+): Promise<boolean> {
+  if (tracker !== "github" || credentialEnv.GITHUB_TOKEN) return false;
+  if (hasStoredGitHubSignIn(credentialEnv, workspaceDir)) return false;
+  return !(await githubSignInAvailable(args, credentialEnv, support));
+}
+
+/** Whether "Sign in with GitHub" is an option for this run. */
+async function githubSignInAvailable(
+  args: { noRelay?: boolean },
+  credentialEnv: Env,
+  support: PlanQueryDeps["githubOAuthSupport"],
+): Promise<boolean> {
+  if (args.noRelay) return false;
+  const ask = support ?? ((url: string) => githubOAuthSupport(url));
+  return (await ask(resolveRelayUrl(credentialEnv))) === "yes";
+}
+
+function hasStoredGitHubSignIn(credentialEnv: Env, workspaceDir: string): boolean {
+  const env = { ...credentialEnv, DEVINTERN_WORKSPACE_DIR: workspaceDir };
+  return resolveGitHubAuth(env)?.kind === "oauth";
+}
+
 /** Every missing flag and tracker variable, in one list. */
 function missingInputs(
   tracker: string | undefined,
   taskQuery: string | undefined,
   credentialEnv: Env,
-  linearKeyRequired: boolean,
-  jiraTokenNeeded: boolean,
+  required: { linearKey: boolean; jiraToken: boolean; githubToken: boolean },
 ): string[] {
   const missing: string[] = [];
   if (!tracker) missing.push("--tracker");
@@ -244,12 +278,13 @@ function missingInputs(
   if (tracker) {
     for (const key of trackerRequiredEnv(tracker)) {
       if (credentialEnv[key]) continue;
-      // Linear can be connected with OAuth after setup: the checks ask for that.
-      if (key !== "LINEAR_API_KEY" || linearKeyRequired) {
-        // Jira Cloud can be connected with OAuth after setup, like Linear.
-        const jiraKey = (JIRA_TOKEN_VARIABLES as readonly string[]).includes(key);
-        if (tracker !== "jira" || !jiraKey || jiraTokenNeeded) missing.push(key);
-      }
+      // Linear, Jira Cloud and GitHub can be connected with OAuth after setup:
+      // the checks ask for that.
+      if (key === "LINEAR_API_KEY" && !required.linearKey) continue;
+      if (key === "GITHUB_TOKEN" && tracker === "github" && !required.githubToken) continue;
+      const jiraKey = (JIRA_TOKEN_VARIABLES as readonly string[]).includes(key);
+      if (tracker === "jira" && jiraKey && !required.jiraToken) continue;
+      missing.push(key);
     }
   }
   return missing;
@@ -403,6 +438,8 @@ export interface PlanQueryDeps {
   githubCliToken?: () => GitHubCliToken | null;
   /** Probe timeout (the run's own probe timeout). */
   probeTimeoutMs?: number;
+  /** Whether the relay offers "Sign in with GitHub"; defaults to asking it. */
+  githubOAuthSupport?: (relayUrl: string) => Promise<"yes" | "no" | "unknown">;
 }
 
 /** `owner/repo` of a GitHub remote this setup knows about, if any. */
@@ -454,7 +491,7 @@ async function githubCliTokenForPlan(
   tracker: string | undefined,
   draft: PlanDraft,
   credentialEnv: Env,
-  deps: PlanQueryDeps,
+  deps: PlanQueryDeps & { signInAvailable: () => Promise<boolean> },
   notes: string[],
 ): Promise<{
   token?: string;
@@ -471,6 +508,10 @@ async function githubCliTokenForPlan(
     token = null;
   }
   if (!token) return {};
+  // GitHub Issues waits for the sign-in when it is on offer, and no `gh` token
+  // is saved over it. With another tracker the token is only the pull request
+  // credential, and a signed-in `gh` already provides that.
+  if (tracker === "github" && (await deps.signInAvailable())) return {};
 
   const slug = githubSlugForToken(draft, credentialEnv);
   const probeEnv: Record<string, string> = { GITHUB_TOKEN: token.token };
@@ -572,7 +613,21 @@ export async function planQuery(
     envFileValues = await resolveMarkdownTasksDir(args, envFileValues, credentialEnv, ctx, notes);
   }
 
-  const githubCli = await githubCliTokenForPlan(tracker, draft, credentialEnv, deps, notes);
+  // A saved `gh` token would take precedence over a sign-in, so `gh` is not
+  // read while a sign-in is stored.
+  const githubCli = hasStoredGitHubSignIn(credentialEnv, ctx.workspaceDir)
+    ? {}
+    : await githubCliTokenForPlan(
+        tracker,
+        draft,
+        credentialEnv,
+        {
+          ...deps,
+          signInAvailable: () =>
+            githubSignInAvailable(args, credentialEnv, deps.githubOAuthSupport),
+        },
+        notes,
+      );
   if (githubCli.token) credentialEnv.GITHUB_TOKEN = githubCli.token;
   const tokenSource = githubCli.source ?? credentialTokenSource(draft, ctx, workspaceEnv, repoEnv);
 
@@ -585,13 +640,17 @@ export async function planQuery(
     githubCli.token,
   );
 
-  const missing = missingInputs(
-    tracker,
-    taskQuery,
-    credentialEnv,
-    await linearKeyRequired(tracker, args, credentialEnv, existing, ctx.workspaceDir),
-    await jiraTokenRequired(tracker, args, credentialEnv, existing, ctx.workspaceDir),
-  );
+  const missing = missingInputs(tracker, taskQuery, credentialEnv, {
+    linearKey: await linearKeyRequired(tracker, args, credentialEnv, existing, ctx.workspaceDir),
+    jiraToken: await jiraTokenRequired(tracker, args, credentialEnv, existing, ctx.workspaceDir),
+    githubToken: await githubTokenRequired(
+      tracker,
+      args,
+      credentialEnv,
+      ctx.workspaceDir,
+      deps.githubOAuthSupport,
+    ),
+  });
   if (missing.length > 0) return missingInputFailure(tracker, missing);
   if (fallbackQuery) notes.push(fallbackQueryNote(tracker!, fallbackQuery));
 

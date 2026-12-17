@@ -18,7 +18,7 @@ For PR review automation, use the [worker](./worker.md) with the [relay](./relay
 ## Prerequisites
 
 - `@getdevintern/code` installed and a Git repository for your project
-- A GitHub token: fine-grained (recommended) limited to this repository with **Contents**, **Pull requests**, and **Issues** set to Read and write and **Metadata** Read, or classic with the `repo` scope. See [Token permissions](./configuration.md#github-authentication) for the links
+- A [GitHub sign-in](./configuration.md#sign-in-with-github-recommended), or a GitHub token: fine-grained limited to this repository with **Contents**, **Pull requests**, and **Issues** set to Read and write and **Metadata** Read, or classic with the `repo` scope. See [Token permissions](./configuration.md#github-authentication) for the links
 
 ## Setup
 
@@ -27,11 +27,11 @@ Set in the workspace `.env` (`~/.devintern/.env`, written by `devintern worker i
 | Variable               | Required | Description                                                                         |
 | ---------------------- | -------- | ----------------------------------------------------------------------------------- |
 | `TASK_TRACKER`         | Yes      | `github`                                                                            |
-| `GITHUB_TOKEN`         | Yes      | Personal access token (the same one used for PR creation)                            |
+| `GITHUB_TOKEN`         | No       | Personal access token. Leave it unset to [sign in with GitHub](./configuration.md#sign-in-with-github-recommended)   |
 | `GITHUB_REPO`          | Yes      | Repository whose issues you implement, as `owner/repo`. `devintern worker init` derives it from your `origin` remote and writes it to the workspace `.env`, so you only set it by hand for another repository. When it differs from every worker repository, `worker init` and `worker doctor` show an info line ("Tickets come from …, PRs go to …"): fine if intended, otherwise a typo to fix |
 | `GITHUB_STATUS_LABELS` | No       | Comma-separated status labels (e.g. `To Do,In Progress,In Review`); on each transition the others are removed |
 
-GitHub App credentials (`GITHUB_APP_ID` + private key) cannot replace `GITHUB_TOKEN` for this tracker. See [GitHub authentication](./configuration.md#github-authentication).
+Customer-owned GitHub App credentials (`GITHUB_APP_ID` + private key) cannot replace a GitHub sign-in or `GITHUB_TOKEN` for this tracker. See [GitHub authentication](./configuration.md#github-authentication).
 
 ## Run a task
 
@@ -78,6 +78,6 @@ pr_status = "In Review"
 
 | Symptom                                          | Fix                                                                                     |
 | ------------------------------------------------ | --------------------------------------------------------------------------------------- |
-| `Missing required GitHub environment variables`  | Set `GITHUB_TOKEN` and `GITHUB_REPO`. An App ID and key are not enough.                  |
+| `Missing required GitHub environment variables`  | Set `GITHUB_REPO`, and sign in with GitHub or set `GITHUB_TOKEN`. An App ID and key are not enough.                  |
 | `Label "In Progress" not found in the repository` | Create the label (Issues → Labels) or change the names in `[trackers]`; the error lists existing labels. |
 | Old status labels pile up                        | Set `GITHUB_STATUS_LABELS` to the full list of status labels.                            |

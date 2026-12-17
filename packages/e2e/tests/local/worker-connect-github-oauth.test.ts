@@ -1,0 +1,189 @@
+/**
+ * "Sign in with GitHub" end to end, fully offline: `devintern worker doctor`
+ * asks for the sign-in, `devintern worker connect github` runs it headless
+ * (`--no-wait --json`, then `--status --json`), and doctor reports the result.
+ *
+ * The workspace takes tasks from GitHub Issues while its repository is hosted
+ * elsewhere, so there is no App pairing in front of the sign-in. `FakeRelay`
+ * answers with the deployed relay's shapes: `github-oauth-start` returns only
+ * `authorizeUrl` and an epoch-millisecond `expiresAt`, no `clientId`.
+ */
+import { expect, test } from "bun:test";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { isolatedEnvironment } from "../../helpers/environment";
+import { FakeRelay } from "../../helpers/fake-relay";
+import { cliPath } from "../../helpers/fixture-workspace";
+import { command } from "../../helpers/process";
+import type { CommandResult } from "../../helpers/process";
+import { proxyEnvironment, startRecordingProxy } from "../../helpers/recording-proxy";
+import type { RecordingProxy } from "../../helpers/recording-proxy";
+import { storeSession } from "../../helpers/signed-in-worker";
+import { FakeSupabaseAuth, fakeAccessToken } from "../../providers/fake-supabase-auth";
+
+const SUPABASE_PRELOAD = resolve(import.meta.dir, "../../helpers/supabase-redirect-preload.cjs");
+const AUTHORIZE_URL = "https://github.com/login/oauth/authorize?client_id=Iv23.e2e";
+
+interface NextStep {
+  id: string;
+  command: string;
+  url?: string;
+}
+
+interface Document {
+  result?: string;
+  nextSteps?: NextStep[];
+  checks?: Array<{ name?: string; id?: string; status: string; detail?: string }>;
+  [key: string]: unknown;
+}
+
+const document = (result: CommandResult) => JSON.parse(result.stdout) as Document;
+
+test.skipIf(!existsSync(cliPath))(
+  "connect github --no-wait --json signs in through the relay, --status --json finishes, and doctor reports the login",
+  async () => {
+    const root = mkdtempSync(join(tmpdir(), "devintern-e2e-github-oauth-"));
+    const sessionToken = fakeAccessToken("e2e-user");
+    const accessToken = `ghu_e2e${crypto.randomUUID().replace(/-/g, "")}`;
+    const refreshToken = `ghr_e2e${crypto.randomUUID().replace(/-/g, "")}`;
+    let poll = "pending";
+    let relay: FakeRelay | undefined;
+    let auth: FakeSupabaseAuth | undefined;
+    let proxy: RecordingProxy | undefined;
+    try {
+      relay = new FakeRelay({
+        token: `drt_e2e${crypto.randomUUID().replace(/-/g, "")}`,
+        accessToken: sessionToken,
+        capabilities: { githubUserTokens: true },
+        connectActions: (action) => {
+          switch (action) {
+            case "github-oauth-start":
+              return { body: { authorizeUrl: AUTHORIZE_URL, expiresAt: Date.now() + 600_000 } };
+            case "github-oauth-poll":
+              return { body: { status: poll } };
+            case "github-oauth-token":
+              return {
+                body: {
+                  accessToken,
+                  expiresAt: Date.now() + 8 * 3_600_000,
+                  refreshToken,
+                  refreshTokenExpiresAt: Date.now() + 182 * 24 * 3_600_000,
+                  login: "octocat",
+                  userId: 583231,
+                },
+              };
+            default:
+              return undefined;
+          }
+        },
+      });
+      auth = new FakeSupabaseAuth(sessionToken);
+      proxy = await startRecordingProxy();
+      const env: Record<string, string> = {
+        ...isolatedEnvironment(root),
+        ...proxyEnvironment(proxy.url),
+        WORKER_RELAY_URL: relay.url,
+        E2E_SUPABASE_URL: auth.url,
+        BUN_OPTIONS: `--preload ${SUPABASE_PRELOAD}`,
+      };
+      const workspaceDir = env.DEVINTERN_WORKSPACE_DIR!;
+      mkdirSync(workspaceDir, { recursive: true });
+      writeFileSync(
+        join(workspaceDir, "workspace.toml"),
+        [
+          "[defaults]",
+          'tracker = "github"',
+          'task_query = "is:open label:devintern"',
+          "",
+          "[[repos]]",
+          'name = "app"',
+          'remote = "git@bitbucket.org:acme/app.git"',
+          "",
+        ].join("\n"),
+      );
+      writeFileSync(join(workspaceDir, ".env"), "TASK_TRACKER=github\nGITHUB_REPO=acme/issues\n", {
+        mode: 0o600,
+      });
+      storeSession(join(workspaceDir, "state", "code", ".auth-session.json"), {
+        accessToken: sessionToken,
+        refreshToken: "e2e-session-refresh",
+      });
+      const devintern = (args: string[]) =>
+        command([process.execPath, cliPath, "worker", ...args], root, env);
+
+      // 1. Doctor asks for the sign-in instead of a token.
+      const before = await devintern(["doctor", "--json"]);
+      expect(before.stdout).toContain("github_authorize");
+      expect(before.stdout).toContain("devintern worker connect github --no-wait --json");
+
+      // 2. Headless start: nothing is paired, a person has to approve.
+      const started = await devintern(["connect", "github", "--no-wait", "--json"]);
+      expect(started.exitCode, started.stderr).toBe(2);
+      const startedDoc = document(started);
+      expect(startedDoc).toMatchObject({
+        schema: "devintern.worker-connect",
+        target: "github",
+        result: "action_required",
+        authorization: { state: "pending", authorizeUrl: AUTHORIZE_URL },
+      });
+      const [step] = startedDoc.nextSteps!;
+      expect(step).toMatchObject({ id: "github_authorize", url: AUTHORIZE_URL });
+      expect(step!.command).toStartWith("devintern worker connect github --status --json");
+      const credentialPath = join(workspaceDir, "credentials", "github.json");
+      expect(existsSync(credentialPath)).toBe(false);
+
+      // 3. Not approved yet.
+      const waiting = await devintern(["connect", "github", "--status", "--json"]);
+      expect(waiting.exitCode, waiting.stderr).toBe(0);
+      expect(document(waiting)).toMatchObject({ result: "pending" });
+      expect(existsSync(credentialPath)).toBe(false);
+
+      // 4. Approved: the same command exchanges and stores the tokens.
+      poll = "authorized";
+      const finished = await devintern(["connect", "github", "--status", "--json"]);
+      expect(finished.exitCode, finished.stderr).toBe(0);
+      expect(document(finished)).toMatchObject({
+        target: "github",
+        result: "connected",
+        credential: { kind: "oauth" },
+        login: "octocat",
+      });
+      expect(statSync(credentialPath).mode & 0o777).toBe(0o600);
+      expect(JSON.parse(readFileSync(credentialPath, "utf8"))).toMatchObject({
+        accessToken,
+        refreshToken,
+        clientId: "Iv23.e2e",
+        login: "octocat",
+      });
+      expect(proxy.requests()).toEqual([]);
+
+      // 5. Doctor names the credential. Its query dry run tries GitHub, which the proxy refuses.
+      const after = await devintern(["doctor", "--json"]);
+      expect(after.stdout).toContain("GitHub credential");
+      expect(after.stdout).toContain("oauth, login octocat");
+      expect(after.stdout).not.toContain("github_authorize");
+
+      for (const result of [before, started, waiting, finished, after]) {
+        const output = `${result.stdout}${result.stderr}`;
+        for (const secret of [sessionToken, accessToken, refreshToken]) {
+          expect(output.includes(secret), "CLI output contains a credential").toBe(false);
+        }
+      }
+    } finally {
+      await relay?.cleanup();
+      auth?.stop();
+      await proxy?.close();
+      rmSync(root, { recursive: true, force: true });
+    }
+  },
+  120_000,
+);

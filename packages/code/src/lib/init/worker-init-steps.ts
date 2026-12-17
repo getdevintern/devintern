@@ -67,9 +67,10 @@ import { recordRepoDefaultBranch } from "./worker-init-branch";
 import { errorMessage } from "./worker-init-fs";
 import { jiraWizardConnect } from "./worker-init-jira";
 import { linearWizardConnect } from "./worker-init-linear";
+import { githubWizardConnect } from "./worker-init-github-signin";
 import { githubTokenStep } from "./worker-init-github-token";
 import { hostStep, withoutRepeatedHostFailures } from "./worker-init-host";
-import { defaultDevinternLabelOps } from "./worker-init-label";
+import { defaultDevinternLabelOps, labelEnv, labelPlan } from "./worker-init-label";
 import { ensurePlannedTasksDir, missingTasksDirFromError } from "./markdown-tasks-dir";
 import { describeQueryFailure, githubCredentialRow } from "./worker-init-query-failure";
 import {
@@ -296,6 +297,7 @@ async function trackerStep(run: SetupRun): Promise<boolean> {
         ...(run.deps.tryMode ? { tryMode: tryModeOffer(run) } : {}),
         linear: linearWizardConnect(run),
         jira: jiraWizardConnect(run),
+        ...(run.deps.githubSignIn ? { github: githubWizardConnect(run) } : {}),
       });
   if (!trackerType) {
     run.log("❌ Tracker setup did not finish. Re-run `devintern worker init`.");
@@ -414,6 +416,7 @@ async function queryStep(run: SetupRun): Promise<StepResult> {
       probe: run.deps.probe ?? defaultProbe,
       githubCliToken,
       ...(run.deps.probeTimeoutMs ? { probeTimeoutMs: run.deps.probeTimeoutMs } : {}),
+      ...(run.deps.githubOAuthSupport ? { githubOAuthSupport: run.deps.githubOAuthSupport } : {}),
     });
     if (!planned.ok) return failFlags(run, planned);
     run.plan = planned.plan;
@@ -596,7 +599,7 @@ async function promptReadyQuery(
       }
     }
     await offerDevinternLabel(run, query);
-    if ((await reviewQueryLabels(run, query, process.env, handled)) === "fix") {
+    if ((await reviewQueryLabels(run, query, labelEnv(run, process.env), handled)) === "fix") {
       correctQuery();
       continue;
     }
@@ -613,7 +616,7 @@ async function promptReadyQuery(
 async function offerDevinternLabel(run: PromptRun, query: string): Promise<void> {
   const { trackerType, trackerName } = run;
   if (!isDefaultTaskQuery(trackerType, query) || !supportsLabelCreation(trackerType)) return;
-  const ops = run.deps.devinternLabelOps?.(trackerType, process.env);
+  const ops = run.deps.devinternLabelOps?.(trackerType, labelEnv(run, process.env));
   if (!ops) return;
   try {
     if (await ops.exists()) return;
@@ -880,7 +883,7 @@ async function runFlagsChecks(run: FlagsRun): Promise<InitCheck[]> {
     ) {
       labelsChecked = true;
       // The label row above already covers the devintern label.
-      const labels = await queryLabelsCheck(plan, {
+      const labels = await queryLabelsCheck(labelPlan(run), {
         labelOps: run.deps.devinternLabelOps ?? defaultDevinternLabelOps,
         timeoutMs,
         skip: label ? [DEVINTERN_LABEL] : [],
@@ -938,7 +941,7 @@ async function labelCheck(run: FlagsRun, timeoutMs: number): Promise<InitCheck |
   }
   const ops = (run.deps.devinternLabelOps ?? defaultDevinternLabelOps)(
     plan.tracker,
-    plan.credentialEnv,
+    labelEnv(run, plan.credentialEnv),
   );
   if (!ops) return undefined;
   try {
@@ -977,7 +980,10 @@ export function readinessBlockers(
       .map((check) => ({
         text: `${check.label}: ${check.hint ? humanText(check.hint) : (check.detail ?? "see the check above")}`,
         action: check.status === "action",
-        ...(check.status === "action" && check.id === "credentials" ? { linear: true } : {}),
+        ...(check.status === "action" &&
+        (check.id === "credentials" || check.id === "github-credential")
+          ? { linear: true }
+          : {}),
       }));
   }
   if (licenseFailure) {

@@ -327,12 +327,12 @@ const validationCases: Array<{
   {
     name: "--team with status",
     args: () => ["status", "--team", "eng"],
-    error: "--team is only valid for tracker connect targets.",
+    error: "--team is only valid for the GitHub and tracker connect targets.",
   },
   {
     name: "--team with sentry",
     args: () => ["sentry", "--team", "eng"],
-    error: "--team is only valid for tracker connect targets.",
+    error: "--team is only valid for the GitHub and tracker connect targets.",
   },
   {
     name: "--repo with a non-sentry target",

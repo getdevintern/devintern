@@ -166,6 +166,8 @@ export interface NonInteractiveInitDeps {
   workspaceDir?: string;
   /** Tracker credential probe; defaults to the wizard's probe. */
   probe?: (trackerId: string, env: Record<string, string>) => Promise<void>;
+  /** Whether the relay at this address offers "Sign in with GitHub"; defaults to asking it. */
+  githubOAuthSupport?: (relayUrl: string) => Promise<"yes" | "no" | "unknown">;
   /** Reads a signed-in GitHub CLI token when `GITHUB_TOKEN` is missing; defaults to `gh`. */
   githubCliToken?: () => GitHubCliToken | null;
   /** Overrides for the `worker doctor` checks (tests). */

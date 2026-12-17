@@ -68,6 +68,8 @@ import { DEFAULT_MARKDOWN_TASKS_DIR, createMarkdownTasksDir } from "./markdown-t
 import type { GitHubCliToken } from "./github-cli-token";
 import { askLinearTeamKey, chooseLinearCredential } from "./linear-credential-prompt";
 import type { LinearWizardConnect } from "./linear-credential-prompt";
+import { askGitHubCredential } from "./github-credential-prompt";
+import type { GitHubWizardConnect } from "./github-credential-prompt";
 import { askJiraCredential } from "./jira-credential-prompt";
 import type { JiraWizardConnect } from "./jira-credential-prompt";
 import { TRACKER_CAPABILITIES } from "../trackers/capabilities";
@@ -76,6 +78,7 @@ import { workspaceCodeStateDir, workspaceConfigPath } from "../workspace/paths";
 import { findWorkspaceRepoForCheckout } from "../workspace/manual-run";
 import { readOriginRemote, registerManualCheckout } from "../workspace/register-checkout";
 import { writeSecretFile } from "../utils/secret-file";
+import { saveTrackerUpdates } from "./tracker-env-update";
 
 export { isInteractive };
 
@@ -513,6 +516,7 @@ async function collectTrackerCredentials(options: {
   envLabel?: string;
   linear?: LinearWizardConnect;
   jira?: JiraWizardConnect;
+  github?: GitHubWizardConnect;
 }): Promise<void> {
   const { trackerId, values, reusedExisting, linear, jira } = options;
   const { prompt, promptSecret, log, probe, readGh } = options.io;
@@ -534,6 +538,13 @@ async function collectTrackerCredentials(options: {
     return;
   }
 
+  const { github } = options;
+  const githubChoice =
+    trackerId === "github" && !reusedExisting && github
+      ? await askGitHubCredential(github, options.io, options.steps, values, options.stepDefaults)
+      : "token";
+  if (githubChoice === "oauth") return;
+
   // Origin defaults apply to the first pass and to "edit values" after a
   // failed connection check alike.
   const prompted = options.steps.map((step) => {
@@ -543,7 +554,7 @@ async function collectTrackerCredentials(options: {
   if (!reusedExisting) {
     // The GitHub tracker needs a token; offer a signed-in `gh` session before
     // asking them to create one. A rejected token falls back to the prompt.
-    if (trackerId === "github") {
+    if (trackerId === "github" && githubChoice !== "paste") {
       await reuseGitHubCliToken({
         values,
         stepDefaults: options.stepDefaults,
@@ -614,6 +625,8 @@ export async function runTrackerSetup(
     linear?: LinearWizardConnect;
     /** Offer "Connect with Atlassian" for Jira Cloud before the API token prompts (`worker init`). */
     jira?: JiraWizardConnect;
+    /** Offer "Sign in with GitHub" before the GitHub tracker's token prompt (`worker init`). */
+    github?: GitHubWizardConnect;
   },
 ): Promise<{
   trackerId: string;
@@ -730,6 +743,7 @@ export async function runTrackerSetup(
     envLabel: options.envLabel,
     linear: options.linear,
     jira: options.jira,
+    github: options.github,
   });
 
   // Optional PR-integration token when the tracker itself is not GitHub.
@@ -773,6 +787,8 @@ export async function updateTrackerCredentials(options: {
   log: LogFn;
   probe: ProbeFn;
   githubCliToken?: () => GitHubCliToken | null;
+  /** Offer "Sign in with GitHub" when the tracker is GitHub Issues and no token is saved. */
+  github?: GitHubWizardConnect;
   /** Offer the optional PR token when the env file has none (default true). */
   offerPrToken?: boolean;
   /**
@@ -790,12 +806,26 @@ export async function updateTrackerCredentials(options: {
   const docs = TRACKER_DOCS[trackerId];
   if (docs) log(`\n📖 Setup guide: ${docs}`);
   const values: Record<string, string> = {};
+  const githubChoice =
+    trackerId === "github" && options.github && !existing.GITHUB_TOKEN
+      ? await askGitHubCredential(
+          options.github,
+          { prompt, promptSecret, log },
+          steps,
+          values,
+          existing,
+        )
+      : "token";
+  if (githubChoice === "oauth") {
+    // The sign-in is the credential: there is no token to ask for or probe.
+    return saveTrackerUpdates(options, originalContent, values, { ...existing, ...values });
+  }
   const stepsToPrompt = await trackerTokenSteps({
     trackerId,
     steps,
     existing,
     values,
-    readGh,
+    readGh: githubChoice === "paste" ? () => null : readGh,
     prompt,
     log,
     probe,
@@ -819,24 +849,7 @@ export async function updateTrackerCredentials(options: {
       envPath,
     );
   }
-  const updates = Object.fromEntries(
-    Object.entries(merged).filter(([key, value]) => key in values || existing[key] !== value),
-  );
-  const replaced = Object.keys(updates).filter(
-    (key) => existing[key] !== undefined && existing[key] !== updates[key],
-  );
-  if (
-    replaced.length > 0 &&
-    options.confirmOverwrite &&
-    !(await options.confirmOverwrite(replaced))
-  ) {
-    log(`   Left ${envPath} unchanged.`);
-    return {};
-  }
-
-  writeSecretFile(envPath, upsertEnvVars(originalContent, updates));
-  log(`\n✅ Updated ${envPath}`);
-  return updates;
+  return saveTrackerUpdates(options, originalContent, values, merged);
 }
 
 /**

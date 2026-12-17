@@ -504,6 +504,7 @@ export async function runInteractiveWorkerInit(args: string[]): Promise<number> 
         return defaultCheckHost({ noService });
       },
       devinternLabelOps: defaultDevinternLabelOps,
+      githubSignIn: {},
       firstTask: { sampleTicketOps: defaultSampleTicketOps },
       tryMode: defaultTryDeps(),
       dryRunQuery: async (query) => {

@@ -276,6 +276,8 @@ export function buildRepoEnv(
     actionedSource?: string;
     pipelineDefaultFile?: string;
     agentSelection?: AgentSelection;
+    /** Environment below the workspace layers; defaults to `process.env`. */
+    processEnv?: Record<string, string | undefined>;
   } = {},
 ): Record<string, string | undefined> {
   const { env, repoLayers, workspaceHarness } = composeRepoEnv(repo, workspaceDir, options);
@@ -295,6 +297,7 @@ function composeRepoEnv(
     actionedSource?: string;
     pipelineDefaultFile?: string;
     agentSelection?: AgentSelection;
+    processEnv?: Record<string, string | undefined>;
   },
 ): ComposedRepoEnv {
   const workspaceEnv = parseEnvFile(workspaceEnvPath(workspaceDir));
@@ -303,7 +306,7 @@ function composeRepoEnv(
     : {};
 
   const env: Record<string, string | undefined> = {
-    ...process.env,
+    ...(options.processEnv ?? process.env),
     ...workspaceEnv,
     ...repoFileEnv,
     ...repo.env,
@@ -506,6 +509,7 @@ export function buildTeamTaskEnv(
     actionedSource?: string;
     pipelineDefaultFile?: string;
     agentSelection?: AgentSelection;
+    processEnv?: Record<string, string | undefined>;
   } = {},
 ): Record<string, string | undefined> {
   const composed = composeRepoEnv(repo, workspaceDir, options);

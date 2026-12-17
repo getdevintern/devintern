@@ -112,6 +112,16 @@ export interface WorkerInitDeps {
   trackerProbe?: (trackerId: string, env: Record<string, string>) => Promise<void>;
   /** Reads a signed-in GitHub CLI token for tracker setup; defaults to `gh`. */
   githubCliToken?: () => GitHubCliToken | null;
+  /**
+   * Offers "Sign in with GitHub" before the GitHub token questions, when the
+   * relay can issue GitHub user tokens. Without it the wizard never offers it;
+   * the fields override the browser and the wait in tests.
+   */
+  githubSignIn?: {
+    openUrl?: (url: string) => Promise<void>;
+    sleep?: (ms: number) => Promise<void>;
+    getAccessToken?: () => Promise<string>;
+  };
   /** Probes a reused GitHub CLI token; defaults to the tracker credential probe. */
   githubTokenProbe?: (trackerId: string, env: Record<string, string>) => Promise<void>;
   /**
