@@ -1,4 +1,5 @@
 import { describe, expect, spyOn, test } from "bun:test";
+import { pullRequestInfoSchema } from "../src/lib/code-host/github/response-schemas";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
@@ -574,6 +575,29 @@ describe("autoMergePr", () => {
     const github = fakeGitHub([file("README.md")], { prs: [pr({ changed_files: 3500 })] });
     expect((await autoMergePr(URL, options(github))).outcome).toBe("rejected");
   });
+
+  test("an unreadable changed-file count is rejected like a truncated list", async () => {
+    const parsed = pullRequestInfoSchema.parse({ ...pr(), changed_files: "many" });
+    const github = fakeGitHub([file("README.md")], { prs: [parsed] });
+    expect((await autoMergePr(URL, options(github))).outcome).toBe("rejected");
+    expect(github.merges).toHaveLength(0);
+  });
+
+  test.each([{}, { full_name: null }, { full_name: "" }, "acme/widgets"])(
+    "an unreadable head repository %p is skipped as a fork",
+    async (repo) => {
+      const parsed = pullRequestInfoSchema.parse({
+        ...pr(),
+        head: { ref: "feature/x", sha: HEAD, repo },
+      });
+      const github = fakeGitHub([file("README.md")], { prs: [parsed] });
+      expect(await autoMergePr(URL, options(github))).toMatchObject({
+        outcome: "skipped",
+        message: "fork PRs are never auto-merged",
+      });
+      expect(github.merges).toHaveLength(0);
+    },
+  );
 
   test.each([
     [{ mergeable_state: "unstable" }, "waiting"],

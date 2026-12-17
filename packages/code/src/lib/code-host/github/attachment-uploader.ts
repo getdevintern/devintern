@@ -1,8 +1,23 @@
+import { z } from "zod";
 import { Utils } from "../../utils";
 import type { ArtifactUploader, RunArtifact } from "../../artifacts/types";
 import type { GitHubClientToken } from "@devintern/task-trackers";
 
 const MB = 1024 * 1024;
+
+const repositorySchema = z.object({
+  id: z.number().optional().catch(undefined),
+  permissions: z
+    .object({ admin: z.unknown(), maintain: z.unknown(), push: z.unknown() })
+    .partial()
+    .nullish()
+    // Present but unreadable grants nothing.
+    .catch({}),
+});
+
+const rejectionSchema = z.object({ message: z.string() });
+
+const uploadedAssetSchema = z.object({ url: z.string() });
 
 /**
  * Media accepted by GitHub's native attachment flow and its per-type limits
@@ -100,18 +115,15 @@ export function createGitHubAttachmentUploader(
         `GitHub repository ${options.repository} is not accessible with GITHUB_TOKEN (${response.status})`,
       );
     if (!response.ok) throw new Error(`GitHub repository lookup failed (${response.status})`);
-    const repo = (await response.json()) as {
-      id?: number;
-      permissions?: { admin?: boolean; maintain?: boolean; push?: boolean };
-    };
-    if (!Number.isSafeInteger(repo.id) || repo.id! <= 0)
+    const repo = repositorySchema.safeParse(await response.json()).data;
+    if (!repo?.id || !Number.isSafeInteger(repo.id) || repo.id <= 0)
       throw new Error("GitHub did not return a repository ID");
     const permissions = repo.permissions;
     if (permissions && !permissions.admin && !permissions.maintain && !permissions.push)
       throw new Error(
         `Native GitHub attachments require write access to ${options.repository}; GITHUB_TOKEN has read-only access`,
       );
-    return repo.id!;
+    return repo.id;
   };
 
   return {
@@ -153,7 +165,7 @@ export function createGitHubAttachmentUploader(
             `Native GitHub attachments require write access to ${options.repository} (${response.status})`,
           );
         if (response.status === 422) {
-          const body = (await response.json().catch(() => null)) as { message?: string } | null;
+          const body = rejectionSchema.safeParse(await response.json().catch(() => null)).data;
           throw new Error(
             `GitHub rejected the attachment: ${(body?.message ?? "validation failed").replace(/\s*\n\s*/g, "; ")}`,
           );
@@ -166,7 +178,7 @@ export function createGitHubAttachmentUploader(
         }
         throw new Error(`GitHub attachment upload failed (${response.status})`);
       }
-      const { url } = (await response.json()) as { url?: string };
+      const url = uploadedAssetSchema.safeParse(await response.json()).data?.url;
       if (!url) throw new Error("GitHub returned no attachment URL");
       return { url };
     },

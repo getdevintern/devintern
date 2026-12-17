@@ -8,90 +8,23 @@ import type {
 } from "../../../types/github-webhooks";
 import { normalizeCodeHostUrl } from "../index";
 import { Utils } from "../../utils";
-
-interface GitLabUser {
-  id: number;
-  username: string;
-  state?: string;
-  bot?: boolean;
-  user_type?: string;
-}
-
-interface GitLabProject {
-  id: number;
-  path_with_namespace: string;
-  permissions?: {
-    project_access?: { access_level: number } | null;
-    group_access?: { access_level: number } | null;
-  };
-}
-
-interface GitLabMergeRequest {
-  iid: number;
-  title: string;
-  state: string;
-  sha: string;
-  source_branch: string;
-  target_branch: string;
-  merged_at?: string | null;
-  source_project_id: number | null;
-  target_project_id: number;
-  web_url: string;
-  reviewers?: GitLabUser[];
-  detailed_merge_status?: string;
-  diff_refs?: { base_sha?: string; head_sha?: string } | null;
-}
-
-interface GitLabPosition {
-  old_path?: string;
-  new_path?: string;
-  old_line?: number | null;
-  new_line?: number | null;
-}
-
-interface GitLabNote {
-  id: number;
-  body: string;
-  author: GitLabUser;
-  created_at: string;
-  system: boolean;
-  resolvable: boolean;
-  resolved?: boolean;
-  position?: GitLabPosition | null;
-}
-
-interface GitLabDiscussion {
-  id: string;
-  individual_note: boolean;
-  notes: GitLabNote[];
-}
-
-interface GitLabBranch {
-  name: string;
-  can_push?: boolean;
-}
-
-interface GitLabPipeline {
-  id: number;
-  status: string;
-  web_url?: string;
-}
-
-interface GitLabJob {
-  id: number;
-  name: string;
-  status: string;
-  allow_failure?: boolean;
-  web_url?: string;
-}
-
-interface GitLabCommitStatus {
-  id: number;
-  name?: string;
-  status: string;
-  allow_failure?: boolean;
-  target_url?: string | null;
-}
+import {
+  bodyParser,
+  branchSchema,
+  commitStatusSchema,
+  discussionSchema,
+  errorDetailOf,
+  ignoreBody,
+  jobSchema,
+  listOf,
+  memberSchema,
+  mergeRequestSchema,
+  pipelineSchema,
+  projectAccessSchema,
+  userSchema,
+} from "./response-schemas";
+import type { BodyParser, GitLabMergeRequest, GitLabNote, GitLabUser } from "./response-schemas";
+import type { z } from "zod";
 
 export interface GitLabReviewClientOptions {
   caFile?: string;
@@ -194,11 +127,12 @@ export class GitLabReviewsClient {
   /** Fetch, authorize, and normalize actionable MR discussions. */
   async getReviewContext(projectPath: string, iid: number): Promise<GitLabReviewContext> {
     const [currentUser, project] = await Promise.all([
-      this.requestJson<GitLabUser>("/user"),
-      this.requestJson<GitLabProject>(`/projects/${encodeURIComponent(projectPath)}`),
+      this.requestJson("/user", userSchema),
+      this.requestJson(`/projects/${encodeURIComponent(projectPath)}`, projectAccessSchema),
     ]);
-    const mergeRequest = await this.requestJson<GitLabMergeRequest>(
+    const mergeRequest = await this.requestJson(
       `/projects/${project.id}/merge_requests/${iid}`,
+      mergeRequestSchema,
     );
 
     if (mergeRequest.state !== "opened") {
@@ -222,8 +156,9 @@ export class GitLabReviewsClient {
         "The configured GitLab identity does not have Developer-or-higher project access.",
       );
     }
-    const sourceBranch = await this.requestJson<GitLabBranch>(
+    const sourceBranch = await this.requestJson(
       `/projects/${project.id}/repository/branches/${encodeURIComponent(mergeRequest.source_branch)}`,
+      branchSchema,
     );
     if (sourceBranch.can_push !== true) {
       throw new Error(
@@ -231,7 +166,8 @@ export class GitLabReviewsClient {
       );
     }
 
-    const discussions = await this.getAllPages<GitLabDiscussion>(
+    const discussions = await this.getAllPages(
+      discussionSchema,
       `/projects/${project.id}/merge_requests/${iid}/discussions`,
     );
     const reviewComments: ProcessedReviewComment[] = [];
@@ -331,9 +267,10 @@ export class GitLabReviewsClient {
   async getPollingSnapshot(project: string | number, iid: number): Promise<GitLabPollingSnapshot> {
     const encodedProject = encodeURIComponent(String(project));
     const [currentUser, mergeRequest, discussions] = await Promise.all([
-      this.requestJson<GitLabUser>("/user"),
-      this.requestJson<GitLabMergeRequest>(`/projects/${encodedProject}/merge_requests/${iid}`),
-      this.getAllPages<GitLabDiscussion>(
+      this.requestJson("/user", userSchema),
+      this.requestJson(`/projects/${encodedProject}/merge_requests/${iid}`, mergeRequestSchema),
+      this.getAllPages(
+        discussionSchema,
         `/projects/${encodedProject}/merge_requests/${iid}/discussions`,
       ),
     ]);
@@ -373,11 +310,13 @@ export class GitLabReviewsClient {
 
   /** Resolve an MR into the provider-neutral shape used by local base synchronization. */
   async getChangeRequest(projectPath: string, iid: number): Promise<GitLabChangeRequestInfo> {
-    const project = await this.requestJson<GitLabProject>(
+    const project = await this.requestJson(
       `/projects/${encodeURIComponent(projectPath)}`,
+      projectAccessSchema,
     );
-    const mergeRequest = await this.requestJson<GitLabMergeRequest>(
+    const mergeRequest = await this.requestJson(
       `/projects/${project.id}/merge_requests/${iid}`,
+      mergeRequestSchema,
     );
     if (
       mergeRequest.source_project_id !== project.id ||
@@ -396,8 +335,9 @@ export class GitLabReviewsClient {
         "The configured GitLab identity does not have Developer-or-higher project access.",
       );
     }
-    const branch = await this.requestJson<GitLabBranch>(
+    const branch = await this.requestJson(
       `/projects/${project.id}/repository/branches/${encodeURIComponent(mergeRequest.source_branch)}`,
+      branchSchema,
     );
     if (branch.can_push !== true) {
       throw new Error(
@@ -422,27 +362,32 @@ export class GitLabReviewsClient {
   async postMergeRequestNote(project: string | number, iid: number, body: string): Promise<void> {
     await this.requestJson(
       `/projects/${encodeURIComponent(String(project))}/merge_requests/${iid}/notes`,
+      null,
       { method: "POST", body: JSON.stringify({ body }) },
     );
   }
 
   /** Normalize pipelines, required jobs, and external commit statuses for one MR head. */
   async getCiSnapshot(projectPath: string, headSha: string): Promise<GitLabCiSnapshot> {
-    const project = await this.requestJson<GitLabProject>(
+    const project = await this.requestJson(
       `/projects/${encodeURIComponent(projectPath)}`,
+      projectAccessSchema,
     );
-    const pipelines = await this.getAllPages<GitLabPipeline>(
+    const pipelines = await this.getAllPages(
+      pipelineSchema,
       `/projects/${project.id}/pipelines?sha=${encodeURIComponent(headSha)}`,
     );
-    const jobs: GitLabJob[] = [];
+    const jobs: z.infer<typeof jobSchema>[] = [];
     for (const pipeline of pipelines) {
       jobs.push(
-        ...(await this.getAllPages<GitLabJob>(
+        ...(await this.getAllPages(
+          jobSchema,
           `/projects/${project.id}/pipelines/${pipeline.id}/jobs?include_retried=false`,
         )),
       );
     }
-    const statuses = await this.getAllPages<GitLabCommitStatus>(
+    const statuses = await this.getAllPages(
+      commitStatusSchema,
       `/projects/${project.id}/repository/commits/${encodeURIComponent(headSha)}/statuses?all=true`,
     );
 
@@ -508,8 +453,9 @@ export class GitLabReviewsClient {
   /** Fetch raw traces for required failed jobs. Missing traces are ignored, not treated as green. */
   async getJobTraces(projectPath: string, jobIds: number[]): Promise<string | null> {
     if (jobIds.length === 0) return null;
-    const project = await this.requestJson<GitLabProject>(
+    const project = await this.requestJson(
       `/projects/${encodeURIComponent(projectPath)}`,
+      projectAccessSchema,
     );
     const chunks: string[] = [];
     for (const jobId of jobIds.slice(0, 5)) {
@@ -528,8 +474,9 @@ export class GitLabReviewsClient {
   /** Effective project membership for an actor; missing/inaccessible means unknown. */
   async getMemberAccessLevel(project: string | number, userId: number): Promise<number | null> {
     try {
-      const member = await this.requestJson<{ access_level: number }>(
+      const member = await this.requestJson(
         `/projects/${encodeURIComponent(String(project))}/members/all/${userId}`,
+        memberSchema,
       );
       return member.access_level;
     } catch {
@@ -547,8 +494,9 @@ export class GitLabReviewsClient {
     userId: number,
   ): Promise<number | null> {
     try {
-      const member = await this.requestJson<{ access_level: number }>(
+      const member = await this.requestJson(
         `/projects/${encodeURIComponent(String(project))}/members/all/${userId}`,
+        memberSchema,
       );
       return member.access_level;
     } catch (error) {
@@ -561,8 +509,9 @@ export class GitLabReviewsClient {
 
   /** Abort if the MR branch advanced while the agent was working. */
   async assertHeadSha(projectId: number, iid: number, expectedSha: string): Promise<void> {
-    const current = await this.requestJson<GitLabMergeRequest>(
+    const current = await this.requestJson(
       `/projects/${projectId}/merge_requests/${iid}`,
+      mergeRequestSchema,
     );
     if (current.sha !== expectedSha) {
       throw new Error(
@@ -584,6 +533,7 @@ export class GitLabReviewsClient {
       try {
         await this.requestJson(
           `/projects/${projectId}/merge_requests/${iid}/discussions/${encodeURIComponent(discussionId)}/notes`,
+          null,
           { method: "POST", body: JSON.stringify({ body }) },
         );
         replied++;
@@ -628,13 +578,13 @@ export class GitLabReviewsClient {
     return "unknown";
   }
 
-  private async getAllPages<T>(path: string): Promise<T[]> {
+  private async getAllPages<T>(element: z.ZodType<T>, path: string): Promise<T[]> {
     const items: T[] = [];
     let page = 1;
     for (let pagesRead = 0; pagesRead < 100; pagesRead++) {
       const separator = path.includes("?") ? "&" : "?";
       const response = await this.request(`${path}${separator}per_page=100&page=${page}`);
-      items.push(...((await response.json()) as T[]));
+      items.push(...bodyParser(listOf(element), path)(await response.json()));
       const next = response.headers.get("x-next-page");
       if (!next) break;
       const parsed = Number.parseInt(next, 10);
@@ -644,9 +594,17 @@ export class GitLabReviewsClient {
     return items;
   }
 
-  private async requestJson<T = unknown>(path: string, init: RequestInit = {}): Promise<T> {
+  /** `schema` parses the response body; `null` for calls that do not read it. */
+  private requestJson<T>(path: string, schema: z.ZodType<T>, init?: RequestInit): Promise<T>;
+  private requestJson(path: string, schema: null, init?: RequestInit): Promise<void>;
+  private async requestJson<T>(
+    path: string,
+    schema: z.ZodType<T> | null,
+    init: RequestInit = {},
+  ): Promise<T | void> {
     const response = await this.request(path, init);
-    return (await response.json()) as T;
+    const parse: BodyParser<T | void> = schema ? bodyParser(schema, path) : ignoreBody;
+    return parse(await response.json());
   }
 
   private async request(path: string, init: RequestInit = {}): Promise<Response> {
@@ -668,10 +626,8 @@ export class GitLabReviewsClient {
     if (!response.ok) {
       let detail = `${response.status} ${response.statusText}`.trim();
       try {
-        const body = (await response.json()) as { message?: unknown; error?: unknown };
-        const value = body.message ?? body.error;
-        if (typeof value === "string") detail = value;
-        else if (value && typeof value === "object") detail = JSON.stringify(value);
+        const body: unknown = await response.json();
+        detail = errorDetailOf(body) ?? detail;
       } catch {
         // Preserve the status fallback for non-JSON errors.
       }
