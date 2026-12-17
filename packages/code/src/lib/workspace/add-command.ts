@@ -49,7 +49,12 @@ import {
   workspaceEnvPath,
   workspaceStateDir,
 } from "./paths";
-import { loadAddWorkspace, recordTaskOutput, resolveAddTarget } from "./add-target";
+import {
+  loadAddWorkspace,
+  recordTaskOutput,
+  resolveAddTarget,
+  applyResumeThreadOptOut,
+} from "./add-target";
 import type { AddTarget } from "./add-target";
 import { parseWorkerAddArgs, workerAddUsage } from "./add-args";
 import {
@@ -91,6 +96,13 @@ export interface WorkerAddOptions {
    * tool; validate with `parseAgentEdit`). Not a CLI flag.
    */
   agent?: AgentSelection;
+  /**
+   * Explicit delegating thread id (the MCP `delegate_task` `thread_id`); wins
+   * over `T3CODE_THREAD_ID` in the environment. Not a CLI flag.
+   */
+  threadId?: string;
+  /** `false` opts out of reporting (MCP `notify_thread: false`). Not a CLI flag. */
+  notifyThread?: boolean;
 }
 
 function displayPath(path: string): string {
@@ -182,6 +194,10 @@ export async function runWorkerAdd(
       readStdin: options.readStdin ?? readStdin,
       env: options.env ?? process.env,
       ...(options.agent ? { agent: options.agent } : {}),
+      threadId: options.threadId,
+      notifyThread: options.notifyThread,
+      noNotifyThread: add.noNotifyThread,
+      warn: status,
     });
     if (!resolved.ok) return fail(resolved.failure);
     target = resolved.value;
@@ -221,6 +237,7 @@ export async function runWorkerAdd(
       dependencyModeDefault: config.defaults.dependencyMode,
       dependenciesUnsupported: injectedDependenciesUnsupported(config),
       mergeUnobservable: mergeUnobservableRepos(config),
+      noNotifyThread: add.noNotifyThread,
       ...(options.actor ? { actor: options.actor } : {}),
     };
     if (add.resume) {
@@ -296,6 +313,8 @@ interface TaskContext {
   dependencyModeDefault?: DependencyMode;
   /** Audit actor recorded on a new task. */
   actor?: string;
+  /** `--no-notify-thread` on a resume clears the row's captured thread. */
+  noNotifyThread?: boolean;
   /** Set in automations-only mode: dependencies are rejected with this reason. */
   dependenciesUnsupported?: string;
   /** Repos whose PR merges cannot be observed; a cross-repo dependency on one is rejected. */
@@ -329,6 +348,7 @@ async function enqueueNewTask(
       ...(target.lineage.parentRunId !== undefined
         ? { parentRunId: target.lineage.parentRunId }
         : {}),
+      ...(target.threadTarget ? { threadTarget: target.threadTarget } : {}),
       after: add.after,
       agent: target.agent,
       dependencyMode: resolveDependencyMode({
@@ -636,6 +656,7 @@ async function resumeTask(
       subject: { taskKey },
     });
   }
+  applyResumeThreadOptOut(store, taskKey, ctx.noNotifyThread);
   const pause = readHarnessPause(ctx.selectedDir);
   if (!ctx.json) {
     ctx.status(`♻️  Re-queued ${revived.taskKey} (task #${revived.id}, repo "${revived.repo}").`);

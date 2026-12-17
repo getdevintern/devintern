@@ -33,6 +33,7 @@ import { isAutomationsOnly } from "./worker-mode";
 import { INJECTED_CREATED_AT_ENV, PICKUP_RUN_ID_ENV } from "../state/session-pickup";
 import { actionedSourceKey } from "../task/actioned-state";
 import { reportingHeldDeferral } from "../task/agent-session-report";
+import { stripTaskThreadEnv } from "../notifications/task-thread-target";
 import { WORKER_REPORTS_DEFERRAL_ENV } from "../state/agent-sessions";
 import { QUEUE_CLAIM_ENV } from "./queue-failure-reason";
 import { workspaceDbPath } from "./paths";
@@ -622,6 +623,8 @@ function buildTaskChildEnv(
     // recovery looks runs up by.
     delete env[AUTOMATION_ID_ENV];
   }
+  // Task children never inherit a delegating T3 Code thread from the worker.
+  stripTaskThreadEnv(env);
   return {
     ...env,
     [WORKER_REPORTS_DEFERRAL_ENV]: "1",

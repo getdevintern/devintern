@@ -30,7 +30,7 @@ import { initInjectedTaskSchema } from "./injected-tasks-schema";
 import { clearAdHocUsageLimitWait } from "./usage-limit-waits";
 import { injectedAttachmentsDir } from "./injected-task-files";
 import { InjectedTaskControls } from "./injected-task-controls";
-import { parseDependsOn, rowToInjectedTask } from "./injected-task-row";
+import { parseDependsOn, rowToInjectedTask, threadTargetColumnValues } from "./injected-task-row";
 import type {
   InjectedCancelActor,
   InjectedDependencyState,
@@ -42,6 +42,7 @@ import { configureSqliteConnection } from "./sqlite";
 import { completeSettledPlans } from "./plans";
 import { recordPlanTaskEvent } from "./plan-task-events";
 import { notifyDelegatedTaskAdded } from "../notifications/run-rules";
+import type { TaskThreadTarget } from "../notifications/task-thread-target";
 import type { RunRecord } from "./run-recorder";
 import type { AgentSelection } from "../agent/selection";
 import type {
@@ -140,6 +141,8 @@ export interface EnqueueInjectedTaskInput {
   parentRunId?: number;
   /** Validated harness/model/effort for this task's runs. */
   agent?: AgentSelection;
+  /** Host thread to report the settled result back to (T3 Code). */
+  threadTarget?: TaskThreadTarget;
 }
 
 export interface EnqueueInjectedTaskResult {
@@ -216,6 +219,7 @@ export class InjectedTaskStore {
    */
   enqueue(input: EnqueueInjectedTaskInput): EnqueueInjectedTaskResult {
     const db = this.ensureDb();
+    const threadColumns = threadTargetColumnValues(input.threadTarget);
     if (input.idempotencyKey) {
       const existing = this.findActiveByIdempotencyKey(input.idempotencyKey);
       if (existing) {
@@ -237,8 +241,9 @@ export class InjectedTaskStore {
         `INSERT INTO injected_tasks
            (task_key, repo, team, title, body, task_file, idempotency_key, actor, status, created_at,
             depends_on, dependency_mode, dependency_state, dependency_reason, parent_run_id,
-            agent_harness, agent_model, agent_effort)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            agent_harness, agent_model, agent_effort,
+            thread_host, thread_id, thread_cli_path, thread_home)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       ).run(
         input.taskKey,
         input.repo,
@@ -257,6 +262,7 @@ export class InjectedTaskStore {
         input.agent?.harness ?? null,
         input.agent?.model ?? null,
         input.agent?.effort ?? null,
+        ...threadColumns,
       );
     } catch (error) {
       // A concurrent caller claimed the same idempotency key between the read
@@ -597,6 +603,10 @@ export class InjectedTaskStore {
          RETURNING *`,
       )
       .get(options.notBefore ?? null, taskKey) as InjectedTaskRow | null;
+    if (row) {
+      // A resumed settlement is a new delivery; drop the prior result report.
+      this.ensureDb().run("DELETE FROM injected_task_thread_reports WHERE task_id = ?", [row.id]);
+    }
     return row ? rowToInjectedTask(row) : null;
   }
 
@@ -685,6 +695,16 @@ export class InjectedTaskStore {
       stackedOnTaskKey,
       id,
     ]);
+  }
+
+  /** Forget the delegating thread (a resume with `--no-notify-thread`). */
+  clearThreadTarget(taskKey: string): void {
+    this.ensureDb().run(
+      `UPDATE injected_tasks
+       SET thread_host = NULL, thread_id = NULL, thread_cli_path = NULL, thread_home = NULL
+       WHERE task_key = ?`,
+      [taskKey],
+    );
   }
 
   /**

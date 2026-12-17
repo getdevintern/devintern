@@ -89,6 +89,9 @@ const DELEGATE_DESCRIPTION = [
   "Success means queued, not implemented: follow up with",
   "wait_for_tasks or get_task. When this is refused because direct delegation is off, use",
   "propose_task.",
+  "When T3CODE_THREAD_ID is set in your shell (you are inside a T3 Code thread), pass",
+  "thread_id with that value so the worker reports the settled result back to this thread;",
+  "pass notify_thread: false to opt out of reporting.",
 ].join(" ");
 
 const WAIT_DESCRIPTION = [
@@ -201,6 +204,24 @@ function registerDelegateTask(server: McpServer, ctx: McpContext): void {
         harness: z.string().optional().describe("Pin the run to this agent harness"),
         model: z.string().optional().describe("Pin the run to this model"),
         effort: z.string().optional().describe("Reasoning effort: low, medium, or high"),
+        thread_id: z
+          .string()
+          .optional()
+          .describe(
+            "T3 Code thread that delegated this task; pass T3CODE_THREAD_ID when it is set " +
+              "in your shell. Wins over T3CODE_THREAD_ID.",
+          ),
+        notify_thread: z
+          .boolean()
+          .optional()
+          .describe(
+            "Set false to skip reporting the settled result back to the T3 Code thread " +
+              "(same as `worker add --no-notify-thread`).",
+          ),
+        no_notify_thread: z
+          .boolean()
+          .optional()
+          .describe("True opts out of reporting the result to the T3 Code thread."),
       },
       outputSchema: withToolError(
         z.looseObject({
@@ -224,7 +245,16 @@ function registerDelegateTask(server: McpServer, ctx: McpContext): void {
         openWorldHint: false,
       },
     },
-    async ({ body, harness, model, effort, ...input }) => {
+    async ({
+      body,
+      harness,
+      model,
+      effort,
+      thread_id,
+      notify_thread,
+      no_notify_thread,
+      ...input
+    }) => {
       const refusal = directDelegationRefusal(ctx.workspaceDir);
       if (refusal) return codedError(ctx, refusal.code, refusal.message);
       const selection = agentSelection({ harness, model, effort });
@@ -233,12 +263,15 @@ function registerDelegateTask(server: McpServer, ctx: McpContext): void {
       const { runWorkerAdd } = await import("../workspace/add-command");
       const stdout: string[] = [];
       const stderr: string[] = [];
+      const notifyThread = notify_thread === false || no_notify_thread === true ? false : undefined;
       const code = await runWorkerAdd(workerAddArgs(ctx.workspaceDir, input), {
         readStdin: () => body,
         log: (message) => stdout.push(message),
         error: (message) => stderr.push(message),
         env: ctx.env ?? process.env,
         ...(selection.agent ? { agent: selection.agent } : {}),
+        threadId: thread_id,
+        notifyThread,
       });
       if (code !== 0) {
         const message = stderr.join("\n").trim() || `devintern worker add exited ${code}`;
