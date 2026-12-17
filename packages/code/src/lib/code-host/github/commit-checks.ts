@@ -80,11 +80,11 @@ const ROLLUP_QUERY = `query($owner: String!, $repo: String!, $sha: GitObjectID!)
 
 /**
  * The GraphQL envelope. `errors` elements stay `unknown`, so a malformed entry
- * still counts as a refusal.
+ * still counts as a refusal; a non-array `errors` fails the parse.
  */
 const rollupResponseSchema = z.object({
   data: z.unknown().optional(),
-  errors: z.array(z.unknown()).nullish().catch(undefined),
+  errors: z.array(z.unknown()).nullish(),
 });
 
 /** A commit that resolved; `statusCheckRollup` is null when it has no checks. */
@@ -124,16 +124,19 @@ export async function checkRollupForRef(
     body: JSON.stringify({ query: ROLLUP_QUERY, variables: { owner, repo, sha } }),
   });
   if (!http.ok) throw new Error(apiErrorMessage(http.status, http.statusText));
-  const response = rollupResponseSchema.safeParse(await http.json()).data;
+  const parsed = rollupResponseSchema.safeParse(await http.json());
+  if (!parsed.success)
+    throw new Error(`GitHub returned an unreadable CI state response for ${sha}`);
+  const response = parsed.data;
   // A refused field comes back as null next to an error; never read that as "no checks".
-  if (response?.errors?.length) {
+  if (response.errors?.length) {
     const detail = response.errors
       .map((error) => graphQLErrorSchema.safeParse(error).data?.message ?? "")
       .join("; ");
     throw new Error(`GitHub refused the CI state for ${sha}: ${detail}`);
   }
   // A missing commit and an unreadable rollup both throw: neither means "no checks".
-  const data = rollupDataSchema.safeParse(response?.data);
+  const data = rollupDataSchema.safeParse(response.data);
   if (!data.success) throw new Error(`GitHub returned no CI state for ${sha}`);
   const rollup = data.data.repository.object.statusCheckRollup;
   return rollup

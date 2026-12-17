@@ -438,6 +438,18 @@ describe("GitHub commit checks and review decision", () => {
       "partial",
     ],
     [{}, "no CI state"],
+    [null, "unreadable CI state"],
+    [
+      { data: { repository: { object: { statusCheckRollup: null } } }, errors: "denied" },
+      "unreadable",
+    ],
+    [
+      {
+        data: { repository: { object: { statusCheckRollup: null } } },
+        errors: { message: "denied" },
+      },
+      "unreadable",
+    ],
     [{ data: { repository: { object: { statusCheckRollup: { state: "SUCCESS" } } } } }, "no CI"],
   ])("rollup response %p throws", async (body, message) => {
     respond(() => json(body));
@@ -459,6 +471,15 @@ describe("GitHub commit checks and review decision", () => {
     ],
     [{ data: { repository: { pullRequest: {} } } }, "no review decision"],
     [{ data: { repository: { pullRequest: null } } }, "no review decision"],
+    [null, "unreadable review decision"],
+    [
+      { data: { repository: { pullRequest: { reviewDecision: "APPROVED" } } }, errors: "denied" },
+      "unreadable",
+    ],
+    [
+      { data: { repository: { pullRequest: { reviewDecision: null } } }, errors: { message: "x" } },
+      "unreadable",
+    ],
   ])("review decision response %p throws", async (body, message) => {
     respond(() => json(body));
     await expect(pullRequestReviewDecision(tokens, "o", "r", 1)).rejects.toThrow(message);

@@ -13,11 +13,11 @@ const REVIEW_DECISION_QUERY = `query($owner: String!, $repo: String!, $number: I
 
 /**
  * The GraphQL envelope. `errors` elements stay `unknown`, so a malformed entry
- * still counts as a refusal.
+ * still counts as a refusal; a non-array `errors` fails the parse.
  */
 const reviewDecisionResponseSchema = z.object({
   data: z.unknown().optional(),
-  errors: z.array(z.unknown()).nullish().catch(undefined),
+  errors: z.array(z.unknown()).nullish(),
 });
 
 /** The field must be present: an omitted `reviewDecision` is not the same as `null`. */
@@ -58,14 +58,18 @@ export async function pullRequestReviewDecision(
     }),
   });
   if (!http.ok) throw new Error(apiErrorMessage(http.status, http.statusText));
-  const response = reviewDecisionResponseSchema.safeParse(await http.json()).data;
-  if (response?.errors?.length) {
+  const parsed = reviewDecisionResponseSchema.safeParse(await http.json());
+  if (!parsed.success) {
+    throw new Error(`GitHub returned an unreadable review decision response for #${prNumber}`);
+  }
+  const response = parsed.data;
+  if (response.errors?.length) {
     const detail = response.errors
       .map((error) => graphQLErrorSchema.safeParse(error).data?.message ?? "")
       .join("; ");
     throw new Error(`GitHub refused the review decision for #${prNumber}: ${detail}`);
   }
-  const data = reviewDecisionDataSchema.safeParse(response?.data);
+  const data = reviewDecisionDataSchema.safeParse(response.data);
   if (!data.success) throw new Error(`GitHub returned no review decision for #${prNumber}`);
   return data.data.repository.pullRequest.reviewDecision ?? null;
 }
