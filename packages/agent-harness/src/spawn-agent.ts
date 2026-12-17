@@ -357,6 +357,7 @@ export async function spawnAgent(options: SpawnAgentOptions): Promise<SpawnedAge
   /** Spawn, decode event output when requested, then attach the sink to the result. */
   const start = (path: string, argv: readonly string[], opts: SpawnOptions) => {
     const child = spawnReapable(path, argv, opts);
+    const releaseOutput = events || sink ? holdOutput(child) : undefined;
     const run =
       events &&
       followTaskEvents(child, events.support, {
@@ -366,6 +367,7 @@ export async function spawnAgent(options: SpawnAgentOptions): Promise<SpawnedAge
         now: Date.now,
       });
     attachOutputSink(child, sink, run);
+    releaseOutput?.();
     return { child, ...(run ? { run } : {}) };
   };
 
@@ -427,6 +429,37 @@ export async function spawnAgent(options: SpawnAgentOptions): Promise<SpawnedAge
     });
     throw error;
   }
+}
+
+/**
+ * Keep a child's output from flowing until the caller of {@link spawnAgent} has
+ * had the chance to listen. A `data` listener starts its stream on the next
+ * tick, and that tick can run before the caller's `await spawnAgent(...)`
+ * continues, so output would reach only the listeners attached here.
+ *
+ * Call before attaching any listener to the child's streams.
+ *
+ * @param child - The freshly spawned child; only its output streams are used.
+ * @returns Call once the listeners are attached; streams that got one resume
+ *   after the current microtasks and ticks.
+ */
+export function holdOutput(child: Pick<ChildProcess, "stdout" | "stderr">): () => void {
+  // Captured now: event decoding replaces the child's stream properties.
+  const streams = [child.stdout, child.stderr].filter((stream) => stream !== null);
+  for (const stream of streams) stream.pause();
+  return () => {
+    const listened = streams.filter((stream) => stream.listenerCount("data") > 0);
+    for (const stream of streams) {
+      // Untouched streams go back to starting when their first listener arrives.
+      if (!listened.includes(stream))
+        stream.once("newListener", (event) => {
+          if (event === "data") setImmediate(() => stream.resume());
+        });
+    }
+    setImmediate(() => {
+      for (const stream of listened) stream.resume();
+    });
+  };
 }
 
 /** Event support and argv for this spawn, when it runs with typed event output. */
