@@ -9,7 +9,13 @@ import { repoAutoMergeReview } from "./config-auto-merge";
 import { readPrBodySettings } from "./config-pr";
 import type { PrBodySettings } from "./config-pr";
 import { readGitAuthor } from "./config-workspace-settings";
-import type { GitAuthorSetting, RepoConfig, TeamConfig, WorkspaceDefaults } from "./config-types";
+import type {
+  GitAuthorSetting,
+  RepoConfig,
+  TeamConfig,
+  UsageLimitResume,
+  WorkspaceDefaults,
+} from "./config-types";
 import {
   asTableArray,
   readEnvTable,
@@ -70,6 +76,7 @@ export function parseTeamsSection(
       envFile: readString(table, "env_file", label, errors),
       env: readEnvTable(table, label, errors),
       ...optionalDependencyMode(table, label, errors),
+      ...optionalUsageLimitResume(table, label, errors),
     });
   }
   return { teams, teamNames };
@@ -92,7 +99,21 @@ export function parseDefaultsSection(
         message: "[defaults].poll_interval must be a positive integer (seconds).",
       }) ?? DEFAULT_POLL_INTERVAL_SECONDS,
     dependencyMode: readDependencyMode(defaultsTable, errors),
+    ...optionalUsageLimitResume(defaultsTable, "[defaults]", errors),
   };
+}
+
+/** An optional `usage_limit_resume` key (`[defaults]`, `[[repos]]` or `[[teams]]`). */
+function optionalUsageLimitResume(
+  table: Record<string, unknown>,
+  label: string,
+  errors: string[],
+): { usageLimitResume?: UsageLimitResume } {
+  const raw = readString(table, "usage_limit_resume", label, errors);
+  if (raw === undefined) return {};
+  if (raw === "failover" || raw === "wait") return { usageLimitResume: raw };
+  errors.push(`${label}.usage_limit_resume must be one of: failover, wait.`);
+  return {};
 }
 
 /**
@@ -193,6 +214,7 @@ export function parseReposSection(
       ...readPrBodySettings(table, label, inherited, errors),
       ...(gitAuthor ? { gitAuthor } : {}),
       pipelineFile: readString(table, "pipeline_file", label, errors),
+      ...optionalUsageLimitResume(table, label, errors),
       ...(table.auto_merge_safe_paths === undefined
         ? {}
         : { autoMergeSafePaths: readGlobList(table, "auto_merge_safe_paths", label, errors) }),

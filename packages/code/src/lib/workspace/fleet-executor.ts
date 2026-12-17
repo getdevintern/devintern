@@ -15,6 +15,9 @@ import type { WorkerState } from "../state/worker-state";
 import type { RunOutcomeHint } from "../worker/run-outcome-protocol";
 import type { RoutingSkipStore } from "./state";
 import { getWorkerFailover, runHarnessForRecording } from "../worker/failover";
+import type { UsageLimitWaitOptions } from "../worker/harness-route";
+import { clearUsageLimitWait, pruneUnpolledUsageLimitWaits } from "../state/usage-limit-waits";
+import { usageLimitWaitFor, waitingHarnessFor } from "./usage-limit-resume";
 import { createTaskSupervisor, JobNotStartedError } from "../worker/supervisor";
 import { hostMemorySupervisorOptions } from "../worker/host-memory";
 import type { TaskSupervisor } from "../worker/supervisor";
@@ -43,7 +46,7 @@ import { deferredSessionDirectory } from "../state/agent-session-record";
 import { failureFromError } from "../state/run-outcome";
 import type { TrackerDependencyGate } from "./tracker-dependency-gate";
 import type { AgentSelection } from "../agent/selection";
-import { claimTask, tasksClaimedElsewhere } from "./task-claims";
+import { claimTask, findTaskClaim, tasksClaimedElsewhere } from "./task-claims";
 import type { TaskClaim } from "./task-claims";
 
 /** Cap the description snapshot read from an ad-hoc task file. */
@@ -116,6 +119,29 @@ function abandonStoppedRun(dbPath: string, taskKey: string, notBefore: number): 
     console.warn(`⚠️  could not record the stop of ${taskKey}: ${(error as Error).message}`);
   } finally {
     runs?.close();
+  }
+}
+
+/**
+ * Bookkeeping once a task's process is gone: a task stopped from Linear has its
+ * run abandoned, and a settled or withdrawn task stops waiting for a usage
+ * limit (a shutdown drain keeps the wait).
+ */
+function settleStoppedOrWaiting(
+  deps: { workspaceDir: string; team?: TeamConfig },
+  options: { signal?: AbortSignal },
+  run: {
+    taskKey: string;
+    startedAt: number;
+    stopper: AbortController;
+    result: TaskExecutionResult;
+  },
+): void {
+  const dbPath = workspaceDbPath(deps.workspaceDir);
+  if (run.stopper.signal.aborted) abandonStoppedRun(dbPath, run.taskKey, run.startedAt);
+  const withdrawn = run.stopper.signal.aborted || options.signal?.aborted;
+  if (withdrawn || (run.result !== "deferred" && run.result !== "interrupted")) {
+    clearUsageLimitWait(dbPath, run.taskKey, deps.team?.name);
   }
 }
 
@@ -208,6 +234,7 @@ export interface WorkspaceTaskAcquirerDeps {
       isDraining?: () => boolean;
       onChildSpawn?: (pid: number) => void;
       harnessPin?: string;
+      usageLimitWait?: UsageLimitWaitOptions;
     },
   ) => Promise<TaskExecutionResult>;
   /** Shared admission supervisor. A local instance is created only for focused tests. */
@@ -365,11 +392,19 @@ export function createWorkspaceTaskAcquirer(deps: WorkspaceTaskAcquirerDeps): Ta
     queue,
     gate: deps.gate,
     searchTasks: async (q) => {
+      const startedAt = Date.now();
       const { tasks } = await searchTasks(q);
+      const keys = new Set(tasks.map((task) => task.key));
       try {
-        deps.onPolledTasks?.(new Set(tasks.map((task) => task.key)));
+        deps.onPolledTasks?.(keys);
+        pruneUnpolledUsageLimitWaits(workspaceDbPath(deps.workspaceDir), {
+          team: team?.name,
+          keys,
+          startedAt,
+          isActive: (key) => findTaskClaim(deps.workspaceDir, team?.name, key) !== undefined,
+        });
       } catch (error) {
-        console.warn(`⚠️  could not refresh dependency waits: ${(error as Error).message}`);
+        console.warn(`⚠️  could not refresh task waits: ${(error as Error).message}`);
       }
       routables.clear();
       for (const task of tasks) {
@@ -617,7 +652,15 @@ export function isRoutedAgentBlocked(
   const team = currentTeam(deps.config, deps.team);
   const decision = routable ? routeFleetTask(deps.config, routable, team) : undefined;
   const repo = decision?.kind === "routed" ? findRepo(deps.config, decision.repo) : undefined;
-  return isAgentBlocked(deps, pinnedHarness, repo ? { repo, team } : undefined);
+  const pin =
+    pinnedHarness ??
+    (routable
+      ? waitingHarnessFor(deps.config, deps.workspaceDir, {
+          taskKey: routable.key,
+          team: deps.team?.name,
+        })
+      : undefined);
+  return isAgentBlocked(deps, pin, repo ? { repo, team } : undefined);
 }
 
 /** Environment of a routed run's task subprocess. */
@@ -791,8 +834,11 @@ export function createGatedFleetTaskExecutor(
     // worktree created for it is kept "for debugging". Poll retries would then
     // leak one disposable worktree per tick until the limit window ends.
     // A repo or team with its own harness chain is judged by that chain.
-    const pinnedHarness = options.agentSelection?.harness;
-    if (isAgentBlocked(deps, pinnedHarness, { repo, team: team ?? options.credentialTeam })) {
+    // A task waiting for the harness a usage limit interrupted is gated like a pin.
+    const settingTeam = team ?? options.credentialTeam;
+    const harness = usageLimitWaitFor(deps, options, { taskKey, repo, team: settingTeam });
+    const { pinnedHarness } = harness;
+    if (isAgentBlocked(deps, pinnedHarness, { repo, team: settingTeam })) {
       options.onDeferred?.("no_agent");
       return "deferred";
     }
@@ -873,18 +919,14 @@ export function createGatedFleetTaskExecutor(
                 isDraining: () => supervisor.isDraining(),
                 ...(options.onChildSpawn ? { onChildSpawn: options.onChildSpawn } : {}),
                 ...(onOutcome ? { onOutcome } : {}),
-                ...(options.agentSelection?.harness
-                  ? { harnessPin: options.agentSelection.harness }
-                  : {}),
+                ...harness.runOptions,
               }),
             );
           } finally {
             activeTaskWorktrees.delete(worktree);
           }
 
-          if (stopper.signal.aborted) {
-            abandonStoppedRun(workspaceDbPath(workspaceDir), taskKey, startedAt);
-          }
+          settleStoppedOrWaiting(deps, options, { taskKey, startedAt, stopper, result: ok });
           const finished = { repo: repo.name, path: worktree, taskKey };
           await settleTaskWorktree(repoManager, finished, scope, ok);
           return ok;
