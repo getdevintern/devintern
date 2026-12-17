@@ -45,6 +45,7 @@ import {
   resetGitHubOAuthAvailability,
 } from "../src/lib/relay/github-oauth";
 import { DEFAULT_RELAY_URL, saveRelayState } from "../src/lib/relay/state";
+import { renderNonInteractiveReport } from "../src/lib/init/worker-init-noninteractive-text";
 import { loadWorkspaceConfig } from "../src/lib/workspace/config";
 
 const RELAY_URL = "https://relay.test";
@@ -109,6 +110,7 @@ beforeEach(() => {
     join(workspaceDir, "workspace.toml"),
     `[defaults]
 tracker = "linear"
+worker_task_args = "--auto-commit"
 
 [[repos]]
 name = "api"
@@ -811,6 +813,8 @@ describe("worker init --non-interactive with a non-GitHub tracker and --create-p
       relay?: "yes" | "no";
       noRelay?: boolean;
       signedIn?: boolean;
+      /** Save a paired relay state for the init workspace. */
+      paired?: boolean;
       /** Makes the tracker query check fail, so the run restores what it wrote. */
       queryError?: string;
     } = {},
@@ -822,6 +826,18 @@ describe("worker init --non-interactive with a non-GitHub tracker and --create-p
     const origin = options.origin ?? "git@github.com:acme/api.git";
     execSync(`git init -q -b main && git remote add origin ${origin}`, { cwd: repoDir });
     process.env.DEVINTERN_WORKSPACE_DIR = home();
+    if (options.paired) {
+      saveRelayState(
+        {
+          relayUrl: "https://relay.test",
+          customerId: "customer-1",
+          connectedAt: new Date().toISOString(),
+          registrations: [],
+          relayToken: "drt_test",
+        },
+        home(),
+      );
+    }
     const ok = (id: string) => ({ id, label: id, status: "ok" as const });
     const { taskQuery, env } = trackers[tracker]();
     return runNonInteractiveWorkerInit(
@@ -891,6 +907,41 @@ describe("worker init --non-interactive with a non-GitHub tracker and --create-p
       expect(report.result).toBe("action_required");
       expect(savedEnv()).not.toContain("gho_fake");
       expect(report.nextSteps.map((step) => step.id)).toContain("github_authorize");
+    });
+
+    test(`${tracker}: sign-in available returns github_authorize without gh or --create-pr`, async () => {
+      mkdirSync(home(), { recursive: true });
+      writeFileSync(
+        join(home(), "workspace.toml"),
+        `[defaults]\ntracker = "${tracker}"\nworker_task_args = "--skip-clarity-check"\n`,
+      );
+
+      const report = await init(tracker, { githubCliToken: () => null });
+
+      expect(report.result).toBe("action_required");
+      expect(initExitCode(report.result)).toBe(2);
+      expect(report.persisted).toBe(true);
+      expect(report.nextSteps.map((step) => step.id)).toContain("github_authorize");
+    });
+
+    test(`${tracker}: paired workspace upgrades its GitHub warning to one authorize action`, async () => {
+      mkdirSync(home(), { recursive: true });
+      writeFileSync(
+        join(home(), "workspace.toml"),
+        `[defaults]\ntracker = "${tracker}"\nworker_task_args = "--skip-clarity-check"\n`,
+      );
+
+      const report = await init(tracker, { paired: true, githubCliToken: () => null });
+
+      expect(report.result).toBe("action_required");
+      expect(report.nextSteps.map((step) => step.id)).toContain("github_authorize");
+      const rows = report.checks.filter((check) => check.name === "github-credential");
+      expect(rows).toHaveLength(1);
+      expect(rows[0]?.status).toBe("action");
+      const text = renderNonInteractiveReport(report).join("\n");
+      expect(text).toContain("connect GitHub");
+      expect(text).toContain("devintern worker connect github");
+      expect(text).not.toContain("sign in to begin your 14-day free Worker Pilot");
     });
 
     for (const [why, options] of [
@@ -1120,7 +1171,11 @@ ${toml.extra ?? ""}
       rows.filter((row) => row.status === "action" || row.status === "fail");
 
     test("doctor stays ready against a relay that supports sign-in", async () => {
-      const rows = await doctor("git@github.com:acme/api.git");
+      const rows = await doctor(
+        "git@github.com:acme/api.git",
+        {},
+        { defaults: 'worker_task_args = "--auto-commit"' },
+      );
       expect(blockers(rows)).toEqual([]);
       expect(rows.find((row) => row.id === "github-credential")?.status).toBe("warn");
     });
@@ -1142,7 +1197,12 @@ ${toml.extra ?? ""}
               stderr: "",
             }),
           },
-          collectReadiness: () => doctor("git@github.com:acme/api.git"),
+          collectReadiness: () =>
+            doctor(
+              "git@github.com:acme/api.git",
+              {},
+              { defaults: 'worker_task_args = "--auto-commit"' },
+            ),
           execPath: "/usr/local/bin/devintern",
           runtimePath: "/usr/local/bin/bun",
           environmentPath: "/usr/bin",
@@ -1197,9 +1257,11 @@ open_pr = ${openPr}
       });
     }
 
-    test("polling only with the implicit task args stays ready", async () => {
+    test("polling only with the implicit default task args requires the sign-in", async () => {
       unpair();
-      expect(blockers(await doctor(ssh))).toEqual([]);
+      const rows = await doctor(ssh);
+      expect(credentialRow(rows)?.status).toBe("action");
+      expect(credentialRow(rows)?.nextStep?.id).toBe("github_authorize");
     });
 
     test("--create-pr=false does not require the sign-in", async () => {

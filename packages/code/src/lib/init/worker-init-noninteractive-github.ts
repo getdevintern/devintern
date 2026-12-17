@@ -25,7 +25,10 @@ export function missingGitHubCredentialCheck(
   rerun: string,
 ): ReadinessCheck | null {
   const asked = readiness.some(
-    (check) => check.status === "action" && check.nextStep?.id === "github_authorize",
+    (check) =>
+      check.status === "action" &&
+      check.nextStep?.id === "github_authorize" &&
+      (check.id === "github-credential" || check.id === "credentials"),
   );
   if (asked) return null;
   let config: WorkspaceConfig;

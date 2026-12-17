@@ -827,6 +827,21 @@ function keepCheckStep(run: FlagsRun, row: InitCheck, check: ReadinessCheck): vo
   (run.checkSteps ??= new Map()).set(row, check.nextStep);
 }
 
+/**
+ * Add setup's extra GitHub credential row, upgrading a same-named doctor row
+ * (for example the optional warning when the sign-in is now required) so the
+ * report never has two `github-credential` checks.
+ */
+function mergeGitHubCredentialCheck(
+  readiness: ReadinessCheck[],
+  check: ReadinessCheck | null,
+): void {
+  if (!check) return;
+  const existing = readiness.findIndex((row) => row.id === check.id);
+  if (existing >= 0) readiness[existing] = check;
+  else readiness.push(check);
+}
+
 /** Flags mode: credential probe plus every `worker doctor` check, as report rows. */
 async function runFlagsChecks(run: FlagsRun): Promise<InitCheck[]> {
   const { deps, workspaceDir } = run;
@@ -860,7 +875,7 @@ async function runFlagsChecks(run: FlagsRun): Promise<InitCheck[]> {
       envFile: plan.envFilePath ?? "<path>",
     }),
   );
-  if (githubCredential) readiness.push(githubCredential);
+  mergeGitHubCredentialCheck(readiness, githubCredential);
   run.outcome.queryMatches = queryMatchCount(readiness);
   const checks: InitCheck[] = [auth];
   const label = authFailed ? undefined : await labelCheck(run, timeoutMs);

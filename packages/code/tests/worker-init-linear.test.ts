@@ -590,8 +590,9 @@ describe("worker init --non-interactive with Linear and no API key", () => {
       const { row, report: doctor } = await doctorReport();
       expect(row).toMatchObject({ status: "ok", detail: "linear ([defaults]): API key" });
       expect(doctor.nextSteps.map((s) => s.id)).not.toContain("linear_authorize");
-      // Nothing asked the relay about OAuth.
-      expect(relay.requests).toEqual([]);
+      // Only the GitHub remote's sign-in capability probe reached the relay's
+      // /v1/capabilities; nothing asked it about Linear OAuth.
+      expect(relay.requests).toEqual(["/v1/capabilities"]);
     },
   );
 

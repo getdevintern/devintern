@@ -506,6 +506,10 @@ async function githubCliTokenForPlan(
   if (!needsGitHubToken(tracker, draft, credentialEnv) || credentialEnv.GITHUB_TOKEN) {
     return {};
   }
+  // `gh` is the last option: a saved GITHUB_TOKEN would override the sign-in.
+  // Prefer the sign-in even when `gh` has no token, so setup still asks for the
+  // GitHub connection instead of reporting success without one.
+  if (await deps.signInAvailable()) return { signInPreferred: true };
   let token: GitHubCliToken | null;
   try {
     token = (deps.githubCliToken ?? readGitHubCliToken)();
@@ -513,8 +517,6 @@ async function githubCliTokenForPlan(
     token = null;
   }
   if (!token) return {};
-  // `gh` is the last option: a saved GITHUB_TOKEN would override the sign-in.
-  if (await deps.signInAvailable()) return { signInPreferred: true };
 
   const slug = githubSlugForToken(draft, credentialEnv);
   const probeEnv: Record<string, string> = { GITHUB_TOKEN: token.token };

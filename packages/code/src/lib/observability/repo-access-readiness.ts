@@ -8,6 +8,7 @@ import { GITHUB_CREDENTIAL_TEAM_ENV, resolveGitHubAuth } from "@devintern/task-t
 import type { RepoConfig, WorkspaceConfig } from "../workspace/config";
 import { WORKSPACE_TEAM_ENV, buildRepoCredentialEnv, gitHubSlugFromRemote } from "../workspace/env";
 import { repoRunEnvs } from "../workspace/github-run-envs";
+import { gitCredentialSources } from "../utils/git-credentials";
 import { repoAccessAwaitingSignIn } from "./github-credential-check";
 import { repoFailureHint } from "./github-token-readiness";
 import { withTimeout } from "./polled-sources";
@@ -29,11 +30,31 @@ interface RepoProbe {
   teams: string[];
 }
 
+/** The credential selection that decides whether two run envs probe the same way. */
+function probeCredentialKey(env: Env, github: boolean): string {
+  if (github) {
+    const auth = resolveGitHubAuth(env);
+    return JSON.stringify([
+      env.GITHUB_TOKEN ?? "",
+      env.GITHUB_APP_ID ?? "",
+      auth?.kind === "oauth" ? (auth.scope.team ?? "") : null,
+    ]);
+  }
+  return JSON.stringify(
+    gitCredentialSources(env).map((source) => [
+      source.url,
+      source.username,
+      source.tokenVar,
+      env[source.tokenVar] ?? "",
+    ]),
+  );
+}
+
 /**
- * The environments a repository must be reachable with. A GitHub repository is
- * cloned and fetched with each run's own credentials (a token may exist only
- * in a routing team's `env_file`), so it is probed once per distinct
- * credential its runs use. Other remotes are probed with the repository env.
+ * The environments a repository must be reachable with. Its worker runs clone
+ * and fetch with each run's own credentials (a token may exist only in a
+ * routing team's `env_file`), so it is probed once per distinct credential its
+ * runs use, for GitHub and other code hosts alike.
  */
 function repoProbes(
   repo: RepoConfig,
@@ -41,28 +62,18 @@ function repoProbes(
   workspaceDir: string,
   processEnv: Env,
 ): RepoProbe[] {
-  if (!gitHubSlugFromRemote(repo.remote)) {
-    const env: Env = {
-      ...processEnv,
-      ...buildRepoCredentialEnv(repo, workspaceDir),
-      DEVINTERN_WORKSPACE_DIR: workspaceDir,
-      DEVINTERN_WORKSPACE_REPO: repo.name,
-    };
-    return [{ env, runs: [], teams: [] }];
-  }
-  const repoToken = { ...processEnv, ...buildRepoCredentialEnv(repo, workspaceDir) }.GITHUB_TOKEN;
+  const github = Boolean(gitHubSlugFromRemote(repo.remote));
+  const repoKey = probeCredentialKey(
+    { ...processEnv, ...buildRepoCredentialEnv(repo, workspaceDir) },
+    github,
+  );
   const probes = new Map<string, RepoProbe>();
   for (const env of repoRunEnvs(config, repo, workspaceDir, processEnv)) {
-    const auth = resolveGitHubAuth(env);
-    const key = JSON.stringify([
-      env.GITHUB_TOKEN ?? "",
-      env.GITHUB_APP_ID ?? "",
-      auth?.kind === "oauth" ? (auth.scope.team ?? "") : null,
-    ]);
+    const key = probeCredentialKey(env, github);
     const team = env[WORKSPACE_TEAM_ENV] || env[GITHUB_CREDENTIAL_TEAM_ENV];
     const probe = probes.get(key) ?? { env, runs: [], teams: [] };
     probe.runs.push(team ? `runs for team "${team}"` : "runs without a team");
-    if (team && env.GITHUB_TOKEN !== repoToken) probe.teams.push(team);
+    if (team && key !== repoKey) probe.teams.push(team);
     probes.set(key, probe);
   }
   return [...probes.values()];

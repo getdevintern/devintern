@@ -14,20 +14,12 @@ function isGitHubRepo(repo: RepoConfig): boolean {
   return Boolean(repo.env.GITHUB_REPO ?? gitHubSlugFromRemote(repo.remote));
 }
 
-/** Whether an automation opens pull requests in `repo` without a team's task env. */
-function hasPullRequestAutomation(config: WorkspaceConfig, repo: RepoConfig): boolean {
-  return config.automations.some(
-    (automation) =>
-      automation.enabled &&
-      automation.openPr &&
-      (automation.repo ? automation.repo === repo.name : config.repos.length === 1),
-  );
-}
-
 /**
  * One env per way the worker runs work in `repo`: the task env of every team
- * that can route to it, and the env without an acquiring team when no team
- * does or an automation opens pull requests there.
+ * that can route to it, and the repo run env of the runs without an acquiring
+ * team (ad-hoc tasks and scheduled automations, which borrow the repo's fixed
+ * team when it has exactly one). Both kinds of run can happen in any repo, so
+ * the repo run env is always included; callers dedupe credentials when needed.
  */
 export function repoRunEnvs(
   config: WorkspaceConfig,
@@ -39,22 +31,20 @@ export function repoRunEnvs(
   const envs: Env[] = teams.map((team) =>
     buildTeamTaskEnv(repo, team, workspaceDir, { processEnv }),
   );
-  if (envs.length === 0 || hasPullRequestAutomation(config, repo)) {
-    const credentials = resolveCredentialTeam(config, repo.name);
-    envs.push(
-      buildRepoRunEnv(repo, credentials.ok ? credentials.team : undefined, workspaceDir, {
-        processEnv,
-      }),
-    );
-  }
+  const credentials = resolveCredentialTeam(config, repo.name);
+  envs.push(
+    buildRepoRunEnv(repo, credentials.ok ? credentials.team : undefined, workspaceDir, {
+      processEnv,
+    }),
+  );
   return envs;
 }
 
 /**
  * One env per way the worker runs work in a GitHub repository: the task env of
- * every team that can route to it (`buildTeamTaskEnv`), and the env without an
- * acquiring team (`buildRepoRunEnv`) when no team routes to it or an
- * automation opens pull requests there.
+ * every team that can route to it (`buildTeamTaskEnv`), and the repo run env
+ * without an acquiring team (`buildRepoRunEnv`) for ad-hoc tasks and
+ * automations.
  *
  * @param team - Only the runs of this team
  * @param processEnv - The environment below the workspace layers

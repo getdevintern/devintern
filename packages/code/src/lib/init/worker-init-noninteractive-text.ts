@@ -71,6 +71,22 @@ function closingLine(report: NonInteractiveInitReport, failed: InitCheck[]): str
         "(see the next steps above), then `devintern worker doctor`."
       );
     }
+    if (actions.some((check) => check.name === "github-credential")) {
+      const authorize = report.nextSteps.find((step) => step.id === "github_authorize");
+      if (authorize) {
+        return (
+          `👉 Configuration saved. One step left: connect GitHub: run ` +
+          `\`${humanNextStep(authorize).command}\`, then \`devintern worker doctor\`.`
+        );
+      }
+      const fix = report.nextSteps.find((step) => step.id === "fix-credentials");
+      if (fix) {
+        return (
+          `👉 Configuration saved. One step left: set GITHUB_TOKEN for the worker's pull requests, ` +
+          `then \`devintern worker doctor\` (${humanNextStep(fix).command}).`
+        );
+      }
+    }
     const signIn = report.nextSteps.find((step) => step.id === "sign-in");
     const how = report.signIn
       ? `open the address above and sign in (if the page asks for a code, enter ${report.signIn.confirmationCode}), then run \`${report.signIn.complete}\` on this host`

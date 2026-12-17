@@ -196,16 +196,14 @@ async function oauthRow(
 
 /**
  * Whether the worker is configured to open pull requests in one of `repos`:
- * `--create-pr` in `[defaults].worker_task_args`, or an automation with
- * `open_pr`. The built-in default task args do not count: a workspace that
- * never asked for pull requests stays ready without a GitHub credential.
+ * `--create-pr` in the effective task args (`[defaults].worker_task_args`,
+ * defaulting to `--create-pr`), or an automation with `open_pr`.
  */
 function opensPullRequests(
   config: WorkspaceConfig,
   repos: ReadonlySet<string | undefined>,
 ): boolean {
   const createPr =
-    Boolean(config.defaults.workerTaskArgs?.trim()) &&
     fleetTaskArgs(config).some((arg) => CREATE_PR_PATTERN.test(arg)) &&
     config.repos.some((repo) => !repo.manualOnly && repos.has(repo.name));
   return (
