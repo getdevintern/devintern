@@ -112,8 +112,9 @@ A task run stopped by a usage limit is recorded as deferred, not failed. Its unc
 
 - If the limit hit during implementation, the agent continues from the work already on the branch.
 - If implementation had finished (the limit hit in verification, a verification fix, or auto-review), the retry goes straight back to that step. A task whose description changed, or that got a new comment, in the meantime is implemented again.
+- If the branch's pull request was merged or closed while the task waited, the retry starts on a new branch.
 
-If the work cannot be committed (a Git hook rejects it, there are conflicts or secret-looking files, or you use `--no-auto-commit`), it stays uncommitted and the worker keeps the worktree. This applies to tracker tickets, delegated tasks, and `devintern TASK-123` runs.
+If the work cannot be committed (a Git hook rejects it, there are conflicts or secret-looking files, or you use `--no-auto-commit`), it stays uncommitted and the worker keeps the worktree. When secret-looking files are left uncommitted, the branch is not resumed: the retry starts on a new branch, and you finish or discard the old work by hand. This applies to tracker tickets, delegated tasks, and `devintern TASK-123` runs.
 
 `AGENT_CLI_PATH` and `AGENT_MODEL` apply **only to the first entry**, because model IDs and paths are specific to each provider. Give each fallback its own `<HARNESS>_MODEL` and, if needed, `<HARNESS>_CLI_PATH`.
 

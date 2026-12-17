@@ -7,9 +7,12 @@
  * commit survives the removal or pruning of a disposable worktree. Work that
  * cannot be committed (a hook rejected it, conflicts, secret-looking files,
  * `--no-auto-commit`) stays uncommitted, and a worker's worktree is marked to
- * be kept.
+ * be kept. When that uncommitted work includes secret-looking files, the run
+ * is recorded as not resumable (session pickup), because the retry's delivery
+ * commit would otherwise include them.
  */
 
+import { WITHHELD_SECRETS_REASON_MARKER } from "../agent/implementation-outcome";
 import { isWorkerTaskProcess, runContext } from "../cli/context";
 import { isShuttingDown } from "../cli/shutdown-state";
 import type { Git } from "../dependencies/stack-git";
@@ -18,9 +21,9 @@ import type { RunWork } from "../state/run-outcome";
 import { currentRunBranch, getActiveRunContext } from "../state/run-recorder";
 import { finishTaskRun } from "../state/task-run";
 import { Utils } from "../utils";
-import { hasUncommittedWork } from "../utils/git-stage";
+import { hasUncommittedWork, uncommittedWorkPaths } from "../utils/git-stage";
 import { markWorktreeKept } from "../utils/worktree-keep";
-import { commitUnfinished, listPaths, tail } from "./preserve-work";
+import { commitUnfinished, isSecretLikePath, listPaths, tail } from "./preserve-work";
 
 /**
  * Marker reason prefix for work a deferred run could not commit. A retry that
@@ -90,6 +93,21 @@ export async function preserveDeferredWork(input: PreserveDeferredInput): Promis
   };
 }
 
+/**
+ * Outcome note for secret-looking files still uncommitted in the run's checkout, whatever
+ * kept them there. A checkout that cannot be inspected is treated as holding
+ * some.
+ */
+export function withheldSecretsNote(): string | undefined {
+  if (!currentRunBranch() || !runContext.options?.git) return undefined;
+  const cwd = process.cwd();
+  const work = uncommittedWorkPaths(cwd);
+  if (!work.success) return `${WITHHELD_SECRETS_REASON_MARKER} (could not check)`;
+  const secrets = work.paths.filter(isSecretLikePath);
+  if (secrets.length === 0) return undefined;
+  return `${WITHHELD_SECRETS_REASON_MARKER} (${listPaths(secrets)})`;
+}
+
 function workStatus(preserved: DeferredWork): RunWork {
   switch (preserved.kind) {
     case "committed":
@@ -134,6 +152,9 @@ export async function finishDeferredRun(reason: string): Promise<void> {
       work = { status: "kept", ref: cwd };
     }
   }
+  // After preservation, so what is left uncommitted is what a retry would see.
+  const withheld = withheldSecretsNote();
+  if (withheld) note = note ? `${note}; ${withheld}` : withheld;
   await finishTaskRun("deferred", reason, {
     ...(note ? { note } : {}),
     ...(work ? { work } : {}),

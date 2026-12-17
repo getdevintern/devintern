@@ -274,6 +274,96 @@ describe("work that cannot be committed", () => {
   });
 });
 
+describe("secret-looking files across a deferral", () => {
+  /** A second worktree retries the task; returns what its delivery commit holds. */
+  async function retryElsewhere(): Promise<{ resumed: boolean; committed: string[] }> {
+    const decision = await resolvePickup();
+    const owned = join(dir, "owned");
+    const retry = join(owned, "retry");
+    mkdirSync(owned, { recursive: true });
+    git("worktree", "add", "-q", "--detach", retry, "main");
+    const inRetry = (...args: string[]) =>
+      execFileSync("git", args, { cwd: retry, encoding: "utf8" }).trim();
+    if (decision.kind === "resume") {
+      const resumed = await Utils.continueFeatureBranch(decision.session.branch, {
+        cwd: retry,
+        ownedWorktreeRoot: owned,
+      });
+      expect(resumed.success).toBe(true);
+    } else {
+      inRetry("checkout", "-q", "-b", `${BRANCH}-attempt-2`);
+    }
+    writeFileSync(join(retry, "retry.ts"), "retry work\n");
+    const commit = await Utils.commitChanges("PROJ-1", "retry", { cwd: retry });
+    expect(commit.success).toBe(true);
+    return {
+      resumed: decision.kind === "resume",
+      committed: inRetry("ls-tree", "-r", "--name-only", "HEAD").split("\n"),
+    };
+  }
+
+  // The task worktree lives under the owned root, so a resume could free it.
+  beforeEach(() => {
+    mkdirSync(join(dir, "owned"));
+    git("checkout", "-q", "main");
+    const holder = join(dir, "owned", "first");
+    git("worktree", "add", "-q", holder, BRANCH);
+    repo = holder;
+    (process.cwd as unknown as { mockReturnValue(value: string): void }).mockReturnValue(holder);
+  });
+
+  for (const [name, arrange] of [
+    ["withheld from the WIP commit", () => {}],
+    [
+      "left behind with --no-auto-commit",
+      () => {
+        runContext.options = { git: true, autoCommit: false } as ProgramOptions;
+      },
+    ],
+  ] as const) {
+    test(`a non-ignored .env ${name} never reaches the retry's delivery commit`, async () => {
+      arrange();
+      writeFileSync(join(repo, "feature.ts"), "work\n");
+      writeFileSync(join(repo, ".env"), "TOKEN=supersecret\n");
+      const id = await runUntilLimit();
+      expect(getRun(id).outcomeReason).toContain("branch is not resumed automatically");
+
+      const retry = await retryElsewhere();
+      expect(retry.resumed).toBe(false);
+      expect(retry.committed).toContain("retry.ts");
+      expect(retry.committed).not.toContain(".env");
+      expect(readFileSync(join(repo, ".env"), "utf8")).toBe("TOKEN=supersecret\n");
+    });
+  }
+
+  test("a retry pinned to an older run on the branch does not resume it either", async () => {
+    beginRun(META);
+    const older = getActiveRunContext()!.id;
+    recordRunBranch(BRANCH);
+    endRun("failed", "boom");
+    writeFileSync(join(repo, ".env"), "TOKEN=supersecret\n");
+    await runUntilLimit();
+    // A later run elsewhere, so the pin does not simply give way to the deferral.
+    beginRun(META);
+    recordRunBranch(`${BRANCH}-attempt-2`);
+    endRun("failed", "boom");
+
+    const store = new RunStore();
+    try {
+      expect(
+        await resolveSessionPickup({
+          runStore: store,
+          taskKey: "PROJ-1",
+          scope: { tracker: "jira" },
+          runId: older,
+        }),
+      ).toMatchObject({ kind: "fresh", reason: expect.stringContaining("secret-looking") });
+    } finally {
+      store.close();
+    }
+  });
+});
+
 describe("worktree reuse on retry", () => {
   const prepare = async () => {
     const original = Utils.continueFeatureBranch;
@@ -481,6 +571,14 @@ describe("resuming delivery", () => {
     expect(await resolve(pickup())).toEqual({ step: "verify", summary: "recorded report" });
   });
 
+  test("implementation runs again when the run is not on the deferred branch", async () => {
+    writeFileSync(join(repo, "feature.ts"), "work\n");
+    git("add", "feature.ts");
+    git("commit", "-q", "-m", "work");
+    git("checkout", "-q", "-b", `${BRANCH}-attempt-2`, "main");
+    expect(await resolve(pickup())).toBeUndefined();
+  });
+
   test("implementation runs again when the branch holds no work", async () => {
     expect(await resolve(pickup())).toBeUndefined();
   });
@@ -554,6 +652,52 @@ describe("automation base worktree", () => {
       expect(readFileSync(join(base, "feature.ts"), "utf8")).toBe("untracked work\n");
     });
   }
+
+  test("a kept checkout with an initialized submodule stays put and does not block", async () => {
+    const lib = join(dir, "lib");
+    mkdirSync(lib);
+    const inLib = (...args: string[]) => execFileSync("git", args, { cwd: lib });
+    inLib("init", "-q", "-b", "main");
+    writeFileSync(join(lib, "lib.txt"), "lib\n");
+    inLib("add", "lib.txt");
+    inLib(
+      "-c",
+      "user.email=t@e.st",
+      "-c",
+      "user.name=T",
+      "-c",
+      "commit.gpgsign=false",
+      "commit",
+      "-q",
+      "-m",
+      "lib",
+    );
+    git("checkout", "-q", "main");
+    git("-c", "protocol.file.allow=always", "submodule", "add", "-q", lib, "vendor");
+    git("commit", "-q", "-m", "add submodule");
+
+    const { manager, base } = await baseOnTaskBranch();
+    execFileSync(
+      "git",
+      ["-c", "protocol.file.allow=always", "submodule", "update", "--init", "-q"],
+      { cwd: base },
+    );
+    writeFileSync(join(base, "feature.ts"), "unsaved\n");
+    writeFileSync(join(base, "vendor", "lib.txt"), "unsaved in submodule\n");
+    await markWorktreeKept(base, "could not commit");
+
+    const alt = `${base}-alt`;
+    expect(await manager.ensureBaseWorktree(config())).toBe(alt);
+    expect(readFileSync(join(alt, "README.md"), "utf8")).toBe("base\n");
+    // Stable on later calls, and the kept checkout is exactly as it was.
+    expect(await manager.ensureBaseWorktree(config())).toBe(alt);
+    expect(readFileSync(join(base, "feature.ts"), "utf8")).toBe("unsaved\n");
+    expect(readFileSync(join(base, "vendor", "lib.txt"), "utf8")).toBe("unsaved in submodule\n");
+    expect(
+      execFileSync("git", ["branch", "--show-current"], { cwd: base, encoding: "utf8" }).trim(),
+    ).toBe("feature/auto");
+    expect(await worktreeKeepReason(base)).toBe("could not commit");
+  });
 
   test("a marked but clean checkout is synced in place", async () => {
     const { manager, base } = await baseOnTaskBranch();

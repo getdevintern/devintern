@@ -28,7 +28,7 @@ import {
   writeUsageLimitHint,
 } from "../worker/usage-limit-protocol";
 import { reportDevInternDefect } from "./defect-report";
-import { finishDeferredRun } from "./preserve-deferred-work";
+import { finishDeferredRun, withheldSecretsNote } from "./preserve-deferred-work";
 import { finishUnfinishedRun } from "./preserve-work";
 import { reportProcessingFailure, returnDeferredTaskToReady } from "./processing-failure";
 
@@ -112,7 +112,12 @@ export async function handleTaskFailure(error: unknown, attempt: TaskAttempt): P
       }
       await flushAnalyticsAndExit(1);
     }
-    await finishTaskRun("deferred", agentStartReason(error.message));
+    const withheld = withheldSecretsNote();
+    await finishTaskRun(
+      "deferred",
+      agentStartReason(error.message),
+      withheld ? { note: withheld } : {},
+    );
     console.warn(
       `\n🛠️  ${error.message}. Start attempt ${attempt}/${maxAttempts}; ` +
         "signaling worker to try the next harness or retry later.",

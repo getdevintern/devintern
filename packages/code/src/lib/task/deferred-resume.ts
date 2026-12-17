@@ -81,6 +81,9 @@ export async function resolveDeliveryResume(input: {
   const implementation = pickup.session.deferred?.implementation;
   const options = runContext.options;
   if (!implementation || !options?.git || !options.autoCommit) return undefined;
+  // The branch could not be checked out (another worktree holds it) and the
+  // run cut a fresh one: the earlier implementation is not on it.
+  if ((await Utils.getCurrentBranch(process.cwd())) !== pickup.session.branch) return undefined;
 
   if (
     implementation.taskDescription &&

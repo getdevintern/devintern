@@ -222,6 +222,19 @@ export function isPrDeliveryFailedReason(reason: string | undefined): boolean {
   return reason?.startsWith(PR_DELIVERY_FAILED_REASON_PREFIX) === true;
 }
 
+/** Marks the `outcome_reason` of a deferred run that left secret-looking files uncommitted. */
+export const WITHHELD_SECRETS_REASON_MARKER =
+  "branch is not resumed automatically, secret-looking files may be uncommitted";
+
+/**
+ * Whether a recorded `outcome_reason` marks a deferred run whose branch must be
+ * handed to a human: resuming it would carry the uncommitted secret-looking
+ * files into a delivery commit.
+ */
+export function isWithheldSecretsReason(reason: string | undefined): boolean {
+  return reason?.includes(WITHHELD_SECRETS_REASON_MARKER) === true;
+}
+
 /**
  * Apply a PR delivery failure to the disposition implied by the agent's outcome.
  *

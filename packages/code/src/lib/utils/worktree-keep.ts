@@ -64,3 +64,13 @@ export async function clearWorktreeKept(worktree: string, reasonPrefix: string):
     // A marker left behind only means the worktree is kept longer.
   }
 }
+
+/**
+ * Whether a worktree directory name is a persistent base checkout: `base`, or
+ * a sibling (`base-alt`, `base-alt-<n>`) standing in for a `base` that holds
+ * unsaved work. An automation may be running in any of them, so they are never
+ * swept or freed for another run. Set-aside `base-kept-*` worktrees do not match.
+ */
+export function isPersistentBaseCheckout(name: string): boolean {
+  return /^base(-alt(-\d+)?)?$/.test(name);
+}

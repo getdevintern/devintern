@@ -22,7 +22,11 @@
  * its branch whenever that branch still exists: its work may be a local WIP
  * commit, uncommitted in a kept worktree, or not begun yet, and the retry must
  * not cut a new branch next to it. {@link SessionPickup.deferred} says how far
- * the interrupted attempt got.
+ * the interrupted attempt got. The exception is a deferral that left
+ * secret-looking files uncommitted: resuming carries those files into the
+ * delivery commit, so its branch is left to a human and the retry starts fresh.
+ * So does a deferral on a branch whose recorded PR was merged or closed while
+ * the task waited (see {@link SessionPickupOptions.deferredChangeRequest}).
  *
  * A `succeeded` run is normally final. Explicit re-queues of ad-hoc tasks opt
  * in to resuming one whose branch was pushed without a PR or whose PR is still
@@ -32,7 +36,11 @@
  * safe default.
  */
 
-import { isBlockedOutcomeReason, isPrDeliveryFailedReason } from "../agent/implementation-outcome";
+import {
+  isBlockedOutcomeReason,
+  isPrDeliveryFailedReason,
+  isWithheldSecretsReason,
+} from "../agent/implementation-outcome";
 import type { RunRecord, RunStatus, RunStore, StageStatus } from "./run-recorder";
 
 /** Terminal statuses whose runs are candidates for pickup. */
@@ -213,6 +221,17 @@ export interface SessionPickupOptions {
       run: RunRecord;
     }) => ChangeRequestState | undefined | Promise<ChangeRequestState | undefined>;
   };
+  /**
+   * Optional PR/MR state probe for a `deferred` candidate, for tracker and
+   * ad-hoc tasks alike. Consulted only when the run, or an earlier run on the
+   * same branch, recorded a PR: a merged or closed PR finished the branch, so
+   * the retry starts fresh. Any other answer (open, none, unknown) resumes,
+   * because the deferred work may exist nowhere else.
+   */
+  deferredChangeRequest?: (session: {
+    branch: string;
+    run: RunRecord;
+  }) => ChangeRequestState | undefined | Promise<ChangeRequestState | undefined>;
   /** Optional description of already-landed work (git log/diff). Never fatal. */
   describeLanded?: (session: {
     branch: string;
@@ -432,6 +451,31 @@ function readDeferredProgress(
 }
 
 /**
+ * Whether any deferred run on `branch` left secret-looking files uncommitted.
+ * Checked per branch, not per candidate run: a retry pinned to an older run
+ * would otherwise still resume the branch. An unreadable store counts as yes.
+ */
+function branchWithholdsSecrets(
+  runStore: SessionPickupRunStore,
+  run: RunRecord,
+  branch: string,
+  scope: SessionPickupOptions["scope"],
+): boolean {
+  try {
+    return runStore
+      .listRuns({ taskKey: run.taskKey, status: "deferred" })
+      .some(
+        (attempt) =>
+          attempt.branch?.trim() === branch &&
+          matchesScope(attempt, scope) &&
+          isWithheldSecretsReason(attempt.outcomeReason),
+      );
+  } catch {
+    return true;
+  }
+}
+
+/**
  * Whether a `succeeded` run may be reopened: the caller opted in and the run
  * started no earlier than the injected row it would be re-queued for.
  */
@@ -471,6 +515,47 @@ async function prBlocksReopen(
   return state === "closed"
     ? `prior run's PR for '${branch}' is no longer open`
     : `could not confirm prior run's PR for '${branch}' is still open`;
+}
+
+/** Whether `run`, or an earlier run of the task on `branch`, recorded a PR. */
+function branchRecordedPr(
+  runStore: SessionPickupRunStore,
+  run: RunRecord,
+  branch: string,
+  scope: SessionPickupOptions["scope"],
+): boolean {
+  if (run.prUrl) return true;
+  try {
+    return runStore
+      .listRuns({ taskKey: run.taskKey })
+      .some(
+        (earlier) =>
+          earlier.id < run.id &&
+          !!earlier.prUrl &&
+          earlier.branch?.trim() === branch &&
+          matchesScope(earlier, scope),
+      );
+  } catch {
+    // Unknown history: let the code host decide.
+    return true;
+  }
+}
+
+/** Why a deferred run's branch PR blocks resume, or `undefined`. */
+async function prBlocksDeferred(
+  options: SessionPickupOptions,
+  branch: string,
+  run: RunRecord,
+): Promise<string | undefined> {
+  const probe = options.deferredChangeRequest;
+  if (!probe || !branchRecordedPr(options.runStore, run, branch, options.scope)) return undefined;
+  let state: ChangeRequestState | undefined;
+  try {
+    state = await probe({ branch, run });
+  } catch {
+    state = undefined;
+  }
+  return state === "closed" ? `prior run's PR for '${branch}' is no longer open` : undefined;
 }
 
 /**
@@ -556,6 +641,13 @@ export async function resolveSessionPickup(
     return { kind: "fresh", reason: "prior run recorded no branch" };
   }
 
+  if (branchWithholdsSecrets(runStore, run, branch, scope)) {
+    return {
+      kind: "fresh",
+      reason: `a deferred run left secret-looking files uncommitted on '${branch}'; it needs a human`,
+    };
+  }
+
   if (branchExists) {
     let exists: boolean;
     try {
@@ -568,10 +660,13 @@ export async function resolveSessionPickup(
     }
   }
 
-  if (reopening && reopenSucceeded) {
-    const closed = await prBlocksReopen(reopenSucceeded, branch, run);
-    if (closed) return { kind: "fresh", reason: closed };
-  }
+  const prBlock =
+    status === "deferred"
+      ? await prBlocksDeferred(options, branch, run)
+      : reopening && reopenSucceeded
+        ? await prBlocksReopen(reopenSucceeded, branch, run)
+        : undefined;
+  if (prBlock) return { kind: "fresh", reason: prBlock };
 
   const implementation = readImplementationStage(runStore, run.id);
   const report = implementation.report;

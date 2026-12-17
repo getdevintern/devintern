@@ -72,7 +72,7 @@ import { DEFERRED_KEEP_PREFIX } from "./preserve-deferred-work";
 import { clearWorktreeKept } from "../utils/worktree-keep";
 import { finishUnfinishedRun } from "./preserve-work";
 import { dropUnusedStackBase, recordConfirmedStackBase, runStackBase } from "./stack-base-run";
-import { reopenSucceededPickupOption } from "./reopen-pickup";
+import { deferredChangeRequestPickupOption, reopenSucceededPickupOption } from "./reopen-pickup";
 import type { RetryPromptContext } from "../task/formatter";
 import { buildTicketUrl } from "../task/ticket-url";
 import type { TaskTrackerClient } from "../trackers/client";
@@ -1346,6 +1346,9 @@ export async function processSingleTask(
           origin: scope.origin,
           gitEnabled: Boolean(runContext.options.git),
         }),
+        // A deferred run may have waited past the merge or close of its
+        // branch's PR; that branch is finished.
+        ...deferredChangeRequestPickupOption({ gitEnabled: Boolean(runContext.options.git) }),
         branchExists: async (branch) =>
           (await Utils.gitRefExists(`refs/heads/${branch}`)) ||
           (await Utils.gitRefExists(`refs/remotes/origin/${branch}`)),
