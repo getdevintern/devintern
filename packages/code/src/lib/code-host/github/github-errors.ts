@@ -1,6 +1,7 @@
 /** Classifiers and messages for GitHub REST API errors. */
 
 import { isRetryableNetworkError } from "@devintern/utils";
+import { GitHubUnexpectedResponseError } from "./response-schemas";
 
 /**
  * Whether an error thrown by a GitHub API client call is an HTTP 404
@@ -158,6 +159,7 @@ const GITHUB_RATE_LIMIT_PATTERN = /rate limit|abuse detection/i;
  * @param error - Error thrown by `apiRequest` / `conditionalGet`
  */
 export function isGitHubTransientError(error: unknown): boolean {
+  if (error instanceof GitHubUnexpectedResponseError) return false;
   const message = error instanceof Error ? error.message : String(error);
   const match = message.match(/GitHub API error \((\d{3})\)(?::\s*([\s\S]*))?/);
   if (match?.[1]) {
