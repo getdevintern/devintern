@@ -110,21 +110,9 @@ export async function signInAvailable(ctx: GitHubSignInContext): Promise<boolean
 export async function missingGitHubPrCredentialCheck(
   name: string,
   leading: string,
-  ctx: {
-    workspaceDir: string;
-    offline: boolean;
-    noRelay?: boolean;
-    processEnv: Env;
-    deps: { githubOAuthSupport?: GitHubSignInContext["githubOAuthSupport"] };
-  },
+  ctx: GitHubSignInContext,
 ): Promise<ReadinessCheck> {
-  const canSignIn = await signInAvailable({
-    workspaceDir: ctx.workspaceDir,
-    offline: ctx.offline,
-    noRelay: ctx.noRelay,
-    processEnv: ctx.processEnv,
-    githubOAuthSupport: ctx.deps.githubOAuthSupport,
-  });
+  const canSignIn = await signInAvailable(ctx);
   const flags = commandFlags(ctx.workspaceDir, undefined);
   const envPath = workspaceEnvPath(ctx.workspaceDir);
   const consequence =
@@ -286,8 +274,8 @@ async function oauthRow(
 /**
  * Whether the worker is configured to open pull requests in one of `repos`:
  * `--create-pr` in `[defaults].worker_task_args`, or an automation with
- * `open_pr`. The built-in default task args do not count: a workspace that
- * never asked for pull requests stays ready without a GitHub credential.
+ * `open_pr`. The built-in default task args do not count here; the repository
+ * row ({@link repoMissingPrCredential}) asks for the credential then.
  */
 function opensPullRequests(
   config: WorkspaceConfig,
@@ -304,6 +292,46 @@ function opensPullRequests(
         automation.enabled && automation.openPr && (!automation.repo || repos.has(automation.repo)),
     )
   );
+}
+
+/**
+ * The `action` row for GitHub repositories whose runs have no credential while
+ * setup must not finish without one: the workspace opens pull requests there,
+ * or setup left a `gh` token unsaved for "Sign in with GitHub".
+ *
+ * @param ctx.signIn - Signing in is possible now; otherwise the fix is a token
+ * @param ctx.rerun - The setup command to run again with a token
+ */
+export function uncredentialedGitHubCheck(
+  config: WorkspaceConfig,
+  ctx: { workspaceDir: string; processEnv: Env; signIn: boolean; rerun: string },
+): ReadinessCheck | null {
+  const unconnected = new Set(
+    gitHubRepoRunEnvs(config, ctx.workspaceDir, ctx.processEnv)
+      .filter((env) => !hasGitHubPrCredential(env))
+      .map((env) => env.DEVINTERN_WORKSPACE_REPO),
+  );
+  if (unconnected.size === 0) return null;
+  if (!ctx.signIn && !opensPullRequests(config, unconnected)) return null;
+  const flags = commandFlags(ctx.workspaceDir, undefined);
+  const envPath = workspaceEnvPath(ctx.workspaceDir);
+  return {
+    ...ROW,
+    status: "action",
+    detail: "GitHub is not connected yet",
+    hint: ctx.signIn
+      ? `Run \`devintern worker connect github${flags}\` to sign in with GitHub, or set GITHUB_TOKEN in ${envPath}`
+      : `Set GITHUB_TOKEN in ${envPath} (or pass it with --env-file) so the worker can open pull requests`,
+    nextStep: ctx.signIn
+      ? githubAuthorizeStep(flags)
+      : {
+          id: "fix-credentials",
+          message:
+            "The worker is configured to open pull requests but has no GitHub credential. " +
+            "Set GITHUB_TOKEN and re-run setup",
+          command: ctx.rerun,
+        },
+  };
 }
 
 /**

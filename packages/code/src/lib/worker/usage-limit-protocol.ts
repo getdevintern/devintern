@@ -202,6 +202,22 @@ export function readUsageLimitHint(path: string | undefined): UsageLimitHint {
 }
 
 /**
+ * The hint a child left behind without exiting {@link USAGE_LIMIT_EXIT_CODE}:
+ * its agent hit the limit after finishing its output, so the run went on.
+ *
+ * @param path - Hint file path (from {@link USAGE_LIMIT_FILE_ENV})
+ * @returns The hint, or undefined when the child reported no limit
+ */
+export function readReportedUsageLimit(path: string | undefined): UsageLimitHint | undefined {
+  if (!path) return undefined;
+  try {
+    return readFileSync(path, "utf8").trim() ? readUsageLimitHint(path) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
  * When a limited harness's quota returns, from a child's hint file.
  *
  * Used by callers that run a harness outside the failover chain (a pinned

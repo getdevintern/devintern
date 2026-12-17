@@ -170,6 +170,8 @@ export interface NonInteractiveInitDeps {
   githubOAuthSupport?: (relayUrl: string) => Promise<"yes" | "no" | "unknown">;
   /** Reads a signed-in GitHub CLI token when `GITHUB_TOKEN` is missing; defaults to `gh`. */
   githubCliToken?: () => GitHubCliToken | null;
+  /** Whether someone is signed in to DevIntern for this workspace; defaults to the saved session. */
+  signedIn?: (workspaceDir: string) => Promise<boolean>;
   /** Overrides for the `worker doctor` checks (tests). */
   doctor?: WorkerDoctorDeps;
   /** License validator behind the default entitlement check; defaults to `checkLicense` (tests). */

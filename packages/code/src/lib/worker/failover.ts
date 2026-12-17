@@ -47,6 +47,7 @@ import {
   RATE_LIMIT_FALLBACK_MAX_MS,
   RATE_LIMIT_FALLBACK_MS,
   RATE_LIMIT_PERIOD_FLOOR_MS,
+  readReportedUsageLimit,
   readUsageLimitHint,
   TASK_SKIP_EXIT_CODE,
   USAGE_LIMIT_EXIT_CODE,
@@ -675,26 +676,7 @@ export async function runWithFailover(
   options: { harnessPin?: string } = {},
 ): Promise<CliFailoverResult> {
   const failover = getWorkerFailover();
-  if (options.harnessPin) {
-    const hintDir = mkdtempSync(join(tmpdir(), "devintern-usage-limit-"));
-    const hintPath = join(hintDir, "hint.json");
-    try {
-      const code = await spawnOnce(pinnedChildEnvWithHint(baseEnv, options.harnessPin, hintPath));
-      if (code === USAGE_LIMIT_EXIT_CODE) {
-        // Never re-spawn elsewhere, but record the window so later runs
-        // pinned to (or failing over onto) this harness wait for its reset.
-        failover?.recordLimit(options.harnessPin, readUsageLimitHint(hintPath));
-        return "deferred";
-      }
-      if (code === AUTOMATION_ACCESS_EXIT_CODE) return "deferred";
-      if (code === HARNESS_UNAVAILABLE_EXIT_CODE) return "deferred";
-      if (code === WORKTREE_BUSY_EXIT_CODE) return "deferred";
-      if (code === TASK_SKIP_EXIT_CODE) return "skipped";
-      return code === 0 ? "ok" : "failed";
-    } finally {
-      rmSync(hintDir, { recursive: true, force: true });
-    }
-  }
+  if (options.harnessPin) return runPinned(spawnOnce, baseEnv, options.harnessPin, failover);
   if (!failover) {
     const code = await spawnOnce(baseEnv);
     if (code === AUTOMATION_ACCESS_EXIT_CODE) return "deferred";
@@ -717,6 +699,10 @@ export async function runWithFailover(
     const hintPath = join(hintDir, "hint.json");
     try {
       const code = await spawnOnce(failover.childEnv(baseEnv, hintPath));
+      // A limit hit after the agent finished: the run went on without exiting 75.
+      const reported =
+        code === USAGE_LIMIT_EXIT_CODE ? undefined : readReportedUsageLimit(hintPath);
+      if (reported) route.usageLimit(harness, reported);
       if (code === AUTOMATION_ACCESS_EXIT_CODE) return "deferred";
       if (code === WORKTREE_BUSY_EXIT_CODE) return "deferred";
       if (code === TASK_SKIP_EXIT_CODE) return "skipped";
@@ -729,7 +715,7 @@ export async function runWithFailover(
         continue;
       }
       if (code !== USAGE_LIMIT_EXIT_CODE) {
-        if (code === 0) failover.recordSuccess(harness);
+        if (code === 0 && !reported) failover.recordSuccess(harness);
         return code === 0 ? "ok" : "failed";
       }
       if (route.usageLimit(harness, readUsageLimitHint(hintPath))) {
@@ -740,6 +726,36 @@ export async function runWithFailover(
     }
   }
   return "deferred";
+}
+
+/** {@link runWithFailover} for a job that named its own agent: one spawn, outside the chain. */
+async function runPinned(
+  spawnOnce: (env: Record<string, string | undefined>) => Promise<number>,
+  baseEnv: Record<string, string | undefined>,
+  harnessPin: string,
+  failover: WorkerFailover | null,
+): Promise<CliFailoverResult> {
+  const hintDir = mkdtempSync(join(tmpdir(), "devintern-usage-limit-"));
+  const hintPath = join(hintDir, "hint.json");
+  try {
+    const code = await spawnOnce(pinnedChildEnvWithHint(baseEnv, harnessPin, hintPath));
+    if (code === USAGE_LIMIT_EXIT_CODE) {
+      // Never re-spawn elsewhere, but record the window so later runs
+      // pinned to (or failing over onto) this harness wait for its reset.
+      failover?.recordLimit(harnessPin, readUsageLimitHint(hintPath));
+      return "deferred";
+    }
+    // A limit hit after the agent finished: the run went on without exiting 75.
+    const reported = readReportedUsageLimit(hintPath);
+    if (reported) failover?.recordLimit(harnessPin, reported);
+    if (code === AUTOMATION_ACCESS_EXIT_CODE) return "deferred";
+    if (code === HARNESS_UNAVAILABLE_EXIT_CODE) return "deferred";
+    if (code === WORKTREE_BUSY_EXIT_CODE) return "deferred";
+    if (code === TASK_SKIP_EXIT_CODE) return "skipped";
+    return code === 0 ? "ok" : "failed";
+  } finally {
+    rmSync(hintDir, { recursive: true, force: true });
+  }
 }
 
 /**

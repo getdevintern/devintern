@@ -11,6 +11,7 @@ import {
 import type { AgentHarness, AgentRunOptions } from "@devintern/agent-harness";
 import { agentTimeoutMinutes, runAgentProcess } from "./agent-process";
 import { buildWorkerInvocation } from "./worker-mcp";
+import { completedJsonBeforeLimit } from "./completed-before-limit";
 import { ReadonlyAnalysisError } from "./analysis-mode";
 import { HarnessUnavailableError, detectHarnessStartupFailure } from "./harness-startup";
 import { parseAgentJsonObject } from "./json";
@@ -106,7 +107,11 @@ export async function runClarityCheck(
         command: [resolvedPath, ...spawnArgs],
       }),
     },
-    { harness, timeoutMinutes: agentTimeoutMinutes() },
+    {
+      harness,
+      timeoutMinutes: agentTimeoutMinutes(),
+      completedOutput: completedJsonBeforeLimit(parseClarityResponse),
+    },
   ).finally(() => releaseInvocation?.());
 
   if (exit.kind === "spawn_error") {

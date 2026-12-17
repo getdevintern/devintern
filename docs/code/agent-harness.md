@@ -108,6 +108,8 @@ GROK_MODEL=grok-4.7
 
 ### When a task hits a usage limit
 
+If the agent had already finished when the limit message appeared (it wrote its complete summary, or its complete verification or review result), the run keeps that result and continues: commit, push, and the pull request need no agent. The agent is still marked as limited, and the run is deferred only if a later step needs an agent.
+
 A task run stopped by a usage limit is recorded as deferred, not failed. Its uncommitted changes are committed to the task branch as a `wip(<taskKey>)` commit and are not pushed. The retry, on the next agent or after the reset, continues on the same branch:
 
 - If the limit hit during implementation, the agent continues from the work already on the branch. With Claude Code and Codex, a retry on the same agent also continues the agent's own session, so it keeps what it had read and planned. If the session is gone, the task changed or got a new comment, or the original worktree path is not free, the retry starts a new session.

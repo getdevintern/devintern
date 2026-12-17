@@ -29,6 +29,7 @@ import type { Task } from "../../types/task-tracker";
 import { WORKSPACE_REPO_ENV } from "../workspace/env";
 import { agentTimeoutMinutes, runAgentProcess } from "./agent-process";
 import { buildWorkerInvocation } from "./worker-mcp";
+import { completedSummaryBeforeLimit } from "./completed-before-limit";
 import type { AgentProcessExit } from "./agent-process";
 import { postIncompleteAttempt, recordAttemptForRetryGate, returnTaskToTodo } from "./session-halt";
 import { finalizeAgentRun } from "./run-harness-finalize";
@@ -245,7 +246,7 @@ export async function runAgentSession(
         command: [resolvedPath, ...spawnArgs],
       }),
     },
-    { harness, timeoutMinutes, echo: true },
+    { harness, timeoutMinutes, echo: true, completedOutput: completedSummaryBeforeLimit },
   ).finally(() => releaseInvocation?.());
   sessionTracker?.observe(exit);
 

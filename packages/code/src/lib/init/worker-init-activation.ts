@@ -318,6 +318,20 @@ async function defaultGetUser(
   return getAuthenticatedUser(projectAuthConfig(projectRoot, workspaceDir));
 }
 
+/**
+ * Whether the workspace has a usable DevIntern session, which "Sign in with
+ * GitHub" needs. Lookup errors count as signed out.
+ */
+export async function workspaceSignedIn(workspaceDir: string): Promise<boolean> {
+  const path = workerAuthSessionPath(workspaceDir, workspaceDir);
+  if (!existsSync(path)) return false;
+  try {
+    return (await getAuthenticatedUser(createDefaultSupabaseAuthConfig(path))) !== null;
+  } catch {
+    return false;
+  }
+}
+
 async function defaultSignIn(
   projectRoot: string,
   workspaceDir?: string,
