@@ -271,10 +271,6 @@
   "packages/code/src/lib/task/pipeline-config.ts": {
     "complexity": 1
   },
-  "packages/code/src/lib/task/pipeline.ts": {
-    "complexity": 2,
-    "max-lines": 1
-  },
   "packages/code/src/lib/task/preserve-work.ts": {
     "complexity": 1
   },
