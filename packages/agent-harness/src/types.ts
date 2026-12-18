@@ -2,6 +2,8 @@
  * Core types for the agent harness abstraction.
  */
 
+import type { ClassifyLimit, TaskEventSupport } from "./limit-types.js";
+
 /**
  * How the agent should run relative to workspace mutation.
  *
@@ -353,6 +355,17 @@ export interface AgentHarness {
    * time out) on its own.
    */
   readonly hangsAfterUsageLimit?: boolean;
+  /**
+   * Decide whether a finished run of this CLI hit a usage limit, from its exit
+   * code, typed events (when it ran with {@link taskEvents}) and final output
+   * lines. Omitted means the shared text detector (`classifyUsageLimitAtExit`).
+   */
+  readonly classifyLimit?: ClassifyLimit;
+  /**
+   * How task runs use this CLI's typed event output. `spawnAgent` applies it
+   * and hands callers the same plain text the CLI prints without it.
+   */
+  readonly taskEvents?: TaskEventSupport;
   /**
    * Whether this harness's CLI can emit machine-readable structured (JSON)
    * output when {@link AgentRunOptions.structuredOutput} is requested

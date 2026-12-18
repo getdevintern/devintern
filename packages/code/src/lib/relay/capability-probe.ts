@@ -14,6 +14,8 @@ export interface CapabilityOptions {
   /** `--no-relay`: unavailable, without a request. */
   noRelay?: boolean;
   fetchImpl?: typeof fetch;
+  /** Ask the relay again instead of using a cached answer (retries). */
+  fresh?: boolean;
 }
 
 export const PROBE_TIMEOUT_MS = 3000;
@@ -56,6 +58,7 @@ export function createCapabilityProbe(capability: string) {
     ): Promise<CapabilitySupport> {
       if (options.noRelay) return Promise.resolve("no");
       const url = normalize(relayUrl);
+      if (options.fresh) answers.delete(url);
       let answer = answers.get(url);
       if (!answer) {
         answer = probe(url, capability, options.fetchImpl ?? fetch);

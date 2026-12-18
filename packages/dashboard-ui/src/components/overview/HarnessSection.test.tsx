@@ -151,6 +151,32 @@ afterEach(async () => {
   await domWindow.happyDOM.close();
 });
 
+test("a harness with a reported quota shows its usage summary", async () => {
+  stubFetch(200, {});
+  const withQuota: OverviewHarnessEntry = {
+    ...healthy,
+    quota: {
+      observedAt: new Date(NOW).toISOString(),
+      reservePercent: 10,
+      windows: [
+        {
+          window: "five_hour",
+          label: "5h",
+          utilization: 0.92,
+          usedPercent: 92,
+          resetsAt: new Date(NOW + 2 * 3_600_000).toISOString(),
+        },
+      ],
+      summary: "92% of 5h window, resets 2:00 PM",
+      reserveReached: true,
+      blockedUntil: new Date(NOW + 2 * 3_600_000).toISOString(),
+    },
+  };
+  await renderSection([withQuota]);
+
+  expect(harnessRow("codex")?.textContent).toContain("92% of 5h window, resets 2:00 PM");
+});
+
 test("only a usage-limited harness offers Clear limit", async () => {
   stubFetch(200, {});
   await renderSection([limited, healthy, unconfirmed]);

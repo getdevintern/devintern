@@ -18,6 +18,8 @@
  * guarantee against MCP-side effects.
  *
  * Assistant features (opt-in; worker runs without them keep the args above):
+ * - Task runs keep plain-text output; their typed events come from the session
+ *   log Codex writes (`task-events/codex.ts`).
  * - `streamEvents` → `--json` (JSONL thread/turn/item events), parsed by
  *   `stream-parsers/codex-json.ts`.
  * - `resumeSessionId` → `exec [options] resume <id> [prompt]` (Codex
@@ -50,7 +52,9 @@
  * @see https://platform.openai.com/docs/codex
  */
 
+import { classifyCodexLimit } from "../classify-limit.js";
 import { effectiveSkipPermissions, isConstrainedMode, assertModeSupported } from "../modes.js";
+import { codexTaskEvents } from "../task-events/codex.js";
 import { createCodexStreamParser } from "../stream-parsers/codex-json.js";
 import type {
   AgentEffort,
@@ -218,6 +222,8 @@ export class CodexHarness implements AgentHarness {
    */
   readonly endOfOptionsMarker = "--";
   readonly supportsStreamEvents = true;
+  readonly taskEvents = codexTaskEvents;
+  readonly classifyLimit = classifyCodexLimit;
   readonly supportsResume = true;
   /**
    * `codex exec` picks the id and prints it in the startup header on stderr

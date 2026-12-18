@@ -1,0 +1,12 @@
+{
+  "description": "opencode v1 `--print-logs` line, from a past incident.",
+  "provenance": "reported",
+  "exitCode": 1,
+  "stdout": "",
+  "stderr": "timestamp=2026-08-26T14:10:30.957Z level=ERROR run=be653f66 message=\"stream error\" providerID=opencode-go modelID=glm-5.3 error.error=\"AI_APICallError: 5-hour usage limit reached. Resets in 4hr 9min.\"\n",
+  "expect": {
+    "limited": true,
+    "source": "text",
+    "resetsAt": "4hr 9min"
+  }
+}

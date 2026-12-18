@@ -13,7 +13,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { isolatedEnvironment } from "../../helpers/environment";
 import { cliPath, FixtureWorkspace } from "../../helpers/fixture-workspace";
-import { checkedCommand, command } from "../../helpers/process";
+import { checkedCommand, command, AGENT_TEST_TIMEOUT_MS } from "../../helpers/process";
 import type { CommandResult } from "../../helpers/process";
 
 const cliTest = test.skipIf(!existsSync(cliPath));
@@ -228,7 +228,7 @@ cliTest(
       run.dispose();
     }
   },
-  120_000,
+  AGENT_TEST_TIMEOUT_MS,
 );
 
 cliTest(
@@ -320,5 +320,5 @@ cliTest(
       run.dispose();
     }
   },
-  120_000,
+  AGENT_TEST_TIMEOUT_MS,
 );

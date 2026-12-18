@@ -1,0 +1,10 @@
+{
+  "description": "No session log. A failed exit right after an assistant message that quotes a limit message once, below a blank line.",
+  "provenance": "assumed",
+  "exitCode": 1,
+  "stdout": "",
+  "stderr": "session id: 00000000-0000-4000-8000-000000000000\n--------\nuser\ndo the thing\ncodex\nThe fixture prints:\n\nERROR: You’ve hit your usage limit. Try again at 10:51 PM.\n",
+  "expect": {
+    "limited": false
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "description": "Usage credits let the turn finish after a rejected window.",
+  "provenance": "assumed",
+  "exitCode": 0,
+  "stdout": "{\"type\":\"rate_limit_event\",\"rate_limit_info\":{\"status\":\"rejected\",\"resetsAt\":4102444800,\"rateLimitType\":\"five_hour\",\"isUsingOverage\":false},\"session_id\":\"00000000-0000-4000-8000-000000000000\"}\n{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"api_error_status\":null,\"result\":\"Done.\",\"session_id\":\"00000000-0000-4000-8000-000000000000\"}\n",
+  "stderr": "",
+  "expect": {
+    "limited": false
+  },
+  "events": true
+}

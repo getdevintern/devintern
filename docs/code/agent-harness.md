@@ -112,7 +112,7 @@ If the agent had already finished when the limit message appeared (it wrote its 
 
 A task run stopped by a usage limit is recorded as deferred, not failed. Its uncommitted changes are committed to the task branch as a `wip(<taskKey>)` commit, which is not pushed and gets the normal implementation commit message when the task is delivered. The retry, on the next agent or after the reset, continues on the same branch:
 
-- If the limit hit during implementation, the agent continues from the work already on the branch. With Claude Code and Codex, a retry on the same agent also continues the agent's own session, so it keeps what it had read and planned. If the session is gone, the task changed or got a new comment, or the original worktree path is not free, the retry starts a new session.
+- If the limit hit during implementation, the agent continues from the work already on the branch. With Claude Code and Codex, a retry on the same agent also continues the agent's own session, so it keeps what it had read and planned. When a Git hook rejected the WIP commit, the uncommitted work stays in its worktree, and a retry on the same agent continues in that worktree and resumes the session there, unless the worktree is marked for another reason (such as withheld secret-looking files), is on another branch or a detached HEAD, or another run is using it. If the session is gone, the task changed or got a new comment, or the worktree cannot be reused, the retry starts a new session.
 - If implementation had finished (the limit hit in verification, a verification fix, or auto-review), the retry goes straight back to that step. A task whose description changed, or that got a new comment, in the meantime is implemented again.
 - If the branch's pull request was merged or closed while the task waited, the retry starts on a new branch.
 
@@ -127,9 +127,10 @@ By default a task stopped by a usage limit moves to the next agent in the chain.
 usage_limit_resume = "wait"
 ```
 
-| Setting              | Values                   | Default    | Where                                                                  |
-| -------------------- | ------------------------ | ---------- | ---------------------------------------------------------------------- |
-| `usage_limit_resume` | `"failover"` or `"wait"` | `failover` | `[defaults]`, `[[repos]]` (overrides it), `[[teams]]` (overrides both) |
+| Setting                           | Values                   | Default    | Where                                                                  |
+| --------------------------------- | ------------------------ | ---------- | ---------------------------------------------------------------------- |
+| `usage_limit_resume`              | `"failover"` or `"wait"` | `failover` | `[defaults]`, `[[repos]]` (overrides it), `[[teams]]` (overrides both) |
+| `harness_quota_reserve_percent`   | `0`–`100`                | `10`       | `[defaults]`                                                           |
 
 - With `wait`, a tracker or `worker add` task that hits a limit mid-run is pinned to the agent it was running on and resumes there once that agent's limit resets. `devintern worker queue`, `devintern worker status`, and the dashboard show it as `waiting for claude-code usage limit to reset at …`.
 - Only the interrupted task waits. Tasks that have not started yet still run on the fallback agents, and so do PR reviews and automations.
@@ -137,7 +138,51 @@ usage_limit_resume = "wait"
 - The wait is only for the usage limit. If the agent cannot start when the task is retried (for example, it is logged out), the wait ends and the task follows the normal chain.
 - If the agent is removed from `AGENT_HARNESS` while a task waits, the task runs on the current chain after the limit ends. A task with its own agent selected always waits for that agent, whatever this setting says.
 
+### Stop starting runs near a quota limit
+
+When a harness reports its remaining quota, DevIntern stops starting new runs on that harness once a quota window is within `harness_quota_reserve_percent` of its limit (default `10` percent; `0` disables this). New runs use the next harness in the chain; with `usage_limit_resume = "wait"`, tasks wait for that harness instead until its window resets. Runs already in progress are not interrupted. Stale snapshots (older than the window or past its reset time) are treated as unknown, and harnesses that do not report quota keep the normal behavior.
+
+```toml
+[defaults]
+harness_quota_reserve_percent = 10
+```
+
+Only some harnesses expose quota usage today: Claude Code reports window utilization in its stream-json events, and Codex reports it in its session log. `devintern worker status` and the dashboard show the latest reported quota where known.
+
 `AGENT_CLI_PATH` and `AGENT_MODEL` apply **only to the first entry**, because model IDs and paths are specific to each provider. Give each fallback its own `<HARNESS>_MODEL` and, if needed, `<HARNESS>_CLI_PATH`.
+
+## Credentials for unattended workers
+
+A worker that signs in to its agent interactively keeps working only as long as that login lasts. Claude Code's `claude` login has a fixed end date that renewing does not move; the CLI warns "this sign-in ends between <date> and <date>" and points to `claude setup-token` for unattended jobs. Without a long-lived credential, agent starts begin failing weeks after setup (see [The agent CLI fails to start](./worker-troubleshooting.md#the-agent-cli-fails-to-start)).
+
+**Claude Code.** Run `claude setup-token` once, as the user the worker runs as. It prints a long-lived subscription token. Put it in the workspace `.env` as `CLAUDE_CODE_OAUTH_TOKEN`, then restart the worker:
+
+```bash
+# ~/.devintern/.env  (keep the file mode 0600)
+CLAUDE_CODE_OAUTH_TOKEN=<token printed by claude setup-token>
+```
+
+```bash
+devintern worker restart --when-idle
+```
+
+`ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` take precedence over `CLAUDE_CODE_OAUTH_TOKEN` when they are also set, so remove them if you want the subscription token used. Don't paste the token into chat, tickets, or command-line flags.
+
+**Where to set it.**
+
+| Location                                   | When it is read                                     |
+| ------------------------------------------ | --------------------------------------------------- |
+| `~/.devintern/.env`                        | At worker start; restart after changing it          |
+| A repository's `env_file` or `[repos.env]` | For each task, so a change applies to the next task |
+| A team's `env_file` or `[teams.env]`       | At worker start; restart after changing it          |
+
+Use an `env_file` to give one repository or team its own account (a team's needs a worker restart, as listed under [Editing the config while running](./workspaces.md#editing-the-config-while-running)). See [Workspaces → Environment](./workspaces.md#environment) for the layering.
+
+**Codex.** Codex uses either a ChatGPT login (`~/.codex/auth.json`, created by `codex login`) or an API key in `OPENAI_API_KEY` or `CODEX_API_KEY`. For a headless host, see [Cloud VM](./cloud-vm.md#2-sign-in-to-the-agent-on-a-headless-host).
+
+**Other harnesses.** Each one's sign-in or key variable is in the [Supported harnesses](#supported-harnesses) table (for example `CURSOR_API_KEY`, `XAI_API_KEY`, `DEEPSEEK_API_KEY`, `ANTIGRAVITY_TOKEN`, `META_API_KEY`). Prefer the key variable over a browser login on a worker.
+
+**Check which account the worker uses.** `devintern doctor` shows it, for example `claude-code account: subscription login (CLAUDE_CODE_OAUTH_TOKEN)`.
 
 ## Per-repository harness
 

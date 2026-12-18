@@ -5,9 +5,9 @@ import { classifyGitHubAuthError } from "./github-errors";
 import { listOf } from "./response-schemas";
 import { githubTokenGrantHint } from "@devintern/task-trackers";
 import { PRClient } from "../base-client";
-import { prNumberFromUrl } from "../shared";
+import { cancelledPrResult, prNumberFromUrl } from "../shared";
 import type { PRInfo, PRResult, RepositoryVisibility } from "../shared";
-import type { ChangeRequestIdentity } from "../provider";
+import type { ChangeRequestIdentity, OpenChangeRequest } from "../provider";
 import { parseStackPr } from "../../dependencies/stack-pr-snapshot";
 import type { GitHubPrPayload } from "../../dependencies/stack-pr-snapshot";
 import type { StackPrSnapshot } from "../../dependencies/stack-maintainer";
@@ -25,6 +25,16 @@ const createdPullSchema = z.object({
 const pullUrlsSchema = listOf(z.object({ html_url: z.string().min(1) }));
 
 const repositorySchema = z.object({ private: z.boolean() });
+
+/** Refs matching a branch prefix; a malformed entry fails the lookup rather than reading as absent. */
+const matchingRefsSchema = z.array(
+  z.object({ ref: z.string(), object: z.object({ sha: z.string().min(1) }) }),
+);
+
+/** Open pull requests for a head branch, where "none" must be a confirmed answer. */
+const openPullsSchema = z.array(
+  z.object({ number: z.number(), html_url: z.string().min(1), created_at: z.iso.datetime() }),
+);
 
 /** Pull requests listed for a head branch, as far as the state lookup reads them. */
 const pullStatesSchema = z.array(
@@ -100,22 +110,27 @@ export class GitHubPRClient extends PRClient {
       const [owner, repo] = prInfo.repository.split("/");
       const url = `${this.baseUrl}/repos/${owner}/${repo}/pulls`;
 
-      const response = await Utils.fetchWithRetry(url, {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${this.token}`,
-          Accept: "application/vnd.github.v3+json",
-          "Content-Type": "application/json",
-          "User-Agent": "devintern",
+      if (prInfo.isCancelled?.()) return cancelledPrResult();
+      const response = await Utils.fetchWithRetry(
+        url,
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${this.token}`,
+            Accept: "application/vnd.github.v3+json",
+            "Content-Type": "application/json",
+            "User-Agent": "devintern",
+          },
+          body: JSON.stringify({
+            title: prInfo.title,
+            body: prInfo.body,
+            head: prInfo.sourceBranch,
+            base: prInfo.targetBranch,
+            draft: false,
+          }),
         },
-        body: JSON.stringify({
-          title: prInfo.title,
-          body: prInfo.body,
-          head: prInfo.sourceBranch,
-          base: prInfo.targetBranch,
-          draft: false,
-        }),
-      });
+        { shouldRetry: () => !prInfo.isCancelled?.() },
+      );
 
       if (!response.ok) {
         if (response.status === 401) await this.onUnauthorized?.();
@@ -286,6 +301,64 @@ export class GitHubPRClient extends PRClient {
       number,
       webUrl: url,
     };
+  }
+
+  /**
+   * Commit a branch points at.
+   *
+   * @returns The SHA, or `null` when the repository has no such branch
+   * @throws When the lookup fails, including a repository the token cannot see
+   */
+  async getBranchHead(repository: string, branch: string): Promise<string | null> {
+    // `matching-refs` answers 200 with an empty list for a missing branch, so a
+    // 404 (no access to the repository) is never mistaken for "not pushed".
+    const refs = matchingRefsSchema.parse(
+      await this.getJson(`/repos/${repository}/git/matching-refs/heads/${branch}`),
+    );
+    return refs.find((ref) => ref.ref === `refs/heads/${branch}`)?.object.sha ?? null;
+  }
+
+  /**
+   * Like {@link findOpenChangeRequest}, for callers that must tell "no open
+   * pull request" from "could not check".
+   *
+   * @returns The open pull request, or `null` when GitHub confirms there is none
+   * @throws When the lookup fails
+   */
+  async getOpenChangeRequest(
+    repository: string,
+    sourceBranch: string,
+  ): Promise<OpenChangeRequest | null> {
+    const owner = repository.split("/")[0];
+    const head = encodeURIComponent(`${owner}:${sourceBranch}`);
+    const [pull] = openPullsSchema.parse(
+      await this.getJson(`/repos/${repository}/pulls?head=${head}&state=open&per_page=1`),
+    );
+    if (!pull) return null;
+    return {
+      change: {
+        provider: "github",
+        instanceUrl: "https://github.com",
+        projectPath: repository,
+        number: pull.number,
+        webUrl: pull.html_url,
+      },
+      createdAt: Date.parse(pull.created_at),
+    };
+  }
+
+  private async getJson(path: string): Promise<unknown> {
+    const response = await Utils.fetchWithRetry(`${this.baseUrl}${path}`, {
+      headers: {
+        Authorization: `Bearer ${this.token}`,
+        Accept: "application/vnd.github.v3+json",
+        "User-Agent": "devintern",
+      },
+    });
+    if (!response.ok) {
+      throw new Error(`GitHub lookup failed: ${response.status} ${response.statusText}`);
+    }
+    return response.json();
   }
 
   /**

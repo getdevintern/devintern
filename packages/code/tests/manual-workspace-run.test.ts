@@ -125,6 +125,21 @@ describe("manual runs in a workspace checkout", () => {
     expect(process.env[WORKER_SUBPROCESS_ENV]).toBeUndefined();
   });
 
+  test("strips inherited and stale workspace T3CODE_* variables", async () => {
+    const run = await findWorkspaceRepoForCheckout({ cwd: checkout, workspaceDir: workspace });
+    if (!run) throw new Error("expected a workspace repo");
+    writeFileSync(
+      join(workspace, ".env"),
+      "JIRA_BASE_URL=https://example.atlassian.net\nT3CODE_CLI_PATH=/stale/t3\n",
+    );
+    process.env.T3CODE_THREAD_ID = "thread-shell";
+    process.env.T3CODE_HOME = "/stale/home";
+    applyManualWorkspaceRun(run);
+    expect(process.env.T3CODE_THREAD_ID).toBeUndefined();
+    expect(process.env.T3CODE_CLI_PATH).toBeUndefined();
+    expect(process.env.T3CODE_HOME).toBeUndefined();
+  });
+
   test("keeps an explicit WEBHOOK_QUEUE_DB and applies only runtime keys with --env-file", async () => {
     const run = await findWorkspaceRepoForCheckout({ cwd: checkout, workspaceDir: workspace });
     if (!run) throw new Error("expected a workspace repo");

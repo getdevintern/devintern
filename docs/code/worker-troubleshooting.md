@@ -56,15 +56,16 @@ If `worker service install` says the worker would not start, it did not install 
 
 ## The worker uses too much memory
 
-The generated systemd unit caps the worker at a share of host RAM. The cap covers the worker, every run child, and everything an agent starts in the worker's own cgroup (test runners, browsers, dev servers). Runs with `AGENT_SANDBOX=docker` are outside it: the agent runs in a guest microVM that outlives the `sbx` client, so the host-memory admission check below still reacts but a single heavy sandboxed run can exceed the cap. Each job also has its own cap (`job_memory_max_percent`): a job that reaches it is stopped on its own and its run shows `agent exceeded the job memory limit`; raise the cap if a legitimate build or test suite needs more. At `MemoryHigh` the kernel throttles the cgroup; at `MemoryMax` the kernel kills the largest process inside the worker's own cgroup, usually a test runner or browser, so the desktop and other apps keep their memory. The run that owned it fails; the worker and other running jobs continue. If the worker itself is killed, the service restarts it. When that keeps happening, `worker service status` shows `failed`, and `devintern worker logs` shows the runs that were interrupted.
+The generated systemd unit caps the worker at a share of host RAM. The cap covers the worker, every run child, and everything an agent starts in the worker's own cgroup (test runners, browsers, dev servers). Runs with `AGENT_SANDBOX=docker` are outside it: the agent runs in a guest microVM that outlives the `sbx` client, so the host-memory admission check below still reacts but a single heavy sandboxed run can exceed the cap. Each job also has its own cap (`job_memory_max_percent`): a job that reaches it is stopped on its own and its run shows `agent exceeded the job memory limit`; raise the cap if a legitimate build or test suite needs more. Files written to a RAM-backed `/tmp` (tmpfs) count toward the cgroup's memory, so a run that leaves large temporary files there can hit the job or service cap even if its tracked files are small. If the kernel kills the job process itself before it can settle the run, the worker marks the run `failed` with `the task process died (SIGKILL)` and keeps its worktree resumable. At `MemoryHigh` the kernel throttles the cgroup; at `MemoryMax` the kernel kills the largest process inside the worker's own cgroup, usually a test runner or browser, so the desktop and other apps keep their memory. The run that owned it fails; the worker and other running jobs continue. If the worker itself is killed, the service restarts it. When that keeps happening, `worker service status` shows `failed`, and `devintern worker logs` shows the runs that were interrupted.
 
-The defaults are 50% of RAM for `MemoryHigh`, 65% for `MemoryMax`, and 15% for swap. Override them in `workspace.toml`, then reinstall the service so the unit is rewritten:
+The defaults are 50% of RAM for `MemoryHigh`, 65% for `MemoryMax`, and 15% for swap. Override them in `workspace.toml`, then reinstall the service so the unit is rewritten. Set `job_memory_max_percent` in `[workspace.execution]` to change the per-job cap (default half of `memory_max_percent`, always below `memory_high_percent`; `0` turns it off), and restart the worker:
 
 ```toml
 [workspace.execution]
 memory_high_percent = 50
 memory_max_percent = 65
 memory_swap_max_percent = 15   # 0 = no swap for the worker
+job_memory_max_percent = 40    # keep below memory_high_percent
 ```
 
 ```bash
@@ -82,7 +83,7 @@ When the agent CLI exits right away without output (an invalid API key, a missin
 - `devintern worker status`, `devintern worker service status`, and `devintern worker queue` list each affected task under `Agent start` with the agent's error and a fix, for example `Fix: run claude once in a terminal to log in, or check ANTHROPIC_API_KEY`.
 - `devintern worker logs --level error` has the full message.
 
-Fix the agent as the user the worker runs as (log in, or set the API key in `~/.devintern/.env`). Then retry any task that gave up: use the dashboard's Retry, update the ticket, or run `devintern worker add --resume <task>` for an ad-hoc task. To try again right away instead of waiting out the backoff, run `devintern worker service restart`.
+Fix the agent as the user the worker runs as (log in, or set the API key in `~/.devintern/.env`). If Claude Code worked before and then stopped for every task, its interactive login may have reached its end date; switch the worker to a long-lived token as described in [Credentials for unattended workers](./agent-harness.md#credentials-for-unattended-workers). Then retry any task that gave up: use the dashboard's Retry, update the ticket, or run `devintern worker add --resume <task>` for an ad-hoc task. To try again right away instead of waiting out the backoff, run `devintern worker service restart`.
 
 | Setting                             | Default | Meaning                                                           |
 | ----------------------------------- | ------- | ----------------------------------------------------------------- |

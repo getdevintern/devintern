@@ -47,13 +47,17 @@ import {
   readActiveHarness,
   readAllLastLimits,
   readAllRateLimits,
+  readAllQuotaSnapshots,
   readAllUsageLimitStates,
+  readQuotaSnapshot,
   readRateLimit,
   writeActiveHarness,
+  writeQuotaSnapshot,
   writeRateLimit,
   writeUsageLimitState,
 } from "./webhook-queue-harness-meta";
 import type { LastLimitHit } from "./webhook-queue-harness-meta";
+import type { PersistedQuotaSnapshot } from "../worker/harness-quota";
 import { initWebhookQueueSchema } from "./webhook-queue-schema";
 
 export type { BaseSyncEvent } from "./webhook-queue-base-sync";
@@ -243,6 +247,21 @@ export class WebhookQueue {
         console.warn(`[WebhookQueue] Skipping malformed rate-limit row: ${detail}`);
       }
     });
+  }
+
+  /** Persist or (with `null`) forget a harness's latest reported quota snapshot. */
+  setQuotaSnapshot(harness: string, snapshot: PersistedQuotaSnapshot | null): void {
+    writeQuotaSnapshot(this.db, harness, snapshot);
+  }
+
+  /** Latest reported quota snapshot per harness. Malformed rows are skipped. */
+  getAllQuotaSnapshots(): Record<string, PersistedQuotaSnapshot> {
+    return readAllQuotaSnapshots(this.db);
+  }
+
+  /** Read one harness's latest reported quota snapshot, or null when absent. */
+  getQuotaSnapshot(harness: string): PersistedQuotaSnapshot | null {
+    return readQuotaSnapshot(this.db, harness);
   }
 
   /**

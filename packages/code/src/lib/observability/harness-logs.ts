@@ -38,7 +38,7 @@ import {
 } from "fs";
 import { join, resolve, sep } from "path";
 
-import { classifyUsageLimitAtExit, detectMaxTurnsReached } from "@devintern/agent-harness";
+import { classifyHarnessLimit, detectMaxTurnsReached } from "@devintern/agent-harness";
 import type { AgentHarness, AgentOutputSink, AgentRunOutcome } from "@devintern/agent-harness";
 
 import { getActiveRunContext } from "../state/run-recorder";
@@ -87,7 +87,7 @@ const MAX_DETECT_BYTES = 256 * 1024;
  */
 export interface HarnessLogContext {
   /** Harness identity persisted in the header. */
-  harness: Pick<AgentHarness, "name" | "displayName" | "supportsMaxTurns">;
+  harness: Pick<AgentHarness, "name" | "displayName" | "supportsMaxTurns" | "classifyLimit">;
   /**
    * Which spawn path this is, e.g. `implementation`, `clarity`, `verify #1`,
    * `review fix #2` (see {@link harnessRoundLabel}).
@@ -541,10 +541,11 @@ export function createHarnessLogSink(ctx: HarnessLogContext): AgentOutputSink | 
         stderrTail,
         ctx.harness.supportsMaxTurns === true,
       );
-      const usage = classifyUsageLimitAtExit({
+      const usage = classifyHarnessLimit(ctx.harness, {
         exitCode: outcome.exitCode ?? null,
         stdout: stdoutTail,
         stderr: stderrTail,
+        ...(outcome.events ? { events: outcome.events } : {}),
       });
       const footerFields: Array<[string, string | number | boolean | undefined]> = [
         ["finishedAt", finishedAt.toISOString()],

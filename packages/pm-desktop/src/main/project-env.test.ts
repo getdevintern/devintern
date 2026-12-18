@@ -17,8 +17,14 @@ import {
 } from "./project-env.ts";
 
 describe("project-env", () => {
-  let tempDir: string;
   let envSnapshot: Record<string, string | undefined>;
+  const tempDirs: string[] = [];
+
+  async function makeTempDir(): Promise<string> {
+    const dir = await mkdtemp(join(tmpdir(), "pm-desktop-env-"));
+    tempDirs.push(dir);
+    return dir;
+  }
 
   beforeEach(() => {
     // persistTrackerCredentials / persistActiveProject mutate process.env;
@@ -34,21 +40,21 @@ describe("project-env", () => {
     for (const key of Object.keys(process.env)) {
       if (!(key in envSnapshot)) delete process.env[key];
     }
-    if (tempDir) {
-      await rm(tempDir, { recursive: true, force: true });
+    for (const dir of tempDirs.splice(0)) {
+      await rm(dir, { recursive: true, force: true });
     }
   });
 
   async function writeEnv(content: string): Promise<string> {
-    tempDir = await mkdtemp(join(tmpdir(), "pm-desktop-env-"));
-    const configDir = join(tempDir, ".devintern-pm");
+    const dir = await makeTempDir();
+    const configDir = join(dir, ".devintern-pm");
     await mkdir(configDir);
     await writeFile(join(configDir, ".env"), content, "utf8");
-    return tempDir;
+    return dir;
   }
 
   test("resolvePmEnvPath ignores a plain project .env without .devintern-pm", async () => {
-    tempDir = await mkdtemp(join(tmpdir(), "pm-desktop-env-"));
+    const tempDir = await makeTempDir();
     await mkdir(join(tempDir, ".git"));
     await writeFile(join(tempDir, ".env"), "GITHUB_TOKEN=not-pm\n", "utf8");
     expect(resolvePmEnvPath(tempDir)).toBeNull();
@@ -450,7 +456,7 @@ describe("project-env", () => {
     });
 
     test("throws when no .devintern-pm/.env exists (post-init only)", async () => {
-      tempDir = await mkdtemp(join(tmpdir(), "pm-desktop-env-"));
+      const tempDir = await makeTempDir();
       await mkdir(join(tempDir, ".git"));
       await expect(persistTrackerCredentials(tempDir, "markdown", {})).rejects.toThrow(
         /Run `devpm init` first/,

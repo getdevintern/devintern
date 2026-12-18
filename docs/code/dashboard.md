@@ -255,6 +255,8 @@ dashboard = false
 # dashboard_port = 4400
 ```
 
+If another process already holds the dashboard port when the worker starts, the worker keeps running and retries in the background until the port is free; the dashboard then comes up without a restart. The startup warning names the process holding the port when it can be determined. Stop that process or set `dashboard_port` to use another port.
+
 ## Access the dashboard from another device
 
 Keep the dashboard on loopback and put something that authenticates in front of it: an SSH tunnel, Tailscale Serve, or a reverse proxy with a login. Do not use `tailscale funnel`; the dashboard refuses requests from the public internet. By default other devices can read and act (queue tasks, retry, **Run now**), and configuration changes are allowed only from the worker machine.

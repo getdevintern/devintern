@@ -116,6 +116,127 @@ cliTest(
 );
 
 cliTest(
+  "worker fails over on a usage limit reported as typed events and trusts its reset time",
+  async () => {
+    const worker = new WorkerFixture();
+    try {
+      await worker.prepare();
+      const stubs = configureFailover(worker, { primary: "event-limit" });
+      const task = await worker.addTask({
+        title: "Fail over on a typed limit",
+        body: "Change the greeting to Hello, world! and run bun test.",
+      });
+
+      worker.start();
+      await worker.waitForReady();
+      const { task: settled, runs } = await worker.waitForSettled(task.id);
+
+      expect(settled.status, worker.tail()).toBe("done");
+      expect(
+        runs.map((run) => run.status),
+        worker.tail(),
+      ).toEqual(["deferred", "succeeded"]);
+      expect(worker.agentInvocations(), worker.tail()).toEqual([{ mode: "implement" }]);
+      expect(invocationCount(stubs.primaryInvocations), worker.tail()).toBe(1);
+      expect(invocationCount(stubs.fallbackInvocations), worker.tail()).toBe(1);
+
+      // Unlike a first text limit, the window runs to the reported reset at once.
+      const limits = await worker.waitFor("the primary's usage-limit window to be persisted", () =>
+        (worker.rateLimits()["claude-code"] ?? 0) > Date.now() ? worker.rateLimits() : undefined,
+      );
+      expect(limits["claude-code"]).toBeGreaterThan(Date.now() + 45 * 60_000);
+      expect(limits["claude-code"]).toBeLessThan(Date.now() + 75 * 60_000);
+      expect(worker.logs).not.toContain("claude-code may be usage-limited (unconfirmed");
+      expect(worker.logs).toContain("failing over to codex");
+      expect(worker.activeHarness()).toBe("codex");
+    } finally {
+      await worker.dispose();
+    }
+  },
+  180_000,
+);
+
+cliTest(
+  "worker routes new runs to the fallback when the primary reports a nearly-full quota",
+  async () => {
+    const worker = new WorkerFixture();
+    try {
+      await worker.prepare();
+      const stubs = configureFailover(worker, { primary: "quota" });
+      const first = await worker.addTask({
+        title: "First task near its quota",
+        body: "Change the greeting to Hello, world! and run bun test.",
+      });
+      const second = await worker.addTask({
+        title: "Second task after quota reserve",
+        body: "Change the greeting to Hello, world! and run bun test.",
+      });
+
+      worker.start();
+      await worker.waitForReady();
+      const [one, two] = await Promise.all([
+        worker.waitForSettled(first.id),
+        worker.waitForSettled(second.id),
+      ]);
+      expect(one.task.status, worker.tail()).toBe("done");
+      expect(two.task.status, worker.tail()).toBe("done");
+
+      // The first task ran on the primary, reported 92% of the 5h window, and
+      // the second was routed to the fallback without hitting a limit.
+      expect(invocationCount(stubs.primaryInvocations), worker.tail()).toBe(1);
+      expect(invocationCount(stubs.fallbackInvocations), worker.tail()).toBe(1);
+      expect(worker.activeHarness()).toBe("codex");
+      expect(worker.logs).toContain("is close to its usage limit");
+      expect(worker.logs).toContain("92% of 5h window");
+
+      const status = await worker.runCli(["worker", "status"]);
+      expect(status.exitCode).toBe(0);
+      expect(status.stdout).toContain("claude-code: 92% of 5h window, resets ");
+
+      const statusJson = await worker.runCli(["worker", "status", "--json"]);
+      expect(statusJson.exitCode).toBe(0);
+      const body = JSON.parse(statusJson.stdout) as {
+        usage: {
+          harnesses: Array<{
+            name: string;
+            limited: boolean;
+            limitedUntil?: string;
+            quota?: {
+              summary: string;
+              reserveReached?: boolean;
+              blockedUntil?: string;
+              windows: Array<{
+                window: string;
+                label: string;
+                utilization?: number;
+                usedPercent?: number;
+                resetsAt?: string;
+              }>;
+            };
+          }>;
+        };
+      };
+      const primary = body.usage.harnesses.find((harness) => harness.name === "claude-code");
+      expect(primary?.limited).toBe(true);
+      expect(primary?.quota?.reserveReached).toBe(true);
+      expect(primary?.quota?.summary).toMatch(/^92% of 5h window, resets /);
+      expect(primary?.quota?.windows[0]).toMatchObject({
+        window: "five_hour",
+        label: "5h",
+        utilization: 0.92,
+        usedPercent: 92,
+      });
+      expect(typeof primary?.quota?.blockedUntil).toBe("string");
+      expect(primary?.limitedUntil).toBe(primary?.quota?.blockedUntil);
+      expect(primary?.limitedUntil).toBe(primary?.quota?.windows[0]?.resetsAt);
+    } finally {
+      await worker.dispose();
+    }
+  },
+  180_000,
+);
+
+cliTest(
   "worker defers the task and stays alive when every harness is usage-limited",
   async () => {
     const worker = new WorkerFixture();

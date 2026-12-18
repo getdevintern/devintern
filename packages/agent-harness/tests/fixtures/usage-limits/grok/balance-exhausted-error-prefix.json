@@ -1,0 +1,11 @@
+{
+  "description": "The balance message behind an Error: prefix. Constructed from the known message.",
+  "provenance": "assumed",
+  "exitCode": 1,
+  "stdout": "",
+  "stderr": "Error: Grok Build usage balance exhausted\n",
+  "expect": {
+    "limited": true,
+    "source": "text"
+  }
+}

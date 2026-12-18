@@ -20,12 +20,13 @@ import { dirname, resolve } from "path";
 
 import type { Acquirer } from "../../worker";
 import { startNotificationMaintenance } from "../notifications/maintenance";
+import { TaskThreadReporter } from "../notifications/task-thread-delivery";
+import { stripTaskThreadEnv } from "../notifications/task-thread-target";
 import { InjectedTaskStore } from "../state/injected-tasks";
 import { ScheduledRetryStore } from "../state/run-retry";
 import { composeScheduledJobActions } from "../automation/scheduled-jobs";
 import type { DashboardAutomationActions } from "../automation/acquirer";
 import type { DashboardFeedbackDispatcher } from "../review/dashboard-feedback";
-import { configuredSourcesOf } from "../observability/dashboard-sources";
 import { flushAnalytics, trackWorkerStarted } from "../observability/analytics";
 import { createTaskSupervisor } from "../worker/supervisor";
 import type { TaskSupervisor } from "../worker/supervisor";
@@ -38,6 +39,7 @@ import { startWorkerRestartWatcher } from "../worker/restart-watcher";
 import type { WorkerRestartWatcher } from "../worker/restart-watcher";
 import { startWorkerControlWatcher } from "../worker/control-watcher";
 import type { WorkerControlWatcher } from "../worker/control-watcher";
+import { sweepDeadRuns } from "../worker/dead-run";
 import { getWorkerFailover } from "../worker/failover";
 import { cleanUpClosedPrs } from "./closed-pr-cleanup";
 import { loadWorkerWorkspaceConfig } from "./config";
@@ -67,7 +69,9 @@ import { buildFleetEvents } from "./fleet-event-acquirers";
 import { assertTeamPrSyncSandbox } from "./team-pr-sync";
 import { createWorkerRuntime } from "./worker-runtime";
 import type { WorkerRuntime } from "./worker-runtime";
+import { startWorkerDashboard } from "./worker-dashboard";
 import { resolveFleetAutomations, startWorkerConfigReloader } from "./worker-reload";
+import { DEFAULT_HARNESS_QUOTA_RESERVE_PERCENT } from "../worker/harness-quota";
 import {
   migrateWorkspaceTrackerSettings,
   recoverOrphanedWorkspaceRuns,
@@ -287,56 +291,6 @@ async function buildWorkerAcquirers(deps: WorkerAcquirerDeps): Promise<{
 }
 
 /**
- * Start the local dashboard when `[workspace].dashboard` is on, and release
- * its listening socket on shutdown: the handover successor starts (binds the
- * same port) while this process is still alive, so a socket still bound here
- * can fail it with EADDRINUSE and leave the daemon down.
- */
-async function startWorkerDashboard(options: {
-  runtime: WorkerRuntime;
-  config: WorkspaceConfig;
-  automationActions: DashboardAutomationActions;
-  dispatchPrFeedback?: DashboardFeedbackDispatcher;
-  pickupGate: PickupGate;
-  supervisor: TaskSupervisor;
-}): Promise<void> {
-  const { runtime, config, pickupGate, supervisor } = options;
-  if (!config.workspace.dashboard) return;
-  try {
-    const { startDashboardServer } = await import("../../dashboard-server");
-    // `schedule`: retries drain through this worker's retry-queue acquirer
-    // (never spawned from the workspace home); "Run now" uses the scheduler.
-    const server = startDashboardServer({
-      port: config.workspace.dashboardPort,
-      allowedOrigins: config.dashboard.allowedOrigins,
-      tailscaleAutodetect: config.dashboard.tailscaleAutodetect,
-      // Reloads replace `config.dashboard`; read it per request.
-      accessSettings: () => config.dashboard.access,
-      retryMode: "schedule",
-      automationActions: options.automationActions,
-      ...(options.dispatchPrFeedback
-        ? { assistant: { applyDeps: { dispatchPrFeedback: options.dispatchPrFeedback } } }
-        : {}),
-      scheduleSnapshot: () => (pickupGate.enabled ? pickupGate.snapshot() : null),
-      supervisorQueuedJobs: () => supervisor.queuedJobs?.() ?? [],
-      // `[[error_monitors]]` is startup-only, so the polled set is fixed.
-      configuredSources: () => configuredSourcesOf(config),
-    });
-    runtime.onStop("dashboard server", () => {
-      try {
-        server.stop();
-      } catch {
-        // Already stopped.
-      }
-    });
-  } catch (error) {
-    console.warn(
-      `⚠️  Dashboard could not start (${(error as Error).message}); the worker will continue.`,
-    );
-  }
-}
-
-/**
  * Start the orchestrator plan supervisor. Lock-gated like notification
  * delivery: only the worker that holds the workspace lock supervises plans.
  * `[orchestrator]` is read live, so reloads apply to the next pass.
@@ -370,6 +324,58 @@ function logWorkerBanner(config: WorkspaceConfig, configPath: string, multiTeam:
   );
 }
 
+/** Open the thread-result reporter and release its connection on worker stop. */
+function createTaskThreadReporter(
+  runtime: WorkerRuntime,
+  workspaceDir: string,
+  dbPath: string,
+): TaskThreadReporter {
+  const reporter = new TaskThreadReporter({ workspaceDir, dbPath });
+  runtime.onStop("task thread reports", () => reporter.close());
+  return reporter;
+}
+
+/** Control-file watcher (cancels, harness limits) plus the periodic dead-run sweep. */
+function createFleetControlWatcher(deps: {
+  workspaceDir: string;
+  state: WorkspaceState;
+  store: InjectedTaskStore;
+  injectedAcquirer: InjectedTaskAcquirer;
+  supervisor: TaskSupervisor;
+}): WorkerControlWatcher {
+  const { workspaceDir, state, store, injectedAcquirer, supervisor } = deps;
+  let lastSweep = 0;
+  const suspects = new Set<number>();
+  return startWorkerControlWatcher({
+    workspaceDir,
+    handler: {
+      dbPath: store.path,
+      store,
+      requestCancel: (taskKey, options) => injectedAcquirer.requestCancel(taskKey, options),
+      failover: () => getWorkerFailover(),
+      clearPersistedLimit: (harness) => {
+        state.queue.clearRateLimit(harness);
+        state.queue.setQuotaSnapshot(harness, null);
+      },
+      persistLimit: (harness, untilMs) => {
+        state.queue.setRateLimit(harness, untilMs);
+        state.queue.setQuotaSnapshot(harness, null);
+      },
+    },
+    isShuttingDown: () => supervisor.isDraining(),
+    onTick: () => {
+      const now = Date.now();
+      if (now - lastSweep < 10_000) return;
+      lastSweep = now;
+      try {
+        sweepDeadRuns({ dbPath: state.dbPath, workspaceDir, suspects });
+      } catch (error) {
+        console.warn(`⚠️  [fleet] dead-run sweep failed: ${(error as Error).message}`);
+      }
+    },
+  });
+}
+
 /**
  * Assemble and start the worker in workspace (fleet) mode.
  *
@@ -381,6 +387,7 @@ function logWorkerBanner(config: WorkspaceConfig, configPath: string, multiTeam:
  * The caller has already passed the license gate.
  */
 export async function runWorkspaceWorker(options: RunWorkspaceWorkerOptions): Promise<void> {
+  stripTaskThreadEnv(process.env); // inherited T3 Code thread context stays out
   const configPath = options.workspacePath
     ? resolve(options.workspacePath)
     : workspaceConfigPath(resolveWorkspaceDir());
@@ -406,11 +413,15 @@ export async function runWorkspaceWorker(options: RunWorkspaceWorkerOptions): Pr
   }
 
   const state = openWorkspaceState(workspaceDir);
+  const taskThreadReporter = createTaskThreadReporter(runtime, workspaceDir, state.dbPath);
   // Prune + sweeper now; delivery starts in onStarted (lock held), so a worker
   // that loses the lock race never double-sends.
   const notificationDelivery = startNotificationMaintenance(state.dbPath, () => config);
   runtime.onStop("notification delivery", () => notificationDelivery.stop());
-  await startLoggedWorkerFailover(state.queue);
+  await startLoggedWorkerFailover(
+    state.queue,
+    () => config.defaults.harnessQuotaReservePercent ?? DEFAULT_HARNESS_QUOTA_RESERVE_PERCENT,
+  );
   const repoManager = new RepoManager(workspaceDir);
   const supervisor = createWorkerSupervisor(runtime, config, state.dbPath);
 
@@ -461,7 +472,7 @@ export async function runWorkspaceWorker(options: RunWorkspaceWorkerOptions): Pr
     multiTeam,
     sourceCount,
   });
-  await startWorkerDashboard({
+  const dashboard = await startWorkerDashboard({
     runtime,
     config,
     automationActions,
@@ -513,7 +524,8 @@ export async function runWorkspaceWorker(options: RunWorkspaceWorkerOptions): Pr
       logDir: workspaceDir,
       beforeAcquirersStart: injectedStartup.hook,
       accessCheck: options.accessCheck,
-      beginShutdown: () => supervisor.drain(),
+      // Retries stop before the drain so one cannot take the successor's port.
+      beginShutdown: () => (dashboard.suspendRetries(), supervisor.drain()),
       // Every stop hook runs once, in reverse registration order, before
       // finalExitCode (so the dashboard socket is already released).
       onShutdown: () => runtime.stop(),
@@ -522,6 +534,7 @@ export async function runWorkspaceWorker(options: RunWorkspaceWorkerOptions): Pr
       onStarted: async (acquirerNames) => {
         reloader.markLockHeld();
         notificationDelivery.start();
+        taskThreadReporter.start();
         startPlanSupervisor(runtime, config, workspaceDir);
         if (!isAutomationsOnly(config)) startJiraWebhookRefresh(runtime, workspaceDir);
         // Re-read the file now that the lock is held: records which version
@@ -549,17 +562,12 @@ export async function runWorkspaceWorker(options: RunWorkspaceWorkerOptions): Pr
   });
   restartWatcher.start();
 
-  controlWatcher = startWorkerControlWatcher({
+  controlWatcher = createFleetControlWatcher({
     workspaceDir,
-    handler: {
-      dbPath: queues.injectedTasks.path,
-      store: queues.injectedTasks,
-      requestCancel: (taskKey, options) => injectedAcquirer.requestCancel(taskKey, options),
-      failover: () => getWorkerFailover(),
-      clearPersistedLimit: (harness) => state.queue.clearRateLimit(harness),
-      persistLimit: (harness, untilMs) => state.queue.setRateLimit(harness, untilMs),
-    },
-    isShuttingDown: () => supervisor.isDraining(),
+    state,
+    store: queues.injectedTasks,
+    injectedAcquirer,
+    supervisor,
   });
   controlWatcher.start();
 }

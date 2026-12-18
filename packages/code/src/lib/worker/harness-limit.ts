@@ -124,6 +124,7 @@ function persistWindow(
   try {
     queue = new WebhookQueue({ dbPath });
     queue.setUsageLimitState(harness, null);
+    queue.setQuotaSnapshot(harness, null);
     if (untilMs !== undefined) queue.setRateLimit(harness, untilMs);
     else queue.clearRateLimit(harness);
     return null;

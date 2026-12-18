@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { Database } from "bun:sqlite";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { cliPath, WorkerFixture } from "../../helpers/worker";
@@ -76,6 +77,62 @@ cliTest(
       expect(readFileSync(row!.task_file, "utf8")).toContain(`# ${title}`);
       expect(readFileSync(row!.task_file, "utf8")).toContain(body);
       expect(worker.injectedRows()).toHaveLength(1);
+    } finally {
+      await worker.dispose();
+    }
+  },
+  120_000,
+);
+
+cliTest(
+  "worker add documents --no-notify-thread, captures T3CODE_THREAD_ID, and opts out",
+  async () => {
+    const worker = new WorkerFixture();
+    try {
+      await worker.prepare();
+      const help = await worker.runCli(["worker", "add", "--help"]);
+      expect(help.exitCode, help.stderr).toBe(0);
+      expect(help.stdout).toContain("--no-notify-thread");
+
+      const t3Env = {
+        T3CODE_THREAD_ID: "thread-e2e-1",
+        T3CODE_CLI_PATH: "/opt/t3/bin/t3",
+        T3CODE_HOME: "/tmp/t3-e2e-home",
+      };
+      const captured = await worker.runAdd(
+        ["--title", "Report to thread", "--body", "Do it.", "--json"],
+        { env: t3Env },
+      );
+      expect(captured.exitCode, captured.stderr).toBe(0);
+      const capturedKey = String(singleJson(captured.stdout).taskKey);
+
+      const optedOut = await worker.runAdd(
+        ["--title", "Do not report to thread", "--body", "Do it.", "--no-notify-thread", "--json"],
+        { env: t3Env },
+      );
+      expect(optedOut.exitCode, optedOut.stderr).toBe(0);
+      const optedOutKey = String(singleJson(optedOut.stdout).taskKey);
+
+      const db = new Database(worker.dbPath, { readonly: true });
+      try {
+        const query = db.query(
+          "SELECT thread_host, thread_id, thread_cli_path, thread_home FROM injected_tasks WHERE task_key = ?",
+        );
+        expect(query.get(capturedKey)).toEqual({
+          thread_host: "t3",
+          thread_id: "thread-e2e-1",
+          thread_cli_path: "/opt/t3/bin/t3",
+          thread_home: "/tmp/t3-e2e-home",
+        });
+        expect(query.get(optedOutKey)).toEqual({
+          thread_host: null,
+          thread_id: null,
+          thread_cli_path: null,
+          thread_home: null,
+        });
+      } finally {
+        db.close();
+      }
     } finally {
       await worker.dispose();
     }

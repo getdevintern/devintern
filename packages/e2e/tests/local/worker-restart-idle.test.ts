@@ -192,3 +192,81 @@ test.skipIf(!existsSync(cliPath))(
   },
   150_000,
 );
+
+test.skipIf(!existsSync(cliPath))(
+  "an automation due during the restart hold runs once after the restart",
+  async () => {
+    // Never fires on its own; the test moves the durable cursor into the past.
+    const cron = "0 0 1 1 *";
+    const id = "due-during-hold";
+    const prompt = "E2E_NO_CHANGE: inspect the repository and make no changes.";
+    const worker = new WorkerFixture({
+      maxConcurrency: 2,
+      env: { E2E_AGENT_DELAY_MS: "10000" },
+      workspaceTomlExtra: 'task_query = "status=todo"',
+      automations: [{ id, cron, prompt, openPr: true, allowNoChanges: true }],
+    });
+    let restart: ReturnType<WorkerFixture["spawnCli"]> | undefined;
+    try {
+      await worker.prepare();
+      const tasksDir = join(worker.root, "markdown-tasks");
+      mkdirSync(tasksDir, { recursive: true });
+      worker.env.MARKDOWN_TASKS_DIR = tasksDir;
+      await worker.addTask({
+        title: "Keep the worker busy",
+        body: "Change the greeting to Hello, world! and run bun test.",
+      });
+
+      worker.start();
+      await worker.waitForReady();
+      await worker.waitFor(
+        "the agent run to start",
+        () => (worker.agentInvocations().length > 0 ? true : undefined),
+        30_000,
+      );
+      await worker.waitFor("the automation to register its schedule", () =>
+        worker.automationSchedules().find((row) => row.automation_id === id),
+      );
+
+      restart = worker.spawnCli(["worker", "restart", "--when-idle", "--timeout", "60", "--json"]);
+      await worker.waitForOutput(/holding new admissions/, 20_000, "the admission hold");
+      const due = Date.now() - 1_000;
+      worker.setScheduleNextDue(id, due, { whileRunning: true });
+      // A reload re-arms the live timer from the moved cursor.
+      worker.appendAutomation({ id: "reload-nudge", enabled: false, cron, prompt });
+      await worker.waitForOutput(
+        /\[automation:due-during-hold\] occurrence held/,
+        20_000,
+        "the due occurrence to be held",
+      );
+      expect(worker.automationSchedules().find((row) => row.automation_id === id)).toMatchObject({
+        next_due_at: due,
+        last_scheduled_at: null,
+      });
+      expect(worker.automationRuns(id)).toEqual([]);
+      expect(worker.logs).not.toContain("occurrence skipped");
+
+      const result = await restart.result;
+      expect(result.exitCode, `${result.stdout}\n${result.stderr}\n${worker.tail()}`).toBe(0);
+      expect((JSON.parse(result.stdout.trim()) as RestartDoc).result).toBe("restarted");
+
+      // The original daemon is gone, so poll the queue directly.
+      const settled = () => worker.automationRuns(id).find((run) => run.status !== "in_progress");
+      const deadline = Date.now() + 60_000;
+      while (!settled() && Date.now() < deadline) await Bun.sleep(200);
+      expect(settled()).toMatchObject({ origin: "scheduled", status: "succeeded" });
+
+      // Several more ticks' worth of time: the occurrence is consumed once.
+      await Bun.sleep(3000);
+      expect(worker.automationRuns(id)).toHaveLength(1);
+      const row = worker.automationSchedules().find((entry) => entry.automation_id === id);
+      expect(row?.last_scheduled_at).toBe(due);
+      expect(row?.next_due_at).toBeGreaterThan(Date.now());
+    } finally {
+      restart?.kill();
+      await worker.stopLockHolder();
+      await worker.dispose();
+    }
+  },
+  180_000,
+);

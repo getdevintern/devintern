@@ -17,6 +17,7 @@ import type { GitLabProjectHook, GitLabWebhookProject } from "../code-host/gitla
 import { resolveGitLabCodeHostConfig } from "../code-host/index";
 import { isWorkspaceHome } from "../workspace/paths";
 import {
+  appendOwnedRegistration,
   authSessionPath,
   connectRequest,
   ensureRelayToken,
@@ -24,6 +25,7 @@ import {
   loadRelayState,
   fetchRelayStatus,
   mergeConnectState,
+  refreshWorkerOwned,
   relayResponseError,
   resolveRelayUrl,
   saveRelayState,
@@ -34,6 +36,7 @@ import type {
   ConnectResponse,
   RelayConnectDeps,
   RelayConnectState,
+  RelayRegistration,
   VerifiedGitLabRelayRepository,
 } from "./state";
 import { connectWorkerIdentity, failureOutcome } from "./connect-worker";
@@ -276,7 +279,10 @@ export async function completeGitLabRelayRegistration(options: {
       status?: string;
       hookId?: number;
       activatedAt?: number;
+      ownerWorkerId?: string | null;
+      ownerLabel?: string | null;
     };
+    registrations?: unknown;
   };
   if (!data.registration || data.registration.registrationId !== options.registrationId) {
     throw new Error("relay returned an invalid completed GitLab registration");
@@ -306,14 +312,21 @@ export async function completeGitLabRelayRegistration(options: {
         registration.projectId === repository.projectId
       ),
   );
-  registrations.push({
+  const registration: RelayRegistration = {
     kind: "code-host",
     key: `gitlab:${repository.instanceUrl}:${repository.projectId}`,
     createdAt: data.registration.activatedAt ?? Date.now(),
     lastEventAt: null,
     ...data.registration,
-  });
-  const state = { ...previous, registrations, gitlabRepositories };
+    ...(previous.worker?.workerId && data.registration.ownerWorkerId === undefined
+      ? { ownerWorkerId: previous.worker.workerId }
+      : {}),
+  };
+  registrations.push(registration);
+  const base = { ...previous, registrations, gitlabRepositories };
+  const state = Array.isArray(data.registrations)
+    ? refreshWorkerOwned(base, data.registrations as RelayRegistration[])
+    : appendOwnedRegistration(base, registration);
   saveRelayState(state, workingDir);
   return state;
 }
@@ -335,11 +348,14 @@ export async function removeGitLabRelayRegistration(options: {
     const body = (await response.json().catch(() => null)) as { error?: string } | null;
     throw new Error(body?.error ?? `relay returned HTTP ${response.status}`);
   }
-  const data = (await response.json()) as { removed?: boolean };
+  const data = (await response.json()) as { removed?: boolean; registrations?: unknown };
   const workingDir = options.workingDir ?? process.cwd();
   const previous = loadRelayState(workingDir);
   if (previous) {
-    saveRelayState(
+    const removedKey = previous.registrations.find(
+      (registration) => registration.registrationId === options.registrationId,
+    )?.key;
+    let state = refreshWorkerOwned(
       {
         ...previous,
         registrations: previous.registrations.filter(
@@ -349,8 +365,20 @@ export async function removeGitLabRelayRegistration(options: {
           (repository) => repository.registrationId !== options.registrationId,
         ),
       },
-      workingDir,
+      Array.isArray(data.registrations) ? (data.registrations as RelayRegistration[]) : undefined,
     );
+    if (removedKey && state.worker) {
+      state = {
+        ...state,
+        worker: {
+          ...state.worker,
+          owned: (state.worker.owned ?? []).filter(
+            (ref) => !(ref.kind === "code-host" && ref.key === removedKey),
+          ),
+        },
+      };
+    }
+    saveRelayState(state, workingDir);
   }
   return data.removed === true;
 }

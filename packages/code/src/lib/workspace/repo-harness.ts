@@ -29,7 +29,9 @@ function ownChainWait(composeEnv: () => Record<string, string | undefined>): Own
     // An unreadable env file fails the run itself, with its own message.
     return undefined;
   }
-  return chain ? failover.manager.usableAtMs(chain) : undefined;
+  if (!chain) return undefined;
+  failover.refreshQuotas();
+  return failover.manager.usableAtMs(chain);
 }
 
 /** {@link OwnChainWait} of a repo run, with the team whose layers it gets. */

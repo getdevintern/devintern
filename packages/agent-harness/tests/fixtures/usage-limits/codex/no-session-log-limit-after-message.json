@@ -1,0 +1,12 @@
+{
+  "description": "No session log: the limit hit right after an assistant message, so the error lines have no blank line above them. Constructed from the form of the captured runs.",
+  "provenance": "assumed",
+  "exitCode": 1,
+  "stdout": "",
+  "stderr": "session id: 00000000-0000-4000-8000-000000000000\n--------\nuser\ndo the thing\ncodex\nLet me look.\nERROR: You’ve hit your usage limit. Try again at 10:51 PM.\nERROR: You’ve hit your usage limit. Try again at 10:51 PM.\ntokens used\n1,530\n",
+  "expect": {
+    "limited": true,
+    "source": "text",
+    "resetsAt": "10:51 PM"
+  }
+}

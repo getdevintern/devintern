@@ -1,0 +1,4 @@
+{
+  "description": "ec801844: an approved review verdict that quotes limit vocabulary.",
+  "text": "{\"summary\": \"get_usage_status (persisted rate_limit:* windows) reports quota and insufficient balance states.\", \"issues\": [{\"priority\": \"low\", \"issue\": \"payment required path untested\"}], \"approved\": true}"
+}

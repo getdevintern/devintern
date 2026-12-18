@@ -22,14 +22,8 @@ import { currentRunBranch, getActiveRunContext } from "../state/run-recorder";
 import { finishTaskRun } from "../state/task-run";
 import { Utils } from "../utils";
 import { hasUncommittedWork, uncommittedWorkPaths } from "../utils/git-stage";
-import { markWorktreeKept } from "../utils/worktree-keep";
+import { DEFERRED_KEEP_PREFIX, markWorktreeKept } from "../utils/worktree-keep";
 import { commitUnfinished, isSecretLikePath, listPaths, tail } from "./preserve-work";
-
-/**
- * Marker reason prefix for work a deferred run could not commit. A retry that
- * resumes in the same worktree takes the work over and clears such a marker.
- */
-export const DEFERRED_KEEP_PREFIX = "deferred run, uncommitted work: ";
 
 /** What {@link preserveDeferredWork} did. */
 type DeferredWork =

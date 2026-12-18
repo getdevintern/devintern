@@ -1,0 +1,11 @@
+{
+  "description": "A 429 that is not a quota error, in the form Muse 1.4.20 printed for insufficient_quota. Constructed.",
+  "provenance": "assumed",
+  "exitCode": 1,
+  "stdout": "",
+  "stderr": "agent loop failed: model failed: API error 429: Rate limit reached for requests (rate_limit_exceeded) (after 10 provider attempts)\n",
+  "expect": {
+    "limited": true,
+    "source": "text"
+  }
+}

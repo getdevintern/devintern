@@ -9,7 +9,7 @@ dateModified: 2026-12-03
 
 # GitHub Webhooks and PR Automation
 
-Most installs should use the [worker](./worker.md) with the [relay](./relay.md) for PR review feedback: polling is always on, the central DevIntern AI App delivers events in seconds, and locally you only need a GitHub sign-in or a `GITHUB_TOKEN`; see [GitHub authentication](./configuration.md#github-authentication).
+Most installs should use the [worker](./worker.md) with the [relay](./relay.md) for PR review feedback: polling is always on, the central DevIntern AI App delivers events in seconds, and locally you only need a GitHub sign-in or a `GITHUB_TOKEN`; see [GitHub authentication](./configuration.md#github-authentication). If another worker on your DevIntern account already serves a workspace repository, `worker connect github` still signs in or keeps `GITHUB_TOKEN` and reports `connected` with `code` `registration_owned_by_other_worker`, `conflicts`, a warning, and the `takeover` step; the credential still works for polling and pull requests.
 
 This page covers the advanced path: `devintern webhook serve` with a customer-owned GitHub App, for air-gapped or self-hosted installs that run their own public webhook endpoint.
 

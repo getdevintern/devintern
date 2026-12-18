@@ -126,6 +126,7 @@ remote = "git@github.com:acme/api.git"
     if (url.includes("/v1/github/pairings/")) {
       return new Response(JSON.stringify(pairingStatus.body), { status: pairingStatus.status });
     }
+    if (url.endsWith("/v1/capabilities")) return new Response("not found", { status: 404 });
     if (body?.action === "issue-token") {
       return Response.json({
         customerId: "user_1",

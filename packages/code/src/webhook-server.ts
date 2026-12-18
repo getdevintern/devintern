@@ -55,6 +55,7 @@ import type { QueuedGitLabWebhook } from "./lib/webhook/gitlab-webhook";
 import { startJobCgroups } from "./lib/worker/job-cgroup";
 import { DEFAULT_MEMORY_BUDGET } from "./lib/worker/memory-budget";
 import { loadWorkspaceConfig } from "./lib/workspace/config";
+import { readConfiguredHarnessQuotaReservePercent } from "./lib/worker/harness-quota-config";
 import type { WorkspaceExecutionSettings } from "./lib/workspace/config-types";
 import { resolveWorkspaceDir, workspaceConfigPath } from "./lib/workspace/paths";
 
@@ -546,13 +547,15 @@ export async function startWebhookServer(
   // the right harness.
   runtime.failover = await startWorkerFailover({
     queue: runtime.queue,
-    onPause: ({ untilMs, harness, resetHint }) => {
+    quotaReservePercent: readConfiguredHarnessQuotaReservePercent(resolveWorkspaceDir()),
+    onPause: ({ untilMs, harness, resetHint, reason }) => {
       if (!reviewQueue.isPaused) {
         reviewQueue.pause();
       }
       const waitMs = Math.max(0, untilMs - Date.now());
+      const detail = reason === "quota" ? "is close to its usage limit" : "hit a usage limit";
       console.warn(
-        `⏳ ${harness} hit a usage limit${resetHint ? ` (resets ${resetHint})` : ""} and no fallback harness is available. ` +
+        `⏳ ${harness} ${detail}${resetHint ? ` (resets ${resetHint})` : ""} and no fallback harness is available. ` +
           `Pausing webhook queue until ${new Date(untilMs).toISOString()} (~${Math.round(waitMs / 60000)} min). ` +
           `Queued and incoming events will wait and drain on resume.`,
       );

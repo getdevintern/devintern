@@ -15,6 +15,7 @@ import { initSentryOnce } from "../observability/sentry-init";
 import { beginSetupFunnel } from "../observability/setup-funnel";
 import { TaskTrackerManager } from "../trackers/manager";
 import { applyWorkspaceProcessEnv } from "../workspace/env";
+import { stripTaskThreadEnv } from "../notifications/task-thread-target";
 import {
   ensureWorkspaceCodeState,
   resolveWorkspaceDir,
@@ -683,6 +684,7 @@ async function runWorkerDaemon(args: string[]): Promise<void> {
   armWorkerStartupGuard(selectedWorkspaceDir);
   ensureWorkspaceCodeState(selectedWorkspaceDir);
   applyWorkspaceProcessEnv(selectedWorkspaceDir);
+  stripTaskThreadEnv(process.env);
   initSentryOnce(`code@${VERSION}`);
 
   // License check — the worker is unattended automation, so it always

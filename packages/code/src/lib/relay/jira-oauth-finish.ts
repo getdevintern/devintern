@@ -36,6 +36,7 @@ import type { JiraWebhookSync } from "./jira-webhook";
 import {
   connectRequest,
   ensureRelayToken,
+  refreshWorkerOwned,
   relayResponseError,
   saveRelayState,
   workerFields,
@@ -318,7 +319,10 @@ async function registerJiraApp(
     (entry) => !(entry.source === "jira" && (entry.team ?? "") === (options.team ?? "")),
   );
   sources.push({ source: "jira", ...(options.team ? { team: options.team } : {}) });
-  const next = { ...state, registrations: data.registrations, sources };
+  const next = refreshWorkerOwned(
+    { ...state, registrations: data.registrations, sources },
+    data.registrations,
+  );
   saveRelayState(next, options.workingDir);
   return { state: next, webhook: synced };
 }

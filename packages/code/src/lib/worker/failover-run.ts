@@ -133,6 +133,8 @@ async function runPinned(
   harnessPin: string,
   failover: WorkerFailover | null,
 ): Promise<CliFailoverResult> {
+  failover?.refreshQuotas();
+  if (failover?.manager.quotaBlockedUntil(harnessPin) != null) return "deferred";
   const hintDir = mkdtempSync(join(tmpdir(), "devintern-usage-limit-"));
   const hintPath = join(hintDir, "hint.json");
   try {

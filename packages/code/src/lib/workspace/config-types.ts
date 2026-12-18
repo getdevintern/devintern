@@ -205,6 +205,12 @@ export interface WorkspaceDefaults {
   dependencyMode?: DependencyMode;
   /** `usage_limit_resume` for tasks without a repo or team value. Unset: `failover`. */
   usageLimitResume?: UsageLimitResume;
+  /**
+   * `harness_quota_reserve_percent`: stop starting new runs on a harness when
+   * a reported quota window is within this percentage of its limit (default
+   * `10`; `0` disables). Only harnesses that report quota are affected.
+   */
+  harnessQuotaReservePercent?: number;
 }
 
 /**

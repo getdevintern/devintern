@@ -1,0 +1,11 @@
+{
+  "description": "Cline 3.0.77 (OpenAI-compatible provider) against a local mock answering 429 insufficient_quota, after its retries.",
+  "provenance": "captured",
+  "exitCode": 1,
+  "stdout": "",
+  "stderr": "\u001b[31merror:\u001b[0m You exceeded your current quota, please check your plan and billing details.\n",
+  "expect": {
+    "limited": true,
+    "source": "text"
+  }
+}

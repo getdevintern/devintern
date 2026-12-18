@@ -87,7 +87,7 @@ describe("chromiumSandboxEnv", () => {
 });
 
 describe.if(process.platform === "linux")("NativeSandboxProvider browser env", () => {
-  test("claude-code runs get the Chromium overlay next to the Bun overlay", () => {
+  test("claude-code runs get the Chromium overlay next to the Bun overlay", async () => {
     const wrapped = new NativeSandboxProvider().wrapCommand("/usr/bin/claude", [], {
       writablePaths: ["/work/repo"],
       network: "open",
@@ -95,6 +95,10 @@ describe.if(process.platform === "linux")("NativeSandboxProvider browser env", (
       harnessName: "claude-code",
       env: {},
     });
-    expect(wrapped.env?.AGENT_BROWSER_ARGS).toBe("--no-sandbox");
+    try {
+      expect(wrapped.env?.AGENT_BROWSER_ARGS).toBe("--no-sandbox");
+    } finally {
+      await wrapped.cleanup?.();
+    }
   });
 });

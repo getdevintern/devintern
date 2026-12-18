@@ -166,6 +166,8 @@ Open questions show on the plan page as cards with answer buttons, or a free-tex
 
 To leave a review gap, or something the supervisor looked at and did not change, as it is, pick the question's accept option, or answer `accept` or `accept, no fix-up`. The question closes, the acceptance goes on the timeline, and no turn runs. Any other answer starts a turn, as does any answer to a question the supervisor wrote without an accept option.
 
+A plan proposed from a T3 Code thread also sends its questions and its final result to that thread; see [T3 Code](agent-handoff.md#t3-code).
+
 A question can be answered from the dashboard, through MCP, or with `devintern worker plans answer`; whichever comes first closes it everywhere, and the plan records who answered (for example `dashboard:…`, `mcp`, or `cli`).
 
 If a question no longer matters, dismiss it instead: **Dismiss** on its card, `dismiss_plan_question`, or `devintern worker plans dismiss <planId> <questionId> [--reason <text>]`. It stops blocking the plan, no supervisor turn runs for it, and later turns see it as dismissed.

@@ -32,7 +32,7 @@
 
 import { assertModeSupported, effectiveSkipPermissions } from "../modes.js";
 import { parseMajorVersion, readCliVersion } from "../probe.js";
-import type { AgentHarness, AgentRunOptions, HarnessProbe } from "../types.js";
+import type { AgentHarness, AgentRunOptions, HarnessProbe, HarnessProbeOptions } from "../types.js";
 
 /** dsh version whose headless CLI surface this adapter was verified against. */
 export const DEEPSEEK_TESTED_VERSION = "0.2.1-rc.2";
@@ -76,10 +76,11 @@ export class DeepSeekHarness implements AgentHarness {
    * {@link buildHarnessInvocation} refuse to spawn the wrong tool.
    *
    * @param executablePath - Resolved `dsh` command or path.
+   * @param options - Optional environment for the probe process.
    * @returns The detected version snapshot, or `{}` when none can be read.
    */
-  probe(executablePath: string): HarnessProbe {
-    const raw = readCliVersion(executablePath);
+  probe(executablePath: string, options: HarnessProbeOptions = {}): HarnessProbe {
+    const raw = readCliVersion(executablePath, options);
     if (raw === undefined) {
       return {};
     }

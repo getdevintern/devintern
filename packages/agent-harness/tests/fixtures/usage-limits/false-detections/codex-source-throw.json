@@ -1,0 +1,4 @@
+{
+  "description": "ddbdb0b8: source in a Codex tool transcript.",
+  "text": "throw new Error(\"Claude usage limit reached\");"
+}

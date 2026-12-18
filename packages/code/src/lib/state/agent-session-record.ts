@@ -58,33 +58,40 @@ export function interruptedAgentSession(
     : undefined;
 }
 
+/** An interrupted session a retry could continue, and the branch its run was on. */
+export interface DeferredSession extends RecordedAgentSession {
+  /** Branch of the interrupted run, when it recorded one. */
+  branch?: string;
+}
+
 /**
- * Directory of the agent session a retry of `taskKey` could continue: that of
- * `harness`'s newest interrupted implementation in the task's trailing deferred
- * runs, else that of the newest one by any harness. Best-effort; undefined when
- * there is none or the database cannot be read.
+ * The agent session a retry of `taskKey` could continue: `harness`'s newest
+ * interrupted implementation in the task's trailing deferred runs, else the
+ * newest one by any harness. Best-effort; undefined when there is none or the
+ * database cannot be read.
  *
  * @param dbPath - Queue database holding the run records
  * @param taskKey - Task about to be retried
  * @param harness - Harness the retry is expected to run on
  */
-export function deferredSessionDirectory(
+export function deferredSession(
   dbPath: string,
   taskKey: string,
   harness: string,
-): string | undefined {
+): DeferredSession | undefined {
   let store: RunStore | undefined;
-  let newest: string | undefined;
+  let newest: DeferredSession | undefined;
   try {
     store = new RunStore(dbPath, { readonly: true });
     for (const run of store.listRuns({ taskKey })) {
       if (run.status !== "deferred") break;
       const stages = store.listStages(run.id);
       if (!stages.some((stage) => stage.stage === "implementation")) continue;
-      const session = interruptedAgentSession(stages);
-      if (!session) break;
-      if (session.harness === harness) return session.cwd;
-      newest ??= session.cwd;
+      const recorded = interruptedAgentSession(stages);
+      if (!recorded) break;
+      const session = { ...recorded, ...(run.branch ? { branch: run.branch } : {}) };
+      if (session.harness === harness) return session;
+      newest ??= session;
     }
     return newest;
   } catch {

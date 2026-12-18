@@ -11,6 +11,7 @@
 
 import { preparePromptWithAttachments } from "../attachments.js";
 import { detectMaxTurnsReached } from "../detect-max-turns.js";
+import { classifyHarnessLimit } from "../classify-limit.js";
 import { UsageLimitError } from "../detect-usage-limit.js";
 import { assertModeSupported } from "../modes.js";
 import { buildHarnessInvocation } from "../probe.js";
@@ -21,7 +22,7 @@ import { assertRunFeaturesSupported } from "../run-features.js";
 import { createAgentEventStream } from "../stream-events.js";
 import { assertStructuredOutputSupported, parseStructuredOutput } from "../structured-output.js";
 import type { AgentHarness, AgentRunOptions, AgentRunResult } from "../types.js";
-import { classifyUsageLimitAtExit, createUsageLimitIdleWatch } from "../usage-limit-at-exit.js";
+import { createUsageLimitIdleWatch } from "../usage-limit-at-exit.js";
 
 /**
  * Spawn an agent CLI subprocess using Bun and collect its output.
@@ -138,7 +139,7 @@ async function spawnAndCollect(
     proc.on("error", reject);
   }).finally(() => idleWatch.dispose());
 
-  const usage = classifyUsageLimitAtExit({ exitCode, stdout, stderr });
+  const usage = classifyHarnessLimit(harness, { exitCode, stdout, stderr });
   if (usage.limited) {
     throw new UsageLimitError(usage.resetsAt, usage.period, usage.source);
   }

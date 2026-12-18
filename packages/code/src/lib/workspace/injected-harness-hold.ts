@@ -56,7 +56,12 @@ export class HarnessHold {
     if (!this.options.waitingHarness) return [];
     return this.options.store
       .listPending(-1)
-      .filter((task) => this.openWait(task) !== undefined)
+      .filter((task) => {
+        const wait = this.waitFor(task);
+        if (!wait) return false;
+        this.logWaitOnce(task, wait.harness, wait.until);
+        return true;
+      })
       .map((task) => task.id);
   }
 
@@ -65,23 +70,27 @@ export class HarnessHold {
    * limit, outside its deferral budget. False when the row is not waiting.
    */
   settleDeferred(task: InjectedTask): boolean {
-    const until = this.openWait(task);
-    if (until === undefined) return false;
-    this.options.store.requeueForUsageLimit(task.id, until);
+    const wait = this.waitFor(task);
+    if (!wait) return false;
+    this.options.store.requeueForUsageLimit(task.id, wait.until);
+    // Log after the row is back to pending: readers of the log may inspect it.
+    this.logWaitOnce(task, wait.harness, wait.until);
     return true;
   }
 
-  /** End of the usage limit the row waits out, logging a newly seen wait. */
-  private openWait(task: InjectedTask): number | undefined {
+  /** Harness and end of the usage limit the row waits out, when it is waiting. */
+  private waitFor(task: InjectedTask): { harness: string; until: number } | undefined {
     if (task.agent?.harness) return undefined;
     const harness = this.options.waitingHarness?.(task);
     if (!harness) return undefined;
     const until = this.options.harnessLimitedUntil(harness);
-    if (until === null) return undefined;
-    if (this.logged.get(task.taskKey) !== until) {
-      this.logged.set(task.taskKey, until);
-      logHarnessWait(this.source, task, harness, until);
-    }
-    return until;
+    return until === null ? undefined : { harness, until };
+  }
+
+  /** Log a wait once per task and window. */
+  private logWaitOnce(task: InjectedTask, harness: string, until: number): void {
+    if (this.logged.get(task.taskKey) === until) return;
+    this.logged.set(task.taskKey, until);
+    logHarnessWait(this.source, task, harness, until);
   }
 }

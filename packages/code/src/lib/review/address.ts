@@ -9,7 +9,7 @@ import { assertCurrentGitLabOrigin } from "../code-host/change-origin";
 
 import {
   detectMaxTurnsReached,
-  classifyUsageLimitAtExit,
+  classifyHarnessLimit,
   createUsageLimitIdleWatch,
   resolveHarness,
   spawnAgent,
@@ -48,6 +48,7 @@ import { isCommitAlreadyComplete, runAgentHarnessToFixGitHook } from "../agent/g
 import { withAgentGitHubToken } from "../code-host/github/auth";
 import type { PushFixLease } from "../agent/git-hook-fixer";
 import { readPublishedBranch } from "../agent/run-harness-git";
+import { trackHarnessQuota } from "../worker/quota-report";
 
 export interface AddressReviewOptions {
   noPush?: boolean;
@@ -179,8 +180,13 @@ export async function runAgent(
       });
       const echoAgent = shouldEchoAgentOutput(logSink !== undefined);
 
-      const { child: agent, cleanup: sandboxCleanup } = await spawnAgent(
+      const {
+        child: agent,
+        cleanup: sandboxCleanup,
+        run,
+      } = await spawnAgent(
         await withAgentGitHubToken({
+          taskEvents: harness,
           resolvedPath,
           args: agentArgs,
           spawnOptions: {
@@ -194,6 +200,7 @@ export async function runAgent(
         }),
       );
 
+      const stopQuotaWatch = trackHarnessQuota(harness, run);
       const idleWatch = createUsageLimitIdleWatch(harness, () => reapTree(agent, "SIGTERM"));
 
       const timeout = setTimeout(
@@ -234,6 +241,7 @@ export async function runAgent(
       agent.on("error", (error: NodeJS.ErrnoException) => {
         clearTimeout(timeout);
         idleWatch.dispose();
+        stopQuotaWatch();
         sandboxCleanup().catch(() => {});
         resolve({
           success: false,
@@ -246,11 +254,14 @@ export async function runAgent(
       agent.on("close", (code: number | null) => {
         clearTimeout(timeout);
         idleWatch.dispose();
+        stopQuotaWatch();
         sandboxCleanup().catch(() => {});
-        const usage = classifyUsageLimitAtExit({
+        const events = run?.events();
+        const usage = classifyHarnessLimit(harness, {
           exitCode: code,
           stdout: stdoutOutput,
           stderr: stderrOutput,
+          ...(events ? { events } : {}),
         });
         if (usage.limited && !timedOut) {
           reject(new UsageLimitError(usage.resetsAt, usage.period, usage.source));

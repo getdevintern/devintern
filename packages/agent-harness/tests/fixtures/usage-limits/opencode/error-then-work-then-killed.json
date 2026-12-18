@@ -1,0 +1,10 @@
+{
+  "description": "A quota error event, a later answer, then the process was killed for another reason. Constructed.",
+  "provenance": "assumed",
+  "exitCode": 137,
+  "stdout": "{\"type\": \"error\", \"sessionID\": \"ses_x\", \"error\": {\"type\": \"provider.quota\", \"message\": \"5 hour usage limit reached. It will reset in 2 hours 3 minutes.\", \"status\": 429}}\n{\"type\": \"text\", \"sessionID\": \"ses_x\", \"part\": {\"type\": \"text\", \"text\": \"recovered, all done\"}}\n",
+  "stderr": "",
+  "expect": {
+    "limited": false
+  }
+}

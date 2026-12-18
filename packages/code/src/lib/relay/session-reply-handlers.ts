@@ -7,14 +7,17 @@
  * is unfinished stays queued until the run has one.
  */
 
+import { openBranchReader } from "../code-host/branch-reader";
 import { LINEAR_ACTOR_PREFIX } from "../review/dashboard-feedback";
 import type { DashboardFeedbackTrigger } from "../review/mention-trigger";
 import type { AgentSessionPrompt } from "../state/agent-sessions";
 import { cancelSessionPlan } from "../task/agent-session-plan";
 import type { AgentSessionApi } from "../trackers/linear/agent-session";
+import type { TaskClaim } from "../workspace/task-claims";
 import type { RelayEnvelope } from "./acquirer";
 import { connectSession, latestWorkRun } from "./delegation-types";
 import type { DelegationHandlerOptions, DelegationSource } from "./delegation-types";
+import { stoppedRunMessage } from "./stopped-run-outcome";
 
 /** Clock skew allowed between a reply and its envelope timestamp. */
 const PROMPT_MATCH_SLACK_MS = 60_000;
@@ -140,12 +143,11 @@ export function createSessionReplyHandlers(options: DelegationHandlerOptions) {
   };
 
   /** What a stopped run leaves behind. */
-  const stoppedOutcome = ({ taskKey, team }: AgentSessionPrompt) => {
-    const url = options.taskRuns(taskKey, team).find((run) => run.prUrl)?.prUrl;
-    return url
-      ? `Stopped. The existing pull request was left as is: ${url}`
-      : "Stopped. No pull request was opened.";
-  };
+  const stoppedOutcome = ({ taskKey, team }: AgentSessionPrompt, run: TaskClaim["run"]) =>
+    stoppedRunMessage(options.taskRuns(taskKey, team), run?.startedAt, {
+      openReader: run && (() => openBranchReader(run.remote, run.env)),
+      recordFound: options.recordStoppedRunChange,
+    });
 
   /** A user asked the agent to stop: drop what has not started, halt what has. */
   const stop = async (
@@ -166,7 +168,7 @@ export function createSessionReplyHandlers(options: DelegationHandlerOptions) {
       await claim.released;
     }
     await cancelSessionPlan(store, api, prompt.sessionId);
-    const body = running ? stoppedOutcome(prompt) : stopOutcome(source, prompt);
+    const body = running ? await stoppedOutcome(prompt, claim.run) : stopOutcome(source, prompt);
     await api.post(prompt.sessionId, { type: "response", body });
   };
 

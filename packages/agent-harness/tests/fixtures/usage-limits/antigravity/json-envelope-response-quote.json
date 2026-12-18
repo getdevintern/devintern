@@ -1,0 +1,10 @@
+{
+  "description": "agy --output-format json: a limit message quoted in the response, with another error. Constructed.",
+  "provenance": "assumed",
+  "exitCode": 1,
+  "stdout": "{\"status\": \"ERROR\", \"response\": \"RESOURCE_EXHAUSTED (code 429): Individual quota reached. Resets in 2h.\", \"error\": \"tool call failed\"}\n",
+  "stderr": "",
+  "expect": {
+    "limited": false
+  }
+}

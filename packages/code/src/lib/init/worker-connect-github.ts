@@ -127,8 +127,8 @@ async function runPairing(
  * Run `connect github`.
  *
  * @param pair - The App pairing of the workspace repositories
- * @returns Process exit code; 2 when a person still has to approve the sign-in,
- *          1 when the sign-in is done but another worker serves the repositories
+ * @returns Process exit code; 2 when a person still has to approve the sign-in
+ *          or the relay could not be checked; 1 on failure
  */
 export async function runGitHubConnectWithSignIn(options: {
   flags: GitHubConnectFlags;
@@ -176,6 +176,8 @@ export async function runGitHubConnectWithSignIn(options: {
     );
   }
   let approvalPending = false;
+  let credentialConfigured = false;
+  const tokenConfigured = githubTokenConfigured(config, workspaceDir, team);
   const code = await connectGitHubSignIn({
     workingDir: workspaceDir,
     team,
@@ -184,7 +186,7 @@ export async function runGitHubConnectWithSignIn(options: {
     getAccessToken: connectDeps.getAccessToken ?? (() => resolveAccessToken(connectDeps)),
     workspaceFlag: connectDeps.workspaceFlag,
     pat: flags.pat,
-    explicitToken: githubTokenConfigured(config, workspaceDir, team),
+    explicitToken: tokenConfigured,
     reauthorize: flags.reauthorize,
     signInRequired: nothingToPair,
     noWait: flags.noWait,
@@ -193,9 +195,17 @@ export async function runGitHubConnectWithSignIn(options: {
     ...options.deps,
     onOutcome(outcome) {
       if (outcome.kind === "github_authorize_pending") approvalPending = true;
+      if (
+        (outcome.kind === "github_credential" &&
+          (outcome.credential === "oauth" || tokenConfigured)) ||
+        (outcome.kind === "github_sign_in_unavailable" && outcome.usableCredential)
+      ) {
+        credentialConfigured = true;
+      }
       connectDeps.onOutcome?.(outcome);
     },
   });
-  // The repositories are still not paired, so only an open approval outranks the conflict.
-  return conflict && code === 0 && !approvalPending ? 1 : code;
+  // The repositories are still not paired: only a usable credential or an open
+  // approval outranks the ownership conflict.
+  return conflict && code === 0 && !approvalPending && !credentialConfigured ? 1 : code;
 }

@@ -1,0 +1,10 @@
+{
+  "description": "Another provider's limit message on stderr is not one of Muse's.",
+  "provenance": "assumed",
+  "exitCode": 1,
+  "stdout": "",
+  "stderr": "You've hit your session limit · resets 7pm\n",
+  "expect": {
+    "limited": false
+  }
+}

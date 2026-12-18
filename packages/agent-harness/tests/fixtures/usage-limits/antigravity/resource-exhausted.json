@@ -1,0 +1,12 @@
+{
+  "description": "agy RESOURCE_EXHAUSTED message.",
+  "provenance": "reported",
+  "exitCode": 1,
+  "stdout": "",
+  "stderr": "RESOURCE_EXHAUSTED (code 429): Individual quota reached. Contact your administrator to enable overages. Resets in 167h39m40s.\n",
+  "expect": {
+    "limited": true,
+    "source": "text",
+    "resetsAt": "167h39m40s"
+  }
+}

@@ -11,7 +11,8 @@
  * reported without failing the doctor.
  */
 
-import { afterEach, expect, test } from "bun:test";
+import { expect, test } from "bun:test";
+import { afterEachCleanup } from "../../helpers/cleanup-hooks";
 import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { cliPath } from "../../helpers/fixture-workspace";
@@ -20,7 +21,7 @@ import { GitHubOfflineWorker } from "../../helpers/github-offline-worker";
 const cliTest = test.skipIf(!existsSync(cliPath));
 
 const fixtures: GitHubOfflineWorker[] = [];
-afterEach(async () => {
+afterEachCleanup(async () => {
   for (const fixture of fixtures.splice(0)) await fixture.dispose();
 });
 

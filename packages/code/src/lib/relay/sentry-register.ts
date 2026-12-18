@@ -8,6 +8,7 @@ import {
   connectRequest,
   ensureRelayToken,
   loadRelayState,
+  refreshWorkerOwned,
   relayResponseError,
   saveRelayState,
   workerFields,
@@ -96,7 +97,10 @@ export function recordSentryRegistration(
     (entry) => !(entry.source === source && (entry.team ?? "") === (team ?? "")),
   );
   sources.push({ source, ...(team ? { team } : {}) });
-  saveRelayState({ ...state, registrations, sources }, workingDir);
+  saveRelayState(
+    refreshWorkerOwned({ ...state, registrations, sources }, registrations),
+    workingDir,
+  );
 }
 
 /**

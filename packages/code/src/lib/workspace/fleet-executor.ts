@@ -1,5 +1,4 @@
 import { randomUUID } from "crypto";
-import { existsSync, readFileSync } from "fs";
 import { basename } from "path";
 
 import { isMarkdownFilePath } from "@devintern/task-trackers";
@@ -34,93 +33,23 @@ import { isAutomationsOnly } from "./worker-mode";
 import { INJECTED_CREATED_AT_ENV, PICKUP_RUN_ID_ENV } from "../state/session-pickup";
 import { actionedSourceKey } from "../task/actioned-state";
 import { reportingHeldDeferral } from "../task/agent-session-report";
+import { stripTaskThreadEnv } from "../notifications/task-thread-target";
 import { WORKER_REPORTS_DEFERRAL_ENV } from "../state/agent-sessions";
 import { QUEUE_CLAIM_ENV } from "./queue-failure-reason";
 import { workspaceDbPath } from "./paths";
-import { RunStore } from "../state/run-recorder";
-import { resolveRunIdentity } from "../task/run-identity";
+import type { RunRecord } from "../state/run-recorder";
 import type { StackBase } from "../dependencies/gate";
 import { encodeStackBaseEnv, STACKED_ON_ENV } from "../dependencies/stacked-base";
-import { worktreeKeepReason } from "../utils/worktree-keep";
-import { deferredSessionDirectory } from "../state/agent-session-record";
-import { failureFromError } from "../state/run-outcome";
+import { releaseSavedDeferredKeep, worktreeKeepReason } from "../utils/worktree-keep";
+import { deferredSession } from "../state/agent-session-record";
+import { abandonStoppedRun, preserveDeadTaskWork, recordSetupFailedRun } from "./fleet-run-records";
 import type { TrackerDependencyGate } from "./tracker-dependency-gate";
 import type { AgentSelection } from "../agent/selection";
 import { claimTask, findTaskClaim, tasksClaimedElsewhere } from "./task-claims";
 import type { TaskClaim } from "./task-claims";
 
-/** Cap the description snapshot read from an ad-hoc task file. */
-const MAX_SETUP_FAILURE_DESCRIPTION = 20_000;
-
-/**
- * Record a failed run for a task whose worktree setup failed before the task
- * subprocess (which normally owns the run record) could start.
- *
- * Best-effort: recording must never mask the setup failure itself.
- */
-function recordSetupFailedRun(input: {
-  dbPath: string;
-  env: NodeJS.ProcessEnv;
-  taskKey: string;
-  repo: string;
-  queueClaim?: string;
-  /** Ad-hoc task markdown; its text becomes the run's title/description. */
-  descriptionFile?: string;
-  reason: string;
-  /** The setup error, for the run's outcome class. */
-  error?: unknown;
-}): void {
-  let store: RunStore | undefined;
-  try {
-    store = new RunStore(input.dbPath);
-    const identity = resolveRunIdentity(input.env);
-    const runId = store.createRun({
-      origin: identity.origin,
-      tracker: identity.tracker,
-      team: identity.team,
-      repo: input.repo,
-      taskKey: input.taskKey,
-      ...(input.queueClaim ? { queueClaim: input.queueClaim } : {}),
-      ...(identity.automationId ? { automationId: identity.automationId } : {}),
-    });
-    if (input.descriptionFile && existsSync(input.descriptionFile)) {
-      const description = readFileSync(input.descriptionFile, "utf8").slice(
-        0,
-        MAX_SETUP_FAILURE_DESCRIPTION,
-      );
-      store.setRunTicket(runId, { description });
-    }
-    store.finishRun(runId, "failed", input.reason, {
-      failure: failureFromError(input.error ?? input.reason, "worktree_setup"),
-    });
-  } catch (error) {
-    console.warn(
-      `⚠️  could not record setup failure for ${input.taskKey}: ${(error as Error).message}`,
-    );
-  } finally {
-    try {
-      store?.close();
-    } catch {
-      // Closing a best-effort recorder must not mask the setup failure.
-    }
-  }
-}
-
 /** SIGTERM → SIGKILL grace for a stopped task; the `worker cancel` default. */
 const STOP_GRACE_MS = 30_000;
-
-/** Settle a stopped task's run `abandoned`, as `worker cancel` does. Best-effort. */
-function abandonStoppedRun(dbPath: string, taskKey: string, notBefore: number): void {
-  let runs: RunStore | undefined;
-  try {
-    runs = new RunStore(dbPath);
-    runs.cancelRunForTask(taskKey, { reason: "stopped from Linear", notBefore });
-  } catch (error) {
-    console.warn(`⚠️  could not record the stop of ${taskKey}: ${(error as Error).message}`);
-  } finally {
-    runs?.close();
-  }
-}
 
 /**
  * Bookkeeping once a task's process is gone: a task stopped from Linear has its
@@ -168,7 +97,7 @@ export interface RepoManagerLike {
   createTaskWorktree(
     repo: RepoConfig,
     taskKey: string,
-    options?: { reusePath?: string },
+    options?: { reusePath?: string; takeOverBranch?: string },
   ): Promise<string>;
   removeTaskWorktree(repoName: string, worktreePath: string): Promise<void>;
   sweepStaleWorktrees(repoName: string, ttlDays: number): Promise<string[]>;
@@ -234,6 +163,7 @@ export interface WorkspaceTaskAcquirerDeps {
       isDraining?: () => boolean;
       onChildSpawn?: (pid: number) => void;
       harnessPin?: string;
+      onDeadRun?: (run: RunRecord) => void;
       usageLimitWait?: UsageLimitWaitOptions;
     },
   ) => Promise<TaskExecutionResult>;
@@ -691,6 +621,8 @@ function buildTaskChildEnv(
     // recovery looks runs up by.
     delete env[AUTOMATION_ID_ENV];
   }
+  // Task children never inherit a delegating T3 Code thread from the worker.
+  stripTaskThreadEnv(env);
   return {
     ...env,
     [WORKER_REPORTS_DEFERRAL_ENV]: "1",
@@ -719,6 +651,8 @@ async function settleTaskWorktree(
   result: TaskExecutionResult,
 ): Promise<void> {
   const { repo, path, taskKey } = worktree;
+  // Work a deferred run left here may have been committed by this run.
+  await releaseSavedDeferredKeep(path);
   // A retry-gate skip is a clean outcome: no run was started, so the
   // disposable worktree holds no work to debug.
   if (result !== true && result !== "skipped") {
@@ -739,17 +673,170 @@ async function settleTaskWorktree(
 }
 
 /**
- * Worktree path for a retry of a run a usage limit interrupted: its agent
- * session can only be continued from the directory it ran in.
+ * Worktree options for a retry of a run a usage limit interrupted: its agent
+ * session can only be continued from the directory it ran in. Work that run
+ * could not commit is taken over in place only for the harness that can
+ * resume the session; other harnesses get it through the stash carry-over.
  */
 function interruptedSessionWorktree(
   workspaceDir: string,
   taskKey: string,
   pinnedHarness: string | undefined,
   env: Record<string, string | undefined>,
-): string | undefined {
+): { reusePath?: string; takeOverBranch?: string } {
   const harness = runHarnessForRecording(pinnedHarness, env);
-  return deferredSessionDirectory(workspaceDbPath(workspaceDir), taskKey, harness);
+  const session = deferredSession(workspaceDbPath(workspaceDir), taskKey, harness);
+  if (!session) return {};
+  return {
+    reusePath: session.cwd,
+    ...(session.harness === harness && session.branch ? { takeOverBranch: session.branch } : {}),
+  };
+}
+
+/** Fetch a routed run's repository and create the worktree it runs in. */
+async function prepareTaskWorktree(
+  deps: FleetExecutorDeps,
+  options: FleetExecutorOptions,
+  run: {
+    taskKey: string;
+    repo: RepoConfig;
+    pinnedHarness: string | undefined;
+    env: ReturnType<typeof buildTaskChildEnv>;
+  },
+): Promise<string> {
+  const { workspaceDir, repoManager } = deps;
+  const { taskKey, repo, pinnedHarness, env } = run;
+  try {
+    await assertGitHubConnectionUsable(repo.remote, env);
+    await repoManager.ensureBareClone(repo, { runEnv: env });
+    await repoManager.fetch(repo.name, { runEnv: env });
+    return await repoManager.createTaskWorktree(
+      repo,
+      taskKey,
+      interruptedSessionWorktree(workspaceDir, taskKey, pinnedHarness, env),
+    );
+  } catch (error) {
+    // The task subprocess records the run, so a failure before it spawns
+    // would otherwise leave no run: the task would be invisible in the
+    // dashboard and its queue row would keep only a generic reason. Record
+    // the attempt here instead.
+    recordSetupFailedRun({
+      dbPath: workspaceDbPath(workspaceDir),
+      env,
+      taskKey,
+      repo: repo.name,
+      queueClaim: options.queueClaim,
+      descriptionFile: options.runOrigin === "local" ? options.taskRef : undefined,
+      reason: `Worktree setup failed: ${(error as Error).message}`,
+      error,
+    });
+    throw error;
+  }
+}
+
+/**
+ * Run one scheduled task attempt: prepare its worktree, run the CLI child,
+ * settle an abnormally died run, preserve its work, and clean the worktree.
+ */
+async function runFleetTaskAttempt(input: {
+  deps: FleetExecutorDeps;
+  options: FleetExecutorOptions;
+  taskKey: string;
+  repo: RepoConfig;
+  team: TeamConfig | undefined;
+  stackedOn: StackBase | undefined;
+  extraArgs: string[];
+  scope: string;
+  signal: AbortSignal;
+  claim: TaskClaim;
+  harness: ReturnType<typeof usageLimitWaitFor>;
+  supervisor: TaskSupervisor;
+  onOutcome?: (outcome: RunOutcomeHint) => void;
+}): Promise<TaskExecutionResult> {
+  const {
+    deps,
+    options,
+    taskKey,
+    repo,
+    team,
+    stackedOn,
+    extraArgs,
+    scope,
+    signal,
+    claim,
+    harness,
+    supervisor,
+    onOutcome,
+  } = input;
+  const { workspaceDir, repoManager } = deps;
+  const runTask = deps.runTask ?? runTaskViaCli;
+  if (options.isCancelled?.()) return "interrupted";
+  const childEnv = buildTaskChildEnv(deps, options, { repo, team, stackedOn });
+
+  const worktree = await prepareTaskWorktree(deps, options, {
+    taskKey,
+    repo,
+    pinnedHarness: harness.pinnedHarness,
+    env: childEnv,
+  });
+  if (options.isCancelled?.()) {
+    // A taken-over worktree still holds a deferred run's uncommitted work.
+    if (!(await worktreeKeepReason(worktree))) {
+      await repoManager.removeTaskWorktree(repo.name, worktree);
+    }
+    return "interrupted";
+  }
+  // Error-monitor and file-based runs are keyed by their task file.
+  const label = isMarkdownFilePath(taskKey) ? basename(taskKey, ".md") : taskKey;
+  console.log(`🏗️  ${scope} ${label} → ${repo.name} (${worktree})`);
+  const stopper = new AbortController();
+  claim.stop = () => stopper.abort({ cancelGraceMs: STOP_GRACE_MS });
+  claim.started = true;
+  const startedAt = Date.now();
+  claim.run = { startedAt, remote: repo.remote, env: childEnv };
+
+  activeTaskWorktrees.add(worktree);
+  let ok: TaskExecutionResult;
+  let deadRun: RunRecord | undefined;
+  try {
+    const deferral = {
+      taskKey,
+      env: childEnv,
+      dbPath: workspaceDbPath(workspaceDir),
+      callerReports: options.callerReportsDeferral,
+    };
+    ok = await reportingHeldDeferral(deferral, () =>
+      runTask(options.taskRef ?? taskKey, repoTaskArgs(extraArgs, repo), {
+        cwd: worktree,
+        env: childEnv,
+        signal: mergeAbortSignals(signal, mergeAbortSignals(stopper.signal, options.signal)),
+        isDraining: () => supervisor.isDraining(),
+        ...(options.onChildSpawn ? { onChildSpawn: options.onChildSpawn } : {}),
+        ...(onOutcome ? { onOutcome } : {}),
+        onDeadRun: (run) => {
+          deadRun = run;
+        },
+        ...harness.runOptions,
+      }),
+    );
+  } finally {
+    activeTaskWorktrees.delete(worktree);
+  }
+
+  settleStoppedOrWaiting(deps, options, { taskKey, startedAt, stopper, result: ok });
+  if (deadRun && !stopper.signal.aborted) {
+    await preserveDeadTaskWork({
+      deadRun,
+      taskKey,
+      dbPath: workspaceDbPath(workspaceDir),
+      worktree,
+      autoCommit: !extraArgs.includes("--no-auto-commit"),
+      scope,
+    });
+  }
+  const finished = { repo: repo.name, path: worktree, taskKey };
+  await settleTaskWorktree(repoManager, finished, scope, ok);
+  return ok;
 }
 
 /**
@@ -768,8 +855,7 @@ export function createGatedFleetTaskExecutor(
   routable: RoutableTask,
   onOutcome?: (outcome: RunOutcomeHint) => void,
 ) => Promise<TaskPollOutcome> {
-  const { config, workspaceDir, skips, repoManager } = deps;
-  const runTask = deps.runTask ?? runTaskViaCli;
+  const { config, workspaceDir, skips } = deps;
   const supervisor =
     deps.supervisor ??
     createTaskSupervisor(
@@ -858,79 +944,22 @@ export function createGatedFleetTaskExecutor(
         kind: "task",
         label: taskKey,
         checkoutClass: "task_worktree",
-        run: async (signal) => {
-          if (options.isCancelled?.()) return "interrupted";
-          const childEnv = buildTaskChildEnv(deps, options, { repo, team, stackedOn });
-
-          let worktree: string;
-          try {
-            await assertGitHubConnectionUsable(repo.remote, childEnv);
-            await repoManager.ensureBareClone(repo, { runEnv: childEnv });
-            await repoManager.fetch(repo.name, { runEnv: childEnv });
-            worktree = await repoManager.createTaskWorktree(repo, taskKey, {
-              reusePath: interruptedSessionWorktree(workspaceDir, taskKey, pinnedHarness, childEnv),
-            });
-          } catch (error) {
-            // The task subprocess records the run, so a failure before it
-            // spawns would otherwise leave no run: the task would be invisible
-            // in the dashboard and its queue row would keep only a generic
-            // reason. Record the attempt here instead.
-            recordSetupFailedRun({
-              dbPath: workspaceDbPath(workspaceDir),
-              env: childEnv,
-              taskKey,
-              repo: repo.name,
-              queueClaim: options.queueClaim,
-              descriptionFile: options.runOrigin === "local" ? options.taskRef : undefined,
-              reason: `Worktree setup failed: ${(error as Error).message}`,
-              error,
-            });
-            throw error;
-          }
-          if (options.isCancelled?.()) {
-            await repoManager.removeTaskWorktree(repo.name, worktree);
-            return "interrupted";
-          }
-          // Error-monitor and file-based runs are keyed by their task file.
-          const label = isMarkdownFilePath(taskKey) ? basename(taskKey, ".md") : taskKey;
-          console.log(`🏗️  ${scope} ${label} → ${repo.name} (${worktree})`);
-          const stopper = new AbortController();
-          claim.stop = () => stopper.abort({ cancelGraceMs: STOP_GRACE_MS });
-          claim.started = true;
-          const startedAt = Date.now();
-
-          activeTaskWorktrees.add(worktree);
-          let ok: TaskExecutionResult;
-          try {
-            const deferral = {
-              taskKey,
-              env: childEnv,
-              dbPath: workspaceDbPath(workspaceDir),
-              callerReports: options.callerReportsDeferral,
-            };
-            ok = await reportingHeldDeferral(deferral, () =>
-              runTask(options.taskRef ?? taskKey, repoTaskArgs(extraArgs, repo), {
-                cwd: worktree,
-                env: childEnv,
-                signal: mergeAbortSignals(
-                  signal,
-                  mergeAbortSignals(stopper.signal, options.signal),
-                ),
-                isDraining: () => supervisor.isDraining(),
-                ...(options.onChildSpawn ? { onChildSpawn: options.onChildSpawn } : {}),
-                ...(onOutcome ? { onOutcome } : {}),
-                ...harness.runOptions,
-              }),
-            );
-          } finally {
-            activeTaskWorktrees.delete(worktree);
-          }
-
-          settleStoppedOrWaiting(deps, options, { taskKey, startedAt, stopper, result: ok });
-          const finished = { repo: repo.name, path: worktree, taskKey };
-          await settleTaskWorktree(repoManager, finished, scope, ok);
-          return ok;
-        },
+        run: (signal) =>
+          runFleetTaskAttempt({
+            deps,
+            options,
+            taskKey,
+            repo,
+            team,
+            stackedOn,
+            extraArgs,
+            scope,
+            signal,
+            claim,
+            harness,
+            supervisor,
+            ...(onOutcome ? { onOutcome } : {}),
+          }),
       });
     } catch (error) {
       if (error instanceof JobNotStartedError) {
