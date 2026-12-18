@@ -6,6 +6,8 @@
 import { existsSync, readFileSync } from "node:fs";
 
 import { RunStore } from "../state/run-recorder";
+import type { RunRecord } from "../state/run-recorder";
+import { preserveDeferredWork } from "../task/preserve-deferred-work";
 import { failureFromError } from "../state/run-outcome";
 import { resolveRunIdentity } from "../task/run-identity";
 
@@ -76,5 +78,48 @@ export function abandonStoppedRun(dbPath: string, taskKey: string, notBefore: nu
     console.warn(`⚠️  could not record the stop of ${taskKey}: ${(error as Error).message}`);
   } finally {
     runs?.close();
+  }
+}
+
+/**
+ * Preserve the uncommitted work left in a dead task child's worktree (same
+ * local-commit-or-keep path as #1057's deferred runs), then record where it
+ * went on the already-settled run.
+ */
+export async function preserveDeadTaskWork(input: {
+  deadRun: RunRecord;
+  taskKey: string;
+  dbPath: string;
+  worktree: string;
+  autoCommit: boolean;
+  scope: string;
+}): Promise<void> {
+  const { deadRun, taskKey, dbPath, worktree, autoCommit, scope } = input;
+  if (!deadRun.branch) return;
+  try {
+    const preserved = await preserveDeferredWork({
+      taskKey,
+      runId: deadRun.id,
+      branch: deadRun.branch,
+      autoCommit,
+      disposable: true,
+      cwd: worktree,
+    });
+    if (preserved.kind === "none") return;
+    const store = new RunStore(dbPath);
+    try {
+      store.setRunWork(
+        deadRun.id,
+        preserved.kind === "committed"
+          ? { status: "saved", ref: preserved.branch }
+          : { status: "kept", ref: preserved.path },
+      );
+    } finally {
+      store.close();
+    }
+  } catch (error) {
+    console.warn(
+      `⚠️  ${scope} could not preserve ${taskKey}'s work after its process died: ${(error as Error).message}`,
+    );
   }
 }
