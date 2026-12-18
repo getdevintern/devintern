@@ -83,7 +83,7 @@ When the agent CLI exits right away without output (an invalid API key, a missin
 - `devintern worker status`, `devintern worker service status`, and `devintern worker queue` list each affected task under `Agent start` with the agent's error and a fix, for example `Fix: run claude once in a terminal to log in, or check ANTHROPIC_API_KEY`.
 - `devintern worker logs --level error` has the full message.
 
-Fix the agent as the user the worker runs as (log in, or set the API key in `~/.devintern/.env`). Then retry any task that gave up: use the dashboard's Retry, update the ticket, or run `devintern worker add --resume <task>` for an ad-hoc task. To try again right away instead of waiting out the backoff, run `devintern worker service restart`.
+Fix the agent as the user the worker runs as (log in, or set the API key in `~/.devintern/.env`). If Claude Code worked before and then stopped for every task, its interactive login may have reached its end date; switch the worker to a long-lived token as described in [Credentials for unattended workers](./agent-harness.md#credentials-for-unattended-workers). Then retry any task that gave up: use the dashboard's Retry, update the ticket, or run `devintern worker add --resume <task>` for an ad-hoc task. To try again right away instead of waiting out the backoff, run `devintern worker service restart`.
 
 | Setting                             | Default | Meaning                                                           |
 | ----------------------------------- | ------- | ----------------------------------------------------------------- |

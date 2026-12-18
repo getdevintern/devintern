@@ -151,6 +151,39 @@ Only some harnesses expose quota usage today: Claude Code reports window utiliza
 
 `AGENT_CLI_PATH` and `AGENT_MODEL` apply **only to the first entry**, because model IDs and paths are specific to each provider. Give each fallback its own `<HARNESS>_MODEL` and, if needed, `<HARNESS>_CLI_PATH`.
 
+## Credentials for unattended workers
+
+A worker that signs in to its agent interactively keeps working only as long as that login lasts. Claude Code's `claude` login has a fixed end date that renewing does not move; the CLI warns "this sign-in ends between <date> and <date>" and points to `claude setup-token` for unattended jobs. Without a long-lived credential, agent starts begin failing weeks after setup (see [The agent CLI fails to start](./worker-troubleshooting.md#the-agent-cli-fails-to-start)).
+
+**Claude Code.** Run `claude setup-token` once, as the user the worker runs as. It prints a long-lived subscription token. Put it in the workspace `.env` as `CLAUDE_CODE_OAUTH_TOKEN`, then restart the worker:
+
+```bash
+# ~/.devintern/.env  (keep the file mode 0600)
+CLAUDE_CODE_OAUTH_TOKEN=<token printed by claude setup-token>
+```
+
+```bash
+devintern worker restart --when-idle
+```
+
+`ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` take precedence over `CLAUDE_CODE_OAUTH_TOKEN` when they are also set, so remove them if you want the subscription token used. Don't paste the token into chat, tickets, or command-line flags.
+
+**Where to set it.**
+
+| Location                                   | When it is read                                     |
+| ------------------------------------------ | --------------------------------------------------- |
+| `~/.devintern/.env`                        | At worker start; restart after changing it          |
+| A repository's `env_file` or `[repos.env]` | For each task, so a change applies to the next task |
+| A team's `env_file` or `[teams.env]`       | At worker start; restart after changing it          |
+
+Use an `env_file` to give one repository or team its own account (a team's needs a worker restart, as listed under [Editing the config while running](./workspaces.md#editing-the-config-while-running)). See [Workspaces → Environment](./workspaces.md#environment) for the layering.
+
+**Codex.** Codex uses either a ChatGPT login (`~/.codex/auth.json`, created by `codex login`) or an API key in `OPENAI_API_KEY` or `CODEX_API_KEY`. For a headless host, see [Cloud VM](./cloud-vm.md#2-sign-in-to-the-agent-on-a-headless-host).
+
+**Other harnesses.** Each one's sign-in or key variable is in the [Supported harnesses](#supported-harnesses) table (for example `CURSOR_API_KEY`, `XAI_API_KEY`, `DEEPSEEK_API_KEY`, `ANTIGRAVITY_TOKEN`, `META_API_KEY`). Prefer the key variable over a browser login on a worker.
+
+**Check which account the worker uses.** `devintern doctor` shows it, for example `claude-code account: subscription login (CLAUDE_CODE_OAUTH_TOKEN)`.
+
 ## Per-repository harness
 
 To run one repository on a different agent than the rest of the worker, set `AGENT_HARNESS`, and optionally `AGENT_MODEL`, in its `[repos.env]` or `env_file`. A team's `env_file` or `[teams.env]` works the same way.
