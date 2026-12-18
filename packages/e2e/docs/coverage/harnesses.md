@@ -86,6 +86,30 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Missing: The dashboard runs API is not queried directly (`worker-read-commands.test.ts` covers its parity with `worker runs --json`). Max-turns halt under a worker.
 - Last reviewed: 2026-12-11
 
+### Worker: work an agent made before a mid-run usage limit is preserved and the failover retry continues it on the same branch (offline)
+
+- Surface: External dependency: agent harness CLIs (usage-limit work preservation)
+- Status: `default`
+- Evidence: `tests/local/worker-harness-limit-resume.test.ts` (`e2e-harnesses-mid-run-limit-preserves-work`, including the secret-file variant). `bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test worker-harness-limit-resume`.
+- Missing: Only a claude-code primary with plain-text limit output and a codex fallback; the delivery-resume path (a limit after the implementation stage) and the confidential-task variant are unit-tested only. Observed: a secret-looking `.env` left by the interrupted run makes the retry start fresh on `feature/<taskKey>-attempt-2`; the interrupted run's other partial work is not delivered in that case (it stays on the local, unpushed task branch and in a kept worktree).
+- Last reviewed: 2026-12-18
+
+### Worker: with usage_limit_resume = "wait" the retry on the same harness resumes the interrupted agent session (offline)
+
+- Surface: External dependency: agent harness CLIs (same-harness session resume)
+- Status: `default`
+- Evidence: `tests/local/worker-harness-limit-resume.test.ts` (`e2e-harnesses-same-harness-session-resume`). `bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test worker-harness-limit-resume`.
+- Missing: Claude Code only (the one harness with session resume). A real CLI's "No conversation found" fallback to a fresh session, a changed task or new ticket comments since the limit, and a different worktree path are unit-tested only. The stub does not emit a stream-json `system`/`init` event: Claude Code print mode does not report its session id, so the worker generates it (`--session-id`) and the test reads it from the first spawn's argv.
+- Last reviewed: 2026-12-18
+
+### Worker: a usage limit printed after the agent finished keeps the finished result instead of deferring (offline)
+
+- Surface: External dependency: agent harness CLIs (finished-before-limit)
+- Status: `default`
+- Evidence: `tests/local/worker-harness-limit-resume.test.ts` (`e2e-harnesses-finished-before-limit`, with the prose-after-result negative control). `bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test worker-harness-limit-resume`.
+- Missing: Only the implementation summary block is covered; the JSON-answer stages (clarity, review, verify) are unit-tested only. Observed: the finished run still records the limit, so the worker switches its active harness and later tasks start on the fallback.
+- Last reviewed: 2026-12-18
+
 ## Backlog
 
 Priority numbers are the global ranking from the
@@ -306,6 +330,37 @@ account, model call, or network access is used. The fixture's global
 ```sh
 bun run --filter @getdevintern/code build
 bun run --filter @devintern/e2e test worker-repo-harness
+```
+
+### Usage-limit work preservation, session resume, and finished-before-limit
+
+`tests/local/worker-harness-limit-resume.test.ts` drives a real `devintern worker`
+with a `claude-code,codex` chain of local shell stubs
+(`helpers/harness-stubs.ts`); `codex` and the successful runs delegate to the
+deterministic fake agent. No agent CLI, account, model call, or network access
+is needed, and each test uses its own temporary root, removed in `finally`.
+
+- **Preserved work.** The primary edits `README.md`, creates `src/partial-work.ts`
+  (all uncommitted), then prints the limit pair and exits 1. Runs are
+  `deferred, succeeded`; the pushed `feature/<taskKey>` has the partial edit, the
+  new file, and the fake agent's greeting change; no `-attempt-2` branch exists.
+- **Secret file.** The same stub also writes `.env` with a fake value. The run
+  is deferred as not resumable, the retry cuts `feature/<taskKey>-attempt-2`,
+  and neither `.env`, the partial work, nor the fake value appears on any remote
+  ref, in the worker log, or in the run records.
+- **Session resume.** With `usage_limit_resume = "wait"` the stub logs its argv,
+  limits on the first spawn, and delegates on the second. The first argv has
+  `--session-id <uuid>`; after `worker harness clear-limit claude-code` the
+  second has `--resume <same uuid>` and the task is `done`. Resume needs the same
+  worktree path, branch, and task text, and no new comments.
+- **Finished before limit.** The stub delegates to the fake agent, then prints the
+  limit pair after the summary block. The run is `succeeded` after one spawn, the
+  change is pushed, and the codex stub is never spawned. Negative control: a stub
+  that prints prose after its summary is `deferred` and fails over to codex.
+
+```sh
+bun run --filter @getdevintern/code build
+bun run --filter @devintern/e2e test worker-harness-limit-resume
 ```
 
 ### Agent session halts (open questions and max turns)

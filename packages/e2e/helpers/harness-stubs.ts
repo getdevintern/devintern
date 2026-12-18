@@ -155,6 +155,106 @@ export function createLimitStub(
   return path;
 }
 
+/** Fake credential value the secret variant writes; tests assert it never leaves the machine. */
+export const FAKE_SECRET_VALUE = "e2e-fake-secret-value-9f3a1c";
+
+/** Shell lines that create `path` (and its parent directory) holding `content`. */
+function writeFileLines(path: string, content: string): string[] {
+  const dir = path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : ".";
+  return [`mkdir -p "${dir}"`, `printf '%s\\n' '${content}' > "${path}"`];
+}
+
+/**
+ * Stub that leaves uncommitted work in its working directory (an edit to a
+ * tracked file and a new file; with `secret`, also a `.env`), then reports the
+ * limit and exits non-zero. Nothing is committed: the worker has to save it.
+ */
+export function createPartialWorkLimitStub(
+  dir: string,
+  name: string,
+  invocations: string,
+  options: { secret?: boolean } = {},
+): string {
+  const path = join(dir, name);
+  writeStub(path, [
+    "#!/bin/sh",
+    recordInvocation(invocations),
+    `printf '%s\\n' 'Partial edit by the interrupted agent.' >> README.md`,
+    ...writeFileLines("src/partial-work.ts", 'export const partial = "interrupted";'),
+    ...(options.secret ? writeFileLines(".env", `API_TOKEN=${FAKE_SECRET_VALUE}`) : []),
+    ...limitAndExit(ONE_HOUR_RESET),
+  ]);
+  return path;
+}
+
+/**
+ * Stub that records its argv (one argument per line after a `--- spawn` line)
+ * on every spawn, reports the limit on its first spawn, and delegates to the
+ * fixture agent afterwards. Stands in for Claude Code in a session-resume run.
+ */
+export function createArgvLimitOnceStub(
+  dir: string,
+  name: string,
+  invocations: string,
+  argvLog: string,
+  agentPath: string,
+): string {
+  const path = join(dir, name);
+  writeStub(path, [
+    "#!/bin/sh",
+    recordInvocation(invocations),
+    `printf '%s\\n' '--- spawn' "$@" >> "${argvLog}"`,
+    `if [ "$(wc -l < "${invocations}")" -le 1 ]; then`,
+    ...limitAndExit(ONE_HOUR_RESET),
+    "fi",
+    delegateTo(agentPath),
+  ]);
+  return path;
+}
+
+/** The argv of every spawn recorded by {@link createArgvLimitOnceStub}. */
+export function recordedSpawnArgv(argvLog: string): string[][] {
+  if (!existsSync(argvLog)) return [];
+  return readFileSync(argvLog, "utf8")
+    .split("--- spawn\n")
+    .filter(Boolean)
+    .map((chunk) => chunk.split("\n"));
+}
+
+/**
+ * Stub that prints a finished result and only then reports the limit. With
+ * `delegate` the result comes from the fixture agent (which makes the change);
+ * otherwise a canned summary is printed and nothing changes. `trailing` is
+ * printed between the result and the limit pair (prose means work continued).
+ */
+export function createFinishedThenLimitStub(
+  dir: string,
+  name: string,
+  invocations: string,
+  agentPath: string,
+  options: { delegate: boolean; trailing?: string },
+): string {
+  const path = join(dir, name);
+  const result = options.delegate
+    ? [`"${process.execPath}" "${agentPath}" "$@" || exit $?`]
+    : [
+        "cat <<'E2E_RESULT'",
+        "<!-- devintern:summary:start -->",
+        "## What changed",
+        "Nothing needed changing in the stub run.",
+        "<!-- devintern:summary:end -->",
+        "E2E_RESULT",
+      ];
+  writeStub(path, [
+    "#!/bin/sh",
+    recordInvocation(invocations),
+    ...result,
+    ...(options.trailing ? [`printf '%s\\n' '${options.trailing}'`] : []),
+    ...limitAndExit(ONE_HOUR_RESET),
+  ]);
+  return path;
+}
+
 /** Stub that hands the original argv to the deterministic fixture agent. */
 export function createDelegateStub(
   dir: string,
@@ -245,6 +345,11 @@ export interface ConfigureFailoverOptions {
   /** Reset hint the primary prints; defaults to {@link ONE_HOUR_RESET}. */
   primaryResetHint?: string;
   /**
+   * Builds the primary stub itself, replacing the `primary` choice. Receives
+   * the stub directory, its invocation log, and the fixture agent path.
+   */
+  primaryStub?: (context: { dir: string; invocations: string; agentPath: string }) => string;
+  /**
    * Harness name of the fallback chain entry (defaults to `codex`). Its stub
    * is wired through `<HARNESS>_CLI_PATH`, so a sandbox test can put a harness
    * a provider cannot wrap (for example `opencode` under `native`) second.
@@ -274,8 +379,9 @@ export function configureFailover(
   const fallbackInvocations = join(dir, `${fallbackHarness}-invocations.txt`);
   const fallbackGate = join(dir, `${fallbackHarness}-release`);
   const resetHint = options.primaryResetHint ?? ONE_HOUR_RESET;
-  const primary =
-    options.primary === "limit-once"
+  const primary = options.primaryStub
+    ? options.primaryStub({ dir, invocations: primaryInvocations, agentPath })
+    : options.primary === "limit-once"
       ? createLimitOnceStub(
           dir,
           "claude-code-limit-once.sh",
