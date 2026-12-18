@@ -158,12 +158,13 @@ devintern worker restart --when-idle
 
 **Where to set it.**
 
-| Location                                                | When it is read                                          |
-| ------------------------------------------------------- | -------------------------------------------------------- |
-| `~/.devintern/.env`                                     | At worker start; restart after changing it               |
-| A repository's or team's `env_file` or inline `[...env]` | For each task, so a change applies to the next task      |
+| Location                                   | When it is read                                     |
+| ------------------------------------------ | --------------------------------------------------- |
+| `~/.devintern/.env`                        | At worker start; restart after changing it          |
+| A repository's `env_file` or `[repos.env]` | For each task, so a change applies to the next task |
+| A team's `env_file` or `[teams.env]`       | At worker start; restart after changing it          |
 
-Use an `env_file` to give one repository or team its own account. See [Workspaces → Environment](./workspaces.md#environment) for the layering.
+Use an `env_file` to give one repository or team its own account (a team's needs a worker restart, as listed under [Editing the config while running](./workspaces.md#editing-the-config-while-running)). See [Workspaces → Environment](./workspaces.md#environment) for the layering.
 
 **Codex.** Codex uses either a ChatGPT login (`~/.codex/auth.json`, created by `codex login`) or an API key in `OPENAI_API_KEY` or `CODEX_API_KEY`. For a headless host, see [Cloud VM](./cloud-vm.md#2-sign-in-to-the-agent-on-a-headless-host).
 
