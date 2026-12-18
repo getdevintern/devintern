@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { execSync } from "child_process";
 import { existsSync, mkdirSync, rmSync, utimesSync, writeFileSync } from "fs";
-import { join } from "path";
+import { basename, join } from "path";
 import { tmpdir } from "os";
 
 import { LockManager } from "../src/lib/lock-manager";
@@ -10,7 +10,7 @@ import { loadWorkspaceConfig } from "../src/lib/workspace/config";
 import type { RepoConfig, TeamConfig } from "../src/lib/workspace/config";
 import { warnOnPushAuthIssues } from "../src/lib/workspace/worker-startup";
 import { buildRepoRunEnv, buildTeamTaskEnv } from "../src/lib/workspace/env";
-import { RepoManager } from "../src/lib/workspace/repo-manager";
+import { RepoManager, taskWorktreePrefix } from "../src/lib/workspace/repo-manager";
 import { Utils } from "../src/lib/utils";
 import {
   DEFERRED_KEEP_PREFIX,
@@ -128,6 +128,34 @@ describe("RepoManager", () => {
       manager.removeTaskWorktree(repo.name, first),
       manager.removeTaskWorktree(repo.name, second),
     ]);
+  });
+
+  test("a path-shaped task key gets a short worktree name that prune and reuse still match", async () => {
+    const deep = `/home/user/${"deep-dir/".repeat(33)}error-fixes`;
+    const keyA = `${deep}/sentry-a.md`;
+    const keyB = `${deep}/sentry-b.md`;
+    expect(keyA.length).toBeGreaterThan(290);
+
+    await manager.ensureBareClone(repo);
+    const a1 = await manager.createTaskWorktree(repo, keyA);
+    const a2 = await manager.createTaskWorktree(repo, keyA);
+    const b = await manager.createTaskWorktree(repo, keyB);
+    expect(basename(a1).length).toBeLessThanOrEqual(200);
+    expect(basename(a1).length + "-kept-".length + 50).toBeLessThan(255);
+    expect(existsSync(a1)).toBe(true);
+    expect(taskWorktreePrefix(keyA)).not.toBe(taskWorktreePrefix(keyB));
+    expect(taskWorktreePrefix(keyA)).toBe(taskWorktreePrefix(keyA));
+    expect(taskWorktreePrefix("BACK-42")).toBe("back-42");
+
+    // Reuse of a recorded path for the same key.
+    await manager.removeTaskWorktree(repo.name, a2);
+    const reused = await manager.createTaskWorktree(repo, keyA, { reusePath: a2 });
+    expect(reused).toBe(a2);
+
+    const removed = await manager.pruneTaskWorktrees(repo.name, keyA, { keep: 1 });
+    expect(removed).toHaveLength(1);
+    expect(existsSync(removed[0]!)).toBe(false);
+    expect(existsSync(b)).toBe(true);
   });
 
   test("pruneTaskWorktrees keeps the newest debug worktrees of one task only", async () => {

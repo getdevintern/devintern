@@ -21,7 +21,7 @@
 
 import { existsSync, mkdirSync, readdirSync, realpathSync, statSync } from "fs";
 import { basename, dirname, join } from "path";
-import { randomUUID } from "crypto";
+import { createHash, randomUUID } from "crypto";
 
 import { Utils } from "../utils";
 import { withRepoGitLock } from "../utils/repo-git-lock";
@@ -96,9 +96,18 @@ function isRefLockError(message: string | undefined): boolean {
   return /cannot lock ref|unable to (create|lock)|\.lock'?: File exists/i.test(message ?? "");
 }
 
+/** Longest task prefix kept as is; leaves room for `-<ms>-<uuid>` and `-kept-<ms>-<uuid>` under 255 bytes. */
+const MAX_TASK_PREFIX_CHARS = 100;
+
 /** Directory-name prefix of a task's worktrees (`<safe-key>-<ms>-<uuid>`). */
-function taskWorktreePrefix(taskKey: string): string {
-  return taskKey.toLowerCase().replace(/[^a-z0-9._-]+/g, "-");
+export function taskWorktreePrefix(taskKey: string): string {
+  const safe = taskKey.toLowerCase().replace(/[^a-z0-9._-]+/g, "-");
+  if (safe.length <= MAX_TASK_PREFIX_CHARS) return safe;
+  // Keep the tail (a path-shaped key ends in its file name) plus a hash of the
+  // full key, so long keys sharing a prefix stay distinct and the name stays short.
+  const hash = createHash("sha256").update(taskKey).digest("hex").slice(0, 10);
+  const tail = safe.slice(-(MAX_TASK_PREFIX_CHARS - hash.length - 1)).replace(/^[-.]+/, "");
+  return `${tail}-${hash}`;
 }
 
 function escapeRegExp(text: string): string {
