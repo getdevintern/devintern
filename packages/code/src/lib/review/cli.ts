@@ -12,6 +12,7 @@ import {
 } from "../worker/usage-limit-protocol";
 import { workspaceCredentialsForChange } from "../workspace/manual-credentials";
 import { ensureWorkspaceCodeState, resolveWorkspaceDir, workspaceDbPath } from "../workspace/paths";
+import { truncateText } from "../utils/general";
 import { resolveRulesFilePath } from "./merge-safety-rules";
 import { parseMentionArg, readDashboardFeedback } from "./mention-trigger";
 import type { MentionTrigger } from "./mention-trigger";
@@ -548,6 +549,29 @@ function customRulesUsageError(policy: AutoMergeCommandArgs["policy"]): string |
   return undefined;
 }
 
+/** Longest error message recorded as the run's reason. */
+const FAILURE_RECORD_MESSAGE_MAX = 500;
+
+/**
+ * Report an unexpected auto-merge error to the parent over the result fd, so
+ * the run records the real error instead of "the task process died". No-op
+ * when the parent gave no fd (manual runs).
+ */
+async function writeAutoMergeFailureRecord(error: unknown): Promise<void> {
+  const resultFd = Number(process.env.DEVINTERN_RESULT_FD);
+  if (!Number.isInteger(resultFd) || resultFd < 3) return;
+  try {
+    const { writeSync } = await import("fs");
+    const message = truncateText(
+      error instanceof Error ? error.message : String(error),
+      FAILURE_RECORD_MESSAGE_MAX,
+    );
+    writeSync(resultFd, `${JSON.stringify({ outcome: "failed", message, reviewed: false })}\n`);
+  } catch {
+    // The parent falls back to the exit status.
+  }
+}
+
 /**
  * `devintern auto-merge <pr-url>` — merge a PR when it passes the auto-merge
  * gates (preconditions, path policy, optional agent review). Also invoked by
@@ -599,6 +623,7 @@ export async function runAutoMergeCommand(args: string[]): Promise<void> {
       return;
     }
     console.error(`❌ Error: ${(error as Error).message}`);
+    await writeAutoMergeFailureRecord(error);
     captureError(error, { command: "auto-merge", prUrl });
     await flushErrorTracking();
     process.exitCode = 1;
