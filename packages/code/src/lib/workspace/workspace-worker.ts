@@ -27,7 +27,6 @@ import { ScheduledRetryStore } from "../state/run-retry";
 import { composeScheduledJobActions } from "../automation/scheduled-jobs";
 import type { DashboardAutomationActions } from "../automation/acquirer";
 import type { DashboardFeedbackDispatcher } from "../review/dashboard-feedback";
-import { configuredSourcesOf } from "../observability/dashboard-sources";
 import { flushAnalytics, trackWorkerStarted } from "../observability/analytics";
 import { createTaskSupervisor } from "../worker/supervisor";
 import type { TaskSupervisor } from "../worker/supervisor";
@@ -70,6 +69,7 @@ import { buildFleetEvents } from "./fleet-event-acquirers";
 import { assertTeamPrSyncSandbox } from "./team-pr-sync";
 import { createWorkerRuntime } from "./worker-runtime";
 import type { WorkerRuntime } from "./worker-runtime";
+import { startWorkerDashboard } from "./worker-dashboard";
 import { resolveFleetAutomations, startWorkerConfigReloader } from "./worker-reload";
 import { DEFAULT_HARNESS_QUOTA_RESERVE_PERCENT } from "../worker/harness-quota";
 import {
@@ -291,56 +291,6 @@ async function buildWorkerAcquirers(deps: WorkerAcquirerDeps): Promise<{
 }
 
 /**
- * Start the local dashboard when `[workspace].dashboard` is on, and release
- * its listening socket on shutdown: the handover successor starts (binds the
- * same port) while this process is still alive, so a socket still bound here
- * can fail it with EADDRINUSE and leave the daemon down.
- */
-async function startWorkerDashboard(options: {
-  runtime: WorkerRuntime;
-  config: WorkspaceConfig;
-  automationActions: DashboardAutomationActions;
-  dispatchPrFeedback?: DashboardFeedbackDispatcher;
-  pickupGate: PickupGate;
-  supervisor: TaskSupervisor;
-}): Promise<void> {
-  const { runtime, config, pickupGate, supervisor } = options;
-  if (!config.workspace.dashboard) return;
-  try {
-    const { startDashboardServer } = await import("../../dashboard-server");
-    // `schedule`: retries drain through this worker's retry-queue acquirer
-    // (never spawned from the workspace home); "Run now" uses the scheduler.
-    const server = startDashboardServer({
-      port: config.workspace.dashboardPort,
-      allowedOrigins: config.dashboard.allowedOrigins,
-      tailscaleAutodetect: config.dashboard.tailscaleAutodetect,
-      // Reloads replace `config.dashboard`; read it per request.
-      accessSettings: () => config.dashboard.access,
-      retryMode: "schedule",
-      automationActions: options.automationActions,
-      ...(options.dispatchPrFeedback
-        ? { assistant: { applyDeps: { dispatchPrFeedback: options.dispatchPrFeedback } } }
-        : {}),
-      scheduleSnapshot: () => (pickupGate.enabled ? pickupGate.snapshot() : null),
-      supervisorQueuedJobs: () => supervisor.queuedJobs?.() ?? [],
-      // `[[error_monitors]]` is startup-only, so the polled set is fixed.
-      configuredSources: () => configuredSourcesOf(config),
-    });
-    runtime.onStop("dashboard server", () => {
-      try {
-        server.stop();
-      } catch {
-        // Already stopped.
-      }
-    });
-  } catch (error) {
-    console.warn(
-      `⚠️  Dashboard could not start (${(error as Error).message}); the worker will continue.`,
-    );
-  }
-}
-
-/**
  * Start the orchestrator plan supervisor. Lock-gated like notification
  * delivery: only the worker that holds the workspace lock supervises plans.
  * `[orchestrator]` is read live, so reloads apply to the next pass.
@@ -522,7 +472,7 @@ export async function runWorkspaceWorker(options: RunWorkspaceWorkerOptions): Pr
     multiTeam,
     sourceCount,
   });
-  await startWorkerDashboard({
+  const dashboard = await startWorkerDashboard({
     runtime,
     config,
     automationActions,
@@ -574,7 +524,8 @@ export async function runWorkspaceWorker(options: RunWorkspaceWorkerOptions): Pr
       logDir: workspaceDir,
       beforeAcquirersStart: injectedStartup.hook,
       accessCheck: options.accessCheck,
-      beginShutdown: () => supervisor.drain(),
+      // Retries stop before the drain so one cannot take the successor's port.
+      beginShutdown: () => (dashboard.suspendRetries(), supervisor.drain()),
       // Every stop hook runs once, in reverse registration order, before
       // finalExitCode (so the dashboard socket is already released).
       onShutdown: () => runtime.stop(),
