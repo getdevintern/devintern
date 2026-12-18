@@ -26,6 +26,8 @@ export interface AddOptions {
   dependencyMode?: DependencyMode;
   /** `--parent-run`: run that delegated this task (wins over `DEVINTERN_RUN_ID`). */
   parentRunId?: number;
+  /** `--no-notify-thread`: do not report the result back to the delegating host thread. */
+  noNotifyThread?: boolean;
 }
 
 export type ParsedAddArgs =
@@ -58,6 +60,8 @@ export function workerAddUsage(): string {
     "                            GitHub repos and merged elsewhere)",
     "  --parent-run <runId>      Record the run that delegated this task (default:",
     "                            $DEVINTERN_RUN_ID, set inside DevIntern agent runs)",
+    "  --no-notify-thread        Do not report the result back to the T3 Code thread",
+    "                            that delegated this task",
     "  --resume <taskKey>        Re-queue a settled ad-hoc task (continues its branch and open",
     "                            PR; a fresh branch if it is gone or the PR merged/closed)",
     "  --wait                    Block until the run finishes; exit with its status",
@@ -193,6 +197,10 @@ export function parseWorkerAddArgs(args: string[]): ParsedAddArgs {
     }
     if (arg === "--wait") {
       options.wait = true;
+      continue;
+    }
+    if (arg === "--no-notify-thread") {
+      options.noNotifyThread = true;
       continue;
     }
     if (arg === "--json") {

@@ -20,6 +20,8 @@ import { dirname, resolve } from "path";
 
 import type { Acquirer } from "../../worker";
 import { startNotificationMaintenance } from "../notifications/maintenance";
+import { TaskThreadReporter } from "../notifications/task-thread-delivery";
+import { stripTaskThreadEnv } from "../notifications/task-thread-target";
 import { InjectedTaskStore } from "../state/injected-tasks";
 import { ScheduledRetryStore } from "../state/run-retry";
 import { composeScheduledJobActions } from "../automation/scheduled-jobs";
@@ -372,6 +374,17 @@ function logWorkerBanner(config: WorkspaceConfig, configPath: string, multiTeam:
   );
 }
 
+/** Open the thread-result reporter and release its connection on worker stop. */
+function createTaskThreadReporter(
+  runtime: WorkerRuntime,
+  workspaceDir: string,
+  dbPath: string,
+): TaskThreadReporter {
+  const reporter = new TaskThreadReporter({ workspaceDir, dbPath });
+  runtime.onStop("task thread reports", () => reporter.close());
+  return reporter;
+}
+
 /** Control-file watcher (cancels, harness limits) plus the periodic dead-run sweep. */
 function createFleetControlWatcher(deps: {
   workspaceDir: string;
@@ -424,6 +437,7 @@ function createFleetControlWatcher(deps: {
  * The caller has already passed the license gate.
  */
 export async function runWorkspaceWorker(options: RunWorkspaceWorkerOptions): Promise<void> {
+  stripTaskThreadEnv(process.env); // inherited T3 Code thread context stays out
   const configPath = options.workspacePath
     ? resolve(options.workspacePath)
     : workspaceConfigPath(resolveWorkspaceDir());
@@ -449,6 +463,7 @@ export async function runWorkspaceWorker(options: RunWorkspaceWorkerOptions): Pr
   }
 
   const state = openWorkspaceState(workspaceDir);
+  const taskThreadReporter = createTaskThreadReporter(runtime, workspaceDir, state.dbPath);
   // Prune + sweeper now; delivery starts in onStarted (lock held), so a worker
   // that loses the lock race never double-sends.
   const notificationDelivery = startNotificationMaintenance(state.dbPath, () => config);
@@ -568,6 +583,7 @@ export async function runWorkspaceWorker(options: RunWorkspaceWorkerOptions): Pr
       onStarted: async (acquirerNames) => {
         reloader.markLockHeld();
         notificationDelivery.start();
+        taskThreadReporter.start();
         startPlanSupervisor(runtime, config, workspaceDir);
         if (!isAutomationsOnly(config)) startJiraWebhookRefresh(runtime, workspaceDir);
         // Re-read the file now that the lock is held: records which version
