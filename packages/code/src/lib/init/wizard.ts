@@ -63,6 +63,7 @@ import { collectReadinessChecks, renderReadinessReport } from "../observability/
 import type { ReadinessCheck } from "../observability/readiness";
 import { describeGitHubCliToken, readGitHubCliToken } from "./github-cli-token";
 import { defaultTrackerChoice } from "./default-tracker";
+import { reuseExportedGitHubToken, withExportedGitLabToken } from "./exported-token";
 import { TRY_TRACKER_ID, TRY_TRACKER_LABEL } from "./try-mode";
 import { DEFAULT_MARKDOWN_TASKS_DIR, createMarkdownTasksDir } from "./markdown-tasks-dir";
 import type { GitHubCliToken } from "./github-cli-token";
@@ -457,9 +458,9 @@ async function trackerTokenSteps(options: {
 }): Promise<EnvPromptStep[]> {
   const { existing, values } = options;
   if (options.trackerId === "github" && !existing.GITHUB_TOKEN) {
-    await reuseGitHubCliToken(options);
+    if (!(await reuseExportedGitHubToken(options))) await reuseGitHubCliToken(options);
   }
-  const steps = prefillSteps(options.steps, existing);
+  const steps = withExportedGitLabToken(prefillSteps(options.steps, existing));
   return values.GITHUB_TOKEN ? steps.filter((step) => step.key !== "GITHUB_TOKEN") : steps;
 }
 
@@ -549,7 +550,7 @@ async function collectTrackerCredentials(options: {
 
   // Origin defaults apply to the first pass and to "edit values" after a
   // failed connection check alike.
-  const prompted = options.steps.map((step) => {
+  const prompted = withExportedGitLabToken(options.steps).map((step) => {
     const fallback = options.stepDefaults?.[step.key];
     return fallback ? { ...step, defaultValue: fallback } : step;
   });
@@ -557,14 +558,9 @@ async function collectTrackerCredentials(options: {
     // The GitHub tracker needs a token; offer a signed-in `gh` session before
     // asking them to create one. A rejected token falls back to the prompt.
     if (trackerId === "github" && githubChoice !== "paste") {
-      await reuseGitHubCliToken({
-        values,
-        stepDefaults: options.stepDefaults,
-        readGh,
-        prompt,
-        log,
-        probe,
-      });
+      const stepDefaults = options.stepDefaults;
+      const reuse = { values, stepDefaults, prompt, log, probe };
+      if (!(await reuseExportedGitHubToken(reuse))) await reuseGitHubCliToken({ ...reuse, readGh });
     }
     // Already asked: the GitHub token from `gh`, the Jira site URL that decides OAuth.
     const stepsToPrompt = prompted.filter(
