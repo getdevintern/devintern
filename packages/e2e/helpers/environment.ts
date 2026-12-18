@@ -8,13 +8,16 @@ import { delimiter, dirname, join } from "node:path";
  */
 export const STUB_AGENT_TIMEOUT_MINUTES = 3;
 
-export function isolatedEnvironment(root: string): Record<string, string> {
+export function isolatedEnvironment(
+  root: string,
+  sourceEnv: NodeJS.ProcessEnv = process.env,
+): Record<string, string> {
   const home = join(root, "home");
   mkdirSync(home, { recursive: true });
   // Allowlist rather than inherit tracker credentials, prompt overrides, git
   // configuration or the contributor's agent/account settings.
   return {
-    PATH: [dirname(process.execPath), process.env.PATH ?? ""].join(delimiter),
+    PATH: [dirname(process.execPath), sourceEnv.PATH ?? ""].join(delimiter),
     HOME: home,
     XDG_CONFIG_HOME: join(home, ".config"),
     TMPDIR: root,
