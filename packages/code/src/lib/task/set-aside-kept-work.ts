@@ -8,6 +8,7 @@
  */
 
 import { randomUUID } from "crypto";
+import { basename, dirname, join } from "path";
 import { Utils } from "../utils";
 import { hasUncommittedWork } from "../utils/git-stage";
 import { withRepoGitLock } from "../utils/repo-git-lock";
@@ -62,7 +63,9 @@ export async function setAsideUnresumedWork(
   const gitDir = common.output.trim();
   if (!common.success || !gitDir) return refuse(common.error);
 
-  const aside = `${cwd}-kept-${Date.now()}-${randomUUID()}`;
+  // Bound the name: an already long worktree name must not overflow the 255-byte limit.
+  const asideBase = basename(cwd).slice(0, 120);
+  const aside = join(dirname(cwd), `${asideBase}-kept-${Date.now()}-${randomUUID()}`);
   const failure = await withRepoGitLock(gitDir, async () => {
     const moved = await Utils.executeGitCommand(["worktree", "move", cwd, aside], { cwd: gitDir });
     if (!moved.success) return moved.error || "git worktree move failed";
