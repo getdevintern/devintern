@@ -91,8 +91,24 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Surface: External dependency: source control
 - Status: `default`
 - Evidence: `tests/local/worker-github-auto-merge.test.ts` (`bun run --filter @devintern/e2e test`), a real `devintern worker` with `[workspace].auto_merge = true`, `auto_merge_review = false`, `auto_merge_safe_paths = ["src/**"]` and `WORKER_AUTO_MERGE_QUIET_SECONDS=1` against `providers/fake-github-worker-pulls.ts`. The worker opens PR #7; the watcher spawns `devintern auto-merge` and sends one `PUT .../merge` whose body carries the evaluated head `sha` and `merge_method: squash`, then applies `auto-merged`. Negative controls: a failing check run (`unstable`) and a deny-path hit send no merge and apply `needs-human-review` with a status comment (the deny comment names the path). Every case asserts the product called no route the fake does not serve.
-- Missing: The agent merge-safety review (`auto_merge_review = true`), `auto_merge_method` other than the default, `auto_merge_team_prs`, recheck on push, backoff/retry after failures, and a PR whose head moves between evaluation and merge. GitHub's real responses are not exercised offline.
-- Last reviewed: 2026-12-04
+- Missing: The agent merge-safety review (`auto_merge_review = true`), `auto_merge_method` other than the default, `auto_merge_team_prs`, recheck on push, and the retry itself after a failure or hold (the multi-minute backoff is asserted as "no second merge PUT", never waited out). GitHub's real responses are not exercised offline.
+- Last reviewed: 2026-12-18
+
+### GitHub: worker auto-merge records GitHub's merge rejection as the run's error (not 'task process died') and does not label the PR auto-merged
+
+- Surface: External dependency: source control
+- Status: `default`
+- Evidence: `tests/local/worker-github-auto-merge.test.ts` (`bun run --filter @devintern/e2e test`), same worker setup as the row above, with `providers/fake-github-worker-pulls.ts` `mergeResponses` scripting the `PUT .../merge` answer. A 422 `{ "message": "Merge commits are not allowed on this repository." }` makes the `devintern auto-merge` child exit non-zero after writing its failure record: `worker runs --json` lists the auto-merge run as `failed` with GitHub's message and no "task process died". A 405 `{ "message": "Pull Request is not mergeable" }` is reported in the worker log as "Not ready: GitHub refused the merge: ... Pull Request is not mergeable". In both cases exactly one merge PUT is sent (no retry within the multi-minute backoff), nothing merges, no `auto-merged` label is applied, the worker keeps running, and the product called no route the fake lacks.
+- Missing: Observed (unconfirmed intent): a 405 is classified `waiting`, not `failed`, so it leaves no run record and no PR label or comment (only the worker log names GitHub's reason); only a thrown error such as 422 becomes a `failed` run. The retry after the 5-minute (failure) or 10-minute (waiting) backoff, and the give-up after three failures, are not exercised. GitHub's real responses are not exercised offline.
+- Last reviewed: 2026-12-18
+
+### GitHub: worker auto-merge when the PR head moves between evaluation and merge (409 head modified) does not merge a stale head
+
+- Surface: External dependency: source control
+- Status: `default`
+- Evidence: `tests/local/worker-github-auto-merge.test.ts`, with the fake's `moveHeadOnNextMerge`: the first merge PUT, which carries the head the watcher evaluated, gets GitHub's 409 `Head branch was modified. Review and try the merge again.` and the fake then reports a different head. Asserts exactly one PUT with the old (non-moved) `sha`, status 409, the worker log "PR head moved before the merge", no merge, no `auto-merged` label, no failed run, worker still running, and no unserved route.
+- Missing: Observed (unconfirmed intent): after the 409 the watcher backs off for 10 minutes without even re-fetching the PR, so the moved head is not re-evaluated and merged on the next tick; that re-evaluation (PUT body `sha` equal to the new head) is therefore not asserted. The moved head is a fake SHA, not a real pushed commit.
+- Last reviewed: 2026-12-18
 
 ### GitHub: review-polling write-access gate (outsider, third-party bot, trusted bot, permission-lookup failures)
 
@@ -197,6 +213,8 @@ Run: `bun run --filter @getdevintern/code build`, then `bun run --filter @devint
 Run the built CLI as a long-lived `devintern worker` (`helpers/github-offline-worker.ts` over `WorkerFixture`) against `providers/fake-github-worker-pulls.ts`, which extends `FakeGitHubPulls` with PR creation, reviews, review comments and reactions. The worker's repository remote is `https://github.com/e2e-org/fixture.git`; a logging `git` wrapper maps it onto a local bare repository, and `https://api.github.com` reaches the fake through `helpers/github-api-redirect-preload.cjs` (`BUN_OPTIONS=--preload`). The fake reads the head SHA and changed files from the bare remote on each request, so the worker's pushes are visible at once. Each test has its own HOME, workspace, queue database, bare repository and per-run fake token; nothing reaches the network. `[defaults].poll_interval = 1` and `WORKER_AUTO_MERGE_QUIET_SECONDS=1` keep the files at about 10 s per test.
 
 Run: `bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test` (or `bun test tests/local/worker-github-review-polling.test.ts` from `packages/e2e`). Prerequisites: none beyond the built CLI; the files skip when `packages/code/dist/index.js` is missing.
+
+The auto-merge file also covers GitHub rejecting the merge: three further tests script the merge answer with `FakeGitHubWorkerPulls.mergeResponses` (405, 422) or `moveHeadOnNextMerge` (409 for a head that moved), and read `worker runs --json`, the worker log, the fake's recorded requests and labels. Same run command and prerequisites as above; each takes under 10 s.
 
 ### `tests/local/worker-github-ci-repair.test.ts` and `tests/local/worker-github-conflict.test.ts` (default offline suite)
 
