@@ -3,6 +3,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -22,10 +23,12 @@ import { stripWorkerInjectedEnv } from "./setup/worker-env";
 // an agent sandbox with its own TMPDIR prunes that directory too.
 sweepStaleDevinternTempDirs();
 
-const existingCeilings = process.env.GIT_CEILING_DIRECTORIES;
-const gitCeilingDirectories = [resolve(tmpdir()), existingCeilings]
-  .filter((value): value is string => Boolean(value))
-  .join(delimiter);
+// Give the test child its own TMPDIR so every temp directory a test creates is
+// contained in one per-run root. The parent removes that root after the child
+// exits (covering crashed/killed runs and leaks), and can inspect it first to
+// notice new per-test leaks reliably without racing other processes using the
+// host's shared temp directory.
+const runTempRoot = mkdtempSync(join(tmpdir(), "devintern-test-run-"));
 
 // Give every bun test child a safe WEBHOOK_QUEUE_DB in its process-start
 // environment. The per-file guard (tests/setup/guard-queue-db.ts) re-pins it
@@ -46,11 +49,19 @@ const gitCeilingDirectories = [resolve(tmpdir()), existingCeilings]
 const queueDbTempDir = mkdtempSync(join(tmpdir(), "devintern-test-state-"));
 process.on("exit", () => {
   try {
+    rmSync(runTempRoot, { recursive: true, force: true });
     rmSync(queueDbTempDir, { recursive: true, force: true });
   } catch {
     // Best effort: leftover temp state under the OS tmpdir is harmless.
   }
 });
+
+const existingCeilings = process.env.GIT_CEILING_DIRECTORIES;
+// The child's tmpdir() resolves to runTempRoot, so the git ceiling must include
+// that path (and the parent tmpdir it lives under).
+const gitCeilingDirectories = [resolve(tmpdir()), resolve(runTempRoot), existingCeilings]
+  .filter((value): value is string => Boolean(value))
+  .join(delimiter);
 
 // Service-manager commands resolve through PATH, so shadow them with stubs
 // that never reach the real systemd/launchd. The service unit name is fixed
@@ -156,6 +167,7 @@ const child = Bun.spawn(["bun", "test", "--timeout=30000", ...GUARD_PRELOADS, ..
     ...childEnv,
     PATH: [serviceStubDir, childEnv.PATH].filter(Boolean).join(delimiter),
     GIT_CEILING_DIRECTORIES: gitCeilingDirectories,
+    TMPDIR: runTempRoot,
     WEBHOOK_QUEUE_DB: join(queueDbTempDir, "queue.db"),
     DEVINTERN_WORKSPACE_DIR: join(queueDbTempDir, "workspace"),
     SENTRY_DISABLED: "1",
@@ -170,8 +182,30 @@ const child = Bun.spawn(["bun", "test", "--timeout=30000", ...GUARD_PRELOADS, ..
 });
 
 const exitCode = await child.exited;
+// Long-lived shared temp locations plus tool caches are intentional; anything
+// else left in the per-run root is an uncleaned per-test directory/file.
+const ALLOWED_TEMP_LEFTOVERS = [
+  /^devintern-prompts(?:-\d+)?$/,
+  /^devintern-tasks(?:-\d+)?$/,
+  /^node-compile-cache$/,
+  // Created by the v8-compile-cache package in tools tests spawn (e.g. yarn 1).
+  /^v8-compile-cache(?:-\d+)?$/,
+];
+const tempLeftovers = readdirSync(runTempRoot).sort();
+const unexpectedLeftovers = tempLeftovers.filter(
+  (name) => !ALLOWED_TEMP_LEFTOVERS.some((pattern) => pattern.test(name)),
+);
+if (unexpectedLeftovers.length > 0) {
+  console.error(
+    "\n❌ Tests left temp entries behind in TMPDIR:\n" +
+      unexpectedLeftovers.map((name) => `   ${name}`).join("\n") +
+      "\nClean them up in the test (or its afterEach/afterAll), even when the test fails.",
+  );
+}
 const calls = existsSync(serviceStubLog) ? readFileSync(serviceStubLog, "utf8") : "";
 const mutating = mutatingServiceCalls(calls);
+rmSync(runTempRoot, { recursive: true, force: true });
+rmSync(queueDbTempDir, { recursive: true, force: true });
 if (mutating.length > 0) {
   console.error(
     "\n❌ Tests ran state-changing service-manager commands (stubbed, so nothing reached the real " +
@@ -180,4 +214,5 @@ if (mutating.length > 0) {
   );
   process.exit(exitCode === 0 ? 1 : exitCode);
 }
-process.exit(exitCode);
+const finalExitCode = exitCode === 0 && unexpectedLeftovers.length > 0 ? 1 : exitCode;
+process.exit(finalExitCode);

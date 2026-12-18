@@ -5,7 +5,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
-import { mkdtempSync } from "fs";
+import { mkdtempSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 
@@ -38,8 +38,11 @@ const { isPermanentLicenseDenial } = await import("../src/lib/worker/startup");
 
 const originalFetch = globalThis.fetch;
 
+const tempDirs: string[] = [];
+
 function supabaseConfig() {
   const dir = mkdtempSync(join(tmpdir(), "worker-licence-retry-"));
+  tempDirs.push(dir);
   return {
     url: "https://x.supabase.co",
     publishableKey: "pk",
@@ -66,6 +69,9 @@ beforeEach(() => {
 afterEach(() => {
   globalThis.fetch = originalFetch;
   delete process.env.DEVINTERN_API_BASE;
+  for (const dir of tempDirs.splice(0)) {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 /** Both worker exit paths: the result (cli.ts exitOnLicenseDenial) and the thrown error (exitOnStartupError). */

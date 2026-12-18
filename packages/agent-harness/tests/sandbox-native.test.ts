@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { homedir, tmpdir } from "os";
 import { delimiter, dirname, join } from "path";
@@ -20,6 +20,27 @@ function policy(overrides: Partial<SandboxPolicy> = {}): SandboxPolicy {
     ...overrides,
   };
 }
+
+// wrapCommand creates a per-run settings directory on Linux; make sure its
+// cleanup runs after every test, including failures and tests that never call
+// cleanup explicitly.
+const pendingCleanups: Array<() => Promise<void> | void> = [];
+const originalNativeWrapCommand = NativeSandboxProvider.prototype.wrapCommand;
+NativeSandboxProvider.prototype.wrapCommand = function (path, args, wrappedPolicy) {
+  const wrapped = originalNativeWrapCommand.call(this, path, args, wrappedPolicy);
+  if (wrapped.cleanup) pendingCleanups.push(wrapped.cleanup);
+  return wrapped;
+};
+
+afterEach(async () => {
+  for (const cleanup of pendingCleanups.splice(0)) {
+    await cleanup();
+  }
+});
+
+afterAll(() => {
+  NativeSandboxProvider.prototype.wrapCommand = originalNativeWrapCommand;
+});
 
 describe("NativeSandboxProvider", () => {
   const originalHome = process.env.HOME;
