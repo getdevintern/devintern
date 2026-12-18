@@ -550,12 +550,16 @@ export function createGitHelpers(ctx: FinalizeContext) {
         // An `origin` on no supported code host is the user's setup, not a
         // fault: nothing to report, flag, or comment on.
         if (!prResult.unsupportedPlatform) {
-          // prResult.message can quote API errors; captureError redacts
-          // token-like substrings.
-          captureError(new Error(prResult.message || "PR creation failed"), {
-            taskKey,
-            stage: "create-pr",
-          });
+          // A missing GitHub credential is likewise the user's setup: it is
+          // flagged on the run below, but is not a DevIntern error to report.
+          if (prResult.failureCode !== "github_not_configured") {
+            // prResult.message can quote API errors; captureError redacts
+            // token-like substrings.
+            captureError(new Error(prResult.message || "PR creation failed"), {
+              taskKey,
+              stage: "create-pr",
+            });
+          }
           await notePrCreationFailure(prResult.message || "PR creation failed", {
             branch: branchForPr,
             permanent: prResult.permanent === true,
