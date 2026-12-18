@@ -293,6 +293,288 @@ describe("relay-connect auth", () => {
     ]);
   });
 
+  test("GitLab completion keeps previous owned registrations when the relay returns no registrations", async () => {
+    const workerId = `wkr_${"a".repeat(32)}`;
+    saveRelayState(
+      {
+        relayUrl: RELAY_URL,
+        customerId: "user_1",
+        connectedAt: new Date(0).toISOString(),
+        relayToken: "drt_gitlab_owned",
+        registrations: [{ kind: "source", key: "jira", createdAt: 1, lastEventAt: null }],
+        worker: {
+          workerId,
+          label: "host-a:ws-00000000",
+          registeredAt: new Date(0).toISOString(),
+          startCursor: 0,
+          owned: [{ kind: "source", key: "jira" }],
+        },
+      },
+      dir,
+    );
+    const fetchImpl = mockFetch((_url, body) => {
+      expect((body as { action: string }).action).toBe("complete-gitlab-registration");
+      return new Response(
+        JSON.stringify({
+          registration: {
+            provider: "gitlab",
+            instanceUrl: "https://gitlab.example.com",
+            projectId: "42",
+            projectPath: "platform/widgets",
+            registrationId: "glr_owned",
+            status: "active",
+            hookId: 7,
+            activatedAt: 1234,
+          },
+        }),
+        { status: 200 },
+      );
+    });
+
+    const state = await completeGitLabRelayRegistration({
+      registrationId: "glr_owned",
+      hookId: 7,
+      instanceUrl: "https://gitlab.example.com/",
+      projectId: "42",
+      projectPath: "platform/widgets",
+      accessToken: "supa-access",
+      workingDir: dir,
+      relayUrl: RELAY_URL,
+      fetchImpl,
+    });
+
+    expect(state.worker?.owned).toEqual([
+      { kind: "source", key: "jira" },
+      { kind: "code-host", key: "gitlab:https://gitlab.example.com:42" },
+    ]);
+    expect(loadRelayState(dir)?.worker?.owned).toEqual([
+      { kind: "source", key: "jira" },
+      { kind: "code-host", key: "gitlab:https://gitlab.example.com:42" },
+    ]);
+    expect(state.registrations.map((registration) => registration.key)).toContain("jira");
+  });
+
+  test("GitLab completion takes worker.owned from annotated registrations the relay returns", async () => {
+    const workerId = `wkr_${"a".repeat(32)}`;
+    const otherId = `wkr_${"b".repeat(32)}`;
+    saveRelayState(
+      {
+        relayUrl: RELAY_URL,
+        customerId: "user_1",
+        connectedAt: new Date(0).toISOString(),
+        relayToken: "drt_gitlab_owned",
+        registrations: [],
+        worker: {
+          workerId,
+          label: "host-a:ws-00000000",
+          registeredAt: new Date(0).toISOString(),
+          startCursor: 0,
+          owned: [{ kind: "source", key: "jira" }],
+        },
+      },
+      dir,
+    );
+    const fetchImpl = mockFetch((_url, body) => {
+      expect((body as { action: string }).action).toBe("complete-gitlab-registration");
+      return new Response(
+        JSON.stringify({
+          registration: {
+            provider: "gitlab",
+            instanceUrl: "https://gitlab.example.com",
+            projectId: "42",
+            projectPath: "platform/widgets",
+            registrationId: "glr_owned",
+            status: "active",
+            hookId: 7,
+            activatedAt: 1234,
+          },
+          registrations: [
+            {
+              kind: "repo",
+              key: "acme/web",
+              createdAt: 1,
+              lastEventAt: null,
+              ownerWorkerId: workerId,
+            },
+            {
+              kind: "source",
+              key: "jira",
+              createdAt: 1,
+              lastEventAt: null,
+              ownerWorkerId: otherId,
+            },
+            {
+              kind: "source",
+              key: "linear",
+              createdAt: 1,
+              lastEventAt: null,
+              ownerWorkerId: null,
+            },
+          ],
+        }),
+        { status: 200 },
+      );
+    });
+
+    const state = await completeGitLabRelayRegistration({
+      registrationId: "glr_owned",
+      hookId: 7,
+      instanceUrl: "https://gitlab.example.com",
+      projectId: "42",
+      projectPath: "platform/widgets",
+      accessToken: "supa-access",
+      workingDir: dir,
+      relayUrl: RELAY_URL,
+      fetchImpl,
+    });
+
+    expect(state.worker?.owned).toEqual([{ kind: "repo", key: "acme/web" }]);
+  });
+
+  test("GitLab removal keeps remaining owned registrations when the relay returns none", async () => {
+    const workerId = `wkr_${"a".repeat(32)}`;
+    const gitlabKey = "gitlab:https://gitlab.example.com:42";
+    saveRelayState(
+      {
+        relayUrl: RELAY_URL,
+        customerId: "user_1",
+        connectedAt: new Date(0).toISOString(),
+        relayToken: "drt_gitlab_owned",
+        registrations: [
+          {
+            kind: "code-host",
+            key: gitlabKey,
+            registrationId: "glr_owned",
+            createdAt: 1,
+            lastEventAt: null,
+            ownerWorkerId: workerId,
+          },
+          {
+            kind: "repo",
+            key: "acme/web",
+            createdAt: 1,
+            lastEventAt: null,
+            ownerWorkerId: workerId,
+          },
+        ],
+        gitlabRepositories: [
+          {
+            instanceUrl: "https://gitlab.example.com",
+            projectId: "42",
+            projectPath: "platform/widgets",
+            hookId: 7,
+            registrationId: "glr_owned",
+            connectedAt: new Date(0).toISOString(),
+          },
+        ],
+        worker: {
+          workerId,
+          label: "host-a:ws-00000000",
+          registeredAt: new Date(0).toISOString(),
+          startCursor: 0,
+          owned: [
+            { kind: "code-host", key: gitlabKey },
+            { kind: "repo", key: "acme/web" },
+          ],
+        },
+      },
+      dir,
+    );
+    const fetchImpl = mockFetch((_url, body) => {
+      expect((body as { action: string }).action).toBe("remove-gitlab-registration");
+      return new Response(JSON.stringify({ removed: true }), { status: 200 });
+    });
+
+    expect(
+      await removeGitLabRelayRegistration({
+        registrationId: "glr_owned",
+        accessToken: "supa-access",
+        workingDir: dir,
+        relayUrl: RELAY_URL,
+        fetchImpl,
+      }),
+    ).toBe(true);
+
+    expect(loadRelayState(dir)?.worker?.owned).toEqual([{ kind: "repo", key: "acme/web" }]);
+    expect(loadRelayState(dir)?.registrations.map((entry) => entry.key)).toEqual(["acme/web"]);
+  });
+
+  test("GitLab removal refreshes ownership from annotated registrations and drops the removed key", async () => {
+    const workerId = `wkr_${"a".repeat(32)}`;
+    const otherId = `wkr_${"b".repeat(32)}`;
+    const gitlabKey = "gitlab:https://gitlab.example.com:42";
+    saveRelayState(
+      {
+        relayUrl: RELAY_URL,
+        customerId: "user_1",
+        connectedAt: new Date(0).toISOString(),
+        relayToken: "drt_gitlab_owned",
+        registrations: [
+          {
+            kind: "code-host",
+            key: gitlabKey,
+            registrationId: "glr_owned",
+            createdAt: 1,
+            lastEventAt: null,
+            ownerWorkerId: workerId,
+          },
+        ],
+        worker: {
+          workerId,
+          label: "host-a:ws-00000000",
+          registeredAt: new Date(0).toISOString(),
+          startCursor: 0,
+          owned: [{ kind: "source", key: "jira" }],
+        },
+      },
+      dir,
+    );
+    const fetchImpl = mockFetch((_url, body) => {
+      expect((body as { action: string }).action).toBe("remove-gitlab-registration");
+      return new Response(
+        JSON.stringify({
+          removed: true,
+          registrations: [
+            {
+              kind: "code-host",
+              key: gitlabKey,
+              createdAt: 1,
+              lastEventAt: null,
+              ownerWorkerId: workerId,
+            },
+            {
+              kind: "repo",
+              key: "acme/web",
+              createdAt: 1,
+              lastEventAt: null,
+              ownerWorkerId: workerId,
+            },
+            {
+              kind: "source",
+              key: "jira",
+              createdAt: 1,
+              lastEventAt: null,
+              ownerWorkerId: otherId,
+            },
+          ],
+        }),
+        { status: 200 },
+      );
+    });
+
+    expect(
+      await removeGitLabRelayRegistration({
+        registrationId: "glr_owned",
+        accessToken: "supa-access",
+        workingDir: dir,
+        relayUrl: RELAY_URL,
+        fetchImpl,
+      }),
+    ).toBe(true);
+
+    expect(loadRelayState(dir)?.worker?.owned).toEqual([{ kind: "repo", key: "acme/web" }]);
+  });
+
   test("connectGitHubRepo waits for verified GitHub App pairing", async () => {
     const fetchImpl = mockFetch((url, body) => {
       if (url.includes("/v1/github/pairings/")) {

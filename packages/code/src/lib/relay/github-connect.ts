@@ -36,6 +36,8 @@ import type {
 import { createRelayGitHubRefresh } from "./github-oauth-token";
 
 const POLL_INTERVAL_MS = 2000;
+const SUPPORT_CHECK_ATTEMPTS = 3;
+const SUPPORT_RETRY_DELAY_MS = 250;
 
 /** How one run of the GitHub sign-in step behaves. */
 export interface GitHubSignInOptions {
@@ -76,14 +78,20 @@ export function githubConnectCommand(
 
 function reportPat(options: GitHubSignInOptions): number {
   if (options.pat && !options.explicitToken) {
-    console.log("GitHub sign-in skipped (--pat). Set GITHUB_TOKEN in the workspace .env.");
-  } else {
-    console.log("GitHub: using the personal access token in GITHUB_TOKEN.");
-    console.log(
-      "   To sign in with GitHub instead, remove GITHUB_TOKEN from your environment, the workspace " +
-        `.env and any repo or team env files, then run \`${githubConnectCommand(options)}\`.`,
-    );
+    const notice = "GitHub sign-in skipped (--pat). Set GITHUB_TOKEN in the workspace .env.";
+    console.log(notice);
+    options.onOutcome?.({
+      kind: "github_sign_in_unavailable",
+      target: "github",
+      notice,
+    });
+    return 0;
   }
+  console.log("GitHub: using the personal access token in GITHUB_TOKEN.");
+  console.log(
+    "   To sign in with GitHub instead, remove GITHUB_TOKEN from your environment, the workspace " +
+      `.env and any repo or team env files, then run \`${githubConnectCommand(options)}\`.`,
+  );
   options.onOutcome?.({ kind: "github_credential", target: "github", credential: "pat" });
   return 0;
 }
@@ -143,13 +151,52 @@ async function usableConnection(options: GitHubSignInOptions): Promise<GitHubCon
   };
 }
 
-function unavailable(support: "no" | "unknown", options: GitHubSignInOptions): number {
+function sleepFor(options: GitHubSignInOptions): (ms: number) => Promise<void> {
+  return options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+}
+
+async function checkSupport(options: GitHubSignInOptions): Promise<"yes" | "no" | "unknown"> {
+  let support = await githubOAuthSupport(options.relayUrl, { fetchImpl: options.fetchImpl });
+  for (let attempt = 1; attempt < SUPPORT_CHECK_ATTEMPTS && support === "unknown"; attempt++) {
+    await sleepFor(options)(SUPPORT_RETRY_DELAY_MS);
+    support = await githubOAuthSupport(options.relayUrl, {
+      fetchImpl: options.fetchImpl,
+      fresh: true,
+    });
+  }
+  return support;
+}
+
+function unavailable(
+  support: "no" | "unknown",
+  options: GitHubSignInOptions,
+  storedConnection: GitHubConnection | null,
+): number {
   const notice =
     support === "no"
       ? `${GITHUB_OAUTH_UNAVAILABLE} (the relay is older, or not set up for it), so DevIntern ` +
         "uses a personal access token: set GITHUB_TOKEN in the workspace .env."
       : "Could not check whether this relay offers GitHub sign-in. Run " +
         `\`${githubConnectCommand(options)}\` again later, or set GITHUB_TOKEN in the workspace .env.`;
+  if (support === "unknown" && !storedConnection) {
+    const pending = loadPendingGitHubAuthorization(options.workingDir, options.team);
+    const command = `${githubConnectCommand(options)} ${pending ? "--status" : "--no-wait"}`;
+    console.log(`ℹ️  ${notice}`);
+    console.log(
+      pending
+        ? `   Finish the pending GitHub sign-in with \`${command}\`.`
+        : `   Start the GitHub sign-in with \`${command}\`.`,
+    );
+    options.onOutcome?.({
+      kind: "github_sign_in_unavailable",
+      target: "github",
+      notice,
+      actionRequired: true,
+      ...(pending ? { pending: true } : {}),
+      ...(options.team ? { team: options.team } : {}),
+    });
+    return 2;
+  }
   if (options.signInRequired) {
     console.error(`❌ ${notice}`);
     options.onOutcome?.({
@@ -161,7 +208,17 @@ function unavailable(support: "no" | "unknown", options: GitHubSignInOptions): n
     return 1;
   }
   console.log(`ℹ️  ${notice}`);
-  options.onOutcome?.({ kind: "github_sign_in_unavailable", target: "github", notice });
+  options.onOutcome?.({
+    kind: "github_sign_in_unavailable",
+    target: "github",
+    notice,
+    ...(storedConnection
+      ? {
+          usableCredential: true,
+          ...(storedConnection.login ? { login: storedConnection.login } : {}),
+        }
+      : {}),
+  });
   return 0;
 }
 
@@ -302,6 +359,7 @@ async function startSignIn(
  */
 export async function connectGitHubSignIn(options: GitHubSignInOptions): Promise<number> {
   if (options.pat || options.explicitToken) return reportPat(options);
+  let storedConnection: GitHubConnection | null = null;
   try {
     const pending = options.reauthorize
       ? null
@@ -310,8 +368,9 @@ export async function connectGitHubSignIn(options: GitHubSignInOptions): Promise
     if (!resuming) {
       const existing = options.reauthorize ? null : await usableConnection(options);
       if (existing) return reportConnected(existing, options);
-      const support = await githubOAuthSupport(options.relayUrl, { fetchImpl: options.fetchImpl });
-      if (support !== "yes") return unavailable(support, options);
+      if (options.reauthorize) storedConnection = await usableConnection(options);
+      const support = await checkSupport(options);
+      if (support !== "yes") return unavailable(support, options, storedConnection);
     }
     const relay: GitHubOAuthOptions = {
       accessToken: await options.getAccessToken(),
@@ -324,7 +383,7 @@ export async function connectGitHubSignIn(options: GitHubSignInOptions): Promise
     return await (resuming ? checkStatus(pending, relay, options) : startSignIn(relay, options));
   } catch (error) {
     if (error instanceof GitHubAuthorizationError && error.code === "github_oauth_unavailable") {
-      return unavailable("no", options);
+      return unavailable("no", options, storedConnection);
     }
     const { message } = error as Error;
     console.error(`❌ GitHub sign-in failed: ${message}`);

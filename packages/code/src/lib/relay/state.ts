@@ -447,6 +447,67 @@ export async function ensureRelayToken(
   return { relayToken: minted.relayToken, state };
 }
 
+/** The registrations among `registrations` that the relay routes to `workerId`. */
+export function ownedRegistrationRefs(
+  registrations: RelayRegistration[],
+  workerId: string,
+): RelayRegistrationRef[] {
+  return registrations
+    .filter((registration) => registration.ownerWorkerId === workerId)
+    .map((registration) => ({
+      kind: registration.kind,
+      key: registration.key,
+      ...(registration.team ? { team: registration.team } : {}),
+    }));
+}
+
+/**
+ * Refresh `worker.owned` from the registrations the relay returned after a
+ * connect or disconnect. An older relay does not annotate registrations with an
+ * owner; a non-empty list without any `ownerWorkerId` leaves it as it was.
+ */
+export function refreshWorkerOwned(
+  state: RelayConnectState,
+  registrations: RelayRegistration[] | undefined,
+): RelayConnectState {
+  const worker = state.worker;
+  if (!worker || !registrations) return state;
+  const annotated =
+    registrations.length === 0 ||
+    registrations.some((registration) => registration.ownerWorkerId !== undefined);
+  if (!annotated) return state;
+  return {
+    ...state,
+    worker: { ...worker, owned: ownedRegistrationRefs(registrations, worker.workerId) },
+  };
+}
+
+/** Add one registration this worker owns to `worker.owned`, keeping the others. */
+export function appendOwnedRegistration(
+  state: RelayConnectState,
+  registration: RelayRegistration,
+): RelayConnectState {
+  const worker = state.worker;
+  if (!worker || registration.ownerWorkerId !== worker.workerId) return state;
+  const owned = worker.owned ?? [];
+  if (
+    owned.some(
+      (ref) =>
+        ref.kind === registration.kind &&
+        ref.key === registration.key &&
+        (ref.team ?? "") === (registration.team ?? ""),
+    )
+  ) {
+    return state;
+  }
+  const ref: RelayRegistrationRef = {
+    kind: registration.kind,
+    key: registration.key,
+    ...(registration.team ? { team: registration.team } : {}),
+  };
+  return { ...state, worker: { ...worker, owned: [...owned, ref] } };
+}
+
 export function mergeConnectState(
   workingDir: string,
   relayUrl: string,
@@ -466,20 +527,24 @@ export function mergeConnectState(
     if (existingIndex === -1) githubRepositories.push(repository);
     else githubRepositories[existingIndex] = repository;
   }
-  const state: RelayConnectState = {
-    relayUrl,
-    customerId: data.customerId,
-    connectedAt: new Date().toISOString(),
-    registrations: Array.isArray(data.registrations)
-      ? data.registrations
-      : (previousForCustomer?.registrations ?? []),
-    relayToken: relayToken ?? previousForCustomer?.relayToken,
-    github: verified[0] ?? previousForCustomer?.github,
-    githubRepositories,
-    gitlabRepositories: previousForCustomer?.gitlabRepositories,
-    sources: previousForCustomer?.sources,
-    worker: previousForCustomer?.worker,
-  };
+  const registrations = Array.isArray(data.registrations)
+    ? data.registrations
+    : (previousForCustomer?.registrations ?? []);
+  const state = refreshWorkerOwned(
+    {
+      relayUrl,
+      customerId: data.customerId,
+      connectedAt: new Date().toISOString(),
+      registrations,
+      relayToken: relayToken ?? previousForCustomer?.relayToken,
+      github: verified[0] ?? previousForCustomer?.github,
+      githubRepositories,
+      gitlabRepositories: previousForCustomer?.gitlabRepositories,
+      sources: previousForCustomer?.sources,
+      worker: previousForCustomer?.worker,
+    },
+    Array.isArray(data.registrations) ? data.registrations : undefined,
+  );
   saveRelayState(state, workingDir);
   return state;
 }

@@ -27,6 +27,7 @@ import { deleteJiraWebhook } from "./jira-webhook";
 import {
   connectRequest,
   loadRelayState,
+  refreshWorkerOwned,
   relayResponseError,
   saveRelayState,
   workerFields,
@@ -37,16 +38,24 @@ import type { RelayRegistration } from "./state";
 function forgetJiraSource(options: JiraOAuthOptions, registrations?: RelayRegistration[]): void {
   const state = loadRelayState(options.workingDir);
   if (!state) return;
-  saveRelayState(
-    {
-      ...state,
-      ...(registrations ? { registrations } : {}),
-      sources: (state.sources ?? []).filter(
-        (entry) => !(entry.source === "jira" && (entry.team ?? "") === (options.team ?? "")),
-      ),
-    },
-    options.workingDir,
-  );
+  const base = {
+    ...state,
+    ...(registrations ? { registrations } : {}),
+    sources: (state.sources ?? []).filter(
+      (entry) => !(entry.source === "jira" && (entry.team ?? "") === (options.team ?? "")),
+    ),
+  };
+  let next = refreshWorkerOwned(base, registrations);
+  if (next.worker) {
+    const owned = (next.worker.owned ?? []).filter(
+      (ref) =>
+        !(ref.kind === "source" && ref.key === "jira" && (ref.team ?? "") === (options.team ?? "")),
+    );
+    if (owned.length !== (next.worker.owned ?? []).length) {
+      next = { ...next, worker: { ...next.worker, owned } };
+    }
+  }
+  saveRelayState(next, options.workingDir);
 }
 
 /**

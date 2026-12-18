@@ -429,6 +429,43 @@ describe("--disconnect", () => {
     expect(loadRelayState(workspaceDir)?.sources ?? []).toEqual([]);
   });
 
+  test("refreshes worker.owned after connecting and disconnecting", async () => {
+    const workerId = `wkr_${"a".repeat(32)}`;
+    const { fetchImpl } = mockJiraBackend({
+      workerId,
+      register: [
+        {
+          body: {
+            cloudId: ACME.id,
+            registrations: [
+              {
+                kind: "source",
+                key: "jira",
+                createdAt: 1,
+                lastEventAt: null,
+                ownerWorkerId: workerId,
+              },
+            ],
+          },
+        },
+      ],
+      disconnect: [{ body: { ok: true, registrations: [] } }],
+    });
+
+    expect(
+      (
+        await runJson([], fetchImpl, {
+          sleep: async () => {},
+          openUrl: async () => {},
+        })
+      ).code,
+    ).toBe(0);
+    expect(loadRelayState(workspaceDir)?.worker?.owned).toEqual([{ kind: "source", key: "jira" }]);
+
+    expect((await runJson(["--disconnect"], fetchImpl)).code).toBe(0);
+    expect(loadRelayState(workspaceDir)?.worker?.owned).toEqual([]);
+  });
+
   test("keeps the credential when the relay refuses, so a retry can finish", async () => {
     const { fetchImpl } = mockJiraBackend({
       disconnect: [{ status: 500, body: { error: "down" } }],

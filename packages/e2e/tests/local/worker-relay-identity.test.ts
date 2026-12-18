@@ -1,12 +1,28 @@
 import { expect, test } from "bun:test";
-import { existsSync, readFileSync, statSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { isolatedEnvironment } from "../../helpers/environment";
 import { FAKE_RELAY_WORKER_ID, FakeRelay } from "../../helpers/fake-relay";
-import { relayStatePath, writeRelayState } from "../../helpers/relay-state";
 import { cliPath, WorkerFixture } from "../../helpers/worker";
+import { command } from "../../helpers/process";
+import { proxyEnvironment, startRecordingProxy } from "../../helpers/recording-proxy";
+import { relayStatePath, writeRelayState } from "../../helpers/relay-state";
+import { storeSession } from "../../helpers/signed-in-worker";
 import { FakeLinearTracker } from "../../providers/fake-linear";
+import { FakeSupabaseAuth, fakeAccessToken } from "../../providers/fake-supabase-auth";
 
 /** Far longer than the test, so Mode 1 polling only runs its startup tick. */
 const POLL_INTERVAL_SECONDS = 3600;
+const SUPABASE_PRELOAD = resolve(import.meta.dir, "../../helpers/supabase-redirect-preload.cjs");
 
 /**
  * Start a Linear worker (whose query matches nothing) against `relay`, and
@@ -101,6 +117,104 @@ test.skipIf(!existsSync(cliPath))(
       await worker?.dispose();
       await relay.cleanup();
       await linear.cleanup();
+    }
+  },
+  120_000,
+);
+
+test.skipIf(!existsSync(cliPath))(
+  "worker connect github --takeover refreshes worker.owned so doctor lists the repository",
+  async () => {
+    const root = mkdtempSync(join(tmpdir(), "devintern-e2e-relay-takeover-"));
+    const sessionToken = fakeAccessToken("e2e-user");
+    let relay: FakeRelay | undefined;
+    let auth: FakeSupabaseAuth | undefined;
+    const takeovers: unknown[] = [];
+    try {
+      relay = new FakeRelay({
+        token: `drt_e2e${crypto.randomUUID().replace(/-/g, "")}`,
+        accessToken: sessionToken,
+        capabilities: { githubUserTokens: true },
+        connectActions: (action, body) => {
+          if (action !== "verify-github-repos") return undefined;
+          takeovers.push(body.takeover);
+          return {
+            body: {
+              customerId: "e2e-customer",
+              licenseSource: "e2e",
+              repo: "acme/app",
+              repositories: [{ repo: "acme/app", installationId: 1, repositoryId: 2 }],
+              registrations: [
+                {
+                  kind: "repo",
+                  key: "acme/app",
+                  createdAt: 0,
+                  lastEventAt: null,
+                  ownerWorkerId: FAKE_RELAY_WORKER_ID,
+                  ownerLabel: "this-worker",
+                },
+              ],
+            },
+          };
+        },
+      });
+      auth = new FakeSupabaseAuth(sessionToken);
+      const proxy = await startRecordingProxy();
+      try {
+        const env: Record<string, string> = {
+          ...isolatedEnvironment(root),
+          ...proxyEnvironment(proxy.url),
+          WORKER_RELAY_URL: relay.url,
+          E2E_SUPABASE_URL: auth.url,
+          BUN_OPTIONS: `--preload ${SUPABASE_PRELOAD}`,
+        };
+        const workspaceDir = env.DEVINTERN_WORKSPACE_DIR!;
+        mkdirSync(workspaceDir, { recursive: true });
+        writeFileSync(
+          join(workspaceDir, "workspace.toml"),
+          [
+            "[defaults]",
+            'tracker = "markdown"',
+            "",
+            "[[repos]]",
+            'name = "app"',
+            'remote = "git@github.com:acme/app.git"',
+            "",
+          ].join("\n"),
+        );
+        writeFileSync(join(workspaceDir, ".env"), "GITHUB_TOKEN=ghp_e2e_token\n", {
+          mode: 0o600,
+        });
+        storeSession(join(workspaceDir, "state", "code", ".auth-session.json"), {
+          accessToken: sessionToken,
+          refreshToken: "e2e-session-refresh",
+        });
+        const devintern = (args: string[]) =>
+          command([process.execPath, cliPath, "worker", ...args], root, env);
+
+        const connected = await devintern(["connect", "github", "--takeover", "--json"]);
+        expect(connected.exitCode, connected.stderr).toBe(0);
+        expect(takeovers).toEqual([true]);
+        const state = JSON.parse(readFileSync(relayStatePath(workspaceDir), "utf8")) as {
+          worker?: { owned?: unknown };
+        };
+        expect(state.worker?.owned).toEqual([{ kind: "repo", key: "acme/app" }]);
+
+        const doctor = await devintern(["doctor", "--offline", "--json"]);
+        const report = JSON.parse(doctor.stdout) as {
+          checks?: Array<{ name?: string; message?: string }>;
+        };
+        const relayRow = report.checks?.find((check) => check.name === "relay");
+        expect(relayRow?.message).toContain("owns acme/app");
+        expect(relayRow?.message).not.toContain("owns nothing yet");
+        expect(proxy.requests()).toEqual([]);
+      } finally {
+        await proxy.close();
+      }
+    } finally {
+      await relay?.cleanup();
+      auth?.stop();
+      rmSync(root, { recursive: true, force: true });
     }
   },
   120_000,
