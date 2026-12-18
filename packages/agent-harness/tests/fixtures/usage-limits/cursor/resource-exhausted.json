@@ -1,0 +1,11 @@
+{
+  "description": "cursor-agent 2026.09.02 (`-p`) against a local mock backend that ended the agent stream with the Connect error resource_exhausted, after its retries. The message after the code is the mock's; a real backend words it itself.",
+  "provenance": "captured",
+  "exitCode": 1,
+  "stdout": "",
+  "stderr": "Connection lost, reconnecting to http://127.0.0.1:18429 (attempt 1)...\nRetry attempt 1...\nConnection lost, reconnecting to http://127.0.0.1:18429 (attempt 2)...\nRetry attempt 2...\nConnection lost, reconnecting to http://127.0.0.1:18429 (attempt 3)...\nRetry attempt 3...\nConnection lost, reconnecting to http://127.0.0.1:18429 (attempt 4)...\nRetry attempt 4...\nConnection lost, reconnecting to http://127.0.0.1:18429 (attempt 5)...\nRetry attempt 5...\nRetriableError: [resource_exhausted] Usage limit reached for this billing period\n",
+  "expect": {
+    "limited": true,
+    "source": "text"
+  }
+}

@@ -14,8 +14,12 @@ import { existsSync } from "fs";
 import { tmpdir } from "os";
 import { dirname, isAbsolute, join, resolve } from "path";
 import { StringDecoder } from "string_decoder";
+import type { AgentTaskEvents, TaskEventSupport } from "./limit-types.js";
 import { resolveOutputBaseDir } from "./private-dir.js";
 import { spawnReapable } from "./process-reaper.js";
+import { followTaskEvents, taskEventSupport } from "./task-events/decode-child.js";
+import type { DecodedRun } from "./task-events/decode-child.js";
+import type { AgentHarness } from "./types.js";
 import {
   defaultMuseCredentialPath,
   museCredentialPath,
@@ -42,6 +46,13 @@ export interface SpawnAgentOptions {
    * events so no execution path can silently skip persistence.
    */
   sink?: AgentOutputSink;
+  /**
+   * Collect this harness's typed events when it has them (see
+   * `AgentHarness.taskEvents`), from its event output or its session log. The
+   * child's `stdout` and `stderr`, and so the sink, still carry plain text; the events come back as
+   * {@link SpawnedAgent.run}. `AGENT_HARNESS_PLAIN_OUTPUT` turns this off.
+   */
+  taskEvents?: Pick<AgentHarness, "name" | "taskEvents">;
 }
 
 /** Terminal outcome of a spawned agent process, as seen by the sink. */
@@ -52,6 +63,8 @@ export interface AgentRunOutcome {
   signal: NodeJS.Signals | null;
   /** Spawn failure message (e.g. ENOENT); absent on a normal exit. */
   error?: string;
+  /** Typed events of a run with event output, for usage-limit classification. */
+  events?: AgentTaskEvents;
 }
 
 /**
@@ -76,6 +89,8 @@ export interface SpawnedAgent {
    * `reapTree`). No-op when unsandboxed.
    */
   cleanup: () => Promise<void>;
+  /** Present when the run uses {@link SpawnAgentOptions.taskEvents}. */
+  run?: DecodedRun;
 }
 
 /**
@@ -336,13 +351,29 @@ export function museCredentialGuard(
 }
 
 export async function spawnAgent(options: SpawnAgentOptions): Promise<SpawnedAgent> {
-  const { resolvedPath, args, spawnOptions = {}, sandbox, sink } = options;
+  const { resolvedPath, spawnOptions = {}, sandbox, sink } = options;
+  const events = eventRun(options);
+  const args = events?.args ?? options.args;
+  /** Spawn, decode event output when requested, then attach the sink to the result. */
+  const start = (path: string, argv: readonly string[], opts: SpawnOptions) => {
+    const child = spawnReapable(path, argv, opts);
+    const releaseOutput = events || sink ? holdOutput(child) : undefined;
+    const run =
+      events &&
+      followTaskEvents(child, events.support, {
+        args: options.args,
+        cwd: typeof opts.cwd === "string" ? opts.cwd : process.cwd(),
+        env: opts.env ?? process.env,
+        now: Date.now,
+      });
+    attachOutputSink(child, sink, run);
+    releaseOutput?.();
+    return { child, ...(run ? { run } : {}) };
+  };
 
   try {
     if (!sandbox) {
-      const child = spawnReapable(resolvedPath, args, spawnOptions);
-      attachOutputSink(child, sink);
-      return { child, cleanup: async () => {} };
+      return { ...start(resolvedPath, args, spawnOptions), cleanup: async () => {} };
     }
 
     const workingDir =
@@ -384,10 +415,8 @@ export async function spawnAgent(options: SpawnAgentOptions): Promise<SpawnedAge
       ? { ...(spawnOptions.env ?? process.env), ...wrapped.env }
       : spawnOptions.env;
 
-    const child = spawnReapable(wrapped.path, wrapped.args, { ...spawnOptions, env });
-    attachOutputSink(child, sink);
     return {
-      child,
+      ...start(wrapped.path, wrapped.args, { ...spawnOptions, env }),
       cleanup: wrapped.cleanup ?? (async () => {}),
     };
   } catch (error) {
@@ -403,12 +432,57 @@ export async function spawnAgent(options: SpawnAgentOptions): Promise<SpawnedAge
 }
 
 /**
+ * Keep a child's output from flowing until the caller of {@link spawnAgent} has
+ * had the chance to listen. A `data` listener starts its stream on the next
+ * tick, and that tick can run before the caller's `await spawnAgent(...)`
+ * continues, so output would reach only the listeners attached here.
+ *
+ * Call before attaching any listener to the child's streams.
+ *
+ * @param child - The freshly spawned child; only its output streams are used.
+ * @returns Call once the listeners are attached; streams that got one resume
+ *   after the current microtasks and ticks.
+ */
+export function holdOutput(child: Pick<ChildProcess, "stdout" | "stderr">): () => void {
+  // Captured now: event decoding replaces the child's stream properties.
+  const streams = [child.stdout, child.stderr].filter((stream) => stream !== null);
+  for (const stream of streams) stream.pause();
+  return () => {
+    const listened = streams.filter((stream) => stream.listenerCount("data") > 0);
+    for (const stream of streams) {
+      // Untouched streams go back to starting when their first listener arrives.
+      if (!listened.includes(stream))
+        stream.once("newListener", (event) => {
+          if (event === "data") setImmediate(() => stream.resume());
+        });
+    }
+    setImmediate(() => {
+      for (const stream of listened) stream.resume();
+    });
+  };
+}
+
+/** Event support and argv for this spawn, when it runs with typed event output. */
+function eventRun(
+  options: SpawnAgentOptions,
+): { support: TaskEventSupport; args: readonly string[] } | undefined {
+  if (!options.taskEvents) return undefined;
+  const support = taskEventSupport(options.taskEvents, options.spawnOptions?.env ?? process.env);
+  const args = support?.source === "stdout" ? support.withEventArgs(options.args) : options.args;
+  return support && args ? { support, args } : undefined;
+}
+
+/**
  * Forward a child's output and terminal outcome to an optional sink. The sink
  * receives the same chunks the caller streams to the terminal; `close` fires
  * exactly once (streams `close` after `error`, and kill paths still emit
  * `close`), so a log always gets its footer.
  */
-function attachOutputSink(child: ChildProcess, sink: AgentOutputSink | undefined): void {
+function attachOutputSink(
+  child: ChildProcess,
+  sink: AgentOutputSink | undefined,
+  run: DecodedRun | undefined,
+): void {
   if (!sink) {
     return;
   }
@@ -444,7 +518,8 @@ function attachOutputSink(child: ChildProcess, sink: AgentOutputSink | undefined
     if (stderrRest) {
       sink.stderr(stderrRest);
     }
-    sink.close(outcome);
+    const events = run?.events();
+    sink.close(events ? { ...outcome, events } : outcome);
   };
   child.once("error", (error: Error) => {
     finish({ exitCode: -1, signal: null, error: error.message });

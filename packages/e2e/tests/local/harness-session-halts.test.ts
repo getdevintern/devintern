@@ -15,6 +15,7 @@
  *   partial edit as a WIP commit on the task branch.
  */
 
+import { AGENT_TEST_TIMEOUT_MS } from "../../helpers/process";
 import { expect, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -165,7 +166,7 @@ test.skipIf(!existsSync(cliPath))(
       expect(await run.remoteSha(delivered!)).toBe(await run.git("rev-parse", "HEAD"));
     });
   },
-  240_000,
+  AGENT_TEST_TIMEOUT_MS,
 );
 
 for (const variant of [
@@ -205,7 +206,7 @@ for (const variant of [
         expect(run.agentInvocations().map((invocation) => invocation.mode)).toEqual([variant.mode]);
       });
     },
-    120_000,
+    AGENT_TEST_TIMEOUT_MS,
   );
 }
 
@@ -271,5 +272,5 @@ test.skipIf(!existsSync(cliPath))(
       }
     }
   },
-  120_000,
+  AGENT_TEST_TIMEOUT_MS,
 );

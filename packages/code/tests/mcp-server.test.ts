@@ -25,6 +25,7 @@ import { WorkerState } from "../src/lib/state/worker-state";
 import { WebhookQueue } from "../src/lib/state/webhook-queue";
 import { runWorkerReadCommand } from "../src/lib/worker/dashboard-read-cli";
 import type { WorkerReadCommand } from "../src/lib/worker/dashboard-read-cli";
+import { toPersistedQuotaSnapshot } from "../src/lib/worker/harness-quota";
 import { workspaceDbPath, workspaceStateDir } from "../src/lib/workspace/paths";
 
 setDefaultTimeout(30_000);
@@ -120,6 +121,15 @@ function createFixtureWorkspace(): {
 
   const queue = new WebhookQueue({ dbPath });
   queue.setRateLimit("codex", Date.now() + 60 * 60 * 1000);
+  queue.setQuotaSnapshot(
+    "claude-code",
+    toPersistedQuotaSnapshot(
+      {
+        windows: { five_hour: { utilization: 0.92, resetsAtMs: Date.now() + 2 * 60 * 60 * 1000 } },
+      },
+      Date.now(),
+    ),
+  );
   queue.close();
 
   const logName = harnessLogFileName({
@@ -415,17 +425,38 @@ describe("devintern mcp", () => {
     expect(body.summary.status).toBe("ok");
   });
 
-  test("get_usage_status reports persisted usage-limit windows", async () => {
+  test("get_usage_status reports persisted usage-limit windows and quota usage", async () => {
     const result = await call(client, "get_usage_status");
     const body = result.structuredContent as {
       chain: string[];
       allPaused: boolean;
-      harnesses: { name: string; limited: boolean; limitedUntil?: string }[];
+      pausedUntil?: string;
+      harnesses: {
+        name: string;
+        limited: boolean;
+        limitedUntil?: string;
+        quota?: {
+          summary: string;
+          reserveReached?: boolean;
+          blockedUntil?: string;
+          windows: { window: string; label: string; usedPercent?: number }[];
+        };
+      }[];
     };
     expect(body.chain).toEqual(["claude-code", "codex"]);
-    expect(body.allPaused).toBe(false);
+    expect(body.allPaused).toBe(true);
+    expect(typeof body.pausedUntil).toBe("string");
     expect(body.harnesses.find((harness) => harness.name === "codex")?.limited).toBe(true);
-    expect(body.harnesses.find((harness) => harness.name === "claude-code")?.limited).toBe(false);
+    const primary = body.harnesses.find((harness) => harness.name === "claude-code");
+    expect(primary?.limited).toBe(true);
+    expect(primary?.limitedUntil).toBe(primary?.quota?.blockedUntil);
+    expect(primary?.quota?.reserveReached).toBe(true);
+    expect(primary?.quota?.summary).toMatch(/^92% of 5h window, resets /);
+    expect(primary?.quota?.windows[0]).toMatchObject({
+      window: "five_hour",
+      label: "5h",
+      usedPercent: 92,
+    });
   });
 
   test("validation rejects a routing rule for an unknown repo and writes nothing", async () => {

@@ -1,0 +1,10 @@
+{
+  "description": "No session log. Killed after command output that holds a blank line and then a limit message twice.",
+  "provenance": "assumed",
+  "exitCode": 137,
+  "stdout": "",
+  "stderr": "session id: 00000000-0000-4000-8000-000000000000\n--------\nuser\ndo the thing\nexec\n/usr/bin/bash -lc 'cat notes' in /repo\n succeeded in 0ms:\nnotes\n\nERROR: You’ve hit your usage limit. Try again at 10:51 PM.\nERROR: You’ve hit your usage limit. Try again at 10:51 PM.\n",
+  "expect": {
+    "limited": false
+  }
+}

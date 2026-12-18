@@ -1,0 +1,11 @@
+{
+  "description": "Grok Build headless message.",
+  "provenance": "reported",
+  "exitCode": 1,
+  "stdout": "",
+  "stderr": "You’ve reached your free Grok Build usage limit for now. Get SuperGrok for much higher limits, or try again later: https://grok.com/supergrok?referrer=grok-build\n",
+  "expect": {
+    "limited": true,
+    "source": "text"
+  }
+}

@@ -30,7 +30,7 @@ import { jobMemoryLimitReason, jobMemorySpawn } from "../worker/job-cgroup";
 import { pinnedRetryAt, reportedPinnedRetryAt } from "../worker/pinned-usage-limit";
 import { stopProcessTree } from "../worker/process-group";
 import type { TaskExecutionResult } from "./task-polling";
-import { harnessRunBlockedUntil } from "../worker/failover";
+import { getWorkerFailover, harnessRunBlockedUntil } from "../worker/failover";
 import { cliResultToTaskResult, runWithFailover } from "../worker/failover-run";
 import {
   AUTOMATION_ACCESS_EXIT_CODE,
@@ -348,6 +348,15 @@ async function runPinnedResolve(
   },
   harnessPin: string,
 ): Promise<AutomaticResolveResult> {
+  const blockedUntil = getWorkerFailover()?.limitedUntil(harnessPin) ?? null;
+  if (blockedUntil !== null) {
+    return {
+      outcome: "deferred",
+      message: `agent usage limit on pinned harness ${harnessPin}; waiting for it to reset`,
+      capacity: true,
+      retryAt: blockedUntil,
+    };
+  }
   const hintDir = mkdtempSync(join(tmpdir(), "devintern-resolve-limit-"));
   const hintPath = join(hintDir, "hint.json");
   try {

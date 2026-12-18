@@ -1,0 +1,11 @@
+{
+  "description": "The weekly window is rejected but usage credits carry the run on, so a later per-minute 429 is not the usage limit and must not take the window's reset time.",
+  "provenance": "assumed",
+  "exitCode": 1,
+  "stdout": "{\"type\":\"rate_limit_event\",\"rate_limit_info\":{\"status\":\"rejected\",\"resetsAt\":4102444800,\"rateLimitType\":\"seven_day\",\"overageStatus\":\"allowed\",\"isUsingOverage\":true},\"session_id\":\"00000000-0000-4000-8000-000000000000\"}\n{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":true,\"api_error_status\":429,\"api_error_type\":\"rate_limit_error\",\"result\":\"API Error: Server is temporarily limiting requests (not your usage limit) · Number of request tokens has exceeded your per-minute rate limit\",\"session_id\":\"00000000-0000-4000-8000-000000000000\"}\n",
+  "stderr": "",
+  "expect": {
+    "limited": false
+  },
+  "events": true
+}

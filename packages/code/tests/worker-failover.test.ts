@@ -853,6 +853,31 @@ describe("harness start failures", () => {
       failover.stop();
     }
   });
+
+  test("a cooldown-only pause reports the cooldown end without a quota reason", () => {
+    const dir = mkdtempSync(join(tmpdir(), "failover-cooldown-pause-"));
+    const queue = new WebhookQueue({ dbPath: join(dir, "queue.db") });
+    const clock = { now: 1_000_000 };
+    const pauses: Array<{ untilMs: number; harness: string; reason?: string }> = [];
+    const failover = new WorkerFailover({
+      queue,
+      checkInstalled: false,
+      raw: "claude-code,codex",
+      log: () => {},
+      now: () => clock.now,
+      onPause: (info) => pauses.push(info),
+    });
+    try {
+      failover.reportStartFailure("claude-code");
+      failover.reportStartFailure("codex");
+      expect(failover.allExhausted()).toBe(true);
+      expect(pauses).toEqual([{ untilMs: clock.now + MINUTE, harness: "codex" }]);
+    } finally {
+      failover.stop();
+      queue.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("mixed exhaustion (usage limit + start-failure cooldown)", () => {
@@ -986,6 +1011,33 @@ describe("startWorkerFailover restore", () => {
       });
       expect(pauses).toEqual([{ untilMs, harness: "opencode" }]);
       expect(getWorkerFailover()?.allLimited()).toBe(true);
+    } finally {
+      resetWorkerFailover();
+      queue.close();
+    }
+  });
+
+  test("restoring only a quota hold reports a quota pause with its reset", async () => {
+    dir = mkdtempSync(join(tmpdir(), "failover-restore-"));
+    const queue = new WebhookQueue({ dbPath: join(dir, "queue.db") });
+    const now = 1_800_000_000_000;
+    const HOUR = 3_600_000;
+    try {
+      queue.setQuotaSnapshot("opencode", {
+        observedAtMs: now,
+        windows: { five_hour: { utilization: 0.95, resetsAtMs: now + HOUR } },
+      });
+      const pauses: Array<{ untilMs: number; harness: string; reason?: string }> = [];
+      await startWorkerFailover({
+        checkInstalled: false,
+        sandboxName: "none",
+        raw: "opencode",
+        queue,
+        log: () => {},
+        now: () => now,
+        onPause: (info) => pauses.push(info),
+      });
+      expect(pauses).toEqual([{ untilMs: now + HOUR, harness: "opencode", reason: "quota" }]);
     } finally {
       resetWorkerFailover();
       queue.close();

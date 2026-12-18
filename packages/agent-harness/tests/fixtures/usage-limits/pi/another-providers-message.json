@@ -1,0 +1,10 @@
+{
+  "description": "Assistant text quoting another provider's limit message, then a failure for another reason.",
+  "provenance": "assumed",
+  "exitCode": 1,
+  "stdout": "You've hit your session limit · resets 7pm\n",
+  "stderr": "Error: connection reset\n",
+  "expect": {
+    "limited": false
+  }
+}

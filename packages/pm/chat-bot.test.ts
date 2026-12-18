@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
+import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { getModuleDir } from "./lib/runtime/path.js";
-import { createEngine } from "./lib/engine";
+import { createEngine, EngineError } from "./lib/engine";
 import type { Config } from "./lib/config";
 import type { CreatedTask, ProjectInfo, TaskBackend } from "./lib/backends";
 import type { AgentRunResult } from "@devintern/agent-harness";
@@ -275,6 +276,18 @@ describe("chat bot", () => {
         }),
       },
     );
+    // The bot swallows the engine error, so clean the debug dump it wrote here.
+    const generateStory = engine.generateStory.bind(engine);
+    engine.generateStory = async (...args) => {
+      try {
+        return await generateStory(...args);
+      } catch (error) {
+        if (error instanceof EngineError && error.dumpFile) {
+          rmSync(error.dumpFile, { force: true });
+        }
+        throw error;
+      }
+    };
     const store = createMemorySessionStore();
     const bot = createChatBot({ engine, store });
     const thread = new FakeThread();

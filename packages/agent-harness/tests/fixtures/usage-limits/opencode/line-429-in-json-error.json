@@ -1,0 +1,10 @@
+{
+  "description": "A JSON error event that is not a quota error and holds 429 as a message index.",
+  "provenance": "assumed",
+  "exitCode": 1,
+  "stdout": "{\"type\":\"error\",\"sessionID\":\"ses_x\",\"error\":{\"type\":\"unknown\",\"message\":\"Invalid request: messages.429.content is empty\"}}\n",
+  "stderr": "",
+  "expect": {
+    "limited": false
+  }
+}

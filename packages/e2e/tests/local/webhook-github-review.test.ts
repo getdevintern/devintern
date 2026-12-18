@@ -15,7 +15,8 @@
  * Unlike `webhook-serve.test.ts`, the review queue is not paused.
  */
 
-import { afterEach, expect, test } from "bun:test";
+import { expect, test } from "bun:test";
+import { afterEachCleanup } from "../../helpers/cleanup-hooks";
 import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
 import { cliPath } from "../../helpers/fixture-workspace";
@@ -40,7 +41,7 @@ const REVIEW_GREETING = 'export const greeting = "Hello, reviewer!";\n';
 
 let scenario: GitHubWebhookScenario | undefined;
 
-afterEach(async () => {
+afterEachCleanup(async () => {
   const open = scenario;
   scenario = undefined;
   await open?.dispose();

@@ -12,7 +12,8 @@
  * - the neutral keys `worker add` gives confidential-tagged titles.
  */
 
-import { afterEach, expect, test } from "bun:test";
+import { expect, test } from "bun:test";
+import { afterEachCleanup } from "../../helpers/cleanup-hooks";
 import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { cliPath } from "../../helpers/fixture-workspace";
@@ -26,7 +27,7 @@ const ARTIFACT_MARKER = "<!-- devintern:artifacts:v1 -->";
 const AGENT_SUMMARY_TEXT = "The fixture needs a more descriptive greeting.";
 
 const cleanups: Array<{ label: string; run: () => Promise<void> }> = [];
-afterEach(async () => {
+afterEachCleanup(async () => {
   const residue: string[] = [];
   for (const cleanup of cleanups.splice(0).reverse()) {
     try {

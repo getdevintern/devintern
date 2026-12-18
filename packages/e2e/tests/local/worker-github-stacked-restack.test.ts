@@ -19,7 +19,8 @@
  *   hand rebase.
  */
 
-import { afterEach, expect, test } from "bun:test";
+import { expect, test } from "bun:test";
+import { afterEachCleanup } from "../../helpers/cleanup-hooks";
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -31,7 +32,7 @@ import { FakeGitHubStackedPulls } from "../../providers/fake-github-stacked-pull
 const cliTest = test.skipIf(!existsSync(cliPath));
 
 const cleanups: Array<{ label: string; run: () => Promise<void> | void }> = [];
-afterEach(async () => {
+afterEachCleanup(async () => {
   const residue: string[] = [];
   for (const cleanup of cleanups.splice(0).reverse()) {
     try {

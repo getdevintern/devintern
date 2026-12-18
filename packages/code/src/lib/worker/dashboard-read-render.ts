@@ -462,13 +462,20 @@ export function renderStatus(body: {
 /** `Harness:` lines for `worker status`: open limits, with unconfirmed short windows named. */
 function harnessUsageLines(usage: UsageStatus | undefined): string[] {
   if (!usage) return [];
-  return usage.harnesses
-    .filter((harness) => harness.limited)
-    .map((harness) =>
-      harness.unconfirmed && harness.recheckAt
-        ? `Harness:    ${harness.name} usage limit unconfirmed (rechecking at ${harness.recheckAt})`
-        : `Harness:    ${harness.name} usage-limited until ${harness.limitedUntil}`,
-    );
+  return usage.harnesses.flatMap((harness) => {
+    const lines: string[] = [];
+    if (harness.limited) {
+      lines.push(
+        harness.unconfirmed && harness.recheckAt
+          ? `Harness:    ${harness.name} usage limit unconfirmed (rechecking at ${harness.recheckAt})`
+          : `Harness:    ${harness.name} usage-limited until ${harness.limitedUntil}`,
+      );
+    }
+    if (harness.quota) {
+      lines.push(`Harness:    ${harness.name}: ${harness.quota.summary}`);
+    }
+    return lines;
+  });
 }
 
 /** `Daily cap:` line for `worker status`, when a per-day cap is configured. */

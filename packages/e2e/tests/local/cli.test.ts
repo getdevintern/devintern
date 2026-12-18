@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { isolatedEnvironment } from "../../helpers/environment";
 import { FixtureWorkspace } from "../../helpers/fixture-workspace";
-import { checkedCommand } from "../../helpers/process";
+import { checkedCommand, AGENT_TEST_TIMEOUT_MS } from "../../helpers/process";
 import { cliPath } from "../../helpers/scenario";
 
 test.skipIf(!existsSync(cliPath))(
@@ -32,7 +32,7 @@ test.skipIf(!existsSync(cliPath))(
       run.dispose();
     }
   },
-  60_000,
+  AGENT_TEST_TIMEOUT_MS,
 );
 
 test.skipIf(!existsSync(cliPath))(
@@ -68,7 +68,7 @@ test.skipIf(!existsSync(cliPath))(
       run.dispose();
     }
   },
-  60_000,
+  AGENT_TEST_TIMEOUT_MS,
 );
 
 test.skipIf(!existsSync(cliPath))(

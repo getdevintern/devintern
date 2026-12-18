@@ -24,7 +24,7 @@ import { tmpdir } from "node:os";
 import { delimiter, join, relative } from "node:path";
 import { cliPath } from "../../helpers/fixture-workspace";
 import type { CommandResult } from "../../helpers/process";
-import { command } from "../../helpers/process";
+import { command, AGENT_TEST_TIMEOUT_MS } from "../../helpers/process";
 import {
   createProviderHome,
   createSandboxHome,
@@ -265,7 +265,7 @@ test.skipIf(skip)(
       run.dispose();
     }
   },
-  90_000,
+  AGENT_TEST_TIMEOUT_MS,
 );
 
 test.skipIf(!existsSync(cliPath))(
@@ -281,7 +281,7 @@ test.skipIf(!existsSync(cliPath))(
       run.dispose();
     }
   },
-  90_000,
+  AGENT_TEST_TIMEOUT_MS,
 );
 
 test.skipIf(skip)(
@@ -306,7 +306,7 @@ test.skipIf(skip)(
       run.dispose();
     }
   },
-  90_000,
+  AGENT_TEST_TIMEOUT_MS,
 );
 
 // Explicit providers that cannot be enforced must abort before the agent runs.
@@ -328,7 +328,7 @@ for (const provider of ["docker"] as const) {
         run.dispose();
       }
     },
-    90_000,
+    AGENT_TEST_TIMEOUT_MS,
   );
 }
 
@@ -352,7 +352,7 @@ test.skipIf(!existsSync(cliPath))(
       run.dispose();
     }
   },
-  90_000,
+  AGENT_TEST_TIMEOUT_MS,
 );
 
 test.skipIf(!existsSync(cliPath))(
@@ -376,7 +376,7 @@ test.skipIf(!existsSync(cliPath))(
       run.dispose();
     }
   },
-  90_000,
+  AGENT_TEST_TIMEOUT_MS,
 );
 
 test.skipIf(!existsSync(cliPath))(
@@ -850,5 +850,5 @@ test.skipIf(!existsSync(cliPath))(
       run.dispose();
     }
   },
-  90_000,
+  AGENT_TEST_TIMEOUT_MS,
 );

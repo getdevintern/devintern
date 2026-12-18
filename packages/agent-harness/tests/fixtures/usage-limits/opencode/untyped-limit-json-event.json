@@ -1,0 +1,12 @@
+{
+  "description": "A limit message in a JSON error event without the provider.quota type: text evidence only.",
+  "provenance": "assumed",
+  "exitCode": 1,
+  "stdout": "{\"type\":\"error\",\"sessionID\":\"ses_x\",\"error\":{\"type\":\"unknown\",\"message\":\"5 hour usage limit reached. It will reset in 2 hours 3 minutes.\"}}\n",
+  "stderr": "",
+  "expect": {
+    "limited": true,
+    "source": "text",
+    "resetsAt": "2 hours 3 minutes"
+  }
+}

@@ -1,4 +1,5 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { beforeAll, describe, expect, test } from "bun:test";
+import { afterAllCleanup } from "../../helpers/cleanup-hooks";
 import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { FixtureWorkspace, cliPath } from "../../helpers/fixture-workspace";
@@ -214,7 +215,7 @@ describe.skipIf(!builtCli)("devintern report", () => {
     }
   }, 60_000);
 
-  afterAll(() => {
+  afterAllCleanup(() => {
     workspace?.dispose();
   });
 

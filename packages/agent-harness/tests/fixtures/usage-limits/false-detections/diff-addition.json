@@ -1,0 +1,4 @@
+{
+  "description": "ddbdb0b8: a compact diff addition.",
+  "text": "+throw new Error(\"Claude usage limit reached\");"
+}

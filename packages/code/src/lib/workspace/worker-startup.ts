@@ -143,12 +143,15 @@ export function attachPickupScheduleLogger(gate: PickupGate): void {
 /** Start harness failover, logging when a usage limit pauses and resumes agent work. */
 export async function startLoggedWorkerFailover(
   queue: NonNullable<Parameters<typeof startWorkerFailover>[0]>["queue"],
+  quotaReservePercent?: number | (() => number),
 ): Promise<void> {
   await startWorkerFailover({
     queue,
-    onPause: ({ untilMs, harness, resetHint }) => {
+    ...(quotaReservePercent === undefined ? {} : { quotaReservePercent }),
+    onPause: ({ untilMs, harness, resetHint, reason }) => {
+      const detail = reason === "quota" ? "is close to its usage limit" : "hit a usage limit";
       console.warn(
-        `⏳ ${harness} hit a usage limit${resetHint ? ` (resets ${resetHint})` : ""} and no fallback harness is available. ` +
+        `⏳ ${harness} ${detail}${resetHint ? ` (resets ${resetHint})` : ""} and no fallback harness is available. ` +
           `Deferring new agent work until ${new Date(untilMs).toISOString()}.`,
       );
     },

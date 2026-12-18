@@ -1,0 +1,11 @@
+{
+  "description": "dsh 0.2.1-rc.2 (`dsh headless`) against a local mock API answering 429, after its retries.",
+  "provenance": "captured",
+  "exitCode": 1,
+  "stdout": "\n",
+  "stderr": "dsh: RATE_LIMIT: Rate Limit Reached\n",
+  "expect": {
+    "limited": true,
+    "source": "text"
+  }
+}

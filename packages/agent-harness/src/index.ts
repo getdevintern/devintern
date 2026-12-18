@@ -247,6 +247,16 @@ export {
   type UsageLimitSource,
 } from "./detect-usage-limit.js";
 
+export { classifyHarnessLimit } from "./classify-limit.js";
+export type {
+  AgentLimitEvent,
+  AgentQuotaSnapshot,
+  AgentQuotaWindow,
+  AgentTaskEvents,
+  HarnessLimitExit,
+} from "./limit-types.js";
+export { PLAIN_OUTPUT_ENV } from "./task-events/decode-child.js";
+
 export {
   classifyUsageLimitAtExit,
   createUsageLimitIdleWatch,

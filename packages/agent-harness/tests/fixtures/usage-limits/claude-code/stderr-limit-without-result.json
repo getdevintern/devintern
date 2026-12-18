@@ -1,0 +1,12 @@
+{
+  "description": "The stream ended without a result and the CLI wrote the limit on stderr: read as text.",
+  "provenance": "assumed",
+  "exitCode": 1,
+  "stdout": "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"00000000-0000-4000-8000-000000000000\"}\n",
+  "stderr": "Claude usage limit reached\n",
+  "expect": {
+    "limited": true,
+    "source": "text"
+  },
+  "events": true
+}

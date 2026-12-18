@@ -3,7 +3,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { cliPath, FixtureWorkspace } from "../../helpers/fixture-workspace";
 import { prepareJiraWorkspace, seedJiraScenario, statusesFor } from "../../helpers/offline-jira";
-import { checkedCommand } from "../../helpers/process";
+import { checkedCommand, AGENT_TEST_TIMEOUT_MS } from "../../helpers/process";
 import { FakeJiraTracker } from "../../providers/fake-jira";
 
 /**
@@ -86,7 +86,7 @@ test.skipIf(!existsSync(cliPath))(
       run.dispose();
     }
   },
-  60_000,
+  AGENT_TEST_TIMEOUT_MS,
 );
 
 test.skipIf(!existsSync(cliPath))(
@@ -120,7 +120,7 @@ test.skipIf(!existsSync(cliPath))(
       run.dispose();
     }
   },
-  60_000,
+  AGENT_TEST_TIMEOUT_MS,
 );
 
 // With `--no-git` the commit step is skipped before `commitImplementation`
@@ -154,7 +154,7 @@ for (const extraArgs of [["--no-git"], ["--allow-no-changes", "--no-git"]]) {
         run.dispose();
       }
     },
-    60_000,
+    AGENT_TEST_TIMEOUT_MS,
   );
 }
 
@@ -255,5 +255,5 @@ test.skipIf(!existsSync(cliPath))(
       noOpRun.dispose();
     }
   },
-  120_000,
+  AGENT_TEST_TIMEOUT_MS,
 );

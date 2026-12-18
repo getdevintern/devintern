@@ -1,0 +1,11 @@
+{
+  "description": "Muse Code 1.4.20 (`muse exec`) against a local mock provider answering 429 insufficient_quota, after its ten attempts. Sandbox and config notices removed.",
+  "provenance": "captured",
+  "exitCode": 1,
+  "stdout": "",
+  "stderr": "muse: retrying meta model stream in 1000ms (attempt 2/10)\nmuse: retrying meta model stream in 2000ms (attempt 3/10)\nmuse: retrying meta model stream in 4000ms (attempt 4/10)\nmuse: retrying meta model stream in 8000ms (attempt 5/10)\nmuse: retrying meta model stream in 16000ms (attempt 6/10)\nmuse: retrying meta model stream in 32000ms (attempt 7/10)\nmuse: retrying meta model stream in 60000ms (attempt 8/10)\nmuse: retrying meta model stream in 60000ms (attempt 9/10)\nmuse: retrying meta model stream in 60000ms (attempt 10/10)\nagent loop failed: model failed: API error 429: You exceeded your current quota, please check your plan and billing details. (insufficient_quota) (after 10 provider attempts)\n",
+  "expect": {
+    "limited": true,
+    "source": "text"
+  }
+}

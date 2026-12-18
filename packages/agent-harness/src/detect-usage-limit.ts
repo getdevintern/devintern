@@ -85,6 +85,12 @@ const USAGE_LIMIT_PATTERNS = [
   /^(?:error:\s*)?credits exhausted:\s+[^\n]+$/i,
   /^(?:⚠\s*)?individual quota reached\.\s+please upgrade your subscription to increase your limits[.]?$/i,
   /^resource_exhausted\s*\(code 429\):\s*individual quota reached\.\s+contact your administrator to enable overages(?:\.\s+resets?\b[^\n]*)?[.]?$/i,
+  // OpenAI's insufficient_quota message, which Cline prints behind `error:`.
+  /^error:\s*you exceeded your current quota, please check your plan and billing details[.]?$/i,
+  // Cursor prints a failed request as its Connect status code and the backend's message.
+  /^(?:retriable)?error:\s*\[resource_exhausted\]\s+\S[^\n]*$/i,
+  // DeepSeek Harness (`dsh headless`) prints its error code and the provider's message.
+  /^dsh:\s+(?:QUOTA|RATE_LIMIT):\s+\S[^\n]*$/,
 ] as const;
 
 // These are intentionally evaluated line-by-line and only when the line looks
@@ -269,6 +275,20 @@ function isLikelyProviderDiagnostic(line: OutputLine): boolean {
   );
 }
 
+/**
+ * Whether an error message is a known subscription or credit message, as
+ * opposed to one that only mentions provider rate-limit vocabulary.
+ */
+export function isSubscriptionLimitMessage(message: string): boolean {
+  return outputLines(message).some((line) => {
+    const text = line.normalized.trim().replace(/^(?:error:\s*)/i, "");
+    return (
+      /\binsufficient balance\b/i.test(text) ||
+      USAGE_LIMIT_PATTERNS.some((pattern) => pattern.test(text) || pattern.test(`ERROR: ${text}`))
+    );
+  });
+}
+
 /** Read a reset-only line immediately following the matched diagnostic. */
 function extractAdjacentResetHint(
   stdout: string,
@@ -432,6 +452,12 @@ export function resetHintToMs(hint: string | undefined, nowMs: number): number |
   if (!hint) {
     return null;
   }
+  // Absolute time from a typed event: "2026-12-17T15:50:26.000Z".
+  if (/^\d{4}-\d{2}-\d{2}T[\d:.]+Z$/.test(hint)) {
+    const at = Date.parse(hint);
+    return Number.isNaN(at) || at <= nowMs ? null : at;
+  }
+
   const text = hint.toLowerCase();
 
   // Relative duration: "2h 15m", "in 30 minutes", "45m", "2 hours", "30s", "1 day"

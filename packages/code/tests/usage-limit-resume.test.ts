@@ -397,8 +397,8 @@ describe("worktree reuse on retry", () => {
     expect(readFileSync(join(repo, "README.md"), "utf8")).toBe("edited\n");
     expect(readFileSync(join(repo, "feature.ts"), "utf8")).toBe("untracked\n");
     expect(git("branch", "--list", "feature/*-attempt-*")).toBe("");
-    // The retry owns the work now, so the marker no longer pins the worktree.
-    expect(await worktreeKeepReason(repo)).toBeUndefined();
+    // Still the only copy until the retry commits it, so the marker stays.
+    expect(await worktreeKeepReason(repo)).toContain("auto-commit is disabled");
   });
 
   test("resuming does not clear a marker protecting other work", async () => {

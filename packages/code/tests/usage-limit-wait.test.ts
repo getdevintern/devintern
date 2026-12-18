@@ -300,6 +300,46 @@ describe("usage-limit waits", () => {
       }
     });
 
+    test("a fresh wait-mode task whose preferred harness is quota-held defers before creating a worktree", async () => {
+      const failover = await startChain();
+      failover.recordQuota("claude-code", {
+        windows: { five_hour: { utilization: 0.92, resetsAtMs: now + 3_600_000 } },
+      });
+      const state = openWorkspaceState(workspaceDir);
+      const worktrees: string[] = [];
+      const runs: string[] = [];
+      const execute = createFleetTaskExecutor(
+        deps(
+          config({ defaults: WAIT }),
+          state,
+          async (taskKey) => {
+            runs.push(taskKey);
+            return true;
+          },
+          worktrees,
+        ),
+        { repo: "backend" },
+      );
+      const routable = { key: "T-1", labels: [], components: [] };
+      const log = spyOn(console, "log").mockImplementation(() => {});
+      const warn = spyOn(console, "warn").mockImplementation(() => {});
+      try {
+        expect(await execute("T-1", routable)).toBe("deferred");
+        expect(runs).toEqual([]);
+        expect(worktrees).toEqual([]);
+        expect(readUsageLimitWait(dbPath, "T-1")?.harness).toBe("claude-code");
+
+        now += 3_600_001;
+        expect(await execute("T-1", routable)).toBe(true);
+        expect(runs).toEqual(["T-1"]);
+        expect(worktrees).toEqual(["T-1"]);
+      } finally {
+        log.mockRestore();
+        warn.mockRestore();
+        state.close();
+      }
+    });
+
     test.each(["fails to start", "is already cooling down"])(
       "a waited-for harness that %s ends the wait, and the task fails over",
       async (scenario) => {

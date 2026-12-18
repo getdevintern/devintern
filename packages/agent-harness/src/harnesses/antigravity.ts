@@ -25,14 +25,22 @@
  * @see https://antigravity.google/docs/cli/gcli-migration
  */
 
+import { classifyOwnMessages } from "../classify-limit.js";
 import { effectiveSkipPermissions, assertModeSupported } from "../modes.js";
 import type { AgentHarness, AgentRunOptions } from "../types.js";
+
+/** The quota messages `agy` prints. */
+const ANTIGRAVITY_LIMIT_MESSAGES = [
+  /^(?:⚠\s*)?individual quota reached\./i,
+  /^resource_exhausted\s*\(code 429\):\s*individual quota reached\./i,
+] as const;
 
 export class AntigravityHarness implements AgentHarness {
   readonly name = "antigravity";
   readonly displayName = "Antigravity CLI";
   /** Executable on PATH after install (`curl -fsSL https://antigravity.google/cli/install.sh | bash`). */
   readonly defaultPath = "agy";
+  readonly classifyLimit = classifyOwnMessages(ANTIGRAVITY_LIMIT_MESSAGES);
   readonly promptFlag = "-p";
   /**
    * `--output-format json` (print mode, v1.1.8+) emits one JSON envelope with
