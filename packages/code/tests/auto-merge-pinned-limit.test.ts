@@ -5,13 +5,16 @@
  */
 
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 
 import { runAutoMergeViaCli } from "../src/lib/acquirers/auto-merge-cli";
 import type { AutoMergePolicy } from "../src/lib/review/auto-merge";
+import { resetWorkerFailover, startWorkerFailover } from "../src/lib/worker/failover";
 import { HARNESS_UNAVAILABLE_EXIT_CODE } from "../src/lib/worker/usage-limit-protocol";
+
+const HOUR = 3_600_000;
 
 const HINT = `
 import { writeFileSync } from "node:fs";
@@ -28,6 +31,7 @@ describe("runAutoMergeViaCli with a pinned harness", () => {
   let dir: string | undefined;
 
   afterEach(() => {
+    resetWorkerFailover();
     if (dir) rmSync(dir, { recursive: true, force: true });
     dir = undefined;
   });
@@ -68,5 +72,38 @@ describe("runAutoMergeViaCli with a pinned harness", () => {
     );
     expect(deferred.outcome).toBe("deferred");
     expect(deferred.retryAt).toBeUndefined();
+  });
+
+  test("a pinned harness inside its quota reserve is deferred without spawning", async () => {
+    const resetsAtMs = Date.now() + HOUR;
+    const failover = await startWorkerFailover({
+      checkInstalled: false,
+      sandboxName: "none",
+      raw: "claude-code,codex",
+      log: () => {},
+    });
+    try {
+      failover.recordQuota("claude-code", {
+        windows: { five_hour: { utilization: 0.92, resetsAtMs } },
+      });
+      dir = mkdtempSync(join(tmpdir(), "auto-merge-pinned-quota-"));
+      const entrypoint = join(dir, "child.ts");
+      const spawnedPath = join(dir, "spawned.txt");
+      writeFileSync(
+        entrypoint,
+        `import { writeFileSync } from "node:fs";\nwriteFileSync(${JSON.stringify(spawnedPath)}, "spawned");\n`,
+      );
+      const result = await runAutoMergeViaCli("acme/widgets", 7, {
+        entrypoint,
+        harnessPin: "claude-code",
+        expectedHeadSha: "abc123",
+        policy: { method: "squash", review: true, safePaths: [], denyPaths: [] } as AutoMergePolicy,
+        env: { ...process.env },
+      });
+      expect(result).toMatchObject({ outcome: "deferred", retryAt: resetsAtMs });
+      expect(existsSync(spawnedPath)).toBe(false);
+    } finally {
+      resetWorkerFailover();
+    }
   });
 });

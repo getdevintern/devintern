@@ -47,6 +47,24 @@ export interface OverviewCapacity {
  */
 export type OverviewHarnessState = "healthy" | "limited" | "unconfirmed" | "unknown";
 
+export interface QuotaWindowUsage {
+  window: string;
+  label: string;
+  utilization?: number;
+  usedPercent?: number;
+  resetsAt?: string;
+  status?: string;
+}
+
+export interface HarnessQuotaStatus {
+  observedAt: string;
+  reservePercent: number;
+  windows: QuotaWindowUsage[];
+  summary: string;
+  reserveReached?: boolean;
+  blockedUntil?: string;
+}
+
 export interface OverviewHarnessEntry {
   name: string;
   /** 0 = primary. */
@@ -68,6 +86,8 @@ export interface OverviewHarnessEntry {
   lastLimitedAt?: number;
   /** When that limit window ended (epoch ms), only while `unconfirmed`. */
   limitEndedAt?: number;
+  /** Latest reported quota windows, when the harness reports quota and it is fresh. */
+  quota?: HarnessQuotaStatus;
 }
 
 export interface OverviewHarnesses {

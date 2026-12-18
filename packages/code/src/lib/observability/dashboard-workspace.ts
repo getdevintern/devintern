@@ -209,6 +209,8 @@ export interface WorkspaceConfigView {
     prAttribution?: boolean;
     pipelineFile?: string;
     pollIntervalSeconds: number;
+    /** `harness_quota_reserve_percent`; `0` disables quota-aware routing. */
+    harnessQuotaReservePercent?: number;
   };
   /** The shared workspace `.env` (key names only). */
   sharedEnv: WorkspaceEnvFileView;

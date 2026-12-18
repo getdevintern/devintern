@@ -151,15 +151,24 @@ function parseLine(line: string): Record<string, unknown> | undefined {
   }
 }
 
-/** Payloads of the log's `event_msg` records from `sinceMs` on. */
-function* eventPayloads(text: string, sinceMs: number): Generator<Record<string, unknown>> {
+/**
+ * Payloads of the log's `event_msg` records from `sinceMs` on, with their timestamps.
+ *
+ * @yields Payload and parsed timestamp of one record
+ */
+function* eventPayloads(
+  text: string,
+  sinceMs: number,
+): Generator<{ payload: Record<string, unknown>; atMs: number | undefined }> {
   for (const line of text.split("\n")) {
     if (!line.includes('"event_msg"')) continue;
     const record = parseLine(line);
     if (asString(record?.type) !== "event_msg") continue;
-    if (!(Date.parse(asString(record?.timestamp) ?? "") >= sinceMs - CLOCK_SLACK_MS)) continue;
+    const timestamp = asString(record?.timestamp) ?? "";
+    const atMs = Date.parse(timestamp);
+    if (!(atMs >= sinceMs - CLOCK_SLACK_MS)) continue;
     const payload = asObject(record?.payload);
-    if (payload) yield payload;
+    if (payload) yield { payload, atMs: Number.isFinite(atMs) ? atMs : undefined };
   }
 }
 
@@ -172,7 +181,8 @@ export function readCodexSessionLog(text: string, sinceMs: number): SessionLogRe
   let started = false;
   let end: AgentLimitEvent | "unknown" | undefined;
   let windows: Record<string, AgentQuotaWindow> = {};
-  for (const payload of eventPayloads(text, sinceMs)) {
+  let observedAtMs: number | undefined;
+  for (const { payload, atMs } of eventPayloads(text, sinceMs)) {
     switch (asString(payload.type)) {
       case "task_started":
         started = true;
@@ -182,9 +192,14 @@ export function readCodexSessionLog(text: string, sinceMs: number): SessionLogRe
       case "turn_aborted":
         end = turnEnd(payload);
         break;
-      case "token_count":
-        windows = { ...windows, ...quotaWindows(asObject(payload.rate_limits) ?? {}) };
+      case "token_count": {
+        const next = quotaWindows(asObject(payload.rate_limits) ?? {});
+        if (Object.keys(next).length > 0) {
+          windows = { ...windows, ...next };
+          if (atMs !== undefined) observedAtMs = atMs;
+        }
         break;
+      }
     }
   }
   // No events for a turn that never ended (crash, another version, incomplete
@@ -197,7 +212,12 @@ export function readCodexSessionLog(text: string, sinceMs: number): SessionLogRe
   }
   if (end) events.push(end);
   const quota: AgentQuotaSnapshot | undefined =
-    Object.keys(windows).length > 0 ? { windows } : undefined;
+    Object.keys(windows).length > 0
+      ? {
+          ...(observedAtMs === undefined ? {} : { observedAtMs }),
+          windows,
+        }
+      : undefined;
   return { events, ...(quota ? { quota } : {}) };
 }
 

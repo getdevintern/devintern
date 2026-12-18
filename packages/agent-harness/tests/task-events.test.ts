@@ -13,7 +13,8 @@ import { join } from "path";
 import { detectMaxTurnsReached } from "../src/detect-max-turns.js";
 import { ClaudeCodeHarness } from "../src/harnesses/claude-code.js";
 import { CodexHarness } from "../src/harnesses/codex.js";
-import { spawnAgent } from "../src/spawn-agent.js";
+import { Readable } from "stream";
+import { holdOutput, spawnAgent } from "../src/spawn-agent.js";
 import type { AgentRunOutcome } from "../src/spawn-agent.js";
 import { PLAIN_OUTPUT_ENV } from "../src/task-events/decode-child.js";
 import type { AgentHarness } from "../src/types.js";
@@ -185,6 +186,7 @@ describe("Claude Code task events", () => {
       ),
     });
     expect(run.quota).toEqual({
+      observedAtMs: expect.any(Number),
       windows: {
         five_hour: { utilization: 0.36, resetsAtMs: 1797487200000, status: "allowed" },
         seven_day: { utilization: 0.23, resetsAtMs: 1797696000000 },
@@ -294,6 +296,7 @@ describe("Codex task events", () => {
     });
     expect(harness.classifyLimit({ exitCode: 1, ...run }).source).toBe("event");
     expect(run.quota).toEqual({
+      observedAtMs: expect.any(Number),
       windows: {
         five_hour: { utilization: 1, resetsAtMs: 1797530000000 },
         seven_day: { utilization: 0.415, resetsAtMs: 1797900000000 },
@@ -366,5 +369,29 @@ describe("Codex task events", () => {
       succeeded,
     );
     expect(run.events).toBeUndefined();
+  });
+});
+
+describe("holdOutput", () => {
+  test("output buffered before the caller's await continues reaches the caller", async () => {
+    // From a timer: there the stream's resume tick runs before the continuation.
+    const seen = await new Promise<{ internal: string; caller: string }>((resolve) => {
+      setTimeout(async () => {
+        const stdout = new Readable({ read() {} });
+        const stderr = new Readable({ read() {} });
+        let internal = "";
+        const spawned = async () => {
+          const release = holdOutput({ stdout, stderr });
+          stderr.push("session id");
+          stderr.on("data", (chunk: Buffer) => (internal += chunk.toString()));
+          release();
+        };
+        await spawned();
+        let caller = "";
+        stderr.on("data", (chunk: Buffer) => (caller += chunk.toString()));
+        setTimeout(() => resolve({ internal, caller }), 20);
+      });
+    });
+    expect(seen).toEqual({ internal: "session id", caller: "session id" });
   });
 });

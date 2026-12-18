@@ -16,6 +16,13 @@ import { getHarness, parseHarnessList } from "@devintern/agent-harness";
 
 import type { RunOrigin, RunRecord } from "../state/run-recorder";
 import { getWorkerFailover } from "../worker/failover";
+import {
+  DEFAULT_HARNESS_QUOTA_RESERVE_PERCENT,
+  evaluateQuota,
+  normalizeQuotaReservePercent,
+  toHarnessQuotaStatus,
+} from "../worker/harness-quota";
+import type { HarnessQuotaStatus } from "../worker/harness-quota";
 import { isUnconfirmedWindow } from "../worker/usage-limit-state";
 import type { WorkspaceConfig } from "../workspace/config";
 import { workspaceConfigPath } from "../workspace/paths";
@@ -101,6 +108,8 @@ export interface OverviewHarnessEntry {
   lastLimitedAt?: number;
   /** When that last limit window ended (epoch ms), only while `unconfirmed`. */
   limitEndedAt?: number;
+  /** Latest reported quota windows, when the harness reports quota and it is fresh. */
+  quota?: HarnessQuotaStatus;
 }
 
 export interface OverviewHarnesses {
@@ -256,6 +265,8 @@ export function buildCapacity(runs: RunRecord[], config: WorkspaceConfig | null)
  */
 interface OverviewFailoverState extends DashboardFailoverState {
   startCooldowns?: Record<string, number>;
+  /** Configured quota reserve for this view (defaults to the workspace default). */
+  quotaReservePercent?: number;
 }
 
 /**
@@ -284,14 +295,35 @@ export function buildHarnesses(
   lastSuccessAt: Record<string, number> = {},
 ): OverviewHarnesses {
   const startCooldowns = state?.startCooldowns ?? {};
+  const reservePercent = normalizeQuotaReservePercent(
+    state?.quotaReservePercent ?? DEFAULT_HARNESS_QUOTA_RESERVE_PERCENT,
+  );
+  const quotaByHarness = new Map<string, ReturnType<typeof evaluateQuota>>();
+  const quotaOf = (name: string) => {
+    if (quotaByHarness.has(name)) return quotaByHarness.get(name);
+    const assessment = evaluateQuota(state?.quotas?.[name], reservePercent, nowMs);
+    quotaByHarness.set(name, assessment);
+    return assessment;
+  };
   const limitedUntil = (name: string): number | undefined => {
     const until = state?.rateLimits[name];
     return until !== undefined && until > nowMs ? until : undefined;
   };
+  const quotaUntil = (name: string): number | undefined => {
+    const assessment = quotaOf(name);
+    if (!assessment?.blocked || assessment.blockedUntilMs === undefined) return undefined;
+    return assessment.blockedUntilMs > nowMs ? assessment.blockedUntilMs : undefined;
+  };
+  const usageBlockedUntil = (name: string): number | undefined => {
+    const limit = limitedUntil(name);
+    const quota = quotaUntil(name);
+    if (limit === undefined) return quota;
+    return quota === undefined ? limit : Math.max(limit, quota);
+  };
   const activeIndex = state
     ? Math.max(
         0,
-        names.findIndex((name) => limitedUntil(name) === undefined),
+        names.findIndex((name) => usageBlockedUntil(name) === undefined),
       )
     : -1;
   const cooldownUntil = (name: string): number | undefined => {
@@ -299,14 +331,15 @@ export function buildHarnesses(
     return until !== undefined && until > nowMs ? until : undefined;
   };
   const blockedUntil = (name: string): number | undefined => {
-    const limit = limitedUntil(name);
+    const usage = usageBlockedUntil(name);
     const cooldown = cooldownUntil(name);
-    if (limit === undefined) return cooldown;
-    return cooldown === undefined ? limit : Math.max(limit, cooldown);
+    if (usage === undefined) return cooldown;
+    return cooldown === undefined ? usage : Math.max(usage, cooldown);
   };
   const allExhausted =
     state !== null && names.length > 0 && names.every((name) => blockedUntil(name) !== undefined);
-  const startFailurePause = allExhausted && names.some((name) => limitedUntil(name) === undefined);
+  const startFailurePause =
+    allExhausted && names.some((name) => usageBlockedUntil(name) === undefined);
   // An elapsed window is not proof the quota is back: only a run that
   // succeeded after the limit was hit confirms it.
   const unconfirmedLimit = (name: string) => {
@@ -319,7 +352,10 @@ export function buildHarnesses(
   };
   const entries = names.map((name, index): OverviewHarnessEntry => {
     const until = limitedUntil(name);
-    const unconfirmed = until === undefined ? unconfirmedLimit(name) : undefined;
+    const usageUntil = usageBlockedUntil(name);
+    const quotaAssessment = quotaOf(name);
+    const quota = quotaAssessment ? toHarnessQuotaStatus(quotaAssessment) : undefined;
+    const unconfirmed = usageUntil === undefined ? unconfirmedLimit(name) : undefined;
     const shortWindow =
       until !== undefined && isUnconfirmedWindow(state?.limitStates?.[name], until);
     return {
@@ -330,15 +366,16 @@ export function buildHarnesses(
       state:
         state === null
           ? "unknown"
-          : until !== undefined
+          : usageUntil !== undefined
             ? "limited"
             : unconfirmed
               ? "unconfirmed"
               : "healthy",
-      limitedUntil: until,
+      limitedUntil: usageUntil,
       ...(shortWindow ? { unconfirmed: true, recheckAt: until } : {}),
       lastLimitedAt: unconfirmed?.hitAt,
       limitEndedAt: unconfirmed?.untilMs,
+      ...(quota ? { quota } : {}),
     };
   });
   return {
@@ -445,7 +482,15 @@ export function buildOverview(
     ),
     harnesses: buildHarnesses(
       parseHarnessList(chain.raw),
-      failover ? { ...failover, startCooldowns } : null,
+      failover
+        ? {
+            ...failover,
+            startCooldowns,
+            quotaReservePercent: normalizeQuotaReservePercent(
+              config?.defaults.harnessQuotaReservePercent,
+            ),
+          }
+        : null,
       nowMs,
       chain.source,
       lastSuccessByHarness(activity),

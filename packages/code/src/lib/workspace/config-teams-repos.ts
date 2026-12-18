@@ -9,6 +9,7 @@ import { repoAutoMergeReview } from "./config-auto-merge";
 import { readPrBodySettings } from "./config-pr";
 import type { PrBodySettings } from "./config-pr";
 import { readGitAuthor } from "./config-workspace-settings";
+import { DEFAULT_HARNESS_QUOTA_RESERVE_PERCENT } from "../worker/harness-quota";
 import type {
   GitAuthorSetting,
   RepoConfig,
@@ -100,6 +101,12 @@ export function parseDefaultsSection(
       }) ?? DEFAULT_POLL_INTERVAL_SECONDS,
     dependencyMode: readDependencyMode(defaultsTable, errors),
     ...optionalUsageLimitResume(defaultsTable, "[defaults]", errors),
+    harnessQuotaReservePercent:
+      readOptionalInteger(defaultsTable, "harness_quota_reserve_percent", "[defaults]", errors, {
+        min: 0,
+        max: 100,
+        message: "[defaults].harness_quota_reserve_percent must be an integer between 0 and 100.",
+      }) ?? DEFAULT_HARNESS_QUOTA_RESERVE_PERCENT,
   };
 }
 

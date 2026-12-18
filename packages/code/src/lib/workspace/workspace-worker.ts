@@ -69,6 +69,7 @@ import { assertTeamPrSyncSandbox } from "./team-pr-sync";
 import { createWorkerRuntime } from "./worker-runtime";
 import type { WorkerRuntime } from "./worker-runtime";
 import { resolveFleetAutomations, startWorkerConfigReloader } from "./worker-reload";
+import { DEFAULT_HARNESS_QUOTA_RESERVE_PERCENT } from "../worker/harness-quota";
 import {
   migrateWorkspaceTrackerSettings,
   recoverOrphanedWorkspaceRuns,
@@ -371,6 +372,47 @@ function logWorkerBanner(config: WorkspaceConfig, configPath: string, multiTeam:
   );
 }
 
+/** Control-file watcher (cancels, harness limits) plus the periodic dead-run sweep. */
+function createFleetControlWatcher(deps: {
+  workspaceDir: string;
+  state: WorkspaceState;
+  store: InjectedTaskStore;
+  injectedAcquirer: InjectedTaskAcquirer;
+  supervisor: TaskSupervisor;
+}): WorkerControlWatcher {
+  const { workspaceDir, state, store, injectedAcquirer, supervisor } = deps;
+  let lastSweep = 0;
+  const suspects = new Set<number>();
+  return startWorkerControlWatcher({
+    workspaceDir,
+    handler: {
+      dbPath: store.path,
+      store,
+      requestCancel: (taskKey, options) => injectedAcquirer.requestCancel(taskKey, options),
+      failover: () => getWorkerFailover(),
+      clearPersistedLimit: (harness) => {
+        state.queue.clearRateLimit(harness);
+        state.queue.setQuotaSnapshot(harness, null);
+      },
+      persistLimit: (harness, untilMs) => {
+        state.queue.setRateLimit(harness, untilMs);
+        state.queue.setQuotaSnapshot(harness, null);
+      },
+    },
+    isShuttingDown: () => supervisor.isDraining(),
+    onTick: () => {
+      const now = Date.now();
+      if (now - lastSweep < 10_000) return;
+      lastSweep = now;
+      try {
+        sweepDeadRuns({ dbPath: state.dbPath, workspaceDir, suspects });
+      } catch (error) {
+        console.warn(`⚠️  [fleet] dead-run sweep failed: ${(error as Error).message}`);
+      }
+    },
+  });
+}
+
 /**
  * Assemble and start the worker in workspace (fleet) mode.
  *
@@ -411,7 +453,10 @@ export async function runWorkspaceWorker(options: RunWorkspaceWorkerOptions): Pr
   // that loses the lock race never double-sends.
   const notificationDelivery = startNotificationMaintenance(state.dbPath, () => config);
   runtime.onStop("notification delivery", () => notificationDelivery.stop());
-  await startLoggedWorkerFailover(state.queue);
+  await startLoggedWorkerFailover(
+    state.queue,
+    () => config.defaults.harnessQuotaReservePercent ?? DEFAULT_HARNESS_QUOTA_RESERVE_PERCENT,
+  );
   const repoManager = new RepoManager(workspaceDir);
   const supervisor = createWorkerSupervisor(runtime, config, state.dbPath);
 
@@ -550,31 +595,12 @@ export async function runWorkspaceWorker(options: RunWorkspaceWorkerOptions): Pr
   });
   restartWatcher.start();
 
-  controlWatcher = startWorkerControlWatcher({
+  controlWatcher = createFleetControlWatcher({
     workspaceDir,
-    handler: {
-      dbPath: queues.injectedTasks.path,
-      store: queues.injectedTasks,
-      requestCancel: (taskKey, options) => injectedAcquirer.requestCancel(taskKey, options),
-      failover: () => getWorkerFailover(),
-      clearPersistedLimit: (harness) => state.queue.clearRateLimit(harness),
-      persistLimit: (harness, untilMs) => state.queue.setRateLimit(harness, untilMs),
-    },
-    isShuttingDown: () => supervisor.isDraining(),
-    onTick: (() => {
-      let lastSweep = 0;
-      const suspects = new Set<number>();
-      return () => {
-        const now = Date.now();
-        if (now - lastSweep < 10_000) return;
-        lastSweep = now;
-        try {
-          sweepDeadRuns({ dbPath: state.dbPath, workspaceDir, suspects });
-        } catch (error) {
-          console.warn(`⚠️  [fleet] dead-run sweep failed: ${(error as Error).message}`);
-        }
-      };
-    })(),
+    state,
+    store: queues.injectedTasks,
+    injectedAcquirer,
+    supervisor,
   });
   controlWatcher.start();
 }

@@ -7,6 +7,8 @@
 
 import type { Database } from "bun:sqlite";
 
+import { parsePersistedQuotaSnapshot } from "../worker/harness-quota";
+import type { PersistedQuotaSnapshot } from "../worker/harness-quota";
 import { parseUsageLimitState } from "../worker/usage-limit-state";
 import type { UsageLimitState } from "../worker/usage-limit-state";
 import { parseRowObject, requireString } from "./row-parse";
@@ -22,6 +24,9 @@ const LAST_LIMIT_KEY_PREFIX = "last_limit:";
 
 /** `webhook_meta` key prefix for a harness's active rate-limit reset time. */
 const RATE_LIMIT_KEY_PREFIX = "rate_limit:";
+
+/** `webhook_meta` key prefix for a harness's latest reported quota snapshot. */
+const QUOTA_KEY_PREFIX = "quota:";
 
 /** `webhook_meta` key for the failover chain's active harness. */
 const ACTIVE_HARNESS_KEY = "failover:active_harness";
@@ -146,6 +151,55 @@ export function readAllUsageLimitStates(db: Database): Record<string, UsageLimit
     }
   }
   return result;
+}
+
+/** Persist or (with `null`) forget a harness's latest reported quota snapshot. */
+export function writeQuotaSnapshot(
+  db: Database,
+  harness: string,
+  snapshot: PersistedQuotaSnapshot | null,
+): void {
+  const key = `${QUOTA_KEY_PREFIX}${harness}`;
+  if (!snapshot) {
+    db.run(`DELETE FROM webhook_meta WHERE key = ?`, [key]);
+    return;
+  }
+  const existing = readQuotaSnapshot(db, harness);
+  if (existing && existing.observedAtMs > snapshot.observedAtMs) return;
+  db.run(UPSERT_META, [key, JSON.stringify(snapshot)]);
+}
+
+/** Latest reported quota snapshot per harness; corrupt rows are skipped. */
+export function readAllQuotaSnapshots(db: Database): Record<string, PersistedQuotaSnapshot> {
+  const rows = db
+    .query(`SELECT key, value FROM webhook_meta WHERE key LIKE '${QUOTA_KEY_PREFIX}%'`)
+    .all();
+  const result: Record<string, PersistedQuotaSnapshot> = {};
+  for (const row of rows) {
+    try {
+      const record = parseRowObject(row, "webhook_meta row");
+      const key = requireString(record, "key", "webhook_meta row");
+      const raw = requireString(record, "value", "webhook_meta row");
+      const snapshot = parsePersistedQuotaSnapshot(JSON.parse(raw));
+      if (snapshot) result[key.slice(QUOTA_KEY_PREFIX.length)] = snapshot;
+    } catch {
+      // Skip a corrupt row; the harness is treated as having no quota snapshot.
+    }
+  }
+  return result;
+}
+
+/** Read one harness's latest reported quota snapshot, or null when none is readable. */
+export function readQuotaSnapshot(db: Database, harness: string): PersistedQuotaSnapshot | null {
+  const row = db
+    .query(`SELECT value FROM webhook_meta WHERE key = ?`)
+    .get(`${QUOTA_KEY_PREFIX}${harness}`);
+  if (!row) return null;
+  try {
+    return parsePersistedQuotaSnapshot(JSON.parse(readMetaValue(row))) ?? null;
+  } catch {
+    return null;
+  }
 }
 
 /** Persist the failover chain's active harness. */
