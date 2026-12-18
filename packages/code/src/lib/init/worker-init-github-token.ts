@@ -16,7 +16,11 @@ import { describeGitHubCliToken, readGitHubCliToken } from "./github-cli-token";
 import type { GitHubCliToken } from "./github-cli-token";
 import { GITHUB_PR_TOKEN_STEP, TRACKER_SETUP } from "./scaffold";
 import { githubWizardConnect } from "./worker-init-github-signin";
-import { nonGitHubTokenStep, saveEnvToken } from "./worker-init-code-host-token";
+import {
+  hasGitHubPullRequestHost,
+  nonGitHubTokenStep,
+  saveEnvToken,
+} from "./worker-init-code-host-token";
 import type { LogFn } from "./worker-init-policy";
 import type { PromptRun, SetupRun } from "./worker-init-run";
 import { logGitHubPrTokenIntro, offerGitHubCliToken } from "./wizard";
@@ -56,9 +60,11 @@ export async function githubTokenStep(run: SetupRun): Promise<boolean> {
   // The GitHub tracker's token normally comes from the tracker step, but that
   // step returns early for an existing workspace whose `.env` has TASK_TRACKER.
   const githubTracker = run.trackerType === "github";
-  if (!githubTracker) logGitHubPrTokenIntro(run.log);
-  const choice = await githubWizardConnect(run)();
-  if (choice === "oauth") return true;
+  if (!githubTracker) {
+    logGitHubPrTokenIntro(run.log, { githubOrigin: await hasGitHubPullRequestHost(run) });
+  }
+  const choice = await githubWizardConnect(run, { optional: !githubTracker })();
+  if (choice === "oauth" || choice === "later") return true;
   const repoSlug = await githubSlugForWorkspace(run);
 
   const token = choice === "paste" ? null : readCliToken(run);

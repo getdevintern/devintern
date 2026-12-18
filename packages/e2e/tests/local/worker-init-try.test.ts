@@ -17,6 +17,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
+import { startCapabilitiesRelay } from "../../helpers/capabilities-relay";
 import { cliPath } from "../../helpers/fixture-workspace";
 import { proxyEnvironment, startRecordingProxy } from "../../helpers/recording-proxy";
 import type { RecordingProxy } from "../../helpers/recording-proxy";
@@ -52,6 +53,7 @@ async function runWizard(
   fixture: WorkerInitFixture,
   proxy: RecordingProxy,
   answers: Answer[],
+  relayUrl: string = proxy.url,
 ): Promise<{ exitCode: number; output: string }> {
   let raw = "";
   const decoder = new TextDecoder();
@@ -67,7 +69,7 @@ async function runWizard(
         E2E_FAKE_CGROUP:
           "0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-e2e.scope\n",
         DEVINTERN_SKIP_LICENSE_CHECK: "0",
-        WORKER_RELAY_URL: proxy.url,
+        WORKER_RELAY_URL: relayUrl,
         DEVINTERN_API_BASE: proxy.url,
       },
       terminal: {
@@ -119,6 +121,7 @@ async function withFixture(
     proxy: RecordingProxy;
     invocations: string;
   }) => Promise<void>,
+  allowSignInHost = false,
 ): Promise<void> {
   const fixture = new WorkerInitFixture();
   const proxy = await startRecordingProxy();
@@ -131,7 +134,10 @@ async function withFixture(
       delete fixture.env.SYSTEMD_EXEC_PID;
     }
     await run({ fixture, proxy, invocations });
-    expect(proxy.requests()).toEqual([]);
+    // The DevIntern sign-in step may reach devintern.com (refused here); nothing else may.
+    expect(
+      proxy.requests().filter((request) => !(allowSignInHost && request.host === "devintern.com")),
+    ).toEqual([]);
   } finally {
     await proxy.close();
     fixture.release();
@@ -295,6 +301,48 @@ ptyTest(
 );
 
 ptyTest(
+  "try mode: skipping the GitHub sign-in saves the setup and asks once",
+  () =>
+    withFixture(
+      {},
+      async ({ fixture, proxy }) => {
+        await useHostedOrigin(fixture, "https://github.com/example-group/demo.git");
+        const relay = startCapabilitiesRelay(false, false, true);
+        try {
+          const answers: Answer[] = [
+            [TRACKER_PROMPT, "\r"],
+            [FIRST_PROMPT, "\r"],
+            [WORKER_PROMPT, "\r"],
+            [/Enter 1 or 2 \[1\]: $/, "\r"],
+            [/Waiting for authentication callback/, "\r"],
+          ];
+          const run = await runWizard(fixture, proxy, answers, relay.url);
+          expect(run.exitCode, run.output).toBe(2);
+          expect(run.output).toContain(
+            "DevIntern needs GitHub access to open pull requests. You can set it up later.",
+          );
+          expect(run.output).not.toContain("Bitbucket");
+          expect(run.output.match(/How should DevIntern connect to GitHub\?/g)).toHaveLength(1);
+          // Choosing the sign-in is the consent: no second question before the address.
+          expect(run.output).not.toContain("Sign in with GitHub now");
+          expect(run.output).toContain("Sign-in skipped");
+          expect(run.output).toContain("Worker setup saved");
+          // Both steps are left: connecting GitHub, and the DevIntern sign-in.
+          expect(run.output).toContain("GitHub credential: Run `devintern worker connect github");
+          expect(run.output).toContain("Automation entitlement: Sign in to start");
+          expect(run.output).not.toContain("Sign in with GitHub now to start the Worker Pilot");
+          expect(run.output).not.toContain("setup stopped");
+          expect(fixture.config().defaults?.task_query).toBe("status=todo");
+        } finally {
+          await relay.cleanup();
+        }
+      },
+      true,
+    ),
+  240_000,
+);
+
+ptyTest(
   "try mode: a GitLab checkout is asked for a GitLab token, not a GitHub one",
   () =>
     withFixture({}, async ({ fixture, proxy }) => {
@@ -308,7 +356,7 @@ ptyTest(
         [SIGN_IN_PROMPT, "n\r"],
       ]);
       expect(run.output).not.toContain("GitHub token");
-      expect(run.output).not.toContain("DevIntern opens pull requests on GitHub");
+      expect(run.output).not.toContain("DevIntern needs GitHub access");
       expect(run.output).not.toContain(token);
       expect(run.output).toContain("DEVINTERN_EXPERIMENTAL_GITLAB_CODE_HOST=true");
       expect(readFileSync(fixture.envPath, "utf8")).toContain(`GITLAB_CODE_HOST_TOKEN=${token}`);

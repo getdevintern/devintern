@@ -208,6 +208,12 @@ async function gitLabTokenStep(
   noteMissingGitLabSettings(run, envPath, instanceUrl);
 }
 
+/** Whether the checkout's pull-request host is GitHub (a GitHub origin, or the workspace's repos). */
+export async function hasGitHubPullRequestHost(run: PromptRun): Promise<boolean> {
+  const env = { ...process.env, ...readEnvFile(workspaceEnvPath(run.workspaceDir)) };
+  return (await pullRequestHost(run, env))?.provider === "github";
+}
+
 /**
  * Handle the pull-request token step for a checkout on a host other than
  * GitHub.
