@@ -150,7 +150,6 @@
       // limit. Keep them under the previous 1500-line cap and remove each entry
       // once the file is split; do not add new ones.
       "files": [
-        "packages/code/src/lib/task/pipeline.ts",
         "packages/e2e/helpers/worker.ts"
       ],
       "rules": {
