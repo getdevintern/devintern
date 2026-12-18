@@ -1021,6 +1021,35 @@ describe("worker init with Sign in with GitHub", () => {
     expect(() => readFileSync(join(workspaceDir, ".env"), "utf8")).toThrow();
   });
 
+  test("choosing the sign-in goes straight to it when already signed in to DevIntern", async () => {
+    startServer("supported");
+    const questions: string[] = [];
+    await githubTokenStep(wizardRun(["1"], questions, []));
+    expect(questions).toEqual(["Enter 1 or 2 [1]: "]);
+  });
+
+  test("skipping the DevIntern sign-in leaves GitHub for later without asking again", async () => {
+    startServer("supported");
+    const questions: string[] = [];
+    const logged: string[] = [];
+    const run = wizardRun([""], questions, logged);
+    run.deps.getUser = async () => null;
+    let attempts = 0;
+    run.deps.signIn = async () => {
+      attempts++;
+      return null;
+    };
+
+    expect(await githubTokenStep(run)).toBe(true);
+
+    expect(questions).toEqual(["Enter 1 or 2 [1]: "]);
+    expect(attempts).toBe(1);
+    expect(run.signInDeclined).toBe(true);
+    expect(logged.join("\n")).toContain("GitHub is not connected yet");
+    expect(logged.filter((line) => line.includes("How should DevIntern connect"))).toHaveLength(1);
+    expect(relay.actions).toEqual([]);
+  });
+
   test("choosing a token asks for one as before", async () => {
     startServer("supported");
     const questions: string[] = [];

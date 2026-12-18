@@ -293,7 +293,7 @@ describe("runWorkerInit", () => {
       expect(questions.some((question) => question.startsWith("GitHub token for creating"))).toBe(
         true,
       );
-      expect(logs.join("\n")).toContain("DevIntern opens pull requests on GitHub");
+      expect(logs.join("\n")).toContain("DevIntern needs GitHub access to open pull requests");
       expect(readFileSync(path.join(workspaceDir, ".env"), "utf8")).toContain(
         "GITHUB_TOKEN=ghp_from_prompt",
       );

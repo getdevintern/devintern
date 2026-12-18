@@ -464,9 +464,11 @@ async function trackerTokenSteps(options: {
 }
 
 /** Intro shown before offering or prompting for the optional pull-request token. */
-export function logGitHubPrTokenIntro(log: LogFn): void {
+export function logGitHubPrTokenIntro(log: LogFn, options: { githubOrigin?: boolean } = {}): void {
   log(
-    "\n📦 DevIntern opens pull requests on GitHub. A token enables that (skip if you use Bitbucket or want to set it up later).",
+    options.githubOrigin
+      ? "\n📦 DevIntern needs GitHub access to open pull requests. You can set it up later."
+      : "\n📦 DevIntern opens pull requests on GitHub. A token enables that (skip if you use Bitbucket or want to set it up later).",
   );
   log(`   Token permissions and GitHub App setup: ${GITHUB_PR_DOCS}`);
 }

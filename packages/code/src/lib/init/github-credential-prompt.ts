@@ -18,7 +18,8 @@ import type { EnvPromptStep } from "./scaffold";
  */
 export type GitHubWizardConnect = () => Promise<GitHubCredentialChoice>;
 
-export type GitHubCredentialChoice = "oauth" | "token" | "paste";
+/** `later`: the sign-in was skipped and GitHub access is left for after setup. */
+export type GitHubCredentialChoice = "oauth" | "token" | "paste" | "later";
 
 /**
  * Ask how to connect GitHub Issues. With the sign-in as the credential only
