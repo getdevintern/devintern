@@ -759,8 +759,8 @@ async function dashboardPortCheck(
       status: "warn",
       detail: `127.0.0.1:${port} is in use by another process, not the running worker (pid ${worker.pid})`,
       hint:
-        "Dashboard settings take effect only at worker start: stop the process holding the port " +
-        "or pick another [workspace].dashboard_port, then restart the worker",
+        "The running worker retries binding the dashboard automatically once the port is free; " +
+        "stop the process holding it, or pick another [workspace].dashboard_port and restart the worker",
     };
   }
   return {

@@ -11,7 +11,7 @@
 
 import type { DashboardServerOptions } from "../../dashboard-server";
 import type { DashboardAutomationActions } from "../automation/acquirer";
-import { findDashboardPortHolder } from "../observability/dashboard-port-holder";
+import { cleanProcessName, findDashboardPortHolder } from "../observability/dashboard-port-holder";
 import type { DashboardPortHolder } from "../observability/dashboard-port-holder";
 import { resolveDashboardPort } from "../observability/dashboard-port";
 import type { DashboardFeedbackDispatcher } from "../review/dashboard-feedback";
@@ -43,6 +43,17 @@ export interface WorkerDashboardOptions {
   /** Tests: override the retry delay cap. */
   maxRetryDelayMs?: number;
 }
+
+export interface WorkerDashboardHandle {
+  /**
+   * Stop background retries now (shutdown began): clear the timer, silence the
+   * busy warning, and release a server an in-flight attempt binds afterwards.
+   * Does not stop an already-bound server; the runtime stop hook does that.
+   */
+  suspendRetries(): void;
+}
+
+const NOOP_HANDLE: WorkerDashboardHandle = { suspendRetries() {} };
 
 type StartAttempt =
   | { kind: "started"; server: DashboardServer }
@@ -78,13 +89,9 @@ function formatDashboardBusyWarning(
   const base = `⚠️  Dashboard could not start (${message}); the worker will continue.`;
   if (!holder) return base;
   return (
-    `${base} Port ${port} is held by ${cleanHolderName(holder.name)} ` +
+    `${base} Port ${port} is held by ${cleanProcessName(holder.name) || "unknown"} ` +
     `(pid ${holder.pid}); retrying in the background.`
   );
-}
-
-function cleanHolderName(name: string): string {
-  return name.replace(/[\r\n\t]+/g, " ").trim() || "unknown";
 }
 
 /**
@@ -208,9 +215,11 @@ async function startDashboardAttempt(
  * address-in-use failure schedules background retries instead of blocking
  * startup; the stop hook cancels them and releases the server if one started.
  */
-export async function startWorkerDashboard(options: WorkerDashboardOptions): Promise<void> {
+export async function startWorkerDashboard(
+  options: WorkerDashboardOptions,
+): Promise<WorkerDashboardHandle> {
   const { runtime, config } = options;
-  if (!config.workspace.dashboard) return;
+  if (!config.workspace.dashboard) return NOOP_HANDLE;
   const port = resolveDashboardPort(config.workspace.dashboardPort);
   const busyLog = createBusyWarningLogger(port, options.findPortHolder ?? findDashboardPortHolder);
   const maxDelayMs = options.maxRetryDelayMs ?? MAX_RETRY_DELAY_MS;
@@ -220,13 +229,17 @@ export async function startWorkerDashboard(options: WorkerDashboardOptions): Pro
   let retryTimer: ReturnType<typeof setTimeout> | null = null;
   const isStopped = (): boolean => stopped;
 
-  runtime.onStop("dashboard server", () => {
+  const suspendRetries = (): void => {
     stopped = true;
     busyLog.stop();
     if (retryTimer !== null) {
       clearTimeout(retryTimer);
       retryTimer = null;
     }
+  };
+
+  runtime.onStop("dashboard server", () => {
+    suspendRetries();
     if (server !== null) {
       const current = server;
       server = null;
@@ -242,6 +255,7 @@ export async function startWorkerDashboard(options: WorkerDashboardOptions): Pro
       retryTimer = null;
       void runRetry();
     }, delay);
+    retryTimer.unref?.();
   }
 
   function handleBusy(error: unknown): void {
@@ -258,10 +272,12 @@ export async function startWorkerDashboard(options: WorkerDashboardOptions): Pro
     }
     if (attempt.kind === "started") {
       server = attempt.server;
+      busyLog.stop();
       console.log(`✅ Dashboard came up after retrying on port ${port}.`);
       return;
     }
     if (!isAddressInUseError(attempt.error)) {
+      busyLog.stop();
       console.warn(
         `⚠️  Dashboard could not start (${failureMessage(attempt.error)}); the worker will continue.`,
       );
@@ -271,16 +287,18 @@ export async function startWorkerDashboard(options: WorkerDashboardOptions): Pro
   }
 
   const first = await startDashboardAttempt(options, config, isStopped);
-  if (stopped || first.kind === "stopped") return;
+  if (stopped || first.kind === "stopped") {
+    if (first.kind === "started") stopServerQuietly(first.server);
+    return { suspendRetries };
+  }
   if (first.kind === "started") {
     server = first.server;
-    return;
-  }
-  if (!isAddressInUseError(first.error)) {
+  } else if (!isAddressInUseError(first.error)) {
     console.warn(
       `⚠️  Dashboard could not start (${failureMessage(first.error)}); the worker will continue.`,
     );
-    return;
+  } else {
+    handleBusy(first.error);
   }
-  handleBusy(first.error);
+  return { suspendRetries };
 }

@@ -213,6 +213,53 @@ describe("worker dashboard bind retry", () => {
     ).toBe(false);
   });
 
+  test("suspendRetries at shutdown start prevents a later bind without runtime.stop()", async () => {
+    const { blocker, port } = occupyEphemeralPort();
+    track(blocker);
+    const config = configForPort(port);
+    const runtime = runtimeFor(config);
+
+    const handle = await startWorkerDashboard(
+      optionsFor(config, runtime, {
+        initialRetryDelayMs: 30,
+        maxRetryDelayMs: 30,
+        findPortHolder: async () => null,
+      }),
+    );
+
+    handle.suspendRetries();
+    blocker.stop(true);
+    await Bun.sleep(120);
+
+    expect(await healthy(port)).toBe(false);
+    expect(await canBind(port)).toBe(true);
+  });
+
+  test("a slow holder lookup cannot warn after the retry succeeded", async () => {
+    const { blocker, port } = occupyEphemeralPort();
+    track(blocker);
+    const config = configForPort(port);
+    const runtime = runtimeFor(config);
+
+    await startWorkerDashboard(
+      optionsFor(config, runtime, {
+        initialRetryDelayMs: 20,
+        maxRetryDelayMs: 20,
+        findPortHolder: async () => {
+          await Bun.sleep(200);
+          return { pid: 1, name: "slow" };
+        },
+      }),
+    );
+    blocker.stop(true);
+    await waitFor(() => healthy(port));
+    await Bun.sleep(300);
+
+    expect(consoleCapture.warns.some((line) => line.includes("Dashboard could not start"))).toBe(
+      false,
+    );
+  });
+
   test("repeated failures against the same holder log once, and a new holder logs again", async () => {
     const { blocker, port } = occupyEphemeralPort();
     track(blocker);

@@ -412,7 +412,7 @@ export async function runWorkspaceWorker(options: RunWorkspaceWorkerOptions): Pr
     multiTeam,
     sourceCount,
   });
-  await startWorkerDashboard({
+  const dashboard = await startWorkerDashboard({
     runtime,
     config,
     automationActions,
@@ -464,7 +464,8 @@ export async function runWorkspaceWorker(options: RunWorkspaceWorkerOptions): Pr
       logDir: workspaceDir,
       beforeAcquirersStart: injectedStartup.hook,
       accessCheck: options.accessCheck,
-      beginShutdown: () => supervisor.drain(),
+      // Retries stop before the drain so one cannot take the successor's port.
+      beginShutdown: () => (dashboard.suspendRetries(), supervisor.drain()),
       // Every stop hook runs once, in reverse registration order, before
       // finalExitCode (so the dashboard socket is already released).
       onShutdown: () => runtime.stop(),

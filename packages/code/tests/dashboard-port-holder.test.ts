@@ -51,6 +51,12 @@ describe("parseLsofHolder", () => {
     expect(parseLsofHolder("p42\nc   \n")).toEqual({ pid: 42, name: "unknown" });
   });
 
+  test("strips ESC sequences and other control characters from names", () => {
+    const holder = parseLsofHolder(`p5\nc\u001b[31mred\u007f\u009bname\u0007\n`);
+    expect(holder?.name).not.toMatch(/[\u0000-\u001f\u007f-\u009f]/);
+    expect(holder?.name).toContain("red");
+  });
+
   test("truncates long process names to 80 characters", () => {
     const holder = parseLsofHolder(`p5\nc${"x".repeat(120)}\n`);
     expect(holder).toEqual({ pid: 5, name: "x".repeat(80) });
@@ -212,6 +218,19 @@ describe("findDashboardPortHolder", () => {
       } finally {
         server.stop(true);
       }
+    },
+  );
+});
+
+describe("runLookupCommand deadline", () => {
+  test.skipIf(process.platform === "win32")(
+    "a lookup child that ignores SIGTERM resolves null at the deadline",
+    async () => {
+      const { runLookupCommand } = await import("../src/lib/observability/dashboard-port-holder");
+      const started = Date.now();
+      const result = await runLookupCommand("sh", ["-c", "trap '' TERM; sleep 5; echo done"], 150);
+      expect(result).toBeNull();
+      expect(Date.now() - started).toBeLessThan(2_000);
     },
   );
 });

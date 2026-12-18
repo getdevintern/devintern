@@ -15,7 +15,7 @@ export interface DashboardPortHolder {
 const LSOF_TIMEOUT_MS = 500;
 
 /** Run one lookup command with no stdin and a short timeout; null on any failure. */
-async function runLookupCommand(
+export async function runLookupCommand(
   command: string,
   args: string[],
   timeoutMs: number,
@@ -26,19 +26,28 @@ async function runLookupCommand(
       stdout: "pipe",
       stderr: "ignore",
     });
-    const timer = setTimeout(() => {
+    const kill = (signal: "SIGTERM" | "SIGKILL"): void => {
       try {
-        child.kill();
+        child.kill(signal);
       } catch {
         // Already exited or unkillable.
       }
-    }, timeoutMs);
+    };
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<null>((resolve) => {
+      timer = setTimeout(() => {
+        kill("SIGTERM");
+        // A child that ignores SIGTERM must not outlive the lookup.
+        setTimeout(() => kill("SIGKILL"), 100).unref?.();
+        resolve(null);
+      }, timeoutMs);
+    });
+    const finished = Promise.all([new Response(child.stdout).text(), child.exited]).then(
+      ([stdout, exitCode]) => (exitCode === 0 ? stdout : null),
+      () => null,
+    );
     try {
-      const [stdout, exitCode] = await Promise.all([
-        new Response(child.stdout).text(),
-        child.exited,
-      ]);
-      return exitCode === 0 ? stdout : null;
+      return await Promise.race([finished, deadline]);
     } finally {
       clearTimeout(timer);
     }
@@ -62,9 +71,14 @@ export function parseLsofHolder(output: string): DashboardPortHolder | null {
   return pid === undefined ? null : { pid, name: "unknown" };
 }
 
-/** Process names are single-line, bounded, and never a full command line. */
-function cleanProcessName(raw: string): string {
-  const name = raw.replace(/[\r\n\t]+/g, " ").trim();
+/**
+ * Process names are single-line, free of C0/C1 control characters (including
+ * ESC and DEL), bounded, and never a full command line. Shared by every lookup
+ * and the worker log line.
+ */
+export function cleanProcessName(raw: string): string {
+  // oxlint-disable-next-line no-control-regex -- stripping control characters is the point
+  const name = raw.replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ").trim();
   return name.length > 80 ? name.slice(0, 80) : name;
 }
 
