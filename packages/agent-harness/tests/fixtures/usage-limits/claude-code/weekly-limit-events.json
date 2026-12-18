@@ -1,0 +1,14 @@
+{
+  "description": "Weekly window rejected. Shape of the captured five-hour event with another rateLimitType from the CLI schema.",
+  "provenance": "assumed",
+  "exitCode": 1,
+  "stdout": "{\"type\":\"rate_limit_event\",\"rate_limit_info\":{\"status\":\"rejected\",\"resetsAt\":4102444800,\"rateLimitType\":\"seven_day\",\"isUsingOverage\":false},\"session_id\":\"00000000-0000-4000-8000-000000000000\"}\n{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":true,\"api_error_status\":429,\"api_error_type\":\"rate_limit_error\",\"api_error\":\"usage_limit_reached\",\"terminal_reason\":\"api_error\",\"result\":\"You've hit your weekly limit\",\"session_id\":\"00000000-0000-4000-8000-000000000000\"}\n",
+  "stderr": "",
+  "expect": {
+    "limited": true,
+    "source": "event",
+    "resetsAt": "2100-01-01T00:00:00.000Z",
+    "period": "weekly"
+  },
+  "events": true
+}

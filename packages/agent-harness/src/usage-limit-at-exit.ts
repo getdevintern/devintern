@@ -224,11 +224,18 @@ export interface UsageLimitIdleWatch {
  * @param timers - Injectable timers (tests)
  */
 export function createUsageLimitIdleWatch(
-  harness: Pick<AgentHarness, "hangsAfterUsageLimit">,
+  harness: Pick<AgentHarness, "hangsAfterUsageLimit" | "classifyLimit">,
   onStop: () => void,
   timers: UsageLimitTimers = systemTimers,
 ): UsageLimitIdleWatch {
   if (!harness.hangsAfterUsageLimit) return { onOutput() {}, dispose() {} };
+  // A message the harness's classifier would not count is no reason to stop it.
+  const counts = (stream: "stdout" | "stderr", captured: string): boolean =>
+    harness.classifyLimit?.({
+      exitCode: 1,
+      stdout: stream === "stdout" ? captured : "",
+      stderr: stream === "stderr" ? captured : "",
+    }).limited ?? true;
   let handle: unknown;
   let done = false;
   const disarm = (): void => {
@@ -236,10 +243,10 @@ export function createUsageLimitIdleWatch(
     handle = undefined;
   };
   return {
-    onOutput(_stream, captured) {
+    onOutput(stream, captured) {
       if (done) return;
       disarm();
-      if (!endsWithLimitMessage(captured)) return;
+      if (!endsWithLimitMessage(captured) || !counts(stream, captured)) return;
       handle = timers.set(() => {
         handle = undefined;
         done = true;

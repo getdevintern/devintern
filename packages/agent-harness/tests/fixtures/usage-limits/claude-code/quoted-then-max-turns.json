@@ -1,0 +1,11 @@
+{
+  "description": "Limit messages in assistant text and a tool result of a run that failed for another reason (max turns). Captured from Claude Code 2.1.351 run against a local mock API; ids replaced, unrelated fields dropped.",
+  "provenance": "captured",
+  "exitCode": 1,
+  "stdout": "{\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"Let me check. You've hit your session limit · resets 7pm\"}]},\"session_id\":\"00000000-0000-4000-8000-000000000000\"}\n{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"toolu_1\",\"content\":\"You've hit your usage limit.\",\"is_error\":false}]},\"session_id\":\"00000000-0000-4000-8000-000000000000\"}\n{\"type\":\"result\",\"subtype\":\"error_max_turns\",\"is_error\":true,\"terminal_reason\":\"max_turns\",\"errors\":[\"Reached maximum number of turns (2)\"],\"session_id\":\"00000000-0000-4000-8000-000000000000\"}\n",
+  "stderr": "",
+  "expect": {
+    "limited": false
+  },
+  "events": true
+}

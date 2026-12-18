@@ -19,6 +19,7 @@ Unless noted otherwise, set these in the repository's env file (`~/.devintern/en
 | `--max-turns`                    | `500`   | Turn limit for implementation runs (the clarity check always uses 10)                                                     |
 | `CLAUDE_MAX_TURNS`               | `500`   | Turn limit for PR follow-up runs (`address-review`, `resolve-conflicts`, auto-merge review, webhook reviews), which don't accept `--max-turns` |
 | `HOOK_RETRIES`                   | `10`    | Attempts to fix failing git hooks in `address-review` and webhook review jobs                                             |
+| `AGENT_HARNESS_PLAIN_OUTPUT`     |         | DevIntern detects Claude Code usage limits from its JSON event output, and Codex usage limits from the session log Codex writes. If a CLI release breaks that, list the agents to run with plain-text output instead: `claude-code`, `codex`, or `all` |
 | `AGENT_SPAWN_ENOENT_RETRIES`     | `5`     | Retries when the agent CLI is briefly missing, for example while it updates itself                                        |
 | `AGENT_SPAWN_ENOENT_BACKOFF_MS`  | `1000`  | Delay before the first of those retries, doubling each time                                                               |
 | `--agent-path`                   |         | Agent executable to use for this run (same as `AGENT_CLI_PATH`)                                                          |

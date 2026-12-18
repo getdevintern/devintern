@@ -1,0 +1,11 @@
+{
+  "description": "Goose message for a provider 402.",
+  "provenance": "reported",
+  "exitCode": 1,
+  "stdout": "",
+  "stderr": "Error: Credits exhausted: Insufficient credits to complete this request\n",
+  "expect": {
+    "limited": true,
+    "source": "text"
+  }
+}

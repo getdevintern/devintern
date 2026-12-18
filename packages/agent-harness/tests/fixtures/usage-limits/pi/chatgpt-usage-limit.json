@@ -1,0 +1,11 @@
+{
+  "description": "Message pi 1.10.0 words itself for a ChatGPT subscription limit, taken from its binary. Not captured from a run.",
+  "provenance": "assumed",
+  "exitCode": 1,
+  "stdout": "",
+  "stderr": "You have hit your ChatGPT usage limit (plus plan). Try again in ~42 min.\n",
+  "expect": {
+    "limited": true,
+    "source": "text"
+  }
+}

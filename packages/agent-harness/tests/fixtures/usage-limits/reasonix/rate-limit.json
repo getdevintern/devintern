@@ -1,0 +1,11 @@
+{
+  "description": "Reasonix 2.61.0 (`reasonix run`, OpenAI-compatible provider) against a local mock API answering 429, after its retries. Sandbox warning shortened.",
+  "provenance": "captured",
+  "exitCode": 1,
+  "stdout": "",
+  "stderr": "warning: bash sandbox requested but unavailable on this host; refusing to run unconfined.\n\nerror: mock: status 429: {\"error\":{\"message\":\"Rate Limit Reached\",\"type\":\"rate_limit_error\",\"param\":null,\"code\":\"rate_limit_exceeded\"}}\n",
+  "expect": {
+    "limited": true,
+    "source": "text"
+  }
+}

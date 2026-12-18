@@ -1,0 +1,11 @@
+{
+  "description": "A 400 whose message holds 429 as a message index.",
+  "provenance": "assumed",
+  "exitCode": 1,
+  "stdout": "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":true,\"api_error_status\":400,\"result\":\"API Error: 400 messages.429.content.0: unexpected tool_use_id\",\"session_id\":\"00000000-0000-4000-8000-000000000000\"}\n",
+  "stderr": "",
+  "expect": {
+    "limited": false
+  },
+  "events": true
+}

@@ -1,0 +1,11 @@
+{
+  "description": "A successful result whose text is nothing but a limit message (an agent asked to print one).",
+  "provenance": "assumed",
+  "exitCode": 0,
+  "stdout": "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"api_error_status\":null,\"result\":\"You've hit your session limit\",\"session_id\":\"00000000-0000-4000-8000-000000000000\"}\n",
+  "stderr": "",
+  "expect": {
+    "limited": false
+  },
+  "events": true
+}

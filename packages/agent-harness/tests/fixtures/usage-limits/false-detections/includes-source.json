@@ -1,0 +1,4 @@
+{
+  "description": "Source that tests for a 429.",
+  "text": "const isQuickTunnelRateLimited = stderrOutput.includes(\"429 Too Many Requests\");"
+}

@@ -1,0 +1,11 @@
+{
+  "description": "Qwen Code headless wrapper for a provider 429.",
+  "provenance": "reported",
+  "exitCode": 1,
+  "stdout": "",
+  "stderr": "[API Error: 429 status code (no body)]\n",
+  "expect": {
+    "limited": true,
+    "source": "text"
+  }
+}

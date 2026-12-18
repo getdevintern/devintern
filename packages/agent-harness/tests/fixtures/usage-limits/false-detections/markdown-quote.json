@@ -1,0 +1,4 @@
+{
+  "description": "Provider wording quoted from a Markdown file.",
+  "text": "> 3. What should a limited request receive? 429 with Retry-After is standard."
+}

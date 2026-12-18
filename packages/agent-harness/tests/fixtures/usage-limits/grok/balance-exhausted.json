@@ -1,0 +1,11 @@
+{
+  "description": "Grok Build pretty-printed 402, from a past incident.",
+  "provenance": "reported",
+  "exitCode": 1,
+  "stdout": "",
+  "stderr": "Internal error: {\n  \"message\": \"API error (status 402 Payment Required): Grok Build usage balance exhausted\",\n  \"http_status\": 402\n}\n",
+  "expect": {
+    "limited": true,
+    "source": "text"
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "description": "A limit message Grok Build does not print, at the end of a failed run.",
+  "provenance": "assumed",
+  "exitCode": 1,
+  "stdout": "You've hit your session limit · resets 7pm\n",
+  "stderr": "",
+  "expect": {
+    "limited": false
+  }
+}

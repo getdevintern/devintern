@@ -1,0 +1,12 @@
+{
+  "description": "An answer first, then a quota error event that ended the run with exit 0. Constructed.",
+  "provenance": "assumed",
+  "exitCode": 0,
+  "stdout": "{\"type\": \"text\", \"sessionID\": \"ses_x\", \"part\": {\"type\": \"text\", \"text\": \"recovered, all done\"}}\n{\"type\": \"error\", \"sessionID\": \"ses_x\", \"error\": {\"type\": \"provider.quota\", \"message\": \"5 hour usage limit reached. It will reset in 2 hours 3 minutes.\", \"status\": 429}}\n",
+  "stderr": "",
+  "expect": {
+    "limited": true,
+    "source": "event",
+    "resetsAt": "2 hours 3 minutes"
+  }
+}

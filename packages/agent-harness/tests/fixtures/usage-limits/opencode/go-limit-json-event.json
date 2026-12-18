@@ -1,0 +1,12 @@
+{
+  "description": "`--format json` run. Captured from opencode v2 run against a local mock provider; stack frames and ids trimmed.",
+  "provenance": "captured",
+  "exitCode": 1,
+  "stdout": "{\"type\":\"error\",\"timestamp\":1797515605600,\"sessionID\":\"ses_x\",\"error\":{\"type\":\"provider.quota\",\"message\":\"5 hour usage limit reached. It will reset in 2 hours 3 minutes. To continue using this model now, enable usage from your available balance\",\"status\":429}}\n",
+  "stderr": "",
+  "expect": {
+    "limited": true,
+    "source": "event",
+    "resetsAt": "2 hours 3 minutes"
+  }
+}

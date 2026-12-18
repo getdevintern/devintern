@@ -9,7 +9,7 @@ import { assertCurrentGitLabOrigin } from "../code-host/change-origin";
 
 import {
   detectMaxTurnsReached,
-  classifyUsageLimitAtExit,
+  classifyHarnessLimit,
   createUsageLimitIdleWatch,
   resolveHarness,
   spawnAgent,
@@ -179,8 +179,13 @@ export async function runAgent(
       });
       const echoAgent = shouldEchoAgentOutput(logSink !== undefined);
 
-      const { child: agent, cleanup: sandboxCleanup } = await spawnAgent(
+      const {
+        child: agent,
+        cleanup: sandboxCleanup,
+        run,
+      } = await spawnAgent(
         await withAgentGitHubToken({
+          taskEvents: harness,
           resolvedPath,
           args: agentArgs,
           spawnOptions: {
@@ -247,10 +252,12 @@ export async function runAgent(
         clearTimeout(timeout);
         idleWatch.dispose();
         sandboxCleanup().catch(() => {});
-        const usage = classifyUsageLimitAtExit({
+        const events = run?.events();
+        const usage = classifyHarnessLimit(harness, {
           exitCode: code,
           stdout: stdoutOutput,
           stderr: stderrOutput,
+          ...(events ? { events } : {}),
         });
         if (usage.limited && !timedOut) {
           reject(new UsageLimitError(usage.resetsAt, usage.period, usage.source));
