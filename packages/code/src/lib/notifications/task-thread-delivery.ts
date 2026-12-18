@@ -1,7 +1,9 @@
 /**
- * Delivers ad-hoc task results back to the host thread that delegated them.
+ * Delivers ad-hoc task results back to the host thread that delegated them,
+ * and orchestrator plan messages (`plan-thread-outbox.ts`) to the thread that
+ * proposed the plan, with the same delivery rules.
  *
- * The worker scans settled `done`/`failed` tasks that carry a captured thread
+ * For tasks, the worker scans settled `done`/`failed` tasks that carry a captured thread
  * target, builds one redacted message from the task's structured result, and
  * stores it in the durable report outbox (`task-thread-reports.ts`). A
  * background tick then sends due reports through the host adapter: T3 Code is
@@ -20,16 +22,15 @@ import { Database } from "bun:sqlite";
 import { redactText } from "@devintern/utils";
 
 import { configureSqliteConnection } from "../state/sqlite";
-import {
-  initTaskThreadReportSchema,
-  TaskThreadReportStore,
-  targetOfReport,
-} from "../state/task-thread-reports";
+import type { PlanThreadReport } from "../state/plan-thread-reports";
+import { initTaskThreadReportSchema, TaskThreadReportStore } from "../state/task-thread-reports";
 import type { TaskThreadReport } from "../state/task-thread-reports";
 import { readDelegatedTaskResult, taskResultOptions } from "../workspace/task-result";
 import { sendT3Thread, showT3Thread, T3_CLI_TIMEOUT_MS } from "./t3-thread";
 import type { T3ThreadCallOptions, T3ThreadSendResult, T3ThreadShowResult } from "./t3-thread";
+import { planThreadOutbox } from "./plan-thread-outbox";
 import { buildTaskThreadReportMessage } from "./task-thread-message";
+import type { ThreadOutbox, ThreadOutboxRow } from "./thread-outbox";
 import { isValidTaskThreadId } from "./task-thread-target";
 import type { TaskThreadHost, TaskThreadTarget } from "./task-thread-target";
 
@@ -99,6 +100,15 @@ const consoleLogger: TaskThreadReporterLogger = {
   warn: (message) => console.warn(message),
 };
 
+function targetOfReport(report: ThreadOutboxRow): TaskThreadTarget {
+  return {
+    host: report.host,
+    threadId: report.threadId,
+    ...(report.cliPath ? { cliPath: report.cliPath } : {}),
+    ...(report.home ? { home: report.home } : {}),
+  };
+}
+
 function emptySummary(): TaskThreadTickSummary {
   return { discovered: 0, sent: 0, retried: 0, gaveUp: 0 };
 }
@@ -118,6 +128,8 @@ function clipError(message: string): string {
 export class TaskThreadReporter {
   private readonly db: Database;
   private readonly store: TaskThreadReportStore;
+  private readonly taskOutbox: ThreadOutbox<TaskThreadReport>;
+  private readonly planOutbox: ThreadOutbox<PlanThreadReport>;
   private readonly now: () => number;
   private readonly log: TaskThreadReporterLogger;
   private readonly maxAttempts: number;
@@ -141,6 +153,8 @@ export class TaskThreadReporter {
     configureSqliteConnection(this.db);
     initTaskThreadReportSchema(this.db);
     this.store = new TaskThreadReportStore(this.db);
+    this.taskOutbox = taskThreadOutbox(this.store);
+    this.planOutbox = planThreadOutbox(this.db, options.workspaceDir);
   }
 
   /** Start the periodic delivery loop (also drains due reports immediately). */
@@ -199,9 +213,11 @@ export class TaskThreadReporter {
 
   private async runTick(): Promise<TaskThreadTickSummary> {
     const summary = emptySummary();
-    this.recoverInterruptedSending(summary);
+    this.recoverInterruptedSending(this.taskOutbox, summary);
+    this.recoverInterruptedSending(this.planOutbox, summary);
     this.discover(summary);
-    await this.deliverDue(summary);
+    await this.deliverDue(this.taskOutbox, summary);
+    await this.deliverDue(this.planOutbox, summary);
     this.maybePrune();
     return summary;
   }
@@ -211,10 +227,13 @@ export class TaskThreadReporter {
    * external CLI call may already have delivered the message, so at-most-once
    * delivery wins over a duplicate.
    */
-  private recoverInterruptedSending(summary: TaskThreadTickSummary): void {
-    let interrupted: TaskThreadReport[];
+  private recoverInterruptedSending<R extends ThreadOutboxRow>(
+    outbox: ThreadOutbox<R>,
+    summary: TaskThreadTickSummary,
+  ): void {
+    let interrupted: R[];
     try {
-      interrupted = this.store.recoverInterruptedSending(
+      interrupted = outbox.recoverInterruptedSending(
         this.now(),
         "delivery was interrupted before it was confirmed; not resent to avoid a duplicate",
       );
@@ -227,7 +246,7 @@ export class TaskThreadReporter {
     for (const report of interrupted) {
       summary.gaveUp++;
       this.log.warn(
-        `⚠️  [thread-report] gave up reporting ${report.taskKey} to T3 Code thread ${report.threadId}: ${report.lastError ?? "delivery was interrupted"}`,
+        `⚠️  [thread-report] gave up reporting ${outbox.label(report)} to T3 Code thread ${report.threadId}: ${report.lastError ?? "delivery was interrupted"}`,
       );
     }
   }
@@ -274,42 +293,70 @@ export class TaskThreadReporter {
     }
   }
 
-  private async deliverDue(summary: TaskThreadTickSummary): Promise<void> {
-    let reports: TaskThreadReport[];
+  private async deliverDue<R extends ThreadOutboxRow>(
+    outbox: ThreadOutbox<R>,
+    summary: TaskThreadTickSummary,
+  ): Promise<void> {
+    let reports: R[];
     try {
-      reports = this.store.listDuePending(this.now(), 100);
+      reports = outbox.listDuePending(this.now(), 100);
     } catch (error) {
       this.log.warn(`⚠️  [thread-report] could not read due reports: ${errorMessage(error)}`);
       return;
     }
     for (const report of reports) {
       if (this.closed) return;
-      await this.deliverReport(report, summary);
+      try {
+        await this.deliverReport(outbox, report, summary);
+      } catch (error) {
+        this.log.warn(
+          `⚠️  [thread-report] could not deliver ${outbox.label(report)}: ${errorMessage(error)}`,
+        );
+      }
     }
   }
 
-  private async deliverReport(
-    report: TaskThreadReport,
+  /** What to send now; a message that stopped being true is dropped here. */
+  private currentMessage<R extends ThreadOutboxRow>(
+    outbox: ThreadOutbox<R>,
+    report: R,
+    summary: TaskThreadTickSummary,
+  ): string | null {
+    let message: string | null;
+    try {
+      message = outbox.messageFor(report);
+    } catch (error) {
+      this.retry(outbox, report, errorMessage(error), summary);
+      return null;
+    }
+    if (message === null) outbox.markDropped(report, this.now());
+    return message;
+  }
+
+  private async deliverReport<R extends ThreadOutboxRow>(
+    outbox: ThreadOutbox<R>,
+    report: R,
     summary: TaskThreadTickSummary,
   ): Promise<void> {
     if (report.attempts >= this.maxAttempts) {
-      this.giveUp(report, "retry budget exhausted", summary);
+      this.giveUp(outbox, report, "retry budget exhausted", summary);
       return;
     }
-    const attempt = this.store.beginAttempt(report, this.now());
+    const attempt = outbox.beginAttempt(report, this.now());
     if (!attempt) return;
+    if (this.currentMessage(outbox, attempt, summary) === null) return;
     const target = targetOfReport(attempt);
     const adapter = this.adapterFor(attempt.host);
     if (!adapter) {
-      this.giveUp(attempt, `unsupported thread host "${attempt.host}"`, summary);
+      this.giveUp(outbox, attempt, `unsupported thread host "${attempt.host}"`, summary);
       return;
     }
     if (!isValidTaskThreadId(target.threadId)) {
-      this.giveUp(attempt, "thread id is missing or invalid", summary);
+      this.giveUp(outbox, attempt, "thread id is missing or invalid", summary);
       return;
     }
     if (!target.cliPath) {
-      this.giveUp(attempt, `no CLI path was captured for ${attempt.host}`, summary);
+      this.giveUp(outbox, attempt, `no CLI path was captured for ${attempt.host}`, summary);
       return;
     }
     const callOptions: T3ThreadCallOptions = {
@@ -320,83 +367,98 @@ export class TaskThreadReporter {
     try {
       shown = await adapter.show(target, callOptions);
     } catch (error) {
-      this.retry(attempt, errorMessage(error), summary);
+      this.retry(outbox, attempt, errorMessage(error), summary);
       return;
     }
     if (shown.kind === "permanent") {
-      this.giveUp(attempt, shown.message, summary);
+      this.giveUp(outbox, attempt, shown.message, summary);
       return;
     }
     if (shown.kind === "error") {
-      this.retry(attempt, shown.message, summary);
+      this.retry(outbox, attempt, shown.message, summary);
       return;
     }
     if (shown.archived) {
-      this.giveUp(attempt, "thread is archived", summary);
+      this.giveUp(outbox, attempt, "thread is archived", summary);
       return;
     }
     if (shown.pendingRequestCount > 0) {
       this.retry(
+        outbox,
         attempt,
         `thread is waiting for an answer (${shown.pendingRequestCount} pending)`,
         summary,
       );
       return;
     }
+    // Read again: a question may have been answered while `show` ran.
+    const message = this.currentMessage(outbox, attempt, summary);
+    if (message === null) return;
     // Persist the in-flight state before the external send: if this process
     // dies before markSent commits, restart recovery consumes the row instead
     // of sending the same settlement again.
-    const sending = this.store.markSending(attempt, this.now());
+    const sending = outbox.markSending(attempt, this.now());
     if (!sending) return;
     let sent: T3ThreadSendResult;
     try {
-      sent = await adapter.send(target, sending.message, callOptions);
+      sent = await adapter.send(target, message, callOptions);
     } catch (error) {
-      this.retry(attempt, errorMessage(error), summary);
+      this.retry(outbox, attempt, errorMessage(error), summary);
       return;
     }
     if (sent.kind === "ok") {
-      if (!this.store.markSent(attempt, this.now())) return;
+      if (!outbox.markSent(attempt, this.now())) return;
       summary.sent++;
       this.log.info(
-        `✅ [thread-report] reported ${attempt.taskKey} to T3 Code thread ${attempt.threadId}`,
+        `✅ [thread-report] reported ${outbox.label(attempt)} to T3 Code thread ${attempt.threadId}`,
       );
       return;
     }
     if (sent.kind === "permanent") {
-      this.giveUp(attempt, sent.message, summary);
+      this.giveUp(outbox, attempt, sent.message, summary);
       return;
     }
     if (sent.kind === "uncertain") {
       // The CLI timed out after it may already have posted the message; retry
       // would risk a duplicate, so close the settlement at most once.
       this.giveUp(
+        outbox,
         attempt,
         `${sent.message}; it may already have been delivered, so it is not retried`,
         summary,
       );
       return;
     }
-    this.retry(attempt, sent.message, summary);
+    this.retry(outbox, attempt, sent.message, summary);
   }
 
-  private retry(report: TaskThreadReport, error: string, summary: TaskThreadTickSummary): void {
+  private retry<R extends ThreadOutboxRow>(
+    outbox: ThreadOutbox<R>,
+    report: R,
+    error: string,
+    summary: TaskThreadTickSummary,
+  ): void {
     if (report.attempts >= this.maxAttempts) {
-      this.giveUp(report, error, summary);
+      this.giveUp(outbox, report, error, summary);
       return;
     }
     const now = this.now();
     const delay = Math.max(0, this.backoffMs(report.attempts));
-    if (!this.store.markRetry(report, now, now + delay, clipError(error))) return;
+    if (!outbox.markRetry(report, now, now + delay, clipError(error))) return;
     summary.retried++;
   }
 
-  private giveUp(report: TaskThreadReport, error: string, summary: TaskThreadTickSummary): void {
+  private giveUp<R extends ThreadOutboxRow>(
+    outbox: ThreadOutbox<R>,
+    report: R,
+    error: string,
+    summary: TaskThreadTickSummary,
+  ): void {
     const safeError = clipError(error);
-    if (!this.store.markGaveUp(report, this.now(), safeError)) return;
+    if (!outbox.markGaveUp(report, this.now(), safeError)) return;
     summary.gaveUp++;
     this.log.warn(
-      `⚠️  [thread-report] gave up reporting ${report.taskKey} to T3 Code thread ${report.threadId}: ${safeError}`,
+      `⚠️  [thread-report] gave up reporting ${outbox.label(report)} to T3 Code thread ${report.threadId}: ${safeError}`,
     );
   }
 
@@ -405,9 +467,29 @@ export class TaskThreadReporter {
     if (now - this.lastPruneAt < PRUNE_INTERVAL_MS) return;
     this.lastPruneAt = now;
     try {
-      this.store.prune(now, REPORT_RETENTION_MS);
+      this.taskOutbox.prune(now, REPORT_RETENTION_MS);
+      this.planOutbox.prune(now, REPORT_RETENTION_MS);
     } catch (error) {
       this.log.warn(`⚠️  [thread-report] could not prune reports: ${errorMessage(error)}`);
     }
   }
+}
+
+/** The settled-task outbox: its message was built and stored at discovery. */
+function taskThreadOutbox(store: TaskThreadReportStore): ThreadOutbox<TaskThreadReport> {
+  return {
+    label: (row) => row.taskKey,
+    messageFor: (row) => row.message,
+    listDuePending: (now, limit) => store.listDuePending(now, limit),
+    beginAttempt: (row, now) => store.beginAttempt(row, now),
+    markSending: (row, now) => store.markSending(row, now),
+    recoverInterruptedSending: (now, error) => store.recoverInterruptedSending(now, error),
+    markSent: (row, now) => store.markSent(row, now),
+    markRetry: (row, now, nextAttemptAt, error) => store.markRetry(row, now, nextAttemptAt, error),
+    markGaveUp: (row, now, error) => store.markGaveUp(row, now, error),
+    markDropped: () => {},
+    prune: (now, olderThanMs) => {
+      store.prune(now, olderThanMs);
+    },
+  };
 }

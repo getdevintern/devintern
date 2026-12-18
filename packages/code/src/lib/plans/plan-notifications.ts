@@ -9,7 +9,11 @@
 import type { Database } from "bun:sqlite";
 
 import { NotificationEmitter, safely } from "../notifications/emitter";
+import { PlanSupervisionStore } from "../state/plan-supervision";
 import type { PlanQuestion } from "../state/plan-supervision";
+import { queuePlanThreadReport } from "../state/plan-thread-reports";
+import type { PlanThreadEvent } from "../state/plan-thread-reports";
+import { initPlanSchema } from "../state/plans";
 
 /** A plan as the notifications name it. */
 export interface NotifiedPlan {
@@ -17,6 +21,36 @@ export interface NotifiedPlan {
   title: string;
   /** Dashboard page of the plan (`http://…/#/plans/<id>`), when the dashboard is on. */
   url?: string;
+}
+
+/**
+ * Owe the plan's T3 Code thread (if it has one) a message about `event`. The
+ * worker's thread reporter delivers it; separate from the inbox notification,
+ * so a failure of one does not skip the other.
+ */
+function queueThreadMessage(
+  db: Database,
+  planId: string,
+  event: () => PlanThreadEvent,
+  now: (() => number) | undefined,
+): void {
+  safely("plan-thread-message", () => {
+    initPlanSchema(db);
+    queuePlanThreadReport(db, planId, event(), now?.() ?? Date.now());
+  });
+}
+
+/**
+ * A blocker a rule also asked about is one event for the thread: its message
+ * is the question's.
+ */
+function blockedEvent(db: Database, planId: string, reason: string): PlanThreadEvent {
+  const open = new PlanSupervisionStore(
+    () => db,
+    () => db,
+  ).questions(planId, "open");
+  const question = open.find((entry) => entry.question === reason);
+  return question ? { kind: "question", questionId: question.id } : { kind: "blocked", reason };
 }
 
 function links(plan: NotifiedPlan) {
@@ -34,6 +68,7 @@ export function notifyPlanQuestion(
   question: PlanQuestion,
   now?: () => number,
 ): void {
+  queueThreadMessage(db, plan.id, () => ({ kind: "question", questionId: question.id }), now);
   safely("plan-question", () => {
     new NotificationEmitter(db, now).emit({
       kind: "plan_question",
@@ -54,6 +89,7 @@ export function notifyPlanBlocked(
   reason: string,
   now?: () => number,
 ): void {
+  queueThreadMessage(db, plan.id, () => blockedEvent(db, plan.id, reason), now);
   safely("plan-blocked", () => {
     new NotificationEmitter(db, now).emit({
       kind: "plan_blocked",
@@ -75,6 +111,7 @@ export function notifyPlanReport(
   now?: () => number,
 ): void {
   const verb = { completed: "is complete", blocked: "ended blocked", cancelled: "was cancelled" };
+  if (report.outcome !== "cancelled") queueThreadMessage(db, plan.id, () => ({ kind: "end" }), now);
   safely("plan-report", () => {
     new NotificationEmitter(db, now).emit({
       kind: "plan_report",

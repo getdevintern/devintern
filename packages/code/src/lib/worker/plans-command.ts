@@ -36,6 +36,8 @@ export interface WorkerPlanActionOptions {
   readStdin?: () => string;
   /** How often `wait` re-reads the plan. */
   waitPollIntervalMs?: number;
+  /** Environment of the invocation (default: `process.env`). */
+  env?: NodeJS.ProcessEnv;
 }
 
 /** How one subcommand's arguments become its operation's input. */
@@ -49,6 +51,8 @@ interface PlanAction {
   positionals: readonly string[];
   /** Long flag → input field. */
   flags: Readonly<Record<string, string>>;
+  /** Long flag without a value → boolean input field it sets to true. */
+  switches?: Readonly<Record<string, string>>;
   /** Input fields that are numbers. */
   numbers?: readonly string[];
   /** Input used for fields the arguments leave out. */
@@ -100,6 +104,7 @@ function renderProposed(
 function renderEnqueued(document: {
   planId: string;
   alreadyEnqueued: boolean;
+  warnings?: string[];
   tasks: Array<{ localId: string; taskKey: string }>;
 }): string[] {
   return [
@@ -107,6 +112,7 @@ function renderEnqueued(document: {
       ? `ℹ️  ${document.planId} was already enqueued.`
       : `✅ Enqueued ${document.planId}.`,
     ...document.tasks.map((task) => `  ${task.localId}  ${task.taskKey}`),
+    ...(document.warnings ?? []).map((warning) => `⚠️  ${warning}`),
   ];
 }
 
@@ -186,23 +192,28 @@ function renderInstructed(document: { planId: string }): string[] {
   return [`✅ Instruction recorded; ${document.planId}'s supervisor handles it in its next turn.`];
 }
 
-/** `pause`, `resume` and `enqueue` take only the plan id. */
+/** `propose` and `enqueue` can opt out of reporting back to a T3 Code thread. */
+const THREAD_SWITCHES = { "no-notify-thread": "no_notify_thread" } as const;
+
+/** `pause` and `resume` take only the plan id, `enqueue` also a switch. */
 const PLAN_ID_ONLY = { positionals: ["planId"], flags: {} } as const;
 
 const PLAN_ACTIONS = {
   propose: {
     operation: "propose_plan",
-    usage: "propose --file <plan.json|->",
+    usage: "propose --file <plan.json|-> [--no-notify-thread]",
     summary: "Store a plan as a draft",
     positionals: [],
     flags: {},
+    switches: THREAD_SWITCHES,
     fromFile: true,
     render: renderProposed,
   },
   enqueue: {
     ...PLAN_ID_ONLY,
     operation: "enqueue_plan",
-    usage: "enqueue <planId>",
+    usage: "enqueue <planId> [--no-notify-thread]",
+    switches: THREAD_SWITCHES,
     summary: "Queue every task of a draft",
     render: renderEnqueued,
   },
@@ -335,14 +346,19 @@ function operationNamed(name: string): PlanOperation {
 function actionHelp(action: PlanAction, operation: PlanOperation): string {
   const described = (field: string) =>
     (operation.inputShape[field] as z.ZodType | undefined)?.description ?? field;
-  const options = action.fromFile
-    ? [
-        "  --file <path|->     JSON object with the propose_plan input (title, goal, contract,",
-        "                      tasks); - reads stdin",
-      ]
-    : Object.entries(action.flags).map(
-        ([flag, field]) => `  --${flag.padEnd(17)} ${described(field)}`,
-      );
+  const options = [
+    ...(action.fromFile
+      ? [
+          "  --file <path|->     JSON object with the propose_plan input (title, goal, contract,",
+          "                      tasks); - reads stdin",
+        ]
+      : Object.entries(action.flags).map(
+          ([flag, field]) => `  --${flag.padEnd(17)} ${described(field)}`,
+        )),
+    ...Object.entries(action.switches ?? {}).map(
+      ([flag, field]) => `  --${flag.padEnd(17)} ${described(field)}`,
+    ),
+  ];
   return [
     `Usage: devintern worker plans ${action.usage} [--json] [--workspace <path>]`,
     "",
@@ -377,6 +393,9 @@ function parseActionArgs(action: PlanAction, args: string[]): ParsedArguments {
       strict: true,
       options: {
         ...Object.fromEntries(stringFlags.map((flag) => [flag, { type: "string" as const }])),
+        ...Object.fromEntries(
+          Object.keys(action.switches ?? {}).map((flag) => [flag, { type: "boolean" as const }]),
+        ),
         json: { type: "boolean" },
         workspace: { type: "string" },
         help: { type: "boolean", short: "h" },
@@ -397,6 +416,9 @@ function parseActionArgs(action: PlanAction, args: string[]): ParsedArguments {
   ]);
   for (const [flag, field] of Object.entries(action.flags)) {
     if (values[flag] !== undefined) given.push([field, values[flag]]);
+  }
+  for (const [flag, field] of Object.entries(action.switches ?? {})) {
+    if (values[flag] === true) given.push([field, true]);
   }
   const input: Record<string, unknown> = { ...action.defaults };
   for (const [field, value] of given) {
@@ -566,7 +588,7 @@ export async function runWorkerPlanAction(
   if (parsed.file) {
     const read = readInputFile(parsed.file, options.readStdin ?? (() => readFileSync(0, "utf8")));
     if (!read.ok) return invalid(read.message);
-    raw = read.input;
+    raw = { ...read.input, ...parsed.input };
   }
   const input = z.object(operation.inputShape).safeParse(raw);
   if (!input.success) return invalid(inputErrorMessage(action, input.error));
@@ -574,7 +596,7 @@ export async function runWorkerPlanAction(
   try {
     const document = await operation.handler(input.data, {
       workspaceDir: steps.workspaceDir,
-      env: process.env,
+      env: options.env ?? process.env,
       answerActor: OPERATOR_ACTOR,
       enforcesDelegationPolicy: false,
       ...(options.waitPollIntervalMs !== undefined
