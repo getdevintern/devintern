@@ -19,6 +19,7 @@ import { cliPath } from "../../helpers/fixture-workspace";
 import { proxyEnvironment, startRecordingProxy } from "../../helpers/recording-proxy";
 import type { RecordingProxy } from "../../helpers/recording-proxy";
 import { STACK_TRACE_PATTERNS, WorkerInitFixture, stripAnsi } from "../../helpers/worker-init";
+import { FakeGitHubIssues } from "../../providers/fake-github-issues";
 
 const ptyAvailable = typeof Bun.Terminal === "function" && process.platform !== "win32";
 if (!ptyAvailable) {
@@ -101,7 +102,7 @@ async function runWizard(
   fixture: WorkerInitFixture,
   proxy: RecordingProxy,
   answers: Answer[],
-  options: { licensing?: boolean; args?: string[] } = {},
+  options: { licensing?: boolean; args?: string[]; env?: Record<string, string> } = {},
 ): Promise<WizardRun> {
   let raw = "";
   const decoder = new TextDecoder();
@@ -116,6 +117,7 @@ async function runWizard(
       DEVINTERN_SKIP_LICENSE_CHECK: options.licensing === false ? "1" : "0",
       WORKER_RELAY_URL: proxy.url,
       DEVINTERN_API_BASE: proxy.url,
+      ...options.env,
     },
     terminal: {
       cols: 200,
@@ -495,6 +497,44 @@ ptyTest(
       expect(run.rawOutput).not.toContain(token.slice(0, 12));
       expect(readFileSync(fixture.envPath, "utf8")).toContain(`GITHUB_TOKEN=${token}`);
       expect(statSync(fixture.envPath).mode & 0o777).toBe(0o600);
+    });
+  },
+  180_000,
+);
+
+ptyTest(
+  "worker init wizard: an exported GITHUB_TOKEN is offered for the GitHub tracker, saved, and never printed or prompted for",
+  async () => {
+    await withWizardFixture(async (fixture, proxy) => {
+      const github = new FakeGitHubIssues([]);
+      try {
+        const answers: Answer[] = [
+          [TRACKER_PROMPT, "github\r"],
+          [/Use GITHUB_TOKEN from your environment\? \[Y\/n\]: $/, "\r"],
+          [/Repository \(e\.g\. owner\/repo\): $/, `${github.slug}\r`],
+          [/Comma-separated status label names[^\n]*: $/, "\r"],
+          // The tracker step is done; stop at the next question.
+          [/Ready-tasks query[^\n]*: $/, CTRL_C],
+        ];
+        const run = await runWizard(fixture, proxy, answers, {
+          licensing: false,
+          env: {
+            GITHUB_TOKEN: github.token,
+            BUN_OPTIONS: `--preload ${join(import.meta.dir, "../../helpers/github-api-redirect-preload.cjs")}`,
+            E2E_GITHUB_API_URL: github.url,
+            NO_PROXY: "127.0.0.1,localhost,::1",
+          },
+        });
+        expect(run.output).not.toContain("GITHUB_TOKEN is required");
+        expect(run.output).not.toContain("GitHub personal access token");
+        expect(run.output).toContain("Using GITHUB_TOKEN from your environment");
+        expect(run.output).toContain("Connection verified");
+        expect(run.rawOutput).not.toContain(github.token);
+        expect(readFileSync(fixture.envPath, "utf8")).toContain(`GITHUB_TOKEN=${github.token}`);
+        expect(statSync(fixture.envPath).mode & 0o777).toBe(0o600);
+      } finally {
+        github.stop();
+      }
     });
   },
   180_000,
