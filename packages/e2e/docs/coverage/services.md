@@ -214,6 +214,14 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Missing: Whether real Sentry, GitHub, or GitLab parse the text as non-closing; a GitLab merge request; commits the agent writes itself.
 - Last reviewed: 2026-12-16
 
+### T3 Code thread reports: a delegated task's settled result is sent back to the thread (gap `e2e-services-t3-thread-report`)
+
+- Surface: External dependency: notifications (T3 Code CLI)
+- Status: `default`
+- Evidence: `tests/local/worker-t3-thread-report.test.ts` (`bun run --filter @devintern/e2e test`), with `providers/fake-t3-cli.ts` as the only `t3`, reachable through the captured `T3CODE_CLI_PATH`. Success: a `done` task is reported once; the fake sees `thread show <id> --json` and then `thread send <id> -`, the stdin message starts `[DevIntern automated result] <task key>`, names the title and an `Outcome:` line, and carries no decoy token; the child environment holds exactly the captured `T3CODE_HOME` (a decoy `T3CODE_TOKEN` in the worker environment and `T3CODE_THREAD_ID`/`T3CODE_CLI_PATH` are stripped); later ticks send nothing more. Pending question: `pendingRequestCount: 1` gives no send; after the state flips to 0 exactly one send follows. An archived thread, and a `show` document with no `thread`, give no send, one `show` call, and the log line `gave up reporting <task key> to T3 Code thread <id>: thread is archived` / `... was not found`; the worker keeps running and the task row's status, message, and finish time are unchanged. A task added with `--no-notify-thread` settles with no `t3` call at all while a captured task in the same worker still reports.
+- Missing: The real `t3` CLI, so drift in its `thread show --json` shape or exit codes is not detected (the fake mirrors the shape the product parses). A failed task's report, a `show`/`send` that exits non-zero or times out (retry and backoff, at-most-once on a send timeout), an invalid thread id, and plan-proposal reports are covered only by unit tests (`packages/code/tests/task-thread-report.test.ts`). Observed: a `show` that exits non-zero is retried with a 30 s backoff rather than given up; only an archived thread or a document without `thread` is dropped at once.
+- Last reviewed: 2026-12-18
+
 ## Backlog
 
 Priority numbers are the global ranking from the
@@ -321,3 +329,10 @@ Priority numbers are the global ranking from the
 - How: `providers/fake-sentry.ts` (now with `updateIssue` for `substatus`/`lastSeen`, `addRegression` for the issue-details `activity` feed, and `issueDetailsRequestCount`) behind the monitor's `base_url`. The PR scenarios add `helpers/github-offline-worker.ts`, so only the GitHub API needs a fetch preload, and flip `FakeGitHubWorkerPulls.pullState` to close or merge the PR. A regression run's task key has one-second resolution, so consecutive regressions are dated in different seconds.
 - Run: `bun run --filter @devintern/e2e test`, or `bun test tests/local/worker-sentry-regression.test.ts` from `packages/e2e`.
 - Prerequisites: the built CLI (`bun run --filter @getdevintern/code build`); otherwise the file skips. `git` on `PATH`. No network or account. About 55 s for all four tests.
+
+### `tests/local/worker-t3-thread-report.test.ts`
+
+- Proves: a delegated task's settled result is sent to the T3 Code thread that created it exactly once, only after a `show` that found the thread unarchived with no pending question; it is held while a question is pending and sent once after it clears, dropped with a logged give-up for an archived or unknown thread, and never attempted for a task added with `--no-notify-thread`.
+- How: `providers/fake-t3-cli.ts` writes an executable `t3` into the fixture root. It records argv, stdin, and the `T3CODE_*` variables of each call to a JSONL file and answers `thread show <id> --json` from a per-thread state file the test sets with `setThread`. Tasks are enqueued with `worker.runAdd` and `T3CODE_THREAD_ID`, `T3CODE_CLI_PATH` (the fake), and `T3CODE_HOME`, then run by a real `WorkerFixture` worker with the deterministic fake agent. The worker environment carries a decoy `T3CODE_TOKEN`. The reporter's retry backoff is fixed at 30 s with no override, so the pending-question test waits for the first retry. Cleanup runs in `afterEachCleanup` and reports any fixture or fake directory it could not remove.
+- Run: `bun run --filter @devintern/e2e test`, or `bun test tests/local/worker-t3-thread-report.test.ts` from `packages/e2e`.
+- Prerequisites: the built CLI (`bun run --filter @getdevintern/code build`); otherwise the file skips. `git` on `PATH`. No network, account, or real T3 Code. About 70 s for all five tests, mostly the 30 s backoff.
