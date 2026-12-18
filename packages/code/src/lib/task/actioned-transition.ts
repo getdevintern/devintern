@@ -91,12 +91,12 @@ export async function applyActionedTransition(input: ActionedTransitionInput): P
         console.log("   PR was created; recording the ticket as actioned locally instead.");
       }
     } else if (isWorkerTaskProcess()) {
-      // Interactive PR runs have no sweep to loop on; keep the warning for the
-      // worker, where a missing actioned status is the duplicate-PR hazard.
-      console.warn(
-        `⚠️  No prStatus configured for ${projectKey}; recording ${taskKey} as actioned locally so it ` +
-          "is not re-implemented. Add pr_status under [trackers] in ~/.devintern/workspace.toml (or exclude " +
-          "actioned tickets in the sweep query) to also move it out of the tracker.",
+      // The local marker is the documented mechanism for a default setup, so
+      // this is information, not a warning. Interactive PR runs have no sweep
+      // to loop on and stay quiet.
+      console.log(
+        `ℹ️  Recorded ${taskKey} as actioned, so the worker will not pick it up again; the ticket keeps ` +
+          "its current status (set pr_status under [trackers] in workspace.toml to move it).",
       );
     }
 
