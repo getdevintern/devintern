@@ -37,6 +37,7 @@ import {
   createSandboxOutside,
   isAtOrBelow,
   nonoPath,
+  outsideTempSkipReason,
 } from "../../helpers/sandbox";
 import { cliPath, WorkerFixture } from "../../helpers/worker";
 
@@ -53,7 +54,11 @@ const cliMissing = existsSync(cliPath)
   ? undefined
   : "built CLI missing (run `bun run --filter @getdevintern/code build`)";
 const nonoSkipReason =
-  cliMissing ?? (nonoPath() === undefined ? "nono is not installed on PATH" : undefined);
+  cliMissing ??
+  (nonoPath() === undefined ? "nono is not installed on PATH" : outsideTempSkipReason());
+if (nonoSkipReason && !cliMissing) {
+  console.warn(`Skipping the workspace grants worker test with nono: ${nonoSkipReason}`);
+}
 
 /** Shape the fake agent writes to `<output>/e2e-sandbox-delegate.json`. */
 interface DelegateReport {
