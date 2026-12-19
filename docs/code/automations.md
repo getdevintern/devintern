@@ -126,7 +126,7 @@ The run page then shows a **Suggestions** section with one card per suggestion (
 | Kind     | Meaning                                                    | What you can do                                                                    |
 | -------- | ---------------------------------------------------------- | ---------------------------------------------------------------------------------- |
 | `task`   | Work an implementation agent can do, with a self-contained brief | **Delegate** (opens the New task form, prefilled), **Discuss**, **Dismiss**  |
-| `config` | A workspace or policy change, with the evidence            | **Discuss** (opens the workspace assistant, which proposes the change; needs `admin`) |
+| `config` | A workspace or policy change, with the evidence            | **Discuss** (opens the workspace assistant, which proposes the change; needs `admin`). A chat about the run can [propose it too](./dashboard-assistant.md#discuss-a-run-or-pr) |
 | `note`   | An observation                                             | **Discuss**, **Dismiss**                                                           |
 
 Tick several `task` cards and choose **Delegate selected** to queue them together; **Run one after another** makes each wait for the one before. **Discuss** opens the [assistant](./dashboard-assistant.md#discuss-a-run-or-pr) with the suggestion quoted. Delegated tasks are listed under **Follow-ups** on the run page, with their status and PR, and show "Sourced from run #N". Asking the assistant to "turn its suggestions into tasks" does the same; it reads the suggestions itself. For a run without a block, it picks candidates from the report and proposes them as new tasks.

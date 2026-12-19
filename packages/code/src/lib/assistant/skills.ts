@@ -21,8 +21,8 @@ export const ASSISTANT_SKILLS = [
   "devintern-report",
 ] as const;
 
-/** Skills a page chat (about a run, PR or automation) is given: no config guide. */
-export const PAGE_CHAT_SKILLS = ["devintern-delegate"] as const;
+/** Skills a page chat (about a run, PR or automation) is given. */
+export const PAGE_CHAT_SKILLS = ["devintern-workspace", "devintern-delegate"] as const;
 
 /** One skill copied into a chat directory. */
 export interface InstalledSkill {
