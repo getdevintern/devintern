@@ -101,6 +101,30 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Missing: A self-managed instance under a relative path, custom CA or proxy settings, the 300-file cap, and Bitbucket PRs.
 - Last reviewed: 2026-12-12
 
+### e2e-dashboard-port-retry-recovers: worker retries a busy dashboard port
+
+- Surface: `devintern worker` surface
+- Status: `default`
+- Evidence: `tests/local/worker-dashboard-port-retry.test.ts` (first case: a child process holds the port; the worker keeps running, logs the busy warning, still settles an injected task, then after the holder is killed logs `Dashboard came up after retrying on port <port>.` once and answers `/api/health` and `/api/runs` with 200) (`bun run --filter @devintern/e2e test`)
+- Missing: A bind failure other than address-in-use (the one-shot warning with no retry).
+- Last reviewed: 2026-12-19
+
+### e2e-dashboard-port-holder-named: the busy-port warning names the holder once
+
+- Surface: `devintern worker` surface
+- Status: `default`
+- Evidence: `tests/local/worker-dashboard-port-retry.test.ts` (second case: on Linux the warning contains `Port <port> is held by <name> (pid <child pid>)` from the real `/proc` lookup, and it appears once across the first retries and after recovery) (`bun run --filter @devintern/e2e test`)
+- Missing: The `lsof` fallback on non-Linux platforms (only the holder-name assertion is skipped there, with a logged reason), and a holder that changes between retries.
+- Last reviewed: 2026-12-19
+
+### e2e-dashboard-port-retry-stop: stopping the worker cancels a pending dashboard retry
+
+- Surface: `devintern worker` surface
+- Status: `default`
+- Evidence: `tests/local/worker-dashboard-port-retry.test.ts` (third case: SIGTERM through the fixture's `stop()` while the port is still held exits cleanly; after the holder is released and the next retry window passes, the port is still free and no recovery line was logged) (`bun run --filter @devintern/e2e test`)
+- Missing: A stop that lands while a bind attempt is in flight (a timing race, not driven).
+- Last reviewed: 2026-12-19
+
 ## Backlog
 
 Priority numbers are the global ranking from the
@@ -439,3 +463,29 @@ cd packages/e2e && bun test tests/local/dashboard-agent-pr-diff
 
 Prerequisites: the built CLI only (the `dist/` skip guard is the only skip).
 The two files take about 10 s.
+
+### Worker dashboard port retry
+
+Proves: a worker whose dashboard port is already taken keeps running, retries
+in the background, names the holder once, recovers when the port frees, and
+cancels the retry on stop.
+
+How: `tests/local/worker-dashboard-port-retry.test.ts` spawns a small `bun`
+child that binds a free loopback port (own PID, process name `bun`), then
+starts a `WorkerFixture` with `dashboard: { port }`. Waits use the fixture's
+`waitForOutput`/`waitFor`; the only fixed sleeps are for the two negative
+checks (no repeated warning across the first retries, no late bind after stop).
+The first case also runs an injected task to completion while the port is
+held. Cleanup hooks kill every blocker and stop and dispose every worker even
+after a failed assertion.
+
+Run:
+
+```sh
+bun run --filter @getdevintern/code build
+cd packages/e2e && bun test tests/local/worker-dashboard-port-retry.test.ts
+```
+
+Prerequisites: the built CLI only. The holder-name assertion runs on Linux
+(`/proc` lookup); on other platforms it is skipped with a logged reason while
+the recovery assertions still run. The file takes about 30 s.
