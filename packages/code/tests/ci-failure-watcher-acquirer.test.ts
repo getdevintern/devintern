@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
-import { rmSync } from "fs";
+import { readFileSync, rmSync } from "fs";
 import { join } from "path";
 import { tmpdir } from "os";
 
@@ -638,7 +638,8 @@ describe("CiFailureWatcherAcquirer", () => {
       provider: createGitHubCiProvider(makeGithub(gh)),
       watchedChanges: () => [{ repo: key, prNumber: 17 }],
       namespace: "gitlab",
-      fixPr: async (repo, n, _path, expectedHead) => {
+      fixPr: async (repo, n, path, expectedHead) => {
+        expect(JSON.parse(readFileSync(path, "utf8")).headSha).toBe(sha1);
         fixed.push(`${repo}!${n}@${expectedHead}`);
         return true;
       },

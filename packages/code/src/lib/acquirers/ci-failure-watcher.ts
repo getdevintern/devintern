@@ -684,7 +684,7 @@ export class CiFailureWatcherAcquirer implements Acquirer {
     const feedback: CiFailureFeedback = {
       repository: this.options.feedbackRepository?.(repo) ?? repo,
       prNumber,
-      branch: undefined,
+      headSha,
       failures: fresh.map((f) => ({
         name: f.name,
         conclusion: f.conclusion,

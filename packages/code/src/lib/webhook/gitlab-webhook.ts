@@ -431,6 +431,7 @@ async function runGitLabCiRepair(
       repository: target.projectPath,
       prNumber: target.changeNumber,
       branch: head.ref,
+      headSha: head.sha,
       failures: snapshot.failures.map((failure) => ({
         name: failure.name,
         conclusion: failure.conclusion,
