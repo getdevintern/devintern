@@ -6,6 +6,7 @@ import { join } from "path";
 import {
   composeDeliverySummary,
   DeliveryBriefing,
+  deliveredVerificationCaveats,
   renderDeliveryOutput,
   splitPassOutput,
 } from "../src/lib/agent/delivery-summary";
@@ -442,5 +443,60 @@ describe("DeliveryBriefing", () => {
     expect(stageReport.incomplete).toBe(false);
     expect(stageReport.report).toContain("Identifier matching ignores stopwords.");
     expect(stageReport.outcome).toEqual({ status: "done" });
+  });
+});
+
+describe("--no-verify caveats", () => {
+  const caveats = (line: string, branchPublished = false) =>
+    deliveredVerificationCaveats(`- ${line}`, { branchPublished });
+
+  test("a commit made without --no-verify is not a caveat", () => {
+    expect(caveats("Committed as 73827b9 without `--no-verify`. Not pushed.")).toEqual([]);
+    for (const line of [
+      "Committed without --no-verify",
+      "Did not use --no-verify",
+      "didn't use `--no-verify`",
+      "No --no-verify",
+      "`--no-verify` was not used",
+      "--no-verify wasn't needed",
+      "--no-verify was not needed",
+    ]) {
+      expect(caveats(line)).toEqual([]);
+    }
+  });
+
+  test("a real --no-verify use is still a caveat", () => {
+    for (const line of [
+      "Committed with `--no-verify`",
+      "used --no-verify because the hook failed",
+      "Committed with --no-verify, not pushed",
+    ]) {
+      expect(caveats(line)).toEqual([line]);
+    }
+  });
+
+  test("a mixed line keeps its real caveat", () => {
+    expect(caveats("committed without --no-verify; typecheck did not run")).toEqual([
+      "committed without --no-verify; typecheck did not run",
+    ]);
+  });
+
+  test("a later pass reporting the check again still clears a mixed caveat", () => {
+    const verification = [
+      "- committed without --no-verify; typecheck did not run",
+      "### Verification after review",
+      "- typecheck passes",
+    ].join("\n");
+    expect(deliveredVerificationCaveats(verification)).toEqual([]);
+  });
+
+  test("interim push status is dropped only on a published branch", () => {
+    const line = "typecheck did not run. Not pushed.";
+    expect(caveats(line)).toEqual([line]);
+    expect(caveats(line, true)).toEqual(["typecheck did not run."]);
+    expect(caveats("knip skipped. I did not push.", true)).toEqual(["knip skipped."]);
+    expect(caveats("Committed with --no-verify. Not pushed.", true)).toEqual([
+      "Committed with --no-verify.",
+    ]);
   });
 });
