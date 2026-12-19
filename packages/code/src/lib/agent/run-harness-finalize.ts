@@ -1,7 +1,6 @@
 import { writeFileSync } from "fs";
 import { dirname, join } from "path";
 import {
-  buildHarnessInvocation,
   buildPromptArgs,
   resolveExecutablePathWithRetry,
   UsageLimitError,
@@ -29,9 +28,9 @@ import {
 } from "../state/run-outcome";
 import type { RunFailure } from "../state/run-outcome";
 import { Utils } from "../utils";
-import { isCommitAlreadyComplete, runAgentHarnessToFixGitHook } from "./git-hook-fixer";
+import { commitWithHookRetry } from "./commit-with-hook-retry";
 import { resolveAgentEffort, resolveAgentModel } from "./model";
-import { createPlanImplementationPrompt, detectPlanOnlyBehavior, logHookErrorToFile } from "./plan";
+import { createPlanImplementationPrompt, detectPlanOnlyBehavior } from "./plan";
 import {
   createGitHelpers,
   headAdvancedDuringRun,
@@ -70,6 +69,7 @@ import { prepareArtifactPublication, recordArtifactPublication } from "./pr-arti
 import { reportPipelineHalt } from "./pipeline-halt-report";
 import type { RunStackDeps } from "../dependencies/stack-run";
 import { recordDeliveredHead } from "./run-delivery-head";
+import { buildWorkerInvocation } from "./worker-mcp";
 import { postDeliverySummary, willPostTicketComment } from "./run-delivery-summary-comment";
 
 type GitHelpers = ReturnType<typeof createGitHelpers>;
@@ -101,57 +101,6 @@ export interface DeliveryState extends PipelineContext {
   activeStep?: string;
 }
 
-/** Commit once, allowing the agent to repair pre-commit hook failures. */
-async function commitWithHookRetry(ctx: FinalizeContext, taskKey: string, taskSummary: string) {
-  let attempt = 0;
-  while (attempt <= ctx.hookRetries) {
-    attempt++;
-    const result = await Utils.commitChanges(taskKey, taskSummary, {
-      verbose: runContext.options.verbose,
-      author: ctx.gitAuthor,
-      confidential: isConfidentialTask(ctx.task),
-    });
-    if (result.success) {
-      console.log(`✅ ${result.message}`);
-      return { success: true, result };
-    }
-    if (result.configError) {
-      // Host configuration, not a hook: an agent cannot fix it, so fail fast.
-      console.log(`\n❌ ${result.message}`);
-      return { success: false, result };
-    }
-    if (result.hookError && attempt <= ctx.hookRetries) {
-      console.log(`\n⚠️  Git hook failed (attempt ${attempt}/${ctx.hookRetries + 1})`);
-      const fixed = await runAgentHarnessToFixGitHook(
-        "commit",
-        ctx.harness,
-        ctx.executablePath,
-        ctx.maxTurns,
-      );
-      logHookErrorToFile(taskKey, "commit", attempt, result.hookError, fixed);
-      if (fixed) {
-        if (await isCommitAlreadyComplete()) {
-          console.log("✅ Commit already completed during hook fix");
-          return {
-            success: true,
-            result: { message: `Successfully committed changes for ${taskKey} (via hook fix)` },
-          };
-        }
-        console.log("\n🔄 Retrying commit after Agent fixed the issues...");
-        continue;
-      }
-      console.log("\n❌ Could not fix git hook errors automatically");
-      return { success: false, result };
-    }
-    if (attempt > ctx.hookRetries) {
-      console.log(`\n❌ Max retries (${ctx.hookRetries}) exceeded for git hook fixes`);
-    }
-    console.log(`⚠️  ${result.message}`);
-    return { success: false, result };
-  }
-  return { success: false, result: { message: "Max retries exceeded" } };
-}
-
 /** Retry a plan-only agent once and commit its implementation. */
 async function implementPlan(
   ctx: FinalizeContext,
@@ -171,7 +120,11 @@ async function implementPlan(
   const resolvedPath = await resolveExecutablePathWithRetry(ctx.executablePath, {
     displayName: ctx.harness.displayName,
   });
-  const { args, env: agentEnv } = await buildHarnessInvocation(ctx.harness, resolvedPath, {
+  const {
+    args,
+    env: agentEnv,
+    cleanup: releaseInvocation,
+  } = await buildWorkerInvocation(ctx.harness, resolvedPath, {
     maxTurns: ctx.maxTurns,
     skipPermissions: true,
     workingDir: process.cwd(),
@@ -201,7 +154,7 @@ async function implementPlan(
       completedOutput: completedSummaryBeforeLimit,
       completeResult: hasCompleteSummary,
     },
-  );
+  ).finally(() => releaseInvocation?.());
   if (exit.kind === "usage_limited") {
     throw new UsageLimitError(exit.usage.resetsAt, exit.usage.period, exit.usage.source);
   }
