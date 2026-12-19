@@ -86,6 +86,24 @@ describe("buildDelegatedTaskResult", () => {
     );
   });
 
+  test("a published run drops a pass's interim Not pushed sentence from its caveats", () => {
+    const report = [
+      "<!-- devintern:summary:start -->",
+      "## Why\nWhy.",
+      "## What changed\nChanged.",
+      "## Verification",
+      "- Committed as 73827b9 without `--no-verify`. Not pushed.",
+      "- typecheck did not run. Not pushed.",
+      "<!-- devintern:summary:end -->",
+    ].join("\n");
+    const result = buildDelegatedTaskResult({
+      task: { status: "done" },
+      run: run({ prUrl: "https://github.com/acme/backend/pull/12", prNumber: 12 }),
+      stages: [implementationStage({ report })],
+    });
+    expect(result.verification).toEqual(["typecheck did not run."]);
+  });
+
   test("a PR opened carries the PR, summary, caveats, timing, harness, and model", () => {
     const result = buildDelegatedTaskResult({
       task: { status: "done" },

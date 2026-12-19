@@ -312,6 +312,7 @@ mock.module("../src/lib/review/auto-review-loop", () => ({
 const recordIncompleteAttempt = mock((_taskKey: string) => {});
 mock.module("../src/lib/state/retry-state", () => ({ recordIncompleteAttempt }));
 mock.module("../src/lib/state/run-recorder", () => ({
+  ...realRunRecorder,
   recordRunPr: () => {},
   recordRunPrFailure: (message: string) => {
     recordedPrFailures.push(message);
