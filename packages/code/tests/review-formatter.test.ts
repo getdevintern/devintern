@@ -302,6 +302,24 @@ describe("Review Formatter", () => {
       expect(prompt).toContain("Do NOT push");
     });
 
+    test("names the failing commit and warns against assuming it is stale", () => {
+      const base = {
+        repository: "acme/widgets",
+        prNumber: 42,
+        failures: [{ name: "verify", conclusion: "failure" }],
+        logs: null,
+      };
+      const prompt = formatCiFixPrompt({ ...base, headSha: "acd5b40a1234567890abcdef" });
+      expect(prompt).toContain("**Failing commit:** `acd5b40a` (the current head of this branch)");
+      expect(prompt).toContain("does not mean the failure is stale");
+      expect(prompt).toContain("git rev-parse HEAD");
+      const without = formatCiFixPrompt(base);
+      expect(without).not.toContain("Failing commit");
+      expect(without).not.toContain("stale");
+      const invalid = formatCiFixPrompt({ ...base, headSha: "acd5b40a; rm -rf /" });
+      expect(invalid).toBe(without);
+    });
+
     test("explains how to proceed without logs", () => {
       const prompt = formatCiFixPrompt({
         repository: "acme/widgets",
