@@ -832,6 +832,9 @@ export function ExecutionSettings({ config }: { config: WorkspaceConfigView }) {
           <Setting label="Auto-update">
             <OnOff on={worker.autoUpdate} />
           </Setting>
+          <Setting label="Restart on config change">
+            <OnOff on={worker.restartOnConfigChange} />
+          </Setting>
           <Setting label="Dashboard">
             <OnOff
               on={workspace.dashboard}

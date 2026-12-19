@@ -156,7 +156,13 @@ function StartupOnlyKeys() {
 }
 
 /** Whether the worker runs the file on disk: only shown when it does not (or might not). */
-function ConfigSyncNotice({ response }: { response: WorkspaceResponse }) {
+function ConfigSyncNotice({
+  response,
+  restartOnConfigChange,
+}: {
+  response: WorkspaceResponse;
+  restartOnConfigChange: boolean;
+}) {
   if (response.configSync === "rejected") {
     const applied = response.appliedConfig;
     const reason = applied?.rejectedReason;
@@ -177,9 +183,12 @@ function ConfigSyncNotice({ response }: { response: WorkspaceResponse }) {
           <>
             <p className="mt-2">
               A reload is all-or-nothing. When a save changes a startup-only setting, none of its
-              edits apply, routing and automations included, until you restart the worker or revert
-              that setting. Everything else reloads live, including a team&apos;s task_query and
-              repo. Startup-only:
+              edits apply, routing and automations included, until{" "}
+              {restartOnConfigChange
+                ? "the worker restarts itself once running jobs finish (or you revert that setting)"
+                : "you restart the worker or revert that setting"}
+              . Everything else reloads live, including a team&apos;s task_query and repo.
+              Startup-only:
             </p>
             <StartupOnlyKeys />
           </>
@@ -286,7 +295,10 @@ export function WorkspaceConfigScreen({
       <div className="ws-main">
         <header className="space-y-3">
           <MetaBar response={response} />
-          <ConfigSyncNotice response={response} />
+          <ConfigSyncNotice
+            response={response}
+            restartOnConfigChange={config.worker.restartOnConfigChange}
+          />
           {issues.length > 0 ? (
             <Callout
               tone="warning"

@@ -593,6 +593,8 @@ export interface WorkerStatus {
     requestedAt: number;
     running: number;
     updatedAt: number;
+    /** Why the restart was requested, when known (e.g. a config change). */
+    reason?: string;
   };
 }
 

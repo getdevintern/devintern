@@ -304,6 +304,9 @@ test.skipIf(!builtCli)(
     const worker = new WorkerFixture({
       automations: [{ id: "e2e-sync-base", cron: NEVER_CRON, prompt: "never runs" }],
       dashboard: { port, tailscaleAutodetect: false },
+      // This test covers the rejected startup-only state; the default-on
+      // auto-restart is exercised by the unit tests.
+      workspaceTomlExtra: "[worker]\nrestart_on_config_change = false",
     });
     const baseUrl = dashboardBaseUrl("127.0.0.1", port);
     const url = `${baseUrl}/api/workspace`;

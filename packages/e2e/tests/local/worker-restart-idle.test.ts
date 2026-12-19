@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
-import { existsSync, mkdirSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { cliPath, WorkerFixture } from "../../helpers/worker";
+import { cliPath, isProcessRunning, WorkerFixture } from "../../helpers/worker";
 
 interface RestartDoc {
   schema: string;
@@ -52,6 +52,53 @@ test.skipIf(!existsSync(cliPath))(
       // The timeout releases admissions instead of leaving the worker paused.
       expect(worker.running, worker.tail()).toBe(true);
       expect(worker.daemonPid()).toBe(previousPid);
+    } finally {
+      await worker.stopLockHolder();
+      await worker.dispose();
+    }
+  },
+  90_000,
+);
+
+test.skipIf(!existsSync(cliPath))(
+  "a restart-only config change schedules a when-idle restart on its own",
+  async () => {
+    const worker = new WorkerFixture({
+      workspaceTomlExtra: 'task_query = "status=todo"',
+    });
+    try {
+      await worker.prepare();
+      const tasksDir = join(worker.root, "markdown-tasks");
+      mkdirSync(tasksDir, { recursive: true });
+      worker.env.MARKDOWN_TASKS_DIR = tasksDir;
+      const task = await worker.addTask({
+        title: "Settle before editing",
+        body: "Change the greeting to Hello, world! and run bun test.",
+      });
+      worker.start();
+      await worker.waitForReady();
+      const previousPid = worker.daemonPid();
+      expect(previousPid).toBeDefined();
+      await worker.waitForSettled(task.id);
+
+      const configPath = join(worker.workspaceDir, "workspace.toml");
+      const before = readFileSync(configPath, "utf8").trimEnd();
+      writeFileSync(configPath, `${before}\n\n[dashboard]\ntailscale_autodetect = false\n`);
+      const deadline = Date.now() + 60_000;
+      let currentPid = previousPid;
+      while (Date.now() < deadline) {
+        currentPid = worker.daemonPid() ?? previousPid;
+        if (currentPid !== previousPid) break;
+        await Bun.sleep(100);
+      }
+      expect(currentPid, worker.tail()).not.toBe(previousPid);
+      expect(worker.logs).toContain("Restart-only settings changed ([dashboard])");
+      expect(worker.logs).toContain("restart scheduled once running jobs finish");
+      // Handover spawns a detached successor and the fixture's original child
+      // exits, so liveness belongs to the new lock holder, not `worker.running`.
+      expect(currentPid, worker.tail()).toBeDefined();
+      expect(isProcessRunning(currentPid!), worker.tail()).toBe(true);
+      expect(worker.daemonPid()).toBe(currentPid);
     } finally {
       await worker.stopLockHolder();
       await worker.dispose();

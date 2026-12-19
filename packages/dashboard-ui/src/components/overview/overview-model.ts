@@ -214,7 +214,12 @@ export type OverviewAlert =
       startFailurePause?: boolean;
     }
   | { kind: "daily-cap-reached"; reason: string; resetsAt: number }
-  | { kind: "restart-pending"; state: "waiting" | "restarting"; running: number }
+  | {
+      kind: "restart-pending";
+      state: "waiting" | "restarting";
+      running: number;
+      reason?: string;
+    }
   | { kind: "stale-polls"; sources: OverviewTrackerSource[] };
 
 /**
@@ -263,6 +268,9 @@ export function overviewAlerts(
       kind: "restart-pending",
       state: overview.worker.restartPending.state,
       running: overview.worker.restartPending.running,
+      ...(overview.worker.restartPending.reason
+        ? { reason: overview.worker.restartPending.reason }
+        : {}),
     });
   }
   if (overview.worker.status === "running") {
