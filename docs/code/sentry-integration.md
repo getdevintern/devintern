@@ -136,6 +136,7 @@ With the integration, Sentry tells the [relay](./relay.md) when an issue is crea
 - Bursts of events are combined into one poll, at most one every 30 seconds per monitor, and a `Retry-After` window from Sentry is still honored.
 - Events for projects without an enabled monitor are ignored.
 - Uninstalling the integration in Sentry marks it as needing re-authorization, and the worker log shows the command to install it again.
+- If the saved authorization stops working while the integration is still installed, for example after a network outage, the worker tries to restore it every 15 minutes. You only need to connect again if the integration was uninstalled.
 
 Regular polling keeps running, so a missed event only delays the pickup. Self-hosted Sentry uses polling only.
 
