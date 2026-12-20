@@ -1,5 +1,24 @@
 # @devintern/code Changelog
 
+## [2.52.0] - 2026-12-20
+
+Review worktree and CI-fix release: idle PR review worktrees live under the workspace instead of the temp directory and are cleaned up at startup and hourly, dead Sentry authorizations recover through the relay without a manual reconnect, and the CI-fix prompt names the commit the checks failed on.
+
+### Added
+
+- **CI-fix prompt names the failing commit**: the prompt for a failing CI run includes the short SHA the checks failed on and says it is the current head of the branch, so the agent investigates CI-only differences instead of assuming the failure is stale
+
+### Fixed
+
+- **Review worktrees are kept on disk, not in the temp directory**: idle PR worktrees default to `<workspace>/review-worktrees`, so a tmpfs `/tmp` no longer runs out of inodes and fails every worker job with `ENOSPC`. Idle worktrees are cleaned up before a new lease is written, at worker startup and hourly, and auto-merge defers on `ENOSPC` instead of spending the PR's attempts
+- **Dead Sentry authorizations are retried**: a dead authorization asks the relay to recover it at most every 15 minutes, so a lost token refresh no longer needs a manual reconnect
+- **Committing without `--no-verify` is not reported as a bypassed check**: a delivery report that says it committed without `--no-verify` is no longer listed as a verification caveat, while any other mention still is
+- **CI fix agent making no changes is not reported as a crash** (DEVINTERN-1X): the run still records as failed but is no longer sent to error tracking
+
+### Technical
+
+- Offline e2e coverage for the dashboard port retry, Linear agent-session stop during publishing, orchestrator plan results reported to T3 Code threads, and Sentry auto-fix from a deep workspace path with a 403 token in source health; run-harness test mocks keep the real run-recorder exports
+
 ## [2.51.0] - 2026-12-19
 
 Usage limits and GitHub sign-in release: a run interrupted by a usage limit keeps its work, stays on its branch and resumes the agent session, limits are detected per harness from typed events instead of matching agent text, and harnesses that report quota are routed away from before they run out. `worker connect github` and `worker init` set up "Sign in with GitHub" instead of a personal access token, tasks delegated from a T3 Code thread report their results back to it, and runs whose process died are settled instead of staying in progress.
