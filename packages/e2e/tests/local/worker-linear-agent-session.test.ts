@@ -17,7 +17,14 @@ import { FakeRelay } from "../../helpers/fake-relay";
 import type { FakeGitlabForge } from "../../helpers/fake-gitlab-forge";
 import { writeLinearOAuthCredential } from "../../helpers/linear-oauth-credential";
 import { writeRelayState } from "../../helpers/relay-state";
-import { redactSecrets, releaseAll, startForgeRemote } from "../../helpers/tracker-forge-pr";
+import {
+  agentPrs,
+  mergeRequestPosts,
+  redactSecrets,
+  releaseAll,
+  startForgeRemote,
+} from "../../helpers/tracker-forge-pr";
+import { checkedCommand } from "../../helpers/process";
 import { cliPath, WorkerFixture } from "../../helpers/worker";
 import { randomToken } from "../../helpers/worker-doctor";
 import { FakeLinearTracker } from "../../providers/fake-linear";
@@ -39,8 +46,19 @@ interface Scenario {
   nonce: string;
   /** Opens the fake agent's gate, letting the held run finish. */
   openGate: () => void;
+  /** Set once the worker's `git push` landed and is being held; see `holdPush`. */
+  pushLanded: () => boolean;
+  /** Let a held `git push` return. */
+  releasePush: () => void;
   waitForCursor: (cursor: number, label: string) => Promise<unknown>;
   detail: () => string;
+}
+
+interface ScenarioOptions {
+  /** Hold the worker's `git push` once it landed, until the test releases it. */
+  holdPush?: boolean;
+  /** Extra worker environment. */
+  env?: Record<string, string>;
 }
 
 /**
@@ -48,7 +66,10 @@ interface Scenario {
  * relay with the agent held at a gate, and run `body`; release everything
  * afterwards, attempting every step.
  */
-async function withScenario(body: (scenario: Scenario) => Promise<void>): Promise<void> {
+async function withScenario(
+  body: (scenario: Scenario) => Promise<void>,
+  options: ScenarioOptions = {},
+): Promise<void> {
   const gitBin = Bun.which("git");
   if (!gitBin) throw new Error("git is required for the forge fixture");
   const nonce = crypto.randomUUID().replace(/-/g, "").toUpperCase();
@@ -84,6 +105,9 @@ async function withScenario(body: (scenario: Scenario) => Promise<void>): Promis
     const daemon = worker;
     const gate = join(daemon.root, "agent-gate");
     daemon.env.E2E_AGENT_GATE = gate;
+    Object.assign(daemon.env, options.env);
+    const pushLanded = join(daemon.root, "push-landed");
+    const pushRelease = join(daemon.root, "push-release");
 
     const issue = await linear.createTicket({ title: "Expand the greeting", body: BODY });
     linear.delegateToApp(issue.key);
@@ -94,7 +118,14 @@ async function withScenario(body: (scenario: Scenario) => Promise<void>): Promis
     // No workflow states are configured: a delegated issue moves to a started state.
     writeLinearOAuthCredential(daemon.workspaceDir, oauthToken);
     writeRelayState(daemon.workspaceDir, fakeRelay.url, relayToken);
-    forge = await startForgeRemote(daemon, { gitBin, sourceBranch: branch, token: forgeToken });
+    forge = await startForgeRemote(daemon, {
+      gitBin,
+      sourceBranch: branch,
+      token: forgeToken,
+      ...(options.holdPush
+        ? { holdPush: { markerPath: pushLanded, releasePath: pushRelease, timeoutSeconds: 120 } }
+        : {}),
+    });
     const f = forge;
 
     daemon.start();
@@ -116,6 +147,8 @@ async function withScenario(body: (scenario: Scenario) => Promise<void>): Promis
       sessionId,
       nonce,
       openGate: () => writeFileSync(gate, "open"),
+      pushLanded: () => existsSync(pushLanded),
+      releasePush: () => writeFileSync(pushRelease, "release"),
       waitForCursor: (cursor, label) =>
         daemon.waitFor(
           label,
@@ -143,6 +176,12 @@ async function withScenario(body: (scenario: Scenario) => Promise<void>): Promis
     });
     for (const secret of secrets) {
       expect(daemon.logs.includes(secret), "worker logs contain a credential").toBe(false);
+    }
+    for (const secret of secrets) {
+      expect(
+        JSON.stringify(linear.agentSessions.activityLog).includes(secret),
+        "a session activity contains a credential",
+      ).toBe(false);
     }
   } catch (error) {
     failure = error;
@@ -359,4 +398,185 @@ test.skipIf(!existsSync(cliPath))(
     });
   },
   150_000,
+);
+
+/** The run's recorded push, read from the worker's state database. */
+function recordedPush(
+  dbPath: string,
+  key: string,
+): Array<{ push_branch: string | null; push_sha: string | null; push_confirmed: number | null }> {
+  const db = new Database(dbPath, { readonly: true });
+  try {
+    return db
+      .query(
+        "SELECT push_branch, push_sha, push_confirmed FROM runs WHERE task_key = ? ORDER BY id",
+      )
+      .all(key) as Array<{
+      push_branch: string | null;
+      push_sha: string | null;
+      push_confirmed: number | null;
+    }>;
+  } finally {
+    db.close();
+  }
+}
+
+/** Delegate the issue, let the agent finish at once, and return once `ready` holds. */
+async function delegateAndPublish(s: Scenario, ready: () => boolean, label: string) {
+  const delegated = s.relay.publishAgentSessionEvent({
+    eventType: "task.delegated",
+    task: s.key,
+    agentSession: s.sessionId,
+    deliveryId: `dlv-delegated-${s.nonce}`,
+  });
+  s.openGate();
+  await s.worker.waitFor(label, () => (ready() ? true : undefined), 90_000);
+  return delegated;
+}
+
+/** Send the stop and wait for the session's closing answer; returns its body. */
+async function stopAndAwaitAnswer(s: Scenario, delegatedSeq: number): Promise<unknown[]> {
+  const sessions = s.tracker.agentSessions;
+  sessions.addPrompt(s.sessionId, { body: "Stop", signal: "stop", author: "E2E Reviewer" });
+  const prompted = s.relay.publishAgentSessionEvent({
+    eventType: "task.prompted",
+    task: s.key,
+    agentSession: s.sessionId,
+    deliveryId: `dlv-prompted-${s.nonce}`,
+  });
+  await s.worker.waitFor(
+    "the stop answer in the session",
+    () =>
+      sessions
+        .activities(s.sessionId)
+        .find((activity) => String(activity.content.body ?? "").startsWith("Stopped")),
+    90_000,
+  );
+  await s.waitForCursor(Math.max(delegatedSeq, prompted.seq), "the poll after both envelopes");
+  return sessions
+    .activities(s.sessionId)
+    .filter((a) => a.content.type === "response")
+    .map((answer) => answer.content.body);
+}
+
+/** Assertions every stop-while-publishing answer shares. */
+function expectStoppedCleanly(s: Scenario, detail: string) {
+  const runs = s.worker.runRecords(s.key);
+  expect(runs, detail).toHaveLength(1);
+  expect(runs[0]!.status, detail).not.toBe("succeeded");
+  expect(runs[0]!.status, detail).not.toBe("in_progress");
+  expect(s.tracker.agentSessions.activityTypes(s.sessionId).at(-1), detail).toBe("response");
+  expect(s.worker.running, detail).toBe(true);
+  expect(s.relay.unexpectedRequests, detail).toEqual([]);
+  expect(s.tracker.unexpectedOperations, detail).toEqual([]);
+}
+
+test.skipIf(!existsSync(cliPath))(
+  "relay task.prompted stop while the merge request is being created leaves the merge request",
+  async () => {
+    await withScenario(async (s) => {
+      const { worker, forge } = s;
+      // The forge creates the MR on arrival and answers only when released, so
+      // the create is in flight when the stop lands.
+      let arrived = false;
+      void forge.holdMergeRequestCreate().then(() => {
+        arrived = true;
+      });
+      const delegated = await delegateAndPublish(s, () => arrived, "the merge request create");
+      const answers = await stopAndAwaitAnswer(s, delegated.seq);
+      const stopped = s.detail();
+
+      expect(forge.mergeRequests, stopped).toHaveLength(1);
+      const mr = forge.mergeRequests[0]!;
+      expect(mr.sourceBranch, stopped).toBe(s.branch);
+      expect(answers, stopped).toEqual([`Stopped. The pull request was left as is: ${mr.webUrl}`]);
+      expect(mergeRequestPosts(forge), stopped).toBe(1);
+      // The push landed before the create, so the found MR is the run's own.
+      expect(
+        recordedPush(worker.dbPath, s.key).map((push) => push.push_confirmed),
+        stopped,
+      ).toEqual([1]);
+      expect(
+        agentPrs(worker.dbPath).map((row) => row.web_url),
+        stopped,
+      ).toEqual([mr.webUrl]);
+      expect(await worker.remoteBranches(), stopped).toContain(s.branch);
+      expectStoppedCleanly(s, stopped);
+    });
+  },
+  180_000,
+);
+
+test.skipIf(!existsSync(cliPath))(
+  "relay task.prompted stop while the branch push is in flight reports the pushed branch",
+  async () => {
+    await withScenario(
+      async (s) => {
+        const { worker, forge } = s;
+        const delegated = await delegateAndPublish(s, s.pushLanded, "the branch push to land");
+        const answers = await stopAndAwaitAnswer(s, delegated.seq);
+        const stopped = s.detail();
+
+        expect(answers, stopped).toEqual([
+          `Stopped. No pull request was opened. The branch ${s.branch} was already pushed.`,
+        ]);
+        // The push landed at the run's own commit, and nothing opened a merge request.
+        const [push] = recordedPush(worker.dbPath, s.key);
+        expect(push?.push_branch, stopped).toBe(s.branch);
+        expect(push?.push_confirmed, stopped).not.toBe(1);
+        const head = (
+          await checkedCommand(
+            ["git", "--git-dir", worker.remote, "rev-parse", `refs/heads/${s.branch}`],
+            worker.root,
+            worker.env,
+          )
+        ).trim();
+        expect(head, stopped).toBe(push?.push_sha ?? "no recorded push");
+        expect(forge.mergeRequests, stopped).toEqual([]);
+        expect(mergeRequestPosts(forge), stopped).toBe(0);
+        expect(agentPrs(worker.dbPath), stopped).toEqual([]);
+        expect(worker.runRecords(s.key)[0]!.pr_url, stopped).toBeNull();
+        expectStoppedCleanly(s, stopped);
+        s.releasePush();
+      },
+      { holdPush: true },
+    );
+  },
+  180_000,
+);
+
+test.skipIf(!existsSync(cliPath))(
+  "relay task.prompted stop with a failing merge request lookup says it could not check",
+  async () => {
+    await withScenario(
+      async (s) => {
+        const { worker, forge } = s;
+        const delegated = await delegateAndPublish(s, s.pushLanded, "the branch push to land");
+        // The push is in; from here the code host cannot say whether a merge request is open.
+        forge.failMergeRequestLookup(503);
+        const answers = await stopAndAwaitAnswer(s, delegated.seq);
+        const stopped = s.detail();
+
+        expect(answers, stopped).toEqual([
+          `Stopped. The branch ${s.branch} was already pushed. DevIntern could not check whether a pull request was opened.`,
+        ]);
+        expect(
+          forge.requests.filter(
+            (request) =>
+              request.method === "GET" &&
+              request.path.includes("/merge_requests?") &&
+              request.path.includes("source_branch"),
+          ).length,
+          stopped,
+        ).toBeGreaterThan(0);
+        expect(mergeRequestPosts(forge), stopped).toBe(0);
+        expect(await worker.remoteBranches(), stopped).toContain(s.branch);
+        expect(agentPrs(worker.dbPath), stopped).toEqual([]);
+        expectStoppedCleanly(s, stopped);
+        s.releasePush();
+      },
+      { holdPush: true, env: { DEVINTERN_FETCH_MAX_RETRIES: "0" } },
+    );
+  },
+  180_000,
 );

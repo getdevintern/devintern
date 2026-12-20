@@ -92,8 +92,8 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Surface: External dependency: Linear Agent API + DevIntern relay
 - Status: `default`
 - Evidence: `tests/local/worker-linear-agent-session.test.ts`, `bun run --filter @devintern/e2e test`
-- Missing: Live Linear prompt activities and their `signal` field; the "cannot stop this run" wording (a stop while the run has already started its agent is not distinguished here); a stop for a queued, not yet started delegation.
-- Last reviewed: 2026-12-09
+- Missing: Live Linear prompt activities and their `signal` field; the "cannot stop this run" wording (a stop while the run has already started its agent is not distinguished here); a stop for a queued, not yet started delegation. A stop during publishing is covered by the three rows at the end of `## Coverage`.
+- Last reviewed: 2026-12-19
 
 ### Linear OAuth: `worker connect linear` round trip through the relay, then the worker polls with the stored token (gap `e2e-tracker-linear-oauth-connect`)
 
@@ -126,6 +126,30 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Evidence: `tests/local/tracker-linear-attachments.test.ts`, `bun run --filter @devintern/e2e test`. The production tracker client (from source, in a child process) covers download, credential pinning, redirect, and path confinement over loopback HTTP; the built CLI run covers the same fetches, the files saved under the task's `attachments` dir, and the agent input referencing them.
 - Missing: Live Linear upload URL shapes and signed-URL redirects; an upload embedded only in a comment through the built CLI (unit-tested); worker runs (same pipeline, not run).
 - Last reviewed: 2026-12-11
+
+### Linear agent session: stop while the merge request is being created leaves the merge request (gap `e2e-tracker-linear-stop-pr-left-as-is`)
+
+- Surface: External dependency: Linear Agent API + GitLab merge request API
+- Status: `default`
+- Evidence: `tests/local/worker-linear-agent-session.test.ts` ("stop while the merge request is being created leaves the merge request"), `bun run --filter @devintern/e2e test`
+- Missing: Live Linear and GitLab; the same stop against GitHub or Bitbucket creates (unit-tested); a stop before the create request is sent is the push-in-flight row below. Which side wins when the MR create is cancelled before the forge answers is not asserted: the fake creates the MR on arrival.
+- Last reviewed: 2026-12-19
+
+### Linear agent session: stop while the branch push is in flight reports the pushed branch and no merge request (gap `e2e-tracker-linear-stop-branch-pushed`)
+
+- Surface: External dependency: Linear Agent API + GitLab merge request API
+- Status: `default`
+- Evidence: `tests/local/worker-linear-agent-session.test.ts` ("stop while the branch push is in flight reports the pushed branch"), `bun run --filter @devintern/e2e test`
+- Missing: Live Linear and GitLab; a push that is stopped before it lands (the answer then says no pull request was opened and does not name a branch); the late shutdown check right before the create request is not isolated from the stop killing the process during the push.
+- Last reviewed: 2026-12-19
+
+### Linear agent session: stop with a failing open-MR lookup says it could not check (gap `e2e-tracker-linear-stop-lookup-failed`)
+
+- Surface: External dependency: Linear Agent API + GitLab merge request API
+- Status: `default`
+- Evidence: `tests/local/worker-linear-agent-session.test.ts` ("stop with a failing merge request lookup says it could not check"), `bun run --filter @devintern/e2e test`
+- Missing: A lookup that hangs past the 10 second limit (that answer also says the push could not be checked); a failing branch read; live GitLab error shapes.
+- Last reviewed: 2026-12-19
 
 ## Tracker plan status
 
@@ -412,7 +436,33 @@ PR, the forge has no MR, no branch is pushed, the plan has no step left in
 progress, the session is settled (nothing pending to retry), the agent ran
 once, and the worker keeps running.
 
-Both tests record no unexpected GraphQL operation or relay request, and no
+Stop-while-publishing tests (same file): the agent is released at once and
+the stop is sent once the publish step is at a known point, so no sleep
+orders anything.
+
+- Merge request in flight: `FakeGitlabForge.holdMergeRequestCreate()` makes
+  the forge create the MR on arrival and answer only when released. After the
+  create request arrives the stop is sent. The answer is `Stopped. The pull
+request was left as is: <MR url>`, the forge saw one create POST, the run's
+  push is recorded as confirmed, and the MR is registered in `agent_prs`.
+- Push in flight: `startForgeRemote({ holdPush })` makes the logging `git`
+  wrapper let `git push` land, write a marker file, then wait for a release
+  file (120 second cap). The stop is sent at the marker. The answer is `Stopped.
+No pull request was opened. The branch <branch> was already pushed.`, the
+  remote branch is at the run's recorded commit, the push is not recorded as
+  confirmed, and the forge got no MR POST and holds no MR.
+- Lookup failed: the same hold, then `failMergeRequestLookup(503)` and
+  `DEVINTERN_FETCH_MAX_RETRIES=0` so the open-MR lookup fails without backoff.
+  The answer is `Stopped. The branch <branch> was already pushed. DevIntern
+could not check whether a pull request was opened.`
+
+Each also checks the session's last activity is the single response, the run
+is neither `succeeded` nor `in_progress`, the worker keeps running, and no
+credential appears in the worker logs or session activities. The forge's
+branch route now serves `commit.id` and its MR routes `created_at`, which the
+stop lookup parses.
+
+Every test records no unexpected GraphQL operation or relay request, and no
 token reaches the worker logs. No prerequisites beyond the built CLI; they skip
 when `packages/code/dist/index.js` is absent. Run them alone with
 `bun test tests/local/worker-linear-agent-session.test.ts` from `packages/e2e`.

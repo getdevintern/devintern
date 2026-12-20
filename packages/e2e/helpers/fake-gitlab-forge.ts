@@ -114,6 +114,13 @@ export interface FakeGitlabMergeRequestCreation {
   labels?: string[];
 }
 
+/** A `POST merge_requests` answer held back by {@link FakeGitlabForge.holdMergeRequestCreate}. */
+interface HeldCreate {
+  arrived: () => void;
+  release: () => void;
+  released: Promise<void>;
+}
+
 /** MR lifecycle states GitLab reports in `state`. */
 export type FakeGitlabMergeRequestState = "opened" | "merged" | "closed";
 
@@ -130,6 +137,8 @@ export interface FakeGitlabMergeRequest {
   targetBranch: string;
   labels: string[];
   webUrl: string;
+  /** ISO time served as `created_at`. */
+  createdAt: string;
 }
 
 export interface FakeGitlabForgeOptions {
@@ -180,6 +189,8 @@ export class FakeGitlabForge {
   private readonly options: Required<Pick<FakeGitlabForgeOptions, "token">> &
     FakeGitlabForgeOptions;
   private ciStatus: FakeGitlabCiStatus = "failed";
+  private heldCreate?: HeldCreate;
+  private failedLookupStatus?: number;
   /** Set to serve the dashboard's diff and discussion reads of a held MR. */
   reads?: FakeGitlabMrReads;
 
@@ -207,6 +218,7 @@ export class FakeGitlabForge {
         targetBranch: options.targetBranch,
         labels: [],
         webUrl: this.mergeRequestUrl,
+        createdAt: new Date().toISOString(),
       });
     }
   }
@@ -255,7 +267,40 @@ export class FakeGitlabForge {
     delete held.mergedAt;
   }
 
+  /**
+   * Answer the next `POST merge_requests` only after
+   * {@link releaseMergeRequestCreate}: the MR exists the moment the request
+   * arrives, as with a create already in flight when a stop lands. Returns a
+   * promise that resolves when that request has arrived.
+   */
+  holdMergeRequestCreate(): Promise<void> {
+    let arrived!: () => void;
+    const arrival = new Promise<void>((resolve) => {
+      arrived = resolve;
+    });
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    this.heldCreate = { arrived, release, released };
+    return arrival;
+  }
+
+  /** Answer a held `POST merge_requests`; a no-op when nothing is held. */
+  releaseMergeRequestCreate(): void {
+    this.heldCreate?.release();
+  }
+
+  /**
+   * Answer `GET merge_requests` filtered by a source branch (the open-MR
+   * lookup by branch) with `status` from now on; `undefined` serves it again.
+   */
+  failMergeRequestLookup(status: number | undefined): void {
+    this.failedLookupStatus = status;
+  }
+
   stop(): void {
+    this.releaseMergeRequestCreate();
     this.server.stop(true);
   }
 
@@ -333,7 +378,7 @@ export class FakeGitlabForge {
     if (branch?.[1] && request.method === "GET") {
       const name = decodeURIComponent(branch[1]);
       if (!this.refExists(name)) return json({ message: "not found" }, 404);
-      return json({ name, can_push: true });
+      return json({ name, can_push: true, commit: { id: this.revParse(name) } });
     }
 
     const url = new URL(request.url);
@@ -389,6 +434,9 @@ export class FakeGitlabForge {
     if (rest === "/merge_requests" && request.method === "GET") {
       const state = query.get("state");
       const source = query.get("source_branch");
+      if (source !== null && this.failedLookupStatus !== undefined) {
+        return json({ message: "lookup failed on purpose" }, this.failedLookupStatus);
+      }
       const target = query.get("target_branch");
       return json(
         this.mergeRequests
@@ -448,8 +496,15 @@ export class FakeGitlabForge {
       targetBranch: target,
       labels: splitLabels(body.labels),
       webUrl: this.webUrlFor(iid),
+      createdAt: new Date().toISOString(),
     };
     this.mergeRequests.push(created);
+    const held = this.heldCreate;
+    if (held) {
+      this.heldCreate = undefined;
+      held.arrived();
+      await held.released;
+    }
     return json(this.mergeRequest(created), 201);
   }
 
@@ -587,6 +642,7 @@ export class FakeGitlabForge {
       target_branch: entry.targetBranch,
       source_project_id: PROJECT_ID,
       target_project_id: PROJECT_ID,
+      created_at: entry.createdAt,
       labels: entry.labels,
       web_url: entry.webUrl,
       reviewers: [],
@@ -721,6 +777,41 @@ function textResponse(body: string): Response {
   return new Response(body, { headers: { "content-type": "text/plain" } });
 }
 
+/**
+ * Hold a real `git push` after it landed: the wrapper writes `markerPath`,
+ * then waits for `releasePath` before returning the push's status, so a test
+ * can stop the run while its push is still in flight. The wait ends by itself
+ * after `timeoutSeconds` (default 120), so an abandoned run cannot hang.
+ */
+export interface ForgePushHold {
+  markerPath: string;
+  releasePath: string;
+  timeoutSeconds?: number;
+}
+
+function pushHoldLines(
+  gitBin: string,
+  hold: ForgePushHold,
+  quote: (value: string) => string,
+): string[] {
+  const polls = (hold.timeoutSeconds ?? 120) * 10;
+  return [
+    'if [ "$1" = push ]; then',
+    '  case " $* " in *" --dry-run "*) ;; *)',
+    `    ${quote(gitBin)} "$@"`,
+    "    status=$?",
+    `    : > ${quote(hold.markerPath)}`,
+    "    n=0",
+    `    while [ ! -e ${quote(hold.releasePath)} ] && [ "$n" -lt ${polls} ]; do`,
+    "      sleep 0.1",
+    "      n=$((n + 1))",
+    "    done",
+    '    exit "$status"',
+    "  ;; esac",
+    "fi",
+  ];
+}
+
 /** What {@link installForgeGitRewrite} needs from a worker or CLI fixture. */
 export interface ForgeGitFixture {
   /** Fixture root; the wrapper lives under `<root>/git-bin`. */
@@ -745,6 +836,7 @@ export function installForgeGitRewrite(
   fixture: ForgeGitFixture,
   gitBin: string,
   httpUrl: string,
+  holdPush?: ForgePushHold,
 ): string {
   const dir = join(fixture.root, "git-bin");
   mkdirSync(dir, { recursive: true });
@@ -767,6 +859,7 @@ export function installForgeGitRewrite(
       "    GIT_CONFIG_KEY_1 GIT_CONFIG_VALUE_1 GIT_CONFIG_KEY_2 GIT_CONFIG_VALUE_2 \\",
       "    GIT_CONFIG_KEY_3 GIT_CONFIG_VALUE_3",
       "fi",
+      ...(holdPush ? pushHoldLines(gitBin, holdPush, quote) : []),
       `exec ${quote(gitBin)} "$@"`,
       "",
     ].join("\n"),
