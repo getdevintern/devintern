@@ -38,7 +38,7 @@ The command prints a Linear authorization URL (and opens it when the host has a 
 2. Approves DevIntern in Linear.
 3. Clicks **Connect Linear** on the DevIntern page. The connection does not finish without this click.
 
-DevIntern then acts in Linear as its own app, receives issue events through the [relay](./relay.md), and renews its token automatically. The relay holds the OAuth app's client secret and runs the token exchange and refresh without storing the tokens; access tokens last 24 hours, so an OAuth connection needs the relay to stay reachable. Restart a running worker afterwards.
+DevIntern then acts in Linear as its own app, receives issue events through the [relay](./relay.md), and renews its token automatically. The relay holds the OAuth app's client secret and runs the token exchange and refresh without keeping tokens it can read; access tokens last 24 hours, so an OAuth connection needs the relay to stay reachable. Restart a running worker afterwards.
 
 Tokens are stored on your machine only, in `~/.devintern/credentials/linear.json` (`linear-<team>.json` for a [workspace team](./workspaces.md)). With several Linear teams, add `--team <name>`. An OAuth connection takes precedence over `LINEAR_API_KEY`; a team without a connection of its own uses `LINEAR_API_KEY` when set. Once the workspace has Linear teams, a set key also takes precedence over a connection made without a team (`linear.json`).
 
