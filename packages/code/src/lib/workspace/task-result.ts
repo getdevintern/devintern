@@ -143,7 +143,10 @@ function truncate(text: string, max: number): { text: string; truncated: boolean
 }
 
 /** "Why" plus "What changed" of a report, its remaining work, and verification caveats. */
-function summarizeReport(report: string | undefined): {
+function summarizeReport(
+  report: string | undefined,
+  branchPublished: boolean,
+): {
   summary?: string;
   summaryTruncated?: boolean;
   remainingWork?: string[];
@@ -155,7 +158,7 @@ function summarizeReport(report: string | undefined): {
     sections.why ? `## Why\n${sections.why}` : "",
     sections["what-changed"] ? `## What changed\n${sections["what-changed"]}` : "",
   ].filter(Boolean);
-  const verification = deliveredVerificationCaveats(sections.verification);
+  const verification = deliveredVerificationCaveats(sections.verification, { branchPublished });
   const requirements = remainingRequirements(remainingWork);
   const rest = {
     ...(requirements.length > 0 ? { remainingWork: requirements } : {}),
@@ -213,7 +216,10 @@ export function buildDelegatedTaskResult(input: DelegatedTaskResultInput): Deleg
   const { outcome, error } = outcomeOf(input);
   const run = input.run;
   const detail = implementationDetail(input.stages ?? []);
-  const { summary, summaryTruncated, remainingWork, verification } = summarizeReport(detail.report);
+  const { summary, summaryTruncated, remainingWork, verification } = summarizeReport(
+    detail.report,
+    outcome === "pr_opened" || outcome === "pr_updated" || outcome === "branch_pushed",
+  );
   return {
     outcome,
     ...(run ? runFields(run, input.dashboardBaseUrl) : {}),

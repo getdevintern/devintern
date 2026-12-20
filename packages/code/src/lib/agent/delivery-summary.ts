@@ -61,6 +61,12 @@ interface DeliveryPass {
 const CAVEAT_PATTERN =
   /--no-verify|\b(?:could ?n[o']t|can ?n[o']t|cannot|unable to|did ?n[o']t|was ?n[o']t|were ?n[o']t|not) (?:be )?(?:run|ran|re-?run|re-?ran|execute|executed)\b|\bskipped\b|\bunproven\b/i;
 
+/** {@link CAVEAT_PATTERN} minus `--no-verify`, which {@link usesNoVerify} judges. */
+const CAVEAT_PATTERN_WITHOUT_NO_VERIFY = new RegExp(
+  CAVEAT_PATTERN.source.replace("--no-verify|", ""),
+  "i",
+);
+
 /**
  * The text before a caveat phrase, when it negates the caveat ("No tests were
  * not run", "No checks skipped"): a negation word at most two words ahead.
@@ -75,12 +81,39 @@ const NEGATED_PREFIX = /^\s*(?:no|none|nothing|zero)\s+(?:[a-z0-9:`'-]+\s+){0,2}
 const SKIPPED_COUNT_PREFIX = /(?:^|[\s(,])\d+\s+(?:[a-z]+\s+)?$/i;
 
 /**
+ * The text before a `--no-verify` mention when it says the flag was not used
+ * ("without `--no-verify`", "did not use --no-verify", "no --no-verify"): a
+ * negator, then only filler words, right up to the flag.
+ */
+const NO_VERIFY_NEGATED_PREFIX =
+  /(?:\bwithout|\bno|\bnever|\bnot|n['\u2019]t)\s+(?:(?:to|use|used|using|need|needed|any|the|a)\s+)*[`"']?$/i;
+
+/** The text after a `--no-verify` mention when it says the flag was not used. */
+const NO_VERIFY_NEGATED_SUFFIX =
+  /^[`"']?\s+(?:(?:was|were|is|are)(?:\s+not|n['\u2019]t)|not|never)\s+(?:used|needed|required|necessary|applied)\b/i;
+
+/**
+ * Whether a clause says a commit used `--no-verify`. A negated mention does
+ * not count; any wording that is not clearly negated does, so a real bypass is
+ * never hidden.
+ */
+function usesNoVerify(clause: string): boolean {
+  for (const match of clause.matchAll(/--no-verify/gi)) {
+    const prefix = clause.slice(0, match.index);
+    const suffix = clause.slice(match.index + match[0].length);
+    if (NO_VERIFY_NEGATED_PREFIX.test(prefix) || NO_VERIFY_NEGATED_SUFFIX.test(suffix)) continue;
+    return true;
+  }
+  return false;
+}
+
+/**
  * Whether a report line says a check did not run or was bypassed. Each clause
  * is judged on its own, so "lint passes; typecheck skipped" is a caveat but
- * "bun run test passes (3 skipped as todo)" and "No tests were not run" are not.
+ * "bun run test passes (3 skipped as todo)", "No tests were not run" and
+ * "Committed without `--no-verify`" are not.
  */
 function isCaveatLine(line: string): boolean {
-  if (/--no-verify/i.test(line)) return true;
   return caveatClauses(line).length > 0;
 }
 
@@ -91,7 +124,8 @@ function isCaveatLine(line: string): boolean {
  */
 function caveatClauses(line: string): string[] {
   return line.split(/[;,]|\.\s/).filter((clause) => {
-    const match = CAVEAT_PATTERN.exec(clause);
+    if (usesNoVerify(clause)) return true;
+    const match = CAVEAT_PATTERN_WITHOUT_NO_VERIFY.exec(clause);
     if (!match) return false;
     const prefix = clause.slice(0, match.index);
     if (NEGATED_PREFIX.test(prefix)) return false;
@@ -210,8 +244,9 @@ const CHECK_STOPWORDS = new Set([
  * pass cannot undo, and when some clause names no recognizable check.
  */
 function caveatCheckTerms(caveat: string): string[][] {
-  if (/--no-verify/i.test(caveat)) return [];
-  const perClause = caveatClauses(caveat).map(clauseCheckTerms);
+  const clauses = caveatClauses(caveat);
+  if (clauses.some(usesNoVerify)) return [];
+  const perClause = clauses.map(clauseCheckTerms);
   return perClause.some((terms) => terms.length === 0) ? [] : perClause;
 }
 
@@ -343,9 +378,36 @@ const VERIFICATION_AFTER_REVIEW_HEADING = "### Verification after review";
  * pass reports that check again, matching how passes' own caveats are lifted.
  *
  * @param verification - The Verification section of an implementation summary
+ * @param options - `branchPublished`: the run pushed its branch, so a pass's
+ *   interim "Not pushed." sentences are dropped from the caveats
  * @returns Caveat lines, empty when none
  */
-export function deliveredVerificationCaveats(verification: string | undefined): string[] {
+export function deliveredVerificationCaveats(
+  verification: string | undefined,
+  options: { branchPublished?: boolean } = {},
+): string[] {
+  const caveats = collectDeliveredCaveats(verification);
+  if (!options.branchPublished) return caveats;
+  return caveats.map(withoutInterimPushStatus);
+}
+
+/** A sentence saying the branch was not pushed ("Not pushed.", "I did not push."). */
+const NOT_PUSHED_SENTENCE =
+  /^(?:i\s+)?(?:(?:did|have|has|had|was|were)\s*(?:n[o']t|not)|not|never)\s+(?:been\s+)?push(?:ed)?\b[^.!?]*[.!?]?$/i;
+
+/**
+ * Drop the standalone "Not pushed." sentences of a caveat line: a pass wrote
+ * them before the runner published the branch, so on a published branch they
+ * are no longer true. The rest of the line stays.
+ */
+function withoutInterimPushStatus(line: string): string {
+  const kept = line
+    .split(/(?<=[.!?])\s+/)
+    .filter((sentence) => !NOT_PUSHED_SENTENCE.test(sentence.trim()));
+  return kept.join(" ").trim() || line;
+}
+
+function collectDeliveredCaveats(verification: string | undefined): string[] {
   if (!verification?.trim()) return [];
   const afterIndex = verification.indexOf(VERIFICATION_AFTER_REVIEW_HEADING);
   const head = afterIndex === -1 ? verification : verification.slice(0, afterIndex);
