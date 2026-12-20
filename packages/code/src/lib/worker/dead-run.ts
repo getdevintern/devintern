@@ -22,7 +22,10 @@ import {
   processAliveWithStart,
   processExists,
 } from "../utils/process-liveness";
-import { LEGACY_REVIEW_WORKTREE_BASE } from "../utils/review-worktree-location";
+import {
+  legacyReviewWorktreeBases,
+  reviewWorktreeLeaseDirFor,
+} from "../utils/review-worktree-location";
 import { reviewWorktreeLeaseDir } from "../utils/review-worktree-lease";
 import { locksDir, resolveWorkspaceDir } from "../workspace/paths";
 import { jobMemoryLimitReason } from "./job-cgroup";
@@ -121,7 +124,10 @@ export function releaseDeadChildLocks(workspaceDir: string | undefined, deadPid?
       }
     }
   }
-  const leaseDirs = [reviewWorktreeLeaseDir(), `${LEGACY_REVIEW_WORKTREE_BASE}.leases`];
+  const leaseDirs = [
+    reviewWorktreeLeaseDir(),
+    ...legacyReviewWorktreeBases().map(reviewWorktreeLeaseDirFor),
+  ];
   for (const leaseDir of leaseDirs) {
     let names: string[];
     try {

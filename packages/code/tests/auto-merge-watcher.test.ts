@@ -947,6 +947,31 @@ describe("AutoMergeWatcherAcquirer", () => {
     expect(queue.hasProcessed(AUTO_MERGE_SOURCE, autoMergeDecisionKey(REPO, 7, HEAD))).toBe(true);
   });
 
+  test("a full disk is retried without spending the PR's attempts", async () => {
+    let checks = 0;
+    const w = new AutoMergeWatcherAcquirer({
+      intervalSeconds: 60,
+      workerState,
+      queue,
+      enabled: () => true,
+      now: () => now,
+      quietSeconds: 0,
+      fetchPr: async () => ({ data: pr, notModified: false }),
+      mergePr: async () => {
+        checks++;
+        throw Object.assign(new Error("ENOSPC: no space left on device, mkdtemp"), {
+          code: "ENOSPC",
+        });
+      },
+    });
+    for (let i = 0; i < 5; i++) {
+      await w.tick();
+      now += 60 * 60_000;
+    }
+    expect(checks).toBe(5);
+    expect(queue.hasProcessed(AUTO_MERGE_SOURCE, autoMergeDecisionKey(REPO, 7, HEAD))).toBe(false);
+  });
+
   test("a usage limit waits for the quota reset, keeps the PR, and shows as deferred", async () => {
     const resetAt = now + 3 * 60 * 60_000;
     results = [

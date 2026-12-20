@@ -80,8 +80,10 @@ import {
   ensureAgentWritableWorkspaceDirs,
   pruneInjectedTasks,
   startInjectedTaskSweeper,
+  startReviewWorktreeSweeper,
   startWorktreeSweeper,
   sweepAllWorktrees,
+  sweepIdleReviewWorktrees,
 } from "./worker-maintenance";
 import {
   applyWorkspaceEnv,
@@ -168,6 +170,11 @@ async function startWorktreeMaintenance(
     () => config.workspace.worktreesTtlDays,
   );
   runtime.onStop("worktree sweeper", () => clearInterval(sweeper));
+
+  const perRepoLimit = () => config.workspace.execution.maxConcurrencyPerRepo;
+  await sweepIdleReviewWorktrees(perRepoLimit());
+  const reviewSweeper = startReviewWorktreeSweeper(perRepoLimit);
+  runtime.onStop("review worktree sweeper", () => clearInterval(reviewSweeper));
 }
 
 /** Inputs of {@link buildWorkerAcquirers}. */
