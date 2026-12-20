@@ -12,7 +12,12 @@ import type { AutomationDeferral, AutomationScheduleState } from "./state";
 import { JobNotStartedError } from "../worker/supervisor";
 import { spawnAutomationProcess } from "./automation-process";
 import type { SpawnedAutomationRun } from "./automation-process";
-import { automationDeferralMessage, usageLimitNextDue } from "./usage-limit-catch-up";
+import {
+  automationDeferralMessage,
+  defaultHarnessBlockedUntil,
+  usageLimitNextDue,
+} from "./usage-limit-catch-up";
+import { queueStartRetry, recordStartFailureRun } from "./start-failure";
 import { workerTaskArgs } from "../acquirers/run-task-cli";
 import { applyAgentSelectionEnv, pickAgentSelection } from "../agent/selection";
 import { automationsDir, resolveWorkspaceDir } from "../workspace/paths";
@@ -20,11 +25,15 @@ import { automationPromptView, loadAutomationPrompt } from "./prompt";
 import { RUN_ORIGIN_ENV } from "../observability/analytics";
 import type { RunOrigin } from "../state/run-recorder";
 import { runCompletionMessage } from "../worker/run-outcome-protocol";
-import { getWorkerFailover, harnessBlockedReason } from "../worker/failover";
+import { harnessBlockedReason } from "../worker/failover";
 
 export { spawnAutomationProcess } from "./automation-process";
 export type { SpawnedAutomationRun } from "./automation-process";
-export { automationDeferralMessage, catchUpJitterMs } from "./usage-limit-catch-up";
+export {
+  automationDeferralMessage,
+  catchUpJitterMs,
+  defaultHarnessBlockedUntil,
+} from "./usage-limit-catch-up";
 
 /** Environment markers the task pipeline reads to attribute scheduled runs. */
 export const AUTOMATION_ORIGIN_ENV = RUN_ORIGIN_ENV;
@@ -188,6 +197,8 @@ export interface AutomationAcquirerOptions {
   harnessBlockedUntil?: (automation: AutomationConfig) => number | null;
   /** Workspace home that relative `prompt_file` paths start at; defaults to the resolved one. */
   workspaceDir?: string;
+  /** Origin of the failed run recorded for a start failure (default `scheduled`). */
+  runOrigin?: RunOrigin;
 }
 
 interface ActiveAutomationRun {
@@ -196,23 +207,6 @@ interface ActiveAutomationRun {
   startedAt: number;
   trigger: AutomationActivity["trigger"];
   actor?: string;
-}
-
-/**
- * Default harness gate: while every chain entry is usage-limited or cooling
- * down, a spawned run would only fail within seconds and re-report the limit.
- */
-export function defaultHarnessBlockedUntil(
-  automation: Pick<AutomationConfig, "harness">,
-): number | null {
-  const failover = getWorkerFailover();
-  if (!failover) return null;
-  if (automation.harness) {
-    // Includes windows recorded by earlier runs pinned to this harness.
-    return failover.limitedUntil(automation.harness);
-  }
-  if (!failover.allExhausted()) return null;
-  return failover.chainUsableAtMs() ?? Date.now();
 }
 
 /** Calculate the first future occurrence after `afterMs` (cron uses host timezone). */
@@ -508,9 +502,22 @@ export class AutomationAcquirer implements Acquirer {
       if (this.store.unclaimOrRelease(this.owner, unclaimed)) this.hold.report(label);
       return;
     }
-    this.store.release(unclaimed.automationId, this.owner);
-    await context?.release();
-    console.error(`❌ [${label}] ${(error as Error).message}`);
+    // The claim consumed the occurrence: record it and queue one catch-up.
+    const retryAt = this.stopped
+      ? null
+      : queueStartRetry(this.store, this.owner, unclaimed, this.now());
+    if (retryAt === null) this.store.release(unclaimed.automationId, this.owner);
+    try {
+      await context?.release();
+    } finally {
+      const origin = this.options.runOrigin ?? "scheduled";
+      recordStartFailureRun(this.options.dbPath, automation, origin, error);
+      const outcome =
+        retryAt === null
+          ? "not retried until the next scheduled occurrence"
+          : `retrying at ${new Date(retryAt).toISOString()}`;
+      console.error(`❌ [${label}] ${(error as Error).message}; ${outcome}`);
+    }
   }
 
   private now(): number {

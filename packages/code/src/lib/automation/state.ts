@@ -206,6 +206,25 @@ export class AutomationStateStore {
   }
 
   /**
+   * Give back a claimed occurrence whose run could not start and queue one
+   * catch-up at `retryAt` (earlier than the cursor the claim set). The lease
+   * is released in the same statement. No-op when `owner` no longer holds the
+   * lease or the schedule changed since.
+   *
+   * @returns Whether the catch-up was queued
+   */
+  queueStartRetry(owner: string, before: AutomationScheduleState, retryAt: number): boolean {
+    const result = this.db.run(
+      `UPDATE automation_schedules
+       SET next_due_at = ?, catch_up_pending = 1,
+           lease_owner = NULL, lease_expires_at = NULL, heartbeat_at = NULL
+       WHERE automation_id = ? AND lease_owner = ? AND schedule_spec = ? AND next_due_at > ?`,
+      [retryAt, before.automationId, owner, before.scheduleSpec, retryAt],
+    );
+    return result.changes === 1;
+  }
+
+  /**
    * Skip a due occurrence without running it (no lease taken), advancing the
    * cursor. Used when no agent harness can start a run right now; `deferral`
    * records the usage limit that blocked it so the dashboard can show it.

@@ -99,6 +99,7 @@ export class EstimationAcquirer extends AutomationAcquirer {
       dbPath: options.dbPath,
       name: "scheduled-estimations",
       jobKind: "estimation",
+      runOrigin: ESTIMATION_ORIGIN_ENV_VALUE,
       stateId: (schedule) => `${STATE_PREFIX}${schedule.id}`,
       resolveContext: (schedule) => options.resolveContext(schedule as ScheduledEstimation),
       admissionsBlocked: options.admissionsBlocked,

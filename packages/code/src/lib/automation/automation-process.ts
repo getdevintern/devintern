@@ -11,6 +11,8 @@ import { tmpdir } from "os";
 import { join } from "path";
 
 import type { AutomationDeferral } from "./state";
+import { RUN_ORIGIN_ENV } from "../observability/analytics";
+import type { RunOrigin } from "../state/run-recorder";
 import { pinnedHarnessChildEnv } from "../agent/selection";
 import { readRunOutcomeHint, RUN_OUTCOME_FILE_ENV } from "../worker/run-outcome-protocol";
 import type { RunOutcomeHint } from "../worker/run-outcome-protocol";
@@ -31,6 +33,12 @@ import {
 
 const TERMINATION_GRACE_MS = 5_000;
 
+/** Origin an automation child records its run under (the env marker the parent set). */
+function childRunOrigin(env: Record<string, string | undefined>): RunOrigin {
+  const origin = env[RUN_ORIGIN_ENV];
+  return origin === "manual" || origin === "estimate" ? origin : "scheduled";
+}
+
 /** Settle an automation child's open run unless this worker is stopping it. */
 function settleAutomationChildClose(input: {
   env: Record<string, string | undefined>;
@@ -47,6 +55,11 @@ function settleAutomationChildClose(input: {
   settleJobChildClose({
     env: input.env,
     selector: automationId ? { automationId } : {},
+    // A child that fails before creating its run row must still leave a
+    // failed run, or the occurrence vanishes from the run history.
+    ...(automationId
+      ? { recordIfMissing: { origin: childRunOrigin(input.env), automationId } }
+      : {}),
     spawnedAt: input.spawnedAt,
     memory: { exceeded: input.exceeded, ...(input.label ? { label: input.label } : {}) },
     signal: input.signal,

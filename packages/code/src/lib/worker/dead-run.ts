@@ -13,7 +13,7 @@
 import { existsSync, readdirSync, readFileSync, unlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
 
-import type { DeadRunSelector, RunRecord, RunStore } from "../state/run-recorder";
+import type { DeadRunSelector, RunMeta, RunRecord, RunStore } from "../state/run-recorder";
 import { RunStore as RunStoreClass } from "../state/run-recorder";
 import type { RunFailure } from "../state/run-outcome";
 import { resolveQueueDbPath } from "../state/webhook-queue";
@@ -154,6 +154,11 @@ export interface SettleDeadRunInput {
   childPid?: number;
   now?: number;
   notify?: boolean;
+  /**
+   * Record a failed run with this metadata when the child left no run row at
+   * all (it died before creating one), so the failure is not invisible.
+   */
+  recordIfMissing?: RunMeta;
 }
 
 /**
@@ -173,6 +178,8 @@ export function settleJobChildClose(input: {
   code?: number | null;
   /** Override the process-death reason (for example a timed-out job). */
   reason?: string;
+  /** Run metadata to record when the child failed before creating its run. */
+  recordIfMissing?: RunMeta;
 }): RunRecord | null {
   if (!input.signal && isProtocolExitCode(input.code)) return null;
   return settleDeadRun({
@@ -187,6 +194,10 @@ export function settleJobChildClose(input: {
       }),
     failure: TASK_PROCESS_DIED_FAILURE,
     ...(input.childPid !== undefined ? { childPid: input.childPid } : {}),
+    // A clean exit never records a missing run: it just had nothing to record.
+    ...(input.recordIfMissing && (input.signal || input.code !== 0)
+      ? { recordIfMissing: input.recordIfMissing }
+      : {}),
   });
 }
 
@@ -215,7 +226,15 @@ export function settleDeadRun(input: SettleDeadRunInput): RunRecord | null {
       ...(input.now !== undefined ? { now: input.now } : {}),
       ...(input.notify !== undefined ? { notify: input.notify } : {}),
     });
-    if (!settled) return null;
+    if (!settled) {
+      if (!input.recordIfMissing || store.hasRunForSpawn(input.selector)) return null;
+      const id = store.createRun(input.recordIfMissing);
+      store.finishRun(id, "failed", input.reason, {
+        failure: input.failure ?? { outcomeClass: "agent" },
+      });
+      releaseDeadChildLocks(workspaceDir, input.childPid);
+      return store.getRun(id);
+    }
     releaseDeadChildLocks(workspaceDir, input.childPid ?? settled.ownerPid);
     return settled;
   } catch (error) {
