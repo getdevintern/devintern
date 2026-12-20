@@ -31,7 +31,7 @@ devintern worker connect sentry --repo backend   # pick the repository explicitl
 
 If you installed DevIntern from Sentry's integration directory instead, the page you land on shows a claim code, valid for 15 minutes. Run `devintern worker connect sentry` and paste it at the question.
 
-The tokens are stored in `~/.devintern/credentials/sentry.json` (mode 0600) and renewed automatically through the DevIntern relay; the relay does not store them. To add projects later, run the command again: the saved installation is reused. To connect another organization, pass `--org <slug>`. Restart a running worker after adding monitors.
+The tokens are stored in `~/.devintern/credentials/sentry.json` (mode 0600) and renewed automatically through the DevIntern relay; the relay keeps none it can read. To add projects later, run the command again: the saved installation is reused. To connect another organization, pass `--org <slug>`. Restart a running worker after adding monitors.
 
 `devintern worker init --customize` offers the same setup in its optional Sentry step.
 
