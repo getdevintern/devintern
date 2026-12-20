@@ -1,4 +1,5 @@
 import { VERDICT_DISALLOWED_TOOLS } from "./verdict-delivery";
+import { CiFixNoChangesError } from "./ci-fix-no-changes-error";
 import { createReviewAdapter } from "../code-host/review-provider-factory";
 import { assertCurrentGitLabOrigin } from "../code-host/change-origin";
 /**
@@ -668,7 +669,7 @@ function stopIfNoChanges(
   console.log("\n⚠️  No changes were made by @devintern/code");
   console.log(`   View PR: ${prUrl}`);
   if (ciFeedback) {
-    throw tagOutcomeClass(new Error("CI fix agent made no changes"), "agent");
+    throw new CiFixNoChangesError();
   }
   endRun("succeeded", "agent made no changes");
   return true;
