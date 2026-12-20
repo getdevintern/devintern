@@ -26,9 +26,9 @@ import {
 import { basename, join } from "path";
 import { isProcessAlive, takeOverStaleFile } from "./repo-git-lock";
 import {
-  LEGACY_REVIEW_WORKTREE_BASE,
   ensurePrivateReviewWorktreeRoot,
   reviewWorktreeBasePath,
+  reviewWorktreeLeaseDirFor,
 } from "./review-worktree-location";
 
 /** How often a held lease's heartbeat is refreshed. */
@@ -52,7 +52,7 @@ const heartbeats = new Map<string, ReturnType<typeof setInterval>>();
 
 /** Directory holding lease files for the current review worktree base. */
 export function reviewWorktreeLeaseDir(): string {
-  return `${reviewWorktreeBasePath()}.leases`;
+  return reviewWorktreeLeaseDirFor(reviewWorktreeBasePath());
 }
 
 /** Lease file for one review worktree. */
@@ -117,13 +117,17 @@ export function isReviewWorktreeLeased(worktreePath: string, now: number = Date.
 }
 
 /**
- * Whether an older version still holds a live lease on a worktree at the
- * legacy `/tmp/devintern-review-worktree-*` location.
+ * Whether an older version still holds a live lease on a worktree next to
+ * `legacyBase` (see `legacyReviewWorktreeBases`).
  */
-export function isLegacyReviewWorktreeLeased(worktreePath: string, now = Date.now()): boolean {
+export function isLegacyReviewWorktreeLeased(
+  legacyBase: string,
+  worktreePath: string,
+  now = Date.now(),
+): boolean {
   try {
     const raw = readFileSync(
-      join(`${LEGACY_REVIEW_WORKTREE_BASE}.leases`, `${basename(worktreePath)}.json`),
+      join(reviewWorktreeLeaseDirFor(legacyBase), `${basename(worktreePath)}.json`),
       "utf8",
     );
     return isReviewWorktreeLeaseLive(parseLease(raw), now);

@@ -6,6 +6,7 @@ import { describe, test, expect, beforeAll, afterAll, beforeEach, afterEach } fr
 import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join, resolve } from "path";
+import { resolveWorkspaceDir } from "@devintern/workspace";
 import { Utils } from "../src/lib/utils";
 import { execSync } from "child_process";
 
@@ -196,12 +197,12 @@ describe("Git Worktree Utilities - Single Reusable Worktree", () => {
     expect(Utils.getReviewWorktreePath("feature/dev-16", "/repos/web.git")).toBe(web);
   });
 
-  test("should default to a per-user directory under the temp dir without override", () => {
+  test("should default to the workspace directory without override", () => {
     const saved = process.env.DEVINTERN_REVIEW_WORKTREE_PATH;
     delete process.env.DEVINTERN_REVIEW_WORKTREE_PATH;
     try {
       expect(Utils.getReviewWorktreePath()).toBe(
-        join(tmpdir(), `devintern-review-${process.getuid!()}`, "devintern-review-worktree"),
+        join(resolveWorkspaceDir(), "review-worktrees", "devintern-review-worktree"),
       );
     } finally {
       if (saved !== undefined) process.env.DEVINTERN_REVIEW_WORKTREE_PATH = saved;

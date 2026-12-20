@@ -162,7 +162,7 @@ const WAITING_BACKOFF_MS = 10 * 60_000;
  * changes `mergeable_state` once it passes).
  */
 const STATIC_CI_WAIT_MAX_BACKOFF_MS = 60 * 60_000;
-/** Minimum re-check delay after a `deferred` outcome (agent usage limit). */
+/** Minimum re-check delay after a `deferred` outcome (agent usage limit, full disk). */
 const DEFERRED_BACKOFF_MS = 5 * 60_000;
 /** Failure retry delay: 5 min, then 10, so a misread quota error does not exhaust attempts in minutes. */
 const FAILURE_BACKOFF_BASE_MS = 5 * 60_000;
@@ -824,7 +824,14 @@ export class AutoMergeWatcherAcquirer implements Acquirer {
         ...(team ? { team: true } : {}),
       });
     } catch (error) {
-      result = { outcome: "failed", message: (error as Error).message, reviewed: false };
+      // A full disk says nothing about the PR: retry it later instead of
+      // spending its attempts.
+      const outOfSpace = (error as NodeJS.ErrnoException).code === "ENOSPC";
+      result = {
+        outcome: outOfSpace ? "deferred" : "failed",
+        message: (error as Error).message,
+        reviewed: false,
+      };
     }
     // Any other result may have changed the status comment, so the next
     // CI wait is posted again. Unread checks change nothing on the PR: the
