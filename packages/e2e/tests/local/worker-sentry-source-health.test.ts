@@ -96,85 +96,91 @@ async function expectRecoveryResolves(
   expect(hookRequests(harness), harness.diagnostics()).toHaveLength(2);
 }
 
-cliTest(
-  "a rejected token is auth-failed, raises one source_unhealthy notification, and resolves on recovery",
-  async () => {
-    await withSourceHealthHarness("devintern-e2e-sentry-auth-failed-", async (h) => {
-      const { sentry, worker, diagnostics } = h;
-      // The token is right, but Sentry now rejects it (revoked). The issue
-      // becomes eligible at the same moment, so any read that got through
-      // would start a run.
-      sentry.setIssueListFailure({ status: 401 });
-      sentry.setIssueCount(sentry.issueId, MIN_OCCURRENCES + 7);
+// 401 is a revoked token; 403 is a token without the needed scopes (the most
+// common real misconfiguration). Both classify the same way.
+for (const rejection of [401, 403] as const) {
+  cliTest(
+    `a token rejected with ${rejection} is auth-failed, raises one source_unhealthy notification, and resolves on recovery`,
+    async () => {
+      await withSourceHealthHarness(`devintern-e2e-sentry-auth-failed-${rejection}-`, async (h) => {
+        const { sentry, worker, diagnostics } = h;
+        // The token is right, but Sentry now rejects it (revoked). The issue
+        // becomes eligible at the same moment, so any read that got through
+        // would start a run.
+        sentry.setIssueListFailure({ status: rejection });
+        sentry.setIssueCount(sentry.issueId, MIN_OCCURRENCES + 7);
 
-      const failed = await waitForStatus(h, "auth-failed", 1);
-      expect(failed.message, diagnostics()).toBe("Sentry rejected the auth token (HTTP 401)");
-      expect(failed.lastSuccessAt, diagnostics()).not.toBeNull();
-      const worker1 = await getJson<{ sources: SourceView[] }>(h, "/api/worker");
-      expect(
-        worker1.sources.find((source) => source.sourceId === SOURCE_ID)?.status,
-        diagnostics(),
-      ).toBe("auth-failed");
+        const failed = await waitForStatus(h, "auth-failed", 1);
+        expect(failed.message, diagnostics()).toBe(
+          `Sentry rejected the auth token (HTTP ${rejection})`,
+        );
+        expect(failed.lastSuccessAt, diagnostics()).not.toBeNull();
+        const worker1 = await getJson<{ sources: SourceView[] }>(h, "/api/worker");
+        expect(
+          worker1.sources.find((source) => source.sourceId === SOURCE_ID)?.status,
+          diagnostics(),
+        ).toBe("auth-failed");
 
-      const notification = await waitForOneOpenNotification(h);
-      expect(notification, diagnostics()).toMatchObject({
-        kind: "source_unhealthy",
-        severity: "high",
-        groupKey: SOURCE_GROUP_KEY,
-        subject: `source:sentry:${SOURCE_ID}`,
-        title: `sentry source ${SOURCE_ID}: authentication failed`,
-        body: "Sentry rejected the auth token (HTTP 401)",
-        count: 1,
+        const notification = await waitForOneOpenNotification(h);
+        expect(notification, diagnostics()).toMatchObject({
+          kind: "source_unhealthy",
+          severity: "high",
+          groupKey: SOURCE_GROUP_KEY,
+          subject: `source:sentry:${SOURCE_ID}`,
+          title: `sentry source ${SOURCE_ID}: authentication failed`,
+          body: `Sentry rejected the auth token (HTTP ${rejection})`,
+          count: 1,
+        });
+        await waitForAsync(
+          h,
+          "the created message on the webhook",
+          () => (hookRequests(h).length >= 1 ? true : undefined),
+          20_000,
+        );
+        expectSignedHookMessage(h, hookRequests(h)[0]!, "created", notification);
+
+        // More failed polls (one request each: auth is not retried in a poll)
+        // and a later delivery tick add nothing: transition only.
+        await waitForStatus(h, "auth-failed", failed.consecutiveFailures + 3);
+        await waitForDeliveryTickAfter(h, Date.now());
+        const rows = await sourceNotifications(h);
+        expect(
+          rows.map((row) => [row.id, row.count, row.resolvedAt]),
+          diagnostics(),
+        ).toEqual([[notification.id, 1, undefined]]);
+        expect(hookRequests(h), diagnostics()).toHaveLength(1);
+        expect(errorMonitorRuns(worker), diagnostics()).toEqual([]);
+        const rejected = sentry.issueListRequests.filter((request) => request.status === rejection);
+        expect(rejected.length, diagnostics()).toBeGreaterThanOrEqual(4);
+
+        // Sentry accepts the token again: the source recovers, the notification
+        // resolves with one resolve message, and the issue that became eligible
+        // during the outage is actioned exactly once.
+        sentry.setIssueListFailure(undefined);
+        await expectRecoveryResolves(h, notification);
+        const run = await worker.waitFor(
+          "the error-monitor run to finish",
+          () => errorMonitorRuns(worker).find((record) => record.status !== "in_progress"),
+          60_000,
+        );
+        expect(run.status, diagnostics()).toBe("succeeded");
+        const readsAfterRun = sentry.issueReadCount;
+        await worker.waitFor(
+          "two more successful polls",
+          () => (sentry.issueReadCount >= readsAfterRun + 2 ? true : undefined),
+          15_000,
+        );
+        expect(errorMonitorRuns(worker), diagnostics()).toHaveLength(1);
+        expect(worker.logs, diagnostics()).toContain(
+          "source is readable again (was auth-failed); polling resumed.",
+        );
+
+        await expectCleanTrail(h);
       });
-      await waitForAsync(
-        h,
-        "the created message on the webhook",
-        () => (hookRequests(h).length >= 1 ? true : undefined),
-        20_000,
-      );
-      expectSignedHookMessage(h, hookRequests(h)[0]!, "created", notification);
-
-      // More failed polls (one 401 request each: auth is not retried in a poll)
-      // and a later delivery tick add nothing: transition only.
-      await waitForStatus(h, "auth-failed", failed.consecutiveFailures + 3);
-      await waitForDeliveryTickAfter(h, Date.now());
-      const rows = await sourceNotifications(h);
-      expect(
-        rows.map((row) => [row.id, row.count, row.resolvedAt]),
-        diagnostics(),
-      ).toEqual([[notification.id, 1, undefined]]);
-      expect(hookRequests(h), diagnostics()).toHaveLength(1);
-      expect(errorMonitorRuns(worker), diagnostics()).toEqual([]);
-      const rejected = sentry.issueListRequests.filter((request) => request.status === 401);
-      expect(rejected.length, diagnostics()).toBeGreaterThanOrEqual(4);
-
-      // Sentry accepts the token again: the source recovers, the notification
-      // resolves with one resolve message, and the issue that became eligible
-      // during the outage is actioned exactly once.
-      sentry.setIssueListFailure(undefined);
-      await expectRecoveryResolves(h, notification);
-      const run = await worker.waitFor(
-        "the error-monitor run to finish",
-        () => errorMonitorRuns(worker).find((record) => record.status !== "in_progress"),
-        60_000,
-      );
-      expect(run.status, diagnostics()).toBe("succeeded");
-      const readsAfterRun = sentry.issueReadCount;
-      await worker.waitFor(
-        "two more successful polls",
-        () => (sentry.issueReadCount >= readsAfterRun + 2 ? true : undefined),
-        15_000,
-      );
-      expect(errorMonitorRuns(worker), diagnostics()).toHaveLength(1);
-      expect(worker.logs, diagnostics()).toContain(
-        "source is readable again (was auth-failed); polling resumed.",
-      );
-
-      await expectCleanTrail(h);
-    });
-  },
-  120_000,
-);
+    },
+    120_000,
+  );
+}
 
 cliTest(
   "unreadable reads notify only at the third poll in a row, once per transition",
