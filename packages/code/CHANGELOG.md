@@ -1,5 +1,25 @@
 # @devintern/code Changelog
 
+## [2.53.0] - 2026-12-21
+
+Disk pressure and failure-reporting release: the worker pauses new jobs when the temp or workspace filesystem is nearly full, a scheduled automation that fails to start records a failed run and retries once instead of silently losing the occurrence, and the CI-fix log excerpt keeps the first error when many tests fail.
+
+### Added
+
+- **Worker pauses new jobs when disk is nearly full**: when the temp or workspace filesystem runs low on space or inodes, the worker holds new jobs (running jobs continue), logs why, and shows "Waiting for free disk space" on the dashboard instead of starting jobs that fail with `ENOSPC`. Set `DEVINTERN_DISK_ADMISSION=0` to turn it off
+
+### Fixed
+
+- **Scheduled automation start failures no longer drop the occurrence**: a scheduled run or estimation that fails to start records a failed run with the reason and queues one catch-up a few minutes later, and a child that dies before creating its run is recorded as failed
+- **CI-fix log excerpt keeps the first error**: when a log is over budget, runs of `(fail)`/`(pass)` lines are collapsed and whole lines are kept from the start and the end, so the agent sees the first error and stack trace instead of only per-test summary lines
+- **Wizard and doctor list the sign-in before `connect github`**: the "what is left" output in `init`/`worker init` and the `worker doctor` closing line put the DevIntern sign-in first, list each step once, and number multiple steps
+- **Push failures caused by the user's setup are not reported as crashes** (DEVINTERN-1B): a push rejected by a hook, remote rule, credentials, or network still fails the run but is no longer sent to error tracking
+
+### Technical
+
+- CI failure watcher split into focused modules (auth-failure throttle, CI-fix CLI, green backoff, log excerpt) to stay within the lint ratchet
+- Offline e2e coverage for the worker daily caps and host memory/disk admission, hook-rejected WIP commit resume, Sentry integration token refresh through the relay, and `LICENSE_KEY` admission and revocation on the worker daemon
+
 ## [2.52.0] - 2026-12-20
 
 Review worktree and CI-fix release: idle PR review worktrees live under the workspace instead of the temp directory and are cleaned up at startup and hourly, dead Sentry authorizations recover through the relay without a manual reconnect, and the CI-fix prompt names the commit the checks failed on.
