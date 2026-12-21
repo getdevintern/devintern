@@ -1,0 +1,187 @@
+/**
+ * `[workspace.execution] max_runs_per_day` holds new jobs, fully offline.
+ *
+ * A real `devintern worker` runs with `max_runs_per_day = 1`. The first
+ * injected task runs; the second is claimed but never reaches the agent, the
+ * worker log says why, and `worker status --json` reports the day's count.
+ * Raising the cap in `workspace.toml` (no restart) releases the held task. A
+ * second case proves the cap also holds a scheduled automation's run and that
+ * `GET /api/queue` then reports `waitingOn: "daily-cap"`, and that the count
+ * survives a worker restart (it comes from run history).
+ */
+import { expect, test } from "bun:test";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import {
+  dashboardBaseUrl,
+  dashboardWriteHeaders,
+  waitForDashboardHealth,
+} from "../../helpers/dashboard";
+import { freePort } from "../../helpers/webhook-server";
+import { cliPath, WorkerFixture } from "../../helpers/worker";
+
+const cliTest = test.skipIf(!existsSync(cliPath));
+
+const CAP_LOG = /pausing new jobs: daily cap reached: 1\/1 runs \(max_runs_per_day\)/;
+const RELEASE_LOG = /no jobs are waiting on the daily cap any more/;
+/** Long enough that a held task would have started if the cap did not hold it. */
+const QUIET_MS = 4_000;
+
+/** Set `max_runs_per_day` in the generated `[workspace.execution]` table. */
+function setMaxRunsPerDay(worker: WorkerFixture, value: number): void {
+  const file = join(worker.workspaceDir, "workspace.toml");
+  const toml = readFileSync(file, "utf8").replace(/^max_runs_per_day = .*\n/m, "");
+  writeFileSync(
+    file,
+    toml.replace(
+      'isolation = "best_effort_host"\n',
+      (line) => `${line}max_runs_per_day = ${value}\n`,
+    ),
+  );
+}
+
+async function dailyCap(worker: WorkerFixture): Promise<{ maxRunsPerDay?: number; runs: number }> {
+  const result = await worker.runCli(["worker", "status", "--json"]);
+  expect(result.exitCode, result.stderr).toBe(0);
+  const body = JSON.parse(result.stdout) as { dailyCap?: { maxRunsPerDay?: number; runs: number } };
+  expect(body.dailyCap, result.stdout).toBeDefined();
+  return body.dailyCap!;
+}
+
+function diagnostics(worker: WorkerFixture): string {
+  return [
+    `runs: ${JSON.stringify(worker.runRecords())}`,
+    `agent: ${JSON.stringify(worker.agentInvocations())}`,
+    `tasks: ${JSON.stringify(worker.injectedRows())}`,
+    worker.tail(),
+  ].join("\n");
+}
+
+cliTest(
+  "max_runs_per_day holds the next injected task until the cap is raised on reload",
+  async () => {
+    const worker = new WorkerFixture({ rootPrefix: "devintern-e2e-daily-cap-" });
+    try {
+      await worker.prepare();
+      setMaxRunsPerDay(worker, 1);
+      const first = await worker.addTask({
+        title: "Daily cap first",
+        body: "Change the greeting to Hello, world! and run bun test.",
+      });
+      worker.start();
+      await worker.waitForReady();
+
+      const firstSettled = await worker.waitForSettled(first.id);
+      expect(firstSettled.task.status, diagnostics(worker)).toBe("done");
+      expect(firstSettled.runs, diagnostics(worker)).toHaveLength(1);
+      expect(worker.agentInvocations(), diagnostics(worker)).toHaveLength(1);
+
+      const second = await worker.addTask({
+        title: "Daily cap second",
+        body: "Change the greeting to Hello, world! and run bun test.",
+      });
+      await worker.waitForOutput(CAP_LOG, 30_000, "the daily cap pause line");
+
+      // Held: still in flight, no run record, and the agent never started.
+      const quietUntil = Date.now() + QUIET_MS;
+      while (Date.now() < quietUntil) {
+        const row = worker.injectedTask(second.id);
+        expect(row?.status, diagnostics(worker)).not.toBe("done");
+        expect(row?.status, diagnostics(worker)).not.toBe("failed");
+        expect(worker.runRecords(second.task_key), diagnostics(worker)).toHaveLength(0);
+        expect(worker.agentInvocations(), diagnostics(worker)).toHaveLength(1);
+        expect(worker.running, diagnostics(worker)).toBe(true);
+        await Bun.sleep(200);
+      }
+      const held = await dailyCap(worker);
+      expect(held.maxRunsPerDay).toBe(1);
+      expect(held.runs).toBe(1);
+      expect(worker.logs).not.toMatch(RELEASE_LOG);
+
+      // Raising the cap applies on reload, without a restart.
+      setMaxRunsPerDay(worker, 5);
+      await worker.waitForOutput(RELEASE_LOG, 30_000, "the daily cap release line");
+      const secondSettled = await worker.waitForSettled(second.id);
+      expect(secondSettled.task.status, diagnostics(worker)).toBe("done");
+      expect(secondSettled.runs, diagnostics(worker)).toHaveLength(1);
+      expect(secondSettled.runs[0]?.status).toBe("succeeded");
+      expect(worker.agentInvocations(), diagnostics(worker)).toHaveLength(2);
+      expect(await dailyCap(worker)).toMatchObject({ maxRunsPerDay: 5, runs: 2 });
+    } finally {
+      await worker.dispose();
+    }
+  },
+  180_000,
+);
+
+cliTest(
+  "max_runs_per_day holds an automation run, lists it as waitingOn daily-cap, and survives a restart",
+  async () => {
+    const port = await freePort();
+    const baseUrl = dashboardBaseUrl("127.0.0.1", port);
+    const worker = new WorkerFixture({
+      rootPrefix: "devintern-e2e-daily-cap-auto-",
+      dashboard: { port, tailscaleAutodetect: false },
+      automations: [
+        {
+          id: "capped",
+          cron: "0 0 1 1 *",
+          prompt: "Change the greeting to Hello, world! and run bun test.",
+          repo: "fixture",
+        },
+      ],
+    });
+    try {
+      await worker.prepare();
+      setMaxRunsPerDay(worker, 1);
+      const first = await worker.addTask({
+        title: "Daily cap uses the budget",
+        body: "Change the greeting to Hello, world! and run bun test.",
+      });
+      worker.start();
+      await worker.waitForReady();
+      await waitForDashboardHealth(baseUrl, {
+        assertAlive: () => {
+          if (!worker.running) throw new Error(`worker exited\n${worker.tail()}`);
+        },
+        describe: () => worker.tail(),
+      });
+      expect((await worker.waitForSettled(first.id)).task.status, diagnostics(worker)).toBe("done");
+
+      // The route answers only once the run is admitted, which the cap
+      // prevents, so the request is left pending and dropped with the worker.
+      void fetch(`${baseUrl}/api/automations/capped/run`, {
+        method: "POST",
+        headers: dashboardWriteHeaders(baseUrl),
+        body: "{}",
+      }).catch(() => undefined);
+      await worker.waitForOutput(CAP_LOG, 30_000, "the daily cap pause line");
+
+      let queued: { waitingOn?: string; blockReason?: string; automationId?: string } | undefined;
+      const deadline = Date.now() + 30_000;
+      while (Date.now() < deadline && queued === undefined) {
+        const response = await fetch(`${baseUrl}/api/queue`);
+        const body = (await response.json()) as {
+          items: Array<{ waitingOn?: string; blockReason?: string; automationId?: string }>;
+        };
+        queued = body.items.find((entry) => entry.automationId === "capped");
+        if (queued === undefined) await Bun.sleep(250);
+      }
+      expect(queued, diagnostics(worker)).toBeDefined();
+      expect(queued?.waitingOn).toBe("daily-cap");
+      expect(queued?.blockReason).toMatch(/daily cap reached: 1\/1 runs \(max_runs_per_day\)/);
+      expect(worker.runRecords().filter((run) => run.automation_id === "capped")).toHaveLength(0);
+      expect(worker.agentInvocations(), diagnostics(worker)).toHaveLength(1);
+
+      // The count comes from run history, so a restart keeps holding.
+      await worker.stop();
+      worker.start();
+      await worker.waitForReady();
+      expect((await dailyCap(worker)).runs).toBe(1);
+      expect(worker.agentInvocations(), diagnostics(worker)).toHaveLength(1);
+    } finally {
+      await worker.dispose();
+    }
+  },
+  180_000,
+);
