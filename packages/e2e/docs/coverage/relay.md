@@ -159,6 +159,15 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Missing: the live relay contract; a real Jira webhook posting to the ingest URL; `--team`; `--json`; the automatic fallbacks to this flow (Data Center site, relay without Jira OAuth).
 - Last reviewed: 2026-12-16
 
+### Sentry integration token refresh, dead grant, and 15-minute recovery through the relay
+
+- Gap id: `e2e-relay-sentry-token-refresh`
+- Surface: `devintern worker` surface; External dependency: relay `sentry-oauth-refresh`
+- Status: `default`
+- Evidence: `tests/local/worker-sentry-token-refresh.test.ts`; `bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test` (or `bun test tests/local/worker-sentry-token-refresh.test.ts` from `packages/e2e`). A worker with one `[[error_monitors]]` entry on the default sentry.io URL and no `SENTRY_AUTH_TOKEN` uses a seeded installation. Rotation: a token with two minutes left is refreshed once (body is exactly `action`, the seeded `refreshToken`, `installationId`), the fake Sentry sees only the new bearer, `sentry.json` holds the new pair and a later `expiresAt` at mode 0600, and a second relayed poll sends no refresh. Dead grant (`reauth_required`): stored `needsReauth` with `recoveryCheckedAt`, no issue-list request, the `🔒 … devintern worker connect sentry --org e2e-org` line, and a later poll sends nothing. A 503 with the old token still valid keeps using it and marks nothing. Recovery: `recoveryCheckedAt` 20 minutes old gives one refresh, cleared flags, and a poll with the new token; one minute old sends no refresh and no Sentry request. No token (raw or URL-encoded) reaches worker logs; `relay.unexpectedRequests`, `sentry.unexpectedRequests`, and the refusing proxy stay empty.
+- Missing: `invalid_grant` and `installation_not_registered` codes (only `reauth_required` is driven); a transient failure after the token has already expired (read fails as unreadable); concurrent refreshes from several monitors or processes sharing one lock; the real relay's status codes and body shapes (the fake answers 400 `{ error: "reauth_required" }`); an expired DevIntern session (the refresh then reports `relay_unavailable`); token refresh timing against a real clock near the margin.
+- Last reviewed: 2026-12-21
+
 ## Test notes
 
 ### Relay `task.changed` delivery (offline)
@@ -419,6 +428,15 @@ Run with `bun test tests/local/worker-relay-sentry-events.test.ts` or
   `FakeSentryServer` gained `GET /api/0/organizations/<org>/projects/` for the
   project check. Output and request bodies are checked for the Sentry tokens,
   and the recording proxy must see no request.
+
+### Sentry integration token refresh (offline)
+
+`tests/local/worker-sentry-token-refresh.test.ts` runs five scenarios, each a fresh worker, through `helpers/sentry-refresh-worker.ts` (`SentryRefreshRig`): `FakeRelay` with `accessToken` and a `connectActions` hook that records each `sentry-oauth-refresh` body and returns the scripted answer, `FakeSupabaseAuth` for the stored DevIntern session, `FakeSentryServer` behind the sentry.io redirect, and a refusing recording proxy. The seeded installation comes from `writeSentryInstallations` (now accepting `expiresAt`, `needsReauth`, `recoveryCheckedAt`); `readSentryInstallationDetails` returns flags, `expiresAt`, the file mode, and SHA-256 digests of the stored tokens, never the tokens. The monitor polls once at startup (`poll_interval = 3600`); later polls are requested with a relayed `issue.created` event, and "no request" checks wait 9s after delivery (the acquirer waits 5s). Prerequisite: the built CLI only.
+
+```sh
+bun run --filter @getdevintern/code build
+cd packages/e2e && bun test tests/local/worker-sentry-token-refresh.test.ts
+```
 
 ### GitLab relay (live)
 
