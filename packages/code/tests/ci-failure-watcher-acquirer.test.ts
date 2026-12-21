@@ -59,6 +59,39 @@ describe("truncateCiLogs", () => {
     expect(excerpt.startsWith("...")).toBe(true);
   });
 
+  test("keeps the first error block and the footer when many tests fail", () => {
+    const lines = ["bun test v1.3", ...Array.from({ length: 30 }, (_, i) => `ok line ${i}`)];
+    lines.push(
+      "error: expect(received).toBe(expected)",
+      "Expected: 1",
+      "Received: 2",
+      "      at /repo/tests/run-harness.test.ts:42:5",
+    );
+    for (let i = 0; i < 100; i++) lines.push(`ok filler ${i}`);
+    for (let i = 0; i < 160; i++) {
+      lines.push(
+        `2026-12-19T12:12:13.0258964Z (fail) runAgentHarness suite > a fairly long test name number ${i} [5.7ms]`,
+      );
+    }
+    lines.push(" 93 fail", "Ran 8700 tests across 400 files. [60.00s]", "exit code 1");
+    const maxChars = 4000;
+    const excerpt = truncateCiLogs(lines.join("\n"), { maxChars })!;
+    expect(excerpt.length).toBeLessThanOrEqual(maxChars);
+    expect(excerpt).toContain("error: expect(received).toBe(expected)");
+    expect(excerpt).toContain("at /repo/tests/run-harness.test.ts:42:5");
+    expect(excerpt).toContain("more (fail) lines");
+    expect(excerpt).toContain(" 93 fail");
+    expect(excerpt).toContain("Ran 8700 tests");
+    expect(excerpt.trimEnd().endsWith("exit code 1")).toBe(true);
+    // Every non-marker line is a whole original line.
+    const original = new Set(lines);
+    for (const line of excerpt.split("\n")) {
+      if (line !== "..." && !line.startsWith("... ")) {
+        expect(original.has(line)).toBe(true);
+      }
+    }
+  });
+
   test("keeps only the last maxLines lines", () => {
     const raw = Array.from({ length: 300 }, (_, i) => `line ${i}`).join("\n");
     const excerpt = truncateCiLogs(raw, { maxLines: 50 })!;
