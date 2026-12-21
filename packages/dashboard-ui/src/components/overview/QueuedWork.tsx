@@ -64,6 +64,7 @@ function statusDetail(item: QueuedWorkItem, now: number): string | undefined {
   if (item.kind === "pr-job") {
     if (item.waitingOn === "exclusive") return "Waiting for this PR";
     if (item.waitingOn === "memory") return "Waiting for free memory";
+    if (item.waitingOn === "disk") return "Waiting for free disk space";
     return "Waiting for a slot";
   }
   if (item.actor) return `Queued by ${item.actor}`;
@@ -258,7 +259,15 @@ function QueuedDetails({
           </Fact>
         ) : null}
         {item.blockReason ? (
-          <Fact label={item.waitingOn === "daily-cap" ? "Daily cap" : "Memory"}>
+          <Fact
+            label={
+              item.waitingOn === "daily-cap"
+                ? "Daily cap"
+                : item.waitingOn === "disk"
+                  ? "Disk"
+                  : "Memory"
+            }
+          >
             {item.blockReason}
           </Fact>
         ) : null}

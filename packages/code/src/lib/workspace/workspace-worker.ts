@@ -31,6 +31,7 @@ import { flushAnalytics, trackWorkerStarted } from "../observability/analytics";
 import { createTaskSupervisor } from "../worker/supervisor";
 import type { TaskSupervisor } from "../worker/supervisor";
 import { dailyCapSupervisorOptions } from "../worker/daily-cap";
+import { hostDiskSupervisorOptions } from "../worker/host-disk";
 import { hostMemorySupervisorOptions } from "../worker/host-memory";
 import { startJobCgroups } from "../worker/job-cgroup";
 import type { PickupGate } from "../worker/schedule";
@@ -142,6 +143,7 @@ function createWorkerSupervisor(
 ): TaskSupervisor {
   const supervisor = createTaskSupervisor(config.workspace.execution, {
     ...hostMemorySupervisorOptions(),
+    ...hostDiskSupervisorOptions(),
     ...dailyCapSupervisorOptions(dbPath, () => config.workspace.execution),
   });
   runtime.onConfigApplied((updated) =>

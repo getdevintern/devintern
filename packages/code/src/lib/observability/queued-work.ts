@@ -91,12 +91,12 @@ export interface QueuedWorkItem {
   /**
    * PR job (and an automation held by the daily cap): what it waits on — `exclusive` (another job on the same PR is
    * running), `repo` (the repository's per-repo limit), `global` (the worker's
-   * concurrency limit), `memory` (host memory pressure), or `daily-cap` (a
+   * concurrency limit), `memory` (host memory pressure), `disk` (temp or workspace disk nearly full), or `daily-cap` (a
    * per-day cap is reached).
    */
   waitingOn?: QueuedJobWaitReason;
   /**
-   * PR job: when {@link waitingOn} is `memory`, the host probe's detailed
+   * PR job: when {@link waitingOn} is `memory` or `disk`, the host probe's detailed
    * reason; when `daily-cap`, which cap is reached and when it resets.
    */
   blockReason?: string;
@@ -552,6 +552,8 @@ export function prJobWaitMessage(waitingOn: QueuedJobWaitReason): string {
       return "Waiting for a free worker slot (max_concurrency)";
     case "memory":
       return "Waiting for the host to have enough free memory";
+    case "disk":
+      return "Waiting for free disk space";
     case "daily-cap":
       return "Waiting for the daily cap to reset at local midnight (max_runs_per_day / max_agent_minutes_per_day)";
   }

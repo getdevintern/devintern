@@ -18,6 +18,7 @@ import type { UsageLimitWaitOptions } from "../worker/harness-route";
 import { clearUsageLimitWait, pruneUnpolledUsageLimitWaits } from "../state/usage-limit-waits";
 import { usageLimitWaitFor, waitingHarnessFor } from "./usage-limit-resume";
 import { createTaskSupervisor, JobNotStartedError } from "../worker/supervisor";
+import { hostDiskSupervisorOptions } from "../worker/host-disk";
 import { hostMemorySupervisorOptions } from "../worker/host-memory";
 import type { TaskSupervisor } from "../worker/supervisor";
 import { findRepo, findTeam, resolveWorkspacePipelinePath } from "./config";
@@ -863,7 +864,7 @@ export function createGatedFleetTaskExecutor(
         maxConcurrency: config.workspace.execution.maxConcurrency,
         maxConcurrencyPerRepo: config.workspace.execution.maxConcurrencyPerRepo,
       },
-      hostMemorySupervisorOptions(),
+      { ...hostMemorySupervisorOptions(), ...hostDiskSupervisorOptions() },
     );
 
   const sourceOf = (team: TeamConfig | undefined) =>
