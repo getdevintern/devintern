@@ -1,7 +1,7 @@
 /** What the `worker init` wizard's summary lists as still blocking the worker. */
 
 import { WORKER_PILOT_OFFER, signInCommand } from "../account/worker-pilot";
-import { humanText } from "../observability/next-steps-text";
+import { blockingSteps } from "../observability/blocking-step-order";
 import type { ReadinessCheck } from "../observability/readiness";
 import type { ReadinessBlocker } from "./worker-init-run";
 
@@ -10,16 +10,20 @@ export function readinessBlockers(
   licenseFailure: string | null | undefined,
 ): ReadinessBlocker[] {
   if (checks) {
-    return checks
-      .filter((check) => check.status === "fail" || check.status === "action")
-      .map((check) => ({
-        text: `${check.label}: ${check.hint ? humanText(check.hint) : (check.detail ?? "see the check above")}`,
-        action: check.status === "action",
-        ...(check.status === "action" &&
-        (check.id === "credentials" || check.id === "github-credential" || check.id === "repo")
+    return blockingSteps(checks).map(({ checks: group, text }) => {
+      const action = group[0].status === "action";
+      return {
+        text: `${group.map((check) => check.label).join(" / ")}: ${text}`,
+        action,
+        ...(action &&
+        group.some(
+          (check) =>
+            check.id === "credentials" || check.id === "github-credential" || check.id === "repo",
+        )
           ? { linear: true }
           : {}),
-      }));
+      };
+    });
   }
   if (licenseFailure) {
     return [

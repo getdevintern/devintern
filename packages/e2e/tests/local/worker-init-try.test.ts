@@ -328,11 +328,46 @@ ptyTest(
           expect(run.output).toContain("Sign-in skipped");
           expect(run.output).toContain("Worker setup saved");
           // Both steps are left: connecting GitHub, and the DevIntern sign-in.
-          expect(run.output).toContain("GitHub credential: Run `devintern worker connect github");
-          expect(run.output).toContain("Automation entitlement: Sign in to start");
+          // The sign-in leads (connect refuses without it), and the connect hint shows once.
+          // (The readiness rows above it keep their own per-check hints.)
+          const left = run.output.slice(run.output.indexOf("Left for you before the worker"));
+          const signIn = left.indexOf("1. Automation entitlement: Sign in to start");
+          const connect = left.indexOf("After signing in, run `devintern worker connect github");
+          expect(signIn).toBeGreaterThan(-1);
+          expect(connect).toBeGreaterThan(signIn);
+          expect(
+            left.match(/devintern worker connect github[^`]*` to connect GitHub/g),
+          ).toHaveLength(1);
+          expect(left).not.toContain("to sign in with GitHub");
           expect(run.output).not.toContain("Sign in with GitHub now to start the Worker Pilot");
           expect(run.output).not.toContain("setup stopped");
           expect(fixture.config().defaults?.task_query).toBe("status=todo");
+          // Text doctor closes with the same steps, in the same order, numbered.
+          const doctor = Bun.spawn([process.execPath, cliPath, "worker", "doctor"], {
+            cwd: fixture.repoDir,
+            env: {
+              ...fixture.env,
+              ...proxyEnvironment(proxy.url),
+              DEVINTERN_SKIP_LICENSE_CHECK: "0",
+              WORKER_RELAY_URL: relay.url,
+              DEVINTERN_API_BASE: proxy.url,
+            },
+            stdout: "pipe",
+            stderr: "pipe",
+          });
+          const doctorText = stripAnsi(
+            `${await new Response(doctor.stdout).text()}${await new Response(doctor.stderr).text()}`,
+          );
+          await doctor.exited;
+          const closing = doctorText.slice(doctorText.lastIndexOf("👉 Setup is fine"));
+          expect(closing).toContain("2 steps left");
+          const first = closing.indexOf("1) Sign in to start");
+          const second = closing.indexOf(
+            "2) After signing in, run `devintern worker connect github",
+          );
+          expect(first).toBeGreaterThan(-1);
+          expect(second).toBeGreaterThan(first);
+          expect(closing.match(/worker connect github/g)).toHaveLength(1);
         } finally {
           await relay.cleanup();
         }
