@@ -1207,6 +1207,26 @@ describe("runAgentHarness git delivery", () => {
     });
   });
 
+  test("a push refused by the user's setup is not reported as a DevIntern defect", async () => {
+    scenario.stdout = "done";
+    pushResult = { success: false, message: "Authentication failed: bad credentials" };
+
+    const error = await runAgentHarness({ ...baseInput(), createPr: true }).catch((e) => e);
+
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toBe("Push failed");
+    expect((error as { reportToErrorTracking?: boolean }).reportToErrorTracking).toBe(false);
+  });
+
+  test("an unclassified push failure still reaches error tracking", async () => {
+    scenario.stdout = "done";
+    pushResult = { success: false, message: "Push rejected" };
+
+    const error = await runAgentHarness({ ...baseInput(), createPr: true }).catch((e) => e);
+
+    expect((error as { reportToErrorTracking?: boolean }).reportToErrorTracking).toBeUndefined();
+  });
+
   test("rejects a failed push without posting completion or transitioning the task", async () => {
     scenario.stdout = "done";
     pushResult = { success: false, message: "Push rejected" };
