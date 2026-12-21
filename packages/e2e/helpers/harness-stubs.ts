@@ -212,6 +212,35 @@ export function createArgvLimitOnceStub(
   return path;
 }
 
+/**
+ * Like {@link createArgvLimitOnceStub}, but the first spawn also leaves an
+ * uncommitted edit to the tracked `README.md` (its working directory is
+ * appended to `cwdLog`) before reporting the limit, so the worker has work to
+ * save. Later spawns record the same and delegate to the fixture agent.
+ */
+export function createPartialEditArgvLimitOnceStub(
+  dir: string,
+  name: string,
+  invocations: string,
+  argvLog: string,
+  cwdLog: string,
+  agentPath: string,
+): string {
+  const path = join(dir, name);
+  writeStub(path, [
+    "#!/bin/sh",
+    recordInvocation(invocations),
+    `printf '%s\\n' '--- spawn' "$@" >> "${argvLog}"`,
+    `pwd -P >> "${cwdLog}"`,
+    `if [ "$(wc -l < "${invocations}")" -le 1 ]; then`,
+    `printf '%s\\n' 'Partial edit by the interrupted agent.' >> README.md`,
+    ...limitAndExit(ONE_HOUR_RESET),
+    "fi",
+    delegateTo(agentPath),
+  ]);
+  return path;
+}
+
 /** The argv of every spawn recorded by {@link createArgvLimitOnceStub}. */
 export function recordedSpawnArgv(argvLog: string): string[][] {
   if (!existsSync(argvLog)) return [];
