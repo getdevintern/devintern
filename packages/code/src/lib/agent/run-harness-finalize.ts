@@ -80,6 +80,12 @@ export interface DeliveryState extends PipelineContext {
   planRetry: boolean;
   autoReviewOutcome: AutoReviewOutcome | null;
   hookValidated: boolean;
+  /**
+   * Set when the push failed for a reason that is the user's setup (a
+   * pre-push hook the agent could not satisfy, a remote refusal), so the
+   * halt must not reach error tracking as a DevIntern defect.
+   */
+  pushFailureIsUserSide?: boolean;
   pendingFeedback?: ReviewFeedback;
   failedPlugin?: boolean;
   implementationStepSeen: boolean;
@@ -539,7 +545,7 @@ async function notePushFailure(result: {
   message?: string;
   hookError?: unknown;
   remoteRejection?: unknown;
-}): Promise<void> {
+}): Promise<boolean> {
   const error = new Error(`push failed: ${result.message ?? "unknown error"}`);
   if (result.remoteRejection) {
     // The remote's own rule (token scope, branch protection) refused it.
@@ -547,7 +553,9 @@ async function notePushFailure(result: {
   } else if (result.hookError && (await Utils.hasPrePushHook())) {
     tagOutcomeClass(error, "agent", { definite: true });
   }
-  noteRunFailure(failureFromError(error, "publish"));
+  const failure = failureFromError(error, "publish");
+  noteRunFailure(failure);
+  return failure.outcomeClass === "agent" || failure.outcomeClass === "environment";
 }
 
 const INTERRUPTED_BEFORE_PUBLISH: TaskStepResult = {
@@ -582,7 +590,7 @@ export async function publishImplementation(state: DeliveryState): Promise<TaskS
     if (isShuttingDown()) return INTERRUPTED_BEFORE_PUBLISH;
     const pushed = await state.helpers.pushWithHookRetry();
     if (!pushed.success) {
-      await notePushFailure(pushed.result);
+      state.pushFailureIsUserSide = await notePushFailure(pushed.result);
       console.log("   Cannot create PR without pushing branch to remote");
       return { kind: "halt", haltKind: "stop", reason: "Push failed" };
     }
@@ -937,7 +945,11 @@ export function finalizeAgentRun(ctx: FinalizeContext): void {
         result.haltKind !== "noop" &&
         ["commit", "auto-review", "publish"].includes(result.step)
       ) {
-        ctx.reject(new Error(result.reason));
+        const haltError = new Error(result.reason);
+        if (state.pushFailureIsUserSide && result.step === "publish") {
+          Object.assign(haltError, { reportToErrorTracking: false });
+        }
+        ctx.reject(haltError);
         return;
       }
       if (
