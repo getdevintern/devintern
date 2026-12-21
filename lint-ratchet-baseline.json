@@ -39,10 +39,6 @@
   "packages/code/src/lib/acquirers/change-detector.ts": {
     "complexity": 1
   },
-  "packages/code/src/lib/acquirers/ci-failure-watcher.ts": {
-    "complexity": 3,
-    "max-lines": 1
-  },
   "packages/code/src/lib/acquirers/mention-sweep.ts": {
     "complexity": 1
   },
