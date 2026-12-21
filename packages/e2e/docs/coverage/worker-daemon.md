@@ -134,6 +134,22 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Missing: Invalid JSON and a non-array `steps`; an invalid `[defaults].pipeline_file`; a plugin module that fails to import.
 - Last reviewed: 2026-11-27
 
+### `max_runs_per_day` holds new jobs and a raised cap releases them
+
+- Surface: `devintern worker` surface
+- Status: `partial`
+- Evidence: `tests/local/worker-daily-cap.test.ts` (`bun run --filter @devintern/e2e test`). With `max_runs_per_day = 1` the first injected task runs; the second is held (no run record, one agent invocation over a quiet period), the log shows `pausing new jobs: daily cap reached: 1/1 runs (max_runs_per_day)`, and `worker status --json` reports `dailyCap.runs` 1. Raising the cap in `workspace.toml` without a restart logs `no jobs are waiting on the daily cap any more` and the task settles `done` (`runs` 2). A scheduled automation triggered through the dashboard is held too: `GET /api/queue` lists it with `waitingOn: "daily-cap"` and the cap reason in `blockReason`, no run is recorded, and after a worker restart the count is still 1.
+- Missing: `max_agent_minutes_per_day`; the reset at local midnight. Observed (unconfirmed intent): an injected task held by the cap is not listed by `GET /api/queue` with `waitingOn` (only PR jobs and automations are), so the worker log is its only signal; the task brief expected `waitingOn: "daily-cap"` on the injected item. A run near local midnight can see the count reset.
+- Last reviewed: 2026-12-21
+
+### Host memory and disk admission hold new jobs
+
+- Surface: `devintern worker` surface
+- Status: `partial`
+- Evidence: `tests/local/worker-host-admission.test.ts` (`bun run --filter @devintern/e2e test`), with `helpers/fake-host-pressure-preload.cjs` faking `/proc/meminfo`, `/proc/pressure/memory`, and `statfsSync` of the worker's temp directory from a JSON file rewritten while the worker runs. Low `MemAvailable` and, separately, PSI `some avg10` 60 each hold an injected task (no run record, no agent start) with a `pausing new jobs:` reason; a job already running when the pressure starts finishes; clearing the signal logs `no jobs are waiting on memory any more` and the task settles. Low free space (`<tmp> is nearly full: … free (limit …)`) and low free inodes (`… is nearly out of inodes: 5,000 free (limit 200,000)`) hold a task until cleared (`no jobs are waiting on free disk space any more`). `DEVINTERN_MEMORY_ADMISSION=0` with `DEVINTERN_DISK_ADMISSION=0` start a task under all fake pressure with no pause line.
+- Missing: `waitingOn: "memory"` / `"disk"` in `GET /api/queue` (observed: only PR jobs are listed with it, an injected task is not, so it needs a PR-job fixture); the workspace-directory filesystem (only the temp directory is faked); the worker's own cgroup budget signal; each gate disabled alone.
+- Last reviewed: 2026-12-21
+
 ## Backlog
 
 Priority numbers are the global ranking from the
@@ -252,3 +268,15 @@ bun run --filter @devintern/e2e test
 ### `tests/local/worker-auto-update.test.ts`
 
 Run: `bun run --filter @devintern/e2e test` (needs `bun run --filter @getdevintern/code build` first; skipped when `packages/code/dist/index.js` is absent). No other prerequisites, and no request leaves loopback. The daemon preloads `helpers/npm-registry-redirect-preload.cjs`, which redirects `https://registry.npmjs.org` to the fake and shortens the 60 s update tick to 1 s; `helpers/auto-update-fixture.ts` builds the fake global install, registry, and `npm` shim. Takes about 20 s.
+
+### `tests/local/worker-daily-cap.test.ts`
+
+- Proves: `[workspace.execution] max_runs_per_day` holds new jobs, shows why (log, `worker status --json`, `/api/queue` for an automation), and releases them when the cap is raised on reload; the count survives a restart.
+- Run: `bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test` (or `bun test tests/local/worker-daily-cap.test.ts` from `packages/e2e`).
+- Prerequisites: the built CLI only. No network or credentials. About 10 s. The dashboard's automation run route answers only once the run is admitted, so the test leaves that request pending.
+
+### `tests/local/worker-host-admission.test.ts`
+
+- Proves: the memory and disk admission gates of a real worker, driven by `helpers/fake-host-pressure-preload.cjs` (loaded only into the daemon with `daemonBunArgs`; it reads `E2E_HOST_PRESSURE_FILE` on every call, so state flips while the worker runs).
+- Run: `bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test` (or `bun test tests/local/worker-host-admission.test.ts` from `packages/e2e`).
+- Prerequisites: the built CLI only. No network or credentials. About 65 s for the three tests, mostly quiet periods that show a task stays held.
