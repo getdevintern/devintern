@@ -58,6 +58,8 @@ export type QueuedJobWaitReason =
   | "global"
   /** Host memory pressure: starting another job now could push the machine into swap. */
   | "memory"
+  /** A filesystem the worker writes to (temp or workspace) is nearly full. */
+  | "disk"
   /** A per-day cap (`max_runs_per_day`, `max_agent_minutes_per_day`) is reached until local midnight. */
   | "daily-cap";
 
@@ -217,6 +219,13 @@ export interface SupervisorOptions {
    * interrupted. A throwing probe fails open. See `worker/daily-cap.ts`.
    */
   dailyCap?: (runningSince: readonly number[]) => string | null;
+  /**
+   * Disk probe, like {@link backpressure} but for a nearly full temp or
+   * workspace filesystem (jobs are reported with `waitingOn: "disk"`).
+   */
+  diskPressure?: () => string | null;
+  /** Like {@link onBackpressureChange}, for jobs held back by disk space. */
+  onDiskPressureChange?: (reason: string | null) => void;
   /** Like {@link onBackpressureChange}, for jobs held back by the daily cap. */
   onDailyCapChange?: (reason: string | null) => void;
 }
@@ -298,6 +307,16 @@ export function createTaskSupervisor(
     }
   };
 
+  /** Current disk-space reason, or null. A throwing probe fails open. */
+  const diskReason = (): string | null => {
+    if (!options.diskPressure) return null;
+    try {
+      return options.diskPressure();
+    } catch {
+      return null;
+    }
+  };
+
   /** Current daily-cap reason, or null. A throwing probe fails open. */
   const capReason = (): string | null => {
     if (!options.dailyCap) return null;
@@ -311,6 +330,7 @@ export function createTaskSupervisor(
   /** One admission snapshot: host pressure and the daily cap. */
   interface Gates {
     pressure: string | null;
+    disk: string | null;
     cap: string | null;
   }
 
@@ -321,7 +341,7 @@ export function createTaskSupervisor(
    */
   const blockedOn = (
     request: ScheduleRequest<unknown>,
-    { pressure, cap }: Gates,
+    { pressure, disk, cap }: Gates,
   ): QueuedJobWaitReason | null => {
     if (request.exclusiveKey !== undefined && heldExclusiveKeys.has(request.exclusiveKey)) {
       return "exclusive";
@@ -348,6 +368,8 @@ export function createTaskSupervisor(
     // Last: a slot is free, but the host has no memory headroom for another
     // agent process tree. The job stays queued and a timer re-checks.
     if (pressure !== null) return "memory";
+    // A full temp or workspace filesystem fails every start with ENOSPC.
+    if (disk !== null) return "disk";
     return null;
   };
 
@@ -401,16 +423,22 @@ export function createTaskSupervisor(
   let pumping = false;
   /** Whether the last pump left at least one queued job held back by pressure / the cap. */
   let heldByPressure = false;
+  let heldByDisk = false;
   let heldByCap = false;
   const reportGates = (gates: Gates): void => {
     const heldBy = (reason: QueuedJobWaitReason): boolean =>
       queued.some((job) => blockedOn(job.request, gates) === reason);
     const pressureHeld = gates.pressure !== null && heldBy("memory");
+    const diskHeld = gates.disk !== null && heldBy("disk");
     const capHeld = gates.cap !== null && heldBy("daily-cap");
     try {
       if (pressureHeld !== heldByPressure) {
         heldByPressure = pressureHeld;
         options.onBackpressureChange?.(pressureHeld ? gates.pressure : null);
+      }
+      if (diskHeld !== heldByDisk) {
+        heldByDisk = diskHeld;
+        options.onDiskPressureChange?.(diskHeld ? gates.disk : null);
       }
       if (capHeld !== heldByCap) {
         heldByCap = capHeld;
@@ -434,9 +462,10 @@ export function createTaskSupervisor(
     // the scan saw pressure, leaving queued work with nothing to re-pump it.
     // The daily cap is re-read after every admission (each one uses up part
     // of it); the last reading drives the timer.
-    const gates: Gates = { pressure: null, cap: null };
+    const gates: Gates = { pressure: null, disk: null, cap: null };
     try {
       gates.pressure = pressureReason();
+      gates.disk = diskReason();
       // Scan for the best admissible job each time. A saturated repository
       // must not block unrelated work queued behind it.
       for (;;) {
@@ -497,7 +526,7 @@ export function createTaskSupervisor(
         clearPressureTimer();
       } else if (
         pressureTimer === undefined &&
-        (gates.pressure !== null || gates.cap !== null || running.size === 0)
+        (gates.pressure !== null || gates.disk !== null || gates.cap !== null || running.size === 0)
       ) {
         pressureTimer = setTimeout(() => {
           pressureTimer = undefined;
@@ -618,14 +647,18 @@ export function createTaskSupervisor(
       // the host's pressure or the cap.
       const gates: Gates = {
         pressure: pressureReason(),
+        disk: diskReason(),
         cap: queued.length > 0 ? capReason() : null,
       };
       return queued.map(({ request, enqueuedAt }) => {
         // A job left in the queue after a pump is blocked; "global" covers the
         // brief window before the pump admits it.
         const waitingOn = blockedOn(request, gates) ?? "global";
-        const blockReason =
-          waitingOn === "memory" ? gates.pressure : waitingOn === "daily-cap" ? gates.cap : null;
+        const blockReason = {
+          memory: gates.pressure,
+          disk: gates.disk,
+          "daily-cap": gates.cap,
+        }[waitingOn as string];
         return {
           id: request.id,
           source: request.source,
@@ -636,7 +669,7 @@ export function createTaskSupervisor(
           ...(request.exclusiveKey !== undefined ? { exclusiveKey: request.exclusiveKey } : {}),
           enqueuedAt,
           waitingOn,
-          ...(blockReason !== null ? { blockReason } : {}),
+          ...(blockReason ? { blockReason } : {}),
         };
       });
     },
