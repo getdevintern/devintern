@@ -110,6 +110,22 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Missing: Only the implementation summary block is covered; the JSON-answer stages (clarity, review, verify) are unit-tested only. Observed: the finished run still records the limit, so the worker switches its active harness and later tasks start on the fallback.
 - Last reviewed: 2026-12-18
 
+### Worker: a hook-rejected WIP commit keeps the worktree, and the usage_limit_resume = "wait" retry resumes the session there (offline)
+
+- Surface: External dependency: agent harness CLIs (hook-rejected WIP resume)
+- Status: `default`
+- Evidence: `tests/local/worker-harness-hook-rejected-resume.test.ts` (`e2e-harnesses-hook-rejected-wip-resume`). `bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test worker-harness-hook-rejected-resume`.
+- Missing: Only the same-harness `wait` path with a `pre-commit` hook; a `pre-push` hook rejection, a worktree moved to another branch or detached HEAD, a worktree held by another run, and a vanished session are unit-tested only. The stale-worktree sweep is checked only by the worktree surviving a short wait, not by forcing a sweep.
+- Last reviewed: 2026-12-21
+
+### Worker: editing a deferred task's brief reuses the kept worktree but starts a new agent session (offline)
+
+- Surface: External dependency: agent harness CLIs (resume on changed task)
+- Status: `default`
+- Evidence: `tests/local/worker-harness-hook-rejected-resume.test.ts` (`e2e-harnesses-resume-new-session-on-change`). `bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test worker-harness-hook-rejected-resume`.
+- Missing: A new ticket comment as the trigger for a new session (only the `worker task update --body-file` edit is driven). Observed: the retry still runs in the kept worktree (the edit is not discarded), which agrees with the docs, since the docs only say the session is not resumed.
+- Last reviewed: 2026-12-21
+
 ## Backlog
 
 Priority numbers are the global ranking from the
@@ -391,4 +407,29 @@ continue; handed back to a human`, one comment lists the questions,
 ```sh
 bun run --filter @getdevintern/code build
 bun run --filter @devintern/e2e test harness-session-halts
+```
+
+### Hook-rejected WIP commit and session resume
+
+`tests/local/worker-harness-hook-rejected-resume.test.ts` drives a real
+`devintern worker` with `usage_limit_resume = "wait"`, a `claude-code,codex` stub
+chain, and a real `pre-commit` hook (`helpers/git-hooks.ts`) that rejects every
+commit while a sentinel file exists. The primary stub edits `README.md`, records
+its argv and working directory, and prints the limit on its first spawn only.
+No agent CLI, account, model call, or network access is needed; each test uses
+its own temporary root, removed in `finally`.
+
+- **Resume in the kept worktree.** The WIP commit is rejected (hook output in the
+  log), nothing but the base branch is on the remote, and one task worktree
+  holds the edit. After the sentinel is removed and `worker harness clear-limit
+claude-code` runs, the retry spawns in the same directory with `--resume`
+  and the first spawn's `--session-id`. The branch then holds the edit and the
+  greeting change, and the worktree is cleaned up.
+- **Changed brief.** The same setup, with the task body edited through
+  `worker task update --body-file -` while it waits. The retry runs in the same
+  worktree but with a fresh `--session-id` and no `--resume`.
+
+```sh
+bun run --filter @getdevintern/code build
+bun run --filter @devintern/e2e test worker-harness-hook-rejected-resume
 ```
