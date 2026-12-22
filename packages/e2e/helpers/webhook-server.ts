@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { isolatedEnvironment } from "./environment";
 import { cliPath } from "./fixture-workspace";
+import { freePort } from "./free-port";
 import { ensureLoopbackBypassesProxy } from "./loopback-proxy";
 
 const HEALTH_TIMEOUT_MS = 30_000;
@@ -11,21 +12,7 @@ const HEALTH_POLL_INTERVAL_MS = 50;
 const STOP_TIMEOUT_MS = 5_000;
 const PAUSED_QUEUE_WINDOW_MS = 60 * 60 * 1000;
 
-/** Ask the OS for a currently free port on a loopback host. */
-export async function freePort(hostname = "127.0.0.1"): Promise<number> {
-  const server = Bun.serve({
-    hostname,
-    port: 0,
-    fetch: () => new Response("ok"),
-  });
-  try {
-    const port = server.port;
-    if (port === undefined) throw new Error("Bun.serve did not report an assigned port");
-    return port;
-  } finally {
-    server.stop(true);
-  }
-}
+export { freePort };
 
 export interface WebhookServerFixtureOptions {
   webhookSecret?: string;
@@ -180,7 +167,7 @@ async function waitForExit(child: Bun.Subprocess, timeoutMs: number): Promise<bo
 }
 
 /**
- * A built `devintern webhook serve` process bound to an ephemeral loopback port.
+ * A built `devintern webhook serve` process bound to a reserved loopback port.
  *
  * The fixture owns a temporary HOME/workspace/output/queue DB root. `dispose`
  * stops the child with SIGTERM, escalates to SIGKILL, and removes the root, so
