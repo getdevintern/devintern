@@ -49,7 +49,7 @@ Outcomes are `updated`, `claimed_elsewhere` (the worker started it first), `chan
 
 ## Cancel a running task
 
-`worker cancel` works on pending and running tasks:
+`worker cancel` works on pending and running tasks. A task the worker has picked up but is still holding (daily cap, memory, disk space, or a concurrency limit) is cancelled right away, without ever starting.
 
 ```bash
 devintern worker cancel local-fix-checkout-retry --reason "wrong approach" --json
@@ -95,4 +95,4 @@ This changes DevIntern's bookkeeping, not the account's quota: if the account re
 
 ## Dashboard actions
 
-The Overview's **Queued** list and task rows show edited count and cancellation progress. **Cancel task** in the queued view withdraws a pending row; a running row is cancelled through `POST /api/tasks/:id/cancel` (the active-work view has no button yet), and the harness section offers **Clear limit**. The dashboard API exposes the same operations: `PATCH /api/tasks/:key`, `GET /api/tasks/:key`, `POST /api/tasks/:id/cancel`, `POST /api/tasks/:key/resume`, and `POST /api/harnesses/:name/clear-limit`.
+The Overview's **Queued** list and task rows show edited count and cancellation progress. **Cancel task** in the queued view withdraws a task that has not started, whether pending or held by the worker; a running row is cancelled through `POST /api/tasks/:id/cancel` (the active-work view has no button yet), and the harness section offers **Clear limit**. The dashboard API exposes the same operations: `PATCH /api/tasks/:key`, `GET /api/tasks/:key`, `POST /api/tasks/:id/cancel`, `POST /api/tasks/:key/resume`, and `POST /api/harnesses/:name/clear-limit`.
