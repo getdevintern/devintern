@@ -1,11 +1,26 @@
 /**
- * Test preload (see bunfig.toml): raise Bun's 5-second default for tests and
- * hooks that set no timeout of their own, which a busy host can exceed while
- * running the built CLI. Explicit timeouts still win.
+ * Test preload (see bunfig.toml): give tests and hooks in tests/local that set no
+ * timeout of their own 30 seconds instead of Bun's 5, which a busy host can
+ * exceed while running the built CLI. Explicit per-test and per-hook timeouts
+ * still win.
  *
- * Reaches every file of a `--parallel` run and a single-file run. A serial run
- * of several files applies it to the first file only (Bun 1.4.4).
+ * The call is added to each local test file as it loads. A setDefaultTimeout()
+ * in this preload would override `--timeout` in the other suites' runners, and
+ * would reach only the first file of a serial run (Bun 1.4.4).
  */
-import { setDefaultTimeout } from "bun:test";
+import { plugin } from "bun";
 
-setDefaultTimeout(30_000);
+const inject =
+  'import { setDefaultTimeout as setLocalTimeout } from "bun:test"; setLocalTimeout(30_000); ';
+
+plugin({
+  name: "local-default-timeout",
+  setup(build) {
+    build.onLoad({ filter: /[\\/]e2e[\\/]tests[\\/]local[\\/].*\.test\.ts$/ }, async ({ path }) => {
+      const source = await Bun.file(path).text();
+      // Stays on the first line so reported line numbers do not move; a shebang
+      // has to be dropped because it is only valid at the very start.
+      return { loader: "ts", contents: inject + source.replace(/^#!.*/, "") };
+    });
+  },
+});
