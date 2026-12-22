@@ -90,9 +90,11 @@ test.skipIf(!existsSync(cliPath))(
         writeEnv({});
         const missing = await doctor();
         expect(missing.exitCode, missing.stdout).toBe(1);
+        // Both rows carry the same hint, so each is matched with the line under it.
+        const addHint = `\n     💡 Add the missing variables to ${envPath}\n`;
         expectLines(missing, [
-          `❌ Tracker credentials — ${label}: missing GITHUB_TOKEN`,
-          `❌ Task query — ${label}: not run (missing tracker credentials)`,
+          `❌ Tracker credentials — ${label}: missing GITHUB_TOKEN${addHint}`,
+          `❌ Task query — ${label}: not run (missing tracker credentials)${addHint}`,
           NOT_READY,
         ]);
         expect(missing.stdout).not.toContain(`✅ Task query`);

@@ -107,7 +107,8 @@ cliTest(
       });
       expect(statSync(fixture.envPath).mode & 0o777).toBe(0o600);
       const savedEnv = readFileSync(fixture.envPath, "utf8");
-      expect(savedEnv).toContain(`GITHUB_TOKEN=${github.token}`);
+      // A boolean, so a failure does not print the token.
+      expect(savedEnv.includes(`GITHUB_TOKEN=${github.token}`)).toBe(true);
       expect(savedEnv).toContain(`GITHUB_REPO=${github.slug}`);
 
       // A wrong token over the saved workspace (--yes) is rolled back byte for byte.
