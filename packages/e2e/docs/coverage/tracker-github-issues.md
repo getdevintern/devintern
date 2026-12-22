@@ -18,7 +18,7 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 
 - Surface: `devintern worker` surface
 - Status: `default` / `live`
-- Evidence: `tests/local/worker-github-onboarding-pickup.test.ts` (pickup, in-progress label, actioned marker without `pr_status`) and `tests/local/worker-github-issues-dependencies.test.ts` (`bun run --filter @devintern/e2e test`); `tests/code/github-tracker-worker.test.ts` (`test:e2e:tracker`)
+- Evidence: `tests/local/worker-github-onboarding-pickup.test.ts` (pickup, in-progress label, actioned marker without `pr_status`) and `tests/local/worker-github-issues-dependencies.test.ts` (summary and PR link comments, actioned dedupe with `pr_status`) (`bun run --filter @devintern/e2e test`); `tests/code/github-tracker-worker.test.ts` (`test:e2e:tracker`)
 - Missing: Relay task events, `@mention` handling, and review follow-up on the polled PR.
 - Last reviewed: 2026-12-22
 
@@ -86,7 +86,7 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 
 ### `tests/local/worker-github-issues-dependencies.test.ts`
 
-- Proves: a polling `devintern worker` holds an issue blocked by an open same-repository issue and one in another repository (`owner/repo#n`): no run, write or branch, and `worker queue --json` names both, while an unblocked issue runs. It runs once after both close. A 500 on the blocker read holds the issue until reads succeed, two permission 403s run with one warning between them, and a 404 runs with no warning. With `pr_status` configured, the labels go Todo → In Progress → In Review (other labels kept), one PR is opened and later polls do not pick the issue up again.
+- Proves: a polling `devintern worker` holds an issue blocked by an open same-repository issue and one in another repository (`owner/repo#n`): no run, write or branch, and `worker queue --json` names both, while an unblocked issue runs. It runs once after both close. A 500 on the blocker read holds the issue until reads succeed, two permission 403s run with one warning between them, and a 404 runs with no warning. With `pr_status` configured, the labels go Todo → In Progress → In Review (other labels kept), one PR is opened, the summary and PR link comments are posted, and later polls do not pick the issue up again.
 - How: the built CLI against `providers/fake-github-issues.ts`, wired by `helpers/github-worker-wiring.ts` (fetch preload and a git rewrite of the GitHub remote to a local bare repository), with the deterministic agent.
 - Run: `bun run --filter @getdevintern/code build`, then `bun test tests/local/worker-github-issues-dependencies.test.ts` from `packages/e2e`.
 - Prerequisites: the built CLI (the tests are skipped without it). No network or credentials. About 25 s.

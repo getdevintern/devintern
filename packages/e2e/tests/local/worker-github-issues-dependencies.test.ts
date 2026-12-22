@@ -17,6 +17,7 @@ import { throwCleanupFailures } from "../../helpers/cleanup";
 import type { CleanupFailure } from "../../helpers/cleanup";
 import { wireGitHubWorker } from "../../helpers/github-worker-wiring";
 import { checkedCommand } from "../../helpers/process";
+import { IMPLEMENTATION_COMMENT_MARKER } from "../../helpers/tracker-lifecycle";
 import { cliPath, WorkerFixture } from "../../helpers/worker";
 import { FakeGitHubIssues } from "../../providers/fake-github-issues";
 import type { FakeGitHubExternalBlocker } from "../../providers/fake-github-issues";
@@ -127,7 +128,12 @@ async function withScenario(
       failure ??= error;
     }
   }
-  if (failure) throw failure;
+  // Fixture and command errors embed raw worker or CLI output.
+  if (failure) {
+    const text =
+      failure instanceof Error ? `${failure.message}\n${failure.stack}` : String(failure);
+    throw new Error(redact(text, github.token));
+  }
 }
 
 /** The tracker entries of `devintern worker queue --json`. */
@@ -354,6 +360,11 @@ test.skipIf(!existsSync(cliPath))(
         github.writes().filter((request) => request.path.endsWith("/pulls")),
         s.detail(),
       ).toHaveLength(1);
+      // The implementation summary, then the PR link.
+      const comments = github.issueComments(number).map((comment) => comment.body);
+      expect(comments, s.detail()).toHaveLength(2);
+      expect(comments[0], s.detail()).toContain(IMPLEMENTATION_COMMENT_MARKER);
+      expect(comments[1], s.detail()).toContain(`https://github.com/${github.slug}/pull/1`);
       expect(w.actionedTask("github", key), s.detail()).toMatchObject({
         transitioned: 1,
         transition_status: STATUS.review,
