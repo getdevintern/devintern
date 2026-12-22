@@ -31,17 +31,21 @@ const promptMarkers = [...agentInput.matchAll(/E2EPROMPTMARKER[A-Z0-9]+/g)].map(
 if (process.env.E2E_AGENT_PROMPT_FILE) {
   appendFileSync(process.env.E2E_AGENT_PROMPT_FILE, `${agentInput}\n`);
 }
-const promptMode = agentInput.includes("# Suggest first tasks")
-  ? "suggest"
-  : agentInput.includes("E2EVERIFYVERDICT")
-    ? "verify"
-    : agentInput.includes("You are reviewing a pull request")
-      ? "auto-review-feedback"
-      : agentInput.includes("## Feedback to Address")
-        ? "auto-review-fix"
-        : agentInput.includes("# Git Hook Error - Fix Required")
-          ? "hook-fix"
-          : undefined;
+// The auto-merge agent review is keyed first: its prompt carries the PR diff,
+// which is untrusted text that may hold any other marker.
+const promptMode = agentInput.includes("You are the last gate before a pull request is merged")
+  ? "merge-review"
+  : agentInput.includes("# Suggest first tasks")
+    ? "suggest"
+    : agentInput.includes("E2EVERIFYVERDICT")
+      ? "verify"
+      : agentInput.includes("You are reviewing a pull request")
+        ? "auto-review-feedback"
+        : agentInput.includes("## Feedback to Address")
+          ? "auto-review-fix"
+          : agentInput.includes("# Git Hook Error - Fix Required")
+            ? "hook-fix"
+            : undefined;
 // Per-prompt `incomplete` mode for a long-lived worker that must succeed on one
 // ticket and report another incomplete. Like E2E_FAIL_PROMPT_MARKER below, the
 // marker must be alphanumeric so Markdown escaping cannot hide it.
@@ -205,6 +209,24 @@ if (mode === "kill-pipeline") {
     process.exit(0);
   }
   mode = "implement";
+}
+// Auto-merge agent review: print a verdict and never touch the tree.
+// `E2E_AGENT_MERGE_VERDICT` picks `safe`, `unsafe`, or (default) `none`, where
+// the verdict object is followed by more text and so does not count.
+// `E2E_AGENT_MERGE_GATE` holds the answer back until the test creates that file.
+if (mode === "merge-review") {
+  const reviewGate = process.env.E2E_AGENT_MERGE_GATE;
+  const deadline = Date.now() + 90_000;
+  while (reviewGate && !existsSync(reviewGate)) {
+    if (Date.now() >= deadline) throw new Error(`merge gate was never opened: ${reviewGate}`);
+    await Bun.sleep(50);
+  }
+  const verdict = process.env.E2E_AGENT_MERGE_VERDICT ?? "none";
+  const safe = verdict !== "unsafe";
+  console.log("Reviewed the diff.");
+  console.log(JSON.stringify({ safe, reason: `E2E fixture ${verdict} verdict` }));
+  if (verdict !== "safe" && verdict !== "unsafe") console.log("Let me know if I should recheck.");
+  process.exit(0);
 }
 // Clarity assessment (a run that does not pass --skip-clarity-check): approve, change nothing.
 if (agentInput.includes('"isImplementable"')) {
