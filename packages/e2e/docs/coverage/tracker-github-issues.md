@@ -17,10 +17,10 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 ### GitHub Issues: worker polling, status labels, summary comment, actioned dedupe
 
 - Surface: `devintern worker` surface
-- Status: `live`
-- Evidence: `tests/code/github-tracker-worker.test.ts` (`test:e2e:tracker`)
+- Status: `default` / `live`
+- Evidence: `tests/local/worker-github-onboarding-pickup.test.ts` (pickup, in-progress label, actioned marker without `pr_status`) and `tests/local/worker-github-issues-dependencies.test.ts` (`bun run --filter @devintern/e2e test`); `tests/code/github-tracker-worker.test.ts` (`test:e2e:tracker`)
 - Missing: Relay task events, `@mention` handling, and review follow-up on the polled PR.
-- Last reviewed: 2026-11-26
+- Last reviewed: 2026-12-22
 
 ### GitHub Issues: attachment downloads pin the token to GitHub upload hosts and fall back to the original link
 
@@ -46,16 +46,50 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Missing: The `closed`, `complete` and `completed` spellings, failed runs on a closed issue, worker runs, and any live run. Observed (unconfirmed intent): closing changes no labels, so the In Progress label stays on the closed issue; a run on a closed issue is not refused, and its first move to an active status reopens it.
 - Last reviewed: 2026-12-15
 
+### GitHub Issues: an open `blocked_by` issue holds the polled issue until every blocker closes
+
+- Gap id: `e2e-tracker-github-issues-dependency-gate`
+- Surface: `devintern worker` surface
+- Status: `default`
+- Evidence: `tests/local/worker-github-issues-dependencies.test.ts` (`bun run --filter @devintern/e2e test`)
+- Missing: The real dependencies API (payload shape, token permission), more than one page of blockers, stacked PRs on an open blocker's PR, team-routed workspaces, and any live run.
+- Last reviewed: 2026-12-22
+
+### GitHub Issues: blocker read failures (500 holds, permission 403 and 404 run)
+
+- Gap id: `e2e-tracker-github-issues-blocker-read-failures`
+- Surface: External dependency: task trackers
+- Status: `default`
+- Evidence: `tests/local/worker-github-issues-dependencies.test.ts` (`bun run --filter @devintern/e2e test`)
+- Missing: A rate-limited 403, 410, network errors and timeouts, and any live run.
+- Last reviewed: 2026-12-22
+
+### GitHub Issues: the polled issue moves to `pr_status` after the PR opens
+
+- Gap id: `e2e-tracker-github-issues-worker-pr-status`
+- Surface: `devintern worker` surface
+- Status: `default`
+- Evidence: `tests/local/worker-github-issues-dependencies.test.ts` (`bun run --filter @devintern/e2e test`)
+- Missing: A `pr_status` the repository does not define, a done status that closes the issue, re-pickup after a human edit, and any offline worker run against real GitHub.
+- Last reviewed: 2026-12-22
+
 ## Tracker plan status
 
 ### GitHub Issues
 
-- Default `test`: yes (one-shot lifecycle, reference forms, estimation, close and reopen, attachments)
+- Default `test`: yes (one-shot lifecycle, reference forms, estimation, close and reopen, attachments, worker dependency gate and post-PR status)
 - Opt-in suite: `test:e2e:tracker`
-- Notes: Offline suites use a loopback fake; worker polling of the status lifecycle is still live only. In the live suite the dedicated tracker repository doubles as code host.
-- Last reviewed: 2026-12-15
+- Notes: Offline suites use a loopback fake. In the live suite the dedicated tracker repository doubles as code host.
+- Last reviewed: 2026-12-22
 
 ## Test notes
+
+### `tests/local/worker-github-issues-dependencies.test.ts`
+
+- Proves: a polling `devintern worker` holds an issue blocked by an open same-repository issue and one in another repository (`owner/repo#n`): no run, write or branch, and `worker queue --json` names both, while an unblocked issue runs. It runs once after both close. A 500 on the blocker read holds the issue until reads succeed, two permission 403s run with one warning between them, and a 404 runs with no warning. With `pr_status` configured, the labels go Todo → In Progress → In Review (other labels kept), one PR is opened and later polls do not pick the issue up again.
+- How: the built CLI against `providers/fake-github-issues.ts`, wired by `helpers/github-worker-wiring.ts` (fetch preload and a git rewrite of the GitHub remote to a local bare repository), with the deterministic agent.
+- Run: `bun run --filter @getdevintern/code build`, then `bun test tests/local/worker-github-issues-dependencies.test.ts` from `packages/e2e`.
+- Prerequisites: the built CLI (the tests are skipped without it). No network or credentials. About 25 s.
 
 ### `tests/code/github-tracker-worker.test.ts`
 
