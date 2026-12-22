@@ -62,6 +62,9 @@ describe("webhook delivery recovery across restarts", () => {
   /** MR numbers processed, one entry per attempt. */
   let gitlabAttempts: number[];
   let gitlabDown: Set<number>;
+  /** Provider lookups wait on this, so a test can hold a run open. */
+  let gate: Promise<void>;
+  let openGate: () => void;
 
   beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), "webhook-recovery-"));
@@ -78,6 +81,8 @@ describe("webhook delivery recovery across restarts", () => {
     githubDown = false;
     gitlabAttempts = [];
     gitlabDown = new Set();
+    gate = Promise.resolve();
+    openGate = () => {};
     spies.push(
       spyOn(GitHubReviewsClient.prototype, "getPullRequestReviewComments").mockResolvedValue([]),
       spyOn(GitHubReviewsClient.prototype, "getBotUsername").mockResolvedValue("devintern"),
@@ -90,6 +95,7 @@ describe("webhook delivery recovery across restarts", () => {
       spyOn(GitHubReviewsClient.prototype, "getCollaboratorPermission").mockImplementation(
         async () => {
           githubAttempts += 1;
+          await gate;
           if (githubDown) throw new Error("GitHub API error (503): Service Unavailable");
           // A confirmed denial handles the event without running an agent.
           return { permission: "read" };
@@ -98,6 +104,7 @@ describe("webhook delivery recovery across restarts", () => {
       spyOn(GitLabReviewsClient.prototype, "getChangeRequest").mockImplementation(
         async (_project, number) => {
           gitlabAttempts.push(number);
+          await gate;
           if (gitlabDown.has(number)) throw new Error("GitLab API error (503)");
           return { state: "closed" } as Awaited<
             ReturnType<GitLabReviewsClient["getChangeRequest"]>
@@ -108,6 +115,7 @@ describe("webhook delivery recovery across restarts", () => {
   });
 
   afterEach(async () => {
+    openGate();
     await stop();
     for (const spy of spies.splice(0)) spy.mockRestore();
     for (const key of ENV_KEYS) {
@@ -117,7 +125,8 @@ describe("webhook delivery recovery across restarts", () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
-  async function start(): Promise<void> {
+  /** Boot the server without waiting for recovered runs to finish. */
+  async function boot(): Promise<void> {
     server = await startWebhookServer({
       port: 0,
       host: "127.0.0.1",
@@ -128,6 +137,10 @@ describe("webhook delivery recovery across restarts", () => {
       debug: false,
     });
     if (!server.listening) await new Promise((resolve) => server!.once("listening", resolve));
+  }
+
+  async function start(): Promise<void> {
+    await boot();
     await reviewQueue.onIdle();
   }
 
@@ -146,28 +159,33 @@ describe("webhook delivery recovery across restarts", () => {
     await start();
   }
 
-  /** POST a delivery, wait for processing, and return the response message. */
-  async function post(
-    path: string,
-    headers: Record<string, string>,
-    body: string,
-  ): Promise<string> {
+  /** Restart and leave the recovered run blocked until `openGate()`. */
+  async function restartWithHeldRecovery(): Promise<void> {
+    await stop();
+    gate = new Promise((resolve) => {
+      openGate = resolve;
+    });
+    await boot();
+  }
+
+  function send(path: string, headers: Record<string, string>, body: string): Promise<Response> {
     const address = server!.address();
     if (!address || typeof address === "string") throw new Error("no port");
-    const response = await fetch(`http://127.0.0.1:${address.port}${path}`, {
-      method: "POST",
-      headers,
-      body,
-    });
+    return fetch(`http://127.0.0.1:${address.port}${path}`, { method: "POST", headers, body });
+  }
+
+  /** Wait for processing of an accepted delivery and return the response message. */
+  async function accepted(request: Promise<Response>): Promise<string> {
+    const response = await request;
     expect(response.status).toBe(200);
     const json = (await response.json()) as { message: string };
     await reviewQueue.onIdle();
     return json.message;
   }
 
-  function github(eventType: string, payload: unknown): Promise<string> {
+  function sendGithub(eventType: string, payload: unknown): Promise<Response> {
     const body = JSON.stringify(payload);
-    return post(
+    return send(
       "/webhooks/github",
       {
         "x-github-event": eventType,
@@ -178,8 +196,12 @@ describe("webhook delivery recovery across restarts", () => {
     );
   }
 
-  function gitlab(): Promise<string> {
-    return post(
+  function github(eventType: string, payload: unknown): Promise<string> {
+    return accepted(sendGithub(eventType, payload));
+  }
+
+  function sendGitlab(): Promise<Response> {
+    return send(
       "/webhooks/gitlab",
       {
         "x-gitlab-event": "Pipeline Hook",
@@ -188,6 +210,10 @@ describe("webhook delivery recovery across restarts", () => {
       },
       JSON.stringify(pipelinePayload),
     );
+  }
+
+  function gitlab(): Promise<string> {
+    return accepted(sendGitlab());
   }
 
   function registerMergeRequests(...numbers: number[]): void {
@@ -239,6 +265,20 @@ describe("webhook delivery recovery across restarts", () => {
       await restart();
       expect(githubAttempts).toBe(2);
     });
+
+    test(`GitHub ${eventType}: a redelivery during recovery is rejected`, async () => {
+      await start();
+      githubDown = true;
+      await github(eventType, payload);
+      githubDown = false;
+      await restartWithHeldRecovery();
+
+      expect((await sendGithub(eventType, payload)).status).toBe(409);
+
+      openGate();
+      await reviewQueue.onIdle();
+      expect(githubAttempts).toBe(2);
+    });
   }
 
   test("GitLab: a successful redelivery is not run again after restart", async () => {
@@ -267,6 +307,21 @@ describe("webhook delivery recovery across restarts", () => {
     expect(await gitlab()).toBe("Duplicate delivery");
 
     await restart();
+    expect(gitlabAttempts).toEqual([7, 7]);
+  });
+
+  test("GitLab: a redelivery during recovery is rejected", async () => {
+    registerMergeRequests(7);
+    await start();
+    gitlabDown.add(7);
+    await gitlab();
+    gitlabDown.clear();
+    await restartWithHeldRecovery();
+
+    expect((await sendGitlab()).status).toBe(409);
+
+    openGate();
+    await reviewQueue.onIdle();
     expect(gitlabAttempts).toEqual([7, 7]);
   });
 
