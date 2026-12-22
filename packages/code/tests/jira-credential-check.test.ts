@@ -6,6 +6,7 @@ import { join } from "path";
 import { JiraTokenError, saveJiraOAuthCredential } from "@devintern/task-trackers";
 import type { JiraOAuthCredential } from "@devintern/task-trackers";
 
+import { authUnreachable } from "../src/lib/relay/oauth-relay-common";
 import { credentialCheck } from "../src/lib/observability/tracker-credential-readiness";
 import type { PolledSource } from "../src/lib/observability/polled-sources";
 import { resolveJiraSiteUrl } from "../src/lib/trackers/jira/auth";
@@ -96,6 +97,18 @@ describe("Jira credential doctor row", () => {
     expect(row.status).toBe("fail");
     expect(row.nextStep?.id).toBe("jira-relay-login");
     expect(row.hint).not.toContain("reachable");
+  });
+
+  test("an unreachable sign-in server asks for a retry, not a sign-in", async () => {
+    await saveJiraOAuthCredential(credential(), { workspaceDir });
+
+    const { check: row } = await check(async () => {
+      throw new JiraTokenError(...authUnreachable("Jira", "fetch failed"));
+    });
+
+    expect(row.status).toBe("fail");
+    expect(row.hint).not.toContain("worker login");
+    expect(row.nextStep?.id).toBe("retry-credentials");
   });
 
   test("a genuine network failure asks for a retry", async () => {

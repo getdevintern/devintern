@@ -14,6 +14,7 @@ import type {
 } from "@devintern/task-trackers";
 
 import {
+  authUnreachable,
   isUnsupportedAction,
   refreshRelayUrl,
   scopesOf,
@@ -161,7 +162,10 @@ export interface RelayLinearRefreshOptions {
   now?: () => number;
 }
 
-function refreshUnavailable(): LinearTokenError {
+function refreshUnavailable(outageReason?: string): LinearTokenError {
+  if (outageReason !== undefined) {
+    return new LinearTokenError(...authUnreachable("Linear", outageReason));
+  }
   return new LinearTokenError(
     503,
     "relay_unavailable",
