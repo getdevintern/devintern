@@ -14,6 +14,8 @@ import {
 } from "../src/lib/agent/implementation-outcome";
 import { readImplementationReport } from "../src/lib/agent/implementation-report";
 import { withImplementationSummary } from "../src/lib/agent/implementation-summary";
+import { createPlanImplementationPrompt } from "../src/lib/agent/plan";
+import { SCRATCH_DIR_NOTE } from "../src/lib/prompts/scratch-dir";
 import { willPostTicketComment } from "../src/lib/agent/run-delivery-summary-comment";
 import type { TaskTrackerClient } from "../src/lib/trackers/client";
 import { MarkdownTaskTrackerClient } from "../src/lib/trackers/markdown/markdown-task-tracker-client";
@@ -301,6 +303,18 @@ describe("readImplementationReport outcome", () => {
 });
 
 describe("prompt instruction", () => {
+  test("implementation and plan retry prompts carry the temp directory rule exactly once", () => {
+    const prompts = [
+      withImplementationSummary("Do the task."),
+      withImplementationSummary("Do the task.", { postsTicketComment: true }),
+      withImplementationSummary(createPlanImplementationPrompt("plan.md", "Do the task.")),
+    ];
+    for (const prompt of prompts) {
+      expect(prompt.split(SCRATCH_DIR_NOTE)).toHaveLength(2);
+      expect(prompt.match(/share the temp directory|share \$TMPDIR/g)).toHaveLength(1);
+    }
+  });
+
   test("the implementation prompt explains the outcome marker and the no-op exception", () => {
     const prompt = withImplementationSummary("Do the task.");
     expect(prompt).toContain('<!-- devintern:outcome status=blocked reason="');

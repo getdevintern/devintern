@@ -312,7 +312,7 @@ d=$(mktemp -d "\${TMPDIR:-/tmp}/base-check.XXXXXX") && git -C "$(git rev-parse -
 (use git merge-base HEAD with the base branch for the SHA; install with scripts disabled, such as bun install --ignore-scripts).
 The -C form exports the whole repository even when you run it from a subdirectory. Install from the root of "$d",
 then run the gate from the same relative subdirectory inside "$d" that you ran it from in your checkout.
-Create a fresh directory for every check and never reuse one: other tasks share $TMPDIR. Delete it with rm -rf "$d" when done.
+Create a fresh directory for every check and never reuse one. Delete it with rm -rf "$d" when done.
 Never use git stash, git checkout, git reset or git worktree add for this: the stash is shared
 with the user and other tasks, and the sandbox blocks new worktrees. Seeing the same error in a file you did not modify is
 enough only for a per-file rule such as a lint max-lines limit; type errors, import cycles,

@@ -5,6 +5,7 @@
  */
 
 import type { ProcessedReviewComment, ProcessedReviewFeedback } from "../../types/github-webhooks";
+import { SCRATCH_DIR_NOTE } from "../prompts/scratch-dir";
 import { untrustedContentBlock } from "../prompts/untrusted-content";
 
 /**
@@ -106,6 +107,7 @@ export function formatReviewPrompt(feedback: ProcessedReviewFeedback): string {
     "- Your commit message should summarize what changes you made to address the feedback",
   );
   lines.push("- Do NOT push to the remote - that will be done automatically");
+  lines.push("", SCRATCH_DIR_NOTE);
 
   return lines.join("\n");
 }
@@ -433,6 +435,8 @@ export function formatCiFixPrompt(feedback: CiFailureFeedback): string {
     "**IMPORTANT:**",
     "- Commit the changes with a descriptive message",
     "- Do NOT push to the remote - that will be done automatically",
+    "",
+    SCRATCH_DIR_NOTE,
   );
   return lines.join("\n");
 }

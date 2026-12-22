@@ -11,6 +11,7 @@ import {
   verifyImplementation,
 } from "../src/lib/agent/verify";
 import { readBaseBranchFile } from "../src/lib/agent/verify-scope";
+import { withImplementationSummary } from "../src/lib/agent/implementation-summary";
 import { parseImplementationOutcome } from "../src/lib/agent/implementation-outcome";
 import { buildPrBody } from "../src/lib/code-host/pr-body";
 import { runContext } from "../src/lib/cli/context";
@@ -26,6 +27,7 @@ import { DeliveryBriefing } from "../src/lib/agent/delivery-summary";
 import type { FinalizeContext } from "../src/lib/agent/run-harness-git";
 import { MAX_DETAIL_LENGTH, beginRun, endRun, latestRunStage } from "../src/lib/state/run-recorder";
 import type { ReviewFeedback, ReviewFeedbackItem } from "../src/types/auto-review";
+import { SCRATCH_DIR_NOTE } from "../src/lib/prompts/scratch-dir";
 
 let outputDir: string;
 const feedback: ReviewFeedback = {
@@ -134,6 +136,25 @@ describe("verifyImplementation", () => {
     expect(sent).toContain("Requirements that can only be met on or after delivery");
     expect(sent).toContain("Do not report them as high or critical; at most report them as info");
     expect(sent).toContain("work behind such a requirement as unmet");
+  });
+
+  test("puts the temp directory rule in the verify prompt exactly once", async () => {
+    const prompts: string[] = [];
+    await verifyImplementation(state({ onFail: "warn" }), {
+      ...deps({ summary: "ok", items: [], approved: true }),
+      runAgent: async (prompt) => {
+        prompts.push(prompt);
+        return "agent verdict";
+      },
+    });
+    expect(prompts[0]?.split(SCRATCH_DIR_NOTE)).toHaveLength(2);
+    expect(prompts[0]?.match(/share the temp directory|share \$TMPDIR/g)).toHaveLength(1);
+  });
+
+  test("the verification fix session gets the temp directory rule exactly once", () => {
+    // The repair prompt is sent through the implementation wrapper, which adds it.
+    const prompt = withImplementationSummary(buildRepairPrompt("Implement the feature", feedback));
+    expect(prompt.split(SCRATCH_DIR_NOTE)).toHaveLength(2);
   });
 
   test("tells the repair agent not to report partial for delivery-only requirements", () => {
