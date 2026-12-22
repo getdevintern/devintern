@@ -75,7 +75,7 @@ export function ensureQueueDb(dbPath: string): void {
  *
  * `WebhookQueue` copies the hardcoded legacy `/tmp/devintern-webhooks/queue.db`
  * only when the target database does not exist yet
- * (`migrateLegacyDb`, packages/code/src/lib/state/webhook-queue.ts). This
+ * (`copyLegacyQueueDb`, packages/code/src/lib/state/webhook-queue-schema.ts). This
  * snapshot lets tests assert that precondition without moving or deleting that
  * product-global path.
  */
@@ -236,7 +236,7 @@ export class WebhookServerFixture {
       seedFutureRateLimit(env.WEBHOOK_QUEUE_DB, env.AGENT_HARNESS ?? "claude-code");
     }
     // Captured after setup so tests can assert the precondition that makes
-    // `migrateLegacyDb` skip the product-global legacy path.
+    // `copyLegacyQueueDb` skip the product-global legacy path.
     const preSpawnQueueDb = snapshotQueueDb(env.WEBHOOK_QUEUE_DB);
 
     const port = await freePort();

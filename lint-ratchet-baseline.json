@@ -376,8 +376,7 @@
     "max-lines-per-function": 1
   },
   "packages/code/src/webhook-server.ts": {
-    "complexity": 2,
-    "max-statements": 1
+    "complexity": 1
   },
   "packages/code/src/worker.ts": {
     "complexity": 1
