@@ -81,10 +81,10 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 ### Notification filters: `kinds`, `exclude_kinds`, `min_severity`
 
 - Surface: External dependency: notifications (Slack incoming webhooks, generic JSON webhook)
-- Status: `partial`
+- Status: `default`
 - Evidence: `tests/local/worker-notification-filters.test.ts` (`bun run --filter @devintern/e2e test`). A real worker raises a high-severity `retries_exhausted` (failed ad-hoc task) and a normal-severity `work_spawned` (the fake agent delegates a follow-up with `worker add`, linked through `DEVINTERN_RUN_ID`). Slack sets `exclude_kinds = ["retries_exhausted"]` and keeps the default `min_severity = "high"`; the webhook sets `min_severity = "normal"` and no kind filter. The webhook receives both (one signed `event: "created"` message each, with the right `kind`, `severity`, and run link); Slack receives neither, and both of its delivery records are `skipped` (the first by kind, the second by severity). A later tick sends nothing more. An unknown kind in `kinds` or `exclude_kinds` fails `worker doctor` (exit `1`) with `❌ Workspace config — [notifications.<channel>].<key> has unknown kind "<name>"; known kinds: …` per entry. `tests/local/worker-notification-kinds.test.ts` (same command) covers the include-list and the combined filter with the same two notifications. Include-list: Slack with `kinds = ["work_spawned"]` and `min_severity = "normal"` gets exactly one message (the `work_spawned` title) and records `retries_exhausted` as `skipped`; the webhook with `kinds = ["retries_exhausted"]` (default severity) gets exactly one signed `event: "created"` message for `retries_exhausted` and records `work_spawned` as `skipped`. Combined: config load accepts `kinds` and `exclude_kinds` on one channel, and the exclusion wins (`kindAllowed` in `delivery/policy.ts` checks the include-list, then the exclude-list). With both kinds listed and `min_severity = "normal"`, Slack excluding `work_spawned` gets only `retries_exhausted`, and the webhook excluding `retries_exhausted` gets only a signed `work_spawned` message.
-- Missing: `pr_auto_merged` delivery (needs a forge auto-merge). Kind filters together with `digest_time` are covered in the digest row below.
-- Last reviewed: 2026-12-01
+- Missing: Nothing known for immediate delivery. `pr_auto_merged` through these filters is covered in the `pr_auto_merged` row below, and kind filters together with `digest_time` in the digest row below.
+- Last reviewed: 2026-12-22
 
 ### Notification resolve messages: `notify_resolved`
 
@@ -99,8 +99,8 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Surface: External dependency: notifications (Slack incoming webhooks, generic JSON webhook)
 - Status: `default`
 - Evidence: `tests/local/worker-notification-kinds.test.ts` (`bun run --filter @devintern/e2e test`). Ad-hoc `worker add` tasks open real MRs on the offline GitLab forge (`helpers/tracker-forge-pr.ts`), the agent PR registry records them, and both channels (`kinds = ["pr_opened"]`, `min_severity = "normal"`) get one message: the signed webhook carries `kind: "pr_opened"`, `severity: "normal"`, `repo: "fixture/repo"`, the `pr_opened:fixture/repo:<day>` group key, and the MR URL in `notification.links`; Slack names `Opened fixture/repo#1` and the repo. A second MR the same day joins the same row (`count` 2, title `Opened 2 PRs in fixture/repo today`) and the default 60-minute group rate limit holds it, so no second message is sent on later ticks (`delivered_count` stays 1). Observed (unconfirmed intent): the Slack text has no MR link, only the dashboard link; the MR URL reaches Slack users only through the dashboard.
-- Missing: the held count-2 `pr_opened` update going out once the window ends is not asserted here (the release itself is proven for `retries_exhausted` in the rate-limit row below); a reopened PR re-emitting `pr_opened`; `pr_auto_merged`.
-- Last reviewed: 2026-11-30
+- Missing: the held count-2 `pr_opened` update going out once the window ends is not asserted here (the release itself is proven for `retries_exhausted` in the rate-limit row below); a reopened PR re-emitting `pr_opened`. `pr_auto_merged` has its own row below.
+- Last reviewed: 2026-12-22
 
 ### Notification daily digest: `digest_time` (gap `e2e-services-notification-digest`)
 
@@ -246,6 +246,14 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Missing: The extra recheck 5 minutes after a retryable denial (a Polar outage rather than a revocation), the devintern.com fallback during a mid-run check, and the cached entitlement's effect on a mid-run check. A revocation seen by a task subprocess that starts just before the pause is not driven.
 - Last reviewed: 2026-12-21
 
+### Notification `pr_auto_merged` delivery after a worker auto-merge (gap `e2e-services-notification-pr-auto-merged`)
+
+- Surface: External dependency: notifications (Slack incoming webhooks, generic JSON webhook)
+- Status: `default`
+- Evidence: `tests/local/worker-notification-auto-merged.test.ts` (`bun run --filter @devintern/e2e test`). A real worker with `auto_merge = true`, `auto_merge_review = false` and `auto_merge_safe_paths = ["src/**"]` opens PR #7 on the loopback GitHub fake and merges it. With Slack and the signed webhook at `kinds = ["pr_auto_merged"]`, `min_severity = "normal"`: one notification row (`normal`, repo `e2e-org/fixture`, title `Auto-merged e2e-org/fixture#7`, `count` 1, group key `pr_auto_merged:e2e-org/fixture:<day>`), one message per channel, a valid `X-DevIntern-Signature`, the PR URL in the webhook's `notification.links`, the title in the Slack text, and the same run's `pr_opened` recorded `skipped` on both. With the webhook at the default severity, Slack sends and the webhook records `skipped`. A PR held by a failing check raises no `pr_auto_merged` row and nothing is sent. No channel secret, endpoint URL, or GitHub token appears in worker output or payloads. Observed (unconfirmed intent): as for `pr_opened`, the Slack text has no PR link, only the dashboard link.
+- Missing: A second auto-merge the same day joining the group (`Auto-merged <n> PRs in <repo> today`); a failed or refused merge raising no `pr_auto_merged` (only the held PR is driven); `pr_auto_merged` in a daily digest. No real Slack workspace or GitHub merge.
+- Last reviewed: 2026-12-22
+
 ## Backlog
 
 Priority numbers are the global ranking from the
@@ -374,3 +382,10 @@ Priority numbers are the global ranking from the
 - How: `providers/fake-t3-cli.ts` writes an executable `t3` into the fixture root. It records argv, stdin, and the `T3CODE_*` variables of each call to a JSONL file and answers `thread show <id> --json` from a per-thread state file the test sets with `setThread`. Tasks are enqueued with `worker.runAdd` and `T3CODE_THREAD_ID`, `T3CODE_CLI_PATH` (the fake), and `T3CODE_HOME`, then run by a real `WorkerFixture` worker with the deterministic fake agent. The worker environment carries a decoy `T3CODE_TOKEN`. The reporter's retry backoff is fixed at 30 s with no override, so the pending-question test waits for the first retry. Cleanup runs in `afterEachCleanup` and reports any fixture or fake directory it could not remove.
 - Run: `bun run --filter @devintern/e2e test`, or `bun test tests/local/worker-t3-thread-report.test.ts` from `packages/e2e`.
 - Prerequisites: the built CLI (`bun run --filter @getdevintern/code build`); otherwise the file skips. `git` on `PATH`. No network, account, or real T3 Code. About 70 s for all five tests, mostly the 30 s backoff.
+
+### `tests/local/worker-notification-auto-merged.test.ts`
+
+- Proves: a worker auto-merge of its own PR records one `pr_auto_merged` and delivers it to Slack and the signed webhook; a channel at the default severity skips it; a held PR raises and sends nothing.
+- How: `helpers/github-offline-worker.ts` (now with `workspaceTomlTables` and `daemonBunArgs` options) with the shared notification setup. The daemon loads the GitHub redirect preload through `BUN_OPTIONS` and `FAST_TICK_BUN_ARGS`. The fake agent is held (`E2E_AGENT_GATE`) until the first delivery tick, because a channel delivers only notifications newer than it. Only one channel per type can be configured, so the default-severity case is a second run.
+- Run: `bun run --filter @devintern/e2e test`, or `bun test ./tests/local/worker-notification-auto-merged.test.ts` from `packages/e2e`.
+- Prerequisites: the built CLI (`bun run --filter @getdevintern/code build`); otherwise the file skips. `git` on `PATH`. No network or account. About 35 s for all three tests.
