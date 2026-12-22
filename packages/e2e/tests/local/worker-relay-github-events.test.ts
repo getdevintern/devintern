@@ -43,9 +43,24 @@ afterEachCleanup(async () => {
   if (residue.length > 0) throw new Error(`Cleanup left residue:\n${residue.join("\n")}`);
 });
 
+/** Every fake credential of this file, raw and URL-encoded. */
+const secrets: string[] = [];
+const addSecret = (secret: string) => secrets.push(secret, encodeURIComponent(secret));
+const redact = (text: string) =>
+  secrets.reduce((result, secret) => result.replaceAll(secret, "[redacted]"), text);
+
+/** Run a test body, redacting errors: worker wait timeouts quote the raw log tail. */
+const redacted = (body: () => Promise<void>) => () =>
+  body().catch((error: Error) => {
+    error.message = redact(error.message);
+    if (error.stack) error.stack = redact(error.stack);
+    throw error;
+  });
+
 /** Fake relay plus offline GitHub worker, paired but not yet started. */
 async function openRelayFixture(options: { botUser?: boolean } = {}) {
   const relayToken = `drt_e2e${randomBytes(12).toString("hex")}`;
+  addSecret(relayToken);
   const relay = new FakeRelay({ token: relayToken });
   cleanups.push({ label: "fake relay", run: () => relay.cleanup() });
   const fixture = new GitHubOfflineWorker({
@@ -56,14 +71,11 @@ async function openRelayFixture(options: { botUser?: boolean } = {}) {
   cleanups.push({ label: "GitHub offline worker", run: () => fixture.dispose() });
   await fixture.setup();
   const { worker, github } = fixture;
+  addSecret(github.token);
   writeRelayState(worker.workspaceDir, relay.url, relayToken, [github.slug]);
 
-  const secrets = [relayToken, github.token].flatMap((s) => [s, encodeURIComponent(s)]);
   const detail = () =>
-    secrets.reduce(
-      (text, secret) => text.replaceAll(secret, "[redacted]"),
-      `${fixture.detail()}\nrelay: ${JSON.stringify(relay.requests.slice(-10))}`,
-    );
+    redact(`${fixture.detail()}\nrelay: ${JSON.stringify(relay.requests.slice(-10))}`);
   const reviewRuns = () => worker.agentInvocations().filter((i) => i.mode === "review").length;
   /** Pushes of `branch`; startup also runs a push-access probe, which is not one. */
   const pushes = (branch: string) =>
@@ -119,7 +131,7 @@ async function expectFastForward(remote: string, before: string, after: string, 
 
 cliTest(
   "a relayed pr.review_submitted addresses the worker's own PR once; redelivery runs nothing",
-  async () => {
+  redacted(async () => {
     const { fixture, worker, github, relay, detail, reviewRuns, pushes, settled, expectHealthy } =
       await openRelayFixture();
     const { branch } = await fixture.openAgentPr();
@@ -163,6 +175,7 @@ cliTest(
       github.reactions.map((r) => [r.kind, r.commentId]),
       detail(),
     ).toEqual([["pulls", comment.id]]);
+    expect(github.workerReplies(), detail()).toEqual([]);
 
     const requestsBefore = github.requests.length;
     const replay = relay.publishPullRequestEvent(event);
@@ -172,14 +185,15 @@ cliTest(
     expect(reviewRuns(), detail()).toBe(1);
     expect(pushes(branch).length, detail()).toBe(pushesBefore + 1);
     expect(fixture.remoteSha(branch)).toBe(headAfter);
+    expect(github.workerReplies(), detail()).toEqual([]);
     expectHealthy();
-  },
+  }),
   180_000,
 );
 
 cliTest(
   "a relayed pr.comment_created runs only for a mention, once across redelivery and a sweep",
-  async () => {
+  redacted(async () => {
     const fixtureParts = await openRelayFixture({ botUser: true });
     const { fixture, worker, github, relay, detail, reviewRuns, pushes, settled } = fixtureParts;
     const headBefore = await fixture.seedHumanPr(HUMAN_BRANCH);
@@ -255,6 +269,6 @@ cliTest(
     expect(pushes(HUMAN_BRANCH).length, detail()).toBe(pushesBefore + 1);
     expect(fixture.remoteSha(HUMAN_BRANCH)).toBe(headAfter);
     fixtureParts.expectHealthy();
-  },
+  }),
   240_000,
 );
