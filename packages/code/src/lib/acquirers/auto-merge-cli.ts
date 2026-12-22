@@ -30,6 +30,7 @@ import {
   taskProcessDeathReason,
 } from "../worker/dead-run";
 import { jobMemoryLimitReason, jobMemorySpawn } from "../worker/job-cgroup";
+import { onChildClose } from "../worker/result-stream";
 import {
   AUTOMATION_ACCESS_EXIT_CODE,
   HARNESS_UNAVAILABLE_EXIT_CODE,
@@ -231,11 +232,19 @@ function spawnOnce(
     child.stdio[3]?.on("data", (chunk: Buffer) => {
       if (output.length < 64 * 1024) output += chunk.toString();
     });
-    const finish = (code: number, signal: NodeJS.Signals | null = null) => {
-      if (settled) return;
-      settled = true;
+    /** An exited child can no longer time out or be aborted. */
+    const disarm = () => {
       if (timer) clearTimeout(timer);
       opts.signal?.removeEventListener("abort", abort);
+    };
+    const finish = (
+      code: number,
+      signal: NodeJS.Signals | null = null,
+      aborted = opts.signal?.aborted ?? false,
+    ) => {
+      if (settled) return;
+      settled = true;
+      disarm();
       const memory = job.onClose();
       const parsed = parseAutoMergeResultLine(output);
       const result = autoMergeFailureResult({
@@ -243,11 +252,11 @@ function spawnOnce(
         memory,
         signal,
         code,
-        aborted: opts.signal?.aborted ?? false,
+        aborted,
         timedOut,
         timeoutMs,
       });
-      if (result?.outcome === "failed" && !parsed && !opts.signal?.aborted) {
+      if (result?.outcome === "failed" && !parsed && !aborted) {
         settleJobChildClose({
           env: opts.env,
           selector: opts.runId !== undefined ? { runId: opts.runId } : { prUrl },
@@ -263,7 +272,11 @@ function spawnOnce(
       // oxlint-disable-next-line promise/no-multiple-resolved -- settled guards a single resolution.
       resolve({ code, result });
     };
-    child.on("close", (code, signal) => finish(code ?? 1, signal));
+    onChildClose(child, child.stdio[3], (code, signal) => {
+      disarm();
+      const aborted = opts.signal?.aborted ?? false;
+      return () => finish(code ?? 1, signal, aborted);
+    });
     child.on("error", (error) => {
       console.error(`❌ Failed to spawn auto-merge for ${prUrl}: ${error.message}`);
       finish(1);
