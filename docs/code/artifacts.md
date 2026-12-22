@@ -81,7 +81,7 @@ The dashboard links these to its local copies. On the PR they become uploaded UR
 | `uploader`  | Hosts files on                                           | Setup                                  |
 | ----------- | -------------------------------------------------------- | -------------------------------------- |
 | `code-host` | GitHub or GitLab, whichever the `origin` remote points to | Existing code-host credentials         |
-| `github`    | GitHub native attachments (github.com only)              | `GITHUB_TOKEN`                         |
+| `github`    | GitHub native attachments (github.com only)              | GitHub sign-in or `GITHUB_TOKEN`       |
 | `gitlab`    | GitLab project uploads                                   | Existing GitLab code-host settings     |
 | `files-sdk` | Your Cloudflare R2 or AWS S3 bucket                      | [Storage settings](#files-sdk-uploader) |
 | a module    | Anything                                                 | [Custom uploader](#custom-uploader)    |
@@ -104,7 +104,7 @@ Use the code host itself when you don't want to set up storage:
 }
 ```
 
-The destination is the repository from the checkout's `origin` remote. Uploads use the same credentials DevIntern uses to open PRs and MRs: `GITHUB_TOKEN` for GitHub, and `GITLAB_CODE_HOST_TOKEN` for GitLab, which falls back to `GITLAB_TOKEN` only when `TASK_TRACKER=gitlab` and `GITLAB_BASE_URL` is the same instance (see [GitLab integration](./gitlab-integration.md)). Uploading doesn't create comments, commits, or branches.
+The destination is the repository from the checkout's `origin` remote. Uploads use the same credentials DevIntern uses to open PRs and MRs: a GitHub sign-in or `GITHUB_TOKEN` for GitHub, and `GITLAB_CODE_HOST_TOKEN` for GitLab, which falls back to `GITLAB_TOKEN` only when `TASK_TRACKER=gitlab` and `GITLAB_BASE_URL` is the same instance (see [GitLab integration](./gitlab-integration.md)). Uploading doesn't create comments, commits, or branches.
 
 **GitHub** uses the attachment endpoint the GitHub CLI uses for file attachments. GitHub doesn't document this endpoint as part of its public REST API, so it may change. If an upload fails, the comment says so and the PR is still created.
 

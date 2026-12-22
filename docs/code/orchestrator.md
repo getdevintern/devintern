@@ -158,11 +158,11 @@ Two PRs can each match a loosely written contract and still disagree with each o
 
 When a plan completes or is cancelled, DevIntern writes a markdown report once and stores it on the plan. It lists the goal; per task the outcome, PR (merged or open), conformance verdict, and deviations; the contract changes made during the run; the supervisor's actions; open follow-ups (failed tasks, open questions, PRs still to merge); and the total time and number of runs. A plan that ended with failed or cancelled tasks is reported as blocked, and a cancelled plan is reported with its status and reason.
 
-The report shows on the plan page, comes back from `get_plan`, and is sent as a `plan_report` [notification](notifications.md) to the inbox and any Slack, email, or webhook channel you configured.
+The report shows on the plan page, comes back from `get_plan`, and is sent as a `plan_report` [notification](notifications.md) to the inbox and any desktop, Slack, or webhook channel you configured.
 
 ## Questions
 
-Open questions show on the plan page as cards with answer buttons, or a free-text box (needs `act` access). Your answer goes to the next supervisor turn, which starts right away. An open question also appears in the dashboard [inbox](notifications.md), and reaches Slack, email, or a webhook if you configured them. A plan stays open while a question waits.
+Open questions show on the plan page as cards with answer buttons, or a free-text box (needs `act` access). Your answer goes to the next supervisor turn, which starts right away. An open question also appears in the dashboard [inbox](notifications.md), and reaches the desktop, Slack, or a webhook if you configured them. A plan stays open while a question waits.
 
 To leave a review gap, or something the supervisor looked at and did not change, as it is, pick the question's accept option, or answer `accept` or `accept, no fix-up`. The question closes, the acceptance goes on the timeline, and no turn runs. Any other answer starts a turn, as does any answer to a question the supervisor wrote without an accept option.
 
