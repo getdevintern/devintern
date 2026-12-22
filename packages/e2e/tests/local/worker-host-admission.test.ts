@@ -6,13 +6,17 @@
  * the worker's temp directory from a JSON control file the test rewrites while
  * the worker runs. Each gate must hold an injected task (no run record, the
  * agent never starts), say why in the worker log, leave an already running job
- * alone, and start the task by itself once the signal clears. With
+ * alone, and start the task by itself once the signal clears. While held, the
+ * task is listed once with its reason by `GET /api/queue` (embedded
+ * dashboard); `worker queue` does not list held tasks (documented). With
  * `DEVINTERN_MEMORY_ADMISSION=0` / `DEVINTERN_DISK_ADMISSION=0` the same
  * pressure holds nothing.
  */
 import { expect, test } from "bun:test";
 import { existsSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { dashboardBaseUrl, waitForDashboardHealth } from "../../helpers/dashboard";
+import { freePort } from "../../helpers/webhook-server";
 import { cliPath, WorkerFixture } from "../../helpers/worker";
 import type { WorkerInjectedTask } from "../../helpers/worker";
 
@@ -36,22 +40,44 @@ const FULL_DISK: HostState = { disk: { bavail: 100_000 } };
 const NO_INODES: HostState = { disk: { ffree: 5_000 } };
 const HEALTHY: HostState = {};
 
+interface QueueEntry {
+  taskKey?: string;
+  waitingOn?: string;
+  message?: string;
+}
+
+/** What the queue says about a task held by each gate. */
+const WAITING_MESSAGE = {
+  memory: "Waiting for the host to have enough free memory",
+  disk: "Waiting for free disk space",
+};
+
 const PAUSE = "⏸️  \\[worker\\] pausing new jobs: ";
 const MEMORY_RELEASE = "no jobs are waiting on memory any more";
 const DISK_RELEASE = "no jobs are waiting on free disk space any more";
+
+function entriesFor(task: WorkerInjectedTask, body: unknown): QueueEntry[] {
+  return (body as { items: QueueEntry[] }).items.filter((item) => item.taskKey === task.task_key);
+}
 
 class PressuredWorker {
   readonly worker: WorkerFixture;
   readonly controlFile: string;
   readonly gateFile: string;
+  private readonly baseUrl: string | undefined;
 
-  constructor(env: Record<string, string> = {}, maxConcurrency = 2) {
+  constructor(env: Record<string, string> = {}, maxConcurrency = 2, dashboardPort?: number) {
+    this.baseUrl =
+      dashboardPort === undefined ? undefined : dashboardBaseUrl("127.0.0.1", dashboardPort);
     this.worker = new WorkerFixture({
       rootPrefix: "devintern-e2e-host-admission-",
       maxConcurrency,
       maxConcurrencyPerRepo: maxConcurrency,
       daemonBunArgs: ["--preload", PRELOAD],
       env,
+      ...(dashboardPort === undefined
+        ? {}
+        : { dashboard: { port: dashboardPort, tailscaleAutodetect: false } }),
     });
     this.controlFile = join(this.worker.root, "host-pressure.json");
     this.gateFile = join(this.worker.root, "agent-gate");
@@ -70,9 +96,46 @@ class PressuredWorker {
   async startUp(firstTitle: string): Promise<WorkerInjectedTask> {
     await this.worker.prepare();
     const first = await this.add(firstTitle);
+    // Positive control for the CLI: it does list a task while it is pending.
+    expect(await this.cliQueue(first)).toHaveLength(1);
     this.worker.start();
     await this.worker.waitForReady();
+    if (this.baseUrl !== undefined) {
+      await waitForDashboardHealth(this.baseUrl, {
+        assertAlive: () => {
+          if (!this.worker.running) throw new Error(`worker exited\n${this.worker.tail()}`);
+        },
+        describe: () => this.worker.tail(),
+      });
+    }
     return first;
+  }
+
+  /** The `GET /api/queue` entries for one task. */
+  async apiQueue(task: WorkerInjectedTask): Promise<QueueEntry[]> {
+    const response = await fetch(`${this.baseUrl}/api/queue`);
+    return entriesFor(task, await response.json());
+  }
+
+  /** The `worker queue --json` entries for one task. */
+  async cliQueue(task: WorkerInjectedTask): Promise<QueueEntry[]> {
+    const result = await this.worker.runCli(["worker", "queue", "--json"]);
+    expect(result.exitCode, result.stderr).toBe(0);
+    return entriesFor(task, JSON.parse(result.stdout));
+  }
+
+  /**
+   * The API lists the held task exactly once, with the gate that holds it. The
+   * CLI reads only the database, so it leaves held tasks out.
+   */
+  async expectListedAsWaiting(
+    task: WorkerInjectedTask,
+    waitingOn: keyof typeof WAITING_MESSAGE,
+  ): Promise<void> {
+    const listed = await this.apiQueue(task);
+    expect(listed, this.diagnostics()).toHaveLength(1);
+    expect(listed[0]).toMatchObject({ waitingOn, message: WAITING_MESSAGE[waitingOn] });
+    expect(await this.cliQueue(task), this.diagnostics()).toEqual([]);
   }
 
   add(title: string): Promise<WorkerInjectedTask> {
@@ -127,7 +190,7 @@ class PressuredWorker {
 cliTest(
   "low host memory holds new jobs, a running job continues, and the held job starts once memory recovers",
   async () => {
-    const host = new PressuredWorker();
+    const host = new PressuredWorker({}, 2, await freePort());
     host.worker.env.E2E_AGENT_GATE = host.gateFile;
     const memoryPause = new RegExp(
       `${PAUSE}only \\d+(\\.\\d)? GB of host memory is available \\(need `,
@@ -145,6 +208,7 @@ cliTest(
       const held = await host.add("Memory held job");
       await host.waitForLog(memoryPause, 1, "the low-memory pause line");
       await host.expectHeld(held, 1);
+      await host.expectListedAsWaiting(held, "memory");
       expect(host.worker.injectedTask(running.id)?.status).toBe("running");
 
       // The running job finishes under pressure; the held one still waits.
@@ -155,6 +219,7 @@ cliTest(
       host.setState(HEALTHY);
       await host.waitForLog(new RegExp(MEMORY_RELEASE), 1, "the memory release line");
       await host.expectDone(held);
+      expect(await host.apiQueue(held)).toEqual([]);
       expect(host.worker.agentInvocations(), host.diagnostics()).toHaveLength(2);
 
       // PSI alone (plenty of MemAvailable) also holds.
@@ -176,7 +241,7 @@ cliTest(
 cliTest(
   "a nearly full temp filesystem (space or inodes) holds new jobs until it clears",
   async () => {
-    const host = new PressuredWorker({}, 1);
+    const host = new PressuredWorker({}, 1, await freePort());
     try {
       host.setState(FULL_DISK);
       const space = await host.startUp("Disk space held job");
@@ -190,9 +255,11 @@ cliTest(
 
       await host.waitForLog(spacePause, 1, "the disk-space pause line");
       await host.expectHeld(space, 0);
+      await host.expectListedAsWaiting(space, "disk");
       host.setState(HEALTHY);
       await host.waitForLog(new RegExp(DISK_RELEASE), 1, "the disk release line");
       await host.expectDone(space);
+      expect(await host.apiQueue(space)).toEqual([]);
 
       host.setState(NO_INODES);
       const inodes = await host.add("Disk inode held job");
