@@ -112,7 +112,7 @@ function finalReportStart(lines: string[], fenced: boolean[]): number {
 }
 
 /** A `start`..`end` pair of line indexes, both outside code fences. */
-interface BlockRange {
+export interface BlockRange {
   start: number;
   end: number;
 }
@@ -139,8 +139,13 @@ function unwrapJson(text: string): string {
   return (fenced ? fenced[2] : text).trim();
 }
 
-/** The last complete block inside the final report, which is the one that counts. */
-function finalReportBlock(lines: string[]): BlockRange | undefined {
+/**
+ * The last complete block inside the final report, which is the one that counts.
+ *
+ * @param lines - The output split into lines
+ * @returns Line indexes of the block's markers
+ */
+export function finalReportBlock(lines: string[]): BlockRange | undefined {
   const fenced = classifyLines(lines);
   const reportStart = finalReportStart(lines, fenced);
   return findBlocks(lines, fenced)

@@ -167,6 +167,49 @@ describe("trimAfterFinalReport", () => {
     const open = `<!-- devintern:summary:start -->\n## Why\ncut off\n${lateReply}`;
     expect(trimAfterFinalReport(open)).toBe(open);
   });
+
+  const suggestions = [
+    "<!-- devintern:suggestions:start -->",
+    '[{"title":"Fix the gate","body":"details","kind":"task"}]',
+    "<!-- devintern:suggestions:end -->",
+  ].join("\n");
+  const outcome = marker('status=blocked reason="gate"');
+
+  test("keeps the suggestions block that follows the summary", () => {
+    const output = `Done.\n${summary()}\n\n${suggestions}\n`;
+    expect(trimAfterFinalReport(output)).toBe(output);
+  });
+
+  test("keeps the outcome marker and the suggestions block", () => {
+    const output = `Done.\n${summary()}\n\n${outcome}\n\n${suggestions}\n`;
+    expect(trimAfterFinalReport(output)).toBe(output);
+  });
+
+  test("drops a late reply but keeps the marker and the suggestions block", () => {
+    const report = `Done.\n${summary()}\n\n${outcome}\n\n${suggestions}\n`;
+    expect(trimAfterFinalReport(`${report}\n${lateReply}\n`)).toBe(report);
+  });
+
+  test("drops text between and after the markers", () => {
+    const output = `${summary()}\n${lateReply}\n${outcome}\n${lateReply}\n${suggestions}\n${lateReply}\n`;
+    expect(trimAfterFinalReport(output)).toBe(`${summary()}\n\n${outcome}\n\n${suggestions}\n`);
+  });
+
+  test("keeps only the last of several suggestions blocks", () => {
+    const earlier = suggestions.replace("Fix the gate", "Old idea");
+    const output = `${summary()}\n${earlier}\n${suggestions}\n`;
+    expect(trimAfterFinalReport(output)).toBe(`${summary()}\n\n${suggestions}\n`);
+  });
+
+  test("does not keep a suggestions block inside a code fence", () => {
+    const output = `${summary()}\n\n\`\`\`\n${suggestions}\n\`\`\`\n`;
+    expect(trimAfterFinalReport(output)).toBe(`${summary()}\n`);
+  });
+
+  test("does not keep an incomplete suggestions block", () => {
+    const incomplete = suggestions.split("\n").slice(0, -1).join("\n");
+    expect(trimAfterFinalReport(`${summary()}\n\n${incomplete}\n`)).toBe(`${summary()}\n`);
+  });
 });
 
 describe("outcomeRunDisposition", () => {

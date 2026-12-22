@@ -403,6 +403,7 @@ const { MarkdownTaskTrackerClient } =
   await import("../src/lib/trackers/markdown/markdown-task-tracker-client");
 const { heldUsageLimit, resetHeldUsageLimits } =
   await import("../src/lib/agent/harness-limit-hold");
+const { recordImplementationStage } = await import("../src/lib/task/implementation-stage");
 
 const harness = {
   name: "claude-code",
@@ -506,6 +507,41 @@ afterAll(() => {
   mock.module("../src/lib/agent/plan", () => ({ ...realPlan }));
   mock.module("../src/lib/agent/sandbox", () => ({ ...realSandbox }));
   mock.module("@devintern/utils", () => ({ ...realUtilsPkg }));
+});
+
+describe("runAgentHarness follow-up suggestions", () => {
+  test.each([
+    ["a succeeded run", []],
+    ["a blocked run", ['<!-- devintern:outcome status=blocked reason="gate failed" -->']],
+  ])("stores the suggestions of %s", async (_name, outcomeLines) => {
+    scenario.stdout = [
+      "<!-- devintern:summary:start -->",
+      "## Why",
+      "Audit finished.",
+      "<!-- devintern:summary:end -->",
+      ...outcomeLines,
+      "<!-- devintern:suggestions:start -->",
+      '[{"title":"Fix the gate","body":"details","kind":"task"}]',
+      "<!-- devintern:suggestions:end -->",
+      "That notice is from an old monitor; my summary stands.",
+    ].join("\n");
+    realRunRecorder.beginRun({ origin: "scheduled", taskKey: "TASK-1" });
+    const runId = realRunRecorder.getActiveRunContext()!.id;
+    try {
+      const startedAt = Date.now();
+      await runAgentHarness(baseInput());
+      recordImplementationStage(join(outDir, "task-1"), startedAt, harness.displayName);
+
+      const store = new realRunRecorder.RunStore();
+      try {
+        expect(store.listSuggestions(runId).map((item) => item.title)).toEqual(["Fix the gate"]);
+      } finally {
+        store.close();
+      }
+    } finally {
+      realRunRecorder.endRun("succeeded");
+    }
+  });
 });
 
 describe("runAgentHarness early failures", () => {
