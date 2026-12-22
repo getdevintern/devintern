@@ -111,7 +111,12 @@ workflow does); otherwise the smoke tests skip when
 stale result is never replayed locally. The `test` script runs files with
 `bun test --parallel` (one worker process per CPU core), so every test must keep
 its own temp directories, ports, and environment; a direct `bun test tests/local`
-runs the same files serially. Live tests require the explicit
+runs the same files serially.
+
+Tests and hooks that set no timeout get 30 seconds
+(`tests/setup/default-timeout.ts`), in `--parallel` and single-file runs. Bun
+applies it to the first file only in a serial run of several files, so pass
+`--parallel` or `--timeout 30000` there. Live tests require the explicit
 `test:e2e` command and fail if configuration is missing; direct `bun test` skips
 the live suite.
 The local suite does not run on pull requests or pushes to `main`. The
