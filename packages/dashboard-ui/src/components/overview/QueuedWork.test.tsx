@@ -45,6 +45,28 @@ test("offers Cancel only on pending ad-hoc rows and shows the deferred time", ()
   expect(html).toContain("Eligible");
 });
 
+test("says why a claimed ad-hoc task is held and offers no Cancel", () => {
+  const held: QueuedWorkItem = { ...adHoc, notBefore: undefined };
+  const reasons = [
+    ["daily-cap", "Daily cap reached"],
+    ["memory", "Waiting for free memory"],
+    ["disk", "Waiting for free disk space"],
+    ["repo", "Waiting for a slot"],
+    ["global", "Waiting for a slot"],
+  ] as const;
+  for (const [waitingOn, reason] of reasons) {
+    const html = render({ items: [{ ...held, waitingOn, message: "Held by the worker" }] });
+    expect(html).toContain(reason);
+    expect(html).toContain("<dt>Waiting</dt><dd>Held by the worker</dd>");
+    expect(html).not.toContain("Cancel task");
+  }
+});
+
+test("labels a held task of unknown origin as a task", () => {
+  const html = render({ items: [{ ...retry, id: "tracker:job", kind: "tracker" }] });
+  expect(html).toContain("<dt>Source</dt><dd>Task</dd>");
+});
+
 test("shows the ad-hoc prompt above the Cancel control", () => {
   const html = render({
     items: [{ ...adHoc, body: "Retry the **checkout** step.", bodyTruncated: true }],

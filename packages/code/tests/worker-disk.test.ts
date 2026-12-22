@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 
 import { createHostDiskAdmission, diskAdmissionBlockReason } from "../src/lib/worker/host-disk";
 import type { DiskStats } from "../src/lib/worker/host-disk";
-import { prJobWaitMessage } from "../src/lib/observability/queued-work";
+import { prJobWaitMessage } from "../src/lib/observability/queued-supervisor-jobs";
 import { createTaskSupervisor } from "../src/lib/worker/supervisor";
 
 const GIB = 1024 ** 3;

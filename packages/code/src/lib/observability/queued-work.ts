@@ -5,10 +5,12 @@
  * occurrences waiting for a free slot (they have no run row until admitted),
  * PR jobs (review replies, conflict resolution, CI fixes, auto-merge
  * checks) waiting in the worker's supervisor for a slot or for their PR,
- * and polled tracker tickets held back by their native blockers.
+ * claimed tasks the supervisor is still holding (daily cap, host memory or
+ * disk, concurrency), and polled tracker tickets held back by their native blockers.
  *
  * Rows that are already running are deliberately left out: they own a run
- * row and show up under "Active work" instead. The one exception is a running
+ * row and show up under "Active work" instead. The exceptions are a claimed
+ * task the supervisor has not admitted yet (it has no run row), and a running
  * ad-hoc row with a cancellation in flight, listed so the queue shows the
  * "cancelling" progress the operator just asked for. Every reader here follows
  * the dashboard's read-only GET contract (see `dashboard-db.ts`): a missing
@@ -32,6 +34,11 @@ import type { WebhookEvent } from "../state/webhook-queue";
 import type { ApiResponse, DashboardData } from "./dashboard-api";
 import type { DashboardAutomationView } from "./dashboard-automation-view";
 import type { JobKind, QueuedJobSnapshot, QueuedJobWaitReason } from "../worker/supervisor";
+import {
+  supervisorJobToQueuedItem,
+  withHeldTasks,
+  withSupervisorDailyCap,
+} from "./queued-supervisor-jobs";
 import { deriveTaskTitle } from "./task-title";
 import { readAgentStartFailures } from "./agent-start-health";
 import type { AgentStartFailureView } from "./agent-start-health";
@@ -89,14 +96,14 @@ export interface QueuedWorkItem {
   /** PR job: the worker job kind (`conflict`, `auto_merge`, `review`, `ci_fix`). */
   jobKind?: JobKind;
   /**
-   * PR job (and an automation held by the daily cap): what it waits on — `exclusive` (another job on the same PR is
+   * PR job, held task (and an automation held by the daily cap): what it waits on — `exclusive` (another job on the same PR is
    * running), `repo` (the repository's per-repo limit), `global` (the worker's
    * concurrency limit), `memory` (host memory pressure), `disk` (temp or workspace disk nearly full), or `daily-cap` (a
    * per-day cap is reached).
    */
   waitingOn?: QueuedJobWaitReason;
   /**
-   * PR job: when {@link waitingOn} is `memory` or `disk`, the host probe's detailed
+   * PR job or held task: when {@link waitingOn} is `memory` or `disk`, the host probe's detailed
    * reason; when `daily-cap`, which cap is reached and when it resets.
    */
   blockReason?: string;
@@ -480,6 +487,8 @@ export interface QueuedWorkSources {
   listAutomations?: () => DashboardAutomationView[];
   /** Recently cancelled ad-hoc rows, newest first; may throw when the DB is missing. */
   listCancelled?: (limit: number) => InjectedTask[];
+  /** Claimed ad-hoc rows, for the tasks the supervisor still holds; may throw. */
+  listRunning?: () => InjectedTask[];
   /** Jobs waiting in the worker's in-process supervisor (embedded dashboard only). */
   listSupervisorJobs?: () => QueuedJobSnapshot[];
   /** Resolve every listed item's dependency keys at once; unset serves keys unresolved. */
@@ -534,58 +543,6 @@ export function attachDependencyLinks(
   });
 }
 
-const PR_JOB_TITLES: Partial<Record<JobKind, string>> = {
-  review: "Review feedback",
-  conflict: "Conflict resolution",
-  ci_fix: "CI fix",
-  auto_merge: "Auto-merge check",
-};
-
-/** Human wait reason for a queued PR job. */
-export function prJobWaitMessage(waitingOn: QueuedJobWaitReason): string {
-  switch (waitingOn) {
-    case "exclusive":
-      return "Waiting for another job on this pull request to finish";
-    case "repo":
-      return "Waiting for a free slot on this repository (max_concurrency_per_repo)";
-    case "global":
-      return "Waiting for a free worker slot (max_concurrency)";
-    case "memory":
-      return "Waiting for the host to have enough free memory";
-    case "disk":
-      return "Waiting for free disk space";
-    case "daily-cap":
-      return "Waiting for the daily cap to reset at local midnight (max_runs_per_day / max_agent_minutes_per_day)";
-  }
-}
-
-/**
- * Map a supervisor job still waiting to start to a queued item when it is PR
- * work (a `pr_worktree` job, or any job held back by an exclusive key);
- * `null` for anything else: a task row is claimed before it reaches the
- * supervisor (so the dashboard never lists it as pending) and an automation
- * has its own activity row.
- */
-export function supervisorJobToQueuedItem(job: QueuedJobSnapshot): QueuedWorkItem | null {
-  if (job.checkoutClass !== "pr_worktree" && job.exclusiveKey === undefined) return null;
-  const what = PR_JOB_TITLES[job.kind] ?? job.kind.replaceAll("_", " ");
-  const target = job.label ?? job.exclusiveKey;
-  const prNumber = target ? Number(/[#!](\d+)$/.exec(target)?.[1]) : Number.NaN;
-  return {
-    id: `pr-job:${job.id}`,
-    kind: "pr-job",
-    title: target ? `${what} on ${target}` : what,
-    repo: job.repo,
-    actor: job.source,
-    createdAt: job.enqueuedAt,
-    ...(Number.isFinite(prNumber) ? { prNumber } : {}),
-    message: prJobWaitMessage(job.waitingOn),
-    jobKind: job.kind,
-    waitingOn: job.waitingOn,
-    ...(job.blockReason !== undefined ? { blockReason: job.blockReason } : {}),
-  };
-}
-
 /**
  * Map an automation occurrence that holds its lease but has not been admitted
  * yet (no run row exists) to a queued item; `null` for anything else.
@@ -609,24 +566,6 @@ export function waitingAutomationToQueuedItem(
     createdAt: activity.since,
     message: activity.reason,
     automationId: automation.id,
-  };
-}
-
-/**
- * A waiting automation whose supervisor job is held by the daily cap says so,
- * instead of the scheduler's generic "waiting for a free worker slot".
- */
-function withSupervisorDailyCap(
-  item: QueuedWorkItem,
-  jobs: readonly QueuedJobSnapshot[],
-): QueuedWorkItem {
-  const job = jobs.find((queued) => queued.source === `automation:${item.automationId}`);
-  if (job?.waitingOn !== "daily-cap") return item;
-  return {
-    ...item,
-    message: prJobWaitMessage(job.waitingOn),
-    waitingOn: job.waitingOn,
-    ...(job.blockReason !== undefined ? { blockReason: job.blockReason } : {}),
   };
 }
 
@@ -713,8 +652,11 @@ export function collectQueuedWork(sources: QueuedWorkSources): QueuedWorkRespons
     ),
   );
   const waitingTickets = listed.filter((item) => item.kind === "usage-limit").length;
+  const heldTasks = withHeldTasks(listed, supervisorJobs, () =>
+    (sources.listRunning?.() ?? []).map(injectedTaskToQueuedItem),
+  );
   const items = attachDependencyLinks(
-    listed.sort((a, b) => queuedEligibleAt(a) - queuedEligibleAt(b)),
+    heldTasks.items.sort((a, b) => queuedEligibleAt(a) - queuedEligibleAt(b)),
     sources.resolveLinks,
   );
   let cancelled: CancelledTaskItem[] = [];
@@ -726,13 +668,18 @@ export function collectQueuedWork(sources: QueuedWorkSources): QueuedWorkRespons
     // Missing DB or table: nothing cancelled yet.
   }
   const agentStartFailures = readAgentStartFailures(sources.dbPath);
-  // Waiting automations, supervisor jobs, and held-back or usage-limited tickets are not
-  // counted by the durable queues behind pendingTotal.
+  // Waiting automations, supervisor jobs (PR jobs and held tasks), and held-back or
+  // usage-limited tickets are not counted by the durable queues behind pendingTotal.
   return {
     items,
     total: Math.max(
       items.length,
-      sources.pendingTotal + automations.length + prJobs.length + tracker.length + waitingTickets,
+      sources.pendingTotal +
+        automations.length +
+        prJobs.length +
+        heldTasks.uncounted +
+        tracker.length +
+        waitingTickets,
     ),
     cancelled,
     ...(agentStartFailures.length > 0 ? { agentStartFailures } : {}),
@@ -741,7 +688,8 @@ export function collectQueuedWork(sources: QueuedWorkSources): QueuedWorkRespons
 
 /**
  * `GET /api/queue` — pending ad-hoc tasks, retries, webhook deliveries,
- * waiting automations, and tracker tickets held back by their blockers.
+ * waiting automations, held tasks and PR jobs, and tracker tickets held back by
+ * their blockers.
  *
  * @param data - Dashboard data source
  */
@@ -753,6 +701,7 @@ export function handleQueuedWork(data: DashboardData): ApiResponse {
     workspaceDir: data.workspaceDir,
     listInjected: (limit) => data.getInjectedTaskReadStore().listPending(limit),
     listCancelling: (limit) => data.getInjectedTaskReadStore().listCancelling(limit),
+    listRunning: () => data.getInjectedTaskReadStore().listRunning(),
     lookupRun: (id) => data.getRunDetail(id)?.run ?? null,
     pendingTotal: stats.pending + stats.injected.pending + stats.retries.pending,
     listAutomations: () => data.getAutomations(),

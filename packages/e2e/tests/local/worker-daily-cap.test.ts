@@ -3,7 +3,8 @@
  *
  * A real `devintern worker` runs with `max_runs_per_day = 1`. The first
  * injected task runs; the second is claimed but never reaches the agent, the
- * worker log says why, and `worker status --json` reports the day's count.
+ * worker log says why, `GET /api/queue` lists it as waiting on the cap, and
+ * `worker status --json` reports the day's count.
  * Raising the cap in `workspace.toml` (no restart) releases the held task. A
  * second case proves the cap also holds a scheduled automation's run and that
  * `GET /api/queue` then reports `waitingOn: "daily-cap"`, and that the count
@@ -48,6 +49,18 @@ async function dailyCap(worker: WorkerFixture): Promise<{ maxRunsPerDay?: number
   return body.dailyCap!;
 }
 
+interface QueueEntry {
+  taskKey?: string;
+  waitingOn?: string;
+  blockReason?: string;
+  automationId?: string;
+}
+
+async function queueItems(baseUrl: string): Promise<QueueEntry[]> {
+  const response = await fetch(`${baseUrl}/api/queue`);
+  return ((await response.json()) as { items: QueueEntry[] }).items;
+}
+
 function diagnostics(worker: WorkerFixture): string {
   return [
     `runs: ${JSON.stringify(worker.runRecords())}`,
@@ -60,7 +73,12 @@ function diagnostics(worker: WorkerFixture): string {
 cliTest(
   "max_runs_per_day holds the next injected task until the cap is raised on reload",
   async () => {
-    const worker = new WorkerFixture({ rootPrefix: "devintern-e2e-daily-cap-" });
+    const port = await freePort();
+    const baseUrl = dashboardBaseUrl("127.0.0.1", port);
+    const worker = new WorkerFixture({
+      rootPrefix: "devintern-e2e-daily-cap-",
+      dashboard: { port, tailscaleAutodetect: false },
+    });
     try {
       await worker.prepare();
       setMaxRunsPerDay(worker, 1);
@@ -70,6 +88,12 @@ cliTest(
       });
       worker.start();
       await worker.waitForReady();
+      await waitForDashboardHealth(baseUrl, {
+        assertAlive: () => {
+          if (!worker.running) throw new Error(`worker exited\n${worker.tail()}`);
+        },
+        describe: () => worker.tail(),
+      });
 
       const firstSettled = await worker.waitForSettled(first.id);
       expect(firstSettled.task.status, diagnostics(worker)).toBe("done");
@@ -97,6 +121,10 @@ cliTest(
       expect(held.maxRunsPerDay).toBe(1);
       expect(held.runs).toBe(1);
       expect(worker.logs).not.toMatch(RELEASE_LOG);
+      const listed = (await queueItems(baseUrl)).filter((item) => item.taskKey === second.task_key);
+      expect(listed, diagnostics(worker)).toHaveLength(1);
+      expect(listed[0]?.waitingOn).toBe("daily-cap");
+      expect(listed[0]?.blockReason).toMatch(/daily cap reached: 1\/1 runs \(max_runs_per_day\)/);
 
       // Raising the cap applies on reload, without a restart.
       setMaxRunsPerDay(worker, 5);
@@ -107,6 +135,9 @@ cliTest(
       expect(secondSettled.runs[0]?.status).toBe("succeeded");
       expect(worker.agentInvocations(), diagnostics(worker)).toHaveLength(2);
       expect(await dailyCap(worker)).toMatchObject({ maxRunsPerDay: 5, runs: 2 });
+      expect((await queueItems(baseUrl)).map((item) => item.taskKey)).not.toContain(
+        second.task_key,
+      );
     } finally {
       await worker.dispose();
     }
@@ -157,14 +188,10 @@ cliTest(
       }).catch(() => undefined);
       await worker.waitForOutput(CAP_LOG, 30_000, "the daily cap pause line");
 
-      let queued: { waitingOn?: string; blockReason?: string; automationId?: string } | undefined;
+      let queued: QueueEntry | undefined;
       const deadline = Date.now() + 30_000;
       while (Date.now() < deadline && queued === undefined) {
-        const response = await fetch(`${baseUrl}/api/queue`);
-        const body = (await response.json()) as {
-          items: Array<{ waitingOn?: string; blockReason?: string; automationId?: string }>;
-        };
-        queued = body.items.find((entry) => entry.automationId === "capped");
+        queued = (await queueItems(baseUrl)).find((entry) => entry.automationId === "capped");
         if (queued === undefined) await Bun.sleep(250);
       }
       expect(queued, diagnostics(worker)).toBeDefined();
