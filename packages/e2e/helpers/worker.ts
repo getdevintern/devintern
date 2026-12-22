@@ -98,7 +98,11 @@ export function automationTable(automation: WorkerAutomation): string[] {
   } else {
     lines.push(`cron = ${JSON.stringify(automation.cron ?? "* * * * *")}`);
   }
-  lines.push(`prompt = ${JSON.stringify(automation.prompt)}`);
+  if (automation.promptFile !== undefined) {
+    lines.push(`prompt_file = ${JSON.stringify(automation.promptFile)}`);
+  } else {
+    lines.push(`prompt = ${JSON.stringify(automation.prompt)}`);
+  }
   if (automation.repo !== undefined) lines.push(`repo = ${JSON.stringify(automation.repo)}`);
   if (automation.openPr !== undefined) lines.push(`open_pr = ${automation.openPr}`);
   if (automation.allowNoChanges !== undefined) {
@@ -177,6 +181,8 @@ export interface WorkerAutomation {
   cron?: string;
   interval?: string;
   prompt: string;
+  /** Written as `prompt_file` instead of `prompt`, which is then ignored. */
+  promptFile?: string;
   repo?: string;
   /** Opt-in PR creation; omitted leaves it unset so the default applies. */
   openPr?: boolean;
@@ -206,6 +212,9 @@ export interface WorkerAutomationSchedule {
   schedule_spec: string;
   next_due_at: number;
   last_scheduled_at: number | null;
+  lease_owner: string | null;
+  /** 1 while `next_due_at` is a queued catch-up rather than a scheduled occurrence. */
+  catch_up_pending: number;
 }
 
 /** Worker-embedded dashboard settings written into the generated workspace.toml. */
@@ -839,7 +848,8 @@ export class WorkerFixture {
   /** Durable schedule cursors, including automations that have not run yet. */
   automationSchedules(): WorkerAutomationSchedule[] {
     return this.query<WorkerAutomationSchedule>(
-      `SELECT automation_id, schedule_spec, next_due_at, last_scheduled_at
+      `SELECT automation_id, schedule_spec, next_due_at, last_scheduled_at, lease_owner,
+              catch_up_pending
          FROM automation_schedules ORDER BY automation_id`,
     );
   }
