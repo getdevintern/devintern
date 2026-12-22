@@ -9,6 +9,7 @@ import {
   runAutoReviewLoop,
 } from "../src/lib/review/auto-review-loop";
 import type { AutoReviewLoopDeps } from "../src/lib/review/auto-review-loop";
+import { SCRATCH_DIR_NOTE } from "../src/lib/prompts/scratch-dir";
 import { MAX_LEDGER_CHARS, buildReviewLedger } from "../src/lib/review/review-ledger";
 import type { ReviewRound } from "../src/lib/review/review-ledger";
 import type { ReviewFeedback, ReviewFeedbackItem } from "../src/types/auto-review";
@@ -35,6 +36,11 @@ const round1: ReviewRound = {
 };
 
 describe("auto-review ledger", () => {
+  test("the fix prompt has the temp directory rule exactly once", () => {
+    expect(generateFixPrompt([fixed], 1, []).split(SCRATCH_DIR_NOTE)).toHaveLength(2);
+    expect(generateFixPrompt([note], 2, [round1]).split(SCRATCH_DIR_NOTE)).toHaveLength(2);
+  });
+
   test("iteration 1 has no ledger", () => {
     const review = generateReviewPrompt("owner/repo", 1, "+x", 1, []);
     const fix = generateFixPrompt([fixed], 1, []);

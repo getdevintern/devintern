@@ -5,6 +5,7 @@ import {
   formatSingleCommentPrompt,
   formatCiFixPrompt,
 } from "../src/lib/review/formatter";
+import { SCRATCH_DIR_NOTE } from "../src/lib/prompts/scratch-dir";
 import type { ProcessedReviewComment, ProcessedReviewFeedback } from "../src/types/github-webhooks";
 import { UNTRUSTED_CONTENT_NOTICE } from "../src/lib/prompts/untrusted-content";
 
@@ -20,6 +21,10 @@ describe("Review Formatter", () => {
       reviewBody: "Good progress, but please address these issues.",
       comments: [],
     };
+
+    test("includes the temp directory rule exactly once", () => {
+      expect(formatReviewPrompt(baseFeedback).split(SCRATCH_DIR_NOTE)).toHaveLength(2);
+    });
 
     test("should include PR information", () => {
       const prompt = formatReviewPrompt(baseFeedback);
@@ -288,6 +293,16 @@ describe("Review Formatter", () => {
   });
 
   describe("formatCiFixPrompt", () => {
+    test("includes the temp directory rule exactly once", () => {
+      const prompt = formatCiFixPrompt({
+        repository: "owner/repo",
+        prNumber: 1,
+        failures: [{ name: "test", conclusion: "failure" }],
+        logs: null,
+      });
+      expect(prompt.split(SCRATCH_DIR_NOTE)).toHaveLength(2);
+    });
+
     test("includes failing checks, logs, and no-push instructions", () => {
       const prompt = formatCiFixPrompt({
         repository: "acme/widgets",

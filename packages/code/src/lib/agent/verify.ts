@@ -11,6 +11,7 @@ import {
 import { buildVerdictFollowUpPrompt, VERDICT_DELIVERY_NOTE } from "../review/verdict-delivery";
 import type { ReviewFeedback, ReviewFeedbackItem, ReviewPriority } from "../../types/auto-review";
 import { isShuttingDown } from "../cli/shutdown-state";
+import { SCRATCH_DIR_NOTE } from "../prompts/scratch-dir";
 import { untrustedContentBlock } from "../prompts/untrusted-content";
 import { MAX_DETAIL_LENGTH, noteRunFailure, recordRunStage } from "../state/run-recorder";
 import { failureFromError } from "../state/run-outcome";
@@ -79,7 +80,7 @@ function buildVerifyPrompt(config: VerifyConfig, taskContent: string, diff: stri
   // external diff here; re-framing the task would nest frames and neutralize the
   // authentic inner boundary markers.
   const framedDiff = untrustedContentBlock(`\`\`\`diff\n${diff}\n\`\`\``, "implementation diff");
-  return `${instructionsFor(config, cwd)}\n\n${PRE_DELIVERY_NOTE}\n\n${OUT_OF_REPO_NOTE}\n\n${VERDICT_DELIVERY_NOTE}\n\n## Task\n${taskContent.trimEnd()}\n\n## Implementation diff\n${framedDiff}`;
+  return `${instructionsFor(config, cwd)}\n\n${PRE_DELIVERY_NOTE}\n\n${SCRATCH_DIR_NOTE}\n\n${OUT_OF_REPO_NOTE}\n\n${VERDICT_DELIVERY_NOTE}\n\n## Task\n${taskContent.trimEnd()}\n\n## Implementation diff\n${framedDiff}`;
 }
 
 /**
