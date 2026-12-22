@@ -32,6 +32,10 @@ export interface GitHubOfflineWorkerOptions {
   env?: Record<string, string>;
   /** Serve the PRs from a {@link FakeGitHubWorkerPulls} subclass (several PRs, for example). */
   createFake?: (bare: string, baseBranch: string) => FakeGitHubWorkerPulls;
+  /** Extra TOML tables, such as `[notifications]`. */
+  workspaceTomlTables?: string;
+  /** Bun runtime flags for the daemon only, on top of the GitHub redirect preload. */
+  daemonBunArgs?: string[];
 }
 
 export class GitHubOfflineWorker {
@@ -43,7 +47,8 @@ export class GitHubOfflineWorker {
   constructor(private readonly options: GitHubOfflineWorkerOptions = {}) {
     this.worker = new WorkerFixture({
       rootPrefix: "devintern-e2e-github-offline-worker-",
-      workspaceTomlExtra: "poll_interval = 1",
+      workspaceTomlExtra: ["poll_interval = 1", options.workspaceTomlTables ?? ""].join("\n"),
+      daemonBunArgs: options.daemonBunArgs,
     });
   }
 
