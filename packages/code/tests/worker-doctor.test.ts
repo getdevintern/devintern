@@ -23,6 +23,8 @@ import {
 } from "@devintern/task-trackers";
 import type { LinearOAuthCredential } from "@devintern/task-trackers";
 
+import { authUnreachable } from "../src/lib/relay/oauth-relay-common";
+import { authSessionPath, saveRelayState } from "../src/lib/relay/state";
 import { workspaceFlagFor } from "../src/lib/account/worker-pilot";
 import { repoFailureWording } from "../src/lib/observability/repo-access-failure";
 import { workspaceConfigPath } from "../src/lib/workspace/paths";
@@ -406,6 +408,18 @@ repo = "backend"
       expect(row?.hint).toContain("devintern worker login");
       expect(row?.hint).not.toContain("Check that Linear is reachable");
       expect(row?.nextStep?.id).toBe("linear-relay-login");
+    });
+
+    test("an unreachable sign-in server asks for a retry, not a sign-in", async () => {
+      const row = await credentialRow(
+        new LinearTokenError(...authUnreachable("Linear", "getaddrinfo EAI_AGAIN")),
+      );
+      expect(row?.status).toBe("fail");
+      expect(row?.detail).toContain("sign-in server is unreachable");
+      expect(row?.hint).toContain("network connection");
+      expect(row?.hint).not.toContain("worker login");
+      expect(row?.nextStep?.id).toBe("retry-credentials");
+      expect(row?.nextStep?.message).not.toContain("worker login");
     });
 
     test("a genuine Linear/network probe failure still asks for a retry", async () => {
@@ -1855,5 +1869,67 @@ remote = "https://gitlab.com/acme/private.git"
     );
     expect(probed).toEqual(["team-token"]);
     expect(byId(checks, "repo").map((check) => check.status)).toEqual(["ok"]);
+  });
+});
+
+describe("a GitHub sign-in during a sign-in server outage", () => {
+  const originalFetch = globalThis.fetch;
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  test("both credential rows ask to check the network, not to sign in", async () => {
+    await saveGitHubOAuthCredential(
+      {
+        version: 1,
+        accessToken: "ghu_expired",
+        refreshToken: "ghr_stored",
+        expiresAt: Date.now() - 1000,
+        clientId: "Iv1.test",
+        login: "octocat",
+        userId: 1,
+      },
+      { workspaceDir },
+    );
+    saveRelayState(
+      {
+        relayUrl: "https://relay.test",
+        customerId: "customer-1",
+        connectedAt: "2026-01-01T00:00:00.000Z",
+        registrations: [],
+      },
+      workspaceDir,
+    );
+    writeFileSync(
+      authSessionPath(workspaceDir),
+      JSON.stringify({
+        accessToken: "session-access",
+        refreshToken: "session-refresh",
+        expiresAt: Math.floor(Date.now() / 1000) + 3600,
+        user: { id: "user-1", email: null, createdAt: null },
+      }),
+    );
+    globalThis.fetch = (async () => {
+      throw new TypeError("getaddrinfo EAI_AGAIN auth.test");
+    }) as unknown as typeof fetch;
+    const workspacePath = writeWorkspace(
+      '[defaults]\ntracker = "github"\ntask_query = "is:open"\n\n[[repos]]\nname = "app"\nremote = "git@github.com:acme/app.git"\n',
+      "GITHUB_REPO=acme/app\n",
+    );
+
+    const checks = await collectWorkerDoctorChecks(
+      { workspacePath },
+      passingDeps({ probeCredentials: undefined }),
+    );
+
+    const rows = checks.filter((check) => check.detail?.includes("sign-in server is unreachable"));
+    expect(rows.map((row) => row.label).sort()).toEqual([
+      "GitHub credential",
+      "Tracker credentials",
+    ]);
+    for (const row of rows) {
+      expect(row.hint).toContain("network connection");
+      expect(row.hint).not.toContain("worker login");
+    }
   });
 });
