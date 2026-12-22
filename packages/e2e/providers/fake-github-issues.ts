@@ -19,7 +19,7 @@
  *   default: the API is not available, which the client treats as no blockers;
  *   scriptable with {@link FakeGitHubIssues.setBlockers} and
  *   {@link FakeGitHubIssues.failBlockers})
- * - `GET  /repos/:owner/:repo/labels`, `GET /repos/:owner/:repo/labels/:name`
+ * - `GET|POST /repos/:owner/:repo/labels`, `GET /repos/:owner/:repo/labels/:name`
  * - `GET|POST /repos/:owner/:repo/pulls`, `GET .../pulls/:n` (no reviews or comments);
  *   `GET .../issues/:n` also answers for a created pull request, as GitHub's does
  *
@@ -70,6 +70,8 @@ export class FakeGitHubIssues {
   readonly token = `ghp_e2e_${crypto.randomUUID().replace(/-/g, "")}`;
   readonly requests: FakeGitHubRequest[] = [];
   readonly unexpectedRequests: FakeGitHubRequest[] = [];
+  /** Bodies of the `POST /repos/:owner/:repo/labels` requests that created a label. */
+  readonly labelCreations: Array<{ name: string; color: string; description?: string }> = [];
   private readonly issues = new Map<number, FakeIssue>();
   private readonly labels: string[];
   private nextNumber = 100;
@@ -204,6 +206,11 @@ export class FakeGitHubIssues {
     this.server.stop(true);
   }
 
+  /** {@link stop} in the shape the doctor and init fixtures release fakes with. */
+  async cleanup(): Promise<void> {
+    this.stop();
+  }
+
   private issue(number: number): FakeIssue {
     const issue = this.issues.get(number);
     if (!issue) throw new Error(`fake GitHub: no issue #${number}`);
@@ -261,6 +268,16 @@ export class FakeGitHubIssues {
       const page = Number(new URL(request.url).searchParams.get("page") ?? "1");
       const labels = page > 1 ? [] : this.labels;
       return Response.json(labels.map((name, id) => ({ id, name, color: "ededed" })));
+    }
+    if (method === "POST" && rest === "/labels") {
+      const body = (await request.json()) as (typeof this.labelCreations)[number];
+      // GitHub refuses a second label of the same name.
+      if (this.labels.includes(body.name)) {
+        return Response.json({ message: "Validation Failed" }, { status: 422 });
+      }
+      this.labels.push(body.name);
+      this.labelCreations.push(body);
+      return Response.json(body, { status: 201 });
     }
     const label = /^\/labels\/(.+)$/.exec(rest);
     if (method === "GET" && label) {
