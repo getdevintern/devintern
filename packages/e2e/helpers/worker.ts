@@ -143,6 +143,8 @@ export interface WorkerRunRecord {
   automation_id: string | null;
   task_key: string | null;
   team: string | null;
+  /** Harness that did the run's work. */
+  harness: string | null;
   status: string;
   branch: string | null;
   repo: string | null;
@@ -790,7 +792,7 @@ export class WorkerFixture {
   /** Read run records, optionally scoped to one task key. */
   runRecords(taskKey?: string): WorkerRunRecord[] {
     const columns =
-      "id, origin, automation_id, task_key, team, status, branch, repo, pr_url, outcome_reason, outcome_class, attempt, started_at, finished_at";
+      "id, origin, automation_id, task_key, team, harness, status, branch, repo, pr_url, outcome_reason, outcome_class, attempt, started_at, finished_at";
     return taskKey === undefined
       ? this.query<WorkerRunRecord>(`SELECT ${columns} FROM runs ORDER BY id`)
       : this.query<WorkerRunRecord>(`SELECT ${columns} FROM runs WHERE task_key = ? ORDER BY id`, [
