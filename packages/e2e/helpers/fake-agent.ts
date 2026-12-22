@@ -573,6 +573,7 @@ if (mode === "auto-review-fix") {
 // `fix` removes the marker and leaves the commit to the production retry,
 // `fix-commit` also commits itself (through the hook), and `noop` (default)
 // leaves the marker in place so every retry fails the hook again.
+// `E2E_HOOK_FIX_GREETING` overrides the greeting a fix restores.
 if (mode === "hook-fix") {
   const marker = process.env.E2E_HOOK_MARKER;
   const behavior = process.env.E2E_HOOK_FIX ?? "noop";
@@ -582,7 +583,8 @@ if (mode === "hook-fix") {
     if (!readFileSync(fixedPath, "utf8").includes(marker)) {
       throw new Error("Hook marker is missing; refusing to edit this workspace");
     }
-    writeFileSync(fixedPath, 'export const greeting = "Hello, world!";\n');
+    const restored = process.env.E2E_HOOK_FIX_GREETING ?? "Hello, world!";
+    writeFileSync(fixedPath, `export const greeting = "${restored}";\n`);
     if (behavior === "fix-commit") {
       for (const args of [
         ["git", "add", "-A"],
@@ -672,7 +674,9 @@ const replacement =
         : 'export const greeting = "Hello, world!";\n';
 // Hook-repair coverage plants a token the fixture's pre-commit hook rejects,
 // so the first production commit fails and the repair loop must engage.
-const hookMarker = mode === "implement" ? process.env.E2E_HOOK_MARKER : undefined;
+// `E2E_HOOK_MARKER_MODE` moves the plant to another turn (default `implement`).
+const markerTurn = process.env.E2E_HOOK_MARKER_MODE ?? "implement";
+const hookMarker = mode === markerTurn ? process.env.E2E_HOOK_MARKER : undefined;
 writeFileSync(path, hookMarker ? `${replacement}// ${hookMarker}\n` : replacement);
 if (mode === "conflict") {
   // The merge resolver trusts the index, not the agent's output: stage the
