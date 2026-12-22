@@ -31,11 +31,6 @@
   "packages/code/src/lib/account/cli.ts": {
     "max-params": 1
   },
-  "packages/code/src/lib/acquirers/auto-merge-watcher.ts": {
-    "complexity": 3,
-    "max-lines": 1,
-    "max-params": 1
-  },
   "packages/code/src/lib/acquirers/change-detector.ts": {
     "complexity": 1
   },
