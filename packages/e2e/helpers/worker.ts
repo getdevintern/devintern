@@ -47,7 +47,7 @@ export interface WorkerInjectedTask {
   repo: string;
   title: string;
   body: string;
-  status: "pending" | "running" | "done" | "failed";
+  status: "pending" | "running" | "done" | "failed" | "cancelled";
   message: string | null;
   task_file: string;
   idempotency_key: string | null;

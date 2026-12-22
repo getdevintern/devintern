@@ -4,8 +4,8 @@
  * waiting for a free slot, and PR jobs waiting for a slot or for their PR). Closed by
  * default so active work keeps the panel; each row opens in place to show
  * what will run, for which repo, and why it may be held back. A pending
- * ad-hoc task can be cancelled from its row before the worker claims it.
- * A claimed task the worker is still holding shows why, without actions.
+ * ad-hoc task can be cancelled from its row until it starts, including while
+ * the worker has claimed it and is holding it; the row then says why.
  */
 
 import { useAccessGate } from "@/lib/access";
@@ -100,14 +100,13 @@ function Fact({ label, children }: { label: string; children: ReactNode }) {
   );
 }
 
-/** Confirmation shown before a pending ad-hoc task is withdrawn. */
+/** Confirmation shown before an unstarted ad-hoc task is withdrawn. */
 export function cancelConfirmText(item: Pick<QueuedWorkItem, "taskKey" | "title">): string {
   return `"${item.title}" (${item.taskKey}) will not run, and no branch or PR is created.`;
 }
 
 /**
- * Cancel action for one pending ad-hoc row. A row the worker claimed after
- * the list loaded reports "already started" and stays as it is.
+ * Cancel action for one ad-hoc row that has not started, pending or held.
  */
 function CancelTaskControl({
   item,
@@ -122,9 +121,8 @@ function CancelTaskControl({
   const [notice, setNotice] = useState<string | null>(null);
   const taskKey = item.taskKey;
   // A running row already has a cancellation in flight; a second request
-  // would only be refused as "already started". A held task is claimed, and
-  // cancelling it only takes effect once it is admitted, so none is offered.
-  if (!taskKey || item.cancelling || item.waitingOn || isDemoMode()) return null;
+  // would only be refused as "already started".
+  if (!taskKey || item.cancelling || isDemoMode()) return null;
   const cancel = async () => {
     setConfirming(false);
     setBusy(true);

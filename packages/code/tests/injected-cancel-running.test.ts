@@ -11,6 +11,11 @@ import { cancelRunningInjectedTask } from "../src/lib/workspace/injected-cancel"
 import { cancelTaskAction } from "../src/lib/workspace/cancel-task";
 import { runWorkerAdd } from "../src/lib/workspace/add-command";
 import { workspaceConfigPath, workspaceDbPath } from "../src/lib/workspace/paths";
+import { parseWorkspaceConfig } from "../src/lib/workspace/config";
+import { createFleetTaskExecutor } from "../src/lib/workspace/fleet-executor";
+import type { RepoManagerLike } from "../src/lib/workspace/fleet-executor";
+import { openWorkspaceState } from "../src/lib/workspace/state";
+import { createTaskSupervisor } from "../src/lib/worker/supervisor";
 import {
   readProcessStartTime,
   recoverOrphanedInjectedTasks,
@@ -685,6 +690,86 @@ describe("cancelling a running ad-hoc task", () => {
       expect(store.getByTaskKey("local-a")!.cancelRequestedAt).toBeGreaterThan(0);
     } finally {
       store.close();
+    }
+  });
+});
+
+describe("cancelling a task the supervisor holds", () => {
+  test("a task held by the daily cap settles cancelled without the cap being raised", async () => {
+    seed("local-a");
+    // An earlier attempt that deferred: cancelling must end its wait too.
+    const earlier = addRunWithBranch("local-a", "feature/local-a");
+    earlier.runs.finishRun(earlier.runId, "deferred");
+    earlier.runs.close();
+
+    const state = openWorkspaceState(dir);
+    const store = new InjectedTaskStore(dbPath);
+    const supervisor = createTaskSupervisor(
+      { maxConcurrency: 1, maxConcurrencyPerRepo: 1 },
+      { dailyCap: () => "daily cap reached" },
+    );
+    const touched: string[] = [];
+    const untouched = async (): Promise<never> => {
+      touched.push("repo");
+      throw new Error("a held task must not reach the repository");
+    };
+    const repoManager: RepoManagerLike = {
+      ensureBareClone: untouched,
+      fetch: untouched,
+      ensureBaseWorktree: untouched,
+      ensurePrJobWorktree: untouched,
+      createTaskWorktree: untouched,
+      removeTaskWorktree: untouched,
+      pruneTaskWorktrees: untouched,
+      sweepStaleWorktrees: untouched,
+    };
+    const acquirer = new InjectedTaskAcquirer({
+      store,
+      runDbPath: dbPath,
+      intervalSeconds: 3600,
+      execute: (task, queueClaim, options) =>
+        createFleetTaskExecutor(
+          {
+            config: parseWorkspaceConfig(WORKSPACE_TOML),
+            workspaceDir: dir,
+            skips: state.skips,
+            repoManager,
+            supervisor,
+            runTask: async () => {
+              touched.push("agent");
+              return true;
+            },
+          },
+          { repo: task.repo, queueClaim, ...(options?.signal ? { signal: options.signal } : {}) },
+        )(task.taskKey, { key: task.taskKey, labels: [], components: [] }),
+    });
+    const runs = new RunStore(dbPath);
+    try {
+      const drain = acquirer.tick();
+      for (let attempt = 0; attempt < 200 && supervisor.queuedCount() === 0; attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      expect(supervisor.queuedCount()).toBe(1);
+
+      expect(acquirer.requestCancel("local-a", { actor: "dashboard", reason: "wrong one" })).toBe(
+        true,
+      );
+      await drain;
+
+      expect(store.getByTaskKey("local-a")).toMatchObject({
+        status: "cancelled",
+        cancelledBy: "dashboard",
+        cancelReason: "wrong one",
+      });
+      expect(supervisor.queuedCount()).toBe(0);
+      expect(touched).toEqual([]);
+      expect(runs.listRuns({ taskKey: "local-a" })).toMatchObject([
+        { id: earlier.runId, status: "abandoned" },
+      ]);
+    } finally {
+      runs.close();
+      store.close();
+      state.close();
     }
   });
 });

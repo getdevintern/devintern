@@ -45,7 +45,7 @@ test("offers Cancel only on pending ad-hoc rows and shows the deferred time", ()
   expect(html).toContain("Eligible");
 });
 
-test("says why a claimed ad-hoc task is held and offers no Cancel", () => {
+test("says why a claimed ad-hoc task is held and offers Cancel", () => {
   const held: QueuedWorkItem = { ...adHoc, notBefore: undefined };
   const reasons = [
     ["daily-cap", "Daily cap reached"],
@@ -58,8 +58,16 @@ test("says why a claimed ad-hoc task is held and offers no Cancel", () => {
     const html = render({ items: [{ ...held, waitingOn, message: "Held by the worker" }] });
     expect(html).toContain(reason);
     expect(html).toContain("<dt>Waiting</dt><dd>Held by the worker</dd>");
-    expect(html).not.toContain("Cancel task");
+    expect(html).toContain("Cancel task");
   }
+});
+
+test("hides Cancel on a held row that is already cancelling", () => {
+  const html = render({
+    items: [{ ...adHoc, notBefore: undefined, waitingOn: "daily-cap", cancelling: true }],
+  });
+  expect(html).toContain("Cancelling");
+  expect(html).not.toContain("Cancel task");
 });
 
 test("labels a held task of unknown origin as a task", () => {
