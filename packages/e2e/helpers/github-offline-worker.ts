@@ -28,6 +28,8 @@ export interface GitHubOfflineWorkerOptions {
   deriveMergeability?: boolean;
   /** Make the token's user a `Bot`, so the `@mention` sweep has a bot name to match. */
   botUser?: boolean;
+  /** `[workspace].poll_interval`; default 1. Set it very long so only a relay event acts. */
+  pollIntervalSeconds?: number;
   /** Extra worker environment (for example `WORKER_AUTO_MERGE_QUIET_SECONDS`). */
   env?: Record<string, string>;
   /** Serve the PRs from a {@link FakeGitHubWorkerPulls} subclass (several PRs, for example). */
@@ -43,7 +45,7 @@ export class GitHubOfflineWorker {
   constructor(private readonly options: GitHubOfflineWorkerOptions = {}) {
     this.worker = new WorkerFixture({
       rootPrefix: "devintern-e2e-github-offline-worker-",
-      workspaceTomlExtra: "poll_interval = 1",
+      workspaceTomlExtra: `poll_interval = ${options.pollIntervalSeconds ?? 1}`,
     });
   }
 

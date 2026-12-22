@@ -402,6 +402,8 @@ export class FakeGitHubWorkerPulls extends FakeGitHubPulls {
         ? Response.json(found)
         : Response.json({ message: "Not Found" }, { status: 404 });
     }
+    // No PR yet: GitHub lists none (the mention sweep's reviews feed asks).
+    if (rest === "/pulls" && !this.created) return Response.json([]);
     if (rest === "/issues/comments") {
       return pageOf(
         this.feedIssueComments.filter((c) => c.created_at >= since),
