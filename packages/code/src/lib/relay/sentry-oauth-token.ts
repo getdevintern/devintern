@@ -15,6 +15,7 @@ import type {
   SentryTokenSet,
 } from "../observability/sentry-oauth-store";
 import {
+  authUnreachable,
   isUnsupportedAction,
   refreshRelayUrl,
   scopesOf,
@@ -182,7 +183,10 @@ export interface RelaySentryRefreshOptions {
   fetchImpl?: typeof fetch;
 }
 
-function refreshUnavailable(): SentryTokenError {
+function refreshUnavailable(outageReason?: string): SentryTokenError {
+  if (outageReason !== undefined) {
+    return new SentryTokenError(...authUnreachable("Sentry", outageReason));
+  }
   return new SentryTokenError(
     503,
     "relay_unavailable",

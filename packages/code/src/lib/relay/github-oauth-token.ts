@@ -12,6 +12,7 @@ import type {
 } from "@devintern/task-trackers";
 
 import {
+  authUnreachable,
   isUnsupportedAction,
   refreshRelayUrl,
   sessionAccessToken,
@@ -46,7 +47,10 @@ export interface RelayGitHubRefreshOptions {
   now?: () => number;
 }
 
-function refreshUnavailable(): GitHubTokenError {
+function refreshUnavailable(outageReason?: string): GitHubTokenError {
+  if (outageReason !== undefined) {
+    return new GitHubTokenError(...authUnreachable("GitHub", outageReason));
+  }
   return new GitHubTokenError(
     503,
     "relay_unavailable",
