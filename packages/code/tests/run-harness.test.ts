@@ -33,12 +33,7 @@ import { PassThrough } from "node:stream";
 import type { AgentHarness } from "@devintern/agent-harness";
 import type { ReviewFeedback } from "../src/types/auto-review";
 import type { PipelineConfig } from "../src/types/settings";
-import { registerStep } from "../src/lib/task/pipeline-registry";
-import { runContext } from "../src/lib/cli/context";
-import { HarnessUnavailableError } from "../src/lib/agent/harness-startup";
 import { RUN_ORIGIN_ENV } from "../src/lib/observability/analytics";
-import { listHarnessLogs } from "../src/lib/observability/harness-logs";
-import { MarkdownTaskTrackerClient } from "../src/lib/trackers/markdown/markdown-task-tracker-client";
 
 // --- snapshot real modules before any mock.module override ---
 // A run spawned by a worker inherits its origin; each test opts into worker mode explicitly.
@@ -142,6 +137,17 @@ class FakeChild extends EventEmitter {
   killed = false;
 }
 
+// Register this mock before every other one. `@devintern/utils` sits under the
+// real `lib/utils` graph, and on Bun 1.5.0 a `mock.module` for it that comes
+// after the `lib/utils` mock (with an earlier test file having already loaded
+// the real graph) lets a later import re-evaluate the real `lib/utils`, so the
+// code under test calls the real `Utils` instead of the fake.
+mock.module("@devintern/utils", () => ({
+  ...realUtilsPkg,
+  captureError: (error: unknown) => {
+    capturedErrors.push((error as Error).message);
+  },
+}));
 mock.module("@devintern/agent-harness", () => ({
   ...realHarness,
   resolveExecutablePathWithRetry: async (path: string) => path,
@@ -382,14 +388,19 @@ mock.module("../src/lib/agent/plan", () => ({
   logHookErrorToFile: () => {},
 }));
 mock.module("../src/lib/agent/sandbox", () => ({ ...realSandbox, getSandbox: async () => null }));
-mock.module("@devintern/utils", () => ({
-  ...realUtilsPkg,
-  captureError: (error: unknown) => {
-    capturedErrors.push((error as Error).message);
-  },
-}));
 
 const { runAgentHarness } = await import("../src/lib/agent/run-harness");
+// Resolve modules whose identity the assertions depend on (`instanceof`, shared
+// registries and context) from the same registry state `run-harness` loads
+// into. A static import above would be linked before the mocks exist and, when
+// an earlier test file already loaded these modules, can be a different
+// instance than the one the code under test sees.
+const { registerStep } = await import("../src/lib/task/pipeline-registry");
+const { runContext } = await import("../src/lib/cli/context");
+const { HarnessUnavailableError } = await import("../src/lib/agent/harness-startup");
+const { listHarnessLogs } = await import("../src/lib/observability/harness-logs");
+const { MarkdownTaskTrackerClient } =
+  await import("../src/lib/trackers/markdown/markdown-task-tracker-client");
 const { heldUsageLimit, resetHeldUsageLimits } =
   await import("../src/lib/agent/harness-limit-hold");
 

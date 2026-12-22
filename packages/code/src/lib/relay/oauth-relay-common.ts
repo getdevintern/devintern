@@ -4,11 +4,52 @@
  * DevIntern session a refresh uses, and reading a pasted callback address.
  */
 
-import { createDefaultSupabaseAuthConfig, requireAuthenticatedUser } from "@devintern/auth";
+import { createDefaultSupabaseAuthConfig, getAuthStatus } from "@devintern/auth";
+import type { AuthStatus } from "@devintern/auth";
 
 import { authSessionPath, loadRelayState } from "./state";
 
 const TOKEN_REQUEST_TIMEOUT_MS = 20_000;
+
+/** The refresh could not ask the sign-in server; nothing is wrong with the sign-in. */
+const AUTH_UNREACHABLE_CODE = "auth_unreachable";
+
+const NETWORK_ERROR_CODES = new Set([
+  "EAI_AGAIN",
+  "ECONNREFUSED",
+  "ECONNRESET",
+  "EHOSTUNREACH",
+  "ENETUNREACH",
+  "ENOTFOUND",
+  "ETIMEDOUT",
+]);
+
+/**
+ * Narrower than the retry classifier on purpose: a session lock that timed out
+ * must not read as an outage.
+ */
+function isNetworkFailure(error: unknown): error is Error {
+  if (!(error instanceof Error)) return false;
+  const { code } = error as NodeJS.ErrnoException;
+  return (
+    (code !== undefined && NETWORK_ERROR_CODES.has(code)) ||
+    /fetch failed|unable to connect|getaddrinfo/i.test(error.message)
+  );
+}
+
+/** The status, code and message of the refresh error for an unreachable sign-in server. */
+export function authUnreachable(provider: string, reason: string) {
+  return [
+    503,
+    AUTH_UNREACHABLE_CODE,
+    `Could not refresh the ${provider} token: the DevIntern sign-in server is unreachable ` +
+      `(${reason}). This is temporary and is retried on the next request.`,
+  ] as const;
+}
+
+export function isAuthUnreachable(error: unknown): boolean {
+  return (error as { code?: unknown } | null | undefined)?.code === AUTH_UNREACHABLE_CODE;
+}
 
 /**
  * An older relay rejects the token actions with `unsupported action` instead
@@ -51,21 +92,21 @@ export function refreshRelayUrl(workspaceDir: string, explicit?: string): string
 /**
  * The workspace's DevIntern session.
  *
- * @param unavailable - The transient failure to throw when there is no session
+ * @param unavailable - The transient failure to throw when there is no token.
+ *   `outageReason` is set when the sign-in server could not be reached.
  */
 export async function sessionAccessToken(
   workspaceDir: string,
-  unavailable: () => Error,
+  unavailable: (outageReason?: string) => Error,
 ): Promise<string> {
+  let auth: AuthStatus;
   try {
-    const user = await requireAuthenticatedUser(
-      createDefaultSupabaseAuthConfig(authSessionPath(workspaceDir)),
-      "devintern worker login",
-    );
-    return user.accessToken;
-  } catch {
-    throw unavailable();
+    auth = await getAuthStatus(createDefaultSupabaseAuthConfig(authSessionPath(workspaceDir)));
+  } catch (error) {
+    throw unavailable(isNetworkFailure(error) ? error.message : undefined);
   }
+  if (auth.status === "signed-in") return auth.user.accessToken;
+  throw unavailable(auth.status === "unavailable" ? auth.reason : undefined);
 }
 
 /**

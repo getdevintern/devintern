@@ -11,13 +11,11 @@
  */
 
 import { readFileSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { FakeGitHubWorkerPulls } from "../providers/fake-github-worker-pulls";
 import { checkedCommand } from "./process";
-import { installGitlabGitRewrite } from "./gitlab-worker-follow-up";
+import { wireGitHubWorker } from "./github-worker-wiring";
 import { WorkerFixture } from "./worker";
-
-const PRELOAD = join(resolve(import.meta.dir, ".."), "helpers/github-api-redirect-preload.cjs");
 
 export interface GitHubOfflineWorkerOptions {
   /** `[workspace]` keys, as TOML lines, e.g. `auto_merge = true`. */
@@ -32,6 +30,10 @@ export interface GitHubOfflineWorkerOptions {
   env?: Record<string, string>;
   /** Serve the PRs from a {@link FakeGitHubWorkerPulls} subclass (several PRs, for example). */
   createFake?: (bare: string, baseBranch: string) => FakeGitHubWorkerPulls;
+  /** Extra TOML tables, such as `[notifications]`. */
+  workspaceTomlTables?: string;
+  /** Bun runtime flags for the daemon only, on top of the GitHub redirect preload. */
+  daemonBunArgs?: string[];
 }
 
 export class GitHubOfflineWorker {
@@ -43,7 +45,8 @@ export class GitHubOfflineWorker {
   constructor(private readonly options: GitHubOfflineWorkerOptions = {}) {
     this.worker = new WorkerFixture({
       rootPrefix: "devintern-e2e-github-offline-worker-",
-      workspaceTomlExtra: "poll_interval = 1",
+      workspaceTomlExtra: ["poll_interval = 1", options.workspaceTomlTables ?? ""].join("\n"),
+      daemonBunArgs: options.daemonBunArgs,
     });
   }
 
@@ -56,25 +59,14 @@ export class GitHubOfflineWorker {
       new FakeGitHubWorkerPulls(worker.remote, worker.baseBranch);
     if (this.options.botUser) this.github.userType = "Bot";
     this.github.deriveMergeability = this.options.deriveMergeability ?? false;
-    const url = `https://github.com/${this.github.slug}.git`;
-    const tomlPath = join(worker.workspaceDir, "workspace.toml");
-    let toml = readFileSync(tomlPath, "utf8").replace(
-      `remote = "${worker.remote}"`,
-      `remote = "${url}"`,
-    );
     const keys = [...(this.options.autoMergeToml ?? []), ...(this.options.workspaceToml ?? [])];
     if (keys.length > 0) {
-      toml = toml.replace("[workspace]\n", `[workspace]\n${keys.join("\n")}\n`);
+      const tomlPath = join(worker.workspaceDir, "workspace.toml");
+      const toml = readFileSync(tomlPath, "utf8");
+      writeFileSync(tomlPath, toml.replace("[workspace]\n", `[workspace]\n${keys.join("\n")}\n`));
     }
-    writeFileSync(tomlPath, toml);
-    this.gitLog = installGitlabGitRewrite(worker, Bun.which("git") ?? "git", url);
-    Object.assign(worker.env, {
-      GITHUB_TOKEN: this.github.token,
-      BUN_OPTIONS: `--preload ${PRELOAD}`,
-      E2E_GITHUB_API_URL: this.github.url,
-      NO_PROXY: "127.0.0.1,localhost,::1",
-      ...this.options.env,
-    });
+    this.gitLog = wireGitHubWorker(worker, this.github);
+    Object.assign(worker.env, this.options.env);
   }
 
   /**

@@ -91,8 +91,8 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Surface: External dependency: source control
 - Status: `default`
 - Evidence: `tests/local/worker-github-auto-merge.test.ts` (`bun run --filter @devintern/e2e test`), a real `devintern worker` with `[workspace].auto_merge = true`, `auto_merge_review = false`, `auto_merge_safe_paths = ["src/**"]` and `WORKER_AUTO_MERGE_QUIET_SECONDS=1` against `providers/fake-github-worker-pulls.ts`. The worker opens PR #7; the watcher spawns `devintern auto-merge` and sends one `PUT .../merge` whose body carries the evaluated head `sha` and `merge_method: squash`, then applies `auto-merged`. Negative controls: a failing check run (`unstable`) and a deny-path hit send no merge and apply `needs-human-review` with a status comment (the deny comment names the path). Every case asserts the product called no route the fake does not serve.
-- Missing: The agent merge-safety review (`auto_merge_review = true`), `auto_merge_method` other than the default, `auto_merge_team_prs`, recheck on push, and the retry itself after a failure or hold (the multi-minute backoff is asserted as "no second merge PUT", never waited out). GitHub's real responses are not exercised offline.
-- Last reviewed: 2026-12-18
+- Missing: The agent merge-safety review and recheck on push are covered by the three `e2e-code-host-github-auto-merge-agent-review-*` rows below. Still missing: `auto_merge_team_prs` and the retry itself after a failure or hold (the multi-minute backoff is asserted as "no second merge PUT", never waited out). GitHub's real responses are not exercised offline.
+- Last reviewed: 2026-12-22
 
 ### GitHub: worker auto-merge records GitHub's merge rejection as the run's error (not 'task process died') and does not label the PR auto-merged
 
@@ -182,6 +182,33 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Missing: Not covered: a team-scoped connection needing re-authorization while a workspace-wide one is valid, and a grant revoked in the middle of a run. Known gap: with a GitHub App configured alongside a stored connection that needs re-authorization, the run is not stopped (an App keeps its precedence), but PR creation still selects the stored connection ahead of the App, so the run can push and then fail at PR creation.
 - Last reviewed: 2026-12-16
 
+### GitHub: worker auto-merge merges on a safe agent review verdict
+
+- Gap: `e2e-code-host-github-auto-merge-agent-review-safe`
+- Surface: External dependency: source control
+- Status: `default`
+- Evidence: `tests/local/worker-github-auto-merge-review.test.ts` (`bun run --filter @devintern/e2e test`). A real worker with `auto_merge_review = true` on a PR outside `auto_merge_safe_paths` runs one agent review whose prompt carries the PR diff, sends no merge while that review is held open, then sends one `PUT .../merge` with the evaluated head `sha` and the configured `rebase` method and applies `auto-merged`.
+- Missing: `auto_merge_review_paths`, `standard`/`relaxed`/`custom` policies, review instructions, the large-diff checkout review, `auto_merge_harness`, and the one-shot command. GitHub and a real agent CLI's final-answer format are not exercised offline.
+- Last reviewed: 2026-12-22
+
+### GitHub: worker auto-merge holds a PR on an unsafe agent review verdict
+
+- Gap: `e2e-code-host-github-auto-merge-agent-review-unsafe`
+- Surface: External dependency: source control
+- Status: `default`
+- Evidence: `tests/local/worker-github-auto-merge-review.test.ts` (`bun run --filter @devintern/e2e test`). An unsafe verdict sends no merge, applies `needs-human-review`, and posts one status comment with the agent's reason and the `strict` policy name. After another commit on the PR branch, the default (`auto_merge_recheck_on_push = false`) starts no second review; with `true` the same push does (positive control), and the PR stays unmerged.
+- Missing: A policy change re-checking a decided PR, and a later commit that turns the verdict safe.
+- Last reviewed: 2026-12-22
+
+### GitHub: worker auto-merge never merges without a valid agent verdict
+
+- Gap: `e2e-code-host-github-auto-merge-agent-review-no-verdict`
+- Surface: External dependency: source control
+- Status: `default`
+- Evidence: `tests/local/worker-github-auto-merge-review.test.ts` (`bun run --filter @devintern/e2e test`). Agent output where a `{"safe": true}` object is followed by more text is reported as `merge-safety agent returned no verdict`: no merge and no `auto-merged` label.
+- Missing: The retry after 5 minutes and the comment posted after the last failed attempt; other malformed shapes (covered by unit tests); a review agent that exits non-zero.
+- Last reviewed: 2026-12-22
+
 ## Backlog
 
 Priority numbers are the global ranking from the
@@ -263,3 +290,9 @@ Run: `bun run --filter @getdevintern/code build`, then `bun test tests/local/cli
 Runs the built CLI as a `devintern worker` whose only GitHub credential is a seeded `credentials/github.json` (`helpers/github-oauth-credential.ts`). `helpers/github-oauth-worker.ts` puts `GitHubOfflineWorker` behind `providers/fake-github-user-token.ts`, adds a signed-in session (`providers/fake-supabase-auth.ts`), `helpers/fake-relay.ts` for `github-oauth-refresh`, and a refusing recording proxy. It removes `GIT_AUTHOR_*` / `GIT_COMMITTER_*` from the worker environment so the commit identity comes from the product. Because the remote URL is rewritten to a local path, git never asks for a credential itself: a `git` wrapper runs `git credential fill` for `https://github.com` before each network command and logs a SHA-256 of the answer. Each test has its own HOME, workspace, queue database, bare repository and per-run fake tokens. About 20 s for the five tests.
 
 Run: `bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test` (or `bun test tests/local/worker-github-oauth-token.test.ts` from `packages/e2e`). Prerequisites: the built CLI and `sha256sum` or `shasum`; no credentials or network. The tests skip when `packages/code/dist/index.js` is missing.
+
+### `tests/local/worker-github-auto-merge-review.test.ts` (default offline suite)
+
+Same wiring as the auto-merge file above, with the agent review on. `helpers/fake-agent.ts` answers the merge-safety prompt (`E2E_AGENT_MERGE_VERDICT` = `safe`, `unsafe` or none; `E2E_AGENT_MERGE_GATE` holds the answer back) and never edits files. The fake serves the PR diff from the bare remote. Four tests prove: a safe verdict merges only after one review; an unsafe verdict holds the PR, with and without recheck on push; output without a verdict never merges.
+
+Run: `bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test` (or `bun test tests/local/worker-github-auto-merge-review.test.ts` from `packages/e2e`). Prerequisites: none beyond the built CLI; the file skips when `packages/code/dist/index.js` is missing.

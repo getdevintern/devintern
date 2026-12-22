@@ -21,6 +21,7 @@ import {
 } from "../relay/linear-oauth-availability";
 import { isJiraCloudSite } from "../relay/jira-fallback";
 import { jiraOAuthAvailability } from "../relay/jira-oauth-availability";
+import { isAuthUnreachable } from "../relay/oauth-relay-common";
 import { resolveRelayUrl } from "../relay/state";
 import { resolveJiraAuthForApi } from "../trackers/jira/auth";
 import { resolveLinearAuthForApi } from "../trackers/linear/auth";
@@ -42,7 +43,7 @@ import {
 import { withTimeout } from "./polled-sources";
 import type { PolledSource } from "./polled-sources";
 import type { ReadinessCheck } from "./readiness";
-import { githubTokenEnv } from "../code-host/github/auth";
+import { githubTokenEnv, resolveGitHubAuthForApi } from "../code-host/github/auth";
 
 type Env = Record<string, string | undefined>;
 
@@ -62,6 +63,13 @@ async function probeTrackerCredentials(tracker: string, env: Env): Promise<void>
   if (jira?.kind === "oauth") {
     await probeJiraOAuth(jira);
     return;
+  }
+  const github = tracker === "github" ? resolveGitHubAuthForApi(env) : null;
+  if (github?.kind === "oauth") {
+    // `githubTokenEnv` swallows a failed refresh; an outage has to reach the row.
+    await github.getToken().catch((error: unknown) => {
+      if (isAuthUnreachable(error)) throw error;
+    });
   }
   const probeEnv = tracker === "github" ? await githubTokenEnv(env) : env;
   await defaultProbe(
@@ -168,6 +176,27 @@ function linearProbeFailure(
     nextStep: {
       id: "retry-credentials",
       message: `${source.name}: the Linear credential check did not finish. Run it again later`,
+      command,
+    },
+  };
+}
+
+/** The failed row when the sign-in server could not be reached for a token refresh. */
+function signInServerUnreachable(
+  source: PolledSource,
+  detail: string,
+  workspaceDir: string,
+): ReadinessCheck {
+  const command = `devintern worker doctor${workspaceFlagFor(workspaceConfigPath(workspaceDir))}`;
+  return {
+    id: "credentials",
+    label: "Tracker credentials",
+    status: "fail",
+    detail: `${source.name}: ${detail}`,
+    hint: `Check this machine's network connection, then run \`${command}\` again`,
+    nextStep: {
+      id: "retry-credentials",
+      message: `${source.name}: the DevIntern sign-in server is unreachable. Run the check again later`,
       command,
     },
   };
@@ -367,6 +396,12 @@ export async function credentialCheck(
     ctx,
     linearAuth(),
   );
+  if (probeError && isAuthUnreachable(probeFailure)) {
+    return {
+      outcome: "rejected",
+      check: signInServerUnreachable(source, probeError, ctx.workspaceDir),
+    };
+  }
   const jira = jiraOAuthRow(source, ctx.workspaceDir, {
     error: probeError === undefined ? undefined : probeFailure,
   });
