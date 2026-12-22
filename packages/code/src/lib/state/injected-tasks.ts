@@ -29,6 +29,7 @@ import type { StackLink } from "../dependencies/stack-maintainer";
 import { initInjectedTaskSchema } from "./injected-tasks-schema";
 import { clearAdHocUsageLimitWait } from "./usage-limit-waits";
 import { injectedAttachmentsDir } from "./injected-task-files";
+import { InjectedHarnessHolds } from "./injected-harness-holds";
 import { InjectedTaskControls } from "./injected-task-controls";
 import { parseDependsOn, rowToInjectedTask, threadTargetColumnValues } from "./injected-task-row";
 import type {
@@ -355,7 +356,7 @@ export class InjectedTaskStore {
     const row = this.ensureDb()
       .query(
         `UPDATE injected_tasks
-         SET status = 'running', started_at = ?
+         SET status = 'running', started_at = ?, harness_hold = 0
          WHERE id = (
            SELECT id FROM injected_tasks
            WHERE status = 'pending' AND (not_before IS NULL OR not_before <= ?)${exclusion}
@@ -386,6 +387,10 @@ export class InjectedTaskStore {
   /** Mark plans whose tasks have all settled `completed` (see `completeSettledPlans`). */
   completeSettledPlans(): string[] {
     return completeSettledPlans(this.ensureDb());
+  }
+
+  harnessHolds(): InjectedHarnessHolds {
+    return new InjectedHarnessHolds(this.ensureDb());
   }
 
   private controls(): InjectedTaskControls {
@@ -492,8 +497,9 @@ export class InjectedTaskStore {
   }
 
   /**
-   * Return a claimed task to the queue (busy repo: next tick). `notBefore` (a pinned
-   * harness's limit reset) holds it until then without using its deferral budget.
+   * Return a claimed task to the queue (busy repo: next tick). `notBefore` (when the
+   * row's harness can run again) holds it until then without using its deferral
+   * budget; such a hold follows the live window through {@link InjectedHarnessHolds.move}.
    */
   requeue(id: number, notBefore?: number): void {
     const db = this.ensureDb();
@@ -501,34 +507,14 @@ export class InjectedTaskStore {
       .query(
         `UPDATE injected_tasks
          SET status = 'pending', started_at = NULL, child_pid = NULL, child_started_at = NULL,
-             not_before = COALESCE(?, not_before)
+             not_before = COALESCE(?, not_before), harness_hold = ?
          WHERE id = ? AND status = 'running'
          RETURNING task_key`,
       )
-      .get(notBefore ?? null, id) as { task_key: string } | null;
+      .get(notBefore ?? null, notBefore === undefined ? 0 : 1, id) as { task_key: string } | null;
     if (row && notBefore !== undefined) {
       recordPlanTaskEvent(db, row.task_key, "task_usage_limited", { until: notBefore });
     }
-  }
-
-  /**
-   * Return a claimed task that waits for its harness's usage limit to reset
-   * (`usage_limit_resume = "wait"`). No `not_before` is stored: the acquirer
-   * holds the row while the window is open, so clearing the limit or switching
-   * the setting back releases it. Uses none of the deferral budget.
-   */
-  requeueForUsageLimit(id: number, until: number): void {
-    const db = this.ensureDb();
-    const row = db
-      .query(
-        `UPDATE injected_tasks
-         SET status = 'pending', started_at = NULL, child_pid = NULL, child_started_at = NULL,
-             not_before = NULL
-         WHERE id = ? AND status = 'running'
-         RETURNING task_key`,
-      )
-      .get(id) as { task_key: string } | null;
-    if (row) recordPlanTaskEvent(db, row.task_key, "task_usage_limited", { until });
   }
 
   /**
@@ -596,7 +582,7 @@ export class InjectedTaskStore {
         .query(
           `UPDATE injected_tasks
            SET status = 'pending', started_at = NULL, finished_at = NULL, message = NULL,
-               auto_resume_count = 0, defer_count = 0, not_before = ?,
+               auto_resume_count = 0, defer_count = 0, not_before = ?, harness_hold = 0,
                cancelled_by = NULL, cancel_reason = NULL, cancel_requested_at = NULL,
                cancel_requested_by = NULL
            WHERE task_key = ? AND status IN (${statuses})

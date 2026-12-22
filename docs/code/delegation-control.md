@@ -91,6 +91,8 @@ devintern worker harness clear-limit claude-code --json
 
 With a running worker, the CLI sends a control request; the worker drops the in-memory window, reevaluates the `AGENT_HARNESS` chain by priority, persists the new active harness, and logs the action. With no worker running, only the persisted `rate_limit:<harness>` row is removed, and the next start applies the same priority order. `--until <iso>` records a window until that time instead of clearing.
 
+Queued `worker add` tasks that were waiting only for that limit start on the worker's next queue check, or when the worker next starts. With `--until`, they wait until the new time. A task still backing off after a deferred run finishes that backoff first.
+
 This changes DevIntern's bookkeeping, not the account's quota: if the account really is limited, the next agent run reports the limit again and the window returns. The dashboard's **Agent harnesses** section offers **Clear limit** next to a limited harness, with a confirmation that says the same.
 
 ## Dashboard actions
