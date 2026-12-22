@@ -184,7 +184,7 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Surface: `devintern worker` surface
 - Status: `default`
 - Evidence: `tests/local/worker-relay-github-events.test.ts` ("a relayed pr.comment_created runs only for a mention, once across redelivery and a sweep"); same run commands
-- Missing: the live relay and GitHub contracts; a mention by a user without push access, a bot author, a deleted comment, and a closed or fork PR through the relay (the last four are covered for the polling sweep only, where they are covered at all); the `@devintern-ai` alias.
+- Missing: the live relay and GitHub contracts; through the relay, a mention by a user without push access, by a bot author, on a closed or merged PR, on a fork PR, or in a deleted comment. The polling sweep covers the first (this test's restart step, and `tests/local/worker-github-mention-sweep.test.ts` on a fork PR), and that file also covers bot authors and closed, merged, and fork PRs; neither path covers a deleted comment. Also the `@devintern-ai` alias.
 - Last reviewed: 2026-12-22
 
 ### Relay GitHub redelivery and mention-sweep dedupe (offline)
@@ -259,7 +259,7 @@ Linear workflow states are committed to the fixture repo's base branch as
 `.devintern-code/settings.json`, because the task child reads settings from
 its worktree.
 
-GitHub relay PR events have their own test (below). Not covered here: a new `deliveryId` for an unchanged task; and a later
+GitHub relay PR events have their own test (above). Not covered here: a new `deliveryId` for an unchanged task; and a later
 poll sweep re-evaluating a task the relay already ran. Those last two rely on
 the actioned marker, which is written only after a PR is created, and the local
 bare remote exposes no code host.

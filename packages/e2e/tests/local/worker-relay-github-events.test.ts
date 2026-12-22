@@ -234,6 +234,8 @@ cliTest(
     // Restart: the sweep polls at startup and re-reads the mention from its
     // old cursor. A later mention by a read-only user is the proof that the
     // sweep processed the feed past the handled one without running anything.
+    // Check first: the next start() discards this daemon's output.
+    fixtureParts.expectHealthy();
     await worker.stop();
     github.readOnlyLogins.add("e2e-outsider");
     github.addFeedIssueComment(MENTION_TEXT, { login: "e2e-outsider", type: "User" });
