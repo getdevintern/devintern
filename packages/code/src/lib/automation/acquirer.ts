@@ -308,23 +308,14 @@ export class AutomationAcquirer implements Acquirer {
   private async runTick(): Promise<void> {
     const leaseMs = this.options.leaseMs ?? LEASE_MS;
     const kind = this.jobKind();
-    for (const automation of this.options.automations.filter(
-      (item) => item.enabled && !this.options.isHeld?.(item),
-    )) {
+    for (const automation of this.options.automations.filter((item) => item.enabled)) {
       const stateId = this.stateId(automation);
-      let state = this.store.get(stateId);
+      // Awaited only for a live run: an idle entry claims without yielding first.
+      if (this.active.has(automation.id)) await this.heartbeatActive(automation, stateId);
+      const state = this.store.get(stateId);
       if (!state) continue;
-
-      if (this.active.has(automation.id)) {
-        const active = this.active.get(automation.id) as ActiveAutomationRun;
-        if (!this.store.heartbeat(stateId, this.owner, this.now(), leaseMs)) {
-          console.warn(`⏭️  [${kind}:${automation.id}] terminating: lease was lost`);
-          active.run.terminate();
-          await active.lifecycle;
-        }
-        state = this.store.get(stateId);
-        if (!state) continue;
-      }
+      // After the heartbeat, so a run already in flight keeps its lease.
+      if (this.options.isHeld?.(automation)) continue;
       if (this.paused || state.nextDueAt > this.now()) continue;
       // Before the usage-limit gate, which advances the cursor. An occurrence
       // overlapping a live run is still coalesced below.
@@ -432,6 +423,18 @@ export class AutomationAcquirer implements Acquirer {
       }
     }
     this.scheduleNext();
+  }
+
+  /** Renew the lease of an in-flight run; terminate the run when the lease was lost. */
+  private async heartbeatActive(automation: AutomationConfig, stateId: string): Promise<void> {
+    const active = this.active.get(automation.id);
+    if (!active || !this.store.get(stateId)) return;
+    if (this.store.heartbeat(stateId, this.owner, this.now(), this.options.leaseMs ?? LEASE_MS)) {
+      return;
+    }
+    console.warn(`⏭️  [${this.jobKind()}:${automation.id}] terminating: lease was lost`);
+    active.run.terminate();
+    await active.lifecycle;
   }
 
   private hasLiveLease(state: AutomationScheduleState): boolean {
@@ -829,13 +832,18 @@ export class AutomationAcquirer implements Acquirer {
     if (this.stopped) return;
     if (this.timer) (this.options.clearTimer ?? clearTimeout)(this.timer);
     const now = this.now();
-    const dueTimes = this.options.automations
-      .filter((item) => item.enabled && !this.paused)
+    const scheduled = this.options.automations.filter((item) => item.enabled && !this.paused);
+    // A held entry stays due, so its past cursor would re-arm the timer at
+    // once. Lifting a hold emits no event: re-check on the heartbeat cadence.
+    const runnable = scheduled.filter((item) => !this.options.isHeld?.(item));
+    const dueTimes = runnable
       .map((item) => this.store.get(this.stateId(item))?.nextDueAt)
       .filter((value): value is number => value !== undefined)
       .map((value) => this.hold.wakeAt(value, now));
     const heartbeatAt =
-      this.active.size > 0 ? now + (this.options.heartbeatMs ?? HEARTBEAT_MS) : Infinity;
+      this.active.size > 0 || runnable.length < scheduled.length
+        ? now + (this.options.heartbeatMs ?? HEARTBEAT_MS)
+        : Infinity;
     const wakeAt = Math.min(heartbeatAt, ...dueTimes);
     if (!Number.isFinite(wakeAt)) return;
     this.timer = (this.options.setTimer ?? setTimeout)(

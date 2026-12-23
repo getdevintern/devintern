@@ -94,7 +94,7 @@ Notes on the keys above:
 
 - `[defaults].tracker` can be any tracker with polling support.
 - A repo's `pr_labels` replaces `[defaults].pr_labels`. For a manual-only repo, set `PR_LABELS` (comma-separated) in its env file.
-- `pr_attribution` is on by default and adds the one-line DevIntern footer to PR and MR bodies; set it to `false` in `[defaults]` or a `[[repos]]` entry, or set `PR_ATTRIBUTION=false` in a repo's env file. A repo's value replaces the default.
+- `pr_attribution` is on by default and adds the one-line DevIntern footer to PR and MR bodies; set it to `false` in `[defaults]` or a `[[repos]]` entry, or set `PR_ATTRIBUTION=false` in a repo's env file. A repo's value replaces the default. The footer cannot be turned off on [Free for public repositories](./worker.md#free-for-public-repositories).
 - Repo names must be unique and filesystem-safe; they become directory names.
 
 ## Automations-only mode

@@ -1,4 +1,8 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import { Database } from "bun:sqlite";
+import { mkdtempSync, rmSync } from "fs";
+import { tmpdir } from "os";
+import { join } from "path";
 
 import type { LicenseCheckResult } from "@devintern/license-check";
 import { requireEligibleCheckout } from "../src/lib/cli/public-checkout";
@@ -10,9 +14,13 @@ import {
   resolvePrAttribution,
   setLicenseScope,
 } from "../src/lib/config/license-scope";
+import { NotificationStore } from "../src/lib/notifications/store";
+import { WebhookQueue } from "../src/lib/state/webhook-queue";
+import { WorkerState } from "../src/lib/state/worker-state";
 import {
   gateSupervisor,
   RepoAccess,
+  isRepoHeld,
   RepoHeldError,
   setRepoAccess,
 } from "../src/lib/worker/repo-access";
@@ -20,8 +28,12 @@ import { createTaskSupervisor } from "../src/lib/worker/supervisor";
 import { parseWorkspaceConfig } from "../src/lib/workspace/config";
 import { createFleetTaskExecutor } from "../src/lib/workspace/fleet-executor";
 import { buildAutoMergeWatcher } from "../src/lib/workspace/fleet-auto-merge-watcher";
+import { buildGitLabFleetAcquirers } from "../src/lib/workspace/gitlab-fleet-events";
 import { isSlugHeld, skipHeldRelayEvents } from "../src/lib/workspace/held-repos";
-import { lookupWorkspaceRepoVisibility } from "../src/lib/workspace/repo-access-setup";
+import {
+  lookupWorkspaceRepoVisibility,
+  startRepoAccess,
+} from "../src/lib/workspace/repo-access-setup";
 
 const originalFetch = globalThis.fetch;
 const savedAttribution = process.env.PR_ATTRIBUTION;
@@ -314,6 +326,162 @@ describe("workspace visibility lookup", () => {
     const local = { ...repo, remote: "" };
 
     expect(await lookupWorkspaceRepoVisibility(WORKSPACE, local, "/nonexistent")).toBeUndefined();
+  });
+});
+
+describe("held GitLab merge requests", () => {
+  const saved = {
+    experimental: process.env.DEVINTERN_EXPERIMENTAL_GITLAB_CODE_HOST,
+    url: process.env.GITLAB_CODE_HOST_URL,
+    token: process.env.GITLAB_CODE_HOST_TOKEN,
+  };
+  let dir: string;
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "public-repos-gitlab-"));
+    process.env.DEVINTERN_EXPERIMENTAL_GITLAB_CODE_HOST = "true";
+    process.env.GITLAB_CODE_HOST_URL = "https://gitlab.com";
+    process.env.GITLAB_CODE_HOST_TOKEN = "test-token";
+  });
+
+  afterEach(() => {
+    rmSync(dir, { recursive: true, force: true });
+    for (const [name, value] of [
+      ["DEVINTERN_EXPERIMENTAL_GITLAB_CODE_HOST", saved.experimental],
+      ["GITLAB_CODE_HOST_URL", saved.url],
+      ["GITLAB_CODE_HOST_TOKEN", saved.token],
+    ] as const) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  });
+
+  test("neither the review poller nor the CI watcher reads them", async () => {
+    setLicenseScope("public-repos");
+    const access = new RepoAccess({
+      repos: () => ["open", "closed"],
+      lookup: async (repo) => (repo === "open" ? "public" : "private"),
+    });
+    await access.refresh();
+    setRepoAccess(access);
+    const requested: string[] = [];
+    globalThis.fetch = (async (input) => {
+      requested.push(String(input instanceof Request ? input.url : input));
+      return new Response("", { status: 400 });
+    }) as typeof fetch;
+    const config = parseWorkspaceConfig(`
+[defaults]
+tracker = "markdown"
+
+[[repos]]
+name = "open"
+remote = "git@gitlab.com:acme/open.git"
+
+[[repos]]
+name = "closed"
+remote = "git@gitlab.com:acme/closed.git"
+`);
+    config.workspace.ciFailureFix = true;
+    const dbPath = join(dir, "queue.db");
+    const workerState = new WorkerState(dbPath);
+    const queue = new WebhookQueue({ dbPath });
+    for (const [number, name] of ["open", "closed"].entries()) {
+      workerState.recordAgentChangeRequest(
+        {
+          provider: "gitlab",
+          instanceUrl: "https://gitlab.com",
+          projectPath: `acme/${name}`,
+          number: number + 1,
+          webUrl: `https://gitlab.com/acme/${name}/-/merge_requests/${number + 1}`,
+        },
+        { branch: `feature/${name}` },
+      );
+    }
+
+    try {
+      const { acquirers } = await buildGitLabFleetAcquirers({
+        config,
+        workspaceDir: dir,
+        state: { workerState, queue, dbPath } as never,
+        repoManager: {} as never,
+        intervalSeconds: 3600,
+      });
+      expect(acquirers).toHaveLength(2);
+      for (const acquirer of acquirers) {
+        const before = requested.length;
+        await (acquirer as unknown as { tick(): Promise<void> }).tick();
+        expect(requested.slice(before).some((url) => url.includes("acme%2Fopen"))).toBe(true);
+      }
+      expect(requested.filter((url) => url.includes("closed"))).toEqual([]);
+    } finally {
+      workerState.close();
+      queue.close();
+    }
+  });
+});
+
+describe("startRepoAccess", () => {
+  let dir: string;
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "public-repos-access-"));
+  });
+
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  test("notifies once for a private repository and resolves it once public", async () => {
+    setLicenseScope("public-repos");
+    process.env.GITHUB_TOKEN = "test-token";
+    let closedIsPrivate = true;
+    globalThis.fetch = (async (input) =>
+      Response.json({
+        private: closedIsPrivate && String(input).endsWith("/acme/closed"),
+      })) as typeof fetch;
+    const dbPath = join(dir, "queue.db");
+    let configApplied = () => {};
+    let stop: () => void | Promise<void> = () => {};
+    await startRepoAccess({
+      runtime: {
+        onConfigApplied: (listener) => {
+          configApplied = () => listener(WORKSPACE);
+        },
+        onStop: (_name, hook) => {
+          stop = hook;
+        },
+      },
+      config: WORKSPACE,
+      workspaceDir: dir,
+      dbPath,
+    });
+    const db = new Database(dbPath);
+    const store = new NotificationStore(db);
+    /** A refresh runs in the background; wait for its result. */
+    const until = async (done: () => boolean) => {
+      const deadline = Date.now() + 3000;
+      while (!done() && Date.now() < deadline) await Bun.sleep(5);
+      expect(done()).toBe(true);
+    };
+
+    try {
+      configApplied();
+      await Bun.sleep(20);
+      const { notifications } = store.list();
+      expect(notifications).toHaveLength(1);
+      expect(notifications[0]).toMatchObject({
+        groupKey: "source_unhealthy:license:closed",
+        repo: "closed",
+        count: 1,
+      });
+      expect(store.findOpenGroup("source_unhealthy:license:closed")).not.toBeNull();
+
+      closedIsPrivate = false;
+      configApplied();
+      await until(() => store.findOpenGroup("source_unhealthy:license:closed") === null);
+      expect(isRepoHeld("closed")).toBe(false);
+    } finally {
+      await stop();
+      db.close();
+    }
   });
 });
 
