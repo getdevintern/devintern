@@ -7,6 +7,7 @@
  */
 
 import { execFileSync, execSync } from "child_process";
+import { branchPushRefspec } from "../utils/branch-name";
 import { gitCredentialEnv, redactGitCredentials } from "../utils/git-credentials";
 import { hasStagedChanges, stageWorkTreeChanges } from "../utils/git-stage";
 
@@ -148,7 +149,9 @@ export function assertOnExpectedBranch(expectedBranch: string, workingDir: strin
 export function pushChanges(branch: string, workingDir: string, forceWithLease = false): void {
   // Never push the bare current HEAD; always target the explicit branch
   // ref (argv, no shell) so a drifted HEAD cannot publish a stray branch.
-  const args = ["push", ...(forceWithLease ? ["--force-with-lease"] : []), "origin", branch];
+  // Without an explicit expected value, the lease is the remote-tracking ref.
+  const lease = forceWithLease ? [`--force-with-lease=refs/heads/${branch}`] : [];
+  const args = ["push", ...lease, "origin", branchPushRefspec(branch)];
   let env: NodeJS.ProcessEnv = process.env;
   try {
     env = gitCredentialEnv(args, process.env, { cwd: workingDir });
