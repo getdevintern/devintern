@@ -229,12 +229,17 @@ export async function startMcpBridge(
 export function relayStdioToBridge(socketPath: string, token: string): Promise<never> {
   return new Promise<never>(() => {
     const socket = createConnection(socketPath);
+    let connected = false;
     socket.on("connect", () => {
+      connected = true;
       socket.write(`${token}\n`);
       process.stdin.pipe(socket);
     });
     socket.pipe(process.stdout);
-    socket.on("error", (error) => {
+    socket.on("error", (error: NodeJS.ErrnoException) => {
+      // The bridge dropping a connection that still has unread requests (a bad
+      // token) surfaces here instead of as a clean close; "close" follows.
+      if (connected && (error.code === "ECONNRESET" || error.code === "EPIPE")) return;
       process.stderr.write(`❌ Cannot reach the DevIntern MCP bridge: ${error.message}\n`);
       process.exit(1);
     });
