@@ -10,7 +10,7 @@
     "format": "oxfmt .",
     "format:check": "oxfmt --check .",
     "lint": "oxlint .",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "bun check",
     "test:e2e:github": "bun run scripts/github.ts",
     "test:e2e:gitlab": "bun run scripts/gitlab.ts",
     "test:e2e:gitlab-relay": "bun run scripts/gitlab-relay.ts",

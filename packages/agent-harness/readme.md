@@ -318,7 +318,7 @@ From this package directory (`packages/agent-harness`):
 
 ```bash
 bun run test        # bun test --timeout=30000
-bun run typecheck   # tsc --noEmit
+bun run typecheck   # bun check
 bun run lint        # oxlint .
 ```
 

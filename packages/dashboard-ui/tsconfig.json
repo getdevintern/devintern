@@ -12,7 +12,6 @@
     "isolatedModules": true,
     "allowImportingTsExtensions": true,
     "types": ["vite/client", "bun"],
-    "baseUrl": ".",
     "paths": { "@/*": ["./src/*"] }
   },
   "include": [

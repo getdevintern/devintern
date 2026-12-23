@@ -13,7 +13,7 @@
     "format": "oxfmt \"src/**/*.ts\"",
     "format:check": "oxfmt --check \"src/**/*.ts\"",
     "lint": "oxlint .",
-    "typecheck": "bun run tsc --noEmit",
+    "typecheck": "bun check",
     "test": "bun test --timeout=30000"
   },
   "devDependencies": {
