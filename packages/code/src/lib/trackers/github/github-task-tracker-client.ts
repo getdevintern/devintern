@@ -280,7 +280,12 @@ export class GitHubTaskTrackerClient implements TaskTrackerClient {
    */
   async checkRunHold(task: Task, options: RunHoldOptions): Promise<string | null> {
     const issue = task.raw as GitHubIssue;
-    const hold = await this.trust.editHold(issue.number, issue.user?.login, options.triggerLabels);
+    const hold = await this.trust.editHold(
+      issue.number,
+      issue.user?.login,
+      options.triggerLabels,
+      options.requireEndorsement,
+    );
     if (!hold) return null;
     if (options.notify) {
       try {

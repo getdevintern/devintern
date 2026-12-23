@@ -56,3 +56,46 @@ test.skipIf(!existsSync(cliPath))(
   },
   300_000,
 );
+
+test.skipIf(!existsSync(cliPath))(
+  "built CLI estimates an outsider's issue only as the trigger label accepted it",
+  async () => {
+    const scenario = new GitHubIssuesScenario(["needs-estimate"]);
+    const { github, run } = scenario;
+    try {
+      github.publicRepo = true;
+      const at = (offset: number) => new Date(Date.now() + offset * HOUR_MS).toISOString();
+      // The CLI skips issues created less than 24 hours ago.
+      const issue = github.createIssue(
+        "Expand the greeting",
+        "E2EPROMPTMARKERBODY\n",
+        ["needs-estimate"],
+        { createdAt: at(-48), author: "stranger" },
+      );
+      await scenario.setup(TRACKER_STATUS_SETTINGS);
+      const estimate = async () => {
+        const result = await scenario.cli({ taskRef: String(issue), extraArgs: ["--estimate"] });
+        expect(result.exitCode, output(result)).toBe(0);
+        return output(result);
+      };
+
+      expect(await estimate()).toContain(`Holding ${issue}`);
+      github.applyLabel(issue, TRIGGER, at(-3));
+      github.editBody(issue, "E2EPROMPTMARKEREDITED\n", at(-2));
+      expect(await estimate()).toContain(`Holding ${issue}`);
+      expect(run.agentInvocations()).toEqual([]);
+      // The history read is a POST too.
+      expect(github.writes().filter((r) => r.path !== "/graphql")).toEqual([]);
+
+      github.applyLabel(issue, TRIGGER, at(-1));
+      await estimate();
+      expect(run.agentInvocations().map((i) => [i.mode, i.promptMarkers])).toEqual([
+        ["estimate", ["E2EPROMPTMARKEREDITED"]],
+      ]);
+      scenario.assertContained();
+    } finally {
+      scenario.dispose();
+    }
+  },
+  300_000,
+);

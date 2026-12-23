@@ -38,6 +38,8 @@ export interface RunHoldOptions {
   triggerLabels: string[];
   /** Whether the hold may be announced on the task. */
   notify: boolean;
+  /** Also hold an outsider's task that no trigger label ever endorsed. */
+  requireEndorsement?: boolean;
 }
 
 export interface TaskTrackerClient {

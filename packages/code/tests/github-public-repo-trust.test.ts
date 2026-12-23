@@ -239,6 +239,25 @@ describe("edited issue hold", () => {
     expect(await hold()).toContain('apply the "devintern" label');
   });
 
+  test("estimation also holds an unedited outsider issue that never had the label", async () => {
+    const estimationHold = async () => {
+      const tracker = client();
+      return tracker.checkRunHold(await tracker.getTask("7"), {
+        triggerLabels: ["devintern"],
+        notify: false,
+        requireEndorsement: true,
+      });
+    };
+    expect(await estimationHold()).toBeNull();
+
+    fake.timeline = [labeled("needs-estimate")];
+    expect(await hold()).toBeNull();
+    expect(await estimationHold()).toContain("never applied");
+
+    fake.author = "ada";
+    expect(await estimationHold()).toBeNull();
+  });
+
   test("skips the check for an author with write access", async () => {
     fake.author = "ada";
     fake.lastEditedAt = AFTER;

@@ -62,7 +62,9 @@ Anyone can write on a public repository, so DevIntern limits which issue text re
 | Issue by someone with write access | The title and description as they are now |
 | Issue by anyone else | The title and description you accepted by applying the trigger label |
 
-The trigger label is the `label:` in your task query (`task_query`, or `--query`), or `devintern` if the query has none. If an outsider's description is edited after the label was last applied, or their title is changed by someone without write access, DevIntern does not run the task and comments on the issue. Check the new text, then remove the label and apply it again. `--force` does not override this.
+The trigger label is the `label:` in your task query (`task_query`, or `--query`), or `devintern` if the query has none. If your queries name several labels, applying any one of them confirms the text. If an outsider's description is edited after the label was last applied, or their title is changed by someone without write access, DevIntern does not run the task and comments on the issue. Check the new text, then remove the label and apply it again. `--force` does not override this.
+
+`--estimate` and scheduled estimations are stricter: they skip an outsider's issue unless it has had the trigger label from `task_query` (or `devintern`), even if nobody edited it. Labels in the estimation query do not count, and no comment is posted.
 
 The description check counts every edit, including your own. If DevIntern cannot check someone's access, it treats their text as untrusted.
 

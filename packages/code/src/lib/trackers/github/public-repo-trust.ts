@@ -78,18 +78,28 @@ export class PublicRepoTrust {
    * @param issueNumber - Issue number.
    * @param author - Issue author's login, when the issue still has one.
    * @param triggerLabels - Labels whose application endorses the text.
+   * @param requireEndorsement - Also hold an unedited issue without one.
    * @throws When the issue history cannot be read.
    */
   async editHold(
     issueNumber: number,
     author: string | undefined,
     triggerLabels: string[],
+    requireEndorsement = false,
   ): Promise<IssueEditHold | null> {
     if (!(await this.isPublic())) return null;
     if (author && (await this.isTrusted(author))) return null;
 
     const history = await this.client().getIssueTextHistory(issueNumber);
     const endorsement = lastEndorsement(history, triggerLabels);
+    if (!endorsement && requireEndorsement) {
+      return {
+        changedAt: history.bodyEditedAt ?? "",
+        reason:
+          "issue author does not have write access, and the trigger label was never applied; " +
+          `apply the "${triggerLabels[0]}" label to accept the current text`,
+      };
+    }
     const changedSince = (at: string): boolean =>
       !endorsement || !(Date.parse(at) < Date.parse(endorsement.at));
     const hold = (what: string, changedAt: string): IssueEditHold => ({

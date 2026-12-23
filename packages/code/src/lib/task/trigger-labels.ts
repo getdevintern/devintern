@@ -1,5 +1,6 @@
 // Which labels mark an issue as endorsed for a run: the ones the run's own
-// ready-tasks query selects on.
+// ready-tasks query selects on. Applying any one of them endorses the text, also
+// when a query requires several.
 import { extractQueryLabels } from "../trackers/query-labels";
 import { loadWorkspaceConfig } from "../workspace/config";
 import { findTeam } from "../workspace/config-lookup";
