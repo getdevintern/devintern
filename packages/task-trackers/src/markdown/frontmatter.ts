@@ -93,12 +93,16 @@ export function extractMarkdownTitle(content: string): string | undefined {
 
 /**
  * Derive a stable workflow key from frontmatter or a filename stem.
+ *
+ * The key names a directory, so it returns `""` (unusable) when no letter or
+ * digit is left, which covers `.`, `..` and `.-.`.
  */
 export function sanitizeMarkdownTaskKey(rawKey: string): string {
-  return rawKey
+  const key = rawKey
     .toLowerCase()
     .replace(/[^a-z0-9.-]+/g, "-")
     .replace(/-+/g, "-")
     .replace(/^-|-$/g, "")
     .substring(0, 80);
+  return /[a-z0-9]/.test(key) ? key : "";
 }

@@ -1,5 +1,5 @@
 import { ensureOutputBaseDir, resolveOutputBaseDir } from "@devintern/agent-harness";
-import { join } from "path";
+import { dirname, join, resolve } from "path";
 
 /**
  * Base directory for per-task output artifacts (task details, feasibility
@@ -29,7 +29,15 @@ export function ensureOutputDir(): string {
  * Output directory for one task's artifacts.
  *
  * @param taskKey - Task key (lowercased for the directory name)
+ * @throws {Error} When the key does not name a direct child of the output directory
  */
 export function taskOutputDir(taskKey: string): string {
-  return join(resolveOutputDir(), taskKey.toLowerCase());
+  const outputDir = resolveOutputDir();
+  const taskDir = join(outputDir, taskKey.toLowerCase());
+  if (dirname(resolve(taskDir)) !== resolve(outputDir)) {
+    throw new Error(
+      `Invalid task key "${taskKey}": its output directory would not be directly inside ${outputDir}`,
+    );
+  }
+  return taskDir;
 }

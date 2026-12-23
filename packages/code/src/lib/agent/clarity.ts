@@ -17,7 +17,7 @@ import { HarnessUnavailableError, detectHarnessStartupFailure } from "./harness-
 import { parseAgentJsonObject } from "./json";
 import { agentSandboxPolicy, getSandbox } from "./sandbox";
 import { harnessSpawnEnv } from "./spawn";
-import { resolveOutputDir } from "../config/output-dir";
+import { taskOutputDir } from "../config/output-dir";
 import { createHarnessLogSink } from "../observability/harness-logs";
 import {
   reportAgentSessionAssessment,
@@ -171,8 +171,7 @@ export async function runClarityCheck(
 /** Save assessment results to the task directory for debugging; never throws. */
 function saveAssessment(taskKey: string, assessment: ClarityAssessment): void {
   try {
-    const baseOutputDir = resolveOutputDir();
-    const taskDir = join(baseOutputDir, taskKey.toLowerCase());
+    const taskDir = taskOutputDir(taskKey);
     const assessmentResultFile = join(taskDir, "feasibility-assessment.md");
 
     // Format assessment as readable markdown
@@ -294,8 +293,7 @@ async function reportUnusableAssessment(
 
   // Save failed assessment output for debugging
   try {
-    const baseOutputDir = resolveOutputDir();
-    const taskDir = join(baseOutputDir, taskKey.toLowerCase());
+    const taskDir = taskOutputDir(taskKey);
     const failedAssessmentFile = join(taskDir, "feasibility-assessment-failed.txt");
 
     writeFileSync(failedAssessmentFile, stdout, "utf8");

@@ -94,6 +94,17 @@ describe("sanitizeMarkdownTaskKey", () => {
   test("normalizes keys", () => {
     expect(sanitizeMarkdownTaskKey("My Custom Key!")).toBe("my-custom-key");
   });
+
+  test.each([".", "..", "...", ".-.", "-..-", "!..?", `${".".repeat(80)}a`])(
+    "returns no key for %p",
+    (raw) => {
+      expect(sanitizeMarkdownTaskKey(raw)).toBe("");
+    },
+  );
+
+  test.each(["v1.2-fix", "dev-123", "a", "1", ".hidden"])("keeps %p unchanged", (raw) => {
+    expect(sanitizeMarkdownTaskKey(raw)).toBe(raw);
+  });
 });
 
 describe("isMarkdownFilePath", () => {

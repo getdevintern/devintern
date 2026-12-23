@@ -11,7 +11,7 @@ import { runContext } from "../cli/context";
 import { isShuttingDown } from "../cli/shutdown-state";
 import { reportAgentSessionOpeningPullRequest } from "../task/agent-session-report";
 import { RunArtifactRegistry } from "../artifacts/registry";
-import { resolveOutputDir } from "../config/output-dir";
+import { resolveOutputDir, taskOutputDir } from "../config/output-dir";
 import {
   filterByPriority,
   getPRDiff,
@@ -477,7 +477,7 @@ export async function reviewImplementation(
     console.log("\n🔄 Running auto-review loop (without pushing)...");
     const baseOutputDir = resolveOutputDir();
     const taskDir = ctx.taskKey
-      ? join(baseOutputDir, ctx.taskKey.toLowerCase())
+      ? taskOutputDir(ctx.taskKey)
       : join(baseOutputDir, `auto-review-${Date.now()}`);
     const result = await runAutoReviewLoop({
       repository: "local/repo",
@@ -861,9 +861,7 @@ export function deliveryHaltFailure(
 
 /** Run the existing commit, review, and publish flow as separate steps. */
 export function finalizeAgentRun(ctx: FinalizeContext): void {
-  const outputDir = ctx.taskKey
-    ? join(resolveOutputDir(), ctx.taskKey.toLowerCase())
-    : dirname(ctx.taskFile);
+  const outputDir = ctx.taskKey ? taskOutputDir(ctx.taskKey) : dirname(ctx.taskFile);
   const state: DeliveryState = {
     artifacts: new RunArtifactRegistry(process.cwd(), outputDir),
     context: ctx,
