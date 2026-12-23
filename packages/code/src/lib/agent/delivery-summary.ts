@@ -94,7 +94,11 @@ const NO_VERIFY_NEGATED_PREFIX =
  * the flag was needed.
  */
 const BLOCKED_PATTERN =
-  /\b(?:(?:could|would)(?: not|n['\u2019]t)|can(?:not| not|['\u2019]t)|won['\u2019]t|will not|unable|impossible|not (?:be )?possible|no way|(?:(?:do|does|did)(?: not|n['\u2019]t)) (?:pass|succeed|work|go through)|fail(?:s|ed|ing)?)\b/i;
+  /\b(?:(?:could|would)(?: not|n['\u2019]t)|can(?:not| not|['\u2019]t)|won['\u2019]t|will not|unable|impossible|no way|(?:(?:do|does|did)(?: not|n['\u2019]t)) (?:pass|succeed|work|go through)|fail(?:s|ed|ing)?|reject(?:s|ed|ing)?|block(?:s|ed|ing)?|refus(?:e|es|ed|ing))\b|(?:\bnot|\bnever|n['\u2019]t) (?:be |been )?(?:possible|able)\b/i;
+
+/** Wording right after the flag that says the attempt without it did not work. */
+const FAILED_WITHOUT_SUFFIX =
+  /^[`"']?\s+(?:failed|fails|(?:(?:was|is)(?: not|n['\u2019]t)|not) possible|(?:was |is )?impossible|did(?: not|n['\u2019]t) (?:work|succeed|pass))\b/i;
 
 /** The text after a `--no-verify` mention when it says the flag was not used. */
 const NO_VERIFY_NEGATED_SUFFIX =
@@ -102,8 +106,8 @@ const NO_VERIFY_NEGATED_SUFFIX =
 
 /**
  * Whether a clause says a commit used `--no-verify`. A negated mention does
- * not count, unless it is a "without" that follows {@link BLOCKED_PATTERN};
- * any wording that is not clearly negated does, so a real bypass is
+ * not count, unless it is a "without" that follows {@link BLOCKED_PATTERN} or
+ * precedes {@link FAILED_WITHOUT_SUFFIX}; any wording that is not clearly negated does, so a real bypass is
  * never hidden.
  */
 function usesNoVerify(clause: string): boolean {
@@ -114,7 +118,8 @@ function usesNoVerify(clause: string): boolean {
     const negation = NO_VERIFY_NEGATED_PREFIX.exec(prefix);
     if (!negation) return true;
     const neededTheFlag =
-      /^without\b/i.test(negation[0]) && BLOCKED_PATTERN.test(prefix.slice(0, negation.index));
+      /^without\b/i.test(negation[0]) &&
+      (BLOCKED_PATTERN.test(prefix.slice(0, negation.index)) || FAILED_WITHOUT_SUFFIX.test(suffix));
     if (neededTheFlag) return true;
   }
   return false;
