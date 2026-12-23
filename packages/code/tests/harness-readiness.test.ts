@@ -391,6 +391,30 @@ describe("harness check: agent sign-in", () => {
     }
   });
 
+  test("OpenCode with no stored credentials passes: it can run without a login", async () => {
+    fakeCli("opencode");
+    for (const key of [{}, { AZURE_API_KEY: "x" }] as Record<string, string>[]) {
+      const result = await check(env({ AGENT_HARNESS: "opencode", HOME: binDir, ...key }));
+      expect(result.status).toBe("ok");
+    }
+  });
+
+  test("Codex saying Not logged in passes only with a custom model provider", async () => {
+    const codex = fakeCli("codex");
+    writeFileSync(codex, "#!/bin/sh\necho 'Not logged in'\nexit 1\n");
+    const codexHome = join(binDir, "codex-home");
+    mkdirSync(codexHome, { recursive: true });
+    const status = async (config: string) => {
+      writeFileSync(join(codexHome, "config.toml"), config);
+      const values = env({ AGENT_HARNESS: "codex", CODEX_HOME: codexHome });
+      return (await check(values)).status;
+    };
+    expect(await status('model_provider = "mine"')).toBe("ok");
+    expect(await status('profile = "p"\n[profiles.p]\nmodel_provider = "mine"')).toBe("ok");
+    expect(await status('model_provider = "openai"')).toBe("action");
+    expect(await status('[profiles.unused]\nmodel_provider = "mine"')).toBe("action");
+  });
+
   test("a sandbox that may hide the login only warns", async () => {
     claudeStub(SIGNED_OUT);
     const result = await check(env(), true);

@@ -6,9 +6,11 @@
  */
 
 import { execFile, spawnSync } from "child_process";
-import { existsSync, readFileSync } from "fs";
+import { readFileSync } from "fs";
 import { homedir } from "os";
 import { join } from "path";
+
+import { parseToml } from "../workspace/toml";
 
 type Env = Record<string, string | undefined>;
 
@@ -27,6 +29,8 @@ export interface SignInAgent {
   apiKeyEnv: string[];
   /** The CLI's own status command and how to read its output. */
   status?: { args: string[]; read: (result: CommandResult) => AgentSignIn };
+  /** Configuration under which the status command's "signed out" proves nothing. */
+  loginOptional?: (env: Env) => boolean;
 }
 
 /** What a status command printed and how it exited. */
@@ -62,6 +66,39 @@ function readClaudeStatus(result: CommandResult): AgentSignIn {
   return readTextStatus(result);
 }
 
+function tomlTable(value: unknown): Record<string, unknown> {
+  return value && typeof value === "object" ? (value as Record<string, unknown>) : {};
+}
+
+/** The provider Codex's `config.toml` selects: the active profile's, else the top-level one. */
+function codexModelProvider(config: unknown): string | undefined {
+  const root = tomlTable(config);
+  const profile = tomlTable(tomlTable(root.profiles)[String(root.profile)]);
+  const provider = profile.model_provider ?? root.model_provider;
+  return typeof provider === "string" ? provider : undefined;
+}
+
+/**
+ * A custom Codex model provider takes its key from its own `env_key` (or needs
+ * none), yet `codex login status` still prints "Not logged in".
+ */
+function usesCustomCodexProvider(env: Env): boolean {
+  const codexHome = env.CODEX_HOME || join(env.HOME || homedir(), ".codex");
+  let text: string;
+  try {
+    text = readFileSync(join(codexHome, "config.toml"), "utf8");
+  } catch {
+    return false;
+  }
+  try {
+    const provider = codexModelProvider(parseToml(text));
+    return provider !== undefined && provider !== "openai";
+  } catch {
+    // An unreadable config says nothing about the login.
+    return true;
+  }
+}
+
 /**
  * Agents whose login can be checked, in the documented order
  * (docs/code/agent-harness.md), the default harness first. OpenCode has no
@@ -84,6 +121,7 @@ export const SIGN_IN_AGENTS: readonly SignInAgent[] = [
     signInHow: "run `codex login`",
     apiKeyEnv: ["OPENAI_API_KEY", "CODEX_API_KEY"],
     status: { args: ["login", "status"], read: readTextStatus },
+    loginOptional: usesCustomCodexProvider,
   },
   {
     name: "opencode",
@@ -151,44 +189,21 @@ function defaultReadOpencodeAuth(env: Env): string | null {
   }
 }
 
-/** Provider keys OpenCode reads from the environment, without `auth.json`. */
-const OPENCODE_PROVIDER_KEYS = [
-  "ANTHROPIC_API_KEY",
-  "OPENAI_API_KEY",
-  "OPENROUTER_API_KEY",
-  "GEMINI_API_KEY",
-  "GOOGLE_GENERATIVE_AI_API_KEY",
-  "GROQ_API_KEY",
-  "XAI_API_KEY",
-  "DEEPSEEK_API_KEY",
-  "MISTRAL_API_KEY",
-  "AWS_ACCESS_KEY_ID",
-  "AWS_PROFILE",
-];
-
-/** Whether OpenCode could authenticate some other way than `auth.json`. */
-function opencodeConfiguredElsewhere(env: Env): boolean {
-  if (OPENCODE_PROVIDER_KEYS.some((key) => env[key]?.trim())) return true;
-  if (env.OPENCODE_CONFIG || env.OPENCODE_CONFIG_CONTENT) return true;
-  const configHome = env.XDG_CONFIG_HOME || join(env.HOME || homedir(), ".config");
-  return ["opencode.json", "opencode.jsonc"].some((file) =>
-    existsSync(join(configHome, "opencode", file)),
-  );
-}
-
+/**
+ * Stored credentials mean signed in. Their absence proves nothing: OpenCode
+ * runs free models with no login, and takes providers from many environment
+ * keys and from config files (including one in the repository).
+ */
 function opencodeSignIn(env: Env, deps: SignInDeps): AgentSignIn {
   const raw = (deps.readOpencodeAuth ?? defaultReadOpencodeAuth)(env);
-  if (raw !== null) {
-    try {
-      const parsed: unknown = JSON.parse(raw);
-      if (parsed && typeof parsed === "object" && Object.keys(parsed).length > 0) {
-        return "signed-in";
-      }
-    } catch {
-      return "unknown";
-    }
+  if (raw === null) return "unknown";
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    const stored = parsed && typeof parsed === "object" && Object.keys(parsed).length > 0;
+    return stored ? "signed-in" : "unknown";
+  } catch {
+    return "unknown";
   }
-  return opencodeConfiguredElsewhere(env) ? "unknown" : "not-signed-in";
 }
 
 /** The answers that need no status command; undefined when the CLI has to be asked. */
@@ -202,6 +217,17 @@ function signInWithoutCommand(
   return agent.status ? undefined : "unknown";
 }
 
+/** The status command's answer, with "signed out" dropped where it proves nothing. */
+function readAnswer(
+  agent: SignInAgent,
+  read: (result: CommandResult) => AgentSignIn,
+  result: CommandResult,
+  env: Env,
+): AgentSignIn {
+  const answer = read(result);
+  return answer === "not-signed-in" && agent.loginOptional?.(env) ? "unknown" : answer;
+}
+
 /** Whether the agent CLI has a login (an API key or token in `env` counts). */
 export function signInOf(
   agent: SignInAgent,
@@ -211,7 +237,8 @@ export function signInOf(
 ): AgentSignIn {
   const known = signInWithoutCommand(agent, env, deps);
   if (known || !agent.status) return known ?? "unknown";
-  return agent.status.read((deps.run ?? defaultRun)(command, agent.status.args, env));
+  const { args, read } = agent.status;
+  return readAnswer(agent, read, (deps.run ?? defaultRun)(command, args, env), env);
 }
 
 /** Answers per distinct command and environment, for one doctor run. */
@@ -233,7 +260,9 @@ export function probeSignIn(
   let answer = cache.get(key);
   if (!answer) {
     const run = deps.run ?? defaultRunAsync;
-    answer = Promise.resolve(run(command, args, env)).then(read);
+    answer = Promise.resolve(run(command, args, env)).then((result) =>
+      readAnswer(agent, read, result, env),
+    );
     cache.set(key, answer);
   }
   return answer;
