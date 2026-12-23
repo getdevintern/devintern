@@ -225,8 +225,6 @@ export interface HostChecks {
   installAgent?: NextStep;
   /** Another agent that is installed and signed in, when the default one is not usable. */
   agentOffer?: AgentReuseOffer;
-  /** Why the default agent is unusable (also known when no other agent could replace it). */
-  agentProblem?: AgentReuseOffer["defaultProblem"];
   /** The configured agent's `AGENT_HARNESS` id, for the setup funnel. */
   harnessId?: string;
 }
@@ -234,7 +232,7 @@ export interface HostChecks {
 /** The host step's result, read by later steps so they do not repeat it. */
 export interface HostReport {
   checks: HostChecks;
-  /** The harness failure was already shown; the readiness block refers back to it. */
+  /** The harness problem was already shown; the readiness block refers back to it. */
   harnessReported: boolean;
 }
 
@@ -244,6 +242,8 @@ export interface ReadinessBlocker {
   action: boolean;
   /** The step is connecting Linear, not signing in. */
   linear?: boolean;
+  /** The step is signing the agent CLI in. */
+  agent?: boolean;
 }
 
 export interface ServiceStepResult {

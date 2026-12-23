@@ -27,6 +27,7 @@ import { command } from "../../helpers/process";
 import type { CommandResult } from "../../helpers/process";
 import { proxyEnvironment, startRecordingProxy } from "../../helpers/recording-proxy";
 import type { RecordingProxy } from "../../helpers/recording-proxy";
+import { stubHarness } from "../../helpers/sandbox";
 import { storeSession } from "../../helpers/signed-in-worker";
 import { FakeSupabaseAuth, fakeAccessToken } from "../../providers/fake-supabase-auth";
 
@@ -94,6 +95,8 @@ test.skipIf(!existsSync(cliPath))(
         WORKER_RELAY_URL: relay.url,
         E2E_SUPABASE_URL: auth.url,
         BUN_OPTIONS: `--preload ${SUPABASE_PRELOAD}`,
+        // Doctor asks the agent for its sign-in: never the contributor's own CLI.
+        CLAUDE_CODE_CLI_PATH: stubHarness(root, "claude"),
       };
       const workspaceDir = env.DEVINTERN_WORKSPACE_DIR!;
       mkdirSync(workspaceDir, { recursive: true });
@@ -251,6 +254,8 @@ test.skipIf(!existsSync(cliPath))(
         WORKER_RELAY_URL: relay.url,
         E2E_SUPABASE_URL: auth.url,
         BUN_OPTIONS: `--preload ${SUPABASE_PRELOAD}`,
+        // Doctor asks the agent for its sign-in: never the contributor's own CLI.
+        CLAUDE_CODE_CLI_PATH: stubHarness(root, "claude"),
       };
       const workspaceDir = env.DEVINTERN_WORKSPACE_DIR!;
       mkdirSync(workspaceDir, { recursive: true });
@@ -357,6 +362,8 @@ async function githubSignInFixture(failCapabilities: number) {
       WORKER_RELAY_URL: relay.url,
       E2E_SUPABASE_URL: auth.url,
       BUN_OPTIONS: `--preload ${SUPABASE_PRELOAD}`,
+      // Doctor asks the agent for its sign-in: never the contributor's own CLI.
+      CLAUDE_CODE_CLI_PATH: stubHarness(root, "claude"),
     };
     const workspaceDir = env.DEVINTERN_WORKSPACE_DIR!;
     mkdirSync(workspaceDir, { recursive: true });

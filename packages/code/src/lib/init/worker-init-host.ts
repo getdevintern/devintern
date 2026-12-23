@@ -9,8 +9,9 @@
 import { existsSync } from "fs";
 
 import { getHarness } from "@devintern/agent-harness";
+import { createPromptAttempts } from "@devintern/task-trackers";
 
-import { defaultAgentProblem, findAgentReuseOffer, saveAgentHarness } from "./agent-reuse";
+import { findAgentReuseOffer, saveAgentHarness } from "./agent-reuse";
 import type { AgentReuseDeps } from "./agent-reuse";
 
 import type { FunnelReason } from "../observability/analytics";
@@ -45,6 +46,8 @@ export async function defaultCheckHost(
     noService?: boolean;
     which?: (command: string) => string | null;
     agentReuse?: AgentReuseDeps;
+    /** See `HarnessSignInContext.loginHidden`; detected when not given. */
+    loginHidden?: boolean;
   } = {},
 ): Promise<HostChecks> {
   const processEnv = options.processEnv ?? process.env;
@@ -54,16 +57,17 @@ export async function defaultCheckHost(
   const which =
     options.which ??
     ((command: string) => Bun.which(command, env.PATH ? { PATH: env.PATH } : undefined));
-  const harness = await defaultCheckHarness(env);
+  const harness = await defaultCheckHarness(env, undefined, {
+    deps: options.agentReuse,
+    loginHidden: options.loginHidden,
+  });
   const platform = options.platform ?? process.platform;
   const checkService = !options.noService && (platform === "linux" || platform === "darwin");
   const agentOffer = findAgentReuseOffer(env, options.agentReuse);
-  const agentProblem = defaultAgentProblem(env, options.agentReuse);
   return {
     harness,
     git: which("git"),
     harnessId: configuredHarnessId(env),
-    ...(agentProblem ? { agentProblem } : {}),
     ...(agentOffer ? { agentOffer } : {}),
     ...(checkService ? { serviceManager: await checkServiceManager({ platform }) } : {}),
     ...(harness.status === "fail"
@@ -95,7 +99,7 @@ async function offerReadyAgent(run: PromptRun, checks: HostChecks): Promise<Host
     return checks;
   }
   run.log(`   Saved AGENT_HARNESS=${choice.name} to the workspace .env.`);
-  const { installAgent: _install, agentProblem: _problem, ...rest } = checks;
+  const { installAgent: _install, ...rest } = checks;
   return {
     ...rest,
     harnessId: choice.name,
@@ -106,6 +110,63 @@ async function offerReadyAgent(run: PromptRun, checks: HostChecks): Promise<Host
       detail: `${choice.name} (signed in)`,
     },
   };
+}
+
+/** The `Agent CLI` line of the host step, with how to fix it. */
+function logAgentCheck(run: PromptRun, checks: HostChecks): void {
+  const { harness, installAgent } = checks;
+  if (harness.status === "fail") {
+    run.log(`   ❌ Agent CLI: ${harness.detail ?? "not found"}`);
+    if (installAgent) {
+      run.log(`      ${installAgent.message}`);
+      run.log(
+        `      ${installAgent.url ? "Instructions" : "Install it with"}: ${installAgent.command}`,
+      );
+    } else if (harness.hint) {
+      run.log(`      ${harness.hint}`);
+    }
+    return;
+  }
+  const mark = harness.status === "ok" ? "✅" : harness.status === "action" ? "❌" : "⚠️ ";
+  run.log(`   ${mark} Agent CLI: ${harness.detail ?? "found"}`);
+  if (harness.status !== "ok" && harness.hint) run.log(`      ${harness.hint}`);
+}
+
+/**
+ * The agent is installed but signed out: let the user sign it in elsewhere and
+ * check again, or skip. Any other result asks nothing.
+ *
+ * @returns The checks as of the last probe
+ */
+async function waitForAgentSignIn(run: PromptRun, checks: HostChecks): Promise<HostChecks> {
+  const reject = createPromptAttempts("sign-in answer");
+  let current = checks;
+  while (current.harness.status === "action" && run.deps.checkHost) {
+    const name = current.harness.signedOut?.displayName ?? "the agent";
+    const answer = (
+      await run.prompt(
+        `Sign in to ${name} in another terminal, then press Enter to check again (s to continue without it): `,
+      )
+    )
+      .trim()
+      .toLowerCase();
+    if (answer === "s") break;
+    if (answer) {
+      run.log("   Press Enter to check again, or enter s.");
+      reject("No valid answer; press Enter to check again, or enter s.");
+      continue;
+    }
+    try {
+      const next = await run.deps.checkHost();
+      // An agent accepted earlier in this step is saved, so the new checks see it.
+      current = { ...current, harness: next.harness, installAgent: next.installAgent };
+    } catch (error) {
+      run.log(`   ⚠️  Could not check again: ${(error as Error).message}`);
+      continue;
+    }
+    logAgentCheck(run, current);
+  }
+  return current;
 }
 
 /**
@@ -125,24 +186,8 @@ export async function hostStep(run: SetupRun): Promise<boolean> {
   }
   run.log("\n🔎 This host");
   checks = await offerReadyAgent(run, checks);
-  const { harness, git, serviceManager, installAgent } = checks;
-  const harnessFailed = harness.status === "fail";
-  if (harnessFailed) {
-    run.log(`   ❌ Agent CLI: ${harness.detail ?? "not found"}`);
-    if (installAgent) {
-      run.log(`      ${installAgent.message}`);
-      run.log(
-        `      ${installAgent.url ? "Instructions" : "Install it with"}: ${installAgent.command}`,
-      );
-    } else if (harness.hint) {
-      run.log(`      ${harness.hint}`);
-    }
-  } else if (harness.status === "warn") {
-    run.log(`   ⚠️  Agent CLI: ${harness.detail ?? ""}`);
-    if (harness.hint) run.log(`      ${harness.hint}`);
-  } else {
-    run.log(`   ✅ Agent CLI: ${harness.detail ?? "found"}`);
-  }
+  const { git, serviceManager } = checks;
+  logAgentCheck(run, checks);
   if (git) {
     run.log(`   ✅ git: ${git}`);
   } else {
@@ -157,7 +202,10 @@ export async function hostStep(run: SetupRun): Promise<boolean> {
         : `   ℹ️  Background service: not available here (${serviceManager.reason}); run \`devintern worker\` in a terminal instead.`,
     );
   }
-  run.host = { checks, harnessReported: harnessFailed };
+  checks = await waitForAgentSignIn(run, checks);
+  const harnessFailed = checks.harness.status === "fail";
+  const signedOut = checks.harness.status === "action";
+  run.host = { checks, harnessReported: harnessFailed || signedOut };
   void trackFunnelStep("host_checked", hostFunnelProps(checks));
 
   if (!harnessFailed && git) return true;
@@ -185,7 +233,7 @@ export async function hostStep(run: SetupRun): Promise<boolean> {
  */
 function hostFunnelProps(checks: HostChecks) {
   const agentMissing = checks.harness.status === "fail";
-  const agentSignedOut = !agentMissing && checks.agentProblem === "not-signed-in";
+  const agentSignedOut = checks.harness.status === "action";
   const reason: FunnelReason | undefined = agentMissing
     ? "agent_missing"
     : agentSignedOut
@@ -212,16 +260,18 @@ function hostFunnelProps(checks: HostChecks) {
 
 /**
  * The readiness rows as the wizard shows them after the host step: a harness
- * failure it already reported keeps its row and status, but not its hint.
+ * problem it already reported keeps its row and status, but not its hint.
  */
 export function withoutRepeatedHostFailures(
   checks: ReadinessCheck[],
   host: HostReport | undefined,
 ): ReadinessCheck[] {
   if (!host?.harnessReported) return checks;
-  return checks.map((check) =>
-    check.id === "harness" && check.status === "fail"
-      ? { ...check, detail: "still missing (see the host check at the start)", hint: undefined }
-      : check,
-  );
+  return checks.map((check) => {
+    if (check.id !== "harness" || (check.status !== "fail" && check.status !== "action")) {
+      return check;
+    }
+    const still = check.status === "fail" ? "still missing" : "still not signed in";
+    return { ...check, detail: `${still} (see the host check at the start)`, hint: undefined };
+  });
 }

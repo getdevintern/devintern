@@ -18,7 +18,12 @@ import { join } from "node:path";
 import { cliPath } from "../../helpers/fixture-workspace";
 import { proxyEnvironment, startRecordingProxy } from "../../helpers/recording-proxy";
 import type { RecordingProxy } from "../../helpers/recording-proxy";
-import { STACK_TRACE_PATTERNS, WorkerInitFixture, stripAnsi } from "../../helpers/worker-init";
+import {
+  STACK_TRACE_PATTERNS,
+  WorkerInitFixture,
+  installSignedOutAgent,
+  stripAnsi,
+} from "../../helpers/worker-init";
 import { FakeGitHubIssues } from "../../providers/fake-github-issues";
 
 const ptyAvailable = typeof Bun.Terminal === "function" && process.platform !== "win32";
@@ -32,14 +37,19 @@ const ptyTest = test.skipIf(!existsSync(cliPath) || !ptyAvailable);
 const CTRL_C = "\x03";
 const CTRL_D = "\x04";
 
-/** A prompt (matched at the end of the screen output) and the bytes to send. */
-type Answer = [prompt: RegExp, keys: string];
+/**
+ * A prompt (matched at the end of the screen output) and the bytes to send; a
+ * function runs first, to change the host while the wizard waits.
+ */
+type Answer = [prompt: RegExp, keys: string | (() => string)];
 
 const TRACKER_PROMPT = /Enter a number \(1-\d+\) or tracker id( \[\d+\])?: $/;
 const QUERY_PROMPT = /Ready-tasks query( \[status=todo\])?: $/;
 
 const TOKEN_PROMPT = /GitHub token for creating pull requests[^\n]*: $/;
 const SIGN_IN_PROMPT = /Sign in with GitHub now to start the Worker Pilot\? \[Y\/n\]: $/;
+const AGENT_SIGN_IN_PROMPT =
+  /Sign in to Claude Code in another terminal, then press Enter to check again \(s to continue without it\): $/;
 const CONTINUE_PROMPT = /Continue setup without the agent CLI\?[^\n]*\[Y\/n\]: $/;
 
 interface AnswerOptions {
@@ -145,7 +155,7 @@ async function runWizard(
         }
         await Bun.sleep(20);
       }
-      child.terminal!.write(keys);
+      child.terminal!.write(typeof keys === "function" ? keys() : keys);
       answered.push(index);
     }
     const exitCode = await Promise.race([
@@ -535,6 +545,57 @@ ptyTest(
       } finally {
         github.stop();
       }
+    });
+  },
+  180_000,
+);
+
+ptyTest(
+  "worker init wizard: a signed-out agent is shown as a problem and re-checked on Enter",
+  async () => {
+    await withWizardFixture(async (fixture, proxy) => {
+      const agent = installSignedOutAgent(fixture);
+      const answers: Answer[] = [
+        [AGENT_SIGN_IN_PROMPT, "\r"],
+        [
+          AGENT_SIGN_IN_PROMPT,
+          () => {
+            agent.signIn();
+            return "\r";
+          },
+        ],
+        ...markdownAnswers(fixture, { licensing: false }),
+      ];
+      const run = await runWizard(fixture, proxy, answers, { licensing: false });
+      expect(run.answered).toHaveLength(answers.length);
+      expect(run.output).toContain("❌ Agent CLI: claude-code: installed but not signed in");
+      expect(run.output).toContain("run `claude`, then `/login`");
+      expect(run.output).toContain("✅ Agent CLI: claude-code");
+      expect(run.output).toContain("🎉 Worker setup complete — the worker is ready.");
+      expect(run.exitCode, run.output).toBe(0);
+    });
+  },
+  180_000,
+);
+
+ptyTest(
+  "worker init wizard: skipping the agent sign-in leaves it as the step left (exit 2)",
+  async () => {
+    await withWizardFixture(async (fixture, proxy) => {
+      installSignedOutAgent(fixture);
+      const answers: Answer[] = [
+        [AGENT_SIGN_IN_PROMPT, "s\r"],
+        ...markdownAnswers(fixture, { licensing: false }),
+      ];
+      const run = await runWizard(fixture, proxy, answers, { licensing: false });
+      expect(run.answered).toHaveLength(answers.length);
+      expect(run.output).toContain(
+        "Agent harness — still not signed in (see the host check at the start)",
+      );
+      expect(run.output).toContain("Left for you before the worker can start:");
+      expect(run.output).toMatch(/1\. Agent harness: Sign in as the user the worker runs as/);
+      expect(run.output).not.toContain("🎉 Worker setup complete");
+      expect(run.exitCode, run.output).toBe(2);
     });
   },
   180_000,

@@ -68,6 +68,7 @@ import type { WorkerStatusView } from "./dashboard-api";
 import type { ReadinessCheck } from "./readiness";
 import { defaultCheckHarness, harnessEnvScopes } from "./harness-readiness";
 import type { HarnessEnvScope } from "./harness-readiness";
+import type { HarnessSignInContext } from "./harness-sign-in";
 import { notificationDoctorCheck } from "../notifications/delivery/doctor";
 import { gitCommitIdentityCheck } from "./git-identity-readiness";
 import { isAutomationsOnly } from "../workspace/worker-mode";
@@ -125,7 +126,11 @@ export interface WorkerDoctorDeps extends CiPermissionDoctorDeps {
   /** Repository visibility behind the Free for public repositories rows. */
   repoCoverage?: RepoCoverageProbes;
   /** Agent harness chain check over the composed workspace environment. */
-  checkHarness?: (env: Env, scopes: HarnessEnvScope[]) => Promise<ReadinessCheck>;
+  checkHarness?: (
+    env: Env,
+    scopes: HarnessEnvScope[],
+    signIn?: Partial<HarnessSignInContext>,
+  ) => Promise<ReadinessCheck>;
   /** Sandbox provider check over the composed workspace environment. */
   checkSandbox?: (env: Env) => Promise<ReadinessCheck>;
   /** Which identity the worker's commits will carry (see `git-identity-readiness.ts`). */
@@ -857,12 +862,23 @@ export async function collectWorkerDoctorChecks(
     }
   }
 
+  // Worker liveness (local lock file only). Read before the harness check: a
+  // lock held in another PID namespace means this process is in a sandbox.
+  let worker: WorkerStatusView = { status: "stopped" };
+  try {
+    worker = (deps.workerStatus ?? defaultWorkerStatus)(workspaceDir);
+  } catch {
+    // Unreadable lock: report as before, without a Worker row.
+  }
+  // A sandbox may hide the agent's login, so "signed out" is only a warning there.
+  const signIn = worker.reason === "pid-namespace" ? { loginHidden: true } : {};
+
   // 6. Harness and sandbox chain (local only). The harness check resolves CLI
   // paths from each repo's spawn env, the way the task subprocess does.
   const scopes = harnessEnvScopes(processEnv, workspaceDir, config);
   const checkHarness = deps.checkHarness ?? defaultCheckHarness;
   for (const run of [
-    (env: Env) => checkHarness(env, scopes),
+    (env: Env) => checkHarness(env, scopes, signIn),
     deps.checkSandbox ?? defaultCheckSandbox,
   ]) {
     try {
@@ -895,13 +911,7 @@ export async function collectWorkerDoctorChecks(
     );
   }
 
-  // 7. Worker liveness (local lock file only; runs under --offline too)
-  let worker: WorkerStatusView = { status: "stopped" };
-  try {
-    worker = (deps.workerStatus ?? defaultWorkerStatus)(workspaceDir);
-  } catch {
-    // Unreadable lock: report as before, without a Worker row.
-  }
+  // 7. Worker liveness row (runs under --offline too)
   const workerCheck = workerLivenessCheck(worker);
   if (workerCheck) checks.push(workerCheck);
 

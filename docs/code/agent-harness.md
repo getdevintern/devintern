@@ -178,7 +178,7 @@ devintern worker restart --when-idle
 
 Use an `env_file` to give one repository or team its own account (a team's needs a worker restart, as listed under [Editing the config while running](./workspaces.md#editing-the-config-while-running)). See [Workspaces → Environment](./workspaces.md#environment) for the layering.
 
-**Codex.** Codex uses either a ChatGPT login (`~/.codex/auth.json`, created by `codex login`) or an API key in `OPENAI_API_KEY` or `CODEX_API_KEY`. For a headless host, see [Cloud VM](./cloud-vm.md#2-sign-in-to-the-agent-on-a-headless-host).
+**Codex.** Codex uses either a ChatGPT login (`~/.codex/auth.json`, created by `codex login`) or an API key in `CODEX_API_KEY`. `OPENAI_API_KEY` alone does not sign Codex in. For a headless host, see [Cloud VM](./cloud-vm.md#2-sign-in-to-the-agent-on-a-headless-host).
 
 **Other harnesses.** Each one's sign-in or key variable is in the [Supported harnesses](#supported-harnesses) table (for example `CURSOR_API_KEY`, `XAI_API_KEY`, `DEEPSEEK_API_KEY`, `ANTIGRAVITY_TOKEN`, `META_API_KEY`). Prefer the key variable over a browser login on a worker.
 
