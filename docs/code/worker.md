@@ -170,7 +170,7 @@ After the pilot, the worker needs an automation license (Solo, Team, or Business
 
 ### Free for public repositories
 
-The worker and [`devintern webhook serve`](./github-integration.md) run on public repositories without a paid license, whoever owns them. Sign in with `devintern worker login`; no `LICENSE_KEY` is involved. The free tier applies once your account has no license and the Worker Pilot is over. While a Pilot is available or active it covers every repository.
+The worker and [`devintern webhook serve`](./github-integration.md) run on public repositories without a paid license, whoever owns them. Sign in with `devintern worker login`; no `LICENSE_KEY` is involved. For the worker, the free tier applies once your account has no license and the Worker Pilot is over; while a Pilot is available or active, it covers every repository the worker serves.
 
 **Public** means anyone can read the repository without signing in. GitLab `internal` projects are private. A repository whose visibility cannot be checked counts as private.
 

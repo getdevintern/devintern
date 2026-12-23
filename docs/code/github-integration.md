@@ -48,7 +48,7 @@ Then under **Webhooks**, set the URL to `https://<your-host>/webhooks/github`, t
 | Variable                                                          | Default                     | Description                                                       |
 | ----------------------------------------------------------------- | --------------------------- | ----------------------------------------------------------------- |
 | `WEBHOOK_SECRET`                                                  | (required)                  | Shared secret used to verify `X-Hub-Signature-256`                |
-| `LICENSE_KEY`                                                     | (required)                  | Automation license key from [devintern.com/account](https://devintern.com/account) |
+| `LICENSE_KEY`                                                     | —                           | Automation license key from [devintern.com/account](https://devintern.com/account); needed only for private or internal repositories. Public ones are free after `devintern login` |
 | `GITHUB_APP_ID`                                                   | —                           | App ID; required for mention-gated triggers and bot commits       |
 | `GITHUB_APP_PRIVATE_KEY_PATH` or `GITHUB_APP_PRIVATE_KEY_BASE64`  | —                           | App private key                                                   |
 | `GITHUB_TOKEN`                                                    | —                           | Fallback when no App is configured (no mention matching). [Permissions](./configuration.md#github-authentication) |
@@ -148,4 +148,4 @@ Check logs with `journalctl --user -u devintern-webhooks -f`, the health endpoin
 | 530 from the public URL    | The tunnel's DNS record is missing or points at an old tunnel; re-run `route dns --overwrite-dns`      |
 | `Tunnel not found` in logs | The tunnel was deleted or belongs to another account; recreate it with `cloudflared tunnel create`     |
 | `bun: command not found`   | Pin `PATH` in the service unit to include the directory that contains `bun`                            |
-| License check failed       | Set `LICENSE_KEY` to a Solo, Team, or Business automation key; the free public tier does not apply |
+| License check failed       | Private or internal repository: set `LICENSE_KEY` to a Solo, Team, or Business automation key. Public repository: run `devintern login` |
