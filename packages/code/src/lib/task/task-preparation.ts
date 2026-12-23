@@ -19,6 +19,8 @@ import { TASK_SKIP_EXIT_CODE, isWorkerChild } from "../worker/usage-limit-protoc
 import { QUEUE_CLAIM_ENV } from "../workspace/queue-failure-reason";
 import { reportAgentSessionRunStarted } from "./agent-session-report";
 import { isConfidentialTask } from "./confidential";
+import { writeRunOutcomeHint } from "../worker/run-outcome-protocol";
+import { resolveTriggerLabels } from "./trigger-labels";
 import { resolveRunIdentity } from "./run-identity";
 
 /** Resolved task/tracker context for one pipeline run. */
@@ -102,6 +104,7 @@ export async function prepareTask(input: {
   const retry = await applyRetryGate({ tracker, task, workflowKey, comments, totalTasks });
   if (!retry) return null;
   const { descriptionText, priorRetryState } = retry;
+  if (await applyRunHold({ tracker, task, totalTasks })) return null;
 
   beginTaskRun(workflowKey, markdownInput);
   await reportAgentSessionRunStarted();
@@ -281,19 +284,8 @@ async function applyRetryGate(input: {
       console.log(`\n⏭️  Skipping ${workflowKey} - ${decision.reason}`);
       console.log();
 
-      // For batch processing, just return to continue with next task
-      // For single task processing, this will end execution
-      if (totalTasks > 1) {
-        return null;
-      }
-      // Release lock before exiting
-      if (runContext.lockManager) {
-        runContext.lockManager.release();
-      }
-      // A worker child must not report a skip as success: exit 0 makes the
-      // poller log "completed" and the fleet tear down the worktree even
-      // though no run happened. Interactive runs keep a plain zero exit.
-      process.exit(isWorkerChild() ? TASK_SKIP_EXIT_CODE : 0);
+      endSkippedRun(totalTasks);
+      return null;
     }
 
     if (priorRetryState) {
@@ -301,6 +293,48 @@ async function applyRetryGate(input: {
     }
   }
   return { descriptionText, priorRetryState };
+}
+
+/**
+ * For batch processing, returns so the caller continues with the next task.
+ * For a single task, ends the process.
+ */
+function endSkippedRun(totalTasks: number): void {
+  if (totalTasks > 1) return;
+  // Release lock before exiting
+  if (runContext.lockManager) {
+    runContext.lockManager.release();
+  }
+  // A worker child must not report a skip as success: exit 0 makes the
+  // poller log "completed" and the fleet tear down the worktree even
+  // though no run happened. Interactive runs keep a plain zero exit.
+  process.exit(isWorkerChild() ? TASK_SKIP_EXIT_CODE : 0);
+}
+
+/**
+ * Skip a task the tracker holds back (see `checkRunHold`). `--force` does not
+ * lift a hold: only a maintainer re-applying the label does.
+ *
+ * @returns Whether the task is held (a single held task exits instead).
+ */
+async function applyRunHold(input: {
+  tracker: TaskTrackerClient;
+  task: PreparedTask["task"];
+  totalTasks: number;
+}): Promise<boolean> {
+  const { tracker, task, totalTasks } = input;
+  if (!tracker.checkRunHold) return false;
+  const reason = await tracker.checkRunHold(task, {
+    triggerLabels: resolveTriggerLabels(runContext.options.query),
+    notify: !runContext.options.skipComments,
+  });
+  if (!reason) return false;
+  console.log(`\n⏸️  Holding ${task.key} - ${reason}`);
+  console.log();
+  // Lets the worker log why it skipped; no run record, as nothing ran.
+  writeRunOutcomeHint({ status: "escalated", reason: `held: ${reason}` });
+  endSkippedRun(totalTasks);
+  return true;
 }
 
 /** Print the fetched task summary and linked/related items. */

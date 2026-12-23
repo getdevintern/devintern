@@ -10,6 +10,7 @@ import type { ReadyTask, TaskExecutionResult } from "../src/lib/acquirers/task-p
 import type { PickupGate } from "../src/lib/worker/schedule";
 import { RUN_OUTCOME_FILE_ENV } from "../src/lib/worker/run-outcome-protocol";
 import type { RunOutcomeHint } from "../src/lib/worker/run-outcome-protocol";
+import { TASK_SKIP_EXIT_CODE } from "../src/lib/worker/usage-limit-protocol";
 import { processGroupAlive } from "../src/lib/worker/process-group";
 import { TASK_POLL_LAST_DRAIN_KEY, WorkerState } from "../src/lib/state/worker-state";
 import { WebhookQueue } from "../src/lib/state/webhook-queue";
@@ -406,6 +407,53 @@ describe("TaskPollingAcquirer", () => {
     });
     return { acquirer, seenCursors };
   }
+
+  test("logs the reason a held child recorded before it skipped", async () => {
+    const dir = uniqueDir("task-polling-held");
+    mkdirSync(dir, { recursive: true });
+    const script = join(dir, "fake-held.ts");
+    writeFileSync(
+      script,
+      `require("fs").writeFileSync(process.env.${RUN_OUTCOME_FILE_ENV}, JSON.stringify({ status: "escalated", reason: "held: apply the label" }));\nprocess.exit(${TASK_SKIP_EXIT_CODE});\n`,
+    );
+    const log = spyOn(console, "log");
+    const results: TaskExecutionResult[] = [];
+    const acquirer = new TaskPollingAcquirer({
+      trackerType: "markdown",
+      query: "status=todo",
+      intervalSeconds: 60,
+      detector: {
+        source: "markdown",
+        async changesSince() {
+          return { changed: true, nextCursor: "1" };
+        },
+      },
+      workerState,
+      queue,
+      searchTasks: async () => ({ tasks: [{ key: "TASK-1", updated: "a" }] }),
+      executeTask: async (key, onOutcome) => {
+        const result = await runTaskViaCli(key, [], {
+          env: { ...process.env },
+          entrypoint: script,
+          onOutcome,
+        });
+        results.push(result);
+        return result;
+      },
+    });
+    try {
+      await acquirer.tick();
+      expect(results).toEqual(["skipped"]);
+      const lines = log.mock.calls.map((call) => String(call[0]));
+      expect(lines).toContainEqual(
+        expect.stringContaining("TASK-1 skipped (held: apply the label)"),
+      );
+      expect(lines.join("\n")).not.toContain("previous attempt reported incomplete");
+    } finally {
+      log.mockRestore();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 
   test("reads task_query dynamically and stays dormant while it is absent", async () => {
     let query: string | undefined;

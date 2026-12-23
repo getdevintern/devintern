@@ -33,6 +33,15 @@ export interface TaskBlocker {
   status?: string;
 }
 
+export interface RunHoldOptions {
+  /** Labels whose application endorses the task's current text. */
+  triggerLabels: string[];
+  /** Whether the hold may be announced on the task. */
+  notify: boolean;
+  /** Also hold an outsider's task that no trigger label ever endorsed. */
+  requireEndorsement?: boolean;
+}
+
 export interface TaskTrackerClient {
   // ------------------------------------------------------------------
   // Core task operations
@@ -43,6 +52,13 @@ export interface TaskTrackerClient {
 
   /** Search tasks using a tracker-native query string. */
   searchTasks(query: string): Promise<{ tasks: Task[]; total: number }>;
+
+  /**
+   * Why the task must not run yet, or `null` when it may. Only trackers where
+   * outsiders can change a task's text implement it (public GitHub
+   * repositories).
+   */
+  checkRunHold?(task: Task, options: RunHoldOptions): Promise<string | null>;
 
   /** List comments for a task, excluding automation noise where possible. */
   getComments(taskKey: string): Promise<Comment[]>;
