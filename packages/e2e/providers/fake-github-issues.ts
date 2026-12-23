@@ -53,8 +53,8 @@ interface FakeIssue {
   author?: string;
   /** Last human edit of the body, as GraphQL `lastEditedAt`. */
   bodyEditedAt?: string;
-  /** Labels people applied, as `labeled` timeline events. */
-  labeled: Array<{ name: string; at: string }>;
+  /** Label applications and who made them, as `labeled` timeline events. */
+  labeled: Array<{ name: string; at: string; actor: string }>;
   /** Label set after each change, oldest first. */
   labelHistory: string[][];
   /** Visible to `/search/issues` (the search index caught up). */
@@ -136,7 +136,8 @@ export class FakeGitHubIssues {
       state: options.state ?? "open",
       labels: [...labels],
       labelHistory: [],
-      labeled: labels.map((name) => ({ name, at: now })),
+      // Labels set at creation (as by an issue template) are the author's own.
+      labeled: labels.map((name) => ({ name, at: now, actor: options.author ?? "e2e-user" })),
       author: options.author,
       created_at: now,
       updated_at: now,
@@ -203,7 +204,7 @@ export class FakeGitHubIssues {
   applyLabel(number: number, name: string, at: string): void {
     const issue = this.issue(number);
     if (!issue.labels.includes(name)) issue.labels.push(name);
-    issue.labeled.push({ name, at });
+    issue.labeled.push({ name, at, actor: "e2e-user" });
     this.touch(number);
   }
 
@@ -369,10 +370,11 @@ export class FakeGitHubIssues {
   private async issueHistory(request: Request): Promise<Response> {
     const { variables } = (await request.json()) as { variables: { number: number } };
     const issue = this.issue(variables.number);
-    const nodes = issue.labeled.map(({ name, at }) => ({
+    const nodes = issue.labeled.map(({ name, at, actor }) => ({
       __typename: "LabeledEvent",
       createdAt: at,
       label: { name },
+      actor: { __typename: "User", login: actor },
     }));
     const history = { lastEditedAt: issue.bodyEditedAt ?? null, timelineItems: { nodes } };
     return Response.json({ data: { repository: { issue: history } } });

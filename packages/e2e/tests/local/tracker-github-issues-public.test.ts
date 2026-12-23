@@ -2,14 +2,18 @@
  * One-shot `devintern` runs against GitHub Issues on a public repository, fully
  * offline: an outsider's comment never reaches the agent, and an outsider's
  * description edited after labelling holds the run until the label is applied
- * again.
+ * again. A polling worker holds an outsider's issue that only its own template
+ * labeled, and says why.
  */
 
 import { expect, test } from "bun:test";
 import { existsSync } from "node:fs";
 import { cliPath } from "../../helpers/fixture-workspace";
 import { GitHubIssuesScenario } from "../../helpers/github-issues-scenario";
+import { wireGitHubWorker } from "../../helpers/github-worker-wiring";
 import { TRACKER_STATUS_SETTINGS } from "../../helpers/tracker-scenario";
+import { WorkerFixture } from "../../helpers/worker";
+import { FakeGitHubIssues } from "../../providers/fake-github-issues";
 
 const TRIGGER = "devintern";
 const HOUR_MS = 60 * 60 * 1000;
@@ -98,4 +102,52 @@ test.skipIf(!existsSync(cliPath))(
     }
   },
   300_000,
+);
+
+test.skipIf(!existsSync(cliPath))(
+  "built worker holds a template-labeled outsider issue and logs why",
+  async () => {
+    const github = new FakeGitHubIssues([TRIGGER]);
+    let worker: WorkerFixture | undefined;
+    try {
+      github.publicRepo = true;
+      worker = new WorkerFixture({
+        tracker: "github",
+        rootPrefix: "devintern-e2e-worker-github-held-",
+        workerTaskArgs: "--skip-clarity-check",
+        workspaceTomlExtra: [`task_query = "is:open label:${TRIGGER}"`, "poll_interval = 1"].join(
+          "\n",
+        ),
+        env: { GITHUB_REPO: github.slug },
+      });
+      await worker.prepare();
+      wireGitHubWorker(worker, github);
+      worker.start();
+      await worker.waitForReady();
+      const issue = github.createIssue("Expand the greeting", "Greet the world.\n", [TRIGGER], {
+        author: "stranger",
+      });
+      github.publish(issue);
+
+      const w = worker;
+      const line = await w.waitFor(
+        "the held skip to be logged",
+        () => w.logs.split("\n").find((entry) => entry.includes(`${issue} skipped (`)),
+        60_000,
+      );
+      expect(line).toContain("skipped (held:");
+      expect(line).toContain("never applied by someone with write access");
+      expect(w.runRecords(String(issue))).toEqual([]);
+      expect(github.issueComments(issue).filter((c) => c.body.includes(HELD))).toHaveLength(1);
+      expect(github.labelHistory(issue)).toEqual([]);
+      expect(github.unexpectedRequests).toEqual([]);
+    } finally {
+      try {
+        await worker?.dispose();
+      } finally {
+        github.stop();
+      }
+    }
+  },
+  180_000,
 );

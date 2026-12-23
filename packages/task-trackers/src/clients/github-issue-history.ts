@@ -7,8 +7,8 @@
 export interface GitHubIssueTextHistory {
   /** When the body was last edited, or `null` when it never was. */
   bodyEditedAt: string | null;
-  /** Label applications, oldest first. */
-  labeled: Array<{ label: string; at: string }>;
+  /** Label applications, oldest first; `actor` is `null` for a deleted account. */
+  labeled: Array<{ label: string; actor: string | null; at: string }>;
   /** Title changes, oldest first; `actor` is `null` for a deleted account. */
   renamed: Array<{ actor: string | null; at: string }>;
 }
@@ -20,7 +20,7 @@ export const ISSUE_TEXT_HISTORY_QUERY = `query($owner: String!, $repo: String!, 
       timelineItems(last: 100, itemTypes: [LABELED_EVENT, RENAMED_TITLE_EVENT]) {
         nodes {
           __typename
-          ... on LabeledEvent { createdAt label { name } }
+          ... on LabeledEvent { createdAt label { name } actor { __typename login } }
           ... on RenamedTitleEvent { createdAt actor { __typename login } }
         }
       }
@@ -74,7 +74,11 @@ export function parseIssueTextHistory(
   for (const node of nodes) {
     if (!node?.createdAt) continue;
     if (node.__typename === "LabeledEvent" && node.label?.name) {
-      history.labeled.push({ label: node.label.name, at: node.createdAt });
+      history.labeled.push({
+        label: node.label.name,
+        actor: actorLogin(node.actor),
+        at: node.createdAt,
+      });
     } else if (node.__typename === "RenamedTitleEvent") {
       history.renamed.push({ actor: actorLogin(node.actor), at: node.createdAt });
     }

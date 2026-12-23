@@ -2,9 +2,10 @@
  * Whose issue text reaches the agent on a public repository.
  *
  * Anyone can open and comment on an issue there, so only text from people with
- * write access (and trusted bots) is passed on. The maintainer's trigger label
+ * write access (and trusted bots) is passed on. A trigger label they apply
  * endorses an outsider's issue as it read at that moment; a later edit holds
- * the run until the label is applied again. Private repositories are not
+ * the run until the label is applied again. Issue templates and triage users
+ * can label too, so anyone else's application endorses nothing. Private repositories are not
  * filtered. An unknown visibility or a failed permission lookup counts against
  * the text.
  */
@@ -73,12 +74,14 @@ export class PublicRepoTrust {
   }
 
   /**
-   * Whether an outsider's issue changed since a maintainer endorsed it.
+   * Whether an outsider's issue lacks a needed endorsement, or changed since one.
    *
    * @param issueNumber - Issue number.
    * @param author - Issue author's login, when the issue still has one.
-   * @param triggerLabels - Labels whose application endorses the text.
-   * @param requireEndorsement - Also hold an unedited issue without one.
+   * @param triggerLabels - Labels whose application by a trusted account
+   * endorses the text.
+   * @param requireEndorsement - Also hold an unedited issue that never had a
+   * trigger label. One labeled only by untrusted accounts is always held.
    * @throws When the issue history cannot be read.
    */
   async editHold(
@@ -91,13 +94,16 @@ export class PublicRepoTrust {
     if (author && (await this.isTrusted(author))) return null;
 
     const history = await this.client().getIssueTextHistory(issueNumber);
-    const endorsement = lastEndorsement(history, triggerLabels);
-    if (!endorsement && requireEndorsement) {
+    const names = new Set(triggerLabels.map((label) => label.toLowerCase()));
+    const applications = history.labeled.filter((event) => names.has(event.label.toLowerCase()));
+    const endorsement = await this.lastTrusted(applications);
+    if (!endorsement && (requireEndorsement || applications.length > 0)) {
       return {
         changedAt: history.bodyEditedAt ?? "",
         reason:
-          "issue author does not have write access, and the trigger label was never applied; " +
-          `apply the "${triggerLabels[0]}" label to accept the current text`,
+          "issue author does not have write access, and the trigger label was never applied " +
+          `by someone with write access; apply the "${triggerLabels[0]}" label to accept the ` +
+          "current text (remove it first if it is already on the issue)",
       };
     }
     const changedSince = (at: string): boolean =>
@@ -124,13 +130,14 @@ export class PublicRepoTrust {
     }
     return null;
   }
-}
-
-/** The latest application of any trigger label. */
-function lastEndorsement(
-  history: GitHubIssueTextHistory,
-  triggerLabels: string[],
-): GitHubIssueTextHistory["labeled"][number] | undefined {
-  const names = new Set(triggerLabels.map((label) => label.toLowerCase()));
-  return history.labeled.filter((event) => names.has(event.label.toLowerCase())).at(-1);
+  /** The latest of these label applications made by a trusted account. */
+  private async lastTrusted(
+    applications: GitHubIssueTextHistory["labeled"],
+  ): Promise<GitHubIssueTextHistory["labeled"][number] | undefined> {
+    for (let i = applications.length - 1; i >= 0; i -= 1) {
+      const event = applications[i]!;
+      if (event.actor && (await this.isTrusted(event.actor))) return event;
+    }
+    return undefined;
+  }
 }

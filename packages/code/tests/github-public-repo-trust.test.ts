@@ -37,10 +37,11 @@ function comment(id: number, login: string, body: string, at = AFTER): Comment {
   return { id, body, user: { login }, created_at: at, updated_at: at };
 }
 
-const labeled = (name: string, createdAt = LABELED_AT) => ({
+const labeled = (name: string, createdAt = LABELED_AT, login = "ada", type = "User") => ({
   __typename: "LabeledEvent",
   createdAt,
   label: { name },
+  actor: { __typename: type, login },
 });
 
 const renamed = (login: string, createdAt = AFTER) => ({
@@ -225,6 +226,32 @@ describe("edited issue hold", () => {
     fake.lastEditedAt = AFTER;
     fake.timeline.push(labeled("In Progress", "2026-03-04T00:00:00Z"));
     expect(await hold()).not.toBeNull();
+  });
+
+  test("an outsider's or untrusted bot's label application accepts nothing", async () => {
+    fake.timeline = [labeled("devintern", LABELED_AT, "stranger")];
+    expect(await hold()).toContain("never applied by someone with write access");
+    fake.timeline = [labeled("devintern", LABELED_AT, "labeler", "Bot")];
+    expect(await hold()).not.toBeNull();
+
+    fake.timeline.push(labeled("devintern", "2026-03-04T00:00:00Z"));
+    expect(await hold()).toBeNull();
+  });
+
+  test("an outsider's later label does not confirm an edit", async () => {
+    fake.lastEditedAt = AFTER;
+    fake.timeline.push(labeled("devintern", "2026-03-04T00:00:00Z", "stranger"));
+    expect(await hold()).toContain('after the "devintern" label was applied');
+  });
+
+  test("accepts a label applied by a trusted bot", async () => {
+    process.env.GITHUB_TRUSTED_BOTS = "labeler";
+    try {
+      fake.timeline = [labeled("devintern", LABELED_AT, "labeler", "Bot")];
+      expect(await hold()).toBeNull();
+    } finally {
+      delete process.env.GITHUB_TRUSTED_BOTS;
+    }
   });
 
   test("allows an unedited issue and an edit made before labelling", async () => {
