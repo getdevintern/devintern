@@ -149,9 +149,6 @@
   "packages/code/src/lib/init/worker-init-github-app-wait.ts": {
     "complexity": 1
   },
-  "packages/code/src/lib/init/worker-init-host.ts": {
-    "complexity": 1
-  },
   "packages/code/src/lib/init/worker-init-noninteractive-plan.ts": {
     "complexity": 1
   },

@@ -100,8 +100,10 @@ describe("onboarding funnel events", () => {
     return {
       cwd: tempDir,
       log: () => {},
-      prompt: async (question: string) =>
-        question.startsWith("Ready-tasks query") ? "status=todo" : "",
+      prompt: async (question: string) => {
+        if (question.startsWith("Ready-tasks query")) return "status=todo";
+        return question.startsWith("Sign in to") ? "s" : "";
+      },
       ensureTracker: async () => "markdown",
       bootstrapWorkspace: async () => ({ workspaceDir, repoName: "secret-repo-name" }),
       githubCliToken: () => null,
@@ -190,7 +192,12 @@ describe("onboarding funnel events", () => {
 
   test("a signed-out agent and a missing service manager have their own codes", async () => {
     await runWorkerInit(
-      workerDeps({ checkHost: async () => ({ ...GOOD_HOST, agentProblem: "not-signed-in" }) }),
+      workerDeps({
+        checkHost: async () => ({
+          ...GOOD_HOST,
+          harness: { ...GOOD_HOST.harness, status: "action" },
+        }),
+      }),
     );
     expect(
       recorded.find((e) => e.properties?.funnel_step === "host_checked")?.properties,

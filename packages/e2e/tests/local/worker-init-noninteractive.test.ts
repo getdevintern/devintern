@@ -27,6 +27,7 @@ import { storeSession } from "../../helpers/signed-in-worker";
 import {
   STACK_TRACE_PATTERNS,
   WorkerInitFixture,
+  installSignedOutAgent,
   outputLines,
   parseReport,
 } from "../../helpers/worker-init";
@@ -1006,4 +1007,29 @@ cliTest(
     }
   },
   120_000,
+);
+
+cliTest(
+  "worker init --non-interactive: a signed-out agent is action_required, also with AGENT_HARNESS set",
+  async () => {
+    await withFixture(async (fixture) => {
+      installSignedOutAgent(fixture);
+      delete fixture.env.AGENT_HARNESS;
+      const envFile = join(fixture.root, "init.env");
+      writeFileSync(envFile, "AGENT_HARNESS=claude-code\n", { mode: 0o600 });
+      const result = await fixture.init(["--env-file", envFile, "--json"]);
+      expect(result.exitCode, result.stdout + result.stderr).toBe(2);
+      expectNoStackTrace(result);
+      const report = parseReport(result.stdout);
+      expect(report.result).toBe("action_required");
+      expect(report.checks.find((check) => check.name === "harness")).toMatchObject({
+        status: "action",
+        message: "claude-code: installed but not signed in",
+      });
+      const step = report.nextSteps.find((next) => next.id === "sign-in-agent");
+      expect(step?.message).toContain("run `claude`, then `/login`");
+      expect(step?.command).toStartWith("devintern worker doctor --json");
+      expect(report.nextSteps.map((next) => next.id)).not.toContain("try-first-task");
+    });
+  },
 );

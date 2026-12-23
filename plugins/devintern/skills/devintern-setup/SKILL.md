@@ -36,7 +36,7 @@ Ask once, up front, and record the answers:
 
 1. Check `bun --version`, `git --version`, `command -v devintern`, and the agent CLI (`command -v claude`, `codex`, …).
 2. Missing Bun or DevIntern: don't install it yourself. Send the user to the [install instructions](https://devintern.com/docs/code/quick-start#1-install) (or [manual install](https://devintern.com/docs/code/quick-start#install-manually) when the script can't be used) and wait until they confirm. Then check `devintern --version` again. In a non-interactive shell, run `export PATH="$HOME/.bun/bin:$PATH"` first, because the installer only edits shell profiles.
-3. Missing agent CLI: send the user to that agent's own install instructions (for Claude Code, [Set up Claude Code](https://code.claude.com/docs/en/setup)). The `install-agent` next step from step 3 or 5 names the agent; pass its `command` to the user rather than running it. Finding the executable does not prove it is signed in. Hand-off: ask the user to run the agent once on the worker host and sign in (for Claude Code, `claude` then `/login`), because you cannot do it for them. For an unattended worker on Claude Code, recommend `claude setup-token` instead: the user runs it, then writes `CLAUDE_CODE_OAUTH_TOKEN=<token>` into the workspace `.env` themselves (the interactive login ends on a fixed date). Never print or echo the token.
+3. Missing agent CLI: send the user to that agent's own install instructions (for Claude Code, [Set up Claude Code](https://code.claude.com/docs/en/setup)). The `install-agent` next step from step 3 or 5 names the agent; pass its `command` to the user rather than running it. Finding the executable does not prove it is signed in: init and doctor check that, and report a signed-out agent as a `sign-in-agent` next step. Hand-off: ask the user to run the agent once on the worker host and sign in (for Claude Code, `claude` then `/login`), because you cannot do it for them. For an unattended worker on Claude Code, recommend `claude setup-token` instead: the user runs it, then writes `CLAUDE_CODE_OAUTH_TOKEN=<token>` into the workspace `.env` themselves (the interactive login ends on a fixed date). Never print or echo the token.
 
 ### 2. Checkout and credentials
 
@@ -78,7 +78,7 @@ Stdout is `schema` `devintern.worker-init`, `version` 1. Read:
 
 | Field | Meaning |
 | --- | --- |
-| `result` | `success` (exit 0, ready), `unchanged` (exit 0, the workspace already had exactly this setup), `action_required` (exit 2, saved and nothing broken; only sign-in and/or connecting GitHub, Linear or Jira is left), `failure` (exit 1). `action_required` is not a broken setup |
+| `result` | `success` (exit 0, ready), `unchanged` (exit 0, the workspace already had exactly this setup), `action_required` (exit 2, saved and nothing broken; only sign-in, the agent sign-in, and/or connecting GitHub, Linear or Jira is left), `failure` (exit 1). `action_required` is not a broken setup |
 | `code` | Set on every failure, for example `missing_input`, `env_file_unreadable`, `invalid_query`, `workspace_exists`, `credentials_rejected`, `query_rejected`, `repo_access_denied`, `agent_missing` |
 | `error` | Input problem; with `missing_input`, `missing[]` names every missing flag and variable |
 | `checks[]` | `name`, `label`, `status` (`pass`, `warn`, `action`, `fail`, `skipped`), `message`, `hint`. A `query` warn with 0 matches is fine when nothing is labelled yet. A `label` warn means the `devintern` label is missing (fix: `--create-label` with the user's yes). A `query-labels` warn means a label `--task-query` names does not exist, often a typo: ask the user to correct the query or create the label |
@@ -95,6 +95,7 @@ Stdout is `schema` `devintern.worker-init`, `version` 1. Read:
 | `complete-sign-in` | init | Finish the sign-in that `--sign-in` started (step 4) |
 | `sign-in` | init, doctor | Start a sign-in with `worker login github --no-wait --json`; replace `github` with the method from step 0.5 before running it (step 4) |
 | `install-agent` | init, doctor | The agent CLI is missing; the user installs it (step 1.3) and signs it in, then run the doctor command it names |
+| `sign-in-agent` | init, doctor | The agent CLI is installed but signed out; the user signs it in as the worker's user (step 1.3), then run `command` to check again |
 | `github_authorize` | init, doctor, connect | GitHub has no working credential and the relay offers GitHub sign-in, or the relay could not be checked (`code` `github_oauth_unknown`). Sign in to DevIntern first (step 4), then run `command`: `--no-wait --json` prints the url and the `--status` command (step 6.2); a `--status` command means an approval is already waiting or a pending sign-in can be finished (a `url` on it means the approval is still waiting) |
 | `jira_authorize` | init, doctor | Jira Cloud is not connected, or must be authorized again. Sign in first (step 4), then run `command`: `--no-wait --json` prints the url and the `--status` command (step 6.4); a `--status` command with a `url` means an approval is already waiting |
 | `jira_site` | connect | The Atlassian account authorized several sites; run the `command` of the site the user wants (step 6.4) |
@@ -142,14 +143,14 @@ The 14-day free Worker Pilot (no card required) belongs to the user's DevIntern 
 
 ### 5. Check readiness and start the service
 
-1. Run `devintern worker doctor --json` (`schema` `devintern.worker-doctor`). Same `checks[]` and `nextSteps[]` shapes as init, plus `setup` and `summary` (step 7). `failure` (exit 1) blocks: follow the `fix-*` or `install-agent` next steps. `action_required` (exit 2) means only steps for a person are left: sign in (step 4), then connect GitHub (step 6.2), Linear (step 6.3) or Jira (step 6.4) when `github_authorize`, `linear_authorize` or `jira_authorize` is listed. The token check covers push access (API permission and a dry-run push). Report every `warn` check to the user. Also report an entitlement check whose message starts with `skipped (DEVINTERN_SKIP_LICENSE_CHECK=1;`, even though its status is `pass`: no license was checked.
+1. Run `devintern worker doctor --json` (`schema` `devintern.worker-doctor`). Same `checks[]` and `nextSteps[]` shapes as init, plus `setup` and `summary` (step 7). `failure` (exit 1) blocks: follow the `fix-*` or `install-agent` next steps. `action_required` (exit 2) means only steps for a person are left: sign the agent in (`sign-in-agent`, step 1.3), sign in (step 4), then connect GitHub (step 6.2), Linear (step 6.3) or Jira (step 6.4) when `github_authorize`, `linear_authorize` or `jira_authorize` is listed. The token check covers push access (API permission and a dry-run push). Report every `warn` check to the user. Also report an entitlement check whose message starts with `skipped (DEVINTERN_SKIP_LICENSE_CHECK=1;`, even though its status is `pass`: no license was checked.
 2. Check that nothing else runs this workspace: `devintern worker service status --json` (`result` `not_installed` when there is no service) and `devintern worker status --json`. Do not start a second worker.
 3. Skip this when `start.result` (step 3) was `installed` or the step 4 login reported `service`; read that document's `result` instead. Otherwise, with the user's go-ahead (step 0.6), run `devintern worker service install --json`. It repeats the doctor checks, installs a systemd user unit (Linux) or launchd agent (macOS), starts it, and waits for the worker. `result` and exit code:
 
    | `result` | Exit | Meaning |
    | --- | --- | --- |
    | `running` | 0 | The worker is up; the document has the pid and dashboard address |
-   | `action_required` | 2 | Refused: only sign-in and/or connecting GitHub, Linear or Jira is left. Follow `nextSteps`, then install again |
+   | `action_required` | 2 | Refused: only sign-in, the agent sign-in, and/or connecting GitHub, Linear or Jira is left. Follow `nextSteps`, then install again |
    | `refused` | 1 | Refused: `checks` lists the failures; fix them and install again |
    | `failed` | 1 | Started but the worker exited: `start.reason` and `start.logLines` say why. `start.permanent` means it stopped retrying; fix it, then `devintern worker service restart --json` |
    | `unavailable` | 1 | `code` `service_unavailable`: no service manager on this host (same `result` as `service status`). Do not retry; hand the `run-foreground` next step to the user |
@@ -177,7 +178,7 @@ Run `devintern worker doctor --json` and read `setup`, the done signal:
 | --- | --- | --- |
 | `complete` | `success` (0) | Every check passed and a worker is running. Setup is done |
 | `ready` | `success` (0) | Every check passed; only starting the worker is left (the `service` step, or `run-foreground` on a host without a service manager). Done when the user chose not to start it |
-| `action_required` | `action_required` (2) | Nothing is broken; a person still has to sign in (step 4) or approve GitHub (step 6.2), Linear (step 6.3) or Jira (step 6.4) |
+| `action_required` | `action_required` (2) | Nothing is broken; a person still has to sign the agent in (step 1.3), sign in (step 4) or approve GitHub (step 6.2), Linear (step 6.3) or Jira (step 6.4) |
 | `not_ready` | `failure` (1) | A check failed; follow its next step |
 
 A `Worker` check with status `warn` ("cannot verify from this sandbox") means you cannot see the worker from where you run: `nextSteps` then has `check-worker` instead of `service`, so ask the user or run `devintern worker status` on the host, and do not install the service.

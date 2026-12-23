@@ -1,0 +1,240 @@
+/**
+ * Does an installed agent CLI have a usable login? This module only looks: it
+ * never installs an agent or runs its login. It is separate from the harness
+ * check's "is the CLI installed", and answers `not-signed-in` only when the CLI
+ * says so: a timeout, a crash, or output it does not recognise is `unknown`.
+ */
+
+import { execFile, spawnSync } from "child_process";
+import { existsSync, readFileSync } from "fs";
+import { homedir } from "os";
+import { join } from "path";
+
+type Env = Record<string, string | undefined>;
+
+/** Whether an agent CLI has a usable login. `unknown` when the CLI gave no clear answer. */
+export type AgentSignIn = "signed-in" | "not-signed-in" | "unknown";
+
+export interface SignInAgent {
+  /** `AGENT_HARNESS` value. */
+  name: string;
+  displayName: string;
+  /** Executable on PATH when no `*_CLI_PATH` override is set. */
+  binary: string;
+  /** How a person signs the CLI in, as a sentence fragment with backticked commands. */
+  signInHow: string;
+  /** Env keys whose presence means the CLI authenticates without a login. */
+  apiKeyEnv: string[];
+  /** The CLI's own status command and how to read its output. */
+  status?: { args: string[]; read: (result: CommandResult) => AgentSignIn };
+}
+
+/** What a status command printed and how it exited. */
+export interface CommandResult {
+  status: number | null;
+  /** stdout and stderr together: CLIs differ on where they print. */
+  output: string;
+}
+
+/** Injectable process and file access for tests. */
+export interface SignInDeps {
+  /** Runs a status command; defaults to a child process with a timeout. */
+  run?: (command: string, args: string[], env: Env) => CommandResult;
+  /** Reads OpenCode's stored credentials; defaults to the file under its data directory. */
+  readOpencodeAuth?: (env: Env) => string | null;
+}
+
+const NOT_LOGGED_IN = /not\s+logged\s+in|not\s+signed\s+in|logged\s+out/i;
+const LOGGED_IN = /logged\s+in|signed\s+in/i;
+
+function readTextStatus(result: CommandResult): AgentSignIn {
+  // A timeout or spawn failure has no exit status and says nothing.
+  if (result.status === null) return "unknown";
+  if (NOT_LOGGED_IN.test(result.output)) return "not-signed-in";
+  return result.status === 0 && LOGGED_IN.test(result.output) ? "signed-in" : "unknown";
+}
+
+/** Claude Code: `claude auth status` prints JSON with `loggedIn` and exits 1 when signed out. */
+function readClaudeStatus(result: CommandResult): AgentSignIn {
+  if (result.status === null) return "unknown";
+  const loggedIn = /"loggedIn"\s*:\s*(true|false)/.exec(result.output)?.[1];
+  if (loggedIn) return loggedIn === "true" ? "signed-in" : "not-signed-in";
+  return readTextStatus(result);
+}
+
+/**
+ * Agents whose login can be checked, in the documented order
+ * (docs/code/agent-harness.md), the default harness first. OpenCode has no
+ * status command that works without writing logs, so its stored credentials are
+ * read instead (see {@link opencodeSignIn}).
+ */
+export const SIGN_IN_AGENTS: readonly SignInAgent[] = [
+  {
+    name: "claude-code",
+    displayName: "Claude Code",
+    binary: "claude",
+    signInHow: "run `claude`, then `/login`",
+    apiKeyEnv: ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"],
+    status: { args: ["auth", "status"], read: readClaudeStatus },
+  },
+  {
+    name: "codex",
+    displayName: "Codex",
+    binary: "codex",
+    signInHow: "run `codex login`",
+    apiKeyEnv: ["OPENAI_API_KEY", "CODEX_API_KEY"],
+    status: { args: ["login", "status"], read: readTextStatus },
+  },
+  {
+    name: "opencode",
+    displayName: "OpenCode",
+    binary: "opencode",
+    signInHow: "run `opencode auth login`",
+    apiKeyEnv: [],
+  },
+  {
+    name: "cursor",
+    displayName: "Cursor",
+    binary: "cursor-agent",
+    signInHow: "run `cursor-agent login`",
+    apiKeyEnv: ["CURSOR_API_KEY"],
+    status: { args: ["status"], read: readTextStatus },
+  },
+];
+
+const STATUS_TIMEOUT_MS = 8_000;
+
+function statusOutput(stdout: unknown, stderr: unknown): string {
+  return `${stdout ?? ""}\n${stderr ?? ""}`;
+}
+
+function defaultRun(command: string, args: string[], env: Env): CommandResult {
+  const result = spawnSync(command, args, {
+    env: env as NodeJS.ProcessEnv,
+    encoding: "utf8",
+    timeout: STATUS_TIMEOUT_MS,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  // A timeout or spawn error leaves status null: no clear answer.
+  return { status: result.status, output: statusOutput(result.stdout, result.stderr) };
+}
+
+/** {@link defaultRun} without blocking the event loop (the worker daemon runs readiness too). */
+function defaultRunAsync(command: string, args: string[], env: Env): Promise<CommandResult> {
+  return new Promise((resolve) => {
+    try {
+      const child = execFile(
+        command,
+        args,
+        { env: env as NodeJS.ProcessEnv, encoding: "utf8", timeout: STATUS_TIMEOUT_MS },
+        (error, stdout, stderr) => {
+          const code = error ? error.code : 0;
+          resolve({
+            status: !error?.killed && typeof code === "number" ? code : null,
+            output: statusOutput(stdout, stderr),
+          });
+        },
+      );
+      child.stdin?.end();
+    } catch {
+      resolve({ status: null, output: "" });
+    }
+  });
+}
+
+function defaultReadOpencodeAuth(env: Env): string | null {
+  const dataHome = env.XDG_DATA_HOME || join(env.HOME || homedir(), ".local", "share");
+  try {
+    return readFileSync(join(dataHome, "opencode", "auth.json"), "utf8");
+  } catch {
+    return null;
+  }
+}
+
+/** Provider keys OpenCode reads from the environment, without `auth.json`. */
+const OPENCODE_PROVIDER_KEYS = [
+  "ANTHROPIC_API_KEY",
+  "OPENAI_API_KEY",
+  "OPENROUTER_API_KEY",
+  "GEMINI_API_KEY",
+  "GOOGLE_GENERATIVE_AI_API_KEY",
+  "GROQ_API_KEY",
+  "XAI_API_KEY",
+  "DEEPSEEK_API_KEY",
+  "MISTRAL_API_KEY",
+  "AWS_ACCESS_KEY_ID",
+  "AWS_PROFILE",
+];
+
+/** Whether OpenCode could authenticate some other way than `auth.json`. */
+function opencodeConfiguredElsewhere(env: Env): boolean {
+  if (OPENCODE_PROVIDER_KEYS.some((key) => env[key]?.trim())) return true;
+  if (env.OPENCODE_CONFIG || env.OPENCODE_CONFIG_CONTENT) return true;
+  const configHome = env.XDG_CONFIG_HOME || join(env.HOME || homedir(), ".config");
+  return ["opencode.json", "opencode.jsonc"].some((file) =>
+    existsSync(join(configHome, "opencode", file)),
+  );
+}
+
+function opencodeSignIn(env: Env, deps: SignInDeps): AgentSignIn {
+  const raw = (deps.readOpencodeAuth ?? defaultReadOpencodeAuth)(env);
+  if (raw !== null) {
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      if (parsed && typeof parsed === "object" && Object.keys(parsed).length > 0) {
+        return "signed-in";
+      }
+    } catch {
+      return "unknown";
+    }
+  }
+  return opencodeConfiguredElsewhere(env) ? "unknown" : "not-signed-in";
+}
+
+/** The answers that need no status command; undefined when the CLI has to be asked. */
+function signInWithoutCommand(
+  agent: SignInAgent,
+  env: Env,
+  deps: SignInDeps,
+): AgentSignIn | undefined {
+  if (agent.apiKeyEnv.some((key) => env[key]?.trim())) return "signed-in";
+  if (agent.name === "opencode") return opencodeSignIn(env, deps);
+  return agent.status ? undefined : "unknown";
+}
+
+/** Whether the agent CLI has a login (an API key or token in `env` counts). */
+export function signInOf(
+  agent: SignInAgent,
+  command: string,
+  env: Env,
+  deps: SignInDeps = {},
+): AgentSignIn {
+  const known = signInWithoutCommand(agent, env, deps);
+  if (known || !agent.status) return known ?? "unknown";
+  return agent.status.read((deps.run ?? defaultRun)(command, agent.status.args, env));
+}
+
+/** Answers per distinct command and environment, for one doctor run. */
+export type SignInCache = Map<string, Promise<AgentSignIn>>;
+
+/** {@link signInOf} for readiness checks: asynchronous, and asked once per `cache`. */
+export function probeSignIn(
+  agent: SignInAgent,
+  command: string,
+  env: Env,
+  deps: SignInDeps,
+  cache: SignInCache,
+): Promise<AgentSignIn> {
+  const known = signInWithoutCommand(agent, env, deps);
+  if (known || !agent.status) return Promise.resolve(known ?? "unknown");
+  const { args, read } = agent.status;
+  const entries = Object.entries(env).sort(([a], [b]) => a.localeCompare(b));
+  const key = JSON.stringify([command, args, entries]);
+  let answer = cache.get(key);
+  if (!answer) {
+    const run = deps.run ?? defaultRunAsync;
+    answer = Promise.resolve(run(command, args, env)).then(read);
+    cache.set(key, answer);
+  }
+  return answer;
+}
