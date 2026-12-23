@@ -220,11 +220,10 @@ describe("real delegated service cgroup", () => {
   test.skipIf(!delegatedServiceAvailable())(
     "a runaway job is OOM-killed at its cap while the job and the daemon survive",
     () => {
-      // The OOM killer picks the largest process in the cgroup. Keep the job
-      // itself a tiny shell and run the reporter as separate short-lived
-      // processes, so the runaway child is always the victim. A Bun parent
-      // (with its larger baseline) could otherwise be killed first on a host
-      // where the cap leaves the child less room than the parent already uses.
+      // The OOM killer must take the runaway child, never the job shell. Keep
+      // the shell tiny, run the reporter as separate short-lived processes (a
+      // Bun parent has a larger baseline), and have the runaway raise its own
+      // oom_score_adj so it is the preferred victim.
       const snapshot = join(dir, "snapshot.ts");
       writeFileSync(
         snapshot,
@@ -247,7 +246,8 @@ process.exit(3);
         job,
         `#!/bin/sh
 JOB_OOM_SNAPSHOT=$("${process.execPath}" "${snapshot}"); export JOB_OOM_SNAPSHOT
-"${process.execPath}" -e 'const a = []; for (;;) a.push(Buffer.alloc(16 << 20, 1));' || true
+(echo 1000 > /proc/self/oom_score_adj; exec "${process.execPath}" -e 'const a = []; for (;;) a.push(Buffer.alloc(16 << 20, 1));')
+echo "runaway-status=$?"
 "${process.execPath}" "${check}" "$1"
 `,
       );
@@ -259,7 +259,7 @@ import { enableJobCgroups, jobMemorySpawn } from ${JSON.stringify(join(SRC, "job
 console.log(enableJobCgroups({ percent: 1, totalMemoryBytes: 256 * 100 * 1024 * 1024 }));
 const job = jobMemorySpawn("/bin/sh", [${JSON.stringify(job)}, "keep $HOME"], process.env);
 const child = spawn(job.command, job.args, { stdio: "inherit", env: job.env });
-child.on("close", (code) => console.log("code=" + code + " daemon=" + JSON.stringify(job.onClose())));
+child.on("close", (code, signal) => console.log("code=" + code + " daemon=" + JSON.stringify(job.onClose()) + " signal=" + signal));
 `,
       );
       const run = spawnSync(
