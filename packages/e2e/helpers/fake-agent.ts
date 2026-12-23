@@ -666,6 +666,13 @@ if (mode === "review" && agentInput.includes("E2E_REVIEW_REBASE")) {
   rewriteGit("fetch", "origin", onto);
   rewriteGit("rebase", `origin/${onto}`);
 }
+// Opt-in CI-fix turn that decides no code change is right: print the named
+// file as the final answer and leave the tree untouched.
+const ciNoChangeFile = process.env.E2E_CI_NO_CHANGE_FILE;
+if (mode === "ci" && ciNoChangeFile) {
+  console.log(readFileSync(ciNoChangeFile, "utf8"));
+  process.exit(0);
+}
 const path = "src/greeting.ts";
 if (mode === "no-change") {
   console.log(

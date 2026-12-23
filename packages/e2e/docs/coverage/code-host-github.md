@@ -38,6 +38,22 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Missing: The live suite `tests/code/github-worker.test.ts` (`bun run --filter @devintern/e2e test:e2e:github`) is still unverified against real GitHub, so keep it `blocked`. Prerequisite: a token with Contents, Pull requests and Commit statuses write on the fixture repository (`E2E_GITHUB_REPOSITORY`, default `getdevintern/devintern-e2e`). On 2026-11-20 both the local `gh auth token` identity and the worker's `GITHUB_TOKEN` got HTTP 404 for that repository, so the preflight stopped the suite before it created anything. Until a green run, these are unverified: askpass-based push of the CI fix, the `--pr-target-branch` override, and that real GitHub returns the status, workflow-run, job and log shapes the fake serves (job logs are served as plain text without GitHub's redirect to blob storage). The offline fake does not cover Checks API (`check-runs`) failures, timed-out runs, in-progress runs, or a fork PR head. Observed (unconfirmed intent): without `--pr-target-branch`, a worker task targets the remote HEAD branch instead of `[[repos]].default_branch`, so the live fixture pins the PR target in `worker_task_args`.
 - Last reviewed: 2026-12-05
 
+### GitHub: CI repair with no change explains itself on the PR
+
+- Surface: External dependency: source control
+- Status: `default`
+- Evidence: `tests/local/worker-github-ci-explanation.test.ts` (`bun run --filter @devintern/e2e test`), a real `devintern worker` with `CI_FIX_MAX_ATTEMPTS=1` against `providers/fake-github-worker-pulls.ts`. A CI-fix turn that edits nothing ends in exactly one "could not fix ... after 1 attempt(s)" comment naming the failing check, with the text of the agent's summary block quoted under "The agent's assessment", the re-run hint, and none of the text outside the block. Nothing is pushed, the PR head is unchanged, one `ci_fix` run is recorded as `failed`, and a further failure on that head adds no run or comment. Contrast: an attempt that crashes posts the comment with no assessment and no re-run hint.
+- Missing: Real GitHub is not exercised. Not covered: an explanation from an earlier attempt when the last one crashes, a stale explanation for an older head, an answer with no summary block, and an empty answer.
+- Last reviewed: 2026-12-23
+
+### GitHub: CI repair explanation is sanitized before it is stored and posted
+
+- Surface: External dependency: source control
+- Status: `default`
+- Evidence: `tests/local/worker-github-ci-explanation.test.ts`. An explanation over 1,500 characters holding a GitHub-token-shaped fake, an `@someone` mention and a `<!-- devintern:fake -->` comment is posted with the token as `[redacted]`, the mention and comment broken by a zero-width space, the last line kept and the start cut with a leading `…`. The raw token is absent from `worker runs show <id> --json` (which does hold the explanation) and from the worker log.
+- Missing: Only the GitHub token shape is exercised (other shapes are unit tests of the shared redactor); control and ANSI sequences; secrets that match no known shape pass through by design.
+- Last reviewed: 2026-12-23
+
 ### GitHub: automatic merge-conflict resolution and scheduled mode
 
 - Surface: External dependency: source control
@@ -217,6 +233,12 @@ Priority numbers are the global ranking from the
 - Priority 5: GitHub worker parity: ~~review polling~~, ~~CI repair~~, ~~conflict resolution~~, ~~mention~~.
 
 ## Test notes
+
+### `tests/local/worker-github-ci-explanation.test.ts` (default offline suite)
+
+Proves what the "could not fix" comment says when the CI-fix agent changes nothing: the quoted assessment, its absence after a crashed attempt, and the redaction, mention and HTML-comment defusing and length cut. Same wiring as the CI-repair tests; `E2E_CI_NO_CHANGE_FILE` names the file whose content `helpers/fake-agent.ts` prints as its CI-fix answer without editing. Three tests, about 25 s.
+
+Run: `bun run --filter @getdevintern/code build`, then `bun test tests/local/worker-github-ci-explanation.test.ts` from `packages/e2e`. Prerequisites: the built CLI; no credentials or network. The tests skip when the CLI is not built.
 
 ### `tests/code/github-worker.test.ts` (live, opt-in)
 
