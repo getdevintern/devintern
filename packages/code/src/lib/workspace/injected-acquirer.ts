@@ -650,6 +650,16 @@ export class InjectedTaskAcquirer implements Acquirer {
     }
   }
 
+  /** Settle a skipped task, naming the reason a held one recorded. */
+  private settleSkipped(
+    task: Pick<InjectedTask, "id" | "taskKey">,
+    recorded: RunOutcomeHint | undefined,
+  ): void {
+    const why = recorded?.reason ?? "ticket unchanged since the incomplete attempt";
+    this.options.store.finish(task.id, "done", `skipped: ${why}`);
+    console.log(`⏭️  [${this.name}] ${task.taskKey} skipped; ${why}`);
+  }
+
   /**
    * Put a deferred row back in the queue. An admitted run that waits for the
    * harness a usage limit interrupted it on is held outside its budget.
@@ -719,8 +729,7 @@ export class InjectedTaskAcquirer implements Acquirer {
       } else if (result === "skipped") {
         // Defensive: a skip means the ticket was left untouched, which is a
         // settled row rather than a failure.
-        store.finish(task.id, "done", "skipped: ticket unchanged since the incomplete attempt");
-        console.log(`⏭️  [${this.name}] ${task.taskKey} skipped; ticket unchanged`);
+        this.settleSkipped(task, recorded);
       } else if (result === "deferred") {
         // Harness exhausted or unable to start: back to the queue with backoff,
         // under a durable consecutive-deferral budget so an unrecognized

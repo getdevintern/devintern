@@ -5,7 +5,7 @@ description: "Fetch GitHub issues, track status labels, implement with your codi
 section: "Automation"
 order: 5
 sidebarHidden: true
-dateModified: 2026-11-26
+dateModified: 2026-12-23
 tags: ["github", "github-issues", "devintern/code", "integration"]
 ---
 
@@ -52,6 +52,20 @@ Files uploaded to GitHub and embedded in the issue description or comments are d
 
 The pull request shows up on the issue: GitHub links it when its description references the issue (`#123`), otherwise DevIntern posts one comment with the link.
 
+## Public repositories
+
+Anyone can write on a public repository, so DevIntern limits which issue text reaches your agent. Private repositories are not filtered.
+
+| Text | What the agent gets |
+| --- | --- |
+| Comments | Only those by people with write, maintain, or admin access, and bots listed in `GITHUB_TRUSTED_BOTS`. The agent is told how many were left out. A comment by anyone else does not retry an incomplete task |
+| Issue by someone with write access | The title and description as they are now |
+| Issue by anyone else | The title and description you accepted by applying the trigger label |
+
+The trigger label is the `label:` in your task query (`task_query`, or `--query`), or `devintern` if the query has none. If an outsider's description is edited after the label was last applied, or their title is changed by someone without write access, DevIntern does not run the task and comments on the issue. Check the new text, then remove the label and apply it again. `--force` does not override this.
+
+The description check counts every edit, including your own. If DevIntern cannot check someone's access, it treats their text as untrusted.
+
 ## Status mapping
 
 GitHub has no workflow states, so statuses map to labels. Create the labels in the repository, then configure them under `[trackers]` in `~/.devintern/workspace.toml`, keyed by `owner/repo`. A status of `closed` or `done` closes the issue instead.
@@ -80,4 +94,6 @@ pr_status = "In Review"
 | ------------------------------------------------ | --------------------------------------------------------------------------------------- |
 | `Missing required GitHub environment variables`  | Set `GITHUB_REPO`, and sign in with GitHub or set `GITHUB_TOKEN`. An App ID and key are not enough.                  |
 | `Label "In Progress" not found in the repository` | Create the label (Issues → Labels) or change the names in `[trackers]`; the error lists existing labels. |
+| "DevIntern held this task"                       | The issue changed after it was labeled. Remove and re-apply the trigger label. See [Public repositories](#public-repositories). |
+| A comment is ignored on a public repository      | Its author needs write access to the repository.                                         |
 | Old status labels pile up                        | Set `GITHUB_STATUS_LABELS` to the full list of status labels.                            |

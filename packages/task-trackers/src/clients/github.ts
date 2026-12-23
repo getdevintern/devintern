@@ -10,6 +10,11 @@
  */
 import { mentionsUrl, pullRequestLinkComment, referencesIssue } from "./pull-request-link.ts";
 import type { PullRequestLink } from "./pull-request-link.ts";
+import { ISSUE_TEXT_HISTORY_QUERY, parseIssueTextHistory } from "./github-issue-history.ts";
+import type {
+  GitHubIssueTextHistory,
+  GitHubIssueTextHistoryResponse,
+} from "./github-issue-history.ts";
 
 export interface GitHubIssue {
   number: number;
@@ -410,6 +415,34 @@ export class GitHubClient {
       );
     }
     throw new Error(`GitHub API error (${response.status}) checking ${slug}`);
+  }
+
+  /**
+   * Whether the configured repository is visible to everyone.
+   *
+   * @returns `undefined` when the answer does not say.
+   * @throws When the GitHub API request fails.
+   */
+  async getRepositoryVisibility(): Promise<"public" | "private" | undefined> {
+    const repository = await this.request<{ private?: unknown }>(
+      `/repos/${this.owner}/${this.repo}`,
+    );
+    if (typeof repository.private !== "boolean") return undefined;
+    return repository.private ? "private" : "public";
+  }
+
+  /**
+   * When an issue's body was edited, labels applied and title changed.
+   *
+   * @param issueNumber - Issue number in the configured repo.
+   * @throws When the GraphQL request fails or returns no issue.
+   */
+  async getIssueTextHistory(issueNumber: number): Promise<GitHubIssueTextHistory> {
+    const response = await this.request<GitHubIssueTextHistoryResponse>("/graphql", "POST", {
+      query: ISSUE_TEXT_HISTORY_QUERY,
+      variables: { owner: this.owner, repo: this.repo, number: issueNumber },
+    });
+    return parseIssueTextHistory(response);
   }
 
   /**
