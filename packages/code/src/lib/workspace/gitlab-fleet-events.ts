@@ -8,6 +8,7 @@ import { JobNotStartedError } from "../worker/supervisor";
 import type { JobKind, TaskSupervisor } from "../worker/supervisor";
 import { RunStore } from "../state/run-recorder";
 import { settleInProgressCiFixRun } from "../state/orphaned-follow-ups";
+import { latestNoChangeExplanation } from "../review/ci-fix-explanation";
 import type {
   AgentPr,
   AgentPrCloseReason,
@@ -63,6 +64,21 @@ export function gitLabCiMarkClosed(
       merge,
     );
   };
+}
+
+/**
+ * The watcher addresses MRs by instance-qualified project key, while run rows
+ * store the project path.
+ *
+ * @param store - Run store shared with the repair subprocess
+ * @param ciRow - Looks up the registered MR row by project key and IID
+ */
+export function gitLabCiExplanationReader(
+  store: Pick<RunStore, "listRuns" | "listStages">,
+  ciRow: (key: string, number: number) => AgentPr | undefined,
+): (key: string, number: number, headSha: string) => string | undefined {
+  return (key, number, headSha) =>
+    latestNoChangeExplanation(store, ciRow(key, number)?.projectPath ?? key, number, headSha);
 }
 
 /** Supervisor exclusive key for one GitLab MR (`<instance>:<group/project>!<iid>`). */
@@ -299,6 +315,7 @@ export async function buildGitLabFleetAcquirers(options: {
           CI_FIX_INCOMPLETE_REASON,
         );
       },
+      readNoChangeExplanation: gitLabCiExplanationReader(gitlabRunStore, ciRow),
       provider: createGitLabCiProvider(resolveCi),
       fixPr: async (key, n, feedbackPath, expectedHeadSha) => {
         const { mr, client } = resolveCi(key, n);

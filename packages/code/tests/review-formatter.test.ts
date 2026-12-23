@@ -335,6 +335,19 @@ describe("Review Formatter", () => {
       expect(invalid).toBe(without);
     });
 
+    test("asks for an explanation when no code change is right", () => {
+      const base = {
+        repository: "acme/widgets",
+        prNumber: 42,
+        failures: [{ name: "verify", conclusion: "failure" }],
+        logs: null,
+      };
+      expect(formatCiFixPrompt(base)).toContain("5. If no code change is right, make none");
+      const withSha = formatCiFixPrompt({ ...base, headSha: "acd5b40a1234567890abcdef" });
+      expect(withSha).toContain("5. The checks failed on exactly");
+      expect(withSha).toContain("6. If no code change is right, make none");
+    });
+
     test("explains how to proceed without logs", () => {
       const prompt = formatCiFixPrompt({
         repository: "acme/widgets",

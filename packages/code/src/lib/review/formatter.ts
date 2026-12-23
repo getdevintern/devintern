@@ -431,6 +431,7 @@ export function formatCiFixPrompt(feedback: CiFailureFeedback): string {
           `5. The checks failed on exactly \`${headSha}\`, so a local pass does not mean the failure is stale: compare \`git rev-parse HEAD\` with that SHA, and if it does not reproduce locally, look for what differs in CI (test order or isolation, environment, missing setup) instead of assuming an older commit`,
         ]
       : []),
+    `${headSha ? 6 : 5}. If no code change is right, make none, and let your final message say what failed, why no change is needed, and what a person should do next`,
     "",
     "**IMPORTANT:**",
     "- Commit the changes with a descriptive message",

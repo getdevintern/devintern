@@ -1,5 +1,5 @@
 import { VERDICT_DISALLOWED_TOOLS } from "./verdict-delivery";
-import { CiFixNoChangesError } from "./ci-fix-no-changes-error";
+import { finishWithoutChanges } from "./finish-without-changes";
 import { createReviewAdapter } from "../code-host/review-provider-factory";
 import { assertCurrentGitLabOrigin } from "../code-host/change-origin";
 /**
@@ -658,37 +658,6 @@ function assertExpectedHead(actualSha: string, expected: string | undefined, lab
   }
 }
 
-/** Stop without failing when the agent produced no commits or working changes. */
-function stopIfNoChanges(
-  hasUncommitted: boolean,
-  hasUnpushed: boolean,
-  ciFeedback: CiFailureFeedback | undefined,
-  prUrl: string,
-): boolean {
-  if (hasUncommitted || hasUnpushed) return false;
-  console.log("\n⚠️  No changes were made by @devintern/code");
-  console.log(`   View PR: ${prUrl}`);
-  if (ciFeedback) {
-    throw new CiFixNoChangesError();
-  }
-  endRun("succeeded", "agent made no changes");
-  return true;
-}
-
-/** Tell whoever asked (a dashboard request) that the agent changed nothing; never fails the run. */
-async function reportNoChangesIfAsked(
-  adapter: ReviewAdapter,
-  ciFeedback: CiFailureFeedback | undefined,
-  noReply: boolean,
-): Promise<void> {
-  if (ciFeedback || noReply) return;
-  try {
-    await adapter.reportNoChanges?.();
-  } catch (error) {
-    console.warn(`⚠️  Could not post the no-change reply: ${(error as Error).message}`);
-  }
-}
-
 /** Longest output excerpt appended to a failure message (keeps events readable). */
 const AGENT_FAILURE_EXCERPT_MAX = 500;
 
@@ -911,8 +880,15 @@ export async function addressReview(
     const work = hasUncommittedWork(workDir);
     const hasUncommitted = work.success && work.dirty;
 
-    if (!hasUncommitted && !hasUnpushed) await reportNoChangesIfAsked(adapter, ciFeedback, noReply);
-    if (stopIfNoChanges(hasUncommitted, hasUnpushed, ciFeedback, prUrl)) {
+    if (!hasUncommitted && !hasUnpushed) {
+      await finishWithoutChanges({
+        adapter,
+        ciFeedback,
+        noReply,
+        prUrl,
+        headSha: pr.head.sha,
+        answer: agentResult.stdout,
+      });
       return;
     }
 
