@@ -7,6 +7,7 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "fs";
 import { dirname, join } from "path";
 
+import { publicReposOnlyMessage } from "../worker/repo-access";
 import { codeStateDirFor, resolveWorkspaceDir } from "../workspace/paths";
 
 export const DEFAULT_RELAY_URL = "https://relay.devintern.com";
@@ -346,11 +347,39 @@ export function describeOwnershipConflict(conflict: RelayOwnershipConflict): str
   return `${name} is served by worker "${conflict.ownerLabel}" (last seen ${new Date(conflict.lastSeenAt).toISOString()})`;
 }
 
+/** 403 codes of a relay that limits what an account may use. */
+export type RelayDenialCode = "public_repos_only" | "automation_required";
+
+/** A 403 the relay explained with a machine-readable `code`. */
+export class RelayDeniedError extends Error {
+  constructor(
+    message: string,
+    readonly code: RelayDenialCode,
+  ) {
+    super(message);
+    this.name = "RelayDeniedError";
+  }
+}
+
+/** Why the relay refuses a private repository to a Free for public repositories account. */
+export function publicReposOnlyDenial(repos: readonly string[]): string {
+  return repos.length > 0
+    ? repos.map((repo) => publicReposOnlyMessage(repo)).join("\n")
+    : "The relay serves only public repositories on Free for public repositories; " +
+        "private ones need Solo or Team. See https://devintern.com/pricing";
+}
+
 /**
  * Error for a failed relay response: a typed ownership conflict for 409
- * `registration_owned_by_other_worker`, otherwise the relay's `error` text.
+ * `registration_owned_by_other_worker`, a {@link RelayDeniedError} for a 403
+ * with a known `code`, otherwise the relay's `error` text.
+ *
+ * @param repos - Repositories the request named, for the per-repo message
  */
-export async function relayResponseError(response: Response): Promise<Error> {
+export async function relayResponseError(
+  response: Response,
+  repos: readonly string[] = [],
+): Promise<Error> {
   const body = (await response.json().catch(() => null)) as {
     error?: unknown;
     code?: unknown;
@@ -360,6 +389,12 @@ export async function relayResponseError(response: Response): Promise<Error> {
     typeof body?.error === "string" ? body.error : `relay returned HTTP ${response.status}`;
   if (response.status === 409 && body?.code === OWNERSHIP_CONFLICT_CODE) {
     return new RelayOwnershipConflictError(message, parseOwnershipConflicts(body.conflicts));
+  }
+  if (response.status === 403 && body?.code === "public_repos_only") {
+    return new RelayDeniedError(publicReposOnlyDenial(repos), body.code);
+  }
+  if (response.status === 403 && body?.code === "automation_required") {
+    return new RelayDeniedError(message, body.code);
   }
   return new Error(message);
 }

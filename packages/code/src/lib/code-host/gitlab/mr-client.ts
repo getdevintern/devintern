@@ -68,6 +68,11 @@ export class GitLabMRClient extends PRClient {
     return visibility === "public" ? "public" : "private";
   }
 
+  /** Whether the project is visible to signed-in users only (`internal`). */
+  async isInternalProject(projectPath: string): Promise<boolean> {
+    return (await this.resolveProject(projectPath)).visibility === "internal";
+  }
+
   /**
    * Commit a branch points at.
    *

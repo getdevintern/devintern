@@ -47,6 +47,8 @@ import {
   workerLoginCommandFor,
   workspaceFlagFor,
 } from "../account/worker-pilot";
+import { planCoverageChecks, withoutUncoveredRepos } from "./plan-coverage";
+import type { RepoCoverageProbes } from "./plan-coverage";
 import { resolveDashboardPort } from "./dashboard-port";
 import { entitlementCheck } from "./worker-entitlement";
 import type { WorkerEntitlementLike } from "./worker-entitlement";
@@ -120,6 +122,8 @@ export interface WorkerDoctorDeps extends CiPermissionDoctorDeps {
   checkRepoAccess?: (repo: RepoConfig, env: Env) => Promise<RepoAccessResult>;
   /** Automation entitlement for the workspace (license, trial, or grace). */
   checkEntitlement?: (workspaceDir: string) => Promise<WorkerEntitlementLike>;
+  /** Repository visibility behind the Free for public repositories rows. */
+  repoCoverage?: RepoCoverageProbes;
   /** Agent harness chain check over the composed workspace environment. */
   checkHarness?: (env: Env, scopes: HarnessEnvScope[]) => Promise<ReadinessCheck>;
   /** Sandbox provider check over the composed workspace environment. */
@@ -839,7 +843,9 @@ export async function collectWorkerDoctorChecks(
       "or set LICENSE_KEY in the workspace .env (https://devintern.com/pricing)";
     try {
       const license = await (deps.checkEntitlement ?? defaultCheckEntitlement)(workspaceDir);
-      checks.push(entitlementCheck(license, loginCommand, entitlementHint));
+      const row = entitlementCheck(license, loginCommand, entitlementHint);
+      const coverage = { config, workspaceDir, timeoutMs, probes: deps.repoCoverage };
+      checks.push(...(await planCoverageChecks(row, license, coverage)));
     } catch (error) {
       checks.push({
         id: "entitlement",
@@ -874,15 +880,17 @@ export async function collectWorkerDoctorChecks(
 
   // 6b. Relay pairing (local state only; runs under --offline too), then
   // whether the relay holds a route for each connected integration.
-  checks.push(relayReadinessCheck(workspaceDir, config));
+  const relayConfig = withoutUncoveredRepos(config, checks);
+  checks.push(relayReadinessCheck(workspaceDir, relayConfig));
   if (!offline && !options.noRelay) {
     checks.push(
       ...(await relayRouteChecks({
-        config,
+        config: relayConfig,
         workspaceDir,
         processEnv,
         timeoutMs,
         fetchStatus: deps.fetchRelayStatus,
+        withoutGitLab: checks.some((check) => check.coverage),
       })),
     );
   }

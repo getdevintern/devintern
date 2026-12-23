@@ -355,11 +355,14 @@ export async function relayRouteChecks(options: {
   processEnv: Env;
   timeoutMs: number;
   fetchStatus?: FetchRelayStatus;
+  /** Free for public repositories: the relay serves no GitLab project. */
+  withoutGitLab?: boolean;
 }): Promise<ReadinessCheck[]> {
   const { config, workspaceDir } = options;
   if (!config || isAutomationsOnly(config)) return [];
-  const state = loadRelayState(workspaceDir);
-  if (!state?.relayToken) return [];
+  const stored = loadRelayState(workspaceDir);
+  if (!stored?.relayToken) return [];
+  const state = options.withoutGitLab ? { ...stored, gitlabRepositories: [] } : stored;
 
   const timeoutMs = Math.min(options.timeoutMs, MAX_STATUS_TIMEOUT_MS);
   const fetchStatus: FetchRelayStatus =
@@ -373,7 +376,7 @@ export async function relayRouteChecks(options: {
   let status: RelayStatusResponse;
   try {
     status = await withTimeout(
-      fetchStatus({ relayToken: state.relayToken, relayUrl: state.relayUrl }),
+      fetchStatus({ relayToken: stored.relayToken!, relayUrl: state.relayUrl }),
       timeoutMs,
       "relay status",
     );

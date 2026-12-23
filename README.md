@@ -24,7 +24,7 @@ DevIntern is a self-hosted worker that picks up ready tickets from Jira, Linear,
 
 <p align="center"><em>A week of the maintainer's worker, real numbers. Make your own with the dashboard's <a href="docs/code/dashboard.md#share-your-results">Share</a> button.</em></p>
 
-Interactive runs are free with no signup. Unattended automation starts with a 14-day Worker Pilot (sign-in required, no credit card or task-count limit), then requires a paid license. Your coding-agent usage costs are separate.
+Interactive runs are free with no signup. Unattended automation starts with a 14-day Worker Pilot (sign-in required, no credit card or task-count limit), then requires a paid license for private repositories; public repositories stay free with a sign-in. Your coding-agent usage costs are separate.
 
 <p align="center">
   <a href="#set-up-your-worker"><strong>Set up your worker</strong></a>
@@ -112,7 +112,7 @@ devintern init
 # devintern worker service install
 ```
 
-The wizard asks how you want to run tickets: automatically with a worker (recommended), the same setup as `devintern worker init`, or by hand from this terminal. It configures your ready-tasks query and operating policy, checks automation access, and installs the worker as a background service. Without a paid license, it offers sign-in for the 14-day Worker Pilot. The [quick start](docs/code/quick-start.md) walks through each step.
+The wizard asks how you want to run tickets: automatically with a worker (recommended), the same setup as `devintern worker init`, or by hand from this terminal. It configures your ready-tasks query and operating policy, checks automation access, and installs the worker as a background service. Without a paid license, it offers sign-in for the 14-day Worker Pilot; after it, public repositories stay free. The [quick start](docs/code/quick-start.md) walks through each step.
 
 Start with a narrow queue of well-specified tasks. Watch the runs in the local dashboard at `http://localhost:4400`, review the resulting PRs, and leave feedback on their branches. The worker picks up that feedback and pushes follow-up commits.
 
@@ -198,7 +198,7 @@ prompt = """Pick one outdated dependency and upgrade it within the same major ve
 
 For teams this changes what "keeping the repo healthy" costs: maintenance tickets stop rotting in the backlog, review cycles close themselves while reviewers stay in the loop where their input actually matters, and recurring chores run like cron jobs whose output arrives as reviewed pull requests rather than good intentions.
 
-Sign in to evaluate unattended automation with a no-card Worker Pilot: 14 days with no task-count limit. Continued use requires the paid automation tier (a Solo, Team, or Business subscription); interactive use stays free forever. [Pricing](https://devintern.com/pricing/) · [Worker docs](docs/code/worker.md)
+Sign in to evaluate unattended automation with a no-card Worker Pilot: 14 days with no task-count limit. Continued use on private repositories requires the paid automation tier (a Solo, Team, or Business subscription). [Public repositories stay free](docs/code/worker.md#free-for-public-repositories) with a sign-in, and interactive use stays free forever. [Pricing](https://devintern.com/pricing/) · [Worker docs](docs/code/worker.md)
 
 ## Watch it from the dashboard
 
@@ -257,7 +257,8 @@ Source is under the [Functional Source License, Version 1.1, ALv2 Future License
 
 - **Interactive use** → free forever
 - **Worker Pilot** → 14 days with no task-count limit, no card required; sign-in with `devintern worker login` required
-- **Worker (unattended)** → Solo (for one person's own repos and freelance client work, not an employer's repos) or a Team/Business subscription
+- **Worker on public repositories** → free after sign-in ([who qualifies](docs/code/worker.md#free-for-public-repositories))
+- **Worker (unattended, private repositories)** → Solo (for one person's own repos and freelance client work, not an employer's repos) or a Team/Business subscription
 
 Details: [devintern.com/pricing](https://devintern.com/pricing/)
 

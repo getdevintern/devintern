@@ -142,3 +142,58 @@ cliTest(
     }),
   120_000,
 );
+
+cliTest(
+  "doctor and headless init name the tier and say which repositories it covers",
+  () =>
+    withFreeWorker(async (offline) => {
+      const { worker, github } = offline;
+      github.repoPrivate = false;
+      addLocalRepo(offline);
+
+      const doctor = await worker.runCli(["worker", "doctor", "--json"]);
+      const report = JSON.parse(doctor.stdout) as Report;
+      expect(report.version, doctor.stdout).toBe(1);
+      expect(entitlementMessage(report), doctor.stdout).toContain("Free for public repositories");
+      expect(coverage(report)).toEqual([
+        { repo: expect.any(String), covered: true, reason: "public" },
+        { repo: "local-only", covered: false, reason: "visibility_unknown" },
+      ]);
+      expect(report.result, doctor.stdout).toBe("success");
+      expect(report.setup).not.toBe("not_ready");
+
+      const init = await worker.runCli(["worker", "init", "--non-interactive", "--yes", "--json"], {
+        env: { MARKDOWN_TASKS_DIR: join(worker.workspaceDir, "tasks") },
+      });
+      const setup = JSON.parse(init.stdout) as Report;
+      expect(entitlementMessage(setup), init.stdout + init.stderr).toContain(
+        "public repositories run free",
+      );
+      expect(coverage(setup)).toHaveLength(2);
+      expect(setup.checks.filter((check) => check.status === "fail")).toEqual([]);
+
+      github.repoPrivate = true;
+      const denied = await worker.runCli(["worker", "doctor", "--json"]);
+      const deniedReport = JSON.parse(denied.stdout) as Report;
+      expect(entitlementMessage(deniedReport)).toContain("covers none");
+      expect(coverage(deniedReport)[0]).toMatchObject({ covered: false, reason: "private" });
+      expect(deniedReport.setup).toBe("not_ready");
+      expect(denied.exitCode).toBe(1);
+    }),
+  120_000,
+);
+
+interface Report {
+  version: number;
+  result: string;
+  setup?: string;
+  checks: Array<{ name: string; status: string; message: string; coverage?: unknown }>;
+}
+
+function entitlementMessage(report: Report): string | undefined {
+  return report.checks.find((check) => check.name === "entitlement")?.message;
+}
+
+function coverage(report: Report): unknown[] {
+  return report.checks.flatMap((check) => (check.coverage ? [check.coverage] : []));
+}

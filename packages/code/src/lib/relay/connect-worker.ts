@@ -6,7 +6,7 @@
 import type { PendingGitHubPairing } from "./github-pairing";
 import { jiraConnectMode } from "./jira-oauth";
 import { linearConnectMode } from "./linear-oauth";
-import { ensureRelayToken, RelayOwnershipConflictError } from "./state";
+import { ensureRelayToken, RelayDeniedError, RelayOwnershipConflictError } from "./state";
 import type { RelayConnectDeps, RelayOwnershipConflict } from "./state";
 import {
   describeRegistrationRef,
@@ -137,7 +137,12 @@ export function failureOutcome(target: string, error: unknown): ConnectOutcome {
       conflicts: error.conflicts,
     };
   }
-  return { kind: "failed", target, error: (error as Error).message };
+  return {
+    kind: "failed",
+    target,
+    error: (error as Error).message,
+    ...(error instanceof RelayDeniedError ? { code: error.code } : {}),
+  };
 }
 
 /** Inputs of {@link connectWorkerIdentity}. */

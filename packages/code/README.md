@@ -82,4 +82,4 @@ Source monorepo: [getdevintern/devintern](https://github.com/getdevintern/devint
 
 ## License
 
-[FSL-1.1-ALv2](./LICENSE.md). Interactive use free forever; unattended automation requires a license — see [pricing](https://devintern.com/pricing/).
+[FSL-1.1-ALv2](./LICENSE.md). Interactive use free forever; unattended automation on private repositories requires a license, and [public repositories are free](https://devintern.com/docs/code/worker#free-for-public-repositories) with a sign-in — see [pricing](https://devintern.com/pricing/).

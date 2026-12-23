@@ -73,7 +73,7 @@ With several GitHub accounts, each needs its own approval: run `--no-wait`, appr
 | Variable              | Required | Description                                                                    |
 | --------------------- | -------- | ------------------------------------------------------------------------------ |
 | (signed-in session)   | Connect  | Run `devintern worker login` first; stored in `~/.devintern/state/code/.auth-session.json` |
-| `LICENSE_KEY`         | Worker   | Automation license for unattended runs; not needed during the [Worker Pilot](./worker.md#worker-pilot-and-licenses) |
+| `LICENSE_KEY`         | Worker   | Automation license for unattended runs; not needed during the [Worker Pilot](./worker.md#worker-pilot-and-licenses) or for [public repositories](./worker.md#free-for-public-repositories) |
 | `WORKER_RELAY_URL`    | No       | Relay base URL (default `https://relay.devintern.com`)                         |
 
 Each target uses the credentials you already set for that tracker, code host, or error monitor. They are listed on its integration page.
@@ -171,3 +171,9 @@ Without `--offline`, a paired workspace also gets a **Relay routes** row, which 
 ## Availability
 
 The relay requires a signed-in DevIntern account with automation access: an active [Worker Pilot](./worker.md#worker-pilot-and-licenses) or an automation license (Solo, Team, or Business, or a legacy server add-on). Every integration also works with plain polling if you prefer no DevIntern infrastructure.
+
+On [Free for public repositories](./worker.md#free-for-public-repositories) the relay is included, with these limits:
+
+- Only public GitHub repositories are connected and receive events; private ones are left out and reported as needing Solo or Team.
+- GitLab projects cannot use the relay, public ones included. The worker polls them.
+- Tracker events are delivered regardless of repository.

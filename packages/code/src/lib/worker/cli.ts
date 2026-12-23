@@ -515,8 +515,9 @@ export async function runInteractiveWorkerInit(args: string[]): Promise<number> 
         const result = await trackerManager.getClient().searchTasks(query);
         return result.tasks.length;
       },
-      checkAutomationLicense: async (workspaceDir) => {
+      checkAutomationLicense: async (workspaceDir, onFreeTier) => {
         const license = await checkWorkerEntitlement(workspaceDir);
+        if (license.valid && license.scope === "public-repos") onFreeTier?.();
         return license.valid ? null : license.message;
       },
       collectReadiness: async (workspaceDir) => {

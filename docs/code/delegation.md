@@ -19,7 +19,7 @@ Coding agents can install the [devintern-delegate skill](agent-skills.md), which
 ## Before you delegate
 
 - **A workspace with the repository registered.** The target repository must be a `[[repos]]` entry in the workspace (default `~/.devintern/workspace.toml`, or the path given by `--workspace` or `DEVINTERN_WORKSPACE_DIR`). Register a checkout with `devintern worker add-repo`; see [Workspaces](workspaces.md).
-- **A worker with automation access.** The worker must run with the no-card Worker Pilot or a paid automation license. A task enqueued while no worker is running stays queued until one starts.
+- **A worker with automation access.** The worker must run with the no-card Worker Pilot or a paid automation license, or on a public repository under [Free for public repositories](worker.md#free-for-public-repositories). A task enqueued while no worker is running stays queued until one starts.
 - **A CLI that supports the command.** Check `devintern worker add --help`. Older installations do not have `worker add`, or may lack some flags used below.
 
 Missing workspace configuration, credentials, or automation access are setup issues. Fix them through [setup](quick-start.md) rather than changing worker policy to make enqueueing succeed.

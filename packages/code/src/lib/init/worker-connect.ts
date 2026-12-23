@@ -676,6 +676,7 @@ async function runGitLabConnectTargets(
     return 1;
   }
   let failures = 0;
+  let leftOut = 0;
   for (const project of projects) {
     console.log(`🔗 Connecting GitLab project ${project.projectPath} (${project.repoName}).`);
     const result = await runConnect("gitlab", {
@@ -686,6 +687,7 @@ async function runGitLabConnectTargets(
         projectPath: project.projectPath,
       },
       disconnectGitLab: disconnect,
+      onLeftOut: () => leftOut++,
     });
     if (result !== 0) failures++;
   }
@@ -693,7 +695,9 @@ async function runGitLabConnectTargets(
     console.error(`❌ ${failures} GitLab project hook setup(s) failed; polling remains enabled.`);
     return 1;
   }
-  console.log("✅ All workspace GitLab projects are connected for relay delivery.");
+  if (leftOut === 0) {
+    console.log("✅ All workspace GitLab projects are connected for relay delivery.");
+  }
   return 0;
 }
 
@@ -735,8 +739,10 @@ async function runGitHubConnectTargets(
   let pairingStarted = false;
   let connectRan = false;
   let signedOut = false;
+  let leftOut = false;
   const tracked: WorkspaceRelayConnectDeps = {
     ...connectDeps,
+    onLeftOut: () => (leftOut = true),
     onOutcome(outcome) {
       if (outcome.kind === "pending") pairingStarted = true;
       if (outcome.kind === "not_signed_in") signedOut = true;
@@ -776,7 +782,9 @@ async function runGitHubConnectTargets(
     console.log("⏳ GitHub pairing started.");
     return 0;
   }
-  console.log("✅ All workspace GitHub repositories are verified for relay delivery.");
+  if (!leftOut) {
+    console.log("✅ All workspace GitHub repositories are verified for relay delivery.");
+  }
   return 0;
 }
 

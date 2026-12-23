@@ -86,6 +86,10 @@ import type {
 
 type RelayConnectDeps = Parameters<typeof connectRelayTarget>[1];
 
+const FREE_TIER_SETUP_NOTE =
+  "✅ Free for public repositories: public repositories run free. Private ones need Solo or " +
+  "Team, or the Worker Pilot.";
+
 /**
  * License and sign-in, reported but never aborting setup. The wizard shows
  * one step for the Worker Pilot sign-in, relay pairing, and the GitHub App:
@@ -107,11 +111,16 @@ export async function licenseStep(run: SetupRun): Promise<boolean> {
       run.user = signedIn;
       run.log(`   Signed in as ${signedIn.email || signedIn.id}.`);
     }
+    let freeTier = false;
+    const onFreeTier = () => {
+      freeTier = true;
+      run.log(FREE_TIER_SETUP_NOTE);
+    };
     let failure = run.deps.checkAutomationLicense
-      ? await run.deps.checkAutomationLicense(workspaceDir)
+      ? await run.deps.checkAutomationLicense(workspaceDir, onFreeTier)
       : undefined;
     if (failure === null) {
-      run.log("✅ Automation license OK.");
+      if (!freeTier) run.log("✅ Automation license OK.");
     } else if (failure !== undefined) {
       if (signedIn || process.env.LICENSE_KEY) {
         // Signed in (Pilot used or not granted) or a key that did not
@@ -129,8 +138,8 @@ export async function licenseStep(run: SetupRun): Promise<boolean> {
       if (await askYesNo(run, "Sign in with GitHub now to start the Worker Pilot? [Y/n]: ", true)) {
         const user = await signInOnce(run, workspaceDir);
         if (user && failure !== undefined && failure !== null && run.deps.checkAutomationLicense) {
-          failure = await run.deps.checkAutomationLicense(workspaceDir);
-          pilotStarted = failure === null;
+          failure = await run.deps.checkAutomationLicense(workspaceDir, onFreeTier);
+          pilotStarted = failure === null && !freeTier;
         }
       } else {
         run.signInDeclined = true;

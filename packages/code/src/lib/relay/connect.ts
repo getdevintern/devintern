@@ -27,6 +27,7 @@ import {
   mergeConnectState,
   refreshWorkerOwned,
   relayResponseError,
+  RelayDeniedError,
   resolveRelayUrl,
   saveRelayState,
   verifiedGitHubRelayRepositories,
@@ -46,6 +47,7 @@ import {
   describePairingInstructions,
   startGitHubRepoPairing,
 } from "./github-pairing";
+import { reportGitHubConnection, reportPrivateOnlyConnect } from "./github-connection";
 import { connectGitHubStatus } from "./github-status";
 import { connectJiraOAuth } from "./jira-connect";
 import { disconnectJira } from "./jira-disconnect";
@@ -130,6 +132,8 @@ export interface WorkspaceRelayConnectDeps
   gitlabProject?: { instanceUrl: string; projectPath: string };
   /** Remove the exact remembered GitLab hook and relay route instead of connecting it. */
   disconnectGitLab?: boolean;
+  /** The free tier left a repository or project to polling. */
+  onLeftOut?: () => void;
   /** Injectable local project-hook administrator for tests. */
   gitlabAdmin?: {
     resolveMaintainedProject(projectPath: string): Promise<GitLabWebhookProject>;
@@ -616,6 +620,14 @@ async function connectGitLabTarget(
     console.log("   Polling remains enabled as a fallback.");
     return 0;
   } catch (error) {
+    if (error instanceof RelayDeniedError && error.code === "public_repos_only") {
+      console.log(
+        `ℹ️  ${identity.projectPath}: the relay does not serve GitLab projects on Free for ` +
+          "public repositories, public ones included. This project uses polling.",
+      );
+      deps.onLeftOut?.();
+      return 0;
+    }
     console.error(`❌ GitLab relay connect failed: ${(error as Error).message}`);
     console.error("   Polling remains enabled; fix access or connectivity and retry.");
     deps.onOutcome?.(failureOutcome("gitlab", error));
@@ -788,14 +800,7 @@ async function connectGitHubTarget(
         deps.onOutcome?.({ kind: "pending", target: "github", pairing: start.pairing });
         return 0;
       }
-      console.log(`✅ Connected ${requested.join(", ")} to the relay (${start.state.relayUrl})`);
-      deps.onOutcome?.({
-        kind: "connected",
-        target: "github",
-        repos: requested,
-        relayUrl: start.state.relayUrl,
-      });
-      return 0;
+      return reportGitHubConnection(requested, start.state, connectOpts, deps);
     }
     const state = await connectGitHubRepo({
       ...pairingOptions,
@@ -808,10 +813,6 @@ async function connectGitHubTarget(
     });
     const connected = verifiedGitHubRelayRepositories(state).filter((repository) =>
       requested.includes(repository.repo),
-    );
-    console.log(
-      `✅ Connected ${connected.map((repository) => repository.repo).join(", ") || requested.join(", ")} ` +
-        `to the relay (${state.relayUrl})`,
     );
     console.log(`   Customer: ${state.customerId}`);
     console.log(`   GitHub App authorization verified${installUrl ? "." : ""}`);
@@ -827,33 +828,13 @@ async function connectGitHubTarget(
         connectOpts.workingDir,
       );
     }
-    const missing = requested.filter(
-      (repo) => !connected.some((repository) => repository.repo === repo),
-    );
-    if (missing.length > 0) {
-      console.warn(`⚠️  The installation did not grant: ${missing.join(", ")}`);
-      console.warn(
-        "   Add them to the App installation, then run `devintern worker connect github` again.",
-      );
-    }
+    const code = await reportGitHubConnection(requested, state, connectOpts, deps);
     console.log("   Run the worker as usual: devintern worker");
-    if (missing.length > 0) {
-      deps.onOutcome?.({
-        kind: "failed",
-        target: "github",
-        code: "repositories_not_granted",
-        error: `The installation did not grant: ${missing.join(", ")}`,
-      });
-    } else {
-      deps.onOutcome?.({
-        kind: "connected",
-        target: "github",
-        repos: connected.map((repository) => repository.repo),
-        relayUrl: state.relayUrl,
-      });
-    }
-    return missing.length > 0 ? 1 : 0;
+    return code;
   } catch (error) {
+    if (error instanceof RelayDeniedError && error.code === "public_repos_only") {
+      return reportPrivateOnlyConnect(error, connectOpts.workingDir, deps.onOutcome);
+    }
     console.error(`❌ Relay connect failed: ${(error as Error).message}`);
     deps.onOutcome?.(failureOutcome("github", error));
     return 1;

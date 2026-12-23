@@ -270,6 +270,19 @@ export class PRManager {
     return undefined;
   }
 
+  /** Whether the remote is a GitLab `internal` project; `false` when it cannot be told. */
+  async isInternalRepository(remoteUrl: string): Promise<boolean> {
+    const repoInfo = this.parseRemote(remoteUrl);
+    if (repoInfo.platform !== "gitlab") return false;
+    const config = resolveGitLabCodeHostConfig(repoInfo.instanceUrl ?? "", this.env);
+    if (!config.ok) return false;
+    const client = new GitLabMRClient(config.token, config.instanceUrl, {
+      caFile: config.caFile,
+      proxy: config.proxy,
+    });
+    return client.isInternalProject(repoInfo.repository);
+  }
+
   /**
    * Live state of pull request `prNumber` in this checkout's repository.
    * GitHub only; other hosts, missing credentials, and failed lookups read as
