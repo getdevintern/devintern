@@ -14,7 +14,7 @@ import { delimiter, join, resolve } from "node:path";
 import { sweepStaleDevinternTempDirs } from "../src/lib/utils/temp-cleanup";
 import { GUARD_FILES } from "./setup/guard-files";
 import { mutatingServiceCalls, SERVICE_MANAGER_COMMANDS } from "./setup/service-stubs";
-import { normalizeTestArgs } from "./setup/test-args";
+import { normalizeTestArgs, parallelTestFlags } from "./setup/test-args";
 import { stripWorkerInjectedEnv } from "./setup/worker-env";
 
 // Test temp dirs are removed on process exit, which a SIGKILLed or timed-out
@@ -161,7 +161,14 @@ const GUARD_PRELOADS = GUARD_FILES.flatMap((name) => [
 // exist relative to the invoking directory into tests/-relative ones.
 const testArgs = normalizeTestArgs(process.argv.slice(2), process.cwd(), import.meta.dir);
 
-const child = Bun.spawn(["bun", "test", "--timeout=30000", ...GUARD_PRELOADS, ...testArgs], {
+// Test files run in parallel worker processes (one per CPU core). Each worker
+// starts with the environment below and re-runs the guard preloads for every
+// file, which pin a fresh queue DB and workspace dir. DEVINTERN_TEST_SERIAL=1
+// runs everything in one process instead.
+const parallelFlags = parallelTestFlags(testArgs, process.env);
+
+const command = ["bun", "test", "--timeout=30000", ...parallelFlags, ...GUARD_PRELOADS];
+const child = Bun.spawn([...command, ...testArgs], {
   cwd: import.meta.dir,
   env: {
     ...childEnv,
