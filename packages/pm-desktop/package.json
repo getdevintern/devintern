@@ -25,7 +25,7 @@
     "format": "oxfmt \"src/**/*.ts\" \"src/**/*.tsx\" \"scripts/**/*.ts\" \"build/**/*.{ts,cjs}\"",
     "format:check": "oxfmt --check \"src/**/*.ts\" \"src/**/*.tsx\" \"scripts/**/*.ts\" \"build/**/*.{ts,cjs}\"",
     "lint": "oxlint .",
-    "typecheck": "bun run tsc --noEmit",
+    "typecheck": "bun check",
     "test": "bun test",
     "verify:update-artifacts": "bun run scripts/verify-update-artifacts.ts",
     "smoke:launch": "bun run scripts/smoke-launch.ts"

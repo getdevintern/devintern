@@ -88,21 +88,43 @@ const SKIPPED_COUNT_PREFIX = /(?:^|[\s(,])\d+\s+(?:[a-z]+\s+)?$/i;
 const NO_VERIFY_NEGATED_PREFIX =
   /(?:\bwithout|\bno|\bnever|\bnot|n['\u2019]t)\s+(?:(?:to|use|used|using|need|needed|any|the|a)\s+)*[`"']?$/i;
 
+/**
+ * The text before "without" when it plainly reports a commit or push that
+ * happened ("Committed as 73827b9", "tests pass and I pushed"). The verb has
+ * to open the clause or follow "and"/"then", with only a subject before it, so
+ * "never committed" or "can be committed" do not count.
+ */
+const COMPLETED_COMMIT_PREFIX =
+  /(?:^|\band\s|\bthen\s)\s*(?:(?:i|we)\s+(?:have\s+)?|(?:(?:the|all)\s+)?(?:changes?|fix)\s+(?:(?:was|were)\s+)?)?(?:(?:also|then|successfully|cleanly)\s+)?(?:committed|pushed)(?:\s+(?:and\s+pushed|it|them|the\s+changes?|the\s+fix|as\s+`?[0-9a-f]{7,40}`?|successfully|cleanly|normally))*\s*$/i;
+
+/**
+ * Wording that says something could not happen. Anywhere before "without", it
+ * overrides {@link COMPLETED_COMMIT_PREFIX}: "could not run the hook and
+ * committed without `--no-verify`" is unclear, so it counts as a use.
+ */
+const BLOCKED_PATTERN =
+  /\b(?:could(?: not|n['\u2019]t)|cannot|can(?: not|['\u2019]t)|unable|impossible|fail(?:s|ed|ing)?)\b/i;
+
 /** The text after a `--no-verify` mention when it says the flag was not used. */
 const NO_VERIFY_NEGATED_SUFFIX =
   /^[`"']?\s+(?:(?:was|were|is|are)(?:\s+not|n['\u2019]t)|not|never)\s+(?:used|needed|required|necessary|applied)\b/i;
 
 /**
  * Whether a clause says a commit used `--no-verify`. A negated mention does
- * not count; any wording that is not clearly negated does, so a real bypass is
- * never hidden.
+ * not count. "without" is a negation only when the text before it reports a
+ * completed commit or push; any wording that is not clearly negated counts, so
+ * a real bypass is never hidden.
  */
 function usesNoVerify(clause: string): boolean {
   for (const match of clause.matchAll(/--no-verify/gi)) {
     const prefix = clause.slice(0, match.index);
     const suffix = clause.slice(match.index + match[0].length);
-    if (NO_VERIFY_NEGATED_PREFIX.test(prefix) || NO_VERIFY_NEGATED_SUFFIX.test(suffix)) continue;
-    return true;
+    if (NO_VERIFY_NEGATED_SUFFIX.test(suffix)) continue;
+    const negation = NO_VERIFY_NEGATED_PREFIX.exec(prefix);
+    if (!negation) return true;
+    if (!/^without\b/i.test(negation[0])) continue;
+    const before = prefix.slice(0, negation.index);
+    if (!COMPLETED_COMMIT_PREFIX.test(before) || BLOCKED_PATTERN.test(before)) return true;
   }
   return false;
 }

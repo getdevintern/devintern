@@ -38,6 +38,7 @@ import {
   USAGE_LIMIT_EXIT_CODE,
   USAGE_LIMIT_FILE_ENV,
 } from "../worker/usage-limit-protocol";
+import { trackResultPipe } from "./result-pipe";
 import { serializePrRun } from "./review-polling";
 
 /** Default wall-clock budget for one auto-merge subprocess (review included). */
@@ -231,6 +232,7 @@ function spawnOnce(
     child.stdio[3]?.on("data", (chunk: Buffer) => {
       if (output.length < 64 * 1024) output += chunk.toString();
     });
+    const drainResult = trackResultPipe(child);
     const finish = (code: number, signal: NodeJS.Signals | null = null) => {
       if (settled) return;
       settled = true;
@@ -263,7 +265,11 @@ function spawnOnce(
       // oxlint-disable-next-line promise/no-multiple-resolved -- settled guards a single resolution.
       resolve({ code, result });
     };
-    child.on("close", (code, signal) => finish(code ?? 1, signal));
+    child.on("close", (code, signal) => {
+      // The deadline covers the child, not the wait for its result.
+      if (timer) clearTimeout(timer);
+      void drainResult().then(() => finish(code ?? 1, signal));
+    });
     child.on("error", (error) => {
       console.error(`❌ Failed to spawn auto-merge for ${prUrl}: ${error.message}`);
       finish(1);

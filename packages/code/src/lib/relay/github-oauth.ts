@@ -15,7 +15,7 @@ import {
   saveGitHubOAuthCredential,
 } from "@devintern/task-trackers";
 
-import { writeFileAtomic } from "../init/worker-init-fs";
+import { writeFileAtomic } from "../utils/atomic-file";
 import { createCapabilityProbe } from "./capability-probe";
 import type { CapabilityOptions, CapabilitySupport } from "./capability-probe";
 import { exchangeGitHubOAuthToken } from "./github-oauth-token";

@@ -18,7 +18,7 @@
     "format:check": "oxfmt --check \"src/**/*.ts\" \"tests/**/*.ts\" \"scripts/**/*.ts\" \"build.ts\"",
     "lint": "oxlint . && bun run scripts/lint-prompts.ts",
     "lint:prompts": "bun run scripts/lint-prompts.ts",
-    "typecheck": "bun run tsc --noEmit",
+    "typecheck": "bun check",
     "clean": "rm -rf dist",
     "test": "bun run tests/run-tests.ts",
     "install-global": "bun run build && bun unlink && bun link",

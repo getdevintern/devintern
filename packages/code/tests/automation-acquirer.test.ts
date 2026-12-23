@@ -1,5 +1,13 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+  statSync,
+} from "fs";
 import { join } from "path";
 import { tmpdir } from "os";
 
@@ -14,8 +22,8 @@ import {
   nextAutomationDue,
   resolveAutomationRunArgs,
   spawnAutomationProcess,
-  writeAutomationTaskFile,
 } from "../src/lib/automation/acquirer";
+import { writeAutomationTaskFile } from "../src/lib/automation/task-file";
 import { automationTaskArgs } from "../src/lib/automation/config";
 import { spawnEstimationSweep } from "../src/lib/automation/estimation-acquirer";
 import { AutomationStateStore } from "../src/lib/automation/state";
@@ -258,6 +266,21 @@ describe("AutomationAcquirer", () => {
     expect(content).toContain("# dependency-health");
     expect(content).toContain("Apply one improvement.");
     rmSync(baseDir, { recursive: true, force: true });
+  });
+
+  test.skipIf(process.platform === "win32")("writes owner-only task files and directories", () => {
+    const home = join(tmpdir(), `acquirer-mode-${Date.now()}-${Math.random()}`);
+    const taskFileDir = join(home, "automations");
+
+    const filePath = writeAutomationTaskFile(
+      { id: "private", enabled: true, prompt: "work", interval: "1d", intervalMs: 86_400_000 },
+      { cwd: home, env: {}, taskFileDir, release() {} },
+    );
+
+    expect(statSync(filePath).mode & 0o777).toBe(0o600);
+    expect(statSync(taskFileDir).mode & 0o777).toBe(0o700);
+    expect(statSync(join(taskFileDir, "private")).mode & 0o777).toBe(0o700);
+    rmSync(home, { recursive: true, force: true });
   });
 
   test("defaults to the workspace automations dir, never the run cwd", () => {
