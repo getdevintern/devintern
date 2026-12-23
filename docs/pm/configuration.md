@@ -129,4 +129,4 @@ A globally installed `devpm` checks npm for a new version at most once a day. In
 
 **"Unknown agent harness"**: check the spelling of `AGENT_HARNESS` against the list in the error, and make sure the CLI is installed and on `PATH` (or set `AGENT_CLI_PATH`).
 
-**"Failed to parse story from agent output"**: devpm already repairs common output problems and retries once. If it still fails, the raw output is saved to `/tmp/devpm-<step>-<timestamp>.log`. Persistent failures usually go away with a different harness or model.
+**"Failed to parse story from agent output"**: devpm already repairs common output problems and retries once. If it still fails, the raw output is saved to a private folder in your temp directory (the error message shows the full path). Persistent failures usually go away with a different harness or model.

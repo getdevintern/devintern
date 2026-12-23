@@ -6,7 +6,7 @@
  */
 
 import { existsSync } from "node:fs";
-import { readFile, writeFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
   getHarness,
@@ -26,6 +26,7 @@ import {
   parseEnvContent,
 } from "@devintern/task-trackers";
 import type { ConfiguredTracker, TrackerId } from "@devintern/task-trackers";
+import { writeSecretFile } from "@getdevintern/pm/fs";
 import { applyPmTrackerDefaults, missingRequiredPmFields } from "@getdevintern/pm/init-shared";
 
 const CONFIG_DIR = ".devintern-pm";
@@ -71,7 +72,7 @@ export async function upsertProjectEnvVars(
   }
   const existing = await readFile(envPath, "utf8");
   const next = upsertEnvVars(existing, vars);
-  await writeFile(envPath, next, "utf8");
+  await writeSecretFile(envPath, next);
   // Keep process.env in sync so the next loadConfig sees the new values even
   // if a prior load already populated overlapping keys.
   for (const [key, value] of Object.entries(vars)) {
