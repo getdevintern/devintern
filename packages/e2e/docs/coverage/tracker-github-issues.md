@@ -35,8 +35,8 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Surface: External dependency: task trackers
 - Status: `default`
 - Evidence: `tests/local/tracker-github-issues-estimation.test.ts` (`bun run --filter @devintern/e2e test`)
-- Missing: `--query --estimate`, `--skip-comments --estimate`, issues with more than 100 comments, scheduled worker estimation, and any live run.
-- Last reviewed: 2026-12-15
+- Missing: `--query --estimate`, `--skip-comments --estimate`, issues with more than 100 comments, and any live run. The worker schedule is covered in its own row.
+- Last reviewed: 2026-12-23
 
 ### GitHub Issues: a done PR status closes the issue, and a run on a closed issue reopens it
 
@@ -70,17 +70,44 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Surface: `devintern worker` surface
 - Status: `default`
 - Evidence: `tests/local/worker-github-issues-dependencies.test.ts` (`bun run --filter @devintern/e2e test`)
-- Missing: A `pr_status` the repository does not define, a done status that closes the issue, re-pickup after a human edit, and any offline worker run against real GitHub.
-- Last reviewed: 2026-12-22
+- Missing: A done status that closes the issue, and any offline worker run against real GitHub. Re-pickup and an undefined `pr_status` are covered in their own rows.
+- Last reviewed: 2026-12-23
+
+### GitHub Issues: scheduled `[[estimations]]` sweep comments once and updates only an edited issue
+
+- Gap id: `e2e-tracker-github-issues-scheduled-estimation`
+- Surface: `devintern worker` surface
+- Status: `default`
+- Evidence: `tests/local/worker-github-issues-scheduled-estimation.test.ts` (`bun run --filter @devintern/e2e test`)
+- Missing: `cron` schedules, public repositories, more than one page of search results, team-routed workspaces, and any live run.
+- Last reviewed: 2026-12-23
+
+### GitHub Issues: a delivered issue is picked up again after a human edit
+
+- Gap id: `e2e-tracker-github-issues-repickup-after-edit`
+- Surface: `devintern worker` surface
+- Status: `default`
+- Evidence: `tests/local/worker-github-issues-repickup.test.ts` (`bun run --filter @devintern/e2e test`)
+- Missing: Re-arming by a title or label change or a reopen, a comment-only change, a worker restart between the runs, and any live run. Observed (unconfirmed intent): the docs do not say which branch or PR the second run uses; it opens a second PR from `feature/<n>-attempt-2` while the first PR is still open.
+- Last reviewed: 2026-12-23
+
+### GitHub Issues: a `pr_status` label the repository does not define
+
+- Gap id: `e2e-tracker-github-issues-pr-status-undefined`
+- Surface: `devintern worker` surface
+- Status: `default`
+- Evidence: `tests/local/worker-github-issues-repickup.test.ts` (`bun run --filter @devintern/e2e test`)
+- Missing: A label read or write that fails for another reason (403, 500), and any live run. The issue keeps the In Progress label.
+- Last reviewed: 2026-12-23
 
 ## Tracker plan status
 
 ### GitHub Issues
 
-- Default `test`: yes (one-shot lifecycle, reference forms, estimation, close and reopen, attachments, worker dependency gate and post-PR status)
+- Default `test`: yes (one-shot lifecycle, reference forms, estimation, close and reopen, attachments, worker dependency gate, post-PR status, scheduled estimation and re-pickup)
 - Opt-in suite: `test:e2e:tracker`
 - Notes: Offline suites use a loopback fake. In the live suite the dedicated tracker repository doubles as code host.
-- Last reviewed: 2026-12-22
+- Last reviewed: 2026-12-23
 
 ## Test notes
 
@@ -90,6 +117,20 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - How: the built CLI against `providers/fake-github-issues.ts`, wired by `helpers/github-worker-wiring.ts` (fetch preload and a git rewrite of the GitHub remote to a local bare repository), with the deterministic agent.
 - Run: `bun run --filter @getdevintern/code build`, then `bun test tests/local/worker-github-issues-dependencies.test.ts` from `packages/e2e`.
 - Prerequisites: the built CLI (the tests are skipped without it). No network or credentials. About 25 s.
+
+### `tests/local/worker-github-issues-scheduled-estimation.test.ts`
+
+- Proves: a due `[[estimations]]` sweep posts one estimation comment on each eligible match, skips a matching issue younger than 24 hours, leaves unlabelled and closed issues alone and records `estimate` runs attributed to the entry. An unchanged sweep writes nothing; after one issue is edited, only its comment is rewritten. No label, state, branch, commit or PR changes.
+- How: a real worker against `providers/fake-github-issues.ts`, with occurrences made due through the worker database and a refusing proxy for non-loopback traffic.
+- Run: `bun run --filter @getdevintern/code build`, then `bun test tests/local/worker-github-issues-scheduled-estimation.test.ts` from `packages/e2e`.
+- Prerequisites: the built CLI (the test is skipped without it). No network or credentials.
+
+### `tests/local/worker-github-issues-repickup.test.ts`
+
+- Proves: after a polled issue delivers its PR, the worker's own comments and label changes and a bare `updated_at` bump do not start another run; a description edit starts exactly one, and no two PRs share a source branch. With an undefined `pr_status` label, the PR is opened, the run succeeds with a warning naming the label, and the issue is not picked up again.
+- How: same fake and wiring as the dependency test, with a refusing proxy for non-loopback traffic.
+- Run: `bun run --filter @getdevintern/code build`, then `bun test tests/local/worker-github-issues-repickup.test.ts` from `packages/e2e`.
+- Prerequisites: the built CLI (the tests are skipped without it). No network or credentials.
 
 ### `tests/code/github-tracker-worker.test.ts`
 

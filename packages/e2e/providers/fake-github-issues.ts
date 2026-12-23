@@ -92,7 +92,8 @@ export class FakeGitHubIssues {
   publicRepo = false;
   private nextNumber = 100;
   private nextCommentId = 1;
-  private createdPull?: Record<string, unknown> & { number: number };
+  /** Created pull requests, oldest first; numbered from 1. */
+  readonly pulls: Array<{ number: number; head: { ref?: string } } & Record<string, unknown>> = [];
   private readonly blockers = new Map<number, Array<number | FakeGitHubExternalBlocker>>();
   private readonly blockerFailures = new Map<number, number>();
   private stalledSearches = 0;
@@ -325,34 +326,44 @@ export class FakeGitHubIssues {
       const name = decodeURIComponent(label[1]!);
       return this.labels.includes(name) ? Response.json({ name, color: "ededed" }) : notFound();
     }
+    const pulls = await this.pullRoute(request, rest);
+    if (pulls) return pulls;
+    const comment = /^\/issues\/comments\/(\d+)$/.exec(rest);
+    if (method === "PATCH" && comment) return this.editComment(request, Number(comment[1]));
+    return this.collaboratorOrIssueRoute(request, rest);
+  }
+
+  /** Creating and reading pull requests; `undefined` for any other request. */
+  private async pullRoute(request: Request, rest: string): Promise<Response | undefined> {
+    const method = request.method;
     if (rest === "/pulls") {
       if (method === "GET") return Response.json([]);
       if (method === "POST") {
         const body = (await request.json()) as Partial<
           Record<"title" | "head" | "base" | "body", string>
         >;
-        this.createdPull = {
-          number: 1,
+        const number = this.pulls.length + 1;
+        const pull = {
+          number,
           state: "open",
           title: body.title,
           body: body.body,
-          html_url: `https://github.com/${this.slug}/pull/1`,
+          html_url: `https://github.com/${this.slug}/pull/${number}`,
           head: { ref: body.head },
           base: { ref: body.base },
         };
-        return Response.json(this.createdPull, { status: 201 });
+        this.pulls.push(pull);
+        return Response.json(pull, { status: 201 });
       }
     }
-    if (method === "GET" && this.createdPull) {
-      // The worker's review poll of its own PR: open, with no feedback.
-      const { number } = this.createdPull;
-      if (rest === `/pulls/${number}`) return Response.json(this.createdPull);
-      const feedback = [`/pulls/${number}/reviews`, `/pulls/${number}/comments`];
-      if ([...feedback, `/issues/${number}/comments`].includes(rest)) return Response.json([]);
+    // The worker's review poll of its own PRs: open, with no feedback.
+    const polled = /^\/(pulls|issues)\/(\d+)(\/reviews|\/comments)?$/.exec(rest);
+    const pull = polled ? this.pulls[Number(polled[2]) - 1] : undefined;
+    if (method === "GET" && polled && pull) {
+      if (polled[1] === "pulls") return Response.json(polled[3] ? [] : pull);
+      if (polled[3] === "/comments") return Response.json([]);
     }
-    const comment = /^\/issues\/comments\/(\d+)$/.exec(rest);
-    if (method === "PATCH" && comment) return this.editComment(request, Number(comment[1]));
-    return this.collaboratorOrIssueRoute(request, rest);
+    return undefined;
   }
 
   private async outsideRepository(request: Request, pathname: string): Promise<Response> {
@@ -394,10 +405,8 @@ export class FakeGitHubIssues {
     const match =
       /^\/issues\/(\d+)(\/comments|\/labels(?:\/.+)?|\/dependencies\/blocked_by)?$/.exec(rest);
     const issue = match ? this.issues.get(Number(match[1])) : undefined;
-    if (request.method === "GET" && match && !match[2]) {
-      const pull = this.createdPull;
-      if (pull && pull.number === Number(match[1])) return Response.json(pull);
-    }
+    const pull = match && !match[2] ? this.pulls[Number(match[1]) - 1] : undefined;
+    if (request.method === "GET" && pull) return Response.json(pull);
     if (!match || !issue) return notFound();
     const method = request.method;
     const sub = match[2];
