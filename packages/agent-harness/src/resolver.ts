@@ -15,7 +15,7 @@
  *   5. Harness `defaultPath`
  */
 
-import { execSync } from "child_process";
+import { execFileSync } from "child_process";
 import { accessSync, constants, existsSync } from "fs";
 import { resolve } from "path";
 import { DEEPSEEK_REASONIX_MIGRATION_HINT, isReasonixBinary } from "./deepseek-migration.js";
@@ -334,23 +334,31 @@ function warnAndMapLegacyGeminiCliPath(geminiCliPath: string, warn: boolean): st
 /**
  * Find an executable in the system `PATH` (cross-platform).
  *
- * Uses `which` on Unix and `where` on Windows via a synchronous shell lookup.
+ * Uses `which` on Unix and `where` on Windows, run without a shell.
  *
- * @param command - Command name to search for (e.g. `"claude"`).
+ * @param command - Literal command name to search for (e.g. `"claude"`).
  * @returns The first resolved absolute path, or `null` if not found.
  */
 export function findInPath(command: string): string | null {
+  const isWindows = process.platform === "win32";
+  // `where` reads these as wildcards or its `dir:pattern` syntax.
+  if (isWindows && /[*?:]/.test(command)) {
+    return null;
+  }
   try {
-    const isWindows = process.platform === "win32";
-    const whichCommand = isWindows ? "where" : "which";
-    const result = execSync(`${whichCommand} ${command}`, {
-      encoding: "utf8",
-      stdio: "pipe",
-      // Bun's execSync snapshots the spawn env at startup; pass the live
-      // process.env so runtime PATH changes are honored.
-      env: process.env,
-    });
-    return result.trim().split("\n")[0] ?? null;
+    const result = execFileSync(
+      isWindows ? "where" : "which",
+      // `--` keeps a leading dash from being read as an option; `where` lacks it.
+      isWindows ? [command] : ["--", command],
+      {
+        encoding: "utf8",
+        stdio: "pipe",
+        // Bun's child_process snapshots the spawn env at startup; pass the live
+        // process.env so runtime PATH changes are honored.
+        env: process.env,
+      },
+    );
+    return result.trim().split(/\r?\n/)[0] ?? null;
   } catch {
     return null;
   }

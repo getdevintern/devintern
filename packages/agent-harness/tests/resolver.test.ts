@@ -300,6 +300,38 @@ describe("findInPath", () => {
     const result = findInPath("definitely-not-a-real-command-12345");
     expect(result).toBeNull();
   });
+
+  test.skipIf(process.platform === "win32")("honors a PATH changed at runtime", () => {
+    const dir = mkdtempSync(join(tmpdir(), "find-in-path-"));
+    const originalPath = process.env.PATH;
+    try {
+      const fake = join(dir, "devintern-fake-cli");
+      writeFileSync(fake, "#!/bin/sh\n");
+      chmodSync(fake, 0o755);
+      expect(findInPath("devintern-fake-cli")).toBeNull();
+
+      process.env.PATH = `${dir}:${originalPath}`;
+      expect(findInPath("devintern-fake-cli")).toBe(fake);
+    } finally {
+      process.env.PATH = originalPath;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test.each([
+    "node npm",
+    " node",
+    "node; echo injected",
+    "node && echo injected",
+    "$(echo node)",
+    "`echo node`",
+    "node|cat",
+    "no*",
+    "'node'",
+    "--version",
+  ])("returns null for %p", (name) => {
+    expect(findInPath(name)).toBeNull();
+  });
 });
 
 describe("resolveExecutablePath", () => {
