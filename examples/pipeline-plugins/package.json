@@ -8,6 +8,6 @@
     "format": "oxfmt \"**/*.ts\"",
     "format:check": "oxfmt --check \"**/*.ts\"",
     "lint": "oxlint .",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "bun check"
   }
 }

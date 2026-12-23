@@ -15,7 +15,8 @@ import { isAbsolute, join, relative, sep } from "path";
 import { createTwoFilesPatch } from "diff";
 
 import { AUTOMATION_PROMPTS_DIR, resolveAutomationPromptPath } from "../automation/prompt";
-import { acquireWorkspaceInitLock, writeFileAtomic } from "../init/worker-init-fs";
+import { acquireWorkspaceInitLock } from "../init/worker-init-fs";
+import { writeFileAtomic } from "../utils/atomic-file";
 import type { AutomationPromptProposalPayload, Proposal } from "../state/proposals";
 import { loadWorkspaceConfig } from "../workspace/config";
 import { workspaceConfigPath } from "../workspace/paths";

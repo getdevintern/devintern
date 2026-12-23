@@ -18,7 +18,7 @@ import {
 } from "@devintern/task-trackers";
 import type { JiraTokenSet } from "@devintern/task-trackers";
 
-import { writeFileAtomic } from "../init/worker-init-fs";
+import { writeFileAtomic } from "../utils/atomic-file";
 import {
   clearPendingJiraAuthorization,
   exchangedTokensPath,
