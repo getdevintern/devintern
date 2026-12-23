@@ -16,7 +16,11 @@ export const POLAR_API_VERSION = "2026-10";
 
 export const POLAR_ORGANIZATION_ID = "64a2bf56-c294-40f7-8971-39d32da0c254";
 
-export type EntitlementSource = "solo-automation" | "team-automation";
+/**
+ * `public-repos` is the free tier: unattended runs on public repositories
+ * only, so it is not an automation source.
+ */
+export type EntitlementSource = "solo-automation" | "team-automation" | "public-repos";
 
 /**
  * Entitlement sources that qualify for unattended automation. Under FSL,

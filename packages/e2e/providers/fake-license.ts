@@ -68,12 +68,14 @@ export interface LicenseRequest {
   /**
    * The body carried the expected key (and, for Polar, the organization id). For
    * `/api/license/check`: a `GET` for `devintern/code` with `server=1`, `trial`
-   * absent or `1`, and the accepted bearer token. For `/api/license/trial`: a
+   * and `publicRepos` each absent or `1`, and the accepted bearer token. For `/api/license/trial`: a
    * `POST` of `{ "productKey": "devintern/code" }` with that bearer.
    */
   wellFormed: boolean;
   /** `/api/license/check` only: whether the query asked for a Worker Pilot (`trial=1`). */
   trial?: boolean;
+  /** `/api/license/check` only: whether the query accepts `public-repos` (`publicRepos=1`). */
+  publicRepos?: boolean;
 }
 
 export interface FakeLicenseServer {
@@ -133,11 +135,13 @@ export async function startFakeLicenseServer(expectedKey: string): Promise<FakeL
 
   const handleCheck = (request: Request, url: URL): Response => {
     const trial = url.searchParams.get("trial");
+    const publicRepos = url.searchParams.get("publicRepos");
     const expectedQuery =
       request.method === "GET" &&
       url.searchParams.get("productKey") === "devintern/code" &&
       url.searchParams.get("server") === "1" &&
-      (trial === null || trial === "1");
+      (trial === null || trial === "1") &&
+      (publicRepos === null || publicRepos === "1");
     const authorized =
       session !== undefined &&
       request.headers.get("authorization") === `Bearer ${session.accessToken}`;
@@ -158,6 +162,7 @@ export async function startFakeLicenseServer(expectedKey: string): Promise<FakeL
       status: response.status,
       wellFormed: expectedQuery && authorized,
       trial: trial === "1",
+      publicRepos: publicRepos === "1",
     });
     return response;
   };

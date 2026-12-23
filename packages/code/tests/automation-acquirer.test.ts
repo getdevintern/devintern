@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import {
   existsSync,
   mkdirSync,
@@ -1262,6 +1262,84 @@ describe("AutomationAcquirer triggerManual (dashboard Run now)", () => {
     resolveManual(true);
     await new Promise((resolve) => setTimeout(resolve, 0));
     await acquirer.stop();
+  });
+});
+
+describe("AutomationAcquirer held entries (license)", () => {
+  const HOUR = 3_600_000;
+  const RECHECK = 30_000;
+  const dirs: string[] = [];
+  const acquirers: AutomationAcquirer[] = [];
+  afterEach(async () => {
+    for (const acquirer of acquirers.splice(0)) await acquirer.stop();
+    for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+  });
+
+  function build() {
+    const dir = mkdtempSync(join(tmpdir(), "acquirer-license-hold-"));
+    dirs.push(dir);
+    const state = { now: 0, held: true, runs: 0, delays: [] as number[] };
+    let finish: (ok: boolean) => void = () => {};
+    const acquirer = new AutomationAcquirer({
+      automations: [{ id: "daily", enabled: true, prompt: "p", interval: "1h", intervalMs: HOUR }],
+      dbPath: join(dir, "queue.db"),
+      now: () => state.now,
+      setTimer: (_callback, delay) => {
+        state.delays.push(delay);
+        return 1 as unknown as ReturnType<typeof setTimeout>;
+      },
+      clearTimer: () => {},
+      harnessBlockedUntil: () => null,
+      isHeld: () => state.held,
+      resolveContext: async () => ({ cwd: tmpdir(), env: {}, release() {} }),
+      spawnRun: () => {
+        state.runs++;
+        const completion = new Promise<boolean>((resolve) => (finish = resolve));
+        return { completion, terminate: () => finish(false) };
+      },
+    });
+    acquirers.push(acquirer);
+    return { acquirer, state, finish: () => finish(true) };
+  }
+
+  test("an overdue held entry is re-checked, never at 0 ms, and runs once the hold lifts", async () => {
+    const { acquirer, state, finish } = build();
+    await acquirer.start();
+    state.now = HOUR * 2;
+    await acquirer.tick();
+    await acquirer.tick();
+
+    expect(state.runs).toBe(0);
+    expect(state.delays).toEqual([RECHECK, RECHECK, RECHECK]);
+
+    state.held = false;
+    await acquirer.tick();
+    expect(state.runs).toBe(1);
+    finish();
+  });
+
+  test("a run that becomes held keeps its lease", async () => {
+    const { acquirer, state, finish } = build();
+    state.held = false;
+    await acquirer.start();
+    state.now = HOUR;
+    await acquirer.tick();
+    expect(state.runs).toBe(1);
+
+    state.held = true;
+    const warn = spyOn(console, "warn");
+    // Past the two-minute lease, one heartbeat at a time.
+    for (let beat = 0; beat < 8; beat++) {
+      state.now += RECHECK;
+      await acquirer.tick();
+    }
+    expect(acquirer.listSchedules()[0]?.activity?.state).toBe("running");
+    expect(warn.mock.calls.flat().join(" ")).not.toContain("lease was lost");
+    warn.mockRestore();
+    const store = new AutomationStateStore(join(dirs.at(-1) as string, "queue.db"));
+    expect(store.get("daily")?.leaseExpiresAt).toBeGreaterThan(state.now);
+    store.close();
+    finish();
   });
 });
 

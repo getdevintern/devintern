@@ -166,4 +166,19 @@ The **Worker Pilot** gives a signed-in user 14 days of unattended use with no ta
 
 When nobody is signed in, the worker refuses to start with `Sign in to start your free 14-day Worker Pilot: devintern worker login`. `worker doctor` and `worker service status` show the same text. Run that command: it asks how to sign in and opens your browser.
 
-After the pilot, the worker needs an automation license (Solo, Team, or Business). Supporter licenses bought before December 17, 2026 keep working as Solo licenses. Set it as `LICENSE_KEY` in the workspace `.env`; a license key does not need a login. If access expires while running, in-flight work finishes and new pickup pauses until a license is added. Interactive CLI use stays free.
+After the pilot, the worker needs an automation license (Solo, Team, or Business), unless it runs on [Free for public repositories](#free-for-public-repositories). Supporter licenses bought before December 17, 2026 keep working as Solo licenses. Set it as `LICENSE_KEY` in the workspace `.env`; a license key does not need a login. If access expires while running, in-flight work finishes and new pickup pauses until a license is added. Interactive CLI use stays free.
+
+### Free for public repositories
+
+A signed-in account without a `LICENSE_KEY` or an active Pilot can be granted the free tier for unattended runs. The license check then reports `Free for public repositories`, and the worker runs only repositories confirmed public.
+
+| Held until you add a Solo or Team license                                        | Why                           |
+| -------------------------------------------------------------------------------- | ----------------------------- |
+| Private and internal repositories                                                | Not public                    |
+| Repositories whose visibility cannot be checked                                  | Not confirmed public          |
+| [Estimations](./story-points-estimation.md#scheduled-estimation-with-the-worker) | They run without a repository |
+| Automations without `repo` in a multi-repository workspace                       | No repository to confirm      |
+
+Held repositories show a `needs a Solo or Team license` notification, and `worker add` refuses tasks for them. Scheduled work stays due and runs once it is allowed. Visibility is rechecked every 5 minutes; if a public repository stays held, check the worker log and the repository's credentials.
+
+PR and MR bodies always carry the DevIntern footer on this tier: `pr_attribution = false` and `PR_ATTRIBUTION=false` are ignored.

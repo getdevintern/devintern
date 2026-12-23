@@ -94,6 +94,8 @@ export interface InjectedTaskAcquirerOptions {
    * function form is read on every claim (live `max_concurrency_per_repo`).
    */
   maxConcurrencyPerRepo?: number | (() => number);
+  /** Rows of a held repository (one that needs a paid license) stay pending. */
+  isRepoHeld?: (repo: string) => boolean;
   /**
    * Whether a graceful shutdown drain has begun. The pipeline reports a drain
    * abort as `"interrupted"`; this is the fallback for an executor that throws
@@ -333,7 +335,11 @@ export class InjectedTaskAcquirer implements Acquirer {
     const paused = this.isPaused();
     this.harnessHold.refresh();
     const waiting = this.harnessHold.heldRows();
-    const heldByPause = [...waiting, ...(paused ? this.rowsOnWorkerChain() : [])];
+    const heldByPause = [
+      ...waiting,
+      ...(paused ? this.rowsOnWorkerChain() : []),
+      ...this.rowsOfHeldRepos(),
+    ];
     if (paused && !this.options.store.hasPending({ excludeIds: heldByPause })) {
       return;
     }
@@ -407,6 +413,16 @@ export class InjectedTaskAcquirer implements Acquirer {
       answers.some(Boolean) && !this.stopped ? this.tick() : undefined,
     );
     await Promise.allSettled([...executions, regate]);
+  }
+
+  /** Pending rows whose repository is held. */
+  private rowsOfHeldRepos(): number[] {
+    const { isRepoHeld, store } = this.options;
+    if (!isRepoHeld) return [];
+    return store
+      .listPending(Number.MAX_SAFE_INTEGER)
+      .filter((task) => isRepoHeld(task.repo))
+      .map((task) => task.id);
   }
 
   private now(): number {

@@ -17,6 +17,7 @@ import { TaskNotFoundError } from "../../types/task-tracker";
 import type { AgentSessionApi } from "../trackers/linear/agent-session";
 import { toRoutableTask } from "../workspace/router";
 import type { RelayEnvelope } from "./acquirer";
+import { publicReposOnlyMessage } from "../worker/repo-access";
 import { connectSession, latestWorkRun } from "./delegation-types";
 import type { DelegationHandlerOptions, DelegationSource } from "./delegation-types";
 import { createSessionActivities } from "./session-activities";
@@ -42,15 +43,22 @@ export function createDelegationHandlers(options: DelegationHandlerOptions) {
     api: AgentSessionApi,
     session: AgentSession,
     result: TaskPollOutcome,
-    attempted: { before?: string; reason?: "claimed" | "no_agent" },
+    attempted: { before?: string; reason?: "claimed" | "no_agent" | "repo_held"; repo?: string },
   ) => {
     const { sessionId, taskKey, team } = session;
     // The run answered the session itself.
     if (store.get(sessionId)?.status !== "pending") return;
     if (result === "waiting") {
-      await progress(api, sessionId, "Waiting for blocking issues; DevIntern starts after them.");
+      await progress(
+        api,
+        sessionId,
+        attempted.reason === "repo_held"
+          ? publicReposOnlyMessage(attempted.repo ?? "This repository")
+          : "Waiting for blocking issues; DevIntern starts after them.",
+      );
     } else if (result === "deferred") {
-      await deferred(api, sessionId, attempted.before, attempted.reason);
+      const why = attempted.reason === "repo_held" ? undefined : attempted.reason;
+      await deferred(api, sessionId, attempted.before, why);
     } else if (result === "skipped") {
       await answer(
         api,
@@ -95,7 +103,8 @@ export function createDelegationHandlers(options: DelegationHandlerOptions) {
     }
     console.log(`📌 [relay] ${taskKey} was delegated to DevIntern`);
     let unrouted: "ambiguous" | "unrouted" | undefined;
-    let reason: "claimed" | "no_agent" | undefined;
+    let reason: "claimed" | "no_agent" | "repo_held" | undefined;
+    let heldRepo: string | undefined;
     const before = store.get(sessionId)?.note;
     const routable = toRoutableTask({
       key: task.key,
@@ -106,8 +115,9 @@ export function createDelegationHandlers(options: DelegationHandlerOptions) {
       onUnrouted: (reason) => {
         unrouted = reason;
       },
-      onDeferred: (why) => {
+      onDeferred: (why, repo) => {
         reason = why;
+        heldRepo = repo;
       },
       // A newer session of the issue takes the queued run over.
       isCancelled: () => !store.pendingForTask(taskKey, team),
@@ -115,7 +125,7 @@ export function createDelegationHandlers(options: DelegationHandlerOptions) {
     if (!unrouted) {
       // A manual run's ticket lock stops the task process before it records a run.
       if (result === "deferred" && source.ticketLocked?.(taskKey)) reason ??= "claimed";
-      return settleResult(api, session, result, { before, reason });
+      return settleResult(api, session, result, { before, reason, repo: heldRepo });
     }
     await answer(
       api,

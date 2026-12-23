@@ -128,6 +128,8 @@ export interface AutoMergeWatcherOptions extends AutoMergeRunRecording, TeamPrSo
   isStackedBase?: (repo: string, baseRef: string) => boolean;
   /** Seconds a head SHA must stay unchanged before evaluation (default 300). */
   quietSeconds?: number;
+  /** Repositories to leave unchecked for now (they need a paid license). */
+  isRepoHeld?: (repo: string) => boolean;
   /** Failed evaluations per head SHA before giving up (default 3). */
   maxAttempts?: number;
   now?: () => number;
@@ -338,6 +340,7 @@ export class AutoMergeWatcherAcquirer implements Acquirer {
       for (const pr of watched) {
         // A live disable takes effect between PRs, not only between ticks.
         if (!this.options.enabled()) break;
+        if (this.options.isRepoHeld?.(pr.repo)) continue;
         try {
           await this.pollPr(pr, force);
         } catch (error) {

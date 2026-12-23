@@ -3,6 +3,8 @@
 import { dirname } from "path";
 import { fileURLToPath } from "url";
 import { checkLicense } from "@devintern/license-check";
+import { requireEligibleCheckout } from "./lib/cli/public-checkout";
+import { setLicenseScope } from "./lib/config/license-scope";
 import { resolveHarness, resolveExecutablePathStrict } from "@devintern/agent-harness";
 import type { ResolvedHarness } from "@devintern/agent-harness";
 import { isMarkdownFilePath } from "@devintern/task-trackers";
@@ -342,12 +344,15 @@ async function main(): Promise<void> {
         supabaseConfig,
         requireAutomation: true,
         allowTrial: process.env.DEVINTERN_WORKER_TRIAL === "1",
+        allowPublicRepos: true,
       });
       if (licenseResult.trialAvailable) {
         licenseResult.valid = false;
         licenseResult.message = "Start `devintern worker` once to activate the free Worker Pilot.";
       }
+      await requireEligibleCheckout(licenseResult);
       await enforceLicenseOrExit(licenseResult, AUTOMATION_ACCESS_EXIT_CODE);
+      setLicenseScope(licenseResult.scope);
     }
 
     // Pull latest changes from remote (unless git is disabled)
