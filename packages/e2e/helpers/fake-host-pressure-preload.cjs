@@ -9,16 +9,19 @@
 // re-read on every call, so the test flips it while the worker runs:
 //
 //   { "memAvailableKb": 8388608, "psiSomeAvg10": 0,
-//     "disk": { "bavail": 20000000, "ffree": 9000000 } }
+//     "disk": { "bavail": 20000000, "ffree": 9000000 },
+//     "workspaceDisk": { "bavail": 20000000, "ffree": 9000000 } }
 //
 // Every field is optional and defaults to a healthy host (16 GiB RAM with half
 // available, no pressure, a 100 GB filesystem with 80 GB and 9M inodes free). A
 // missing or unreadable file means healthy. The bundled CLI imports
 // `readFileSync` and `statfsSync` from "fs"; Bun's ESM bindings for builtins
 // follow this CommonJS object (see fake-cgroup-preload.cjs), so patching it
-// reaches them. Only the memory files and the one filesystem named by
-// E2E_FAKE_DISK_PATH (the worker's temp directory) are faked; every other path
-// passes through unchanged. Only processes started with `--preload` load this.
+// reaches them. Only the memory files, the filesystem named by
+// E2E_FAKE_DISK_PATH (the worker's temp directory, state in "disk"), and, when
+// set, the one named by E2E_FAKE_WORKSPACE_DISK_PATH (the workspace directory,
+// state in "workspaceDisk") are faked; every other path passes through
+// unchanged. Only processes started with `--preload` load this.
 const fs = require("node:fs");
 const path = require("node:path");
 
@@ -29,6 +32,11 @@ if (controlPath === undefined) {
 const fakeDiskPath = process.env.E2E_FAKE_DISK_PATH;
 if (fakeDiskPath === undefined) {
   throw new Error("fake-host-pressure-preload needs E2E_FAKE_DISK_PATH");
+}
+
+const fakeDisks = [[fakeDiskPath, "disk"]];
+if (process.env.E2E_FAKE_WORKSPACE_DISK_PATH !== undefined) {
+  fakeDisks.push([process.env.E2E_FAKE_WORKSPACE_DISK_PATH, "workspaceDisk"]);
 }
 
 const MEM_TOTAL_KB = 16 * 1024 * 1024;
@@ -60,8 +68,11 @@ fs.readFileSync = function (file, ...rest) {
 };
 
 fs.statfsSync = function (file, ...rest) {
-  if (typeof file === "string" && path.resolve(file) === path.resolve(fakeDiskPath)) {
-    const disk = control().disk ?? {};
+  const faked =
+    typeof file === "string" &&
+    fakeDisks.find(([fakePath]) => path.resolve(file) === path.resolve(fakePath));
+  if (faked) {
+    const disk = control()[faked[1]] ?? {};
     return {
       type: 0,
       bsize: BLOCK_SIZE,
