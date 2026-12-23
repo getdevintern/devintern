@@ -72,6 +72,8 @@ Add a profile page at `/profile` that shows the signed-in user's name and avatar
 
 Query filters match `status` and other frontmatter values ignoring case, spaces, hyphens, and underscores (so `To Do` matches `status=todo`).
 
+A key needs at least one letter (`a-z`) or digit. A `key` without one is ignored in favor of the filename, and the task fails if the filename has none either.
+
 The title is the first `# H1` heading, or the filename stem. If the file has no `## Implementation Instructions` section, a short default prompt is appended; add your own section to override it. Special characters in the key become hyphens in the branch name.
 
 Since `status` is edited in place, commit the file if you want to track the transitions.
