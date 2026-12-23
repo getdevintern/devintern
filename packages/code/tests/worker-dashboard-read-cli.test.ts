@@ -449,7 +449,7 @@ describe("devintern worker read-only dashboard commands", () => {
       writeFileSync(join(empty, "workspace.toml"), WORKSPACE_TOML);
       const result = run("runs", ["--workspace", empty, "--json"]);
       expect(result.code).toBe(1);
-      expect(result.stdout).toBe("");
+      expect(JSON.parse(result.stdout)).toMatchObject({ errorCode: "database_unavailable" });
       expect(result.stderr).toContain(`No worker database at ${workspaceDbPath(empty)}`);
       expect(existsSync(workspaceStateDir(empty))).toBe(false);
     } finally {
@@ -482,7 +482,7 @@ describe("devintern worker read-only dashboard commands", () => {
       writeFileSync(join(empty, "workspace.toml"), WORKSPACE_TOML);
       const result = run("queue", ["--workspace", empty, "--json"]);
       expect(result.code).toBe(1);
-      expect(result.stdout).toBe("");
+      expect(JSON.parse(result.stdout)).toMatchObject({ errorCode: "database_unavailable" });
       expect(result.stderr).toContain(`No worker database at ${workspaceDbPath(empty)}`);
       expect(existsSync(workspaceStateDir(empty))).toBe(false);
     } finally {
@@ -526,6 +526,42 @@ describe("devintern worker read-only dashboard commands", () => {
     }
   });
 
+  test("--json read failures print one error object; text output stays off stdout", () => {
+    const missing = mkdtempSync(join(tmpdir(), "worker-read-json-missing-"));
+    const broken = mkdtempSync(join(tmpdir(), "worker-read-json-broken-"));
+    try {
+      writeFileSync(join(missing, "workspace.toml"), WORKSPACE_TOML);
+      writeFileSync(join(broken, "workspace.toml"), WORKSPACE_TOML);
+      mkdirSync(workspaceStateDir(broken), { recursive: true });
+      writeFileSync(workspaceDbPath(broken), "this is not a sqlite database at all, just text");
+      for (const command of ["overview", "queue", "runs"] as const) {
+        for (const [args, errorCode] of [
+          [["--workspace", missing], "database_unavailable"],
+          [["--workspace", broken], "database_unavailable"],
+          [["--bogus"], "invalid_arguments"],
+          [["extra"], "invalid_arguments"],
+        ] as [string[], string][]) {
+          const result = run(command, [...args, "--json"]);
+          expect(result.code).toBe(1);
+          expect(result.stdout.trim().split("\n")).toHaveLength(1);
+          const document = JSON.parse(result.stdout);
+          expect(Object.keys(document).sort()).toEqual(["error", "errorCode", "nextSteps"]);
+          expect(document.errorCode).toBe(errorCode);
+          expect(result.stderr).toContain(document.error);
+
+          // Without --json: same stderr, nothing on stdout. `queue` with no
+          // database is the friendly exit-0 message tested above.
+          if (command === "queue" && args[1] === missing) continue;
+          const text = run(command, args);
+          expect(text).toEqual({ code: 1, stdout: "", stderr: result.stderr });
+        }
+      }
+    } finally {
+      rmSync(missing, { recursive: true, force: true });
+      rmSync(broken, { recursive: true, force: true });
+    }
+  });
+
   test("API errors and bad arguments exit non-zero on stderr", () => {
     for (const [command, args, message] of [
       ["runs", ["show", "99999"], "run 99999 not found"],
@@ -541,16 +577,11 @@ describe("devintern worker read-only dashboard commands", () => {
       const result = run(command, [...args, "--json"]);
       expect(result.code).toBe(1);
       expect(result.stderr).toContain(message);
-      if (command === "runs" && args[0] === "show") {
-        // Run-detail reads print one machine-readable failure object.
-        expect(JSON.parse(result.stdout)).toMatchObject({
-          error: expect.stringContaining(message),
-          errorCode: expect.any(String),
-          nextSteps: expect.any(Array),
-        });
-      } else {
-        expect(result.stdout).toBe("");
-      }
+      expect(JSON.parse(result.stdout)).toMatchObject({
+        error: expect.stringContaining(message),
+        errorCode: expect.any(String),
+        nextSteps: expect.any(Array),
+      });
     }
   });
 

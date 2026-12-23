@@ -239,7 +239,7 @@ With `--json`, a command prints exactly the body of the matching dashboard API r
 devintern worker stats --window 7d --json | jq '.stats.successRate'
 ```
 
-The commands use the workspace from `--workspace`, then `DEVINTERN_WORKSPACE_DIR`, then `~/.devintern`. They never modify the database. If it is missing, `worker queue` without `--json` explains that the worker has not started yet and exits `0`; `worker status` still answers without one, and `worker plans` lists no plans. Every other case — another command, an unreadable database (wrong permissions or a sandbox denial), or any `--json` invocation including `worker queue --json` — prints why and exits with code `1`. `--json` is the reliable way for scripts to tell a missing database from an empty queue.
+The commands use the workspace from `--workspace`, then `DEVINTERN_WORKSPACE_DIR`, then `~/.devintern`. They never modify the database. If it is missing, `worker queue` without `--json` explains that the worker has not started yet and exits `0`; `worker status` still answers without one, and `worker plans` lists no plans. Every other case — another command, an unreadable database (wrong permissions or a sandbox denial), or any `--json` invocation including `worker queue --json` — prints why and exits with code `1`. With `--json`, stdout then carries one `{ "error", "errorCode", "nextSteps" }` object instead of the document (see [error codes](./delegation-errors.md)). `--json` is the reliable way for scripts to tell a missing database from an empty queue.
 
 ## Local by design
 

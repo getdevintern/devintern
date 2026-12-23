@@ -4,7 +4,7 @@ sidebarLabel: "Errors and Exit Codes"
 description: "Stable error codes, next steps, and exit codes of `worker add`, `worker wait`, `worker task`, `worker cancel`, `worker harness clear-limit`, `worker runs`, and the `devintern mcp` tools, so a script or coding agent can recover from a failure on its own."
 section: "Automation"
 order: 1.9
-dateModified: 2026-12-03
+dateModified: 2026-12-23
 tags: ["worker", "delegation", "errors", "exit-codes", "json", "mcp"]
 ---
 
@@ -12,14 +12,14 @@ tags: ["worker", "delegation", "errors", "exit-codes", "json", "mcp"]
 
 Part of [Delegate Tasks to the Worker](./delegation.md).
 
-When a delegation or queue command fails with `--json`, stdout still carries exactly one JSON object. It keeps the fields that command always prints (for example `taskKey`, `outcome`, and `message` from `worker cancel`) and adds:
+When a delegation, queue, or [read](./dashboard.md#read-dashboard-data-from-the-command-line) command fails with `--json`, stdout still carries exactly one JSON object. It keeps the fields that command always prints (for example `taskKey`, `outcome`, and `message` from `worker cancel`) and adds:
 
 - `errorCode`: a stable code from the table below. Branch on it instead of parsing the message.
 - `nextSteps`: what to do next, each `{ id, message, command }` (plus `url` when a person must open a page). `command` runs as written on the worker host and names the workspace when it is not the default. The list can be empty.
 
 A command with no failure object of its own prints `{ "error": "...", "errorCode": "...", "nextSteps": [...] }`. Human-readable lines still go to stderr.
 
-This applies to `worker add`, `worker wait`, `worker task show|update`, `worker cancel`, `worker harness clear-limit`, `worker runs show|logs|artifacts`, `worker plans show`, and the [`worker plans` actions](orchestrator.md#follow-and-cancel). A task that ran and failed, was cancelled, or was still running when the wait timed out also carries `errorCode` and `nextSteps`.
+This applies to `worker add`, `worker wait`, `worker task show|update`, `worker cancel`, `worker harness clear-limit`, every [read command](./dashboard.md#read-dashboard-data-from-the-command-line) (such as `worker overview`, `worker queue`, and `worker runs`), and the [`worker plans` actions](orchestrator.md#follow-and-cancel). A task that ran and failed, was cancelled, or was still running when the wait timed out also carries `errorCode` and `nextSteps`.
 
 ```json
 {
