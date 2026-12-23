@@ -119,7 +119,8 @@ export const SIGN_IN_AGENTS: readonly SignInAgent[] = [
     displayName: "Codex",
     binary: "codex",
     signInHow: "run `codex login`",
-    apiKeyEnv: ["OPENAI_API_KEY", "CODEX_API_KEY"],
+    // Not OPENAI_API_KEY: `codex exec` sends no credential for it.
+    apiKeyEnv: ["CODEX_API_KEY"],
     status: { args: ["login", "status"], read: readTextStatus },
     loginOptional: usesCustomCodexProvider,
   },

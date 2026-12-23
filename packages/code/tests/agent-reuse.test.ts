@@ -83,8 +83,14 @@ describe("findAgentReuseOffer", () => {
   });
 
   test("an API key in the environment counts as signed in", () => {
-    const offer = findAgentReuseOffer({ OPENAI_API_KEY: "sk-x" }, host({ installed: ["codex"] }));
+    const offer = findAgentReuseOffer({ CODEX_API_KEY: "sk-x" }, host({ installed: ["codex"] }));
     expect(offer?.ready.map((agent) => agent.name)).toEqual(["codex"]);
+  });
+
+  test("OPENAI_API_KEY alone does not sign Codex in", () => {
+    expect(
+      findAgentReuseOffer({ OPENAI_API_KEY: "sk-x" }, host({ installed: ["codex"] })),
+    ).toBeNull();
   });
 
   test("leaves a working or undecidable default alone", () => {

@@ -415,6 +415,15 @@ describe("harness check: agent sign-in", () => {
     expect(await status('[profiles.unused]\nmodel_provider = "mine"')).toBe("action");
   });
 
+  test("Codex signed out: CODEX_API_KEY counts as a login, OPENAI_API_KEY does not", async () => {
+    const codex = fakeCli("codex");
+    writeFileSync(codex, "#!/bin/sh\necho 'Not logged in'\nexit 1\n");
+    const status = async (key: string) =>
+      (await check(env({ AGENT_HARNESS: "codex", CODEX_HOME: binDir, [key]: "sk-x" }))).status;
+    expect(await status("OPENAI_API_KEY")).toBe("action");
+    expect(await status("CODEX_API_KEY")).toBe("ok");
+  });
+
   test("a sandbox that may hide the login only warns", async () => {
     claudeStub(SIGNED_OUT);
     const result = await check(env(), true);
