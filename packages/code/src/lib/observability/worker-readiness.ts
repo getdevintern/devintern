@@ -386,6 +386,7 @@ async function defaultCheckEntitlement(workspaceDir: string): Promise<WorkerEnti
     supabaseConfig: loadSupabaseConfig(workspaceCodeStateDir(workspaceDir)),
     requireAutomation: true,
     allowTrial: true,
+    allowPublicRepos: true,
     // Doctor runs in a terminal or for an agent setting up, not as the daemon.
     setup: true,
     loginCommand: "devintern worker login",

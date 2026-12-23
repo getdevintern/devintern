@@ -36,6 +36,13 @@ describe("output dir", () => {
     expect(taskOutputDir("ABC-1")).toBe(join(defaultOutputDir(), "abc-1"));
   });
 
+  test.each(["", ".", "..", "../x", "a/b", "a/.."])(
+    "refuses the key %p, which is not a direct child",
+    (key) => {
+      expect(() => taskOutputDir(key)).toThrow(/Invalid task key.*directly inside/);
+    },
+  );
+
   test("tightens a 0777 default", () => {
     mkdirSync(defaultOutputDir());
     chmodSync(defaultOutputDir(), 0o777);

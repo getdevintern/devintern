@@ -7,6 +7,7 @@
  * so their stacked PRs keep their base until a human retargets them.
  */
 
+import { isRepoHeld } from "../worker/repo-access";
 import { isAutomationsOnly } from "./worker-mode";
 import { startFirstTickInBackground } from "../acquirers/background-tick";
 import { parseEnvInteger } from "../config/env-integer";
@@ -245,6 +246,7 @@ export async function buildStackedPrAcquirer(options: {
       },
     }),
     isPrBusy: createPrBusyChecker(config, runStore),
+    isRepoHeld,
   });
   return [
     new StackedPrAcquirer(

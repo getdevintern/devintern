@@ -281,7 +281,9 @@ cliTest(
           .slice(1),
         resolved,
       ).toEqual([headSha, baseSha]);
-      expect(pushLines(harness.gitLog), resolved).toEqual([`push origin ${AGENT_BRANCH}`]);
+      expect(pushLines(harness.gitLog), resolved).toEqual([
+        `push origin refs/heads/${AGENT_BRANCH}:refs/heads/${AGENT_BRANCH}`,
+      ]);
       expect(processedEvents(worker.dbPath, FEEDBACK_SOURCE), resolved).toContain(
         `sync:${codeHost.instanceUrl}:1!1:${mergeBaseSha}:${headSha}`,
       );

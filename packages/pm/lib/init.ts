@@ -3,7 +3,7 @@
  */
 
 import { join } from "node:path";
-import { readFile, writeFile, pathExists, mkdir } from "./runtime/fs.js";
+import { readFile, writeFile, writeSecretFile, pathExists, mkdir } from "./runtime/fs.js";
 import { getModuleDir } from "./runtime/path.js";
 import { askConfirm } from "./runtime/stdin.js";
 import { findCodeCredentials } from "./code-credentials";
@@ -54,7 +54,7 @@ export async function initializeProject(): Promise<void> {
   const envContent = applyMigratedConfig(envExampleContent, migrated);
 
   // Write .env file
-  await writeFile(envPath, envContent);
+  await writeSecretFile(envPath, envContent);
   console.log("✅ Created .env configuration file");
 
   await ensureGitignore(cwd);

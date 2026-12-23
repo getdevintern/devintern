@@ -615,7 +615,9 @@ cliTest(
       ).toEqual([fixture.headSha, fixture.baseSha]);
 
       const pushes = pushLines(fixture.gitLog, fixture.gitBaseline);
-      expect(pushes, diagnostics()).toEqual([`push origin ${FEATURE_BRANCH}`]);
+      expect(pushes, diagnostics()).toEqual([
+        `push origin refs/heads/${FEATURE_BRANCH}:refs/heads/${FEATURE_BRANCH}`,
+      ]);
       expect(
         pushes.some((line) => /--force/.test(line) || /(^|\s)\+\S+/.test(line)),
         diagnostics(),

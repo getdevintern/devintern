@@ -88,6 +88,11 @@ describe("worker scaffold/add-repo", () => {
     expect(runWorkerScaffold()).toBe(1); // second run refuses
   });
 
+  test.skipIf(process.platform === "win32")("scaffold creates an owner-only config", () => {
+    expect(runWorkerScaffold()).toBe(0);
+    expect(statSync(workspaceConfigPath()).mode & 0o777).toBe(0o600);
+  });
+
   test("scaffold next steps name tracker, task_query, env path, and doctor", () => {
     const lines: string[] = [];
     const logSpy = spyOn(console, "log").mockImplementation((...args: unknown[]) => {

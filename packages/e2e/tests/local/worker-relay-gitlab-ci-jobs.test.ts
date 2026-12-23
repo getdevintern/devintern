@@ -251,7 +251,9 @@ cliTest(
       await waitForCursor(harness, current.seq, "the headSha-only conflict job", JOB_TIMEOUT_MS);
       const resolved = diagnostics(harness, "after headSha-only change.changed");
       expect(agentRuns(worker), resolved).toEqual([{ mode: "conflict" }]);
-      expect(pushLines(harness.gitLog), resolved).toEqual([`push origin ${AGENT_BRANCH}`]);
+      expect(pushLines(harness.gitLog), resolved).toEqual([
+        `push origin refs/heads/${AGENT_BRANCH}:refs/heads/${AGENT_BRANCH}`,
+      ]);
       expect(showFile(gitBin, worker.remote, AGENT_BRANCH, "src/greeting.ts"), resolved).toBe(
         MERGED_GREETING,
       );

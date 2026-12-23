@@ -7,7 +7,7 @@ import { tmpdir } from "os";
 import { ScheduledRetryStore } from "../src/lib/state/run-retry";
 import { RunStore } from "../src/lib/state/run-recorder";
 import { resetWorkerFailover } from "../src/lib/worker/failover";
-import { RetryQueueAcquirer } from "../src/lib/workspace/retry-acquirer";
+import { RetryHeldError, RetryQueueAcquirer } from "../src/lib/workspace/retry-acquirer";
 import type { TaskExecutionResult } from "../src/lib/acquirers/task-polling";
 
 describe("RetryQueueAcquirer", () => {
@@ -60,6 +60,37 @@ describe("RetryQueueAcquirer", () => {
     expect(calls).toEqual(["PROJ-1", "PROJ-2"]);
     expect(store.hasActive("PROJ-1")).toBe(false);
     expect(store.hasActive("PROJ-2")).toBe(false);
+    expect(store.hasPending()).toBe(false);
+  });
+
+  test("leaves retries of held repositories pending until they are eligible", async () => {
+    const held = new Set(["closed", "routed"]);
+    store.schedule({ taskKey: "PROJ-1", repo: "closed", actor: "a@x.com" });
+    // No pinned repo: only the run finds out where it routes.
+    store.schedule({ taskKey: "PROJ-2", actor: "a@x.com" });
+    store.schedule({ taskKey: "PROJ-3", repo: "open", actor: "a@x.com" });
+    const calls: string[] = [];
+    const acquirer = new RetryQueueAcquirer({
+      store,
+      execute: async (taskKey) => {
+        calls.push(taskKey);
+        if (taskKey === "PROJ-2" && held.has("routed")) throw new RetryHeldError("routed");
+        return true;
+      },
+      isRepoHeld: (repo) => held.has(repo),
+      intervalSeconds: 3600,
+    });
+
+    await acquirer.tick();
+    await acquirer.tick();
+
+    expect(calls).toEqual(["PROJ-2", "PROJ-3"]);
+    expect(store.listPending().map((retry) => retry.taskKey)).toEqual(["PROJ-1", "PROJ-2"]);
+
+    held.clear();
+    await acquirer.tick();
+
+    expect(calls).toEqual(["PROJ-2", "PROJ-3", "PROJ-1", "PROJ-2"]);
     expect(store.hasPending()).toBe(false);
   });
 

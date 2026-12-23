@@ -13,6 +13,7 @@
     "./attachments": "./lib/attachments.ts",
     "./package.json": "./package.json",
     "./config": "./lib/config.ts",
+    "./fs": "./lib/runtime/fs.ts",
     "./init": "./lib/init-wizard.ts",
     "./init-shared": "./lib/init-shared.ts"
   },

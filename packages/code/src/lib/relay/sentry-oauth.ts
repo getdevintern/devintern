@@ -12,7 +12,7 @@ import { randomBytes } from "crypto";
 import { mkdirSync, readFileSync, rmSync } from "fs";
 import { dirname, join } from "path";
 
-import { writeFileAtomic } from "../init/worker-init-fs";
+import { writeFileAtomic } from "../utils/atomic-file";
 import {
   SENTRY_INTEGRATION_NOT_ALLOWED,
   SENTRY_INTEGRATION_UNAVAILABLE,

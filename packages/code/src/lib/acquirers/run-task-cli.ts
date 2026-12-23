@@ -72,8 +72,8 @@ export async function runTaskViaCli(
     /** Wait for the harness a usage limit interrupts instead of failing over. */
     usageLimitWait?: UsageLimitWaitOptions;
     /**
-     * Called after a clean exit with the status the child recorded, which can
-     * still be `escalated` or `failed`.
+     * Called after a clean exit or a skip with the status the child recorded,
+     * which can still be `escalated` or `failed`.
      */
     onOutcome?: (outcome: RunOutcomeHint) => void;
     /**
@@ -207,7 +207,8 @@ export async function runTaskViaCli(
   if (outcomeDir) rmSync(outcomeDir, { recursive: true, force: true });
   if (interrupted) return "interrupted";
   const taskResult = cliResultToTaskResult(result);
-  if (taskResult === true && outcome) opts.onOutcome?.(outcome);
+  // A held task exits as a skip and records why.
+  if ((taskResult === true || taskResult === "skipped") && outcome) opts.onOutcome?.(outcome);
   return taskResult;
 }
 

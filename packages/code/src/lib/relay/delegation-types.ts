@@ -28,7 +28,7 @@ export interface DelegationSource {
     hooks: {
       onUnrouted: (reason: "ambiguous" | "unrouted") => void;
       isCancelled: () => boolean;
-      onDeferred: (reason: "claimed" | "no_agent") => void;
+      onDeferred: (reason: "claimed" | "no_agent" | "repo_held", repo?: string) => void;
     },
   ): Promise<TaskPollOutcome>;
   /** The queued or running run of a task, whichever path started it. */

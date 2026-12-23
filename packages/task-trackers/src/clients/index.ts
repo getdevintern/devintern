@@ -25,6 +25,7 @@ export type {
 } from "./azure-devops.ts";
 
 export { GitHubClient } from "./github.ts";
+export type { GitHubIssueTextHistory } from "./github-issue-history.ts";
 export type {
   GitHubClientToken,
   GitHubIssue,

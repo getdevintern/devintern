@@ -3,7 +3,7 @@ import { join } from "path";
 import { runContext } from "../cli/context";
 import { isShuttingDown } from "../cli/shutdown-state";
 import { REMAINING_WORK_LABEL } from "../code-host/pr-body";
-import { resolveOutputDir } from "../config/output-dir";
+import { taskOutputDir } from "../config/output-dir";
 import { getTodoStatusForProject, resolveProjectKey } from "../config/project-settings";
 import { recordIncompleteAttempt } from "../state/retry-state";
 import type { DeliveryState } from "./run-harness-finalize";
@@ -32,7 +32,7 @@ export async function reportPipelineHalt(
   const report = `Pipeline stopped: ${reason}\n\n${remainingSection}${state.output}`;
   if (taskKey) {
     try {
-      const taskDir = join(resolveOutputDir(), taskKey.toLowerCase());
+      const taskDir = taskOutputDir(taskKey);
       writeFileSync(join(taskDir, "implementation-summary-incomplete.md"), report, "utf8");
     } catch (error) {
       console.warn(`⚠️  Failed to save incomplete verification summary: ${error}`);

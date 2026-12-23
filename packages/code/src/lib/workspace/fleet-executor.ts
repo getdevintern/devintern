@@ -17,6 +17,7 @@ import { getWorkerFailover, runHarnessForRecording } from "../worker/failover";
 import type { UsageLimitWaitOptions } from "../worker/harness-route";
 import { pruneUnpolledUsageLimitWaits } from "../state/usage-limit-waits";
 import { usageLimitWaitFor, waitingHarnessFor } from "./usage-limit-resume";
+import { allowsRepo } from "../worker/repo-access";
 import { createTaskSupervisor } from "../worker/supervisor";
 import { hostDiskSupervisorOptions } from "../worker/host-disk";
 import { hostMemorySupervisorOptions } from "../worker/host-memory";
@@ -404,8 +405,11 @@ export type FleetExecutorOptions = {
    * otherwise the executor does.
    */
   callerReportsDeferral?: boolean;
-  /** Why a run was deferred before its task subprocess could start. */
-  onDeferred?: (reason: "claimed" | "no_agent") => void;
+  /**
+   * Why a run was deferred before its task subprocess could start. A
+   * `repo_held` one (its repository needs a paid license) names the repo.
+   */
+  onDeferred?: (reason: "claimed" | "no_agent" | "repo_held", repo?: string) => void;
   /** The supervisor rejected the run before it started (admission hold or drain). */
   onNotAdmitted?: () => void;
   /** Called when routing picks no single repo, before the task is skipped. */
@@ -514,6 +518,14 @@ async function pruneDebugWorktrees(
 /** The acquiring team as the live config has it. */
 function currentTeam(config: WorkspaceConfig, team: TeamConfig | undefined) {
   return team ? (findTeam(config, team.name) ?? team) : undefined;
+}
+
+/** Report a run of a held repository (needs a paid license) as not started. */
+async function holdBack(repo: string, options: FleetExecutorOptions): Promise<boolean> {
+  if (await allowsRepo(repo)) return false;
+  options.onDeferred?.("repo_held", repo);
+  options.onNotAdmitted?.();
+  return true;
 }
 
 /** Which repo a polled task belongs to, under its team's routing rules. */
@@ -895,6 +907,10 @@ export function createGatedFleetTaskExecutor(
       console.error(`❌ ${scope} routed ${taskKey} to unknown repo "${decision.repo}"`);
       return false;
     }
+
+    // A held repository is not started at all: no claim on an agent, no git,
+    // and no tracker side effect. The ticket is checked again on a later poll.
+    if (await holdBack(repo.name, options)) return "waiting";
 
     // Defer before touching git: when the whole harness chain is usage-limited
     // or cooling down, the CLI child would exit without starting work, yet the

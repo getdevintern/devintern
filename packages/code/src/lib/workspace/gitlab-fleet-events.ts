@@ -1,4 +1,5 @@
 import { randomUUID } from "crypto";
+import { isRepoHeld } from "../worker/repo-access";
 import type { Acquirer } from "../../worker";
 import type { TaskExecutionResult } from "../acquirers/task-polling";
 import { createGitLabCiProvider } from "../code-host/gitlab/ci-provider";
@@ -159,6 +160,10 @@ export async function buildGitLabFleetAcquirers(options: {
     const { GitLabReviewsClient } = await import("../code-host/gitlab/reviews");
     const { runAddressReviewUrlViaCli, runResolveConflictsUrlViaCli } =
       await import("../acquirers/review-polling");
+    const isPollable = (mr: AgentPr) => {
+      const repo = resolveGitLabRepo(mr);
+      return Boolean(repo) && !isRepoHeld(repo?.name);
+    };
     const clientForGitLabMr = (mr: import("../state/worker-state").AgentPr) => {
       const repo = resolveGitLabRepo(mr);
       if (!repo) return null;
@@ -202,7 +207,7 @@ export async function buildGitLabFleetAcquirers(options: {
       intervalSeconds,
       workerState: state.workerState,
       queue: state.queue,
-      allowed: (mr) => Boolean(resolveGitLabRepo(mr)),
+      allowed: isPollable,
       clientFor: clientForGitLabMr,
       addressMr: (mr) => addressMr(mr),
       // Scheduled GitLab conflict windows need provider-neutral durable
@@ -276,7 +281,7 @@ export async function buildGitLabFleetAcquirers(options: {
         gitlabCiRows.clear();
         return state.workerState
           .listOpenAgentChangeRequests()
-          .filter((mr) => mr.provider === "gitlab" && Boolean(resolveGitLabRepo(mr)))
+          .filter((mr) => mr.provider === "gitlab" && isPollable(mr))
           .map((mr) => {
             const key = ciKey(mr);
             const rows = gitlabCiRows.get(key) ?? new Map();

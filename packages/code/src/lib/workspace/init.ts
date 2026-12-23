@@ -16,6 +16,7 @@ import { basename, join } from "path";
 import { findProjectRoot } from "@devintern/utils";
 
 import { Utils } from "../utils";
+import { writeSecretFile } from "../utils/secret-file";
 import { loadWorkspaceConfig, parseWorkspaceConfig } from "./config";
 import { parseEnvFile } from "./env";
 import { resolveWorkspaceDir, workspaceConfigPath, workspaceEnvPath } from "./paths";
@@ -372,7 +373,8 @@ export function ensureWorkspaceScaffold(log: WorkspaceLogFn = console.log): {
   }
 
   mkdirSync(workspaceDir, { recursive: true });
-  writeFileSync(configPath, CONFIG_TEMPLATE);
+  // Owner-only: `[repos.env]` may hold credentials.
+  writeSecretFile(configPath, CONFIG_TEMPLATE);
   const envPath = workspaceEnvPath(workspaceDir);
   if (!existsSync(envPath)) {
     writeFileSync(envPath, ENV_TEMPLATE, { mode: 0o600 });

@@ -133,8 +133,7 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Surface: External dependency: GitHub collaborator permission REST API
 - Status: `default`
 - Evidence: `tests/local/webhook-github-issue-comment.test.ts` (`bun run --filter @devintern/e2e test`)
-- Missing: Automatic recovery of the queued event. The server has no in-process retry after a failed lookup; the event is replayed only when the server restarts, which is not tested (recovery is proven with a redelivery of the same delivery id). Also not tested: a 404 lookup (deleted account), rate-limit responses, and the in-client retry backoff (disabled with `DEVINTERN_FETCH_MAX_RETRIES=0`).
-- Observed (unconfirmed intent): after a redelivery runs successfully, the first attempt's queue row stays `pending`, so from reading the source, a later server restart would process the same comment again (restart not tested).
+- Missing: Automatic recovery of the queued event. The server has no in-process retry after a failed lookup; the event is replayed only when the server restarts, and that replay is not exercised here (recovery is proven with a redelivery of the same delivery id, followed by a restart that replays nothing). Also not tested: a 404 lookup (deleted account), rate-limit responses, and the in-client retry backoff (disabled with `DEVINTERN_FETCH_MAX_RETRIES=0`).
 - Last reviewed: 2026-12-22
 
 ### `e2e-webhook-github-closed-pr-mention-reply`: a mention on a merged or closed PR gets one reply and no run
@@ -419,7 +418,7 @@ cd packages/e2e && bun test tests/local/webhook-github-issue-comment.test.ts
   control flips the same user to `write` and gets one run.
 - Permission lookup 502: nothing runs while it fails, the queue row returns to
   `pending`, and the delivery is not marked processed. Redelivering it after the
-  lookup recovers runs once.
+  lookup recovers runs once, and restarting the server afterwards replays nothing.
 - Merged and closed PR: each mention gets exactly one conversation comment with
   `<!-- devintern:closed-pr-mention -->` and the matching state, with no run,
   push or reaction, also after a redelivery. A mention by a read-only user on a

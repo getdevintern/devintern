@@ -405,9 +405,9 @@ export class TaskPollingAcquirer implements Acquirer {
                   // The retry gate skipped an unchanged incomplete ticket. This
                   // is not a run: report it as skipped, and keep the dedupe
                   // claim so it stays out of the sweep until the ticket changes.
-                  console.log(
-                    `⏭️  [${this.name}] ${task.key} skipped (previous attempt reported incomplete; ticket unchanged)`,
-                  );
+                  const why =
+                    recorded?.reason ?? "previous attempt reported incomplete; ticket unchanged";
+                  console.log(`⏭️  [${this.name}] ${task.key} skipped (${why})`);
                 } else {
                   console.log(
                     runCompletionMessage(this.name, result === true, recorded, `${task.key} `),

@@ -177,6 +177,8 @@ export interface ReviewPollingAcquirerOptions {
    * reconciliation always runs).
    */
   shouldPollFeedback?: (repo: string) => boolean;
+  /** Repositories to leave unpolled for now (they need a paid license). */
+  isRepoHeld?: (repo: string) => boolean;
   /** Safety sweep cadence while relay is healthy. Defaults to 30 minutes. */
   feedbackFallbackIntervalSeconds?: number;
   workerState: WorkerState;
@@ -490,6 +492,7 @@ export class ReviewPollingAcquirer implements Acquirer {
         if (allowedRepos && allowedRepos.length > 0 && !allowedRepos.includes(pr.repo)) {
           continue;
         }
+        if (this.options.isRepoHeld?.(pr.repo)) continue;
         const progress: PollProgress = { completed: new Set() };
         try {
           await this.pollPr(
@@ -511,7 +514,9 @@ export class ReviewPollingAcquirer implements Acquirer {
       // Team-PR base sync (opt-in per repo); no-op with no repo opted in.
       if (teamSyncRepos.length > 0) {
         const host = this.teamPrSweepHost(stages);
-        for (const repo of teamSyncRepos) await this.teamPrs.sweep(repo, watchedKeys, host);
+        for (const repo of teamSyncRepos) {
+          if (!this.options.isRepoHeld?.(repo)) await this.teamPrs.sweep(repo, watchedKeys, host);
+        }
       }
 
       // Only a tick where the same stage succeeded proves that stage's

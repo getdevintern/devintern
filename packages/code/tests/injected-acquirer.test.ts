@@ -61,6 +61,30 @@ describe("InjectedTaskAcquirer", () => {
     expect(store.hasPending()).toBe(false);
   });
 
+  test("leaves tasks of a held repository pending until it is released", async () => {
+    enqueue("local-a", "backend");
+    enqueue("local-b", "frontend");
+    let held = true;
+    const calls: string[] = [];
+    const acquirer = new InjectedTaskAcquirer({
+      store,
+      execute: async (task) => {
+        calls.push(task.taskKey);
+        return true;
+      },
+      isRepoHeld: (repo) => held && repo === "backend",
+      intervalSeconds: 3600,
+    });
+
+    await acquirer.tick();
+    expect(calls).toEqual(["local-b"]);
+    expect(store.listPending(10).map((task) => task.taskKey)).toEqual(["local-a"]);
+
+    held = false;
+    await acquirer.tick();
+    expect(calls).toEqual(["local-b", "local-a"]);
+  });
+
   test("logs a run recorded as escalated", async () => {
     enqueue("local-a");
     const acquirer = new InjectedTaskAcquirer({

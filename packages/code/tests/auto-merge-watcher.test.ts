@@ -116,6 +116,24 @@ describe("AutoMergeWatcherAcquirer", () => {
     rmSync(`${dbPath}-shm`, { force: true });
   });
 
+  test("leaves the PRs of a held repository alone", async () => {
+    const held = new AutoMergeWatcherAcquirer({
+      intervalSeconds: 60,
+      workerState,
+      queue,
+      enabled: () => true,
+      isRepoHeld: (repo) => repo === REPO,
+      fetchPr: async () => {
+        throw new Error("a held repository must not be polled");
+      },
+      mergePr: async () => {
+        throw new Error("a held repository must not be merged");
+      },
+    });
+    await held.tick();
+    expect(calls).toHaveLength(0);
+  });
+
   test("does nothing while disabled", async () => {
     enabled = false;
     await watcher().tick();

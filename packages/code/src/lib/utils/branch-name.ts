@@ -61,3 +61,14 @@ export function remoteBranchRefspec(branch: string): string {
   assertValidBranchName(branch);
   return `+refs/heads/${branch}:refs/remotes/origin/${branch}`;
 }
+
+/**
+ * Refspec that pushes the local `refs/heads/<branch>` to the same ref on the
+ * remote. Naming both sides keeps git's `push.default` and DWIM rules from
+ * choosing a different destination.
+ *
+ * @param branch - Branch name (short form)
+ */
+export function branchPushRefspec(branch: string): string {
+  return `refs/heads/${branch}:refs/heads/${branch}`;
+}

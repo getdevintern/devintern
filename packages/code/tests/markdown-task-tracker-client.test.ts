@@ -277,3 +277,31 @@ Refactor the auth middleware.
     }
   });
 });
+
+describe("MarkdownTaskTrackerClient unusable keys", () => {
+  test("falls back to the file name when the frontmatter key is only dots", async () => {
+    const testDir = makeTestDir();
+    const mdFile = join(testDir, "Add-Login.md");
+    writeFileSync(mdFile, "---\nkey: ..\n---\n\n# Add login\n");
+
+    try {
+      const task = await new MarkdownTaskTrackerClient({ cwd: testDir }).getTask(mdFile);
+      expect(task.key).toBe("add-login");
+    } finally {
+      cleanup(testDir);
+    }
+  });
+
+  test("names the file when neither key nor file name is usable", async () => {
+    const testDir = makeTestDir();
+    const mdFile = join(testDir, "...md");
+    writeFileSync(mdFile, "---\nkey: .-.\n---\n\n# Dots\n");
+
+    try {
+      const client = new MarkdownTaskTrackerClient({ cwd: testDir });
+      await expect(client.getTask(mdFile)).rejects.toThrow(`No usable task key for ${mdFile}`);
+    } finally {
+      cleanup(testDir);
+    }
+  });
+});
