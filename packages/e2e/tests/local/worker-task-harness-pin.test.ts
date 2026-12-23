@@ -160,6 +160,13 @@ cliTest(
         `feature/${unpinned.task_key}`,
       ]);
       expect(worker.logs).not.toContain("failing over to claude-code");
+
+      // Clearing the limit releases the held task without a restart.
+      writeArgvRecorder(worker.env[cliPathKey("codex")]!, join(worker.root, "agent.ts"), codex);
+      const cleared = await worker.runCli(["worker", "harness", "clear-limit", "codex", "--json"]);
+      expect(cleared.exitCode, cleared.stderr).toBe(0);
+      const released = await worker.waitForSettled(pinned.id);
+      expect(released.task.status, diagnostics()).toBe("done");
     } finally {
       await worker.dispose();
     }
