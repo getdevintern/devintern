@@ -3,7 +3,8 @@
  * login) must not loop forever behind a healthy-looking worker.
  *
  * A signed-out Claude Code reports the same thing as stream-json events on
- * stdout instead; the second markdown case covers that shape.
+ * stdout instead; the second markdown case covers that shape. The last case
+ * covers a direct `devintern <task>` run, which prints the fix hint itself.
  *
  * Drives the real built `devintern worker` daemon with a shell stub in place
  * of the agent: it prints a login error to stderr and exits 1, which the
@@ -20,6 +21,8 @@
 import { expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { FixtureWorkspace } from "../../helpers/fixture-workspace";
+import { AGENT_TEST_TIMEOUT_MS, checkedCommand } from "../../helpers/process";
 import { cliPath, WorkerFixture } from "../../helpers/worker";
 
 const cliTest = test.skipIf(!existsSync(cliPath));
@@ -298,4 +301,30 @@ cliTest.each([
   },
   // prepare + readiness + first attempt + deferral backoff + successful run.
   240_000,
+);
+
+cliTest(
+  "a direct task run with a signed-out agent exits 1 and prints the login fix",
+  async () => {
+    const run = new FixtureWorkspace();
+    try {
+      const remote = join(run.root, "remote.git");
+      await checkedCommand(["git", "init", "--bare", remote], run.root, run.env);
+      await run.prepare(remote, "test-token", {});
+      const stub = join(run.root, "bin/signed-out-agent.sh");
+      writeFileSync(stub, ["#!/bin/sh", ...BROKEN_RUN.events, "exit 1", ""].join("\n"), {
+        mode: 0o755,
+      });
+
+      // The later --agent-path replaces the fixture's working agent.
+      const result = await run.runTask({ extraArgs: ["--agent-path", stub] });
+
+      expect(result.exitCode, result.stderr).toBe(1);
+      expect(result.stderr).toContain(SIGNED_OUT);
+      expect(result.stderr).toContain("Fix: run `claude` once in a terminal to log in");
+    } finally {
+      run.dispose();
+    }
+  },
+  AGENT_TEST_TIMEOUT_MS,
 );
