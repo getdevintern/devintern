@@ -6,6 +6,7 @@
  * is agent output influenced by untrusted CI logs and ends up where others can
  * read it, so it is cleaned before it is stored.
  */
+import { extractImplementationSummary } from "../agent/implementation-summary";
 import { redactSecrets, stripAnsi } from "../observability/worker-logs";
 import { recordRunStage } from "../state/run-recorder";
 import type { RunStore } from "../state/run-recorder";
@@ -23,7 +24,9 @@ interface NoChangeDetail {
 /**
  * Make agent output safe to store and post: no terminal control sequences,
  * credentials, live `@` mentions, or HTML comments (which could forge a
- * `<!-- devintern:... -->` marker), and bounded in length.
+ * `<!-- devintern:... -->` marker), and bounded in length. Only the marked
+ * final block is kept when there is one, and a long text loses its start: the
+ * conclusion and next step come last.
  *
  * @returns The cleaned text, or undefined when nothing is left
  */
@@ -31,11 +34,22 @@ export function cleanAgentExplanation(answer: string): string | undefined {
   const plain = stripAnsi(answer.replace(/\r\n?/g, "\n"))
     // oxlint-disable-next-line no-control-regex -- removing control characters is the point
     .replace(/[\x00-\x08\x0B-\x1F\x7F]/g, "");
-  const text = redactSecrets(plain).trim().replace(/@/g, "@\u200b").replace(/<!--/g, "<\u200b!--");
+  const text = keepEnd(redactSecrets(extractImplementationSummary(plain)).trim());
   if (!text) return undefined;
-  return text.length > MAX_EXPLANATION_CHARS
-    ? `${text.slice(0, MAX_EXPLANATION_CHARS).trimEnd()}…`
-    : text;
+  // After the cut, so it can never separate a neutralizer from what it guards.
+  return text.replace(/@/g, "@\u200b").replace(/<!--/g, "<\u200b!--");
+}
+
+/** The last {@link MAX_EXPLANATION_CHARS}, starting on a whole line where one is near. */
+function keepEnd(text: string): string {
+  if (text.length <= MAX_EXPLANATION_CHARS) return text;
+  const cut = text.length - MAX_EXPLANATION_CHARS;
+  let tail = text.slice(cut);
+  const newline = tail.indexOf("\n");
+  if (text[cut - 1] !== "\n" && newline >= 0 && newline < MAX_EXPLANATION_CHARS / 2) {
+    tail = tail.slice(newline + 1);
+  }
+  return `…${tail.trimStart()}`;
 }
 
 /** Every line quoted, so the text's Markdown cannot break out of its section. */

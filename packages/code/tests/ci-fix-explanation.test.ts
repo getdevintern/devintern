@@ -54,7 +54,28 @@ describe("cleanAgentExplanation", () => {
   test("truncates long text", () => {
     const cleaned = cleanAgentExplanation("x".repeat(5_000))!;
     expect(cleaned).toHaveLength(1_501);
-    expect(cleaned.endsWith("…")).toBe(true);
+    expect(cleaned.startsWith("…")).toBe(true);
+  });
+
+  test("keeps the conclusion of a long answer, cut at a line boundary", () => {
+    const cleaned = cleanAgentExplanation(
+      `${"Looking at the logs first.\n".repeat(100)}Next step: re-run the job.`,
+    )!;
+    expect(cleaned.startsWith("…Looking at the logs first.\n")).toBe(true);
+    expect(cleaned.endsWith("Next step: re-run the job.")).toBe(true);
+  });
+
+  test("keeps only the marked final block when there is one", () => {
+    const cleaned = cleanAgentExplanation(
+      [
+        "Reading the logs.",
+        "<!-- devintern:summary:start -->",
+        "Flaky timeout; ask @octocat to re-run the job.",
+        "<!-- devintern:summary:end -->",
+        "Done.",
+      ].join("\n"),
+    );
+    expect(cleaned).toBe("Flaky timeout; ask @\u200boctocat to re-run the job.");
   });
 
   test("is undefined for an empty answer", () => {

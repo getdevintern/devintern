@@ -343,6 +343,7 @@ describe("Review Formatter", () => {
         logs: null,
       };
       expect(formatCiFixPrompt(base)).toContain("5. If no code change is right, make none");
+      expect(formatCiFixPrompt(base)).toContain("<!-- devintern:summary:start -->");
       const withSha = formatCiFixPrompt({ ...base, headSha: "acd5b40a1234567890abcdef" });
       expect(withSha).toContain("5. The checks failed on exactly");
       expect(withSha).toContain("6. If no code change is right, make none");
