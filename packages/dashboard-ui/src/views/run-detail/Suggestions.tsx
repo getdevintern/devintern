@@ -22,7 +22,7 @@ import { openAssistant } from "@/lib/assistant-bus";
 import { runAskContext } from "@/lib/assistant-context";
 import { Markdown } from "@/lib/markdown";
 
-const KIND_LABELS: Record<SuggestionKind, string> = {
+export const KIND_LABELS: Record<SuggestionKind, string> = {
   task: "Task",
   config: "Config",
   note: "Note",

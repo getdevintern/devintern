@@ -38,6 +38,12 @@ export interface Suggestion {
   actedAt?: number;
 }
 
+/** `GET /api/suggestions`. */
+export interface OpenSuggestions {
+  suggestions: Array<Suggestion & { automationId?: string; startedAt: number }>;
+  total: number;
+}
+
 export interface SuggestionRunDetail {
   stages: Array<{ detail?: string }>;
   suggestions: Suggestion[];
