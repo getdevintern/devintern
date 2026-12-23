@@ -90,7 +90,11 @@ describe("runs list", () => {
 
   test("the toolbar offers a class filter", () => {
     const html = render(
-      createElement(RunsView, { onOpenRun: () => {}, initialOutcomeClass: "internal" }),
+      createElement(RunsView, {
+        onOpenRun: () => {},
+        query: { outcomeClass: "internal" },
+        onQueryChange: () => {},
+      }),
     );
     expect(html).toContain(">Class<");
     expect(html).toContain("DevIntern problem");
