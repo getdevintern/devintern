@@ -6,6 +6,7 @@ import { isolatedEnvironment } from "./environment";
 import { cliPath } from "./fixture-workspace";
 import { freePort } from "./free-port";
 import { ensureLoopbackBypassesProxy } from "./loopback-proxy";
+import { killProcessTree, waitForProcessesGone } from "./worker";
 
 const HEALTH_TIMEOUT_MS = 30_000;
 const HEALTH_POLL_INTERVAL_MS = 50;
@@ -116,6 +117,19 @@ function writeAgentStub(root: string): string {
     { mode: 0o700 },
   );
   return stub;
+}
+
+/** `webhook_events` rows still queued (completed rows are removed), oldest first. */
+export function queuedEventRows(dbPath: string): Array<{ status: string; attempts: number }> {
+  const db = new Database(dbPath, { readonly: true });
+  try {
+    db.run("PRAGMA busy_timeout = 5000");
+    return db
+      .query("SELECT status, attempts FROM webhook_events ORDER BY created_at")
+      .all() as ReturnType<typeof queuedEventRows>;
+  } finally {
+    db.close();
+  }
 }
 
 /** Write the queue metadata row that makes the restored failover chain exhausted. */
@@ -305,6 +319,25 @@ export class WebhookServerFixture {
       }
     }
     await Promise.all(this.captured);
+  }
+
+  /**
+   * Simulate a hard crash: SIGKILL the server and every descendant (the agent
+   * is spawned detached and would otherwise survive), so no shutdown hook runs.
+   * Only processes under this fixture's own child are signalled. The root is
+   * kept. Returns the signalled pids, or `[]` when already stopped.
+   */
+  async crash(): Promise<number[]> {
+    if (this.stopped || this.child.exitCode !== null) return [];
+    this.stopped = true;
+    const pids = killProcessTree(this.child.pid);
+    await this.child.exited;
+    const survivors = await waitForProcessesGone(pids);
+    if (survivors.length > 0) {
+      throw new Error(`processes survived SIGKILL: ${survivors.join(", ")}`);
+    }
+    await Promise.all(this.captured);
+    return pids;
   }
 
   /** Stop the child and remove the temporary root. */
