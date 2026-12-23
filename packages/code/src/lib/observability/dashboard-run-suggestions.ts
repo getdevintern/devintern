@@ -1,5 +1,6 @@
 /**
- * Run suggestions over HTTP: `GET /api/runs/:id/suggestions` and the
+ * Run suggestions over HTTP: `GET /api/runs/:id/suggestions`, the open ones of
+ * all runs (`GET /api/suggestions`), and the
  * Dismiss / Reopen actions (`POST /api/runs/:id/suggestions/:sid/dismiss|reopen`).
  * Delegating goes through `POST /api/tasks` (with `parentRunId` and
  * `suggestionId`), so a task is created and the suggestion marked in one request.
@@ -9,6 +10,7 @@ import {
   actOnRunSuggestion,
   getRunSuggestion,
   markSuggestionDelegated,
+  readOpenSuggestions,
   readRunSuggestions,
   withWritableRunsDb,
 } from "../state/run-suggestions";
@@ -95,8 +97,9 @@ export function handleSuggestionStatus(
 const SUGGESTIONS_PATH = /^\/api\/runs\/([^/]+)\/suggestions(?:\/([^/]+)\/(dismiss|reopen))?$/;
 
 /**
- * Route `/api/runs/:id/suggestions[/:sid/dismiss|reopen]`; null for any other
- * path, so the caller keeps matching. GET lists, POST acts on one suggestion.
+ * Route `GET /api/suggestions` and
+ * `/api/runs/:id/suggestions[/:sid/dismiss|reopen]`; null for any other path, so
+ * the caller keeps matching. GET lists, POST acts on one suggestion.
  */
 export function routeRunSuggestions(
   data: DashboardData,
@@ -104,6 +107,9 @@ export function routeRunSuggestions(
   pathname: string,
   actor: string,
 ): ApiResponse | null {
+  if (method === "GET" && pathname === "/api/suggestions") {
+    return { status: 200, body: readOpenSuggestions(data.dbPath) };
+  }
   const match = pathname.match(SUGGESTIONS_PATH);
   if (!match) return null;
   const [, runId, suggestionId, action] = match;

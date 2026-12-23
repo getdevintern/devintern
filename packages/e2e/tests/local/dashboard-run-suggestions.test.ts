@@ -18,7 +18,11 @@ import {
   SUGGESTIONS_START,
   SuggestionWorker,
 } from "../../helpers/run-suggestions";
-import type { Suggestion, SuggestionRunDetail } from "../../helpers/run-suggestions";
+import type {
+  OpenSuggestions,
+  Suggestion,
+  SuggestionRunDetail,
+} from "../../helpers/run-suggestions";
 import { cliPath } from "../../helpers/worker";
 
 const builtCli = existsSync(cliPath);
@@ -72,6 +76,15 @@ test.skipIf(!builtCli)(
       const expected = expectedItems(run.id);
       expect(await context.suggestions(run.id), worker.tail()).toEqual(expected);
       expect(await context.cli(run.id, true)).toEqual(expected);
+      const open = await context.get<OpenSuggestions>("/api/suggestions");
+      expect(open).toEqual({
+        total: expected.length,
+        suggestions: expected.map((item) => ({
+          ...item,
+          automationId: run.automation_id!,
+          startedAt: run.started_at,
+        })),
+      });
 
       const detail = await context.get<SuggestionRunDetail>(`/api/runs/${run.id}`);
       expect(detail.suggestions).toEqual(expected);
@@ -181,6 +194,12 @@ test.skipIf(!builtCli)(
         });
       }
       expect((await context.act(note, "dismiss")).status).toBe(200);
+
+      // Only the open ones are listed across runs.
+      const open = await context.get<OpenSuggestions>("/api/suggestions");
+      expect(open.total).toBe(2);
+      expect(open.suggestions.map((item) => item.id)).not.toContain(task.id);
+      expect(open.suggestions.map((item) => item.id)).not.toContain(note.id);
 
       const before = await context.suggestions(runId);
       expect(before.map((item) => item.status)).toEqual(["open", "open", "dismissed", "delegated"]);
