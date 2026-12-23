@@ -9,6 +9,7 @@ import {
   readFile as nodeReadFile,
   writeFile as nodeWriteFile,
   access,
+  chmod,
   mkdir as nodeMkdir,
   rm as nodeRm,
 } from "node:fs/promises";
@@ -35,6 +36,25 @@ export async function writeFile(path: string, content: string): Promise<void> {
     await nodeMkdir(dir, { recursive: true });
   }
   await nodeWriteFile(path, content, "utf-8");
+}
+
+/**
+ * {@link writeFile} for files holding secrets: the file ends up owner-only
+ * (0600), even if it already existed with a wider mode. An existing file is
+ * tightened before the new content goes in. Windows keeps its default access.
+ * @param path - Absolute or relative file path.
+ * @param content - UTF-8 string to write.
+ */
+export async function writeSecretFile(path: string, content: string): Promise<void> {
+  await nodeMkdir(dirname(path), { recursive: true });
+  if (process.platform !== "win32") {
+    try {
+      await chmod(path, 0o600);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+  }
+  await nodeWriteFile(path, content, { encoding: "utf-8", mode: 0o600 });
 }
 
 /**
