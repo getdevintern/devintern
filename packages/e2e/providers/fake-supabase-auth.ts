@@ -17,7 +17,8 @@
  *
  * The request log stores the method, path, and whether the bearer token
  * matched, never a header or body value. The server binds `127.0.0.1:0` and
- * never makes outbound requests.
+ * never makes outbound requests. {@link FakeSupabaseAuth.goDown} and {@link
+ * FakeSupabaseAuth.comeUp} take it away and bring it back on the same port.
  */
 
 /** One received request. */
@@ -69,16 +70,12 @@ export class FakeSupabaseAuth {
   readonly requests: FakeSupabaseAuthRequest[] = [];
   readonly url: string;
 
-  private readonly server: ReturnType<typeof Bun.serve>;
+  private server: ReturnType<typeof Bun.serve>;
   private refresh: FakeSupabaseRefresh | undefined;
   private authCode: string | undefined;
 
   constructor(private accessToken: string) {
-    this.server = Bun.serve({
-      hostname: "127.0.0.1",
-      port: 0,
-      fetch: (request) => this.handle(request),
-    });
+    this.server = this.listen(0);
     this.url = `http://127.0.0.1:${this.server.port}`;
   }
 
@@ -94,6 +91,24 @@ export class FakeSupabaseAuth {
 
   stop(): void {
     this.server.stop(true);
+  }
+
+  /** Stop listening, so connections to {@link url} are refused. */
+  goDown(): void {
+    this.server.stop(true);
+  }
+
+  /** Listen on the same port again, after {@link goDown}. */
+  comeUp(): void {
+    this.server = this.listen(Number(new URL(this.url).port));
+  }
+
+  private listen(port: number): ReturnType<typeof Bun.serve> {
+    return Bun.serve({
+      hostname: "127.0.0.1",
+      port,
+      fetch: (request) => this.handle(request),
+    });
   }
 
   private async handle(request: Request): Promise<Response> {

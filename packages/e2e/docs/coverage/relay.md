@@ -196,6 +196,34 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Missing: a sweep that runs while the relayed mention run is still in flight; a new `deliveryId` for an already addressed review or comment; a retryable failure rewinding the cursor.
 - Last reviewed: 2026-12-22
 
+### Jira OAuth refresh during a DevIntern sign-in outage: polling worker pauses and recovers
+
+- Gap id: `e2e-relay-oauth-refresh-sign-in-outage-jira`
+- Surface: `devintern worker` surface; External dependency: relay, DevIntern sign-in server
+- Status: `default`
+- Evidence: `tests/local/worker-oauth-refresh-outage.test.ts`; `bun run --filter @getdevintern/code build`, then `bun test tests/local/worker-oauth-refresh-outage.test.ts` from `packages/e2e`. Expired Jira token and expired session with the sign-in server refusing connections: the worker stays up across two failed ticks, logs the outage as temporary with no sign-in or reconnect advice, sends nothing to the relay or the Jira gateway, runs nothing and keeps the refresh token without `needsReauth`. After the server returns on the same port, without a restart: one session refresh, one `jira-oauth-refresh`, and the ready issue succeeds.
+- Missing: a sign-in server answering 5xx or hanging (only refused connections); the real supabase-js backoff timing (collapsed by a preload).
+- Last reviewed: 2026-12-23
+
+### `worker doctor` during a DevIntern sign-in outage (Jira and Linear OAuth)
+
+- Gap id: `e2e-relay-oauth-refresh-sign-in-outage-doctor`
+- Surface: `devintern worker doctor`; External dependency: DevIntern sign-in server
+- Status: `default`
+- Evidence: `tests/local/worker-oauth-refresh-outage.test.ts`; `bun run --filter @getdevintern/code build`, then `bun test tests/local/worker-oauth-refresh-outage.test.ts` from `packages/e2e`. For Jira and for Linear, `doctor --json` fails the `credentials` check with the unreachable message, the network hint and the `retry-credentials` next step, with no sign-in or reconnect step, and leaves the stored connection in place.
+- Missing: text (non-JSON) output; team-scoped credentials.
+- Last reviewed: 2026-12-23
+
+### GitHub user token refresh during a DevIntern sign-in outage
+
+- Gap id: `e2e-relay-oauth-refresh-sign-in-outage-github`
+- Surface: `devintern worker` and `worker doctor`; External dependency: relay, DevIntern sign-in server
+- Status: `default`
+- Evidence: `tests/local/worker-oauth-refresh-outage.test.ts`; `bun run --filter @getdevintern/code build`, then `bun test tests/local/worker-oauth-refresh-outage.test.ts` from `packages/e2e`. One queued task fails with `outcome_class` `environment` and the unreachable reason; no PR is attempted, the expired token reaches no API request, git gets no ambient or replacement credential, the connection keeps its refresh token without `needsReauth`, and doctor's `github-credential` row warns with the network hint.
+- Observed (unconfirmed intent): git is still offered the expired stored access token, the agent runs and the branch is pushed, then the run fails with `pushed but PR creation failed`. The push works here because the remote is a local bare repository; real GitHub is expected to refuse an expired token, which was not tested. The test does not pin the push.
+- Missing: an HTTPS remote that rejects the expired token; recovery after the outage.
+- Last reviewed: 2026-12-23
+
 ## Test notes
 
 ### Relay GitHub PR events (offline)
@@ -489,6 +517,22 @@ Run with `bun test tests/local/worker-relay-sentry-events.test.ts` or
 ```sh
 bun run --filter @getdevintern/code build
 cd packages/e2e && bun test tests/local/worker-sentry-token-refresh.test.ts
+```
+
+### OAuth refresh during a sign-in outage (offline)
+
+`tests/local/worker-oauth-refresh-outage.test.ts` seeds an expired tracker or
+GitHub token and an expired DevIntern session, then stops `FakeSupabaseAuth`
+(`goDown`, later `comeUp` on the same port) so connections are refused.
+`withJiraOAuthWorker` and `withGitHubOAuthWorker` take `expiredSession`, which
+also preloads `helpers/fast-auth-backoff-preload.cjs`. It proves that the
+outage reads as temporary for the Jira worker (which then recovers without a
+restart), for `worker doctor` (Jira, Linear, GitHub) and for a GitHub run.
+Prerequisite: the built CLI only.
+
+```sh
+bun run --filter @getdevintern/code build
+cd packages/e2e && bun test tests/local/worker-oauth-refresh-outage.test.ts
 ```
 
 ### GitLab relay (live)
