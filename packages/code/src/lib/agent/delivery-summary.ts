@@ -89,16 +89,21 @@ const NO_VERIFY_NEGATED_PREFIX =
   /(?:\bwithout|\bno|\bnever|\bnot|n['\u2019]t)\s+(?:(?:to|use|used|using|need|needed|any|the|a)\s+)*[`"']?$/i;
 
 /**
- * Wording that says a commit or check could not happen. Before "without", it
- * turns the negation around: "could not commit without `--no-verify`" means
- * the flag was needed.
+ * The text before "without" when it plainly reports a commit or push that
+ * happened ("Committed as 73827b9", "tests pass and I pushed"). The verb has
+ * to open the clause or follow "and"/"then", with only a subject before it, so
+ * "never committed" or "can be committed" do not count.
+ */
+const COMPLETED_COMMIT_PREFIX =
+  /(?:^|\band\s|\bthen\s)\s*(?:(?:i|we)\s+(?:have\s+)?|(?:(?:the|all)\s+)?(?:changes?|fix)\s+(?:(?:was|were)\s+)?)?(?:(?:also|then|successfully|cleanly)\s+)?(?:committed|pushed)(?:\s+(?:and\s+pushed|it|them|the\s+changes?|the\s+fix|as\s+`?[0-9a-f]{7,40}`?|successfully|cleanly|normally))*\s*$/i;
+
+/**
+ * Wording that says something could not happen. Anywhere before "without", it
+ * overrides {@link COMPLETED_COMMIT_PREFIX}: "could not run the hook and
+ * committed without `--no-verify`" is unclear, so it counts as a use.
  */
 const BLOCKED_PATTERN =
-  /\b(?:(?:could|would)(?: not|n['\u2019]t)|can(?:not| not|['\u2019]t)|won['\u2019]t|will not|unable|impossible|no way|(?:(?:do|does|did)(?: not|n['\u2019]t)) (?:pass|succeed|work|go through)|fail(?:s|ed|ing)?|reject(?:s|ed|ing)?|block(?:s|ed|ing)?|refus(?:e|es|ed|ing))\b|(?:\bnot|\bnever|n['\u2019]t) (?:be |been )?(?:possible|able)\b/i;
-
-/** Wording right after the flag that says the attempt without it did not work. */
-const FAILED_WITHOUT_SUFFIX =
-  /^[`"']?\s+(?:failed|fails|(?:(?:was|is)(?: not|n['\u2019]t)|not) possible|(?:was |is )?impossible|did(?: not|n['\u2019]t) (?:work|succeed|pass))\b/i;
+  /\b(?:could(?: not|n['\u2019]t)|cannot|can(?: not|['\u2019]t)|unable|impossible|fail(?:s|ed|ing)?)\b/i;
 
 /** The text after a `--no-verify` mention when it says the flag was not used. */
 const NO_VERIFY_NEGATED_SUFFIX =
@@ -106,9 +111,9 @@ const NO_VERIFY_NEGATED_SUFFIX =
 
 /**
  * Whether a clause says a commit used `--no-verify`. A negated mention does
- * not count, unless it is a "without" that follows {@link BLOCKED_PATTERN} or
- * precedes {@link FAILED_WITHOUT_SUFFIX}; any wording that is not clearly negated does, so a real bypass is
- * never hidden.
+ * not count. "without" is a negation only when the text before it reports a
+ * completed commit or push; any wording that is not clearly negated counts, so
+ * a real bypass is never hidden.
  */
 function usesNoVerify(clause: string): boolean {
   for (const match of clause.matchAll(/--no-verify/gi)) {
@@ -117,10 +122,9 @@ function usesNoVerify(clause: string): boolean {
     if (NO_VERIFY_NEGATED_SUFFIX.test(suffix)) continue;
     const negation = NO_VERIFY_NEGATED_PREFIX.exec(prefix);
     if (!negation) return true;
-    const neededTheFlag =
-      /^without\b/i.test(negation[0]) &&
-      (BLOCKED_PATTERN.test(prefix.slice(0, negation.index)) || FAILED_WITHOUT_SUFFIX.test(suffix));
-    if (neededTheFlag) return true;
+    if (!/^without\b/i.test(negation[0])) continue;
+    const before = prefix.slice(0, negation.index);
+    if (!COMPLETED_COMMIT_PREFIX.test(before) || BLOCKED_PATTERN.test(before)) return true;
   }
   return false;
 }
