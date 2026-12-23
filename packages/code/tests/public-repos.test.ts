@@ -19,7 +19,8 @@ import {
 import { createTaskSupervisor } from "../src/lib/worker/supervisor";
 import { parseWorkspaceConfig } from "../src/lib/workspace/config";
 import { createFleetTaskExecutor } from "../src/lib/workspace/fleet-executor";
-import { skipHeldRelayEvents } from "../src/lib/workspace/held-repos";
+import { buildAutoMergeWatcher } from "../src/lib/workspace/fleet-auto-merge-watcher";
+import { isSlugHeld, skipHeldRelayEvents } from "../src/lib/workspace/held-repos";
 import { lookupWorkspaceRepoVisibility } from "../src/lib/workspace/repo-access-setup";
 
 const originalFetch = globalThis.fetch;
@@ -131,6 +132,24 @@ describe("RepoAccess", () => {
     expect(access.isHeld("open")).toBe(true);
   });
 
+  test("a refresh looks up again before the cached answer expires", async () => {
+    const { access, visibility } = gate();
+    await access.refresh();
+
+    visibility.closed = "public";
+    await access.refresh();
+
+    expect(access.isHeld("closed")).toBe(false);
+  });
+
+  test("names held work without a repository and reports it once", () => {
+    const { access } = gate();
+
+    expect(access.isHeld(undefined, "estimation backlog")).toBe(true);
+    expect(access.isHeld(undefined, "estimation backlog")).toBe(true);
+    expect(logs.filter((line) => line.includes("estimation backlog"))).toHaveLength(1);
+  });
+
   test("holds a repository for pollers until it has been looked up", async () => {
     const { access } = gate();
 
@@ -215,6 +234,44 @@ describe("held repositories in the worker", () => {
     expect(await execute("T-1", { key: "T-1", components: [], labels: [] })).toBe("deferred");
     expect(deferred).toEqual([["repo_held", "closed"]]);
     expect(ran).toBe(false);
+  });
+
+  test("team PRs of a held repository are never listed", async () => {
+    const listed: string[] = [];
+    globalThis.fetch = (async (input) => {
+      listed.push(String(input));
+      return Response.json([]);
+    }) as typeof fetch;
+    const config = structuredClone(WORKSPACE);
+    for (const repo of config.repos) repo.autoMergeTeamPrs = true;
+    config.workspace.autoMerge.enabled = true;
+    const watcher = await buildAutoMergeWatcher({
+      config,
+      workspaceDir: "/nonexistent",
+      workerState: { listOpenAgentPrs: () => [] } as never,
+      queue: {} as never,
+      gh: (slug) =>
+        ({
+          conditionalGet: async () => {
+            listed.push(slug);
+            return { data: [], notModified: false };
+          },
+        }) as never,
+      mergePr: async () => ({ outcome: "skipped", message: "", reviewed: false }),
+      runStore: {} as never,
+      harness: () => "claude",
+      intervalSeconds: 3600,
+      verbose: false,
+    });
+
+    await watcher.tick();
+
+    expect(listed).toEqual(["acme/open"]);
+  });
+
+  test("a slug no workspace repo matches is left to the PR handlers", () => {
+    expect(isSlugHeld(WORKSPACE, "acme/removed")).toBe(false);
+    expect(isSlugHeld(WORKSPACE, "acme/closed")).toBe(true);
   });
 
   test("relayed PR events of a held repository are skipped", async () => {

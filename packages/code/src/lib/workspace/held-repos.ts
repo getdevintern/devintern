@@ -8,13 +8,16 @@ import { isRepoHeld } from "../worker/repo-access";
 import type { WorkspaceConfig } from "./config";
 import { repoGitHubSlug } from "./env";
 
-/** Whether the repository behind a GitHub `owner/repo` slug is held. */
+/**
+ * Whether the repository behind a GitHub `owner/repo` slug is held. A slug no
+ * workspace repo matches is not: the PR handlers already refuse those.
+ */
 export function isSlugHeld(config: WorkspaceConfig, slug: string): boolean {
   const wanted = slug.toLowerCase();
   const repo = config.repos.find(
     (candidate) => repoGitHubSlug(candidate)?.toLowerCase() === wanted,
   );
-  return isRepoHeld(repo?.name);
+  return repo ? isRepoHeld(repo.name) : false;
 }
 
 /**

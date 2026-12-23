@@ -151,7 +151,7 @@ export function buildScheduledAcquirers(options: {
     dbPath,
     admissionsBlocked: () => supervisor.admissionsBlocked(),
     // A sweep reads the tracker without a repository, so none makes it public.
-    isHeld: () => isRepoHeld(undefined),
+    isHeld: (estimation) => isRepoHeld(undefined, `estimation ${estimation.id}`),
     harnessBlockedUntil: (estimation) =>
       estimationHarnessBlockedUntil(config, workspaceDir, estimation),
     resolveContext: (estimation) =>

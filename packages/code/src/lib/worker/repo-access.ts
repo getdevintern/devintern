@@ -45,7 +45,7 @@ export class RepoAccess {
   private readonly verdicts = new Map<string, { isPublic: boolean; checkedAt: number }>();
   private readonly pending = new Map<string, Promise<boolean>>();
   private readonly held = new Set<string>();
-  private repolessNoticeLogged = false;
+  private readonly repolessNotices = new Set<string>();
 
   constructor(private readonly options: RepoAccessOptions) {}
 
@@ -58,6 +58,11 @@ export class RepoAccess {
     if (!repo) return this.holdRepoless();
     const cached = this.verdicts.get(repo);
     if (cached && !this.isStale(cached.checkedAt)) return cached.isPublic;
+    return this.lookUp(repo);
+  }
+
+  /** One lookup per repository at a time. */
+  private lookUp(repo: string): Promise<boolean> {
     let lookup = this.pending.get(repo);
     if (!lookup) {
       lookup = this.check(repo).finally(() => this.pending.delete(repo));
@@ -71,9 +76,9 @@ export class RepoAccess {
    * repository not looked up yet counts as held, and a lookup starts in the
    * background.
    */
-  isHeld(repo: string | undefined): boolean {
+  isHeld(repo: string | undefined, work?: string): boolean {
     if (!isPublicReposScope()) return false;
-    if (!repo) return !this.holdRepoless();
+    if (!repo) return !this.holdRepoless(work);
     // A name the workspace no longer has fails where it is used instead.
     if (!this.options.repos().includes(repo)) return false;
     const cached = this.verdicts.get(repo);
@@ -81,11 +86,11 @@ export class RepoAccess {
     return !cached?.isPublic;
   }
 
-  /** Look every repository up, or clear the held states once access is full. */
+  /** Look every repository up again, whatever its age, or clear the held states once access is full. */
   async refresh(): Promise<void> {
     const repos = this.options.repos();
     if (isPublicReposScope()) {
-      await Promise.all(repos.map((repo) => this.allows(repo)));
+      await Promise.all(repos.map((repo) => this.lookUp(repo)));
       return;
     }
     // Includes states a previous worker left behind.
@@ -95,10 +100,10 @@ export class RepoAccess {
   }
 
   /** Work tied to no repository cannot be on a public one. */
-  private holdRepoless(): false {
-    if (!this.repolessNoticeLogged) {
-      this.repolessNoticeLogged = true;
-      console.warn(`⏸️  Holding ${publicReposOnlyMessage(REPOLESS_WORK)}`);
+  private holdRepoless(work = REPOLESS_WORK): false {
+    if (!this.repolessNotices.has(work)) {
+      this.repolessNotices.add(work);
+      console.warn(`⏸️  Holding ${publicReposOnlyMessage(work)}`);
     }
     return false;
   }
@@ -145,8 +150,8 @@ export function setRepoAccess(access: RepoAccess | null): void {
 }
 
 /** Whether pollers and queue drains must leave `repo` alone right now. */
-export function isRepoHeld(repo: string | undefined): boolean {
-  return current?.isHeld(repo) ?? false;
+export function isRepoHeld(repo: string | undefined, work?: string): boolean {
+  return current?.isHeld(repo, work) ?? false;
 }
 
 /** Fresh enough verdict on whether a run may start on `repo`. */

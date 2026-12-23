@@ -42,7 +42,7 @@ export interface EstimationAcquirerOptions {
   clearInterval?: (timer: ReturnType<typeof setInterval>) => void;
   harnessBlockedUntil?: (estimation: EstimationConfig) => number | null;
   /** `true` while sweeps must not run (they need a paid license); they stay due. */
-  isHeld?: () => boolean;
+  isHeld?: (estimation: Pick<EstimationConfig, "id">) => boolean;
 }
 
 /** CLI arguments for one due estimation sweep (`--estimate` stays the engine). */

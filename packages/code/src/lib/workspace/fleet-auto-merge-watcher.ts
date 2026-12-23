@@ -75,7 +75,7 @@ export async function buildAutoMergeWatcher(params: {
     isStackedBase: params.isStackedBase,
     isRepoHeld: (slug) => isSlugHeld(config, slug),
     // Factory form: reloads toggling `auto_merge_team_prs` apply next tick.
-    teamPrRepos: () => teamAutoMergeSlugs(config),
+    teamPrRepos: () => teamAutoMergeSlugs(config).filter((slug) => !isSlugHeld(config, slug)),
     listOpenPullRequests: async (repo, etag) => {
       const [owner = "", name = ""] = repo.split("/");
       try {
