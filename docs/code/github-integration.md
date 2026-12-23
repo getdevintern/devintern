@@ -31,7 +31,7 @@ On a merged or closed PR, a mention in a review body or top-level comment starts
 
 - A **customer-owned GitHub App** (`GITHUB_APP_ID` + private key). It supplies the bot identity used for `@mention` matching and `slug[bot]` commits. See [Advanced: customer-owned GitHub App](./configuration.md#advanced-customer-owned-github-app).
 - A **webhook secret** you generate yourself (`openssl rand -hex 32`). Put the same value in the App's webhook **Secret** field and in `WEBHOOK_SECRET`.
-- An **automation license** (Solo, Team, or Business) in `LICENSE_KEY`. The listener runs unattended, so it fails the license check without one. [Free for public repositories](./worker.md#free-for-public-repositories) covers the [worker](./worker.md), not this listener.
+- For a private or internal repository, an **automation license** (Solo, Team, or Business) in `LICENSE_KEY`. On a public repository, signing in with `devintern login` is enough; see [Free for public repositories](./worker.md#free-for-public-repositories).
 - Your coding agent CLI installed, and Git credentials that can push to the target repositories.
 
 ## Update App permissions

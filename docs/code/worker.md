@@ -170,7 +170,7 @@ After the pilot, the worker needs an automation license (Solo, Team, or Business
 
 ### Free for public repositories
 
-The worker runs on public repositories without a paid license, whoever owns them. Sign in with `devintern worker login`; no `LICENSE_KEY` is involved. The free tier applies once your account has no license and the Worker Pilot is over. While a Pilot is available or active it covers every repository.
+The worker and [`devintern webhook serve`](./github-integration.md) run on public repositories without a paid license, whoever owns them. Sign in with `devintern worker login`; no `LICENSE_KEY` is involved. The free tier applies once your account has no license and the Worker Pilot is over. While a Pilot is available or active it covers every repository.
 
 **Public** means anyone can read the repository without signing in. GitLab `internal` projects are private. A repository whose visibility cannot be checked counts as private.
 
@@ -186,6 +186,12 @@ In a mixed workspace the public repositories run and the rest are held:
 `worker doctor` and `worker init` list each repository as covered or needing a paid plan, with the reason. Held repositories show a `needs a Solo or Team license` notification, and `worker add` refuses tasks for them. Scheduled work stays due and runs once it is allowed.
 
 Visibility is rechecked every 5 minutes, so a repository that becomes private is held from then on.
+
+**The direct webhook listener.** `devintern webhook serve` is free on public repositories after sign-in; the Worker Pilot does not cover it, so a private repository needs a Solo or Team license. It serves the repository of the checkout it runs in (`origin`):
+
+- On a repository that is not confirmed public, it exits and says why.
+- If the repository stops being public while it runs, it still accepts deliveries but does no work, and logs the reason once. Those deliveries are not replayed later.
+- Events from other repositories, such as others your GitHub App is installed on, are ignored.
 
 On this tier:
 

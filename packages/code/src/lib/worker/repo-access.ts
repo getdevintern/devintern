@@ -12,11 +12,16 @@ import type { ScheduleRequest, TaskSupervisor } from "./supervisor";
 /** How long one visibility answer is trusted before it is looked up again. */
 export const VISIBILITY_TTL_MS = 5 * 60_000;
 
-/** Why a repository is not run under the `public-repos` scope. */
-export function publicReposOnlyMessage(repo: string): string {
+/**
+ * Why a repository is not run under the `public-repos` scope.
+ *
+ * @param repo - Repository name
+ * @param reason - What is wrong with this repository, when the caller knows
+ */
+export function publicReposOnlyMessage(repo: string, reason?: string): string {
   return (
     `"${repo}" needs a Solo or Team license: Free for public repositories covers only ` +
-    "repositories confirmed public. See https://devintern.com/pricing"
+    `repositories confirmed public${reason ? ` (${reason})` : ""}. See https://devintern.com/pricing`
   );
 }
 
@@ -36,6 +41,8 @@ export interface RepoAccessOptions {
   lookup: (repo: string) => Promise<RepositoryVisibility | undefined>;
   /** Show (`held`) or clear a repository's visible "needs a license" state. */
   onState?: (repo: string, state: { held: true; message: string } | { held: false }) => void;
+  /** Why the latest lookup did not find the repository public, for the message. */
+  reason?: (repo: string) => string | undefined;
   now?: () => number;
   ttlMs?: number;
 }
@@ -127,7 +134,7 @@ export class RepoAccess {
     this.verdicts.set(repo, { isPublic, checkedAt: this.now() });
     if (!isPublic && !this.held.has(repo)) {
       this.held.add(repo);
-      const message = publicReposOnlyMessage(repo);
+      const message = publicReposOnlyMessage(repo, this.options.reason?.(repo));
       console.warn(`⏸️  Holding ${message}`);
       this.report(repo, { held: true, message });
     } else if (isPublic) {
