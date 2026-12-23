@@ -146,9 +146,27 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 
 - Surface: `devintern worker` surface
 - Status: `partial`
-- Evidence: `tests/local/worker-host-admission.test.ts` (`bun run --filter @devintern/e2e test`), with `helpers/fake-host-pressure-preload.cjs` faking `/proc/meminfo`, `/proc/pressure/memory`, and `statfsSync` of the worker's temp directory from a JSON file rewritten while the worker runs. Low `MemAvailable` and, separately, PSI `some avg10` 60 each hold an injected task (no run record, no agent start) with a `pausing new jobs:` reason; a job already running when the pressure starts finishes; clearing the signal logs `no jobs are waiting on memory any more` and the task settles. Low free space (`<tmp> is nearly full: … free (limit …)`) and low free inodes (`… is nearly out of inodes: 5,000 free (limit 200,000)`) hold a task until cleared (`no jobs are waiting on free disk space any more`). `DEVINTERN_MEMORY_ADMISSION=0` with `DEVINTERN_DISK_ADMISSION=0` start a task under all fake pressure with no pause line.
-- Missing: `waitingOn: "memory"` / `"disk"` in `GET /api/queue` (covered by unit tests in `packages/code/tests/queued-work-held-tasks.test.ts` only); the workspace-directory filesystem (only the temp directory is faked); the worker's own cgroup budget signal; each gate disabled alone.
-- Last reviewed: 2026-12-21
+- Evidence: `tests/local/worker-host-admission.test.ts` (`bun run --filter @devintern/e2e test`), with `helpers/fake-host-pressure-preload.cjs` faking `/proc/meminfo`, `/proc/pressure/memory`, and `statfsSync` of the worker's temp directory from a JSON file rewritten while the worker runs. Low `MemAvailable` and, separately, PSI `some avg10` 60 each hold an injected task (no run record, no agent start) with a `pausing new jobs:` reason; a job already running when the pressure starts finishes; clearing the signal logs `no jobs are waiting on memory any more` and the task settles. Low free space (`<tmp> is nearly full: … free (limit …)`) and low free inodes (`… is nearly out of inodes: 5,000 free (limit 200,000)`) hold a task until cleared (`no jobs are waiting on free disk space any more`). `DEVINTERN_MEMORY_ADMISSION=0` with `DEVINTERN_DISK_ADMISSION=0` start a task under all fake pressure with no pause line. `e2e-worker-daemon-held-task-waiting-on`: with the embedded dashboard on, `GET /api/queue` lists a task held for memory, and one held for disk, exactly once with `waitingOn: "memory"` / `"disk"` and the matching wait message, and drops it once it has run. `worker queue --json` lists the same kind of task while it is pending, but not while it is held, as `docs/code/dashboard.md` documents.
+- Missing: the workspace-directory filesystem (only the temp directory is faked); the worker's own cgroup budget signal; each gate disabled alone.
+- Last reviewed: 2026-12-22
+
+### A scheduled automation that cannot start is recorded and retried once
+
+- Gap id: `e2e-worker-daemon-automation-start-failure-recorded`
+- Surface: `devintern worker` surface
+- Status: `default`
+- Evidence: `tests/local/worker-automation-start-failure.test.ts` (`bun run --filter @devintern/e2e test`). A real fetch failure (bare remote moved aside) and, separately, a missing `prompt_file` each leave a `scheduled`, `failed` run whose reason starts `could not start:`, listed by `worker runs --automation <id> --json`, with no agent call, the lease released, one catch-up queued at least 5 minutes ahead and before the next scheduled time, a `retrying at <iso>` log line, and the worker still running. Observed: a fetch failure right after a successful run also raises an `automation_broke` notification and an environment-class `source_unhealthy` one (checked by hand, not asserted).
+- Missing: a full disk as the cause; a catch-up that would fall after the next scheduled occurrence (none queued); notification delivery.
+- Last reviewed: 2026-12-22
+
+### The start-failure catch-up runs once and is not repeated
+
+- Gap id: `e2e-worker-daemon-automation-start-failure-catch-up`
+- Surface: `devintern worker` surface
+- Status: `default`
+- Evidence: `tests/local/worker-automation-start-failure.test.ts` (`bun run --filter @devintern/e2e test`). With the remote restored, the catch-up succeeds and the cursor is back on the regular schedule. With the cause left in place (remote, or `prompt_file`), the catch-up records a second failed run, logs `not retried until the next scheduled occurrence`, and leaves no pending catch-up.
+- Missing: waiting out the real 5 minute delay (the test moves the durable cursor between a stop and a start).
+- Last reviewed: 2026-12-22
 
 ## Backlog
 
@@ -280,3 +298,10 @@ Run: `bun run --filter @devintern/e2e test` (needs `bun run --filter @getdevinte
 - Proves: the memory and disk admission gates of a real worker, driven by `helpers/fake-host-pressure-preload.cjs` (loaded only into the daemon with `daemonBunArgs`; it reads `E2E_HOST_PRESSURE_FILE` on every call, so state flips while the worker runs).
 - Run: `bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test` (or `bun test tests/local/worker-host-admission.test.ts` from `packages/e2e`).
 - Prerequisites: the built CLI only. No network or credentials. About 65 s for the three tests, mostly quiet periods that show a task stays held.
+- Queue reason: the memory and disk cases also enable the embedded dashboard and check `GET /api/queue` and `worker queue --json` for the held task.
+
+### `tests/local/worker-automation-start-failure.test.ts`
+
+- Proves: an automation occurrence that cannot start (unreachable remote, missing `prompt_file`) is recorded as a failed run and retried once: the catch-up succeeds when the cause is fixed, and a second failure waits for the next scheduled occurrence. The unreachable-remote and missing-file runs make no agent call.
+- Run: `bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test` (or `bun test tests/local/worker-automation-start-failure.test.ts` from `packages/e2e`).
+- Prerequisites: the built CLI and `git`. No network or credentials. About 15 s.

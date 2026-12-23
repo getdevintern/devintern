@@ -49,7 +49,7 @@ Outcomes are `updated`, `claimed_elsewhere` (the worker started it first), `chan
 
 ## Cancel a running task
 
-`worker cancel` works on pending and running tasks:
+`worker cancel` works on pending and running tasks. A task the worker has picked up but is still holding (daily cap, memory, disk space, or a concurrency limit) is cancelled right away, without ever starting.
 
 ```bash
 devintern worker cancel local-fix-checkout-retry --reason "wrong approach" --json
@@ -91,8 +91,10 @@ devintern worker harness clear-limit claude-code --json
 
 With a running worker, the CLI sends a control request; the worker drops the in-memory window, reevaluates the `AGENT_HARNESS` chain by priority, persists the new active harness, and logs the action. With no worker running, only the persisted `rate_limit:<harness>` row is removed, and the next start applies the same priority order. `--until <iso>` records a window until that time instead of clearing.
 
+Queued `worker add` tasks that were waiting only for that limit start on the worker's next queue check, or when the worker next starts. With `--until`, they wait until the new time. A task still backing off after a deferred run finishes that backoff first.
+
 This changes DevIntern's bookkeeping, not the account's quota: if the account really is limited, the next agent run reports the limit again and the window returns. The dashboard's **Agent harnesses** section offers **Clear limit** next to a limited harness, with a confirmation that says the same.
 
 ## Dashboard actions
 
-The Overview's **Queued** list and task rows show edited count and cancellation progress. **Cancel task** in the queued view withdraws a pending row; a running row is cancelled through `POST /api/tasks/:id/cancel` (the active-work view has no button yet), and the harness section offers **Clear limit**. The dashboard API exposes the same operations: `PATCH /api/tasks/:key`, `GET /api/tasks/:key`, `POST /api/tasks/:id/cancel`, `POST /api/tasks/:key/resume`, and `POST /api/harnesses/:name/clear-limit`.
+The Overview's **Queued** list and task rows show edited count and cancellation progress. **Cancel task** in the queued view withdraws a task that has not started, whether pending or held by the worker; a running row is cancelled through `POST /api/tasks/:id/cancel` (the active-work view has no button yet), and the harness section offers **Clear limit**. The dashboard API exposes the same operations: `PATCH /api/tasks/:key`, `GET /api/tasks/:key`, `POST /api/tasks/:id/cancel`, `POST /api/tasks/:key/resume`, and `POST /api/harnesses/:name/clear-limit`.

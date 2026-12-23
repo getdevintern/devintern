@@ -84,8 +84,8 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Surface: External dependency: Linear Agent API + DevIntern relay
 - Status: `default`
 - Evidence: `tests/local/worker-linear-agent-session.test.ts`, `bun run --filter @devintern/e2e test`
-- Missing: Live Linear Agent API (GraphQL `agentActivityCreate`, `agentSessionUpdate`, `delegate`) and the live relay envelope; envelope `guidance` and `promptContext` reaching the agent prompt (only sent, not asserted); a `LINEAR_API_KEY`-only delegation (no session activities); a reply that is not a stop.
-- Last reviewed: 2026-12-09
+- Missing: Live Linear Agent API (GraphQL `agentActivityCreate`, `agentSessionUpdate`, `delegate`) and the live relay envelope; envelope `guidance` and `promptContext` reaching the agent prompt (only sent, not asserted); a `LINEAR_API_KEY`-only delegation (no session activities). Replies that are not a stop are the three `e2e-tracker-linear-session-reply-*` rows.
+- Last reviewed: 2026-12-22
 
 ### Linear agent session: a stop signal from task.prompted halts the running run (offline)
 
@@ -150,6 +150,30 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Evidence: `tests/local/worker-linear-agent-session.test.ts` ("stop with a failing merge request lookup says it could not check"), `bun run --filter @devintern/e2e test`
 - Missing: A lookup that hangs past the 10 second limit (that answer also says the push could not be checked); a failing branch read; live GitLab error shapes.
 - Last reviewed: 2026-12-19
+
+### Linear agent session: a reply after the merge request is open is applied to it once (gap `e2e-tracker-linear-session-reply-applied`)
+
+- Surface: External dependency: Linear Agent API + DevIntern relay + GitLab merge request API
+- Status: `default`
+- Evidence: `tests/local/worker-linear-session-reply.test.ts` ("a reply after the merge request is open is applied to it once and answered"), `bun run --filter @devintern/e2e test`
+- Missing: Live Linear prompt activities and relay envelope; GitHub pull requests (the same handler, unit-tested); a reply whose feedback run fails (the `error` activity).
+- Last reviewed: 2026-12-22
+
+### Linear agent session: a reply during an unfinished run is queued and applied afterwards (gap `e2e-tracker-linear-session-reply-queued`)
+
+- Surface: External dependency: Linear Agent API + DevIntern relay + GitLab merge request API
+- Status: `default`
+- Evidence: `tests/local/worker-linear-session-reply.test.ts` ("a reply during an unfinished run is queued and applied once after its merge request opens"), `bun run --filter @devintern/e2e test`
+- Missing: Live Linear and relay; several queued replies and their order; a worker restart with a reply still queued.
+- Last reviewed: 2026-12-22
+
+### Linear agent session: a reply with nothing to change is explained (gap `e2e-tracker-linear-session-reply-nothing-to-change`)
+
+- Surface: External dependency: Linear Agent API + DevIntern relay + GitLab merge request API
+- Status: `default`
+- Evidence: `tests/local/worker-linear-session-reply.test.ts` ("a reply on an issue with no run and no open change is explained and starts nothing"), `bun run --filter @devintern/e2e test`
+- Missing: Live Linear and relay; a merged or closed merge request; a pull request on a code host replies cannot be applied to (Bitbucket).
+- Last reviewed: 2026-12-22
 
 ## Tracker plan status
 
@@ -402,6 +426,7 @@ No prerequisites beyond the built CLI; the tests skip only when
 
 ### Linear agent sessions over the relay
 
+The shared scenario (`helpers/linear-session-scenario.ts`) used by
 `tests/local/worker-linear-agent-session.test.ts` runs the built `devintern worker`
 daemon with `tracker = "linear"`, a `task_query` the issue does not match,
 `--create-pr --skip-clarity-check`, the deterministic agent held at
@@ -466,6 +491,29 @@ Every test records no unexpected GraphQL operation or relay request, and no
 token reaches the worker logs. No prerequisites beyond the built CLI; they skip
 when `packages/code/dist/index.js` is absent. Run them alone with
 `bun test tests/local/worker-linear-agent-session.test.ts` from `packages/e2e`.
+
+### Linear agent session replies
+
+`tests/local/worker-linear-session-reply.test.ts` shares the agent session
+scenario (`helpers/linear-session-scenario.ts`) and publishes `task.prompted`
+without a stop signal. It sets `poll_interval = 2`, which also times the retry
+of waiting replies.
+
+- Applied: the reply reaches one extra agent run, which pushes a fast-forward
+  commit to the same branch; there is still one merge request, one "Applying
+  your reply" thought and a final "Handled your reply" response. Redelivering
+  the envelope, then sending a new delivery for the same message, starts nothing.
+- Queued: while the gate holds the delegated run, the session gets one "not
+  finished" thought across several retries and no extra agent run; after the
+  gate opens the reply is applied exactly once.
+- Nothing to change: with no run, the session gets one `elicitation` and there
+  is no agent run, branch or merge request. The other two tests are the positive
+  control.
+
+Each test also requires that the relay, the Linear fake and the forge saw no
+unexpected request. Prerequisites: Git and a built CLI
+(`bun run --filter @getdevintern/code build`). Run with
+`bun test tests/local/worker-linear-session-reply.test.ts` from `packages/e2e`.
 
 ### Linear OAuth through the relay
 

@@ -29,7 +29,7 @@ import {
 import { jobMemoryLimitReason, jobMemorySpawn } from "../worker/job-cgroup";
 import { pinnedRetryAt, reportedPinnedRetryAt } from "../worker/pinned-usage-limit";
 import { stopProcessTree } from "../worker/process-group";
-import { onChildClose } from "../worker/result-stream";
+import { trackResultPipe } from "./result-pipe";
 import type { TaskExecutionResult } from "./task-polling";
 import { getWorkerFailover, harnessRunBlockedUntil } from "../worker/failover";
 import { cliResultToTaskResult, runWithFailover } from "../worker/failover-run";
@@ -546,6 +546,7 @@ function spawnResolveOnce(
       }
       resultOutput += chunk.toString();
     });
+    const drainResult = trackResultPipe(child);
     const settleClosed = (code: number | null, signal: NodeJS.Signals | null): void => {
       const memory = job.onClose();
       // A merge the resolver reported before the abort reached it has landed.
@@ -573,20 +574,14 @@ function spawnResolveOnce(
       }
       finish(resolverCloseResult({ result, timedOut, timeoutMs, code, signal, memory }));
     };
-    onChildClose(child, child.stdio[3], (code, signal) => {
+    child.on("close", (code, signal) => {
       reclaimRunFromChild(opts.runId, opts.env ?? process.env);
-      // An exited resolver can no longer time out or be cancelled; one already
-      // being stopped keeps its flags.
-      if (!stopping) {
-        if (timer) clearTimeout(timer);
-        if (abort) opts.signal?.removeEventListener("abort", abort);
-      }
-      return () => {
-        // A stopped run settles only once the agent is gone too, so nothing
-        // else claims the PR's worktree while it is still being edited.
-        if (stopping) void stopping.finally(() => settleClosed(code, signal));
-        else settleClosed(code, signal);
-      };
+      // The deadline and cancel cover the child, not the wait for its result.
+      if (timer) clearTimeout(timer);
+      if (abort) opts.signal?.removeEventListener("abort", abort);
+      // A stopped run settles only once the agent is gone too, so nothing else
+      // claims the PR's worktree while it is still being edited.
+      void Promise.allSettled([stopping, drainResult()]).then(() => settleClosed(code, signal));
     });
     child.on("error", (error) => {
       job.onClose();

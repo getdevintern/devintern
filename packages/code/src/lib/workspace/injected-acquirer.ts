@@ -331,6 +331,7 @@ export class InjectedTaskAcquirer implements Acquirer {
     // its own chain, follow those windows (below). The executor keeps its own
     // pre-git guard for work that starts between this check and the run.
     const paused = this.isPaused();
+    this.harnessHold.refresh();
     const waiting = this.harnessHold.heldRows();
     const heldByPause = [...waiting, ...(paused ? this.rowsOnWorkerChain() : [])];
     if (paused && !this.options.store.hasPending({ excludeIds: heldByPause })) {

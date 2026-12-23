@@ -13,6 +13,7 @@
     "./attachments": "./lib/attachments.ts",
     "./package.json": "./package.json",
     "./config": "./lib/config.ts",
+    "./fs": "./lib/runtime/fs.ts",
     "./init": "./lib/init-wizard.ts",
     "./init-shared": "./lib/init-shared.ts"
   },
@@ -35,7 +36,7 @@
     "install-global": "bun run build && bun link",
     "uninstall-global": "bun unlink",
     "prepublishOnly": "bun run build",
-    "typecheck": "bun run tsc --noEmit",
+    "typecheck": "bun check",
     "test": "bun test"
   },
   "keywords": [

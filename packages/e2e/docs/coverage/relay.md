@@ -59,8 +59,8 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Surface: `devintern worker` surface
 - Status: `live`
 - Evidence: GitLab relay suite (`tests/code/gitlab-relay.test.ts`)
-- Missing: GitHub relay PR events (`pr.review_submitted`, `pr.comment_created`): the GitHub API base URL is hardcoded, so they cannot be faked offline. GitLab v2 `change.feedback`/`change.changed` events now also have offline coverage (see the next row).
-- Last reviewed: 2026-11-24
+- Missing: live GitHub relay PR events. Offline, `pr.review_submitted` and `pr.comment_created` are covered (rows `e2e-relay-github-*` below; `helpers/github-api-redirect-preload.cjs` redirects `api.github.com` to a loopback fake), as are GitLab v2 `change.feedback`/`change.changed` events (see the next row).
+- Last reviewed: 2026-12-22
 
 ### Relay v2 GitLab code-host events (offline): `change.feedback` and `change.changed` reconcile registered MRs; ignored envelopes do not pin the cursor
 
@@ -168,7 +168,61 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Missing: `invalid_grant` and `installation_not_registered` codes (only `reauth_required` is driven); a transient failure after the token has already expired (read fails as unreadable); concurrent refreshes from several monitors or processes sharing one lock; the real relay's status codes and body shapes (the fake answers 400 `{ error: "reauth_required" }`); an expired DevIntern session (the refresh then reports `relay_unavailable`); token refresh timing against a real clock near the margin.
 - Last reviewed: 2026-12-21
 
+### Relay GitHub `pr.review_submitted` (offline): a review on the worker's own PR starts address-review
+
+- Gap id: `e2e-relay-github-pr-review-submitted`
+- Surface: `devintern worker` surface
+- Status: `default`
+- Evidence: `tests/local/worker-relay-github-events.test.ts` ("a relayed pr.review_submitted addresses the worker's own PR once; redelivery runs nothing"); `bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test`
+- Missing: the live relay and GitHub contracts; a review on a human PR (mention in the review body or a line comment, `ts` as the review's `submitted_at`); a `deferred` or `interrupted` run.
+- Observed (unconfirmed intent), asserted: the addressed inline comment gets a reaction and no thread reply.
+- Last reviewed: 2026-12-22
+
+### Relay GitHub `pr.comment_created` (offline): only a mention on a human PR runs the agent
+
+- Gap id: `e2e-relay-github-pr-comment-mention`
+- Surface: `devintern worker` surface
+- Status: `default`
+- Evidence: `tests/local/worker-relay-github-events.test.ts` ("a relayed pr.comment_created runs only for a mention, once across redelivery and a sweep"); same run commands
+- Missing: the live relay and GitHub contracts; through the relay, a mention by a user without push access, by a bot author, on a closed or merged PR, on a fork PR, or in a deleted comment. The polling sweep covers the first (this test's restart step, and `tests/local/worker-github-mention-sweep.test.ts` on a fork PR), and that file also covers bot authors and closed, merged, and fork PRs; neither path covers a deleted comment. Also the `@devintern-ai` alias.
+- Last reviewed: 2026-12-22
+
+### Relay GitHub redelivery and mention-sweep dedupe (offline)
+
+- Gap id: `e2e-relay-github-redelivery-dedupe`
+- Surface: `devintern worker` surface
+- Status: `default`
+- Evidence: both tests in `tests/local/worker-relay-github-events.test.ts`; same run commands. A redelivery under a new `seq` with the same `deliveryId` makes no GitHub request, run, or push, and the next long poll carries the later cursor, as it does after the ignored (no mention) envelope. After a restart the startup sweep reaches a later mention without running the relayed one again.
+- Missing: a sweep that runs while the relayed mention run is still in flight; a new `deliveryId` for an already addressed review or comment; a retryable failure rewinding the cursor.
+- Last reviewed: 2026-12-22
+
 ## Test notes
+
+### Relay GitHub PR events (offline)
+
+`tests/local/worker-relay-github-events.test.ts` starts a real
+`devintern worker` against the loopback relay fake (`publishPullRequestEvent`)
+and the fake GitHub (`providers/fake-github-worker-pulls.ts`), with Git mapped
+onto a local bare repository. The seeded pairing lists the repository as
+verified and `poll_interval = 3600`, so the pollers only run their startup
+tick, before the work under test exists. The tests prove:
+
+- a `pr.review_submitted` for the PR the worker opened starts one
+  address-review run within 30 seconds, fast-forwards the branch, and reacts to
+  the inline comment (a review left for 3 seconds with no envelope runs nothing);
+- a `pr.comment_created` without a mention reads the comment and runs nothing;
+  one with a mention by a user with push access runs once and pushes once;
+- a redelivered `deliveryId` does nothing on GitHub and advances the cursor;
+- after a restart the mention sweep re-reads the feed and does not run the
+  relayed mention again. A later mention by a read-only user being refused
+  shows that the sweep ran.
+
+```sh
+bun run --filter @getdevintern/code build
+bun run --filter @devintern/e2e test
+```
+
+No account or network access is needed.
 
 ### Relay `task.changed` delivery (offline)
 
@@ -205,8 +259,7 @@ Linear workflow states are committed to the fixture repo's base branch as
 `.devintern-code/settings.json`, because the task child reads settings from
 its worktree.
 
-Not covered: GitHub relay PR events (`pr.review_submitted`,
-`pr.comment_created`); a new `deliveryId` for an unchanged task; and a later
+GitHub relay PR events have their own test (above). Not covered here: a new `deliveryId` for an unchanged task; and a later
 poll sweep re-evaluating a task the relay already ran. Those last two rely on
 the actioned marker, which is written only after a PR is created, and the local
 bare remote exposes no code host.

@@ -30,7 +30,6 @@ import {
   taskProcessDeathReason,
 } from "../worker/dead-run";
 import { jobMemoryLimitReason, jobMemorySpawn } from "../worker/job-cgroup";
-import { onChildClose } from "../worker/result-stream";
 import {
   AUTOMATION_ACCESS_EXIT_CODE,
   HARNESS_UNAVAILABLE_EXIT_CODE,
@@ -39,6 +38,7 @@ import {
   USAGE_LIMIT_EXIT_CODE,
   USAGE_LIMIT_FILE_ENV,
 } from "../worker/usage-limit-protocol";
+import { trackResultPipe } from "./result-pipe";
 import { serializePrRun } from "./review-polling";
 
 /** Default wall-clock budget for one auto-merge subprocess (review included). */
@@ -232,6 +232,7 @@ function spawnOnce(
     child.stdio[3]?.on("data", (chunk: Buffer) => {
       if (output.length < 64 * 1024) output += chunk.toString();
     });
+    const drainResult = trackResultPipe(child);
     /** An exited child can no longer time out or be aborted. */
     const disarm = () => {
       if (timer) clearTimeout(timer);
@@ -272,10 +273,11 @@ function spawnOnce(
       // oxlint-disable-next-line promise/no-multiple-resolved -- settled guards a single resolution.
       resolve({ code, result });
     };
-    onChildClose(child, child.stdio[3], (code, signal) => {
+    child.on("close", (code, signal) => {
+      // The deadline and cancel cover the child, not the wait for its result.
       disarm();
       const aborted = opts.signal?.aborted ?? false;
-      return () => finish(code ?? 1, signal, aborted);
+      void drainResult().then(() => finish(code ?? 1, signal, aborted));
     });
     child.on("error", (error) => {
       console.error(`❌ Failed to spawn auto-merge for ${prUrl}: ${error.message}`);

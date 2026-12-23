@@ -8,7 +8,8 @@
  * Raising the cap in `workspace.toml` (no restart) releases the held task. A
  * second case proves the cap also holds a scheduled automation's run and that
  * `GET /api/queue` then reports `waitingOn: "daily-cap"`, and that the count
- * survives a worker restart (it comes from run history).
+ * survives a worker restart (it comes from run history). A third cancels a held
+ * task from the dashboard API, which settles it without raising the cap.
  */
 import { expect, test } from "bun:test";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
@@ -206,6 +207,62 @@ cliTest(
       await worker.waitForReady();
       expect((await dailyCap(worker)).runs).toBe(1);
       expect(worker.agentInvocations(), diagnostics(worker)).toHaveLength(1);
+    } finally {
+      await worker.dispose();
+    }
+  },
+  180_000,
+);
+
+cliTest(
+  "cancelling a task held by max_runs_per_day settles it cancelled without raising the cap",
+  async () => {
+    const port = await freePort();
+    const baseUrl = dashboardBaseUrl("127.0.0.1", port);
+    const worker = new WorkerFixture({
+      rootPrefix: "devintern-e2e-daily-cap-cancel-",
+      dashboard: { port, tailscaleAutodetect: false },
+    });
+    try {
+      await worker.prepare();
+      setMaxRunsPerDay(worker, 1);
+      const first = await worker.addTask({
+        title: "Daily cap uses the budget",
+        body: "Change the greeting to Hello, world! and run bun test.",
+      });
+      worker.start();
+      await worker.waitForReady();
+      await waitForDashboardHealth(baseUrl, {
+        assertAlive: () => {
+          if (!worker.running) throw new Error(`worker exited\n${worker.tail()}`);
+        },
+        describe: () => worker.tail(),
+      });
+      expect((await worker.waitForSettled(first.id)).task.status, diagnostics(worker)).toBe("done");
+
+      const held = await worker.addTask({
+        title: "Daily cap cancelled",
+        body: "Change the greeting to Hello, world! and run bun test.",
+      });
+      await worker.waitForOutput(CAP_LOG, 30_000, "the daily cap pause line");
+
+      const response = await fetch(`${baseUrl}/api/tasks/${held.task_key}/cancel`, {
+        method: "POST",
+        headers: dashboardWriteHeaders(baseUrl),
+        body: "{}",
+      });
+      expect([200, 202], await response.text()).toContain(response.status);
+      await worker.waitForOutput(RELEASE_LOG, 30_000, "the daily cap release line");
+      const deadline = Date.now() + 30_000;
+      while (worker.injectedTask(held.id)?.status === "running" && Date.now() < deadline) {
+        await Bun.sleep(200);
+      }
+
+      expect(worker.injectedTask(held.id)?.status, diagnostics(worker)).toBe("cancelled");
+      expect(worker.runRecords(held.task_key), diagnostics(worker)).toHaveLength(0);
+      expect(worker.agentInvocations(), diagnostics(worker)).toHaveLength(1);
+      expect(await dailyCap(worker)).toMatchObject({ maxRunsPerDay: 1, runs: 1 });
+      expect((await queueItems(baseUrl)).map((item) => item.taskKey)).not.toContain(held.task_key);
     } finally {
       await worker.dispose();
     }

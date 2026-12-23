@@ -282,6 +282,38 @@ export class FakeRelay {
   }
 
   /**
+   * Buffer one GitHub PR envelope (`pr.review_submitted`, `pr.comment_created`)
+   * and wake held polls. Pass the same `deliveryId` again for a redelivery.
+   *
+   * @returns The published envelope, with its assigned `seq`
+   */
+  publishPullRequestEvent(input: {
+    eventType: "pr.review_submitted" | "pr.comment_created";
+    repo: string;
+    pr: number;
+    commentId?: number;
+    deliveryId: string;
+    ts?: string;
+  }): FakeRelayEnvelope {
+    const envelope: FakeRelayEnvelope = {
+      version: 1,
+      seq: this.nextSeq++,
+      source: "github",
+      eventType: input.eventType,
+      repo: input.repo,
+      ref: {
+        pr: input.pr,
+        ...(input.commentId === undefined ? {} : { commentId: input.commentId }),
+      },
+      deliveryId: input.deliveryId,
+      ts: input.ts ?? new Date().toISOString(),
+    };
+    this.envelopes.push(envelope);
+    this.wakeHolds();
+    return envelope;
+  }
+
+  /**
    * Buffer one Linear agent-session envelope: `task.delegated` when an issue
    * is delegated to the app, `task.prompted` for a user reply in the session.
    *

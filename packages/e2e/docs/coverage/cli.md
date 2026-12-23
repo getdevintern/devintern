@@ -107,8 +107,8 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Surface: `devintern` command surface
 - Status: `default`
 - Evidence: `tests/local/cli-hook-retries.test.ts` (`bun run --filter @devintern/e2e test`): real failing pre-commit hook; repaired retry, `Commit already completed during hook fix`, cap of 1, and 0 retries
-- Missing: Push-side (pre-push) hook repair; `address-review` and webhook review loops.
-- Last reviewed: 2026-11-17
+- Missing: Push-side (pre-push) hook repair on a task run; webhook review loop. `address-review` hook repair is in the `e2e-cli-address-review-*` rows below (it takes its budget from `HOOK_RETRIES`, not this flag).
+- Last reviewed: 2026-12-22
 
 ### `--max-turns`
 
@@ -190,6 +190,30 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Missing: Additional platform permission scenarios.
 - Last reviewed: 2026-11-17
 
+### `e2e-cli-address-review-pre-push-hook-repair`
+
+- Surface: `devintern address-review` (GitHub), real `pre-push` hook
+- Status: `default`
+- Evidence: `tests/local/cli-address-review-hooks.test.ts` (`bun run --filter @devintern/e2e test`): the hook rejects once, one `hook-fix` turn repairs, later verdicts pass, the PR branch gains one marker-free commit, and the comment gets its `hooray` reaction
+- Missing: GitLab; a rebased branch published under a lease.
+- Last reviewed: 2026-12-22
+
+### `e2e-cli-address-review-pre-commit-hook-repair`
+
+- Surface: `devintern address-review` (GitHub), real `pre-commit` hook
+- Status: `default`
+- Evidence: `tests/local/cli-address-review-hooks.test.ts` (`bun run --filter @devintern/e2e test`): one rejection, one `hook-fix` turn, one passing retry; no remote commit ever carried the marker; `hooray` reaction
+- Missing: GitLab; hook managers such as lefthook or husky.
+- Last reviewed: 2026-12-22
+
+### `e2e-cli-address-review-hook-budget-exhausted`
+
+- Surface: `devintern address-review` (GitHub), `HOOK_RETRIES`
+- Status: `default`
+- Evidence: `tests/local/cli-address-review-hooks.test.ts` (`bun run --filter @devintern/e2e test`): with `HOOK_RETRIES=2` and a `pre-commit` hook the agent never satisfies, two `hook-fix` turns, `Max retries (2) exceeded`, non-zero exit, remote head unchanged, no reaction or reply
+- Missing: Budget exhaustion through repeated `pre-push` rejections. Observed (unconfirmed intent): a `pre-push` fix turn that changes nothing fails its `git push --dry-run` verification and stops after that one turn, leaving the rest of the budget unused (also asserted, with nothing delivered).
+- Last reviewed: 2026-12-22
+
 ## Backlog
 
 Priority numbers are the global ranking from the
@@ -260,6 +284,24 @@ during the fix is delivered without a duplicate commit.
 ```sh
 bun run --filter @getdevintern/code build
 bun run --filter @devintern/e2e test
+```
+
+### `address-review` git-hook repair and retry budget
+
+`tests/local/cli-address-review-hooks.test.ts` uses the standalone GitHub
+fixture with one inline review comment. After seeding, it installs a
+`pre-commit` or `pre-push` hook in the checkout's `.git/hooks` (the review
+worktree copies it) and neutralizes the fixture's `core.hooksPath=/dev/null`
+override. The hook rejects `src/greeting.ts` while it carries a per-test marker
+and logs `reject` or `pass`. `E2E_HOOK_MARKER_MODE=review` makes the fake agent
+plant the marker in its review edit, and `E2E_HOOK_FIX_GREETING` makes a fix
+restore the reviewer's greeting. It proves repair on both hooks, the
+`HOOK_RETRIES` cap on the commit side, and that an unrepaired push delivers
+nothing. Prerequisites: `git` and the built CLI.
+
+```sh
+bun run --filter @getdevintern/code build
+cd packages/e2e && bun test tests/local/cli-address-review-hooks.test.ts
 ```
 
 ### Incomplete task retry gate

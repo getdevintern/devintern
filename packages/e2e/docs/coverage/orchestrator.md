@@ -43,8 +43,8 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Surface: `devintern worker` surface
 - Status: `default`
 - Evidence: `tests/local/orchestrator-plan-lifecycle.test.ts` (`bun run --filter @devintern/e2e test`): `propose --file`, `wait` refused on a draft with its next steps, a mistyped action, `enqueue` behind a leading `--workspace` with `allow_direct_delegation = false`, `wait` timing out and then returning `completed` with the report, and `instruct` refused on the completed plan
-- Missing: `pause`, `resume`, `cancel`, `questions`, and `answer` through the CLI, and `--file -` (unit tests only).
-- Last reviewed: 2026-12-08
+- Missing: `--file -` (unit tests only). `pause`, `resume`, `cancel`, `questions`, and `answer` are covered by the two rows added below (`e2e-orchestrator-plan-pause-resume`, `e2e-orchestrator-cli-questions-answer`).
+- Last reviewed: 2026-12-22
 
 ### Plan thread report: final result of a plan proposed from a T3 Code thread
 
@@ -70,6 +70,22 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Missing: `notify_thread: false` through MCP (`propose_plan`, `enqueue_plan`) and opting out a plan that already has unsent messages (unit tests only).
 - Last reviewed: 2026-12-19
 
+### e2e-orchestrator-plan-pause-resume: a paused supervisor ignores new events and handles them once after resume
+
+- Surface: `devintern worker` surface / `devintern mcp`
+- Status: `default`
+- Evidence: `tests/local/orchestrator-plan-pause-resume.test.ts` (`bun run --filter @devintern/e2e test`; single file: `bun test tests/local/orchestrator-plan-pause-resume.test.ts` from `packages/e2e`): a two-task plan paused with `worker plans pause --json` before `a` is cancelled; while a never-paused control plan on the same worker gets its question, and for 12 s more (the supervisor passes every 5 s), the paused plan has no question, no `dependents_blocked` or `question_asked` event, no `plan_question` notification, and `plans show --json` reports `paused: true`. MCP `resume_plan` then yields exactly one rules question about `a` and one notification, still one 12 s later, with `paused`, `resumed`, `dependents_blocked`, `question_asked` in that order. Repeated `pause` (CLI and MCP) and repeated `resume` report `changed: false`; `pause` and `resume` on a draft or cancelled plan exit 1 with `invalid_arguments`, and an unknown plan with `not_found`
+- Missing: Events other than a cancelled dependency while paused (failed tasks, retries, supervisor turns, instructions, which need a scriptable supervisor harness), and dashboard pause and resume.
+- Last reviewed: 2026-12-22
+
+### e2e-orchestrator-cli-questions-answer: `worker plans questions`, `answer`, and `cancel` against a running worker
+
+- Surface: `devintern worker` surface
+- Status: `default`
+- Evidence: `tests/local/orchestrator-plan-pause-resume.test.ts` (`bun run --filter @devintern/e2e test`; single file: `bun test tests/local/orchestrator-plan-pause-resume.test.ts` from `packages/e2e`): `questions --json` lists the open rules question with its options; `answer --json` with an unknown question id fails with `not_found`, the real one succeeds as `answeredBy: "cli"`, and a second answer fails with `conflict`; the question leaves the open list, appears under `--status answered` with the answer, and its notification is resolved; `cancel --json` withdraws the pending dependent, which never ran
+- Missing: The supervisor turn an answer starts (Priority 21): the plan is paused while it is answered and cancelled right after. `--answer` acceptance of review gaps (Priority 22).
+- Last reviewed: 2026-12-22
+
 ## Backlog
 
 Priority numbers are the global ranking from the
@@ -79,7 +95,7 @@ Priority numbers are the global ranking from the
 - Priority 22: Conformance review (`gap`): verdicts and the follow-up turn need the scriptable supervisor harness plus a fake `gh pr diff`. The path where the diff cannot be read and the timeline records it may be testable offline without the harness verdict.
 - Priority 23: Temporary-failure auto-retry (`gap`): backoff starts at one minute, so it needs a slow test or a clock control.
 - Priority 24: Usage-limit waits (`gap`) for plan tasks and the supervisor.
-- Priority 25: `pause_plan` and `resume_plan` (`gap`), including events handled after resume.
+- ~~Priority 25: `pause_plan` and `resume_plan` (`gap`), including events handled after resume.~~
 - Priority 26: `instruct_plan_supervisor` (`gap`): refusals are offline-testable; the reply needs the scriptable supervisor harness.
 
 ## Test notes
@@ -98,6 +114,15 @@ The workspace sets `[orchestrator] conformance_review = false` and runs tasks wi
 ### Orchestrator plan thread report
 
 `tests/local/orchestrator-plan-thread-report.test.ts` holds five scenarios (completion from the CLI, completion from MCP `thread_id`, question message, dropped question, opt-outs). It uses the plan fixture (`helpers/plans.ts`) with `helpers/plan-thread.ts`, which adds `providers/fake-t3-cli.ts` as `T3CODE_CLI_PATH`. The thread variables go only to the CLI call that proposes or enqueues; a decoy `T3CODE_TOKEN` sits in the worker's environment. Waits use the reporter's `reported plan` log line and the `plan_thread_reports` rows; a short fixed pause after each result only proves that no further message follows. The dropped-question scenario waits for the reporter's 30 s retry backoff, so the file takes about two minutes. It needs no credentials or network and skips only when the CLI build is missing:
+
+```sh
+bun run --filter @getdevintern/code build
+bun run --filter @devintern/e2e test
+```
+
+### Orchestrator plan pause, resume, and CLI answers
+
+`tests/local/orchestrator-plan-pause-resume.test.ts` holds three scenarios: pause and resume around a cancelled dependency (with a never-paused control plan as the positive control), refusals on draft, cancelled, and unknown plans, and `questions`, `answer`, and `cancel` from the CLI with the worker running. It uses the plan fixture (`helpers/plans.ts`) and only the supervisor's rules layer. An answer would queue a supervisor turn, so the plan is paused before it is answered and then cancelled, and the fake agent is never invoked. The first scenario waits two 12 s quiet periods. It needs no credentials or network and skips only when the CLI build is missing:
 
 ```sh
 bun run --filter @getdevintern/code build

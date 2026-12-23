@@ -6,13 +6,15 @@
  * file and surface its path in the error message.
  */
 
+import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AgentRunResult } from "@devintern/agent-harness";
-import { writeFile } from "./runtime/fs.js";
+import { writeSecretFile } from "./runtime/fs.js";
 
 /**
- * Write the raw agent result to a timestamped log file in the OS temp dir.
+ * Write the raw agent result to a timestamped, owner-only log file inside a
+ * fresh private directory in the OS temp dir.
  *
  * @param label - Short slug for the failing step (e.g. `story-generation`).
  * @param result - The agent run result whose output failed to parse.
@@ -24,7 +26,6 @@ export async function dumpAgentOutput(
   result: AgentRunResult,
   context: Record<string, string> = {},
 ): Promise<string | null> {
-  const file = join(tmpdir(), `devpm-${label}-${Date.now()}.log`);
   const contextLines = Object.entries(context)
     .map(([key, value]) => `${key}: ${value}`)
     .join("\n");
@@ -42,7 +43,9 @@ export async function dumpAgentOutput(
     "",
   ].join("\n");
   try {
-    await writeFile(file, content);
+    const dir = await mkdtemp(join(tmpdir(), "devpm-"));
+    const file = join(dir, `devpm-${label}-${Date.now()}.log`);
+    await writeSecretFile(file, content);
     return file;
   } catch {
     return null;

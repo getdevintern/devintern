@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -259,6 +259,18 @@ describe("project-env", () => {
       expect(env.AGENT_HARNESS).toBe("claude-code");
     });
   });
+
+  test.skipIf(process.platform === "win32")(
+    "an update tightens a 0644 env file to 0600",
+    async () => {
+      const dir = await writeEnv("TASK_TRACKER=markdown\n");
+      const envPath = join(dir, ".devintern-pm", ".env");
+      chmodSync(envPath, 0o644);
+      await persistActiveModel(dir, "sonnet");
+      expect(statSync(envPath).mode & 0o777).toBe(0o600);
+      delete process.env.AGENT_MODEL;
+    },
+  );
 
   describe("persistActiveModel", () => {
     afterEach(() => {

@@ -23,6 +23,7 @@ import {
 } from "@devintern/agent-harness";
 
 import { isEnvironmentError } from "../state/run-outcome";
+import { finalReportBlock } from "./run-suggestions";
 import type { RunFailure } from "../state/run-outcome";
 
 /** Statuses the marker accepts. */
@@ -312,7 +313,7 @@ d=$(mktemp -d "\${TMPDIR:-/tmp}/base-check.XXXXXX") && git -C "$(git rev-parse -
 (use git merge-base HEAD with the base branch for the SHA; install with scripts disabled, such as bun install --ignore-scripts).
 The -C form exports the whole repository even when you run it from a subdirectory. Install from the root of "$d",
 then run the gate from the same relative subdirectory inside "$d" that you ran it from in your checkout.
-Create a fresh directory for every check and never reuse one: other tasks share $TMPDIR. Delete it with rm -rf "$d" when done.
+Create a fresh directory for every check and never reuse one. Delete it with rm -rf "$d" when done.
 Never use git stash, git checkout, git reset or git worktree add for this: the stash is shared
 with the user and other tasks, and the sandbox blocks new worktrees. Seeing the same error in a file you did not modify is
 enough only for a per-file rule such as a lint max-lines limit; type errors, import cycles,
@@ -342,12 +343,13 @@ commit hashes or process details. Keep it on one line, under ${OUTCOME_REASON_MA
  * agent is woken by the notification and its reply ("this notice is from an
  * old monitor; my earlier summary stands") is appended to stdout. That reply
  * is not the report. Everything after the last complete summary block is
- * dropped except outcome marker lines, which belong to the report. Output
- * without a complete summary block is returned unchanged: there is no
- * reliable boundary to cut at.
+ * dropped except what belongs to the report: outcome marker lines and the
+ * suggestions block ({@link finalReportBlock}). Output without a complete
+ * summary block is returned unchanged: there is no reliable boundary to cut
+ * at.
  *
  * @param output - Agent stdout
- * @returns The output ending at the last summary block and its outcome marker
+ * @returns The output ending at the last summary block, its outcome marker and suggestions
  */
 export function trimAfterFinalReport(output: string): string {
   const lines = output.split(/\r?\n/);
@@ -364,12 +366,20 @@ export function trimAfterFinalReport(output: string): string {
     }
   });
   if (lastEnd === undefined) return output;
-  const markers = lines
-    .slice(lastEnd + 1)
-    .filter((line, offset) => !fenced[lastEnd! + 1 + offset] && parseMarkerLine(line.trim()));
-  if (lines.slice(lastEnd + 1).every((line) => !line.trim() || markers.includes(line))) {
-    return output;
+  const block = finalReportBlock(lines);
+  const kept = lines.slice(0, lastEnd + 1);
+  let dropped = false;
+  for (let index = lastEnd + 1; index < lines.length; index++) {
+    const line = lines[index]!;
+    const inBlock = block !== undefined && index >= block.start && index <= block.end;
+    const isMarker = !fenced[index] && parseMarkerLine(line.trim()) !== undefined;
+    if (inBlock || isMarker) {
+      // One blank line before the block and before the first marker.
+      if (index === block?.start || (isMarker && kept.length === lastEnd + 1)) kept.push("");
+      kept.push(line);
+    } else if (line.trim()) {
+      dropped = true;
+    }
   }
-  const kept = [...lines.slice(0, lastEnd + 1), ...(markers.length > 0 ? ["", ...markers] : [])];
-  return `${kept.join("\n")}\n`;
+  return dropped ? `${kept.join("\n")}\n` : output;
 }

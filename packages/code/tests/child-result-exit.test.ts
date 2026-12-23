@@ -66,7 +66,7 @@ describe.skipIf(process.platform === "win32")("a child that exited before its st
   let pidFile: string;
 
   beforeEach(() => {
-    dir = mkdtempSync(join(tmpdir(), "result-stream-exit-"));
+    dir = mkdtempSync(join(tmpdir(), "child-result-exit-"));
     entrypoint = join(dir, "child.ts");
     pidFile = join(dir, "stub.pid");
     writeFileSync(entrypoint, STUB);

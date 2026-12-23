@@ -45,6 +45,12 @@ export interface ScheduleRequest<T> {
    * on one PR run strictly one after another.
    */
   exclusiveKey?: string;
+  /**
+   * Withdraws the job while it is still queued: {@link TaskSupervisor.schedule}
+   * rejects with {@link JobWithdrawnError} and frees the id. Ignored once
+   * `run` has been called; stopping a running job is the callback's business.
+   */
+  signal?: AbortSignal;
   run: (signal: AbortSignal) => Promise<T>;
 }
 
@@ -160,11 +166,25 @@ export class JobNotStartedError extends Error {
   }
 }
 
+/**
+ * The caller withdrew the job through {@link ScheduleRequest.signal} before its
+ * callback began. Deliberately not a {@link JobNotStartedError}: that one is a
+ * deferral to re-offer, this work must not run.
+ */
+export class JobWithdrawnError extends Error {
+  constructor(message = "The queued job was withdrawn before it started.") {
+    super(message);
+    this.name = "JobWithdrawnError";
+  }
+}
+
 interface QueuedJob {
   request: ScheduleRequest<unknown>;
   resolve: (value: unknown) => void;
   reject: (error: unknown) => void;
   enqueuedAt: number;
+  /** Stop listening for withdrawal; set when the request carries a signal. */
+  detach?: () => void;
 }
 
 /**
@@ -208,8 +228,7 @@ export interface SupervisorOptions {
    * Called when host pressure starts holding back at least one queued job
    * (with the probe's reason) and again with `null` once nothing is held back
    * by it. Fires only on those transitions, so a long pressure spell logs
-   * twice, not once per retry. Covers task jobs, which the dashboard queue
-   * does not list.
+   * twice, not once per retry.
    */
   onBackpressureChange?: (reason: string | null) => void;
   /**
@@ -474,6 +493,7 @@ export function createTaskSupervisor(
         if (index < 0) return;
         const [job] = queued.splice(index, 1);
         if (!job) return;
+        job.detach?.();
 
         const { request } = job;
         const controller = new AbortController();
@@ -541,9 +561,25 @@ export function createTaskSupervisor(
   const rejectQueued = (): void => {
     const error = new JobNotStartedError();
     for (const job of queued.splice(0)) {
+      job.detach?.();
       knownIds.delete(job.request.id);
       job.reject(error);
     }
+  };
+
+  /** Remove `job` if `signal` aborts while it is still queued. */
+  const withdrawOnAbort = (job: QueuedJob, signal: AbortSignal): void => {
+    const withdraw = (): void => {
+      const index = queued.indexOf(job);
+      if (index < 0) return;
+      queued.splice(index, 1);
+      knownIds.delete(job.request.id);
+      job.reject(new JobWithdrawnError());
+      // Re-evaluate the gates: this may have been the only job they held.
+      pump();
+    };
+    signal.addEventListener("abort", withdraw, { once: true });
+    job.detach = () => signal.removeEventListener("abort", withdraw);
   };
 
   /** Stop admitting new jobs for shutdown; queued-but-unstarted ones are rejected. */
@@ -561,18 +597,21 @@ export function createTaskSupervisor(
       } catch (error) {
         return Promise.reject(error);
       }
+      if (request.signal?.aborted) return Promise.reject(new JobWithdrawnError());
       if (admissionsBlocked()) return Promise.reject(new JobNotStartedError());
       if (knownIds.has(request.id)) {
         return Promise.reject(new Error(`A job with id "${request.id}" is already scheduled.`));
       }
       knownIds.add(request.id);
       const promise = new Promise<T>((resolve, reject) => {
-        queued.push({
+        const job: QueuedJob = {
           request: request as ScheduleRequest<unknown>,
           resolve: resolve as (value: unknown) => void,
           reject,
           enqueuedAt: now(),
-        });
+        };
+        queued.push(job);
+        if (request.signal) withdrawOnAbort(job, request.signal);
       });
       pump();
       return promise;

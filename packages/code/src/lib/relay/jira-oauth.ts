@@ -10,7 +10,7 @@ import { randomBytes } from "crypto";
 import { mkdirSync, readFileSync, rmSync } from "fs";
 import { dirname, join } from "path";
 
-import { writeFileAtomic } from "../init/worker-init-fs";
+import { writeFileAtomic } from "../utils/atomic-file";
 import {
   JIRA_OAUTH_UNAVAILABLE,
   JIRA_OAUTH_UNAVAILABLE_CODE,

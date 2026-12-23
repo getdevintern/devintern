@@ -15,6 +15,7 @@
  *   review author gate only lets people with write access steer a run), `read`
  *   for {@link readOnlyLogins}, and the HTTP error set in
  *   {@link permissionStatus}.
+ * - `GET .../pulls/7` with the diff media type serves `git diff base...head`.
  * - `GET .../commits/<base>/status|check-runs` answer empty (the CI-permission probe).
  * - `GET .../pulls/7/reviews` and `.../pulls/7/comments` serve reviews and
  *   inline review comments the test adds with {@link addReview} and
@@ -297,7 +298,7 @@ export class FakeGitHubWorkerPulls extends FakeGitHubPulls {
     const feed =
       this.feedRoute(request, rest) ??
       this.permissionRoute(request, rest) ??
-      this.overriddenPullRoute(request, rest) ??
+      this.pullReadRoute(request, rest) ??
       this.scriptedMerge(request, rest);
     if (feed) return feed;
     // The CI-permission probe reads checks of the base branch; answer them empty.
@@ -355,6 +356,30 @@ export class FakeGitHubWorkerPulls extends FakeGitHubPulls {
     return next ? Response.json(next.body, { status: next.status }) : undefined;
   }
 
+  /** `GET pulls/:n` answers that replace the base fake's JSON. */
+  private pullReadRoute(request: Request, rest: string): Response | undefined {
+    return this.diffRoute(request, rest) ?? this.overriddenPullRoute(request, rest);
+  }
+
+  /** `GET pulls/:n` asking for the diff media type, served from the bare remote. */
+  private diffRoute(request: Request, rest: string): Response | undefined {
+    if (!this.created || request.method !== "GET" || rest !== `/pulls/${this.number}`) {
+      return undefined;
+    }
+    if (!request.headers.get("accept")?.includes(".diff")) return undefined;
+    this.refreshFromRemote();
+    const result = Bun.spawnSync([
+      "git",
+      `--git-dir=${this.bare}`,
+      "diff",
+      `${this.pr.baseSha}...${this.pr.headSha}`,
+    ]);
+    if (result.exitCode !== 0) throw new Error(result.stderr.toString());
+    return new Response(result.stdout.toString(), {
+      headers: { "content-type": "text/plain" },
+    });
+  }
+
   /** `GET /repos/:o/:r`, with the visibility the test configured. */
   private repository(): Response {
     if (this.repoStatus !== undefined) {
@@ -402,6 +427,8 @@ export class FakeGitHubWorkerPulls extends FakeGitHubPulls {
         ? Response.json(found)
         : Response.json({ message: "Not Found" }, { status: 404 });
     }
+    // No PR yet: GitHub lists none (the mention sweep's reviews feed asks).
+    if (rest === "/pulls" && !this.created) return Response.json([]);
     if (rest === "/issues/comments") {
       return pageOf(
         this.feedIssueComments.filter((c) => c.created_at >= since),

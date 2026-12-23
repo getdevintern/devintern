@@ -47,7 +47,7 @@ export interface WorkerInjectedTask {
   repo: string;
   title: string;
   body: string;
-  status: "pending" | "running" | "done" | "failed";
+  status: "pending" | "running" | "done" | "failed" | "cancelled";
   message: string | null;
   task_file: string;
   idempotency_key: string | null;
@@ -98,7 +98,11 @@ export function automationTable(automation: WorkerAutomation): string[] {
   } else {
     lines.push(`cron = ${JSON.stringify(automation.cron ?? "* * * * *")}`);
   }
-  lines.push(`prompt = ${JSON.stringify(automation.prompt)}`);
+  if (automation.promptFile !== undefined) {
+    lines.push(`prompt_file = ${JSON.stringify(automation.promptFile)}`);
+  } else {
+    lines.push(`prompt = ${JSON.stringify(automation.prompt)}`);
+  }
   if (automation.repo !== undefined) lines.push(`repo = ${JSON.stringify(automation.repo)}`);
   if (automation.openPr !== undefined) lines.push(`open_pr = ${automation.openPr}`);
   if (automation.allowNoChanges !== undefined) {
@@ -143,6 +147,8 @@ export interface WorkerRunRecord {
   automation_id: string | null;
   task_key: string | null;
   team: string | null;
+  /** Harness that did the run's work. */
+  harness: string | null;
   status: string;
   branch: string | null;
   repo: string | null;
@@ -177,6 +183,8 @@ export interface WorkerAutomation {
   cron?: string;
   interval?: string;
   prompt: string;
+  /** Written as `prompt_file` instead of `prompt`, which is then ignored. */
+  promptFile?: string;
   repo?: string;
   /** Opt-in PR creation; omitted leaves it unset so the default applies. */
   openPr?: boolean;
@@ -206,6 +214,9 @@ export interface WorkerAutomationSchedule {
   schedule_spec: string;
   next_due_at: number;
   last_scheduled_at: number | null;
+  lease_owner: string | null;
+  /** 1 while `next_due_at` is a queued catch-up rather than a scheduled occurrence. */
+  catch_up_pending: number;
 }
 
 /** Worker-embedded dashboard settings written into the generated workspace.toml. */
@@ -790,7 +801,7 @@ export class WorkerFixture {
   /** Read run records, optionally scoped to one task key. */
   runRecords(taskKey?: string): WorkerRunRecord[] {
     const columns =
-      "id, origin, automation_id, task_key, team, status, branch, repo, pr_url, outcome_reason, outcome_class, attempt, started_at, finished_at";
+      "id, origin, automation_id, task_key, team, harness, status, branch, repo, pr_url, outcome_reason, outcome_class, attempt, started_at, finished_at";
     return taskKey === undefined
       ? this.query<WorkerRunRecord>(`SELECT ${columns} FROM runs ORDER BY id`)
       : this.query<WorkerRunRecord>(`SELECT ${columns} FROM runs WHERE task_key = ? ORDER BY id`, [
@@ -839,7 +850,8 @@ export class WorkerFixture {
   /** Durable schedule cursors, including automations that have not run yet. */
   automationSchedules(): WorkerAutomationSchedule[] {
     return this.query<WorkerAutomationSchedule>(
-      `SELECT automation_id, schedule_spec, next_due_at, last_scheduled_at
+      `SELECT automation_id, schedule_spec, next_due_at, last_scheduled_at, lease_owner,
+              catch_up_pending
          FROM automation_schedules ORDER BY automation_id`,
     );
   }

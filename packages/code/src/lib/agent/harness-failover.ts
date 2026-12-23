@@ -621,6 +621,12 @@ export class HarnessFailover {
     return this.limited.get(harness) as number;
   }
 
+  /** Set a window that replaces any open one, so an operator can also shorten it. */
+  replaceWindow(harness: string, untilMs: number): void {
+    this.limited.delete(harness);
+    this.setWindow(harness, untilMs);
+  }
+
   /** Store a window, keeping the furthest reset when one is already open. */
   private setWindow(harness: string, untilMs: number): void {
     const existing = this.limited.get(harness) ?? 0;
