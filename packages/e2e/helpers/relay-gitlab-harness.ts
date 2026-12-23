@@ -68,6 +68,8 @@ interface RelayHarnessScenario {
   conflict?: boolean;
   /** A failed pipeline served for the agent branch's seeded head. */
   ci?: Omit<FakeGitlabCiFailure, "sha">;
+  /** Extra worker environment, built from the fixture root before the worker starts. */
+  env?: (workerRoot: string) => Record<string, string>;
 }
 
 /** Everything a test created, released in `finally` even after a failure. */
@@ -264,6 +266,7 @@ export async function openHarness(owned: Owned, scenario: RelayHarnessScenario):
     GITLAB_CODE_HOST_URL: proxy.baseUrl,
     GITLAB_CODE_HOST_TOKEN: forgeToken,
     DEVINTERN_REVIEW_WORKTREE_PATH: join(worker.root, "review-worktree"),
+    ...scenario.env?.(worker.root),
   });
   const gitLog = installGitlabGitRewrite(worker, gitBin, remoteUrl);
   patchWorkspace(worker, remoteUrl, Boolean(scenario.ci));
