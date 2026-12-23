@@ -285,6 +285,7 @@ export function createGitHelpers(ctx: FinalizeContext) {
         // The fix agent is told to re-run `git push`, so it can publish.
         await recordPushIntent();
         const fixed = await runAgentHarnessToFixGitHook("push", harness, executablePath, maxTurns, {
+          hookError: hookResult.hookError,
           expectedBranch: target.expectedBranch,
           lease: target.lease,
         });
@@ -345,6 +346,7 @@ export function createGitHelpers(ctx: FinalizeContext) {
         );
         const target = publishTarget();
         const fixed = await runAgentHarnessToFixGitHook("push", harness, executablePath, maxTurns, {
+          hookError: pushResult.hookError,
           expectedBranch: target.expectedBranch,
           lease: target.lease,
         });

@@ -168,7 +168,7 @@ export async function restoreReviewBranch(ctx: ReviewGitContext): Promise<boolea
 function fixReviewHook(
   ctx: ReviewGitContext,
   hookType: "commit" | "push",
-  options: { lease?: PushFixLease } = {},
+  options: { hookError: string; lease?: PushFixLease },
 ): Promise<boolean> {
   return runAgentHarnessToFixGitHook(hookType, ctx.harness, ctx.executablePath, ctx.maxTurns, {
     cwd: ctx.worktreePath,
@@ -187,7 +187,7 @@ export async function commitUncommittedReviewChanges(ctx: ReviewGitContext): Pro
         author: ctx.gitAuthor,
         cwd: ctx.worktreePath,
       }),
-    fix: () => fixReviewHook(ctx, "commit"),
+    fix: (hookError) => fixReviewHook(ctx, "commit", { hookError }),
     completedByFix: () => isCommitAlreadyComplete(ctx.worktreePath),
     lines: {
       hookFailed: "Git pre-commit hook failed",
@@ -221,7 +221,7 @@ export async function validateLocalPrePushHook(
   const verdict = await retryThroughGitHook({
     retries: ctx.hookRetries,
     run: () => Utils.runPrePushHookLocally({ verbose: ctx.config.debug, cwd: ctx.worktreePath }),
-    fix: () => fixReviewHook(ctx, "push", { lease: ctx.lease }),
+    fix: (hookError) => fixReviewHook(ctx, "push", { hookError, lease: ctx.lease }),
     lines: {
       hookFailed: `Pre-push hook failed during ${phase}`,
       retrying: `Retrying local hook validation after ${ctx.harness.displayName} fixed the issues...`,
@@ -313,7 +313,7 @@ export async function pushReviewedChanges(
         expectedBranch: ctx.branch,
         lease: ctx.lease,
       }),
-    fix: () => fixReviewHook(ctx, "push", { lease: ctx.lease }),
+    fix: (hookError) => fixReviewHook(ctx, "push", { hookError, lease: ctx.lease }),
     lines: {
       hookFailed: "Git pre-push hook failed during actual push",
       retrying: `Retrying push after ${ctx.harness.displayName} fixed and amended the commit...`,

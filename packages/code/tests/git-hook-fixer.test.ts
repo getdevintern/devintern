@@ -8,6 +8,7 @@ import {
   isCommitAlreadyComplete,
   verifyPushHookFix,
 } from "../src/lib/agent/git-hook-fixer";
+import { HOOK_ERROR_EXCERPT_BUDGET, hookErrorExcerpt } from "../src/lib/review/hook-output-excerpt";
 import { Utils } from "../src/lib/utils";
 
 describe("git-hook-fixer", () => {
@@ -478,10 +479,11 @@ describe("verifyPushHookFix", () => {
 
 describe("buildGitHookFixPrompt", () => {
   const BULK_STAGE = /git add (\.|-A|--all)/;
+  const failure = { hookError: "(fail) widgets > renders" };
 
   for (const hookType of ["commit", "push"] as const) {
     test(`${hookType} prompt stages only real work, never the whole tree`, () => {
-      const prompt = buildGitHookFixPrompt(hookType, "/out/*/git-hook-errors.log");
+      const prompt = buildGitHookFixPrompt(hookType, failure);
 
       expect(prompt).toContain("git add -u");
       expect(prompt).toContain("git add <path>   # for each new file you intentionally created");
@@ -491,14 +493,14 @@ describe("buildGitHookFixPrompt", () => {
   }
 
   test("commit prompt keeps the explicit -m retry step", () => {
-    const prompt = buildGitHookFixPrompt("commit", "/out/*/git-hook-errors.log");
+    const prompt = buildGitHookFixPrompt("commit", failure);
 
     expect(prompt).toContain('git commit -m "fix: resolve pre-commit hook failures"');
-    expect(prompt).toContain("tail -n 100 /out/*/git-hook-errors.log");
+    expect(prompt).not.toContain("git push");
   });
 
   test("push prompt keeps the amend and verify steps", () => {
-    const prompt = buildGitHookFixPrompt("push", "/out/*/git-hook-errors.log");
+    const prompt = buildGitHookFixPrompt("push", failure);
 
     expect(prompt).toContain("git push origin HEAD");
     expect(prompt).toContain("git commit --amend --no-edit");
@@ -506,7 +508,7 @@ describe("buildGitHookFixPrompt", () => {
   });
 
   test("lease push prompt verifies under the lease and forbids a plain push", () => {
-    const prompt = buildGitHookFixPrompt("push", "/out/*/git-hook-errors.log", {
+    const prompt = buildGitHookFixPrompt("push", failure, {
       branch: "feature/dev-74",
       sha: "abc123",
     });
@@ -521,5 +523,31 @@ describe("buildGitHookFixPrompt", () => {
     expect(prompt).toContain(
       "- Do not push: the runner publishes this rewritten branch under `--force-with-lease` after verification",
     );
+  });
+
+  test("shows an early failure from a long output, within the excerpt budget", () => {
+    const passing = Array.from({ length: 5000 }, (_, i) => `(pass) case ${i} [0.10ms]`);
+    const hookError = [
+      "(fail) cancelling a running ad-hoc task > settles in the background",
+      ...passing,
+      "typecheck passed",
+    ].join("\n");
+    const prompt = buildGitHookFixPrompt("push", { hookError });
+
+    expect(prompt).toContain("(fail) cancelling a running ad-hoc task");
+    expect(prompt).toContain("<!-- BEGIN UNTRUSTED EXTERNAL CONTENT: pre-push hook output -->");
+    expect(prompt).toContain("**Re-run only that check first**");
+    expect(prompt).toContain("does not reproduce and looks unrelated");
+    expect(hookErrorExcerpt(hookError).length).toBeLessThanOrEqual(HOOK_ERROR_EXCERPT_BUDGET);
+    expect(prompt.length).toBeLessThan(HOOK_ERROR_EXCERPT_BUDGET + 3000);
+  });
+
+  test("names a log file only when the full output was saved", () => {
+    const without = buildGitHookFixPrompt("commit", failure);
+    expect(without).not.toContain(".log");
+    expect(without).not.toContain("full hook output is saved");
+
+    const saved = buildGitHookFixPrompt("commit", { ...failure, hookOutputPath: "/x/out.log" });
+    expect(saved).toContain("The full hook output is saved in `/x/out.log`");
   });
 });

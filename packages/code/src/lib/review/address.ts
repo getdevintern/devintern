@@ -488,7 +488,7 @@ async function commitWithHookRetry(params: {
         params.harness,
         params.executablePath,
         params.maxTurns,
-        { cwd: params.workDir, expectedBranch: params.prBranch },
+        { hookError: commitResult.hookError, cwd: params.workDir, expectedBranch: params.prBranch },
       );
       if (fixed) {
         if (await isCommitAlreadyComplete(params.workDir)) {
@@ -558,7 +558,12 @@ export async function pushWithHookRetry(params: {
         params.harness,
         params.executablePath,
         params.maxTurns,
-        { cwd: params.workDir, expectedBranch: params.prBranch, lease: params.lease },
+        {
+          hookError: pushResult.hookError,
+          cwd: params.workDir,
+          expectedBranch: params.prBranch,
+          lease: params.lease,
+        },
       );
       if (fixed) {
         console.log(
