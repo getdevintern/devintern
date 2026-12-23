@@ -4,7 +4,7 @@
  * never the real slot that the run executing this file may hold.
  */
 import { beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEachCleanup } from "../../helpers/cleanup-hooks";
@@ -183,6 +183,28 @@ describe("offline suite host slot", () => {
       "2",
     ]);
   });
+
+  // Root writes through mode 0400, and Windows has no such mode.
+  test.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "a read-only lock file is passed over for the next directory",
+    async () => {
+      const readOnly = join(root, "read-only");
+      mkdirSync(readOnly, { mode: 0o700 });
+      writeFileSync(join(readOnly, "slot.sqlite"), "", { mode: 0o400 });
+      const options = { dirs: [readOnly, join(root, "slot")] };
+
+      const holder = start("holder", { hold: true, options });
+      await waitFor(() => timeline().includes("start holder"));
+      const queued = start("queued", { options });
+      await waitFor(() => queued.stderr().includes("queued, not hung"));
+      expect(timeline()).toEqual(["start holder"]);
+
+      release("holder");
+      expect(await holder.runner.exited).toBe(0);
+      expect(await queued.runner.exited).toBe(0);
+      expect(timeline()).toEqual(["start holder", "end holder", "start queued", "end queued"]);
+    },
+  );
 
   test("runs as before when the lock location is unavailable", async () => {
     const file = join(root, "not-a-directory");

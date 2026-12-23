@@ -87,6 +87,9 @@ function tryAcquire(dirs: string[]): Database | "busy" | null {
       db = new Database(join(dir, "slot.sqlite"), { create: true });
       db.run("PRAGMA busy_timeout = 0");
       db.run("BEGIN EXCLUSIVE");
+      // A read-only file "succeeds" above without locking anything; only a write
+      // shows that. It is never committed.
+      db.run("PRAGMA user_version = 1");
       return db;
     } catch (error) {
       db?.close();
