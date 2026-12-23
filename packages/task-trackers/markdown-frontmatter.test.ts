@@ -143,6 +143,18 @@ type: Task
     }
   });
 
+  test("does not match an unusable ref against an unusable frontmatter key", () => {
+    const testDir = join(tmpdir(), `md-unusable-${Date.now()}`);
+    mkdirSync(testDir, { recursive: true });
+    writeFileSync(join(testDir, "other.md"), "---\nkey: .-.\n---\n\n# Unrelated\n");
+
+    try {
+      expect(findMarkdownTaskFileByKey("..", testDir)).toBeUndefined();
+    } finally {
+      rmSync(testDir, { recursive: true, force: true });
+    }
+  });
+
   test("falls back to filename stem prefix when frontmatter key is absent", () => {
     const testDir = join(tmpdir(), `md-prefix-${Date.now()}`);
     mkdirSync(testDir, { recursive: true });
