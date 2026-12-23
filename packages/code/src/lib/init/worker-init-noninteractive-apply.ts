@@ -21,7 +21,8 @@ import {
   workspaceConfigPath,
   workspaceEnvPath,
 } from "../workspace/paths";
-import { acquireWorkspaceInitLock, errorMessage, writeFileAtomic } from "./worker-init-fs";
+import { acquireWorkspaceInitLock, errorMessage } from "./worker-init-fs";
+import { writeFileAtomic } from "../utils/atomic-file";
 import type { Plan, PlanFailure } from "./worker-init-noninteractive-plan";
 import type { InitRepo, NonInteractiveInitReport } from "./worker-init-noninteractive-types";
 import { RECOMMENDED_WORKER_POLICY } from "./worker-init-policy";
@@ -139,7 +140,8 @@ export function applyPlan(
       writes.push({ path: envPath, previous, written });
     }
     if (content !== current) {
-      writeFileAtomic(configPath, content);
+      // A new config is owner-only; an existing one keeps its mode.
+      writeFileAtomic(configPath, content, current === null ? 0o600 : undefined);
       writes.push({ path: configPath, previous: current, written: content });
     }
     ensureWorkspaceCodeState(workspaceDir);

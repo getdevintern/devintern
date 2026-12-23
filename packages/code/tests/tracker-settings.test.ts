@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "fs";
+import { chmodSync, mkdtempSync, rmSync, statSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 
 import { parseWorkspaceConfig } from "../src/lib/workspace/config";
 import {
+  appendTrackerSettings,
   loadWorkspaceTrackerSettings,
   mergeTrackerSettings,
   parseTrackerSettings,
@@ -105,6 +106,35 @@ describe("loadWorkspaceTrackerSettings", () => {
     } finally {
       warn.mockRestore();
     }
+  });
+});
+
+describe.skipIf(process.platform === "win32")("appendTrackerSettings file mode", () => {
+  let dir: string;
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "tracker-settings-mode-"));
+  });
+
+  afterEach(() => {
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  test.each([0o600, 0o644])("keeps workspace.toml at mode %d", (mode) => {
+    const configPath = join(dir, "workspace.toml");
+    writeFileSync(configPath, '[defaults]\ntracker = "jira"\n');
+    chmodSync(configPath, mode);
+
+    const added = appendTrackerSettings(
+      dir,
+      { projects: { DEV: { prStatus: "Done" } } },
+      (text) => {
+        parseWorkspaceConfig(text);
+      },
+    );
+
+    expect(added).toEqual(["jira/DEV"]);
+    expect(statSync(configPath).mode & 0o777).toBe(mode);
   });
 });
 
