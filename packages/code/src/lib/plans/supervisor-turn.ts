@@ -118,6 +118,7 @@ export async function runSupervisorTurn(run: SupervisorTurnRun): Promise<Supervi
     const running = await (run.launcher ?? launchSupervisorHarnessTurn)({
       harness: run.harness,
       prompt: run.prompt,
+      workspaceDir: run.workspaceDir,
       cwd: dir,
       ...(run.model ? { model: run.model } : {}),
       ...(run.effort ? { effort: run.effort } : {}),

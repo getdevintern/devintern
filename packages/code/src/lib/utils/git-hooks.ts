@@ -1,3 +1,4 @@
+import { spawn } from "child_process";
 import { existsSync, statSync } from "fs";
 import { join } from "path";
 import { Utils } from "./registry";
@@ -174,8 +175,6 @@ export async function runPrePushHookLocally(options?: {
     }
 
     // Run the pre-push hook
-    const { spawn } = require("child_process");
-
     return new Promise((resolve) => {
       const hookProcess = spawn(hookPath, ["origin", remoteUrl], {
         cwd,
@@ -231,8 +230,8 @@ export async function runPrePushHookLocally(options?: {
         }
       });
 
-      // Send the stdin content to the hook. A hook may exit without reading it,
-      // which breaks the pipe; as with git, its exit code is the verdict.
+      // Send the stdin content to the hook
+      // A hook may exit without reading it; the exit code still decides the result.
       hookProcess.stdin.on("error", () => {});
       hookProcess.stdin.write(stdinContent);
       hookProcess.stdin.end();

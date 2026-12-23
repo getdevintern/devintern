@@ -1,7 +1,7 @@
 /**
  * Stable error codes for the delegation and queue commands (`worker add`,
  * `worker wait`, `worker task show|update`, `worker cancel`,
- * `worker harness clear-limit`, `worker runs show|logs|artifacts`, `worker plans show` and
+ * `worker harness clear-limit`, the read-only `worker runs|overview|queue|...` commands and
  * the `worker plans` actions) and the
  * `devintern mcp` tools that wrap them.
  *

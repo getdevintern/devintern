@@ -21,6 +21,7 @@ import { WorkerFixture } from "./worker";
 
 const SUPABASE_PRELOAD = resolve(import.meta.dir, "supabase-redirect-preload.cjs");
 const ATLASSIAN_PRELOAD = resolve(import.meta.dir, "atlassian-redirect-preload.cjs");
+const FAST_AUTH_BACKOFF_PRELOAD = resolve(import.meta.dir, "fast-auth-backoff-preload.cjs");
 
 /** The stored connection fields these tests read or seed. */
 interface StoredJiraCredential {
@@ -40,6 +41,12 @@ export interface JiraOAuthWorker {
   relay: FakeRelay;
   proxy: RecordingProxy;
   daemon: WorkerFixture;
+  auth: FakeSupabaseAuth;
+  /**
+   * With `expiredSession`: bring the sign-in server back and arm the one
+   * session refresh, after which the relay accepts the new access token.
+   */
+  restoreSignIn(): void;
   /** Write `credentials/<file>`; defaults to a fresh token the fake accepts. */
   seedCredential(fields?: Partial<StoredJiraCredential>, file?: string): StoredJiraCredential;
   readCredential(file?: string): StoredJiraCredential;
@@ -81,6 +88,7 @@ export async function signInAndPushJiraSettings(
   daemon: WorkerFixture,
   jira: FakeJiraTracker,
   session: { accessToken: string; refreshToken: string },
+  expiresInSeconds = 3_600,
 ): Promise<void> {
   const sessionDir = join(daemon.workspaceDir, "state", "code");
   mkdirSync(sessionDir, { recursive: true });
@@ -89,7 +97,7 @@ export async function signInAndPushJiraSettings(
     sessionPath,
     JSON.stringify({
       ...session,
-      expiresAt: Math.floor(Date.now() / 1000) + 3_600,
+      expiresAt: Math.floor(Date.now() / 1000) + expiresInSeconds,
       user: { id: "e2e-user", email: "e2e@example.invalid", createdAt: null },
     }),
     { mode: 0o600 },
@@ -115,14 +123,23 @@ export async function signInAndPushJiraSettings(
  */
 export async function withJiraOAuthWorker(
   body: (rig: JiraOAuthWorker) => Promise<void>,
+  options: { expiredSession?: boolean } = {},
 ): Promise<void> {
   const nonce = crypto.randomUUID().replace(/-/g, "");
   const marker = `E2EJIRAOAUTH${nonce}`;
   const relayToken = `drt_e2e${nonce}`;
+  const sessionSeconds = options.expiredSession ? -60 : 3_600;
   const session = {
-    accessToken: fakeAccessToken("e2e-user"),
+    accessToken: fakeAccessToken("e2e-user", sessionSeconds),
     refreshToken: `e2e-session-refresh-${nonce}`,
   };
+  // What the sign-in server and relay accept: the stored pair, or its successor once expired.
+  const accepted = options.expiredSession
+    ? {
+        accessToken: fakeAccessToken("e2e-user"),
+        refreshToken: `e2e-session-renewed-${nonce}`,
+      }
+    : session;
   const cleanups: Array<() => unknown> = [];
   try {
     const jira = new FakeJiraTracker({ statuses: { pr: "In Progress" }, wallClock: true });
@@ -131,15 +148,18 @@ export async function withJiraOAuthWorker(
     cleanups.unshift(() => atlassian.cleanup());
     const relay = new FakeRelay({
       token: relayToken,
-      accessToken: session.accessToken,
+      accessToken: accepted.accessToken,
       capabilities: { linearOAuth: false, jiraOAuth: true },
       connectActions: atlassian.relayAction,
     });
     cleanups.unshift(() => relay.cleanup());
-    const auth = new FakeSupabaseAuth(session.accessToken);
+    const auth = new FakeSupabaseAuth(accepted.accessToken);
     cleanups.unshift(() => auth.stop());
     const proxy = await startRecordingProxy();
     cleanups.unshift(() => proxy.close());
+    const env = jiraOAuthWorkerEnv({ jira, atlassian, relay, auth, proxy });
+    // supabase-js retries an unreachable refresh for about 25 s.
+    if (options.expiredSession) env.BUN_OPTIONS += ` --preload ${FAST_AUTH_BACKOFF_PRELOAD}`;
     const daemon = new WorkerFixture({
       tracker: "jira",
       workerTaskArgs: "--create-pr --skip-clarity-check",
@@ -147,12 +167,12 @@ export async function withJiraOAuthWorker(
         `task_query = ${JSON.stringify(`text ~ "${marker}"`)}`,
         "poll_interval = 1",
       ].join("\n"),
-      env: jiraOAuthWorkerEnv({ jira, atlassian, relay, auth, proxy }),
+      env,
     });
     // The worker goes first, so it is not polling services that just vanished.
     cleanups.unshift(() => daemon.dispose());
     await daemon.prepare();
-    await signInAndPushJiraSettings(daemon, jira, session);
+    await signInAndPushJiraSettings(daemon, jira, session, sessionSeconds);
 
     const credentialPath = (file: string) => join(daemon.workspaceDir, "credentials", file);
     const seeded: string[] = [];
@@ -163,6 +183,11 @@ export async function withJiraOAuthWorker(
       relay,
       proxy,
       daemon,
+      auth,
+      restoreSignIn() {
+        auth.comeUp();
+        auth.allowRefresh({ from: session.refreshToken, ...accepted });
+      },
       seedCredential(fields = {}, file = "jira.json") {
         const credential = {
           version: 1,
@@ -199,6 +224,8 @@ export async function withJiraOAuthWorker(
           relayToken,
           session.accessToken,
           session.refreshToken,
+          accepted.accessToken,
+          accepted.refreshToken,
           ...atlassian.issuedTokens,
           ...seeded,
         ];

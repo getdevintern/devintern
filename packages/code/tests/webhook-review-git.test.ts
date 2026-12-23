@@ -131,7 +131,7 @@ describe("commitUncommittedReviewChanges", () => {
       harness,
       "/fake/agent",
       9,
-      { cwd: "/nowhere", expectedBranch: "feature/x" },
+      { cwd: "/nowhere", expectedBranch: "feature/x", hookError: "lint failed" },
     ]);
   });
 
@@ -219,7 +219,7 @@ describe("validateLocalPrePushHook", () => {
       harness,
       "/fake/agent",
       9,
-      { cwd: "/nowhere", expectedBranch: "feature/x", lease },
+      { cwd: "/nowhere", expectedBranch: "feature/x", hookError: "lint failed", lease },
     ]);
   });
 
@@ -295,7 +295,7 @@ describe("pushReviewedChanges", () => {
       harness,
       "/fake/agent",
       9,
-      { cwd: "/nowhere", expectedBranch: "feature/x", lease },
+      { cwd: "/nowhere", expectedBranch: "feature/x", hookError: "lint failed", lease },
     ]);
   });
 
