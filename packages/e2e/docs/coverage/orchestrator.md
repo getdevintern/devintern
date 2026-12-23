@@ -75,7 +75,7 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Surface: `devintern worker` surface / `devintern mcp`
 - Status: `default`
 - Evidence: `tests/local/orchestrator-plan-pause-resume.test.ts` (`bun run --filter @devintern/e2e test`; single file: `bun test tests/local/orchestrator-plan-pause-resume.test.ts` from `packages/e2e`): a two-task plan paused with `worker plans pause --json` before `a` is cancelled; while a never-paused control plan on the same worker gets its question, and for 12 s more (the supervisor passes every 5 s), the paused plan has no question, no `dependents_blocked` or `question_asked` event, no `plan_question` notification, and `plans show --json` reports `paused: true`. MCP `resume_plan` then yields exactly one rules question about `a` and one notification, still one 12 s later, with `paused`, `resumed`, `dependents_blocked`, `question_asked` in that order. Repeated `pause` (CLI and MCP) and repeated `resume` report `changed: false`; `pause` and `resume` on a draft or cancelled plan exit 1 with `invalid_arguments`, and an unknown plan with `not_found`
-- Missing: Events other than a cancelled dependency while paused (failed tasks, retries, supervisor turns, instructions, which need a scriptable supervisor harness), and dashboard pause and resume.
+- Missing: Events other than a cancelled dependency while paused (failed tasks, retries, supervisor turns, instructions), and dashboard pause and resume.
 - Last reviewed: 2026-12-22
 
 ### e2e-orchestrator-cli-questions-answer: `worker plans questions`, `answer`, and `cancel` against a running worker
@@ -86,17 +86,33 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Missing: The supervisor turn an answer starts (Priority 21): the plan is paused while it is answered and cancelled right after. `--answer` acceptance of review gaps (Priority 22).
 - Last reviewed: 2026-12-22
 
+### e2e-orchestrator-supervisor-turn-retry: a failed task's supervisor turn retries it through the plan MCP tools
+
+- Surface: `devintern worker` surface
+- Status: `default`
+- Evidence: `tests/local/orchestrator-supervisor-turn.test.ts` (`bun run --filter @devintern/e2e test`; single file: `bun test tests/local/orchestrator-supervisor-turn.test.ts` from `packages/e2e`): the first run of `a` fails; the worker starts the harness CLI with its stream-json and `--mcp-config --strict-mcp-config` flags, and the scripted agent connects to the server in that file, lists the tools, reads the plan with `get_plan` (`a` failed, `b` pending) and calls `retry_task`. Exactly one turn, its retry and reason and closing text on the timeline, `a` failed then succeeded, `b` run afterwards, the rules question no longer open, a completed plan with one `plan_report` notification. A second scenario calls the refused `cancel_task` on `b`: `b` stays pending and unrun, and one supervisor question and one `action_refused` event are recorded
+- Missing: `update_task` on a failure, `add_plan_dependency`, `add_plan_task`, `amend_contract`, `ask_question`, turn caps, a failed or usage-limited turn, the turn after an answer, the Codex harness, and turns under a real sandbox (the workspace sets `[assistant] allow_unsandboxed = true`). Observed (unconfirmed intent): supervisor turns ignore `AGENT_CLI_PATH` (only `CLAUDE_CODE_CLI_PATH` or `CLAUDE_CLI_PATH` redirects them), so a worker whose task runs use `AGENT_CLI_PATH` starts the `claude` on `PATH` for its turns; `docs/code/agent-harness.md` says `AGENT_CLI_PATH` applies to the first harness of the chain
+- Last reviewed: 2026-12-23
+
+### e2e-orchestrator-instruct-supervisor: `worker plans instruct` starts a turn and stores its reply
+
+- Surface: `devintern worker` surface
+- Status: `default`
+- Evidence: `tests/local/orchestrator-supervisor-turn.test.ts` (`bun run --filter @devintern/e2e test`; single file: `bun test tests/local/orchestrator-supervisor-turn.test.ts` from `packages/e2e`): with `a` held running, `worker plans instruct --message --json` is refused on a draft plan and a paused plan (`conflict`) and for a blank message (`invalid_arguments`), with no turn and no stored instruction; the accepted one starts one turn whose prompt contains the message, the agent rewrites the pending brief with `update_task`, and `plans show --json` has its closing text as the reply, one person turn, no charged turn, and no question
+- Missing: The `instruct_plan_supervisor` MCP tool and the dashboard route, an instruction given while a turn is running, and an instruction the turn does not act on
+- Last reviewed: 2026-12-23
+
 ## Backlog
 
 Priority numbers are the global ranking from the
 [index](../coverage-matrix.md#priority-backlog); lower runs first.
 
-- Priority 21: Supervisor turns (`gap`): retry, brief rewrite, added dependency or fix-up task, contract amendment, turn caps, and answering a question. Prerequisite: a scriptable supervisor harness that can call the supervisor tools offline.
+- Priority 21: Supervisor turns (`gap`): added dependency or fix-up task, contract amendment, a brief rewrite after a failure, turn caps, and answering a question. Retry and a refused call are covered; the scriptable supervisor harness is `helpers/fake-supervisor-agent.ts`.
 - Priority 22: Conformance review (`gap`): verdicts and the follow-up turn need the scriptable supervisor harness plus a fake `gh pr diff`. The path where the diff cannot be read and the timeline records it may be testable offline without the harness verdict.
 - Priority 23: Temporary-failure auto-retry (`gap`): backoff starts at one minute, so it needs a slow test or a clock control.
 - Priority 24: Usage-limit waits (`gap`) for plan tasks and the supervisor.
 - ~~Priority 25: `pause_plan` and `resume_plan` (`gap`), including events handled after resume.~~
-- Priority 26: `instruct_plan_supervisor` (`gap`): refusals are offline-testable; the reply needs the scriptable supervisor harness.
+- Priority 26: `instruct_plan_supervisor` (`gap`): the CLI reply and refusals are covered; the MCP tool itself is not.
 
 ## Test notes
 
@@ -123,6 +139,15 @@ bun run --filter @devintern/e2e test
 ### Orchestrator plan pause, resume, and CLI answers
 
 `tests/local/orchestrator-plan-pause-resume.test.ts` holds three scenarios: pause and resume around a cancelled dependency (with a never-paused control plan as the positive control), refusals on draft, cancelled, and unknown plans, and `questions`, `answer`, and `cancel` from the CLI with the worker running. It uses the plan fixture (`helpers/plans.ts`) and only the supervisor's rules layer. An answer would queue a supervisor turn, so the plan is paused before it is answered and then cancelled, and the fake agent is never invoked. The first scenario waits two 12 s quiet periods. It needs no credentials or network and skips only when the CLI build is missing:
+
+```sh
+bun run --filter @getdevintern/code build
+bun run --filter @devintern/e2e test
+```
+
+### Orchestrator supervisor turns
+
+`tests/local/orchestrator-supervisor-turn.test.ts` holds three scenarios: a retried failure, a refused `cancel_task`, and a CLI instruction with its refusals. `helpers/supervisor-script.ts` installs `helpers/fake-supervisor-agent.ts` as the workspace's `claude`: it answers a supervisor turn from a JSON script (`E2E_SUPERVISOR_SCRIPT`) over the turn's real MCP socket bridge, logs each call, and hands every other invocation to `fake-agent.ts`. The fixture puts it first on `PATH` and in `CLAUDE_CLI_PATH`, so an installed Claude Code is never started. Each scenario includes a 12 s quiet period. It needs no credentials or network, but it must be able to listen on a Unix socket (some agent sandboxes forbid that, and the turn then fails with `listen EPERM`), and skips only when the CLI build is missing:
 
 ```sh
 bun run --filter @getdevintern/code build
