@@ -703,6 +703,7 @@ describe("harness launcher", () => {
     const running = await launchHarnessTurn({
       harness: getHarness("claude-code")!,
       prompt: "hi",
+      workspaceDir: dir,
       cwd: chatDir,
       policy: {},
       allowUnsandboxed: true,
@@ -724,6 +725,7 @@ describe("harness launcher", () => {
     const running = await launchHarnessTurn({
       harness: getHarness("claude-code")!,
       prompt: "hi",
+      workspaceDir: dir,
       cwd: dir,
       policy: {},
       allowUnsandboxed: true,
@@ -846,6 +848,7 @@ describe("harness launcher", () => {
       const error = await launcher({
         harness: getHarness(harnessName)!,
         prompt: "hi",
+        workspaceDir: dir,
         cwd: dir,
         policy: { writablePaths: [join(dir, "chat")], readablePaths: [dir] },
         mcpServers: MCP_SERVERS,
@@ -1042,6 +1045,7 @@ describe("harness launcher", () => {
       const running = await launcher({
         harness: getHarness("claude-code")!,
         prompt: "hi",
+        workspaceDir: dir,
         cwd: chatDir,
         policy: {
           writablePaths: [chatDir],
