@@ -55,6 +55,8 @@ export interface ReadinessCheck {
    * fix is `url` (the App installation) or the hint alone, never token settings.
    */
   signInFix?: { url?: string };
+  /** Set on a `harness` `action` check: the installed agent that is signed out. */
+  signedOut?: { name: string; displayName: string };
   /** Set on a `repo-plan` row: Free for public repositories coverage. */
   coverage?: RepoCoverage;
   /** Tasks a `query` check's dry run found; absent when it was skipped or failed. */

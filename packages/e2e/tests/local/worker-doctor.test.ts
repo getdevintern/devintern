@@ -16,6 +16,7 @@ import { join } from "node:path";
 import { proxyEnvironment, startRecordingProxy } from "../../helpers/recording-proxy";
 import type { RecordingProxy } from "../../helpers/recording-proxy";
 import { cliPath, WorkerFixture } from "../../helpers/worker";
+import { installSignedOutAgent, parseReport, WorkerInitFixture } from "../../helpers/worker-init";
 import type { WorkerAddResult } from "../../helpers/worker";
 
 const builtCli = existsSync(cliPath);
@@ -426,4 +427,48 @@ test.skipIf(!builtCli)(
     }
   },
   120_000,
+);
+
+test.skipIf(!builtCli)(
+  "worker doctor reports a signed-out agent as a step, and service install refuses with exit 2",
+  async () => {
+    const fixture = new WorkerInitFixture();
+    try {
+      await fixture.seedRepository();
+      const init = await fixture.init(["--json"]);
+      expect(init.exitCode, init.stderr).toBe(0);
+      const agent = installSignedOutAgent(fixture);
+
+      for (const args of [[], ["--offline"]]) {
+        const result = await fixture.run(["worker", "doctor", "--json", ...args]);
+        expect(result.exitCode, result.stdout + result.stderr).toBe(2);
+        const report = parseReport(result.stdout);
+        expect(report).toMatchObject({ result: "action_required", setup: "action_required" });
+        expect(report.checks.find((check) => check.name === "harness")?.status).toBe("action");
+        expect(report.nextSteps.map((step) => step.id)).toContain("sign-in-agent");
+        expect(report.nextSteps.map((step) => step.id)).not.toContain("service");
+      }
+
+      const text = await fixture.run(["worker", "doctor"]);
+      expect(text.stdout).toContain("Agent harness — claude-code: installed but not signed in");
+      expect(text.stdout).toContain("run `claude`, then `/login`");
+      expect(text.stdout).toContain("Setup is fine; one step left");
+
+      // Service install follows the same verdict (only where a service manager exists).
+      const install = await fixture.run(["worker", "service", "install", "--json"]);
+      const service = JSON.parse(install.stdout) as { result: string };
+      if (service.result !== "unavailable") {
+        expect(install.exitCode, install.stdout).toBe(2);
+        expect(service.result).toBe("action_required");
+      }
+
+      agent.signIn();
+      const signedIn = await fixture.run(["worker", "doctor", "--json"]);
+      expect(signedIn.exitCode, signedIn.stdout).toBe(0);
+      expect(parseReport(signedIn.stdout)).toMatchObject({ setup: "ready" });
+    } finally {
+      fixture.release();
+    }
+  },
+  180_000,
 );

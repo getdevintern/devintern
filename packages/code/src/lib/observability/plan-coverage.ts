@@ -47,7 +47,7 @@ export interface RepoCoverageProbes {
   ) => Promise<boolean>;
 }
 
-const UNCOVERED_REASONS: Record<Exclude<RepoCoverageReason, "public">, string> = {
+export const UNCOVERED_REASONS: Record<Exclude<RepoCoverageReason, "public">, string> = {
   private: "private repository",
   internal: "GitLab internal project, which counts as private",
   visibility_unknown: "visibility unknown, which counts as private",

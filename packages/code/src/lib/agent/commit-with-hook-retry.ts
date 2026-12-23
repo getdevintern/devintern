@@ -35,6 +35,7 @@ export async function commitWithHookRetry(
         ctx.harness,
         ctx.executablePath,
         ctx.maxTurns,
+        { hookError: result.hookError },
       );
       logHookErrorToFile(taskKey, "commit", attempt, result.hookError, fixed);
       if (fixed) {

@@ -3,8 +3,13 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import path from "path";
 
-import { findAgentReuseOffer, saveAgentHarness } from "../src/lib/init/agent-reuse";
-import type { AgentReuseDeps, CommandResult } from "../src/lib/init/agent-reuse";
+import {
+  defaultAgentProblem,
+  findAgentReuseOffer,
+  saveAgentHarness,
+} from "../src/lib/init/agent-reuse";
+import type { CommandResult } from "../src/lib/agent/agent-sign-in";
+import type { AgentReuseDeps } from "../src/lib/init/agent-reuse";
 
 /** Fake host: which binaries exist and what each status command prints. */
 function host(options: {
@@ -78,8 +83,14 @@ describe("findAgentReuseOffer", () => {
   });
 
   test("an API key in the environment counts as signed in", () => {
-    const offer = findAgentReuseOffer({ OPENAI_API_KEY: "sk-x" }, host({ installed: ["codex"] }));
+    const offer = findAgentReuseOffer({ CODEX_API_KEY: "sk-x" }, host({ installed: ["codex"] }));
     expect(offer?.ready.map((agent) => agent.name)).toEqual(["codex"]);
+  });
+
+  test("OPENAI_API_KEY alone does not sign Codex in", () => {
+    expect(
+      findAgentReuseOffer({ OPENAI_API_KEY: "sk-x" }, host({ installed: ["codex"] })),
+    ).toBeNull();
   });
 
   test("leaves a working or undecidable default alone", () => {
@@ -121,5 +132,17 @@ describe("saveAgentHarness", () => {
     const text = readFileSync(envPath, "utf8");
     expect(text).toContain("GITHUB_TOKEN=abc");
     expect(text).toContain("AGENT_HARNESS=codex");
+  });
+});
+
+describe("defaultAgentProblem sign-in answers", () => {
+  const claude = (status: Partial<CommandResult>) =>
+    host({ installed: ["claude"], status: { claude: status } });
+
+  test("only a definite signed-out answer is a problem", () => {
+    expect(defaultAgentProblem({}, claude(CLAUDE_OUT))).toBe("not-signed-in");
+    expect(defaultAgentProblem({}, claude({ status: 1, output: "" }))).toBeNull();
+    expect(defaultAgentProblem({}, claude({ status: null, output: "Not logged in" }))).toBeNull();
+    expect(defaultAgentProblem({ ANTHROPIC_AUTH_TOKEN: "x" }, claude(CLAUDE_OUT))).toBeNull();
   });
 });

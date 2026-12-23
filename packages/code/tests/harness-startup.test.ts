@@ -1,4 +1,6 @@
 import { describe, expect, test } from "bun:test";
+import type { StdoutTaskEventSupport } from "../../agent-harness/src/limit-types";
+import { claudeTaskEvents } from "../../agent-harness/src/task-events/claude-code";
 
 import { DeepSeekHarness, buildHarnessInvocation } from "@devintern/agent-harness";
 
@@ -549,5 +551,87 @@ describe("describeAgentExitFailure", () => {
     const reason = describeAgentExitFailure("", `${advisory} ${token}\n`, 1000);
     expect(reason).not.toContain(token);
     expect(describeAgentExitFailure("", `${advisory}\n`, 8)).toBe("Ignoring…");
+  });
+});
+
+/** Stream-json lines of a signed-out Claude Code 2.x run. */
+const SIGNED_OUT = "Not logged in · Please run /login";
+const line = (value: Record<string, unknown>) => JSON.stringify({ session_id: "s1", ...value });
+const assistant = (content: unknown[], extra: Record<string, unknown> = {}) =>
+  line({ type: "assistant", message: { model: "claude-x", content }, ...extra });
+const text = (value: string) => ({ type: "text", text: value });
+const initEvent = line({ type: "system", subtype: "init" });
+const authEvent = line({
+  type: "assistant",
+  error: "authentication_failed",
+  message: { model: "<synthetic>", content: [text(SIGNED_OUT)] },
+});
+const resultEvent = (result: string) =>
+  line({ type: "result", subtype: "success", is_error: true, result });
+const toolUse = assistant([{ type: "tool_use", id: "t1", name: "Bash", input: {} }]);
+
+/** Run `lines` through the real Claude Code decoder and classify the exit. */
+function classifyStream(lines: string[], exitCode = 1, durationMs = 110) {
+  const support = claudeTaskEvents as StdoutTaskEventSupport;
+  let stdout = "";
+  const decoder = support.createDecoder(
+    { stdout: (chunk) => (stdout += chunk), stderr: () => {} },
+    { args: [], cwd: ".", env: {}, now: () => 0 },
+  );
+  for (const entry of lines) decoder.event(JSON.parse(entry));
+  return detectHarnessStartupFailure({
+    exitCode,
+    stdout,
+    stderr: "",
+    durationMs,
+    events: {
+      events: decoder.limitEvents(),
+      rawStdout: "",
+      rawStderr: "",
+      signedOut: decoder.signedOut?.(),
+    },
+  });
+}
+
+describe("detectHarnessStartupFailure: signed-out agent", () => {
+  test("classifies the authentication_failed events as a start failure", () => {
+    expect(classifyStream([initEvent, authEvent, resultEvent(SIGNED_OUT)])).toEqual({
+      unavailable: true,
+      reason: SIGNED_OUT,
+    });
+  });
+
+  test("accepts either the assistant error or the error result alone", () => {
+    expect(classifyStream([initEvent, authEvent])?.reason).toBe(SIGNED_OUT);
+    const invalidKey = "Invalid API key · Please run /login";
+    expect(classifyStream([initEvent, resultEvent(invalidKey)])?.reason).toBe(invalidKey);
+  });
+
+  test.each([
+    ["a tool use", [toolUse]],
+    ["assistant output", [assistant([text("Looking at the code.")])]],
+  ])("keeps an expiry after %s an ordinary failure", (_name, work) => {
+    expect(classifyStream([initEvent, ...work, authEvent, resultEvent(SIGNED_OUT)])).toBeNull();
+  });
+
+  test("ignores the phrase quoted in real assistant output", () => {
+    const quote = `The test log says "${SIGNED_OUT}".`;
+    expect(classifyStream([initEvent, assistant([text(quote)]), resultEvent(quote)])).toBeNull();
+    expect(
+      classifyStream([initEvent, assistant([text(SIGNED_OUT)]), resultEvent(SIGNED_OUT)]),
+    ).toBeNull();
+  });
+
+  test("never matches a zero exit", () => {
+    expect(classifyStream([initEvent, authEvent, resultEvent(SIGNED_OUT)], 0)).toBeNull();
+  });
+
+  test("falls back to the whole plain output only, shortly after spawn", () => {
+    const classify = (stdout: string, durationMs = 5_000, exitCode = 1) =>
+      detectHarnessStartupFailure({ exitCode, stdout, stderr: "", durationMs });
+    expect(classify(`${SIGNED_OUT}\n`)?.reason).toBe(SIGNED_OUT);
+    expect(classify(`Fixed it.\n${SIGNED_OUT}\n`)).toBeNull();
+    expect(classify(`${SIGNED_OUT}\n`, 120_000)).toBeNull();
+    expect(classify(`${SIGNED_OUT}\n`, 5_000, 0)).toBeNull();
   });
 });

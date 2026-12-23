@@ -247,7 +247,7 @@ describe("runNonInteractiveWorkerInit", () => {
       const report = await run(
         { tracker: "jira", taskQuery: "project = APP", repoFromCwd: true },
         {
-          processEnv: { ...JIRA_ENV, OPENAI_API_KEY: "sk-x", CURSOR_API_KEY: "ck-x" },
+          processEnv: { ...JIRA_ENV, CODEX_API_KEY: "sk-x", CURSOR_API_KEY: "ck-x" },
           agentReuse: {
             which: (command) => (["codex", "cursor-agent"].includes(command) ? command : null),
           },

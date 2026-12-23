@@ -29,6 +29,7 @@ import type { WorkerReloadRegistry } from "./worker-runtime";
 import { manageMentionSweeps } from "./mention-sweep-manager";
 import { explicitGitHubToken, resolveGitHubAuth } from "@devintern/task-trackers";
 import { hasGitHubCredential } from "../code-host/github/auth";
+import { latestNoChangeExplanation } from "../review/ci-fix-explanation";
 
 type FleetGitHubClient = import("../code-host/github/reviews").GitHubReviewsClient;
 type AutoMergeWatcherStatus = import("../acquirers/auto-merge-watcher").AutoMergeWatcherStatus;
@@ -624,6 +625,8 @@ async function buildPrAndRelayAcquirers(options: FleetEventAcquirerOptions): Pro
       settleCiFixRun: (repo, prNumber) => {
         settleInProgressCiFixRun(runStore, repo, prNumber, CI_FIX_INCOMPLETE_REASON);
       },
+      readNoChangeExplanation: (repo, prNumber, headSha) =>
+        latestNoChangeExplanation(runStore, repo, prNumber, headSha),
       verbose,
     });
     acquirers.push(ciWatcher);

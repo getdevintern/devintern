@@ -666,6 +666,13 @@ if (mode === "review" && agentInput.includes("E2E_REVIEW_REBASE")) {
   rewriteGit("fetch", "origin", onto);
   rewriteGit("rebase", `origin/${onto}`);
 }
+// Opt-in CI-fix turn that decides no code change is right: print the named
+// file as the final answer and leave the tree untouched.
+const ciNoChangeFile = process.env.E2E_CI_NO_CHANGE_FILE;
+if (mode === "ci" && ciNoChangeFile) {
+  console.log(readFileSync(ciNoChangeFile, "utf8"));
+  process.exit(0);
+}
 const path = "src/greeting.ts";
 if (mode === "no-change") {
   console.log(
@@ -750,4 +757,10 @@ Ran bun test successfully in the fixture project.
 // A run the agent hands back: the edit is made, but the goal is reported blocked.
 if (mode === "implement" && agentInput.includes("E2EOUTCOMEBLOCKED")) {
   console.log('<!-- devintern:outcome status=blocked reason="E2E fixture gate failed" -->');
+}
+// Opt-in extra report text, e.g. a long summary followed by a suggestions block.
+// A missing file appends nothing, so a test can remove it before a later run.
+const reportAppendFile = process.env.E2E_AGENT_REPORT_APPEND_FILE;
+if (reportAppendFile && existsSync(reportAppendFile)) {
+  console.log(readFileSync(reportAppendFile, "utf8"));
 }

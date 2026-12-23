@@ -15,7 +15,7 @@ import { createHarnessLogSink } from "../observability/harness-logs";
 import { Utils } from "../utils";
 import { headOnlyRemovesPublishedCommit } from "../utils/git-remote-branch";
 import { hasUncommittedWork, stageWorkTreeChanges } from "../utils/git-stage";
-import { resolveOutputDir } from "../config/output-dir";
+import { hookOutputSection, withHookOutputFile } from "../review/hook-output-excerpt";
 import { runContext } from "../cli/context";
 
 /**
@@ -207,7 +207,7 @@ export async function verifyPushHookFix(options?: {
  * Builds the agent prompt for fixing a failed git hook.
  *
  * @param hookType - Which hook failed: pre-commit or pre-push
- * @param gitHookErrorLog - Glob path to previous hook error logs
+ * @param failure - Raw hook output, and the file holding it unabridged if saved
  * @param lease - Branch and commit a resumed run started from, when publish
  *   rewrites that already-published branch under an explicit lease
  * @param confidential - The task is confidential: the agent must not push, so
@@ -216,7 +216,7 @@ export async function verifyPushHookFix(options?: {
  */
 export function buildGitHookFixPrompt(
   hookType: "commit" | "push",
-  gitHookErrorLog: string,
+  failure: { hookError: string; hookOutputPath?: string },
   lease?: PushFixLease,
   confidential = false,
 ): string {
@@ -229,18 +229,14 @@ export function buildGitHookFixPrompt(
       ? `git push --force-with-lease=refs/heads/${lease.branch}:${lease.sha} origin HEAD:refs/heads/${lease.branch} --dry-run`
       : undefined;
 
-  // Concise prompt asking the agent to re-run the git command; avoids context
-  // length issues from including full error output.
   const plainPush = confidential ? "git push origin HEAD --dry-run" : "git push origin HEAD";
-  const gitCommand = hookType === "commit" ? "git commit" : (leasedPush ?? plainPush);
-  const verifyPush = confidential ? `\`${plainPush}\`` : "the push command";
 
   const retryStep =
     hookType === "commit"
       ? '**Retry the commit** with an explicit message (never omit `-m` — unattended runs have no editor):\n   ```bash\n   git commit -m "fix: resolve pre-commit hook failures"\n   ```'
       : leasedPush
         ? `**Amend the existing commit** with your fixes:\n   \`\`\`bash\n   git commit --amend --no-edit\n   \`\`\`\n\n6. **Verify the fix** with the lease (dry run — do not publish):\n   \`\`\`bash\n   ${leasedPush}\n   \`\`\`\n   Do not run \`git push --force\` or a plain \`git push\`: this branch is already published and was rewritten, so the runner publishes it under \`--force-with-lease\` after your fix.`
-        : `**Amend the existing commit** with your fixes:\n   \`\`\`bash\n   git commit --amend --no-edit\n   \`\`\`\n\n6. **Verify the fix** by running ${verifyPush} again to ensure it succeeds.`;
+        : `**Amend the existing commit** with your fixes:\n   \`\`\`bash\n   git commit --amend --no-edit\n   \`\`\`\n\n6. **Verify the fix** by running the push command again to ensure it succeeds:\n   \`\`\`bash\n   ${plainPush}\n   \`\`\``;
 
   let pushNote = "";
   if (leasedPush) {
@@ -253,22 +249,22 @@ export function buildGitHookFixPrompt(
 
   return `# Git Hook Error - Fix Required
 
-The git ${hookType} operation has failed, likely due to pre-${hookType} hooks checking code quality.
+The git ${hookType} operation was rejected by a pre-${hookType} hook.
+
+${hookOutputSection(`pre-${hookType}`, failure.hookError, failure.hookOutputPath)}
 
 ## Your Task
 
-1. **Review recent hook errors** (optional but helpful):
-   \`\`\`bash
-   tail -n 100 ${gitHookErrorLog}
-   \`\`\`
-   This shows the last 100 lines of previous hook errors to understand patterns.
+1. **Find the failing check** in the output above.
 
-2. **Run the git command** to see what failed:
-   \`\`\`bash
-   ${gitCommand}
-   \`\`\`
+2. **Re-run only that check first** (the failing test file, the lint rule, the
+   typecheck) with the project's own scripts, not the whole hook.
+   If the failure does not reproduce and looks unrelated to this branch's changes,
+   say so in your final answer, naming the check and its error. Do not report the
+   cause as unknown, and do not change code just to get past it. The steps below
+   still apply.
 
-3. **Analyze the error output** and fix all issues. Common problems include:
+3. **Fix the issues**. Common problems include:
    - **Linting errors**: Fix code style, formatting, or linting issues
    - **Test failures**: Fix failing tests or update test expectations
    - **Type errors**: Resolve TypeScript or type-checking issues
@@ -297,6 +293,8 @@ ${hookType === "push" ? "- Make sure to amend the commit (git commit --amend --n
 }
 
 interface HookFixOptions {
+  /** Raw output of the hook that failed. */
+  hookError: string;
   /** Working directory for the agent. */
   cwd?: string;
   /**
@@ -320,7 +318,7 @@ interface HookFixOptions {
  * @param harness - Agent harness to use
  * @param executablePath - Path to the agent CLI executable
  * @param maxTurns - Maximum number of turns for agent conversation
- * @param options - Optional working directory, expected branch, and lease
+ * @param options - Hook output, and optional working directory, expected branch, and lease
  * @returns `true` when hook errors were fixed and verified
  */
 export async function runAgentHarnessToFixGitHook(
@@ -328,11 +326,9 @@ export async function runAgentHarnessToFixGitHook(
   harness: AgentHarness,
   executablePath: string,
   maxTurns: number,
-  options?: HookFixOptions,
+  options: HookFixOptions,
 ): Promise<boolean> {
-  const cwd = options?.cwd;
-  const expectedBranch = options?.expectedBranch;
-  const lease = options?.lease;
+  const { hookError, cwd, expectedBranch, lease } = options;
   const workingDir = cwd || process.cwd();
 
   // Guard against a missing working directory. posix_spawn reports a
@@ -380,52 +376,53 @@ export async function runAgentHarnessToFixGitHook(
   try {
     console.log(`\n🔧 Attempting to fix git hook errors with ${harness.displayName}...`);
 
-    // Get the path to the git-hook-errors.log file
-    const gitHookErrorLog = `${resolveOutputDir()}/*/git-hook-errors.log`;
-    const fixPrompt = buildGitHookFixPrompt(
-      hookType,
-      gitHookErrorLog,
-      lease,
-      runContext.activeTaskContext?.confidential,
-    );
+    // The saved output lives only as long as the agent run that reads it.
+    const exit = await withHookOutputFile(hookError, async (hookOutputPath) => {
+      const fixPrompt = buildGitHookFixPrompt(
+        hookType,
+        { hookError, hookOutputPath },
+        lease,
+        runContext.activeTaskContext?.confidential,
+      );
 
-    const { args: agentArgs, env: agentEnv } = await buildHeadlessAgentInvocation(
-      harness,
-      resolvedPath,
-      fixPrompt,
-      {
-        maxTurns,
-        skipPermissions: true,
-        workingDir,
-        model: resolveAgentModel(harness.name),
-        effort: resolveAgentEffort(),
-      },
-    );
-
-    // Spawn agent process to fix the issues. The executable path was already
-    // resolved (and waited on through any auto-update swap) above. Prompt
-    // goes on argv (`-p` / positional); stdin is ignored so TUI-first CLIs
-    // do not try to attach a terminal.
-    const exit = await runAgentProcess(
-      {
+      const { args: agentArgs, env: agentEnv } = await buildHeadlessAgentInvocation(
+        harness,
         resolvedPath,
-        args: agentArgs,
-        spawnOptions: {
-          stdio: HEADLESS_AGENT_STDIO,
-          cwd: workingDir,
-          env: harnessSpawnEnv(agentEnv),
+        fixPrompt,
+        {
+          maxTurns,
+          skipPermissions: true,
+          workingDir,
+          model: resolveAgentModel(harness.name),
+          effort: resolveAgentEffort(),
         },
-        sandbox: await getSandbox(harness.name),
-        policy: agentSandboxPolicy(),
-        sink: createHarnessLogSink({
-          harness,
-          label: `hook-fix-${hookType}`,
-          cwd: workingDir,
-          command: [resolvedPath, ...agentArgs],
-        }),
-      },
-      { harness, timeoutMinutes: agentTimeoutMinutes(), echo: true },
-    );
+      );
+
+      // Spawn agent process to fix the issues. The executable path was already
+      // resolved (and waited on through any auto-update swap) above. Prompt
+      // goes on argv (`-p` / positional); stdin is ignored so TUI-first CLIs
+      // do not try to attach a terminal.
+      return runAgentProcess(
+        {
+          resolvedPath,
+          args: agentArgs,
+          spawnOptions: {
+            stdio: HEADLESS_AGENT_STDIO,
+            cwd: workingDir,
+            env: harnessSpawnEnv(agentEnv),
+          },
+          sandbox: await getSandbox(harness.name),
+          policy: agentSandboxPolicy(),
+          sink: createHarnessLogSink({
+            harness,
+            label: `hook-fix-${hookType}`,
+            cwd: workingDir,
+            command: [resolvedPath, ...agentArgs],
+          }),
+        },
+        { harness, timeoutMinutes: agentTimeoutMinutes(), echo: true },
+      );
+    });
 
     if (exit.kind === "spawn_error") {
       console.error(
@@ -465,11 +462,9 @@ async function verifyHookFix(
   hookType: "commit" | "push",
   harness: AgentHarness,
   workingDir: string,
-  options: HookFixOptions | undefined,
+  options: HookFixOptions,
 ): Promise<boolean> {
-  const cwd = options?.cwd;
-  const expectedBranch = options?.expectedBranch;
-  const lease = options?.lease;
+  const { cwd, expectedBranch, lease } = options;
 
   // Verify the fix by checking git status
   // For push: agent should have amended the commit, so we just verify nothing is staged

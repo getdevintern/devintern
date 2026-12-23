@@ -50,6 +50,7 @@ import { CiAuthFailureThrottle } from "./ci-auth-failure-throttle";
 import { GreenPollBackoff } from "./ci-green-backoff";
 import { truncateCiLogs } from "./ci-log-excerpt";
 import type { CiFixResult } from "./ci-fix-cli";
+import { postCiEscalation } from "./ci-escalation";
 
 import type {
   CiProvider,
@@ -83,6 +84,11 @@ export interface CiFailureWatcherAcquirerOptions {
    * here keeps the restart reaper from counting the same attempt twice.
    */
   settleCiFixRun?: (repo: string, prNumber: number) => void;
+  /**
+   * The cleaned explanation of the latest repair that made no change on this
+   * head, for the exhausted-attempt comment.
+   */
+  readNoChangeExplanation?: (repo: string, prNumber: number, headSha: string) => string | undefined;
   /** Max consecutive failed autofix attempts per PR (default 3). */
   maxAttempts?: number;
   /** Live workspace switch; false suppresses all GitHub polling and fixes. */
@@ -382,7 +388,7 @@ export class CiFailureWatcherAcquirer implements Acquirer {
       if (!state.escalatedSha && fresh.length > 0) {
         state.escalatedSha = headSha;
         workerState.setCiFixState(repo, prNumber, state);
-        await this.escalateToHuman(repo, prNumber, pending);
+        await this.escalateToHuman(repo, prNumber, headSha, pending);
       } else if (verbose) {
         console.log(
           `   [${this.name}] ${this.describe(repo, prNumber)}: retry budget exhausted; waiting for human`,
@@ -508,7 +514,7 @@ export class CiFailureWatcherAcquirer implements Acquirer {
     }
     if (!ok && state.consecutiveFailures >= this.maxAttempts && !state.escalatedSha) {
       state.escalatedSha = headSha;
-      await this.escalateToHuman(repo, prNumber, pending);
+      await this.escalateToHuman(repo, prNumber, headSha, pending);
     }
     this.options.workerState.setCiFixState(repo, prNumber, state);
     console.log(
@@ -746,27 +752,18 @@ export class CiFailureWatcherAcquirer implements Acquirer {
   private async escalateToHuman(
     repo: string,
     prNumber: number,
+    headSha: string,
     failures: PendingFailure[],
   ): Promise<void> {
-    const names = failures.map((f) => `- ${f.name}`).join("\n");
-    const body =
-      "⚠️ I could not fix the following CI failure(s) automatically after " +
-      `${this.maxAttempts} attempt(s):\n\n${names}\n\n` +
-      "I have stopped retrying to avoid churn. " +
-      (this.options.escalationRecoveryText ??
-        "Push a new commit (or mention me) and I will take another look.");
-    try {
-      await this.options.provider.postComment(repo, prNumber, body);
-      console.log(
-        `📣 [${this.name}] ${this.describe(repo, prNumber)}: posted escalation comment after ` +
-          `${this.maxAttempts} failed attempt(s)`,
-      );
-    } catch (error) {
-      console.warn(
-        `⚠️  [${this.name}] could not post escalation comment on ${this.describe(repo, prNumber)}: ` +
-          `${(error as Error).message}`,
-      );
-    }
+    await postCiEscalation({
+      source: this.name,
+      change: this.describe(repo, prNumber),
+      failureNames: failures.map((f) => f.name),
+      maxAttempts: this.maxAttempts,
+      recoveryText: this.options.escalationRecoveryText,
+      readExplanation: () => this.options.readNoChangeExplanation?.(repo, prNumber, headSha),
+      postComment: (body) => this.options.provider.postComment(repo, prNumber, body),
+    });
   }
 
   private get maxAttempts(): number {

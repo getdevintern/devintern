@@ -444,23 +444,12 @@ function selectSpec(command: WorkerReadCommand, args: string[]): { key: string; 
   return { key: command, rest: args };
 }
 
-/**
- * Commands whose `--json` failures print one `{ error, errorCode, nextSteps }`
- * object on stdout (the run and plan detail reads a delegating agent follows up with).
- */
-const JSON_ERROR_KEYS: ReadonlySet<string> = new Set([
-  "runs show",
-  "runs logs",
-  "runs artifacts",
-  "plans show",
-]);
-
 /** Where a read command's failure next steps point. */
 function readStepContext(workspaceDir: string): StepContext {
   return { workspaceDir, configPath: workspaceConfigPath(workspaceDir) };
 }
 
-/** Print a read failure (stderr, plus the JSON error object where defined) and return 1. */
+/** Print a read failure (stderr, plus one JSON error object with `--json`) and return 1. */
 function failRead(
   io: WorkerReadIo,
   target: { key: string; json: boolean; workspaceDir: string },
@@ -468,8 +457,9 @@ function failRead(
 ): number {
   io.stderr(`❌ ${failure.message}\n`);
   for (const hint of failure.hints ?? []) io.stderr(`${hint}\n`);
-  if (target.json && JSON_ERROR_KEYS.has(target.key)) {
+  if (target.json) {
     const details = errorDetails(failure.code, readStepContext(target.workspaceDir), {
+      // Only `not_found` reads this, and only run and plan reads return it.
       missing: target.key.startsWith("plans") ? "plan" : "run",
       command: `worker ${target.key}`,
     });

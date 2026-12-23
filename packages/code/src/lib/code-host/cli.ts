@@ -2,6 +2,7 @@ import { checkLicense } from "@devintern/license-check";
 import { enforceLicenseOrExit, loadEnvironment, loadSupabaseConfig } from "../cli/bootstrap";
 import { GITHUB_OAUTH_ENV } from "@devintern/task-trackers";
 import { checkLicenseWaitingForSignInServer } from "../worker/startup";
+import { applyListenerLicense } from "../webhook/public-access";
 
 function printWebhookHelp(): void {
   console.log("Usage: devintern webhook <command>");
@@ -65,8 +66,14 @@ async function runWebhookServeCommand(args: string[]): Promise<void> {
   const host = hostOverride ?? (process.env.WEBHOOK_HOST || "0.0.0.0");
   const supabaseConfig = loadSupabaseConfig();
   const licenseResult = await checkLicenseWaitingForSignInServer(() =>
-    checkLicense({ productKey: "devintern/code", supabaseConfig, requireAutomation: true }),
+    checkLicense({
+      productKey: "devintern/code",
+      supabaseConfig,
+      requireAutomation: true,
+      allowPublicRepos: true,
+    }),
   );
+  await applyListenerLicense(licenseResult);
   await enforceLicenseOrExit(licenseResult);
 
   const { startWebhookServer } = await import("../../webhook-server");

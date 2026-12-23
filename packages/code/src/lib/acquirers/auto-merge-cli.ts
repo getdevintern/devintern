@@ -233,11 +233,19 @@ function spawnOnce(
       if (output.length < 64 * 1024) output += chunk.toString();
     });
     const drainResult = trackResultPipe(child);
-    const finish = (code: number, signal: NodeJS.Signals | null = null) => {
-      if (settled) return;
-      settled = true;
+    /** An exited child can no longer time out or be aborted. */
+    const disarm = () => {
       if (timer) clearTimeout(timer);
       opts.signal?.removeEventListener("abort", abort);
+    };
+    const finish = (
+      code: number,
+      signal: NodeJS.Signals | null = null,
+      aborted = opts.signal?.aborted ?? false,
+    ) => {
+      if (settled) return;
+      settled = true;
+      disarm();
       const memory = job.onClose();
       const parsed = parseAutoMergeResultLine(output);
       const result = autoMergeFailureResult({
@@ -245,11 +253,11 @@ function spawnOnce(
         memory,
         signal,
         code,
-        aborted: opts.signal?.aborted ?? false,
+        aborted,
         timedOut,
         timeoutMs,
       });
-      if (result?.outcome === "failed" && !parsed && !opts.signal?.aborted) {
+      if (result?.outcome === "failed" && !parsed && !aborted) {
         settleJobChildClose({
           env: opts.env,
           selector: opts.runId !== undefined ? { runId: opts.runId } : { prUrl },
@@ -266,9 +274,10 @@ function spawnOnce(
       resolve({ code, result });
     };
     child.on("close", (code, signal) => {
-      // The deadline covers the child, not the wait for its result.
-      if (timer) clearTimeout(timer);
-      void drainResult().then(() => finish(code ?? 1, signal));
+      // The deadline and cancel cover the child, not the wait for its result.
+      disarm();
+      const aborted = opts.signal?.aborted ?? false;
+      void drainResult().then(() => finish(code ?? 1, signal, aborted));
     });
     child.on("error", (error) => {
       console.error(`❌ Failed to spawn auto-merge for ${prUrl}: ${error.message}`);

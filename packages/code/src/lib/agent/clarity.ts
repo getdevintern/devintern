@@ -133,13 +133,14 @@ export async function runClarityCheck(
     throw new UsageLimitError(exit.usage.resetsAt, exit.usage.period, exit.usage.source);
   }
 
-  const { code, stdout, stderr } = exit;
+  const { code, stdout, stderr, events } = exit;
   if (code !== 0) {
     const startupFailure = detectHarnessStartupFailure({
       exitCode: code,
       stdout,
       stderr,
       durationMs: Date.now() - runStartedAt,
+      events,
     });
     if (startupFailure) {
       throw new HarnessUnavailableError(

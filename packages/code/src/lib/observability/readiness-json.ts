@@ -214,6 +214,18 @@ export function installAgentStep(
   };
 }
 
+/**
+ * Next step for an installed but signed-out agent. The login is interactive, so
+ * `command` only checks again once a person has signed in.
+ */
+function signInAgentStep(check: ReadinessCheck, recheck: string): NextStep {
+  return {
+    id: "sign-in-agent",
+    message: `${check.hint ?? "Sign in to the agent CLI"}. Then check again with this command`,
+    command: recheck,
+  };
+}
+
 /** `devintern worker login github --no-wait --json` for a workspace. */
 export function signInNoWaitCommand(workspaceDir: string, home?: string, noRelay = false): string {
   return `${workerLoginCommandFor(workspaceConfigPath(workspaceDir), home)} github --no-wait --json${noRelay ? " --no-relay" : ""}`;
@@ -511,6 +523,8 @@ export function blockerNextSteps(
       add(signInStep(options.workspaceDir, options.home, { noRelay: options.noRelay }));
     } else if (check.id === "harness" && check.status === "fail") {
       add(installAgentStep(options.env, { which: options.which, thenCommand: fixes.recheck }));
+    } else if (check.id === "harness" && check.status === "action") {
+      add(signInAgentStep(check, fixes.recheck));
     } else {
       add(check.nextStep ?? fixStep(check, options, fixes));
     }
@@ -555,6 +569,7 @@ export function setupStateFor(
   if (actions.length > 0) {
     const left = [
       ...(actions.some((check) => check.id === "entitlement") ? ["signing in"] : []),
+      ...(actions.some((check) => check.id === "harness") ? ["signing in the agent"] : []),
       ...new Set(
         actions
           .filter(

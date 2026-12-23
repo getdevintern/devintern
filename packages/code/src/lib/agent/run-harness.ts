@@ -414,6 +414,7 @@ function throwOnAgentFailure(
     stdout: exit.stdout,
     stderr: exit.stderr,
     durationMs: Date.now() - run.runStartedAt,
+    events: exit.events,
   });
   if (startupFailure) {
     console.log(`\n🛠️  ${harness.displayName} could not start: ${startupFailure.reason}`);
