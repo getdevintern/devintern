@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
 import {
@@ -20,6 +20,9 @@ import { initInjectedTaskSchema } from "../../../code/src/lib/state/injected-tas
 import { RunStore } from "../../../code/src/lib/state/run-recorder";
 import { TaskFormatter } from "../../../code/src/lib/task/formatter";
 import { WorkerState } from "../../../code/src/lib/state/worker-state";
+
+// Tests here spawn the export script; a loaded CI runner can take over 5s for one.
+setDefaultTimeout(30_000);
 
 const root = mkdtempSync(join(tmpdir(), "copy-workspace-"));
 const source = join(root, "source");

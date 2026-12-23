@@ -47,7 +47,7 @@ describe("hasPrePushHook", () => {
 });
 
 describe("runPrePushHookLocally", () => {
-  test("passes when the hook exits without reading its stdin", async () => {
+  function setUpPushableRepo(): void {
     writeHook(join(repo, ".git", "hooks"), 0o755);
     childProcess.execFileSync("git", ["remote", "add", "origin", repo], { cwd: repo });
     childProcess.execFileSync(
@@ -57,6 +57,8 @@ describe("runPrePushHookLocally", () => {
         "user.name=Test",
         "-c",
         "user.email=test@test.com",
+        "-c",
+        "commit.gpgsign=false",
         "commit",
         "--allow-empty",
         "-qm",
@@ -64,6 +66,10 @@ describe("runPrePushHookLocally", () => {
       ],
       { cwd: repo },
     );
+  }
+
+  test("passes when the hook exits without reading its stdin", async () => {
+    setUpPushableRepo();
     // Whether a real write hits the closed pipe depends on timing, so raise the error directly.
     const spawn = childProcess.spawn;
     const spawned = spyOn(childProcess, "spawn").mockImplementation(((...args: unknown[]) => {
@@ -80,6 +86,18 @@ describe("runPrePushHookLocally", () => {
       expect(await Utils.runPrePushHookLocally({ cwd: repo })).toMatchObject({ success: true });
     } finally {
       spawned.mockRestore();
+    }
+  });
+
+  // Whether the hook is gone before stdin is written is a race, so run it often.
+  test("passes a real hook that exits without reading stdin, over many runs", async () => {
+    setUpPushableRepo();
+
+    for (let i = 0; i < 10; i++) {
+      const results = await Promise.all(
+        Array.from({ length: 16 }, () => Utils.runPrePushHookLocally({ cwd: repo })),
+      );
+      expect(results.filter((result) => !result.success)).toEqual([]);
     }
   });
 });
