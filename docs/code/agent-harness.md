@@ -149,7 +149,7 @@ harness_quota_reserve_percent = 10
 
 Only some harnesses expose quota usage today: Claude Code reports window utilization in its stream-json events, and Codex reports it in its session log. `devintern worker status` and the dashboard show the latest reported quota where known.
 
-`AGENT_CLI_PATH` and `AGENT_MODEL` apply **only to the first entry**, because model IDs and paths are specific to each provider. Give each fallback its own `<HARNESS>_MODEL` and, if needed, `<HARNESS>_CLI_PATH`.
+`AGENT_CLI_PATH` and `AGENT_MODEL` apply **only to the first entry**, because model IDs and paths are specific to each provider. Give each fallback its own `<HARNESS>_MODEL` and, if needed, `<HARNESS>_CLI_PATH`. Dashboard assistant chats and plan supervisor turns follow the same path rule, even when `[assistant]` or `[orchestrator]` picks their harness.
 
 ## Credentials for unattended workers
 
