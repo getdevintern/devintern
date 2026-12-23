@@ -2,6 +2,9 @@
  * An agent CLI that exits 1 before producing any output (bad API key, missing
  * login) must not loop forever behind a healthy-looking worker.
  *
+ * A signed-out Claude Code reports the same thing as stream-json events on
+ * stdout instead; the second markdown case covers that shape.
+ *
  * Drives the real built `devintern worker` daemon with a shell stub in place
  * of the agent: it prints a login error to stderr and exits 1, which the
  * worker classifies as a harness that could not start. With a two-attempt
@@ -53,18 +56,39 @@ function writeBrokenAgent(worker: WorkerFixture): { path: string; invocations: s
   return { path, invocations };
 }
 
+/** What a signed-out Claude Code prints with `--output-format stream-json`. */
+const SIGNED_OUT = "Not logged in · Please run /login";
+const SIGNED_OUT_EVENTS = [
+  { type: "system", subtype: "init" },
+  {
+    type: "assistant",
+    error: "authentication_failed",
+    message: { model: "<synthetic>", content: [{ type: "text", text: SIGNED_OUT }] },
+  },
+  { type: "result", subtype: "success", is_error: true, result: SIGNED_OUT },
+].map((event) => JSON.stringify({ ...event, session_id: "e2e-signed-out" }));
+
+/** Shell lines a broken agent runs, by where it reports the login error. */
+const BROKEN_RUN = {
+  stderr: [`echo "${STUB_ERROR}" >&2`],
+  events: SIGNED_OUT_EVENTS.map((event) => `printf '%s\\n' '${event}'`),
+};
+
 /**
- * Write an agent stub that fails like {@link writeBrokenAgent} while `flag`
- * exists and runs the fixture's deterministic agent once it is removed.
+ * Write an agent stub that fails with `broken` while `flag` exists and runs the
+ * fixture's deterministic agent once it is removed.
  */
-function writeFlakyAgent(worker: WorkerFixture, flag: string): string {
+function writeFlakyAgent(worker: WorkerFixture, flag: string, broken: string[]): string {
   const path = join(worker.root, "flaky-agent.sh");
   writeFileSync(
     path,
     [
       "#!/bin/sh",
       'if [ "$1" = "--version" ]; then echo "1.0.0 (stub)"; exit 0; fi',
-      `if [ -e "${flag}" ]; then echo "${STUB_ERROR}" >&2; exit 1; fi`,
+      `if [ -e "${flag}" ]; then`,
+      ...broken,
+      "exit 1",
+      "fi",
       `exec "${worker.env.AGENT_CLI_PATH}" "$@"`,
       "",
     ].join("\n"),
@@ -183,9 +207,12 @@ cliTest(
   240_000,
 );
 
-cliTest(
-  "a deferred markdown task behind a status query goes back to todo and is picked up again",
-  async () => {
+cliTest.each([
+  ["prints the login error to stderr", BROKEN_RUN.stderr, STUB_ERROR],
+  ["is signed out and reports it on stdout", BROKEN_RUN.events, SIGNED_OUT],
+])(
+  "a markdown task goes back to todo and is picked up again when the agent %s",
+  async (_case, broken, loginError) => {
     const worker = new WorkerFixture({
       rootPrefix: "devintern-e2e-worker-start-failure-md-",
       workspaceTomlExtra: ['task_query = "status=todo"', "poll_interval = 1"].join("\n"),
@@ -211,7 +238,7 @@ cliTest(
       const statusOf = () => /^status:\s*(.*)$/m.exec(readFileSync(taskFile, "utf8"))?.[1]?.trim();
       const flag = join(worker.root, "agent-broken");
       writeFileSync(flag, "");
-      worker.env.AGENT_CLI_PATH = writeFlakyAgent(worker, flag);
+      worker.env.AGENT_CLI_PATH = writeFlakyAgent(worker, flag, broken);
       const diagnostics = () =>
         `${worker.tail()}\nstatus: ${statusOf()}\nruns: ${JSON.stringify(worker.runRecords(), null, 2)}`;
 
@@ -227,6 +254,7 @@ cliTest(
         45_000,
       );
       expect(deferred.outcome_reason, diagnostics()).toStartWith("agent_start: ");
+      expect(deferred.outcome_reason, diagnostics()).toContain(loginError);
       const key = deferred.task_key!;
       // The run moved the file to In Progress; the deferral hands it back.
       await worker.waitFor(
@@ -239,6 +267,10 @@ cliTest(
         10_000,
         "the move-back log line",
       );
+
+      // No failure comment: the file holds only what the user wrote.
+      expect(readFileSync(taskFile, "utf8"), diagnostics()).not.toContain(loginError);
+      expect(worker.tail(), diagnostics()).not.toContain("Posted a failure comment");
 
       // With a working agent the next eligible poll picks the task up again.
       rmSync(flag);

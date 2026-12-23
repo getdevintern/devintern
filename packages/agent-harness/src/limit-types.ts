@@ -55,6 +55,11 @@ export interface AgentTaskEvents {
   rawStdout: string;
   /** End of what the CLI itself wrote to stderr, without the rendered transcript. */
   rawStderr: string;
+  /**
+   * The CLI's message when it could not authenticate before the agent did any
+   * work. See {@link TaskEventDecoder.signedOut}.
+   */
+  signedOut?: string;
 }
 
 /** A finished agent process, as given to {@link AgentHarness.classifyLimit}. */
@@ -105,6 +110,11 @@ export interface TaskEventDecoder {
   end(): void;
   limitEvents(): readonly AgentLimitEvent[];
   quota(): AgentQuotaSnapshot | undefined;
+  /**
+   * The sign-in error of a run whose agent did no work at all, for CLIs whose
+   * events mark it. Undefined once the agent wrote a reply or used a tool.
+   */
+  signedOut?(): string | undefined;
 }
 
 /** What a CLI's own session log says about one finished run. */

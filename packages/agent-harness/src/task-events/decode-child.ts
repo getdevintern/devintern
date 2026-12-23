@@ -237,10 +237,16 @@ function decodeChildOutput(
   Object.defineProperty(child, "stderr", { value: err.stream, configurable: true });
 
   return {
-    events: () =>
-      router.eventCount > 0
-        ? { events: decoder.limitEvents(), rawStdout: router.raw, rawStderr }
-        : undefined,
+    events: () => {
+      if (router.eventCount === 0) return undefined;
+      const signedOut = decoder.signedOut?.();
+      return {
+        events: decoder.limitEvents(),
+        rawStdout: router.raw,
+        rawStderr,
+        ...(signedOut === undefined ? {} : { signedOut }),
+      };
+    },
     quota: () => decoder.quota(),
     onQuota: (listener) => {
       quotaListeners.add(listener);

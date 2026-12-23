@@ -256,6 +256,7 @@ export type {
   HarnessLimitExit,
 } from "./limit-types.js";
 export { PLAIN_OUTPUT_ENV } from "./task-events/decode-child.js";
+export { CLAUDE_SIGNED_OUT_MESSAGE } from "./task-events/claude-code.js";
 
 export {
   classifyUsageLimitAtExit,

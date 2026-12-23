@@ -9,7 +9,8 @@
  * are reclassified, and ordinary agent failures keep the existing path.
  */
 
-import { HarnessUnavailableError } from "@devintern/agent-harness";
+import { CLAUDE_SIGNED_OUT_MESSAGE, HarnessUnavailableError } from "@devintern/agent-harness";
+import type { AgentTaskEvents } from "@devintern/agent-harness";
 import { REDACTED, redactText } from "@devintern/utils";
 
 /**
@@ -31,6 +32,8 @@ export interface HarnessStartupSignals {
   stderr: string;
   /** Wall-clock time from spawn to close. */
   durationMs: number;
+  /** Typed events of the run, when the harness produced any. */
+  events?: AgentTaskEvents;
 }
 
 /** Successful classification result. */
@@ -344,9 +347,26 @@ function stripDshReasoning(stderr: string): string {
 }
 
 /**
+ * The sign-in error of a CLI that could not authenticate before doing any
+ * work. Typed events are authoritative: their rendered stdout is only the final
+ * message, even after real work. Plain output cannot show whether work was
+ * done, so the message must be all of it, from an exit inside the window.
+ */
+function signInFailure(signals: HarnessStartupSignals): string | undefined {
+  if (signals.exitCode === null) return undefined;
+  if (signals.events) return signals.events.signedOut;
+  const output = signals.stdout.trim();
+  return signals.durationMs <= STARTUP_OUTPUT_WINDOW_MS && CLAUDE_SIGNED_OUT_MESSAGE.test(output)
+    ? output
+    : undefined;
+}
+
+/**
  * Decide whether an agent child failed before it could start.
  *
  * Conservative rules:
+ * - a sign-in failure before any work ({@link signInFailure}) counts, although
+ *   the CLI reports it on stdout;
  * - a recognised sandbox/harness startup error (`path_not_granted`, sandbox
  *   initialization, seatbelt) wins at any duration;
  * - generic OS errors (mise/EACCES/ENOENT/`Permission denied (os error 13)`)
@@ -369,6 +389,9 @@ export function detectHarnessStartupFailure(
   if (signals.exitCode === 0) {
     return null;
   }
+
+  const signedOut = signInFailure(signals);
+  if (signedOut) return { unavailable: true, reason: redactAgentOutput(signedOut) };
 
   // Ignore the `dsh: reasoning:` stream: it is ordinary model output, not a
   // startup diagnostic, and its free-form text can resemble sandbox errors.
