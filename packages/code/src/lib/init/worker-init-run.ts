@@ -84,8 +84,14 @@ export interface WorkerInitDeps {
    * and prints the command that runs it.
    */
   tryMode?: TryDeps;
-  /** Automation license check; returns a human-readable failure, or null when entitled. */
-  checkAutomationLicense?: (workspaceDir: string) => Promise<string | null>;
+  /**
+   * Automation license check; returns a human-readable failure, or null when
+   * entitled. `onFreeTier` is called when that is Free for public repositories.
+   */
+  checkAutomationLicense?: (
+    workspaceDir: string,
+    onFreeTier?: () => void,
+  ) => Promise<string | null>;
   /** Override tracker-config step. Return tracker id, or null to abort. */
   ensureTracker?: (ctx: {
     cwd: string;
@@ -295,6 +301,10 @@ export interface PromptRun {
   githubAppWait?: GitHubAppWaitResult;
   /** Paired repositories a completed App pairing did not grant (set with `partial`). */
   githubAppMissing?: string[];
+  /** Repositories the free tier left to polling for being private (lowercase). */
+  githubAppPrivate?: string[];
+  /** The checkout's repository, when it is one of those. */
+  githubAppPrivateCheckout?: string;
   /**
    * Set while a later step has sent the wizard back to this step id (the
    * query step, after a credential or repository-access failure); the

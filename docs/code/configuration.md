@@ -59,7 +59,7 @@ Status transitions and story-point fields go in `[trackers]` in `workspace.toml`
 
 ## GitHub authentication
 
-Sign in with GitHub, or set a personal access token in `GITHUB_TOKEN`. Either way the credential stays on your machine and you don't create a GitHub App yourself. Unattended runs also need the [Worker Pilot](./worker.md#worker-pilot-and-licenses) or a `LICENSE_KEY` ([pricing](https://devintern.com/pricing/)).
+Sign in with GitHub, or set a personal access token in `GITHUB_TOKEN`. Either way the credential stays on your machine and you don't create a GitHub App yourself. Unattended runs also need the [Worker Pilot](./worker.md#worker-pilot-and-licenses) or a `LICENSE_KEY` ([pricing](https://devintern.com/pricing/)), except on [public repositories](./worker.md#free-for-public-repositories), where `pr_attribution` is ignored and the PR footer stays on.
 
 ### Sign in with GitHub (recommended)
 

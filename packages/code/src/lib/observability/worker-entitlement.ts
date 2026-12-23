@@ -10,6 +10,8 @@ export interface WorkerEntitlementLike {
   valid: boolean;
   source: string;
   message: string;
+  /** `public-repos`: Free for public repositories (see `LicenseCheckResult`). */
+  scope?: "all" | "public-repos";
   trialAvailable?: boolean;
   /** Server-provided end of an active Worker Pilot (ISO 8601). */
   trialEndsAt?: string;
