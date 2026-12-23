@@ -822,6 +822,8 @@ export const WORKSPACE_URL = "/api/workspace";
 
 export interface PollState<T> {
   data: T | null;
+  /** URL `data` answered; lags behind while a changed URL is loading. */
+  dataUrl: string | null;
   error: string | null;
   loading: boolean;
   refresh: () => void;
@@ -856,6 +858,7 @@ export function usePoll<T>(
 ): PollState<T> {
   const { refreshOn } = options;
   const [data, setData] = useState<T | null>(null);
+  const [dataUrl, setDataUrl] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const requestSeq = useRef(0);
@@ -874,6 +877,7 @@ export function usePoll<T>(
       .then((payload) => {
         if (seq === requestSeq.current) {
           setData(payload);
+          setDataUrl(url);
           setError(null);
           setLoading(false);
         }
@@ -909,5 +913,5 @@ export function usePoll<T>(
     };
   }, [load, intervalMs, refreshOn]);
 
-  return { data, error, loading, refresh: () => void load() };
+  return { data, dataUrl, error, loading, refresh: () => void load() };
 }
