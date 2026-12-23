@@ -241,6 +241,15 @@ export class FakeGitlabForge {
     this.ciStatus = status;
   }
 
+  /** Add one more job to the `ci` pipeline from now on. */
+  addCiJob(job: FakeGitlabCiJob): void {
+    if (!this.options.ci) throw new Error("addCiJob needs the forge's `ci` option");
+    this.options.ci = {
+      ...this.options.ci,
+      extraJobs: [...(this.options.ci.extraJobs ?? []), job],
+    };
+  }
+
   /**
    * Serve the `ci` pipeline for `sha` from now on, after a test moved the MR
    * head, so only the new head has a failed pipeline.
