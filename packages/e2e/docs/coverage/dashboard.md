@@ -125,6 +125,30 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Missing: A stop that lands while a bind attempt is in flight (a timing race, not driven).
 - Last reviewed: 2026-12-19
 
+### e2e-dashboard-run-suggestions-stored: suggestions of an automation run are stored and read back
+
+- Surface: `devintern worker` surface
+- Status: `default`
+- Evidence: `tests/local/dashboard-run-suggestions.test.ts` (`bun run --filter @devintern/e2e test`). Covers GET /api/runs/:id and /suggestions, `worker runs suggestions --json`, and a report trimmed past the block.
+- Missing: Observed (unconfirmed intent): an ad-hoc task is not told about suggestions, but a block it prints anyway is stored too; `docs/code/automations.md` describes them for scheduled and manual runs only. Also uncovered: a scheduled (not manual) run, the 10-item cap, invalid JSON.
+- Last reviewed: 2026-12-23
+
+### e2e-dashboard-run-suggestions-delegate: POST /api/tasks delegates a task suggestion once
+
+- Surface: `devintern worker` surface
+- Status: `default`
+- Evidence: `tests/local/dashboard-run-suggestions.test.ts` (`bun run --filter @devintern/e2e test`)
+- Missing: A retry with the same idempotency key, batch delegation, and delegation through the assistant.
+- Last reviewed: 2026-12-23
+
+### e2e-dashboard-run-suggestions-dismiss: dismiss, reopen and state across a worker restart
+
+- Surface: `devintern worker` surface
+- Status: `default`
+- Evidence: `tests/local/dashboard-run-suggestions.test.ts` (`bun run --filter @devintern/e2e test`)
+- Missing: The `read`/`act` access levels on these routes.
+- Last reviewed: 2026-12-23
+
 ## Backlog
 
 Priority numbers are the global ranking from the
@@ -489,3 +513,35 @@ cd packages/e2e && bun test tests/local/worker-dashboard-port-retry.test.ts
 Prerequisites: the built CLI only. The holder-name assertion runs on Linux
 (`/proc` lookup); on other platforms it is skipped with a logged reason while
 the recovery assertions still run. The file takes about 30 s.
+
+### Automation run suggestions
+
+`tests/local/dashboard-run-suggestions.test.ts` runs in the default offline
+suite. Setup is in `helpers/run-suggestions.ts`: a `WorkerFixture` with two
+repositories, the embedded dashboard, and one manual-only automation started
+with **Run now**. `E2E_AGENT_REPORT_APPEND_FILE` makes the deterministic agent
+print a summary block over 10,000 characters and then a suggestions block; the
+file is removed before any later run.
+
+- Stored: the API, run detail and `worker runs suggestions --json` return the
+  four valid items in order. The item with an unknown kind is dropped (ids keep
+  their block index), and an unregistered repository becomes the run's
+  repository. The stored report is cut before the block and holds no marker. An
+  ad-hoc task's prompt carries no suggestions instructions.
+- Delegate: a `note` or `config` returns 400 and an unknown id 404, queuing
+  nothing. A `task` returns 201, is marked `delegated` with the task key, and is
+  run by the worker. A second delegation returns 409. Both runs' `lineage` link
+  them.
+- Dismiss: a dismissed item cannot be delegated until reopened; a delegated one
+  cannot be dismissed or reopened. After a worker restart the API and CLI
+  report the same states.
+
+Run:
+
+```sh
+bun run --filter @getdevintern/code build
+cd packages/e2e && bun test tests/local/dashboard-run-suggestions.test.ts
+```
+
+Prerequisites: the built CLI and local bare Git remotes only. The file takes
+about 6 s.

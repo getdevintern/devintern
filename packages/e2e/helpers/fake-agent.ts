@@ -758,3 +758,9 @@ Ran bun test successfully in the fixture project.
 if (mode === "implement" && agentInput.includes("E2EOUTCOMEBLOCKED")) {
   console.log('<!-- devintern:outcome status=blocked reason="E2E fixture gate failed" -->');
 }
+// Opt-in extra report text, e.g. a long summary followed by a suggestions block.
+// A missing file appends nothing, so a test can remove it before a later run.
+const reportAppendFile = process.env.E2E_AGENT_REPORT_APPEND_FILE;
+if (reportAppendFile && existsSync(reportAppendFile)) {
+  console.log(readFileSync(reportAppendFile, "utf8"));
+}
