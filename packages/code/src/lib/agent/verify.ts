@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "fs";
 import { dirname, isAbsolute, join, resolve } from "path";
 import { UsageLimitError } from "@devintern/agent-harness";
-import { ensureOutputDir } from "../config/output-dir";
+import { ensureOutputDir, taskOutputDir } from "../config/output-dir";
 import {
   filterByPriority,
   getPRDiff,
@@ -11,6 +11,7 @@ import {
 import { buildVerdictFollowUpPrompt, VERDICT_DELIVERY_NOTE } from "../review/verdict-delivery";
 import type { ReviewFeedback, ReviewFeedbackItem, ReviewPriority } from "../../types/auto-review";
 import { isShuttingDown } from "../cli/shutdown-state";
+import { SCRATCH_DIR_NOTE } from "../prompts/scratch-dir";
 import { untrustedContentBlock } from "../prompts/untrusted-content";
 import { MAX_DETAIL_LENGTH, noteRunFailure, recordRunStage } from "../state/run-recorder";
 import { failureFromError } from "../state/run-outcome";
@@ -79,7 +80,7 @@ function buildVerifyPrompt(config: VerifyConfig, taskContent: string, diff: stri
   // external diff here; re-framing the task would nest frames and neutralize the
   // authentic inner boundary markers.
   const framedDiff = untrustedContentBlock(`\`\`\`diff\n${diff}\n\`\`\``, "implementation diff");
-  return `${instructionsFor(config, cwd)}\n\n${PRE_DELIVERY_NOTE}\n\n${OUT_OF_REPO_NOTE}\n\n${VERDICT_DELIVERY_NOTE}\n\n## Task\n${taskContent.trimEnd()}\n\n## Implementation diff\n${framedDiff}`;
+  return `${instructionsFor(config, cwd)}\n\n${PRE_DELIVERY_NOTE}\n\n${SCRATCH_DIR_NOTE}\n\n${OUT_OF_REPO_NOTE}\n\n${VERDICT_DELIVERY_NOTE}\n\n## Task\n${taskContent.trimEnd()}\n\n## Implementation diff\n${framedDiff}`;
 }
 
 /**
@@ -111,7 +112,9 @@ export function buildRepairPrompt(
 /** Directory holding the task's verification artifacts. */
 function taskArtifactDir(state: DeliveryState): string {
   const ctx = state.context;
-  return ctx.taskKey ? join(ensureOutputDir(), ctx.taskKey.toLowerCase()) : dirname(ctx.taskFile);
+  if (!ctx.taskKey) return dirname(ctx.taskFile);
+  ensureOutputDir();
+  return taskOutputDir(ctx.taskKey);
 }
 
 async function saveVerification(

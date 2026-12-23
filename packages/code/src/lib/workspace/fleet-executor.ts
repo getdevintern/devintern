@@ -15,9 +15,11 @@ import type { RunOutcomeHint } from "../worker/run-outcome-protocol";
 import type { RoutingSkipStore } from "./state";
 import { getWorkerFailover, runHarnessForRecording } from "../worker/failover";
 import type { UsageLimitWaitOptions } from "../worker/harness-route";
-import { clearUsageLimitWait, pruneUnpolledUsageLimitWaits } from "../state/usage-limit-waits";
+import { pruneUnpolledUsageLimitWaits } from "../state/usage-limit-waits";
 import { usageLimitWaitFor, waitingHarnessFor } from "./usage-limit-resume";
-import { createTaskSupervisor, JobNotStartedError } from "../worker/supervisor";
+import { allowsRepo } from "../worker/repo-access";
+import { createTaskSupervisor } from "../worker/supervisor";
+import { hostDiskSupervisorOptions } from "../worker/host-disk";
 import { hostMemorySupervisorOptions } from "../worker/host-memory";
 import type { TaskSupervisor } from "../worker/supervisor";
 import { findRepo, findTeam, resolveWorkspacePipelinePath } from "./config";
@@ -42,7 +44,8 @@ import type { StackBase } from "../dependencies/gate";
 import { encodeStackBaseEnv, STACKED_ON_ENV } from "../dependencies/stacked-base";
 import { releaseSavedDeferredKeep, worktreeKeepReason } from "../utils/worktree-keep";
 import { deferredSession } from "../state/agent-session-record";
-import { abandonStoppedRun, preserveDeadTaskWork, recordSetupFailedRun } from "./fleet-run-records";
+import { preserveDeadTaskWork, recordSetupFailedRun } from "./fleet-run-records";
+import { settleScheduleError, settleStoppedOrWaiting } from "./fleet-run-settlement";
 import type { TrackerDependencyGate } from "./tracker-dependency-gate";
 import type { AgentSelection } from "../agent/selection";
 import { claimTask, findTaskClaim, tasksClaimedElsewhere } from "./task-claims";
@@ -50,29 +53,6 @@ import type { TaskClaim } from "./task-claims";
 
 /** SIGTERM → SIGKILL grace for a stopped task; the `worker cancel` default. */
 const STOP_GRACE_MS = 30_000;
-
-/**
- * Bookkeeping once a task's process is gone: a task stopped from Linear has its
- * run abandoned, and a settled or withdrawn task stops waiting for a usage
- * limit (a shutdown drain keeps the wait).
- */
-function settleStoppedOrWaiting(
-  deps: { workspaceDir: string; team?: TeamConfig },
-  options: { signal?: AbortSignal },
-  run: {
-    taskKey: string;
-    startedAt: number;
-    stopper: AbortController;
-    result: TaskExecutionResult;
-  },
-): void {
-  const dbPath = workspaceDbPath(deps.workspaceDir);
-  if (run.stopper.signal.aborted) abandonStoppedRun(dbPath, run.taskKey, run.startedAt);
-  const withdrawn = run.stopper.signal.aborted || options.signal?.aborted;
-  if (withdrawn || (run.result !== "deferred" && run.result !== "interrupted")) {
-    clearUsageLimitWait(dbPath, run.taskKey, deps.team?.name);
-  }
-}
 
 /** Task shape the fleet acquirer needs (structural subset of `Task`). */
 export interface FleetTask {
@@ -425,8 +405,11 @@ export type FleetExecutorOptions = {
    * otherwise the executor does.
    */
   callerReportsDeferral?: boolean;
-  /** Why a run was deferred before its task subprocess could start. */
-  onDeferred?: (reason: "claimed" | "no_agent") => void;
+  /**
+   * Why a run was deferred before its task subprocess could start. A
+   * `repo_held` one (its repository needs a paid license) names the repo.
+   */
+  onDeferred?: (reason: "claimed" | "no_agent" | "repo_held", repo?: string) => void;
   /** The supervisor rejected the run before it started (admission hold or drain). */
   onNotAdmitted?: () => void;
   /** Called when routing picks no single repo, before the task is skipped. */
@@ -444,8 +427,10 @@ export type FleetExecutorOptions = {
    */
   agentSelection?: AgentSelection;
   /**
-   * Caller-owned abort signal (a cancelled ad-hoc task). The supervisor's own
-   * drain signal is combined with it, so either one stops the child.
+   * Caller-owned abort signal (a cancelled ad-hoc task). While the job is
+   * queued it withdraws it, and the run resolves to `"interrupted"`. Once
+   * started, the supervisor's own drain signal is combined with it, so either
+   * one stops the child.
    */
   signal?: AbortSignal;
   /**
@@ -533,6 +518,14 @@ async function pruneDebugWorktrees(
 /** The acquiring team as the live config has it. */
 function currentTeam(config: WorkspaceConfig, team: TeamConfig | undefined) {
   return team ? (findTeam(config, team.name) ?? team) : undefined;
+}
+
+/** Report a run of a held repository (needs a paid license) as not started. */
+async function holdBack(repo: string, options: FleetExecutorOptions): Promise<boolean> {
+  if (await allowsRepo(repo)) return false;
+  options.onDeferred?.("repo_held", repo);
+  options.onNotAdmitted?.();
+  return true;
 }
 
 /** Which repo a polled task belongs to, under its team's routing rules. */
@@ -863,7 +856,7 @@ export function createGatedFleetTaskExecutor(
         maxConcurrency: config.workspace.execution.maxConcurrency,
         maxConcurrencyPerRepo: config.workspace.execution.maxConcurrencyPerRepo,
       },
-      hostMemorySupervisorOptions(),
+      { ...hostMemorySupervisorOptions(), ...hostDiskSupervisorOptions() },
     );
 
   const sourceOf = (team: TeamConfig | undefined) =>
@@ -915,6 +908,10 @@ export function createGatedFleetTaskExecutor(
       return false;
     }
 
+    // A held repository is not started at all: no claim on an agent, no git,
+    // and no tracker side effect. The ticket is checked again on a later poll.
+    if (await holdBack(repo.name, options)) return "waiting";
+
     // Defer before touching git: when the whole harness chain is usage-limited
     // or cooling down, the CLI child would exit without starting work, yet the
     // worktree created for it is kept "for debugging". Poll retries would then
@@ -944,6 +941,7 @@ export function createGatedFleetTaskExecutor(
         kind: "task",
         label: taskKey,
         checkoutClass: "task_worktree",
+        ...(options.signal ? { signal: options.signal } : {}),
         run: (signal) =>
           runFleetTaskAttempt({
             deps,
@@ -962,14 +960,7 @@ export function createGatedFleetTaskExecutor(
           }),
       });
     } catch (error) {
-      if (error instanceof JobNotStartedError) {
-        options.onNotAdmitted?.();
-        return "deferred";
-      }
-      console.error(
-        `❌ ${scope} ${taskKey} failed in repo "${repo.name}": ${(error as Error).message}`,
-      );
-      return false;
+      return settleScheduleError(error, deps, options, { taskKey, repo: repo.name, scope });
     }
   };
 

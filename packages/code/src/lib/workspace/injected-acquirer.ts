@@ -33,7 +33,7 @@ import { rewriteInjectedTaskFile } from "./injected-enqueue";
 import { cleanExitFailureReason, queueFailureReason } from "./queue-failure-reason";
 import { settleCancelledAndLog } from "./injected-cancel";
 import { HarnessHold } from "./injected-harness-hold";
-import { settleDeferredInjectedTask } from "./injected-deferral";
+import { settleDeferredInjectedTask, settleSkippedInjectedTask } from "./injected-deferral";
 import type { CancelRequestMetadata } from "./injected-cancel";
 
 /**
@@ -94,6 +94,8 @@ export interface InjectedTaskAcquirerOptions {
    * function form is read on every claim (live `max_concurrency_per_repo`).
    */
   maxConcurrencyPerRepo?: number | (() => number);
+  /** Rows of a held repository (one that needs a paid license) stay pending. */
+  isRepoHeld?: (repo: string) => boolean;
   /**
    * Whether a graceful shutdown drain has begun. The pipeline reports a drain
    * abort as `"interrupted"`; this is the fallback for an executor that throws
@@ -331,8 +333,13 @@ export class InjectedTaskAcquirer implements Acquirer {
     // its own chain, follow those windows (below). The executor keeps its own
     // pre-git guard for work that starts between this check and the run.
     const paused = this.isPaused();
+    this.harnessHold.refresh();
     const waiting = this.harnessHold.heldRows();
-    const heldByPause = [...waiting, ...(paused ? this.rowsOnWorkerChain() : [])];
+    const heldByPause = [
+      ...waiting,
+      ...(paused ? this.rowsOnWorkerChain() : []),
+      ...this.rowsOfHeldRepos(),
+    ];
     if (paused && !this.options.store.hasPending({ excludeIds: heldByPause })) {
       return;
     }
@@ -406,6 +413,16 @@ export class InjectedTaskAcquirer implements Acquirer {
       answers.some(Boolean) && !this.stopped ? this.tick() : undefined,
     );
     await Promise.allSettled([...executions, regate]);
+  }
+
+  /** Pending rows whose repository is held. */
+  private rowsOfHeldRepos(): number[] {
+    const { isRepoHeld, store } = this.options;
+    if (!isRepoHeld) return [];
+    return store
+      .listPending(Number.MAX_SAFE_INTEGER)
+      .filter((task) => isRepoHeld(task.repo))
+      .map((task) => task.id);
   }
 
   private now(): number {
@@ -718,8 +735,7 @@ export class InjectedTaskAcquirer implements Acquirer {
       } else if (result === "skipped") {
         // Defensive: a skip means the ticket was left untouched, which is a
         // settled row rather than a failure.
-        store.finish(task.id, "done", "skipped: ticket unchanged since the incomplete attempt");
-        console.log(`⏭️  [${this.name}] ${task.taskKey} skipped; ticket unchanged`);
+        settleSkippedInjectedTask(task, { name: this.name, store, recorded });
       } else if (result === "deferred") {
         // Harness exhausted or unable to start: back to the queue with backoff,
         // under a durable consecutive-deferral budget so an unrecognized

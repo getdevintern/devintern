@@ -91,6 +91,8 @@ export interface FormattedTaskDetails {
   linkedResources: LinkedResource[];
   relatedIssues: DetailedRelatedIssue[];
   comments: Comment[];
+  /** Comments withheld because their authors lack write access (public GitHub). */
+  omittedCommentCount?: number;
   attachments: Array<{
     id?: string;
     filename: string;

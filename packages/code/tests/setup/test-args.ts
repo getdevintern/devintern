@@ -106,3 +106,17 @@ function rewritePath(
   }
   return arg;
 }
+
+/**
+ * The `--parallel` flag the runner adds in front of the caller's arguments:
+ * none when the caller already chose a worker count (`--parallel[=N]`), or when
+ * `DEVINTERN_TEST_SERIAL=1` asks for a single process (debugging).
+ */
+export function parallelTestFlags(
+  args: readonly string[],
+  env: Readonly<Record<string, string | undefined>>,
+): string[] {
+  if (env.DEVINTERN_TEST_SERIAL === "1") return [];
+  const chosen = args.some((arg) => arg === "--parallel" || arg.startsWith("--parallel="));
+  return chosen ? [] : ["--parallel"];
+}

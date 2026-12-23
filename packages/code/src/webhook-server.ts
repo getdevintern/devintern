@@ -50,8 +50,8 @@ import {
   processIssueCommentWithPersistence,
   processReviewWithPersistence,
 } from "./lib/webhook/review-pipeline";
-import { handleGitLabWebhook, processGitLabWithPersistence } from "./lib/webhook/gitlab-webhook";
-import type { QueuedGitLabWebhook } from "./lib/webhook/gitlab-webhook";
+import { handleGitLabWebhook } from "./lib/webhook/gitlab-webhook";
+import { recoverQueuedEvents } from "./lib/webhook/recovery";
 import { startJobCgroups } from "./lib/worker/job-cgroup";
 import { DEFAULT_MEMORY_BUDGET } from "./lib/worker/memory-budget";
 import { loadWorkspaceConfig } from "./lib/workspace/config";
@@ -237,7 +237,11 @@ async function handlePullRequestReview(
       }
       delivery = { source: "github", externalId: deliveryId };
     }
-    eventId = runtime.queue.enqueue("pull_request_review", event);
+    eventId = delivery
+      ? runtime.queue.enqueueDelivery(delivery, [
+          { eventType: "pull_request_review", payload: event },
+        ])[0]
+      : runtime.queue.enqueue("pull_request_review", event);
     debugLog(config, `Persisted event ${eventId} to queue`);
   }
 
@@ -319,7 +323,9 @@ async function handleIssueComment(
       }
       delivery = { source: "github", externalId: deliveryId };
     }
-    eventId = runtime.queue.enqueue("issue_comment", event);
+    eventId = delivery
+      ? runtime.queue.enqueueDelivery(delivery, [{ eventType: "issue_comment", payload: event }])[0]
+      : runtime.queue.enqueue("issue_comment", event);
     debugLog(config, `Persisted event ${eventId} to queue`);
   }
 
@@ -571,55 +577,7 @@ export async function startWebhookServer(
     reviewQueue.pause();
   }
 
-  // Recover pending/processing events from previous runs
-  const pendingEvents = runtime.queue.getPendingEvents();
-  if (pendingEvents.length > 0) {
-    console.log(`\n🔄 Recovering ${pendingEvents.length} pending event(s) from previous run...`);
-    for (const event of pendingEvents) {
-      try {
-        if (event.eventType.startsWith("gitlab:")) {
-          const payload = JSON.parse(event.payload) as QueuedGitLabWebhook;
-          console.log(
-            `   Requeueing: GitLab MR !${payload.target.changeNumber} (${payload.target.projectPath})`,
-          );
-          reviewQueue
-            .add(() => processGitLabWithPersistence(event.id, payload))
-            .catch((error) => {
-              console.error(`❌ Error processing recovered event ${event.id}:`, error);
-            });
-          continue;
-        }
-        if (event.eventType === "issue_comment") {
-          const payload = JSON.parse(event.payload) as IssueCommentEvent;
-          console.log(
-            `   Requeueing: PR comment #${payload.issue.number} (${payload.repository.full_name})`,
-          );
-
-          reviewQueue
-            .add(() => processIssueCommentWithPersistence(event.id, payload, finalConfig))
-            .catch((error) => {
-              console.error(`❌ Error processing recovered event ${event.id}:`, error);
-            });
-          continue;
-        }
-
-        const payload = JSON.parse(event.payload) as PullRequestReviewEvent;
-        console.log(
-          `   Requeueing: PR #${payload.pull_request.number} (${payload.repository.full_name})`,
-        );
-
-        // Add to processing queue
-        reviewQueue
-          .add(() => processReviewWithPersistence(event.id, payload, finalConfig))
-          .catch((error) => {
-            console.error(`❌ Error processing recovered event ${event.id}:`, error);
-          });
-      } catch (error) {
-        console.error(`   ⚠️  Failed to parse event ${event.id}: ${(error as Error).message}`);
-        runtime.queue.markFailed(event.id, `Failed to parse: ${(error as Error).message}`);
-      }
-    }
-  }
+  recoverQueuedEvents(runtime.queue, finalConfig);
 
   console.log("");
 

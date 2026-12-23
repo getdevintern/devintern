@@ -59,6 +59,7 @@ export async function ensureSignedIn(
   run: PromptRun,
   workspaceDir: string,
   tracker = "Linear",
+  options: { alreadyAsked?: boolean } = {},
 ): Promise<boolean> {
   try {
     copyProjectSessionToWorkspace(run.projectRoot, workspaceDir);
@@ -71,7 +72,8 @@ export async function ensureSignedIn(
     return true;
   }
   run.log(`   Connecting ${tracker} goes through the DevIntern relay, which needs your sign-in.`);
-  if (!(await askYesNo(run, "Sign in with GitHub now? [Y/n]: ", true))) {
+  // `alreadyAsked`: the caller's own question (a chosen "Sign in") was the consent.
+  if (!options.alreadyAsked && !(await askYesNo(run, "Sign in with GitHub now? [Y/n]: ", true))) {
     run.signInDeclined = true;
     return false;
   }

@@ -27,6 +27,7 @@ import { applyAgentSelectionEnv } from "../agent/selection";
 import type { AgentSelection } from "../agent/selection";
 import { ANALYTICS_CONFIG_DIR_ENV } from "../observability/analytics";
 import { WORKER_SUBPROCESS_ENV } from "../config/config-dir";
+import { applyLicenseScopeEnv } from "../config/license-scope";
 import { GIT_AUTHOR_EMAIL_ENV, GIT_AUTHOR_NAME_ENV } from "../utils/git-identity";
 import {
   normalizeCodeHostUrl,
@@ -733,6 +734,7 @@ function pinWorkerRuntimeEnv(env: Record<string, string | undefined>, workspaceD
   env[ANALYTICS_CONFIG_DIR_ENV] = workspaceDir;
   env.DEVINTERN_WORKSPACE_DIR = workspaceDir;
   env[WORKER_SUBPROCESS_ENV] = "1";
+  applyLicenseScopeEnv(env);
 }
 
 /**

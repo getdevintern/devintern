@@ -5,6 +5,7 @@
  */
 
 import type { ProcessedReviewComment, ProcessedReviewFeedback } from "../../types/github-webhooks";
+import { SCRATCH_DIR_NOTE } from "../prompts/scratch-dir";
 import { untrustedContentBlock } from "../prompts/untrusted-content";
 
 /**
@@ -106,6 +107,7 @@ export function formatReviewPrompt(feedback: ProcessedReviewFeedback): string {
     "- Your commit message should summarize what changes you made to address the feedback",
   );
   lines.push("- Do NOT push to the remote - that will be done automatically");
+  lines.push("", SCRATCH_DIR_NOTE);
 
   return lines.join("\n");
 }
@@ -354,6 +356,8 @@ export interface CiFailureFeedback {
   prNumber: number;
   prTitle?: string;
   branch?: string;
+  /** Commit the failing checks ran on; always the PR head when the worker sets it. */
+  headSha?: string;
   failures: Array<{
     name: string;
     conclusion: string | null;
@@ -361,6 +365,11 @@ export interface CiFailureFeedback {
   }>;
   /** Failure-relevant excerpt, or null when GitHub did not expose logs. */
   logs: string | null;
+}
+
+/** Short form of a worker-supplied commit SHA, or undefined when it is not hex. */
+function validCiHeadSha(sha: string | undefined): string | undefined {
+  return typeof sha === "string" && /^[0-9a-f]{7,40}$/i.test(sha) ? sha.slice(0, 8) : undefined;
 }
 
 /** Format failing CI metadata and logs into an implementation prompt. */
@@ -375,6 +384,10 @@ export function formatCiFixPrompt(feedback: CiFailureFeedback): string {
   ];
   if (feedback.branch) {
     lines.push(`- **Branch:** ${frameField(`\`${feedback.branch}\``, "branch name")}`);
+  }
+  const headSha = validCiHeadSha(feedback.headSha);
+  if (headSha) {
+    lines.push(`- **Failing commit:** \`${headSha}\` (the current head of this branch)`);
   }
   lines.push("", "## Failing Checks", "");
   for (const failure of feedback.failures) {
@@ -413,10 +426,17 @@ export function formatCiFixPrompt(feedback: CiFailureFeedback): string {
     "2. Make minimal, focused changes that fix the failure",
     "3. Treat flaky infrastructure as such instead of masking it",
     "4. Run the relevant tests to verify the fix",
+    ...(headSha
+      ? [
+          `5. The checks failed on exactly \`${headSha}\`, so a local pass does not mean the failure is stale: compare \`git rev-parse HEAD\` with that SHA, and if it does not reproduce locally, look for what differs in CI (test order or isolation, environment, missing setup) instead of assuming an older commit`,
+        ]
+      : []),
     "",
     "**IMPORTANT:**",
     "- Commit the changes with a descriptive message",
     "- Do NOT push to the remote - that will be done automatically",
+    "",
+    SCRATCH_DIR_NOTE,
   );
   return lines.join("\n");
 }

@@ -57,6 +57,40 @@ afterEach(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
+test("a held source does not read the provider until it is released", async () => {
+  let held = true;
+  let reads = 0;
+  const runs: string[] = [];
+  const acquirer = new ErrorMonitorAcquirer<SentryIssue>({
+    sourceId: "held",
+    intervalSeconds: 60,
+    queue,
+    isHeld: () => held,
+    provider: {
+      providerName: "sentry",
+      fetchIssues: async () => {
+        reads++;
+        return [issue()];
+      },
+      validateIssue: () => ({ valid: true }),
+      buildTaskMarkdown: () => "task",
+    },
+    executeTask: async (handled) => {
+      runs.push(handled.displayId);
+      return true;
+    },
+  });
+
+  await acquirer.tick();
+  expect(reads).toBe(0);
+  expect(runs).toEqual([]);
+
+  held = false;
+  await acquirer.tick();
+  expect(reads).toBe(1);
+  expect(runs).toEqual(["APP-1"]);
+});
+
 describe("regressed issues", () => {
   function setup() {
     const state = {

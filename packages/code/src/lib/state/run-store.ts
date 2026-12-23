@@ -32,7 +32,7 @@ import type { RunSuggestion } from "../agent/run-suggestions";
 import { notifyRunFinished } from "../notifications/run-rules";
 import type { RunFinishRuleOptions } from "../notifications/run-rules";
 import type { RunWork } from "./run-outcome";
-import { settleInProgressRunOnDb } from "./run-dead-settlement";
+import { findRunForSpawn, settleInProgressRunOnDb } from "./run-dead-settlement";
 import type { SettleInProgressRunInput } from "./run-dead-settlement";
 import {
   notifyOrphanedBaseSyncExhausted,
@@ -41,6 +41,7 @@ import {
 } from "./orphaned-follow-ups";
 import { runFilterClause, runFromRow, stageFromRow } from "./run-rows";
 import type {
+  DeadRunSelector,
   ReapOrphanedRunsOptions,
   RunFilter,
   RunMeta,
@@ -529,6 +530,11 @@ export class RunStore {
       }
     }
     return this.getRun(id);
+  }
+
+  /** Whether any run, in any status, matches the spawn `selector`. */
+  hasRunForSpawn(selector: DeadRunSelector): boolean {
+    return findRunForSpawn(this.db, selector) !== null;
   }
 
   /**

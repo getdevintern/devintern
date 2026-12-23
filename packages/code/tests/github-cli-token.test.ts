@@ -327,6 +327,70 @@ describe("interactive setup", () => {
     expect(env).toContain(`GITHUB_TOKEN=${TOKEN}`);
   });
 
+  test("offers an exported GITHUB_TOKEN and never prints it", async () => {
+    process.env.GITHUB_TOKEN = "ghp_exported";
+    const { env, questions, probeEnvs } = await setup(answer, {
+      token: { token: TOKEN, account: "octocat" },
+    });
+    expect(questions).toContain("Use GITHUB_TOKEN from your environment? [Y/n]: ");
+    expect(questions.some((question) => question.startsWith("GitHub personal access token"))).toBe(
+      false,
+    );
+    expect(questions.some((question) => question.startsWith("Use your GitHub CLI token"))).toBe(
+      false,
+    );
+    expect(probeEnvs.some((values) => values.GITHUB_TOKEN === "ghp_exported")).toBe(true);
+    expect(env).toContain("GITHUB_TOKEN=ghp_exported");
+    expect(logs.join("\n")).not.toContain("ghp_exported");
+    expect(questions.join("\n")).not.toContain("ghp_exported");
+  });
+
+  test("an exported GITHUB_TOKEN the probe rejects explains why and falls back to the prompt", async () => {
+    process.env.GITHUB_TOKEN = "ghp_exported";
+    const { env, questions } = await setup(answer, {
+      probe: async (_trackerId, values) => {
+        if (values.GITHUB_TOKEN === "ghp_exported")
+          throw new Error("GitHub API error (401): Bad credentials");
+      },
+    });
+    expect(questions.some((question) => question.startsWith("Use GITHUB_TOKEN"))).toBe(false);
+    expect(questions.some((question) => question.startsWith("GitHub personal access token"))).toBe(
+      true,
+    );
+    expect(env).toContain("GITHUB_TOKEN=ghp_pasted");
+    expect(env).not.toContain("ghp_exported");
+    const warnings = logs.filter((line) => line.includes("Not using GITHUB_TOKEN"));
+    expect(warnings).toHaveLength(1);
+    expect(logs.join("\n")).not.toContain("ghp_exported");
+  });
+
+  test("declining the exported GITHUB_TOKEN falls back to the prompt", async () => {
+    process.env.GITHUB_TOKEN = "ghp_exported";
+    const { env } = await setup((question) =>
+      question.startsWith("Use GITHUB_TOKEN") ? "n" : answer(question),
+    );
+    expect(env).toContain("GITHUB_TOKEN=ghp_pasted");
+  });
+
+  test("an exported GITLAB_TOKEN is the Enter default of the GitLab token step", async () => {
+    const savedGitLab = process.env.GITLAB_TOKEN;
+    process.env.GITLAB_TOKEN = "glpat_exported";
+    try {
+      const { env, questions } = await setup((question) => {
+        if (question.startsWith("Enter a number")) return "gitlab";
+        if (question.startsWith("Target project path")) return "group/repo";
+        return answer(question);
+      });
+      const tokenQuestion = questions.find((q) => q.startsWith("GitLab personal access token"));
+      expect(tokenQuestion).toContain("Enter to use GITLAB_TOKEN from your environment");
+      expect(tokenQuestion).not.toContain("glpat_exported");
+      expect(env).toContain("GITLAB_TOKEN=glpat_exported");
+    } finally {
+      if (savedGitLab === undefined) delete process.env.GITLAB_TOKEN;
+      else process.env.GITLAB_TOKEN = savedGitLab;
+    }
+  });
+
   test("declining the offer preserves the normal prompt", async () => {
     const { env, questions } = await setup(
       (question) => (question.startsWith("Use your GitHub CLI token") ? "n" : answer(question)),

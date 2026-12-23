@@ -33,12 +33,7 @@ import { PassThrough } from "node:stream";
 import type { AgentHarness } from "@devintern/agent-harness";
 import type { ReviewFeedback } from "../src/types/auto-review";
 import type { PipelineConfig } from "../src/types/settings";
-import { registerStep } from "../src/lib/task/pipeline-registry";
-import { runContext } from "../src/lib/cli/context";
-import { HarnessUnavailableError } from "../src/lib/agent/harness-startup";
 import { RUN_ORIGIN_ENV } from "../src/lib/observability/analytics";
-import { listHarnessLogs } from "../src/lib/observability/harness-logs";
-import { MarkdownTaskTrackerClient } from "../src/lib/trackers/markdown/markdown-task-tracker-client";
 
 // --- snapshot real modules before any mock.module override ---
 // A run spawned by a worker inherits its origin; each test opts into worker mode explicitly.
@@ -142,6 +137,17 @@ class FakeChild extends EventEmitter {
   killed = false;
 }
 
+// Register this mock before every other one. `@devintern/utils` sits under the
+// real `lib/utils` graph, and on Bun 1.5.0 a `mock.module` for it that comes
+// after the `lib/utils` mock (with an earlier test file having already loaded
+// the real graph) lets a later import re-evaluate the real `lib/utils`, so the
+// code under test calls the real `Utils` instead of the fake.
+mock.module("@devintern/utils", () => ({
+  ...realUtilsPkg,
+  captureError: (error: unknown) => {
+    capturedErrors.push((error as Error).message);
+  },
+}));
 mock.module("@devintern/agent-harness", () => ({
   ...realHarness,
   resolveExecutablePathWithRetry: async (path: string) => path,
@@ -245,6 +251,7 @@ mock.module("../src/lib/code-host", () => ({
 mock.module("../src/lib/config/output-dir", () => ({
   resolveOutputDir: () => outDir,
   ensureOutputDir: () => outDir,
+  taskOutputDir: (taskKey: string) => join(outDir, taskKey.toLowerCase()),
 }));
 // Pipelines come only from the workspace. A test's `pipelineConfig` stands in
 // for a selected workspace pipeline; tests that pin a real workspace file
@@ -312,6 +319,7 @@ mock.module("../src/lib/review/auto-review-loop", () => ({
 const recordIncompleteAttempt = mock((_taskKey: string) => {});
 mock.module("../src/lib/state/retry-state", () => ({ recordIncompleteAttempt }));
 mock.module("../src/lib/state/run-recorder", () => ({
+  ...realRunRecorder,
   recordRunPr: () => {},
   recordRunPrFailure: (message: string) => {
     recordedPrFailures.push(message);
@@ -381,16 +389,22 @@ mock.module("../src/lib/agent/plan", () => ({
   logHookErrorToFile: () => {},
 }));
 mock.module("../src/lib/agent/sandbox", () => ({ ...realSandbox, getSandbox: async () => null }));
-mock.module("@devintern/utils", () => ({
-  ...realUtilsPkg,
-  captureError: (error: unknown) => {
-    capturedErrors.push((error as Error).message);
-  },
-}));
 
 const { runAgentHarness } = await import("../src/lib/agent/run-harness");
+// Resolve modules whose identity the assertions depend on (`instanceof`, shared
+// registries and context) from the same registry state `run-harness` loads
+// into. A static import above would be linked before the mocks exist and, when
+// an earlier test file already loaded these modules, can be a different
+// instance than the one the code under test sees.
+const { registerStep } = await import("../src/lib/task/pipeline-registry");
+const { runContext } = await import("../src/lib/cli/context");
+const { HarnessUnavailableError } = await import("../src/lib/agent/harness-startup");
+const { listHarnessLogs } = await import("../src/lib/observability/harness-logs");
+const { MarkdownTaskTrackerClient } =
+  await import("../src/lib/trackers/markdown/markdown-task-tracker-client");
 const { heldUsageLimit, resetHeldUsageLimits } =
   await import("../src/lib/agent/harness-limit-hold");
+const { recordImplementationStage } = await import("../src/lib/task/implementation-stage");
 
 const harness = {
   name: "claude-code",
@@ -494,6 +508,41 @@ afterAll(() => {
   mock.module("../src/lib/agent/plan", () => ({ ...realPlan }));
   mock.module("../src/lib/agent/sandbox", () => ({ ...realSandbox }));
   mock.module("@devintern/utils", () => ({ ...realUtilsPkg }));
+});
+
+describe("runAgentHarness follow-up suggestions", () => {
+  test.each([
+    ["a succeeded run", []],
+    ["a blocked run", ['<!-- devintern:outcome status=blocked reason="gate failed" -->']],
+  ])("stores the suggestions of %s", async (_name, outcomeLines) => {
+    scenario.stdout = [
+      "<!-- devintern:summary:start -->",
+      "## Why",
+      "Audit finished.",
+      "<!-- devintern:summary:end -->",
+      ...outcomeLines,
+      "<!-- devintern:suggestions:start -->",
+      '[{"title":"Fix the gate","body":"details","kind":"task"}]',
+      "<!-- devintern:suggestions:end -->",
+      "That notice is from an old monitor; my summary stands.",
+    ].join("\n");
+    realRunRecorder.beginRun({ origin: "scheduled", taskKey: "TASK-1" });
+    const runId = realRunRecorder.getActiveRunContext()!.id;
+    try {
+      const startedAt = Date.now();
+      await runAgentHarness(baseInput());
+      recordImplementationStage(join(outDir, "task-1"), startedAt, harness.displayName);
+
+      const store = new realRunRecorder.RunStore();
+      try {
+        expect(store.listSuggestions(runId).map((item) => item.title)).toEqual(["Fix the gate"]);
+      } finally {
+        store.close();
+      }
+    } finally {
+      realRunRecorder.endRun("succeeded");
+    }
+  });
 });
 
 describe("runAgentHarness early failures", () => {
@@ -1204,6 +1253,26 @@ describe("runAgentHarness git delivery", () => {
       expect(deliveryEvents).toEqual(["commit", "push"]);
       expect(runContext.activeTaskContext?.noopDeliveryReason).toBeUndefined();
     });
+  });
+
+  test("a push refused by the user's setup is not reported as a DevIntern defect", async () => {
+    scenario.stdout = "done";
+    pushResult = { success: false, message: "Authentication failed: bad credentials" };
+
+    const error = await runAgentHarness({ ...baseInput(), createPr: true }).catch((e) => e);
+
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toBe("Push failed");
+    expect((error as { reportToErrorTracking?: boolean }).reportToErrorTracking).toBe(false);
+  });
+
+  test("an unclassified push failure still reaches error tracking", async () => {
+    scenario.stdout = "done";
+    pushResult = { success: false, message: "Push rejected" };
+
+    const error = await runAgentHarness({ ...baseInput(), createPr: true }).catch((e) => e);
+
+    expect((error as { reportToErrorTracking?: boolean }).reportToErrorTracking).toBeUndefined();
   });
 
   test("rejects a failed push without posting completion or transitioning the task", async () => {

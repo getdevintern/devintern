@@ -7,7 +7,7 @@
 
 import { join } from "node:path";
 import { resolveConfigDir } from "@devintern/utils";
-import { mkdir, pathExists, readFile, writeFile } from "../runtime/fs.js";
+import { mkdir, pathExists, readFile, writeSecretFile } from "../runtime/fs.js";
 import { askText } from "../runtime/stdin.js";
 import { buildSlackManifestUrl } from "./manifest.js";
 
@@ -35,7 +35,7 @@ export async function upsertEnvVars(envPath: string, vars: Record<string, string
       : `${content}${content.length > 0 && !content.endsWith("\n") ? "\n" : ""}${line}\n`;
   }
 
-  await writeFile(envPath, content);
+  await writeSecretFile(envPath, content);
 }
 
 interface TelegramGetMeResponse {

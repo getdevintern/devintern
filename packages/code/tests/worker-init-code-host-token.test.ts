@@ -96,7 +96,12 @@ describe("pull-request token step by origin host", () => {
     "asks for the GitHub token with origin %s",
     async (origin) => {
       await runStep(origin);
-      expect(output()).toContain("DevIntern opens pull requests on GitHub");
+      expect(output()).toContain(
+        origin
+          ? "DevIntern needs GitHub access to open pull requests. You can set it up later."
+          : "DevIntern opens pull requests on GitHub",
+      );
+      if (origin) expect(output()).not.toContain("Bitbucket");
       expect(questions).toEqual([
         expect.stringContaining("GitHub token for creating pull requests"),
       ]);

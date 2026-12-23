@@ -16,6 +16,7 @@ import { workspaceFlagFor } from "../account/worker-pilot";
 import { CREATE_PR_PATTERN } from "../automation/config";
 import { hasGitHubAppCredentials } from "../code-host/github/app-setup";
 import { hasGitHubPrCredential, resolveGitHubAuthForApi } from "../code-host/github/auth";
+import { isAuthUnreachable } from "../relay/oauth-relay-common";
 import { githubOAuthSupport } from "../relay/github-oauth";
 import { loadRelayState, resolveRelayUrl } from "../relay/state";
 import type { RepoConfig, WorkspaceConfig } from "../workspace/config";
@@ -238,6 +239,7 @@ async function oauthRow(
 ): Promise<ReadinessCheck> {
   const who = scope.team ? ` (team ${scope.team})` : "";
   let refreshError: string | undefined;
+  let unreachable = false;
   if (!ctx.offline) {
     // May refresh the token, which is also what finds a revoked authorization.
     const auth = resolveGitHubAuthForApi(env);
@@ -248,6 +250,7 @@ async function oauthRow(
       } catch (error) {
         if (!(error instanceof GitHubReauthRequiredError)) {
           refreshError = error instanceof Error ? error.message : String(error);
+          unreachable = isAuthUnreachable(error);
         }
       }
     }
@@ -265,7 +268,9 @@ async function oauthRow(
       ...ROW,
       status: "warn",
       detail: `oauth${who}, ${login}: ${refreshError}`,
-      hint: "Check that the DevIntern relay and GitHub are reachable (`devintern worker login` if signed out), then run `devintern worker doctor` again",
+      hint: unreachable
+        ? "Check this machine's network connection, then run `devintern worker doctor` again"
+        : "Check that the DevIntern relay and GitHub are reachable (`devintern worker login` if signed out), then run `devintern worker doctor` again",
     };
   }
   return { ...ROW, status: "ok", detail: `oauth${who}, ${login}` };

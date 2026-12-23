@@ -1016,6 +1016,35 @@ describe("Sentry token refresh", () => {
     expect(relayActions()).toEqual(["sentry-oauth-refresh"]);
   });
 
+  test("a dead authorization recovers on its own once the relay can replace it", async () => {
+    await saveSentryInstallation(workspaceDir, installation({ needsReauth: true }));
+    const start = Date.now();
+    const tokenAt = (now: number) =>
+      getSentryAccessToken({
+        workspaceDir,
+        organization: "acme",
+        refreshTokens: refresh(),
+        now: () => now,
+      });
+
+    refreshResponse = () => refusal(409, "reauth_required");
+    await expect(tokenAt(start)).rejects.toBeInstanceOf(SentryReauthRequiredError);
+    await expect(tokenAt(start + 14 * 60_000)).rejects.toBeInstanceOf(SentryReauthRequiredError);
+    expect(relayActions()).toEqual(["sentry-oauth-refresh"]);
+
+    refreshResponse = () =>
+      Response.json({
+        accessToken: "recovered-access",
+        refreshToken: "recovered-refresh",
+        expiresAt: start + 8 * 3_600_000,
+      });
+    expect(await tokenAt(start + 15 * 60_000)).toBe("recovered-access");
+    const saved = findSentryInstallation(workspaceDir, "acme");
+    expect(saved).toMatchObject({ refreshToken: "recovered-refresh" });
+    expect(saved?.needsReauth).toBeUndefined();
+    expect(saved?.recoveryCheckedAt).toBeUndefined();
+  });
+
   test("installation_not_registered marks needsReauth and doctor says to connect again", async () => {
     writeFileSync(
       join(workspaceDir, "workspace.toml"),

@@ -125,12 +125,14 @@ export async function processReviewWithPersistence(
   try {
     await processReviewAsync(event, config);
 
+    // Record the delivery as handled first, so a crash before the row is
+    // removed cannot make a later redelivery run it again.
+    if (delivery && runtime.queue) {
+      runtime.queue.completeDelivery(delivery.source, delivery.externalId);
+    }
     // Mark as completed (removes from queue)
     if (eventId && runtime.queue) {
       runtime.queue.markCompleted(eventId);
-    }
-    if (delivery && runtime.queue) {
-      runtime.queue.completeDelivery(delivery.source, delivery.externalId);
     }
   } catch (error) {
     if (error instanceof UsageLimitError) {
@@ -206,11 +208,11 @@ export async function processIssueCommentWithPersistence(
   try {
     await processIssueCommentAsync(event, config);
 
-    if (eventId && runtime.queue) {
-      runtime.queue.markCompleted(eventId);
-    }
     if (delivery && runtime.queue) {
       runtime.queue.completeDelivery(delivery.source, delivery.externalId);
+    }
+    if (eventId && runtime.queue) {
+      runtime.queue.markCompleted(eventId);
     }
   } catch (error) {
     if (error instanceof UsageLimitError) {

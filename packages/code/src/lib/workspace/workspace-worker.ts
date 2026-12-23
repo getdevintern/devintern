@@ -31,9 +31,11 @@ import { flushAnalytics, trackWorkerStarted } from "../observability/analytics";
 import { createTaskSupervisor } from "../worker/supervisor";
 import type { TaskSupervisor } from "../worker/supervisor";
 import { dailyCapSupervisorOptions } from "../worker/daily-cap";
+import { hostDiskSupervisorOptions } from "../worker/host-disk";
 import { hostMemorySupervisorOptions } from "../worker/host-memory";
 import { startJobCgroups } from "../worker/job-cgroup";
 import type { PickupGate } from "../worker/schedule";
+import { gateSupervisor } from "../worker/repo-access";
 import { createWorkerRestartHandoff } from "../worker/restart-handoff";
 import { startWorkerRestartWatcher } from "../worker/restart-watcher";
 import type { WorkerRestartWatcher } from "../worker/restart-watcher";
@@ -67,6 +69,7 @@ import { setPlanSupervisor } from "../plans/plan-supervisor-registry";
 import type { TrackerDependencyGate } from "./tracker-dependency-gate";
 import { buildFleetEvents } from "./fleet-event-acquirers";
 import { assertTeamPrSyncSandbox } from "./team-pr-sync";
+import { startRepoAccess } from "./repo-access-setup";
 import { createWorkerRuntime } from "./worker-runtime";
 import type { WorkerRuntime } from "./worker-runtime";
 import { startWorkerDashboard } from "./worker-dashboard";
@@ -80,8 +83,10 @@ import {
   ensureAgentWritableWorkspaceDirs,
   pruneInjectedTasks,
   startInjectedTaskSweeper,
+  startReviewWorktreeSweeper,
   startWorktreeSweeper,
   sweepAllWorktrees,
+  sweepIdleReviewWorktrees,
 } from "./worker-maintenance";
 import {
   applyWorkspaceEnv,
@@ -140,6 +145,7 @@ function createWorkerSupervisor(
 ): TaskSupervisor {
   const supervisor = createTaskSupervisor(config.workspace.execution, {
     ...hostMemorySupervisorOptions(),
+    ...hostDiskSupervisorOptions(),
     ...dailyCapSupervisorOptions(dbPath, () => config.workspace.execution),
   });
   runtime.onConfigApplied((updated) =>
@@ -168,6 +174,11 @@ async function startWorktreeMaintenance(
     () => config.workspace.worktreesTtlDays,
   );
   runtime.onStop("worktree sweeper", () => clearInterval(sweeper));
+
+  const perRepoLimit = () => config.workspace.execution.maxConcurrencyPerRepo;
+  await sweepIdleReviewWorktrees(perRepoLimit());
+  const reviewSweeper = startReviewWorktreeSweeper(perRepoLimit);
+  runtime.onStop("review worktree sweeper", () => clearInterval(reviewSweeper));
 }
 
 /** Inputs of {@link buildWorkerAcquirers}. */
@@ -423,7 +434,9 @@ export async function runWorkspaceWorker(options: RunWorkspaceWorkerOptions): Pr
     () => config.defaults.harnessQuotaReservePercent ?? DEFAULT_HARNESS_QUOTA_RESERVE_PERCENT,
   );
   const repoManager = new RepoManager(workspaceDir);
-  const supervisor = createWorkerSupervisor(runtime, config, state.dbPath);
+  const supervisor = gateSupervisor(createWorkerSupervisor(runtime, config, state.dbPath));
+  // Before anything polls, so held repositories are never picked up.
+  await startRepoAccess({ runtime, config, workspaceDir, dbPath: state.dbPath });
 
   // Startup recovery finishes before any acquirer is constructed or polls.
   migrateWorkspaceTrackerSettings(config, workspaceDir);

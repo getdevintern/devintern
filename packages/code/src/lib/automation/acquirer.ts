@@ -1,30 +1,42 @@
 import { randomUUID } from "crypto";
-import { mkdirSync, writeFileSync } from "fs";
-import { join } from "path";
 
 import type { Acquirer } from "../../worker";
 import type { AutomationConfig } from "./config";
 import type { AgentSelection } from "../agent/selection";
 import { automationTaskArgs, nextScheduleOccurrence } from "./config";
 import { AdmissionHold } from "./admission-hold";
+import type { AutomationAcquirerOptions } from "./acquirer-options";
 import { AutomationStateStore } from "./state";
 import type { AutomationDeferral, AutomationScheduleState } from "./state";
 import { JobNotStartedError } from "../worker/supervisor";
+import { RepoHeldError } from "../worker/repo-access";
 import { spawnAutomationProcess } from "./automation-process";
+import { writeAutomationTaskFile } from "./task-file";
 import type { SpawnedAutomationRun } from "./automation-process";
-import { automationDeferralMessage, usageLimitNextDue } from "./usage-limit-catch-up";
+import {
+  automationDeferralMessage,
+  defaultHarnessBlockedUntil,
+  usageLimitNextDue,
+} from "./usage-limit-catch-up";
+import { queueStartRetry, recordStartFailureRun } from "./start-failure";
 import { workerTaskArgs } from "../acquirers/run-task-cli";
 import { applyAgentSelectionEnv, pickAgentSelection } from "../agent/selection";
-import { automationsDir, resolveWorkspaceDir } from "../workspace/paths";
+import { resolveWorkspaceDir } from "../workspace/paths";
 import { automationPromptView, loadAutomationPrompt } from "./prompt";
 import { RUN_ORIGIN_ENV } from "../observability/analytics";
 import type { RunOrigin } from "../state/run-recorder";
 import { runCompletionMessage } from "../worker/run-outcome-protocol";
-import { getWorkerFailover, harnessBlockedReason } from "../worker/failover";
+import { harnessBlockedReason } from "../worker/failover";
+
+export type { AutomationAcquirerOptions };
 
 export { spawnAutomationProcess } from "./automation-process";
 export type { SpawnedAutomationRun } from "./automation-process";
-export { automationDeferralMessage, catchUpJitterMs } from "./usage-limit-catch-up";
+export {
+  automationDeferralMessage,
+  catchUpJitterMs,
+  defaultHarnessBlockedUntil,
+} from "./usage-limit-catch-up";
 
 /** Environment markers the task pipeline reads to attribute scheduled runs. */
 export const AUTOMATION_ORIGIN_ENV = RUN_ORIGIN_ENV;
@@ -135,84 +147,12 @@ export interface ManualTriggerOptions {
   actor?: string;
 }
 
-export interface AutomationAcquirerOptions {
-  automations: AutomationConfig[];
-  dbPath: string;
-  /**
-   * Per-task CLI flags; defaults to `--create-pr`. May be a factory so live
-   * config reloads (e.g. `[defaults].worker_task_args`) apply to later runs.
-   */
-  extraArgs?: string[] | (() => string[]);
-  /**
-   * Per-automation CLI flags; when set this wins over `extraArgs`, so each
-   * occurrence's flags can honor its own `open_pr` policy (e.g. workspace
-   * flags for PR-opening automations, `--no-git` for the rest).
-   */
-  automationArgs?: (automation: AutomationConfig) => string[];
-  /**
-   * Resolve where one occurrence runs; `null` means it is skipped as busy. A
-   * {@link JobNotStartedError} means admission was refused (hold or shutdown):
-   * a scheduled occurrence then becomes due again.
-   */
-  resolveContext: (automation: AutomationConfig) => Promise<AutomationRunContext | null>;
-  /**
-   * Whether the worker rejects new admissions right now. Due occurrences are
-   * not claimed while it does. Defaults to never.
-   */
-  admissionsBlocked?: () => boolean;
-  now?: () => number;
-  spawnRun?: (automation: AutomationConfig, context: AutomationRunContext) => SpawnedAutomationRun;
-  /** Test-only runner override for manual ("Run now") runs. */
-  spawnManualRun?: (
-    automation: AutomationConfig,
-    context: AutomationRunContext,
-  ) => SpawnedAutomationRun;
-  leaseMs?: number;
-  heartbeatMs?: number;
-  terminationGraceMs?: number;
-  setTimer?: (callback: () => void, delay: number) => ReturnType<typeof setTimeout>;
-  clearTimer?: (timer: ReturnType<typeof setTimeout>) => void;
-  setInterval?: (callback: () => void, ms: number) => ReturnType<typeof setInterval>;
-  clearInterval?: (timer: ReturnType<typeof setInterval>) => void;
-  /** Namespace durable schedule state when another job type reuses this scheduler. */
-  stateId?: (automation: AutomationConfig) => string;
-  /** User-facing job kind used in log lines; defaults to "automation". */
-  jobKind?: string;
-  /** Acquirer name override (worker banner / analytics worker mode). */
-  name?: string;
-  /**
-   * Epoch ms until which no agent harness can run this entry, or `null` when
-   * one is available. Defaults to the worker failover state: the whole chain
-   * for unpinned entries, the pinned harness's own window otherwise.
-   */
-  harnessBlockedUntil?: (automation: AutomationConfig) => number | null;
-  /** Workspace home that relative `prompt_file` paths start at; defaults to the resolved one. */
-  workspaceDir?: string;
-}
-
 interface ActiveAutomationRun {
   run: SpawnedAutomationRun;
   lifecycle: Promise<void>;
   startedAt: number;
   trigger: AutomationActivity["trigger"];
   actor?: string;
-}
-
-/**
- * Default harness gate: while every chain entry is usage-limited or cooling
- * down, a spawned run would only fail within seconds and re-report the limit.
- */
-export function defaultHarnessBlockedUntil(
-  automation: Pick<AutomationConfig, "harness">,
-): number | null {
-  const failover = getWorkerFailover();
-  if (!failover) return null;
-  if (automation.harness) {
-    // Includes windows recorded by earlier runs pinned to this harness.
-    return failover.limitedUntil(automation.harness);
-  }
-  if (!failover.allExhausted()) return null;
-  return failover.chainUsableAtMs() ?? Date.now();
 }
 
 /** Calculate the first future occurrence after `afterMs` (cron uses host timezone). */
@@ -369,19 +309,12 @@ export class AutomationAcquirer implements Acquirer {
     const kind = this.jobKind();
     for (const automation of this.options.automations.filter((item) => item.enabled)) {
       const stateId = this.stateId(automation);
-      let state = this.store.get(stateId);
+      // Awaited only for a live run: an idle entry claims without yielding first.
+      if (this.active.has(automation.id)) await this.heartbeatActive(automation, stateId);
+      const state = this.store.get(stateId);
       if (!state) continue;
-
-      if (this.active.has(automation.id)) {
-        const active = this.active.get(automation.id) as ActiveAutomationRun;
-        if (!this.store.heartbeat(stateId, this.owner, this.now(), leaseMs)) {
-          console.warn(`⏭️  [${kind}:${automation.id}] terminating: lease was lost`);
-          active.run.terminate();
-          await active.lifecycle;
-        }
-        state = this.store.get(stateId);
-        if (!state) continue;
-      }
+      // After the heartbeat, so a run already in flight keeps its lease.
+      if (this.options.isHeld?.(automation)) continue;
       if (this.paused || state.nextDueAt > this.now()) continue;
       // Before the usage-limit gate, which advances the cursor. An occurrence
       // overlapping a live run is still coalesced below.
@@ -491,6 +424,18 @@ export class AutomationAcquirer implements Acquirer {
     this.scheduleNext();
   }
 
+  /** Renew the lease of an in-flight run; terminate the run when the lease was lost. */
+  private async heartbeatActive(automation: AutomationConfig, stateId: string): Promise<void> {
+    const active = this.active.get(automation.id);
+    if (!active || !this.store.get(stateId)) return;
+    if (this.store.heartbeat(stateId, this.owner, this.now(), this.options.leaseMs ?? LEASE_MS)) {
+      return;
+    }
+    console.warn(`⏭️  [${this.jobKind()}:${automation.id}] terminating: lease was lost`);
+    active.run.terminate();
+    await active.lifecycle;
+  }
+
   private hasLiveLease(state: AutomationScheduleState): boolean {
     return Boolean(state.leaseOwner) && (state.leaseExpiresAt ?? 0) > this.now();
   }
@@ -508,9 +453,22 @@ export class AutomationAcquirer implements Acquirer {
       if (this.store.unclaimOrRelease(this.owner, unclaimed)) this.hold.report(label);
       return;
     }
-    this.store.release(unclaimed.automationId, this.owner);
-    await context?.release();
-    console.error(`❌ [${label}] ${(error as Error).message}`);
+    // The claim consumed the occurrence: record it and queue one catch-up.
+    const retryAt = this.stopped
+      ? null
+      : queueStartRetry(this.store, this.owner, unclaimed, this.now());
+    if (retryAt === null) this.store.release(unclaimed.automationId, this.owner);
+    try {
+      await context?.release();
+    } finally {
+      const origin = this.options.runOrigin ?? "scheduled";
+      recordStartFailureRun(this.options.dbPath, automation, origin, error);
+      const outcome =
+        retryAt === null
+          ? "not retried until the next scheduled occurrence"
+          : `retrying at ${new Date(retryAt).toISOString()}`;
+      console.error(`❌ [${label}] ${(error as Error).message}; ${outcome}`);
+    }
   }
 
   private now(): number {
@@ -707,7 +665,7 @@ export class AutomationAcquirer implements Acquirer {
       return {
         ok: false,
         reason:
-          error instanceof JobNotStartedError
+          error instanceof JobNotStartedError && !(error instanceof RepoHeldError)
             ? "the worker is waiting to restart or shutting down; try again after it restarts"
             : (error as Error).message,
       };
@@ -873,13 +831,18 @@ export class AutomationAcquirer implements Acquirer {
     if (this.stopped) return;
     if (this.timer) (this.options.clearTimer ?? clearTimeout)(this.timer);
     const now = this.now();
-    const dueTimes = this.options.automations
-      .filter((item) => item.enabled && !this.paused)
+    const scheduled = this.options.automations.filter((item) => item.enabled && !this.paused);
+    // A held entry stays due, so its past cursor would re-arm the timer at
+    // once. Lifting a hold emits no event: re-check on the heartbeat cadence.
+    const runnable = scheduled.filter((item) => !this.options.isHeld?.(item));
+    const dueTimes = runnable
       .map((item) => this.store.get(this.stateId(item))?.nextDueAt)
       .filter((value): value is number => value !== undefined)
       .map((value) => this.hold.wakeAt(value, now));
     const heartbeatAt =
-      this.active.size > 0 ? now + (this.options.heartbeatMs ?? HEARTBEAT_MS) : Infinity;
+      this.active.size > 0 || runnable.length < scheduled.length
+        ? now + (this.options.heartbeatMs ?? HEARTBEAT_MS)
+        : Infinity;
     const wakeAt = Math.min(heartbeatAt, ...dueTimes);
     if (!Number.isFinite(wakeAt)) return;
     this.timer = (this.options.setTimer ?? setTimeout)(
@@ -887,49 +850,6 @@ export class AutomationAcquirer implements Acquirer {
       Math.min(MAX_TIMER_DELAY_MS, Math.max(0, wakeAt - now)),
     );
   }
-}
-
-/**
- * Directory that receives one markdown task file per occurrence: the
- * context's explicit directory, else the workspace `automations/` directory.
- */
-export function automationTaskDir(context: AutomationRunContext): string {
-  return context.taskFileDir ?? automationsDir();
-}
-
-function inlinePromptText(automation: AutomationConfig): string {
-  if (automation.prompt === undefined) {
-    throw new Error(
-      `automation "${automation.id}": prompt_file must be read before the run starts`,
-    );
-  }
-  return automation.prompt.trim();
-}
-
-/**
- * Materialize the automation prompt as a local markdown task file so the
- * regular task pipeline can process it like any other tracker-less task.
- */
-export function writeAutomationTaskFile(
-  automation: AutomationConfig,
-  context: AutomationRunContext,
-): string {
-  const dir = join(automationTaskDir(context), automation.id);
-  mkdirSync(dir, { recursive: true });
-  const stamp = new Date().toISOString().replace(/[:.]/g, "-");
-  const filePath = join(dir, `${stamp}.md`);
-  const body = [
-    "---",
-    "type: Task",
-    "---",
-    "",
-    `# ${automation.id}`,
-    "",
-    inlinePromptText(automation),
-    "",
-  ].join("\n");
-  writeFileSync(filePath, body);
-  return filePath;
 }
 
 /**

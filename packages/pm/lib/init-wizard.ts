@@ -35,7 +35,7 @@ import {
   missingRequiredPmFields,
   renderPmEnvFile,
 } from "./init-shared";
-import { pathExists, writeFile } from "./runtime/fs.js";
+import { pathExists, writeSecretFile } from "./runtime/fs.js";
 
 export { isInteractive } from "@devintern/task-trackers";
 export type { ExistingTrackerConfig };
@@ -173,7 +173,7 @@ export async function writePmProjectConfig(
   }
 
   try {
-    await writeFile(envPath, renderPmEnvFile(trackerId, values));
+    await writeSecretFile(envPath, renderPmEnvFile(trackerId, values));
   } catch (error) {
     throw new PmInitError(
       "write_error",

@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { mkdtempSync, rmSync } from "fs";
 import { join } from "path";
@@ -157,6 +157,27 @@ describe("stacked PR maintainer", () => {
     expect(store.stackedOn).toEqual([[2, null]]);
     // Nothing left to maintain.
     expect((await maintainer.tick()).size).toBe(0);
+  });
+
+  test("a link of a held repository is left alone until it is released", async () => {
+    host.pr(15, { headRef: "feature/local-a", headSha: "a-merged-head", state: "merged" });
+    let held = true;
+    const gated = new StackMaintainer({
+      store,
+      host,
+      git: gitOps,
+      isRepoHeld: (repo) => held && repo === "backend",
+    });
+    const getPr = spyOn(host, "getPr");
+
+    expect((await gated.tick()).size).toBe(0);
+    expect(getPr).not.toHaveBeenCalled();
+    expect(host.retargets).toEqual([]);
+    expect(gitOps.calls).toEqual([]);
+    expect(store.stackedOn).toEqual([]);
+
+    held = false;
+    expect((await gated.tick()).get("local-b")).toBe("retargeted");
   });
 
   test("base merged, host already retargeted: restacks without retargeting", async () => {

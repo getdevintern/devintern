@@ -17,6 +17,9 @@ import {
 /** Refresh once less than this much lifetime is left. */
 const REFRESH_MARGIN_MS = 10 * 60 * 1000;
 
+/** How often a dead authorization asks the relay whether it can be recovered. */
+const RECOVERY_INTERVAL_MS = 15 * 60 * 1000;
+
 /** A token response, from whichever relay action returned it. */
 export interface SentryTokenSet {
   accessToken: string;
@@ -32,8 +35,10 @@ export interface SentryInstallation extends SentryTokenSet {
   orgSlug: string;
   /** When these tokens were first saved (ISO); absent on older records. */
   connectedAt?: string;
-  /** The authorization is dead; the integration has to be connected again. */
+  /** The authorization is dead unless the relay can still recover it. */
   needsReauth?: boolean;
+  /** Last time the relay was asked to recover it, epoch milliseconds. */
+  recoveryCheckedAt?: number;
   /** Why, when the relay's explanation says more than "not authorized". */
   reauthReason?: string;
 }
@@ -203,9 +208,18 @@ export interface SentryAccessTokenOptions {
   now?: () => number;
 }
 
+/**
+ * The relay can replace a lost token pair for as long as the integration is
+ * installed, so a dead authorization is tried again now and then.
+ */
+function recoveryDue(installation: SentryInstallation, now: number): boolean {
+  return now - (installation.recoveryCheckedAt ?? 0) >= RECOVERY_INTERVAL_MS;
+}
+
 function requireUsable(options: SentryAccessTokenOptions): SentryInstallation {
   const installation = findSentryInstallation(options.workspaceDir, options.organization);
-  if (!installation || installation.needsReauth) {
+  const now = (options.now ?? Date.now)();
+  if (!installation || (installation.needsReauth && !recoveryDue(installation, now))) {
     throw new SentryReauthRequiredError(options.organization, installation?.reauthReason);
   }
   return installation;
@@ -229,15 +243,21 @@ async function refreshLocked(
         ...installation,
         needsReauth: true,
         reauthReason,
+        recoveryCheckedAt: now(),
       });
       throw new SentryReauthRequiredError(installation.orgSlug, reauthReason);
     }
     // A transient failure inside the margin: the current token still works.
-    if (installation.expiresAt > now()) return installation.accessToken;
+    if (!installation.needsReauth && installation.expiresAt > now()) {
+      return installation.accessToken;
+    }
     throw error;
   }
   writeInstallation(options.workspaceDir, {
     ...installation,
+    needsReauth: undefined,
+    reauthReason: undefined,
+    recoveryCheckedAt: undefined,
     ...tokens,
     scopes: tokens.scopes.length > 0 ? tokens.scopes : installation.scopes,
   });
@@ -246,13 +266,15 @@ async function refreshLocked(
 
 /**
  * A valid access token for an organization, refreshing it when less than ten
- * minutes are left. Concurrent callers share one refresh.
+ * minutes are left. Concurrent callers share one refresh. A dead
+ * authorization is refreshed too, at most once per recovery interval.
  *
  * @throws {SentryReauthRequiredError} When there is no usable authorization
  */
 export async function getSentryAccessToken(options: SentryAccessTokenOptions): Promise<string> {
   const now = options.now ?? Date.now;
-  const fresh = (entry: SentryInstallation) => entry.expiresAt - now() >= REFRESH_MARGIN_MS;
+  const fresh = (entry: SentryInstallation) =>
+    !entry.needsReauth && entry.expiresAt - now() >= REFRESH_MARGIN_MS;
   const current = requireUsable(options);
   if (fresh(current)) return current.accessToken;
   return withLock(options.workspaceDir, async () => {

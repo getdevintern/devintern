@@ -3,7 +3,7 @@
 import { appendFileSync, chmodSync, mkdirSync } from "fs";
 import { join } from "path";
 import { runContext } from "../cli/context";
-import { ensureOutputDir } from "../config/output-dir";
+import { ensureOutputDir, taskOutputDir } from "../config/output-dir";
 import type { getRetryState } from "../state/retry-state";
 import { RunStore } from "../state/run-recorder";
 import type { SessionPickupDecision } from "../state/session-pickup";
@@ -75,8 +75,8 @@ export async function materializeTaskPrompt(input: {
   const { task, taskDetails, tracker, relatedIssues, workflowKey, priorRetryState, pickup } = input;
 
   // Create unified task-specific directory structure
-  const baseOutputDir = ensureOutputDir();
-  const taskDir = join(baseOutputDir, workflowKey.toLowerCase());
+  ensureOutputDir();
+  const taskDir = taskOutputDir(workflowKey);
   const taskFileName = "task-details.md";
 
   // Create task directory if it doesn't exist

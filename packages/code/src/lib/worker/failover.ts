@@ -611,7 +611,7 @@ export class WorkerFailover {
   setLimit(harness: string, untilMs: number): string {
     this.manager.setLimitState(harness, null);
     this.manager.clearQuota(harness);
-    this.manager.recordWindow(harness, untilMs);
+    this.manager.replaceWindow(harness, untilMs);
     this.manager.ensureAvailableActive();
     if (this.manager.allLimited() && !this.paused) {
       this.paused = true;

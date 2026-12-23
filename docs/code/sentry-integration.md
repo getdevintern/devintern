@@ -31,7 +31,7 @@ devintern worker connect sentry --repo backend   # pick the repository explicitl
 
 If you installed DevIntern from Sentry's integration directory instead, the page you land on shows a claim code, valid for 15 minutes. Run `devintern worker connect sentry` and paste it at the question.
 
-The tokens are stored in `~/.devintern/credentials/sentry.json` (mode 0600) and renewed automatically through the DevIntern relay; the relay does not store them. To add projects later, run the command again: the saved installation is reused. To connect another organization, pass `--org <slug>`. Restart a running worker after adding monitors.
+The tokens are stored in `~/.devintern/credentials/sentry.json` (mode 0600) and renewed automatically through the DevIntern relay; the relay keeps none it can read. To add projects later, run the command again: the saved installation is reused. To connect another organization, pass `--org <slug>`. Restart a running worker after adding monitors.
 
 `devintern worker init --customize` offers the same setup in its optional Sentry step.
 
@@ -136,6 +136,7 @@ With the integration, Sentry tells the [relay](./relay.md) when an issue is crea
 - Bursts of events are combined into one poll, at most one every 30 seconds per monitor, and a `Retry-After` window from Sentry is still honored.
 - Events for projects without an enabled monitor are ignored.
 - Uninstalling the integration in Sentry marks it as needing re-authorization, and the worker log shows the command to install it again.
+- If the saved authorization stops working while the integration is still installed, for example after a network outage, the worker tries to restore it every 15 minutes. You only need to connect again if the integration was uninstalled.
 
 Regular polling keeps running, so a missed event only delays the pickup. Self-hosted Sentry uses polling only.
 

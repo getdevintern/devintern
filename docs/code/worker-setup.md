@@ -83,7 +83,7 @@ On GitHub and GitLab, setup also checks every `label:` term in your `--task-quer
 | `action_required` | 2         | The configuration is saved and nothing is broken; a step for you is left: sign in to start the Worker Pilot, or connect Jira, Linear, or GitHub. Follow `nextSteps`, then run `worker doctor` |
 | `failure`         | 1         | A check failed, or the input was invalid. `error` or the failed check says why, and `code` names it. `persisted` says whether the configuration was kept |
 
-A signed-in account without an entitlement (for example a Pilot already used), or a `LICENSE_KEY` that does not validate, is a `failure`. With `--json`, stdout holds only this document. `version` changes only when the shape breaks; new `result` and `status` values can be added, so treat any value you do not know as not ready:
+A signed-in account whose selected repositories are all public needs no license ([Free for public repositories](./worker.md#free-for-public-repositories)). A signed-in account with no covered repository (for example a Pilot already used and only private repositories), or a `LICENSE_KEY` that does not validate, is a `failure`. With `--json`, stdout holds only this document. `version` changes only when the shape breaks; new `result` and `status` values can be added, so treat any value you do not know as not ready:
 
 ```json
 {

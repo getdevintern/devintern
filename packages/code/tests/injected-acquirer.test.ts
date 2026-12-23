@@ -61,6 +61,30 @@ describe("InjectedTaskAcquirer", () => {
     expect(store.hasPending()).toBe(false);
   });
 
+  test("leaves tasks of a held repository pending until it is released", async () => {
+    enqueue("local-a", "backend");
+    enqueue("local-b", "frontend");
+    let held = true;
+    const calls: string[] = [];
+    const acquirer = new InjectedTaskAcquirer({
+      store,
+      execute: async (task) => {
+        calls.push(task.taskKey);
+        return true;
+      },
+      isRepoHeld: (repo) => held && repo === "backend",
+      intervalSeconds: 3600,
+    });
+
+    await acquirer.tick();
+    expect(calls).toEqual(["local-b"]);
+    expect(store.listPending(10).map((task) => task.taskKey)).toEqual(["local-a"]);
+
+    held = false;
+    await acquirer.tick();
+    expect(calls).toEqual(["local-b", "local-a"]);
+  });
+
   test("logs a run recorded as escalated", async () => {
     enqueue("local-a");
     const acquirer = new InjectedTaskAcquirer({
@@ -325,6 +349,84 @@ describe("InjectedTaskAcquirer", () => {
       await acquirer.tick();
       expect(calls).toEqual(["local-plain", "local-pinned"]);
       expect(store.getByTaskKey("local-pinned")?.status).toBe("done");
+    } finally {
+      logs.mockRestore();
+    }
+  });
+
+  test("clearing or moving a limit releases held pinned and own-chain rows only", async () => {
+    let now = 1_000_000;
+    const hour = 3_600_000;
+    const windows = new Map([
+      ["codex", now + 5 * hour],
+      ["own", now + 5 * hour],
+      ["opencode", now + 5 * hour],
+    ]);
+    const open = (name: string) => {
+      const until = windows.get(name);
+      return until !== undefined && until > now ? until : null;
+    };
+    for (const [taskKey, harness] of [
+      ["local-pinned", "codex"],
+      ["local-other", "opencode"],
+      ["local-backoff", "codex"],
+    ] as const) {
+      store.enqueue({
+        taskKey,
+        repo: "backend",
+        title: taskKey,
+        body: "",
+        taskFile: join(dir, `${taskKey}.md`),
+        agent: { harness },
+      });
+    }
+    enqueue("local-own", "own");
+    // A genuine deferral: claimed, then requeued with backoff.
+    const others = store.listPending().filter((task) => task.taskKey !== "local-backoff");
+    const backoff = store.claimNext(
+      others.map((task) => task.id),
+      now,
+    )!;
+    store.defer(backoff.id, { maxDeferrals: 5, backoffMs: () => hour, exhaustedMessage: "", now });
+
+    const calls: string[] = [];
+    const logs = spyOn(console, "log").mockImplementation(() => {});
+    const waits = () => logs.mock.calls.filter(([line]) => String(line).includes(" waits ")).length;
+    try {
+      const acquirer = new InjectedTaskAcquirer({
+        store,
+        execute: async (task) => {
+          calls.push(task.taskKey);
+          return true;
+        },
+        isPaused: () => false,
+        harnessLimitedUntil: open,
+        ownChainWait: (task) => (task.repo === "own" ? open("own") : undefined),
+        now: () => now,
+        intervalSeconds: 3600,
+      });
+      const row = (taskKey: string) => store.getByTaskKey(taskKey)!;
+
+      await acquirer.tick();
+      await acquirer.tick();
+      expect(calls).toEqual([]);
+      expect(waits()).toBe(3);
+
+      // Moved earlier: the wait follows, logged once for the new window.
+      windows.set("codex", now + 2 * hour);
+      await acquirer.tick();
+      await acquirer.tick();
+      expect(row("local-pinned").notBefore).toBe(now + 2 * hour);
+      expect(waits()).toBe(4);
+
+      windows.delete("codex");
+      windows.delete("own");
+      await acquirer.tick();
+      expect(calls.sort()).toEqual(["local-own", "local-pinned"]);
+      expect(row("local-other").notBefore).toBe(now + 5 * hour);
+      expect(row("local-backoff").notBefore).toBe(now + hour);
+      expect(row("local-backoff").deferCount).toBe(1);
+      expect(row("local-pinned").deferCount).toBe(0);
     } finally {
       logs.mockRestore();
     }

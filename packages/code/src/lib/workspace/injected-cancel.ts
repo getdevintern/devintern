@@ -231,6 +231,9 @@ export function settleRunningCancel(
   });
   if (!cancelled) return false;
   finalizeCancelledRun(runDbPath, task, cancellation);
+  // A claim withdrawn before it started may still have a deferred run from an
+  // earlier attempt, which the claim-scoped finalize above does not reach.
+  settleDeferredRun(store.path, store.getByTaskKey(task.taskKey) ?? task);
   return true;
 }
 

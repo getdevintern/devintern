@@ -703,7 +703,7 @@ export type TaskDependent = {
   latestRunId?: number;
 } & Pick<QueuedWorkItem, "dependencyState" | "dependencyReason">;
 
-/** One pending item from `GET /api/queue`; running rows are active work instead. */
+/** One not-yet-started item from `GET /api/queue`; running work is active work instead. */
 export interface QueuedWorkItem {
   /** Stable across polls: `<kind>:<row id>`. */
   id: string;
@@ -735,9 +735,9 @@ export interface QueuedWorkItem {
   automationId?: string;
   /** PR job: worker job kind (`conflict`, `auto_merge`, `review`, `ci_fix`). */
   jobKind?: string;
-  /** PR job: blocked by another job on the same PR, the per-repo limit, the global limit, or host memory. */
-  waitingOn?: "exclusive" | "repo" | "global" | "memory" | "daily-cap";
-  /** PR job: when waiting on `memory`, the worker's detailed host-memory reason. */
+  /** PR job or held task: what the worker is waiting on before it starts. */
+  waitingOn?: "exclusive" | "repo" | "global" | "memory" | "disk" | "daily-cap";
+  /** PR job or held task: the worker's detailed memory, disk, or daily-cap reason. */
   blockReason?: string;
   /** Ad-hoc / tracker: task keys this task depends on (tracker: its native blockers). */
   dependsOn?: string[];

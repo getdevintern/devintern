@@ -31,9 +31,15 @@ function storedGitHubSignIn(workspaceDir: string): "usable" | "revoked" | "none"
   return auth.credential.needsReauth ? "revoked" : "usable";
 }
 
-async function signIn(run: PromptRun, workspaceDir: string, relayUrl: string): Promise<boolean> {
+async function signIn(
+  run: PromptRun,
+  workspaceDir: string,
+  relayUrl: string,
+): Promise<"connected" | "skipped" | "failed"> {
   ensureWorkspaceCodeState(workspaceDir);
-  if (!(await ensureSignedIn(run, workspaceDir, "GitHub"))) return false;
+  if (!(await ensureSignedIn(run, workspaceDir, "GitHub", { alreadyAsked: true }))) {
+    return run.signInDeclined ? "skipped" : "failed";
+  }
   try {
     const code = await run.guard(
       connectGitHubSignIn({
@@ -50,17 +56,19 @@ async function signIn(run: PromptRun, workspaceDir: string, relayUrl: string): P
         ...run.deps.githubSignIn,
       }),
     );
-    return code === 0 && storedGitHubSignIn(workspaceDir) === "usable";
+    return code === 0 && storedGitHubSignIn(workspaceDir) === "usable" ? "connected" : "failed";
   } catch (error) {
     if (isPromptAbort(error)) throw error;
     run.log(`❌ GitHub sign-in failed: ${(error as Error).message}`);
-    return false;
+    return "failed";
   }
 }
 
 /**
  * Ask how to connect GitHub and run the sign-in when chosen. A sign-in that
- * does not finish asks again, so a token stays one answer away.
+ * fails asks again, so a token stays one answer away. A skipped or declined
+ * DevIntern sign-in leaves GitHub for later when `optional` (pull requests
+ * only), and asks again otherwise.
  *
  * @returns `oauth` when the workspace now signs in with GitHub, else how to ask
  *   for a token: `paste` while a revoked sign-in is stored, otherwise `token`
@@ -69,6 +77,7 @@ async function chooseGitHubCredential(
   run: PromptRun,
   workspaceDir: string,
   relayUrl: string,
+  optional: boolean,
 ): Promise<GitHubCredentialChoice> {
   const stored = storedGitHubSignIn(workspaceDir);
   if (stored === "usable") {
@@ -106,20 +115,28 @@ async function chooseGitHubCredential(
       reject();
       continue;
     }
-    if (await signIn(run, workspaceDir, relayUrl)) return "oauth";
+    const result = await signIn(run, workspaceDir, relayUrl);
+    if (result === "connected") return "oauth";
+    if (result === "skipped" && optional) {
+      run.log("   GitHub is not connected yet; connect it later to open pull requests.");
+      return "later";
+    }
     run.log("   GitHub is not connected yet.");
     reject("GitHub did not connect; run `devintern worker init` again, or use a token");
   }
 }
 
 /** The wizard's GitHub connection for this run. */
-export function githubWizardConnect(run: PromptRun): GitHubWizardConnect {
+export function githubWizardConnect(
+  run: PromptRun,
+  options: { optional?: boolean } = {},
+): GitHubWizardConnect {
   return () => {
     const workspaceDir = run.workspaceDir || resolveWorkspaceDir();
     const relayUrl = resolveRelayUrl({
       ...parseEnvFile(workspaceEnvPath(workspaceDir)),
       ...process.env,
     });
-    return chooseGitHubCredential(run, workspaceDir, relayUrl);
+    return chooseGitHubCredential(run, workspaceDir, relayUrl, options.optional ?? false);
   };
 }

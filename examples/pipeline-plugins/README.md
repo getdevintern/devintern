@@ -128,7 +128,7 @@ Run before opening a pull request:
 bun run examples/pipeline-plugins/run-tests.ts
 bunx oxfmt --check "examples/pipeline-plugins/**/*.ts"
 bunx oxlint examples/pipeline-plugins
-bunx tsc --noEmit -p examples/pipeline-plugins
+bun check -p examples/pipeline-plugins
 ```
 
 ## Reuse and attribution

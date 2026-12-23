@@ -1,5 +1,23 @@
 # Changelog
 
+## [2.8.0] - 2026-12-22
+
+Label new tickets from the command line, and steadier harness failover on usage limits.
+
+### Added
+
+- `devpm --label <name>` applies existing tracker labels to the created ticket. Repeatable or comma-separated; on trackers with opaque label ids (such as Linear) a unique label name works too. If a label can't be applied, the ticket is still created, devpm warns, and exits with code 1.
+
+### Fixed
+
+- Usage limits are recognized per agent harness from the harness's own error events, so a limit message quoted in agent output or tool output no longer stops the run or triggers a failover, and real limits from Claude Code, Codex, OpenCode, Grok, Pi, Muse, and Antigravity are detected more reliably.
+- Prompt files passed to agent harnesses are kept in a per-user private temporary directory instead of the shared one.
+- Jira and Azure DevOps responses are checked when they arrive, so an unexpected response gives a clear error instead of a confusing failure later.
+
+### Technical
+
+- License key validation pins the Polar API version so a provider-side default change can't break license checks.
+
 ## [2.7.0] - 2026-12-15
 
 Create tickets without an agent, a safer browser sign-in, and steadier license and Linear checks.

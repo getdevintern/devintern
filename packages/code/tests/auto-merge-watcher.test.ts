@@ -116,6 +116,24 @@ describe("AutoMergeWatcherAcquirer", () => {
     rmSync(`${dbPath}-shm`, { force: true });
   });
 
+  test("leaves the PRs of a held repository alone", async () => {
+    const held = new AutoMergeWatcherAcquirer({
+      intervalSeconds: 60,
+      workerState,
+      queue,
+      enabled: () => true,
+      isRepoHeld: (repo) => repo === REPO,
+      fetchPr: async () => {
+        throw new Error("a held repository must not be polled");
+      },
+      mergePr: async () => {
+        throw new Error("a held repository must not be merged");
+      },
+    });
+    await held.tick();
+    expect(calls).toHaveLength(0);
+  });
+
   test("does nothing while disabled", async () => {
     enabled = false;
     await watcher().tick();
@@ -945,6 +963,31 @@ describe("AutoMergeWatcherAcquirer", () => {
     // Only the final attempt is flagged, so only it states the failure on the PR.
     expect(calls.map((call) => call.lastAttempt ?? false)).toEqual([false, false, true]);
     expect(queue.hasProcessed(AUTO_MERGE_SOURCE, autoMergeDecisionKey(REPO, 7, HEAD))).toBe(true);
+  });
+
+  test("a full disk is retried without spending the PR's attempts", async () => {
+    let checks = 0;
+    const w = new AutoMergeWatcherAcquirer({
+      intervalSeconds: 60,
+      workerState,
+      queue,
+      enabled: () => true,
+      now: () => now,
+      quietSeconds: 0,
+      fetchPr: async () => ({ data: pr, notModified: false }),
+      mergePr: async () => {
+        checks++;
+        throw Object.assign(new Error("ENOSPC: no space left on device, mkdtemp"), {
+          code: "ENOSPC",
+        });
+      },
+    });
+    for (let i = 0; i < 5; i++) {
+      await w.tick();
+      now += 60 * 60_000;
+    }
+    expect(checks).toBe(5);
+    expect(queue.hasProcessed(AUTO_MERGE_SOURCE, autoMergeDecisionKey(REPO, 7, HEAD))).toBe(false);
   });
 
   test("a usage limit waits for the quota reset, keeps the PR, and shows as deferred", async () => {

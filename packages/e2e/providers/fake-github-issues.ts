@@ -7,7 +7,10 @@
  * what `worker init --tracker github` and a polling worker call for one
  * repository:
  *
- * - `GET  /user`, `GET /repos/:owner/:repo`
+ * - `GET  /user`, `GET /repos/:owner/:repo` (private, unless
+ *   {@link FakeGitHubIssues.publicRepo} is set)
+ * - For a public repository: `GET .../collaborators/:login/permission` (only
+ *   `e2e-user` can write) and `POST /graphql` (an issue's edit history)
  * - `GET  /search/issues` (`repo:`, `is:issue`, `is:open`, `label:`,
  *   `updated:>=` qualifiers; anything else in `q` fails the request)
  * - `GET|PATCH /repos/:owner/:repo/issues/:number`
@@ -15,11 +18,13 @@
  * - `PATCH /repos/:owner/:repo/issues/comments/:id`
  * - `POST /repos/:owner/:repo/issues/:number/labels`,
  *   `DELETE /repos/:owner/:repo/issues/:number/labels/:name`
- * - `GET  /repos/:owner/:repo/issues/:number/dependencies/blocked_by` (404:
- *   the API is not available, which the client treats as no blockers)
- * - `GET  /repos/:owner/:repo/labels`, `GET /repos/:owner/:repo/labels/:name`
- * - `GET|POST /repos/:owner/:repo/pulls`; `GET .../issues/:n` also answers
- *   for a created pull request, as GitHub's does
+ * - `GET  /repos/:owner/:repo/issues/:number/dependencies/blocked_by` (404 by
+ *   default: the API is not available, which the client treats as no blockers;
+ *   scriptable with {@link FakeGitHubIssues.setBlockers} and
+ *   {@link FakeGitHubIssues.failBlockers})
+ * - `GET|POST /repos/:owner/:repo/labels`, `GET /repos/:owner/:repo/labels/:name`
+ * - `GET|POST /repos/:owner/:repo/pulls`, `GET .../pulls/:n` (no reviews or comments);
+ *   `GET .../issues/:n` also answers for a created pull request, as GitHub's does
  *
  * Search is hidden from an issue until {@link FakeGitHubIssues.publish} is
  * called, standing in for GitHub's search index catching up with the REST
@@ -38,11 +43,29 @@ interface FakeIssue {
   labels: string[];
   created_at: string;
   updated_at: string;
-  comments: Array<{ id: number; body: string; created_at: string; updated_at: string }>;
+  comments: Array<{
+    id: number;
+    body: string;
+    created_at: string;
+    updated_at: string;
+    author?: string;
+  }>;
+  author?: string;
+  /** Last human edit of the body, as GraphQL `lastEditedAt`. */
+  bodyEditedAt?: string;
+  /** Label applications and who made them, as `labeled` timeline events. */
+  labeled: Array<{ name: string; at: string; actor: string }>;
   /** Label set after each change, oldest first. */
   labelHistory: string[][];
   /** Visible to `/search/issues` (the search index caught up). */
   searchable: boolean;
+}
+
+/** A blocker in another repository; mutate `state` to close it. */
+export interface FakeGitHubExternalBlocker {
+  repository: string;
+  number: number;
+  state: "open" | "closed";
 }
 
 /** One request the fake answered. */
@@ -61,11 +84,17 @@ export class FakeGitHubIssues {
   readonly token = `ghp_e2e_${crypto.randomUUID().replace(/-/g, "")}`;
   readonly requests: FakeGitHubRequest[] = [];
   readonly unexpectedRequests: FakeGitHubRequest[] = [];
+  /** Bodies of the `POST /repos/:owner/:repo/labels` requests that created a label. */
+  readonly labelCreations: Array<{ name: string; color: string; description?: string }> = [];
   private readonly issues = new Map<number, FakeIssue>();
   private readonly labels: string[];
+  /** Anyone can open and comment on issues of a public repository. */
+  publicRepo = false;
   private nextNumber = 100;
   private nextCommentId = 1;
-  private createdPull?: { number: number; body?: string };
+  private createdPull?: Record<string, unknown> & { number: number };
+  private readonly blockers = new Map<number, Array<number | FakeGitHubExternalBlocker>>();
+  private readonly blockerFailures = new Map<number, number>();
   private stalledSearches = 0;
   private readonly server: ReturnType<typeof Bun.serve>;
 
@@ -96,7 +125,7 @@ export class FakeGitHubIssues {
     title: string,
     body: string,
     labels: string[],
-    options: { createdAt?: string; state?: "open" | "closed" } = {},
+    options: { createdAt?: string; state?: "open" | "closed"; author?: string } = {},
   ): number {
     const now = options.createdAt ?? new Date().toISOString();
     const number = this.nextNumber++;
@@ -107,6 +136,9 @@ export class FakeGitHubIssues {
       state: options.state ?? "open",
       labels: [...labels],
       labelHistory: [],
+      // Labels set at creation (as by an issue template) are the author's own.
+      labeled: labels.map((name) => ({ name, at: now, actor: options.author ?? "e2e-user" })),
+      author: options.author,
       created_at: now,
       updated_at: now,
       comments: [],
@@ -126,6 +158,54 @@ export class FakeGitHubIssues {
    */
   stallNextSearch(): void {
     this.stalledSearches++;
+  }
+
+  /** Answer `blocked_by` of `number` with these (a bare number is an issue of this repo). */
+  setBlockers(number: number, blockers: Array<number | FakeGitHubExternalBlocker>): void {
+    this.blockers.set(number, blockers);
+  }
+
+  /** Answer `blocked_by` of `number` with this error status until cleared. */
+  failBlockers(number: number, status: 403 | 500): void {
+    this.blockerFailures.set(number, status);
+  }
+
+  clearBlockerFailure(number: number): void {
+    this.blockerFailures.delete(number);
+  }
+
+  /** `blocked_by` reads of one issue, oldest first. */
+  blockerReads(number: number): FakeGitHubRequest[] {
+    const path = `/repos/${this.slug}/issues/${number}/dependencies/blocked_by`;
+    return this.requests.filter((request) => request.path === path);
+  }
+
+  /** A human closes the issue. */
+  closeIssue(number: number): void {
+    this.issue(number).state = "closed";
+    this.touch(number);
+  }
+
+  /** Someone comments on the issue. */
+  addComment(number: number, author: string, body: string): void {
+    const now = new Date().toISOString();
+    const comment = { id: this.nextCommentId++, body, created_at: now, updated_at: now, author };
+    this.issue(number).comments.push(comment);
+    this.touch(number);
+  }
+
+  /** The author edits the description, at `at`. */
+  editBody(number: number, body: string, at: string): void {
+    Object.assign(this.issue(number), { body, bodyEditedAt: at });
+    this.touch(number);
+  }
+
+  /** A maintainer applies a label (again), at `at`. */
+  applyLabel(number: number, name: string, at: string): void {
+    const issue = this.issue(number);
+    if (!issue.labels.includes(name)) issue.labels.push(name);
+    issue.labeled.push({ name, at, actor: "e2e-user" });
+    this.touch(number);
   }
 
   /** Current labels of an issue. */
@@ -165,6 +245,11 @@ export class FakeGitHubIssues {
 
   stop(): void {
     this.server.stop(true);
+  }
+
+  /** {@link stop} in the shape the doctor and init fixtures release fakes with. */
+  async cleanup(): Promise<void> {
+    this.stop();
   }
 
   private issue(number: number): FakeIssue {
@@ -207,14 +292,14 @@ export class FakeGitHubIssues {
       return this.search(url.searchParams.get("q") ?? "");
     }
     const prefix = `/repos/${this.slug}`;
-    if (!pathname.startsWith(prefix)) return notFound();
+    if (!pathname.startsWith(prefix)) return this.outsideRepository(request, pathname);
     const rest = pathname.slice(prefix.length);
     if (method === "GET" && rest === "") {
       return Response.json({
         full_name: this.slug,
         name: this.repo,
         owner: { login: this.owner },
-        private: true,
+        private: !this.publicRepo,
         default_branch: "main",
         permissions: { admin: false, push: true, pull: true },
       });
@@ -224,6 +309,16 @@ export class FakeGitHubIssues {
       const page = Number(new URL(request.url).searchParams.get("page") ?? "1");
       const labels = page > 1 ? [] : this.labels;
       return Response.json(labels.map((name, id) => ({ id, name, color: "ededed" })));
+    }
+    if (method === "POST" && rest === "/labels") {
+      const body = (await request.json()) as (typeof this.labelCreations)[number];
+      // GitHub refuses a second label of the same name.
+      if (this.labels.includes(body.name)) {
+        return Response.json({ message: "Validation Failed" }, { status: 422 });
+      }
+      this.labels.push(body.name);
+      this.labelCreations.push(body);
+      return Response.json(body, { status: 201 });
     }
     const label = /^\/labels\/(.+)$/.exec(rest);
     if (method === "GET" && label) {
@@ -236,23 +331,53 @@ export class FakeGitHubIssues {
         const body = (await request.json()) as Partial<
           Record<"title" | "head" | "base" | "body", string>
         >;
-        this.createdPull = { number: 1, body: body.body };
-        return Response.json(
-          {
-            number: 1,
-            state: "open",
-            title: body.title,
-            html_url: `https://github.com/${this.slug}/pull/1`,
-            head: { ref: body.head },
-            base: { ref: body.base },
-          },
-          { status: 201 },
-        );
+        this.createdPull = {
+          number: 1,
+          state: "open",
+          title: body.title,
+          body: body.body,
+          html_url: `https://github.com/${this.slug}/pull/1`,
+          head: { ref: body.head },
+          base: { ref: body.base },
+        };
+        return Response.json(this.createdPull, { status: 201 });
       }
+    }
+    if (method === "GET" && this.createdPull) {
+      // The worker's review poll of its own PR: open, with no feedback.
+      const { number } = this.createdPull;
+      if (rest === `/pulls/${number}`) return Response.json(this.createdPull);
+      const feedback = [`/pulls/${number}/reviews`, `/pulls/${number}/comments`];
+      if ([...feedback, `/issues/${number}/comments`].includes(rest)) return Response.json([]);
     }
     const comment = /^\/issues\/comments\/(\d+)$/.exec(rest);
     if (method === "PATCH" && comment) return this.editComment(request, Number(comment[1]));
-    return this.issueRoute(request, rest);
+    return this.collaboratorOrIssueRoute(request, rest);
+  }
+
+  private async outsideRepository(request: Request, pathname: string): Promise<Response> {
+    if (request.method === "POST" && pathname === "/graphql") return this.issueHistory(request);
+    return notFound();
+  }
+
+  private async collaboratorOrIssueRoute(request: Request, rest: string): Promise<Response> {
+    const permission = /^\/collaborators\/([^/]+)\/permission$/.exec(rest);
+    if (request.method !== "GET" || !permission) return this.issueRoute(request, rest);
+    const login = decodeURIComponent(permission[1]!);
+    return Response.json({ permission: login === "e2e-user" ? "write" : "read" });
+  }
+
+  private async issueHistory(request: Request): Promise<Response> {
+    const { variables } = (await request.json()) as { variables: { number: number } };
+    const issue = this.issue(variables.number);
+    const nodes = issue.labeled.map(({ name, at, actor }) => ({
+      __typename: "LabeledEvent",
+      createdAt: at,
+      label: { name },
+      actor: { __typename: "User", login: actor },
+    }));
+    const history = { lastEditedAt: issue.bodyEditedAt ?? null, timelineItems: { nodes } };
+    return Response.json({ data: { repository: { issue: history } } });
   }
 
   private async editComment(request: Request, id: number): Promise<Response> {
@@ -276,7 +401,7 @@ export class FakeGitHubIssues {
     if (!match || !issue) return notFound();
     const method = request.method;
     const sub = match[2];
-    if (sub === "/dependencies/blocked_by") return notFound();
+    if (sub === "/dependencies/blocked_by") return this.blockedBy(issue.number);
     if (sub?.startsWith("/labels")) return this.labelRoute(request, issue, sub);
     if (sub === "/comments") {
       if (method === "GET") return Response.json(issue.comments.map(commentJson));
@@ -307,6 +432,30 @@ export class FakeGitHubIssues {
       return notFound();
     }
     return Response.json(this.issueJson(issue));
+  }
+
+  private blockedBy(number: number): Response {
+    const failure = this.blockerFailures.get(number);
+    if (failure) {
+      const message =
+        failure === 403 ? "Resource not accessible by personal access token" : "Server Error";
+      return Response.json({ message }, { status: failure });
+    }
+    const blockers = this.blockers.get(number);
+    if (!blockers) return notFound();
+    return Response.json(
+      blockers.map((entry) => {
+        const blocker =
+          typeof entry === "number"
+            ? { repository: this.slug, number: entry, state: this.issue(entry).state }
+            : entry;
+        return {
+          number: blocker.number,
+          state: blocker.state,
+          repository_url: `https://api.github.com/repos/${blocker.repository}`,
+        };
+      }),
+    );
   }
 
   private async labelRoute(request: Request, issue: FakeIssue, sub: string): Promise<Response> {
@@ -360,7 +509,7 @@ export class FakeGitHubIssues {
       state: issue.state,
       labels: issue.labels.map((name) => ({ name })),
       assignees: [],
-      user: { login: "e2e-user" },
+      user: { login: issue.author ?? "e2e-user" },
       comments: issue.comments.length,
       created_at: issue.created_at,
       updated_at: issue.updated_at,
@@ -374,8 +523,10 @@ function commentJson(comment: {
   body: string;
   created_at: string;
   updated_at: string;
+  author?: string;
 }) {
-  return { ...comment, user: { login: "e2e-user" } };
+  const { author, ...rest } = comment;
+  return { ...rest, user: { login: author ?? "e2e-user" } };
 }
 
 function notFound(): Response {

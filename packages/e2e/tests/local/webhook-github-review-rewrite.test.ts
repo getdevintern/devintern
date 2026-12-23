@@ -166,7 +166,9 @@ cliTest(
     expect(showFile(gitBin, remote, PR_BRANCH, "HUMAN.md")).toBe("Advanced head: HUMAN.md\n");
 
     // Only a plain push, which Git rejects as non-fast-forward. No force of any kind.
-    expect(s.pushLines(), s.diagnostics()).toEqual([`push origin ${PR_BRANCH}`]);
+    expect(s.pushLines(), s.diagnostics()).toEqual([
+      `push origin refs/heads/${PR_BRANCH}:refs/heads/${PR_BRANCH}`,
+    ]);
 
     expect(s.runs()).toEqual([
       {

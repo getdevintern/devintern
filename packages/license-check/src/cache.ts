@@ -51,12 +51,14 @@ export function clearCachedEntitlement(config: SupabaseAuthConfig): void {
 
 /**
  * Reads a cached entitlement if it matches the request and is inside the
- * grace window. Returns `null` otherwise.
+ * grace window. Returns `null` otherwise. A cached `public-repos` entry is
+ * returned only to callers that enforce that scope.
  */
 export function readCachedEntitlement(
   config: SupabaseAuthConfig,
   productKey: string,
   automation: boolean,
+  allowPublicRepos = false,
 ): CachedEntitlement | null {
   try {
     const raw = readFileSync(cacheFilePath(config), "utf8");
@@ -64,7 +66,9 @@ export function readCachedEntitlement(
     if (cached.productKey !== productKey) return null;
     // A cache written for an automation check also covers non-automation
     // checks, but not the other way around.
-    if (automation && !cached.automation) return null;
+    if (cached.entitlementSource === "public-repos") {
+      if (!allowPublicRepos) return null;
+    } else if (automation && !cached.automation) return null;
     const age = Date.now() - new Date(cached.checkedAt).getTime();
     if (!Number.isFinite(age) || age < 0 || age > GRACE_WINDOW_MS) return null;
     return cached;
@@ -84,6 +88,7 @@ export function graceResult(cached: CachedEntitlement, cause: string): LicenseCh
   return {
     valid: true,
     source: "grace",
+    scope: cached.entitlementSource === "public-repos" ? "public-repos" : "all",
     entitlementSource: cached.entitlementSource,
     graceEndsAt: graceEnd(cached.checkedAt),
     message:

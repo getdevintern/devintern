@@ -104,7 +104,7 @@ Stdout is `schema` `devintern.worker-init`, `version` 1. Read:
 | `fix-query` | init, doctor | The tracker rejected the query, or it is in the wrong language; agree a new query with the user and run `command` with it in place of `<query>` |
 | `fix-repo-access` | init, doctor | The token cannot reach or push to the repository; `message` names the permissions to grant, `url` the token settings |
 | `fix-sandbox` | init, doctor | The sandbox is not set up; `devintern sandbox` shows how |
-| `fix-entitlement` | init, doctor | No Worker Pilot or license applies; tell the user, and never buy a license yourself |
+| `fix-entitlement` | init, doctor | No Worker Pilot or license applies, and no repository qualifies as public; tell the user, and never buy a license yourself |
 | `add-repo` | init | No repository registered; run it inside the checkout |
 | `retry` | init | Nothing was saved; re-run setup after the fixes above it |
 | `update` | init | With `code` `workspace_exists`: the exact re-run with `--yes` |
@@ -133,7 +133,7 @@ worker_task_args = "--create-pr --pr-target-branch develop"
 
 ### 4. Sign in (Worker Pilot)
 
-The 14-day free Worker Pilot (no card required) belongs to the user's DevIntern account, so the worker host needs a sign-in even with no one at it. A paid `LICENSE_KEY` in the workspace `.env` replaces it, but relay pairing still needs a sign-in.
+The 14-day free Worker Pilot (no card required) belongs to the user's DevIntern account, so the worker host needs a sign-in even with no one at it. A paid `LICENSE_KEY` in the workspace `.env` replaces it, but relay pairing still needs a sign-in. After the Pilot, a signed-in account can still run public repositories without a license (`Free for public repositories`); private ones need a paid plan.
 
 1. Use `signIn` from step 3, or run `devintern worker login <method> --no-wait --json` (`result` `pending` with `url`, `confirmationCode`, `expiresAt`, `complete`) with the method from step 0.5 (`github`, `google`, `x`, or `email`). A `sign-in` next step always says `github`; replace it with that method, because a different method starts a new sign-in and invalidates the link the user already has.
 2. Hand-off: show the user `url`, `expiresAt`, and `confirmationCode`, and tell them to open `url` in any browser (laptop or phone) and sign in, entering the code only if the page asks and never giving it to anyone else. For email, `url` is a devintern.com page where they enter their address and then open the link it emails them. They need to send nothing back: the browser ends on a devintern.com page saying they're signed in.

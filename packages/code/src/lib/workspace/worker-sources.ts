@@ -4,7 +4,7 @@
  * registers its reload and shutdown work on the worker runtime.
  */
 
-import { mkdirSync, writeFileSync } from "fs";
+import { mkdirSync } from "fs";
 import { join } from "path";
 
 import type { Acquirer } from "../../worker";
@@ -16,8 +16,10 @@ import type { WorkerState } from "../state/worker-state";
 import { createTaskActionedGate } from "../task/actioned-state";
 import type { SentryPollTarget } from "../relay/sentry-events";
 import { getWorkerFailover } from "../worker/failover";
+import { isRepoHeld } from "../worker/repo-access";
 import type { PickupGate } from "../worker/schedule";
 import type { TaskSupervisor } from "../worker/supervisor";
+import { writeSecretFile } from "../utils/secret-file";
 import { createOpenFixPrLookup, errorMonitorTaskFileStem } from "./error-monitor-fix-pr";
 import { findRepo, findTeam, requireInjectedTaskTeam, resolveCredentialTeam } from "./config";
 import type { WorkspaceConfig } from "./config";
@@ -126,6 +128,7 @@ export function buildInjectedTaskAcquirer(
     // claim (tasks already running are never cancelled).
     maxConcurrency: () => deps.config.workspace.execution.maxConcurrency,
     maxConcurrencyPerRepo: () => deps.config.workspace.execution.maxConcurrencyPerRepo,
+    isRepoHeld,
     isDraining: () => deps.supervisor?.isDraining() ?? false,
     admissionsBlocked: () => deps.supervisor?.admissionsBlocked() ?? false,
     isPaused: isHarnessChainPaused,
@@ -150,6 +153,18 @@ export interface WorkerSourceDeps {
   repoManager: RepoManagerLike;
   supervisor: TaskSupervisor;
   verbose?: boolean;
+}
+
+/**
+ * Write one error-monitor task file, owner-only because it holds error details.
+ *
+ * @returns The file's path
+ */
+export function writeErrorMonitorTaskFile(dir: string, fileStem: string, markdown: string): string {
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const taskFile = join(dir, `${fileStem}.md`);
+  writeSecretFile(taskFile, markdown);
+  return taskFile;
 }
 
 /**
@@ -201,6 +216,7 @@ export async function buildErrorMonitorAcquirers(
       maxIssuesPerTick: source.maxIssuesPerTick,
       commentOnAction: source.commentOnAction,
       queue: state.queue,
+      isHeld: () => isRepoHeld(repo.name),
       provider,
       statusStore,
       verbose,
@@ -212,10 +228,8 @@ export async function buildErrorMonitorAcquirers(
         repo: repo.name,
       }),
       executeTask: async (issue, markdown, onOutcome, regressedAt) => {
-        mkdirSync(errorTaskDir, { recursive: true });
         const fileStem = errorMonitorTaskFileStem(source.id, issue.displayId, regressedAt);
-        const taskFile = join(errorTaskDir, `${fileStem}.md`);
-        writeFileSync(taskFile, markdown);
+        const taskFile = writeErrorMonitorTaskFile(errorTaskDir, fileStem, markdown);
         return execute(taskFile, { key: issue.externalId, labels: [], components: [] }, onOutcome);
       },
     });

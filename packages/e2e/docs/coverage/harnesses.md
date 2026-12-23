@@ -43,7 +43,7 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Surface: External dependency: agent harness CLIs (per-repo routing)
 - Status: `default`
 - Evidence: `tests/local/worker-repo-harness.test.ts`. `bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test worker-repo-harness`.
-- Missing: Pins in a repo `env_file`, a team `env_file` / `[teams.env]`, and the per-job `worker add --harness` override are not covered. Real harness CLIs are stubs, so model-flag drift in a real CLI is covered only by the invocation probe.
+- Missing: Pins in a repo `env_file` and a team `env_file` / `[teams.env]` are not covered. The per-task pin (`worker task update --harness`) has its own rows below. Real harness CLIs are stubs, so model-flag drift in a real CLI is covered only by the invocation probe.
 - Last reviewed: 2026-12-09
 
 ### Worker per-repository harness: a limited pinned chain waits and never falls back to the worker chain (offline)
@@ -85,6 +85,64 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Evidence: `tests/local/harness-session-halts.test.ts` (`e2e-harnesses-halt-worker-record`: open-questions halt, `worker runs --json`, retry gate on the next poll, partial edit pushed as WIP). `bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test harness-session-halts`.
 - Missing: The dashboard runs API is not queried directly (`worker-read-commands.test.ts` covers its parity with `worker runs --json`). Max-turns halt under a worker.
 - Last reviewed: 2026-12-11
+
+### Worker: work an agent made before a mid-run usage limit is preserved and the failover retry continues it on the same branch (offline)
+
+- Surface: External dependency: agent harness CLIs (usage-limit work preservation)
+- Status: `default`
+- Evidence: `tests/local/worker-harness-limit-resume.test.ts` (`e2e-harnesses-mid-run-limit-preserves-work`, including the secret-file variant). `bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test worker-harness-limit-resume`.
+- Missing: Only a claude-code primary with plain-text limit output and a codex fallback; the delivery-resume path (a limit after the implementation stage) and the confidential-task variant are unit-tested only. Observed: a secret-looking `.env` left by the interrupted run makes the retry start fresh on `feature/<taskKey>-attempt-2`; the interrupted run's other partial work is not delivered in that case (it stays on the local, unpushed task branch and in a kept worktree).
+- Last reviewed: 2026-12-18
+
+### Worker: with usage_limit_resume = "wait" the retry on the same harness resumes the interrupted agent session (offline)
+
+- Surface: External dependency: agent harness CLIs (same-harness session resume)
+- Status: `default`
+- Evidence: `tests/local/worker-harness-limit-resume.test.ts` (`e2e-harnesses-same-harness-session-resume`). `bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test worker-harness-limit-resume`.
+- Missing: Claude Code only (the one harness with session resume). A real CLI's "No conversation found" fallback to a fresh session, a changed task or new ticket comments since the limit, and a different worktree path are unit-tested only. The stub does not emit a stream-json `system`/`init` event: Claude Code print mode does not report its session id, so the worker generates it (`--session-id`) and the test reads it from the first spawn's argv.
+- Last reviewed: 2026-12-18
+
+### Worker: a usage limit printed after the agent finished keeps the finished result instead of deferring (offline)
+
+- Surface: External dependency: agent harness CLIs (finished-before-limit)
+- Status: `default`
+- Evidence: `tests/local/worker-harness-limit-resume.test.ts` (`e2e-harnesses-finished-before-limit`, with the prose-after-result negative control). `bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test worker-harness-limit-resume`.
+- Missing: Only the implementation summary block is covered; the JSON-answer stages (clarity, review, verify) are unit-tested only. Observed: the finished run still records the limit, so the worker switches its active harness and later tasks start on the fallback.
+- Last reviewed: 2026-12-18
+
+### Worker: a hook-rejected WIP commit keeps the worktree, and the usage_limit_resume = "wait" retry resumes the session there (offline)
+
+- Surface: External dependency: agent harness CLIs (hook-rejected WIP resume)
+- Status: `default`
+- Evidence: `tests/local/worker-harness-hook-rejected-resume.test.ts` (`e2e-harnesses-hook-rejected-wip-resume`). `bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test worker-harness-hook-rejected-resume`.
+- Missing: Only the same-harness `wait` path with a `pre-commit` hook; a `pre-push` hook rejection, a worktree moved to another branch or detached HEAD, a worktree held by another run, and a vanished session are unit-tested only. The stale-worktree sweep is checked only by the worktree surviving a short wait, not by forcing a sweep.
+- Last reviewed: 2026-12-21
+
+### Worker: editing a deferred task's brief reuses the kept worktree but starts a new agent session (offline)
+
+- Surface: External dependency: agent harness CLIs (resume on changed task)
+- Status: `default`
+- Evidence: `tests/local/worker-harness-hook-rejected-resume.test.ts` (`e2e-harnesses-resume-new-session-on-change`). `bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test worker-harness-hook-rejected-resume`.
+- Missing: A new ticket comment as the trigger for a new session (only the `worker task update --body-file` edit is driven). Observed: the retry still runs in the kept worktree (the edit is not discarded), which agrees with the docs, since the docs only say the session is not resumed.
+- Last reviewed: 2026-12-21
+
+### Worker: a task pinned to one harness runs there while unpinned tasks use the chain (offline)
+
+- Gap: `e2e-harnesses-per-task-pin-runs-pinned`
+- Surface: `devintern worker task update --harness` / external dependency: agent harness CLIs
+- Status: `default`
+- Evidence: `tests/local/worker-task-harness-pin.test.ts`. `bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test worker-task-harness-pin`.
+- Missing: The pin is set only with the CLI; the MCP `delegate_task` `harness` field, the dashboard, and plan tasks are not driven. `--effort` is not asserted, and later resumes of a pinned task are not covered.
+- Last reviewed: 2026-12-22
+
+### Worker: a usage-limited pinned task waits and never falls back to the chain (offline)
+
+- Gap: `e2e-harnesses-per-task-pin-no-failover`
+- Surface: External dependency: agent harness CLIs (per-task pin)
+- Status: `partial`
+- Evidence: `tests/local/worker-task-harness-pin.test.ts`. `bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test worker-task-harness-pin`.
+- Missing: Release of the held task (after `clear-limit` or when the window ends) is not asserted. Observed (unconfirmed intent, likely a bug): after `worker harness clear-limit codex --json` answers `cleared: true` and removes the window, the held row keeps its `not_before` (the old window end) and was still `pending` 45 s later, so it does not start until the cleared window would have ended (checked by hand). The wait line also appears only after the first one-minute deferral backoff, which spends one of the task's 24 deferrals.
+- Last reviewed: 2026-12-22
 
 ## Backlog
 
@@ -308,6 +366,37 @@ bun run --filter @getdevintern/code build
 bun run --filter @devintern/e2e test worker-repo-harness
 ```
 
+### Usage-limit work preservation, session resume, and finished-before-limit
+
+`tests/local/worker-harness-limit-resume.test.ts` drives a real `devintern worker`
+with a `claude-code,codex` chain of local shell stubs
+(`helpers/harness-stubs.ts`); `codex` and the successful runs delegate to the
+deterministic fake agent. No agent CLI, account, model call, or network access
+is needed, and each test uses its own temporary root, removed in `finally`.
+
+- **Preserved work.** The primary edits `README.md`, creates `src/partial-work.ts`
+  (all uncommitted), then prints the limit pair and exits 1. Runs are
+  `deferred, succeeded`; the pushed `feature/<taskKey>` has the partial edit, the
+  new file, and the fake agent's greeting change; no `-attempt-2` branch exists.
+- **Secret file.** The same stub also writes `.env` with a fake value. The run
+  is deferred as not resumable, the retry cuts `feature/<taskKey>-attempt-2`,
+  and neither `.env`, the partial work, nor the fake value appears on any remote
+  ref, in the worker log, or in the run records.
+- **Session resume.** With `usage_limit_resume = "wait"` the stub logs its argv,
+  limits on the first spawn, and delegates on the second. The first argv has
+  `--session-id <uuid>`; after `worker harness clear-limit claude-code` the
+  second has `--resume <same uuid>` and the task is `done`. Resume needs the same
+  worktree path, branch, and task text, and no new comments.
+- **Finished before limit.** The stub delegates to the fake agent, then prints the
+  limit pair after the summary block. The run is `succeeded` after one spawn, the
+  change is pushed, and the codex stub is never spawned. Negative control: a stub
+  that prints prose after its summary is `deferred` and fails over to codex.
+
+```sh
+bun run --filter @getdevintern/code build
+bun run --filter @devintern/e2e test worker-harness-limit-resume
+```
+
 ### Agent session halts (open questions and max turns)
 
 `tests/local/harness-session-halts.test.ts` runs the built CLI as claude-code
@@ -336,4 +425,52 @@ continue; handed back to a human`, one comment lists the questions,
 ```sh
 bun run --filter @getdevintern/code build
 bun run --filter @devintern/e2e test harness-session-halts
+```
+
+### Hook-rejected WIP commit and session resume
+
+`tests/local/worker-harness-hook-rejected-resume.test.ts` drives a real
+`devintern worker` with `usage_limit_resume = "wait"`, a `claude-code,codex` stub
+chain, and a real `pre-commit` hook (`helpers/git-hooks.ts`) that rejects every
+commit while a sentinel file exists. The primary stub edits `README.md`, records
+its argv and working directory, and prints the limit on its first spawn only.
+No agent CLI, account, model call, or network access is needed; each test uses
+its own temporary root, removed in `finally`.
+
+- **Resume in the kept worktree.** The WIP commit is rejected (hook output in the
+  log), nothing but the base branch is on the remote, and one task worktree
+  holds the edit. After the sentinel is removed and `worker harness clear-limit
+claude-code` runs, the retry spawns in the same directory with `--resume`
+  and the first spawn's `--session-id`. The branch then holds the edit and the
+  greeting change, and the worktree is cleaned up.
+- **Changed brief.** The same setup, with the task body edited through
+  `worker task update --body-file -` while it waits. The retry runs in the same
+  worktree but with a fresh `--session-id` and no `--resume`.
+
+```sh
+bun run --filter @getdevintern/code build
+bun run --filter @devintern/e2e test worker-harness-hook-rejected-resume
+```
+
+### Per-task harness pin on a failover chain
+
+`tests/local/worker-task-harness-pin.test.ts` runs the built CLI and worker with
+an `AGENT_HARNESS=claude-code,codex` chain of local argv-recording stubs. No
+agent CLI, account, model call, or network access is needed. Spawns are counted
+only when their argv carries the task's prompt.
+
+- **Runs pinned.** Two tasks are queued before the worker starts and one is
+  pinned with `worker task update --harness codex --model pinned-model`. The
+  pinned task spawns only codex, with that model; the other spawns only
+  claude-code, with the worker's `AGENT_MODEL`. Both succeed and each run record
+  names its harness.
+- **No failover.** The pinned codex stub reports a usage limit. The task stays
+  `pending` until the recorded window ends, logs that it waits for codex,
+  never spawns claude-code, and pushes no branch. A task queued afterwards
+  completes on claude-code. The test takes about a minute because of the first
+  deferral backoff.
+
+```sh
+bun run --filter @getdevintern/code build
+bun run --filter @devintern/e2e test worker-task-harness-pin
 ```

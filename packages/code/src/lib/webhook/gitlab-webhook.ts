@@ -4,6 +4,7 @@ import { join } from "path";
 import { UsageLimitError } from "@devintern/agent-harness";
 import { WorkerState } from "../state/worker-state";
 import type { AgentPr, AgentPrMergeDetails } from "../state/worker-state";
+import type { WebhookQueue } from "../state/webhook-queue";
 import {
   gitLabWebhookDeliveryId,
   matchesRegisteredGitLabChange,
@@ -23,11 +24,61 @@ import {
 import type { WebhookServerConfig } from "../../types/github-webhooks";
 
 import { handleUsageLimit, jsonResponse, rateLimiter, reviewQueue, runtime } from "./runtime";
+import type { WebhookDeliveryRef } from "./runtime";
 import { classifyWebhookError } from "./webhook-errors";
 
 export interface QueuedGitLabWebhook {
   event: GitLabWebhookEvent;
   target: AgentPr;
+}
+
+/** Called once per target when its attempt ends, after its row is updated. */
+export type GitLabSettle = (outcome: "handled" | "transient") => void;
+
+/** Dedupe ledger source for the finished targets of a GitLab delivery. */
+const TARGET_SOURCE = "gitlab:webhook-target";
+
+function targetKey(delivery: WebhookDeliveryRef, target: AgentPr): string {
+  return `${delivery.externalId}#${target.instanceUrl}:${target.projectPath}!${target.changeNumber}`;
+}
+
+/** Whether an earlier attempt at this delivery already finished the target. */
+export function isGitLabTargetHandled(
+  queue: WebhookQueue,
+  delivery: WebhookDeliveryRef,
+  target: AgentPr,
+): boolean {
+  return queue.hasProcessed(TARGET_SOURCE, targetKey(delivery, target));
+}
+
+/**
+ * One delivery can fan out to several target rows. Settle its claim once
+ * `outstanding` targets have finished: handled when none of its rows remain,
+ * otherwise (a transient failure) left abandoned so a redelivery can retry what
+ * is left.
+ */
+export function gitLabDeliverySettler(
+  queue: WebhookQueue,
+  delivery: WebhookDeliveryRef,
+  outstanding: number,
+): GitLabSettle {
+  let remaining = outstanding;
+  return () => {
+    remaining -= 1;
+    if (remaining > 0) return;
+    if (queue.hasDeliveryEvents(delivery)) {
+      queue.abandonDelivery(delivery.source, delivery.externalId);
+    } else {
+      queue.completeDelivery(delivery.source, delivery.externalId);
+    }
+  };
+}
+
+/** Record the row's target as finished, so a redelivery does not run it again. */
+function markTargetHandled(eventId: string | undefined, target: AgentPr): void {
+  const queue = runtime.queue;
+  const delivery = eventId ? queue?.getEvent(eventId)?.delivery : undefined;
+  if (delivery) queue?.markProcessed(TARGET_SOURCE, targetKey(delivery, target));
 }
 
 /** Authenticate, scope, deduplicate, and durably enqueue one GitLab delivery. */
@@ -123,36 +174,29 @@ export async function handleGitLabWebhook(
     return jsonResponse({ success: true, message: "No registered GitLab MR matched" });
   }
 
-  // One delivery can fan out to several target rows. Settle the delivery only
-  // once every queued target has finished, and leave it abandoned (retryable)
-  // if any of them failed transiently.
-  let outstanding = targets.length;
-  let anyTransient = false;
-  const settle = (outcome: "handled" | "transient"): void => {
-    if (outcome === "transient") anyTransient = true;
-    outstanding -= 1;
-    if (outstanding > 0) return;
-    if (anyTransient) {
-      queue.abandonDelivery(delivery.source, delivery.externalId);
-    } else {
-      queue.completeDelivery(delivery.source, delivery.externalId);
-    }
-  };
+  const unfinished = targets.filter((target) => !isGitLabTargetHandled(queue, delivery, target));
+  if (unfinished.length === 0) {
+    queue.completeDelivery(delivery.source, delivery.externalId);
+    return jsonResponse({ success: true, message: "Duplicate delivery", deliveryId });
+  }
 
-  const eventIds = targets.map((target) => {
-    const queued: QueuedGitLabWebhook = { event, target };
-    const eventId = queue.enqueue(`gitlab:${event.kind}`, queued);
+  const queued = unfinished.map((target): QueuedGitLabWebhook => ({ event, target }));
+  const eventIds = queue.enqueueDelivery(
+    delivery,
+    queued.map((payload) => ({ eventType: `gitlab:${event.kind}`, payload })),
+  );
+  const settle = gitLabDeliverySettler(queue, delivery, queued.length);
+  queued.forEach((payload, index) => {
     reviewQueue
-      .add(() => processGitLabWithPersistence(eventId, queued, settle))
+      .add(() => processGitLabWithPersistence(eventIds[index], payload, settle))
       .catch((error) => {
         console.error("❌ Error processing GitLab webhook:", error);
       });
-    return eventId;
   });
   return jsonResponse({
     success: true,
     message: "GitLab event processing started",
-    eventIds: eventIds.filter(Boolean),
+    eventIds,
     matchedMergeRequests: targets.length,
   });
 }
@@ -160,11 +204,12 @@ export async function handleGitLabWebhook(
 export async function processGitLabWithPersistence(
   eventId: string | undefined,
   queued: QueuedGitLabWebhook,
-  settle?: (outcome: "handled" | "transient") => void,
+  settle?: GitLabSettle,
 ): Promise<void> {
   if (eventId && runtime.queue) runtime.queue.markProcessing(eventId);
   try {
     await processGitLabEvent(queued);
+    markTargetHandled(eventId, queued.target);
     if (eventId && runtime.queue) runtime.queue.markCompleted(eventId);
     settle?.("handled");
   } catch (error) {
@@ -179,6 +224,7 @@ export async function processGitLabWithPersistence(
       return;
     }
     const permanent = classifyWebhookError(error) === "permanent";
+    if (permanent) markTargetHandled(eventId, queued.target);
     if (eventId && runtime.queue) {
       if (permanent) {
         runtime.queue.markCompleted(eventId);
@@ -431,6 +477,7 @@ async function runGitLabCiRepair(
       repository: target.projectPath,
       prNumber: target.changeNumber,
       branch: head.ref,
+      headSha: head.sha,
       failures: snapshot.failures.map((failure) => ({
         name: failure.name,
         conclusion: failure.conclusion,

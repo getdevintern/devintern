@@ -38,6 +38,7 @@ export function initInjectedTaskSchema(db: Database): void {
       child_started_at INTEGER,
       defer_count INTEGER NOT NULL DEFAULT 0,
       not_before INTEGER,
+      harness_hold INTEGER NOT NULL DEFAULT 0,
       depends_on TEXT,
       dependency_mode TEXT,
       dependency_state TEXT,
@@ -150,6 +151,8 @@ export function initInjectedTaskSchema(db: Database): void {
     "cancel_requested_at INTEGER",
     "cancel_requested_by TEXT",
     "edit_count INTEGER NOT NULL DEFAULT 0",
+    // Set while `not_before` mirrors a harness usage-limit window (see `requeue`).
+    "harness_hold INTEGER NOT NULL DEFAULT 0",
     "last_edited_by TEXT",
     "last_edited_at INTEGER",
   ]) {

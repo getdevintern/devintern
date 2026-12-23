@@ -166,4 +166,37 @@ The **Worker Pilot** gives a signed-in user 14 days of unattended use with no ta
 
 When nobody is signed in, the worker refuses to start with `Sign in to start your free 14-day Worker Pilot: devintern worker login`. `worker doctor` and `worker service status` show the same text. Run that command: it asks how to sign in and opens your browser.
 
-After the pilot, the worker needs an automation license (Solo, Team, or Business). Supporter licenses bought before December 17, 2026 keep working as Solo licenses. Set it as `LICENSE_KEY` in the workspace `.env`; a license key does not need a login. If access expires while running, in-flight work finishes and new pickup pauses until a license is added. Interactive CLI use stays free.
+After the pilot, the worker needs an automation license (Solo, Team, or Business), unless it runs on [Free for public repositories](#free-for-public-repositories). Supporter licenses bought before December 17, 2026 keep working as Solo licenses. Set it as `LICENSE_KEY` in the workspace `.env`; a license key does not need a login. If access expires while running, in-flight work finishes and new pickup pauses until a license is added. Interactive CLI use stays free.
+
+### Free for public repositories
+
+The worker runs on public repositories without a paid license, whoever owns them. Sign in with `devintern worker login`; no `LICENSE_KEY` is involved. The free tier applies once your account has no license and the Worker Pilot is over. While a Pilot is available or active it covers every repository.
+
+**Public** means anyone can read the repository without signing in. GitLab `internal` projects are private. A repository whose visibility cannot be checked counts as private.
+
+In a mixed workspace the public repositories run and the rest are held:
+
+| Held until you add a Solo or Team license                                        | Why                           |
+| -------------------------------------------------------------------------------- | ----------------------------- |
+| Private and internal repositories                                                | Not public                    |
+| Repositories whose visibility cannot be checked                                  | Not confirmed public          |
+| [Estimations](./story-points-estimation.md#scheduled-estimation-with-the-worker) | They run without a repository |
+| Automations without `repo` in a multi-repository workspace                       | No repository to confirm      |
+
+`worker doctor` and `worker init` list each repository as covered or needing a paid plan, with the reason. Held repositories show a `needs a Solo or Team license` notification, and `worker add` refuses tasks for them. Scheduled work stays due and runs once it is allowed.
+
+Visibility is rechecked every 5 minutes, so a repository that becomes private is held from then on.
+
+On this tier:
+
+- PR and MR bodies always carry the DevIntern footer: `pr_attribution = false` and `PR_ATTRIBUTION=false` are ignored.
+- The [relay](./relay.md#availability) is included for public GitHub repositories. GitLab projects use polling.
+
+#### My repository is public but the worker says it needs a plan
+
+| Cause                                     | Fix                                                                               |
+| ----------------------------------------- | --------------------------------------------------------------------------------- |
+| The visibility lookup failed              | Check the network and the worker log; it is retried every 5 minutes               |
+| The token cannot read the repository      | Fix the repository's code host credential, then run `devintern worker doctor`     |
+| The GitLab project is `internal`          | It counts as private; make it public or add a license                             |
+| The repository has no supported remote    | Point `remote` at the repository on GitHub, GitLab, or Bitbucket                  |

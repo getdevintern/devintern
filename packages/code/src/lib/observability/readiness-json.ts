@@ -25,6 +25,7 @@ import {
 import { sampleTaskAddCommand } from "../init/worker-init-first-task";
 import { workspaceConfigPath, workspaceEnvPath } from "../workspace/paths";
 import { SIGN_IN_FOR_GITHUB_LEAD } from "./next-steps-text";
+import type { RepoCoverage } from "./plan-coverage";
 import type { ReadinessCheck } from "./readiness";
 import type { WorkerPlan } from "./worker-plan";
 
@@ -42,6 +43,8 @@ export interface ReportCheck {
   status: CheckStatus;
   message: string;
   hint?: string;
+  /** `repo-plan` only: whether Free for public repositories covers the repository. */
+  coverage?: RepoCoverage;
 }
 
 /** Map a readiness row to the JSON check shape. */
@@ -58,6 +61,7 @@ export function toReportCheck(check: ReadinessCheck): ReportCheck {
     status,
     message: condenseMessage(check.detail ?? ""),
     ...(check.hint && status !== "pass" ? { hint: check.hint } : {}),
+    ...(check.coverage ? { coverage: check.coverage } : {}),
   };
 }
 

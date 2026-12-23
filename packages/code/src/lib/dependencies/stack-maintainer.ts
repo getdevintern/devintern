@@ -155,6 +155,8 @@ export interface StackMaintainerOptions {
   store: StackStore;
   host: StackHost;
   git: StackGit;
+  /** Repositories whose stacks are left alone for now (they need a paid license). */
+  isRepoHeld?: (repo: string) => boolean;
   /**
    * Whether an agent run is working on this PR right now (a review follow-up,
    * CI fix, or base sync in its own worktree). Restacking under it would race
@@ -245,6 +247,7 @@ export class StackMaintainer {
     // push, and a link stacked on a just-restacked base must see the new head.
     const pushed = new Map<string, string>();
     for (const link of this.options.store.listStackedLinks()) {
+      if (this.options.isRepoHeld?.(link.repo)) continue;
       try {
         outcomes.set(link.taskKey, await this.maintain(link, pushed));
       } catch (error) {

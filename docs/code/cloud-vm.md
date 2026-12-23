@@ -48,7 +48,7 @@ devintern sandbox
 
 ## 4. Add a license
 
-Unattended runs need the [Worker Pilot](./worker.md#worker-pilot-and-licenses) or a license key. Put the key in the workspace `.env` before setup:
+Unattended runs on private repositories need the [Worker Pilot](./worker.md#worker-pilot-and-licenses) or a license key; [public repositories are free](./worker.md#free-for-public-repositories) after sign-in, so you can skip this step for them. Put the key in the workspace `.env` before setup:
 
 ```bash
 mkdir -p ~/.devintern && touch ~/.devintern/.env && chmod 600 ~/.devintern/.env

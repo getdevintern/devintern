@@ -95,6 +95,8 @@ export interface ErrorMonitorAcquirerOptions<TIssue extends ErrorMonitorIssue> {
   sourceId: string;
   intervalSeconds: number;
   queue: WebhookQueue;
+  /** `true` while the source's repository must not be polled (needs a paid license). */
+  isHeld?: () => boolean;
   provider: ErrorMonitorProvider<TIssue>;
   executeTask: (
     issue: TIssue,
@@ -267,6 +269,11 @@ export class ErrorMonitorAcquirer<TIssue extends ErrorMonitorIssue> implements A
     );
   }
 
+  /** A tick is running, or the repository is held (needs a paid license). */
+  private sitsOutTick(): boolean {
+    return this.busy || (this.options.isHeld?.() ?? false);
+  }
+
   /**
    * Poll the provider once. Returns the read outcome so callers (worker,
    * dashboard, tests) can tell a quiet source from an unreadable one. A
@@ -274,7 +281,7 @@ export class ErrorMonitorAcquirer<TIssue extends ErrorMonitorIssue> implements A
    * advance past data that was not actually seen.
    */
   async tick(): Promise<SourceFetchOutcome<TIssue>> {
-    if (this.busy) return this.lastOutcome;
+    if (this.sitsOutTick()) return this.lastOutcome;
     this.busy = true;
 
     const { queue, provider, minOccurrences, maxIssuesPerTick, verbose } = this.options;

@@ -43,8 +43,48 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Surface: `devintern worker` surface
 - Status: `default`
 - Evidence: `tests/local/orchestrator-plan-lifecycle.test.ts` (`bun run --filter @devintern/e2e test`): `propose --file`, `wait` refused on a draft with its next steps, a mistyped action, `enqueue` behind a leading `--workspace` with `allow_direct_delegation = false`, `wait` timing out and then returning `completed` with the report, and `instruct` refused on the completed plan
-- Missing: `pause`, `resume`, `cancel`, `questions`, and `answer` through the CLI, and `--file -` (unit tests only).
-- Last reviewed: 2026-12-08
+- Missing: `--file -` (unit tests only). `pause`, `resume`, `cancel`, `questions`, and `answer` are covered by the two rows added below (`e2e-orchestrator-plan-pause-resume`, `e2e-orchestrator-cli-questions-answer`).
+- Last reviewed: 2026-12-22
+
+### Plan thread report: final result of a plan proposed from a T3 Code thread
+
+- Surface: `devintern worker` surface / `devintern mcp`
+- Status: `default`
+- Evidence: `tests/local/orchestrator-plan-thread-report.test.ts` (`bun run --filter @devintern/e2e test`; single file: `bun test tests/local/orchestrator-plan-thread-report.test.ts` from `packages/e2e`): `worker plans propose --file` with `T3CODE_THREAD_ID`, `T3CODE_CLI_PATH`, and `T3CODE_HOME`, then `enqueue` from a shell without them (the proposer's thread is kept); one run to completion; exactly `thread show <id> --json` then `thread send <id> -` for the plan and nothing for its two tasks; a `plan_thread_reports` row `end` marked `sent`; an `Outcome: completed (2 of 2 tasks done)` message under 4,000 characters with a GitHub-style token in the plan title redacted; the `t3` child seeing only `T3CODE_HOME`, not the decoy in the worker env or the thread variables; no second send after further reporter passes. A second scenario uses MCP `propose_plan` with `thread_id` on a server that has no `T3CODE_THREAD_ID`.
+- Missing: The 4,000-character cap with a plan large enough to be truncated (unit tests only; running that many tasks is too slow), a plan that ends `blocked` (needs a failed task and a supervisor turn), and a held-then-sent plan message (the hold is only seen ending in a drop).
+- Last reviewed: 2026-12-19
+
+### Plan thread report: questions and blockers
+
+- Surface: `devintern worker` surface / `devintern mcp`
+- Status: `default`
+- Evidence: `tests/local/orchestrator-plan-thread-report.test.ts` (`bun run --filter @devintern/e2e test`; single file: `bun test tests/local/orchestrator-plan-thread-report.test.ts` from `packages/e2e`): a cancelled dependency sends one `needs a decision` message carrying the question id, text, options, and the `answer_plan_question` hint, and no separate blocker message (one outbox row `question:<id>`); `cancel_plan` afterwards adds no message. A question dismissed through `worker plans dismiss` while the thread was holding it (a pending question on the thread) ends as `dropped`, with no send and no second `thread show`.
+- Missing: A question answered (not dismissed) before delivery, and a blocker with no rule question (`blocked:<digest>` rows). Observed (unconfirmed intent): a plan cancelled with `cancel_plan` gets no final message in the thread (the cancelled outcome is skipped in `plan-notifications.ts`), so the thread hears only the question.
+- Last reviewed: 2026-12-19
+
+### Plan thread opt-out: `--no-notify-thread`
+
+- Surface: `devintern worker` surface
+- Status: `default`
+- Evidence: `tests/local/orchestrator-plan-thread-report.test.ts` (`bun run --filter @devintern/e2e test`; single file: `bun test tests/local/orchestrator-plan-thread-report.test.ts` from `packages/e2e`): a plan proposed from a thread and enqueued with `--no-notify-thread` completes with no outbox row and no `t3` call; a plan proposed with `--no-notify-thread` and then enqueued from a thread also records none; a third plan on another thread still reports, which shows the reporter ran and that only that thread was ever contacted.
+- Missing: `notify_thread: false` through MCP (`propose_plan`, `enqueue_plan`) and opting out a plan that already has unsent messages (unit tests only).
+- Last reviewed: 2026-12-19
+
+### e2e-orchestrator-plan-pause-resume: a paused supervisor ignores new events and handles them once after resume
+
+- Surface: `devintern worker` surface / `devintern mcp`
+- Status: `default`
+- Evidence: `tests/local/orchestrator-plan-pause-resume.test.ts` (`bun run --filter @devintern/e2e test`; single file: `bun test tests/local/orchestrator-plan-pause-resume.test.ts` from `packages/e2e`): a two-task plan paused with `worker plans pause --json` before `a` is cancelled; while a never-paused control plan on the same worker gets its question, and for 12 s more (the supervisor passes every 5 s), the paused plan has no question, no `dependents_blocked` or `question_asked` event, no `plan_question` notification, and `plans show --json` reports `paused: true`. MCP `resume_plan` then yields exactly one rules question about `a` and one notification, still one 12 s later, with `paused`, `resumed`, `dependents_blocked`, `question_asked` in that order. Repeated `pause` (CLI and MCP) and repeated `resume` report `changed: false`; `pause` and `resume` on a draft or cancelled plan exit 1 with `invalid_arguments`, and an unknown plan with `not_found`
+- Missing: Events other than a cancelled dependency while paused (failed tasks, retries, supervisor turns, instructions, which need a scriptable supervisor harness), and dashboard pause and resume.
+- Last reviewed: 2026-12-22
+
+### e2e-orchestrator-cli-questions-answer: `worker plans questions`, `answer`, and `cancel` against a running worker
+
+- Surface: `devintern worker` surface
+- Status: `default`
+- Evidence: `tests/local/orchestrator-plan-pause-resume.test.ts` (`bun run --filter @devintern/e2e test`; single file: `bun test tests/local/orchestrator-plan-pause-resume.test.ts` from `packages/e2e`): `questions --json` lists the open rules question with its options; `answer --json` with an unknown question id fails with `not_found`, the real one succeeds as `answeredBy: "cli"`, and a second answer fails with `conflict`; the question leaves the open list, appears under `--status answered` with the answer, and its notification is resolved; `cancel --json` withdraws the pending dependent, which never ran
+- Missing: The supervisor turn an answer starts (Priority 21): the plan is paused while it is answered and cancelled right after. `--answer` acceptance of review gaps (Priority 22).
+- Last reviewed: 2026-12-22
 
 ## Backlog
 
@@ -55,7 +95,7 @@ Priority numbers are the global ranking from the
 - Priority 22: Conformance review (`gap`): verdicts and the follow-up turn need the scriptable supervisor harness plus a fake `gh pr diff`. The path where the diff cannot be read and the timeline records it may be testable offline without the harness verdict.
 - Priority 23: Temporary-failure auto-retry (`gap`): backoff starts at one minute, so it needs a slow test or a clock control.
 - Priority 24: Usage-limit waits (`gap`) for plan tasks and the supervisor.
-- Priority 25: `pause_plan` and `resume_plan` (`gap`), including events handled after resume.
+- ~~Priority 25: `pause_plan` and `resume_plan` (`gap`), including events handled after resume.~~
 - Priority 26: `instruct_plan_supervisor` (`gap`): refusals are offline-testable; the reply needs the scriptable supervisor harness.
 
 ## Test notes
@@ -70,3 +110,21 @@ bun run --filter @devintern/e2e test
 ```
 
 The workspace sets `[orchestrator] conformance_review = false` and runs tasks without `--create-pr`, so a successful dependency has nothing to merge and the default `merged` mode settles offline. No scenario fails a task or answers a question, so no supervisor turn starts. Shared setup and plan readers are in `helpers/plans.ts`, which also removes the temporary directory and reports anything left behind.
+
+### Orchestrator plan thread report
+
+`tests/local/orchestrator-plan-thread-report.test.ts` holds five scenarios (completion from the CLI, completion from MCP `thread_id`, question message, dropped question, opt-outs). It uses the plan fixture (`helpers/plans.ts`) with `helpers/plan-thread.ts`, which adds `providers/fake-t3-cli.ts` as `T3CODE_CLI_PATH`. The thread variables go only to the CLI call that proposes or enqueues; a decoy `T3CODE_TOKEN` sits in the worker's environment. Waits use the reporter's `reported plan` log line and the `plan_thread_reports` rows; a short fixed pause after each result only proves that no further message follows. The dropped-question scenario waits for the reporter's 30 s retry backoff, so the file takes about two minutes. It needs no credentials or network and skips only when the CLI build is missing:
+
+```sh
+bun run --filter @getdevintern/code build
+bun run --filter @devintern/e2e test
+```
+
+### Orchestrator plan pause, resume, and CLI answers
+
+`tests/local/orchestrator-plan-pause-resume.test.ts` holds three scenarios: pause and resume around a cancelled dependency (with a never-paused control plan as the positive control), refusals on draft, cancelled, and unknown plans, and `questions`, `answer`, and `cancel` from the CLI with the worker running. It uses the plan fixture (`helpers/plans.ts`) and only the supervisor's rules layer. An answer would queue a supervisor turn, so the plan is paused before it is answered and then cancelled, and the fake agent is never invoked. The first scenario waits two 12 s quiet periods. It needs no credentials or network and skips only when the CLI build is missing:
+
+```sh
+bun run --filter @getdevintern/code build
+bun run --filter @devintern/e2e test
+```

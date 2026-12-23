@@ -10,6 +10,8 @@ export interface WorkerEntitlementLike {
   valid: boolean;
   source: string;
   message: string;
+  /** `public-repos`: Free for public repositories (see `LicenseCheckResult`). */
+  scope?: "all" | "public-repos";
   trialAvailable?: boolean;
   /** Server-provided end of an active Worker Pilot (ISO 8601). */
   trialEndsAt?: string;
@@ -30,6 +32,7 @@ export const LICENSE_CHECK_SKIPPED_DETAIL =
 const SKU_NAMES: Record<string, string> = {
   "solo-automation": "Solo license",
   "team-automation": "Team/Business license",
+  "public-repos": "Free for public repositories",
 };
 
 /** Product name from "Entitlement confirmed via <name>.", or the SKU's name. */

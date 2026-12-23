@@ -32,7 +32,6 @@ import { startFirstTickInBackground } from "./background-tick";
 import { mkdtempSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
-import { spawn } from "child_process";
 
 import type { WebhookQueue } from "../state/webhook-queue";
 import type {
@@ -45,18 +44,12 @@ import { RowParseError } from "../state/row-parse";
 import type { Acquirer } from "../../worker";
 import type { CiFailureFeedback } from "../review/formatter";
 import { classifyAgentPrState, resolveAgentPrMerge } from "../review/agent-pr-reconciler";
-import { serializePrRun } from "./review-polling";
-import {
-  childOutputMode,
-  forwardChildOutput,
-  forwardedOutputEnv,
-} from "../observability/child-output";
-import { runWithFailover } from "../worker/failover-run";
-import { settleJobChildClose } from "../worker/dead-run";
-import { jobMemoryLimitReason, jobMemorySpawn } from "../worker/job-cgroup";
 import { parseMaxAttemptsFromEnv } from "./ci-fix-attempts";
-import { PR_HEAD_MOVED_EXIT_CODE } from "../worker/usage-limit-protocol";
-import { describeGitHubAuthFailure, isGitHubAuthError } from "../code-host/github/github-errors";
+import { isGitHubAuthError } from "../code-host/github/github-errors";
+import { CiAuthFailureThrottle } from "./ci-auth-failure-throttle";
+import { GreenPollBackoff } from "./ci-green-backoff";
+import { truncateCiLogs } from "./ci-log-excerpt";
+import type { CiFixResult } from "./ci-fix-cli";
 
 import type {
   CiProvider,
@@ -64,18 +57,10 @@ import type {
   CiFailure as PendingFailure,
 } from "../code-host/ci-provider";
 
-/**
- * Outcome of requesting one CI repair from the workspace executor.
- *
- * - `true` / `false`: the repair ran and pushed / did not complete (counts
- *   against the PR's retry budget).
- * - `"deferred"`: never started (usage limit, busy worktree, slot not
- *   granted); retried later without using an attempt.
- * - `"superseded"`: never started because the PR/MR head moved since the
- *   failure was seen, or the change is no longer open. No attempt is used and
- *   the next poll evaluates the new head.
- */
-export type CiFixResult = boolean | "deferred" | "superseded";
+export { truncateCiLogs } from "./ci-log-excerpt";
+export { CI_GREEN_BACKOFF_SECONDS } from "./ci-green-backoff";
+export { runCiFixViaCli } from "./ci-fix-cli";
+export type { CiFixResult } from "./ci-fix-cli";
 
 export interface CiFailureWatcherAcquirerOptions {
   intervalSeconds: number;
@@ -135,219 +120,6 @@ export const CI_FIX_INCOMPLETE_REASON = "CI fix attempt did not complete";
 /** Default consecutive-attempt cap per PR (`CI_FIX_MAX_ATTEMPTS` override). */
 export const DEFAULT_CI_FIX_MAX_ATTEMPTS = 3;
 
-/** Poll delays for PRs whose terminal-green CI remains unchanged. */
-export const CI_GREEN_BACKOFF_SECONDS = [5 * 60, 15 * 60, 30 * 60] as const;
-
-/** Log excerpt limits: raw CI logs can be megabytes. */
-const LOG_MAX_LINES = 200;
-const LOG_CONTEXT_LINES = 5;
-const LOG_MAX_CHARS = 16_000;
-
-/** ANSI escape sequences (colors/cursor control) polluting CI logs. */
-const ANSI_PATTERN = /\x1b\[[0-9;?]*[A-Za-z]|\x1b\][0-9;]*[A-Za-z]/g;
-
-/**
- * Strip ANSI codes and reduce raw CI logs to the failure-relevant tail.
- *
- * Error lines are located across the WHOLE log (an error at the top of a
- * multi-thousand-line build log is still the root cause) and kept with
- * surrounding context, together with an always-included tail window. The
- * result is capped at {@value LOG_MAX_CHARS} chars so the agent's context
- * cannot be blown by a multi-megabyte build log.
- *
- * @param raw - Raw job-log text (may be empty/null)
- * @param options - Line/char limits (overridable for tests)
- * @returns Truncated excerpt, or `null` when there is nothing to show
- */
-export function truncateCiLogs(
-  raw: string | null | undefined,
-  options: {
-    maxLines?: number;
-    contextLines?: number;
-    maxChars?: number;
-  } = {},
-): string | null {
-  if (!raw || !raw.trim()) {
-    return null;
-  }
-
-  const maxLines = options.maxLines ?? LOG_MAX_LINES;
-  const contextLines = options.contextLines ?? LOG_CONTEXT_LINES;
-  const maxChars = options.maxChars ?? LOG_MAX_CHARS;
-
-  const clean = raw.replace(ANSI_PATTERN, "").replace(/\r\n/g, "\n");
-  const lines = clean.split("\n");
-
-  const errorPattern =
-    /(##\[error\])|(\berror\b)|(\bfail(ed|ure|ing)?\b)|(exception)|(assertion)|(✗)|(✘)|(exit code [1-9])/i;
-  const keep = new Set<number>();
-  const tailStart = Math.max(0, lines.length - Math.min(maxLines, 60));
-  for (let i = tailStart; i < lines.length; i++) {
-    keep.add(i);
-  }
-  for (let i = 0; i < lines.length; i++) {
-    if (!errorPattern.test(lines[i])) {
-      continue;
-    }
-    for (
-      let j = Math.max(0, i - contextLines);
-      j <= Math.min(lines.length - 1, i + contextLines);
-      j++
-    ) {
-      keep.add(j);
-    }
-  }
-
-  const keptIndices = [...keep].sort((a, b) => a - b);
-  const parts: string[] = [];
-  let previous = -2;
-  for (const index of keptIndices) {
-    if (index !== previous + 1 && parts.length > 0) {
-      parts.push("...");
-    }
-    parts.push(lines[index]);
-    previous = index;
-  }
-  let excerpt = parts.join("\n");
-
-  if (excerpt.length > maxChars) {
-    excerpt = `...\n${excerpt.slice(-maxChars)}`;
-  }
-  return excerpt.trim() ? excerpt : null;
-}
-
-/**
- * Run `devintern address-review <pr-url> --ci-feedback <file>` as a CLI
- * subprocess, reusing the manual flow (worktree, sandboxed agent, commit,
- * push). The feedback JSON carries failing-check metadata and the truncated
- * log excerpt.
- *
- * @param repo - `owner/repo` slug
- * @param prNumber - Pull request number
- * @param feedbackPath - Path to the CI feedback JSON file
- * @param opts - Working directory and environment for the subprocess;
- *               the workspace worker runs from the repo's base worktree
- *               with its composed per-repo environment
- */
-export function runCiFixViaCli(
-  repo: string,
-  prNumber: number,
-  feedbackPath: string,
-  opts: {
-    cwd?: string;
-    env?: Record<string, string | undefined>;
-    webUrl?: string;
-    serializationKey?: string;
-    expectedHeadSha?: string;
-    signal?: AbortSignal;
-  } = {},
-): Promise<CiFixResult> {
-  const prUrl = opts.webUrl ?? `https://github.com/${repo}/pull/${prNumber}`;
-  return serializePrRun<CiFixResult>(opts.serializationKey ?? repo, prNumber, async () => {
-    // CI repair is an agent job like any other, so it must run through the
-    // shared failover: the worker's active harness is pinned into the child,
-    // a usage limit fails over to the next chain entry, and an exhausted
-    // chain defers instead of burning the PR's retry budget on a harness that
-    // is still limited.
-    // Exit code of the last child; `runWithFailover` reports a stale head
-    // (PR_HEAD_MOVED_EXIT_CODE) as a plain "failed".
-    let lastCode: number | undefined;
-    const status = await runWithFailover(
-      (env) =>
-        new Promise<number>((resolve) => {
-          let settled = false;
-          let killTimer: ReturnType<typeof setTimeout> | undefined;
-          let abort: (() => void) | undefined;
-          const finish = (code: number) => {
-            if (settled) return;
-            settled = true;
-            lastCode = code;
-            if (abort) opts.signal?.removeEventListener("abort", abort);
-            if (killTimer) clearTimeout(killTimer);
-            // oxlint-disable-next-line promise/no-multiple-resolved -- settled guards a single resolution.
-            resolve(code);
-          };
-          if (opts.signal?.aborted) {
-            finish(1);
-            return;
-          }
-          const detached = process.platform !== "win32";
-          const output = childOutputMode();
-          const spawnedAt = Date.now();
-          const job = jobMemorySpawn(
-            process.execPath,
-            [
-              process.argv[1],
-              "address-review",
-              prUrl,
-              "--ci-feedback",
-              feedbackPath,
-              ...(opts.expectedHeadSha ? ["--expected-head", opts.expectedHeadSha] : []),
-            ],
-            { ...env, ...forwardedOutputEnv(output) },
-          );
-          const child = spawn(job.command, job.args, {
-            stdio: ["inherit", output, output],
-            cwd: opts.cwd,
-            env: job.env,
-            detached,
-          });
-          forwardChildOutput(child, `ci-fix ${prUrl}`);
-          abort = () => {
-            if (child.pid === undefined) return;
-            try {
-              if (detached) process.kill(-child.pid, "SIGTERM");
-              else child.kill("SIGTERM");
-            } catch {
-              // The child may already have exited.
-            }
-            killTimer = setTimeout(() => {
-              try {
-                if (detached) process.kill(-child.pid!, "SIGKILL");
-                else child.kill("SIGKILL");
-              } catch {
-                // The child may already have exited.
-              }
-            }, 5_000);
-            killTimer.unref?.();
-          };
-          opts.signal?.addEventListener("abort", abort, { once: true });
-          child.on("close", (code, signal) => {
-            const memory = job.onClose();
-            if (memory.exceeded && !opts.signal?.aborted) {
-              console.warn(`⚠️  ci-fix for ${prUrl}: ${jobMemoryLimitReason(memory.label)}`);
-            }
-            if (!opts.signal?.aborted) {
-              settleJobChildClose({
-                env,
-                selector: { repo, prNumber },
-                spawnedAt,
-                memory,
-                signal,
-                code,
-                ...(child.pid !== undefined ? { childPid: child.pid } : {}),
-              });
-            }
-            finish(code ?? 1);
-          });
-          child.on("error", (error) => {
-            job.onClose();
-            console.error(`❌ Failed to spawn ci-fix for ${prUrl}: ${error.message}`);
-            finish(1);
-          });
-        }),
-      opts.env ?? process.env,
-    );
-    // `runWithFailover` already maps a worktree held by another PR job (exit 4)
-    // to `deferred`, so the watcher keeps its retry budget in that case too.
-    if (status === "deferred") return "deferred";
-    // The child refused stale feedback before running the agent: the head
-    // moved (for example a conflict resolution pushed while this job waited).
-    if (status === "failed" && lastCode === PR_HEAD_MOVED_EXIT_CODE) return "superseded";
-    return status === "ok";
-  });
-}
-
 interface CachedCiSnapshot {
   sha: string;
   state: CiAggregateState;
@@ -356,10 +128,24 @@ interface CachedCiSnapshot {
 
 type PollOutcome = "active" | "unchanged-green" | "removed";
 
-interface CiAuthFailureEntry {
+/** One ETag-cached change fetch from the CI provider. */
+type ChangeFetch = Awaited<ReturnType<CiProvider["fetchChange"]>>;
+
+/** The PR state one poll evaluates CI against. */
+interface PrObservation {
+  prResult: ChangeFetch;
+  /** Head SHA to evaluate; undefined when neither the fetch nor the cursor has one. */
+  headSha: string | undefined;
+  lifecycle: ReturnType<typeof classifyAgentPrState>;
+}
+
+/** CI failures observed on one PR head, split into not-yet-handled and all. */
+interface FreshCiFailures {
   repo: string;
-  lastWarnAt: number | null;
-  active: boolean;
+  prNumber: number;
+  headSha: string;
+  fresh: PendingFailure[];
+  pending: PendingFailure[];
 }
 
 /** What one PR poll actually exercised, so recovery is only claimed where tested. */
@@ -370,12 +156,6 @@ interface CiPollProgress {
    * prove the CI endpoints recovered.
    */
   ciQueried: boolean;
-}
-
-interface GreenPollSchedule {
-  /** Index of the delay to use after the next unchanged-green observation. */
-  nextBackoffIndex: number;
-  nextPollAt: number;
 }
 
 function parseSnapshot(value?: string): CachedCiSnapshot | null {
@@ -398,11 +178,8 @@ export class CiFailureWatcherAcquirer implements Acquirer {
   private options: CiFailureWatcherAcquirerOptions;
   private timer: ReturnType<typeof setInterval> | null = null;
   private busy = false;
-  private greenPollSchedules = new Map<string, GreenPollSchedule>();
-  /** Per-repo throttle state for permanent CI-read credential failures. */
-  private authFailures = new Map<string, CiAuthFailureEntry>();
-  /** Repos whose CI read failed authentication during the current tick. */
-  private tickAuthFailedRepos = new Set<string>();
+  private greenBackoff = new GreenPollBackoff(() => this.now());
+  private authFailures = new CiAuthFailureThrottle(this.name, () => this.now());
 
   constructor(options: CiFailureWatcherAcquirerOptions) {
     this.options = {
@@ -441,7 +218,7 @@ export class CiFailureWatcherAcquirer implements Acquirer {
   updateInterval(seconds: number): void {
     this.options.intervalSeconds = seconds;
     // Reconcile every watched PR promptly after a live cadence change.
-    this.greenPollSchedules.clear();
+    this.greenBackoff.clear();
     if (!this.timer) return;
     clearInterval(this.timer);
     this.timer = setInterval(() => void this.tick(), seconds * 1000);
@@ -454,111 +231,73 @@ export class CiFailureWatcherAcquirer implements Acquirer {
     }
     if (!(this.options.enabled?.() ?? true)) {
       // Re-enabling should always perform a prompt reconciliation.
-      this.greenPollSchedules.clear();
+      this.greenBackoff.clear();
       return;
     }
     this.busy = true;
 
     try {
-      this.tickAuthFailedRepos.clear();
+      this.authFailures.beginTick();
       const watchedPrs =
         this.options.watchedChanges?.() ?? this.options.workerState.listOpenAgentPrs();
-      const watchedKeys = new Set(watchedPrs.map((pr) => this.prKey(pr.repo, pr.prNumber)));
-      const watchedRepos = new Set(watchedPrs.map((pr) => pr.repo));
-      for (const key of this.greenPollSchedules.keys()) {
-        if (!watchedKeys.has(key)) this.greenPollSchedules.delete(key);
-      }
-      for (const [key, entry] of this.authFailures) {
-        if (!watchedRepos.has(entry.repo)) this.authFailures.delete(key);
-      }
+      this.forgetUnwatched(watchedPrs);
 
       const ciSucceededRepos = new Set<string>();
       for (const pr of watchedPrs) {
-        const key = this.prKey(pr.repo, pr.prNumber);
-        const schedule = this.greenPollSchedules.get(key);
-        if (schedule && schedule.nextPollAt > this.now()) {
-          continue;
-        }
-
-        const progress: CiPollProgress = { ciQueried: false };
-        try {
-          const outcome = await this.pollPr(pr.repo, pr.prNumber, progress);
-          if (progress.ciQueried) ciSucceededRepos.add(pr.repo);
-          if (outcome === "unchanged-green") {
-            this.scheduleGreenPoll(key, schedule?.nextBackoffIndex ?? 0);
-          } else {
-            // Pending, failing, newly changed, and newly observed CI stays on
-            // the configured fast cadence. Closed PRs are removed separately.
-            this.greenPollSchedules.delete(key);
-          }
-        } catch (error) {
-          this.greenPollSchedules.delete(key);
-          if (isGitHubAuthError(error)) {
-            // A rejected or under-scoped credential fails identically on every
-            // request, so re-reporting it per PR per tick floods the log.
-            this.warnAuthFailure(pr.repo, pr.prNumber, error as Error);
-            continue;
-          }
-          console.warn(
-            `⚠️  [${this.name}] polling ${pr.repo}#${pr.prNumber} failed: ${(error as Error).message}`,
-          );
-        }
+        await this.pollDuePr(pr.repo, pr.prNumber, ciSucceededRepos);
       }
-      // Only a tick where every CI stream was fetched proves polling works
-      // again; a metadata-only success (fork PR, missing head SHA) must not
-      // clear a CI throttle it never re-tested.
-      for (const repo of ciSucceededRepos) {
-        if (!this.tickAuthFailedRepos.has(repo)) {
-          this.noteAuthRecovery(repo);
-        }
-      }
+      this.authFailures.endTick(ciSucceededRepos);
     } finally {
       this.busy = false;
     }
   }
 
-  /** One credential warning per repo per rolling hour. */
-  private static AUTH_WARN_INTERVAL_MS = 60 * 60 * 1000;
-
-  private static authKey(repo: string): string {
-    return repo.toLowerCase();
+  /** Drop backoff schedules and credential throttles for changes no longer watched. */
+  private forgetUnwatched(watchedPrs: Array<{ repo: string; prNumber: number }>): void {
+    const watchedKeys = new Set(watchedPrs.map((pr) => this.prKey(pr.repo, pr.prNumber)));
+    this.greenBackoff.retain(watchedKeys);
+    this.authFailures.forgetUnwatched(new Set(watchedPrs.map((pr) => pr.repo)));
   }
 
-  private warnAuthFailure(repo: string, prNumber: number, error: Error): void {
-    const key = CiFailureWatcherAcquirer.authKey(repo);
-    this.tickAuthFailedRepos.add(repo);
-    const entry = this.authFailures.get(key) ?? {
-      repo,
-      lastWarnAt: null,
-      active: false,
-    };
-    entry.active = true;
-    const now = this.now();
-    if (
-      entry.lastWarnAt !== null &&
-      now - entry.lastWarnAt < CiFailureWatcherAcquirer.AUTH_WARN_INTERVAL_MS
-    ) {
-      this.authFailures.set(key, entry);
+  /**
+   * Poll one watched PR unless its green backoff is still running, then update
+   * its cadence. Records the repo in `ciSucceededRepos` when every CI stream
+   * was fetched.
+   */
+  private async pollDuePr(
+    repo: string,
+    prNumber: number,
+    ciSucceededRepos: Set<string>,
+  ): Promise<void> {
+    const key = this.prKey(repo, prNumber);
+    const backoffIndex = this.greenBackoff.dueBackoffIndex(key);
+    if (backoffIndex === null) {
       return;
     }
-    entry.lastWarnAt = now;
-    this.authFailures.set(key, entry);
-    console.warn(
-      `⚠️  [${this.name}] GitHub rejected the credential while polling ${repo}#${prNumber}: ` +
-        `${error.message} ${describeGitHubAuthFailure(error, "ci")} ` +
-        "See docs/code/pr-follow-up.md#ci-failures-on-the-agents-prs.",
-    );
-  }
 
-  /** Announce CI polling recovery and rearm its throttle. */
-  private noteAuthRecovery(repo: string): void {
-    const key = CiFailureWatcherAcquirer.authKey(repo);
-    const entry = this.authFailures.get(key);
-    if (!entry?.active) return;
-    this.authFailures.delete(key);
-    console.log(
-      `✅ [${this.name}] GitHub credential accepted again for ${repo}; CI polling recovered`,
-    );
+    const progress: CiPollProgress = { ciQueried: false };
+    try {
+      const outcome = await this.pollPr(repo, prNumber, progress);
+      if (progress.ciQueried) ciSucceededRepos.add(repo);
+      if (outcome === "unchanged-green") {
+        this.scheduleGreenPoll(key, backoffIndex);
+      } else {
+        // Pending, failing, newly changed, and newly observed CI stays on
+        // the configured fast cadence. Closed PRs are removed separately.
+        this.greenBackoff.reset(key);
+      }
+    } catch (error) {
+      this.greenBackoff.reset(key);
+      if (isGitHubAuthError(error)) {
+        // A rejected or under-scoped credential fails identically on every
+        // request, so re-reporting it per PR per tick floods the log.
+        this.authFailures.warn(repo, prNumber, error as Error);
+        return;
+      }
+      console.warn(
+        `⚠️  [${this.name}] polling ${repo}#${prNumber} failed: ${(error as Error).message}`,
+      );
+    }
   }
 
   /** Promptly reconcile one watched change after an authenticated provider hint. */
@@ -573,7 +312,7 @@ export class CiFailureWatcherAcquirer implements Acquirer {
       if (outcome === "unchanged-green") {
         this.scheduleGreenPoll(key, 0);
       } else {
-        this.greenPollSchedules.delete(key);
+        this.greenBackoff.reset(key);
       }
     } finally {
       this.busy = false;
@@ -585,7 +324,7 @@ export class CiFailureWatcherAcquirer implements Acquirer {
     repo: string,
     prNumber: number,
     headSha: string,
-    prResult: Awaited<ReturnType<CiProvider["fetchChange"]>>,
+    prResult: ChangeFetch,
   ): Promise<{ pending: PendingFailure[]; ciChanged: boolean; fullyGreen: boolean }> {
     const { workerState } = this.options;
     const pending: PendingFailure[] = [];
@@ -633,30 +372,11 @@ export class CiFailureWatcherAcquirer implements Acquirer {
    * attempt. Evaluated on every observation so exhaustion escalates even when
    * the failing run was already handled but produced no new CI run.
    */
-  private async handleFreshCiFailures(params: {
-    repo: string;
-    prNumber: number;
-    headSha: string;
-    fresh: PendingFailure[];
-    pending: PendingFailure[];
-  }): Promise<PollOutcome> {
+  private async handleFreshCiFailures(params: FreshCiFailures): Promise<PollOutcome> {
     const { workerState, verbose } = this.options;
     const { repo, prNumber, headSha, fresh, pending } = params;
     const state = workerState.getCiFixState(repo, prNumber);
-    if (
-      state.escalatedSha &&
-      state.escalatedSha !== headSha &&
-      state.consecutiveFailures >= this.maxAttempts
-    ) {
-      // Head moved past the escalation point: someone (presumably a human)
-      // pushed. Grant a fresh budget.
-      console.log(
-        `♻️  [${this.name}] ${this.describe(repo, prNumber)}: head moved past escalation point; retrying CI fixes`,
-      );
-      state.consecutiveFailures = 0;
-      state.escalatedSha = undefined;
-      workerState.setCiFixState(repo, prNumber, state);
-    }
+    this.renewBudgetIfHeadMoved(repo, prNumber, headSha, state);
 
     if (state.consecutiveFailures >= this.maxAttempts) {
       if (!state.escalatedSha && fresh.length > 0) {
@@ -680,30 +400,13 @@ export class CiFailureWatcherAcquirer implements Acquirer {
         fresh.map((f) => f.name).join(", "),
     );
 
-    const logs = await this.collectLogs(repo, headSha);
-    const feedback: CiFailureFeedback = {
-      repository: this.options.feedbackRepository?.(repo) ?? repo,
-      prNumber,
-      branch: undefined,
-      failures: fresh.map((f) => ({
-        name: f.name,
-        conclusion: f.conclusion,
-        detailsUrl: f.detailsUrl,
-      })),
-      logs,
-    };
-
+    const feedback = await this.buildFeedback(params);
     const feedbackDir = mkdtempSync(join(tmpdir(), "devintern-ci-fix-"));
     const feedbackPath = join(feedbackDir, "ci-feedback.json");
     writeFileSync(feedbackPath, JSON.stringify(feedback));
 
     try {
-      let result: CiFixResult = false;
-      try {
-        result = await this.options.fixPr(repo, prNumber, feedbackPath, headSha);
-      } catch (error) {
-        console.warn(`⚠️  [${this.name}] CI fix invocation failed: ${(error as Error).message}`);
-      }
+      const result = await this.invokeFix(repo, prNumber, feedbackPath, headSha);
       if (result === "deferred") {
         console.log(
           `⏳ [${this.name}] ${repo}#${prNumber} CI fix deferred before execution; retry budget preserved`,
@@ -720,39 +423,115 @@ export class CiFailureWatcherAcquirer implements Acquirer {
         );
         return "active";
       }
-      const ok = result;
-      state.consecutiveFailures += 1;
-      if (ok) {
-        for (const failure of fresh) {
-          this.options.queue.markProcessed(this.source, failure.externalId);
-        }
-      } else {
-        // The child may have been killed before closing its run. Settle it now
-        // so a later restart reap does not count this attempt again.
-        try {
-          this.options.settleCiFixRun?.(repo, prNumber);
-        } catch (error) {
-          console.warn(
-            `⚠️  [${this.name}] could not settle the failed CI fix run for ${repo}#${prNumber}: ` +
-              `${(error as Error).message}`,
-          );
-        }
-      }
-      if (!ok && state.consecutiveFailures >= this.maxAttempts && !state.escalatedSha) {
-        state.escalatedSha = headSha;
-        await this.escalateToHuman(repo, prNumber, pending);
-      }
-      workerState.setCiFixState(repo, prNumber, state);
-      console.log(
-        ok
-          ? `✅ [${this.name}] ${this.describe(repo, prNumber)} CI fix pushed (attempt ` +
-              `${state.consecutiveFailures}/${this.maxAttempts})`
-          : `⚠️  [${this.name}] ${this.describe(repo, prNumber)} CI fix attempt did not complete`,
-      );
+      await this.recordFixAttempt(params, state, result);
     } finally {
       rmSync(feedbackDir, { recursive: true, force: true });
     }
     return "active";
+  }
+
+  /**
+   * Grant a fresh retry budget when the head moved past the escalation point:
+   * someone (presumably a human) pushed.
+   */
+  private renewBudgetIfHeadMoved(
+    repo: string,
+    prNumber: number,
+    headSha: string,
+    state: CiFixState,
+  ): void {
+    if (
+      !state.escalatedSha ||
+      state.escalatedSha === headSha ||
+      state.consecutiveFailures < this.maxAttempts
+    ) {
+      return;
+    }
+    console.log(
+      `♻️  [${this.name}] ${this.describe(repo, prNumber)}: head moved past escalation point; retrying CI fixes`,
+    );
+    state.consecutiveFailures = 0;
+    state.escalatedSha = undefined;
+    this.options.workerState.setCiFixState(repo, prNumber, state);
+  }
+
+  /** CI feedback for the repair run: the fresh failures plus a log excerpt. */
+  private async buildFeedback(params: FreshCiFailures): Promise<CiFailureFeedback> {
+    const { repo, prNumber, headSha, fresh } = params;
+    const logs = await this.collectLogs(repo, headSha);
+    return {
+      repository: this.options.feedbackRepository?.(repo) ?? repo,
+      prNumber,
+      headSha,
+      failures: fresh.map((f) => ({
+        name: f.name,
+        conclusion: f.conclusion,
+        detailsUrl: f.detailsUrl,
+      })),
+      logs,
+    };
+  }
+
+  /** Run the injected repair; a thrown invocation counts as an incomplete attempt. */
+  private async invokeFix(
+    repo: string,
+    prNumber: number,
+    feedbackPath: string,
+    headSha: string,
+  ): Promise<CiFixResult> {
+    try {
+      return await this.options.fixPr(repo, prNumber, feedbackPath, headSha);
+    } catch (error) {
+      console.warn(`⚠️  [${this.name}] CI fix invocation failed: ${(error as Error).message}`);
+      return false;
+    }
+  }
+
+  /**
+   * Count a repair that ran against the retry budget: mark its failures handled
+   * when it pushed, otherwise settle its run and escalate once the budget is
+   * spent.
+   */
+  private async recordFixAttempt(
+    params: FreshCiFailures,
+    state: CiFixState,
+    ok: boolean,
+  ): Promise<void> {
+    const { repo, prNumber, headSha, fresh, pending } = params;
+    state.consecutiveFailures += 1;
+    if (ok) {
+      for (const failure of fresh) {
+        this.options.queue.markProcessed(this.source, failure.externalId);
+      }
+    } else {
+      this.settleFailedFixRun(repo, prNumber);
+    }
+    if (!ok && state.consecutiveFailures >= this.maxAttempts && !state.escalatedSha) {
+      state.escalatedSha = headSha;
+      await this.escalateToHuman(repo, prNumber, pending);
+    }
+    this.options.workerState.setCiFixState(repo, prNumber, state);
+    console.log(
+      ok
+        ? `✅ [${this.name}] ${this.describe(repo, prNumber)} CI fix pushed (attempt ` +
+            `${state.consecutiveFailures}/${this.maxAttempts})`
+        : `⚠️  [${this.name}] ${this.describe(repo, prNumber)} CI fix attempt did not complete`,
+    );
+  }
+
+  /**
+   * The child may have been killed before closing its run. Settle it now so a
+   * later restart reap does not count this attempt again.
+   */
+  private settleFailedFixRun(repo: string, prNumber: number): void {
+    try {
+      this.options.settleCiFixRun?.(repo, prNumber);
+    } catch (error) {
+      console.warn(
+        `⚠️  [${this.name}] could not settle the failed CI fix run for ${repo}#${prNumber}: ` +
+          `${(error as Error).message}`,
+      );
+    }
   }
 
   /** Poll a single PR; triggers at most one fix attempt per poll. */
@@ -761,55 +540,21 @@ export class CiFailureWatcherAcquirer implements Acquirer {
     prNumber: number,
     progress: CiPollProgress,
   ): Promise<PollOutcome> {
-    const { workerState, provider, verbose } = this.options;
+    const { verbose } = this.options;
 
     // 1. PR state (ETag-cached): unwatch closed/merged PRs, track head SHA.
-    const prSource = `${this.namespace}:cipr:${repo}#${prNumber}`;
-    const prCursor = workerState.getCursor(prSource);
-    const prResult = await provider.fetchChange(repo, prNumber, prCursor?.etag);
-    if (prResult.gone) {
-      // GitHub also returns 404 when this credential lost repository access.
-      // Only a confirmed closed state may remove a PR from the registry.
-      return "active";
+    const observed = await this.observePr(repo, prNumber);
+    if (typeof observed === "string") {
+      return observed;
     }
-    let lifecycle: ReturnType<typeof classifyAgentPrState> = "open";
-    if (!prResult.notModified) {
-      if (prResult.data) {
-        lifecycle = classifyAgentPrState(prResult.data.state);
-        // Only a confirmed terminal state may remove a PR from the registry:
-        // an unusable payload (missing/null/unknown state) must keep polling.
-        if (lifecycle === "closed" || lifecycle === "merged") {
-          const close = resolveAgentPrMerge(lifecycle, prResult.data);
-          console.log(
-            `👁️  [${this.name}] ${this.describe(repo, prNumber)} is ` +
-              `${close.reason === "merged" ? "merged" : lifecycle}; unwatching`,
-          );
-          this.markClosed(repo, prNumber, close.reason, close.merge);
-          return "removed";
-        }
-      }
-      // Persist the ETag only for a usable payload: an unusable state must be
-      // re-fetched unconditionally next tick instead of being replayed as a
-      // 304 that carries no state to confirm.
-      if (prResult.etag && lifecycle !== null) {
-        workerState.setCursor(prSource, prResult.data?.headSha ?? "", prResult.etag);
-      }
-    }
-
-    const headSha = prResult.notModified ? prCursor?.cursorValue : prResult.data?.headSha;
+    const { prResult, headSha, lifecycle } = observed;
     if (!headSha) {
       return "active";
     }
 
     // Fork PRs: Actions usually does not run in the base repository for the
     // fork head. Skip quietly instead of burning requests or commenting.
-    const headRepo = prResult.data?.headRepository;
-    if (headRepo && headRepo.toLowerCase() !== repo.toLowerCase()) {
-      if (verbose) {
-        console.log(
-          `   [${this.name}] ${this.describe(repo, prNumber)} is a fork PR (${headRepo}); skipping`,
-        );
-      }
+    if (this.isForkPr(repo, prNumber, prResult.data?.headRepository)) {
       return "active";
     }
 
@@ -851,6 +596,62 @@ export class CiFailureWatcherAcquirer implements Acquirer {
   }
 
   /**
+   * Fetch the PR's state (ETag-cached) and resolve the head SHA to evaluate.
+   * Returns the poll outcome directly when the PR is unreachable ("active") or
+   * confirmed closed/merged ("removed", after unwatching it).
+   */
+  private async observePr(repo: string, prNumber: number): Promise<PollOutcome | PrObservation> {
+    const { workerState, provider } = this.options;
+    const prSource = `${this.namespace}:cipr:${repo}#${prNumber}`;
+    const prCursor = workerState.getCursor(prSource);
+    const prResult = await provider.fetchChange(repo, prNumber, prCursor?.etag);
+    if (prResult.gone) {
+      // GitHub also returns 404 when this credential lost repository access.
+      // Only a confirmed closed state may remove a PR from the registry.
+      return "active";
+    }
+    let lifecycle: ReturnType<typeof classifyAgentPrState> = "open";
+    if (!prResult.notModified) {
+      if (prResult.data) {
+        lifecycle = classifyAgentPrState(prResult.data.state);
+        // Only a confirmed terminal state may remove a PR from the registry:
+        // an unusable payload (missing/null/unknown state) must keep polling.
+        if (lifecycle === "closed" || lifecycle === "merged") {
+          const close = resolveAgentPrMerge(lifecycle, prResult.data);
+          console.log(
+            `👁️  [${this.name}] ${this.describe(repo, prNumber)} is ` +
+              `${close.reason === "merged" ? "merged" : lifecycle}; unwatching`,
+          );
+          this.markClosed(repo, prNumber, close.reason, close.merge);
+          return "removed";
+        }
+      }
+      // Persist the ETag only for a usable payload: an unusable state must be
+      // re-fetched unconditionally next tick instead of being replayed as a
+      // 304 that carries no state to confirm.
+      if (prResult.etag && lifecycle !== null) {
+        workerState.setCursor(prSource, prResult.data?.headSha ?? "", prResult.etag);
+      }
+    }
+
+    const headSha = prResult.notModified ? prCursor?.cursorValue : prResult.data?.headSha;
+    return { prResult, headSha, lifecycle };
+  }
+
+  /** True (logged when verbose) when the PR's head lives in another repository. */
+  private isForkPr(repo: string, prNumber: number, headRepo: string | undefined | null): boolean {
+    if (!headRepo || headRepo.toLowerCase() === repo.toLowerCase()) {
+      return false;
+    }
+    if (this.options.verbose) {
+      console.log(
+        `   [${this.name}] ${this.describe(repo, prNumber)} is a fork PR (${headRepo}); skipping`,
+      );
+    }
+    return true;
+  }
+
+  /**
    * Green CI supersedes a CI fix deferred by a usage limit: nothing is left
    * for it to fix, so settle it instead of leaving it "waiting to retry".
    */
@@ -871,17 +672,13 @@ export class CiFailureWatcherAcquirer implements Acquirer {
     }
   }
 
-  /** Schedule the next observation for CI that is still terminal green. */
+  /** Back off the next poll of CI that is still terminal green. */
   private scheduleGreenPoll(key: string, backoffIndex: number): void {
-    const boundedIndex = Math.min(backoffIndex, CI_GREEN_BACKOFF_SECONDS.length - 1);
-    const delaySeconds = Math.max(
+    const delaySeconds = this.greenBackoff.scheduleGreen(
+      key,
+      backoffIndex,
       this.options.intervalSeconds,
-      CI_GREEN_BACKOFF_SECONDS[boundedIndex],
     );
-    this.greenPollSchedules.set(key, {
-      nextBackoffIndex: Math.min(boundedIndex + 1, CI_GREEN_BACKOFF_SECONDS.length - 1),
-      nextPollAt: this.now() + delaySeconds * 1000,
-    });
     if (this.options.verbose) {
       console.log(`   [${this.name}] ${key} remains green; next poll in ${delaySeconds}s`);
     }

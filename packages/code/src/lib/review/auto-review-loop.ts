@@ -30,6 +30,7 @@ import {
 } from "../agent/spawn";
 import { resolveAgentEffort, resolveAgentModel } from "../agent/model";
 import { FIX_PASS_SUMMARY_INSTRUCTIONS, fixPassHistoryFields } from "../agent/delivery-summary";
+import { SCRATCH_DIR_NOTE } from "../prompts/scratch-dir";
 import type { FixPassHistoryFields } from "../agent/delivery-summary";
 import { loadPrompt } from "../prompts/loader";
 import { untrustedContentBlock } from "../prompts/untrusted-content";
@@ -157,7 +158,7 @@ export function generateFixPrompt(
   );
   // The summary lets the run's PR body and implementation stage describe what
   // this pass changed and what it verified (see `delivery-summary.ts`).
-  return `${prompt}\n\n${FIX_PASS_SUMMARY_INSTRUCTIONS}`;
+  return `${prompt}\n\n${SCRATCH_DIR_NOTE}\n\n${FIX_PASS_SUMMARY_INSTRUCTIONS}`;
 }
 
 /**

@@ -38,7 +38,7 @@ The command prints a Linear authorization URL (and opens it when the host has a 
 2. Approves DevIntern in Linear.
 3. Clicks **Connect Linear** on the DevIntern page. The connection does not finish without this click.
 
-DevIntern then acts in Linear as its own app, receives issue events through the [relay](./relay.md), and renews its token automatically. The relay holds the OAuth app's client secret and runs the token exchange and refresh without storing the tokens; access tokens last 24 hours, so an OAuth connection needs the relay to stay reachable. Restart a running worker afterwards.
+DevIntern then acts in Linear as its own app, receives issue events through the [relay](./relay.md), and renews its token automatically. The relay holds the OAuth app's client secret and runs the token exchange and refresh without keeping tokens it can read; access tokens last 24 hours, so an OAuth connection needs the relay to stay reachable. Restart a running worker afterwards.
 
 Tokens are stored on your machine only, in `~/.devintern/credentials/linear.json` (`linear-<team>.json` for a [workspace team](./workspaces.md)). With several Linear teams, add `--team <name>`. An OAuth connection takes precedence over `LINEAR_API_KEY`; a team without a connection of its own uses `LINEAR_API_KEY` when set. Once the workspace has Linear teams, a set key also takes precedence over a connection made without a team (`linear.json`).
 
@@ -139,6 +139,7 @@ pr_status = "In Review"
 | Delegated issue gets no reply in Linear           | Check that the worker is running and connected with OAuth (`devintern worker doctor`); its log says why a delegation was ignored. |
 | `Linear authorization expired or was revoked`     | Run `devintern worker connect linear` again (add `--team <name>` for a team).                                    |
 | `Linear OAuth tokens are refreshed through the DevIntern relay` | Sign in with `devintern worker login` and check that the worker can reach the relay; use `LINEAR_API_KEY` where the relay is unavailable. |
+| `the DevIntern sign-in server is unreachable` | Temporary network problem: restore the connection and the refresh is retried. You do not need to sign in or connect again. |
 | `This relay cannot exchange or refresh Linear tokens yet` | Update the relay (or use the hosted relay), or use `LINEAR_API_KEY`; a saved approval stays valid, so `--status` finishes it after the update. |
 | Issue does not change state                       | Check the state names, and that the `[trackers]` key is the team key from the identifier.            |
 | `Workflow state "In Progress" not found for team` | Fix the spelling; the error lists the team's available states.                                           |

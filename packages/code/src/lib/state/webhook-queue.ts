@@ -8,7 +8,7 @@
 
 import type { UsageLimitState } from "../worker/usage-limit-state";
 import { Database } from "bun:sqlite";
-import { copyFileSync, existsSync, mkdirSync } from "fs";
+import { existsSync, mkdirSync } from "fs";
 import { dirname } from "path";
 
 import { resolveWorkspaceDir, workspaceDbPath } from "../workspace/paths";
@@ -34,7 +34,12 @@ import {
   readRecoverableEvents,
   readWebhookEvent,
 } from "./webhook-queue-event-reads";
-import type { WebhookEvent, WebhookQueueStats } from "./webhook-queue-event-reads";
+import type {
+  WebhookDeliveryRef,
+  WebhookEvent,
+  WebhookQueueStats,
+} from "./webhook-queue-event-reads";
+import { deleteDeliveryRows, hasDeliveryRows } from "./webhook-queue-deliveries";
 import {
   deleteProcessedEvent,
   hasProcessedEvent,
@@ -58,10 +63,10 @@ import {
 } from "./webhook-queue-harness-meta";
 import type { LastLimitHit } from "./webhook-queue-harness-meta";
 import type { PersistedQuotaSnapshot } from "../worker/harness-quota";
-import { initWebhookQueueSchema } from "./webhook-queue-schema";
+import { copyLegacyQueueDb, initWebhookQueueSchema } from "./webhook-queue-schema";
 
 export type { BaseSyncEvent } from "./webhook-queue-base-sync";
-export type { WebhookEvent } from "./webhook-queue-event-reads";
+export type { WebhookDeliveryRef, WebhookEvent } from "./webhook-queue-event-reads";
 
 /** Outcome of claiming a provider delivery for processing. */
 export type WebhookDeliveryClaim = "handled" | "inFlight" | "started";
@@ -147,36 +152,13 @@ export class WebhookQueue {
 
     prepareQueueDbDirectory(dbPath);
 
-    this.migrateLegacyDb(dbPath, config.legacyDbPath);
+    if (copyLegacyQueueDb(dbPath, config.legacyDbPath) && this.verbose) {
+      console.log(`[WebhookQueue] Migrated legacy queue database from ${config.legacyDbPath}`);
+    }
 
     this.db = new Database(dbPath);
     configureSqliteConnection(this.db);
     this.initializeSchema();
-  }
-
-  /**
-   * One-time copy of a legacy queue database (e.g. the old /tmp location) to
-   * the new path, so pending events and rate-limit state are not lost.
-   */
-  private migrateLegacyDb(dbPath: string, legacyDbPath?: string): void {
-    if (
-      !legacyDbPath ||
-      legacyDbPath === dbPath ||
-      existsSync(dbPath) ||
-      !existsSync(legacyDbPath)
-    ) {
-      return;
-    }
-    copyFileSync(legacyDbPath, dbPath);
-    // Carry over WAL/SHM companions if a previous process left them behind.
-    for (const suffix of ["-wal", "-shm"]) {
-      if (existsSync(`${legacyDbPath}${suffix}`)) {
-        copyFileSync(`${legacyDbPath}${suffix}`, `${dbPath}${suffix}`);
-      }
-    }
-    if (this.verbose) {
-      console.log(`[WebhookQueue] Migrated legacy queue database from ${legacyDbPath}`);
-    }
   }
 
   /** Create tables and indexes if they do not exist. */
@@ -367,10 +349,16 @@ export class WebhookQueue {
     return "started";
   }
 
-  /** Record a claimed delivery as handled: durable dedupe row, claim released. */
+  /**
+   * Record a claimed delivery as handled: durable dedupe row, queued events
+   * removed, claim released.
+   */
   completeDelivery(source: string, externalId: string): void {
     this.inFlight.delete(this.deliveryKey(source, externalId));
-    this.markProcessed(source, externalId);
+    this.db.transaction(() => {
+      this.markProcessed(source, externalId);
+      deleteDeliveryRows(this.db, { source, externalId });
+    })();
   }
 
   /**
@@ -559,14 +547,40 @@ export class WebhookQueue {
    * @returns Generated event id
    */
   enqueue(eventType: string, payload: unknown): string {
+    return this.insertEvent(eventType, payload);
+  }
+
+  /**
+   * Persist the events of one provider delivery, replacing whatever an earlier,
+   * abandoned attempt at the same delivery left behind.
+   *
+   * @returns Generated event ids, in the order of `events`
+   */
+  enqueueDelivery(
+    delivery: WebhookDeliveryRef,
+    events: ReadonlyArray<{ eventType: string; payload: unknown }>,
+  ): string[] {
+    return this.db.transaction(() => {
+      deleteDeliveryRows(this.db, delivery);
+      return events.map((event) => this.insertEvent(event.eventType, event.payload, delivery));
+    })();
+  }
+
+  /** Whether any queued event, permanently failed ones included, belongs to the delivery. */
+  hasDeliveryEvents(delivery: WebhookDeliveryRef): boolean {
+    return hasDeliveryRows(this.db, delivery);
+  }
+
+  private insertEvent(eventType: string, payload: unknown, delivery?: WebhookDeliveryRef): string {
     const id = this.generateId();
     const now = Date.now();
     const payloadStr = JSON.stringify(payload);
 
     this.db.run(
-      `INSERT INTO webhook_events (id, event_type, payload, status, created_at, updated_at, attempts)
-       VALUES (?, ?, ?, 'pending', ?, ?, 0)`,
-      [id, eventType, payloadStr, now, now],
+      `INSERT INTO webhook_events
+         (id, event_type, payload, status, created_at, updated_at, attempts, delivery_source, delivery_id)
+       VALUES (?, ?, ?, 'pending', ?, ?, 0, ?, ?)`,
+      [id, eventType, payloadStr, now, now, delivery?.source ?? null, delivery?.externalId ?? null],
     );
 
     if (this.verbose) {

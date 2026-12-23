@@ -94,6 +94,17 @@ describe("sanitizeMarkdownTaskKey", () => {
   test("normalizes keys", () => {
     expect(sanitizeMarkdownTaskKey("My Custom Key!")).toBe("my-custom-key");
   });
+
+  test.each([".", "..", "...", ".-.", "-..-", "!..?", `${".".repeat(80)}a`])(
+    "returns no key for %p",
+    (raw) => {
+      expect(sanitizeMarkdownTaskKey(raw)).toBe("");
+    },
+  );
+
+  test.each(["v1.2-fix", "dev-123", "a", "1", ".hidden"])("keeps %p unchanged", (raw) => {
+    expect(sanitizeMarkdownTaskKey(raw)).toBe(raw);
+  });
 });
 
 describe("isMarkdownFilePath", () => {
@@ -127,6 +138,18 @@ type: Task
     try {
       expect(resolveMarkdownTaskPath("2026-06-06T09-42-23-kfg5", testDir)).toBe(filePath);
       expect(findMarkdownTaskFileByKey("2026-06-06T09-42-23-kfg5", testDir)).toBe(filePath);
+    } finally {
+      rmSync(testDir, { recursive: true, force: true });
+    }
+  });
+
+  test("does not match an unusable ref against an unusable frontmatter key", () => {
+    const testDir = join(tmpdir(), `md-unusable-${Date.now()}`);
+    mkdirSync(testDir, { recursive: true });
+    writeFileSync(join(testDir, "other.md"), "---\nkey: .-.\n---\n\n# Unrelated\n");
+
+    try {
+      expect(findMarkdownTaskFileByKey("..", testDir)).toBeUndefined();
     } finally {
       rmSync(testDir, { recursive: true, force: true });
     }

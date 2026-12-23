@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
-import { rmSync } from "fs";
+import { readFileSync, rmSync } from "fs";
 import { join } from "path";
 import { tmpdir } from "os";
 
@@ -57,6 +57,39 @@ describe("truncateCiLogs", () => {
     const excerpt = truncateCiLogs(raw, { maxChars: 200 })!;
     expect(excerpt.length).toBeLessThanOrEqual(210);
     expect(excerpt.startsWith("...")).toBe(true);
+  });
+
+  test("keeps the first error block and the footer when many tests fail", () => {
+    const lines = ["bun test v1.3", ...Array.from({ length: 30 }, (_, i) => `ok line ${i}`)];
+    lines.push(
+      "error: expect(received).toBe(expected)",
+      "Expected: 1",
+      "Received: 2",
+      "      at /repo/tests/run-harness.test.ts:42:5",
+    );
+    for (let i = 0; i < 100; i++) lines.push(`ok filler ${i}`);
+    for (let i = 0; i < 160; i++) {
+      lines.push(
+        `2026-12-19T12:12:13.0258964Z (fail) runAgentHarness suite > a fairly long test name number ${i} [5.7ms]`,
+      );
+    }
+    lines.push(" 93 fail", "Ran 8700 tests across 400 files. [60.00s]", "exit code 1");
+    const maxChars = 4000;
+    const excerpt = truncateCiLogs(lines.join("\n"), { maxChars })!;
+    expect(excerpt.length).toBeLessThanOrEqual(maxChars);
+    expect(excerpt).toContain("error: expect(received).toBe(expected)");
+    expect(excerpt).toContain("at /repo/tests/run-harness.test.ts:42:5");
+    expect(excerpt).toContain("more (fail) lines");
+    expect(excerpt).toContain(" 93 fail");
+    expect(excerpt).toContain("Ran 8700 tests");
+    expect(excerpt.trimEnd().endsWith("exit code 1")).toBe(true);
+    // Every non-marker line is a whole original line.
+    const original = new Set(lines);
+    for (const line of excerpt.split("\n")) {
+      if (line !== "..." && !line.startsWith("... ")) {
+        expect(original.has(line)).toBe(true);
+      }
+    }
   });
 
   test("keeps only the last maxLines lines", () => {
@@ -638,7 +671,8 @@ describe("CiFailureWatcherAcquirer", () => {
       provider: createGitHubCiProvider(makeGithub(gh)),
       watchedChanges: () => [{ repo: key, prNumber: 17 }],
       namespace: "gitlab",
-      fixPr: async (repo, n, _path, expectedHead) => {
+      fixPr: async (repo, n, path, expectedHead) => {
+        expect(JSON.parse(readFileSync(path, "utf8")).headSha).toBe(sha1);
         fixed.push(`${repo}!${n}@${expectedHead}`);
         return true;
       },

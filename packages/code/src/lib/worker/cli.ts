@@ -22,6 +22,7 @@ import {
   workspaceCodeStateDir,
   workspaceConfigPath,
 } from "../workspace/paths";
+import { setLicenseScope } from "../config/license-scope";
 import { startWorkerCapture } from "../observability/worker-capture";
 import { sweepStaleDevinternTempDirs } from "../utils/temp-cleanup";
 import { parseRunNowArgs, runWorkerRunNow } from "./run-now";
@@ -514,8 +515,9 @@ export async function runInteractiveWorkerInit(args: string[]): Promise<number> 
         const result = await trackerManager.getClient().searchTasks(query);
         return result.tasks.length;
       },
-      checkAutomationLicense: async (workspaceDir) => {
+      checkAutomationLicense: async (workspaceDir, onFreeTier) => {
         const license = await checkWorkerEntitlement(workspaceDir);
+        if (license.valid && license.scope === "public-repos") onFreeTier?.();
         return license.valid ? null : license.message;
       },
       collectReadiness: async (workspaceDir) => {
@@ -701,6 +703,7 @@ async function runWorkerDaemon(args: string[]): Promise<void> {
       supabaseConfig,
       requireAutomation: true,
       allowTrial: true,
+      allowPublicRepos: true,
       loginCommand,
     }),
   );
@@ -708,6 +711,7 @@ async function runWorkerDaemon(args: string[]): Promise<void> {
     await exitOnLicenseDenial(licenseResult, loginCommand);
   }
   await enforceLicenseOrExit(licenseResult);
+  setLicenseScope(licenseResult.scope);
   if (licenseResult.source === "trial") {
     process.env.DEVINTERN_WORKER_TRIAL = "1";
   }
@@ -823,6 +827,7 @@ async function startWorkspaceDaemon(
         supabaseConfig,
         requireAutomation: true,
         allowTrial: true,
+        allowPublicRepos: true,
         loginCommand,
       });
       if (access.trialAvailable) {
@@ -834,6 +839,8 @@ async function startWorkspaceDaemon(
       }
       if (access.source === "trial") process.env.DEVINTERN_WORKER_TRIAL = "1";
       else delete process.env.DEVINTERN_WORKER_TRIAL;
+      // A denial keeps the last scope for the runs still in flight.
+      if (access.valid) setLicenseScope(access.scope);
       return access;
     },
   });
