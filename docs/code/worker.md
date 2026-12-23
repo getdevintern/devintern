@@ -191,6 +191,7 @@ Visibility is rechecked every 5 minutes, so a repository that becomes private is
 
 - On a repository that is not confirmed public, it exits and says why.
 - If the repository stops being public while it runs, it still accepts deliveries but does no work, and logs the reason once. Those deliveries are not replayed later.
+- If the visibility check itself fails while it runs (rate limit, network or server error), it does no work but keeps the delivery. Redeliver it from the code host, or restart the listener, to run it.
 - Events from other repositories, such as others your GitHub App is installed on, are ignored.
 
 On this tier:

@@ -68,6 +68,11 @@ export class RepoAccess {
     return this.lookUp(repo);
   }
 
+  /** Drop the cached verdict, so the next {@link allows} looks it up again. */
+  forget(repo: string): void {
+    this.verdicts.delete(repo);
+  }
+
   /** One lookup per repository at a time. */
   private lookUp(repo: string): Promise<boolean> {
     let lookup = this.pending.get(repo);

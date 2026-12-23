@@ -39,8 +39,21 @@ interface ListenerGate {
   name: string;
   served: CodeHostRepository;
   access: RepoAccess;
+  /** Whether the latest lookup could not tell the served repository's visibility. */
+  unknown: () => boolean;
   /** Other repositories already reported, so each is logged once. */
   ignored: Set<string>;
+}
+
+/**
+ * The served repository's visibility could not be checked. No work may run, but
+ * the event is not handled either: it must stay retryable.
+ */
+export class VisibilityUnknownError extends Error {
+  constructor(repo: string) {
+    super(publicReposOnlyMessage(repo, UNCOVERED_REASONS.visibility_unknown));
+    this.name = "VisibilityUnknownError";
+  }
 }
 
 /** Set only while the listener runs on the `public-repos` scope. */
@@ -84,13 +97,16 @@ export async function applyListenerLicense(
   const served = remoteUrl ? parseRemote(remoteUrl) : null;
   const name = served?.projectPath ?? basename(process.cwd());
   let reason: string = UNCOVERED_REASONS.visibility_unknown;
+  let unknown = true;
 
   const lookup = async (): Promise<RepositoryVisibility | undefined> => {
     if (!remoteUrl || !served) return undefined;
     reason = UNCOVERED_REASONS.visibility_unknown;
+    unknown = true;
     const visibility = await (
       probes.visibility ?? ((url) => new PRManager().getRepositoryVisibility(url))
     )(remoteUrl);
+    unknown = visibility === undefined;
     if (visibility === "private") {
       const isInternal = probes.isInternal ?? ((url) => new PRManager().isInternalRepository(url));
       const internal = await isInternal(remoteUrl).catch(() => false);
@@ -103,6 +119,7 @@ export async function applyListenerLicense(
     gate = {
       name,
       served,
+      unknown: () => unknown,
       access: new RepoAccess({
         repos: () => [name],
         lookup,
@@ -130,11 +147,19 @@ function isServed(served: CodeHostRepository, repo: EventRepository): boolean {
 /**
  * Whether the listener may do work for an event of `repo` now. Always true
  * outside the `public-repos` scope. Visibility is looked up again after the
- * worker's cache lifetime, and each change is logged once.
+ * worker's cache lifetime, and each change is logged once. A failed lookup is
+ * not cached.
+ *
+ * @throws {VisibilityUnknownError} when the served repository cannot be checked
  */
 export async function listenerMayAct(repo: EventRepository): Promise<boolean> {
   if (!gate) return true;
-  if (isServed(gate.served, repo)) return gate.access.allows(gate.name);
+  if (isServed(gate.served, repo)) {
+    if (await gate.access.allows(gate.name)) return true;
+    if (!gate.unknown()) return false;
+    gate.access.forget(gate.name);
+    throw new VisibilityUnknownError(gate.name);
+  }
   if (!gate.ignored.has(repo.projectPath)) {
     gate.ignored.add(repo.projectPath);
     console.warn(

@@ -10,6 +10,7 @@ import {
   resetLicenseScopeForTests,
   resolvePrAttribution,
 } from "../src/lib/config/license-scope";
+import { WebhookQueue } from "../src/lib/state/webhook-queue";
 import type { AgentPr } from "../src/lib/state/worker-state";
 import { processGitLabWithPersistence } from "../src/lib/webhook/gitlab-webhook";
 import {
@@ -27,7 +28,7 @@ import { VISIBILITY_TTL_MS } from "../src/lib/worker/repo-access";
 import { GitHubReviewsClient } from "../src/lib/code-host/github/reviews";
 import type { PullRequestInfo } from "../src/lib/code-host/github/reviews-types";
 import { Utils } from "../src/lib/utils";
-import { DEFAULT_CONFIG } from "../src/lib/webhook/runtime";
+import { DEFAULT_CONFIG, runtime } from "../src/lib/webhook/runtime";
 import type { IssueCommentEvent, PullRequestReviewEvent } from "../src/types/github-webhooks";
 
 const originalFetch = globalThis.fetch;
@@ -178,6 +179,60 @@ describe("while running", () => {
     state.visibility = "public";
     state.now = 3 * VISIBILITY_TTL_MS;
     expect(await listenerMayAct(widgets)).toBe(true);
+  });
+
+  test("a failed lookup keeps the event retryable and is not cached", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "devintern-listener-queue-"));
+    const queue = new WebhookQueue({ dbPath: join(dir, "queue.db") });
+    const previousQueue = runtime.queue;
+    runtime.queue = queue;
+    spies.push(spyOn(console, "error").mockImplementation(() => {}));
+    try {
+      const { state, probes } = served();
+      await applyListenerLicense(freeTier(), probes);
+      state.visibility = undefined;
+      state.now = VISIBILITY_TTL_MS;
+      const event = {
+        repository: { full_name: "acme/widgets" },
+        pull_request: { number: 1 },
+      } as unknown as PullRequestReviewEvent;
+      const delivery = { source: "github", externalId: "d1" };
+      expect(queue.beginDelivery(delivery.source, delivery.externalId)).toBe("started");
+      const [eventId] = queue.enqueueDelivery(delivery, [
+        { eventType: "pull_request_review", payload: event },
+      ]);
+
+      await expect(
+        processReviewWithPersistence(eventId, event, DEFAULT_CONFIG, delivery),
+      ).rejects.toThrow("visibility unknown");
+      expect(queue.getEvent(eventId!)?.status).toBe("pending");
+      expect(queue.beginDelivery(delivery.source, delivery.externalId)).toBe("started");
+
+      // Looked up again at once, without waiting out the cache lifetime.
+      state.visibility = "public";
+      expect(await listenerMayAct(widgets)).toBe(true);
+    } finally {
+      runtime.queue = previousQueue;
+      queue.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("a failed lookup leaves a GitLab event to be retried", async () => {
+    const { state, probes } = served("https://gitlab.com/acme/widgets.git");
+    await applyListenerLicense(freeTier(), probes);
+    state.visibility = undefined;
+    state.now = VISIBILITY_TTL_MS;
+    spies.push(spyOn(console, "error").mockImplementation(() => {}));
+    const settled: string[] = [];
+    const queued = {
+      target: { provider: "gitlab", projectPath: "acme/widgets" },
+    } as unknown as Parameters<typeof processGitLabWithPersistence>[1];
+
+    await expect(
+      processGitLabWithPersistence(undefined, queued, (outcome) => settled.push(outcome)),
+    ).rejects.toThrow("visibility unknown");
+    expect(settled).toEqual(["transient"]);
   });
 
   test("events of another repository, host, or instance are held and logged once", async () => {
