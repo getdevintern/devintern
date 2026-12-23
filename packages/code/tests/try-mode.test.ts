@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -16,6 +16,9 @@ import {
   writeTryTasks,
 } from "../src/lib/init/try-mode";
 import { SAMPLE_TASK_TITLE } from "../src/lib/init/worker-init-first-task";
+import type { PromptRun } from "../src/lib/init/worker-init-run";
+import { tryStep } from "../src/lib/init/worker-init-try";
+import type { RunOutcomeHint } from "../src/lib/worker/run-outcome-protocol";
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -139,5 +142,156 @@ describe("interactive-run classification", () => {
       true,
     );
     expect(isAutomatedEnvironment({ env: {}, pid: 1, cgroupContents: service })).toBe(true);
+  });
+});
+
+describe("closing message of the first run", () => {
+  const tasksDirBefore = process.env.MARKDOWN_TASKS_DIR;
+  afterEach(() => {
+    if (tasksDirBefore === undefined) delete process.env.MARKDOWN_TASKS_DIR;
+    else process.env.MARKDOWN_TASKS_DIR = tasksDirBefore;
+  });
+
+  /** A checkout on `main` with nothing but its first commit. */
+  function checkout(): string {
+    const cwd = tmp();
+    for (const args of [
+      ["init", "-b", "main"],
+      ["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "--allow-empty", "-m", "i"],
+    ]) {
+      expect(Bun.spawnSync(["git", ...args], { cwd }).exitCode).toBe(0);
+    }
+    return cwd;
+  }
+
+  /** Run the try step with a fake run that moves the file to In Progress, as the CLI does. */
+  async function runTry(
+    result: { code: number; outcome?: RunOutcomeHint },
+    during: (cwd: string) => void = () => {},
+  ) {
+    const cwd = checkout();
+    const tasksDir = tmp();
+    delete process.env.MARKDOWN_TASKS_DIR;
+    const lines: string[] = [];
+    const questions: string[] = [];
+    const run = {
+      cwd,
+      log: (message: string) => lines.push(message),
+      prompt: async (question: string) => {
+        questions.push(question);
+        return question.includes("first?") ? "" : "n";
+      },
+      trial: { tasksDir },
+      deps: {
+        tryMode: {
+          scan: async () => THREE,
+          isAutomated: () => false,
+          isTty: () => true,
+          runForeground: async ({ taskPath }: { taskPath: string }) => {
+            const file = readFileSync(taskPath, "utf8");
+            writeFileSync(taskPath, file.replace("status: todo", "status: In Progress"));
+            during(cwd);
+            return result;
+          },
+        },
+      },
+    } as unknown as PromptRun;
+    await tryStep(run);
+    const first = readFileSync(run.trial!.tasks![0]!.path, "utf8");
+    return {
+      output: lines.join("\n"),
+      question: questions.at(-1)!,
+      status: /^status: (.+)$/m.exec(first)![1],
+    };
+  }
+
+  test("delivered: names the pull request", async () => {
+    const run = await runTry({
+      code: 0,
+      outcome: { status: "succeeded", prUrl: "https://github.com/o/r/pull/7" },
+    });
+    expect(run.output).toContain(
+      "✅ The run finished. Pull request: https://github.com/o/r/pull/7",
+    );
+    expect(run.output).not.toContain("GITHUB_TOKEN");
+    expect(run.status).toBe("In Progress");
+    expect(run.question).toContain("Let the worker do the other 2");
+  });
+
+  test("pushed without a pull request: the GitHub client text only", async () => {
+    const run = await runTry(
+      {
+        code: 0,
+        outcome: {
+          status: "failed",
+          reason: "pushed but PR creation failed: no token",
+          prFailureCode: "github_not_configured",
+        },
+      },
+      (cwd) => {
+        Bun.spawnSync(["git", "checkout", "-b", "feature/try-1"], { cwd });
+        Bun.spawnSync(["git", "update-ref", "refs/remotes/origin/feature/try-1", "HEAD"], { cwd });
+      },
+    );
+    expect(run.output).toContain("no GitHub token");
+    expect(run.output).not.toContain("The run finished");
+    expect(run.output).not.toContain("did not complete");
+    expect(run.status).toBe("In Progress");
+    expect(run.question).toContain("Let the worker do the other 2");
+  });
+
+  test("escalated with exit 0: says so and the task is todo again", async () => {
+    const run = await runTry({
+      code: 0,
+      outcome: { status: "escalated", reason: "implementation incomplete; handed back" },
+    });
+    expect(run.output).toContain("did not complete: implementation incomplete; handed back");
+    expect(run.output).toContain("Run the task again:");
+    expect(run.output).not.toContain("The run finished");
+    expect(run.output).not.toContain("GITHUB_TOKEN");
+    expect(run.status).toBe("todo");
+    expect(run.question).toContain("Let the worker do the 3 tasks");
+  });
+
+  test("exit 1: shows the agent's failure, not the GitHub hint", async () => {
+    const run = await runTry({
+      code: 1,
+      outcome: { status: "failed", reason: "implement: Agent exited with code 1: Not logged in" },
+    });
+    expect(run.output).toContain("Not logged in");
+    expect(run.output).toContain("--create-pr");
+    expect(run.output).not.toContain("GITHUB_TOKEN");
+    expect(run.status).toBe("todo");
+    expect(run.question).toContain("Let the worker do the 3 tasks");
+  });
+
+  test("exit 1 without a recorded outcome falls back to the exit code", async () => {
+    const run = await runTry({ code: 1 });
+    expect(run.output).toContain("exit code 1");
+    expect(run.output).not.toContain("GITHUB_TOKEN");
+    expect(run.status).toBe("todo");
+  });
+
+  test("a failed push gets the push hint", async () => {
+    const run = await runTry(
+      { code: 0, outcome: { status: "escalated", reason: "publish: push failed: denied" } },
+      (cwd) => {
+        Bun.spawnSync(["git", "checkout", "-b", "feature/try-1"], { cwd });
+      },
+    );
+    expect(run.output).toContain("git push -u origin feature/try-1");
+    expect(run.status).toBe("todo");
+  });
+
+  test("uncommitted files keep the run's branch: both branches and the way back", async () => {
+    const run = await runTry(
+      { code: 0, outcome: { status: "escalated", reason: "stopped" } },
+      (cwd) => {
+        Bun.spawnSync(["git", "checkout", "-b", "feature/try-1"], { cwd });
+        writeFileSync(join(cwd, "half-done.ts"), "x");
+      },
+    );
+    expect(run.output).toContain("still on feature/try-1 (not main)");
+    expect(run.output).toContain("git checkout main");
   });
 });
