@@ -405,6 +405,8 @@ export type FleetExecutorOptions = {
    * otherwise the executor does.
    */
   callerReportsDeferral?: boolean;
+  /** Called once the worktree is ready, as the task subprocess is about to start. */
+  onStart?: () => void;
   /**
    * Why a run was deferred before its task subprocess could start. A
    * `repo_held` one (its repository needs a paid license) names the repo.
@@ -787,6 +789,7 @@ async function runFleetTaskAttempt(input: {
   claim.started = true;
   const startedAt = Date.now();
   claim.run = { startedAt, remote: repo.remote, env: childEnv };
+  options.onStart?.();
 
   activeTaskWorktrees.add(worktree);
   let ok: TaskExecutionResult;
