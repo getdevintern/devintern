@@ -26,6 +26,7 @@ import type { WebhookServerConfig } from "../../types/github-webhooks";
 import { handleUsageLimit, jsonResponse, rateLimiter, reviewQueue, runtime } from "./runtime";
 import type { WebhookDeliveryRef } from "./runtime";
 import { classifyWebhookError } from "./webhook-errors";
+import { listenerMayAct } from "./public-access";
 
 export interface QueuedGitLabWebhook {
   event: GitLabWebhookEvent;
@@ -208,7 +209,11 @@ export async function processGitLabWithPersistence(
 ): Promise<void> {
   if (eventId && runtime.queue) runtime.queue.markProcessing(eventId);
   try {
-    await processGitLabEvent(queued);
+    // A held event is acknowledged like a handled one, without any work.
+    const { provider, projectPath, instanceUrl } = queued.target;
+    if (await listenerMayAct({ provider, projectPath, instanceUrl })) {
+      await processGitLabEvent(queued);
+    }
     markTargetHandled(eventId, queued.target);
     if (eventId && runtime.queue) runtime.queue.markCompleted(eventId);
     settle?.("handled");

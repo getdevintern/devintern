@@ -1,6 +1,9 @@
 import { forkHeadRepoName } from "../review/fork-head";
 import type { GitHubReviewsClient } from "../code-host/github/reviews";
 import { AuthorGate } from "../review/author-gate";
+import { processReviewComment, reviewMentionsBot } from "../code-host/github/webhook";
+import { isPublicReposScope } from "../config/license-scope";
+import type { RawReviewComment } from "./review-git";
 import type { PullRequestReviewEvent } from "../../types/github-webhooks";
 
 /**
@@ -67,4 +70,38 @@ export async function keepAuthorizedComments<T extends { id: number; user: { log
     }
   }
   return kept;
+}
+
+/**
+ * On the `public-repos` scope anyone can comment, so an outsider's inline
+ * @mention must not be what starts a run on a writer's unrelated review: the
+ * mention has to sit in the review itself or in a writer's comment. Elsewhere
+ * the caller's mention check over all comments stands.
+ */
+export async function mentionedByWriter(
+  githubClient: GitHubReviewsClient,
+  event: PullRequestReviewEvent,
+  options: { comments: RawReviewComment[]; botName?: string; botCandidates: string[] },
+): Promise<boolean> {
+  if (!isPublicReposScope()) return true;
+  const [owner, repo] = event.repository.full_name.split("/");
+  const fromWriters = await keepAuthorizedComments(
+    githubClient,
+    { owner, repo, prNumber: event.pull_request.number },
+    options.comments,
+    options.botCandidates,
+  );
+  return reviewMentionsBot(event, fromWriters.map(processReviewComment), options.botName);
+}
+
+/** Whether a triggered review must not run: a fork PR, or no mention that counts. */
+export async function refuseReview(
+  githubClient: GitHubReviewsClient,
+  event: PullRequestReviewEvent,
+  mention: Parameters<typeof mentionedByWriter>[2],
+): Promise<boolean> {
+  if (await refuseForkReview(githubClient, event)) return true;
+  if (await mentionedByWriter(githubClient, event, mention)) return false;
+  console.log("⏭️  Skipping review: no bot mention by a user with write access");
+  return true;
 }

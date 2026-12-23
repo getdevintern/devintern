@@ -297,7 +297,8 @@ const ENV_COMMON_TAIL = `${ENV_HARNESS_DOCS}
 
 # Optional: License Key
 # You can purchase a license at https://devintern.com/pricing
-# Required for unattended automation (systemd, cron, CI, webhook server); interactive use needs no license
+# Required for unattended automation (systemd, cron, CI, webhook server) on private repositories;
+# public repositories are free after sign-in, and interactive use needs no license
 # License keys start with CODE-****
 # LICENSE_KEY=CODE-XXXX-XXXX-XXXX-XXXX
 `;
