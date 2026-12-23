@@ -36,7 +36,8 @@ export interface GitHubPullRequest {
   head: {
     ref: string;
     sha: string;
-    repo: GitHubRepository;
+    /** `null` for a deleted fork; absent in minimal payloads. */
+    repo?: (Partial<GitHubRepository> & Pick<GitHubRepository, "full_name">) | null;
   };
   base: {
     ref: string;

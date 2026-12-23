@@ -302,7 +302,8 @@ export async function processIssueCommentAsync(
       merged_at: pr.merged_at,
       html_url: pr.html_url,
       user: event.issue.user,
-      head: { ref: pr.head.ref, sha: pr.head.sha, repo: event.repository },
+      // The PR's own head repository, so the fork refusal applies here too.
+      head: { ref: pr.head.ref, sha: pr.head.sha, repo: pr.head.repo },
       base: { ref: pr.base.ref, sha: "", repo: event.repository },
     },
     repository: event.repository,

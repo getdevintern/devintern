@@ -24,7 +24,9 @@ import {
   processReviewWithPersistence,
 } from "../src/lib/webhook/review-pipeline";
 import { VISIBILITY_TTL_MS } from "../src/lib/worker/repo-access";
-import type { GitHubReviewsClient } from "../src/lib/code-host/github/reviews";
+import { GitHubReviewsClient } from "../src/lib/code-host/github/reviews";
+import type { PullRequestInfo } from "../src/lib/code-host/github/reviews-types";
+import { Utils } from "../src/lib/utils";
 import { DEFAULT_CONFIG } from "../src/lib/webhook/runtime";
 import type { IssueCommentEvent, PullRequestReviewEvent } from "../src/types/github-webhooks";
 
@@ -261,6 +263,45 @@ describe("while running", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("a writer's top-level comment on a fork PR", () => {
+  test.each([
+    [{ full_name: "outsider/widgets" }, "outsider/widgets"],
+    [null, "an unavailable fork"],
+  ])("head %p is refused before any worktree", async (headRepo, where) => {
+    await applyListenerLicense(freeTier(), served().probes);
+    const client = GitHubReviewsClient.prototype;
+    const posted = spyOn(client, "postPullRequestComment").mockResolvedValue(undefined as never);
+    const worktree = spyOn(Utils, "prepareReviewWorktree");
+    spies.push(
+      posted,
+      worktree,
+      spyOn(client, "getPullRequest").mockResolvedValue({
+        number: 7,
+        state: "open",
+        head: { ref: "main", sha: "abc", repo: headRepo },
+        base: { ref: "main", sha: "def" },
+      } as PullRequestInfo),
+      spyOn(client, "getPullRequestReviewComments").mockResolvedValue([]),
+      spyOn(client, "getBotUsername").mockResolvedValue("devintern"),
+      spyOn(client, "userHasPushAccessOrThrow").mockResolvedValue(true),
+    );
+
+    await processIssueCommentWithPersistence(
+      undefined,
+      {
+        repository: { full_name: "acme/widgets" },
+        issue: { number: 7, user: { login: "outsider" } },
+        comment: { id: 1, body: "@devintern fix this", user: { login: "writer" } },
+      } as unknown as IssueCommentEvent,
+      DEFAULT_CONFIG,
+    );
+
+    expect(posted).toHaveBeenCalledTimes(1);
+    expect(posted.mock.calls[0]?.[3]).toContain(`lives in ${where}`);
+    expect(worktree).not.toHaveBeenCalled();
   });
 });
 
