@@ -114,7 +114,8 @@ function selectFailingLines(lines: string[], budget: number): number[] {
  * marker is reduced to its tail.
  */
 export function hookErrorExcerpt(hookError: string): string {
-  const output = stripAnsi(hookError).trim();
+  // NUL cannot be passed in argv, which is how the prompt reaches the agent.
+  const output = stripAnsi(hookError.replaceAll("\0", "")).trim();
   const lines = output.split(/\r?\n/);
   const hasMarker = lines.some((line) =>
     MARKER_GROUPS.some((group) => group.some((marker) => marker.pattern.test(line))),

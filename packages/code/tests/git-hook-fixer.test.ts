@@ -542,6 +542,13 @@ describe("buildGitHookFixPrompt", () => {
     expect(prompt.length).toBeLessThan(HOOK_ERROR_EXCERPT_BUDGET + 3000);
   });
 
+  test("drops NUL bytes so the prompt can be passed to the agent in argv", () => {
+    const prompt = buildGitHookFixPrompt("push", { hookError: "(fail) dumps \0bin\0ary" });
+
+    expect(prompt).toContain("(fail) dumps binary");
+    expect(prompt).not.toContain("\0");
+  });
+
   test("names a log file only when the full output was saved", () => {
     const without = buildGitHookFixPrompt("commit", failure);
     expect(without).not.toContain(".log");
