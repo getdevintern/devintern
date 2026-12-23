@@ -10,6 +10,7 @@ import { shouldEchoAgentOutput } from "../observability/child-output";
 import type {
   AgentHarness,
   AgentQuotaSnapshot,
+  AgentTaskEvents,
   SpawnAgentOptions,
   UsageLimitResult,
   UsageLimitTimers,
@@ -50,6 +51,8 @@ export type AgentProcessExit =
       stdout: string;
       stderr: string;
       quota?: AgentQuotaSnapshot;
+      /** Typed events, when the run produced any. */
+      events?: AgentTaskEvents;
     };
 
 interface RunAgentProcessOptions {
@@ -226,7 +229,7 @@ export async function runAgentProcess(
         settle({ kind: "exited", code: 0, stdout: completed, stderr: "", ...quota });
         return;
       }
-      settle({ kind: "exited", code, stdout, stderr, ...quota });
+      settle({ kind: "exited", code, stdout, stderr, ...quota, ...(events ? { events } : {}) });
     });
   });
 }
