@@ -320,6 +320,9 @@ describe("runNonInteractiveWorkerInit", () => {
     const env = readFileSync(join(workspaceDir, ".env"), "utf8");
     expect(env).toContain("JIRA_API_TOKEN=ATATT-very-secret-token");
     expect(statSync(join(workspaceDir, ".env")).mode & 0o777).toBe(0o600);
+    if (process.platform !== "win32") {
+      expect(statSync(join(workspaceDir, "workspace.toml")).mode & 0o777).toBe(0o600);
+    }
     // The background service comes first; nothing blocks an agent waiting for a browser.
     expect(report.nextSteps.map((step) => step.id)).toEqual([
       "service",

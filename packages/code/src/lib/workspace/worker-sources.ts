@@ -4,7 +4,7 @@
  * registers its reload and shutdown work on the worker runtime.
  */
 
-import { mkdirSync, writeFileSync } from "fs";
+import { mkdirSync } from "fs";
 import { join } from "path";
 
 import type { Acquirer } from "../../worker";
@@ -18,6 +18,7 @@ import type { SentryPollTarget } from "../relay/sentry-events";
 import { getWorkerFailover } from "../worker/failover";
 import type { PickupGate } from "../worker/schedule";
 import type { TaskSupervisor } from "../worker/supervisor";
+import { writeSecretFile } from "../utils/secret-file";
 import { createOpenFixPrLookup, errorMonitorTaskFileStem } from "./error-monitor-fix-pr";
 import { findRepo, findTeam, requireInjectedTaskTeam, resolveCredentialTeam } from "./config";
 import type { WorkspaceConfig } from "./config";
@@ -153,6 +154,18 @@ export interface WorkerSourceDeps {
 }
 
 /**
+ * Write one error-monitor task file, owner-only because it holds error details.
+ *
+ * @returns The file's path
+ */
+export function writeErrorMonitorTaskFile(dir: string, fileStem: string, markdown: string): string {
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const taskFile = join(dir, `${fileStem}.md`);
+  writeSecretFile(taskFile, markdown);
+  return taskFile;
+}
+
+/**
  * Error-monitor adapters share one provider-neutral acquirer. Each source is
  * pinned to a repo (and optionally a team), so projects with different
  * credentials cannot be dispatched into the wrong codebase.
@@ -212,10 +225,8 @@ export async function buildErrorMonitorAcquirers(
         repo: repo.name,
       }),
       executeTask: async (issue, markdown, onOutcome, regressedAt) => {
-        mkdirSync(errorTaskDir, { recursive: true });
         const fileStem = errorMonitorTaskFileStem(source.id, issue.displayId, regressedAt);
-        const taskFile = join(errorTaskDir, `${fileStem}.md`);
-        writeFileSync(taskFile, markdown);
+        const taskFile = writeErrorMonitorTaskFile(errorTaskDir, fileStem, markdown);
         return execute(taskFile, { key: issue.externalId, labels: [], components: [] }, onOutcome);
       },
     });
