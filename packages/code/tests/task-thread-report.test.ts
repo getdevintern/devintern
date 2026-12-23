@@ -967,10 +967,9 @@ describe("thread result message and delivery", () => {
     expect(retried?.lastError).toContain("t3 thread show timed out");
 
     setMode(env.fakeDir, "show-mode", "ok");
-    // The tiny timeout is only for forcing the failure above: a loaded machine
-    // can take longer than that to run even the healthy fake CLI.
-    const { reporter: recovered } = makeReporter(env, { maxAttempts: 3 });
-    expect(await recovered.tick()).toMatchObject({
+    // The short timeout is only for the hung call: a loaded machine can exceed it on a healthy one.
+    const { reporter: patient } = makeReporter(env, { maxAttempts: 3 });
+    expect(await patient.tick()).toMatchObject({
       discovered: 0,
       sent: 1,
       retried: 0,
