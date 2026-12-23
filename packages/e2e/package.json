@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "bun test tests/local --parallel --timeout=30000",
+    "test": "bun run scripts/local.ts",
     "test:trackers": "bun run scripts/trackers.ts",
     "test:docker": "bun run scripts/docker.ts",
     "test:e2e": "bun run scripts/github.ts",

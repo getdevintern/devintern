@@ -116,7 +116,22 @@ runs the same files serially.
 The `test` script also passes `--timeout=30000`, so tests and hooks that set no
 timeout of their own get 30 seconds instead of Bun's 5 (a busy host can exceed 5
 while running the built CLI). A direct `bun test` keeps Bun's default; pass
-`--timeout 30000` there too. Live tests require the explicit
+`--timeout 30000` there too.
+
+A full run through the `test` script (or Turbo) also takes one host-wide slot, so
+runs from several checkouts queue instead of overloading the machine. A queued
+run prints an `[e2e] queued, not hung` line at once and every 30 seconds. It
+waits at most 20 minutes, then runs anyway with a quarter of the usual workers
+and a warning. Give a queued run enough command timeout, or run it in the
+background. Runs that name files or filter tests
+(`bun run --filter @devintern/e2e test cli-doctor`, `-t <name>`) and runs with
+`CI` set do not wait; named files run instead of the whole suite. Set
+`DEVINTERN_E2E_SLOT=off` to turn the slot off. The lock is
+`getdevintern-e2e-slot-<uid>/slot.sqlite` in `/tmp` (or the OS temp directory
+when `/tmp` is not writable); it is freed when the holding process exits, even
+if killed, so there is nothing to clean up.
+
+Live tests require the explicit
 `test:e2e` command and fail if configuration is missing; direct `bun test` skips
 the live suite.
 The local suite does not run on pull requests or pushes to `main`. The
