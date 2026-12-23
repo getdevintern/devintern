@@ -14,8 +14,8 @@ interface GitHookOperation<R extends GitHookResult> {
   /** Fix runs allowed. The operation itself runs at most `retries + 1` times. */
   retries: number;
   run: () => Promise<R>;
-  /** Repair what the hook rejected. False means give up. */
-  fix: (failure: R) => Promise<boolean>;
+  /** Repair what the hook rejected, given its output. False means give up. */
+  fix: (hookError: string) => Promise<boolean>;
   /** True when the fix run already did the operation, so it must not run again. */
   completedByFix?: () => Promise<boolean>;
   /** Console wording of this operation. */
@@ -67,7 +67,7 @@ export async function retryThroughGitHook<R extends GitHookResult>(
     }
 
     console.log(`\n⚠️  ${lines.hookFailed} (attempt ${attempt}/${retries + 1})`);
-    if (!(await operation.fix(result))) {
+    if (!(await operation.fix(result.hookError))) {
       console.log(`\n❌ ${lines.unfixable}`);
       break;
     }
