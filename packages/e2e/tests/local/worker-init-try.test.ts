@@ -207,6 +207,31 @@ ptyTest(
 );
 
 ptyTest(
+  "try mode: a first run that ends incomplete keeps its task available",
+  () =>
+    withFixture({ E2E_AGENT_MODE: "incomplete" }, async ({ fixture, proxy }) => {
+      const run = await runWizard(fixture, proxy, [
+        [TRACKER_PROMPT, "\r"],
+        [FIRST_PROMPT, "\r"],
+        [/Let the worker do the 3 tasks in the background\? \[Y\/n\]: $/, "\r"],
+        [TOKEN_PROMPT, "\r"],
+        [SIGN_IN_PROMPT, "n\r"],
+      ]);
+      expect(run.output).not.toContain("✅ The run finished");
+      expect(run.output).toContain("The run did not complete: implementation incomplete");
+      expect(run.output).not.toContain("set GITHUB_TOKEN and run again");
+      const statuses = readdirSync(tryDir(fixture)).map(
+        (name) => /status:.*/.exec(readFileSync(join(tryDir(fixture), name), "utf8"))?.[0],
+      );
+      expect(statuses).toEqual(["status: todo", "status: todo", "status: todo"]);
+      // The readiness query the wizard saved matches all three.
+      expect(fixture.config().defaults?.task_query).toBe("status=todo");
+      expect(run.output).toMatch(/3 tasks match/);
+    }),
+  240_000,
+);
+
+ptyTest(
   "try mode: an automated environment never runs the task in the foreground",
   () =>
     withFixture({ E2E_KEEP_CI: "1" }, async ({ fixture, proxy, invocations }) => {
