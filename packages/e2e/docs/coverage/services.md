@@ -254,6 +254,30 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Missing: A second auto-merge the same day joining the group (`Auto-merged <n> PRs in <repo> today`); a failed or refused merge raising no `pr_auto_merged` (only the held PR is driven); `pr_auto_merged` in a daily digest. No real Slack workspace or GitHub merge.
 - Last reviewed: 2026-12-22
 
+### Free for public repositories: injected tasks, `worker add` refusal, doctor and headless init
+
+- Surface: `devintern worker` surface
+- Status: `default`
+- Evidence: `tests/local/services-public-repos.test.ts` (`bun run --filter @devintern/e2e test`): a public repository runs with the mandatory PR footer while one of unknown visibility is held; `worker add` refuses a private repository and a queued task on it stays pending; doctor and headless init list each repository's coverage.
+- Missing: GitLab and Bitbucket visibility lookups; a failed or rate-limited GitHub lookup (unit only, `packages/code/tests/public-repos.test.ts`). `webhook serve` is in another area.
+- Last reviewed: 2026-12-23
+
+### Free for public repositories: visibility change on a running worker (gap `e2e-services-public-repos-visibility-change`)
+
+- Surface: `devintern worker` surface
+- Status: `default`
+- Evidence: `tests/local/services-public-repos-worker.test.ts` (`bun run --filter @devintern/e2e test`): a queued task on a private repository is held; after the repository turns public it runs once and opens its PR; after it turns private again the next task is held and the worker keeps running.
+- Missing: the 5-minute timer recheck (`VISIBILITY_TTL_MS`) is not waited out; the test triggers the lookup with a config reload. A change while a run is in flight.
+- Last reviewed: 2026-12-23
+
+### Free for public repositories: scheduled automations and estimations held (gap `e2e-services-public-repos-scheduled-work-held`)
+
+- Surface: `devintern worker` surface
+- Status: `default`
+- Evidence: `tests/local/services-public-repos-worker.test.ts` (`bun run --filter @devintern/e2e test`): of two due automations only the one on the public repository runs; the one on an unknown-visibility repository and a Jira estimation stay due, with no run record, agent run or tracker request, and one estimation notice; after a paid verdict and the access check, each runs once.
+- Missing: an automation without `repo` in a multi-repository workspace; dashboard "Run now" on a held entry; the other held pollers (review, CI fix, conflict, auto-merge, stacked PRs).
+- Last reviewed: 2026-12-23
+
 ## Backlog
 
 Priority numbers are the global ranking from the
@@ -389,3 +413,17 @@ Priority numbers are the global ranking from the
 - How: `helpers/github-offline-worker.ts` (now with `workspaceTomlTables` and `daemonBunArgs` options) with the shared notification setup. The daemon loads the GitHub redirect preload through `BUN_OPTIONS` and `FAST_TICK_BUN_ARGS`. The fake agent is held (`E2E_AGENT_GATE`) until the first delivery tick, because a channel delivers only notifications newer than it. Only one channel per type can be configured, so the default-severity case is a second run.
 - Run: `bun run --filter @devintern/e2e test`, or `bun test ./tests/local/worker-notification-auto-merged.test.ts` from `packages/e2e`.
 - Prerequisites: the built CLI (`bun run --filter @getdevintern/code build`); otherwise the file skips. `git` on `PATH`. No network or account. About 35 s for all three tests.
+
+### `tests/local/services-public-repos.test.ts`
+
+- Proves: a signed-in worker with no paid license runs only repositories confirmed public, keeps the PR footer, refuses `worker add` for a private repository, and reports coverage in doctor and headless init.
+- How: `helpers/public-repos-worker.ts` wraps `helpers/github-offline-worker.ts` with a fake session (`providers/fake-supabase-auth.ts`), a `public-repos` verdict (`providers/fake-license.ts`), and a refusing recording proxy.
+- Run: `bun run --filter @devintern/e2e test`, or `bun test tests/local/services-public-repos.test.ts` from `packages/e2e`.
+- Prerequisites: the built CLI (`bun run --filter @getdevintern/code build`); otherwise the file skips. `git` on `PATH`. No network or account.
+
+### `tests/local/services-public-repos-worker.test.ts`
+
+- Proves: the visibility-change and scheduled-work rows above.
+- How: the same `helpers/public-repos-worker.ts` workspace. `github.repoPrivate` flips the visibility and appending a disabled automation makes the worker look it up again. For scheduled work, the cursors are moved with `setScheduleNextDue` while the worker is stopped, the estimation uses `providers/fake-jira.ts` with an old enough ticket, and `helpers/fast-access-check-tick-preload.cjs` shortens the hourly access check before the license fake starts answering with a paid entitlement.
+- Run: `bun run --filter @devintern/e2e test`, or `bun test tests/local/services-public-repos-worker.test.ts` from `packages/e2e`.
+- Prerequisites: as above. About 50 s, mostly the 30 s recheck of held schedules.
