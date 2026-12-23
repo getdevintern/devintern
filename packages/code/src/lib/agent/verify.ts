@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "fs";
 import { dirname, isAbsolute, join, resolve } from "path";
 import { UsageLimitError } from "@devintern/agent-harness";
-import { ensureOutputDir } from "../config/output-dir";
+import { ensureOutputDir, taskOutputDir } from "../config/output-dir";
 import {
   filterByPriority,
   getPRDiff,
@@ -112,7 +112,9 @@ export function buildRepairPrompt(
 /** Directory holding the task's verification artifacts. */
 function taskArtifactDir(state: DeliveryState): string {
   const ctx = state.context;
-  return ctx.taskKey ? join(ensureOutputDir(), ctx.taskKey.toLowerCase()) : dirname(ctx.taskFile);
+  if (!ctx.taskKey) return dirname(ctx.taskFile);
+  ensureOutputDir();
+  return taskOutputDir(ctx.taskKey);
 }
 
 async function saveVerification(

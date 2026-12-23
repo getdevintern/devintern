@@ -8,6 +8,8 @@ import { RateLimiter } from "../code-host/github/webhook";
 import type { WebhookServerConfig } from "../../types/github-webhooks";
 import type { WebhookQueue } from "../state/webhook-queue";
 
+export type { WebhookDeliveryRef } from "../state/webhook-queue";
+
 export const DEFAULT_CONFIG: WebhookServerConfig = {
   port: parseInt(process.env.WEBHOOK_PORT || "3000", 10),
   host: process.env.WEBHOOK_HOST || "0.0.0.0",
@@ -35,16 +37,6 @@ export const runtime = {
   queue: null as WebhookQueue | null,
   failover: null as WorkerFailover | null,
 };
-
-/**
- * Identifies a provider delivery for in-flight/handled dedupe, so the
- * asynchronous processing pipeline can settle the claim that the HTTP handler
- * opened.
- */
-export interface WebhookDeliveryRef {
-  source: string;
-  externalId: string;
-}
 
 setInterval(() => rateLimiter.cleanup(), 60000);
 // Note: We use a single reusable worktree, so no periodic cleanup needed

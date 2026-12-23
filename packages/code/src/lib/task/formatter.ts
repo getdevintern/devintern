@@ -181,6 +181,7 @@ ${untrustedContentBlock(
       linkedResources,
       relatedIssues,
       comments,
+      omittedCommentCount,
       attachments,
       stackedOnSection,
     } = taskDetails;
@@ -371,6 +372,9 @@ ${untrustedContentBlock(overviewLines.join("\n"), "task overview")}
         "## Comments and Discussion\n\n" +
         untrustedContentBlock(body.trimEnd(), "comments") +
         "\n\n";
+    }
+    if (omittedCommentCount) {
+      prompt += `${TaskFormatter.omittedCommentsNote(omittedCommentCount)}\n\n`;
     }
 
     // Add implementation instructions
@@ -720,6 +724,20 @@ If you need clarification on any requirements or if the task description is uncl
     return section.trimEnd();
   }
 
+  /** Tells the agent the thread it sees is incomplete, without quoting any of it. */
+  private static omittedCommentsNote(count: number): string {
+    return (
+      `**Note:** ${count} comment(s) by people without write access to the repository were ` +
+      "left out, so the discussion above is not the complete thread."
+    );
+  }
+
+  /** The framed recent comments, plus the note about withheld ones. */
+  private static commentsPromptSection(recent: string, omitted: number | undefined): string {
+    const framed = this.frameExternal(recent, "comments");
+    return omitted ? `${framed}\n\n${this.omittedCommentsNote(omitted)}`.trim() : framed;
+  }
+
   /**
    * Render the most recent three comments as a prompt section.
    *
@@ -804,9 +822,9 @@ If you need clarification on any requirements or if the task description is uncl
           this.renderRelatedIssuesSummary(relatedIssues),
           "related work items",
         ),
-        comments: this.frameExternal(
+        comments: this.commentsPromptSection(
           this.renderRecentComments(comments, trackerBaseUrl, attachmentMap, richContentConverter),
-          "comments",
+          taskDetails.omittedCommentCount,
         ),
       },
       promptOptions,
@@ -893,9 +911,9 @@ If you need clarification on any requirements or if the task description is uncl
           this.renderRelatedIssuesSummary(relatedIssues),
           "related work items",
         ),
-        comments: this.frameExternal(
+        comments: this.commentsPromptSection(
           this.renderRecentComments(comments, trackerBaseUrl, attachmentMap, richContentConverter),
-          "comments",
+          taskDetails.omittedCommentCount,
         ),
       },
       promptOptions,

@@ -33,7 +33,7 @@ import { rewriteInjectedTaskFile } from "./injected-enqueue";
 import { cleanExitFailureReason, queueFailureReason } from "./queue-failure-reason";
 import { settleCancelledAndLog } from "./injected-cancel";
 import { HarnessHold } from "./injected-harness-hold";
-import { settleDeferredInjectedTask } from "./injected-deferral";
+import { settleDeferredInjectedTask, settleSkippedInjectedTask } from "./injected-deferral";
 import type { CancelRequestMetadata } from "./injected-cancel";
 
 /**
@@ -735,8 +735,7 @@ export class InjectedTaskAcquirer implements Acquirer {
       } else if (result === "skipped") {
         // Defensive: a skip means the ticket was left untouched, which is a
         // settled row rather than a failure.
-        store.finish(task.id, "done", "skipped: ticket unchanged since the incomplete attempt");
-        console.log(`⏭️  [${this.name}] ${task.taskKey} skipped; ticket unchanged`);
+        settleSkippedInjectedTask(task, { name: this.name, store, recorded });
       } else if (result === "deferred") {
         // Harness exhausted or unable to start: back to the queue with backoff,
         // under a durable consecutive-deferral budget so an unrecognized

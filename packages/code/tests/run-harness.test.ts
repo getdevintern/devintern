@@ -251,6 +251,7 @@ mock.module("../src/lib/code-host", () => ({
 mock.module("../src/lib/config/output-dir", () => ({
   resolveOutputDir: () => outDir,
   ensureOutputDir: () => outDir,
+  taskOutputDir: (taskKey: string) => join(outDir, taskKey.toLowerCase()),
 }));
 // Pipelines come only from the workspace. A test's `pipelineConfig` stands in
 // for a selected workspace pipeline; tests that pin a real workspace file

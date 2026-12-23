@@ -84,7 +84,18 @@ export class GitHubWebhookScenario {
     }
     Object.assign(s.env, options.env);
     this.installGitLog();
-    this.server = await WebhookServerFixture.start({
+    this.server = await this.startServer();
+  }
+
+  /** Stop `webhook serve` and start it again on the same checkout and queue DB. */
+  async restartServer(): Promise<void> {
+    await this.server.stop();
+    this.server = await this.startServer();
+  }
+
+  private startServer(): Promise<WebhookServerFixture> {
+    const s = this.standalone;
+    return WebhookServerFixture.start({
       root: s.root,
       env: s.env,
       cwd: s.seed,

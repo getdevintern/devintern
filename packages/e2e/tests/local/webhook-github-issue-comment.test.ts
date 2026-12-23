@@ -203,6 +203,14 @@ cliTest(
     s.github.permissionStatus.clear();
     await settled(s, await accept(s, payload, failed.deliveryId));
     expectOneFix(s, marker, before);
+    expect(s.queuedEventStatuses()).toEqual([]);
+
+    // The redelivery replaced the first attempt's row: a restart replays nothing.
+    const probes = s.github.permissionProbes.length;
+    await s.restartServer();
+    await Bun.sleep(QUIET_PERIOD_MS);
+    expect(s.github.permissionProbes).toHaveLength(probes);
+    expectOneFix(s, marker, before);
 
     expect(s.github.unexpectedRequests).toEqual([]);
     expect(s.secretsInOutput()).toEqual([]);

@@ -1,10 +1,12 @@
 /**
- * How a `worker add` row goes back to the queue when its run was deferred: a
- * genuine deferral spends the durable budget and backs off; a run the
- * supervisor never admitted costs nothing.
+ * How a `worker add` row is settled when its run did no work. A skipped one is
+ * done. A deferred one goes back to the queue: a genuine deferral spends the
+ * durable budget and backs off; a run the supervisor never admitted costs
+ * nothing.
  */
 
 import type { InjectedTask, InjectedTaskStore } from "../state/injected-tasks";
+import type { RunOutcomeHint } from "../worker/run-outcome-protocol";
 
 /**
  * Consecutive deferrals after which an injected task is settled `failed`.
@@ -72,4 +74,14 @@ export function settleDeferredInjectedTask(
         "giving up until it is re-queued",
     );
   }
+}
+
+/** Settle a skipped task, naming the reason a held one recorded. */
+export function settleSkippedInjectedTask(
+  task: Pick<InjectedTask, "id" | "taskKey">,
+  options: { name: string; store: InjectedTaskStore; recorded: RunOutcomeHint | undefined },
+): void {
+  const why = options.recorded?.reason ?? "ticket unchanged since the incomplete attempt";
+  options.store.finish(task.id, "done", `skipped: ${why}`);
+  console.log(`⏭️  [${options.name}] ${task.taskKey} skipped; ${why}`);
 }

@@ -28,6 +28,14 @@ export interface WebhookEvent {
   updatedAt: number;
   attempts: number;
   lastError?: string;
+  /** Provider delivery the event was queued for; absent on rows that have none. */
+  delivery?: WebhookDeliveryRef;
+}
+
+/** A provider delivery, as claimed and recorded by the queue's dedupe methods. */
+export interface WebhookDeliveryRef {
+  source: string;
+  externalId: string;
 }
 
 /** Queued event counts by status (completed events are deleted, so not counted). */
@@ -48,7 +56,7 @@ const WEBHOOK_EVENT_STATUSES = [
 export function readWebhookEvent(db: Database, id: string): WebhookEvent | null {
   const row = db
     .query(
-      `SELECT id, event_type, payload, status, created_at, updated_at, attempts, last_error
+      `SELECT *
        FROM webhook_events WHERE id = ?`,
     )
     .get(id);
@@ -68,7 +76,7 @@ export function readWebhookEvent(db: Database, id: string): WebhookEvent | null 
 export function readRecoverableEvents(db: Database): WebhookEvent[] {
   const rows = db
     .query(
-      `SELECT id, event_type, payload, status, created_at, updated_at, attempts, last_error
+      `SELECT *
        FROM webhook_events
        WHERE status IN ('pending', 'processing')
        ORDER BY created_at ASC`,
@@ -91,7 +99,7 @@ export function readRecoverableEvents(db: Database): WebhookEvent[] {
 export function readFailedEvents(db: Database): WebhookEvent[] {
   const rows = db
     .query(
-      `SELECT id, event_type, payload, status, created_at, updated_at, attempts, last_error
+      `SELECT *
        FROM webhook_events
        WHERE status = 'failed'
        ORDER BY created_at ASC`,
@@ -132,6 +140,8 @@ export function countWebhookEvents(db: Database): WebhookQueueStats {
 /** Parse one `webhook_events` row read from SQLite into a {@link WebhookEvent}. */
 function parseWebhookEventRow(row: unknown): WebhookEvent {
   const record = parseRowObject(row, "webhook_events row");
+  const source = optionalString(record, "delivery_source", "webhook_events row");
+  const externalId = optionalString(record, "delivery_id", "webhook_events row");
   return {
     id: requireString(record, "id", "webhook_events row"),
     eventType: requireString(record, "event_type", "webhook_events row"),
@@ -141,5 +151,6 @@ function parseWebhookEventRow(row: unknown): WebhookEvent {
     updatedAt: requireNumber(record, "updated_at", "webhook_events row"),
     attempts: requireNonNegativeInteger(record, "attempts", "webhook_events row"),
     lastError: optionalString(record, "last_error", "webhook_events row"),
+    ...(source && externalId ? { delivery: { source, externalId } } : {}),
   };
 }
