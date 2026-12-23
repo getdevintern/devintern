@@ -116,6 +116,14 @@ export type ConnectOutcome =
       team?: string;
     }
   | { kind: "disconnected"; target: "jira" }
+  | {
+      /** Free for public repositories: the relay serves none of these projects. */
+      kind: "polling_only";
+      target: "gitlab";
+      projects: string[];
+      /** Other projects of the same run did connect. */
+      othersConnected: boolean;
+    }
   | { kind: "not_signed_in"; target: string; error: string }
   | {
       kind: "failed";

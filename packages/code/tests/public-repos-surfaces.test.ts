@@ -17,7 +17,9 @@ import {
 import type { ConnectOutcome } from "../src/lib/relay/connect-worker";
 import {
   describeGitHubPairingFailure,
+  loadPendingGitHubPairing,
   pollGitHubPairing,
+  savePendingGitHubPairing,
   startGitHubRepoPairing,
 } from "../src/lib/relay/github-pairing";
 import { relayResponseError, RelayDeniedError, saveRelayState } from "../src/lib/relay/state";
@@ -54,8 +56,11 @@ remote = "https://gitlab.com/acme/lab.git"
 let dir: string;
 let logs: string[] = [];
 let spies: Array<{ mockRestore: () => void }> = [];
+let savedEnv: NodeJS.ProcessEnv;
 
 beforeEach(() => {
+  // `worker connect` loads the workspace `.env` into `process.env`.
+  savedEnv = { ...process.env };
   dir = mkdtempSync(join(tmpdir(), "public-repos-surfaces-"));
   logs = [];
   spies = (["log", "warn", "error"] as const).map((method) =>
@@ -68,6 +73,7 @@ beforeEach(() => {
 afterEach(() => {
   for (const spy of spies) spy.mockRestore();
   rmSync(dir, { recursive: true, force: true });
+  process.env = { ...savedEnv };
 });
 
 const ENTITLEMENT: ReadinessCheck = {
@@ -290,6 +296,148 @@ remote = "https://github.com/acme/closed.git"
     expect(code).toBe(0);
     expect(logs.join("\n")).toContain('"acme/closed" needs a Solo or Team license');
     expect(logs.join("\n")).not.toContain("All workspace GitHub repositories are verified");
+  });
+
+  test.each([
+    ["private owner first", ["priv/closed", "pub/open"]],
+    ["public owner first", ["pub/open", "priv/closed"]],
+    ["only private owners", ["priv/closed", "other/closed"]],
+  ])("connect across owners does not depend on their order: %s", async (_name, repos) => {
+    saveRelayState(STATE, dir);
+    writeFileSync(
+      join(dir, "workspace.toml"),
+      `[defaults]\ntracker = "jira"\n` +
+        repos
+          .map(
+            (repo, index) =>
+              `\n[[repos]]\nname = "r${index}"\nremote = "https://github.com/${repo}.git"\n`,
+          )
+          .join(""),
+    );
+    writeFileSync(join(dir, ".env"), "GITHUB_TOKEN=ghp_test\n");
+    // Refuses a private-only verify and accepts `pub/open`.
+    const relay = (async (_input: unknown, init?: RequestInit) => {
+      const body = String(init?.body);
+      if (!body.includes("verify-github-repos")) return new Response("", { status: 404 });
+      if (!body.includes("pub/open")) return denied("public_repos_only");
+      return Response.json({
+        customerId: "cus",
+        licenseSource: "public-repos",
+        registrations: [],
+        repositories: [{ repo: "pub/open", installationId: 1, repositoryId: 2 }],
+        unverified: [],
+      });
+    }) as unknown as typeof fetch;
+
+    const code = await runWorkerConnectCommand(["github"], {
+      workspaceDir: dir,
+      relayUrl: RELAY_URL,
+      getAccessToken: async () => "token",
+      fetchImpl: relay,
+    });
+
+    const anyPublic = repos.includes("pub/open");
+    expect(code).toBe(anyPublic ? 0 : 1);
+    expect(logs.join("\n")).toContain('"priv/closed" needs a Solo or Team license');
+    expect(logs.join("\n")).not.toContain("pairing(s) failed");
+    expect(logs.join("\n").includes("❌")).toBe(!anyPublic);
+  });
+
+  test.each([
+    // The pairing completes, then verify refuses the private repository.
+    ["completed pairing, public repository connected", "complete", true, 0],
+    ["refused pairing, public repository connected", "refused", true, 0],
+    ["refused pairing, nothing connected", "refused", false, 1],
+  ])("connect github --status: %s", async (_name, pairingState, anyPublic, expected) => {
+    saveRelayState(anyPublic ? connected : STATE, dir);
+    savePendingGitHubPairing(
+      {
+        id: "p",
+        installUrl: "https://github.com/apps/x",
+        pairingStatusUrl: `${RELAY_URL}/v1/pairing/p`,
+        expiresAt: Date.now() + 60_000,
+        repos: ["acme/closed"],
+        relayUrl: RELAY_URL,
+      },
+      dir,
+    );
+    writeFileSync(
+      join(dir, "workspace.toml"),
+      `[defaults]\ntracker = "jira"\n\n[[repos]]\nname = "closed"\nremote = "https://github.com/acme/closed.git"\n`,
+    );
+    writeFileSync(join(dir, ".env"), "GITHUB_TOKEN=ghp_test\n");
+    const relay = (async (input: unknown, init?: RequestInit) => {
+      if (String(input).includes("/v1/pairing/p")) {
+        return pairingState === "refused"
+          ? denied("public_repos_only")
+          : Response.json({
+              status: "complete",
+              customerId: "cus",
+              licenseSource: "public-repos",
+              registrations: [],
+              repositories: [],
+            });
+      }
+      return String(init?.body).includes("verify-github-repos")
+        ? denied("public_repos_only")
+        : new Response("", { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const code = await runWorkerConnectCommand(["github", "--status"], {
+      workspaceDir: dir,
+      relayUrl: RELAY_URL,
+      getAccessToken: async () => "token",
+      fetchImpl: relay,
+    });
+
+    expect(logs.join("\n")).toContain('"acme/closed" needs a Solo or Team license');
+    expect(code).toBe(expected);
+    expect(logs.join("\n").includes("❌")).toBe(!anyPublic);
+    expect(loadPendingGitHubPairing(dir)).toBeNull();
+  });
+
+  test.each([
+    ["every project refused", ["acme/intern", "acme/lab"], "polling_only"],
+    ["one project connected", ["acme/intern"], "connected"],
+  ])("connect gitlab --json: %s", async (_name, refused, result) => {
+    writeFileSync(
+      join(dir, "workspace.toml"),
+      `[defaults]\ntracker = "jira"\n` +
+        ["intern", "lab"]
+          .map(
+            (name) =>
+              `\n[[repos]]\nname = "${name}"\nremote = "https://gitlab.com/acme/${name}.git"\n`,
+          )
+          .join(""),
+    );
+    writeFileSync(join(dir, ".env"), "GITLAB_WEBHOOK_ADMIN_TOKEN=admin\n");
+    const stdout: string[] = [];
+    const write = spyOn(process.stdout, "write").mockImplementation(
+      (chunk: unknown, done?: unknown) => {
+        stdout.push(String(chunk));
+        // `writeStdout` stays pending until this callback fires.
+        if (typeof done === "function") done();
+        return true;
+      },
+    );
+    spies.push(write);
+
+    const code = await runWorkerConnectCommand(["gitlab", "--json"], {
+      workspaceDir: dir,
+      relayUrl: RELAY_URL,
+      getAccessToken: async () => "token",
+      // Stands in for the hook install: a refused project reports itself left out.
+      runConnect: async (_target, deps) => {
+        if (refused.includes(deps.gitlabProject!.projectPath)) deps.onLeftOut?.();
+        return 0;
+      },
+    });
+
+    write.mockRestore();
+    const document = JSON.parse([...stdout, ...logs].find((line) => line.startsWith("{"))!);
+    expect(code).toBe(0);
+    expect(document).toMatchObject({ target: "gitlab", result });
+    expect(document.warnings[0]).toContain(refused.join(", "));
   });
 
   test("auto-verify logs the hold once, not as a failure", async () => {

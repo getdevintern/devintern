@@ -28,13 +28,22 @@ interface ConnectReport {
   onOutcome?: (outcome: ConnectOutcome) => void;
   /** Called when a requested repository was not connected, so no "all verified" line follows. */
   onLeftOut?: () => void;
+  /**
+   * The caller connects repositories in several calls: one that connects
+   * nothing because everything is private is not a failure by itself. The
+   * caller decides once all calls have run.
+   */
+  deferPublicOnlyFailure?: boolean;
 }
 
 /**
  * Which of the repositories the pairing did not return were left out for being
  * private. A failed lookup names none, so they are reported as not granted.
  */
-async function leftOutAsPrivate(missing: string[], options: ConnectionOptions): Promise<string[]> {
+export async function leftOutAsPrivate(
+  missing: string[],
+  options: ConnectionOptions,
+): Promise<string[]> {
   try {
     const result = await verifyGitHubReposWithSession({
       ...options,
@@ -87,7 +96,10 @@ export async function reportGitHubConnection(
     );
     return fail(error, "repositories_not_granted");
   }
-  if (connected.length === 0) {
+  // Nothing in this batch connected: that fails only a workspace with no other public repository.
+  const connectedElsewhere = [...verified].some((repo) => !privateRepos.includes(repo));
+  if (connected.length === 0 && !connectedElsewhere) {
+    if (report.deferPublicOnlyFailure) return 0;
     const error = publicReposOnlyDenial(privateRepos);
     console.error(`❌ ${error}`);
     return fail(error, "public_repos_only");
@@ -103,13 +115,17 @@ export async function reportGitHubConnection(
 export function reportPrivateOnlyConnect(
   error: RelayDeniedError,
   workingDir: string,
-  { onOutcome, onLeftOut }: ConnectReport,
+  { onOutcome, onLeftOut, deferPublicOnlyFailure }: ConnectReport,
 ): number {
   onLeftOut?.();
   const state = loadRelayState(workingDir);
   if (state && verifiedGitHubRelayRepositories(state).length > 0) {
     console.log(`ℹ️  ${error.message}`);
     onOutcome?.({ kind: "connected", target: "github", repos: [], relayUrl: state.relayUrl });
+    return 0;
+  }
+  if (deferPublicOnlyFailure) {
+    console.log(`ℹ️  ${error.message}`);
     return 0;
   }
   console.error(`❌ ${error.message}`);

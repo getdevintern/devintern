@@ -8,8 +8,8 @@ import {
   loadPendingGitHubPairing,
   pollGitHubPairing,
 } from "./github-pairing";
-import { reportGitHubConnection } from "./github-connection";
-import { loadRelayState, resolveRelayUrl } from "./state";
+import { reportGitHubConnection, reportPrivateOnlyConnect } from "./github-connection";
+import { loadRelayState, RelayDeniedError, resolveRelayUrl } from "./state";
 
 /** Check the pairing a previous `--no-wait` (or interrupted) run recorded, once. */
 export async function connectGitHubStatus(
@@ -55,6 +55,12 @@ export async function connectGitHubStatus(
         "The GitHub pairing expired. Start again with `devintern worker connect github --no-wait`.",
         "pairing_expired",
       );
+    }
+    if (polled.kind === "failure" && polled.code === "public_repos_only") {
+      // Nothing is left to finish for private repositories.
+      clearPendingGitHubPairing(connectOpts.workingDir);
+      const denial = new RelayDeniedError(polled.detail, polled.code);
+      return reportPrivateOnlyConnect(denial, connectOpts.workingDir, deps);
     }
     if (polled.kind === "failure") {
       return fail(describeGitHubPairingFailure(polled), polled.code);

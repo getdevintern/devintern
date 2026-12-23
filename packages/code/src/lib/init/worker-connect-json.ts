@@ -16,11 +16,15 @@ import type { SentryMonitorReport } from "./worker-sentry-noninteractive";
 export const CONNECT_JSON_SCHEMA = "devintern.worker-connect";
 export const CONNECT_JSON_VERSION = 1;
 
-/** `connected`, `disconnected` and `pending` exit 0, `action_required` exits 2, `failure` exits 1. */
+/**
+ * `connected`, `disconnected`, `pending` and `polling_only` exit 0,
+ * `action_required` exits 2, `failure` exits 1.
+ */
 export type ConnectJsonResult =
   | "connected"
   | "disconnected"
   | "pending"
+  | "polling_only"
   | "action_required"
   | "failure";
 
@@ -108,7 +112,7 @@ export function aggregateResult(docs: ConnectTargetJson[]): ConnectJsonResult {
   for (const result of ["action_required", "failure", "pending"] as const) {
     if (docs.some((doc) => doc.result === result)) return result;
   }
-  return "connected";
+  return docs.every((doc) => doc.result === "polling_only") ? "polling_only" : "connected";
 }
 
 /** Strip the leading status glyph the human output adds to an error line. */
@@ -297,10 +301,25 @@ function describeTarget(input: TargetDocumentInput): ConnectTargetJson {
       error: plainMessage(input.errorLines.at(-1)) ?? `devintern worker connect ${target} failed.`,
     };
   }
+  return describeFinished(target, outcomes);
+}
+
+/** A run that exited 0 with nothing left to do: connected, or left to polling. */
+function describeFinished(target: string, outcomes: ConnectOutcome[]): ConnectTargetJson {
   const repos = outcomes.flatMap((outcome) =>
     outcome.kind === "connected" ? (outcome.repos ?? []) : [],
   );
   const relayUrl = outcomes.find((outcome) => outcome.kind === "connected")?.relayUrl;
+  const polling = outcomes.find((outcome) => outcome.kind === "polling_only");
+  if (polling?.kind === "polling_only") {
+    const warnings = [
+      `The relay does not serve GitLab projects on Free for public repositories; ` +
+        `using polling: ${polling.projects.join(", ")}`,
+    ];
+    return polling.othersConnected
+      ? { target, result: "connected", warnings }
+      : { target, result: "polling_only", code: "public_repos_only", warnings };
+  }
   return {
     target,
     result: "connected",

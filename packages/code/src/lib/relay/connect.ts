@@ -134,6 +134,8 @@ export interface WorkspaceRelayConnectDeps
   disconnectGitLab?: boolean;
   /** The free tier left a repository or project to polling. */
   onLeftOut?: () => void;
+  /** GitHub: one of several connect calls, so "everything here is private" is not yet a failure. */
+  deferPublicOnlyFailure?: boolean;
   /** Injectable local project-hook administrator for tests. */
   gitlabAdmin?: {
     resolveMaintainedProject(projectPath: string): Promise<GitLabWebhookProject>;

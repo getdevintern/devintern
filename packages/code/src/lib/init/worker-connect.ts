@@ -17,6 +17,7 @@ import type {
   RelayConnectTarget,
   WorkspaceRelayConnectDeps,
 } from "../relay/connect";
+import { publicReposOnlyDenial } from "../relay/state";
 import { isSentryCloudUrl } from "../observability/sentry-auth";
 import { jiraConnectMode } from "../relay/jira-oauth";
 import { linearConnectMode } from "../relay/linear-oauth";
@@ -676,7 +677,7 @@ async function runGitLabConnectTargets(
     return 1;
   }
   let failures = 0;
-  let leftOut = 0;
+  const leftOut: string[] = [];
   for (const project of projects) {
     console.log(`🔗 Connecting GitLab project ${project.projectPath} (${project.repoName}).`);
     const result = await runConnect("gitlab", {
@@ -687,15 +688,23 @@ async function runGitLabConnectTargets(
         projectPath: project.projectPath,
       },
       disconnectGitLab: disconnect,
-      onLeftOut: () => leftOut++,
+      onLeftOut: () => leftOut.push(project.projectPath),
     });
     if (result !== 0) failures++;
+  }
+  if (leftOut.length > 0) {
+    connectDeps.onOutcome?.({
+      kind: "polling_only",
+      target: "gitlab",
+      projects: leftOut,
+      othersConnected: leftOut.length + failures < projects.length,
+    });
   }
   if (failures > 0) {
     console.error(`❌ ${failures} GitLab project hook setup(s) failed; polling remains enabled.`);
     return 1;
   }
-  if (leftOut === 0) {
+  if (leftOut.length === 0) {
     console.log("✅ All workspace GitLab projects are connected for relay delivery.");
   }
   return 0;
@@ -743,6 +752,8 @@ async function runGitHubConnectTargets(
   const tracked: WorkspaceRelayConnectDeps = {
     ...connectDeps,
     onLeftOut: () => (leftOut = true),
+    // Whether private repositories fail the run depends on every owner group.
+    deferPublicOnlyFailure: true,
     onOutcome(outcome) {
       if (outcome.kind === "pending") pairingStarted = true;
       if (outcome.kind === "not_signed_in") signedOut = true;
@@ -781,6 +792,12 @@ async function runGitHubConnectTargets(
     // The per-account step already printed the URL and the `--status` command.
     console.log("⏳ GitHub pairing started.");
     return 0;
+  }
+  if (leftOut && !hasGitHubRelayRegistration(loadRelayState(workspaceDir))) {
+    const error = publicReposOnlyDenial(repos);
+    console.error(`❌ ${error}`);
+    connectDeps.onOutcome?.({ kind: "failed", target: "github", code: "public_repos_only", error });
+    return 1;
   }
   if (!leftOut) {
     console.log("✅ All workspace GitHub repositories are verified for relay delivery.");

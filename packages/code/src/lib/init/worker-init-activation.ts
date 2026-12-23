@@ -31,12 +31,12 @@ import {
   workerLoginCommandFor,
 } from "../account/worker-pilot";
 import { isPromptAbort } from "../cli/prompt-abort";
+import { publicReposOnlyMessage } from "../worker/repo-access";
 import { hasGitHubAppCredentials, loadGitHubAppRecord } from "../code-host/github/app-setup";
 import { hasGitHubPrCredential } from "../code-host/github/auth";
 import { PRManager } from "../code-host/index";
 import type { WorkerEntitlementLike } from "../observability/worker-readiness";
 import { connectRelayTarget, hasGitHubRelayRegistration, loadRelayState } from "../relay/connect";
-import type { PendingGitHubPairing } from "../relay/connect";
 import { pairingNextUrl } from "../relay/github-pairing";
 import { loadWorkspaceConfig } from "../workspace/config";
 import type { WorkspaceConfig } from "../workspace/config";
@@ -67,6 +67,8 @@ import {
   FINISH_GITHUB_PAIRING_COMMAND,
   waitForGitHubAppInstall,
 } from "./worker-init-github-app-wait";
+import { pairGitHubRepos } from "./worker-init-github-pairing";
+import type { GitHubPairingHooks } from "./worker-init-github-pairing";
 import type {
   Env,
   NonInteractiveInitDeps,
@@ -209,10 +211,17 @@ export async function relayStep(run: SetupRun): Promise<boolean> {
   }
 
   run.log("   Connecting instant events through the DevIntern relay (no open port needed)...");
+  let gitLabLeftOut = false;
   const connectRelay =
     run.deps.connectRelay ??
     ((options) =>
       defaultConnectRelay(options, run.deps.runRelayConnect ?? connectRelayTarget, {
+        onLeftOut: (repo) => {
+          (run.githubAppPrivate ??= []).push(repo.toLowerCase());
+        },
+        onGitLabLeftOut: () => {
+          gitLabLeftOut = true;
+        },
         onGitHubPairing: async (pairing, getAccessToken) => {
           run.githubAppUrl = pairingNextUrl(pairing);
           run.githubAppWait = await waitForGitHubAppInstall(
@@ -222,9 +231,12 @@ export async function relayStep(run: SetupRun): Promise<boolean> {
               onMissingRepositories: (repos) => {
                 run.githubAppMissing = repos;
               },
+              onPrivateRepositories: (repos) => {
+                (run.githubAppPrivate ??= []).push(...repos.map((repo) => repo.toLowerCase()));
+              },
             },
           );
-          return run.githubAppWait === "installed";
+          return run.githubAppWait;
         },
       }));
   try {
@@ -238,7 +250,15 @@ export async function relayStep(run: SetupRun): Promise<boolean> {
     outcome.relayConnect = connected ? "succeeded" : "partial";
     if (connected) {
       run.log(`✅ Relay pairing stored under ${workspaceDir}.`);
-    } else if (run.githubAppWait && run.githubAppWait !== "installed") {
+    } else if (run.githubAppPrivate && !outcome.relayConnected) {
+      run.log("   Private repositories use polling on Free for public repositories.");
+    } else if (gitLabLeftOut && !outcome.relayConnected) {
+      run.log("   GitLab projects use polling on Free for public repositories.");
+    } else if (
+      run.githubAppWait &&
+      run.githubAppWait !== "installed" &&
+      run.githubAppWait !== "private_only"
+    ) {
       run.log("   Relay pairing is not finished yet. Polling still works in the meantime.");
     } else {
       run.log(
@@ -420,13 +440,7 @@ async function defaultConnectRelay(
     log: LogFn;
   },
   runConnect: typeof connectRelayTarget = connectRelayTarget,
-  hooks: {
-    /** A GitHub pairing waits for the App install; resolve true once it is verified. */
-    onGitHubPairing?: (
-      pairing: PendingGitHubPairing,
-      getAccessToken: () => Promise<string>,
-    ) => Promise<boolean>;
-  } = {},
+  hooks: GitHubPairingHooks & { onGitLabLeftOut?: () => void } = {},
 ): Promise<boolean> {
   const getAccessToken = async () => {
     const user = await requireAuthenticatedUser(
@@ -444,45 +458,35 @@ async function defaultConnectRelay(
   };
 
   const repos = workspaceGitHubRepos(workspace);
-  for (const [index, repo] of repos.entries()) {
-    // Start the pairing without the connect command's own wait, so the
-    // wizard's wait (with Enter to skip) takes over.
-    let pairing: PendingGitHubPairing | undefined;
-    const ok =
-      (await runConnect("github", {
-        ...deps,
-        repo,
-        noWait: true,
-        onOutcome: (outcome) => {
-          if (outcome.kind === "pending") pairing = outcome.pairing;
-        },
-      })) === 0;
-    if (pairing) {
-      const pending: PendingGitHubPairing = pairing;
-      const installed =
-        ok && hooks.onGitHubPairing ? await hooks.onGitHubPairing(pending, getAccessToken) : false;
-      results.push(installed);
-      const rest = repos.slice(index + 1);
-      if (!installed && rest.length > 0) {
-        // Only one pairing can wait at a time (`connect github --status`
-        // finishes the recorded one), so do not start, or wait for, the rest.
-        options.log(
-          `   Not pairing ${rest.join(", ")} yet: finish ${repo} first, then run ` +
-            "`devintern worker connect github`.",
-        );
-        results.push(false);
-        break;
-      }
-    } else {
-      results.push(ok);
-    }
-  }
+  results.push(
+    ...(await pairGitHubRepos(repos, {
+      workspaceDir: options.workspaceDir,
+      getAccessToken,
+      log: options.log,
+      runConnect,
+      hooks,
+    })),
+  );
   if (repos.length === 0) {
     options.log("   No GitHub remote detected; skipping GitHub relay registration.");
   }
   const gitlabProjects = workspaceGitLabRelayProjects(workspace, options.workspaceDir);
+  let gitLabLeftOut = false;
   for (const { env, instanceUrl, projectPath } of gitlabProjects) {
-    await connect("gitlab", { env, gitlabProject: { instanceUrl, projectPath } });
+    let leftOut = false;
+    const code = await runConnect("gitlab", {
+      ...deps,
+      env,
+      gitlabProject: { instanceUrl, projectPath },
+      onLeftOut: () => (leftOut = true),
+    });
+    // A project left to polling is neither connected nor a failure.
+    if (leftOut) {
+      gitLabLeftOut = true;
+      hooks.onGitLabLeftOut?.();
+    } else {
+      results.push(code === 0);
+    }
   }
   if (gitlabProjects.length === 0) {
     options.log("   No GitLab remote detected; skipping GitLab relay registration.");
@@ -499,6 +503,8 @@ async function defaultConnectRelay(
       options.trackerType === "linear" ? { linearApiKey: true } : {},
     );
   }
+  // Nothing connected at all must not read as a stored pairing.
+  if (gitLabLeftOut && results.length === 0 && !oauthTracker) return false;
   return results.every(Boolean);
 }
 
@@ -603,6 +609,11 @@ function relayGitHubApp(
       `✅ GitHub App already verified for ${existing.repo} (${existing.connectedAt ?? "unknown date"}).`,
     );
     return "existing";
+  }
+  if (ctx.githubAppPrivate?.includes(githubRepo.toLowerCase())) {
+    ctx.githubAppPrivateCheckout = githubRepo;
+    ctx.log(`   ${publicReposOnlyMessage(githubRepo)}`);
+    return "skipped";
   }
   ctx.log("   No verified GitHub App pairing was recorded.");
   // A completed pairing that granted other repositories: name what is missing

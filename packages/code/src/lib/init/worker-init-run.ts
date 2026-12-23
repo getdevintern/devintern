@@ -301,6 +301,10 @@ export interface PromptRun {
   githubAppWait?: GitHubAppWaitResult;
   /** Paired repositories a completed App pairing did not grant (set with `partial`). */
   githubAppMissing?: string[];
+  /** Repositories the free tier left to polling for being private (lowercase). */
+  githubAppPrivate?: string[];
+  /** The checkout's repository, when it is one of those. */
+  githubAppPrivateCheckout?: string;
   /**
    * Set while a later step has sent the wizard back to this step id (the
    * query step, after a credential or repository-access failure); the
