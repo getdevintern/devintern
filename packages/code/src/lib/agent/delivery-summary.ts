@@ -88,21 +88,34 @@ const SKIPPED_COUNT_PREFIX = /(?:^|[\s(,])\d+\s+(?:[a-z]+\s+)?$/i;
 const NO_VERIFY_NEGATED_PREFIX =
   /(?:\bwithout|\bno|\bnever|\bnot|n['\u2019]t)\s+(?:(?:to|use|used|using|need|needed|any|the|a)\s+)*[`"']?$/i;
 
+/**
+ * Wording that says a commit or check could not happen. Before "without", it
+ * turns the negation around: "could not commit without `--no-verify`" means
+ * the flag was needed.
+ */
+const BLOCKED_PATTERN =
+  /\b(?:(?:could|would)(?: not|n['\u2019]t)|can(?:not| not|['\u2019]t)|won['\u2019]t|will not|unable|impossible|not (?:be )?possible|no way|(?:(?:do|does|did)(?: not|n['\u2019]t)) (?:pass|succeed|work|go through)|fail(?:s|ed|ing)?)\b/i;
+
 /** The text after a `--no-verify` mention when it says the flag was not used. */
 const NO_VERIFY_NEGATED_SUFFIX =
   /^[`"']?\s+(?:(?:was|were|is|are)(?:\s+not|n['\u2019]t)|not|never)\s+(?:used|needed|required|necessary|applied)\b/i;
 
 /**
  * Whether a clause says a commit used `--no-verify`. A negated mention does
- * not count; any wording that is not clearly negated does, so a real bypass is
+ * not count, unless it is a "without" that follows {@link BLOCKED_PATTERN};
+ * any wording that is not clearly negated does, so a real bypass is
  * never hidden.
  */
 function usesNoVerify(clause: string): boolean {
   for (const match of clause.matchAll(/--no-verify/gi)) {
     const prefix = clause.slice(0, match.index);
     const suffix = clause.slice(match.index + match[0].length);
-    if (NO_VERIFY_NEGATED_PREFIX.test(prefix) || NO_VERIFY_NEGATED_SUFFIX.test(suffix)) continue;
-    return true;
+    if (NO_VERIFY_NEGATED_SUFFIX.test(suffix)) continue;
+    const negation = NO_VERIFY_NEGATED_PREFIX.exec(prefix);
+    if (!negation) return true;
+    const neededTheFlag =
+      /^without\b/i.test(negation[0]) && BLOCKED_PATTERN.test(prefix.slice(0, negation.index));
+    if (neededTheFlag) return true;
   }
   return false;
 }

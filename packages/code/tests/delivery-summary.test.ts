@@ -470,6 +470,12 @@ describe("--no-verify caveats", () => {
       "Committed with `--no-verify`",
       "used --no-verify because the hook failed",
       "Committed with --no-verify, not pushed",
+      "Could not commit without `--no-verify`",
+      "The hook fails, so the commit was not possible without --no-verify",
+      "Can't commit without using --no-verify",
+      "unable to commit without --no-verify",
+      "the pre-commit hook fails without --no-verify",
+      "The hook wouldn\u2019t pass without --no-verify",
     ]) {
       expect(caveats(line)).toEqual([line]);
     }
