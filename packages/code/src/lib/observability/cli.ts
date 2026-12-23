@@ -112,6 +112,7 @@ export async function runDashboardCommand(args: string[]): Promise<void> {
     supabaseConfig: loadSupabaseConfig(),
     requireAutomation: true,
     allowTrial: true,
+    allowPublicRepos: true,
   });
   if (licenseResult.trialAvailable) {
     licenseResult.valid = false;

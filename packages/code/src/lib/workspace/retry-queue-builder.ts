@@ -17,6 +17,7 @@ import { workspaceDbPath } from "./paths";
 import { repoHarnessWait } from "./repo-harness";
 import { waitingHarnessFor } from "./usage-limit-resume";
 import { RetryQueueAcquirer } from "./retry-acquirer";
+import { publicReposOnlyMessage } from "../worker/repo-access";
 import type { TrackerDependencyGate } from "./tracker-dependency-gate";
 
 /**
@@ -65,6 +66,9 @@ export function buildRetryQueueAcquirer(
           // branch and prior report instead of the just-opened run.
           pickupRunId: retry.runId,
           dependencyGate,
+          onDeferred: (reason, repo) => {
+            if (reason === "repo_held") held = publicReposOnlyMessage(repo ?? taskKey);
+          },
         },
       )(taskKey, routable);
       if (result === "waiting") {

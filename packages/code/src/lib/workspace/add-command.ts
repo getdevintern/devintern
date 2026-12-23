@@ -16,7 +16,6 @@
 import { readFileSync } from "fs";
 
 import { listHarnesses } from "@devintern/agent-harness";
-import { checkLicense } from "@devintern/license-check";
 
 import type { AgentSelection } from "../agent/selection";
 import { rawWorkspaceFlag, reportCommandFailure, stepContextFor } from "../cli/command-failure";
@@ -27,13 +26,12 @@ import { LockManager } from "../lock-manager";
 import type { PidLiveness } from "../lock-manager";
 import { readWorkerHarnessPause } from "../observability/harness-pause";
 import type { WorkerHarnessPause } from "../observability/harness-pause";
-import { loadSupabaseConfig } from "../cli/bootstrap";
 import { injectedDependenciesUnsupported } from "./worker-mode";
 import { mergeUnobservableRepos } from "./dependency-hosts";
 import { InjectedTaskStore } from "../state/injected-tasks";
 import type { InjectedTask } from "../state/injected-tasks";
 import { injectedTaskHasRun } from "./injected-task-runs";
-import { applyWorkspaceProcessEnv, repoGitHubSlug } from "./env";
+import { repoGitHubSlug } from "./env";
 import { enqueueInjectedTask, InjectedTaskDependencyError } from "./injected-enqueue";
 import { resolveDependencyMode } from "../dependencies/gate";
 import type { DependencyMode } from "../dependencies/gate";
@@ -42,13 +40,7 @@ import {
   injectedChildStillRunningMessage,
   interruptedChildStillRunning,
 } from "./injected-recovery";
-import {
-  injectedTasksDir,
-  workspaceCodeStateDir,
-  workspaceDbPath,
-  workspaceEnvPath,
-  workspaceStateDir,
-} from "./paths";
+import { injectedTasksDir, workspaceDbPath, workspaceEnvPath, workspaceStateDir } from "./paths";
 import {
   loadAddWorkspace,
   recordTaskOutput,
@@ -56,6 +48,7 @@ import {
   applyResumeThreadOptOut,
 } from "./add-target";
 import type { AddTarget } from "./add-target";
+import { checkAutomationAccess } from "./add-access";
 import { parseWorkerAddArgs, workerAddUsage } from "./add-args";
 import {
   DEFAULT_WAIT_TIMEOUT_SECONDS,
@@ -110,36 +103,20 @@ function displayPath(path: string): string {
   return home && path.startsWith(home) ? `~${path.slice(home.length)}` : path;
 }
 
-/**
- * Enforce the same automation entitlement the worker daemon requires, and
- * report the outcome with the daemon's wording.
- *
- * @returns The refusal, or null when automation is allowed
- */
-async function checkAutomationAccess(
+/** The task's repository: the new target's, or the resumed row's. */
+function addedRepoName(
   selectedDir: string,
-  log: (message: string) => void,
-): Promise<CommandFailure | null> {
-  applyWorkspaceProcessEnv(selectedDir);
-  const licenseResult = await checkLicense({
-    productKey: "devintern/code",
-    supabaseConfig: loadSupabaseConfig(workspaceCodeStateDir(selectedDir)),
-    requireAutomation: true,
-    allowTrial: true,
-  });
-  if (!licenseResult.valid) {
-    return {
-      code: "not_entitled",
-      message: "License check failed",
-      hints: [`   ${licenseResult.message}`],
-    };
+  target: AddTarget | null,
+  resumeKey: string | undefined,
+): string | undefined {
+  if (target) return target.repo.name;
+  if (!resumeKey) return undefined;
+  const store = new InjectedTaskStore(workspaceDbPath(selectedDir));
+  try {
+    return store.getByTaskKey(resumeKey)?.repo;
+  } finally {
+    store.close();
   }
-  if (licenseResult.source === "grace") log(`⚠️  ${licenseResult.message}`);
-  else if (licenseResult.source === "trial") log(`⏳ ${licenseResult.message}`);
-  else if (licenseResult.source === "license-key" || licenseResult.source === "entitlement") {
-    log(`✅ ${licenseResult.message}`);
-  }
-  return null;
 }
 
 /**
@@ -203,7 +180,8 @@ export async function runWorkerAdd(
     target = resolved.value;
   }
 
-  const denied = await checkAutomationAccess(selectedDir, status);
+  const repoName = addedRepoName(selectedDir, target, add.resume);
+  const denied = await checkAutomationAccess(selectedDir, status, config, repoName);
   if (denied) return fail(denied);
 
   // `"unknown"`: the lock was taken in another PID namespace (this command runs

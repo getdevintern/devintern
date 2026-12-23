@@ -16,6 +16,7 @@ import type { WorkerState } from "../state/worker-state";
 import { createTaskActionedGate } from "../task/actioned-state";
 import type { SentryPollTarget } from "../relay/sentry-events";
 import { getWorkerFailover } from "../worker/failover";
+import { isRepoHeld } from "../worker/repo-access";
 import type { PickupGate } from "../worker/schedule";
 import type { TaskSupervisor } from "../worker/supervisor";
 import { createOpenFixPrLookup, errorMonitorTaskFileStem } from "./error-monitor-fix-pr";
@@ -126,6 +127,7 @@ export function buildInjectedTaskAcquirer(
     // claim (tasks already running are never cancelled).
     maxConcurrency: () => deps.config.workspace.execution.maxConcurrency,
     maxConcurrencyPerRepo: () => deps.config.workspace.execution.maxConcurrencyPerRepo,
+    isRepoHeld,
     isDraining: () => deps.supervisor?.isDraining() ?? false,
     admissionsBlocked: () => deps.supervisor?.admissionsBlocked() ?? false,
     isPaused: isHarnessChainPaused,
@@ -201,6 +203,7 @@ export async function buildErrorMonitorAcquirers(
       maxIssuesPerTick: source.maxIssuesPerTick,
       commentOnAction: source.commentOnAction,
       queue: state.queue,
+      isHeld: () => isRepoHeld(repo.name),
       provider,
       statusStore,
       verbose,

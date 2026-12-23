@@ -11,6 +11,7 @@ import { AutomationAcquirer } from "../automation/acquirer";
 import type { AutomationRunContext } from "../automation/acquirer";
 import { automationTaskArgs } from "../automation/config";
 import { EstimationAcquirer } from "../automation/estimation-acquirer";
+import { isRepoHeld } from "../worker/repo-access";
 import { JobNotStartedError } from "../worker/supervisor";
 import type { TaskSupervisor } from "../worker/supervisor";
 import { findRepo } from "./config";
@@ -120,6 +121,10 @@ export function buildScheduledAcquirers(options: {
     // `worker_task_args` (`--create-pr --auto-review`) applies only when the
     // schedule opts in, and off/omitted runs get `--no-git` instead.
     automationArgs: (automation) => automationTaskArgs(automation, fleetTaskArgs(config)),
+    isHeld: (automation) =>
+      isRepoHeld(
+        automation.repo ?? (config.repos.length === 1 ? config.repos[0]?.name : undefined),
+      ),
     harnessBlockedUntil: (automation) =>
       automationHarnessBlockedUntil(config, workspaceDir, automation),
     resolveContext: async (automation) => {
@@ -145,6 +150,8 @@ export function buildScheduledAcquirers(options: {
     estimations: scheduledEstimations(config),
     dbPath,
     admissionsBlocked: () => supervisor.admissionsBlocked(),
+    // A sweep reads the tracker without a repository, so none makes it public.
+    isHeld: () => isRepoHeld(undefined),
     harnessBlockedUntil: (estimation) =>
       estimationHarnessBlockedUntil(config, workspaceDir, estimation),
     resolveContext: (estimation) =>

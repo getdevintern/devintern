@@ -667,6 +667,7 @@ export async function checkWorkerEntitlement(
     supabaseConfig: loadSupabaseConfig(workspaceCodeStateDir(workspaceDir)),
     requireAutomation: true,
     allowTrial: true,
+    allowPublicRepos: true,
     setup: true,
     loginCommand: "devintern worker login",
     env,

@@ -41,6 +41,8 @@ export interface EstimationAcquirerOptions {
   setInterval?: (callback: () => void, ms: number) => ReturnType<typeof setInterval>;
   clearInterval?: (timer: ReturnType<typeof setInterval>) => void;
   harnessBlockedUntil?: (estimation: EstimationConfig) => number | null;
+  /** `true` while sweeps must not run (they need a paid license); they stay due. */
+  isHeld?: () => boolean;
 }
 
 /** CLI arguments for one due estimation sweep (`--estimate` stays the engine). */
@@ -103,6 +105,7 @@ export class EstimationAcquirer extends AutomationAcquirer {
       stateId: (schedule) => `${STATE_PREFIX}${schedule.id}`,
       resolveContext: (schedule) => options.resolveContext(schedule as ScheduledEstimation),
       admissionsBlocked: options.admissionsBlocked,
+      isHeld: options.isHeld,
       spawnRun: (schedule, context) => {
         const estimation = schedule as ScheduledEstimation;
         return options.spawnRun

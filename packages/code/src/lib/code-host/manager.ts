@@ -10,7 +10,6 @@ import type { ChangeRequestIdentity, CodeHostRepository } from "./provider";
 import {
   cancelledPrResult,
   isTransientPrFailure,
-  parsePrAttribution,
   parsePrLabels,
   pullRequestTitle,
   resolveGitLabCodeHostConfig,
@@ -22,15 +21,20 @@ import type { StackPrSnapshot } from "../dependencies/stack-maintainer";
 import { GitHubReauthRequiredError } from "@devintern/task-trackers";
 import type { GitHubAuth } from "@devintern/task-trackers";
 import { resolveGitHubAuthForApi } from "./github/auth";
+import { resolvePrAttribution } from "../config/license-scope";
 
 export class PRManager {
   private githubClient?: GitHubPRClient;
   private githubOAuth?: Extract<GitHubAuth, { kind: "oauth" }>;
   private githubAppAuth?: GitHubAppAuth;
 
-  /** Initialize GitHub auth from environment: token, then OAuth connection, then App. */
-  constructor() {
-    const auth = resolveGitHubAuthForApi();
+  /**
+   * Initialize GitHub auth from environment: token, then OAuth connection, then App.
+   *
+   * @param env - Credentials to read (the App is always read from the process env)
+   */
+  constructor(private readonly env: Record<string, string | undefined> = process.env) {
+    const auth = resolveGitHubAuthForApi(env);
     if (auth?.kind === "token") {
       this.githubClient = new GitHubPRClient(auth.token);
     } else if (auth) {
@@ -68,18 +72,22 @@ export class PRManager {
         git.on("close", () => {
           const remoteUrl = output.trim();
 
-          const parsed = parseGitRemoteUrl(remoteUrl, {
-            gitlabBaseUrl: process.env.GITLAB_CODE_HOST_URL,
-            gitlabHostAliases: parseGitLabHostAliases(process.env.GITLAB_CODE_HOST_ALIASES),
-          });
-          if (parsed) return resolve({ ...parsed, platform: parsed.provider });
-
-          resolve({ platform: "unknown", repository: "" });
+          resolve(this.parseRemote(remoteUrl));
         });
       });
     } catch {
       return { platform: "unknown", repository: "" };
     }
+  }
+
+  /** Platform and repository slug of a remote URL. */
+  private parseRemote(remoteUrl: string) {
+    const parsed = parseGitRemoteUrl(remoteUrl, {
+      gitlabBaseUrl: this.env.GITLAB_CODE_HOST_URL,
+      gitlabHostAliases: parseGitLabHostAliases(this.env.GITLAB_CODE_HOST_ALIASES),
+    });
+    if (parsed) return { ...parsed, platform: parsed.provider };
+    return { platform: "unknown" as const, repository: "" };
   }
 
   /**
@@ -229,24 +237,26 @@ export class PRManager {
   /**
    * Whether this checkout's repository is visible to everyone.
    *
+   * @param remoteUrl - Check this remote instead of the checkout's `origin`
    * @returns `undefined` when it cannot be checked: unsupported platform, no
    *   credentials, or a failed lookup
    */
-  async getRepositoryVisibility(): Promise<RepositoryVisibility | undefined> {
-    const repoInfo = await this.detectRepository();
+  async getRepositoryVisibility(remoteUrl?: string): Promise<RepositoryVisibility | undefined> {
+    const repoInfo =
+      remoteUrl === undefined ? await this.detectRepository() : this.parseRemote(remoteUrl);
     try {
       if (repoInfo.platform === "github") {
         const client = await this.githubClientFor(repoInfo.repository);
         return await client?.getRepositoryVisibility(repoInfo.repository);
       }
       if (repoInfo.platform === "bitbucket") {
-        const token = process.env.BITBUCKET_TOKEN;
+        const token = this.env.BITBUCKET_TOKEN;
         if (!token || !repoInfo.workspace) return undefined;
         const client = new BitbucketPRClient(token, repoInfo.workspace);
         return await client.getRepositoryVisibility(repoInfo.repository);
       }
       if (repoInfo.platform === "gitlab") {
-        const config = resolveGitLabCodeHostConfig(repoInfo.instanceUrl ?? "");
+        const config = resolveGitLabCodeHostConfig(repoInfo.instanceUrl ?? "", this.env);
         if (!config.ok) return undefined;
         const client = new GitLabMRClient(config.token, config.instanceUrl, {
           caFile: config.caFile,
@@ -452,7 +462,7 @@ export class PRManager {
       implementationSummary,
       stackedOn: stackedOnFromDescription((task as Task).description),
       openReviewFindings,
-      attribution: parsePrAttribution(process.env.PR_ATTRIBUTION),
+      attribution: resolvePrAttribution(),
       confidential: isConfidentialTask(task as ConfidentialSignals),
     });
   }
