@@ -35,7 +35,7 @@
     "install-global": "bun run build && bun link",
     "uninstall-global": "bun unlink",
     "prepublishOnly": "bun run build",
-    "typecheck": "bun run tsc --noEmit",
+    "typecheck": "bun check",
     "test": "bun test"
   },
   "keywords": [
