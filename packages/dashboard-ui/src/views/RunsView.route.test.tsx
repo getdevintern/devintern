@@ -56,12 +56,15 @@ async function open(hash: string): Promise<void> {
   await flush();
 }
 
-/** A run list of `TOTAL` rows, paged like the server; everything else is a 404. */
+/** `TOTAL` runs (none succeeded), paged like the server; everything else is a 404. */
 function stubFetch(): void {
   globalThis.fetch = (async (input: string | URL | Request) => {
     const url = new URL(String(input), "http://localhost:4400");
     if (url.pathname !== "/api/runs") return new Response("{}", { status: 404 });
     runsRequests.push(url.search);
+    if (url.searchParams.get("status") === "succeeded") {
+      return Response.json({ runs: [], total: 0 });
+    }
     const offset = Number(url.searchParams.get("offset"));
     const length = Math.max(0, Math.min(Number(url.searchParams.get("limit")), TOTAL - offset));
     const runs = Array.from({ length }, (_, index) => ({
@@ -127,4 +130,16 @@ test("a page past the end shows the last page", async () => {
   expect(dom.location.hash).toBe("#/runs?status=failed&page=3");
   expect(pager()).toContain("51–51 of 51");
   expect(container.textContent).not.toContain("No runs yet");
+});
+
+test("a new query's page is not judged against the previous total", async () => {
+  await open("#/runs?status=succeeded");
+
+  await act(async () => {
+    dom.location.hash = "#/runs?status=failed&page=3";
+  });
+  await flush();
+
+  expect(dom.location.hash).toBe("#/runs?status=failed&page=3");
+  expect(pager()).toContain("51–51 of 51");
 });
