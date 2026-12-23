@@ -1,14 +1,19 @@
-import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
-import { mkdtempSync, rmSync } from "fs";
+import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 
 import type { RepositoryVisibility } from "../src/lib/code-host/shared";
+import { runWorkerConnectCommand } from "../src/lib/init/worker-connect";
 import { planCoverageChecks, withoutUncoveredRepos } from "../src/lib/observability/plan-coverage";
 import type { RepoCoverageProbes } from "../src/lib/observability/plan-coverage";
 import type { ReadinessCheck } from "../src/lib/observability/readiness";
 import { resultFor, toReportCheck } from "../src/lib/observability/readiness-json";
-import { reportGitHubConnection } from "../src/lib/relay/github-connection";
+import { createRelayAutoVerifier } from "../src/lib/relay/auto-verify";
+import {
+  reportGitHubConnection,
+  reportPrivateOnlyConnect,
+} from "../src/lib/relay/github-connection";
 import type { ConnectOutcome } from "../src/lib/relay/connect-worker";
 import {
   describeGitHubPairingFailure,
@@ -229,5 +234,83 @@ describe("mixed batches", () => {
       { kind: "connected", target: "github", repos: ["acme/open"], relayUrl: RELAY_URL },
     ]);
     expect(logs.join("\n")).toContain('"acme/closed" needs a Solo or Team license');
+  });
+});
+
+describe("only private repositories left to verify", () => {
+  const onlyPrivate = (async () => denied("public_repos_only")) as unknown as typeof fetch;
+  const connected: RelayConnectState = {
+    ...STATE,
+    githubRepositories: [{ repo: "acme/open", installationId: 1, repositoryId: 2 }],
+  };
+
+  test("a connect re-run succeeds and marks the repository as left out", () => {
+    saveRelayState(connected, dir);
+    const onLeftOut = mock(() => {});
+
+    const code = reportPrivateOnlyConnect(new RelayDeniedError("held", "public_repos_only"), dir, {
+      onLeftOut,
+    });
+
+    expect(code).toBe(0);
+    expect(onLeftOut).toHaveBeenCalledTimes(1);
+  });
+
+  test("a mixed-workspace re-run does not claim every repository is verified", async () => {
+    saveRelayState(connected, dir);
+    writeFileSync(
+      join(dir, "workspace.toml"),
+      `[defaults]
+tracker = "jira"
+
+[[repos]]
+name = "open"
+remote = "https://github.com/acme/open.git"
+
+[[repos]]
+name = "closed"
+remote = "https://github.com/acme/closed.git"
+`,
+    );
+
+    writeFileSync(join(dir, ".env"), "GITHUB_TOKEN=ghp_test\n");
+    // The relay refuses the private-only verify; it has no worker routing.
+    const relay = (async (_input: unknown, init?: RequestInit) =>
+      String(init?.body).includes("verify-github-repos")
+        ? denied("public_repos_only")
+        : new Response("", { status: 404 })) as unknown as typeof fetch;
+
+    const code = await runWorkerConnectCommand(["github"], {
+      workspaceDir: dir,
+      relayUrl: RELAY_URL,
+      getAccessToken: async () => "token",
+      fetchImpl: relay,
+    });
+
+    expect(code).toBe(0);
+    expect(logs.join("\n")).toContain('"acme/closed" needs a Solo or Team license');
+    expect(logs.join("\n")).not.toContain("All workspace GitHub repositories are verified");
+  });
+
+  test("auto-verify logs the hold once, not as a failure", async () => {
+    saveRelayState(connected, dir);
+    const lines: string[] = [];
+    const warnings: string[] = [];
+    const verify = createRelayAutoVerifier({
+      config: WORKSPACE,
+      workspaceDir: dir,
+      relayUrl: RELAY_URL,
+      relayToken: "drt_x",
+      fetchImpl: onlyPrivate,
+      log: (line) => lines.push(line),
+      warn: (line) => warnings.push(line),
+    });
+
+    await verify();
+    await verify();
+
+    expect(warnings).toEqual([]);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain('"acme/closed" needs a Solo or Team license');
   });
 });

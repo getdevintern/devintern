@@ -86,9 +86,10 @@ import type {
 
 type RelayConnectDeps = Parameters<typeof connectRelayTarget>[1];
 
+// The tier only, not a verdict on the selected repositories: the readiness list gives that.
 const FREE_TIER_SETUP_NOTE =
-  "✅ Free for public repositories: public repositories run free. Private ones need Solo or " +
-  "Team, or the Worker Pilot.";
+  "ℹ️  Free for public repositories: a repository runs free because it is public. Private " +
+  "ones need Solo or Team, or the Worker Pilot.";
 
 /**
  * License and sign-in, reported but never aborting setup. The wizard shows

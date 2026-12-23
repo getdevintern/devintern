@@ -13,6 +13,7 @@ import type { WorkspaceConfig } from "../workspace/config";
 import { publicReposOnlyMessage } from "../worker/repo-access";
 import { verifyGitHubReposWithRelayToken } from "./connect";
 import { PRIVATE_REPOSITORY_REASON } from "./github-pairing";
+import { RelayDeniedError } from "./state";
 import { describeWorkerConflicts } from "./worker-identity";
 
 export interface RelayAutoVerifyOptions {
@@ -76,6 +77,11 @@ export function createRelayAutoVerifier(options: RelayAutoVerifyOptions): () => 
       logOnce(`🔐 [relay] GitHub repositories: ${parts.join("; ")}`);
       for (const line of describeWorkerConflicts(result.conflicts)) warn(`⚠️  [relay] ${line}`);
     } catch (error) {
+      // Only private repositories were pending: an expected hold, not a relay failure.
+      if (error instanceof RelayDeniedError && error.code === "public_repos_only") {
+        logOnce(`ℹ️  [relay] ${error.message}`);
+        return;
+      }
       // Retry on the next startup or config reload.
       lastLogged = "";
       warn(`⚠️  [relay] GitHub repository auto-verification failed: ${(error as Error).message}`);

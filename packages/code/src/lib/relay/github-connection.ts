@@ -24,6 +24,12 @@ interface ConnectionOptions {
   takeover?: boolean;
 }
 
+interface ConnectReport {
+  onOutcome?: (outcome: ConnectOutcome) => void;
+  /** Called when a requested repository was not connected, so no "all verified" line follows. */
+  onLeftOut?: () => void;
+}
+
 /**
  * Which of the repositories the pairing did not return were left out for being
  * private. A failed lookup names none, so they are reported as not granted.
@@ -54,7 +60,7 @@ export async function reportGitHubConnection(
   requested: string[],
   state: RelayConnectState,
   options: ConnectionOptions,
-  report: { onOutcome?: (outcome: ConnectOutcome) => void; onLeftOut?: () => void },
+  report: ConnectReport,
 ): Promise<number> {
   const { onOutcome } = report;
   const verified = new Set(verifiedGitHubRelayRepositories(state).map((entry) => entry.repo));
@@ -97,8 +103,9 @@ export async function reportGitHubConnection(
 export function reportPrivateOnlyConnect(
   error: RelayDeniedError,
   workingDir: string,
-  onOutcome: ((outcome: ConnectOutcome) => void) | undefined,
+  { onOutcome, onLeftOut }: ConnectReport,
 ): number {
+  onLeftOut?.();
   const state = loadRelayState(workingDir);
   if (state && verifiedGitHubRelayRepositories(state).length > 0) {
     console.log(`ℹ️  ${error.message}`);

@@ -833,7 +833,7 @@ async function connectGitHubTarget(
     return code;
   } catch (error) {
     if (error instanceof RelayDeniedError && error.code === "public_repos_only") {
-      return reportPrivateOnlyConnect(error, connectOpts.workingDir, deps.onOutcome);
+      return reportPrivateOnlyConnect(error, connectOpts.workingDir, deps);
     }
     console.error(`❌ Relay connect failed: ${(error as Error).message}`);
     deps.onOutcome?.(failureOutcome("github", error));
