@@ -44,3 +44,29 @@ describe("hasPrePushHook", () => {
     expect(await hasPrePushHook(repo)).toBe(true);
   });
 });
+
+describe("runPrePushHookLocally", () => {
+  // Whether the hook is gone before stdin is written is a race, so run it often.
+  test("passes a hook that exits without reading stdin", async () => {
+    execFileSync(
+      "git",
+      ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"].concat([
+        "commit",
+        "-q",
+        "--allow-empty",
+        "-m",
+        "init",
+      ]),
+      { cwd: repo },
+    );
+    execFileSync("git", ["remote", "add", "origin", repo], { cwd: repo });
+    writeHook(join(repo, ".git", "hooks"), 0o755);
+
+    for (let i = 0; i < 10; i++) {
+      const results = await Promise.all(
+        Array.from({ length: 16 }, () => Utils.runPrePushHookLocally({ cwd: repo })),
+      );
+      expect(results.filter((result) => !result.success)).toEqual([]);
+    }
+  });
+});

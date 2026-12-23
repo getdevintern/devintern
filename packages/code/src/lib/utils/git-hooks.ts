@@ -231,7 +231,9 @@ export async function runPrePushHookLocally(options?: {
         }
       });
 
-      // Send the stdin content to the hook
+      // Send the stdin content to the hook. A hook may exit without reading it,
+      // which breaks the pipe; as with git, its exit code is the verdict.
+      hookProcess.stdin.on("error", () => {});
       hookProcess.stdin.write(stdinContent);
       hookProcess.stdin.end();
     });
