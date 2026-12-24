@@ -90,6 +90,37 @@ cliTest(
   180_000,
 );
 
+cliTest(
+  "a 403 on PR creation points to the App installation, not GITHUB_TOKEN",
+  async () => {
+    const accessToken = fakeGitHubToken("ghu");
+    const user = { login: "e2e-octocat", id: 583231, name: "E2E Octocat" };
+    await withGitHubOAuthWorker({ acceptedToken: accessToken, user }, async (rig) => {
+      rig.seedCredential({
+        accessToken,
+        refreshToken: fakeGitHubToken("ghr"),
+        expiresAt: Date.now() + 8 * 60 * 60 * 1000,
+      });
+      rig.github.createResponse = {
+        status: 403,
+        message: "Resource not accessible by integration",
+      };
+      const { run } = await rig.runTask();
+      expect(run.status, rig.detail()).toBe("failed");
+      expect(run.outcome_reason, rig.detail()).toContain(
+        "Resource not accessible by integration. The App needs Pull requests: Read and write. " +
+          "The DevIntern AI App installation for e2e-org",
+      );
+      expect(run.outcome_reason, rig.detail()).toContain(
+        "https://github.com/settings/installations",
+      );
+      expect(run.outcome_reason, rig.detail()).not.toContain("GITHUB_TOKEN");
+      expect(rig.github.pullCreateAttempts, rig.detail()).toHaveLength(1);
+    });
+  },
+  180_000,
+);
+
 describe("an expiring user token is refreshed through the relay before use", () => {
   const cases = [
     { state: "expired", expiresInMs: -60_000 },

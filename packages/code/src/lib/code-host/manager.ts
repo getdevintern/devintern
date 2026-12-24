@@ -18,7 +18,7 @@ import type { PRInfo, PRResult, RepositoryVisibility } from "./shared";
 import { CONFIDENTIAL_SUMMARY, isConfidentialTask } from "../task/confidential";
 import type { ConfidentialSignals } from "../task/confidential";
 import type { StackPrSnapshot } from "../dependencies/stack-maintainer";
-import { GitHubReauthRequiredError } from "@devintern/task-trackers";
+import { GitHubReauthRequiredError, explicitGitHubToken } from "@devintern/task-trackers";
 import type { GitHubAuth } from "@devintern/task-trackers";
 import { resolveGitHubAuthForApi } from "./github/auth";
 import { resolvePrAttribution } from "../config/license-scope";
@@ -36,7 +36,15 @@ export class PRManager {
   constructor(private readonly env: Record<string, string | undefined> = process.env) {
     const auth = resolveGitHubAuthForApi(env);
     if (auth?.kind === "token") {
-      this.githubClient = new GitHubPRClient(auth.token);
+      // A sign-in token injected into this run is not a GITHUB_TOKEN the user set.
+      const credential = explicitGitHubToken(env) ? "token" : "sign-in";
+      this.githubClient = new GitHubPRClient(
+        auth.token,
+        undefined,
+        undefined,
+        undefined,
+        credential,
+      );
     } else if (auth) {
       this.githubOAuth = auth;
     } else {
@@ -367,8 +375,12 @@ export class PRManager {
         try {
           const { getToken, reportRejected } = this.githubOAuth;
           const token = await getToken();
-          const client = new GitHubPRClient(token, undefined, undefined, () =>
-            reportRejected(token),
+          const client = new GitHubPRClient(
+            token,
+            undefined,
+            undefined,
+            () => reportRejected(token),
+            "sign-in",
           );
           return await client.createPullRequest(prInfo);
         } catch (error) {
@@ -388,7 +400,13 @@ export class PRManager {
           const app = prInfo.artifactComment
             ? await this.githubAppAuth.getAppInfo().catch(() => undefined)
             : undefined;
-          const client = new GitHubPRClient(token, undefined, app ? `${app.slug}[bot]` : undefined);
+          const client = new GitHubPRClient(
+            token,
+            undefined,
+            app ? `${app.slug}[bot]` : undefined,
+            undefined,
+            "installation",
+          );
           return await client.createPullRequest(prInfo);
         } catch (error) {
           return {

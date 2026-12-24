@@ -41,9 +41,12 @@ export function credentialFailure(
   return { detail: `${source.name}: ${problem.text}`, hint: `${problem.hint}; then ${where}` };
 }
 
-/** Fix for a failed repository check: push access, a bad token, or a token without the repository. */
+/** Fix for a failed repository check: push or pull-request access, a bad token, or a token without the repository. */
 export function repoFailureHint(repoName: string, reason: string): string {
-  if (reason.includes("cannot push")) return PUSH_FIX;
+  // Reading works in both cases (and pushing in the second): only the grant is missing.
+  if (reason.includes("cannot push") || reason.includes("cannot open pull requests")) {
+    return PUSH_FIX;
+  }
   const problem = describeGitHubTokenProblem(reason);
   if (problem?.kind === "invalid") {
     return `${problem.hint}; then replace GITHUB_TOKEN in the workspace .env or this repo's env file`;

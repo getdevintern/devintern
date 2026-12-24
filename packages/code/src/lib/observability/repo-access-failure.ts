@@ -13,6 +13,8 @@ import {
 import { resolveWorkspaceDir } from "@devintern/workspace";
 
 import { GITHUB_APP_INSTALL_URL } from "../code-host/github/app-setup";
+import { installationAccessFix } from "../code-host/github/installation-access";
+import type { RepoOwnerType } from "../code-host/github/installation-access";
 import { commandFlags } from "./github-credential-check";
 
 type Env = Record<string, string | undefined>;
@@ -30,9 +32,6 @@ export interface RepoAccessFailure {
   reason: string;
   signInFix?: SignInRepoFix;
 }
-
-/** What `GET /repos/{slug}` says about the repository owner. */
-export type RepoOwnerType = "Organization" | "User" | undefined;
 
 /** Failure wording for the credential a repository was probed with. */
 export interface RepoFailureWording {
@@ -69,23 +68,6 @@ function configuredTokenWording(slug: string): RepoFailureWording {
         `GITHUB_TOKEN can push to ${slug} but cannot open pull requests (GitHub: ${githubReason}). ` +
         `Grant Pull requests: Read and write. ${githubTokenGrantHint(slug)}`,
     }),
-  };
-}
-
-/** Where the owner's App installations are approved and configured. */
-function installationSettings(slug: string, owner: RepoOwnerType): SignInRepoFix {
-  const login = slug.split("/")[0];
-  if (owner === "Organization") {
-    const url = `https://github.com/organizations/${login}/settings/installations`;
-    return {
-      url,
-      hint: `The DevIntern AI App installation for ${login} has not approved the App's current permissions, or your GitHub user lacks access to ${slug}. An owner of ${login} must approve the permissions at ${url}`,
-    };
-  }
-  const url = "https://github.com/settings/installations";
-  return {
-    url,
-    hint: `The DevIntern AI App installation for ${login} has not approved the App's current permissions, or your GitHub user lacks access to ${slug}. ${login} must approve the permissions at ${url} (for an organization, an organization owner approves them in its settings)`,
   };
 }
 
@@ -126,17 +108,17 @@ function signInWording(slug: string, login: string | undefined, flags: string): 
           },
         };
       }
-      return { ok: false, reason, signInFix: installationSettings(slug, owner) };
+      return { ok: false, reason, signInFix: installationAccessFix(slug, owner, "sign-in") };
     },
     pushDenied: (cause, owner) => ({
       ok: false,
       reason: `${who} can read ${slug} but cannot push branches or open pull requests${cause}`,
-      signInFix: installationSettings(slug, owner),
+      signInFix: installationAccessFix(slug, owner, "sign-in"),
     }),
     prDenied: (githubReason, owner) => ({
       ok: false,
       reason: `${who} can push to ${slug} but cannot open pull requests (GitHub: ${githubReason})`,
-      signInFix: installationSettings(slug, owner),
+      signInFix: installationAccessFix(slug, owner, "sign-in"),
     }),
   };
 }
