@@ -267,6 +267,7 @@ export function handleRunDetail(data: DashboardData, idParam: string): ApiRespon
       run: detail.run,
       stages: detail.stages,
       retry,
+      agentUsage: data.getRunAgentUsage(id),
       harnessLogs: data.listRunHarnessLogs(id),
       artifacts: data.listRunArtifacts(id),
       lineage: readRunLineage(data.dbPath, data.queueDbPath, detail.run),

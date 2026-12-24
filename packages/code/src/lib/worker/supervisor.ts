@@ -6,6 +6,8 @@
  * replacing the callback with executor dispatch.
  */
 
+import type { RunOrigin } from "../state/run-types";
+
 export type JobKind =
   | "task"
   | "review"
@@ -31,6 +33,75 @@ export type JobKind =
  * - `workspace`: no repository checkout.
  */
 export type HostCheckoutClass = "task_worktree" | "pr_worktree" | "shared_base" | "workspace";
+
+/**
+ * Checkout class of the job that records runs of each origin, for readers that
+ * only have the runs database. Keep it in step with the `schedule()` callers:
+ * `workspace/fleet-executor.ts` (tasks), `workspace/fleet-events.ts` and
+ * `workspace/gitlab-fleet-events.ts` (PR jobs), and
+ * `workspace/worker-scheduled-acquirers.ts` (automations and estimations; an
+ * automation without a repository is a `workspace` job, and its runs carry no
+ * repository either).
+ */
+export const RUN_ORIGIN_CHECKOUT_CLASS = {
+  task: "task_worktree",
+  error_monitor: "task_worktree",
+  local: "task_worktree",
+  pr_mention: "pr_worktree",
+  ci_fix: "pr_worktree",
+  conflict_resolution: "pr_worktree",
+  auto_merge: "pr_worktree",
+  scheduled: "shared_base",
+  manual: "shared_base",
+  estimate: "workspace",
+} as const satisfies Record<RunOrigin, HostCheckoutClass>;
+
+/** Jobs running on one repository that share its `maxConcurrencyPerRepo` budget. */
+export interface RepoWorktreeCounts {
+  /** `task_worktree` jobs. */
+  tasks: number;
+  /** `pr_worktree` jobs. */
+  prs: number;
+}
+
+/**
+ * Whether the per-repo budget lets one more worktree job start.
+ *
+ * The first PR job on a repo always gets a slot, even when tasks fill the
+ * per-repo budget: before PR jobs had their own worktrees, one PR job per repo
+ * ran alongside tasks, and review replies, CI fixes, and merge checks must not
+ * wait for a long task to finish. Further PR jobs share the budget with tasks.
+ */
+export function repoBudgetAdmits(
+  checkoutClass: "task_worktree" | "pr_worktree",
+  running: RepoWorktreeCounts,
+  limit: number,
+): boolean {
+  if (checkoutClass === "pr_worktree" && running.prs === 0) return true;
+  return running.tasks + running.prs < limit;
+}
+
+/** How a repository's running worktree jobs fill its budget. */
+export interface RepoBudgetUse {
+  /** Jobs counted against the limit, without the exempt PR job. */
+  used: number;
+  /** 1 when the only running PR job started on top of a full budget. */
+  exemptPrJobs: 0 | 1;
+  /** More jobs run than any sequence of {@link repoBudgetAdmits} starts allows. */
+  over: boolean;
+}
+
+/**
+ * Judge a set of running jobs by the rule {@link repoBudgetAdmits} applies.
+ * The exemption only ever adds a repo's single PR job: a second one starts
+ * only within the budget, so with two or more nothing is exempt.
+ */
+export function repoBudgetUse(running: RepoWorktreeCounts, limit: number): RepoBudgetUse {
+  const total = running.tasks + running.prs;
+  const exemptPrJobs = running.prs === 1 && total > limit ? 1 : 0;
+  const used = total - exemptPrJobs;
+  return { used, exemptPrJobs, over: used > limit };
+}
 
 export interface ScheduleRequest<T> {
   id: string;
@@ -313,8 +384,10 @@ export function createTaskSupervisor(
     else counts.set(repo, next);
   };
   /** Task and PR worktree jobs running on `repo` (the per-repo budget). */
-  const repoWorktreeCount = (repo: string): number =>
-    (taskCounts.get(repo) ?? 0) + (prCounts.get(repo) ?? 0);
+  const repoWorktrees = (repo: string): RepoWorktreeCounts => ({
+    tasks: taskCounts.get(repo) ?? 0,
+    prs: prCounts.get(repo) ?? 0,
+  });
 
   /** Current host-pressure reason, or null. A throwing probe fails open. */
   const pressureReason = (): string | null => {
@@ -365,19 +438,11 @@ export function createTaskSupervisor(
     if (request.exclusiveKey !== undefined && heldExclusiveKeys.has(request.exclusiveKey)) {
       return "exclusive";
     }
-    if (request.checkoutClass === "task_worktree") {
-      if (repoWorktreeCount(request.repo!) >= limits.maxConcurrencyPerRepo) return "repo";
-    } else if (request.checkoutClass === "pr_worktree") {
-      // The first PR job on a repo always gets a slot, even when tasks fill
-      // the per-repo budget: before PR jobs had their own worktrees, one PR
-      // job per repo ran alongside tasks, and review replies, CI fixes, and
-      // merge checks must not wait for a long task to finish. Further PR
-      // jobs share the budget with tasks.
-      const prRunning = prCounts.get(request.repo!) ?? 0;
-      if (prRunning > 0 && repoWorktreeCount(request.repo!) >= limits.maxConcurrencyPerRepo) {
-        return "repo";
-      }
-    } else if (request.checkoutClass === "shared_base") {
+    const { checkoutClass } = request;
+    if (checkoutClass === "task_worktree" || checkoutClass === "pr_worktree") {
+      const running = repoWorktrees(request.repo!);
+      if (!repoBudgetAdmits(checkoutClass, running, limits.maxConcurrencyPerRepo)) return "repo";
+    } else if (checkoutClass === "shared_base") {
       if (occupiedBaseRepos.has(request.repo!)) return "repo";
     }
     if (running.size >= limits.maxConcurrency) return "global";

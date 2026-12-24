@@ -140,6 +140,40 @@ describe("pipeline configuration", () => {
     ).rejects.toThrow("Unknown pipeline step");
   });
 
+  for (const use of ["verify", "auto-review"]) {
+    const resolveStep = (options: Record<string, unknown>) =>
+      resolvePipelineSteps(
+        {
+          steps: [
+            { use: "implement" },
+            { use: "commit" },
+            { use, ...options },
+            { use: "finalize" },
+          ],
+        },
+        projectRoot,
+      );
+
+    test(`${use} takes its own harness, model, effort and fixModel`, async () => {
+      const options = { harness: "claude", model: " sonnet ", effort: "medium", fixModel: "opus" };
+      expect((await resolveStep(options))[1]).toMatchObject({
+        use,
+        config: { harness: "claude-code", model: "sonnet", effort: "medium", fixModel: "opus" },
+      });
+    });
+
+    test.each([
+      [{ harness: "nope" }, `${use}.harness "nope" is not a known agent harness`],
+      [{ harness: "codex,grok" }, `${use}.harness must name a single agent harness`],
+      [{ harness: 1 }, `${use}.harness must be a non-empty string`],
+      [{ model: "" }, `${use}.model must be a non-empty string`],
+      [{ effort: "huge" }, `${use}.effort "huge" must be one of low, medium, or high`],
+      [{ fixModel: 5 }, `${use}.fixModel must be a non-empty string`],
+    ])(`${use} rejects %p`, async (options, message) => {
+      await expect(resolveStep(options)).rejects.toThrow(message);
+    });
+  }
+
   test("rejects malformed plugin and verifier configuration", async () => {
     await expect(resolvePipelineSteps({ plugins: [""] }, projectRoot)).rejects.toThrow("nonempty");
     await expect(

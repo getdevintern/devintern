@@ -142,7 +142,12 @@ export async function runEstimation(
         command: [resolvedPath, ...estimationSpawnArgs],
       }),
     },
-    { harness, timeoutMinutes: agentTimeoutMinutes(), activity: "estimation" },
+    {
+      harness,
+      call: { step: "estimate", model: runOptions.model, effort: runOptions.effort },
+      timeoutMinutes: agentTimeoutMinutes(),
+      activity: "estimation",
+    },
   );
   const stdout = successfulEstimationOutput(exit, harness, executablePath);
 

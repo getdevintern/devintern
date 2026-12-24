@@ -122,6 +122,7 @@ export async function runInteractiveMode(
       currentHarnessName,
       backendName: options?.backendName,
       harnessDisplayName: options?.harnessDisplayName,
+      notices: options?.notices,
       fetchIssueTypes: options?.fetchIssueTypes,
     };
 

@@ -17,11 +17,23 @@ import {
   supervisorEntries,
   UNSANDBOXED_ASSISTANT_TOML,
 } from "../../helpers/supervisor-script";
+import { unixSocketSkipReason } from "../../helpers/unix-socket";
 import { cliPath } from "../../helpers/worker";
 import type { WorkerFixture } from "../../helpers/worker";
 import { cliReadJson, cliRuns, pollCli, singleJson } from "../../helpers/worker-cli-state";
 
-const cliTest = test.skipIf(!existsSync(cliPath));
+const cliMissing = !existsSync(cliPath);
+// Every turn reaches its plan tools over the MCP bridge's Unix socket.
+const noSockets = await unixSocketSkipReason();
+if (noSockets && !cliMissing) {
+  console.warn(`Skipping the supervisor turn tests: ${noSockets}`);
+}
+const socketNote = noSockets ? ` [skipped: ${noSockets}]` : "";
+
+/** A test that runs a supervisor turn through the built CLI. */
+function turnTest(name: string, fn: () => Promise<void>, timeoutMs: number): void {
+  test.skipIf(cliMissing || noSockets !== undefined)(`${name}${socketNote}`, fn, timeoutMs);
+}
 
 const FAIL_MARKER = "E2EFAILONCESTEPA";
 /** The supervisor passes every 5 s, so this covers at least two more passes. */
@@ -94,7 +106,7 @@ function expectHarnessFlags(worker: WorkerFixture): void {
   );
 }
 
-cliTest(
+turnTest(
   "a failed task gets one supervisor turn that retries it, and the plan completes",
   () =>
     withSupervisorFixture(async (worker, client) => {
@@ -167,7 +179,7 @@ cliTest(
   240_000,
 );
 
-cliTest(
+turnTest(
   "a refused cancel_task cancels nothing and becomes one question for a person",
   () =>
     withSupervisorFixture(async (worker, client) => {
@@ -210,7 +222,65 @@ cliTest(
   180_000,
 );
 
-cliTest(
+turnTest(
+  "ask_question shows its recommendation in the CLI and the inbox; an invalid one keeps the question",
+  () =>
+    withSupervisorFixture(async (worker, client) => {
+      const { planId } = await enqueueChain(worker, client, "Asked plan", true);
+      const options = ["Retry a", "Drop b"];
+      const recommendation = { option: "Retry a", reason: "The failure looks like a one-off." };
+      const ask = (question: string, recommendedOption: string) => ({
+        tool: "ask_question",
+        arguments: {
+          planId,
+          question,
+          options,
+          recommendedOption,
+          recommendationReason: recommendation.reason,
+        },
+      });
+      installSupervisorAgent(worker, {
+        failOnceMarker: FAIL_MARKER,
+        turns: [
+          {
+            calls: [ask("How to go on?", "Retry a"), ask("And after that?", "Something else")],
+            reply: "I asked how to go on.",
+          },
+        ],
+      });
+      worker.start();
+      await worker.waitForReady();
+      const plan = await waitForPlanState(worker, planId, "the supervisor turn to end", (current) =>
+        current.events.some((event) => event.kind === "supervisor_turn_done"),
+      );
+
+      const calls = supervisorEntries(worker, "call");
+      expect(calls.map((call) => call.isError)).toEqual([false, false]);
+      expect(calls[1]!.text).toContain("recommendedOption must be one of the options");
+      const asked = plan.questions.filter((question) => question.askedBy !== "rules");
+      expect(asked).toMatchObject([
+        { question: "How to go on?", status: "open", options, recommendation },
+        { question: "And after that?", status: "open", options },
+      ]);
+      expect(asked[1]).not.toHaveProperty("recommendation");
+
+      const listed = await worker.runCli(["worker", "plans", "questions", planId]);
+      expect(listed.exitCode, listed.stderr).toBe(0);
+      expect(listed.stdout).toContain(
+        `      - Drop b\n      Recommended: Retry a\n      Why: ${recommendation.reason}\n`,
+      );
+      expect(listed.stdout.match(/Recommended:/g)).toHaveLength(1);
+      const inbox = notificationRows(worker.dbPath).find(
+        (row) => row.group_key === `plan_question:${asked[0]!.id}`,
+      );
+      expect(inbox?.body).toBe(
+        `How to go on?\nRecommended: Retry a\nWhy: ${recommendation.reason}`,
+      );
+    }),
+  180_000,
+);
+
+turnTest(
   "CLI instruct starts a turn with the message and stores the reply; refusals start none",
   () =>
     withSupervisorFixture(async (worker, client) => {

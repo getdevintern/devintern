@@ -40,6 +40,13 @@ export function dismissedBy(question: Pick<PlanQuestion, "answeredBy">): string 
     : undefined;
 }
 
+/** The offered answer the supervisor proposes. Advice only: nothing answers with it by itself. */
+export interface QuestionRecommendation {
+  /** One of the question's options, word for word. */
+  option: string;
+  reason?: string;
+}
+
 /** A question the supervisor (or a rule) put to a person. */
 export interface PlanQuestion {
   id: number;
@@ -61,6 +68,8 @@ export interface PlanQuestion {
    * accepts.
    */
   acceptance?: { option?: string };
+  /** Absent on questions DevIntern raises itself and on ones stored before it existed. */
+  recommendation?: QuestionRecommendation;
 }
 
 /** Why a finished task's pull request is reviewed again. */
@@ -158,7 +167,9 @@ export function initSupervisionSchema(db: Database): void {
       answered_at INTEGER,
       answered_by TEXT,
       acceptable INTEGER NOT NULL DEFAULT 0,
-      accept_option TEXT
+      accept_option TEXT,
+      recommended_option TEXT,
+      recommendation_reason TEXT
     )
   `);
   db.run(`
@@ -193,8 +204,11 @@ export function initSupervisionSchema(db: Database): void {
   addColumn(db, "plan_supervisor", "person_turn_count INTEGER NOT NULL DEFAULT 0");
   addColumn(db, "plan_questions", "acceptable INTEGER NOT NULL DEFAULT 0");
   addColumn(db, "plan_questions", "accept_option TEXT");
+  addColumn(db, "plan_questions", "recommended_option TEXT");
+  addColumn(db, "plan_questions", "recommendation_reason TEXT");
   addColumn(db, "plan_questions", "close_after_event INTEGER");
   addColumn(db, "plan_questions", "keep_open_starts INTEGER NOT NULL DEFAULT 0");
+  addColumn(db, "plan_questions", "blocks_dependents INTEGER NOT NULL DEFAULT 0");
   addColumn(db, "plan_triggers", "recheck TEXT");
   addColumn(db, "plan_triggers", "pair TEXT");
   db.run("CREATE INDEX IF NOT EXISTS idx_plan_instructions_plan ON plan_instructions(plan_id, id)");
@@ -218,6 +232,8 @@ function parseQuestionRow(value: unknown): PlanQuestion {
     // Malformed options read as free text only.
   }
   const acceptOption = optionalString(row, "accept_option", QUESTION_CONTEXT);
+  const recommended = optionalString(row, "recommended_option", QUESTION_CONTEXT);
+  const recommendationReason = optionalString(row, "recommendation_reason", QUESTION_CONTEXT);
   return {
     ...(row.acceptable === 1 ? { acceptance: acceptOption ? { option: acceptOption } : {} } : {}),
     id: requireNumber(row, "id", QUESTION_CONTEXT),
@@ -225,6 +241,14 @@ function parseQuestionRow(value: unknown): PlanQuestion {
     ...(taskKey ? { taskKey } : {}),
     question: requireString(row, "question", QUESTION_CONTEXT),
     options,
+    ...(recommended
+      ? {
+          recommendation: {
+            option: recommended,
+            ...(recommendationReason ? { reason: recommendationReason } : {}),
+          },
+        }
+      : {}),
     status: requireEnum(QUESTION_STATUSES, row.status, "status", QUESTION_CONTEXT),
     ...(answer !== undefined ? { answer } : {}),
     askedBy: requireString(row, "asked_by", QUESTION_CONTEXT),
@@ -380,7 +404,9 @@ export class PlanSupervisionStore {
    *
    * @param input - `closesAfter` limits {@link closeRuleQuestions} to task
    *   events recorded after this call; with `taskPending` the first start after
-   *   it does not count either (the question is about that run)
+   *   it does not count either (the question is about that run).
+   *   `blocksDependents` marks a question about the task's dependents being
+   *   unable to start, for {@link closeDependentsQuestions}
    * @returns The question and whether it is new
    */
   addQuestion(
@@ -391,7 +417,9 @@ export class PlanSupervisionStore {
       options?: readonly string[];
       askedBy: string;
       acceptance?: PlanQuestion["acceptance"];
+      recommendation?: QuestionRecommendation;
       closesAfter?: { taskPending: boolean };
+      blocksDependents?: boolean;
     },
     now: number = Date.now(),
   ): { question: PlanQuestion; created: boolean } {
@@ -424,8 +452,9 @@ export class PlanSupervisionStore {
     const row = db
       .query(
         `INSERT INTO plan_questions
-           (plan_id, task_key, question, options, asked_by, created_at, acceptable, accept_option)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`,
+           (plan_id, task_key, question, options, asked_by, created_at, acceptable, accept_option,
+            recommended_option, recommendation_reason, blocks_dependents)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`,
       )
       .get(
         input.planId,
@@ -436,6 +465,9 @@ export class PlanSupervisionStore {
         now,
         input.acceptance ? 1 : 0,
         input.acceptance?.option ?? null,
+        input.recommendation?.option ?? null,
+        input.recommendation?.reason ?? null,
+        input.blocksDependents ? 1 : 0,
       );
     return parseQuestionRow(row);
   }
@@ -595,6 +627,40 @@ export class PlanSupervisionStore {
       }
       return rows.map(parseQuestionRow);
     })();
+  }
+
+  /** Task keys with an open question about their dependents being unable to start. */
+  tasksBlockingDependents(planId: string): string[] {
+    const rows = this.write()
+      .query<{ task_key: string }, [string]>(
+        `SELECT DISTINCT task_key FROM plan_questions
+         WHERE plan_id = ? AND status = 'open' AND blocks_dependents = 1 AND task_key IS NOT NULL`,
+      )
+      .all(planId);
+    return rows.map((row) => row.task_key);
+  }
+
+  /**
+   * Close the open questions about a task's dependents being unable to start:
+   * they did start. Other questions about the task stay open.
+   *
+   * @returns The questions closed
+   */
+  closeDependentsQuestions(
+    planId: string,
+    taskKey: string,
+    note: string,
+    now: number = Date.now(),
+  ): PlanQuestion[] {
+    return this.write()
+      .query(
+        `UPDATE plan_questions
+         SET status = 'answered', answer = ?, answered_by = 'system', answered_at = ?
+         WHERE plan_id = ? AND task_key = ? AND status = 'open' AND blocks_dependents = 1
+         RETURNING *`,
+      )
+      .all(note, now, planId, taskKey)
+      .map(parseQuestionRow);
   }
 
   /** Unhandled triggers of a plan, oldest first. */

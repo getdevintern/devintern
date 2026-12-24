@@ -134,6 +134,7 @@ describe("CiFailureWatcherAcquirer", () => {
     status?: WatchedStatusState;
     statusEtagHit?: boolean;
     jobLogs?: string | null;
+    jobLogCalls?: number;
     seenPrEtag?: string;
     seenActionsEtag?: string;
     seenStatusEtag?: string;
@@ -201,6 +202,7 @@ describe("CiFailureWatcherAcquirer", () => {
         };
       },
       async fetchFailingJobLogs() {
+        gh.jobLogCalls = (gh.jobLogCalls ?? 0) + 1;
         return gh.jobLogs ?? null;
       },
       async postComment() {},
@@ -213,6 +215,7 @@ describe("CiFailureWatcherAcquirer", () => {
       maxAttempts?: number;
       fixResults?: CiFixResult[];
       enabled?: () => boolean;
+      admissionsBlocked?: () => boolean;
       now?: () => number;
       readNoChangeExplanation?: (
         repo: string,
@@ -244,6 +247,7 @@ describe("CiFailureWatcherAcquirer", () => {
         settled.push(`${repo}#${n}`);
       },
       enabled: overrides.enabled,
+      admissionsBlocked: overrides.admissionsBlocked,
       now: overrides.now,
       readNoChangeExplanation: overrides.readNoChangeExplanation,
       verbose: false,
@@ -1286,6 +1290,40 @@ describe("CiFailureWatcherAcquirer", () => {
     }
     return lines;
   }
+
+  test("an admission hold starts no repair, then the waiting failures are repaired once", async () => {
+    workerState.recordAgentPr({ repo: "acme/widgets", prNumber: 42 });
+    workerState.recordAgentPr({ repo: "acme/widgets", prNumber: 43 });
+    const gh: FakeGitHubState = {
+      prState: "open",
+      headSha: sha1,
+      workflowRuns: [failingRun(826)],
+    };
+    let held = true;
+    const { acquirer, fixed, comments } = makeAcquirer(gh, {
+      maxAttempts: 1,
+      admissionsBlocked: () => held,
+    });
+
+    const heldLogs = await captureLogs(async () => {
+      await acquirer.tick();
+      await acquirer.tick();
+      await acquirer.reconcile("acme/widgets", 42);
+    });
+    expect(gh.actionsCalls).toBe(5); // CI is still observed
+    expect(gh.jobLogCalls ?? 0).toBe(0);
+    expect(fixed).toEqual([]);
+    expect(comments).toEqual([]);
+    expect(workerState.getCiFixState("acme/widgets", 42).consecutiveFailures).toBe(0);
+    expect(queue.hasProcessed("github:ci", `action:acme/widgets#42:${sha1}:826`)).toBe(false);
+    expect(heldLogs).toHaveLength(1);
+    expect(heldLogs[0]).toContain("CI fixes held");
+
+    held = false;
+    await acquirer.tick();
+    await acquirer.tick();
+    expect([...fixed].sort()).toEqual(["acme/widgets#42", "acme/widgets#43"]);
+  });
 
   test("a superseded repair keeps the budget, settles nothing, and logs a skip", async () => {
     workerState.recordAgentPr({ repo: "acme/widgets", prNumber: 42 });

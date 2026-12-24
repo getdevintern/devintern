@@ -16,6 +16,8 @@ import type {
   UsageLimitTimers,
 } from "@devintern/agent-harness";
 import { withAgentGitHubToken } from "../code-host/github/auth";
+import { trackAgentUsage } from "./agent-usage";
+import type { AgentCall } from "./agent-usage";
 import type { StderrAfter } from "./completed-before-limit";
 import { heldUsageLimit, holdLimitedHarness } from "./harness-limit-hold";
 import { trackHarnessQuota } from "../worker/quota-report";
@@ -60,6 +62,8 @@ interface RunAgentProcessOptions {
     AgentHarness,
     "name" | "displayName" | "hangsAfterUsageLimit" | "classifyLimit" | "taskEvents"
   >;
+  /** What the process is for, recorded with its token usage. */
+  call: AgentCall;
   /** Kill the process tree after this many minutes. */
   timeoutMinutes: number;
   /** What the timeout message says timed out. Default `process`. */
@@ -122,6 +126,8 @@ export async function runAgentProcess(
     cleanup: sandboxCleanup,
     run,
   } = await spawnAgent(await withAgentGitHubToken({ ...spawnOptions, taskEvents: harness }));
+
+  trackAgentUsage(harness, { child, run }, options.call);
 
   return new Promise<AgentProcessExit>((resolve) => {
     let settled = false;

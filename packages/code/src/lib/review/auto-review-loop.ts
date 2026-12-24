@@ -10,44 +10,25 @@
  *    on a review
  */
 
-import { VERDICT_DISALLOWED_TOOLS } from "./verdict-delivery";
 import { execFileSync } from "child_process";
 import { join } from "path";
-import { UsageLimitError, resolveExecutablePathWithRetry } from "@devintern/agent-harness";
-import type { AgentHarness } from "@devintern/agent-harness";
-import { agentTimeoutMinutes, runAgentProcess } from "../agent/agent-process";
-import {
-  completedJsonBeforeLimit,
-  completedSummaryBeforeLimit,
-  hasCompleteJson,
-  hasCompleteSummary,
-} from "../agent/completed-before-limit";
-import { parseAgentJsonObject } from "../agent/json";
-import {
-  buildHeadlessAgentInvocation,
-  harnessSpawnEnv,
-  HEADLESS_AGENT_STDIO,
-} from "../agent/spawn";
-import { resolveAgentEffort, resolveAgentModel } from "../agent/model";
+import { UsageLimitError } from "@devintern/agent-harness";
+import { repairSettings, runJudgingPass } from "../agent/step-agent";
 import { FIX_PASS_SUMMARY_INSTRUCTIONS, fixPassHistoryFields } from "../agent/delivery-summary";
 import { SCRATCH_DIR_NOTE } from "../prompts/scratch-dir";
 import type { FixPassHistoryFields } from "../agent/delivery-summary";
 import { loadPrompt } from "../prompts/loader";
 import { untrustedContentBlock } from "../prompts/untrusted-content";
-import {
-  downgradeContradictoryApproval,
-  validateReviewFeedback,
-  validateReviewFeedbackStructure,
-} from "./feedback";
 import { DEFAULT_AUTO_REVIEW_ITERATIONS } from "./auto-review-config";
 import { detectNonConvergence } from "./convergence";
 import { logIterationHeader, logNonConvergence } from "./auto-review-log";
 import { fixerLedgerSection, reviewerLedgerSection } from "./review-ledger";
 import type { ReviewRound } from "./review-ledger";
-import { agentSandboxPolicy, getSandbox } from "../agent/sandbox";
-import { createHarnessLogSink, harnessRoundLabel } from "../observability/harness-logs";
+import { harnessRoundLabel } from "../observability/harness-logs";
 import { gitCredentialEnv } from "../utils/git-credentials";
 import { readHeadSha } from "../utils/git-head";
+import { runAgentPrompt } from "./agent-prompt";
+import { parseReviewFeedback } from "./parse-feedback";
 import { amendCommit, assertOnExpectedBranch, commitChanges, pushChanges } from "./auto-review-git";
 import { reportIterationFeedback, saveIterationArtifacts } from "./iteration-report";
 import type {
@@ -63,6 +44,10 @@ import { refreshGitHubToken } from "../code-host/github/auth";
 
 // Kept exported here because callers and tests import them from this module.
 export { amendCommit, commitChanges } from "./auto-review-git";
+export { runAgentPrompt } from "./agent-prompt";
+export type { AgentPromptOptions } from "./agent-prompt";
+export { parseReviewFeedback } from "./parse-feedback";
+export type { ParseReviewFeedbackOptions } from "./parse-feedback";
 
 const PRIORITY_WEIGHTS: Record<ReviewPriority, number> = {
   critical: 5,
@@ -288,148 +273,6 @@ export function getPRDiff(baseBranch: string, workingDir: string): string {
   }
 }
 
-/** Options for {@link parseReviewFeedback}. */
-export interface ParseReviewFeedbackOptions {
-  /** Lowest finding priority that invalidates an approval. Defaults to `medium`. */
-  minPriority?: ReviewPriority;
-  /**
-   * Whether an approval that contradicts `minPriority` is rejected. Defaults to
-   * `true`, which is what the auto-review loop wants. A step that owns the
-   * policy passes `false`, gets the verdict, and decides for itself — `verify`
-   * downgrades the contradiction to a rejection so `onFail` governs.
-   */
-  enforceApproval?: boolean;
-  /**
-   * Resolve a contradictory approval as `approved: false` (findings kept)
-   * instead of rejecting it. Defaults to `false`. The auto-review loop sets
-   * this so the findings reach the fix step rather than erroring the loop.
-   * Ignored when `enforceApproval` is `false`.
-   */
-  downgradeContradictoryApproval?: boolean;
-}
-
-/**
- * Parse structured JSON review feedback from agent output.
- *
- * @param agentOutput - Raw stdout from the review agent
- * @param options - Approval policy for this caller
- * @returns Validated {@link ReviewFeedback} object
- * @throws When no JSON is found or the structure is invalid
- */
-export function parseReviewFeedback(
-  agentOutput: string,
-  options: ParseReviewFeedbackOptions = {},
-): ReviewFeedback {
-  try {
-    const feedback = parseAgentJsonObject(agentOutput, "approved");
-
-    if (options.enforceApproval === false) {
-      // Schema only: the caller resolves contradictions against its own policy.
-      validateReviewFeedbackStructure(feedback);
-    } else if (options.downgradeContradictoryApproval) {
-      validateReviewFeedbackStructure(feedback);
-      const minPriority = options.minPriority ?? "medium";
-      if (downgradeContradictoryApproval(feedback, minPriority)) {
-        console.log(
-          `⚠️  Review approved with unresolved ${minPriority}-or-higher findings; treating it as not approved.`,
-        );
-      }
-    } else {
-      validateReviewFeedback(feedback, options.minPriority);
-    }
-    return feedback;
-  } catch (error) {
-    throw new Error(`Failed to parse review feedback JSON: ${error}`);
-  }
-}
-
-/**
- * Run the agent harness with a prompt and capture stdout.
- *
- * @param prompt - Prompt sent to the agent via argv (`-p` / positional)
- * @param workingDir - Git working directory
- * @param harness - Resolved agent harness configuration
- * @param executablePath - Path to the agent CLI executable
- * @param options - `label` names the transcript (e.g. `review #1`); defaults to `agent`.
- *   `verdict` marks a turn whose JSON verdict is parsed from stdout, so tool-based reporters are disabled
- * @returns Agent stdout on success
- * @throws When the agent times out or exits with a non-zero code
- */
-export async function runAgentPrompt(
-  prompt: string,
-  workingDir: string,
-  harness: AgentHarness,
-  executablePath: string,
-  options: { label?: string; verdict?: boolean } = {},
-): Promise<string> {
-  // Wait out any in-progress CLI auto-update swap before spawning, so a
-  // transient `spawn ENOENT` doesn't abort the review.
-  const resolvedPath = await resolveExecutablePathWithRetry(executablePath, {
-    cwd: workingDir,
-    displayName: harness.displayName,
-  });
-
-  const timeoutMinutes = agentTimeoutMinutes();
-  const parseVerdict = (output: string) => parseReviewFeedback(output, { enforceApproval: false });
-  const { args: agentArgs, env: agentEnv } = await buildHeadlessAgentInvocation(
-    harness,
-    resolvedPath,
-    prompt,
-    {
-      maxTurns: 500,
-      skipPermissions: true,
-      workingDir,
-      model: resolveAgentModel(harness.name),
-      effort: resolveAgentEffort(),
-      ...(options.verdict ? { disallowedTools: VERDICT_DISALLOWED_TOOLS } : {}),
-    },
-  );
-  const exit = await runAgentProcess(
-    {
-      resolvedPath,
-      args: agentArgs,
-      spawnOptions: {
-        cwd: workingDir,
-        stdio: HEADLESS_AGENT_STDIO,
-        env: harnessSpawnEnv(agentEnv),
-      },
-      sandbox: await getSandbox(harness.name),
-      policy: agentSandboxPolicy(),
-      sink: createHarnessLogSink({
-        harness,
-        label: options.label ?? "agent",
-        cwd: workingDir,
-        command: [resolvedPath, ...agentArgs],
-      }),
-    },
-    {
-      harness,
-      timeoutMinutes,
-      // A verdict is complete once its JSON parses; other prompts that ask for
-      // a summary block (fix passes) are complete once that block is closed.
-      ...(options.verdict
-        ? {
-            completedOutput: completedJsonBeforeLimit(parseVerdict),
-            completeResult: hasCompleteJson(parseVerdict),
-          }
-        : { completedOutput: completedSummaryBeforeLimit, completeResult: hasCompleteSummary }),
-    },
-  );
-  switch (exit.kind) {
-    case "spawn_error":
-      throw new Error(`Failed to spawn ${harness.displayName}: ${exit.error}`);
-    case "timed_out":
-      throw new Error(`${harness.displayName} timed out after ${exit.timeoutMinutes} minutes`);
-    case "usage_limited":
-      throw new UsageLimitError(exit.usage.resetsAt, exit.usage.period, exit.usage.source);
-    case "exited":
-      if (exit.code !== 0) {
-        throw new Error(`${harness.displayName} exited with code ${exit.code}: ${exit.stderr}`);
-      }
-      return exit.stdout;
-  }
-}
-
 /**
  * Filter feedback items at or above a minimum priority threshold.
  *
@@ -517,6 +360,7 @@ export async function runAutoReviewLoop(
     baseBranch,
     harness,
     executablePath,
+    stepAgent,
     maxIterations = DEFAULT_AUTO_REVIEW_ITERATIONS,
     minPriority = "medium",
     workingDir,
@@ -567,13 +411,17 @@ export async function runAutoReviewLoop(
       );
     }
     const reviewPrompt = generateReviewPrompt(repository, prNumber, prDiff, iteration, history);
-    const agentReviewOutput = await deps.runAgentPrompt(
-      reviewPrompt,
+    const agentReviewOutput = await runJudgingPass(deps.runAgentPrompt, {
+      step: stepAgent,
+      own: { harness, path: executablePath },
+      prompt: reviewPrompt,
       workingDir,
-      harness,
-      executablePath,
-      { label: harnessRoundLabel("review", iteration), verdict: true },
-    );
+      options: {
+        label: harnessRoundLabel("review", iteration),
+        verdict: true,
+        usageStep: "auto-review",
+      },
+    });
 
     // Step 3: Parse feedback
     console.log("📋 Parsing review feedback...");
@@ -672,6 +520,8 @@ export async function runAutoReviewLoop(
     try {
       const fixOutput = await deps.runAgentPrompt(fixPrompt, workingDir, harness, executablePath, {
         label: harnessRoundLabel("review fix", iteration),
+        usageStep: "auto-review-fix",
+        settings: repairSettings(stepAgent, harness.name),
       });
       fixReport = fixPassHistoryFields(fixOutput);
     } catch (error) {

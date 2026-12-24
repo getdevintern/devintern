@@ -44,7 +44,7 @@ Delegate tasks one by one when they are independent. Use a **plan** (`propose_pl
 **Stay attached** while the plan runs, if the user wants you to follow it:
 
 1. Call `wait_for_plan` with `planId` and a `timeoutSeconds` (at most 600). It returns when the plan ends, when a question opens, or on timeout (`timedOut: true`; this is not a failure, call it again if the user still wants you to wait).
-2. On `reason: "question"`, read `questions`, put each one to the user with its options, and wait for their answer. Pass exactly what they decided to `answer_plan_question`. Never answer for them, and do not answer a question you did not relay. A question answered in the dashboard is closed for you too (`answer_plan_question` then fails with `conflict`).
+2. On `reason: "question"`, read `questions`, put each one to the user with its options and its `recommendation` (if any), and wait for their answer. Pass exactly what they decided to `answer_plan_question`. Never answer for them, and do not answer a question you did not relay. A question answered in the dashboard is closed for you too (`answer_plan_question` then fails with `conflict`).
 3. Pass `afterQuestionId` (CLI: `--after-question-id`) to skip a question you already relayed and are still waiting on.
 4. On `completed` or `cancelled`, the result carries the final report (also in `get_plan`): summarize the outcome, the pull requests (merged or open), any conformance gaps, and the open follow-ups. The user can also leave the plan running and read it later in the dashboard.
 

@@ -10,6 +10,7 @@ import { Readable } from "stream";
 import { StringDecoder } from "string_decoder";
 import type {
   AgentQuotaSnapshot,
+  AgentRunUsage,
   AgentTaskEvents,
   TaskEventContext,
   SessionLogResult,
@@ -45,6 +46,11 @@ export interface DecodedRun {
   /** The typed events, or undefined while the CLI has emitted none. */
   events(): AgentTaskEvents | undefined;
   quota(): AgentQuotaSnapshot | undefined;
+  /**
+   * Model and token counts the CLI has reported. Final once the child closed;
+   * before that, whatever is known so far (for a run cut short).
+   */
+  usage(): AgentRunUsage | undefined;
   /**
    * Follow quota updates while the CLI emits them. The listener is called for
    * each new snapshot, and once immediately when one already exists.
@@ -174,6 +180,7 @@ function observeSessionLog(
         : undefined;
     },
     quota: () => read()?.quota,
+    usage: () => (closed ? read() : observer.read())?.usage,
     onQuota: (listener) => {
       quotaListeners.add(listener);
       const quota = read()?.quota;
@@ -248,6 +255,7 @@ function decodeChildOutput(
       };
     },
     quota: () => decoder.quota(),
+    usage: () => decoder.usage(),
     onQuota: (listener) => {
       quotaListeners.add(listener);
       const quota = decoder.quota();

@@ -39,6 +39,7 @@ export interface NotificationRow {
   run_id: number | null;
   repo: string | null;
   title: string;
+  body: string | null;
   updated_at: number;
   resolved_at: number | null;
 }
@@ -142,7 +143,7 @@ export function notificationRows(dbPath: string): NotificationRow[] {
   return readQueueRows<NotificationRow>(
     dbPath,
     "notifications",
-    "SELECT id, kind, severity, group_key, count, run_id, repo, title, updated_at, resolved_at FROM notifications ORDER BY id",
+    "SELECT id, kind, severity, group_key, count, run_id, repo, title, body, updated_at, resolved_at FROM notifications ORDER BY id",
   );
 }
 

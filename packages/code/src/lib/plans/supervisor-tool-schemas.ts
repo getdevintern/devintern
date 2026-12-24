@@ -6,6 +6,7 @@
 import { z } from "zod";
 
 import { MAX_PLAN_TASKS } from "./plan-input";
+import { MAX_RECOMMENDATION_REASON_CHARS } from "./question-recommendation";
 
 const Reason = z
   .string()
@@ -73,7 +74,9 @@ export const AmendContractInput = z.object({
 });
 
 export const AcceptVerdictInput = z.object({
-  task: TaskRef.describe("The reviewed task whose conformance gaps need no change"),
+  task: TaskRef.describe(
+    "The task whose conformance gaps, or partial result with a pull request, need no change",
+  ),
   with: TaskRef.optional().describe(
     "To accept an interface mismatch instead: the other task of the pair",
   ),
@@ -90,6 +93,19 @@ export const AskQuestionInput = z.object({
     .max(200)
     .optional()
     .describe("The option that only accepts a review gap as it is, with nothing left to do"),
+  // Lenient on purpose: a bad recommendation is dropped by the toolbox, it never rejects the question.
+  recommendedOption: z
+    .string()
+    .optional()
+    .catch(undefined)
+    .describe("The option you recommend, word for word; set it whenever you give options"),
+  recommendationReason: z
+    .string()
+    .optional()
+    .catch(undefined)
+    .describe(
+      `Why you recommend it, in one short sentence (at most ${MAX_RECOMMENDATION_REASON_CHARS} characters)`,
+    ),
   task: TaskRef.optional().describe("The plan task the question is about"),
 });
 
