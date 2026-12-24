@@ -22,6 +22,7 @@ import { harnessRoute } from "../worker/harness-route";
 import { settleJobChildClose } from "../worker/dead-run";
 import { jobMemoryLimitReason, jobMemorySpawn } from "../worker/job-cgroup";
 import type { WorkerFailover } from "../worker/failover";
+import { recordStepHarnessResults } from "../worker/step-usage-limits";
 import {
   HARNESS_UNAVAILABLE_EXIT_CODE,
   readReportedUsageLimit,
@@ -194,6 +195,7 @@ export function spawnAutomationProcess(
         }
         return;
       }
+      recordStepHarnessResults(env[USAGE_LIMIT_FILE_ENV]);
       if (code === USAGE_LIMIT_EXIT_CODE || code === HARNESS_UNAVAILABLE_EXIT_CODE) {
         const failover = getWorkerFailover();
         let pinnedUntil: number | undefined;

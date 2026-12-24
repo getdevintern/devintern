@@ -31,6 +31,8 @@ import { composeTaskBody } from "./plan-brief";
 import { namesPullRequest, readTaskRunFacts } from "./supervisor-facts";
 import { loadPlanPolicy } from "./plan-policy";
 import type { PlanPolicy } from "./plan-policy";
+import { checkRecommendation } from "./question-recommendation";
+import type { RecommendationInput } from "./question-recommendation";
 import { findPlanCycle, planTaskAgent } from "./plan-validation";
 import { isSupervisorTool, SUPERVISOR_TOOL_SCHEMAS } from "./supervisor-tool-schemas";
 import type { SupervisorToolName } from "./supervisor-tool-schemas";
@@ -211,6 +213,7 @@ export class SupervisorToolbox {
     options?: readonly string[];
     taskKey?: string;
     acceptance?: PlanQuestion["acceptance"];
+    recommendation?: PlanQuestion["recommendation"];
   }): { question: PlanQuestion; created: boolean } {
     const result = this.withPlans((plans) => {
       const added = plans
@@ -657,13 +660,14 @@ export class SupervisorToolbox {
     });
   }
 
-  private askQuestion(input: {
-    planId: string;
-    question: string;
-    options?: string[];
-    acceptOption?: string;
-    task?: string;
-  }): ToolOutcome {
+  private askQuestion(
+    input: RecommendationInput & {
+      planId: string;
+      question: string;
+      acceptOption?: string;
+      task?: string;
+    },
+  ): ToolOutcome {
     if (input.planId !== this.options.planId) {
       throw new ToolError(
         `this turn supervises plan ${this.options.planId}, not ${input.planId}`,
@@ -678,6 +682,7 @@ export class SupervisorToolbox {
     if (acceptOption !== undefined && !input.options?.includes(acceptOption)) {
       throw new ToolError("acceptOption must be one of the options");
     }
+    const { recommendation, problem } = checkRecommendation(input);
     const { gaps } = this.options;
     const aboutGaps = taskKey ? gaps?.taskKeys.has(taskKey) : gaps?.only;
     const { question, created } = this.recordQuestion({
@@ -685,11 +690,17 @@ export class SupervisorToolbox {
       ...(aboutGaps && acceptOption ? { acceptance: { option: acceptOption } } : {}),
       question: input.question,
       ...(input.options ? { options: input.options } : {}),
+      ...(recommendation ? { recommendation } : {}),
       ...(taskKey ? { taskKey } : {}),
     });
+    const recorded = "the question was recorded for a person";
     return {
       ok: true,
-      message: created ? "the question was recorded for a person" : "that question is already open",
+      message: !created
+        ? "that question is already open"
+        : problem
+          ? `${recorded} without your recommendation (${problem}); do not ask it again`
+          : recorded,
       data: { questionId: question.id },
     };
   }

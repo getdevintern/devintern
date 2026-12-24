@@ -2,6 +2,8 @@ import { z } from "zod";
 import { upsertArtifactComment } from "./artifact-comment";
 import { Utils } from "../../utils";
 import { classifyGitHubAuthError } from "./github-errors";
+import { installationAccessFix } from "./installation-access";
+import type { GitHubAppCredential } from "./installation-access";
 import { listOf } from "./response-schemas";
 import { githubTokenGrantHint } from "@devintern/task-trackers";
 import { PRClient } from "../base-client";
@@ -73,18 +75,30 @@ function parseCreatedPull(body: unknown): CreatedPull {
   return { number: parsed.data.number, htmlUrl: parsed.data.html_url };
 }
 
+/** What to grant when GitHub denies `credential` a pull request on `repository`. */
+function prDeniedFix(repository: string, credential: "token" | GitHubAppCredential): string {
+  if (credential === "token") {
+    return `${githubTokenGrantHint(repository)} (Pull requests: Read and write)`;
+  }
+  // The owner type is unknown here; the hint then covers users and organizations.
+  const { hint } = installationAccessFix(repository, undefined, credential);
+  return `The App needs Pull requests: Read and write. ${hint}`;
+}
+
 export class GitHubPRClient extends PRClient {
   /**
    * @param token - GitHub personal access token or installation token
    * @param baseUrl - GitHub API base URL
    * @param authorLogin - Login that owns the artifact comment
    * @param onUnauthorized - Called when GitHub rejects the token on PR creation
+   * @param credential - What `token` is, so a denied PR creation names the right fix
    */
   constructor(
     token: string,
     baseUrl = "https://api.github.com",
     private authorLogin?: string,
     private onUnauthorized?: () => Promise<void>,
+    private credential: "token" | GitHubAppCredential = "token",
   ) {
     super(token, baseUrl);
   }
@@ -183,7 +197,7 @@ export class GitHubPRClient extends PRClient {
             permanent: true,
             message:
               `GitHub PR creation failed: ${message}. ` +
-              `${githubTokenGrantHint(prInfo.repository)} (Pull requests: Read and write)`,
+              prDeniedFix(prInfo.repository, this.credential),
           };
         }
         return {

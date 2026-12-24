@@ -86,7 +86,11 @@ function activePlan(): string {
   return proposed.plan.id;
 }
 
-function ask(planId: string, question: string): number {
+function ask(
+  planId: string,
+  question: string,
+  recommendation?: { option: string; reason?: string },
+): number {
   const plans = new PlanStore(workspaceDbPath(dir));
   try {
     const { question: added } = plans.supervision().addQuestion({
@@ -94,6 +98,7 @@ function ask(planId: string, question: string): number {
       question,
       options: ["Yes", "No"],
       askedBy: "supervisor:" + planId,
+      ...(recommendation ? { recommendation } : {}),
     });
     return added.id;
   } finally {
@@ -208,6 +213,21 @@ describe("wait_for_plan", () => {
 });
 
 describe("question routing", () => {
+  test("list_plan_questions and wait_for_plan carry a recommendation only when there is one", async () => {
+    const planId = activePlan();
+    const recommendation = { option: "No", reason: "It is safer." };
+    ask(planId, "With?", recommendation);
+    ask(planId, "Without?");
+    for (const result of [
+      await call("list_plan_questions", { planId }),
+      await call("wait_for_plan", { planId, timeoutSeconds: 5 }),
+    ]) {
+      const [withOne, without] = result.structuredContent!.questions as object[];
+      expect(withOne).toMatchObject({ options: ["Yes", "No"], recommendation });
+      expect(without).not.toHaveProperty("recommendation");
+    }
+  });
+
   test("list_plan_questions shows open questions; an answer via MCP shows as answered in the dashboard API", async () => {
     const planId = activePlan();
     const questionId = ask(planId, "Retry the failed task?");

@@ -50,7 +50,10 @@ import { runTaskSteps } from "../task/step-runner";
 import { skipCompletedSteps } from "../task/skip-completed-steps";
 import { restoreDeliveryCheckpoint, withDeliveryCheckpoint } from "../task/delivery-checkpoint";
 import type { TaskStep, TaskStepResult } from "../task/step-runner";
-import type { ReviewFeedback, ReviewPriority } from "../../types/auto-review";
+import type { ReviewFeedback } from "../../types/auto-review";
+import type { StepAgentOptions } from "../../types/settings";
+import type { AutoReviewStepConfig } from "../task/pipeline-config";
+import { repairModel } from "./step-agent";
 import type { PipelineContext } from "../task/pipeline-registry";
 import { buildRepairPrompt, verifyDependencies, verifyImplementation } from "./verify";
 import { withImplementationSummary } from "./implementation-summary";
@@ -459,7 +462,7 @@ async function commitImplementationChanges(state: DeliveryState): Promise<boolea
 /** Validate hooks and run optional local auto-review before the push. */
 export async function reviewImplementation(
   state: DeliveryState,
-  config: { maxIterations?: number; minSeverity?: ReviewPriority } = {},
+  config: AutoReviewStepConfig = {},
 ): Promise<boolean> {
   const ctx = state.context;
   if (!(ctx.enableGit && ctx.createPr && ctx.task)) return true;
@@ -490,6 +493,7 @@ export async function reviewImplementation(
       baseBranch: ctx.prTargetBranch,
       harness: ctx.harness,
       executablePath: ctx.executablePath,
+      stepAgent: config,
       maxIterations: config.maxIterations ?? ctx.autoReviewIterations,
       minPriority: config.minSeverity ?? "medium",
       workingDir: process.cwd(),
@@ -618,7 +622,7 @@ async function openPullRequest(state: DeliveryState): Promise<TaskStepResult | v
   if (!result && isShuttingDown()) return INTERRUPTED_BEFORE_PUBLISH;
 }
 
-async function repairImplementation(state: DeliveryState) {
+async function repairImplementation(state: DeliveryState, step: StepAgentOptions | undefined) {
   const feedback = state.pendingFeedback;
   if (!feedback) return;
   state.pendingFeedback = undefined;
@@ -629,6 +633,7 @@ async function repairImplementation(state: DeliveryState) {
     buildRepairPrompt(state.context.taskContent, feedback, state.briefing.remainingWork()),
     harnessRoundLabel("verify fix", currentAgentRound(state, "verify")),
     "verify-fix",
+    repairModel(step, state.context.harness.name),
   );
   if (result.kind === "halted") {
     return { kind: "halt" as const, reason: "Agent could not complete verification repairs" };
@@ -770,7 +775,10 @@ function unguardedDeliverySteps(state: DeliveryState): readonly TaskStep<Deliver
       ? [
           implementStep,
           commitStep,
-          { name: "repair", run: repairImplementation },
+          {
+            name: "repair",
+            run: (current) => repairImplementation(current, current.context.verify),
+          },
           {
             name: "verify",
             run: (current) => verifyImplementation(current, verifyDependencies(current)),
@@ -801,7 +809,7 @@ function unguardedDeliverySteps(state: DeliveryState): readonly TaskStep<Deliver
         case "verify": {
           const repairName = `__repair-${index}`;
           return [
-            { name: repairName, run: repairImplementation },
+            { name: repairName, run: (current) => repairImplementation(current, entry.config) },
             {
               name: `__verify-${index}`,
               run: (current) =>

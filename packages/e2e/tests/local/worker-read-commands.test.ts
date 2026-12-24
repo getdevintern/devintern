@@ -166,6 +166,8 @@ test.skipIf(!builtCli)(
     let proxy: RecordingProxy | undefined;
     const worker = new WorkerFixture({
       rootPrefix: "devintern-e2e-worker-read-",
+      // Keeps the feasibility check on, so the run carries a size prediction.
+      workerTaskArgs: "--create-pr --skip-comments",
       dashboard: { port, tailscaleAutodetect: false },
       automations: [
         { id: AUTOMATION_ID, cron: NEVER_CRON, prompt: "List the fixture files.", repo: "fixture" },
@@ -216,6 +218,20 @@ test.skipIf(!builtCli)(
       expect(detail.run.taskKey).toBe(done.task_key);
       expect(detail.harnessLogs.length).toBeGreaterThan(0);
       const harnessLog = detail.harnessLogs[0]!.name;
+      // The fake agent's unknown trait is dropped; the rest is stored on the stage.
+      const feasibility = detail.stages.find((stage) => stage.stage === "feasibility");
+      expect(JSON.parse(feasibility?.detail ?? "{}")).toMatchObject({
+        isImplementable: true,
+        size: "small",
+        sizeConfidence: "high",
+        sizeReason: "Only the greeting and its test change.",
+        traits: ["ux"],
+      });
+      const shownRun = await worker.runCli(["worker", "runs", "show", String(runId)]);
+      expect(shownRun.stdout).toContain(
+        "Size:       small (predicted, high confidence): Only the greeting and its test change.",
+      );
+      expect(shownRun.stdout).toContain("Traits:     ux\n");
       expect(detail.agentUsage?.groups).toContainEqual(
         expect.objectContaining({ step: "implement", harness: "claude-code" }),
       );
@@ -535,8 +551,8 @@ test.skipIf(!builtCli)(
       const db = new Database(worker.dbPath);
       try {
         db.run(
-          `INSERT INTO plan_questions (plan_id, question, options, asked_by, created_at)
-           VALUES (?, 'Which greeting?', '["Hello","Hi"]', 'supervisor', ?)`,
+          `INSERT INTO plan_questions (plan_id, question, options, asked_by, created_at, recommended_option, recommendation_reason)
+           VALUES (?, 'Which greeting?', '["Hello","Hi"]', 'supervisor', ?, 'Hi', 'It is shorter.')`,
           [planId, Date.now()],
         );
       } finally {
@@ -549,7 +565,14 @@ test.skipIf(!builtCli)(
       );
       const shown = await worker.runCli(["worker", "plans", "show", planId]);
       expect(shown.exitCode, shown.stderr).toBe(0);
-      for (const text of ["Greet the world", "Which greeting?", "- Hello", "After: a"]) {
+      for (const text of [
+        "Greet the world",
+        "Which greeting?",
+        "- Hello",
+        "Recommended: Hi",
+        "Why: It is shorter.",
+        "After: a",
+      ]) {
         expect(shown.stdout).toContain(text);
       }
 

@@ -244,7 +244,7 @@ export interface CliLogs {
 /** `worker runs show <id> --json` (`GET /api/runs/:id`). */
 export interface CliRunDetail {
   run: CliRun;
-  stages: Array<{ stage: string; status: string }>;
+  stages: Array<{ stage: string; status: string; detail?: string }>;
   retry: { eligible: boolean; reason?: string };
   agentUsage?: CliAgentUsage;
   harnessLogs: Array<{ name: string; runId?: number }>;

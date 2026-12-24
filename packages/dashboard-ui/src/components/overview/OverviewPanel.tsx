@@ -34,17 +34,22 @@ export function Section({
 
 /**
  * Segmented usage meter: one segment per slot up to 24 slots, a continuous bar
- * beyond that. Only over-capacity (orphaned rows) turns it amber.
+ * beyond that. `running` is the count the limit applies to; jobs the scheduler
+ * admits outside it (a repo's exempt PR job, automations) are left out, so only
+ * `over` (more than it would admit, usually orphaned rows) turns it amber.
  */
 export function Meter({
   running,
   max,
+  over,
   label,
   size = "md",
   stalled = false,
 }: {
   running: number;
   max: number;
+  /** The API's `overCapacity`. */
+  over: boolean;
   label: string;
   size?: "md" | "sm";
   /** The worker is stopped: the fill is neutral, not a healthy blue. */
@@ -56,7 +61,7 @@ export function Meter({
       className="ov-meter"
       data-size={size}
       data-segmented={max <= 24 ? "" : undefined}
-      data-over={running > max ? "" : undefined}
+      data-over={over ? "" : undefined}
       data-stalled={stalled ? "" : undefined}
       style={{ "--ov-segments": max, "--ov-fill": `${ratio * 100}%` } as React.CSSProperties}
       role="meter"
@@ -71,9 +76,19 @@ export function Meter({
   );
 }
 
-export function CapacityBadge({ running, max }: { running: number; max: number | null }) {
+export function CapacityBadge({
+  running,
+  max,
+  over,
+}: {
+  /** Jobs counted against the limit, as in {@link Meter}. */
+  running: number;
+  max: number | null;
+  /** The API's `overCapacity`. */
+  over: boolean;
+}) {
   if (max === null || running < max) return null;
-  return running > max ? (
+  return over ? (
     <Badge variant="warning">over capacity</Badge>
   ) : (
     <Badge variant="neutral">at capacity</Badge>

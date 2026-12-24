@@ -21,16 +21,60 @@ describe("disk admission probe", () => {
     expect(probe()).toBe("/tmp is nearly full: 102 MB free (limit 2 GB)");
   });
 
-  test("uses the 1 GiB floor on a small filesystem", () => {
-    const small: DiskStats = {
-      bsize: 4096,
-      blocks: GIB / 4096,
-      bavail: (0.5 * GIB) / 4096,
-      files: 0,
-      ffree: 0,
-    };
-    expect(diskAdmissionBlockReason("/tmp", small)).toBe(
+  /** Filesystem of `totalMib` with `freeMib` available and no inode accounting. */
+  const sized = (totalMib: number, freeMib: number): DiskStats => ({
+    bsize: 4096,
+    blocks: totalMib * 256,
+    bavail: freeMib * 256,
+    files: 0,
+    ffree: 0,
+  });
+
+  test.each([
+    [512, 40, "40 MB free (limit 51 MB)"],
+    [1024, 90, "90 MB free (limit 102 MB)"],
+    [2048, 190, "190 MB free (limit 205 MB)"],
+  ])(
+    "a %i MiB filesystem admits when mostly empty and blocks when nearly full",
+    (total, low, reason) => {
+      expect(diskAdmissionBlockReason("/tmp", sized(total, total))).toBeNull();
+      expect(diskAdmissionBlockReason("/tmp", sized(total, total / 2))).toBeNull();
+      expect(diskAdmissionBlockReason("/tmp", sized(total, low))).toBe(
+        `/tmp is nearly full: ${reason}`,
+      );
+    },
+  );
+
+  test.each([
+    [10, 1024],
+    [20, 1024],
+    [100, 2048],
+  ])("a %i GiB filesystem keeps the uncapped threshold of %i MiB", (totalGib, limitMib) => {
+    const total = totalGib * 1024;
+    expect(diskAdmissionBlockReason("/tmp", sized(total, limitMib))).toBeNull();
+    expect(diskAdmissionBlockReason("/tmp", sized(total, limitMib - 1))).toContain("nearly full");
+  });
+
+  test("explicit floors are not capped by the filesystem size", () => {
+    expect(diskAdmissionBlockReason("/tmp", sized(512, 512), { minFreeBytes: GIB })).toBe(
       "/tmp is nearly full: 512 MB free (limit 1 GB)",
+    );
+    expect(
+      diskAdmissionBlockReason("/tmp", stats(50, 8_000, 8_000), { minFreeInodes: 10_000 }),
+    ).toBe("/tmp is nearly out of inodes: 8,000 free (limit 10,000)");
+  });
+
+  test("a small inode total admits when mostly free and blocks when nearly used up", () => {
+    expect(diskAdmissionBlockReason("/tmp", stats(50, 8_000, 7_900))).toBeNull();
+    expect(diskAdmissionBlockReason("/tmp", stats(50, 8_000, 700))).toBe(
+      "/tmp is nearly out of inodes: 700 free (limit 800)",
+    );
+  });
+
+  test("the 10,000 inode floor still applies from 100,000 inodes up", () => {
+    expect(diskAdmissionBlockReason("/tmp", stats(50, 100_000, 10_000))).toBeNull();
+    expect(diskAdmissionBlockReason("/tmp", stats(50, 200_000, 9_999))).toBe(
+      "/tmp is nearly out of inodes: 9,999 free (limit 10,000)",
     );
   });
 
@@ -67,23 +111,25 @@ describe("disk admission probe", () => {
     expect(probe()).toBeNull();
   });
 
-  test("checks every path, and reads a shared filesystem once", () => {
+  test("reads every path, including two on a shared filesystem", () => {
     const calls: string[] = [];
-    const probe = createHostDiskAdmission({
-      statfs: (path) => {
-        calls.push(path);
-        return path === "/ws" ? stats(0.1) : stats(50);
-      },
-      paths: () => ["/tmp", "/ws"],
-      env: {},
-    });
-    expect(probe()).toContain("/ws is nearly full");
-    const shared = createHostDiskAdmission({
-      statfs: () => stats(50),
-      paths: () => ["/a", "/b"],
-      env: {},
-    });
-    expect(shared()).toBeNull();
+    const probeWith = (read: (path: string) => DiskStats) =>
+      createHostDiskAdmission({
+        statfs: (path) => {
+          calls.push(path);
+          return read(path);
+        },
+        paths: () => ["/tmp", "/ws"],
+        env: {},
+      });
+    expect(probeWith((path) => (path === "/ws" ? stats(0.1) : stats(50)))()).toContain(
+      "/ws is nearly full",
+    );
+    expect(calls).toEqual(["/tmp", "/ws"]);
+
+    calls.length = 0;
+    expect(probeWith(() => stats(50))()).toBeNull();
+    expect(calls).toEqual(["/tmp", "/ws"]);
   });
 
   test("default reader works on the real filesystem", () => {

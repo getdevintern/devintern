@@ -26,6 +26,8 @@ import { resolveWorkspaceArgPath } from "../observability/dashboard-db";
 import { PlanOperationError, planStepSubject } from "../plans/plan-operation";
 import type { PlanOperation } from "../plans/plan-operation";
 import { OPERATOR_ACTOR, PLAN_OPERATIONS } from "../plans/plan-operations";
+import { recommendationLines } from "../plans/question-recommendation";
+import type { QuestionRecommendation } from "../state/plan-supervision";
 import { MAX_MCP_WAIT_SECONDS } from "../workspace/mcp-settings";
 
 /** Output sinks and input source (tests inject them). */
@@ -67,6 +69,7 @@ interface QuestionDoc {
   id: number;
   question: string;
   options: string[];
+  recommendation?: QuestionRecommendation;
   status: string;
   taskKey?: string;
   answer?: string;
@@ -82,6 +85,7 @@ function questionLines(questions: readonly QuestionDoc[]): string[] {
   return questions.flatMap((question) => [
     `  #${question.id} [${question.dismissed ? "dismissed" : question.status}]${question.taskKey ? ` ${question.taskKey}` : ""} ${question.question}`,
     ...question.options.map((option) => `      - ${option}`),
+    ...recommendationLines(question.recommendation).map((line) => `      ${line}`),
     ...closingLines(question),
   ]);
 }

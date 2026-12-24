@@ -121,6 +121,32 @@ test("clicking an option answers with that option's text", async () => {
   ]);
 });
 
+test("a recommended option is marked with its reason, and still answers with its plain text", async () => {
+  const recommendation = { option: "Retry api", reason: "The failure looks like a flaky stub." };
+  page = new AssistantHarness(server(() => plan({ questions: [question({ recommendation })] })));
+  await page.render(createElement(PlanDetailView, { planId: "plan_1" }));
+  const card = page.body.querySelector("[data-question='7']")!;
+  const marked = [...card.querySelectorAll("button")].filter((button) =>
+    button.textContent?.includes("Recommended"),
+  );
+  expect(marked).toHaveLength(1);
+  expect(marked[0]!.textContent).toContain("Retry api");
+  expect(card.querySelector("[data-recommendation-reason]")!.textContent).toContain(
+    recommendation.reason,
+  );
+  expect(page.writes()).toEqual([]);
+  await page.click(marked[0]!);
+  expect(page.writes()).toMatchObject([{ body: { answer: "Retry api" } }]);
+});
+
+test("a question without a recommendation marks nothing", async () => {
+  page = new AssistantHarness(server(() => plan()));
+  await page.render(createElement(PlanDetailView, { planId: "plan_1" }));
+  const card = page.body.querySelector("[data-question='7']")!;
+  expect(card.textContent).not.toMatch(/recommended/i);
+  expect(card.querySelector("[data-recommendation-reason]")).toBeNull();
+});
+
 test("free text is sent as the answer, and an empty box cannot be sent", async () => {
   page = new AssistantHarness(server(() => plan()));
   await page.render(createElement(PlanDetailView, { planId: "plan_1" }));

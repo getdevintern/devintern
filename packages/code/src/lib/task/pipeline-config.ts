@@ -1,15 +1,22 @@
 import { validateArtifactPolicy } from "../artifacts/publication";
 import { isAbsolute, resolve } from "path";
 import { pathToFileURL } from "url";
-import type { PipelineConfig, PipelineStepConfig } from "../../types/settings";
+import type { PipelineConfig, PipelineStepConfig, StepAgentOptions } from "../../types/settings";
+import { parseAgentSelection } from "../agent/selection";
 import type { VerifyConfig } from "../agent/verify";
 import type { ReviewPriority } from "../../types/auto-review";
 import { getStep, listSteps, registerStep } from "./pipeline-registry";
 import type { PipelineStep, StepDefinition } from "./pipeline-registry";
 
+/** Options of the `auto-review` step. */
+export interface AutoReviewStepConfig extends StepAgentOptions {
+  maxIterations?: number;
+  minSeverity?: ReviewPriority;
+}
+
 export type ResolvedPipelineStep =
   | { use: "commit" | "finalize" }
-  | { use: "auto-review"; config: { maxIterations?: number; minSeverity?: ReviewPriority } }
+  | { use: "auto-review"; config: AutoReviewStepConfig }
   | { use: "verify"; config: VerifyConfig }
   | { use: "plugin"; step: PipelineStep };
 
@@ -50,6 +57,19 @@ export async function loadPipelinePlugins(
   }
 }
 
+/** Validate the agent options `verify` and `auto-review` share. */
+function stepAgentOptions(entry: PipelineStepConfig): StepAgentOptions {
+  const errors: string[] = [];
+  const selection = parseAgentSelection(entry, { label: entry.use }, errors);
+  if (errors[0]) throw new Error(errors[0]);
+  const { fixModel } = entry;
+  if (fixModel === undefined) return selection;
+  if (typeof fixModel !== "string" || !fixModel.trim()) {
+    throw new Error(`${entry.use}.fixModel must be a non-empty string.`);
+  }
+  return { ...selection, fixModel: fixModel.trim() };
+}
+
 function verifyOptions(entry: PipelineStepConfig): VerifyConfig {
   const { use: _use, ...options } = entry;
   if (options.prompt !== undefined && typeof options.prompt !== "string") {
@@ -73,7 +93,7 @@ function verifyOptions(entry: PipelineStepConfig): VerifyConfig {
   ) {
     throw new Error("verify.maxIterations must be a positive integer");
   }
-  return options as VerifyConfig;
+  return { ...options, ...stepAgentOptions(entry) } as VerifyConfig;
 }
 
 function resolveDeliveryEntry(entry: PipelineStepConfig, committed: boolean): ResolvedPipelineStep {
@@ -100,6 +120,7 @@ function resolveDeliveryEntry(entry: PipelineStepConfig, committed: boolean): Re
         config: {
           maxIterations: maxIterations as number | undefined,
           minSeverity: minSeverity as ReviewPriority | undefined,
+          ...stepAgentOptions(entry),
         },
       };
     }
