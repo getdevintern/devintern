@@ -72,6 +72,10 @@ With `--auto-review` and `--create-pr`, `auto-review` runs the [review–fix loo
 | --------------- | ------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
 | `minSeverity`   | `"medium"`                                                          | Lowest priority the loop fixes: `critical`, `high`, `medium`, `low`, `info`.                                 |
 | `maxIterations` | `--auto-review-iterations`, else `AUTO_REVIEW_ITERATIONS`, else `2` | Maximum review–fix cycles, a whole number of at least `1`. When set, it overrides the flag and the variable. |
+| `harness`       | the task's harness                                                  | Agent that reviews. See [Choosing the agent for a step](#choosing-the-agent-for-a-step).                     |
+| `model`         | the task's model                                                    | Model that reviews.                                                                                          |
+| `effort`        | the task's effort                                                   | Reasoning effort of the review: `low`, `medium`, or `high`.                                                  |
+| `fixModel`      | the implementation's model                                          | Model that fixes the findings, on the implementation's harness.                                              |
 
 ## Built-in verification (`verify`)
 
@@ -96,6 +100,10 @@ With `--auto-review` and `--create-pr`, `auto-review` runs the [review–fix loo
 | `minSeverity`   | `"high"`        | Lowest priority that blocks: `critical`, `high`, `medium`, `low`, `info`.   |
 | `maxIterations` | `3`             | Maximum repair cycles when `onFail` is `loopback`.                          |
 | `onFail`        | `"loopback"`    | What happens on a failed verdict: `loopback`, `halt`, or `warn`.            |
+| `harness`       | the task's harness | Agent that verifies. See [Choosing the agent for a step](#choosing-the-agent-for-a-step). |
+| `model`         | the task's model | Model that verifies.                                                       |
+| `effort`        | the task's effort | Reasoning effort of the verification: `low`, `medium`, or `high`.         |
+| `fixModel`      | the implementation's model | Model that repairs the findings, on the implementation's harness. |
 
 ### Requirements outside the repository
 
@@ -124,6 +132,22 @@ The prompt sent and the parsed verdict are saved as `verify-prompt.txt` and `ver
 ### Deterministic checks vs agent verification
 
 `verify` is semantic and model-driven. When a check can be expressed as a command or a rule (run the tests, block forbidden files, validate a generated file), a [plugin step](./pipeline-plugins.md) is faster, cheaper, and reproducible. The [`run-tests`, `check-policy`, and `verify-artifacts` examples](./pipeline-plugins.md#examples) do exactly that. Put deterministic gates first and agent verification after them.
+
+## Choosing the agent for a step
+
+`verify` and `auto-review` can judge with a different agent, model, or effort than the one that writes the code:
+
+```json
+{ "use": "verify", "harness": "claude-code", "model": "sonnet", "effort": "medium", "fixModel": "opus" }
+```
+
+- `harness`, `model`, and `effort` apply only to the judging pass. Findings are repaired with the implementation's harness and model. `fixModel` changes only the model of those repairs.
+- For that step they win over the task's `Harness:`, `Model:`, and `Effort:` lines, an automation's settings, and environment variables such as `AGENT_MODEL`. Other steps are not affected.
+- `harness` takes one [harness name](./agent-harness.md#supported-harnesses), not a list. Without `model`, a harness that differs from the task's uses its own `<HARNESS>_MODEL`, or its default model.
+- Model names belong to one harness, so set `harness` together with `model` when tasks can run on different agents. A `model` without a `harness`, and `fixModel`, are ignored when the worker has [failed over](./agent-harness.md#failover-across-multiple-harnesses) to another agent.
+- If the step's harness is usage-limited, not installed, or can't start, the pass runs on the task's own harness and model, and the log says so. This also happens with `usage_limit_resume = "wait"`, which only covers the task's own harness.
+
+An unknown harness or an invalid value fails the run before the agent starts.
 
 ## Different pipelines per repository
 

@@ -12,6 +12,7 @@ import { getWorkerFailover } from "./failover";
 import type { WorkerFailover } from "./failover";
 import { waitingRoute } from "./harness-route";
 import type { UsageLimitWaitOptions } from "./harness-route";
+import { recordStepUsageLimits } from "./step-usage-limits";
 import {
   AUTOMATION_ACCESS_EXIT_CODE,
   HARNESS_UNAVAILABLE_EXIT_CODE,
@@ -91,6 +92,7 @@ export async function runWithFailover(
     const hintPath = join(hintDir, "hint.json");
     try {
       const code = await spawnOnce(failover.childEnv(baseEnv, hintPath, route.waitingFor));
+      recordStepUsageLimits(hintPath);
       // A limit hit after the agent finished: the run went on without exiting 75.
       const reported =
         code === USAGE_LIMIT_EXIT_CODE ? undefined : readReportedUsageLimit(hintPath);
@@ -139,6 +141,7 @@ async function runPinned(
   const hintPath = join(hintDir, "hint.json");
   try {
     const code = await spawnOnce(pinnedChildEnvWithHint(baseEnv, harnessPin, hintPath));
+    recordStepUsageLimits(hintPath);
     if (code === USAGE_LIMIT_EXIT_CODE) {
       // Never re-spawn elsewhere, but record the window so later runs
       // pinned to (or failing over onto) this harness wait for its reset.

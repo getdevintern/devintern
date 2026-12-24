@@ -8,7 +8,7 @@
  * when the child exits, in a long-lived process its own failover controller.
  */
 
-import { UsageLimitError } from "@devintern/agent-harness";
+import { parseHarnessList, UsageLimitError } from "@devintern/agent-harness";
 import type { AgentHarness, detectUsageLimit, UsageLimitSource } from "@devintern/agent-harness";
 import { getWorkerFailover } from "../worker/failover";
 import {
@@ -49,7 +49,13 @@ export function holdLimitedHarness(harness: Pick<AgentHarness, "name">, usage: U
   held.set(harness.name, { usage, untilMs });
   if (!isWorkerChild()) return;
   try {
-    writeUsageLimitHint(new UsageLimitError(usage.resetsAt, usage.period, source));
+    // The parent charges a plain hint to the harness it pinned this child to.
+    const pinned = process.env.AGENT_HARNESS;
+    const isStepHarness = pinned && parseHarnessList(pinned)[0] !== harness.name;
+    writeUsageLimitHint(
+      new UsageLimitError(usage.resetsAt, usage.period, source),
+      isStepHarness ? harness.name : undefined,
+    );
   } catch (error) {
     console.warn(`⚠️  Could not report the usage limit to the worker: ${(error as Error).message}`);
   }
