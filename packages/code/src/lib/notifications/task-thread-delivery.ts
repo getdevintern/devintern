@@ -33,6 +33,7 @@ import { buildTaskThreadReportMessage } from "./task-thread-message";
 import type { ThreadOutbox, ThreadOutboxRow } from "./thread-outbox";
 import { isValidTaskThreadId } from "./task-thread-target";
 import type { TaskThreadHost, TaskThreadTarget } from "./task-thread-target";
+import { assertStateDbWritable } from "../state/state-write-guard";
 
 /** Default number of total delivery attempts per settlement. */
 export const TASK_THREAD_REPORT_MAX_ATTEMPTS = 5;
@@ -149,6 +150,7 @@ export class TaskThreadReporter {
     this.backoffMs = options.retryBackoffMs ?? taskThreadReportBackoffMs;
     this.intervalMs = options.intervalMs ?? TASK_THREAD_REPORT_INTERVAL_MS;
     this.cliTimeoutMs = options.cliTimeoutMs ?? T3_CLI_TIMEOUT_MS;
+    assertStateDbWritable(options.dbPath);
     this.db = new Database(options.dbPath);
     configureSqliteConnection(this.db);
     initTaskThreadReportSchema(this.db);

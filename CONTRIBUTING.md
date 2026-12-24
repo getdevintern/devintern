@@ -24,15 +24,16 @@ This repository is the canonical home for DevIntern's product and tool source. C
 
 Install dependencies with `bun install`, then use the root commands below. Turborepo runs package tasks in parallel where it is safe and orders workspace builds according to their package dependencies.
 
-| Command                | Purpose                                                                       |
-| ---------------------- | ----------------------------------------------------------------------------- |
-| `bun run build`        | Build every workspace and its dependencies                                    |
-| `bun run test`         | Run all package test suites                                                   |
-| `bun run lint`         | Lint all packages                                                             |
-| `bun run typecheck`    | Type-check all packages                                                       |
-| `bun run format:check` | Check formatting without changing files                                       |
-| `bun run format`       | Format all packages; this write task is intentionally not cached              |
-| `bun run dev`          | Start the dashboard and desktop watch tasks; stop them with <kbd>Ctrl+C</kbd> |
+| Command                  | Purpose                                                                       |
+| ------------------------ | ----------------------------------------------------------------------------- |
+| `bun run build`          | Build every workspace and its dependencies                                    |
+| `bun run test`           | Run package and example tests, without the offline e2e suite                  |
+| `bun run test:e2e-local` | Build the CLI and run the full offline e2e suite (slow)                       |
+| `bun run lint`           | Lint all packages                                                             |
+| `bun run typecheck`      | Type-check all packages                                                       |
+| `bun run format:check`   | Check formatting without changing files                                       |
+| `bun run format`         | Format all packages; this write task is intentionally not cached              |
+| `bun run dev`            | Start the dashboard and desktop watch tasks; stop them with <kbd>Ctrl+C</kbd> |
 
 Package-level commands remain available, for example `bun run --filter @getdevintern/pm test`. To run a selected task and its dependency graph through Turborepo, use `bun run turbo run build --filter @getdevintern/code`.
 

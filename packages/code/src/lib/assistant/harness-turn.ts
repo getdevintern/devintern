@@ -19,7 +19,6 @@ import {
   classifyUsageLimitAtExit,
   createAgentEventStream,
   createUsageLimitIdleWatch,
-  getHarnessCliCommand,
   reapTree,
   resolveExecutablePathWithRetry,
   spawnAgent,
@@ -43,12 +42,15 @@ import {
   harnessSpawnEnv,
 } from "../agent/spawn";
 import { pageChatSpawnEnv } from "./page-chat-env";
+import { turnCliCommand } from "./selection";
 import { withAgentGitHubToken } from "../code-host/github/auth";
 
 /** Everything one turn needs. */
 export interface AssistantTurnSpec {
   harness: AgentHarness;
   prompt: string;
+  /** Workspace home, whose worker settings decide the CLI path (see {@link turnCliCommand}). */
+  workspaceDir: string;
   /** The chat's stable working directory (needed for `--resume`). */
   cwd: string;
   resumeSessionId?: string;
@@ -320,10 +322,13 @@ async function launchTurn(
     ...(spec.effort ? { effort: spec.effort } : {}),
     ...(spec.mcpServers ? { mcpServers: spec.mcpServers } : {}),
   };
-  const resolvedPath = await resolveExecutablePathWithRetry(getHarnessCliCommand(harness), {
-    cwd: spec.cwd,
-    displayName: harness.displayName,
-  });
+  const resolvedPath = await resolveExecutablePathWithRetry(
+    turnCliCommand(harness, spec.workspaceDir),
+    {
+      cwd: spec.cwd,
+      displayName: harness.displayName,
+    },
+  );
   const built = await buildHeadlessAgentInvocation(harness, resolvedPath, spec.prompt, options);
   const invocation = fileRules
     ? {

@@ -15,6 +15,7 @@ import { configureSqliteConnection } from "../state/sqlite";
 import { workerNotificationDelivery } from "./delivery/dispatcher";
 import type { DispatcherOptions } from "./delivery/dispatcher";
 import { pruneNotifications } from "./store";
+import { assertStateDbWritable } from "../state/state-write-guard";
 
 /** Interval between periodic notification prunes (1 hour). */
 export const NOTIFICATION_SWEEP_INTERVAL_MS = 60 * 60 * 1000;
@@ -42,6 +43,7 @@ export function pruneResolvedNotifications(
 ): void {
   let db: Database | undefined;
   try {
+    assertStateDbWritable(dbPath);
     db = new Database(dbPath);
     configureSqliteConnection(db);
     const pruned = pruneNotifications(db, retentionMs);

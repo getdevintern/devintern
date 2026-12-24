@@ -25,6 +25,7 @@ export const WORKER_ONLY_SUBCOMMANDS: ReadonlySet<string> = new Set([
   "service",
   "stats",
   "status",
+  "suggestions",
   "task",
   "wait",
 ]);

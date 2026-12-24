@@ -199,10 +199,10 @@ describe("unfinished confidential delivery", () => {
   });
 
   test("the push-hook fixer is told not to push", () => {
-    const prompt = buildGitHookFixPrompt("push", "log", undefined, true);
+    const prompt = buildGitHookFixPrompt("push", { hookError: "lint" }, undefined, true);
     expect(prompt).toContain("git push origin HEAD --dry-run");
     expect(prompt).toContain("Do not push");
-    expect(buildGitHookFixPrompt("push", "log")).not.toContain("--dry-run");
+    expect(buildGitHookFixPrompt("push", { hookError: "lint" })).not.toContain("--dry-run");
   });
 });
 

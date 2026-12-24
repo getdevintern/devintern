@@ -24,6 +24,7 @@ import {
   writeWorkerControlRequest,
 } from "./control-request";
 import type { ClearHarnessLimitControlRequest, ControlActor } from "./control-request";
+import { assertStateDbWritable } from "../state/state-write-guard";
 
 /** One clear/set action's result, shared by the CLI and the HTTP handler. */
 export interface ClearHarnessLimitResult {
@@ -99,6 +100,7 @@ function emitNoWorkerNotification(
   untilMs: number | undefined,
 ): void {
   try {
+    assertStateDbWritable(dbPath);
     const db = new Database(dbPath);
     try {
       notifyHarnessLimitChanged(db, {

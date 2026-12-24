@@ -279,8 +279,8 @@ async function runAutomationForProposal(
 }
 
 /**
- * `GET /api/tasks/options`, `GET /api/tasks/:key`, `GET /api/runs/:id/suggestions`
- * and `GET /api/agent-prs/{diff,discussion}` (kept out of the server's route body).
+ * `GET /api/tasks/options`, `GET /api/tasks/:key`, `GET /api/suggestions`,
+ * `GET /api/runs/:id/suggestions` and `GET /api/agent-prs/{diff,discussion}` (kept out of the server's route body).
  */
 async function readLeafRoute(
   data: DashboardData,

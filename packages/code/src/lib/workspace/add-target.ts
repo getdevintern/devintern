@@ -10,6 +10,7 @@ import { existsSync, readFileSync } from "fs";
 import type { AgentSelection } from "../agent/selection";
 import type { CommandFailure } from "../cli/command-failure";
 import { byClosestMatch, commandWithFlag } from "../cli/error-codes";
+import { parseSuggestionId } from "../agent/run-suggestions";
 import { captureTaskThreadTarget } from "../notifications/task-thread-target";
 import type { TaskThreadTarget } from "../notifications/task-thread-target";
 import type { NextStep } from "../observability/readiness-json";
@@ -49,7 +50,9 @@ const ADD_COMMAND = "devintern worker add";
  */
 function resolveTaskLineage(add: AddOptions, env: NodeJS.ProcessEnv): TaskLineage {
   const envRunId = parseRunId(env[RUN_ID_ENV]);
-  const parentRunId = add.parentRunId ?? envRunId;
+  const suggestionRunId =
+    add.suggestion === undefined ? undefined : parseSuggestionId(add.suggestion);
+  const parentRunId = add.parentRunId ?? envRunId ?? suggestionRunId;
   const outputs = env[RUN_OUTPUTS_ENV]?.trim();
   return {
     ...(parentRunId !== undefined ? { parentRunId } : {}),

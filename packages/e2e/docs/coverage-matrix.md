@@ -15,7 +15,7 @@ rarely change.
 
 | Status    | Meaning                                                                                                     |
 | --------- | ----------------------------------------------------------------------------------------------------------- |
-| `default` | Runs in `bun run test` (offline, credential-free).                                                          |
+| `default` | Runs in `bun run test:e2e-local` (offline, credential-free).                                                |
 | `live`    | Opt-in package script against a real service; requires credentials or local infrastructure.                 |
 | `partial` | Some layers are covered, but the listed behavior or edge case is not.                                       |
 | `gap`     | No end-to-end coverage; a unit test may exist.                                                              |

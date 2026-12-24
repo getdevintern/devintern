@@ -1,5 +1,5 @@
 /**
- * Read-only `devintern worker <runs|stats|automations|prs|queue|status|overview|logs|plans>`
+ * Read-only `devintern worker <runs|stats|automations|prs|queue|status|overview|logs|plans|suggestions>`
  * commands: the dashboard's GET API without HTTP.
  *
  * Sandboxed agents cannot reach the worker dashboard on `localhost:4400` (a
@@ -38,7 +38,10 @@ import {
 import type { ApiResponse } from "../observability/dashboard-api";
 import { resolveWorkspaceArgPath } from "../observability/dashboard-db";
 import { handleOverview } from "../observability/dashboard-overview";
-import { handleRunSuggestions } from "../observability/dashboard-run-suggestions";
+import {
+  handleOpenSuggestions,
+  handleRunSuggestions,
+} from "../observability/dashboard-run-suggestions";
 import { handleQueuedWork } from "../observability/queued-work";
 import { errorDetails } from "../cli/error-codes";
 import type { ErrorCode, StepContext } from "../cli/error-codes";
@@ -53,6 +56,7 @@ import {
   renderRunSuggestions,
   renderLogs,
   renderMergedPrs,
+  renderOpenSuggestions,
   renderOverview,
   renderPrs,
   renderQueue,
@@ -75,6 +79,7 @@ export const WORKER_READ_COMMANDS = [
   "overview",
   "logs",
   "plans",
+  "suggestions",
 ] as const;
 
 export type WorkerReadCommand = (typeof WORKER_READ_COMMANDS)[number];
@@ -321,6 +326,15 @@ const SPECS: Record<string, CommandSpec> = {
     positionals: { min: 0, max: 0 },
     run: (data) => ({ response: handleOverview(data), render: renderOverview }),
   },
+  suggestions: {
+    usage: "suggestions",
+    route: "GET /api/suggestions",
+    description: "Open follow-up suggestions of all runs, newest run first (up to 50).",
+    options: {},
+    optionHelp: [],
+    positionals: { min: 0, max: 0 },
+    run: (data) => ({ response: handleOpenSuggestions(data), render: renderOpenSuggestions }),
+  },
   logs: {
     usage: "logs [--lines N] [--level all|info|warn|error]",
     route: "GET /api/logs",
@@ -392,6 +406,7 @@ export const WORKER_READ_HELP_LINES = [
   "  overview            Capacity, harness chain health, tracker freshness",
   "  logs                Recent worker log entries (--lines N, --level)",
   "  plans               Orchestrator plans (`plans show <id>` for one plan)",
+  "  suggestions         Open follow-up suggestions of all runs",
 ];
 
 /**
@@ -444,23 +459,12 @@ function selectSpec(command: WorkerReadCommand, args: string[]): { key: string; 
   return { key: command, rest: args };
 }
 
-/**
- * Commands whose `--json` failures print one `{ error, errorCode, nextSteps }`
- * object on stdout (the run and plan detail reads a delegating agent follows up with).
- */
-const JSON_ERROR_KEYS: ReadonlySet<string> = new Set([
-  "runs show",
-  "runs logs",
-  "runs artifacts",
-  "plans show",
-]);
-
 /** Where a read command's failure next steps point. */
 function readStepContext(workspaceDir: string): StepContext {
   return { workspaceDir, configPath: workspaceConfigPath(workspaceDir) };
 }
 
-/** Print a read failure (stderr, plus the JSON error object where defined) and return 1. */
+/** Print a read failure (stderr, plus one JSON error object with `--json`) and return 1. */
 function failRead(
   io: WorkerReadIo,
   target: { key: string; json: boolean; workspaceDir: string },
@@ -468,8 +472,9 @@ function failRead(
 ): number {
   io.stderr(`❌ ${failure.message}\n`);
   for (const hint of failure.hints ?? []) io.stderr(`${hint}\n`);
-  if (target.json && JSON_ERROR_KEYS.has(target.key)) {
+  if (target.json) {
     const details = errorDetails(failure.code, readStepContext(target.workspaceDir), {
+      // Only `not_found` reads this, and only run and plan reads return it.
       missing: target.key.startsWith("plans") ? "plan" : "run",
       command: `worker ${target.key}`,
     });

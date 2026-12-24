@@ -382,6 +382,8 @@ describe("runNonInteractiveWorkerInit", () => {
           HOME: join(root, "home"),
           GIT_CONFIG_NOSYSTEM: "1",
           GIT_CONFIG_GLOBAL: "/dev/null",
+          // A key answers the sign-in check, so it does not run the real agent CLI from PATH.
+          ANTHROPIC_API_KEY: "test-key",
         },
         doctorOverrides: { checkGitIdentity: gitCommitIdentityCheck },
       },
