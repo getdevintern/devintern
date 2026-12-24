@@ -112,7 +112,7 @@ export function parseGitLabProject(value: string): string {
 /**
  * Parse `GITHUB_REPO` into owner and repo name.
  *
- * Accepts `owner/repo` (preferred) or a repo name with `GITHUB_OWNER` (legacy).
+ * Accepts `owner/repo` (preferred) or a repo name with `GITHUB_OWNER` (deprecated).
  *
  * @param repoValue - Value of the `GITHUB_REPO` environment variable.
  * @param legacyOwner - Optional `GITHUB_OWNER` fallback when `repoValue` has no slash.
@@ -145,6 +145,34 @@ export function parseGitHubRepo(
   throw new Error(
     `Invalid GITHUB_REPO "${repoValue}". Set GITHUB_REPO=owner/repo (e.g. acme/my-app).`,
   );
+}
+
+let warnedGitHubOwnerDeprecated = false;
+
+/**
+ * Parse the GitHub Issues config from the current process environment.
+ *
+ * While the repository still depends on the deprecated `GITHUB_OWNER` fallback,
+ * warns on stderr once per process and returns the notice on every call.
+ *
+ * @returns GitHub token and repository reference, plus any deprecation notices.
+ * @throws When `GITHUB_REPO` cannot be parsed into a valid repository reference.
+ */
+function parseGitHubConfigFromEnv(): Pick<TrackerConfig, "github" | "deprecations"> {
+  const repoValue = process.env.GITHUB_REPO!;
+  const parsed = parseGitHubRepo(repoValue, process.env.GITHUB_OWNER);
+
+  const github = { token: process.env.GITHUB_TOKEN!, ...parsed };
+
+  // A value without a slash only parses when the owner came from GITHUB_OWNER.
+  if (repoValue.includes("/")) return { github };
+
+  const notice = `GITHUB_OWNER is deprecated; set GITHUB_REPO=${parsed.repository} instead`;
+  if (!warnedGitHubOwnerDeprecated) {
+    warnedGitHubOwnerDeprecated = true;
+    console.warn(`⚠️  ${notice}`);
+  }
+  return { github, deprecations: [notice] };
 }
 
 /**
@@ -213,7 +241,7 @@ export function parseTrackerConfigFromEnv(): TrackerConfig {
   let trelloConfig: TrackerConfig["trello"];
   let azureDevOpsConfig: TrackerConfig["azureDevOps"];
   let asanaConfig: TrackerConfig["asana"];
-  let githubConfig: TrackerConfig["github"];
+  let githubConfig: ReturnType<typeof parseGitHubConfigFromEnv> | undefined;
   let gitlabConfig: TrackerConfig["gitlab"];
 
   // Markdown keeps MARKDOWN_TASKS_DIR optional here (backends default the path);
@@ -265,17 +293,7 @@ export function parseTrackerConfigFromEnv(): TrackerConfig {
   }
 
   if (backendType === "github") {
-    const { owner, repo, repository } = parseGitHubRepo(
-      process.env.GITHUB_REPO!,
-      process.env.GITHUB_OWNER,
-    );
-
-    githubConfig = {
-      token: process.env.GITHUB_TOKEN!,
-      owner,
-      repo,
-      repository,
-    };
+    githubConfig = parseGitHubConfigFromEnv();
   }
 
   if (backendType === "gitlab") {
@@ -294,7 +312,7 @@ export function parseTrackerConfigFromEnv(): TrackerConfig {
     trello: trelloConfig,
     azureDevOps: azureDevOpsConfig,
     asana: asanaConfig,
-    github: githubConfig,
+    ...githubConfig,
     gitlab: gitlabConfig,
   };
 }
