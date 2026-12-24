@@ -18,6 +18,8 @@ import { configureSqliteConnection } from "./sqlite";
 import { cancelRunForTask } from "./run-cancel";
 import { recordPlanPrUpdate } from "./plan-task-events";
 import { RunAgentUsageTable } from "./run-agent-usage";
+import { queryAgentUsageBreakdown } from "./run-agent-usage-breakdown";
+import type { AgentUsageBreakdown, AgentUsageScope } from "./run-agent-usage-breakdown";
 import { ownerProcessColumns } from "./run-owner";
 import { initRunsSchema } from "./run-schema";
 import { listShippedRunCandidates } from "./run-shipped";
@@ -114,6 +116,11 @@ export class RunStore {
   /** Model and token usage of each agent process of a run. */
   get agentUsage(): RunAgentUsageTable {
     return new RunAgentUsageTable(this.db);
+  }
+
+  /** Agent time and tokens by step, harness, and model. */
+  agentUsageBreakdown(scope: AgentUsageScope): AgentUsageBreakdown {
+    return queryAgentUsageBreakdown(this.db, scope);
   }
 
   /** Outputs records stored for a run, oldest first. */

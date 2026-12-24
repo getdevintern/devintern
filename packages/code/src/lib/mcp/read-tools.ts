@@ -207,6 +207,7 @@ const READ_TOOLS: ReadTool[] = [
     title: "Get stats",
     description: [
       "How did runs go over a time window? Summarizes run counts and outcomes, as `devintern worker stats --json`.",
+      "`agentUsage` breaks agent time and tokens down by step, harness, and model.",
       "Use it for throughput and trends; use list_runs for individual runs, get_overview for current",
       "health, and get_usage_status for agent rate limits.",
     ].join(" "),
