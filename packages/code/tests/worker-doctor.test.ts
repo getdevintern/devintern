@@ -1252,7 +1252,16 @@ describe("gitFailureCause", () => {
   test("keeps the detail bounded", () => {
     const cause = gitFailureCause(`fatal: ${"x".repeat(500)}`);
     expect(cause?.length).toBeLessThanOrEqual(200);
-    expect(cause?.endsWith("…")).toBe(true);
+    expect(cause).toContain("…");
+  });
+
+  test("keeps the reason after a long path", () => {
+    const cause = gitFailureCause(
+      `fatal: '/${"deep/".repeat(60)}gone.git' does not appear to be a git repository\n${boilerplate}`,
+    );
+    expect(cause?.length).toBeLessThanOrEqual(200);
+    expect(cause).toStartWith("fatal: '/deep/");
+    expect(cause).toEndWith("gone.git' does not appear to be a git repository");
   });
 });
 
@@ -1673,7 +1682,13 @@ describe("devintern worker doctor CLI", () => {
         missing,
         "--offline",
       ],
-      { cwd: workspaceDir, env: cliEnv(), encoding: "utf8", timeout: 60_000 },
+      // The harness check still runs; keep it off the developer's real agent CLI.
+      {
+        cwd: workspaceDir,
+        env: cliEnv({ AGENT_CLI_PATH: "/usr/bin/true" }),
+        encoding: "utf8",
+        timeout: 60_000,
+      },
     );
     expect(result.status).toBe(1);
     expect(result.stdout).toContain(`no workspace.toml at ${missing}`);

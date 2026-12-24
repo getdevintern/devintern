@@ -308,6 +308,8 @@ describe("report preview readiness", () => {
         "",
       ].join("\n"),
     );
+    // Keep the harness check off the developer's real agent CLI.
+    writeFileSync(join(workspaceDir, ".env"), "AGENT_CLI_PATH=/usr/bin/true\n");
     const previous = process.env.DEVINTERN_WORKSPACE_DIR;
     // The dashboard process's env points elsewhere; readiness must not follow it.
     process.env.DEVINTERN_WORKSPACE_DIR = join(dir, "elsewhere");
