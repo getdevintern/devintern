@@ -303,6 +303,8 @@ describe("startup guard (real process exits)", () => {
 });
 
 describe("signal ownership", () => {
+  // Another file in the same process may have left the signals claimed.
+  beforeEach(() => resetShutdownState());
   afterEach(() => resetShutdownState());
 
   test("the worker claims SIGINT/SIGTERM from the CLI entry point", () => {
