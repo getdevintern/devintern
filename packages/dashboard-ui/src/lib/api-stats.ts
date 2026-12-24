@@ -91,7 +91,7 @@ export interface PrOutcomeCounts {
   unknownOutcome: number;
   ciFixPrs: number;
   feedbackPrs: number;
-  /** Verification rounds of the PRs whose implementation was verified. */
+  /** Verification rounds over the task's own runs on a PR, for the PRs with any. */
   verify: { prs: number; rounds: number };
   timeToMerge: { prs: number; medianMs: number | null };
 }

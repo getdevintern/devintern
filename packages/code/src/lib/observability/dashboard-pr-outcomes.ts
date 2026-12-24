@@ -30,7 +30,7 @@ export interface PrOutcomeCounts {
   ciFixPrs: number;
   /** PRs with at least one run for review or mention feedback. */
   feedbackPrs: number;
-  /** Verification rounds of the PRs whose implementation was verified. */
+  /** Verification rounds over the task's own runs on a PR, for the PRs with any. */
   verify: { prs: number; rounds: number };
   /** Run start to merge, over the `prs` merged PRs where both are known. */
   timeToMerge: { prs: number; medianMs: number | null };
@@ -49,8 +49,9 @@ export interface PrOutcomeGroup extends PrOutcomeCounts {
 }
 
 /**
- * Tokens one harness spent per merged PR, over all runs on the PR. Harnesses
- * count cached input differently, so there is no total over them.
+ * Tokens one harness spent per merged PR, over every run that names the PR and
+ * the deferred runs that led to them. Harnesses count cached input differently,
+ * so there is no total over them.
  */
 export interface HarnessMergedPrTokens {
   harness: string;
@@ -74,8 +75,10 @@ export interface PrOutcomes {
 /** A PR with the runs that worked on it. */
 interface PrFacts {
   pr: AgentPrStatsRow;
-  /** Runs from the implementation to the PR; empty when unknown. */
-  implementation: PrWorkRun[];
+  /** The run that implemented the PR; absent when unknown. */
+  implementation?: PrWorkRun;
+  /** Every run of the task itself that worked on the PR, deferred ones included. */
+  taskRuns: PrWorkRun[];
   followUps: PrWorkRun[];
   harness: string;
   model?: string;
@@ -157,26 +160,24 @@ function implementCall(work: PrWork | undefined): PrWorkCall | undefined {
 }
 
 /**
- * The runs from the implementation to the PR. A run that resumed a delivery
- * after a usage limit did not implement anything: that was the deferred run of
- * the same task before it.
+ * A run and the deferred runs of the same task right before it, oldest first:
+ * a run after a usage limit continues their work. Stops at a deferred run that
+ * already names another PR.
  */
-function implementationRuns(
-  opener: PrWorkRun,
+function withDeferredRuns(
+  run: PrWorkRun,
+  linked: readonly PrWorkRun[],
   taskRuns: readonly PrWorkRun[],
-  work: ReadonlyMap<number, PrWork>,
 ): PrWorkRun[] {
-  const chain = [opener];
-  for (let index = taskRuns.indexOf(opener); index >= 0; index -= 1) {
-    const run = taskRuns[index];
-    if (run !== opener) {
-      if ((run.repo && run.repo !== opener.repo) || run.team !== opener.team) continue;
-      if (run.status !== "deferred") break;
-      chain.unshift(run);
-    }
-    if (implementCall(work.get(run.id))) return chain;
+  const chain = [run];
+  for (let index = taskRuns.indexOf(run) - 1; index >= 0; index -= 1) {
+    const earlier = taskRuns[index];
+    if ((earlier.repo && earlier.repo !== run.repo) || earlier.team !== run.team) continue;
+    const namesPr = earlier.prUrl !== undefined || earlier.prNumber !== undefined;
+    if (earlier.status !== "deferred" || (namesPr && !linked.includes(earlier))) break;
+    chain.unshift(earlier);
   }
-  return [opener];
+  return chain;
 }
 
 function collectFacts(
@@ -184,33 +185,34 @@ function collectFacts(
   reader: Pick<RunPrWorkReader, "runs" | "work">,
 ): { facts: PrFacts[]; work: ReadonlyMap<number, PrWork> } {
   const runs = reader.runs();
-  const linkedRuns = runsByPr(prs, runs);
   const tasks = groupBy(
     runs.filter((run) => run.taskKey && !isFollowUp(run)),
     (run) => run.taskKey ?? "",
   );
-  const openers = new Map<AgentPrStatsRow, { opener: PrWorkRun; taskRuns: PrWorkRun[] }>();
-  const ids = new Set<number>();
-  for (const [pr, linked] of linkedRuns) {
-    for (const run of linked) ids.add(run.id);
+  const found = [...runsByPr(prs, runs)].map(([pr, linked]) => {
+    const chainOf = (run: PrWorkRun) =>
+      withDeferredRuns(run, linked, tasks.get(run.taskKey ?? "") ?? []);
     const opener = openingRun(pr, linked, tasks.get(pr.taskKey ?? "") ?? []);
-    if (!opener) continue;
-    const taskRuns = tasks.get(opener.taskKey ?? "") ?? [];
-    openers.set(pr, { opener, taskRuns });
-    for (const run of [opener, ...taskRuns]) ids.add(run.id);
-  }
-  const work = reader.work([...ids]);
-  const facts = prs.map((pr): PrFacts => {
-    const followUps = (linkedRuns.get(pr) ?? []).filter(isFollowUp);
-    const found = openers.get(pr);
-    if (!found) return { pr, implementation: [], followUps, harness: "unknown" };
-    const implementation = implementationRuns(found.opener, found.taskRuns, work);
-    const call = implementCall(work.get(implementation[0].id));
+    // The runs up to the opening; later runs on the PR do not change who implemented it.
+    const opening = opener ? chainOf(opener) : [];
+    const later = linked.filter((run) => !isFollowUp(run)).flatMap(chainOf);
+    const taskRuns = [...new Set([...opening, ...later])];
+    return { pr, opener, opening, taskRuns, followUps: linked.filter(isFollowUp) };
+  });
+  const work = reader.work(
+    found.flatMap(({ taskRuns, followUps }) => [...taskRuns, ...followUps].map(({ id }) => id)),
+  );
+  const facts = found.map(({ pr, opener, opening, taskRuns, followUps }): PrFacts => {
+    // A run that only resumed the delivery implemented nothing: a deferred run did.
+    const implementation =
+      opening.filter((run) => implementCall(work.get(run.id))).at(-1) ?? opener;
+    const call = implementation && implementCall(work.get(implementation.id));
     return {
       pr,
-      implementation,
+      ...(implementation ? { implementation } : {}),
+      taskRuns,
       followUps,
-      harness: call?.harness ?? found.opener.harness ?? "unknown",
+      harness: call?.harness ?? opener?.harness ?? "unknown",
       ...(call?.model ? { model: call.model } : {}),
     };
   });
@@ -236,17 +238,14 @@ function countOutcomes(
   const outcomes = { open: 0, merged: 0, closed: 0, unknown: 0 };
   const verify = { prs: 0, rounds: 0 };
   const mergeTimes: number[] = [];
-  for (const { pr, implementation } of facts) {
+  for (const { pr, implementation, taskRuns } of facts) {
     outcomes[pr.outcome] += 1;
-    const rounds = implementation.reduce(
-      (sum, run) => sum + (work.get(run.id)?.verifyRounds ?? 0),
-      0,
-    );
+    const rounds = taskRuns.reduce((sum, run) => sum + (work.get(run.id)?.verifyRounds ?? 0), 0);
     if (rounds > 0) {
       verify.prs += 1;
       verify.rounds += rounds;
     }
-    const startedAt = implementation[0]?.startedAt;
+    const startedAt = implementation?.startedAt;
     if (pr.mergedAt !== undefined && startedAt !== undefined && pr.mergedAt >= startedAt) {
       mergeTimes.push(pr.mergedAt - startedAt);
     }
@@ -305,9 +304,9 @@ function tokensPerMergedPr(
   work: ReadonlyMap<number, PrWork>,
 ): HarnessMergedPrTokens[] {
   const byHarness = new Map<string, PrWorkCall[][]>();
-  for (const { pr, implementation, followUps } of facts) {
+  for (const { pr, taskRuns, followUps } of facts) {
     if (pr.outcome !== "merged") continue;
-    const calls = [...implementation, ...followUps]
+    const calls = [...taskRuns, ...followUps]
       .flatMap((run) => work.get(run.id)?.calls ?? [])
       .filter((call) => call.finished);
     for (const [harness, own] of groupBy(calls, (call) => call.harness)) {

@@ -115,7 +115,7 @@ A run of an [automation](./automations.md#suggestions-from-automation-runs) can 
 
 - Models get different work, so pick a size (changed lines) and compare PRs of a similar size. The size is recorded when a PR is opened, and again when a GitHub PR merges. PRs from older versions have an unknown size.
 - PRs whose model was not recorded are listed under **unknown model**, never under another model.
-- **Average tokens per merged PR** covers all runs on a PR and leaves out PRs where a call did not report its tokens. Compare it within one harness only.
+- **Average tokens per merged PR** covers every run on a PR, including runs a usage limit interrupted before it was opened, but not earlier failed attempts. It leaves out PRs where a call did not report its tokens. Compare it within one harness only.
 
 ## Retry a failed run
 

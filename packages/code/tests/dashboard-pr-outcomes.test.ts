@@ -364,6 +364,76 @@ describe("tokens per merged PR", () => {
       },
     ]);
   });
+
+  const small = { inputTokens: 100, outputTokens: 10 };
+  const large = { inputTokens: 9_000, outputTokens: 900 };
+
+  test("includes the runs a usage limit deferred during the implementation", () => {
+    const failed = run({ taskKey: "T-1" }, { at: NOW - 6 * HOUR, status: "failed" });
+    call(failed, "implement", { model: "haiku", usage: large });
+    // Deferred before it implemented anything.
+    const early = run({ taskKey: "T-1" }, { at: NOW - 5 * HOUR, status: "deferred" });
+    call(early, "feasibility", { model: "haiku", usage: small });
+    const deferred = run({ taskKey: "T-1" }, { at: NOW - 4 * HOUR, status: "deferred" });
+    call(deferred, "implement", { model: "sonnet", usage: large });
+    call(run({ taskKey: "T-1", prNumber: 1 }), "implement", { model: "opus", usage: small });
+    openPr(1);
+    state.markAgentPrClosed(REPO, 1, "merged", { mergedAt: NOW });
+
+    const result = outcomes();
+    expect(result?.tokensPerMergedPr).toEqual([
+      {
+        harness: "claude-code",
+        mergedPrs: 1,
+        prsWithTokens: 1,
+        average: { inputTokens: 9_200, outputTokens: 920 },
+      },
+    ]);
+    // The run that finished the implementation still names the model and the start.
+    expect(result?.groups).toMatchObject([{ model: "opus", timeToMerge: { medianMs: 2 * HOUR } }]);
+  });
+
+  test("includes later task runs on the open PR, with their deferrals and verify rounds", () => {
+    const local = { origin: "local", taskKey: "local-x" } as const;
+    const first = run({ ...local, prNumber: 1 }, { at: NOW - 5 * HOUR });
+    call(first, "implement", { model: "opus", usage: small });
+    verdict(first, true);
+    openPr(1, { at: NOW - 4 * HOUR });
+    const deferred = run(local, { at: NOW - 3 * HOUR, status: "deferred" });
+    call(deferred, "implement", { model: "sonnet", usage: small });
+    const second = run({ ...local, prNumber: 1 });
+    call(second, "implement", { model: "sonnet", usage: large });
+    verdict(second, false);
+    verdict(second, true);
+    state.markAgentPrClosed(REPO, 1, "merged");
+
+    const result = outcomes();
+    expect(result?.tokensPerMergedPr).toMatchObject([
+      { mergedPrs: 1, prsWithTokens: 1, average: { inputTokens: 9_200, outputTokens: 920 } },
+    ]);
+    expect(result?.groups).toMatchObject([{ model: "opus", verify: { prs: 1, rounds: 3 } }]);
+  });
+
+  test("counts a deferred run once, and only for the PR it names", () => {
+    const task = { taskKey: "T-1" };
+    // Opened PR 1 before the limit; both runs lead to it.
+    const deferred = run({ ...task, prNumber: 1 }, { at: NOW - 5 * HOUR, status: "deferred" });
+    call(deferred, "implement", { model: "opus", usage: large });
+    const resumed = run({ ...task, prNumber: 1 }, { at: NOW - 4 * HOUR, status: "deferred" });
+    call(resumed, "verify", { usage: small });
+    // PR 1 was closed meanwhile, so the next run opened another.
+    call(run({ ...task, prNumber: 2 }), "implement", { model: "opus", usage: small });
+    openPr(1);
+    openPr(2);
+    state.markAgentPrClosed(REPO, 2, "merged");
+    expect(outcomes()?.tokensPerMergedPr).toMatchObject([{ mergedPrs: 1, average: small }]);
+    state.markAgentPrClosed(REPO, 1, "merged");
+    db.run("UPDATE agent_prs SET close_reason = 'closed', merged_at = NULL WHERE pr_number = 2");
+    db.run("UPDATE agent_prs SET close_reason = 'merged' WHERE pr_number = 1");
+    expect(outcomes()?.tokensPerMergedPr).toMatchObject([
+      { mergedPrs: 1, average: { inputTokens: 9_100, outputTokens: 910 } },
+    ]);
+  });
 });
 
 describe("PR size", () => {
