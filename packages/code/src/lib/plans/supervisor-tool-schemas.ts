@@ -74,7 +74,9 @@ export const AmendContractInput = z.object({
 });
 
 export const AcceptVerdictInput = z.object({
-  task: TaskRef.describe("The reviewed task whose conformance gaps need no change"),
+  task: TaskRef.describe(
+    "The task whose conformance gaps, or partial result with a pull request, need no change",
+  ),
   with: TaskRef.optional().describe(
     "To accept an interface mismatch instead: the other task of the pair",
   ),
