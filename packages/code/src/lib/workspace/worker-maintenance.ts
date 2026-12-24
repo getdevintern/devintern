@@ -9,6 +9,8 @@ import { mkdirSync } from "fs";
 
 import { parseEnvInteger } from "../config/env-integer";
 import type { InjectedTaskStore } from "../state/injected-tasks";
+import { cleanupStaleReviewWorktrees, reviewWorktreeIdleCap } from "../utils/review-worktree";
+import { reviewWorktreeBasePath } from "../utils/review-worktree-location";
 import type { RepoConfig } from "./config";
 import type { RepoManagerLike } from "./fleet-executor";
 import { automationsDir, injectedTasksDir } from "./paths";
@@ -124,6 +126,38 @@ export function startWorktreeSweeper(
     sweepAllWorktrees(activeRepos, repoManager, activeTtlDays).catch((error) =>
       console.warn(`⚠️  [fleet] periodic worktree sweep failed: ${(error as Error).message}`),
     );
+  }, intervalMs);
+  timer.unref?.();
+  return timer;
+}
+
+/**
+ * Remove PR review worktrees that are past their idle age or over the
+ * per-repository cap.
+ *
+ * PR jobs run the same cleanup before they start, but a worker with no new PR
+ * work would keep the last ones on disk indefinitely. Best-effort: a failure
+ * is logged, never thrown.
+ *
+ * @param maxConcurrencyPerRepo - Per-repo job limit, which sizes the idle cap
+ */
+export async function sweepIdleReviewWorktrees(maxConcurrencyPerRepo: number): Promise<void> {
+  try {
+    await cleanupStaleReviewWorktrees(reviewWorktreeBasePath(), {
+      idleCap: reviewWorktreeIdleCap(maxConcurrencyPerRepo),
+    });
+  } catch (error) {
+    console.warn(`⚠️  [fleet] review worktree sweep failed: ${(error as Error).message}`);
+  }
+}
+
+/** Run {@link sweepIdleReviewWorktrees} periodically; the timer is unref'd. */
+export function startReviewWorktreeSweeper(
+  maxConcurrencyPerRepo: () => number,
+  intervalMs: number = WORKTREE_SWEEP_INTERVAL_MS,
+): ReturnType<typeof setInterval> {
+  const timer = setInterval(() => {
+    void sweepIdleReviewWorktrees(maxConcurrencyPerRepo());
   }, intervalMs);
   timer.unref?.();
   return timer;

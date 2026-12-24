@@ -42,9 +42,28 @@ export interface OverviewCapacity {
 /**
  * `unknown` = persisted failover state could not be read. `unconfirmed` = the
  * last usage-limit window elapsed but no run has succeeded on the harness since,
- * so its quota may still be exhausted.
+ * so its quota may still be exhausted. A `limited` entry can also carry
+ * `unconfirmed: true` for the short, text-only window that will be rechecked.
  */
 export type OverviewHarnessState = "healthy" | "limited" | "unconfirmed" | "unknown";
+
+export interface QuotaWindowUsage {
+  window: string;
+  label: string;
+  utilization?: number;
+  usedPercent?: number;
+  resetsAt?: string;
+  status?: string;
+}
+
+export interface HarnessQuotaStatus {
+  observedAt: string;
+  reservePercent: number;
+  windows: QuotaWindowUsage[];
+  summary: string;
+  reserveReached?: boolean;
+  blockedUntil?: string;
+}
 
 export interface OverviewHarnessEntry {
   name: string;
@@ -56,10 +75,19 @@ export interface OverviewHarnessEntry {
   state: OverviewHarnessState;
   /** Usage-limit window end (epoch ms), only while `limited`. */
   limitedUntil?: number;
+  /**
+   * True while the open window is a short, unconfirmed text-only detection
+   * (a limit event is trusted at once).
+   */
+  unconfirmed?: boolean;
+  /** When the short window will be rechecked (epoch ms), while `unconfirmed`. */
+  recheckAt?: number;
   /** When the last usage limit was hit (epoch ms), only while `unconfirmed`. */
   lastLimitedAt?: number;
   /** When that limit window ended (epoch ms), only while `unconfirmed`. */
   limitEndedAt?: number;
+  /** Latest reported quota windows, when the harness reports quota and it is fresh. */
+  quota?: HarnessQuotaStatus;
 }
 
 export interface OverviewHarnesses {

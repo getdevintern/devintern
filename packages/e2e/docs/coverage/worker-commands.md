@@ -19,7 +19,7 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Surface: `devintern worker` surface
 - Status: `default`
 - Evidence: `tests/local/worker-init-noninteractive.test.ts`: `--non-interactive` Markdown happy path with a stub agent CLI (exit 0, one `devintern.worker-init` v1 JSON document, `result: "success"`, mode-0600 `.env`, `[defaults].tracker`/`task_query` and one `[[repos]]` entry for the local bare `origin`; a follow-up `worker doctor` reports the same tracker, query, repository, and harness checks), text mode, 0 matches as a `query` warning, no agent CLI on PATH as a `harness` failure with exit 1, input errors that write nothing and exit 1 with one `❌` line (missing flags in text and JSON, `--jira-token`, unsupported tracker, a 0644 `--env-file`, `--repo-from-cwd` outside Git and without `origin`, `--yes`/`--tracker` without `--non-interactive`), an existing workspace refused without `--yes` (bytes unchanged) and `--yes` changing only `task_query`, three concurrent runs with exactly one writer and one repo entry, plain `worker init` with no TTY pointing to `--non-interactive`, and `--env-file` secrets absent from stdout and stderr. `tests/local/worker-init-wizard.test.ts`: the interactive wizard on a Bun PTY. The Markdown path through every prompt (one sign-in step; declining it leaves relay pairing out) with the license check skipped ends exit 0 with every readiness check passing and "Worker setup complete — the worker is ready"; with licensing on, declining the sign-in saves the setup, shows the **Automation entitlement** readiness check as a 👉 action ("Not started: sign in to begin your 14-day free Worker Pilot, no card required"), and ends with "One step left" instead of "not ready yet". Ctrl+D and Ctrl+C at the first prompt (nothing written) and at the mid-flow query prompt each end with one clean line ("Input closed (Ctrl+D)" or "Interrupted (Ctrl+C)"), a non-zero exit, and no stack trace. The aborted workspace keeps `tracker = "markdown"` and a re-run completes. A relative `./tasks` is saved to `.env` as an absolute path and `worker doctor` run from another directory finds the task. A token typed at the hidden GitHub token prompt never appears in the terminal output and is saved to the 0600 `.env`. `tests/docker/worker-init.test.ts`: the same non-interactive scenarios on a blank Debian container with the packed CLI installed globally (`bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test` and `test:docker`). `worker-init-noninteractive` also covers a missing sign-in: with licensing on and no session, `--non-interactive` exits 2 with `result: "action_required"`, an `action` entitlement check, and a `devintern worker login github` next step, and `worker doctor` exits 2 with the same 👉 row; with the check skipped doctor passes. `--start` in that state reports `start.result: "after_sign_in"`, writes the deferred-start intent, and leaves only the `sign-in` next step
-- Missing: Non-Markdown trackers in `--non-interactive` mode have their own rows below (Jira, Linear, Trello, Azure DevOps, and Asana probes, `--remove-env-file`, GitLab `--create-label`); the GitHub Issues init probe is not run end to end (blocked offline). The wizard's non-Markdown tracker prompts (so the hidden-input check uses the GitHub token prompt, not a tracker token), a GitHub remote's App step, and a "yes" to the service. The Jira `/myself` check with a wrong token, the GitHub `GITHUB_REPO` access check, and Trello short board id resolution are covered by unit tests in `packages/task-trackers/credential-probes.test.ts`, not here.
+- Missing: Non-Markdown trackers in `--non-interactive` mode have their own rows below (Jira, Linear, Trello, Azure DevOps, and Asana probes, `--remove-env-file`, GitLab `--create-label`); the GitHub Issues init probe has its own row below. The wizard's non-Markdown tracker prompts (so the hidden-input check uses the GitHub token prompt, not a tracker token), a GitHub remote's App step, and a "yes" to the service. The Jira `/myself` check with a wrong token, the GitHub `GITHUB_REPO` access check, and Trello short board id resolution are covered by unit tests in `packages/task-trackers/credential-probes.test.ts`, not here.
 - Last reviewed: 2026-11-30
 
 ### `worker login`
@@ -107,8 +107,32 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Surface: `devintern worker` surface (external dependency: the GitHub PR API, `PATCH /pulls/:n`)
 - Status: `default`
 - Evidence: `tests/local/worker-github-stacked-dependencies.test.ts` ("GitHub repos stack by default, and A merging retargets and rebases B", "A's PR closed without merging …"), with `WORKER_STACKED_PRS_INTERVAL_SECONDS=5` and `--after` without a mode flag (the GitHub default is stacked). A new commit pushed to A's open branch makes the worker rebase and force-push B's branch, which keeps exactly one commit on top of A's new head. When A's PR is merged on the fake (a squash commit on the bare remote's default branch, state `closed`, `merged: true`), the worker sends `PATCH /pulls/<B>` with `base` = the default branch, force-pushes B's branch again, and B then carries exactly one commit on top of the default branch. When A's PR closes without merging, the worker posts the `devintern:stack-blocked` comment on B's PR ("closed without merging"), never patches B's base, and a `--wait-merge` dependent of B shows `blocked` in `worker queue --json` with the reason `<A> PR #<n> closed without merging`. `unexpectedRequests` is empty (`bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test`)
-- Missing: a rebase that conflicts (left to conflict resolution); reopening A to lift the block; a chain A → B → C following along; a stacked PR merged into its base's branch; the 60-second default interval; a base closed while B is still running (`escalated`).
+- Missing: a rebase that conflicts (see the three restack-conflict rows below); reopening A to lift the block; a chain A → B → C following along; a stacked PR merged into its base's branch; the 60-second default interval; a base closed while B is still running (`escalated`).
 - Last reviewed: 2026-12-06
+
+### Stacked-PR maintainer: a rebase that conflicts only because of an earlier conflict-resolution merge falls back to merging the base
+
+- Surface: `devintern worker` surface (external dependency: the GitHub PR and mergeability API)
+- Status: `default`
+- Evidence: `tests/local/worker-github-stacked-restack.test.ts` ("… earlier resolution merge falls back to merging the base"). B is stacked on A's open PR; a merge commit resolving an add/add conflict with A is pushed to B's branch in the bare remote, then A moves (a commit that leaves that file alone). The worker pushes a merge to B's branch: two parents, subject `Merge branch '<A branch>' into <B branch>`, B's old head and A's new head both ancestors (so the lease held). B's PR stays open on A's branch, no conflict-resolution run record and no `conflict`-mode agent invocation exist, and `unexpectedRequests` is empty (`bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test`)
+- Missing: the same fallback after A squash-merges (retarget plus merge with `mergedBaseHead`); a merge that needs the stand-in commit for reverted work; push rejection by the remote.
+- Last reviewed: 2026-12-15
+
+### Stacked-PR maintainer: a restack whose merge also conflicts pushes nothing and leaves the PR to conflict resolution
+
+- Surface: `devintern worker` surface (external dependency: the GitHub mergeability API)
+- Status: `default`
+- Evidence: `tests/local/worker-github-stacked-restack.test.ts` ("… a merge that conflicts too pushes nothing …"). B and A both edit one file differently, then A moves. The worker log reports the conflict and `leaving it to base sync`, B's branch head in the bare remote is unchanged, and no conflict-resolution run exists. The test then makes the fake report B's PR `mergeable: false` / `dirty` (the stacked fake gained `deriveMergeability`, as in the single-PR fake), and the review poller's base sync starts a `conflict_resolution` run record for B's branch (the deterministic agent resolves it and pushes). `unexpectedRequests` is empty
+- Missing: mergeability is switched on only after the maintainer's report, because with it on from the start the base sync reaches B first and the maintainer only logs `agent run in progress` (the nothing-pushed claim cannot then be isolated). A real host's `unknown` mergeable state; `conflict_resolution = disabled` leaving the hint to run `resolve-conflicts` by hand. The "no half-done rebase or merge left in the checkout" claim is not asserted: the restack checkout is a disposable worktree.
+- Last reviewed: 2026-12-15
+
+### Stacked-PR maintainer: a base rewritten by force-push is not merged back in
+
+- Surface: `devintern worker` surface
+- Status: `default`
+- Evidence: `tests/local/worker-github-stacked-restack.test.ts` ("… a base rewritten by force-push is not merged back in"). A gains a commit that changes `src/greeting.ts` and the worker restacks B onto it; B then gets a commit changing the same line, and A is force-pushed back to its earlier head plus an unrelated commit (dropping the commit B was built on). The rebase conflicts, a merge would be clean but would restore the dropped commit, so B's branch head in the bare remote is unchanged, no conflict-resolution run starts, and the worker log carries `Rebase <B branch> by hand` and `no conflict resolution will run`
+- Missing: the squash-merged variant (a base PR merged with commits B was built on dropped); the log wording is asserted by two stable fragments only.
+- Last reviewed: 2026-12-15
 
 ### `worker add --wait-merge` on GitHub: the dependent waits for the dependency's PR to merge
 
@@ -179,14 +203,14 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Surface: `devintern worker` surface
 - Status: `default`
 - Evidence: `tests/local/worker-doctor-trackers.test.ts` against `providers/fake-jira.ts`. `[defaults]` (Jira, credentials in the workspace `.env`): **Tracker credentials** passes and **Task query** reports `2 tasks match`, the fake records exactly the configured JQL once, exit 0. A query the fake rejects with 400 and Jira-style `errorMessages` exits 1 with the Jira error and the `Fix [defaults].task_query in workspace.toml` hint, after exactly one search. With `JIRA_API_TOKEN` absent, the credential row names the variable and the `.env` path, the dry run is `not run (missing tracker credentials)`, and no request reaches the fake. `[[teams]]`: two Jira teams on separate fakes (one via `env_file`, one via `[teams.env]`) both pass with their own JQL. A missing token or a rejected query fails only that team, labelled `jira (team "<name>")`, with the team hint (naming `env/alpha.env` when set). `--offline` still runs the local credential check (a missing token still exits 1) and turns each dry run into a `skipped (--offline)` warning with no fake request. Tokens never appear raw or URL-encoded in output; no state database or lock is created; the refusing proxy sees zero requests (`bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test`)
-- Missing: GitHub Issues: blocked offline, because `packages/task-trackers/src/clients/github*.ts` hardcode `https://api.github.com`, so no loopback fake can stand in; Markdown (Linear, Trello, Azure DevOps, Asana, and GitLab Issues have their own rows below); a dry-run timeout; namespaced team values in the workspace `.env` (`JIRA_<TEAM>_*`); live Jira `/search/jql` drift. Observed (unconfirmed intent): the **Work sources** detail pluralizes as `2 tracker querys` (not asserted).
+- Missing: Markdown (GitHub Issues, Linear, Trello, Azure DevOps, Asana, and GitLab Issues have their own rows below); a dry-run timeout; namespaced team values in the workspace `.env` (`JIRA_<TEAM>_*`); live Jira `/search/jql` drift. Observed (unconfirmed intent): the **Work sources** detail pluralizes as `2 tracker querys` (not asserted).
 - Last reviewed: 2026-11-28
 
 ### worker doctor: Linear tracker credentials and task-query dry run
 
 - Surface: `devintern worker` surface (external dependency: the tracker's search API)
 - Status: `default`
-- Evidence: `tests/local/worker-doctor-trackers-more.test.ts` ("… Linear [defaults].task_query …") against `providers/fake-linear.ts` started with a random `apiKey` (any other key gets Linear's HTTP 401 `AUTHENTICATION_ERROR`). `[defaults]` with `tracker = "linear"`, an `IssueFilter` JSON `task_query`, and `LINEAR_API_KEY`/`LINEAR_API_URL` in the workspace `.env`. Pass, exit 0: `✅ Tracker credentials — linear ([defaults])`, `✅ Task query — linear ([defaults]): 2 tasks match`, `✅ Everything looks good — …`; `searchRequests` holds exactly the configured filter once. Rejected filter (`rejectSearchFiltersContaining`: HTTP 400 with GraphQL `errors`), exit 1: `❌ Task query — linear ([defaults]): Linear API error (400): ` plus the escaped Linear message, `💡 Fix [defaults].task_query in workspace.toml (renamed status, project, or field?)`, `❌ Not ready — …`; one more search. Wrong key, exit 1: `❌ Tracker credentials — linear ([defaults]): Linear API error (401): ` with `Authentication required, not authenticated`, `❌ Task query — linear ([defaults]): not run`; exactly one 401 and no search. `LINEAR_API_KEY` absent, exit 1: `❌ Tracker credentials — linear ([defaults]): missing LINEAR_API_KEY`, `💡 Add the missing variables to <workspace>/.env`, `❌ Task query — linear ([defaults]): not run (missing tracker credentials)`; zero GraphQL operations reach the fake. Neither key appears raw or URL-encoded; the refusing proxy sees zero requests (`bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test`)
+- Evidence: `tests/local/worker-doctor-trackers-more.test.ts` ("… Linear [defaults].task_query …") against `providers/fake-linear.ts` started with a random `apiKey` (any other key gets Linear's HTTP 401 `AUTHENTICATION_ERROR`). `[defaults]` with `tracker = "linear"`, an `IssueFilter` JSON `task_query`, and `LINEAR_API_KEY`/`LINEAR_API_URL` in the workspace `.env`. Pass, exit 0: `✅ Tracker credentials — linear ([defaults]): API key`, `✅ Task query — linear ([defaults]): 2 tasks match`, `✅ Everything looks good — …`; `searchRequests` holds exactly the configured filter once. Rejected filter (`rejectSearchFiltersContaining`: HTTP 400 with GraphQL `errors`), exit 1: `❌ Task query — linear ([defaults]): Linear API error (400): ` plus the escaped Linear message, `💡 Fix [defaults].task_query in workspace.toml (renamed status, project, or field?)`, `❌ Not ready — …`; one more search. Wrong key, exit 1: `❌ Tracker credentials — linear ([defaults]): Linear API error (401): ` with `Authentication required, not authenticated`, `❌ Task query — linear ([defaults]): not run`; exactly one 401 and no search. No Linear credential, exit 2: `👉 Tracker credentials — linear ([defaults]): Linear is not connected yet` with a hint naming `connect linear` or `LINEAR_API_KEY`, `⚠️  Task query — linear ([defaults]): not run (Linear is not connected yet)`; zero GraphQL operations reach the fake. Neither key appears raw or URL-encoded; the refusing proxy sees zero requests (`bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test`)
 - Missing: Linear `[[teams]]` sources; `--offline`; a dry-run timeout; live Linear GraphQL drift. Observed (unconfirmed intent): after a credential probe failure (wrong key, 401) the dry run still reads `not run (missing tracker credentials)` and the hint says `Add the missing variables to <workspace>/.env`, although no variable is missing (suffix and hint not asserted).
 - Last reviewed: 2026-11-27
 
@@ -226,8 +250,8 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 
 - Surface: `devintern worker` surface (external dependency: the tracker's search API)
 - Status: `default`
-- Evidence: `tests/local/worker-init-trackers.test.ts` ("… fake Jira …", "… fake Linear …"). Jira: `providers/fake-jira.ts` started with a random `apiToken` (any other Basic credential gets HTTP 401), credentials only in a 0600 `--env-file`. A wrong token exits 1 with `result: "failure"`, `filesWritten: []`, a failed `tracker-auth` check ("JIRA rejected the credentials (HTTP 401)" and the `Check JIRA_BASE_URL, JIRA_EMAIL, JIRA_API_TOKEN` hint), the `query` check `skipped`, a `fix-credentials` next step, exactly one 401 on `/rest/api/3/myself`, no search, and no workspace file. A JQL the fake rejects with 400 exits 1 with a failed `query` check, a `fix-query` next step, and no workspace file. The happy path exits 0, `result: "success"`, `tracker-auth` pass, `query` "2 tasks match" (the fake recorded exactly that JQL), `[defaults].tracker = "jira"` and the JQL in `workspace.toml`, the Jira values in the 0600 `.env`; `worker doctor` then reports the same rows with exit 0. A wrong token with `--yes` on the saved workspace exits 1 and leaves `workspace.toml` and `.env` byte-identical. Linear (`providers/fake-linear.ts`, random `apiKey`, `LINEAR_API_URL` in the child environment): exit 0, `Linear accepted LINEAR_API_KEY`, "1 task matches", doctor agrees. Tokens never appear raw or URL-encoded in stdout or stderr; afterwards the rejected token exists only in the test's own `--env-file` and the accepted one only in the workspace `.env`; the refusing proxy sees zero requests (`bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test`)
-- Missing: Trello, Azure DevOps, and Asana have their own row below; GitHub Issues is `blocked` offline (its client hardcodes `https://api.github.com`); a probe timeout; text-mode output for a rejected credential. Observed (unconfirmed intent): `LINEAR_API_URL` placed in the `--env-file` is ignored by the init probe (the Linear client reads it from the process environment only), so the probe goes to `api.linear.app`; the test therefore sets it in the child environment. A failed run leaves an empty `state/code` directory in the workspace (no files).
+- Evidence: `tests/local/worker-init-trackers.test.ts` ("… fake Jira …", "… fake Linear …"). Jira: `providers/fake-jira.ts` started with a random `apiToken` (any other Basic credential gets HTTP 401), credentials only in a 0600 `--env-file`. A wrong token exits 1 with `result: "failure"`, `filesWritten: []`, a failed `tracker-auth` check ("JIRA rejected the credentials (HTTP 401)" and the `Check JIRA_BASE_URL, JIRA_EMAIL, JIRA_API_TOKEN` hint), the `query` check `skipped`, a `fix-credentials` next step, exactly one 401 on `/rest/api/3/myself`, no search, and no workspace file. A JQL the fake rejects with 400 exits 1 with a failed `query` check, a `fix-query` next step, and no workspace file. The happy path exits 0, `result: "success"`, `tracker-auth` pass, `query` "2 tasks match" (the fake recorded exactly that JQL), `[defaults].tracker = "jira"` and the JQL in `workspace.toml`, the Jira values in the 0600 `.env`; `worker doctor` then reports the same rows with exit 0. A wrong token with `--yes` on the saved workspace exits 1 and leaves `workspace.toml` and `.env` byte-identical. Linear (`providers/fake-linear.ts`, random `apiKey`, `LINEAR_API_URL` in the child environment): exit 0, `Linear accepted LINEAR_API_KEY`, "1 task matches", doctor agrees. Linear without a key: exit 2, `action_required`, the setup is saved, doctor reports `setup: "action_required"`, and the `linear_authorize` command runs as written (signed out, so it exits 2). Tokens never appear raw or URL-encoded in stdout or stderr; afterwards the rejected token exists only in the test's own `--env-file` and the accepted one only in the workspace `.env`; the refusing proxy sees zero requests (`bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test`)
+- Missing: Trello, Azure DevOps, Asana, and GitHub Issues have their own rows below; a probe timeout; text-mode output for a rejected credential. Observed (unconfirmed intent): `LINEAR_API_URL` placed in the `--env-file` is ignored by the init probe (the Linear client reads it from the process environment only), so the probe goes to `api.linear.app`; the test therefore sets it in the child environment. A failed run leaves an empty `state/code` directory in the workspace (no files).
 - Last reviewed: 2026-11-30
 
 ### `worker init --non-interactive --remove-env-file`
@@ -243,7 +267,7 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Surface: `devintern worker` surface (external dependency: the tracker's label API)
 - Status: `default`
 - Evidence: `tests/local/worker-init-trackers.test.ts` ("… fake GitLab Issues …") against `providers/fake-gitlab-issues.ts` with no project labels, the default query `is:open label:devintern`, and its random `PRIVATE-TOKEN` in a 0600 `--env-file`. Without `--create-label`: exit 0, `result: "success"`, the `label` check is `warn` ("GitLab has no devintern label yet, so the default query matches nothing", hint "Re-run with --create-label to create it, …"), and no label is created. With `--create-label`: the `label` check passes ("Created the devintern label in GitLab"), `labelCreated: true`, exactly one `POST /projects/:id/labels` (201) with name `devintern`, color `#5319e7`, and a description. A re-run with `--create-label` reports `unchanged`, the `label` check "GitLab has the devintern label", and no second POST. A custom `--task-query 'is:open label:<missing>'` (with `--yes`) exits 0 with a `query-labels` warning (`Label "<missing>" does not exist in <project>, …`) and a `fix-query` next step, and the label is not created. The token never appears raw or URL-encoded; the refusing proxy sees zero requests (`bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test`)
-- Missing: GitHub Issues labels (blocked offline, see above); a token without permission to create labels (the `could not create` warning); a label lookup failure. Observed (unconfirmed intent): the `--create-label` run on an already-saved workspace reports `result: "unchanged"` although it created the label (`labelCreated: true` carries that); the label `warn` without `--create-label` adds no dedicated next step, only the check hint.
+- Missing: GitHub Issues labels have their own row below; a token without permission to create labels (the `could not create` warning); a label lookup failure. Observed (unconfirmed intent): the `--create-label` run on an already-saved workspace reports `result: "unchanged"` although it created the label (`labelCreated: true` carries that); the label `warn` without `--create-label` adds no dedicated next step, only the check hint.
 - Last reviewed: 2026-11-30
 
 ### `worker init --non-interactive`: tracker credential probe and query dry run (Trello, Azure DevOps, Asana)
@@ -251,7 +275,7 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Surface: `devintern worker` surface (external dependency: the tracker's REST API)
 - Status: `default`
 - Evidence: `tests/local/worker-init-trackers-more.test.ts` ("… fake Trello …", "… fake Azure DevOps …", "… fake Asana …"), shared helpers in `helpers/worker-init-trackers.ts`. Each fake is started with random per-run credentials (any other gets the provider's 401) and the credentials go only through a 0600 `--env-file`. Trello (`providers/fake-trello.ts`, `TRELLO_API_BASE_URL` in the child environment): a wrong token exits 1 with `result: "failure"`, `filesWritten: []`, a failed `tracker-auth` check "Trello rejected the credentials (HTTP 401): Trello API error (401): invalid token" with the `Check TRELLO_API_KEY, TRELLO_API_TOKEN` hint, the `query` check `skipped`, a `fix-credentials` next step, no search, and no workspace file; a board short link the fake does not know (`TRELLO_DEFAULT_BOARD_ID`) passes the probe, then the board lookup gets Trello's plain-text 404 and the `query` check fails ("Trello API error (404): The requested resource was not found.", the `Fix [defaults].task_query …` hint, `fix-query` and `retry` next steps) with no search and no workspace file; the happy path exits 0 with "Trello accepted TRELLO_API_KEY, TRELLO_API_TOKEN", "2 tasks match", the query in `workspace.toml`, and the token and board id in the 0600 `.env`. Azure DevOps (`providers/fake-azure-devops.ts`, `DEVINTERN_E2E_FAKE_AZURE_DEVOPS=1` in the child environment, `AZURE_DEVOPS_BASE_URL` in the `--env-file`): a wrong PAT gets the bare 401 ("Azure DevOps rejected the credentials (HTTP 401)", the `Check AZURE_DEVOPS_ORG, AZURE_DEVOPS_PAT, AZURE_DEVOPS_PROJECT` hint), no WIQL runs, nothing is written; WIQL the fake rejects with a TF51005 400 fails the `query` check with nothing written; the happy path saves the WIQL and PAT ("2 tasks match"); a wrong PAT with `--yes` on the saved workspace exits 1 and leaves `workspace.toml` and `.env` byte-identical. Asana (`providers/fake-asana.ts`, `DEVINTERN_E2E_FAKE_ASANA=1` and `ASANA_API_BASE_URL` in the child environment): a wrong token gets Asana's 401 `Not Authorized` body ("Asana rejected the credentials (HTTP 401)", the `Check ASANA_API_TOKEN` hint), no project listing runs, nothing is written; a `project:<gid>` the token cannot see passes the probe and fails the `query` check with a 404 and nothing written (the product filters Asana tasks locally, so this is the closest rejected query); the happy path saves the query and token ("2 tasks match"). Secrets (and the Basic-encoded PAT) never appear raw or URL-encoded in stdout or stderr, no output has a stack trace, a rejected-only token is in no file except the test's own `--env-file`, and the refusing proxy sees zero requests (no `CONNECT api.trello.com`, `dev.azure.com`, or `app.asana.com`) (`bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test`)
-- Missing: GitHub Issues (`blocked`: its client hardcodes `https://api.github.com`, so no loopback fake can stand in; prerequisite: a test-only, loopback-only base URL override like `DEVINTERN_E2E_FAKE_AZURE_DEVOPS`); a Trello search the API rejects with 400 (covered for `worker doctor` only); an Azure DevOps project that does not exist (`AZURE_DEVOPS_PROJECT`; the fake answers it with a routing 404, not Azure's `TF200016` body); the `--yes` byte-identical rollback for Trello and Asana (only Azure DevOps, Jira here); a probe timeout; text-mode output; live API drift. The Asana unknown-project 404 body is the fake's diagnostic in Asana's `errors` array shape, not Asana's exact message. Observed (unconfirmed intent): as with `LINEAR_API_URL`, `TRELLO_API_BASE_URL` placed only in the `--env-file` is ignored by the init probe, which then goes to `api.trello.com`; behind the refusing proxy that run reported `tracker-auth` as "Trello rejected the credentials (HTTP 403): Proxy refused to open a tunnel: 403 Forbidden", so a proxy or network refusal with a 403 is worded as a credential rejection (not asserted). `AZURE_DEVOPS_BASE_URL` in the `--env-file` is honored once the opt-in is in the process environment. The Azure DevOps 401 message ends in an empty body (`Azure DevOps API error (401):`).
+- Missing: GitHub Issues has its own row below; a Trello search the API rejects with 400 (covered for `worker doctor` only); an Azure DevOps project that does not exist (`AZURE_DEVOPS_PROJECT`; the fake answers it with a routing 404, not Azure's `TF200016` body); the `--yes` byte-identical rollback for Trello and Asana (only Azure DevOps, Jira here); a probe timeout; text-mode output; live API drift. The Asana unknown-project 404 body is the fake's diagnostic in Asana's `errors` array shape, not Asana's exact message. Observed (unconfirmed intent): as with `LINEAR_API_URL`, `TRELLO_API_BASE_URL` placed only in the `--env-file` is ignored by the init probe, which then goes to `api.trello.com`; behind the refusing proxy that run reported `tracker-auth` as "Trello rejected the credentials (HTTP 403): Proxy refused to open a tunnel: 403 Forbidden", so a proxy or network refusal with a 403 is worded as a credential rejection (not asserted). `AZURE_DEVOPS_BASE_URL` in the `--env-file` is honored once the opt-in is in the process environment. The Azure DevOps 401 message ends in an empty body (`Azure DevOps API error (401):`).
 - Last reviewed: 2026-12-01
 
 ### devintern mcp: stdio handshake, tools/list, delegate_task, get_task, list_my_tasks, cancel_task
@@ -277,6 +301,33 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Evidence: `tests/local/mcp-delegation.test.ts` ("MCP-3 …"), no worker daemon, with a fake inline secret in the repo's `[repos.env]`. `get_workspace_config` returns the text with that secret as `__DEVINTERN_SECRET_1__`. A proposal that moves the placeholder to another env key is refused at propose time ("used somewhere new") and stores nothing. A `max_concurrency` 1 → 2 edit is stored with a diff, and `worker proposals apply <id> --json` reports `reload: "no_worker"` and leaves `workspace.toml` equal to the original with exactly that line changed. A proposal made against the old `baseHash` is refused at propose time; a proposal whose `workspace.toml` the user edits before apply exits 1 with `code: "conflict"` and the file keeps the user's edit. The fake secret never appears in any MCP result, the server's stdout or stderr, or the `worker proposals` output (`bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test`)
 - Missing: apply with a running worker (live reload applied, rejected, or restart required); URL-credential secrets moving host; `validate_workspace_config` errors; `[assistant] auto_apply`.
 - Last reviewed: 2026-12-03
+
+### worker doctor: GitHub Issues tracker credentials and task-query dry run
+
+- Gap: `e2e-worker-commands-doctor-github-issues`
+- Surface: `devintern worker` surface (external dependency: GitHub's REST and search APIs)
+- Status: `default`
+- Evidence: `tests/local/worker-doctor-trackers-github.test.ts` against `providers/fake-github-issues.ts`, with `GITHUB_TOKEN` and `GITHUB_REPO` only in the workspace `.env`, `gh` off PATH, and the relay pinned to a closed loopback port. A valid token passes **Tracker credentials** and **Task query** reports `2 tasks match` after one search, exit 0. A wrong token exits 1 with "GitHub rejected GITHUB_TOKEN (HTTP 401): …" and the new-token hint naming the `.env`; the dry run is `not run (tracker credential check failed)` and no search is sent. A missing token exits 1 with `missing GITHUB_TOKEN` and `not run (missing tracker credentials)`, and no request reaches the fake. A query answered with 422 exits 1 with the credential row passing, the GitHub API error, and the `Fix [defaults].task_query …` hint. Tokens never appear raw or URL-encoded; no write is sent, no state database or lock is created, and the refusing proxy sees zero requests (`bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test`)
+- Missing: `[[teams]]` sources; `--offline`; a token without access to the repository (403/404 on `GITHUB_REPO`); a missing `GITHUB_REPO`; a stored GitHub sign-in; a dry-run timeout; live GitHub drift (the 422 body is the fake's, not GitHub's).
+- Last reviewed: 2026-12-22
+
+### `worker init --non-interactive`: tracker credential probe and query dry run (GitHub Issues)
+
+- Gap: `e2e-worker-commands-init-github-issues-probe`
+- Surface: `devintern worker` surface (external dependency: GitHub's REST and search APIs)
+- Status: `default`
+- Evidence: `tests/local/worker-init-trackers-github.test.ts` ("… a rejected token or query is never saved …", "… a query with no matches warns …") against `providers/fake-github-issues.ts`, credentials only in a 0600 `--env-file`, `gh` off PATH. A wrong token exits 1 with `filesWritten: []`, a failed `tracker-auth` check (HTTP 401), `query` `skipped`, a `fix-credentials` next step, no search, no workspace file, and the `--env-file` kept despite `--remove-env-file`. A query answered with 422 exits 1 with a failed `query` check, `fix-query`, and no workspace file. A valid setup reports `2 tasks match` and saves the default query and credentials (0600 `.env`). A wrong token with `--yes` over the saved workspace leaves `workspace.toml` and `.env` byte-identical. With no issues, `query` is a `warn` ("0 tasks match"), exit 0, and the workspace is written. Tokens never appear raw or URL-encoded; the refusing proxy sees zero requests (`bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test`)
+- Missing: `GITHUB_REPO` derived from a GitHub `origin` (the success path is in `worker-github-onboarding-pickup.test.ts`); a token without access to the repository; a `gh` CLI token or stored sign-in as the tracker credential; a probe timeout; text-mode output; live GitHub drift.
+- Last reviewed: 2026-12-22
+
+### `worker init --non-interactive --create-label` (GitHub Issues)
+
+- Gap: `e2e-worker-commands-init-github-create-label`
+- Surface: `devintern worker` surface (external dependency: GitHub's label API)
+- Status: `default`
+- Evidence: `tests/local/worker-init-trackers-github.test.ts` ("… --create-label creates the devintern label exactly once"): with the default query and no repository label, a plain run exits 0 with the `label` check `warn` and sends no write. `--create-label` sends exactly one `POST /repos/:slug/labels` (201; name `devintern`, color `5319e7`, a description) and reports `labelCreated: true`. A re-run passes the check ("GitHub has the devintern label") and sends no second write (`bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test`)
+- Missing: a token without permission to create labels; a label lookup failure; the `query-labels` warning for a custom query on GitHub (covered on GitLab only); live GitHub drift.
+- Last reviewed: 2026-12-22
 
 ## Backlog
 
@@ -401,6 +452,24 @@ the built CLI (`bun run --filter @getdevintern/code build`). No network is used.
   leaves B untouched with the blocked notice and a blocked dependent;
   `--wait-merge` waits `waiting` until A is merged, then branches from the
   default branch.
+
+### Worker GitHub stacked restack conflicts
+
+`tests/local/worker-github-stacked-restack.test.ts` reuses the stacked fixture
+(task A's and B's PRs open, B stacked on A, `WORKER_STACKED_PRS_INTERVAL_SECONDS=5`)
+with `providers/fake-github-stacked-pulls.ts`, which now supports
+`deriveMergeability` (an open PR is `dirty` while its head cannot merge into its
+base). Content conflicts are built in a scratch clone and pushed straight to the
+local bare remote; branch heads are read from the bare remote. Prerequisite: the
+built CLI (`bun run --filter @getdevintern/code build`); run with
+`bun test tests/local/worker-github-stacked-restack.test.ts` from `packages/e2e`.
+
+- Merge fallback: an earlier resolution merge on B's branch makes the rebase
+  conflict again; the worker pushes a two-parent merge of A's new head.
+- Real conflict: nothing is pushed; once the fake reports B dirty, base sync
+  starts a conflict-resolution run.
+- Rewritten base: A is force-pushed past a commit B built on; nothing is pushed
+  and the log asks for a hand rebase.
 
 ### Worker `worker cancel`
 
@@ -556,7 +625,7 @@ the configured secret.
   `GITLAB_PROJECT` (the fake answers GitLab's `404 Project Not Found`, so the
   dry run fails while the credential row passes).
 
-GitHub Issues is not covered: its client hardcodes `https://api.github.com`.
+GitHub Issues has its own section at the end of these notes.
 
 Prerequisites: the built CLI only (no real tracker, network, or credentials).
 Each test owns one temporary root and removes it in `finally` with the
@@ -691,4 +760,31 @@ ending its stdin (killed after 5 s) and the fixture root is removed in
 ```sh
 bun run --filter @getdevintern/code build
 bun run --filter @devintern/e2e test
+```
+
+### Worker doctor and init tracker checks: GitHub Issues
+
+`tests/local/worker-doctor-trackers-github.test.ts` and
+`tests/local/worker-init-trackers-github.test.ts` run the built CLI against
+`providers/fake-github-issues.ts`. `helpers/github-fake-env.ts` loads
+`helpers/github-api-redirect-preload.cjs` through `BUN_OPTIONS`, which sends
+`https://api.github.com` to the fake, and pins the relay to a closed port.
+`gh` is off PATH, so only the per-run token under test can authenticate, and a
+refusing proxy must see zero requests.
+
+- Doctor: the token probe and query dry run pass, then fail for a wrong token,
+  a missing token, and a query answered with 422.
+- Init: rejected tokens and queries are never saved (or are rolled back), a
+  valid setup reports the match count, and an empty result only warns.
+- Label: nothing is written without `--create-label`; with it the `devintern`
+  label is created once, and a re-run creates nothing.
+
+Prerequisites: the built CLI only (no real tracker, network, or credentials).
+
+```sh
+bun run --filter @getdevintern/code build
+bun run --filter @devintern/e2e test
+# one file, from packages/e2e
+bun test tests/local/worker-doctor-trackers-github.test.ts
+bun test tests/local/worker-init-trackers-github.test.ts
 ```

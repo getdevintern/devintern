@@ -11,6 +11,8 @@ export interface PRInfo {
   labels?: string[];
   /** Selected artifact summary for a managed comment, separate from the PR body. */
   artifactComment?: string;
+  /** Asked right before the create request; `true` means do not send it. */
+  isCancelled?: () => boolean;
 }
 
 /**
@@ -45,6 +47,9 @@ export function prNumberFromUrl(url: string | undefined): number | undefined {
   return Number.isInteger(parsed) && parsed > 0 ? parsed : undefined;
 }
 
+/** Machine-readable causes a PR could not be created, when one is known. */
+export type PrFailureCode = "github_not_configured";
+
 export interface PRResult {
   success: boolean;
   url?: string;
@@ -60,6 +65,23 @@ export interface PRResult {
    * config, a 4xx validation error), so the worker should not re-run the ticket.
    */
   permanent?: boolean;
+  /** The create request was never sent because {@link PRInfo.isCancelled} said so. */
+  cancelled?: boolean;
+  /** Structured cause of a failure, so callers do not parse the English message. */
+  failureCode?: PrFailureCode;
+}
+
+/** Result of a create that {@link PRInfo.isCancelled} called off. */
+export function cancelledPrResult(): PRResult {
+  return { success: false, cancelled: true, message: "Pull request creation was cancelled" };
+}
+
+/** Who can see a repository. `private` includes organization-internal ones. */
+export type RepositoryVisibility = "public" | "private";
+
+/** Title DevIntern gives the pull request of a task. */
+export function pullRequestTitle(taskKey: string, taskSummary: string): string {
+  return `[${taskKey}] ${taskSummary}`;
 }
 
 export const VALIDATED_GITLAB_VERSION = "19.3";

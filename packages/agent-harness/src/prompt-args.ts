@@ -3,10 +3,10 @@
  */
 
 import { createHash } from "node:crypto";
-import { mkdirSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 
+import { ensurePrivateDirectory, perUserTempDir } from "./private-dir.js";
 import type { AgentHarness } from "./types.js";
 
 /**
@@ -24,7 +24,7 @@ export const MAX_PROMPT_ARG_BYTES = 120_000;
  * Directory holding prompts too large for argv. Shared by every run in the
  * process and keyed by content, so retries reuse one file instead of piling up.
  */
-const OVERSIZED_PROMPT_DIR = join(tmpdir(), "devintern-prompts");
+const oversizedPromptDir = (): string => perUserTempDir("devintern-prompts");
 
 /**
  * Write the full prompt to a private, content-addressed temp file.
@@ -34,15 +34,18 @@ const OVERSIZED_PROMPT_DIR = join(tmpdir(), "devintern-prompts");
  */
 function writePromptFile(prompt: string): string | undefined {
   const digest = createHash("sha256").update(prompt).digest("hex").slice(0, 16);
-  const path = join(OVERSIZED_PROMPT_DIR, `${digest}.md`);
+  const dir = oversizedPromptDir();
+  const path = join(dir, `${digest}.md`);
   try {
-    mkdirSync(OVERSIZED_PROMPT_DIR, { recursive: true, mode: 0o700 });
+    ensurePrivateDirectory(dir);
     writeFileSync(path, prompt, { mode: 0o600 });
     return path;
   } catch (error) {
     // Falling back to argv reproduces the original E2BIG failure, but it is
     // still better than throwing away the run when only temp storage is broken.
-    console.warn(`⚠️  Could not write the oversized prompt to ${path}: ${error}`);
+    console.warn(
+      `⚠️  Could not write the oversized prompt to ${path} (directory ${dir}): ${error}`,
+    );
     return undefined;
   }
 }

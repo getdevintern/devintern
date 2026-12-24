@@ -48,6 +48,8 @@ const AUTOMATION_ID = "e2e-read-parity";
  * Only inherently time-varying values belong here:
  * - `/api/overview` `generatedAt`: the wall-clock time the handler ran, so it
  *   differs between two calls by construction.
+ * - `/api/worker` `usage.checkedAt`: the wall-clock time the usage-limit state
+ *   was read, for the same reason.
  *
  * Every other route is compared byte-for-byte (after JSON parsing). Values
  * that change while the idle worker keeps logging (log entries, log source
@@ -56,6 +58,7 @@ const AUTOMATION_ID = "e2e-read-parity";
  */
 const TIME_VARYING_FIELDS: Record<string, string[]> = {
   "/api/overview": ["generatedAt"],
+  "/api/worker": ["usage.checkedAt"],
 };
 
 /**
@@ -99,7 +102,14 @@ function normalize(route: string, body: unknown, surface: "route" | "cli"): unkn
   }
   for (const field of fields) {
     expect(copy).toHaveProperty(field);
-    delete copy[field];
+    const keys = field.split(".");
+    const leaf = keys.pop()!;
+    // Copy each object on the way down, so the delete leaves `body` untouched.
+    let parent = copy;
+    for (const key of keys) {
+      parent = parent[key] = { ...(parent[key] as Record<string, unknown>) };
+    }
+    delete parent[leaf];
   }
   for (const field of routeOnly) {
     if (surface === "cli") {
@@ -272,7 +282,7 @@ test.skipIf(!builtCli)(
       // An invalid --window fails the same way on both surfaces.
       const badWindow = await worker.runCli(["worker", "stats", "--window", "1y", "--json"]);
       expect(badWindow.exitCode).toBe(1);
-      expect(badWindow.stdout).toBe("");
+      expect(JSON.parse(badWindow.stdout)).toMatchObject({ errorCode: "invalid_arguments" });
       expect(badWindow.stderr).toContain("--window must be one of: 7d, 30d, 90d, all");
       const badWindowApi = await fetch(`${baseUrl}/api/stats?window=1y`);
       expect(badWindowApi.status).toBe(400);
@@ -416,11 +426,8 @@ test.skipIf(!builtCli)(
           missingWorkspace,
           "--json",
         ]);
-        expect({ command, exitCode: result.exitCode, stdout: result.stdout }).toEqual({
-          command,
-          exitCode: 1,
-          stdout: "",
-        });
+        expect({ command, exitCode: result.exitCode }).toEqual({ command, exitCode: 1 });
+        expect(JSON.parse(result.stdout)).toMatchObject({ errorCode: "no_workspace" });
         expect(result.stderr).toContain(`No workspace.toml at ${missingWorkspace}`);
       }
       const stoppedBadWindow = await worker.runCli(["worker", "stats", "--window", "1y"]);
@@ -542,7 +549,7 @@ test.skipIf(!builtCli)(
       expect(badStatus.stderr).toContain("devintern worker plans --help");
       const unknown = await worker.runCli(["worker", "plans", "show", "plan_0000", "--json"]);
       expect(unknown.exitCode).toBe(1);
-      expect(singleJson(unknown)).toEqual({
+      expect(singleJson<Record<string, unknown>>(unknown)).toEqual({
         error: "plan plan_0000 not found",
         errorCode: "not_found",
         nextSteps: [expect.objectContaining({ id: "list-plans" })],

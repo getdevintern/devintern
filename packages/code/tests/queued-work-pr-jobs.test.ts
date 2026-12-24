@@ -4,7 +4,8 @@ import { tmpdir } from "os";
 import { join } from "path";
 
 import { DashboardData } from "../src/lib/observability/dashboard-api";
-import { handleQueuedWork, supervisorJobToQueuedItem } from "../src/lib/observability/queued-work";
+import { supervisorJobToQueuedItem } from "../src/lib/observability/queued-supervisor-jobs";
+import { handleQueuedWork } from "../src/lib/observability/queued-work";
 import type { QueuedWorkResponse } from "../src/lib/observability/queued-work";
 import { createTaskSupervisor } from "../src/lib/worker/supervisor";
 
@@ -19,7 +20,7 @@ describe("PR jobs in the queued work list", () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
-  test("maps a PR job to a queued item and ignores task and automation jobs", () => {
+  test("maps a PR job to a queued item and leaves task and automation jobs to other sources", () => {
     expect(
       supervisorJobToQueuedItem({
         id: "j1",

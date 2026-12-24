@@ -1,0 +1,10 @@
+{
+  "description": "Assistant text that contains an error event as an example.",
+  "provenance": "assumed",
+  "exitCode": 1,
+  "stdout": "Here is what opencode prints:\n{\"type\":\"error\",\"sessionID\":\"ses_x\",\"error\":{\"type\":\"provider.quota\",\"message\":\"5 hour usage limit reached. It will reset in 2 hours 3 minutes. To continue using this model now, enable usage from your available balance\"}}\n",
+  "stderr": "",
+  "expect": {
+    "limited": false
+  }
+}

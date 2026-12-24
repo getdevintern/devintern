@@ -22,7 +22,7 @@ import { expect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import { cliPath } from "../../helpers/fixture-workspace";
-import { command } from "../../helpers/process";
+import { command, AGENT_TEST_TIMEOUT_MS } from "../../helpers/process";
 import {
   pathWithoutProvider,
   runtimeBinDir,
@@ -161,5 +161,5 @@ test.skipIf(!existsSync(cliPath))(
       run.dispose();
     }
   },
-  90_000,
+  AGENT_TEST_TIMEOUT_MS,
 );

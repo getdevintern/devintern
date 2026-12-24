@@ -126,6 +126,7 @@ remote = "git@github.com:acme/api.git"
     if (url.includes("/v1/github/pairings/")) {
       return new Response(JSON.stringify(pairingStatus.body), { status: pairingStatus.status });
     }
+    if (url.endsWith("/v1/capabilities")) return new Response("not found", { status: 404 });
     if (body?.action === "issue-token") {
       return Response.json({
         customerId: "user_1",
@@ -362,8 +363,10 @@ remote = "git@github.com:acme/api.git"
       expect(await run(["github", "--no-wait", "--status", "--json"])).toBe(1);
       expect(doc().error).toContain("cannot be combined");
       stdout.length = 0;
-      expect(await run(["linear", "--no-wait", "--json"])).toBe(1);
-      expect(doc().error).toContain("--no-wait is only valid for the GitHub");
+      expect(await run(["asana", "--no-wait", "--json"])).toBe(1);
+      expect(doc().error).toContain(
+        "--no-wait is only valid for the GitHub, Linear, Jira and Sentry",
+      );
       stdout.length = 0;
       expect(await run(["github", "--org", "acme", "--json"])).toBe(1);
       expect(doc().error).toContain("--org is only valid for the Sentry");

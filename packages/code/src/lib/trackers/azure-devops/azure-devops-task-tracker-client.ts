@@ -10,7 +10,11 @@
  */
 
 import { AzureDevOpsClient } from "@devintern/task-trackers";
-import type { AzureDevOpsComment, AzureDevOpsWorkItemDetail } from "@devintern/task-trackers";
+import type {
+  AzureDevOpsComment,
+  AzureDevOpsWorkItemDetail,
+  PullRequestLink,
+} from "@devintern/task-trackers";
 import { markdownToHtmlDescription } from "@devintern/text-formatter";
 import type {
   Comment,
@@ -36,6 +40,7 @@ import type {
   ClarityAssessmentLike,
   EstimationResultLike,
 } from "../shared/markdown-comment-formatter";
+import { resolveAttachmentPath } from "../shared/attachment-path";
 import { mkdirSync, writeFileSync } from "fs";
 import path from "path";
 
@@ -324,14 +329,17 @@ export class AzureDevOpsTaskTrackerClient implements TaskTrackerClient {
 
     for (const relation of workItem.relations) {
       if (relation.rel !== "AttachedFile") continue;
-      const filename =
-        (relation.attributes?.name as string) || path.basename(new URL(relation.url).pathname);
       try {
+        const target = resolveAttachmentPath(
+          outputDir,
+          relation.attributes?.name as string | undefined,
+          path.basename(new URL(relation.url).pathname),
+        );
+        if (!target) continue;
         const buffer = await this.azureClient.downloadAttachment(relation.url);
         mkdirSync(outputDir, { recursive: true });
-        const filePath = path.join(outputDir, filename);
-        writeFileSync(filePath, Buffer.from(buffer));
-        result.set(filename, filePath);
+        writeFileSync(target.filePath, Buffer.from(buffer));
+        result.set(target.filename, target.filePath);
       } catch {
         // Skip attachments that fail to download
       }
@@ -351,6 +359,10 @@ export class AzureDevOpsTaskTrackerClient implements TaskTrackerClient {
   // ------------------------------------------------------------------
   // Comments (markdown converted to HTML)
   // ------------------------------------------------------------------
+
+  async linkPullRequest(taskKey: string, link: PullRequestLink): Promise<void> {
+    await this.azureClient.linkPullRequest(this.toWorkItemId(taskKey), link);
+  }
 
   async postComment(taskKey: string, content: TaskTrackerCommentContent): Promise<void> {
     const html = content.format === "html" ? content.body : markdownToHtmlDescription(content.body);

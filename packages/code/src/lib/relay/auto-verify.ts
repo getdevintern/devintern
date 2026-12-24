@@ -10,7 +10,10 @@
 
 import { unverifiedWorkspaceRelayRepos } from "../init/worker-connect";
 import type { WorkspaceConfig } from "../workspace/config";
+import { publicReposOnlyMessage } from "../worker/repo-access";
 import { verifyGitHubReposWithRelayToken } from "./connect";
+import { PRIVATE_REPOSITORY_REASON } from "./github-pairing";
+import { RelayDeniedError } from "./state";
 import { describeWorkerConflicts } from "./worker-identity";
 
 export interface RelayAutoVerifyOptions {
@@ -62,15 +65,23 @@ export function createRelayAutoVerifier(options: RelayAutoVerifyOptions): () => 
       if (result.verified.length > 0) {
         parts.push(`verified ${result.verified.map((repository) => repository.repo).join(", ")}`);
       }
-      if (result.unverified.length > 0) {
+      const held = result.unverified.filter((entry) => entry.reason === PRIVATE_REPOSITORY_REASON);
+      const open = result.unverified.filter((entry) => entry.reason !== PRIVATE_REPOSITORY_REASON);
+      if (open.length > 0) {
         parts.push(
-          `still unverified ${result.unverified.map((entry) => entry.repo).join(", ")} ` +
+          `still unverified ${open.map((entry) => entry.repo).join(", ")} ` +
             "(run `devintern worker connect github`)",
         );
       }
+      parts.push(...held.map((entry) => publicReposOnlyMessage(entry.repo)));
       logOnce(`🔐 [relay] GitHub repositories: ${parts.join("; ")}`);
       for (const line of describeWorkerConflicts(result.conflicts)) warn(`⚠️  [relay] ${line}`);
     } catch (error) {
+      // Only private repositories were pending: an expected hold, not a relay failure.
+      if (error instanceof RelayDeniedError && error.code === "public_repos_only") {
+        logOnce(`ℹ️  [relay] ${error.message}`);
+        return;
+      }
       // Retry on the next startup or config reload.
       lastLogged = "";
       warn(`⚠️  [relay] GitHub repository auto-verification failed: ${(error as Error).message}`);

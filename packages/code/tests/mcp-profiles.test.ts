@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { mkdtempSync, rmSync } from "fs";
@@ -15,6 +15,7 @@ const DELEGATE = [
   "cancel_plan",
   "cancel_task",
   "delegate_task",
+  "dismiss_plan_question",
   "enqueue_plan",
   "get_overview",
   "get_plan",
@@ -25,20 +26,39 @@ const DELEGATE = [
   "list_plan_questions",
   "list_plans",
   "list_proposals",
+  "pause_plan",
   "propose_plan",
   "propose_task",
+  "resume_plan",
   "update_task",
   "wait_for_plan",
   "wait_for_tasks",
 ];
 
+const testClients: Client[] = [];
+const testDirs: string[] = [];
+
+afterEach(async () => {
+  for (const client of testClients.splice(0)) {
+    try {
+      await client.close();
+    } catch {
+      // The transport may already be closed by the test.
+    }
+  }
+  for (const dir of testDirs.splice(0)) {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 async function connect(profile?: McpProfile): Promise<Client> {
   const dir = mkdtempSync(join(tmpdir(), "mcp-profile-"));
+  testDirs.push(dir);
   const server = createDevinternMcpServer({ workspaceDir: dir }, profile);
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   const client = new Client({ name: "test", version: "1.0.0" });
   await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
-  client.onclose = () => rmSync(dir, { recursive: true, force: true });
+  testClients.push(client);
   return client;
 }
 
@@ -68,6 +88,20 @@ describe("MCP profiles", () => {
       expect(instructions).not.toContain(name);
     }
     expect(instructions).toContain("delegate_task");
+  });
+
+  test("delegate tool and input descriptions only name registered tools", async () => {
+    const full = await toolNames(await connect("full"));
+    const fullOnly = full.filter((tool) => !DELEGATE.includes(tool));
+    const { tools } = await (await connect("delegate")).listTools();
+    const offenders = tools.flatMap((tool) => {
+      const text = JSON.stringify([tool.description, tool.inputSchema]);
+      // Whole names only: `get_run` must not match inside a longer identifier.
+      return fullOnly
+        .filter((name) => new RegExp(`(?<![a-z_])${name}(?![a-z_])`).test(text))
+        .map((name) => `${tool.name}: ${name}`);
+    });
+    expect(offenders).toEqual([]);
   });
 
   test("an unknown profile exits with errorCode and the valid profiles", async () => {

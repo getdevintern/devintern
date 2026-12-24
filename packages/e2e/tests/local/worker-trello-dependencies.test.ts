@@ -206,7 +206,8 @@ function blockerReads(tracker: FakeTrelloTracker, blockerKey: string): number {
 /**
  * Watch {@link QUIET_TICKS} more ticks plus at least one more blocker read of
  * `blockerKey`, and prove the dependent was not started, moved, or commented
- * on in that window.
+ * on in that window. An empty edit of the dependent forces the read, so the
+ * wait does not depend on how far the waiting backoff has advanced.
  */
 async function assertHeld(
   worker: WorkerFixture,
@@ -216,6 +217,7 @@ async function assertHeld(
 ): Promise<void> {
   const ticksAt = tracker.boardActionRequests.length;
   const readsAt = blockerReads(tracker, blockerKey);
+  await tracker.updateTicket(dependent.key, {});
   const dependentActions = tracker
     .boardActions()
     .filter((action) => action.cardShortLink === dependent.key).length;

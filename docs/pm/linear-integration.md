@@ -48,7 +48,7 @@ Linear has no Jira-style issue types, so that step is skipped. Press `Ctrl+P` to
 
 ## Troubleshooting
 
-**"Linear backend selected but LINEAR_API_KEY is missing"**: create a key and set `LINEAR_API_KEY`.
+**"Missing required environment variables: …"**: create a key and set `LINEAR_API_KEY`.
 
 **"Linear API error (401)"**: the key is invalid or revoked. Paste the raw `lin_api_…` value, with no `Bearer` prefix or spaces.
 

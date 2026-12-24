@@ -1,6 +1,7 @@
 import { readFileSync } from "fs";
 import { Utils } from "../../utils";
 import { normalizeCodeHostUrl } from "../provider";
+import { errorDetailOf } from "./response-schemas";
 
 export interface GitLabApiOptions {
   token: string;
@@ -44,26 +45,22 @@ export class GitLabApi {
     );
   }
 
-  async json<T>(path: string, init: RequestInit = {}, retry?: { maxRetries?: number }) {
+  /** The JSON body of a successful request, unparsed: callers validate it. */
+  async json<_Unparsed = unknown>(
+    path: string,
+    init: RequestInit = {},
+    retry?: { maxRetries?: number },
+  ): Promise<unknown> {
     const response = await this.request(path, init, retry);
     if (!response.ok)
       throw new Error(`${path.split("?")[0]} → ${await gitLabErrorMessage(response)}`);
-    return (await response.json()) as T;
+    const body: unknown = await response.json();
+    return body;
   }
 }
 
 /** Extract GitLab's error detail without echoing large response bodies. */
 export async function gitLabErrorMessage(response: Response): Promise<string> {
-  const body = (await response.json().catch(() => null)) as {
-    message?: unknown;
-    error?: unknown;
-  } | null;
-  const detail = body?.message ?? body?.error;
-  const text =
-    typeof detail === "string"
-      ? detail
-      : detail && typeof detail === "object"
-        ? JSON.stringify(detail)
-        : "";
+  const text = errorDetailOf(await response.json().catch(() => null));
   return `${response.status}${text ? ` ${text.slice(0, 300)}` : ` ${response.statusText}`}`.trim();
 }

@@ -6,12 +6,14 @@ import { join } from "path";
 import {
   composeDeliverySummary,
   DeliveryBriefing,
+  deliveredVerificationCaveats,
   renderDeliveryOutput,
   splitPassOutput,
 } from "../src/lib/agent/delivery-summary";
 import { parseImplementationOutcome } from "../src/lib/agent/implementation-outcome";
 import { readImplementationReport } from "../src/lib/agent/implementation-report";
 import { extractImplementationSummary } from "../src/lib/agent/implementation-summary";
+import { parseRunSuggestions } from "../src/lib/agent/run-suggestions";
 import { buildPrBody, parsePrBodySections } from "../src/lib/code-host/pr-body";
 
 const START = "<!-- devintern:summary:start -->";
@@ -371,6 +373,34 @@ describe("DeliveryBriefing", () => {
     expect(summary).toContain("**Plan implementation 1:**\nImplemented the repair plan.");
   });
 
+  test.each([
+    ["remaining work alone", false],
+    ["remaining work after a repair pass with no suggestions of its own", true],
+  ])("keeps the suggestions block when rewriting for %s", (_name, repaired) => {
+    dir = mkdtempSync(join(tmpdir(), "delivery-briefing-"));
+    const startedAt = Date.now() - 1_000;
+    const block =
+      '<!-- devintern:suggestions:start -->\n[{"title":"Add the page","body":"In the site repo.","kind":"task"}]\n<!-- devintern:suggestions:end -->';
+    const output = `${implementation}\n<!-- devintern:outcome status=done -->\n${block}`;
+    const briefing = new DeliveryBriefing(output, dir);
+    if (repaired) briefing.record("Verification fix", verifyFix);
+
+    briefing.setRemainingWork("verify", [
+      {
+        requirement: "Add the pricing page",
+        needs: "other-repository",
+        nextStep: "Open a ticket.",
+        evidence: { file: "AGENTS.md", quote: "The marketing site lives elsewhere." },
+      },
+    ]);
+
+    const { fullReport, outcome } = readImplementationReport(dir, startedAt);
+    expect(parseRunSuggestions(fullReport ?? "", { runId: 1 }).suggestions).toMatchObject([
+      { title: "Add the page" },
+    ]);
+    expect(outcome?.status).toBe("partial");
+  });
+
   test("rewrites the implementation report the run stage is recorded from", () => {
     dir = mkdtempSync(join(tmpdir(), "delivery-briefing-"));
     const startedAt = Date.now() - 1_000;
@@ -413,5 +443,93 @@ describe("DeliveryBriefing", () => {
     expect(stageReport.incomplete).toBe(false);
     expect(stageReport.report).toContain("Identifier matching ignores stopwords.");
     expect(stageReport.outcome).toEqual({ status: "done" });
+  });
+});
+
+describe("--no-verify caveats", () => {
+  const caveats = (line: string, branchPublished = false) =>
+    deliveredVerificationCaveats(`- ${line}`, { branchPublished });
+
+  test("a commit made without --no-verify is not a caveat", () => {
+    expect(caveats("Committed as 73827b9 without `--no-verify`. Not pushed.")).toEqual([]);
+    for (const line of [
+      "Committed without --no-verify",
+      "Did not use --no-verify",
+      "didn't use `--no-verify`",
+      "No --no-verify",
+      "`--no-verify` was not used",
+      "--no-verify wasn't needed",
+      "--no-verify was not needed",
+      "Committed without --no-verify after the hook failed once",
+      "Tests pass and I committed without --no-verify",
+      "Committed and pushed without --no-verify",
+      "The changes were committed without --no-verify",
+    ]) {
+      expect(caveats(line)).toEqual([]);
+    }
+  });
+
+  test("a real --no-verify use is still a caveat", () => {
+    for (const line of [
+      "Committed with `--no-verify`",
+      "used --no-verify because the hook failed",
+      "Committed with --no-verify, not pushed",
+      "Could not commit without `--no-verify`",
+      "The hook fails, so the commit was not possible without --no-verify",
+      "Can't commit without using --no-verify",
+      "unable to commit without --no-verify",
+      "the pre-commit hook fails without --no-verify",
+      "The hook wouldn\u2019t pass without --no-verify",
+      "The commit wasn't possible without --no-verify",
+      "It isn\u2019t possible to commit without --no-verify",
+      "I was not able to commit without --no-verify",
+      "I wasn't able to commit without --no-verify",
+      "The commit has not been possible without --no-verify",
+      "The hook rejects commits without --no-verify",
+      "The hook blocked the commit without --no-verify",
+      "The hook refused the commit without --no-verify",
+      "Committing without --no-verify failed",
+      "The hook does not allow committing without --no-verify",
+      "The hook doesn't let me commit without --no-verify",
+      "The hook prevented committing without --no-verify",
+      "Commits never go through without --no-verify",
+      "I did not manage to commit without --no-verify",
+      "The commit errored without --no-verify",
+      "The hook errors out without --no-verify",
+      "Without --no-verify, the commit failed",
+      "Without --no-verify the commit fails",
+      "Committing without --no-verify timed out",
+      "Committing without --no-verify kept failing",
+      "I never committed without --no-verify",
+      "Nothing can be committed without --no-verify",
+      "The commit could not be pushed without --no-verify",
+    ]) {
+      expect(caveats(line)).toEqual([line]);
+    }
+  });
+
+  test("a mixed line keeps its real caveat", () => {
+    expect(caveats("committed without --no-verify; typecheck did not run")).toEqual([
+      "committed without --no-verify; typecheck did not run",
+    ]);
+  });
+
+  test("a later pass reporting the check again still clears a mixed caveat", () => {
+    const verification = [
+      "- committed without --no-verify; typecheck did not run",
+      "### Verification after review",
+      "- typecheck passes",
+    ].join("\n");
+    expect(deliveredVerificationCaveats(verification)).toEqual([]);
+  });
+
+  test("interim push status is dropped only on a published branch", () => {
+    const line = "typecheck did not run. Not pushed.";
+    expect(caveats(line)).toEqual([line]);
+    expect(caveats(line, true)).toEqual(["typecheck did not run."]);
+    expect(caveats("knip skipped. I did not push.", true)).toEqual(["knip skipped."]);
+    expect(caveats("Committed with --no-verify. Not pushed.", true)).toEqual([
+      "Committed with --no-verify.",
+    ]);
   });
 });

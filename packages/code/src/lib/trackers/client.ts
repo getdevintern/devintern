@@ -33,6 +33,15 @@ export interface TaskBlocker {
   status?: string;
 }
 
+export interface RunHoldOptions {
+  /** Labels whose application endorses the task's current text. */
+  triggerLabels: string[];
+  /** Whether the hold may be announced on the task. */
+  notify: boolean;
+  /** Also hold an outsider's task that no trigger label ever endorsed. */
+  requireEndorsement?: boolean;
+}
+
 export interface TaskTrackerClient {
   // ------------------------------------------------------------------
   // Core task operations
@@ -44,11 +53,32 @@ export interface TaskTrackerClient {
   /** Search tasks using a tracker-native query string. */
   searchTasks(query: string): Promise<{ tasks: Task[]; total: number }>;
 
+  /**
+   * Why the task must not run yet, or `null` when it may. Only trackers where
+   * outsiders can change a task's text implement it (public GitHub
+   * repositories).
+   */
+  checkRunHold?(task: Task, options: RunHoldOptions): Promise<string | null>;
+
   /** List comments for a task, excluding automation noise where possible. */
   getComments(taskKey: string): Promise<Comment[]>;
 
   /** Transition a task to a named workflow status. */
   transitionStatus(taskKey: string, statusName: string): Promise<void>;
+
+  /**
+   * Move a task that is not started or finished yet to the workflow's first
+   * "started" status, whatever it is named.
+   *
+   * @returns The status name moved to, or `null` when the task stayed put
+   */
+  transitionToStarted?(taskKey: string): Promise<string | null>;
+
+  /**
+   * Show a pull request on the task itself. Calling it again for the same URL
+   * must not add a second link.
+   */
+  linkPullRequest?(taskKey: string, link: { url: string; title: string }): Promise<void>;
 
   /** Status labels replaced by a GitHub/GitLab issue transition, when applicable. */
   actionedStatusLabels?(): string[];

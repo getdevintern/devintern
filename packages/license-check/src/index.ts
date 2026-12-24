@@ -9,16 +9,14 @@
  *                                       (covers Solo and Team/Business
  *                                       automation licenses).
  *
- * When the check server is unreachable (network error, 5xx), a cached
- * last-known-good entitlement is honored for a 72-hour grace window so an
- * outage on our side never blocks a paying customer's automation. Definitive
- * denials (invalid key, not entitled, 401) clear the cache and fail
+ * When the check server or the sign-in server is unreachable (network error,
+ * 5xx), a cached last-known-good entitlement is honored for a 72-hour grace
+ * window so an outage on our side never blocks a paying customer's automation.
+ * Definitive denials (invalid key, not entitled, 401) clear the cache and fail
  * immediately.
  */
 
-import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { getAuthenticatedUser } from "@devintern/auth";
+import { getAuthenticatedUser, getAuthStatus } from "@devintern/auth";
 import type { AuthenticatedUser, SupabaseAuthConfig } from "@devintern/auth";
 import { fetchWithRetry } from "@devintern/utils";
 import {
@@ -27,6 +25,21 @@ import {
   validatePolarLicenseKey,
 } from "@getdevintern/license-policy";
 import type { EntitlementSource, ValidatedPolarKey } from "@getdevintern/license-policy";
+import { authUnavailableResult } from "./auth-unavailable";
+import {
+  WORKER_PILOT_DOCS_URL,
+  isPilotOverReason,
+  noPilotGrantedMessage,
+  sessionRejectedMessage,
+  workerPilotOverMessage,
+  workerPilotSignInMessage,
+} from "./messages";
+import {
+  clearCachedEntitlement,
+  graceResult,
+  readCachedEntitlement,
+  writeCachedEntitlement,
+} from "./cache";
 
 export {
   type EntitlementSource,
@@ -38,79 +51,22 @@ export {
   validatePolarLicenseKey,
 } from "@getdevintern/license-policy";
 
+export { WORKER_PILOT_DOCS_URL, workerPilotSignInMessage };
+
 const DEFAULT_API_BASE = "https://devintern.com";
 
-/** The Worker Pilot sign-in and license docs (docs/code/worker.md). */
-export const WORKER_PILOT_DOCS_URL =
-  "https://devintern.com/docs/code/worker#worker-pilot-and-licenses";
-
-/**
- * What a worker with no `LICENSE_KEY` and no session needs: sign in to start
- * the Worker Pilot (the interactive form, which asks for the method), or set
- * an existing license key instead. The worker start path, `worker doctor`,
- * and `worker service` all show this text.
- *
- * @param loginCommand - Sign-in command (may include `--workspace <path>`).
- * @returns The message, ending with the docs link.
- */
-export function workerPilotSignInMessage(loginCommand: string = "devintern worker login"): string {
-  return (
-    `Sign in to start your free 14-day Worker Pilot: \`${loginCommand}\` (no card required). ` +
-    "Already have a Solo, Team, or Business license? Set LICENSE_KEY in the workspace .env instead. " +
-    `See ${WORKER_PILOT_DOCS_URL}`
-  );
-}
-
-/**
- * A signed-in account with no automation license and no Worker Pilot left.
- * The result is marked `retryable`, so the worker service keeps treating it
- * as before (a retryable denial).
- */
-function workerPilotOverMessage(): string {
-  return (
-    "Your free Worker Pilot is over and this account has no automation license. " +
-    "Set LICENSE_KEY in the workspace .env to a Solo, Team, or Business license key from " +
-    `https://devintern.com/account (buy one at https://devintern.com/pricing). See ${WORKER_PILOT_DOCS_URL}`
-  );
-}
-
-/**
- * A signed-in session the license server refused (HTTP 401): an expired or
- * revoked token. Signing in again fixes it, so this does not claim the Pilot
- * ended. The result is marked `retryable`, so the worker service keeps
- * retrying, as before, whatever the quoted reason says.
- */
-function sessionRejectedMessage(loginCommand: string, reason: string | undefined): string {
-  return (
-    `The license server rejected your session${reason ? ` (${reason})` : ""}. ` +
-    `Sign in again: \`${loginCommand}\`. ` +
-    "Or set LICENSE_KEY in the workspace .env to a Solo, Team, or Business license key. " +
-    `See ${WORKER_PILOT_DOCS_URL}`
-  );
-}
-
-/** A signed-in account with no automation license and no Pilot granted, for a reason we can't map. */
-function noPilotGrantedMessage(reason: string | undefined): string {
-  return (
-    `This account has no automation license, and the license server did not grant a Worker Pilot${reason ? ` (${reason})` : ""}. ` +
-    "Set LICENSE_KEY in the workspace .env to a Solo, Team, or Business license key from " +
-    `https://devintern.com/account (buy one at https://devintern.com/pricing). See ${WORKER_PILOT_DOCS_URL}`
-  );
-}
-
-/** Whether a server `reason` says the Worker Pilot ended or was already used. */
-function isPilotOverReason(reason: string | undefined): boolean {
-  if (!reason) return false;
-  return /\b(trial|pilot)\b/i.test(reason) && /\b(ended|expired|over|used)\b/i.test(reason);
-}
-
-/** How long a cached last-known-good entitlement is honored when the license server is unreachable. */
-const GRACE_WINDOW_MS = 72 * 60 * 60 * 1000;
+/** Which repositories a valid check covers. */
+export type LicenseScope = "all" | "public-repos";
 
 export interface LicenseCheckResult {
   valid: boolean;
   source: "license-key" | "entitlement" | "trial" | "grace" | "none";
   message: string;
+  /**
+   * Set on valid results. `public-repos` (Free for public repositories) covers
+   * only repositories confirmed public; callers must check each one.
+   */
+  scope?: LicenseScope;
   /** When source is "entitlement" (or "grace"), indicates the underlying SKU type */
   entitlementSource?: EntitlementSource;
   /** Server-authoritative worker-trial expiry. */
@@ -132,11 +88,14 @@ export interface LicenseCheckResult {
   skipped?: boolean;
   /**
    * True when a signed-in account was denied (no automation license, no
-   * Pilot granted, or the session was refused) and a later attempt can pass.
+   * Pilot granted, or the session was refused), or the sign-in server could
+   * not be reached, and a later attempt can pass.
    * Retry decisions read this flag, never the message, because the message
    * can quote the server's own reason.
    */
   retryable?: boolean;
+  /** Denied only because the sign-in server was unreachable: a starting daemon waits. */
+  authUnavailable?: boolean;
 }
 
 export interface LicenseCheckOptions {
@@ -155,6 +114,11 @@ export interface LicenseCheckOptions {
   /** Include a signed-in user's worker trial when no paid entitlement exists. */
   allowTrial?: boolean;
   /**
+   * Accept Free for public repositories on an automation check. Only callers
+   * that enforce the `public-repos` scope per repository may set it.
+   */
+  allowPublicRepos?: boolean;
+  /**
    * Word a missing automation license for someone setting up unattended use
    * in a terminal (e.g. `worker init`) instead of for a run that was
    * detected as automated.
@@ -170,86 +134,6 @@ export interface LicenseCheckOptions {
    * without applying it to the process.
    */
   env?: Record<string, string | undefined>;
-}
-
-interface CachedEntitlement {
-  productKey: string;
-  automation: boolean;
-  source: "license-key" | "entitlement";
-  entitlementSource?: EntitlementSource;
-  checkedAt: string;
-}
-
-/** Cache lives next to the auth session file so it shares that directory's lifecycle. */
-function cacheFilePath(config: SupabaseAuthConfig): string {
-  return join(dirname(config.sessionFilePath), "license-cache.json");
-}
-
-/** Best-effort write of the last successful check; failures are ignored. */
-function writeCachedEntitlement(
-  config: SupabaseAuthConfig,
-  entry: Omit<CachedEntitlement, "checkedAt">,
-): void {
-  try {
-    const path = cacheFilePath(config);
-    mkdirSync(dirname(path), { recursive: true });
-    writeFileSync(path, JSON.stringify({ ...entry, checkedAt: new Date().toISOString() }), "utf8");
-  } catch {
-    // cache is best-effort
-  }
-}
-
-/** Best-effort removal of the cache after a definitive denial. */
-function clearCachedEntitlement(config: SupabaseAuthConfig): void {
-  try {
-    const path = cacheFilePath(config);
-    if (existsSync(path)) unlinkSync(path);
-  } catch {
-    // cache is best-effort
-  }
-}
-
-/**
- * Reads a cached entitlement if it matches the request and is inside the
- * grace window. Returns `null` otherwise.
- */
-function readCachedEntitlement(
-  config: SupabaseAuthConfig,
-  productKey: string,
-  automation: boolean,
-): CachedEntitlement | null {
-  try {
-    const raw = readFileSync(cacheFilePath(config), "utf8");
-    const cached = JSON.parse(raw) as CachedEntitlement;
-    if (cached.productKey !== productKey) return null;
-    // A cache written for an automation check also covers non-automation
-    // checks, but not the other way around.
-    if (automation && !cached.automation) return null;
-    const age = Date.now() - new Date(cached.checkedAt).getTime();
-    if (!Number.isFinite(age) || age < 0 || age > GRACE_WINDOW_MS) return null;
-    return cached;
-  } catch {
-    return null;
-  }
-}
-
-function graceEnd(checkedAt: string): string | undefined {
-  const checked = Date.parse(checkedAt);
-  return Number.isFinite(checked) ? new Date(checked + GRACE_WINDOW_MS).toISOString() : undefined;
-}
-
-/** Builds the grace-mode success result from a cached entitlement. */
-function graceResult(cached: CachedEntitlement, cause: string): LicenseCheckResult {
-  const checkedDate = cached.checkedAt.slice(0, 10);
-  return {
-    valid: true,
-    source: "grace",
-    entitlementSource: cached.entitlementSource,
-    graceEndsAt: graceEnd(cached.checkedAt),
-    message:
-      `License server unreachable (${cause}). ` +
-      `Using cached entitlement from ${checkedDate}; valid for up to 72 hours after the last successful check.`,
-  };
 }
 
 interface EntitlementResponse {
@@ -282,6 +166,7 @@ function trialResult(response: EntitlementResponse): LicenseCheckResult | null {
   return {
     valid: true,
     source: "trial",
+    scope: "all",
     message:
       trial.status === "available"
         ? "Free Worker Pilot available; it starts after the worker is ready."
@@ -371,26 +256,31 @@ let warnedSkipIgnored = false;
  *
  * @param productKey - Product to check (e.g. `"devintern/code"`).
  * @param accessToken - Supabase access token sent as `Authorization: Bearer`.
- * @param requireAutomation - When true, only automation entitlements qualify.
+ * @param options - The license check: `requireAutomation` restricts to
+ *   automation entitlements, `allowTrial` and `allowPublicRepos` ask for the
+ *   Worker Pilot and the free public-repository tier.
  */
 async function checkEntitlementViaWebsite(
-  productKey: string,
+  options: LicenseCheckOptions,
   accessToken: string,
-  requireAutomation: boolean,
-  allowTrial: boolean,
-  retryBaseDelayMs: number,
 ): Promise<EntitlementCheckResult> {
+  const { productKey, requireAutomation = false, allowTrial = false } = options;
   const base = resolveApiBase();
   const params = new URLSearchParams({ productKey });
   if (requireAutomation) params.set("server", "1");
   if (allowTrial) params.set("trial", "1");
+  if (requireAutomation && options.allowPublicRepos) params.set("publicRepos", "1");
   const url = `${base}/api/license/check?${params.toString()}`;
 
   try {
     const response = await fetchWithRetry(
       url,
       { headers: { Authorization: `Bearer ${accessToken}` } },
-      { maxRetries: ENTITLEMENT_MAX_RETRIES, baseDelay: retryBaseDelayMs, jitter: false },
+      {
+        maxRetries: ENTITLEMENT_MAX_RETRIES,
+        baseDelay: options.retryBaseDelayMs ?? 500,
+        jitter: false,
+      },
     );
 
     if (response.ok) {
@@ -518,6 +408,7 @@ async function checkExplicitLicenseKey(
     return {
       valid: true,
       source: "license-key",
+      scope: "all",
       entitlementSource: matched?.source,
       message: "License key is valid.",
     };
@@ -572,8 +463,7 @@ export async function checkLicense(options: LicenseCheckOptions): Promise<Licens
     licenseKey,
     supabaseConfig,
     requireAutomation = false,
-    allowTrial = false,
-    retryBaseDelayMs,
+    allowPublicRepos = false,
     env = process.env,
   } = options;
 
@@ -586,6 +476,7 @@ export async function checkLicense(options: LicenseCheckOptions): Promise<Licens
     return {
       valid: true,
       source: "license-key",
+      scope: "all",
       message: "License check skipped (DEVINTERN_SKIP_LICENSE_CHECK=1).",
       skipped: true,
     };
@@ -600,7 +491,9 @@ export async function checkLicense(options: LicenseCheckOptions): Promise<Licens
   // 2. Authenticated user → check Polar entitlements via devintern.com
   let user: AuthenticatedUser | null = null;
   try {
-    user = await getAuthenticatedUser(supabaseConfig);
+    const auth = await getAuthStatus(supabaseConfig);
+    if (auth.status === "unavailable") return authUnavailableResult(options, auth.reason);
+    if (auth.status === "signed-in") user = auth.user;
   } catch {
     // Auth error — treat as not logged in
   }
@@ -609,13 +502,19 @@ export async function checkLicense(options: LicenseCheckOptions): Promise<Licens
   let denial: EntitlementDenial | undefined;
 
   if (user?.accessToken) {
-    const entitlementResult = await checkEntitlementViaWebsite(
-      productKey,
-      user.accessToken,
-      requireAutomation,
-      allowTrial,
-      retryBaseDelayMs ?? 500,
-    );
+    const check = (accessToken: string) => checkEntitlementViaWebsite(options, accessToken);
+    let entitlementResult = await check(user.accessToken);
+
+    // The token may have expired in transit or been replaced: refresh it and
+    // ask once more before calling the session rejected.
+    if (entitlementResult.status === "not_entitled" && entitlementResult.sessionRejected) {
+      const refreshed = await getAuthenticatedUser(supabaseConfig, {
+        rejectedAccessToken: user.accessToken,
+      }).catch(() => null);
+      if (refreshed?.accessToken) {
+        entitlementResult = await check(refreshed.accessToken);
+      }
+    }
 
     if (entitlementResult.status === "entitled") {
       const trial = trialResult(entitlementResult.response);
@@ -631,6 +530,10 @@ export async function checkLicense(options: LicenseCheckOptions): Promise<Licens
         };
       }
 
+      if (entitlementResult.response.source === "public-repos") {
+        return publicReposResult(options);
+      }
+
       writeCachedEntitlement(supabaseConfig, {
         productKey,
         automation: requireAutomation || isAutomationSource(entitlementResult.response.source),
@@ -641,6 +544,7 @@ export async function checkLicense(options: LicenseCheckOptions): Promise<Licens
       return {
         valid: true,
         source: "entitlement",
+        scope: "all",
         entitlementSource: entitlementResult.response.source,
         message: `Entitlement confirmed via ${label}.`,
       };
@@ -660,7 +564,12 @@ export async function checkLicense(options: LicenseCheckOptions): Promise<Licens
       console.warn(
         `⚠️  License entitlement check failed after ${ENTITLEMENT_TOTAL_ATTEMPTS} attempts: ${entitlementCheckError}`,
       );
-      const cached = readCachedEntitlement(supabaseConfig, productKey, requireAutomation);
+      const cached = readCachedEntitlement(
+        supabaseConfig,
+        productKey,
+        requireAutomation,
+        allowPublicRepos,
+      );
       if (cached) {
         return graceResult(cached, entitlementCheckError);
       }
@@ -668,6 +577,34 @@ export async function checkLicense(options: LicenseCheckOptions): Promise<Licens
   }
 
   return noLicenseResult(options, user !== null, entitlementCheckError, denial);
+}
+
+/**
+ * The server granted Free for public repositories. A caller that did not ask
+ * for it cannot enforce the scope, so it is denied. The cache entry carries
+ * `automation: false`, so it never stands in for a paid automation license.
+ */
+function publicReposResult(options: LicenseCheckOptions): LicenseCheckResult {
+  const { productKey, supabaseConfig } = options;
+  if (!options.allowPublicRepos) {
+    clearCachedEntitlement(supabaseConfig);
+    return noLicenseResult(options, true, undefined);
+  }
+  writeCachedEntitlement(supabaseConfig, {
+    productKey,
+    automation: false,
+    source: "entitlement",
+    entitlementSource: "public-repos",
+  });
+  return {
+    valid: true,
+    source: "entitlement",
+    scope: "public-repos",
+    entitlementSource: "public-repos",
+    message:
+      "Free for public repositories: unattended runs cover public repositories only. " +
+      "Private ones need Solo or Team (https://devintern.com/pricing).",
+  };
 }
 
 /** The server's definitive "no" for a signed-in user, kept for the denial message. */

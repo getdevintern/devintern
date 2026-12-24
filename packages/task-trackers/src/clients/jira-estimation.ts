@@ -7,6 +7,9 @@
  * HTTP layer by reassigning the method on the client instance.
  */
 
+import type { ADFNode } from "@devintern/text-formatter";
+import { parseJiraComments, parseJiraEditableFieldIds, parseJiraFields } from "./jira-responses.ts";
+
 export interface JiraEstimationResult {
   storyPoints: number;
   confidence: "high" | "medium" | "low";
@@ -17,9 +20,24 @@ export interface JiraEstimationResult {
   summary: string;
 }
 
+/**
+ * What the estimation comment is built from. List items come from agent JSON
+ * unchecked and are written into the ADF as received.
+ */
+export type JiraEstimationCommentInput = Omit<JiraEstimationResult, "risks" | "unclearAreas"> & {
+  risks: readonly unknown[];
+  unclearAreas: readonly unknown[];
+};
+
+/** An ADF node whose `text` may be an unchecked agent list item. */
+type EstimationADFNode = Omit<ADFNode, "text" | "content"> & {
+  text?: unknown;
+  content?: EstimationADFNode[];
+};
+
 export interface JiraEstimationContext {
   readonly verbose: boolean;
-  jiraApiCall(method: string, url: string, body?: any): Promise<any>;
+  jiraApiCall(method: string, url: string, body?: unknown): Promise<unknown>;
 }
 
 /** Per-client cache of candidate story-points custom fields. */
@@ -49,12 +67,7 @@ export async function findEstimationComment(
       `/rest/api/3/issue/${issueKey}/comment?expand=renderedBody`,
     );
 
-    if (!response || typeof response !== "object") {
-      return null;
-    }
-
-    const allComments = response.comments || [];
-    for (const comment of allComments) {
+    for (const comment of parseJiraComments(response)) {
       let commentText = "";
       if (comment.renderedBody) {
         commentText = comment.renderedBody;
@@ -94,7 +107,7 @@ async function discoverStoryPointsCandidates(
     return cached;
   }
 
-  const fields = await ctx.jiraApiCall("GET", "/rest/api/3/field");
+  const fields = parseJiraFields(await ctx.jiraApiCall("GET", "/rest/api/3/field"));
   const storyPointsNames = [
     "story point", // "Story Points", "Story Point Estimate", "Story point estimate"
     "story_point", // "story_points", "story_point_estimate"
@@ -103,12 +116,10 @@ async function discoverStoryPointsCandidates(
     "sp (fibonacci", // "SP (Fibonacci)" — common custom naming
   ];
 
-  const candidates = fields
-    .filter((field: any) => {
-      const fieldName = (field.name || "").toLowerCase();
-      return storyPointsNames.some((name) => fieldName.includes(name));
-    })
-    .map((field: any) => ({ id: field.id, name: field.name }));
+  const candidates = fields.filter((field) => {
+    const fieldName = field.name.toLowerCase();
+    return storyPointsNames.some((name) => fieldName.includes(name));
+  });
 
   storyPointsCandidatesCache.set(ctx, candidates);
   return candidates;
@@ -141,8 +152,9 @@ export async function discoverStoryPointsField(
     // If we have an issue key, check editmeta to find which field is actually editable
     if (issueKey) {
       try {
-        const editMeta = await ctx.jiraApiCall("GET", `/rest/api/3/issue/${issueKey}/editmeta`);
-        const editableFieldIds = new Set(Object.keys(editMeta.fields || {}));
+        const editableFieldIds = parseJiraEditableFieldIds(
+          await ctx.jiraApiCall("GET", `/rest/api/3/issue/${issueKey}/editmeta`),
+        );
 
         for (const candidate of candidates) {
           if (editableFieldIds.has(candidate.id)) {
@@ -245,11 +257,11 @@ export async function updateStoryPoints(
 }
 
 /** Build ADF block nodes for a story-points estimation comment body. */
-export function buildEstimationCommentADF(result: JiraEstimationResult): any[] {
+export function buildEstimationCommentADF(result: JiraEstimationCommentInput): EstimationADFNode[] {
   const confidenceEmoji =
     result.confidence === "high" ? "🟢" : result.confidence === "medium" ? "🟡" : "🔴";
 
-  const content: any[] = [
+  const content: EstimationADFNode[] = [
     {
       type: "heading",
       attrs: { level: 3 },
@@ -403,7 +415,7 @@ export function buildEstimationCommentADF(result: JiraEstimationResult): any[] {
 export async function postEstimationComment(
   ctx: JiraEstimationContext,
   issueKey: string,
-  result: JiraEstimationResult,
+  result: JiraEstimationCommentInput,
 ): Promise<void> {
   try {
     if (ctx.verbose) {
@@ -443,7 +455,7 @@ export async function updateEstimationComment(
   ctx: JiraEstimationContext,
   issueKey: string,
   commentId: string,
-  result: JiraEstimationResult,
+  result: JiraEstimationCommentInput,
 ): Promise<void> {
   try {
     if (ctx.verbose) {

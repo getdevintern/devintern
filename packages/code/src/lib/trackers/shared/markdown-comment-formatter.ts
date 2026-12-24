@@ -7,12 +7,16 @@
  * {@link JiraFormatter}'s ADF builders so automation comments read the same
  * across trackers.
  */
+import { PR_LINK_COMMENT_MARKER } from "@devintern/task-trackers";
 
 /** Heading identifying a processing-failure comment (crash / usage limit / interrupt). */
 export const PROCESSING_FAILURE_MARKER = "Automated implementation did not complete";
 
 /** Identifying phrase of the agent-needs-input questions comment. */
 export const AGENT_INPUT_NEEDED_MARKER = "The agent needs input";
+
+/** Heading of the comment explaining why a changed issue was not run. */
+export const RUN_HELD_MARKER = "DevIntern held this task";
 
 /** Marker strings identifying comments posted by @devintern/code automation. */
 export const DEVINTERN_MARKERS = [
@@ -22,6 +26,8 @@ export const DEVINTERN_MARKERS = [
   "Automated Story Points Estimation",
   PROCESSING_FAILURE_MARKER,
   AGENT_INPUT_NEEDED_MARKER,
+  PR_LINK_COMMENT_MARKER,
+  RUN_HELD_MARKER,
 ];
 
 /** Marker identifying an automated estimation comment (find/update flows). */
@@ -30,6 +36,14 @@ export const ESTIMATION_COMMENT_MARKER = "Automated Story Points Estimation";
 /** True when `text` contains any @devintern/code automation marker. */
 export function isDevInternCommentText(text: string): boolean {
   return DEVINTERN_MARKERS.some((marker) => text.includes(marker));
+}
+
+/**
+ * Comment for a run held on a changed issue. The same hold renders the same
+ * body, which is how it is posted only once.
+ */
+export function formatRunHoldMarkdown(reason: string, changedAt: string): string {
+  return `**${RUN_HELD_MARKER}**\n\nNothing was run: ${reason}.\n\n<!-- held-change: ${changedAt} -->`;
 }
 
 export interface ClarityAssessmentLike {
@@ -197,13 +211,17 @@ export function isProcessingFailureCommentText(text: string): boolean {
 }
 
 /**
- * True when `text` is any automation failure comment (incomplete implementation
- * or processing failure). These mark a ticket whose last attempt failed, so
- * they are excluded from "user changed the ticket" detection and unlock a
- * retry when removed.
+ * True when `text` is any automation failure comment (incomplete implementation,
+ * processing failure, or questions awaiting an answer). These mark a ticket
+ * whose last attempt did not finish, so they are excluded from "user changed
+ * the ticket" detection and unlock a retry when removed.
  */
 export function isAutomationFailureCommentText(text: string): boolean {
-  return isIncompleteImplementationCommentText(text) || isProcessingFailureCommentText(text);
+  return (
+    isIncompleteImplementationCommentText(text) ||
+    isProcessingFailureCommentText(text) ||
+    text.includes(AGENT_INPUT_NEEDED_MARKER)
+  );
 }
 
 /** Format the assessment-failure comment body. */

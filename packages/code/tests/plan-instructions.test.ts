@@ -69,8 +69,8 @@ function makeSupervisor(script: Script = () => {}) {
   const settings = (): OrchestratorSettings => ({
     conformanceReview: false,
     maxSupervisorTurns: maxTurns,
-    maxTurnsPerTask: 3,
-    maxAutoRetries: 2,
+    maxTurnsPerTask: 5,
+    maxAutoRetries: 3,
   });
   const supervisor = new PlanSupervisor({
     workspaceDir: dir,
@@ -212,7 +212,7 @@ describe("handling an instruction", () => {
     await supervisor.tick();
     await supervisor.idle();
     expect(turns).toHaveLength(1);
-    expect(view(planId).supervisor.turns).toBe(1);
+    expect(view(planId).supervisor).toMatchObject({ turns: 0, personTurns: 1 });
   });
 
   test("the supervisor's own words are the reply when it wrote some", async () => {

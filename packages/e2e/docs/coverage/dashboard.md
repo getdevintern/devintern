@@ -77,6 +77,78 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Missing: Auto-resolve of `escalated` rows by a PR merge/close and of `internal_error`/environment rows that fold several tasks.
 - Last reviewed: 2026-11-27
 
+### GET /api/agent-prs/diff and /discussion for a GitHub agent PR
+
+- Surface: External dependency: GitHub pull request reads
+- Status: `default`
+- Evidence: `tests/local/dashboard-agent-pr-diff-github.test.ts` (first case: a PR opened by a real worker run; two and three pages of files, patches and omission reasons, the 300-file cap, description, paginated conversation comments, review and line comments, the repo's own token) (`bun run --filter @devintern/e2e test`)
+- Missing: Bitbucket PRs; GitHub App credentials; the 2 MiB total patch budget and the description/comment size limits; the Diff view in the UI (only the HTTP API is driven); the worker-embedded dashboard (the worker is stopped so it does not act on the seeded reviews).
+- Last reviewed: 2026-12-12
+
+### GET /api/agent-prs/diff and /discussion: bad queries, unknown PRs, missing credentials, and host errors
+
+- Surface: External dependency: GitHub pull request reads
+- Status: `default`
+- Evidence: `tests/local/dashboard-agent-pr-diff-github.test.ts` (second case: 400s, 404s, rebound Host and cross-origin write refusals, host 500/403 and truncated JSON on `/files`, a failing comment list, no token or App; first case: a rejected token) (`bun run --filter @devintern/e2e test`)
+- Missing: A failing GitHub App token request, an unreachable host, the 45 s read deadline and the route's longer idle timeout, and a PR whose repo is no longer registered. Observed (unconfirmed intent): a GET with a foreign `Origin` and a loopback `Host` is answered (200, no CORS header, so a page cannot read it), although it makes the dashboard call the code host with the repo's token.
+- Last reviewed: 2026-12-12
+
+### GET /api/agent-prs/diff and /discussion for a GitLab agent MR
+
+- Surface: External dependency: GitLab merge request reads
+- Status: `default`
+- Evidence: `tests/local/dashboard-agent-pr-diff-gitlab.test.ts` (an MR opened by a real worker run; paginated diffs and discussions, system and internal notes left out, the repo's own token, `instance` choosing between two hosts, host 500/403, no token) (`bun run --filter @devintern/e2e test`)
+- Missing: A self-managed instance under a relative path, custom CA or proxy settings, the 300-file cap, and Bitbucket PRs.
+- Last reviewed: 2026-12-12
+
+### e2e-dashboard-port-retry-recovers: worker retries a busy dashboard port
+
+- Surface: `devintern worker` surface
+- Status: `default`
+- Evidence: `tests/local/worker-dashboard-port-retry.test.ts` (first case: a child process holds the port; the worker keeps running, logs the busy warning, still settles an injected task, then after the holder is killed logs `Dashboard came up after retrying on port <port>.` once and answers `/api/health` and `/api/runs` with 200) (`bun run --filter @devintern/e2e test`)
+- Missing: A bind failure other than address-in-use (the one-shot warning with no retry).
+- Last reviewed: 2026-12-19
+
+### e2e-dashboard-port-holder-named: the busy-port warning names the holder once
+
+- Surface: `devintern worker` surface
+- Status: `default`
+- Evidence: `tests/local/worker-dashboard-port-retry.test.ts` (second case: on Linux the warning contains `Port <port> is held by <name> (pid <child pid>)` from the real `/proc` lookup, and it appears once across the first retries and after recovery) (`bun run --filter @devintern/e2e test`)
+- Missing: The `lsof` fallback on non-Linux platforms (only the holder-name assertion is skipped there, with a logged reason), and a holder that changes between retries.
+- Last reviewed: 2026-12-19
+
+### e2e-dashboard-port-retry-stop: stopping the worker cancels a pending dashboard retry
+
+- Surface: `devintern worker` surface
+- Status: `default`
+- Evidence: `tests/local/worker-dashboard-port-retry.test.ts` (third case: SIGTERM through the fixture's `stop()` while the port is still held exits cleanly; after the holder is released and the next retry window passes, the port is still free and no recovery line was logged) (`bun run --filter @devintern/e2e test`)
+- Missing: A stop that lands while a bind attempt is in flight (a timing race, not driven).
+- Last reviewed: 2026-12-19
+
+### e2e-dashboard-run-suggestions-stored: suggestions of an automation run are stored and read back
+
+- Surface: `devintern worker` surface
+- Status: `default`
+- Evidence: `tests/local/dashboard-run-suggestions.test.ts` (`bun run --filter @devintern/e2e test`). Covers GET /api/runs/:id and /suggestions, `worker runs suggestions --json`, and a report trimmed past the block.
+- Missing: Observed (unconfirmed intent): an ad-hoc task is not told about suggestions, but a block it prints anyway is stored too; `docs/code/automations.md` describes them for scheduled and manual runs only. Also uncovered: a scheduled (not manual) run, the 10-item cap, invalid JSON.
+- Last reviewed: 2026-12-23
+
+### e2e-dashboard-run-suggestions-delegate: POST /api/tasks delegates a task suggestion once
+
+- Surface: `devintern worker` surface
+- Status: `default`
+- Evidence: `tests/local/dashboard-run-suggestions.test.ts` (`bun run --filter @devintern/e2e test`)
+- Missing: A retry with the same idempotency key, batch delegation, and delegation through the assistant.
+- Last reviewed: 2026-12-23
+
+### e2e-dashboard-run-suggestions-dismiss: dismiss, reopen and state across a worker restart
+
+- Surface: `devintern worker` surface
+- Status: `default`
+- Evidence: `tests/local/dashboard-run-suggestions.test.ts` (`bun run --filter @devintern/e2e test`)
+- Missing: The `read`/`act` access levels on these routes.
+- Last reviewed: 2026-12-23
+
 ## Backlog
 
 Priority numbers are the global ranking from the
@@ -387,3 +459,89 @@ cd packages/e2e && bun test tests/local/dashboard-inbox.test.ts
 
 Prerequisites: the built CLI only (the `dist/` skip guard is the only skip).
 The file takes about 10 s.
+
+### Agent PR diff and discussion
+
+Proves: the dashboard reads a registered PR/MR from its code host with the
+credentials of that repository, and answers failures without credentials or
+upstream text.
+
+How: both files let a real worker run open the PR (GitHub:
+`GitHubOfflineWorker`; GitLab: `startForgeRemote`), so the `agent_prs` row is
+the product's own. The worker is then stopped and the built CLI's standalone
+`devintern dashboard` reads over the same database. Stopping it first matters:
+its pollers would treat the seeded reviews and notes as feedback to address.
+`providers/fake-github-pr-diff.ts` and `providers/fake-gitlab-mr-reads.ts`
+serve the diff and discussion once a test sets them. For the token check, the
+fake is switched to a new random token that only the repo's `[repos.env]`
+holds, while the process keeps the old one. The one hand-inserted row is the
+second GitLab host used for `instance`. Each test ends by scanning response
+bodies, dashboard and worker output, and the fixture's files for the tokens.
+
+Run:
+
+```sh
+bun run --filter @getdevintern/code build
+cd packages/e2e && bun test tests/local/dashboard-agent-pr-diff
+```
+
+Prerequisites: the built CLI only (the `dist/` skip guard is the only skip).
+The two files take about 10 s.
+
+### Worker dashboard port retry
+
+Proves: a worker whose dashboard port is already taken keeps running, retries
+in the background, names the holder once, recovers when the port frees, and
+cancels the retry on stop.
+
+How: `tests/local/worker-dashboard-port-retry.test.ts` spawns a small `bun`
+child that binds a free loopback port (own PID, process name `bun`), then
+starts a `WorkerFixture` with `dashboard: { port }`. Waits use the fixture's
+`waitForOutput`/`waitFor`; the only fixed sleeps are for the two negative
+checks (no repeated warning across the first retries, no late bind after stop).
+The first case also runs an injected task to completion while the port is
+held. Cleanup hooks kill every blocker and stop and dispose every worker even
+after a failed assertion.
+
+Run:
+
+```sh
+bun run --filter @getdevintern/code build
+cd packages/e2e && bun test tests/local/worker-dashboard-port-retry.test.ts
+```
+
+Prerequisites: the built CLI only. The holder-name assertion runs on Linux
+(`/proc` lookup); on other platforms it is skipped with a logged reason while
+the recovery assertions still run. The file takes about 30 s.
+
+### Automation run suggestions
+
+`tests/local/dashboard-run-suggestions.test.ts` runs in the default offline
+suite. Setup is in `helpers/run-suggestions.ts`: a `WorkerFixture` with two
+repositories, the embedded dashboard, and one manual-only automation started
+with **Run now**. `E2E_AGENT_REPORT_APPEND_FILE` makes the deterministic agent
+print a summary block over 10,000 characters and then a suggestions block; the
+file is removed before any later run.
+
+- Stored: the API, run detail and `worker runs suggestions --json` return the
+  four valid items in order. The item with an unknown kind is dropped (ids keep
+  their block index), and an unregistered repository becomes the run's
+  repository. The stored report is cut before the block and holds no marker. An
+  ad-hoc task's prompt carries no suggestions instructions.
+- Delegate: a `note` or `config` returns 400 and an unknown id 404, queuing
+  nothing. A `task` returns 201, is marked `delegated` with the task key, and is
+  run by the worker. A second delegation returns 409. Both runs' `lineage` link
+  them.
+- Dismiss: a dismissed item cannot be delegated until reopened; a delegated one
+  cannot be dismissed or reopened. After a worker restart the API and CLI
+  report the same states.
+
+Run:
+
+```sh
+bun run --filter @getdevintern/code build
+cd packages/e2e && bun test tests/local/dashboard-run-suggestions.test.ts
+```
+
+Prerequisites: the built CLI and local bare Git remotes only. The file takes
+about 6 s.

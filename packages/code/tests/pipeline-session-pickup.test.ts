@@ -25,7 +25,11 @@ import {
 } from "../src/lib/state/session-pickup";
 import type { SessionPickupDecision } from "../src/lib/state/session-pickup";
 import { buildRetryPromptContext, taskSteps } from "../src/lib/task/pipeline";
-import { isChangeRequestOpen, reopenSucceededPickupOption } from "../src/lib/task/reopen-pickup";
+import {
+  deferredChangeRequestPickupOption,
+  isChangeRequestOpen,
+  reopenSucceededPickupOption,
+} from "../src/lib/task/reopen-pickup";
 import { runTaskSteps } from "../src/lib/task/step-runner";
 import { MarkdownTaskTrackerClient } from "../src/lib/trackers/markdown/markdown-task-tracker-client";
 import { Utils } from "../src/lib/utils";
@@ -103,7 +107,13 @@ describe("pipeline session pickup wiring", () => {
         effectiveTargetBranch: "main",
         resumeBranch: "feature/proj-1",
         task: {},
-        tracker: {},
+        tracker: {
+          downloadAttachmentsFromContent: async (
+            _content: string,
+            _dir: string,
+            map: Map<string, string>,
+          ) => map,
+        },
         relatedIssues: [],
         priorRetryState: null,
         taskDetails: {
@@ -373,6 +383,82 @@ describe("ad-hoc re-queue pickup wiring", () => {
       return state;
     };
     expect(await isChangeRequestOpen(BRANCH, lookup)).toBe(expected);
+  });
+
+  describe.each(["local", "task"] as const)("deferred %s run", (origin) => {
+    async function deferredPickup(
+      state: PrState | "throws",
+      history: { publishedBy: "earlier" | "deferred" | "nobody"; prBranch?: string },
+    ) {
+      const pr = { url: "https://github.com/acme/x/pull/15", prNumber: 15 };
+      if (history.publishedBy !== "deferred") {
+        const published = store.createRun({
+          origin,
+          taskKey: KEY,
+          branch: history.prBranch ?? BRANCH,
+        });
+        if (history.publishedBy === "earlier") store.setRunPr(published, pr);
+        store.finishRun(published, "succeeded");
+      }
+      const deferred = store.createRun({ origin, taskKey: KEY, branch: BRANCH });
+      if (history.publishedBy === "deferred") store.setRunPr(deferred, pr);
+      store.finishRun(deferred, "deferred", "usage limit");
+      const current = store.createRun({ origin, taskKey: KEY });
+      let probes = 0;
+      const pickup = await resolveSessionPickup({
+        runStore: store,
+        taskKey: KEY,
+        scope: store.getRun(current) ?? {},
+        ...pickupSelection(current, {} as NodeJS.ProcessEnv),
+        ...deferredChangeRequestPickupOption({
+          gitEnabled: true,
+          lookup: async () => {
+            probes += 1;
+            if (state === "throws") throw new Error("Bad credentials");
+            return state;
+          },
+        }),
+        branchExists: () => true,
+        hasLandedCommits: () => true,
+      });
+      return { pickup, probes, deferred };
+    }
+
+    test.each(["earlier", "deferred"] as const)(
+      "starts fresh when the PR recorded by the %s run was merged or closed",
+      async (publishedBy) => {
+        const { pickup, probes } = await deferredPickup("closed", { publishedBy });
+        expect(pickup).toEqual({
+          kind: "fresh",
+          reason: `prior run's PR for '${BRANCH}' is no longer open`,
+        });
+        expect(probes).toBe(1);
+      },
+    );
+
+    test.each(["open", "none", undefined, "throws"] as const)(
+      "resumes when the PR state is %p",
+      async (state) => {
+        const { pickup, deferred } = await deferredPickup(state, { publishedBy: "earlier" });
+        expect(pickup).toMatchObject({
+          kind: "resume",
+          session: { runId: deferred, status: "deferred", branch: BRANCH },
+        });
+      },
+    );
+
+    test.each([
+      ["no run recorded a PR", { publishedBy: "nobody" as const }],
+      ["the PR is on another branch", { publishedBy: "earlier" as const, prBranch: "other" }],
+    ])("resumes without asking the code host when %s", async (_name, history) => {
+      const { pickup, probes } = await deferredPickup("closed", history);
+      expect(pickup.kind).toBe("resume");
+      expect(probes).toBe(0);
+    });
+  });
+
+  test("the deferred PR probe is omitted without git delivery", () => {
+    expect(deferredChangeRequestPickupOption({ gitEnabled: false })).toEqual({});
   });
 
   /** Env the injected acquirer gives the child: the queue row's enqueue time. */

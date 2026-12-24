@@ -266,6 +266,9 @@ test.skipIf(!existsSync(cliPath))(
         comments.filter((comment) => comment.body.includes(IMPLEMENTATION_COMMENT_MARKER)),
         detail(),
       ).toHaveLength(1);
+      expect(tracker.remoteLinks.of(issue.key), detail()).toEqual([
+        { url: mr.webUrl, title: `PR #1: ${mr.title}` },
+      ]);
 
       // Run record and review-polling registry carry the MR URL.
       const runs = w.runRecords(issue.key);

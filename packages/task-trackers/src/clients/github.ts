@@ -8,6 +8,13 @@
  * - List repositories: https://docs.github.com/en/rest/repos/repos#list-repositories-for-the-authenticated-user
  * - List repository labels: https://docs.github.com/en/rest/issues/labels#list-labels-for-a-repository
  */
+import { mentionsUrl, pullRequestLinkComment, referencesIssue } from "./pull-request-link.ts";
+import type { PullRequestLink } from "./pull-request-link.ts";
+import { ISSUE_TEXT_HISTORY_QUERY, parseIssueTextHistory } from "./github-issue-history.ts";
+import type {
+  GitHubIssueTextHistory,
+  GitHubIssueTextHistoryResponse,
+} from "./github-issue-history.ts";
 
 export interface GitHubIssue {
   number: number;
@@ -90,8 +97,17 @@ function describeTimeout(error: unknown, method: string, endpoint: string, ms: n
   return new Error(`GitHub API request timed out after ${ms / 1000}s (${method} ${path})`);
 }
 
+/**
+ * A fixed token, or a getter called before every request so a token that
+ * expires (a GitHub user token) is refreshed right before use. A getter's
+ * `reportRejected` is called when GitHub answers 401 to its token.
+ */
+export type GitHubClientToken =
+  | string
+  | ((() => Promise<string>) & { reportRejected?: (token: string) => Promise<void> });
+
 export class GitHubClient {
-  private token: string;
+  private token: GitHubClientToken;
   private owner: string;
   private repo: string;
   private baseUrl = "https://api.github.com";
@@ -102,10 +118,15 @@ export class GitHubClient {
   /**
    * Create a GitHub REST API client for a single repository.
    *
-   * @param config - PAT and target `owner`/`repo`; `requestTimeoutMs`
+   * @param config - Token and target `owner`/`repo`; `requestTimeoutMs`
    *   bounds each request (default {@link GITHUB_REQUEST_TIMEOUT_MS}).
    */
-  constructor(config: { token: string; owner: string; repo: string; requestTimeoutMs?: number }) {
+  constructor(config: {
+    token: GitHubClientToken;
+    owner: string;
+    repo: string;
+    requestTimeoutMs?: number;
+  }) {
     this.token = config.token;
     this.owner = config.owner;
     this.repo = config.repo;
@@ -149,8 +170,9 @@ export class GitHubClient {
     body?: Record<string, unknown>,
   ): Promise<Response> {
     const url = `${this.baseUrl}${endpoint}`;
+    const token = typeof this.token === "string" ? this.token : await this.token();
     const headers: Record<string, string> = {
-      Authorization: `Bearer ${this.token}`,
+      Authorization: `Bearer ${token}`,
       Accept: "application/vnd.github+json",
       "X-GitHub-Api-Version": "2022-11-28",
     };
@@ -166,11 +188,16 @@ export class GitHubClient {
       options.body = JSON.stringify(body);
     }
 
+    let response: Response;
     try {
-      return await fetch(url, options);
+      response = await fetch(url, options);
     } catch (error) {
       throw describeTimeout(error, method, endpoint, this.requestTimeoutMs);
     }
+    if (response.status === 401 && typeof this.token !== "string") {
+      await this.token.reportRejected?.(token);
+    }
+    return response;
   }
 
   /**
@@ -391,6 +418,34 @@ export class GitHubClient {
   }
 
   /**
+   * Whether the configured repository is visible to everyone.
+   *
+   * @returns `undefined` when the answer does not say.
+   * @throws When the GitHub API request fails.
+   */
+  async getRepositoryVisibility(): Promise<"public" | "private" | undefined> {
+    const repository = await this.request<{ private?: unknown }>(
+      `/repos/${this.owner}/${this.repo}`,
+    );
+    if (typeof repository.private !== "boolean") return undefined;
+    return repository.private ? "private" : "public";
+  }
+
+  /**
+   * When an issue's body was edited, labels applied and title changed.
+   *
+   * @param issueNumber - Issue number in the configured repo.
+   * @throws When the GraphQL request fails or returns no issue.
+   */
+  async getIssueTextHistory(issueNumber: number): Promise<GitHubIssueTextHistory> {
+    const response = await this.request<GitHubIssueTextHistoryResponse>("/graphql", "POST", {
+      query: ISSUE_TEXT_HISTORY_QUERY,
+      variables: { owner: this.owner, repo: this.repo, number: issueNumber },
+    });
+    return parseIssueTextHistory(response);
+  }
+
+  /**
    * List repositories for the authenticated user.
    *
    * @returns Up to 100 repository records.
@@ -500,13 +555,47 @@ export class GitHubClient {
    * List comments on an issue (oldest first).
    *
    * @param issueNumber - Target issue number.
+   * @param page - 1-based page of 100 comments.
    * @returns Up to 100 comment records.
    * @throws When the GitHub API request fails.
    */
-  async listIssueComments(issueNumber: number): Promise<GitHubIssueComment[]> {
+  async listIssueComments(issueNumber: number, page: number = 1): Promise<GitHubIssueComment[]> {
     return this.request<GitHubIssueComment[]>(
-      `/repos/${this.owner}/${this.repo}/issues/${issueNumber}/comments?per_page=100`,
+      `/repos/${this.owner}/${this.repo}/issues/${issueNumber}/comments?per_page=100${page > 1 ? `&page=${page}` : ""}`,
     );
+  }
+
+  /**
+   * Link a pull request from an issue with one comment. Nothing is posted when
+   * GitHub links them itself (same repository, issue referenced in the
+   * description) or when a comment already has the URL.
+   *
+   * @throws When reading the comments or posting fails.
+   */
+  async linkPullRequest(issueNumber: number, link: PullRequestLink): Promise<void> {
+    if (await this.isReferencedByPullRequest(issueNumber, link.url)) return;
+    for (let page = 1; ; page += 1) {
+      const comments = await this.listIssueComments(issueNumber, page);
+      if (comments.some((comment) => mentionsUrl(comment.body ?? "", link.url))) return;
+      if (comments.length < 100) break;
+    }
+    await this.createIssueComment(issueNumber, pullRequestLinkComment(link));
+  }
+
+  /** Whether `url` is a pull request of this repository that references the issue. */
+  private async isReferencedByPullRequest(issueNumber: number, url: string): Promise<boolean> {
+    const projectPath = `${this.owner}/${this.repo}`;
+    const projectUrl = `https://github.com/${projectPath}`;
+    const prefix = `${projectUrl}/pull/`.toLowerCase();
+    if (!url.toLowerCase().startsWith(prefix)) return false;
+    try {
+      // A pull request is also an issue, so this needs no extra permission.
+      const pull = await this.getIssue(Number.parseInt(url.slice(prefix.length), 10));
+      return referencesIssue(pull.body ?? "", { number: issueNumber, projectPath, projectUrl });
+    } catch {
+      // Unknown: a comment is better than no link.
+      return false;
+    }
   }
 
   /**

@@ -91,17 +91,58 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Surface: External dependency: source control / webhook delivery
 - Status: `default`
 - Evidence: `tests/local/webhook-github-review.test.ts` (`bun run --filter @devintern/e2e test`)
-- Missing: A real GitHub instance or GitHub App (the token-mode bot identity is a `Bot`-typed fake user; App auth and installation tokens are not exercised); an `issue_comment` that mentions the bot and runs the agent; the auto-review trigger phrases; fork PRs, closed-PR mention replies, and a failed or usage-limited run. GitHub has no registered-PR table (unlike GitLab MRs), so "an agent PR the server knows about" is any open PR GitHub answers for.
+- Missing: A real GitHub instance or GitHub App (the token-mode bot identity is a `Bot`-typed fake user; App auth and installation tokens are not exercised); the auto-review trigger phrases; fork PRs; a failed or usage-limited run. `issue_comment` mention runs and closed-PR mention replies have their own rows below. GitHub has no registered-PR table (unlike GitLab MRs), so "an agent PR the server knows about" is any open PR GitHub answers for.
 - Observed (unconfirmed intent): redelivering the same review id under a new `X-GitHub-Delivery` runs the agent a second time (no inline comments left, only the review body); only the delivery id is deduplicated. GitHub redeliveries reuse the delivery id, so the test pins only that case.
-- Last reviewed: 2026-12-05
+- Last reviewed: 2026-12-22
 
 ### webhook serve: GitHub review deliveries that must not run
 
 - Surface: External dependency: source control / webhook delivery
 - Status: `default`
 - Evidence: `tests/local/webhook-github-review.test.ts` (`bun run --filter @devintern/e2e test`)
-- Missing: Review `commented` without an `@mention`, `dismissed` reviews and closed or merged PRs (payload-level skips not exercised); a reviewer without write access (the fake answers `write` for everyone); a real GitHub instance.
-- Last reviewed: 2026-12-05
+- Missing: Review `commented` without an `@mention`, `dismissed` reviews and closed or merged PRs (payload-level skips not exercised); a `pull_request_review` from a reviewer without write access (the gate is shared and is covered through `issue_comment`, see `e2e-webhook-github-mention-write-access`); a real GitHub instance.
+- Last reviewed: 2026-12-22
+
+### webhook serve: a GitHub review run that rebases or amends the PR branch replaces it with a lease
+
+- Surface: External dependency: source control / webhook delivery
+- Status: `default`
+- Evidence: `tests/local/webhook-github-review-rewrite.test.ts` (`bun run --filter @devintern/e2e test`)
+- Missing: A real GitHub instance (branch protection or a server rule refusing the force push); an agent that pushes its own rewrite; the rewrite combined with a pre-push hook or auto-review; `devintern address-review`, which uses the same lease.
+- Last reviewed: 2026-12-12
+
+### webhook serve: a concurrent push to the PR branch blocks a review run's rewrite
+
+- Surface: External dependency: source control / webhook delivery
+- Status: `default`
+- Evidence: `tests/local/webhook-github-review-rewrite.test.ts` (`bun run --filter @devintern/e2e test`)
+- Missing: A push that lands between the run's remote read and its lease push (only Git's lease check covers it; the test pushes while the agent runs, so the run sends a plain push that Git rejects).
+- Observed (unconfirmed intent): the run is recorded `failed` (stage `publish`, "Failed to publish review changes") and nothing is posted to the PR, no comment or reaction; the delivery is marked processed and the queue row removed, so the review is not retried. The reviewer only learns of it from the worker's logs or run records.
+- Last reviewed: 2026-12-12
+
+### `e2e-webhook-github-issue-comment-mention-run`: a signed PR comment that mentions the bot runs address-review
+
+- Surface: External dependency: source control / webhook delivery
+- Status: `default`
+- Evidence: `tests/local/webhook-github-issue-comment.test.ts` (`bun run --filter @devintern/e2e test`)
+- Missing: A real GitHub instance or GitHub App; auto-review trigger phrases in a comment; comments on fork PRs; a failed or usage-limited run.
+- Last reviewed: 2026-12-22
+
+### `e2e-webhook-github-mention-write-access`: a mention without push access, or with a failing permission lookup, never runs the agent
+
+- Surface: External dependency: GitHub collaborator permission REST API
+- Status: `default`
+- Evidence: `tests/local/webhook-github-issue-comment.test.ts` (`bun run --filter @devintern/e2e test`)
+- Missing: Automatic recovery of the queued event. The server has no in-process retry after a failed lookup; the event is replayed only when the server restarts, and that replay is not exercised here (recovery is proven with a redelivery of the same delivery id, followed by a restart that replays nothing). Also not tested: a 404 lookup (deleted account), rate-limit responses, and the in-client retry backoff (disabled with `DEVINTERN_FETCH_MAX_RETRIES=0`).
+- Last reviewed: 2026-12-22
+
+### `e2e-webhook-github-closed-pr-mention-reply`: a mention on a merged or closed PR gets one reply and no run
+
+- Surface: External dependency: source control / webhook delivery
+- Status: `default`
+- Evidence: `tests/local/webhook-github-issue-comment.test.ts` (`bun run --filter @devintern/e2e test`)
+- Missing: A `pull_request_review` mention on a closed PR; a failed reply post or an unreadable PR state; a real GitHub instance.
+- Last reviewed: 2026-12-22
 
 ## Backlog
 
@@ -116,7 +157,7 @@ Priority numbers are the global ranking from the
   redirects `https://api.github.com` to a loopback fake, so a signed
   `pull_request_review` runs address-review and the deliveries that must not run
   are pinned. Remaining GitHub webhook work is listed in the two GitHub rows
-  above (mention-triggered `issue_comment` runs, App auth).
+  above (~~mention-triggered `issue_comment` runs~~, App auth).
 
 ## Test notes
 
@@ -324,3 +365,61 @@ fixed quiet period afterwards. The webhook secret and token are random per run,
 and the test asserts neither appears in server output, raw or URL-encoded.
 Everything lives under one temporary root; `afterEach` stops the server and the
 fake and removes it, even after a failed assertion.
+
+### GitHub review runs that rewrite the PR branch
+
+`tests/local/webhook-github-review-rewrite.test.ts` uses the scenario above
+with PR #7 on `feature/e2e-greeting`, because only `feature/` branches may be
+rewritten. It needs only the built CLI and runs in the default offline suite:
+
+```sh
+bun run --filter @getdevintern/code build
+bun run --filter @devintern/e2e test
+```
+
+- Amend (`E2E_REVIEW_AMEND` in the inline comment): the agent amends the head
+  commit. The bare remote's PR branch points at a new commit with the same
+  parent, the old head is no longer in its history, and the only logged push is
+  `push --force-with-lease=refs/heads/<branch>:<start sha> origin
+HEAD:refs/heads/<branch>`. The run is recorded `succeeded` and the comment
+  gets its `hooray` reaction (the usual answer; no reply text is posted).
+- Rebase (`E2E_REVIEW_REBASE`): the base branch gains a commit first. The agent
+  rebases onto it and leaves the review edit for the CLI to commit. The same
+  lease push and success checks apply, and the new head contains the new base
+  commit.
+- Concurrent push: the agent waits on `E2E_AGENT_GATE` while the test pushes a
+  second commit to the PR branch from a throwaway clone, then amends. The remote
+  branch stays at that commit, the only push is a plain one that Git rejects as
+  non-fast-forward, the run is recorded `failed`, nothing is written to GitHub,
+  and the delivery settles.
+
+The token and webhook secret are checked absent, raw and URL-encoded, from
+server output and from every file under the scenario root (git argv log, agent
+invocation record, state database, checkouts and bare remote, with loose Git
+objects inflated). `afterEach` stops the server and fake and removes the temporary
+root and the gate directory, even after a failed assertion.
+
+### GitHub PR comment mentions
+
+`tests/local/webhook-github-issue-comment.test.ts` uses the scenario above with
+signed `issue_comment` deliveries. It needs only the built CLI and runs in the
+default offline suite; to run it alone:
+
+```sh
+bun run --filter @getdevintern/code build
+cd packages/e2e && bun test tests/local/webhook-github-issue-comment.test.ts
+```
+
+- Run: a commenter with push access mentions the bot. The server reads the PR
+  to find the head branch, checks the permission, runs the agent once on the
+  comment's prompt marker, and fast-forwards only the PR branch with one push.
+  Nothing is written to GitHub, and a redelivery answers `Duplicate delivery`.
+- Read access: nothing runs, is pushed or written, and the delivery settles. The
+  control flips the same user to `write` and gets one run.
+- Permission lookup 502: nothing runs while it fails, the queue row returns to
+  `pending`, and the delivery is not marked processed. Redelivering it after the
+  lookup recovers runs once, and restarting the server afterwards replays nothing.
+- Merged and closed PR: each mention gets exactly one conversation comment with
+  `<!-- devintern:closed-pr-mention -->` and the matching state, with no run,
+  push or reaction, also after a redelivery. A mention by a read-only user on a
+  merged PR gets no reply.

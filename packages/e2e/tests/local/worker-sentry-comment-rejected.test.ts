@@ -18,7 +18,7 @@ import type { FakeSentryIssue } from "../../providers/fake-sentry";
 /** Mirrors `SENTRY_ACTION_SUCCEEDED_COMMENT` (duplicated on purpose; see `worker-sentry-monitor.test.ts`). */
 const EXPECTED_SUCCESS_COMMENT =
   "🤖 DevIntern completed an automated remediation run for this issue. " +
-  "The issue remains unresolved pending deployment and verification.";
+  "If it produced a fix, the issue stays open in Sentry until the fix ships.";
 
 /**
  * Upper bound on comment attempts per issue. The read path retries a 5xx at
@@ -122,6 +122,18 @@ async function startWorker(
   return { worker, sentry, token, baseUrl, diagnostics };
 }
 
+/**
+ * The worker warns only after it receives Sentry's response, so a recorded
+ * comment attempt does not mean the warning is in the captured output yet.
+ */
+async function waitForWorkerWarnings(harness: Harness, warnings: string[]): Promise<void> {
+  await harness.worker.waitFor(
+    `worker output to include ${warnings.map((warning) => `"${warning}"`).join(" and ")}`,
+    () => (warnings.every((warning) => harness.worker.logs.includes(warning)) ? true : undefined),
+    15_000,
+  );
+}
+
 async function waitForMorePolls(harness: Harness, count: number): Promise<void> {
   const before = harness.sentry.issueReadCount;
   await harness.worker.waitFor(
@@ -210,6 +222,14 @@ test.skipIf(!existsSync(cliPath))(
         () => (sentry.commentAttempts.length >= 2 ? true : undefined),
         15_000,
       );
+      const warnings = [
+        [forbidden, 403],
+        [unauthorized, 401],
+      ].map(
+        ([id, status]) =>
+          `could not comment on E2E-${id}: Sentry rejected issue-comment access (HTTP ${status})`,
+      );
+      await waitForWorkerWarnings(harness, warnings);
 
       // The run outcome is recorded honestly: the fix succeeded even though the
       // feedback comment did not land.
@@ -236,13 +256,8 @@ test.skipIf(!existsSync(cliPath))(
 
       // The acquirer swallows the error into one warning per issue with
       // actionable guidance instead of crashing the tick or the daemon.
-      for (const [id, status] of [
-        [forbidden, 403],
-        [unauthorized, 401],
-      ] as const) {
-        expect(worker.logs, diagnostics()).toContain(
-          `could not comment on E2E-${id}: Sentry rejected issue-comment access (HTTP ${status})`,
-        );
+      for (const warning of warnings) {
+        expect(worker.logs, diagnostics()).toContain(warning);
       }
       expect(worker.logs, diagnostics()).toContain("Issue & Event write access");
 
@@ -257,7 +272,9 @@ test.skipIf(!existsSync(cliPath))(
 
       // No token in the worker log, the run records (and the raw state DB),
       // or anything the dashboard serves for these runs.
-      await waitForDashboardLog(harness, `could not comment on E2E-${forbidden}`);
+      for (const warning of warnings) {
+        await waitForDashboardLog(harness, warning);
+      }
       const dashboardLogs = await assertDashboardHasNoToken(harness, runs);
       expect(dashboardLogs, diagnostics()).toContain("HTTP 403");
       expectNoToken("worker log", worker.logs, token);
@@ -312,9 +329,9 @@ test.skipIf(!existsSync(cliPath))(
       expect(duringOutage.length, diagnostics()).toBeLessThanOrEqual(
         MAX_COMMENT_ATTEMPTS_PER_ISSUE,
       );
-      expect(worker.logs, diagnostics()).toContain(
-        `could not comment on ${sentry.issueShortId}: Sentry comment API error (HTTP 503)`,
-      );
+      const warning = `could not comment on ${sentry.issueShortId}: Sentry comment API error (HTTP 503)`;
+      await waitForWorkerWarnings(harness, [warning]);
+      expect(worker.logs, diagnostics()).toContain(warning);
 
       // Sentry recovers. Whatever the product does next (today: nothing, the
       // comment is dropped), it must not start another run, exceed the attempt
@@ -332,7 +349,7 @@ test.skipIf(!existsSync(cliPath))(
       expect(worker.running, diagnostics()).toBe(true);
       expect(sentry.unexpectedRequests, diagnostics()).toEqual([]);
 
-      await waitForDashboardLog(harness, `could not comment on ${sentry.issueShortId}`);
+      await waitForDashboardLog(harness, warning);
       await assertDashboardHasNoToken(harness, errorMonitorRuns(worker));
       expectNoToken("worker log", worker.logs, token);
       expectNoToken("run records", JSON.stringify(worker.runRecords()), token);

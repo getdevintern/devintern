@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
+import { afterAll, afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import { execSync, spawn as nodeSpawn, spawnSync } from "child_process";
 import {
   chmodSync,
@@ -66,6 +66,27 @@ const {
 function nonoBrowserDirs(): Set<string> {
   return new Set(readdirSync(tmpdir()).filter((n) => n.startsWith("devintern-nono-browser-")));
 }
+
+// Every wrapCommand creates per-run temp dirs (profile and browser overlay);
+// track their cleanup callbacks so tests run them even when an assertion fails
+// or the test never explicitly calls cleanup.
+const pendingCleanups: Array<() => Promise<void> | void> = [];
+const originalNonoWrapCommand = NonoSandboxProvider.prototype.wrapCommand;
+NonoSandboxProvider.prototype.wrapCommand = function (path, args, wrappedPolicy) {
+  const wrapped = originalNonoWrapCommand.call(this, path, args, wrappedPolicy);
+  if (wrapped.cleanup) pendingCleanups.push(wrapped.cleanup);
+  return wrapped;
+};
+
+afterEach(async () => {
+  for (const cleanup of pendingCleanups.splice(0)) {
+    await cleanup();
+  }
+});
+
+afterAll(() => {
+  NonoSandboxProvider.prototype.wrapCommand = originalNonoWrapCommand;
+});
 
 function policy(overrides: Partial<SandboxPolicy> = {}): SandboxPolicy {
   return {
@@ -903,6 +924,7 @@ describe("NonoSandboxProvider harness state grants", () => {
     } else {
       process.env.DEVINTERN_SANDBOX_ALLOW_CUSTOM_DSH_HOME = originalCustomStateRoot;
     }
+    rmSync(home, { recursive: true, force: true });
     resetNonoPackState();
   });
 
@@ -1167,46 +1189,54 @@ describe("nono Landlock grant refinement", () => {
 
   test("refineGrantsAgainstDenies expands a conflicting parent into children minus denied subtrees", () => {
     const root = mkdtempSync(join(tmpdir(), "nono-refine-"));
-    mkdirSync(join(root, "chromium"));
-    mkdirSync(join(root, "git"));
-    mkdirSync(join(root, "bun"));
-    writeFileSync(join(root, "bun", "bunfig.toml"), "");
-    writeFileSync(join(root, "bun", "install.lock"), "");
-    writeFileSync(join(root, "starship.toml"), "");
+    try {
+      mkdirSync(join(root, "chromium"));
+      mkdirSync(join(root, "git"));
+      mkdirSync(join(root, "bun"));
+      writeFileSync(join(root, "bun", "bunfig.toml"), "");
+      writeFileSync(join(root, "bun", "install.lock"), "");
+      writeFileSync(join(root, "starship.toml"), "");
 
-    const refined = refineGrantsAgainstDenies(
-      [{ flag: "--read", path: root }],
-      [join(root, "chromium"), join(root, "bun", "bunfig.toml")],
-    );
-    const paths = refined.map((g) => `${g.flag} ${g.path}`).sort();
-    expect(paths).toEqual(
-      [
-        // denied dir skipped; dir containing a denied file expanded one level
-        `--read ${join(root, "git")}`,
-        `--read-file ${join(root, "bun", "install.lock")}`,
-        `--read-file ${join(root, "starship.toml")}`,
-      ].sort(),
-    );
+      const refined = refineGrantsAgainstDenies(
+        [{ flag: "--read", path: root }],
+        [join(root, "chromium"), join(root, "bun", "bunfig.toml")],
+      );
+      const paths = refined.map((g) => `${g.flag} ${g.path}`).sort();
+      expect(paths).toEqual(
+        [
+          // denied dir skipped; dir containing a denied file expanded one level
+          `--read ${join(root, "git")}`,
+          `--read-file ${join(root, "bun", "install.lock")}`,
+          `--read-file ${join(root, "starship.toml")}`,
+        ].sort(),
+      );
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   test("refineGrantsAgainstDenies grants symlinks according to their targets", () => {
     const root = mkdtempSync(join(tmpdir(), "nono-symlinks-"));
-    const targetDir = join(root, "target-dir");
-    const targetFile = join(root, "target-file");
-    mkdirSync(targetDir);
-    mkdirSync(join(root, "denied"));
-    writeFileSync(targetFile, "test");
-    symlinkSync(targetDir, join(root, "directory-link"));
-    symlinkSync(targetFile, join(root, "file-link"));
-    symlinkSync(join(root, "missing"), join(root, "broken-link"));
+    try {
+      const targetDir = join(root, "target-dir");
+      const targetFile = join(root, "target-file");
+      mkdirSync(targetDir);
+      mkdirSync(join(root, "denied"));
+      writeFileSync(targetFile, "test");
+      symlinkSync(targetDir, join(root, "directory-link"));
+      symlinkSync(targetFile, join(root, "file-link"));
+      symlinkSync(join(root, "missing"), join(root, "broken-link"));
 
-    const refined = refineGrantsAgainstDenies(
-      [{ flag: "--read", path: root }],
-      [join(root, "denied")],
-    );
-    expect(refined).toContainEqual({ flag: "--read", path: join(root, "directory-link") });
-    expect(refined).toContainEqual({ flag: "--read-file", path: join(root, "file-link") });
-    expect(refined.some((grant) => grant.path === join(root, "broken-link"))).toBe(false);
+      const refined = refineGrantsAgainstDenies(
+        [{ flag: "--read", path: root }],
+        [join(root, "denied")],
+      );
+      expect(refined).toContainEqual({ flag: "--read", path: join(root, "directory-link") });
+      expect(refined).toContainEqual({ flag: "--read-file", path: join(root, "file-link") });
+      expect(refined.some((grant) => grant.path === join(root, "broken-link"))).toBe(false);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   test("refineGrantsAgainstDenies leaves unrelated and non-directory grants unchanged", () => {

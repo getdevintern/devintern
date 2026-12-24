@@ -13,6 +13,7 @@ import type { IncomingMessage, ServerResponse } from "http";
 import { parseEnvInteger } from "./lib/config/env-integer";
 import { initSentryOnce } from "./lib/observability/sentry-init";
 import { captureError, flushErrorTracking } from "@devintern/utils";
+import { claimStateWrites } from "./lib/state/state-write-guard";
 import { GitHubReviewsClient } from "./lib/code-host/github/reviews";
 import { LEGACY_DB_PATH, WebhookQueue, resolveQueueDbPath } from "./lib/state/webhook-queue";
 import { startWorkerFailover } from "./lib/worker/failover";
@@ -32,6 +33,8 @@ import type {
 
 import {
   DEFAULT_CONFIG,
+  MAX_WEBHOOK_BODY_BYTES,
+  PayloadTooLargeError,
   debugLog,
   handleHealthCheck,
   jsonResponse,
@@ -48,11 +51,12 @@ import {
   processIssueCommentWithPersistence,
   processReviewWithPersistence,
 } from "./lib/webhook/review-pipeline";
-import { handleGitLabWebhook, processGitLabWithPersistence } from "./lib/webhook/gitlab-webhook";
-import type { QueuedGitLabWebhook } from "./lib/webhook/gitlab-webhook";
+import { handleGitLabWebhook } from "./lib/webhook/gitlab-webhook";
+import { recoverQueuedEvents } from "./lib/webhook/recovery";
 import { startJobCgroups } from "./lib/worker/job-cgroup";
 import { DEFAULT_MEMORY_BUDGET } from "./lib/worker/memory-budget";
 import { loadWorkspaceConfig } from "./lib/workspace/config";
+import { readConfiguredHarnessQuotaReservePercent } from "./lib/worker/harness-quota-config";
 import type { WorkspaceExecutionSettings } from "./lib/workspace/config-types";
 import { resolveWorkspaceDir, workspaceConfigPath } from "./lib/workspace/paths";
 
@@ -234,7 +238,11 @@ async function handlePullRequestReview(
       }
       delivery = { source: "github", externalId: deliveryId };
     }
-    eventId = runtime.queue.enqueue("pull_request_review", event);
+    eventId = delivery
+      ? runtime.queue.enqueueDelivery(delivery, [
+          { eventType: "pull_request_review", payload: event },
+        ])[0]
+      : runtime.queue.enqueue("pull_request_review", event);
     debugLog(config, `Persisted event ${eventId} to queue`);
   }
 
@@ -316,7 +324,9 @@ async function handleIssueComment(
       }
       delivery = { source: "github", externalId: deliveryId };
     }
-    eventId = runtime.queue.enqueue("issue_comment", event);
+    eventId = delivery
+      ? runtime.queue.enqueueDelivery(delivery, [{ eventType: "issue_comment", payload: event }])[0]
+      : runtime.queue.enqueue("issue_comment", event);
     debugLog(config, `Persisted event ${eventId} to queue`);
   }
 
@@ -335,6 +345,96 @@ async function handleIssueComment(
     repository: event.repository.full_name,
     processingTime: `${Date.now() - startTime}ms`,
   });
+}
+
+/** Answer 413, then drop the connection instead of draining the rest of the upload. */
+function rejectOversizedBody(req: IncomingMessage, res: ServerResponse): void {
+  res.once("finish", () => req.destroy());
+  res.writeHead(413, { "Content-Type": "application/json", Connection: "close" });
+  res.end(JSON.stringify({ error: "Payload too large" }));
+}
+
+/**
+ * Build the HTTP request listener for the webhook server's routes.
+ *
+ * @param config - Resolved server configuration
+ * @param maxBodyBytes - Largest accepted webhook request body, in bytes
+ */
+export function createWebhookRequestListener(
+  config: WebhookServerConfig,
+  maxBodyBytes: number = MAX_WEBHOOK_BODY_BYTES,
+): (req: IncomingMessage, res: ServerResponse) => Promise<void> {
+  return async (req, res) => {
+    try {
+      const url = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
+      const path = url.pathname;
+      const method = req.method || "GET";
+
+      // Health check endpoint
+      if (path === "/health" && method === "GET") {
+        const response = handleHealthCheck();
+        sendResponse(res, response);
+        return;
+      }
+
+      // Webhook endpoint
+      if (path === "/webhooks/github" && method === "POST") {
+        // Convert Node request to Web Request
+        const body = await readBody(req, maxBodyBytes);
+        const headers = new Headers();
+        for (const [key, value] of Object.entries(req.headers)) {
+          if (value) {
+            headers.set(key, Array.isArray(value) ? value[0] : value);
+          }
+        }
+        const request = new Request(url.toString(), {
+          method: "POST",
+          headers,
+          body,
+        });
+        const response = await handleWebhook(request, config);
+        sendResponse(res, response);
+        return;
+      }
+
+      if (path === "/webhooks/gitlab" && method === "POST") {
+        const body = await readBody(req, maxBodyBytes);
+        const headers = new Headers();
+        for (const [key, value] of Object.entries(req.headers)) {
+          if (value) headers.set(key, Array.isArray(value) ? value[0] : value);
+        }
+        const request = new Request(url.toString(), { method: "POST", headers, body });
+        const response = await handleGitLabWebhook(request, config);
+        sendResponse(res, response);
+        return;
+      }
+
+      // Root endpoint (info)
+      if (path === "/" && method === "GET") {
+        const response = jsonResponse({
+          service: "@devintern/code Webhook Server",
+          endpoints: {
+            githubWebhook: "POST /webhooks/github",
+            gitlabWebhook: "POST /webhooks/gitlab",
+            health: "GET /health",
+          },
+        });
+        sendResponse(res, response);
+        return;
+      }
+
+      // 404 for unknown routes
+      sendResponse(res, jsonResponse({ error: "Not found" }, 404));
+    } catch (error) {
+      if (error instanceof PayloadTooLargeError) {
+        console.log(`⚠️  Rejected webhook request body over ${error.limitBytes} bytes`);
+        rejectOversizedBody(req, res);
+        return;
+      }
+      console.error("Server error:", error);
+      sendResponse(res, jsonResponse({ error: "Internal server error" }, 500));
+    }
+  };
 }
 
 /** `[workspace.execution]` memory settings, or the defaults without a readable workspace.toml. */
@@ -454,13 +554,15 @@ export async function startWebhookServer(
   // the right harness.
   runtime.failover = await startWorkerFailover({
     queue: runtime.queue,
-    onPause: ({ untilMs, harness, resetHint }) => {
+    quotaReservePercent: readConfiguredHarnessQuotaReservePercent(resolveWorkspaceDir()),
+    onPause: ({ untilMs, harness, resetHint, reason }) => {
       if (!reviewQueue.isPaused) {
         reviewQueue.pause();
       }
       const waitMs = Math.max(0, untilMs - Date.now());
+      const detail = reason === "quota" ? "is close to its usage limit" : "hit a usage limit";
       console.warn(
-        `⏳ ${harness} hit a usage limit${resetHint ? ` (resets ${resetHint})` : ""} and no fallback harness is available. ` +
+        `⏳ ${harness} ${detail}${resetHint ? ` (resets ${resetHint})` : ""} and no fallback harness is available. ` +
           `Pausing webhook queue until ${new Date(untilMs).toISOString()} (~${Math.round(waitMs / 60000)} min). ` +
           `Queued and incoming events will wait and drain on resume.`,
       );
@@ -476,124 +578,11 @@ export async function startWebhookServer(
     reviewQueue.pause();
   }
 
-  // Recover pending/processing events from previous runs
-  const pendingEvents = runtime.queue.getPendingEvents();
-  if (pendingEvents.length > 0) {
-    console.log(`\n🔄 Recovering ${pendingEvents.length} pending event(s) from previous run...`);
-    for (const event of pendingEvents) {
-      try {
-        if (event.eventType.startsWith("gitlab:")) {
-          const payload = JSON.parse(event.payload) as QueuedGitLabWebhook;
-          console.log(
-            `   Requeueing: GitLab MR !${payload.target.changeNumber} (${payload.target.projectPath})`,
-          );
-          reviewQueue
-            .add(() => processGitLabWithPersistence(event.id, payload))
-            .catch((error) => {
-              console.error(`❌ Error processing recovered event ${event.id}:`, error);
-            });
-          continue;
-        }
-        if (event.eventType === "issue_comment") {
-          const payload = JSON.parse(event.payload) as IssueCommentEvent;
-          console.log(
-            `   Requeueing: PR comment #${payload.issue.number} (${payload.repository.full_name})`,
-          );
-
-          reviewQueue
-            .add(() => processIssueCommentWithPersistence(event.id, payload, finalConfig))
-            .catch((error) => {
-              console.error(`❌ Error processing recovered event ${event.id}:`, error);
-            });
-          continue;
-        }
-
-        const payload = JSON.parse(event.payload) as PullRequestReviewEvent;
-        console.log(
-          `   Requeueing: PR #${payload.pull_request.number} (${payload.repository.full_name})`,
-        );
-
-        // Add to processing queue
-        reviewQueue
-          .add(() => processReviewWithPersistence(event.id, payload, finalConfig))
-          .catch((error) => {
-            console.error(`❌ Error processing recovered event ${event.id}:`, error);
-          });
-      } catch (error) {
-        console.error(`   ⚠️  Failed to parse event ${event.id}: ${(error as Error).message}`);
-        runtime.queue.markFailed(event.id, `Failed to parse: ${(error as Error).message}`);
-      }
-    }
-  }
+  recoverQueuedEvents(runtime.queue, finalConfig);
 
   console.log("");
 
-  const server = createServer(async (req: IncomingMessage, res: ServerResponse) => {
-    try {
-      const url = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
-      const path = url.pathname;
-      const method = req.method || "GET";
-
-      // Health check endpoint
-      if (path === "/health" && method === "GET") {
-        const response = handleHealthCheck();
-        sendResponse(res, response);
-        return;
-      }
-
-      // Webhook endpoint
-      if (path === "/webhooks/github" && method === "POST") {
-        // Convert Node request to Web Request
-        const body = await readBody(req);
-        const headers = new Headers();
-        for (const [key, value] of Object.entries(req.headers)) {
-          if (value) {
-            headers.set(key, Array.isArray(value) ? value[0] : value);
-          }
-        }
-        const request = new Request(url.toString(), {
-          method: "POST",
-          headers,
-          body,
-        });
-        const response = await handleWebhook(request, finalConfig);
-        sendResponse(res, response);
-        return;
-      }
-
-      if (path === "/webhooks/gitlab" && method === "POST") {
-        const body = await readBody(req);
-        const headers = new Headers();
-        for (const [key, value] of Object.entries(req.headers)) {
-          if (value) headers.set(key, Array.isArray(value) ? value[0] : value);
-        }
-        const request = new Request(url.toString(), { method: "POST", headers, body });
-        const response = await handleGitLabWebhook(request, finalConfig);
-        sendResponse(res, response);
-        return;
-      }
-
-      // Root endpoint (info)
-      if (path === "/" && method === "GET") {
-        const response = jsonResponse({
-          service: "@devintern/code Webhook Server",
-          endpoints: {
-            githubWebhook: "POST /webhooks/github",
-            gitlabWebhook: "POST /webhooks/gitlab",
-            health: "GET /health",
-          },
-        });
-        sendResponse(res, response);
-        return;
-      }
-
-      // 404 for unknown routes
-      sendResponse(res, jsonResponse({ error: "Not found" }, 404));
-    } catch (error) {
-      console.error("Server error:", error);
-      sendResponse(res, jsonResponse({ error: "Internal server error" }, 500));
-    }
-  });
+  const server = createServer(createWebhookRequestListener(finalConfig));
 
   server.listen(finalConfig.port, finalConfig.host);
 
@@ -611,6 +600,7 @@ export async function startWebhookServer(
 // environment loading, Sentry init, and the process-level fatal handlers.
 // This standalone entry (`bun src/webhook-server.ts`) must set those up itself.
 if (import.meta.main) {
+  claimStateWrites();
   initSentryOnce();
 
   const reportFatal = (kind: string, error: unknown): void => {

@@ -1,6 +1,6 @@
 # Configure PR identity and dashboard access
 
-Use this when the user wants to change who the worker's commits and PRs appear to come from, how PRs are labeled, or how the dashboard is reached from another device. Read [commit identity](https://devintern.com/docs/code/configuration#commit-identity), the [workspace file keys](https://devintern.com/docs/code/workspaces#the-workspace-file), and [dashboard access](https://devintern.com/docs/code/dashboard-access#access-the-dashboard-from-another-device). In a source checkout, use `docs/code/configuration.md`, `docs/code/workspaces.md`, `docs/code/dashboard.md`, `docs/code/dashboard-access.md`, `packages/code/src/lib/workspace/config-pr.ts`, and `packages/code/src/lib/workspace/config-dashboard.ts`. Installed skills must work without that checkout.
+Use this when the user wants to change who the worker's commits and PRs appear to come from, how PRs are labeled, or how the dashboard is reached from another device. User guides: [commit identity](https://devintern.com/docs/code/configuration#commit-identity), [workspace file keys](https://devintern.com/docs/code/workspaces#the-workspace-file), and [dashboard access](https://devintern.com/docs/code/dashboard-access#access-the-dashboard-from-another-device). In a source checkout, use `docs/code/configuration.md`, `docs/code/workspaces.md`, `docs/code/dashboard.md`, `docs/code/dashboard-access.md`, `packages/code/src/lib/workspace/config-pr.ts`, and `packages/code/src/lib/workspace/config-dashboard.ts`. Installed skills must work without that checkout.
 
 ## PR identity keys
 
@@ -24,7 +24,7 @@ The email must be a plain address and the name must not contain `<`, `>`, or a n
 | `[dashboard].allowed_origins`        | `[]`            | Extra exact `scheme://host[:port]` origins the dashboard trusts, such as a reverse proxy address. No wildcards. Merged with `DASHBOARD_ALLOWED_ORIGINS` and `--allow-origin`. | restart |
 | `[dashboard].tailscale_autodetect`   | `true`          | Trust the names `tailscale serve` proxies to the dashboard.                                        | restart |
 
-`[dashboard]` accepts only these two keys; any other key fails validation.
+`[dashboard]` accepts only these two keys and the `[dashboard.access]` table (`read`, `act`, `admin`: lists of Tailscale logins or `"*"`; `page_chat_level`: `"admin"` or `"act"`), which applies on reload; any other key fails validation.
 
 ### Dashboard safety
 
@@ -59,5 +59,5 @@ allowed_origins = ["https://devintern.internal.acme.example"]
 
 1. Run `devintern worker doctor`. Its **Git commit identity** row shows the identity commits will use and where it comes from; a host git identity wins over the keys.
 2. PR keys apply on reload. Check `devintern worker logs --lines 50` for `🔄 [config] Reloaded …`. The next PR the worker opens carries the new labels and footer; existing PRs are not edited.
-3. Dashboard keys are startup-only: a reload that changes them is rejected as a whole and logged. Restart the worker only with the user's agreement (`devintern worker service restart`, or `devintern worker restart --when-idle` to let running jobs finish). A malformed `allowed_origins` entry stops startup with an error that names it.
+3. Dashboard keys other than `[dashboard.access]` are startup-only: a reload that changes them is rejected as a whole and logged. Restart the worker only with the user's agreement (`devintern worker service restart`, or `devintern worker restart --when-idle` to let running jobs finish). A malformed `allowed_origins` entry stops startup with an error that names it.
 4. After a restart, open the dashboard through the configured address and confirm it loads without an origin error.

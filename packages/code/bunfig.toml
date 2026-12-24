@@ -23,10 +23,13 @@
 # (DEVINTERN_WORKER_SUBPROCESS, the pipeline override, the harness chain, …) so
 # `bun test` behaves the same whether it is run from a shell or from inside a
 # DevIntern worker task subprocess.
+# guard-relay-capabilities.ts answers "no GitHub sign-in" for the hosted relay,
+# so setup and doctor tests without a GITHUB_TOKEN never ask the real relay.
 preload = [
   "./tests/setup/guard-git-state.ts",
   "./tests/setup/guard-queue-db.ts",
   "./tests/setup/guard-workspace-dir.ts",
   "./tests/setup/guard-sentry.ts",
   "./tests/setup/guard-worker-env.ts",
+  "./tests/setup/guard-relay-capabilities.ts",
 ]

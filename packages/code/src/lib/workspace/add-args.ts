@@ -3,6 +3,7 @@
  * so help and arg errors are testable without touching a workspace.
  */
 
+import { parseSuggestionId } from "../agent/run-suggestions";
 import type { DependencyMode } from "../dependencies/gate";
 
 export interface AddOptions {
@@ -26,6 +27,10 @@ export interface AddOptions {
   dependencyMode?: DependencyMode;
   /** `--parent-run`: run that delegated this task (wins over `DEVINTERN_RUN_ID`). */
   parentRunId?: number;
+  /** `--no-notify-thread`: do not report the result back to the delegating host thread. */
+  noNotifyThread?: boolean;
+  /** `--suggestion`: open run suggestion (`<runId>-<index>`) this task covers. */
+  suggestion?: string;
 }
 
 export type ParsedAddArgs =
@@ -58,6 +63,10 @@ export function workerAddUsage(): string {
     "                            GitHub repos and merged elsewhere)",
     "  --parent-run <runId>      Record the run that delegated this task (default:",
     "                            $DEVINTERN_RUN_ID, set inside DevIntern agent runs)",
+    "  --suggestion <id>         Mark this open task suggestion delegated to the new task",
+    "                            (ids: `devintern worker suggestions`)",
+    "  --no-notify-thread        Do not report the result back to the T3 Code thread",
+    "                            that delegated this task",
     "  --resume <taskKey>        Re-queue a settled ad-hoc task (continues its branch and open",
     "                            PR; a fresh branch if it is gone or the PR merged/closed)",
     "  --wait                    Block until the run finishes; exit with its status",
@@ -82,6 +91,7 @@ const VALUE_FLAGS = new Set([
   "--wait-timeout",
   "--after",
   "--parent-run",
+  "--suggestion",
 ]);
 
 /**
@@ -108,6 +118,7 @@ function validateResumeArgs(options: AddOptions): string | null {
     options.dependencyMode === "stacked" ? "--stack" : undefined,
     options.dependencyMode === "merged" ? "--wait-merge" : undefined,
     options.parentRunId !== undefined ? "--parent-run" : undefined,
+    options.suggestion !== undefined ? "--suggestion" : undefined,
   ].filter((flag): flag is string => flag !== undefined);
   if (conflicting.length > 0) {
     return `--resume re-queues the existing task; drop ${conflicting.join(", ")}.`;
@@ -159,6 +170,12 @@ function applyValueFlag(options: AddOptions, flag: string, value: string): strin
       options.parentRunId = id;
       break;
     }
+    case "--suggestion":
+      if (parseSuggestionId(value.trim()) === undefined) {
+        return "--suggestion requires a suggestion id like 3071-0.";
+      }
+      options.suggestion = value.trim();
+      break;
     case "--wait-timeout": {
       const seconds = Number(value);
       if (!Number.isInteger(seconds) || seconds < 0) {
@@ -193,6 +210,10 @@ export function parseWorkerAddArgs(args: string[]): ParsedAddArgs {
     }
     if (arg === "--wait") {
       options.wait = true;
+      continue;
+    }
+    if (arg === "--no-notify-thread") {
+      options.noNotifyThread = true;
       continue;
     }
     if (arg === "--json") {

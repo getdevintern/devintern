@@ -10,6 +10,7 @@ export const PROPOSAL_PART_TYPES = {
   task: "tool-proposeTask",
   runAutomation: "tool-proposeRunAutomation",
   prFeedback: "tool-proposePrFeedback",
+  automationPrompt: "tool-proposeAutomationPrompt",
 } as const;
 
 interface ProposalBase {
@@ -46,7 +47,20 @@ export interface PrFeedbackProposal extends ProposalBase {
   body: string;
 }
 
+/** A new version of an automation's prompt file. */
+export interface AutomationPromptProposal extends ProposalBase {
+  kind: "automationPrompt";
+  automationId: string;
+  /** The file, relative to the workspace home. */
+  path: string;
+  /** Every automation reading the file. */
+  automationIds: string[];
+  diff: string;
+  baseHash: string;
+}
+
 export type Proposal =
+  | AutomationPromptProposal
   | ConfigChangeProposal
   | TaskProposal
   | RunAutomationProposal
@@ -99,6 +113,12 @@ export function parseProposalPart(part: unknown): Proposal | null {
     case PROPOSAL_PART_TYPES.runAutomation: {
       const fields = strings(part.input, ["automationId"]);
       return fields ? { kind: "runAutomation", ...common, ...fields } : null;
+    }
+    case PROPOSAL_PART_TYPES.automationPrompt: {
+      const fields = strings(part.input, ["automationId", "path", "diff", "baseHash"]);
+      const automationIds = stringList(part.input.automationIds);
+      if (!fields || !automationIds) return null;
+      return { kind: "automationPrompt", ...common, ...fields, automationIds };
     }
     case PROPOSAL_PART_TYPES.prFeedback: {
       const fields = strings(part.input, ["repo", "prUrl", "body"]);

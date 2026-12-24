@@ -21,7 +21,7 @@ After the [worker](./worker.md) opens a pull request, it keeps watching it. This
 | [Fix failing CI](#ci-failures-on-the-agents-prs)              | off     | `[workspace].ci_failure_fix`            |
 | [Respond to `@mentions`](#mention-the-bot-on-any-pr)          | on      | needs the relay or a customer-owned App |
 
-All of these settings apply without a restart. The PR follow-up paths below push fast-forward only, except the auto-review loop, which force-pushes with a lease after it amends. A resumed task run that rewrites its own published branch (for example after an amend or rebase) also replaces that branch, but only while the branch still points at the commit the run started from, so a concurrent push still blocks it. See [Resuming and interrupted tasks](./delegation-runs.md#resuming-and-interrupted-tasks---resume).
+All of these settings apply without a restart. A review-feedback run or resumed task run that rewrites its published `feature/` branch (for example when a reviewer asks for a rebase) replaces that branch with a force push, but only while it still points at the commit the run started from, so a concurrent push still blocks it. The auto-review loop also force-pushes with a lease after it amends. Other follow-up pushes are fast-forward only. See [Resuming and interrupted tasks](./delegation-runs.md#resuming-and-interrupted-tasks---resume).
 
 ## Review feedback on the agent's PRs
 
@@ -92,6 +92,8 @@ After `WEBHOOK_MAX_RETRIES` failed attempts, the worker stops trying on that PR.
 
 If `main` advances while a resolution is being pushed and the host still reports conflicts, the same run merges the new tip and tries again, up to three merge rounds. A base that keeps moving past that limit fails the run as an environment problem (`base-churn`); the worker retries on a later poll. If the base has not moved, the run fails right away instead of repeating the same resolution.
 
+If a PR is closed or merged while its conflicts are being resolved, the worker stops the resolution without pushing. The run is recorded as cancelled and does not count as a failed attempt.
+
 A worker crash or restart during a resolution counts as one failed attempt. After the worker comes back, the next attempt waits out the same backoff instead of starting immediately. If `WEBHOOK_MAX_RETRIES` attempts in a row end because the worker exited, the PR's automatic retries stop, the run records `conflict resolution keeps getting cut off by worker restarts`, and the dashboard raises a notification. Retries resume when the base branch moves (after the revival cooldown) or when you run `resolve-conflicts` by hand.
 
 ### Tuning
@@ -153,6 +155,8 @@ Each PR passes these gates in order. Any "no" leaves it open for a human:
 Globs are repo-relative; `docs/` means `docs/**`. A rename counts both paths. Per-repo `auto_merge_safe_paths`, `auto_merge_deny_paths`, `auto_merge_review_paths`, `auto_merge_require_checks`, `auto_merge_policy`, `auto_merge_rules` / `auto_merge_rules_file`, and `auto_merge_review_instructions` replace the workspace values. The merge is pinned to the commit that passed the gates.
 
 By default (`auto_merge_recheck_on_push = false`) the agent review runs once per PR. When it leaves a PR open, new commits, for example from review fixes or conflict resolution, do not start another review, so the merge-safety review does not spend tokens on every update. Changing the auto-merge policy (safe paths, deny paths, review paths, `auto_merge_review`, `auto_merge_require_checks`, `auto_merge_policy`, the custom rules, or `auto_merge_review_instructions`) checks it again. A PR left open without an agent run (a deny path, a size limit, or review disabled) is checked again after new commits, since that check is free. Set `auto_merge_recheck_on_push = true` to review again after every new commit.
+
+When the PR came from a task a person wrote (a tracker ticket picked up by your task query, or an ad-hoc task you enqueued yourself with no agent run behind it), the merge-safety review also sees that task's title and description, and a default change the task explicitly asks for is not by itself held for review. Every other condition, such as credentials, sandbox or agent permissions, deletions, or the auto-merge code itself, still applies, and tasks created by agents or automations are reviewed as before. The status comment then says "Reviewed with the operator's task" and names the task key.
 
 ### CI checks
 
@@ -240,13 +244,13 @@ The GitHub credential needs the auto-merge permissions listed under [GitHub auth
 devintern auto-merge <pr-url> --safe-path '**/*.md' --dry-run
 ```
 
-Other flags: `--deny-path` and `--review-path` (repeatable), `--no-review`, `--require-checks`, `--require-approval`, `--method`, `--policy <strict|standard|relaxed|custom>`, `--rules=<text>`, `--rules-file <path>`, `--review-instructions=<text>`, `--review-label <name>`, `--no-review-label`.
+Other flags: `--deny-path` and `--review-path` (repeatable), `--no-review`, `--require-checks`, `--require-approval`, `--method`, `--policy <strict|standard|relaxed|custom>`, `--rules=<text>`, `--rules-file <path>`, `--review-instructions=<text>`, `--review-label <name>`, `--no-review-label`, `--merged-label <name>` (default `auto-merged`), `--no-merged-label`.
 
 ## CI failures on the agent's PRs
 
 Set `[workspace].ci_failure_fix = true` to have the agent repair failing CI on the PRs the worker created. It is off by default because each repair spends tokens and may push a commit.
 
-The worker watches GitHub Actions workflow runs and commit statuses while each PR is open. Failed and timed-out runs trigger a repair; the worker waits for pending workflows first. Each failure gets up to `CI_FIX_MAX_ATTEMPTS` repair attempts (default 3), then the worker comments on the PR and waits for a human push or a green run. A worker crash or restart during a repair counts as one failed attempt, so a restart loop reaches that comment instead of retrying at every restart. A repair skipped because the PR head moved before it started (for example, a conflict resolution pushed a merge commit while the repair waited) does not count as an attempt; the worker checks the new head instead. For GitLab code hosts, the same setting watches pipelines and required jobs on the worker's MRs; `allow_failure`, manual, skipped, and canceled jobs are ignored.
+The worker watches GitHub Actions workflow runs and commit statuses while each PR is open. Failed and timed-out runs trigger a repair; the worker waits for pending workflows first. Each failure gets up to `CI_FIX_MAX_ATTEMPTS` repair attempts (default 3), then the worker comments on the PR and waits for a human push or a green run. If an attempt on the current commit found nothing to change, that comment includes the agent's explanation. A worker crash or restart during a repair counts as one failed attempt, so a restart loop reaches that comment instead of retrying at every restart. A repair skipped because the PR head moved before it started (for example, a conflict resolution pushed a merge commit while the repair waited) does not count as an attempt; the worker checks the new head instead. For GitLab code hosts, the same setting watches pipelines and required jobs on the worker's MRs; `allow_failure`, manual, skipped, and canceled jobs are ignored.
 
 A fine-grained token (or a customer-owned App) needs **Actions: Read** and **Commit statuses: Read** in addition to the normal PR and contents permissions. If you add these permissions to an existing GitHub App installation, re-approve the installation. CI providers that only publish check runs are not watched unless they also publish a commit status. A missing or rejected credential is logged once per hour per repository, and repair resumes once access works again.
 

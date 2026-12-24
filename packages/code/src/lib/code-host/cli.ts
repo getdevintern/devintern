@@ -1,5 +1,8 @@
 import { checkLicense } from "@devintern/license-check";
 import { enforceLicenseOrExit, loadEnvironment, loadSupabaseConfig } from "../cli/bootstrap";
+import { GITHUB_OAUTH_ENV } from "@devintern/task-trackers";
+import { checkLicenseWaitingForSignInServer } from "../worker/startup";
+import { applyListenerLicense } from "../webhook/public-access";
 
 function printWebhookHelp(): void {
   console.log("Usage: devintern webhook <command>");
@@ -56,13 +59,21 @@ async function runWebhookServeCommand(args: string[]): Promise<void> {
   }
 
   loadEnvironment();
+  // The webhook server authenticates with GITHUB_TOKEN or a GitHub App only,
+  // never with a worker's stored OAuth connection.
+  process.env[GITHUB_OAUTH_ENV] = "off";
   const port = portOverride ?? parseInt(process.env.WEBHOOK_PORT || "3000", 10);
   const host = hostOverride ?? (process.env.WEBHOOK_HOST || "0.0.0.0");
-  const licenseResult = await checkLicense({
-    productKey: "devintern/code",
-    supabaseConfig: loadSupabaseConfig(),
-    requireAutomation: true,
-  });
+  const supabaseConfig = loadSupabaseConfig();
+  const licenseResult = await checkLicenseWaitingForSignInServer(() =>
+    checkLicense({
+      productKey: "devintern/code",
+      supabaseConfig,
+      requireAutomation: true,
+      allowPublicRepos: true,
+    }),
+  );
+  await applyListenerLicense(licenseResult);
   await enforceLicenseOrExit(licenseResult);
 
   const { startWebhookServer } = await import("../../webhook-server");

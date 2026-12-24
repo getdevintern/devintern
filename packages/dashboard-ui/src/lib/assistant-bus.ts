@@ -17,7 +17,14 @@ export type AssistantOpenRequest =
    * `send` sends `draft` as the new chat's first message instead of only
    * pre-filling the composer.
    */
-  | { kind: "workspace"; pageContext?: AssistantContext; draft?: string; send?: boolean };
+  | {
+      kind: "workspace";
+      pageContext?: AssistantContext;
+      draft?: string;
+      send?: boolean;
+      /** Files that go with `draft`. */
+      files?: File[];
+    };
 
 /** Text to put in the composer of the chat the drawer opens (`seq` re-triggers it). */
 export interface ComposerDraft {
@@ -25,6 +32,7 @@ export interface ComposerDraft {
   text: string;
   /** Send it right away (the page's own button was the confirmation). */
   send?: boolean;
+  files?: File[];
 }
 
 /** Which chat the drawer should show after an Ask or a chat link (`seq` re-triggers it). */

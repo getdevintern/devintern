@@ -23,4 +23,9 @@ describe("canOpenBrowser", () => {
     expect(canOpenBrowser({}, "win32")).toBe(true);
     expect(canOpenBrowser({ SSH_TTY: "/dev/pts/1" }, "darwin")).toBe(false);
   });
+
+  test("DEVINTERN_NO_BROWSER turns it off everywhere", () => {
+    expect(canOpenBrowser({ DEVINTERN_NO_BROWSER: "1", DISPLAY: ":0" }, "linux")).toBe(false);
+    expect(canOpenBrowser({ DEVINTERN_NO_BROWSER: "1" }, "darwin")).toBe(false);
+  });
 });

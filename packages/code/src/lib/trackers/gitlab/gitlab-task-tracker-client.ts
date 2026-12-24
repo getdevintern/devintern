@@ -12,8 +12,8 @@ import { transitionIssueStatus } from "../shared/issue-status-policy";
  * Estimation has no native field, so estimation runs in comment-only mode.
  */
 
-import { GitLabClient, sanitizeGitlabBaseUrl } from "@devintern/task-trackers";
-import type { GitLabIssue, GitLabLinkedIssue } from "@devintern/task-trackers";
+import { fetchWithPinnedAuth, GitLabClient, sanitizeGitlabBaseUrl } from "@devintern/task-trackers";
+import type { GitLabIssue, GitLabLinkedIssue, PullRequestLink } from "@devintern/task-trackers";
 import type {
   Comment,
   DetailedRelatedIssue,
@@ -32,21 +32,45 @@ import {
   formatImplementationCommentMarkdown,
   formatIncompleteImplementationCommentMarkdown,
   isDevInternCommentText,
-  isIncompleteImplementationCommentText,
+  isAutomationFailureCommentText,
 } from "../shared/markdown-comment-formatter";
 import type {
   ClarityAssessmentLike,
   EstimationResultLike,
 } from "../shared/markdown-comment-formatter";
+import { resolveAttachmentPath, uniqueAttachmentTarget } from "../shared/attachment-path";
 import { mkdirSync, writeFileSync } from "fs";
-import path from "path";
+
+/** Candidate upload links in issue markdown; {@link parseUploadUrl} decides. */
+const GITLAB_ATTACHMENT_URL_REGEX = /https?:\/\/[^\s)"'\]]+\/uploads\/[^\s)"'\]]+/g;
 
 /**
- * URL patterns for GitLab-hosted attachments embedded in issue markdown.
- * Uploads live under `<instance>/<project>(/-/)uploads/<hash>/<filename>`;
- * any absolute URL containing an `/uploads/` path segment is matched.
+ * Path of an upload below the instance URL: `<project>(/-)/uploads/<secret>/<filename>`,
+ * where `<project>` may also be `-/project/<id>`.
  */
-const GITLAB_ATTACHMENT_URL_REGEX = /https?:\/\/[^\s)"'\]]+\/uploads\/[^\s)"'\]]+/g;
+const GITLAB_UPLOAD_PATH_REGEX = /^\/(.+)\/uploads\/([0-9a-f]{32})\/([^/?#]+)$/i;
+
+/**
+ * Read the secret and file name from an upload link on this instance. The URL
+ * is attacker-writable, so the normalized path is checked, never the raw string:
+ * `/uploads/` in a query string or before `..` segments does not count.
+ *
+ * @returns `null` for anything that is not an upload link on this instance.
+ */
+function parseUploadUrl(url: string, baseUrl: string): { secret: string; filename: string } | null {
+  try {
+    const parsed = new URL(url);
+    const base = new URL(baseUrl);
+    const basePath = base.pathname.replace(/\/+$/, "");
+    if (parsed.origin !== base.origin || !parsed.pathname.startsWith(`${basePath}/`)) return null;
+    const match = parsed.pathname.slice(basePath.length).match(GITLAB_UPLOAD_PATH_REGEX);
+    if (!match || match[1].split("/")[0] === "api") return null;
+    return { secret: match[2], filename: decodeURIComponent(match[3]) };
+  } catch {
+    // Malformed URL or percent-encoding.
+    return null;
+  }
+}
 
 /**
  * Extract a GitLab issue iid from a raw CLI argument, accepting `123`,
@@ -247,31 +271,24 @@ export class GitLabTaskTrackerClient implements TaskTrackerClient {
   ): Promise<Map<string, string>> {
     const result = existingMap ?? new Map<string, string>();
     const urls = htmlContent.match(GITLAB_ATTACHMENT_URL_REGEX) || [];
-    // Issue bodies are attacker-writable: only same-instance upload links may
-    // be fetched (with the PAT); external hosts are skipped entirely.
-    const instanceOrigin = new URL(this.baseUrl).origin;
 
     for (const url of urls) {
+      const upload = parseUploadUrl(url, this.baseUrl);
+      if (!upload || result.has(url)) continue;
+      // Decoding can reintroduce separators (`%2F..%2F`).
+      const resolved = resolveAttachmentPath(outputDir, upload.filename);
+      if (!resolved) continue;
+      const { filePath } = uniqueAttachmentTarget(resolved, result);
       try {
-        const parsed = new URL(url);
-        if (parsed.origin !== instanceOrigin) continue;
-        let filename = path.basename(parsed.pathname);
-        try {
-          filename = decodeURIComponent(filename);
-        } catch {
-          // Malformed percent-encoding: skip this link, keep the rest.
-          continue;
-        }
-        if (!filename || filename === "/" || result.has(filename)) continue;
-        const response = await fetch(url, {
-          headers: { "PRIVATE-TOKEN": this.token },
-        });
+        const response = await this.fetchUpload(upload.secret, upload.filename);
         if (!response.ok) continue;
+        // A sign-in page answers 200 too; saving it would replace the real link.
+        const isHtml = response.headers.get("content-type")?.startsWith("text/html");
+        if (isHtml && !/\.html?$/i.test(resolved.filename)) continue;
         const buffer = await response.arrayBuffer();
         mkdirSync(outputDir, { recursive: true });
-        const filePath = path.join(outputDir, filename);
         writeFileSync(filePath, Buffer.from(buffer));
-        result.set(filename, filePath);
+        result.set(url, filePath);
       } catch {
         // Skip attachments that fail to download
       }
@@ -280,9 +297,30 @@ export class GitLabTaskTrackerClient implements TaskTrackerClient {
     return result;
   }
 
+  /**
+   * Download an upload of the configured project through the API (GitLab 17.4+),
+   * which accepts the PAT where the web upload URL may not. The token is sent to
+   * this one URL only, never to a redirect target.
+   */
+  private fetchUpload(secret: string, filename: string): Promise<Response> {
+    const url = new URL(
+      `${this.baseUrl}/api/v4/projects/${encodeURIComponent(this.projectPath)}` +
+        `/uploads/${secret}/${encodeURIComponent(filename)}`,
+    );
+    return fetchWithPinnedAuth(
+      url.href,
+      { "PRIVATE-TOKEN": this.token },
+      (hop) => hop.href === url.href,
+    );
+  }
+
   // ------------------------------------------------------------------
   // Comments
   // ------------------------------------------------------------------
+
+  async linkPullRequest(taskKey: string, link: PullRequestLink): Promise<void> {
+    await this.gitlabClient.linkPullRequest(this.toIssueIid(taskKey), link);
+  }
 
   async postComment(taskKey: string, content: TaskTrackerCommentContent): Promise<void> {
     await this.gitlabClient.createIssueComment(this.toIssueIid(taskKey), content.body);
@@ -317,7 +355,7 @@ export class GitLabTaskTrackerClient implements TaskTrackerClient {
   async hasIncompleteImplementationMarker(taskKey: string): Promise<boolean> {
     try {
       const comments = await this.gitlabClient.listIssueComments(this.toIssueIid(taskKey));
-      return comments.some((c) => isIncompleteImplementationCommentText(c.body || ""));
+      return comments.some((c) => isAutomationFailureCommentText(c.body || ""));
     } catch (error) {
       console.warn(`Failed to check for duplicate comments: ${error}`);
       return false;

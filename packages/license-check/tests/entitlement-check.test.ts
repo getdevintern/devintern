@@ -1,12 +1,13 @@
 import { afterEach, beforeEach, describe, expect, mock, test, spyOn } from "bun:test";
-import { mkdtempSync, readFileSync, existsSync } from "node:fs";
+import { mkdtempSync, readFileSync, existsSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import {
   LicenseCheckError,
   WORKER_PILOT_DOCS_URL,
   activateWorkerTrial,
   checkLicense,
+  isAutomationSource,
   requireLicense,
   resolveApiBase,
   setReleaseBuildForTests,
@@ -16,21 +17,46 @@ import {
 
 const originalFetch = globalThis.fetch;
 let authenticated = true;
+/** Set while a stored session exists but the auth server gives no answer. */
+let authUnavailable: string | undefined;
+/** Tokens the license check asked to have replaced. */
+let rejectedTokens: string[] = [];
+
+const getAuthenticatedUser = async (
+  _config: unknown,
+  options?: { rejectedAccessToken?: string },
+) => {
+  if (options?.rejectedAccessToken) rejectedTokens.push(options.rejectedAccessToken);
+  return authenticated && !authUnavailable
+    ? {
+        id: "user-1",
+        email: "test@example.com",
+        createdAt: new Date().toISOString(),
+        accessToken: options?.rejectedAccessToken ? "refreshed-access-token" : "test-access-token",
+      }
+    : null;
+};
 
 mock.module("@devintern/auth", () => ({
-  getAuthenticatedUser: async () =>
-    authenticated
-      ? {
-          id: "user-1",
-          email: "test@example.com",
-          createdAt: new Date().toISOString(),
-          accessToken: "test-access-token",
-        }
-      : null,
+  getAuthenticatedUser,
+  getAuthStatus: async (config: unknown) => {
+    if (authUnavailable) return { status: "unavailable", reason: authUnavailable };
+    const user = await getAuthenticatedUser(config);
+    return user ? { status: "signed-in", user } : { status: "signed-out" };
+  },
 }));
+
+const tempDirs: string[] = [];
+
+afterEach(() => {
+  for (const dir of tempDirs.splice(0)) {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 function freshSupabaseConfig() {
   const dir = mkdtempSync(join(tmpdir(), "license-check-test-"));
+  tempDirs.push(dir);
   return {
     url: "https://x.supabase.co",
     publishableKey: "pk",
@@ -234,7 +260,33 @@ describe("checkLicense entitlement API", () => {
     warnSpy.mockRestore();
   });
 
-  test("does not retry definitive 401 responses", async () => {
+  test("refreshes the session once after a 401 and confirms entitlement", async () => {
+    rejectedTokens = [];
+    const sent: (string | null)[] = [];
+    globalThis.fetch = (async (input, init) => {
+      if (!String(input).includes("/api/license/check")) {
+        return originalFetch(input, init);
+      }
+      sent.push(new Headers(init?.headers).get("authorization"));
+      if (sent.length === 1) {
+        return new Response(JSON.stringify({ reason: "invalid token" }), { status: 401 });
+      }
+      return Response.json({ entitled: true, source: "team-automation" });
+    }) as typeof fetch;
+
+    const { checkLicense } = await import(`../src/index.ts?r401=${Date.now()}`);
+    const result = await checkLicense({
+      productKey: "devintern/code",
+      retryBaseDelayMs: 1,
+      supabaseConfig: freshSupabaseConfig(),
+    });
+
+    expect(result.valid).toBe(true);
+    expect(rejectedTokens).toEqual(["test-access-token"]);
+    expect(sent).toEqual(["Bearer test-access-token", "Bearer refreshed-access-token"]);
+  });
+
+  test("gives up after a second 401", async () => {
     let calls = 0;
     globalThis.fetch = (async (input) => {
       const url = String(input);
@@ -246,21 +298,20 @@ describe("checkLicense entitlement API", () => {
       return new Response(JSON.stringify({ reason: "invalid token" }), { status: 401 });
     }) as typeof fetch;
 
-    const warnSpy = spyOn(console, "warn").mockImplementation(() => {});
-
     const { checkLicense } = await import(`../src/index.ts?d401=${Date.now()}`);
 
     const result = await checkLicense({
       productKey: "devintern/code",
       retryBaseDelayMs: 1,
       supabaseConfig: freshSupabaseConfig(),
+      requireAutomation: true,
+      allowTrial: true,
     });
 
-    expect(calls).toBe(1);
+    expect(calls).toBe(2);
     expect(result.valid).toBe(false);
     expect(result.source).toBe("none");
-
-    warnSpy.mockRestore();
+    expect(result.message).toContain("The license server rejected your session (HTTP 401");
   });
 
   test("returns a server-authoritative Worker Pilot only when explicitly allowed", async () => {
@@ -520,6 +571,96 @@ describe("worker licence messages", () => {
   });
 });
 
+describe("sign-in server unreachable", () => {
+  const worker = {
+    productKey: "devintern/code",
+    requireAutomation: true,
+    allowTrial: true,
+    loginCommand: "devintern worker login",
+  };
+  let warnSpy: ReturnType<typeof spyOn>;
+
+  beforeEach(() => {
+    authenticated = true;
+    process.env.DEVINTERN_SKIP_LICENSE_CHECK = "0";
+    delete process.env.LICENSE_KEY;
+    process.env.DEVINTERN_API_BASE = "https://license.test";
+    warnSpy = spyOn(console, "warn").mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    authenticated = true;
+    authUnavailable = undefined;
+    globalThis.fetch = originalFetch;
+    delete process.env.DEVINTERN_API_BASE;
+    warnSpy.mockRestore();
+  });
+
+  /** A config whose cache was written by a successful check. */
+  async function entitledConfig() {
+    const supabaseConfig = freshSupabaseConfig();
+    globalThis.fetch = (async () =>
+      Response.json({ entitled: true, source: "solo-automation" })) as unknown as typeof fetch;
+    expect((await checkLicense({ ...worker, supabaseConfig })).source).toBe("entitlement");
+    return supabaseConfig;
+  }
+
+  test("honors the cached entitlement", async () => {
+    const supabaseConfig = await entitledConfig();
+    authUnavailable = "fetch failed";
+
+    const result = await checkLicense({ ...worker, supabaseConfig });
+
+    expect(result).toMatchObject({
+      valid: true,
+      source: "grace",
+      entitlementSource: "solo-automation",
+    });
+    expect(result.message).toContain("sign-in server: fetch failed");
+  });
+
+  test("without a cache: retryable, and does not claim to be signed out", async () => {
+    authUnavailable = "fetch failed";
+
+    const result = await checkLicense({ ...worker, supabaseConfig: freshSupabaseConfig() });
+
+    expect(result).toMatchObject({
+      valid: false,
+      source: "none",
+      retryable: true,
+      authUnavailable: true,
+    });
+    expect(result.signInRequired).toBeUndefined();
+    expect(result.message).toStartWith("Could not reach the sign-in server (fetch failed)");
+    expect(result.message).toContain("will be retried");
+    expect(result.message).not.toContain("Worker Pilot");
+    expect(result.message).not.toContain("Sign in to start");
+  });
+
+  test("does not use a cache older than the grace window", async () => {
+    const supabaseConfig = await entitledConfig();
+    const path = join(dirname(supabaseConfig.sessionFilePath), "license-cache.json");
+    const cached = JSON.parse(readFileSync(path, "utf8"));
+    const checkedAt = new Date(Date.now() - 73 * 60 * 60 * 1000).toISOString();
+    writeFileSync(path, JSON.stringify({ ...cached, checkedAt }));
+    authUnavailable = "fetch failed";
+
+    const result = await checkLicense({ ...worker, supabaseConfig });
+
+    expect(result).toMatchObject({ valid: false, retryable: true });
+  });
+
+  test("a refused session is still signed out, even with a cache", async () => {
+    const supabaseConfig = await entitledConfig();
+    authenticated = false;
+
+    const result = await checkLicense({ ...worker, supabaseConfig });
+
+    expect(result).toMatchObject({ valid: false, source: "none", signInRequired: true });
+    expect(result.message).toBe(workerPilotSignInMessage("devintern worker login"));
+  });
+});
+
 describe("LICENSE_KEY validation fallback", () => {
   const SUPPORTER_BENEFIT = "d15d2b30-390b-45e3-8adf-b6e32080b704";
   const automation = { productKey: "devintern/code", requireAutomation: true, licenseKey: "KEY" };
@@ -629,5 +770,83 @@ describe("release build hardening", () => {
       if (saved === undefined) delete process.env.DEVINTERN_SKIP_LICENSE_CHECK;
       else process.env.DEVINTERN_SKIP_LICENSE_CHECK = saved;
     }
+  });
+});
+
+describe("checkLicense Free for public repositories", () => {
+  beforeEach(() => {
+    authenticated = true;
+    process.env.DEVINTERN_SKIP_LICENSE_CHECK = "0";
+    delete process.env.LICENSE_KEY;
+    process.env.DEVINTERN_API_BASE = "https://license.test";
+  });
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+    delete process.env.DEVINTERN_API_BASE;
+    mock.restore();
+  });
+
+  /** Answer license checks with `respond`, recording each query string. */
+  function serve(respond: () => Response): URLSearchParams[] {
+    const queries: URLSearchParams[] = [];
+    globalThis.fetch = (async (input) => {
+      queries.push(new URL(String(input)).searchParams);
+      return respond();
+    }) as typeof fetch;
+    return queries;
+  }
+
+  const publicRepos = () => Response.json({ entitled: true, source: "public-repos" });
+  const check = (supabaseConfig: ReturnType<typeof freshSupabaseConfig>, allow: boolean) =>
+    checkLicense({
+      productKey: "devintern/code",
+      retryBaseDelayMs: 1,
+      supabaseConfig,
+      requireAutomation: true,
+      allowPublicRepos: allow,
+    });
+
+  test("sends publicRepos=1 and reports the public-repos scope", async () => {
+    const queries = serve(publicRepos);
+
+    const result = await check(freshSupabaseConfig(), true);
+
+    expect(queries[0]?.get("publicRepos")).toBe("1");
+    expect(result).toMatchObject({ valid: true, source: "entitlement", scope: "public-repos" });
+    expect(result.entitlementSource).toBe("public-repos");
+    expect(isAutomationSource("public-repos")).toBe(false);
+  });
+
+  test("a paid answer has the full scope", async () => {
+    serve(() => Response.json({ entitled: true, source: "solo-automation" }));
+
+    expect((await check(freshSupabaseConfig(), true)).scope).toBe("all");
+  });
+
+  test("a check that does not allow public repositories neither asks nor accepts", async () => {
+    const queries = serve(publicRepos);
+
+    const result = await check(freshSupabaseConfig(), false);
+
+    expect(queries[0]?.has("publicRepos")).toBe(false);
+    expect(result.valid).toBe(false);
+  });
+
+  test("the grace window keeps the scope, only for checks that allow it", async () => {
+    const supabaseConfig = freshSupabaseConfig();
+    let down = false;
+    serve(() => (down ? new Response("", { status: 502 }) : publicRepos()));
+    const warnSpy = spyOn(console, "warn").mockImplementation(() => {});
+    await check(supabaseConfig, true);
+    down = true;
+
+    expect(await check(supabaseConfig, true)).toMatchObject({
+      valid: true,
+      source: "grace",
+      scope: "public-repos",
+    });
+    expect((await check(supabaseConfig, false)).valid).toBe(false);
+    warnSpy.mockRestore();
   });
 });

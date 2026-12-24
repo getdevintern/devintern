@@ -11,8 +11,10 @@
 import { existsSync, readFileSync } from "fs";
 import { isAbsolute, join } from "path";
 
+import { GITHUB_CREDENTIAL_TEAM_ENV, withoutOAuthSatisfiedKeys } from "@devintern/task-trackers";
 import { parseEnvText, repoCredentialEnv } from "@devintern/workspace";
 
+import { stripTaskThreadEnv } from "../notifications/task-thread-target";
 import {
   gitHubSlugFromRemote,
   resolveFleetEventTeam,
@@ -20,10 +22,12 @@ import {
 } from "./config";
 import type { ErrorMonitorConfig, RepoConfig, TeamConfig, WorkspaceConfig } from "./config";
 import { resolveWorkspaceDir, workspaceDbPath, workspaceEnvPath } from "./paths";
+import { applyRunHarnessChain, RUN_HARNESS_CHAIN_ENV } from "../agent/run-harness-chain";
 import { applyAgentSelectionEnv } from "../agent/selection";
 import type { AgentSelection } from "../agent/selection";
 import { ANALYTICS_CONFIG_DIR_ENV } from "../observability/analytics";
 import { WORKER_SUBPROCESS_ENV } from "../config/config-dir";
+import { applyLicenseScopeEnv } from "../config/license-scope";
 import { GIT_AUTHOR_EMAIL_ENV, GIT_AUTHOR_NAME_ENV } from "../utils/git-identity";
 import {
   normalizeCodeHostUrl,
@@ -33,6 +37,15 @@ import {
 
 export const WORKSPACE_REPO_ENV = "DEVINTERN_WORKSPACE_REPO";
 export const WORKSPACE_TEAM_ENV = "DEVINTERN_WORKSPACE_TEAM";
+
+/**
+ * Team whose stored Linear connection a run borrowing that team's credentials
+ * uses. Separate from {@link WORKSPACE_TEAM_ENV}, which attributes the run.
+ */
+const LINEAR_CREDENTIAL_TEAM_ENV = "DEVINTERN_LINEAR_CREDENTIAL_TEAM";
+
+/** Same as {@link LINEAR_CREDENTIAL_TEAM_ENV}, for a team's stored Jira connection. */
+const JIRA_CREDENTIAL_TEAM_ENV = "DEVINTERN_JIRA_CREDENTIAL_TEAM";
 
 /**
  * Absolute path of a repository's workspace-level pipeline override.
@@ -76,7 +89,11 @@ export const parseEnvFileContent = parseEnvText;
 
 /** Apply shared workspace values to the worker process before its license gate. */
 export function applyWorkspaceProcessEnv(workspaceDir: string): void {
-  for (const [key, value] of Object.entries(parseEnvFile(workspaceEnvPath(workspaceDir)))) {
+  const workspaceEnv = parseEnvFile(workspaceEnvPath(workspaceDir));
+  // A stale T3 Code thread id in the workspace .env must never attach worker
+  // children to an old host thread.
+  stripTaskThreadEnv(workspaceEnv);
+  for (const [key, value] of Object.entries(workspaceEnv)) {
     process.env[key] = value;
   }
 }
@@ -154,6 +171,10 @@ interface ComposedRepoEnv {
   derivedGitLabProject: string | null;
   /** Explicit repo-layer `GITLAB_PROJECT` (`env_file` or `[repos.env]`). */
   explicitGitLabProject: string | undefined;
+  /** Repo `env_file` and `[repos.env]` values alone. */
+  repoLayers: Record<string, string>;
+  /** `AGENT_HARNESS` of the workspace `.env`, else the process. */
+  workspaceHarness: string | undefined;
 }
 
 /**
@@ -261,9 +282,17 @@ export function buildRepoEnv(
     actionedSource?: string;
     pipelineDefaultFile?: string;
     agentSelection?: AgentSelection;
+    /** Environment below the workspace layers; defaults to `process.env`. */
+    processEnv?: Record<string, string | undefined>;
   } = {},
 ): Record<string, string | undefined> {
-  return composeRepoEnv(repo, workspaceDir, options).env;
+  const { env, repoLayers, workspaceHarness } = composeRepoEnv(repo, workspaceDir, options);
+  applyRunHarnessChain(env, {
+    layers: repoLayers,
+    workspaceHarness,
+    selection: options.agentSelection,
+  });
+  return env;
 }
 
 /** Compose one repo's environment plus the GitLab pin metadata callers re-derive. */
@@ -274,6 +303,7 @@ function composeRepoEnv(
     actionedSource?: string;
     pipelineDefaultFile?: string;
     agentSelection?: AgentSelection;
+    processEnv?: Record<string, string | undefined>;
   },
 ): ComposedRepoEnv {
   const workspaceEnv = parseEnvFile(workspaceEnvPath(workspaceDir));
@@ -282,7 +312,7 @@ function composeRepoEnv(
     : {};
 
   const env: Record<string, string | undefined> = {
-    ...process.env,
+    ...(options.processEnv ?? process.env),
     ...workspaceEnv,
     ...repoFileEnv,
     ...repo.env,
@@ -295,6 +325,9 @@ function composeRepoEnv(
   // `buildTeamTaskEnv` sets the team after layering; a non-team repo env must
   // never inherit a team name leaked from the shell.
   delete env[WORKSPACE_TEAM_ENV];
+  delete env[LINEAR_CREDENTIAL_TEAM_ENV];
+  delete env[JIRA_CREDENTIAL_TEAM_ENV];
+  delete env[GITHUB_CREDENTIAL_TEAM_ENV];
   if (options.actionedSource) {
     env[ACTIONED_SOURCE_ENV] = options.actionedSource;
   }
@@ -331,8 +364,15 @@ function composeRepoEnv(
   }
 
   applyAgentSelectionEnv(env, options.agentSelection);
+  stripTaskThreadEnv(env);
 
-  return { env, derivedGitLabProject, explicitGitLabProject };
+  return {
+    env,
+    derivedGitLabProject,
+    explicitGitLabProject,
+    repoLayers: { ...repoFileEnv, ...repo.env },
+    workspaceHarness: workspaceEnv.AGENT_HARNESS ?? process.env.AGENT_HARNESS,
+  };
 }
 
 /**
@@ -408,7 +448,7 @@ export function namespacedTeamEnv(
  * (for example `GITLAB_PLATFORM_PROJECT`) would poll one tracker project and
  * then act on the repo-derived one.
  */
-function teamOverlayEnv(
+export function teamOverlayEnv(
   workspaceEnv: Record<string, string>,
   team: TeamConfig,
   workspaceDir: string,
@@ -435,10 +475,12 @@ export function buildTeamEnv(
   workspaceDir: string = resolveWorkspaceDir(),
 ): Record<string, string> {
   const workspaceEnv = parseEnvFile(workspaceEnvPath(workspaceDir));
-  return {
+  const env: Record<string, string> = {
     ...workspaceEnv,
     ...teamOverlayEnv(workspaceEnv, team, workspaceDir),
   };
+  stripTaskThreadEnv(env);
+  return env;
 }
 
 /**
@@ -476,13 +518,11 @@ export function buildTeamTaskEnv(
     actionedSource?: string;
     pipelineDefaultFile?: string;
     agentSelection?: AgentSelection;
+    processEnv?: Record<string, string | undefined>;
   } = {},
 ): Record<string, string | undefined> {
-  const { env, derivedGitLabProject, explicitGitLabProject } = composeRepoEnv(
-    repo,
-    workspaceDir,
-    options,
-  );
+  const composed = composeRepoEnv(repo, workspaceDir, options);
+  const { env, derivedGitLabProject, explicitGitLabProject } = composed;
   // Include the namespaced workspace team values here too, exactly as the
   // worker's own tracker client (`buildTeamEnv`) does; otherwise the poller and
   // the subprocess would resolve different tracker projects.
@@ -503,8 +543,14 @@ export function buildTeamTaskEnv(
   });
   // Re-apply the entry selection so a team layer cannot re-route the agent.
   applyAgentSelectionEnv(env, options.agentSelection);
+  applyRunHarnessChain(env, {
+    layers: { ...composed.repoLayers, ...teamEnv },
+    workspaceHarness: composed.workspaceHarness,
+    selection: options.agentSelection,
+  });
   env.TASK_TRACKER = team.tracker;
   env[WORKSPACE_TEAM_ENV] = team.name;
+  stripTaskThreadEnv(env);
   return env;
 }
 
@@ -537,12 +583,9 @@ export function buildRepoRunEnv(
   workspaceDir: string = resolveWorkspaceDir(),
   options: Parameters<typeof buildRepoEnv>[2] = {},
 ): Record<string, string | undefined> {
-  const { env, derivedGitLabProject, explicitGitLabProject } = composeRepoEnv(
-    repo,
-    workspaceDir,
-    options,
-  );
-  if (!team) return env;
+  if (!team) return buildRepoEnv(repo, workspaceDir, options);
+  const composed = composeRepoEnv(repo, workspaceDir, options);
+  const { env, derivedGitLabProject, explicitGitLabProject } = composed;
   const kept = { TASK_TRACKER: env.TASK_TRACKER, GITHUB_REPO: env.GITHUB_REPO };
   // Same team overlay as buildTeamTaskEnv, so an ad-hoc run or automation
   // borrowing a team's credentials resolves the same tracker project and
@@ -562,8 +605,18 @@ export function buildRepoRunEnv(
     previouslyPinned: derivedGitLabProject,
   });
   applyAgentSelectionEnv(env, options.agentSelection);
+  applyRunHarnessChain(env, {
+    layers: { ...composed.repoLayers, ...teamEnv },
+    workspaceHarness: composed.workspaceHarness,
+    selection: options.agentSelection,
+  });
   env[WORKSPACE_REPO_ENV] = repo.name;
   delete env[WORKSPACE_TEAM_ENV];
+  if (team.tracker === "linear") env[LINEAR_CREDENTIAL_TEAM_ENV] = team.name;
+  if (team.tracker === "jira") env[JIRA_CREDENTIAL_TEAM_ENV] = team.name;
+  // GitHub is the code host for teams of any tracker.
+  env[GITHUB_CREDENTIAL_TEAM_ENV] = team.name;
+  stripTaskThreadEnv(env);
   return env;
 }
 
@@ -607,6 +660,7 @@ export function buildErrorMonitorEnv(
     : {};
   const result = { ...env, ...sourceFileEnv, ...source.env };
   pinWorkerRuntimeEnv(result, workspaceDir);
+  stripTaskThreadEnv(result);
   return result;
 }
 
@@ -624,8 +678,10 @@ export function buildWorkspaceContextEnv(
   options: { agentSelection?: AgentSelection } = {},
 ): Record<string, string | undefined> {
   const env: Record<string, string | undefined> = { ...process.env };
+  delete env[RUN_HARNESS_CHAIN_ENV];
   pinWorkerRuntimeEnv(env, workspaceDir);
   applyAgentSelectionEnv(env, options.agentSelection);
+  stripTaskThreadEnv(env);
   return env;
 }
 
@@ -660,8 +716,15 @@ export function buildTeamWorkspaceContextEnv(
   pinWorkerRuntimeEnv(env, workspaceDir);
   delete env[WORKSPACE_REPO_ENV];
   applyAgentSelectionEnv(env, options.agentSelection);
+  const workspaceEnv = parseEnvFile(workspaceEnvPath(workspaceDir));
+  applyRunHarnessChain(env, {
+    layers: teamOverlayEnv(workspaceEnv, team, workspaceDir),
+    workspaceHarness: workspaceEnv.AGENT_HARNESS ?? process.env.AGENT_HARNESS,
+    selection: options.agentSelection,
+  });
   env.TASK_TRACKER = team.tracker;
   env[WORKSPACE_TEAM_ENV] = team.name;
+  stripTaskThreadEnv(env);
   return env;
 }
 
@@ -671,6 +734,22 @@ function pinWorkerRuntimeEnv(env: Record<string, string | undefined>, workspaceD
   env[ANALYTICS_CONFIG_DIR_ENV] = workspaceDir;
   env.DEVINTERN_WORKSPACE_DIR = workspaceDir;
   env[WORKER_SUBPROCESS_ENV] = "1";
+  applyLicenseScopeEnv(env);
+}
+
+/**
+ * A team's credential env plus the workspace and team it belongs to, so a
+ * tracker client built from it finds the team's stored OAuth connection.
+ */
+export function teamTrackerEnv(
+  team: Parameters<typeof buildTeamEnv>[0],
+  workspaceDir: string,
+): Record<string, string> {
+  return {
+    ...buildTeamEnv(team, workspaceDir),
+    DEVINTERN_WORKSPACE_DIR: workspaceDir,
+    [WORKSPACE_TEAM_ENV]: team.name,
+  };
 }
 
 /** Env for a team's tracker client; throws naming the variables a team still lacks. */
@@ -679,8 +758,12 @@ export function requireTeamTrackerEnv(
   workspaceDir: string,
   required: string[],
 ): ReturnType<typeof buildTeamEnv> {
-  const env = buildTeamEnv(team, workspaceDir);
-  const missing = required.filter((key) => !env[key]);
+  const env = teamTrackerEnv(team, workspaceDir);
+  const missing = withoutOAuthSatisfiedKeys(
+    team.tracker,
+    required.filter((key) => !env[key]),
+    env,
+  );
   if (missing.length > 0) {
     throw new Error(
       `Team "${team.name}" (${team.tracker}) is missing required variables: ${missing.join(", ")}. ` +

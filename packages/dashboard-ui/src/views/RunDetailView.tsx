@@ -45,6 +45,7 @@ import { attemptInfo, runTitle, statusTone } from "./run-detail/helpers";
 import { BlocksSection } from "./run-detail/Blocks";
 import { FailureBanner } from "./run-detail/FailureBanner";
 import { SourcedFrom, SpawnedWorkSection } from "./run-detail/Lineage";
+import { newerAttemptFor, NewerAttemptLine, supersedesRetry } from "./run-detail/NewerAttempt";
 import { SuggestionsSection } from "./run-detail/Suggestions";
 import { Reference } from "./run-detail/Reference";
 import { ReportProblem } from "./run-detail/ReportProblem";
@@ -138,8 +139,9 @@ function OutcomePanel({
   // A working run shows its live step on the timeline; "not retriable" adds nothing.
   const settled = run.status !== "succeeded" && run.status !== "in_progress";
   const notRetriable = data.retry.eligible || !settled ? undefined : data.retry.reason;
+  const newer = newerAttemptFor(data);
   const quiet = tone === "success";
-  if (!headline && !knownIssue && !notRetriable && !confirming && !feedback) {
+  if (!headline && !knownIssue && !notRetriable && !newer && !confirming && !feedback) {
     return null;
   }
   return (
@@ -168,6 +170,7 @@ function OutcomePanel({
           </span>
         </p>
       ) : null}
+      {newer ? <NewerAttemptLine run={run} attempt={newer} /> : null}
       {notRetriable ? (
         <p className="flex max-w-[72ch] items-start gap-2.5 text-[0.8125rem] leading-[1.5] text-muted-foreground">
           <Info className="mt-0.5 size-4 shrink-0 opacity-60" aria-hidden="true" />
@@ -178,6 +181,7 @@ function OutcomePanel({
         <RetryConfirm
           taskKey={run.taskKey}
           kind={data.retry.kind}
+          newerAttempt={newer}
           busy={posting}
           onCancel={() => setConfirming(false)}
           onConfirm={() => void handleRetry()}
@@ -631,6 +635,7 @@ export function RunHeader({
         <div className="flex flex-wrap items-center gap-2 max-sm:[&_a]:min-h-10 max-sm:[&_button]:min-h-10">
           {data.retry.eligible && !confirming && !isDemoMode() ? (
             <Button
+              variant={supersedesRetry(newerAttemptFor(data)) ? "outline" : "default"}
               disabled={!act.allowed}
               title={act.hint}
               onClick={() => {

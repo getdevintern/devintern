@@ -346,3 +346,50 @@ describe("LinearClient comments and state", () => {
     expect(comments.map((c) => c.id)).toEqual(["c1", "c2"]);
   });
 });
+
+describe("LinearClient network failures (DEVINTERN-1E)", () => {
+  const originalRetries = process.env.DEVINTERN_FETCH_MAX_RETRIES;
+
+  afterEach(() => {
+    if (originalRetries === undefined) delete process.env.DEVINTERN_FETCH_MAX_RETRIES;
+    else process.env.DEVINTERN_FETCH_MAX_RETRIES = originalRetries;
+  });
+
+  /** Fail the first `failures` calls the way Bun reports an unreachable host. */
+  function flakyFetch(failures: number) {
+    const state = { calls: 0 };
+    const fetchImpl = (async () => {
+      state.calls++;
+      if (state.calls <= failures) {
+        throw new TypeError("Unable to connect. Is the computer able to access the url?");
+      }
+      return new Response(JSON.stringify({ data: { teams: { nodes: [] } } }), { status: 200 });
+    }) as unknown as typeof fetch;
+    return { state, client: new LinearClient({ apiKey: "key", fetchImpl }) };
+  }
+
+  test("retries a query after a transient connection failure", async () => {
+    process.env.DEVINTERN_FETCH_MAX_RETRIES = "1";
+    const { state, client } = flakyFetch(1);
+
+    expect(await client.getTeams()).toEqual([]);
+    expect(state.calls).toBe(2);
+  });
+
+  test("keeps an exhausted connection failure out of error tracking", async () => {
+    process.env.DEVINTERN_FETCH_MAX_RETRIES = "0";
+    const { client } = flakyFetch(Infinity);
+
+    await expect(client.getTeams()).rejects.toMatchObject({ reportToErrorTracking: false });
+  });
+
+  test("sends a mutation once so a retry cannot duplicate the write", async () => {
+    process.env.DEVINTERN_FETCH_MAX_RETRIES = "3";
+    const { state, client } = flakyFetch(Infinity);
+
+    await expect(client.createComment("uuid-1", "hi")).rejects.toMatchObject({
+      reportToErrorTracking: false,
+    });
+    expect(state.calls).toBe(1);
+  });
+});

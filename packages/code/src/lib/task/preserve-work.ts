@@ -24,14 +24,19 @@
  * 6. Secret-looking new or changed files (`.env*` other than templates, keys,
  *    certificates) are never committed: they stay uncommitted in a kept
  *    worktree. The outcome note lists the committed paths for auditing.
+ * 7. A confidential task (`task/confidential.ts`) has its commit messages
+ *    neutralized first, and its branch is pushed only when the code host
+ *    confirms the repository is private; otherwise the work stays committed on
+ *    the local branch in a kept worktree, where a re-run resumes it.
  *
  * Only real work is saved: untracked sandbox placeholders are skipped exactly
  * as the delivery commit skips them (`utils/git-stage.ts`).
  */
 
 import { isWorkerTaskProcess, runContext } from "../cli/context";
+import { isShuttingDown } from "../cli/shutdown-state";
 import type { Git } from "../dependencies/stack-git";
-import { getActiveRunContext, hasRunStage } from "../state/run-recorder";
+import { getActiveRunContext, hasRunStage, recordRunPush } from "../state/run-recorder";
 import { finishTaskRun } from "../state/task-run";
 import { formatFailureCause } from "../state/run-outcome";
 import type { RunFailure, RunWork } from "../state/run-outcome";
@@ -39,6 +44,10 @@ import { Utils } from "../utils";
 import { hasUncommittedWork, stageWorkTreeChanges } from "../utils/git-stage";
 import { markWorktreeKept } from "../utils/worktree-keep";
 import { PRManager } from "../code-host/manager";
+import type { RepositoryVisibility } from "../code-host/shared";
+import { confidentialPushBlocker } from "./confidential";
+import { neutralizeTaskCommits } from "./confidential-commits";
+import { wipCommitMessage } from "./wip-commit-message";
 
 /** What {@link preserveUnfinishedWork} did. */
 export type PreservedWork =
@@ -64,6 +73,13 @@ export interface PreserveWorkInput {
    * Default: unknown, so such a branch is not pushed to.
    */
   changeRequestState?: (branch: string) => Promise<"open" | "closed" | "none" | undefined>;
+  /** Set for a confidential task. */
+  confidential?: {
+    /** Branch the task branch was cut from. */
+    baseBranch?: string;
+    /** Repository visibility; the branch is pushed only when `private`. */
+    visibility: () => Promise<RepositoryVisibility | undefined>;
+  };
 }
 
 /** Templates are committed on purpose; anything else under these names is a secret. */
@@ -78,12 +94,12 @@ export function isSecretLikePath(path: string): boolean {
 }
 
 /** `a, b, c (+N more)` for an outcome note. */
-function listPaths(paths: string[], max = 5): string {
+export function listPaths(paths: string[], max = 5): string {
   const shown = paths.slice(0, max).join(", ");
   return paths.length > max ? `${shown} (+${paths.length - max} more)` : shown;
 }
 
-function tail(text: string): string {
+export function tail(text: string): string {
   return text
     .trim()
     .split("\n")
@@ -93,7 +109,7 @@ function tail(text: string): string {
 }
 
 /** Result of {@link commitUnfinished}: what went into the WIP commit, or why it failed. */
-type WipCommit =
+export type WipCommit =
   | { committedPaths: string[]; withheld: string[]; message?: string }
   | { error: string };
 
@@ -101,10 +117,10 @@ type WipCommit =
  * Stage the worktree's real work, unstage secret-like paths, and commit the
  * rest as the WIP commit. Nothing is committed when only secrets changed.
  */
-async function commitUnfinished(
+export async function commitUnfinished(
   git: Git,
   cwd: string,
-  input: PreserveWorkInput,
+  input: Pick<PreserveWorkInput, "taskKey" | "runId">,
 ): Promise<WipCommit> {
   const staged = stageWorkTreeChanges(cwd);
   if (!staged.success) return { error: tail(staged.error ?? "staging failed") };
@@ -119,19 +135,11 @@ async function commitUnfinished(
   }
   if (committedPaths.length === 0) return { committedPaths, withheld };
 
-  const message = `wip(${input.taskKey}): preserve unfinished work${
-    input.runId === undefined ? "" : ` from run #${input.runId}`
-  }`;
+  const [message, body] = wipCommitMessage(input.taskKey, input.runId);
   // On a host without a git identity, `executeGitCommand` supplies the
   // workspace setting, the token's user, or the DevIntern fallback
   // (`utils/git-identity.ts`), never HEAD's author.
-  const commit = await git([
-    "commit",
-    "-m",
-    message,
-    "-m",
-    "Saved by DevIntern because the run stopped before delivering. Not reviewed.",
-  ]);
+  const commit = await git(["commit", "-m", message, "-m", body]);
   if (!commit.success) return { error: tail(commit.error || commit.output) };
   return { committedPaths, withheld, message };
 }
@@ -158,6 +166,37 @@ async function pushBlocker(
   return state === "open"
     ? `'${branch}' has an open pull request; WIP not pushed onto it`
     : `could not confirm '${branch}' has no open pull request; WIP not pushed`;
+}
+
+/** `; continue with …`, telling the reader how a re-run picks the work up. */
+function resumeHint(input: PreserveWorkInput): string {
+  return input.resumable
+    ? `; continue with \`devintern worker add --resume ${input.taskKey}\``
+    : "; a re-run continues from it";
+}
+
+/**
+ * Why a confidential task's branch must stay local, or `undefined` when it is
+ * not confidential or the repository is confirmed private. Neutralizes its
+ * commit messages first.
+ */
+async function confidentialBlocker(
+  input: PreserveWorkInput,
+  cwd: string,
+  branch: string,
+): Promise<string | undefined> {
+  const { confidential, taskKey } = input;
+  if (!confidential) return undefined;
+  const neutral = await neutralizeTaskCommits({
+    taskKey,
+    baseBranch: confidential.baseBranch,
+    cwd,
+  });
+  if (!neutral.success) {
+    return `confidential task: branch '${branch}' was not pushed because its commit messages could not be rewritten (${tail(neutral.error)})`;
+  }
+  const why = await confidentialPushBlocker(confidential.visibility);
+  return why && `${why}: branch '${branch}' was not pushed${resumeHint(input)}`;
 }
 
 /**
@@ -227,11 +266,19 @@ export async function preserveUnfinishedWork(input: PreserveWorkInput): Promise<
     return withheldDetail ? keep(withheldDetail) : { kind: "none" };
   }
 
-  const blocked = await pushBlocker(git, branch, input.changeRequestState);
+  const blocked =
+    (await confidentialBlocker(input, cwd, branch)) ??
+    (await pushBlocker(git, branch, input.changeRequestState));
   if (blocked) {
     return keep([blocked + committedNote, withheldDetail].filter(Boolean).join("; "));
   }
 
+  const head = await git(["rev-parse", "HEAD"]);
+  const sha = head.success ? head.output.trim() : "";
+  // Re-checked here: the commit and the checks above can take a while.
+  if (isShuttingDown()) return keep(`the run is being stopped: branch '${branch}' was not pushed`);
+  // Recorded before the push, so a stop that lands during it still reports the branch.
+  if (sha) recordRunPush({ branch, sha });
   const push = await git(["push", "origin", `HEAD:refs/heads/${branch}`]);
   if (!push.success) {
     return keep(
@@ -240,10 +287,9 @@ export async function preserveUnfinishedWork(input: PreserveWorkInput): Promise<
         .join("; "),
     );
   }
+  if (sha) recordRunPush({ branch, sha, confirmed: true });
   console.log(`📤 Pushed unfinished work to '${branch}' so a re-run continues from it`);
-  const resume = input.resumable
-    ? `; continue with \`devintern worker add --resume ${input.taskKey}\``
-    : "; a re-run continues from it";
+  const resume = resumeHint(input);
   let keptNote = "";
   if (withheldDetail) {
     await markWorktreeKept(cwd, withheldDetail);
@@ -292,14 +338,25 @@ export async function finishUnfinishedRun(
 ): Promise<void> {
   let note: string | undefined;
   let work: RunWork | undefined;
-  if (runContext.options?.git && isWorkerTaskProcess() && hasRunStage("implementation")) {
+  // A stopped or interrupted run publishes nothing; its worktree is kept.
+  const preserve = !isShuttingDown() && runContext.options?.git && isWorkerTaskProcess();
+  if (preserve && hasRunStage("implementation")) {
     try {
       const run = getActiveRunContext();
+      const task = runContext.activeTaskContext;
       const preserved = await preserveUnfinishedWork({
-        taskKey: run?.taskKey ?? runContext.activeTaskContext?.taskKey ?? "task",
+        taskKey: run?.taskKey ?? task?.taskKey ?? "task",
         runId: run?.id,
         resumable: run?.origin === "local",
         changeRequestState: (branch) => new PRManager().getChangeRequestState(branch),
+        ...(task?.confidential
+          ? {
+              confidential: {
+                baseBranch: task.targetBranch,
+                visibility: () => new PRManager().getRepositoryVisibility(),
+              },
+            }
+          : {}),
       });
       note = preserved.note;
       work = preservedWorkStatus(preserved);

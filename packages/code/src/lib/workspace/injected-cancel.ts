@@ -14,6 +14,7 @@ import type {
   InjectedTaskStore,
 } from "../state/injected-tasks";
 import { RunStore } from "../state/run-recorder";
+import { settleDeadRunsForTask } from "../worker/dead-run";
 import { succeededInjectedClaimRun } from "./injected-task-runs";
 import { cleanExitFailureReason, queueClaimSucceeded } from "./queue-failure-reason";
 
@@ -84,6 +85,16 @@ export function cancelInjectedTask(
 ): InjectedCancelReport {
   const { outcome, task } = store.cancel(taskKey, options);
   if (cancelSucceeded(outcome) && task) settleDeferredRun(store.path, task);
+  // A settled task (done, failed or cancelled) can still have an in_progress run
+  // row left by a child whose process died before it could close the row.
+  // Cancel is the user's only way to clear it without restarting the worker.
+  if (outcome === "already_finished" || outcome === "already_cancelled") {
+    settleDeadRunsForTask(
+      store.path,
+      taskKey,
+      options.now !== undefined ? { now: options.now } : {},
+    );
+  }
   return { taskKey, outcome, message: outcomeMessage(taskKey, outcome, task), task };
 }
 
@@ -220,6 +231,9 @@ export function settleRunningCancel(
   });
   if (!cancelled) return false;
   finalizeCancelledRun(runDbPath, task, cancellation);
+  // A claim withdrawn before it started may still have a deferred run from an
+  // earlier attempt, which the claim-scoped finalize above does not reach.
+  settleDeferredRun(store.path, store.getByTaskKey(task.taskKey) ?? task);
   return true;
 }
 
@@ -235,7 +249,7 @@ export function settleRunningCancel(
  *
  * @returns How the row settled, or null when a concurrent settle won
  */
-export function settleCancelledClaim(
+function settleCancelledClaim(
   store: InjectedTaskStore,
   task: InjectedTask,
   cancellation: CancelRequestMetadata,
@@ -251,4 +265,22 @@ export function settleCancelledClaim(
     return "done";
   }
   return settleRunningCancel(store, task, cancellation, claim.runDbPath) ? "cancelled" : null;
+}
+
+/** {@link settleCancelledClaim}, logging how the row settled under the acquirer's name. */
+export function settleCancelledAndLog(
+  name: string,
+  store: InjectedTaskStore,
+  task: InjectedTask,
+  cancellation: CancelRequestMetadata,
+  claim: { runDbPath: string | undefined; queueClaim: string; exitedCleanly: boolean },
+): void {
+  const settled = settleCancelledClaim(store, task, cancellation, claim);
+  if (settled === "done") {
+    console.log(
+      `✅ [${name}] ${task.taskKey} finished before the cancel took effect; kept as done`,
+    );
+  } else if (settled === "cancelled") {
+    console.log(`⛔ [${name}] ${task.taskKey} cancelled`);
+  }
 }

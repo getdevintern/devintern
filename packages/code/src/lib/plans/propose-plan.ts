@@ -6,6 +6,7 @@ import type { Plan, PlanTask } from "../state/plans";
 import { loadPlanPolicy } from "./plan-policy";
 import { ProposePlanInput } from "./plan-input";
 import { validatePlan } from "./plan-validation";
+import type { PlanThreadChoice } from "../state/plan-thread-reports";
 
 /** Result of {@link proposePlan}. */
 export type ProposePlanOutcome =
@@ -18,11 +19,13 @@ export type ProposePlanOutcome =
  * @param workspaceDir - Workspace home (repos and dependency policy come from its config)
  * @param raw - The agent's input, parsed here
  * @param createdBy - Audit identity recorded on the plan
+ * @param thread - Host thread the plan reports back to, or the proposer's opt-out
  */
 export function proposePlan(
   workspaceDir: string,
   raw: unknown,
   createdBy: string,
+  thread?: PlanThreadChoice,
 ): ProposePlanOutcome {
   const parsed = ProposePlanInput.safeParse(raw);
   if (!parsed.success) {
@@ -50,6 +53,7 @@ export function proposePlan(
       createdBy,
       tasks: checked.plan.tasks,
       warnings: checked.plan.warnings,
+      ...(thread ? { thread } : {}),
     });
     return { ok: true, plan, tasks: store.tasks(plan.id), warnings: checked.plan.warnings };
   } finally {

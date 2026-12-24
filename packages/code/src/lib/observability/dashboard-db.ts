@@ -17,6 +17,8 @@ import { basename, join, resolve } from "path";
 
 import { configureSqliteConnection } from "../state/sqlite";
 import { readRelayQueueStats, resolveQueueDbPath, WebhookQueue } from "../state/webhook-queue";
+import type { PersistedQuotaSnapshot } from "../worker/harness-quota";
+import type { UsageLimitState } from "../worker/usage-limit-state";
 import { resolveWorkspaceDir, workspaceDbPath } from "../workspace/paths";
 
 /**
@@ -143,6 +145,10 @@ export interface DashboardFailoverState {
   activeHarness: string | null;
   /** Most recent usage-limit hit per harness, kept after its window elapses. */
   lastLimits: Record<string, { hitAt: number; untilMs: number }>;
+  /** Source and confirmation of each harness's last usage limit. */
+  limitStates?: Record<string, UsageLimitState>;
+  /** Latest reported quota snapshot per harness. */
+  quotas?: Record<string, PersistedQuotaSnapshot>;
 }
 
 /**
@@ -176,7 +182,19 @@ export function readDashboardFailoverState(dbPath: string): DashboardFailoverSta
     } catch {
       lastLimits = {};
     }
-    return { rateLimits, activeHarness, lastLimits };
+    let limitStates: DashboardFailoverState["limitStates"] = {};
+    try {
+      limitStates = queue.getAllUsageLimitStates();
+    } catch {
+      limitStates = {};
+    }
+    let quotas: DashboardFailoverState["quotas"] = {};
+    try {
+      quotas = queue.getAllQuotaSnapshots();
+    } catch {
+      quotas = {};
+    }
+    return { rateLimits, activeHarness, lastLimits, limitStates, quotas };
   } catch {
     // Missing webhook_meta table (older DB), locked or corrupt file.
     return null;

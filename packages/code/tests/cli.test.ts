@@ -154,7 +154,7 @@ describe.concurrent("CLI Argument Handling", () => {
     const result = await runCLI(["worker", "login", "--help"]);
     expect(result.exitCode).toBe(0);
     expect(result.stdout).toContain("--no-wait");
-    expect(result.stdout).toContain("--complete <address>");
+    expect(result.stdout).toContain("--complete [<address>]");
     expect(result.stdout).toContain("14-day free Worker Pilot, no card required");
   });
 
@@ -192,6 +192,10 @@ describe.concurrent("CLI Argument Handling", () => {
     expect(result.stdout).toContain("Worker Pilot");
     expect(result.stdout).toContain("webhook serve");
     expect(result.stdout).not.toContain("Deprecated alias for 'webhook serve'");
+    // Commander wraps long option descriptions, so compare on one line.
+    expect(result.stdout.replace(/\s+/g, " ")).toContain(
+      "Target branch for pull request (default: repository default branch)",
+    );
     expect(result.exitCode).toBe(0);
   });
 

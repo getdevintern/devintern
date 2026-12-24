@@ -11,9 +11,10 @@
  * (`supervisor-toolbox.ts`); it applies safe changes itself and asks about
  * everything else.
  *
- * Limits: at most `max_supervisor_turns` turns per plan and
- * `max_turns_per_task` per task (past a cap it asks instead of acting); no
- * turn while the plan is paused or the supervisor's harness is usage-limited;
+ * Limits: at most `max_supervisor_turns` turns per plan (by default sized to
+ * the plan) and `max_turns_per_task` per task (past a cap it asks instead of
+ * acting); turns a person started are charged to neither (`turn-charges.ts`)
+ * and have their own ceiling; no turn while the plan is paused or the supervisor's harness is usage-limited;
  * turns are serialized per plan.
  */
 
@@ -28,16 +29,17 @@ import { InjectedTaskStore } from "../state/injected-tasks";
 import type { PlanInstruction, PlanQuestion, PlanTrigger } from "../state/plan-supervision";
 import { PlanStore } from "../state/plans";
 import type { Plan } from "../state/plans";
+import {
+  effectiveMaxSupervisorTurns,
+  MAX_PERSON_SUPERVISOR_TURNS,
+} from "../workspace/config-orchestrator";
 import type { OrchestratorSettings } from "../workspace/config-types";
 import { dashboardUrlFor } from "../worker/service-report";
 import { workspaceDbPath } from "../workspace/paths";
-import {
-  CONFORMANCE_GAPS_TRIGGER,
-  CONFORMANCE_REVIEW_TRIGGER,
-  fetchPrDiffWithGh,
-} from "./conformance";
-import type { DiffFetcher } from "./conformance";
-import { runConformanceReviews } from "./conformance-review";
+import { CONFORMANCE_GAPS_TRIGGER, createGhDiffFetcher, createGhHeadFetcher } from "./conformance";
+import type { DiffFetcher, HeadFetcher } from "./conformance";
+import { guardSilentTurn, mismatchAcceptance } from "./silent-turn";
+import { pendingPlanWork, runPlanReviews } from "./review-batch";
 import { publishPlanReport } from "./plan-report";
 import { gatherBriefing } from "./supervisor-briefing";
 import { PlanEventRules, RULES_ACTOR } from "./plan-event-rules";
@@ -50,6 +52,7 @@ import type { SupervisorHarnessSelection } from "./supervisor-harness";
 import { buildSupervisorPrompt } from "./supervisor-prompt";
 import { SupervisorToolbox } from "./supervisor-toolbox";
 import { inheritedAssistantFields, runSupervisorTurn } from "./supervisor-turn";
+import { isChargedTurn, isPersonTrigger } from "./turn-charges";
 import type { SupervisorBridgeStarter, SupervisorTurnLauncher } from "./supervisor-turn";
 
 /** Collaborators of a supervisor; everything but the workspace has a default. */
@@ -68,21 +71,13 @@ export interface PlanSupervisorOptions {
   startBridge?: SupervisorBridgeStarter;
   /** Reads a pull request's diff for conformance reviews (default: `gh pr diff`). */
   fetchDiff?: DiffFetcher;
+  /** Reads a pull request's head commit for paired reviews (default: `gh pr view`). */
+  fetchHead?: HeadFetcher;
   /** Called once for each plan this supervisor sees complete, after its report is written. */
   onPlanCompleted?: (planId: string) => void;
   now?: () => number;
   log?: (message: string) => void;
 }
-
-/** Turn-failure kinds the supervisor is called for and must never leave unanswered. */
-const ACTIONABLE = new Set([
-  "failure",
-  "blocked",
-  "partial",
-  "verify_rejected",
-  "escalated",
-  CONFORMANCE_GAPS_TRIGGER,
-]);
 
 /** The plan supervisor. */
 export class PlanSupervisor {
@@ -253,10 +248,29 @@ export class PlanSupervisor {
   private askQuestion(
     context: PassContext,
     plan: Plan,
-    input: { question: string; options?: string[]; taskKey?: string; askedBy: string },
+    input: {
+      question: string;
+      options?: string[];
+      taskKey?: string;
+      askedBy: string;
+      acceptance?: PlanQuestion["acceptance"];
+      /** The tasks whose interface mismatch the question is about. */
+      pair?: [string, string];
+      /** The question is about an instruction the supervisor did not act on. */
+      instruction?: boolean;
+    },
   ): void {
     const { plans, queue } = context;
-    const added = plans.supervision().addQuestion({ planId: plan.id, ...input }, this.now());
+    const { instruction, ...fields } = input;
+    const about = instruction && input.taskKey ? queue.getByTaskKey(input.taskKey) : null;
+    const added = plans.supervision().addQuestion(
+      {
+        planId: plan.id,
+        ...fields,
+        ...(about ? { closesAfter: { taskPending: about.status === "pending" } } : {}),
+      },
+      this.now(),
+    );
     if (!added.created) return;
     plans.appendEvent(
       plan.id,
@@ -265,6 +279,8 @@ export class PlanSupervisor {
       {
         questionId: added.question.id,
         question: input.question,
+        ...(input.pair ? { pair: input.pair } : {}),
+        ...(instruction ? { instruction } : {}),
       },
       this.now(),
     );
@@ -300,7 +316,10 @@ export class PlanSupervisor {
   private maybeStartTurn(context: PassContext, plan: Plan): void {
     const supervision = context.plans.supervision();
     const settings = this.options.settings();
-    const { reviews, triggers } = this.pendingWork(context, plan);
+    const { reviews, triggers } = pendingPlanWork(context.plans, plan.id, {
+      reviewsEnabled: settings.conformanceReview,
+      now: this.now(),
+    });
     const instructions = supervision.pendingInstructions(plan.id);
     if (triggers.length + reviews.length + instructions.length === 0) return;
     const selection = this.selection();
@@ -320,12 +339,17 @@ export class PlanSupervisor {
     }
     if (this.waitingOutLimit(context, plan, selection.harness)) return;
     // Reviews go first: their verdicts may add triggers the next turn handles.
-    const runnable = reviews.length > 0 ? [] : this.applyCaps(context, plan, triggers, settings);
-    const heard = reviews.length > 0 ? [] : this.capInstructions(context, plan, instructions);
+    const { runnable, heard } =
+      reviews.length > 0
+        ? { runnable: [], heard: [] }
+        : this.capPersonTurns(context, plan, {
+            runnable: this.applyCaps(context, plan, triggers, settings),
+            heard: this.capInstructions(context, plan, instructions),
+          });
     if (reviews.length === 0 && runnable.length === 0 && heard.length === 0) return;
     const label =
       reviews.length > 0
-        ? `conformance review of ${reviews.length} task(s)`
+        ? `${reviews.length} review(s)`
         : describeTurn({
             triggers: runnable,
             instructions: heard,
@@ -383,28 +407,6 @@ export class PlanSupervisor {
     }
   }
 
-  /** The plan's pending triggers: conformance reviews (when still wanted) and the rest. */
-  private pendingWork(
-    context: PassContext,
-    plan: Plan,
-  ): { reviews: PlanTrigger[]; triggers: PlanTrigger[] } {
-    const supervision = context.plans.supervision();
-    const pending = supervision.pendingTriggers(plan.id);
-    let reviews = pending.filter((trigger) => trigger.kind === CONFORMANCE_REVIEW_TRIGGER);
-    if (reviews.length > 0 && !this.options.settings().conformanceReview) {
-      // Turned off since the task finished: nothing to review.
-      supervision.markTriggersHandled(
-        reviews.map((trigger) => trigger.id),
-        this.now(),
-      );
-      reviews = [];
-    }
-    return {
-      reviews,
-      triggers: pending.filter((trigger) => trigger.kind !== CONFORMANCE_REVIEW_TRIGGER),
-    };
-  }
-
   /** Wait out a usage limit: the work stays pending and nothing is spent. */
   private waitingOutLimit(context: PassContext, plan: Plan, harness: AgentHarness): boolean {
     const limited = this.usageLimits.limitedUntil(harness.name);
@@ -428,20 +430,24 @@ export class PlanSupervisor {
     return true;
   }
 
+  /** The turn cap in force for the plan, which grows with its tasks. */
+  private planCap(plans: PlanStore, planId: string): number {
+    return effectiveMaxSupervisorTurns(this.options.settings(), plans.tasks(planId).length);
+  }
+
   /**
-   * Instructions a turn may handle. Past the plan's turn cap an instruction
-   * becomes a question instead of a turn.
+   * Instructions a turn may handle. They are the person's own, so only
+   * `max_supervisor_turns = 0` ("always ask") turns one into a question.
    */
   private capInstructions(
     context: PassContext,
     plan: Plan,
     instructions: readonly PlanInstruction[],
   ): PlanInstruction[] {
-    const max = this.options.settings().maxSupervisorTurns;
-    if (instructions.length === 0 || context.plans.supervision().state(plan.id).turnCount < max) {
+    if (instructions.length === 0 || this.planCap(context.plans, plan.id) > 0) {
       return [...instructions];
     }
-    const reason = `the plan's limit of ${max} supervisor turns (set in [orchestrator]) is used up`;
+    const reason = "the plan's limit of 0 supervisor turns (set in [orchestrator]) is used up";
     for (const instruction of instructions) {
       this.askQuestion(context, plan, {
         question:
@@ -465,7 +471,8 @@ export class PlanSupervisor {
 
   /**
    * Triggers a turn may handle. A trigger past the plan's or its task's turn
-   * cap is dropped and becomes a question instead.
+   * cap is dropped and becomes a question instead. A person's answer is only
+   * held back by a plan cap of 0.
    */
   private applyCaps(
     context: PassContext,
@@ -475,26 +482,31 @@ export class PlanSupervisor {
   ): PlanTrigger[] {
     const { plans } = context;
     const supervision = plans.supervision();
-    const used = supervision.state(plan.id).turnCount;
+    const state = supervision.state(plan.id);
+    const used = state.turnCount - state.personTurnCount;
+    const max = this.planCap(plans, plan.id);
+    const turns = plans.eventsOfKind(plan.id, "supervisor_turn").filter(isChargedTurn);
     const keep: PlanTrigger[] = [];
     for (const trigger of triggers) {
-      const taskTurns = trigger.taskKey
-        ? plans.countEvents(plan.id, "supervisor_turn", trigger.taskKey)
-        : 0;
-      const planCapped = used >= settings.maxSupervisorTurns;
-      const taskCapped = trigger.taskKey !== undefined && taskTurns >= settings.maxTurnsPerTask;
+      const person = isPersonTrigger(trigger);
+      const taskTurns = turns.filter((turn) => turn.detail.taskKey === trigger.taskKey).length;
+      const planCapped = max === 0 || (!person && used >= max);
+      const taskCapped =
+        !person && trigger.taskKey !== undefined && taskTurns >= settings.maxTurnsPerTask;
       if (!planCapped && !taskCapped) {
         keep.push(trigger);
         continue;
       }
       const limit = planCapped
-        ? `the plan's limit of ${settings.maxSupervisorTurns} supervisor turns`
+        ? `the plan's limit of ${max} supervisor turns`
         : `the task's limit of ${settings.maxTurnsPerTask} supervisor turns`;
       this.askQuestion(context, plan, {
         question:
           `The supervisor reached ${limit} (set in [orchestrator]) and will not act again on its ` +
           `own. ${trigger.detail}\nWhat should happen?`,
         ...(trigger.taskKey ? { taskKey: trigger.taskKey } : {}),
+        ...(trigger.kind === CONFORMANCE_GAPS_TRIGGER ? { acceptance: {} } : {}),
+        ...mismatchAcceptance(trigger),
         askedBy: RULES_ACTOR,
       });
       plans.appendEvent(
@@ -512,20 +524,51 @@ export class PlanSupervisor {
     return keep;
   }
 
+  /**
+   * The ceiling on turns a person starts, against abuse (an agent answering or
+   * instructing in a loop). Past it their input is closed with the reason on
+   * the timeline; asking another question would only invite the next round.
+   */
+  private capPersonTurns(
+    context: PassContext,
+    plan: Plan,
+    work: { runnable: PlanTrigger[]; heard: PlanInstruction[] },
+  ): { runnable: PlanTrigger[]; heard: PlanInstruction[] } {
+    const { runnable, heard } = work;
+    const supervision = context.plans.supervision();
+    if (
+      runnable.length + heard.length === 0 ||
+      !runnable.every(isPersonTrigger) ||
+      supervision.state(plan.id).personTurnCount < MAX_PERSON_SUPERVISOR_TURNS
+    ) {
+      return work;
+    }
+    const reason = `the plan's limit of ${MAX_PERSON_SUPERVISOR_TURNS} person-initiated turns is used up`;
+    context.plans.appendEvent(plan.id, "supervisor_capped", RULES_ACTOR, { reason }, this.now());
+    supervision.markTriggersHandled(
+      runnable.map((trigger) => trigger.id),
+      this.now(),
+    );
+    settleInstructions(context.plans, plan.id, heard, `not run: ${reason}`, { now: this.now() });
+    return { runnable: [], heard: [] };
+  }
+
   private async executeReviews(
     plan: Plan,
     reviews: readonly PlanTrigger[],
     selection: Extract<SupervisorHarnessSelection, { enabled: true }>,
   ): Promise<void> {
     const view = this.assistantView();
-    await runConformanceReviews({
+    const { workspaceDir } = this.options;
+    await runPlanReviews({
       workspaceDir: this.options.workspaceDir,
       plan,
       triggers: reviews,
       harness: selection.harness,
       ownHarness: selection.ownHarness,
       assistant: view,
-      fetchDiff: this.options.fetchDiff ?? fetchPrDiffWithGh,
+      fetchDiff: this.options.fetchDiff ?? createGhDiffFetcher(workspaceDir),
+      fetchHead: this.options.fetchHead ?? createGhHeadFetcher(workspaceDir),
       ...(this.options.launcher ? { launcher: this.options.launcher } : {}),
       ...(this.options.startBridge ? { startBridge: this.options.startBridge } : {}),
       signal: this.abort.signal,
@@ -546,11 +589,18 @@ export class PlanSupervisor {
     const queue = new InjectedTaskStore(dbPath);
     try {
       const supervision = plans.supervision();
-      const settings = this.options.settings();
-      const number = supervision.incrementTurns(plan.id);
+      const charged = !triggers.every(isPersonTrigger);
+      const number = supervision.incrementTurns(plan.id, 1, !charged);
+      const gaps = triggers.filter((trigger) => trigger.kind === CONFORMANCE_GAPS_TRIGGER);
       const toolbox = new SupervisorToolbox({
         workspaceDir: this.options.workspaceDir,
         planId: plan.id,
+        settings: this.options.settings(),
+        personRequested: triggers.length === 0 && instructions.length > 0,
+        gaps: {
+          taskKeys: new Set(gaps.flatMap((t) => (t.taskKey ? [t.taskKey] : []))),
+          only: gaps.length > 0 && gaps.length === triggers.length && instructions.length === 0,
+        },
         onQuestion: (question) => this.notifyToolboxQuestion(plan, question),
         ...(this.options.now ? { now: this.options.now } : {}),
       });
@@ -565,7 +615,10 @@ export class PlanSupervisor {
           triggers,
           instructions,
           questions: supervision.questions(plan.id).slice(-10),
-          turn: { number, max: settings.maxSupervisorTurns },
+          turn: {
+            used: number - supervision.state(plan.id).personTurnCount,
+            max: this.planCap(plans, plan.id),
+          },
         }),
       );
       const result = await runSupervisorTurn({
@@ -583,7 +636,7 @@ export class PlanSupervisor {
       const context = { plans, queue, dbPath };
       if (!result.ok && "usageLimit" in result) {
         const until = this.recordLimit(selection.harness.name, result.usageLimit);
-        supervision.incrementTurns(plan.id, -1);
+        supervision.incrementTurns(plan.id, -1, !charged);
         plans.appendEvent(
           plan.id,
           "supervisor_waiting",
@@ -600,7 +653,7 @@ export class PlanSupervisor {
       if (this.abort.signal.aborted) {
         // The worker is stopping and killed the turn: it did not finish, so it
         // costs nothing and its triggers stay pending for the next worker.
-        supervision.incrementTurns(plan.id, -1);
+        supervision.incrementTurns(plan.id, -1, !charged);
         return;
       }
       const taskKeys = [...new Set(triggers.flatMap((t) => (t.taskKey ? [t.taskKey] : [])))];
@@ -612,6 +665,7 @@ export class PlanSupervisor {
           "supervisor",
           {
             turn: number,
+            charged,
             taskKey,
             ...(localId ? { localId } : {}),
             triggers: triggers.filter((t) => t.taskKey === taskKey).map((t) => t.kind),
@@ -626,6 +680,7 @@ export class PlanSupervisor {
           "supervisor",
           {
             turn: number,
+            charged,
             triggers: [...triggers.map((t) => t.kind), ...instructions.map(() => "instruction")],
           },
           this.now(),
@@ -670,40 +725,15 @@ export class PlanSupervisor {
         now: this.now(),
         counts,
       });
-      this.guardSilentTurn(context, plan, work, toolbox, result.summary);
+      guardSilentTurn(context, plan, {
+        work,
+        toolbox,
+        summary: result.summary,
+        ask: (question) => this.askQuestion(context, plan, question),
+      });
     } finally {
       plans.close();
       queue.close();
-    }
-  }
-
-  /** A turn that did nothing about a failure must not leave the plan silently stuck. */
-  private guardSilentTurn(
-    context: PassContext,
-    plan: Plan,
-    work: { triggers: readonly PlanTrigger[]; instructions: readonly PlanInstruction[] },
-    toolbox: SupervisorToolbox,
-    summary: string,
-  ): void {
-    if (toolbox.applied + toolbox.asked + toolbox.refused > 0) return;
-    const { triggers, instructions } = work;
-    for (const instruction of instructions) {
-      this.askQuestion(context, plan, {
-        question:
-          `The supervisor did not act on ${instruction.actor}'s instruction${summary ? ` ("${summary}")` : ""}.\n` +
-          `Instruction: ${instruction.message}\nWhat should happen?`,
-        askedBy: RULES_ACTOR,
-      });
-    }
-    for (const trigger of triggers) {
-      if (!ACTIONABLE.has(trigger.kind)) continue;
-      this.askQuestion(context, plan, {
-        question:
-          `The supervisor looked at this and changed nothing${summary ? ` ("${summary}")` : ""}. ` +
-          `${trigger.detail}\nWhat should happen?`,
-        ...(trigger.taskKey ? { taskKey: trigger.taskKey } : {}),
-        askedBy: RULES_ACTOR,
-      });
     }
   }
 

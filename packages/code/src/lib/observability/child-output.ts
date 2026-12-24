@@ -30,6 +30,24 @@ export function childOutputMode(explicit?: "inherit" | "ignore"): ChildOutputMod
   return isWorkerCaptureActive() ? "pipe" : "inherit";
 }
 
+/** Env marker set on subprocesses whose stdout/stderr the worker forwards into its log. */
+export const FORWARDED_OUTPUT_ENV = "DEVINTERN_FORWARDED_OUTPUT";
+
+/** Env entries to add to a spawn: the forwarded-output marker, only when output is piped. */
+export function forwardedOutputEnv(mode: ChildOutputMode): Record<string, string> {
+  return mode === "pipe" ? { [FORWARDED_OUTPUT_ENV]: "1" } : {};
+}
+
+/**
+ * Whether an agent call should mirror the harness's raw output to this
+ * process's stdout/stderr. A worker-forwarded child whose transcript is
+ * already going to a harness log sink stays quiet, so the transcript does not
+ * flood the worker's error log. Without a sink the output is the only copy.
+ */
+export function shouldEchoAgentOutput(hasLogSink: boolean): boolean {
+  return !(process.env[FORWARDED_OUTPUT_ENV] === "1" && hasLogSink);
+}
+
 /** Longest partial line held before it is flushed without a newline. */
 const MAX_PENDING_CHARS = 64 * 1024;
 

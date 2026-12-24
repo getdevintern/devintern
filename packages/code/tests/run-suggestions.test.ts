@@ -6,6 +6,7 @@ import { join } from "path";
 
 import { readImplementationReport } from "../src/lib/agent/implementation-report";
 import { withImplementationSummary } from "../src/lib/agent/implementation-summary";
+import { SCRATCH_DIR_NOTE } from "../src/lib/prompts/scratch-dir";
 import {
   parseRunSuggestions,
   stripSuggestionsBlock,
@@ -182,6 +183,7 @@ describe("injection and report reading", () => {
     expect(prompt).toContain(SUGGESTIONS_START);
     expect(prompt).toContain("Goal outcome");
     expect(prompt).toContain("did not already delegate");
+    expect(prompt.split(SCRATCH_DIR_NOTE)).toHaveLength(2);
   });
 
   describe("readImplementationReport", () => {

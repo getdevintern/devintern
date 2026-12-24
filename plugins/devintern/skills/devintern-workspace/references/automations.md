@@ -2,7 +2,7 @@
 
 Use `[[automations]]` in the selected `workspace.toml` for recurring prompt-based work. Each occurrence runs the normal task pipeline in the registered repository's persistent base worktree with shared workspace and repo environment layers. It does not create a tracker ticket or receive team-specific tracker credentials. An automation-only workspace can omit the task query and tracker credentials; the workspace schema still requires `[defaults].tracker` to name a supported tracker. Unattended execution needs worker automation access and a configured agent.
 
-Read the [recurring automation guide](https://devintern.com/docs/code/automations) for product behavior and [How occurrences run](https://devintern.com/docs/code/automations#how-occurrences-run) for execution context. In a source checkout, use `docs/code/automations.md`, `docs/code/workspaces.md`, and `packages/code/src/lib/automation/config.ts`. Installed skills must work without that checkout.
+User guides: [recurring automations](https://devintern.com/docs/code/automations) and [how occurrences run](https://devintern.com/docs/code/automations#how-occurrences-run). In a source checkout, use `docs/code/automations.md`, `docs/code/workspaces.md`, and `packages/code/src/lib/automation/config.ts`. Installed skills must work without that checkout.
 
 ## Start from a bundled pack when one fits
 
@@ -24,6 +24,8 @@ Automations bypass `[worker.schedule]` task pickup windows. Encode requested hou
 ## Write the task prompt
 
 Put the task description in a Markdown file in the workspace home's `prompts/` directory, next to `workspace.toml`, named after the automation ID (`prompts/<id>.md`), and point the entry at it with `prompt_file = "prompts/<id>.md"`. Relative paths start at the workspace home, not the repository; `~` is expanded. Set exactly one of `prompt_file` or inline `prompt`. Inline `prompt` still works and suits a one-line task; leave existing inline entries inline unless the user asks to move them. `prompt_file` needs DevIntern Code 2.36.0 or newer: check `devintern --version`, and use inline `prompt` on older versions. Do not create prompt files under `automations/`, which holds per-run copies that are safe to delete.
+
+To change an existing prompt file when the `devintern` MCP tools `get_automation_prompt` and `propose_automation_prompt_change` are available (the dashboard assistant, which cannot write the workspace home), read it with the first and propose the full new text with the second; a person applies it. Name every automation in the returned `automationIds`, since the change affects all of them. Do not hand the user a file to copy over. The tools only cover existing files under `prompts/`.
 
 The prompt is the task description. Include the necessary context, one bounded unit of work per occurrence, acceptance criteria, verification commands appropriate to the repository, and when to stop or make no changes. Prefer concrete recurring maintenance over broad instructions such as "improve the codebase."
 

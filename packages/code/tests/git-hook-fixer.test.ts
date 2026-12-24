@@ -8,6 +8,7 @@ import {
   isCommitAlreadyComplete,
   verifyPushHookFix,
 } from "../src/lib/agent/git-hook-fixer";
+import { HOOK_ERROR_EXCERPT_BUDGET, hookErrorExcerpt } from "../src/lib/review/hook-output-excerpt";
 import { Utils } from "../src/lib/utils";
 
 describe("git-hook-fixer", () => {
@@ -333,15 +334,53 @@ describe("verifyPushHookFix", () => {
     expect(result.hookError).toBeUndefined();
   });
 
-  function stubPushOutput(stderr: string) {
+  function stubPushOutput(stderr: string, failures = Number.POSITIVE_INFINITY) {
     const executeGitCommand = Utils.executeGitCommand;
+    let pushes = 0;
     return spyOn(Utils, "executeGitCommand").mockImplementation((args, options) => {
-      if (args[0] === "push") {
+      if (args[0] === "push" && ++pushes <= failures) {
         return Promise.resolve({ success: false, output: "", error: stderr });
       }
       return executeGitCommand(args, options);
     });
   }
+
+  const pushCount = (gitCommands: ReturnType<typeof stubPushOutput>) =>
+    gitCommands.mock.calls.filter(([args]) => args[0] === "push").length;
+
+  const BARE_FAILURE =
+    "To https://github.com/acme/repo\n ! [remote rejected] feature/dev-74 -> feature/dev-74 (failed)\nerror: failed to push some refs to 'https://github.com/acme/repo'";
+
+  test("pushCurrentBranch retries a bare 'failed' rejection once and succeeds", async () => {
+    git(repoDir, "commit --allow-empty -m 'local-only commit'");
+    const gitCommands = stubPushOutput(BARE_FAILURE, 1);
+    try {
+      const result = await Utils.pushCurrentBranch({ cwd: repoDir, transientRetryDelayMs: 0 });
+
+      expect(result.success).toBe(true);
+      expect(pushCount(gitCommands)).toBe(2);
+      expect(git(remoteDir, "rev-parse feature/dev-74")).toBe(git(repoDir, "rev-parse HEAD"));
+    } finally {
+      gitCommands.mockRestore();
+    }
+  });
+
+  test("pushCurrentBranch reports a repeated bare 'failed' rejection as temporary", async () => {
+    git(repoDir, "commit --allow-empty -m 'local-only commit'");
+    const gitCommands = stubPushOutput(BARE_FAILURE);
+    try {
+      const result = await Utils.pushCurrentBranch({ cwd: repoDir, transientRetryDelayMs: 0 });
+
+      expect(result.success).toBe(false);
+      expect(result.remoteRejection?.reason).toBe("failed");
+      expect(result.hookError).toBeUndefined();
+      expect(result.message).toContain("temporary GitHub error");
+      expect(result.message).not.toContain("server-side rule");
+      expect(pushCount(gitCommands)).toBe(2);
+    } finally {
+      gitCommands.mockRestore();
+    }
+  });
 
   test("pushCurrentBranch does not send GitHub's workflow scope rejection to the hook fixer", async () => {
     git(repoDir, "commit --allow-empty -m 'local-only commit'");
@@ -364,6 +403,7 @@ describe("verifyPushHookFix", () => {
       expect(result.message).toContain("Workflows read and write");
       expect(result.message).toContain(".github/workflows/onboarding-golden-path.yml");
       expect(result.message).not.toMatch(/^[^:]*: To https/);
+      expect(pushCount(gitCommands)).toBe(1);
       expect(result.message.startsWith("Push of 'feature/dev-74' rejected by the remote")).toBe(
         true,
       );
@@ -389,6 +429,7 @@ describe("verifyPushHookFix", () => {
       expect(result.hookError).toBeUndefined();
       expect(result.remoteRejection?.reason).toBe(reason);
       expect(result.message).toContain(reason);
+      expect(pushCount(gitCommands)).toBe(1);
     } finally {
       gitCommands.mockRestore();
     }
@@ -438,10 +479,11 @@ describe("verifyPushHookFix", () => {
 
 describe("buildGitHookFixPrompt", () => {
   const BULK_STAGE = /git add (\.|-A|--all)/;
+  const failure = { hookError: "(fail) widgets > renders" };
 
   for (const hookType of ["commit", "push"] as const) {
     test(`${hookType} prompt stages only real work, never the whole tree`, () => {
-      const prompt = buildGitHookFixPrompt(hookType, "/out/*/git-hook-errors.log");
+      const prompt = buildGitHookFixPrompt(hookType, failure);
 
       expect(prompt).toContain("git add -u");
       expect(prompt).toContain("git add <path>   # for each new file you intentionally created");
@@ -451,14 +493,14 @@ describe("buildGitHookFixPrompt", () => {
   }
 
   test("commit prompt keeps the explicit -m retry step", () => {
-    const prompt = buildGitHookFixPrompt("commit", "/out/*/git-hook-errors.log");
+    const prompt = buildGitHookFixPrompt("commit", failure);
 
     expect(prompt).toContain('git commit -m "fix: resolve pre-commit hook failures"');
-    expect(prompt).toContain("tail -n 100 /out/*/git-hook-errors.log");
+    expect(prompt).not.toContain("git push");
   });
 
   test("push prompt keeps the amend and verify steps", () => {
-    const prompt = buildGitHookFixPrompt("push", "/out/*/git-hook-errors.log");
+    const prompt = buildGitHookFixPrompt("push", failure);
 
     expect(prompt).toContain("git push origin HEAD");
     expect(prompt).toContain("git commit --amend --no-edit");
@@ -466,7 +508,7 @@ describe("buildGitHookFixPrompt", () => {
   });
 
   test("lease push prompt verifies under the lease and forbids a plain push", () => {
-    const prompt = buildGitHookFixPrompt("push", "/out/*/git-hook-errors.log", {
+    const prompt = buildGitHookFixPrompt("push", failure, {
       branch: "feature/dev-74",
       sha: "abc123",
     });
@@ -481,5 +523,38 @@ describe("buildGitHookFixPrompt", () => {
     expect(prompt).toContain(
       "- Do not push: the runner publishes this rewritten branch under `--force-with-lease` after verification",
     );
+  });
+
+  test("shows an early failure from a long output, within the excerpt budget", () => {
+    const passing = Array.from({ length: 5000 }, (_, i) => `(pass) case ${i} [0.10ms]`);
+    const hookError = [
+      "(fail) cancelling a running ad-hoc task > settles in the background",
+      ...passing,
+      "typecheck passed",
+    ].join("\n");
+    const prompt = buildGitHookFixPrompt("push", { hookError });
+
+    expect(prompt).toContain("(fail) cancelling a running ad-hoc task");
+    expect(prompt).toContain("<!-- BEGIN UNTRUSTED EXTERNAL CONTENT: pre-push hook output -->");
+    expect(prompt).toContain("**Re-run only that check first**");
+    expect(prompt).toContain("does not reproduce and looks unrelated");
+    expect(hookErrorExcerpt(hookError).length).toBeLessThanOrEqual(HOOK_ERROR_EXCERPT_BUDGET);
+    expect(prompt.length).toBeLessThan(HOOK_ERROR_EXCERPT_BUDGET + 3000);
+  });
+
+  test("drops NUL bytes so the prompt can be passed to the agent in argv", () => {
+    const prompt = buildGitHookFixPrompt("push", { hookError: "(fail) dumps \0bin\0ary" });
+
+    expect(prompt).toContain("(fail) dumps binary");
+    expect(prompt).not.toContain("\0");
+  });
+
+  test("names a log file only when the full output was saved", () => {
+    const without = buildGitHookFixPrompt("commit", failure);
+    expect(without).not.toContain(".log");
+    expect(without).not.toContain("full hook output is saved");
+
+    const saved = buildGitHookFixPrompt("commit", { ...failure, hookOutputPath: "/x/out.log" });
+    expect(saved).toContain("The full hook output is saved in `/x/out.log`");
   });
 });

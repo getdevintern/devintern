@@ -16,7 +16,10 @@ export interface LoginArgs {
   email?: string;
   /** Start the sign-in, print the address, and exit without waiting. */
   noWait: boolean;
-  /** Finish a `--no-wait` sign-in with the address the browser landed on. */
+  /**
+   * Finish a `--no-wait` sign-in: the address the browser landed on, or `""`
+   * to wait for the browser and collect the code from devintern.com.
+   */
   complete?: string;
   /** Print one JSON document on stdout. */
   json: boolean;
@@ -45,7 +48,8 @@ const FLAG_ADVICE: Record<string, string> = {
   "--no-browser":
     "The sign-in address is always printed. To print it and exit without waiting, use --no-wait.",
   "--headless": "To print the sign-in address and exit without waiting, use --no-wait.",
-  "--code": "Pass the address the browser landed on with --complete '<address>'.",
+  "--code":
+    "Run --complete to wait for the browser, or pass the address it landed on: --complete '<address>'.",
 };
 
 /** Read flags into `args`; method names and addresses go to `positionals`. */
@@ -73,21 +77,15 @@ function readFlags(
     else if (flag === "--no-relay" && commandName.startsWith(WORKER_LOGIN_COMMAND)) {
       args.noRelay = true;
     } else if (flag === "--complete") {
-      const value = takeValue()?.trim();
-      if (!value) {
-        return {
-          ok: false,
-          error: `--complete needs the address the browser landed on, in quotes: ${commandName} --complete 'http://127.0.0.1:17865/auth/callback?code=...'`,
-        };
-      }
-      args.complete = value;
+      // Without an address, wait for the browser.
+      args.complete = takeValue()?.trim() ?? "";
     } else if (flag === "--provider" || flag === "--email") {
       const value = takeValue();
       if (!value) return { ok: false, error: `${flag} needs a value. ${usage}` };
       if (flag === "--email" && !EMAIL_PATTERN.test(value)) {
         return {
           ok: false,
-          error: `--email needs an address (e.g. ${commandName} --email you@company.com).`,
+          error: `--email needs an address (e.g. ${commandName} --email you@example.com).`,
         };
       }
       positionals.push(value);
@@ -116,7 +114,7 @@ function applyPositionals(
     if (!method) {
       return {
         ok: false,
-        error: `Unknown sign-in method "${value}". Use one of: github, google, x, email <address>. Run \`${commandName} --help\` for usage.`,
+        error: `Unknown sign-in method "${value}". Use one of: github, google, x, email. Run \`${commandName} --help\` for usage.`,
       };
     }
     if (args.method && args.method !== method) {
@@ -138,25 +136,19 @@ function checkCombination(args: LoginArgs, commandName: string): Failure | null 
   if (args.complete !== undefined && (args.method || args.noWait)) {
     return {
       ok: false,
-      error: `--complete finishes the sign-in that \`--no-wait\` started; pass it on its own: ${commandName} --complete '<address>'`,
+      error: `--complete finishes the sign-in that \`--no-wait\` started; pass it on its own: ${commandName} --complete`,
     };
   }
   if (args.noWait && !args.method) {
     return {
       ok: false,
-      error: `--no-wait needs a sign-in method: ${commandName} github --no-wait (or google, x, email you@company.com).`,
-    };
-  }
-  if (args.noWait && args.method === "email" && !args.email) {
-    return {
-      ok: false,
-      error: `Email sign-in with --no-wait needs the address: ${commandName} email you@company.com --no-wait`,
+      error: `--no-wait needs a sign-in method: ${commandName} github --no-wait (or google, x, email).`,
     };
   }
   if (args.json && !args.method && args.complete === undefined) {
     return {
       ok: false,
-      error: `--json cannot answer the method prompt; pass a method: ${commandName} github --json (or google, x, email you@company.com).`,
+      error: `--json cannot answer the method prompt; pass a method: ${commandName} github --json (or google, x, email).`,
     };
   }
   return null;
@@ -180,7 +172,8 @@ export function parseLoginArgs(argv: readonly string[], commandName: string): Lo
 }
 
 /**
- * Parse a `worker init --sign-in` value: `github`, `google`, `x`, or an email address.
+ * Parse a `worker init --sign-in` value: `github`, `google`, `x`, `email`, or an
+ * email address (filled in on the email sign-in page).
  *
  * @param value - The flag value.
  * @returns The sign-in method, or one error message.
@@ -188,17 +181,13 @@ export function parseLoginArgs(argv: readonly string[], commandName: string): Lo
 export function parseSignInMethod(
   value: string | undefined,
 ): { ok: true; login: ResolvedLogin } | Failure {
-  const usage =
-    "--sign-in needs a method: github, google, x, or your email address (for an email link).";
+  const usage = "--sign-in needs a method: github, google, x, or email.";
   if (!value || value.startsWith("-") || !value.trim()) return { ok: false, error: usage };
   const parsed = parseLoginArgs([value.trim()], "--sign-in");
   if (!parsed.ok || !parsed.args.method) return { ok: false, error: `${usage} Got "${value}".` };
   if (parsed.args.method !== "email") return { ok: true, login: { method: parsed.args.method } };
-  if (!parsed.args.email) {
-    return {
-      ok: false,
-      error: "--sign-in email needs the address instead: --sign-in you@company.com",
-    };
-  }
-  return { ok: true, login: { method: "email", email: parsed.args.email } };
+  return {
+    ok: true,
+    login: { method: "email", ...(parsed.args.email ? { email: parsed.args.email } : {}) },
+  };
 }

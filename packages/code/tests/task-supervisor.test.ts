@@ -1,8 +1,9 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 
 import {
   createTaskSupervisor,
   JobNotStartedError,
+  JobWithdrawnError,
   PRIORITY_AGING_MS,
 } from "../src/lib/worker/supervisor";
 import type { HostCheckoutClass, JobKind } from "../src/lib/worker/supervisor";
@@ -146,6 +147,169 @@ describe("TaskSupervisor priority", () => {
     holder.resolve();
     await Promise.all([holding, merge]);
     expect(started).toEqual(["automation", "merge"]);
+  });
+});
+
+describe("TaskSupervisor withdrawal", () => {
+  const limits = { maxConcurrency: 1, maxConcurrencyPerRepo: 1 };
+
+  /** A supervisor whose only slot is held until `release()`. */
+  function busy() {
+    const supervisor = createTaskSupervisor(limits);
+    const gate = deferred<void>();
+    const holding = supervisor.schedule(
+      request({ id: "holder", repo: "web", run: () => gate.promise }),
+    );
+    const release = async () => {
+      gate.resolve();
+      await holding;
+    };
+    return { supervisor, release };
+  }
+
+  test("aborting a queued job removes it, rejects it, and frees its id", async () => {
+    const { supervisor, release } = busy();
+    const controller = new AbortController();
+    let started = 0;
+    const job = request({
+      id: "queued",
+      repo: "web",
+      run: async () => {
+        started++;
+      },
+    });
+    const withdrawn = supervisor.schedule({ ...job, signal: controller.signal });
+    expect(supervisor.queuedCount()).toBe(1);
+
+    controller.abort();
+
+    const error = await withdrawn.catch((reason: unknown) => reason);
+    expect(error).toBeInstanceOf(JobWithdrawnError);
+    expect(error).not.toBeInstanceOf(JobNotStartedError);
+    expect(supervisor.queuedCount()).toBe(0);
+    const again = supervisor.schedule(job);
+    await release();
+    await again;
+    expect(started).toBe(1);
+  });
+
+  test("an already-aborted signal never starts the job, even with a free slot", async () => {
+    const supervisor = createTaskSupervisor(limits);
+    let started = false;
+    const scheduled = supervisor.schedule({
+      ...request({
+        id: "aborted",
+        repo: "web",
+        run: async () => {
+          started = true;
+        },
+      }),
+      signal: AbortSignal.abort(),
+    });
+
+    await expect(scheduled).rejects.toBeInstanceOf(JobWithdrawnError);
+    expect(started).toBe(false);
+    expect(supervisor.inFlightCount()).toBe(0);
+  });
+
+  test("abort racing admission settles exactly once, whichever side wins", async () => {
+    for (const abortFirst of [true, false]) {
+      const { supervisor, release } = busy();
+      const controller = new AbortController();
+      let started = 0;
+      let settled = 0;
+      const outcome = supervisor
+        .schedule({
+          ...request({
+            id: "racer",
+            repo: "web",
+            run: async () => {
+              started++;
+              return "ran";
+            },
+          }),
+          signal: controller.signal,
+        })
+        .then(
+          (value) => value,
+          (error: unknown) => (error as Error).name,
+        )
+        .finally(() => settled++);
+
+      // Releasing the holder admits the racer one microtask later.
+      if (abortFirst) controller.abort();
+      const released = release();
+      if (!abortFirst) {
+        while (started === 0) await Promise.resolve();
+        controller.abort();
+      }
+      await released;
+
+      expect(await outcome).toBe(abortFirst ? "JobWithdrawnError" : "ran");
+      expect(started).toBe(abortFirst ? 0 : 1);
+      expect(settled).toBe(1);
+      expect(supervisor.stats()).toMatchObject({ running: 0, queued: 0 });
+    }
+  });
+
+  test("the listener is removed once the job starts and a later abort leaves it running", async () => {
+    const { supervisor, release } = busy();
+    const controller = new AbortController();
+    const removed = spyOn(controller.signal, "removeEventListener");
+    const gate = deferred<void>();
+    let jobSignal: AbortSignal | undefined;
+    const running = supervisor.schedule({
+      ...request({
+        id: "started",
+        repo: "web",
+        run: (signal) => {
+          jobSignal = signal;
+          return gate.promise;
+        },
+      }),
+      signal: controller.signal,
+    });
+    expect(removed).not.toHaveBeenCalled();
+    await release();
+    expect(removed).toHaveBeenCalledTimes(1);
+
+    controller.abort();
+    expect(jobSignal?.aborted).toBe(false);
+    expect(supervisor.inFlightCount()).toBe(1);
+    gate.resolve();
+    await running;
+  });
+
+  test("an admission hold removes the listener of the jobs it rejects", async () => {
+    const { supervisor, release } = busy();
+    const controller = new AbortController();
+    const removed = spyOn(controller.signal, "removeEventListener");
+    const held = supervisor.schedule({
+      ...request({ id: "held", repo: "web", run: async () => {} }),
+      signal: controller.signal,
+    });
+    supervisor.holdAdmissions();
+
+    await expect(held).rejects.toBeInstanceOf(JobNotStartedError);
+    expect(removed).toHaveBeenCalledTimes(1);
+    await release();
+  });
+
+  test("withdrawing the only job the daily cap holds reports the release", async () => {
+    const reports: (string | null)[] = [];
+    const supervisor = createTaskSupervisor(limits, {
+      dailyCap: () => "cap reached",
+      onDailyCapChange: (reason) => reports.push(reason),
+    });
+    const controller = new AbortController();
+    const held = supervisor.schedule({
+      ...request({ id: "capped", repo: "web", run: async () => {} }),
+      signal: controller.signal,
+    });
+    controller.abort();
+
+    await expect(held).rejects.toBeInstanceOf(JobWithdrawnError);
+    expect(reports).toEqual(["cap reached", null]);
   });
 });
 
@@ -499,6 +663,20 @@ describe("TaskSupervisor", () => {
       request({ id: "after-resume", repo: "repo", run: async () => "ran" }),
     );
     expect(admitted).toBe("ran");
+  });
+
+  test("admissionsBlocked follows hold, resume, and drain", async () => {
+    const supervisor = createTaskSupervisor({ maxConcurrency: 1, maxConcurrencyPerRepo: 1 });
+    expect(supervisor.admissionsBlocked()).toBe(false);
+    supervisor.holdAdmissions();
+    expect(supervisor.admissionsBlocked()).toBe(true);
+    expect(supervisor.isDraining()).toBe(false);
+    supervisor.resume();
+    expect(supervisor.admissionsBlocked()).toBe(false);
+    await supervisor.drain();
+    expect(supervisor.admissionsBlocked()).toBe(true);
+    supervisor.resume();
+    expect(supervisor.admissionsBlocked()).toBe(true);
   });
 
   test("resume cannot lift a shutdown drain", async () => {

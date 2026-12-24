@@ -12,21 +12,31 @@ import { captureError } from "@devintern/utils";
 
 import { pinnedHarnessChildEnv } from "../agent/selection";
 import { parseEnvInteger } from "../config/env-integer";
-import { childOutputMode, forwardChildOutput } from "../observability/child-output";
-import { DASHBOARD_FEEDBACK_ENV, formatMentionArg } from "../review/mention-trigger";
-import type { MentionTrigger } from "../review/mention-trigger";
-import { jobMemoryLimitReason, jobMemorySpawn } from "../worker/job-cgroup";
-import type { TaskExecutionResult } from "./task-polling";
 import {
-  cliResultToTaskResult,
-  harnessChainBlockedUntil,
-  runWithFailover,
-} from "../worker/failover";
+  childOutputMode,
+  forwardChildOutput,
+  forwardedOutputEnv,
+} from "../observability/child-output";
+import { harnessLogRunEnv } from "../observability/harness-logs";
+import { DASHBOARD_FEEDBACK_ENV, formatMentionArg } from "../review/mention-trigger";
+import type { DashboardFeedbackTrigger, MentionTrigger } from "../review/mention-trigger";
+import {
+  reclaimRunFromChild,
+  recordRunChildOwner,
+  settleJobChildClose,
+  taskProcessDeathReason,
+} from "../worker/dead-run";
+import { jobMemoryLimitReason, jobMemorySpawn } from "../worker/job-cgroup";
+import { pinnedRetryAt, reportedPinnedRetryAt } from "../worker/pinned-usage-limit";
+import { stopProcessTree } from "../worker/process-group";
+import { trackResultPipe } from "./result-pipe";
+import type { TaskExecutionResult } from "./task-polling";
+import { getWorkerFailover, harnessRunBlockedUntil } from "../worker/failover";
+import { cliResultToTaskResult, runWithFailover } from "../worker/failover-run";
 import {
   AUTOMATION_ACCESS_EXIT_CODE,
   HARNESS_UNAVAILABLE_EXIT_CODE,
   readUsageLimitHint,
-  usageLimitRetryAt,
   USAGE_LIMIT_EXIT_CODE,
   USAGE_LIMIT_FILE_ENV,
   WORKTREE_BUSY_EXIT_CODE,
@@ -56,6 +66,9 @@ const prRunTails = new Map<string, Promise<void>>();
 
 /** Default wall-clock budget for one resolve-conflicts subprocess. */
 export const DEFAULT_RESOLVE_TIMEOUT_MS = 30 * 60 * 1000;
+
+/** SIGTERM → SIGKILL grace for a cancelled or timed-out resolver tree. */
+const RESOLVE_STOP_GRACE_MS = 5_000;
 
 /** Resolver subprocess budget; `WORKER_RESOLVE_TIMEOUT_SECONDS` overrides (0 disables). */
 function resolveTimeoutMs(overrideMs?: number): number {
@@ -141,19 +154,24 @@ export function runAddressReviewViaCli(
   } = {},
 ): Promise<TaskExecutionResult> {
   const { mention, ...rest } = opts;
+  return serializePrRun(repo, prNumber, () =>
+    runSubcommandViaCli("address-review", repo, prNumber, withMention(rest, mention)),
+  );
+}
+
+/** Subprocess options that hand a run its trigger. */
+function withMention<T extends { env?: Record<string, string | undefined> }>(
+  opts: T,
+  mention: MentionTrigger | undefined,
+): T & { extraArgs: string[] } {
+  if (!mention) return { ...opts, extraArgs: [] };
   // Dashboard feedback has no comment to re-fetch, so its text goes through
   // the environment (argv would expose it to `ps`).
   const env =
-    mention?.kind === "dashboard"
-      ? { ...(rest.env ?? process.env), [DASHBOARD_FEEDBACK_ENV]: JSON.stringify(mention) }
-      : rest.env;
-  return serializePrRun(repo, prNumber, () =>
-    runSubcommandViaCli("address-review", repo, prNumber, {
-      ...rest,
-      ...(env ? { env } : {}),
-      extraArgs: mention ? ["--mention", formatMentionArg(mention)] : [],
-    }),
-  );
+    mention.kind === "dashboard"
+      ? { ...(opts.env ?? process.env), [DASHBOARD_FEEDBACK_ENV]: JSON.stringify(mention) }
+      : opts.env;
+  return { ...opts, env, extraArgs: ["--mention", formatMentionArg(mention)] };
 }
 
 /** Run manual feedback addressing for an already canonical change-request URL. */
@@ -164,12 +182,18 @@ export function runAddressReviewUrlViaCli(
     cwd?: string;
     env?: Record<string, string | undefined>;
     signal?: AbortSignal;
+    /** Typed feedback to address (GitLab has no @mention triggers). */
+    mention?: DashboardFeedbackTrigger;
     entrypoint?: string;
     outputStdio?: "inherit" | "ignore";
   } = {},
 ): Promise<TaskExecutionResult> {
+  const { mention, ...rest } = opts;
   return serializePrRun(serializationKey, 0, () =>
-    runSubcommandViaCli("address-review", serializationKey, 0, { ...opts, webUrl }),
+    runSubcommandViaCli("address-review", serializationKey, 0, {
+      ...withMention(rest, mention),
+      webUrl,
+    }),
   );
 }
 
@@ -197,6 +221,8 @@ export function runResolveConflictsViaCli(
     signal?: AbortSignal;
     /** Harness pinned by `[workspace].conflict_resolution_harness` (skips failover). */
     harnessPin?: string;
+    /** Worker run the resolver's agent transcripts belong to. */
+    runId?: number;
   } = {},
 ): Promise<AutomaticResolveResult> {
   const args = [
@@ -221,6 +247,8 @@ export function runResolveConflictsUrlViaCli(
     harnessPin?: string;
     entrypoint?: string;
     outputStdio?: "inherit" | "ignore";
+    /** Worker run the resolver's agent transcripts belong to. */
+    runId?: number;
   } = {},
 ): Promise<AutomaticResolveResult> {
   return runResolveConflictsViaCli(serializationKey, 0, { ...opts, webUrl });
@@ -240,6 +268,7 @@ function runResolveSubcommand(
     signal?: AbortSignal;
     /** Harness pinned by `[workspace].conflict_resolution_harness` (skips failover). */
     harnessPin?: string;
+    runId?: number;
   },
 ): Promise<AutomaticResolveResult> {
   return runResolveWithFailover(repo, prNumber, extraArgs, opts);
@@ -259,6 +288,7 @@ async function runResolveWithFailover(
     signal?: AbortSignal;
     /** Harness pinned by `[workspace].conflict_resolution_harness` (skips failover). */
     harnessPin?: string;
+    runId?: number;
   },
 ): Promise<AutomaticResolveResult> {
   if (opts.harnessPin) {
@@ -271,7 +301,7 @@ async function runResolveWithFailover(
     return spawned.code;
   }, opts.env ?? process.env);
   if (status === "deferred") {
-    const retryAt = harnessChainBlockedUntil();
+    const retryAt = harnessRunBlockedUntil(opts.env);
     return {
       outcome: "deferred",
       message: "agent usage limit; waiting for a harness to become available",
@@ -315,9 +345,19 @@ async function runPinnedResolve(
     outputStdio?: "inherit" | "ignore";
     webUrl?: string;
     signal?: AbortSignal;
+    runId?: number;
   },
   harnessPin: string,
 ): Promise<AutomaticResolveResult> {
+  const blockedUntil = getWorkerFailover()?.limitedUntil(harnessPin) ?? null;
+  if (blockedUntil !== null) {
+    return {
+      outcome: "deferred",
+      message: `agent usage limit on pinned harness ${harnessPin}; waiting for it to reset`,
+      capacity: true,
+      retryAt: blockedUntil,
+    };
+  }
   const hintDir = mkdtempSync(join(tmpdir(), "devintern-resolve-limit-"));
   const hintPath = join(hintDir, "hint.json");
   try {
@@ -331,9 +371,10 @@ async function runPinnedResolve(
         outcome: "deferred",
         message: `agent usage limit on pinned harness ${harnessPin}; waiting for it to reset`,
         capacity: true,
-        retryAt: usageLimitRetryAt(readUsageLimitHint(hintPath), Date.now()),
+        retryAt: pinnedRetryAt(readUsageLimitHint(hintPath), harnessPin),
       };
     }
+    const retryAt = reportedPinnedRetryAt(hintPath, harnessPin);
     if (
       spawned.code === AUTOMATION_ACCESS_EXIT_CODE ||
       spawned.code === HARNESS_UNAVAILABLE_EXIT_CODE ||
@@ -343,7 +384,11 @@ async function runPinnedResolve(
         outcome: "deferred",
         message: "agent unavailable; retrying later",
         capacity: true,
+        ...(retryAt !== undefined ? { retryAt } : {}),
       };
+    }
+    if (spawned.result?.outcome === "deferred" && retryAt !== undefined) {
+      return { ...spawned.result, retryAt: Math.max(spawned.result.retryAt ?? 0, retryAt) };
     }
     return (
       spawned.result ?? {
@@ -355,6 +400,58 @@ async function runPinnedResolve(
   } finally {
     rmSync(hintDir, { recursive: true, force: true });
   }
+}
+
+/** Outcome of a stopped or finished resolver child. */
+function resolverCloseResult(input: {
+  result: AutomaticResolveResult | null;
+  timedOut: boolean;
+  timeoutMs: number;
+  code: number | null;
+  signal: NodeJS.Signals | null;
+  memory: { exceeded: boolean; label?: string };
+}): { code: number; result: AutomaticResolveResult } {
+  const { result, timedOut, timeoutMs, code, signal, memory } = input;
+  if (timedOut) {
+    return {
+      code: 1,
+      result: { outcome: "failed", message: `resolver timed out after ${timeoutMs}ms` },
+    };
+  }
+  if (result) return { code: code ?? 1, result };
+  if (code === 0) return { code: 0, result: { outcome: "skipped", message: "resolver completed" } };
+  if (code === 2) return { code: 2, result: { outcome: "deferred", message: "resolver deferred" } };
+  const deathReason = taskProcessDeathReason({ memory, signal, code });
+  return {
+    code: code ?? 1,
+    result: {
+      outcome: "failed",
+      message: memory.exceeded
+        ? jobMemoryLimitReason(memory.label)
+        : signal !== null
+          ? deathReason
+          : `resolver exited with code ${code}`,
+    },
+  };
+}
+
+/** The last well-formed result record the resolver wrote, if any. */
+function parseResolveRecord(output: string): AutomaticResolveResult | null {
+  let result: AutomaticResolveResult | null = null;
+  for (const line of output.trimEnd().split("\n")) {
+    try {
+      const candidate = JSON.parse(line) as Partial<AutomaticResolveResult>;
+      if (
+        typeof candidate.message === "string" &&
+        ["clean", "resolved", "skipped", "failed", "deferred"].includes(candidate.outcome ?? "")
+      ) {
+        result = candidate as AutomaticResolveResult;
+      }
+    } catch {
+      // Ignore malformed records and use the exit-status fallback.
+    }
+  }
+  return result;
 }
 
 function spawnResolveOnce(
@@ -369,6 +466,7 @@ function spawnResolveOnce(
     outputStdio?: "inherit" | "ignore";
     webUrl?: string;
     signal?: AbortSignal;
+    runId?: number;
   },
 ): Promise<{ code: number; result: AutomaticResolveResult }> {
   const prUrl = opts.webUrl ?? `https://github.com/${repo}/pull/${prNumber}`;
@@ -388,18 +486,23 @@ function spawnResolveOnce(
       finish({ code: 1, result: { outcome: "failed", message: "resolver cancelled" } });
       return;
     }
-    let result: AutomaticResolveResult | null = null;
     let resultOutput = "";
     let resultOverflow = false;
     let timedOut = false;
     const maxResultBytes = 64 * 1024;
-    // Detached so the whole process group (agent harnesses included) can be
-    // signalled on timeout.
+    // Detached so cancel and timeout can signal the resolver's process group
+    // without reaching the worker's.
     const output = childOutputMode(opts.outputStdio);
+    const spawnedAt = Date.now();
     const job = jobMemorySpawn(
       process.execPath,
       [opts.entrypoint ?? process.argv[1], "resolve-conflicts", prUrl, ...extraArgs],
-      { ...(opts.env ?? process.env), DEVINTERN_RESULT_FD: "3" },
+      {
+        ...(opts.env ?? process.env),
+        DEVINTERN_RESULT_FD: "3",
+        ...forwardedOutputEnv(output),
+        ...(opts.runId !== undefined ? harnessLogRunEnv(opts.runId) : {}),
+      },
     );
     const child = spawn(job.command, job.args, {
       detached: true,
@@ -407,11 +510,20 @@ function spawnResolveOnce(
       cwd: opts.cwd,
       env: job.env,
     });
+    recordRunChildOwner(opts.runId, child.pid, opts.env ?? process.env, spawnedAt);
     forwardChildOutput(child, `resolve-conflicts ${prUrl}`);
     let aborted = false;
+    let stopping: Promise<boolean> | undefined;
+    // The agent runs in its own process group (`spawnReapable`), so signalling
+    // only the resolver's group would orphan it: stop the whole tree.
+    const stop = (): void => {
+      if (child.pid !== undefined) {
+        stopping ??= stopProcessTree(child.pid, { graceMs: RESOLVE_STOP_GRACE_MS });
+      }
+    };
     abort = () => {
       aborted = true;
-      killProcessTree(child);
+      stop();
     };
     opts.signal?.addEventListener("abort", abort, { once: true });
     const timeoutMs = resolveTimeoutMs(opts.timeoutMs);
@@ -422,7 +534,7 @@ function spawnResolveOnce(
             console.warn(
               `⏱️  resolve-conflicts for ${prUrl} exceeded ${Math.round(timeoutMs / 1000)}s; killing`,
             );
-            killProcessTree(child);
+            stop();
           }, timeoutMs)
         : null;
     child.stdio[3]?.on("data", (chunk: Buffer) => {
@@ -434,50 +546,42 @@ function spawnResolveOnce(
       }
       resultOutput += chunk.toString();
     });
-    child.on("close", (code) => {
+    const drainResult = trackResultPipe(child);
+    const settleClosed = (code: number | null, signal: NodeJS.Signals | null): void => {
       const memory = job.onClose();
+      // A merge the resolver reported before the abort reached it has landed.
+      const result = resultOverflow ? null : parseResolveRecord(resultOutput);
       if (aborted) {
-        finish({ code: 1, result: { outcome: "failed", message: "resolver cancelled" } });
+        const landed = result?.outcome === "clean" || result?.outcome === "resolved";
+        finish(
+          landed
+            ? { code: 0, result: result! }
+            : { code: 1, result: { outcome: "failed", message: "resolver cancelled" } },
+        );
         return;
       }
-      if (timedOut) {
-        finish({
-          code: 1,
-          result: { outcome: "failed", message: `resolver timed out after ${timeoutMs}ms` },
+      const abnormal = memory.exceeded || signal !== null || (code !== null && code !== 0);
+      if (!timedOut && !result && abnormal) {
+        settleJobChildClose({
+          env: opts.env ?? process.env,
+          selector: opts.runId !== undefined ? { runId: opts.runId } : { repo, prNumber },
+          spawnedAt,
+          memory: { ...memory },
+          signal,
+          code,
+          ...(child.pid !== undefined ? { childPid: child.pid } : {}),
         });
-        return;
       }
-      if (!resultOverflow) {
-        for (const line of resultOutput.trimEnd().split("\n")) {
-          try {
-            const candidate = JSON.parse(line) as Partial<AutomaticResolveResult>;
-            if (
-              typeof candidate.message === "string" &&
-              ["clean", "resolved", "skipped", "failed", "deferred"].includes(
-                candidate.outcome ?? "",
-              )
-            ) {
-              result = candidate as AutomaticResolveResult;
-            }
-          } catch {
-            // Ignore malformed records and use the exit-status fallback.
-          }
-        }
-      }
-      finish({
-        code: code ?? 1,
-        result: result ?? {
-          outcome: code === 0 ? "skipped" : code === 2 ? "deferred" : "failed",
-          message:
-            code === 0
-              ? "resolver completed"
-              : code === 2
-                ? "resolver deferred"
-                : memory.exceeded
-                  ? jobMemoryLimitReason(memory.label)
-                  : `resolver exited with code ${code}`,
-        },
-      });
+      finish(resolverCloseResult({ result, timedOut, timeoutMs, code, signal, memory }));
+    };
+    child.on("close", (code, signal) => {
+      reclaimRunFromChild(opts.runId, opts.env ?? process.env);
+      // The deadline and cancel cover the child, not the wait for its result.
+      if (timer) clearTimeout(timer);
+      if (abort) opts.signal?.removeEventListener("abort", abort);
+      // A stopped run settles only once the agent is gone too, so nothing else
+      // claims the PR's worktree while it is still being edited.
+      void Promise.allSettled([stopping, drainResult()]).then(() => settleClosed(code, signal));
     });
     child.on("error", (error) => {
       job.onClose();
@@ -518,10 +622,11 @@ async function runSubcommandViaCli(
           return;
         }
         const output = childOutputMode(opts.outputStdio);
+        const spawnedAt = Date.now();
         const job = jobMemorySpawn(
           process.execPath,
           [opts.entrypoint ?? process.argv[1], subcommand, prUrl, ...(opts.extraArgs ?? [])],
-          env,
+          { ...env, ...forwardedOutputEnv(output) },
         );
         const child = spawn(job.command, job.args, {
           stdio: ["inherit", output, output],
@@ -542,10 +647,21 @@ async function runSubcommandViaCli(
           resolve(code);
         };
         opts.signal?.addEventListener("abort", abort, { once: true });
-        child.on("close", (code) => {
+        child.on("close", (code, signal) => {
           const memory = job.onClose();
           if (memory.exceeded && !interrupted) {
             console.warn(`⚠️  ${subcommand} for ${prUrl}: ${jobMemoryLimitReason(memory.label)}`);
+          }
+          if (!interrupted) {
+            settleJobChildClose({
+              env,
+              selector: prNumber > 0 ? { repo, prNumber } : { prUrl },
+              spawnedAt,
+              memory: { ...memory },
+              signal,
+              code,
+              ...(child.pid !== undefined ? { childPid: child.pid } : {}),
+            });
           }
           finish(code ?? 1);
         });

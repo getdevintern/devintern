@@ -18,6 +18,8 @@
  * guarantee against MCP-side effects.
  *
  * Assistant features (opt-in; worker runs without them keep the args above):
+ * - Task runs keep plain-text output; their typed events come from the session
+ *   log Codex writes (`task-events/codex.ts`).
  * - `streamEvents` → `--json` (JSONL thread/turn/item events), parsed by
  *   `stream-parsers/codex-json.ts`.
  * - `resumeSessionId` → `exec [options] resume <id> [prompt]` (Codex
@@ -42,12 +44,15 @@
  * @see https://platform.openai.com/docs/codex
  */
 
+import { classifyCodexLimit } from "../classify-limit.js";
 import { effectiveSkipPermissions, isConstrainedMode, assertModeSupported } from "../modes.js";
+import { codexTaskEvents } from "../task-events/codex.js";
 import { createCodexStreamParser } from "../stream-parsers/codex-json.js";
 import type {
   AgentEffort,
   AgentHarness,
   AgentRunOptions,
+  AgentSessionResume,
   AgentStreamLineParser,
   AgentStreamParserSink,
   McpServerConfig,
@@ -177,7 +182,22 @@ export class CodexHarness implements AgentHarness {
    */
   readonly endOfOptionsMarker = "--";
   readonly supportsStreamEvents = true;
+  readonly taskEvents = codexTaskEvents;
+  readonly classifyLimit = classifyCodexLimit;
   readonly supportsResume = true;
+  /**
+   * `codex exec` picks the id and prints it in the startup header on stderr
+   * (`session id: <uuid>`), before the prompt is echoed. Resuming an unknown
+   * id exits 1 with `no rollout found for thread id <id>` (Codex 0.178).
+   */
+  readonly sessionResume: AgentSessionResume = {
+    readSessionId: ({ stderr }) =>
+      /^session id:[ \t]*([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})[ \t]*$/im.exec(
+        stderr,
+      )?.[1],
+    isSessionMissing: ({ stdout, stderr }, sessionId) =>
+      `${stdout}\n${stderr}`.includes(`no rollout found for thread id ${sessionId}`),
+  };
   readonly supportsMcpConfig = true;
 
   createStreamParser(sink: AgentStreamParserSink): AgentStreamLineParser {

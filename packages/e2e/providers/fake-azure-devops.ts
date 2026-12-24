@@ -21,6 +21,7 @@ import {
   basicPatAuthorization,
   rejectWrongPat,
 } from "./fake-auth";
+import { FakeAzureDevOpsHooks } from "./fake-azure-devops-hooks";
 import { htmlToPlainText, markdownToHtml } from "./fake-azure-devops-html";
 import type { TrackerComment, TrackerFixture, TrackerTicket, TrackerTicketState } from "./tracker";
 import {
@@ -103,6 +104,7 @@ export interface FakeAzureDevOpsWiqlRequest {
 }
 
 const FAKE_IDENTITY = { displayName: "E2E Azure DevOps User" } as const;
+const PROJECT_ID = "fake-project-id";
 const FAKE_PAT = "fake-azure-devops-pat";
 
 /** Field reference name the product writes when no custom field is configured. */
@@ -299,6 +301,7 @@ export class FakeAzureDevOpsTracker implements TrackerFixture {
   private readonly unreadableWorkItems = new Set<number>();
 
   private readonly wiqlRejections = new SearchRejections();
+  readonly hooks: FakeAzureDevOpsHooks;
   private readonly server: ReturnType<typeof Bun.serve>;
   private readonly workItems = new Map<number, FakeAzureDevOpsWorkItem>();
   private nextWorkItemId = 100;
@@ -314,12 +317,15 @@ export class FakeAzureDevOpsTracker implements TrackerFixture {
     this.openState = this.statuses.todo;
     this.realClock = options.realClock ?? false;
     this.pat = options.pat;
+    const { organization, project, pat } = this;
+    this.hooks = new FakeAzureDevOpsHooks({ organization, project, pat, projectId: PROJECT_ID });
 
     this.server = Bun.serve({
       hostname: "127.0.0.1",
       port: 0,
       fetch: (request) =>
         rejectWrongPat(request, this.pat, () => this.unauthorizedRequests++) ??
+        this.hooks.route(request) ??
         this.handle(request),
     });
     this.baseUrl = `http://127.0.0.1:${this.server.port}/${this.organization}`;
@@ -543,6 +549,13 @@ export class FakeAzureDevOpsTracker implements TrackerFixture {
     return String(this.requireWorkItem(ticketKey).fields["System.State"] ?? "");
   }
 
+  /** `Hyperlink` relations on the work item. */
+  hyperlinks(ticketKey: string): string[] {
+    return (this.workItems.get(Number(ticketKey))?.relations ?? [])
+      .filter((relation) => relation.rel === "Hyperlink")
+      .map((relation) => relation.url);
+  }
+
   async listComments(ticketKey: string): Promise<TrackerComment[]> {
     const workItem = this.requireWorkItem(ticketKey);
     return workItem.comments.map((comment) => ({
@@ -658,7 +671,7 @@ export class FakeAzureDevOpsTracker implements TrackerFixture {
   private getList(scopedPath: string, url: URL): Response | undefined {
     if (/^\/_apis\/projects$/i.test(scopedPath)) {
       this.projectListRequests++;
-      return json({ count: 1, value: [{ id: "fake-project-id", name: this.project }] });
+      return json({ count: 1, value: [{ id: PROJECT_ID, name: this.project }] });
     }
     if (/^\/_apis\/wit\/workitems$/i.test(scopedPath)) return this.getWorkItems(url);
     return undefined;
@@ -816,6 +829,10 @@ export class FakeAzureDevOpsTracker implements TrackerFixture {
         return json({ message: diagnostic }, 400);
       }
       const path = typeof record?.path === "string" ? record.path : "";
+      if (op === "add" && path === "/relations/-") {
+        workItem.relations.push(record?.value as FakeAzureDevOpsRelation);
+        continue;
+      }
       const fieldPath = path.match(/^\/fields\/(.+)$/)?.[1];
       if (!fieldPath) {
         const diagnostic = `Unsupported fake Azure DevOps JSON patch path: ${path || "<missing>"}`;

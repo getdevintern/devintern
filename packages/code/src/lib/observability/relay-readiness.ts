@@ -11,7 +11,7 @@ import { loadPendingGitHubPairing } from "../relay/github-pairing";
 import {
   describeRegistrationRef,
   describeWorkerConflicts,
-  takeoverCommand,
+  takeoverHint,
 } from "../relay/worker-identity";
 import {
   hasGitHubRelayRegistration,
@@ -28,7 +28,7 @@ import type { ReadinessCheck } from "./readiness";
 const BASE = { id: "relay", label: "Relay" } as const;
 
 /** GitHub repositories of the workspace that the relay is expected to deliver events for. */
-function relayExpectedRepos(config: WorkspaceConfig | undefined): string[] {
+export function relayExpectedRepos(config: WorkspaceConfig | undefined): string[] {
   if (!config) return [];
   const slugs = config.repos
     .filter((repo) => !repo.manualOnly)
@@ -99,7 +99,7 @@ function inspectRelay(workspaceDir: string, config: WorkspaceConfig | undefined)
       detail: `worker ${state.worker.label}: ${describeWorkerConflicts(conflicts)
         .map((line) => line.replace(/; this worker does not receive.*$/, ""))
         .join("; ")} (this worker receives none of their events)`,
-      hint: `Stop the other worker, or move them here: ${takeoverCommand(conflicts[0]!)}`,
+      hint: `Stop the other worker, or move them here: ${takeoverHint(conflicts[0]!)}`,
     };
   }
   const uncovered = relayExpectedRepos(config).filter(

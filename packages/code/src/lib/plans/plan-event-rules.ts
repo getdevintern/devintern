@@ -7,11 +7,13 @@
  */
 
 import { InjectedTaskStore } from "../state/injected-tasks";
-import { isPlanTaskEventKind } from "../state/plan-task-events";
+import { isPlanTaskEventKind, PLAN_PR_UPDATED_EVENT } from "../state/plan-task-events";
 import { PlanStore } from "../state/plans";
 import type { Plan, PlanEvent, PlanTask } from "../state/plans";
 import type { OrchestratorSettings } from "../workspace/config-types";
 import { CONFORMANCE_REVIEW_TRIGGER } from "./conformance";
+import { fixedByAddition, queueRechecks } from "./conformance-recheck";
+import { queueInterfaceReviews } from "./interface-pairs";
 import { notifyPlanBlocked, resolvePlanQuestionNotification } from "./plan-notifications";
 import { decideForEvent, taskEventFacts } from "./plan-rules";
 import type { RuleDecision } from "./plan-rules";
@@ -51,9 +53,10 @@ export class PlanEventRules {
   processEvents(context: PassContext, plan: Plan): void {
     const { plans } = context;
     const supervision = plans.supervision();
+    const tasks = plans.tasks(plan.id);
+    this.closeQuestionsOfRemovedTasks(context, plan, tasks);
     const events = plans.eventsAfter(plan.id, supervision.state(plan.id).eventCursor);
     if (events.length === 0) return;
-    const tasks = plans.tasks(plan.id);
     for (const event of events) {
       if (isPlanTaskEventKind(event.kind)) {
         try {
@@ -63,6 +66,11 @@ export class PlanEventRules {
             `⚠️  [plans] ${plan.id}: handling ${event.kind} failed: ${(error as Error).message}`,
           );
         }
+      } else if (event.kind === PLAN_PR_UPDATED_EVENT) {
+        const task = tasks.find((entry) => entry.taskKey === event.detail.taskKey);
+        if (task) this.requestInterfaceReviews(context, plan, task);
+      } else if (event.kind === "supervisor_add_task") {
+        this.closeSupersededQuestions(context, plan, event);
       }
       supervision.setEventCursor(plan.id, event.id);
     }
@@ -102,8 +110,18 @@ export class PlanEventRules {
     const row = taskKey ? queue.getByTaskKey(taskKey) : null;
     if (!task || !taskKey || !row) return;
     if (event.kind === "task_started") {
-      this.closeRuleQuestions(context, plan, taskKey);
+      this.closeRuleQuestions(context, plan, taskKey, "The task started again.", {
+        id: event.id,
+        start: true,
+      });
       return;
+    }
+    // Before the decision below: a cancellation that blocks dependents asks a new question.
+    if (event.kind === "task_cancelled") {
+      this.closeRuleQuestions(context, plan, taskKey, "The run was cancelled.", {
+        id: event.id,
+        start: false,
+      });
     }
     // The event may be stale: a person already resumed the task, or it moved on.
     if (event.kind === "task_failed" && row.status !== "failed") return;
@@ -130,6 +148,45 @@ export class PlanEventRules {
     );
     const prUrl = event.kind === "task_succeeded" ? run?.prUrl : undefined;
     this.applyDecision(context, plan, { task, taskKey, dependents, prUrl }, decision);
+    if (prUrl) {
+      this.recheckAfterFollowUp(context, plan, task, taskKey);
+      this.requestInterfaceReviews(context, plan, task);
+    }
+  }
+
+  /** The task's pull request opened or changed: compare it with its pairs. */
+  private requestInterfaceReviews(context: PassContext, plan: Plan, task: PlanTask): void {
+    if (!this.deps.settings().conformanceReview) return;
+    queueInterfaceReviews(context, {
+      planId: plan.id,
+      localId: task.localId,
+      now: this.deps.now(),
+    });
+  }
+
+  /**
+   * A task the supervisor added may have changed behavior that already
+   * finished tasks rely on: review their open pull requests again. The tasks
+   * it fixes are left out, since their own diffs cannot show the fix; a later
+   * re-review of one is told about the fix.
+   */
+  private recheckAfterFollowUp(
+    context: PassContext,
+    plan: Plan,
+    task: PlanTask,
+    taskKey: string,
+  ): void {
+    if (!this.deps.settings().conformanceReview) return;
+    const added = context.plans
+      .eventsOfKind(plan.id, "supervisor_add_task")
+      .find((entry) => entry.detail.taskKey === taskKey);
+    if (!added) return;
+    queueRechecks(context, {
+      planId: plan.id,
+      recheck: { cause: "follow_up_finished", followUp: task.localId },
+      skip: new Set([task.localId, ...fixedByAddition(added)]),
+      now: this.deps.now(),
+    });
   }
 
   /** Ask for a conformance review of a finished task's pull request (when the setting is on). */
@@ -268,10 +325,56 @@ export class PlanEventRules {
     );
   }
 
-  private closeRuleQuestions(context: PassContext, plan: Plan, taskKey: string): void {
+  /**
+   * A follow-up task that fixes others supersedes them. A task whose dependents
+   * still wait on it keeps its questions: the follow-up does not unblock them.
+   */
+  private closeSupersededQuestions(context: PassContext, plan: Plan, event: PlanEvent): void {
+    const fixed = fixedByAddition(event);
+    if (fixed.length === 0) return;
+    const tasks = context.plans.tasks(plan.id);
+    for (const task of tasks) {
+      if (!task.taskKey || !fixed.includes(task.localId)) continue;
+      if (this.openDependents(tasks, task.localId, context.queue).length > 0) continue;
+      this.closeRuleQuestions(
+        context,
+        plan,
+        task.taskKey,
+        `The task was superseded by follow-up task ${String(event.detail.localId)}.`,
+        { id: event.id, start: false },
+      );
+    }
+  }
+
+  private closeQuestionsOfRemovedTasks(
+    context: PassContext,
+    plan: Plan,
+    tasks: readonly PlanTask[],
+  ): void {
+    const keys = new Set(tasks.map((task) => task.taskKey));
+    const orphaned = new Set(
+      context.plans
+        .supervision()
+        .questions(plan.id, "open")
+        .flatMap((q) =>
+          q.askedBy === RULES_ACTOR && q.taskKey && !keys.has(q.taskKey) ? [q.taskKey] : [],
+        ),
+    );
+    for (const taskKey of orphaned) {
+      this.closeRuleQuestions(context, plan, taskKey, "The task was removed from the plan.");
+    }
+  }
+
+  private closeRuleQuestions(
+    context: PassContext,
+    plan: Plan,
+    taskKey: string,
+    note: string,
+    event?: { id: number; start: boolean },
+  ): void {
     const closed = context.plans
       .supervision()
-      .closeRuleQuestions(plan.id, taskKey, "The task started again.", this.deps.now());
+      .closeRuleQuestions(plan.id, taskKey, note, this.deps.now(), event);
     if (closed.length === 0) return;
     context.queue.immediateTransactionOn((db) => {
       for (const question of closed) resolvePlanQuestionNotification(db, question.id);

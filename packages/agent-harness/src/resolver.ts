@@ -15,8 +15,9 @@
  *   5. Harness `defaultPath`
  */
 
-import { execSync } from "child_process";
+import { execFileSync } from "child_process";
 import { accessSync, constants, existsSync } from "fs";
+import { homedir } from "os";
 import { resolve } from "path";
 import { DEEPSEEK_REASONIX_MIGRATION_HINT, isReasonixBinary } from "./deepseek-migration.js";
 import { DEFAULT_HARNESS_NAME, getHarness, HARNESS_ALIASES, listHarnesses } from "./registry.js";
@@ -334,23 +335,31 @@ function warnAndMapLegacyGeminiCliPath(geminiCliPath: string, warn: boolean): st
 /**
  * Find an executable in the system `PATH` (cross-platform).
  *
- * Uses `which` on Unix and `where` on Windows via a synchronous shell lookup.
+ * Uses `which` on Unix and `where` on Windows, run without a shell.
  *
- * @param command - Command name to search for (e.g. `"claude"`).
+ * @param command - Literal command name to search for (e.g. `"claude"`).
  * @returns The first resolved absolute path, or `null` if not found.
  */
 export function findInPath(command: string): string | null {
+  const isWindows = process.platform === "win32";
+  // `where` reads these as wildcards or its `dir:pattern` syntax.
+  if (isWindows && /[*?:]/.test(command)) {
+    return null;
+  }
   try {
-    const isWindows = process.platform === "win32";
-    const whichCommand = isWindows ? "where" : "which";
-    const result = execSync(`${whichCommand} ${command}`, {
-      encoding: "utf8",
-      stdio: "pipe",
-      // Bun's execSync snapshots the spawn env at startup; pass the live
-      // process.env so runtime PATH changes are honored.
-      env: process.env,
-    });
-    return result.trim().split("\n")[0] ?? null;
+    const result = execFileSync(
+      isWindows ? "where" : "which",
+      // `--` keeps a leading dash from being read as an option; `where` lacks it.
+      isWindows ? [command] : ["--", command],
+      {
+        encoding: "utf8",
+        stdio: "pipe",
+        // Bun's child_process snapshots the spawn env at startup; pass the live
+        // process.env so runtime PATH changes are honored.
+        env: process.env,
+      },
+    );
+    return result.trim().split(/\r?\n/)[0] ?? null;
   } catch {
     return null;
   }
@@ -484,16 +493,27 @@ export function listInstalledHarnesses(options?: ListInstalledHarnessesOptions):
 }
 
 /**
+ * Expand a leading `~/`, `$HOME/` or `${HOME}/`. Env files can hand us these
+ * literally, and no shell runs later to expand them.
+ */
+function expandHomePrefix(command: string): string {
+  return command.replace(/^(?:~|\$HOME|\$\{HOME\})(?=[\\/])/, () => process.env.HOME || homedir());
+}
+
+/**
  * Resolve a command string to an absolute executable path when possible.
  *
- * Tries, in order: absolute path as-is, relative path under `cwd`, then `PATH`
+ * Expands a leading home directory reference (`~/`, `$HOME/`, `${HOME}/`), then
+ * tries, in order: absolute path as-is, relative path under `cwd`, then `PATH`
  * lookup via {@link findInPath}. Falls back to the original `command` if unresolved.
  *
- * @param command - Executable name or path (absolute, relative, or PATH lookup).
+ * @param rawCommand - Executable name or path (absolute, relative, or PATH lookup).
  * @param cwd - Working directory for relative path resolution. Defaults to `process.cwd()`.
- * @returns The resolved absolute path, or `command` unchanged if not found.
+ * @returns The resolved absolute path, or `command` (home expanded) if not found.
  */
-export function resolveExecutablePath(command: string, cwd: string = process.cwd()): string {
+export function resolveExecutablePath(rawCommand: string, cwd: string = process.cwd()): string {
+  const command = expandHomePrefix(rawCommand);
+
   // Absolute path
   if (command.startsWith("/") || command.includes(":")) {
     return command;

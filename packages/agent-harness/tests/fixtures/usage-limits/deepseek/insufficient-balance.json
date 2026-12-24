@@ -1,0 +1,11 @@
+{
+  "description": "dsh 0.2.1-rc.2 (`dsh headless`) against a local mock API answering 402 Insufficient Balance.",
+  "provenance": "captured",
+  "exitCode": 1,
+  "stdout": "\n",
+  "stderr": "dsh: QUOTA: Insufficient Balance\n",
+  "expect": {
+    "limited": true,
+    "source": "text"
+  }
+}

@@ -5,24 +5,31 @@
  */
 
 import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
-import { mkdtempSync } from "fs";
+import { mkdtempSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 
 let authenticated = true;
+let authUnavailable = false;
 // Keep the real exports: other test files in this process import them.
 const realAuth = await import("@devintern/auth");
+const user = () =>
+  authenticated
+    ? {
+        id: "user-1",
+        email: "test@example.com",
+        createdAt: new Date().toISOString(),
+        accessToken: "test-access-token",
+      }
+    : null;
 mock.module("@devintern/auth", () => ({
   ...realAuth,
-  getAuthenticatedUser: async () =>
-    authenticated
-      ? {
-          id: "user-1",
-          email: "test@example.com",
-          createdAt: new Date().toISOString(),
-          accessToken: "test-access-token",
-        }
-      : null,
+  getAuthenticatedUser: async () => user(),
+  getAuthStatus: async () => {
+    if (authUnavailable) return { status: "unavailable", reason: "fetch failed" };
+    const signedIn = user();
+    return signedIn ? { status: "signed-in", user: signedIn } : { status: "signed-out" };
+  },
 }));
 
 const { LicenseCheckError, checkLicense, requireLicense } =
@@ -31,8 +38,11 @@ const { isPermanentLicenseDenial } = await import("../src/lib/worker/startup");
 
 const originalFetch = globalThis.fetch;
 
+const tempDirs: string[] = [];
+
 function supabaseConfig() {
   const dir = mkdtempSync(join(tmpdir(), "worker-licence-retry-"));
+  tempDirs.push(dir);
   return {
     url: "https://x.supabase.co",
     publishableKey: "pk",
@@ -50,6 +60,7 @@ const worker = {
 
 beforeEach(() => {
   authenticated = true;
+  authUnavailable = false;
   process.env.DEVINTERN_SKIP_LICENSE_CHECK = "0";
   delete process.env.LICENSE_KEY;
   process.env.DEVINTERN_API_BASE = "https://license.test";
@@ -58,6 +69,9 @@ beforeEach(() => {
 afterEach(() => {
   globalThis.fetch = originalFetch;
   delete process.env.DEVINTERN_API_BASE;
+  for (const dir of tempDirs.splice(0)) {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 /** Both worker exit paths: the result (cli.ts exitOnLicenseDenial) and the thrown error (exitOnStartupError). */
@@ -103,6 +117,15 @@ describe("worker licence denial retry decision", () => {
       })) as unknown as typeof fetch;
     const result = await checkLicense({ ...worker, supabaseConfig: supabaseConfig() });
     expect(result.message).toContain("user not signed in");
+    expect(permanentOnBothPaths(result)).toEqual([false, false]);
+  });
+
+  test("an unreachable sign-in server is not permanent", async () => {
+    authUnavailable = true;
+    const warnSpy = spyOn(console, "warn").mockImplementation(() => {});
+    const result = await checkLicense({ ...worker, supabaseConfig: supabaseConfig() });
+    warnSpy.mockRestore();
+    expect(result.signInRequired).toBeUndefined();
     expect(permanentOnBothPaths(result)).toEqual([false, false]);
   });
 

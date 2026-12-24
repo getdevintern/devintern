@@ -315,7 +315,9 @@ async function waitForBlockerMr(s: Scenario, key: string): Promise<FakeGitlabMer
 
 /**
  * The dependent stays held for {@link QUIET_RECHECKS} more gate evaluations
- * with `reason`: no run, no pushed branch, no MR, file still `todo`.
+ * with `reason`: no run, no pushed branch, no MR, file still `todo`. Each
+ * evaluation is forced with {@link touch}, so the wait does not depend on how
+ * far the waiting backoff has advanced.
  */
 async function assertHeld(
   s: Scenario,
@@ -330,20 +332,15 @@ async function assertHeld(
     key,
     (item) => item?.dependencyState === state && item.dependencyReason === reason,
   );
-  let seen = w.gateCheckedAt(key) ?? 0;
-  let rechecks = 0;
-  await w.waitFor(
-    `${QUIET_RECHECKS} gate re-checks of ${key}`,
-    () => {
-      const at = w.gateCheckedAt(key) ?? 0;
-      if (at > seen) {
-        seen = at;
-        rechecks++;
-      }
-      return rechecks >= QUIET_RECHECKS ? true : undefined;
-    },
-    30_000,
-  );
+  for (let recheck = 1; recheck <= QUIET_RECHECKS; recheck++) {
+    const seen = w.gateCheckedAt(key) ?? 0;
+    touch(w, key);
+    await w.waitFor(
+      `gate re-check ${recheck}/${QUIET_RECHECKS} of ${key}`,
+      () => ((w.gateCheckedAt(key) ?? 0) > seen ? true : undefined),
+      30_000,
+    );
+  }
   const item = trackerItem(await queueItems(w), key);
   const branches = await w.remoteBranches();
   const detail = s.detail(

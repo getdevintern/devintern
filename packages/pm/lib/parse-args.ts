@@ -11,7 +11,7 @@
 import { resolve } from "node:path";
 import { getHarness, listHarnesses, parseAgentEffort } from "@devintern/agent-harness";
 import type { AgentEffort } from "@devintern/agent-harness";
-import type { SourceInput } from "./engine/index.js";
+import type { SourceInput, StoryDraft } from "./engine/index.js";
 
 export interface CLIArgs {
   source: SourceInput;
@@ -25,10 +25,22 @@ export interface CLIArgs {
   issueType: string;
   /** Local files for agent context and post-create upload. */
   attachments?: Array<{ path: string }>;
+  /** Existing tracker labels to apply to the created issue (`--label`). */
+  labels?: string[];
+}
+
+/** A ticket the caller already wrote (`--title`/`--description`): no agent runs. */
+export interface DirectCreateArgs {
+  draft: StoryDraft;
+  epicKey?: string;
+  issueType: string;
+  attachments?: Array<{ path: string }>;
+  labels?: string[];
 }
 
 export type ParsedArgs =
   | CLIArgs
+  | DirectCreateArgs
   | null
   | "init"
   | "login"
@@ -45,6 +57,8 @@ const FLAG_ALIASES: Record<string, string> = {
   "--figma": "figma",
   "--log": "log",
   "--prompt": "prompt",
+  "--title": "title",
+  "--description": "description",
   "--epic": "epic",
   "-e": "epic",
   "--type": "type",
@@ -52,6 +66,7 @@ const FLAG_ALIASES: Record<string, string> = {
   "--custom": "custom",
   "-c": "custom",
   "--attach": "attach",
+  "--label": "label",
   "--style": "style",
   "-s": "style",
   "--model": "model",
@@ -79,6 +94,7 @@ Usage: devpm init [--yes]
        devpm --figma <url> [options]
        devpm --log <text> [options]
        devpm --prompt <text> [options]
+       devpm --title <text> --description <markdown> [options]
        devpm --interactive
 
 Commands:
@@ -98,6 +114,11 @@ Source (one required for non-interactive mode):
   --log <text>         Error log or bug report text to analyze
   --prompt <text>      Free-form text describing requirements or features
 
+Ticket you already wrote (no AI agent runs; created as is):
+  --title <text>       Ticket title
+  --description <markdown>
+                       Ticket body. Takes only --type, --epic, --label, and --attach.
+
 Options:
   --epic, -e <key>     Epic key to link the story to (e.g., PROJ-100)
   --type, -t <type>    Issue type (default: "Task")
@@ -106,6 +127,9 @@ Options:
   --attach <path>      Attach a local file for agent context (and upload on create when
                         the tracker supports it). Repeatable. Supported: images, text/docs,
                         pdf (not .docx/.xlsx). Max 10 files.
+  --label <name>       Apply an existing tracker label to the created ticket (not to
+                        subtasks). Repeatable, or comma-separated. If a label cannot be
+                        applied, the ticket is still created and devpm exits non-zero.
   --style, -s <type>   Prompt style: "pm" (default) or "technical"
                         - pm: User stories with Given/When/Then acceptance criteria,
                               non-goals, and success metrics
@@ -176,6 +200,10 @@ Examples:
   devpm --prompt "Implement OAuth login" --style technical --decompose
   devpm --prompt "..." --harness codex
   devpm --prompt "Refine checkout" --attach ./notes.md --attach ./shot.png
+  devpm --prompt "Update the pricing page" --label site
+
+  # Ticket you already wrote
+  devpm --title "Fix login redirect" --description "$(cat ticket.md)" --type Bug
     `;
 
 /** Detect command sentinels (`init`, `login`, `serve`, …) before option parsing. */
@@ -206,6 +234,37 @@ function readOptionValue(args: string[], index: number, message: string): string
   return args[index + 1]!;
 }
 
+/** Read the label names from the value following a `--label` flag (comma-separated). */
+function readLabelValue(args: string[], index: number): string[] {
+  const message = "Error: --label requires a value";
+  const names = readOptionValue(args, index, message)
+    .split(",")
+    .map((name) => name.trim())
+    .filter(Boolean);
+  // An empty value (e.g. an unset shell variable) must not create an unlabeled ticket.
+  if (names.length === 0) {
+    console.error(message);
+    process.exit(1);
+  }
+  return names;
+}
+
+/**
+ * Collect `--label` values from raw argv, for interactive mode (where
+ * {@link parseArgs} returns `null` before reading any options).
+ */
+export function extractLabelFlags(args: string[]): string[] | undefined {
+  const labels = args.flatMap((arg, i) => (arg === "--label" ? readLabelValue(args, i) : []));
+  return labels.length > 0 ? [...new Set(labels)] : undefined;
+}
+
+/** Error shown when a source flag is missing its value. */
+const SOURCE_VALUE_ERRORS: Record<SourceInput["type"], string> = {
+  figma: "Error: --figma requires a URL",
+  log: "Error: --log requires text content",
+  prompt: "Error: --prompt requires text content",
+};
+
 /** Assign the single source input, rejecting a second source flag. */
 function assignSource(
   current: SourceInput | undefined,
@@ -219,6 +278,28 @@ function assignSource(
   return { type, content };
 }
 
+/**
+ * Build the no-agent request, rejecting a half-specified ticket and any flag
+ * that only affects agent drafting and would otherwise be silently dropped.
+ */
+function buildDirectCreateArgs(
+  title: string | undefined,
+  description: string | undefined,
+  draftingFlags: Record<string, boolean>,
+  options: Omit<DirectCreateArgs, "draft">,
+): DirectCreateArgs {
+  if (!title?.trim() || !description?.trim()) {
+    console.error("Error: --title and --description are both required and cannot be empty");
+    process.exit(1);
+  }
+  const conflicts = Object.keys(draftingFlags).filter((flag) => draftingFlags[flag]);
+  if (conflicts.length > 0) {
+    console.error(`Error: --title/--description cannot be combined with ${conflicts.join(", ")}`);
+    process.exit(1);
+  }
+  return { draft: { summary: title.trim(), description }, ...options };
+}
+
 /** Validate a `--style` value, exiting on anything but `pm`/`technical`. */
 function parsePromptStyle(value: string): "technical" | "pm" {
   if (value === "technical" || value === "pm") return value;
@@ -226,16 +307,25 @@ function parsePromptStyle(value: string): "technical" | "pm" {
   process.exit(1);
 }
 
+/** Collected repeatable options, with empty collections normalized to `undefined`. */
+function listOptions(
+  attachments: Array<{ path: string }>,
+  labels: Set<string>,
+): Pick<CLIArgs, "attachments" | "labels"> {
+  return {
+    attachments: attachments.length > 0 ? attachments : undefined,
+    labels: labels.size > 0 ? [...labels] : undefined,
+  };
+}
+
 /**
  * Parse CLI arguments from an argv slice (typically `getArgs()`).
  *
- * @param argv - Raw argv without the node/bun binary and script path.
- * @returns Parsed task-creation args, `null` for interactive mode, a command sentinel,
+ * @param args - Raw argv without the node/bun binary and script path.
+ * @returns Parsed task-creation args (agent-drafted or direct), `null` for interactive mode, a command sentinel,
  *   or exits the process on `--help`/validation errors.
  */
-export function parseArgs(argv: string[]): ParsedArgs {
-  const args = argv;
-
+export function parseArgs(args: string[]): ParsedArgs {
   const command = detectCommand(args);
   if (command !== undefined) return command;
 
@@ -247,6 +337,8 @@ export function parseArgs(argv: string[]): ParsedArgs {
   showHelpIfRequested(args);
 
   let source: SourceInput | undefined;
+  let title: string | undefined;
+  let description: string | undefined;
   let epicKey: string | undefined;
   let customInstructions: string | undefined;
   let promptStyle: "technical" | "pm" = "pm"; // Default to pm
@@ -256,6 +348,7 @@ export function parseArgs(argv: string[]): ParsedArgs {
   let effort: AgentEffort | undefined;
   let issueType = "Task"; // Default to Task
   const attachments: Array<{ path: string }> = [];
+  const labels = new Set<string>();
 
   let i = 0;
   while (i < args.length) {
@@ -263,26 +356,14 @@ export function parseArgs(argv: string[]): ParsedArgs {
     const flag = FLAG_ALIASES[arg] ?? arg;
     let consumed = 1;
 
-    if (flag === "figma") {
-      source = assignSource(
-        source,
-        "figma",
-        readOptionValue(args, i, "Error: --figma requires a URL"),
-      );
+    if (flag === "figma" || flag === "log" || flag === "prompt") {
+      source = assignSource(source, flag, readOptionValue(args, i, SOURCE_VALUE_ERRORS[flag]));
       consumed = 2;
-    } else if (flag === "log") {
-      source = assignSource(
-        source,
-        "log",
-        readOptionValue(args, i, "Error: --log requires text content"),
-      );
+    } else if (flag === "title") {
+      title = readOptionValue(args, i, "Error: --title requires a value");
       consumed = 2;
-    } else if (flag === "prompt") {
-      source = assignSource(
-        source,
-        "prompt",
-        readOptionValue(args, i, "Error: --prompt requires text content"),
-      );
+    } else if (flag === "description") {
+      description = readOptionValue(args, i, "Error: --description requires a value");
       consumed = 2;
     } else if (flag === "epic") {
       epicKey = readOptionValue(args, i, "Error: --epic requires a value");
@@ -294,8 +375,12 @@ export function parseArgs(argv: string[]): ParsedArgs {
       customInstructions = readOptionValue(args, i, "Error: --custom requires a value");
       consumed = 2;
     } else if (flag === "attach") {
-      const path = readOptionValue(args, i, "Error: --attach requires a file path");
-      attachments.push({ path: resolve(path) });
+      attachments.push({
+        path: resolve(readOptionValue(args, i, "Error: --attach requires a file path")),
+      });
+      consumed = 2;
+    } else if (flag === "label") {
+      readLabelValue(args, i).forEach((name) => labels.add(name));
       consumed = 2;
     } else if (flag === "style") {
       promptStyle = parsePromptStyle(readOptionValue(args, i, "Error: --style requires a value"));
@@ -331,8 +416,22 @@ export function parseArgs(argv: string[]): ParsedArgs {
     i += consumed;
   }
 
+  if (title !== undefined || description !== undefined) {
+    return buildDirectCreateArgs(
+      title,
+      description,
+      {
+        "--figma/--log/--prompt": source !== undefined,
+        "--custom": customInstructions !== undefined,
+        "--decompose": decompose,
+        "--confirm": confirm,
+      },
+      { epicKey, issueType, ...listOptions(attachments, labels) },
+    );
+  }
+
   if (!source) {
-    console.error("Error: Source is required (use --figma, --log, or --prompt)");
+    console.error("Error: Source is required (use --figma, --log, --prompt, or --title)");
     process.exit(1);
   }
 
@@ -346,7 +445,7 @@ export function parseArgs(argv: string[]): ParsedArgs {
     effort,
     issueType,
     extraInstructions: customInstructions,
-    attachments: attachments.length > 0 ? attachments : undefined,
+    ...listOptions(attachments, labels),
   };
 }
 

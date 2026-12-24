@@ -9,6 +9,8 @@
  * organization slug) yield no URL and the dashboard falls back to plain text.
  */
 
+import { resolveJiraSiteUrl } from "../trackers/jira/auth";
+
 /** Strip trailing slashes so a base like `https://acme.atlassian.net/` joins cleanly. */
 function trimTrailingSlash(url: string): string {
   return url.replace(/\/+$/, "");
@@ -84,7 +86,7 @@ export function buildTicketUrl(
 ): string | undefined {
   switch (tracker) {
     case "jira":
-      return buildJiraUrl(taskKey ?? "", env.JIRA_BASE_URL);
+      return buildJiraUrl(taskKey ?? "", resolveJiraSiteUrl(env));
     case "github":
       return buildGitHubUrl(taskKey ?? "", env.GITHUB_REPO);
     case "gitlab":

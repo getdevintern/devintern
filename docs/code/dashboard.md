@@ -4,7 +4,7 @@ sidebarLabel: "Dashboard"
 description: "Use when checking what the worker is doing, reading agent transcripts, diagnosing failed runs, retrying work, or delegating an ad-hoc task from the local dashboard."
 section: "Automation"
 order: 4
-dateModified: 2026-12-03
+dateModified: 2026-12-12
 ---
 
 # Worker Dashboard
@@ -15,9 +15,9 @@ The dashboard shows what the worker has been doing: current and past runs, agent
 | --------------- | -------------------------------------------------------------------------------------------------------------- |
 | **Overview**    | Worker health, active and queued work, recently finished tasks. The landing page.                              |
 | **Inbox**       | Notifications: what needs you, and what DevIntern changed outside itself. See [Inbox](#inbox).                 |
-| **Runs**        | Full run history, filterable by status, origin, and [outcome class](#why-a-run-did-not-succeed). Open a run to follow its stages, read each agent transcript, open the task or PR, retry, or report a problem. |
+| **Runs**        | Full run history, filterable by status, origin, and [outcome class](#why-a-run-did-not-succeed). Filters and the page are part of the URL, so Back, reload, and bookmarks keep them. Open a run to follow its stages, read each agent transcript, open the task or PR, retry, or report a problem. |
 | **Automations** | Recurring automations, estimations, and scheduled jobs, with **Run now**.                                      |
-| **Pull requests** | The agent's PRs, switchable between **Open** (awaiting review, oldest first) and **Merged** (up to the 50 most recently merged, newest first), each linked to its ticket. Merges are recorded when the worker sees them, so PRs merged before this feature and PRs closed without merging are not listed. **Last activity** shows the worker's latest run on each PR (such as an auto-merge escalation or a CI fix), with its status and reason, and links to that run. |
+| **Pull requests** | The agent's PRs, grouped by repository and switchable between **Open** (awaiting review, oldest first) and **Merged** (up to the 50 most recently merged, newest first), each linked to its ticket. The repository with the first PR in that order is listed first. Merges are recorded when the worker sees them, so PRs merged before this feature and PRs closed without merging are not listed. **Last activity** shows the worker's latest run on each PR (such as an auto-merge escalation or a CI fix), with its status and reason, and links to that run. **Diff** opens the changes, description, and comments in place; see [Read a PR diff](#read-a-pr-diff). |
 | **Workspace**   | A read-only view of `workspace.toml`: routing, repositories, automations, credentials (key names only), and policy. |
 | **Stats**       | Success rates, durations, **PRs merged** (agent PRs whose merge time falls in the window), and **When runs happen**, a weekday × hour heatmap. Use it to move automations into quiet hours, or [share your results](#share-your-results). Success and escalation rates and the median duration exclude auto-merge decisions and runs interrupted by a worker stop or restart (the work resumes in a new run); each is shown on its own line. |
 
@@ -27,12 +27,12 @@ The dashboard shows what the worker has been doing: current and past runs, agent
 
 - **Uptime, working window, and queue mix**: how long the worker has been up, when its working window opens or closes, and what is queued.
 - **Active work**: runs in progress against `max_concurrency` and `max_concurrency_per_repo`. Every in-progress run counts, including PR review, CI fix, and conflict runs.
-- **Agent harnesses**: your `AGENT_HARNESS` failover chain, which one is active, and any usage-limit window with its end time. After a limit ends, a harness reads **quota unconfirmed** until a run on it succeeds.
+- **Agent harnesses**: your `AGENT_HARNESS` failover chain, which one is active, and any usage-limit window with its end time. A first limit detected only from message text reads **limit unconfirmed** and is rechecked after about 10 minutes. After a limit ends, a harness reads **quota unconfirmed** until a run on it succeeds.
 - **Tracker sources**: when each team's tracker was last polled. A source that missed more than three poll intervals is flagged.
 - **Restart pending**: while `devintern worker restart --when-idle` waits for running jobs, a banner says how many jobs are finishing and that new work is held. Queued work resumes after the restart.
 - **Automation source health**: when an error monitor such as Sentry cannot be read, the header shows **N sources need attention** with a link to the details. See [Sentry integration](./sentry-integration.md#source-health-in-the-dashboard).
 
-**Workspace** also says whether the running worker has applied the latest `workspace.toml`. A save that changes a restart-only setting (default tracker, a team's name, tracker, or env, error monitors, dashboard port, or working-hours schedule) is rejected as a whole, and the page shows why.
+**Workspace** also says whether the running worker has applied the latest `workspace.toml`. A save that changes a [restart-only setting](./workspaces.md#editing-the-config-while-running) is rejected as a whole, and the page shows why.
 
 ### Follow active work
 
@@ -41,8 +41,28 @@ Each **Active work** row shows the task, repository, harness, attempt, current p
 Below the running rows:
 
 - **Waiting to retry**: tasks deferred in the last 48 hours, for example after a usage limit, with the reason.
-- **Queued**: accepted work that has not started, such as ad-hoc tasks, dashboard retries, PR events, automations waiting for their repository's checkout, and PR jobs (shown as `owner/repo#N`) waiting for a free slot or for another job on the same PR. Expand a row for its details: task key, repository, who queued it, when, why it may be held back, and for ad-hoc tasks the prompt. Expanding a pending ad-hoc task shows **Cancel task**: confirm it and the task is withdrawn before the worker starts it. A running task is cancelled through `POST /api/tasks/:id/cancel` (the active-work view has no button yet); it settles cancelled and keeps its branch for a later resume. Recently cancelled tasks are listed below the queue with who cancelled them and when. See [Cancel a running task](./delegation-control.md#cancel-a-running-task).
+- **Queued**: accepted work that has not started, such as ad-hoc tasks, dashboard retries, PR events, automations waiting for their repository's checkout, and PR jobs (shown as `owner/repo#N`) waiting for a free slot or for another job on the same PR. Expand a row for its details: task key, repository, who queued it, when, why it may be held back, and for ad-hoc tasks the prompt. Expanding an ad-hoc task that has not started shows **Cancel task**: confirm it and the task is withdrawn without starting. A running task is cancelled through `POST /api/tasks/:id/cancel` (the active-work view has no button yet); it settles cancelled and keeps its branch for a later resume. A task the worker has picked up but is holding (daily cap, memory, disk space, or a concurrency limit) stays listed with the reason and can be cancelled the same way; it settles cancelled right away. `devintern worker queue` does not list held tasks. Recently cancelled tasks are listed below the queue with who cancelled them and when. See [Cancel a running task](./delegation-control.md#cancel-a-running-task).
 - **Recently finished**: the last five finished tasks with outcome and PR. **View all runs** opens **Runs**.
+
+## Read a PR diff
+
+On **Pull requests**, choose **Diff** on an open or merged PR to read its changes without leaving the dashboard. Switch between **Unified** and **Split** (narrow screens always use unified). Big files, lockfiles, and test files (`*.test.*`, `*.spec.*`, or under `test/`, `tests/`, or `__tests__/`) start collapsed. It is read-only: comment, approve, and merge on the code host.
+
+Tick **Viewed** on a file to collapse it and count it in the progress line. The mark stays in this browser only, is not synced with the code host, and is cleared when the file's diff changes. For a file shown without a diff (binary or too large), only a change in its status or line counts clears it. Only the lines near the screen are rendered, so the browser's find (Ctrl+F) does not reach the rest of a long diff.
+
+The PR's description and comments appear above the diff: conversation comments, review summaries (GitHub), and line comments with their file and line. GitLab system and internal notes are left out. Markdown is shown without raw HTML or images. If they cannot be read, the page says why and still shows the diff.
+
+The worker reads all of this with the repository's own credentials:
+
+| Host      | Needs                                                                    |
+| --------- | ------------------------------------------------------------------------ |
+| GitHub    | `GITHUB_TOKEN`, your GitHub connection, or your GitHub App               |
+| GitLab    | The [GitLab code-host settings](gitlab-integration.md), including its token |
+| Bitbucket | `BITBUCKET_TOKEN`                                                        |
+
+Up to 300 files are listed, with at most 200 KB of diff per file and 2 MB per PR. Up to 200 comments are shown, oldest first, and very long text is cut. The page says which files are binary, too large, or not listed, and when text or comments are truncated. If it shows **Diff not available** or **Could not load the diff**, the message names the missing setting or the code host's response.
+
+Anyone with [`read` access](dashboard-access.md) to the dashboard can see these diffs, descriptions, and comments, including those of private repositories.
 
 ## Inbox
 
@@ -60,7 +80,7 @@ Repeats of the same event share one row with a count such as **×88**, and the r
 
 - **Mark read** clears the unread state. **Mark all read** does it for every row.
 - **Resolve** closes a row you have dealt with. Rows also resolve on their own when the problem goes away, for example when a later run of the same task succeeds. Turn on **Show resolved** to see them again.
-- **Mute** hides this row and every future notification from the same cause, and stops their Slack and email delivery. Use it for a known, noisy problem you do not want to hear about. Muted groups are listed at the bottom of the inbox with **Unmute**.
+- **Mute** hides this row and every future notification from the same cause, and stops their delivery to your notification channels. Use it for a known, noisy problem you do not want to hear about. Muted groups are listed at the bottom of the inbox with **Unmute**.
 
 To get these on your desktop, in Slack, or at a webhook without keeping the dashboard open, see [Notifications](notifications.md).
 
@@ -84,6 +104,8 @@ A run of an [automation](./automations.md#suggestions-from-automation-runs) can 
 ## Retry a failed run
 
 Fix the cause first (missing credentials, unclear task details, a temporary agent failure), then open the run and choose **Retry**. The worker queues a fresh attempt with the same routing and checks for queued retries every 5 seconds (`WORKER_RETRY_INTERVAL_SECONDS`). A run that already has an attempt queued or running cannot be retried again. The run's **Retry history** links each retry to the run it started, with that run's status (for example deferred on a usage limit), or shows "no run recorded yet" until one begins. A retry that fails before its run starts stays that way: check the worker log.
+
+If the same task or PR was attempted again since, the older run links to the newest attempt and its PR. An automation run links only to re-runs started from its page, not to other runs of the automation. When that attempt succeeded or is still running, you can still retry, but the confirmation names it first.
 
 Ad-hoc tasks from `devintern worker add` show **Re-queue task** instead. It resumes the prior attempt on its existing branch rather than opening a second PR. It is also offered on a successful run that pushed its branch but failed to open the PR (for example on bad credentials); the re-queued run opens the PR from that branch. A fresh branch is used only when the old branch is gone or its PR was merged or closed. The worker also resumes an interrupted ad-hoc task once on its own at startup when there is work to resume. If a task cannot be re-queued, for example because its queue entry expired after 30 days, the run explains why; use `devintern worker add` to submit it again.
 
@@ -200,6 +222,8 @@ Every read-only dashboard view is also a `devintern worker` subcommand. These co
 | `devintern worker runs show <id>`         | One run with its stages, retry status, harness logs, and artifacts    |
 | `devintern worker runs logs <id> [name]`  | A run's agent transcripts, or the redacted tail of one                |
 | `devintern worker runs artifacts <id> [artifact-id]` | A run's artifacts, or one artifact's content               |
+| `devintern worker runs suggestions <id>`  | Follow-up suggestions an automation run reported, and what was done with each |
+| `devintern worker suggestions`            | Open follow-up suggestions of all runs (newest 50, with the total)    |
 | `devintern worker stats`                  | Success rates, durations, agent PRs merged in the window, the shipped total, and activity by hour (`--window 7d\|30d\|90d\|all`, default `30d`; `--tz <zone>`). Rates and the median duration exclude auto-merge decisions and runs interrupted by a worker stop or restart, each shown on its own line |
 | `devintern worker automations`            | Automations and estimation sweeps with next and last run. Read from `workspace.toml`, so it omits the **Conflicts** and **Auto-merge** entries a running worker's dashboard adds |
 | `devintern worker prs`                    | PRs and MRs opened by the agent: open (default) or recently merged (`--state open\|merged`; `--limit N`, 1..500, default 50) |
@@ -216,7 +240,7 @@ With `--json`, a command prints exactly the body of the matching dashboard API r
 devintern worker stats --window 7d --json | jq '.stats.successRate'
 ```
 
-The commands use the workspace from `--workspace`, then `DEVINTERN_WORKSPACE_DIR`, then `~/.devintern`. They never modify the database. If it is missing, `worker queue` without `--json` explains that the worker has not started yet and exits `0`; `worker status` still answers without one, and `worker plans` lists no plans. Every other case — another command, an unreadable database (wrong permissions or a sandbox denial), or any `--json` invocation including `worker queue --json` — prints why and exits with code `1`. `--json` is the reliable way for scripts to tell a missing database from an empty queue.
+The commands use the workspace from `--workspace`, then `DEVINTERN_WORKSPACE_DIR`, then `~/.devintern`. They never modify the database. If it is missing, `worker queue` without `--json` explains that the worker has not started yet and exits `0`; `worker status` still answers without one, and `worker plans` lists no plans. Every other case — another command, an unreadable database (wrong permissions or a sandbox denial), or any `--json` invocation including `worker queue --json` — prints why and exits with code `1`. With `--json`, stdout then carries one `{ "error", "errorCode", "nextSteps" }` object instead of the document (see [error codes](./delegation-errors.md)). `--json` is the reliable way for scripts to tell a missing database from an empty queue.
 
 ## Local by design
 
@@ -231,6 +255,8 @@ To disable the dashboard or change its port:
 dashboard = false
 # dashboard_port = 4400
 ```
+
+If another process already holds the dashboard port when the worker starts, the worker keeps running and retries in the background until the port is free; the dashboard then comes up without a restart. The startup warning names the process holding the port when it can be determined. Stop that process or set `dashboard_port` to use another port.
 
 ## Access the dashboard from another device
 

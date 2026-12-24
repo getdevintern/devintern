@@ -373,7 +373,9 @@ function expectConflictResolvedOnce(harness: Harness, detail: string): void {
   expect(parents(gitBin, worker.remote, head), detail).toEqual([harness.headSha, harness.baseSha]);
   expect(revParse(gitBin, worker.remote, worker.baseBranch), detail).toBe(harness.baseSha);
   expect(mergeTreeStatus(gitBin, worker.remote, worker.baseBranch, AGENT_BRANCH), detail).toBe(0);
-  expect(gitPushLines(harness.gitLog), detail).toEqual([`push origin ${AGENT_BRANCH}`]);
+  expect(gitPushLines(harness.gitLog), detail).toEqual([
+    `push origin refs/heads/${AGENT_BRANCH}:refs/heads/${AGENT_BRANCH}`,
+  ]);
   expect(
     forge.mutations().every((request) => /\/merge_requests\/1\/notes(?:\?|$)/.test(request.path)),
     detail,

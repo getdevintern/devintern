@@ -7,6 +7,7 @@
  * so their stacked PRs keep their base until a human retargets them.
  */
 
+import { isRepoHeld } from "../worker/repo-access";
 import { isAutomationsOnly } from "./worker-mode";
 import { startFirstTickInBackground } from "../acquirers/background-tick";
 import { parseEnvInteger } from "../config/env-integer";
@@ -20,12 +21,13 @@ import { RunStore } from "../state/run-recorder";
 import { Utils } from "../utils";
 import type { Acquirer } from "../../worker";
 import type { WorkspaceConfig } from "./config";
-import { repoGitHubSlug } from "./env";
+import { buildFleetEventEnv, repoGitHubSlug } from "./env";
 import { workspaceDbPath } from "./paths";
 import {
   createFleetGitHubClientResolver,
   resolveFleetGitHubHosting,
 } from "./fleet-event-acquirers";
+import { runGitEnv } from "./repo-manager";
 import type { RepoManager } from "./repo-manager";
 
 export { parseStackPr };
@@ -140,14 +142,16 @@ export function createPrBusyChecker(
  */
 export async function remoteHead(
   config: WorkspaceConfig,
+  workspaceDir: string,
   repoManager: Pick<RepoManager, "ensureBareClone" | "fetch">,
   repoName: string,
   branch: string,
 ): Promise<string | null> {
   const repo = config.repos.find((candidate) => candidate.name === repoName);
   if (!repo) return null;
-  const clonePath = await repoManager.ensureBareClone(repo);
-  await repoManager.fetch(repo.name);
+  const runEnv = buildFleetEventEnv(config, repo, workspaceDir);
+  const clonePath = await repoManager.ensureBareClone(repo, { runEnv });
+  await repoManager.fetch(repo.name, { runEnv });
   const result = await Utils.executeGitCommand(
     ["rev-parse", "--verify", "--quiet", `refs/remotes/origin/${branch}^{commit}`],
     { cwd: clonePath },
@@ -229,13 +233,20 @@ export async function buildStackedPrAcquirer(options: {
       checkout: async (repoName) => {
         const repo = config.repos.find((candidate) => candidate.name === repoName);
         if (!repo) throw new Error(`unknown repo ${repoName}`);
-        await repoManager.ensureBareClone(repo);
-        await repoManager.fetch(repo.name);
+        const runEnv = buildFleetEventEnv(config, repo, workspaceDir);
+        await repoManager.ensureBareClone(repo, { runEnv });
+        await repoManager.fetch(repo.name, { runEnv });
         const cwd = await repoManager.createTaskWorktree(repo, "restack");
-        return { cwd, release: () => repoManager.removeTaskWorktree(repo.name, cwd) };
+        const env = runGitEnv({}, runEnv);
+        return {
+          cwd,
+          ...(env ? { env } : {}),
+          release: () => repoManager.removeTaskWorktree(repo.name, cwd),
+        };
       },
     }),
     isPrBusy: createPrBusyChecker(config, runStore),
+    isRepoHeld,
   });
   return [
     new StackedPrAcquirer(

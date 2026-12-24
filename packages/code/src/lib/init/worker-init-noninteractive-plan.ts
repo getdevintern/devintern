@@ -1,56 +1,52 @@
 /**
  * Flags-mode input of the `worker init` steps: the tracker, workspace, and
- * query steps validate every input without touching the filesystem, then the
- * save step writes `workspace.toml` and `.env` atomically under the workspace
- * lock (and puts them back when the checks fail).
+ * query steps validate every input without touching the filesystem. The save
+ * step applies the plan (`worker-init-noninteractive-apply.ts`).
  */
 
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync } from "fs";
+import { existsSync, readFileSync, statSync } from "fs";
 
-import { PROBE_TIMEOUT_MS, defaultProbe, withTimeout } from "@devintern/task-trackers";
-import { upsertEnvVars } from "@devintern/utils";
+import {
+  PROBE_TIMEOUT_MS,
+  defaultProbe,
+  resolveGitHubAuth,
+  resolveLinearAuth,
+  withTimeout,
+} from "@devintern/task-trackers";
 
-import { redactUrlCredentials } from "../observability/dashboard-workspace";
 import {
   DEVINTERN_LABEL,
   TRACKER_CAPABILITIES,
   defaultTaskQuery,
   isDefaultTaskQuery,
 } from "../trackers/capabilities";
+import { githubOAuthSupport } from "../relay/github-oauth";
+import { linearOAuthAvailability } from "../relay/linear-oauth-availability";
+import { resolveRelayUrl } from "../relay/state";
 import { trackerRequiredEnv } from "../trackers/manager";
 import { Utils } from "../utils";
 import { detectCheckoutBranches } from "../workspace/checkout-branches";
 import { gitHubSlugFromRemote, parseWorkspaceConfig } from "../workspace/config";
 import type { WorkspaceConfig } from "../workspace/config";
-import { buildRepoCredentialEnv, parseEnvFile, parseEnvFileContent } from "../workspace/env";
+import {
+  buildRepoCredentialEnv,
+  parseEnvFile,
+  parseEnvFileContent,
+  teamTrackerEnv,
+} from "../workspace/env";
 import { findWorkspaceRepoForCheckout } from "../workspace/manual-run";
-import {
-  CONFIG_TEMPLATE,
-  ENV_TEMPLATE,
-  appendRepoEntry,
-  readRepoEnv,
-  repoDefaultProjectKey,
-  splitRepoEnv,
-  upsertWorkerOperatingPolicy,
-  upsertWorkspaceDefaults,
-} from "../workspace/init";
-import {
-  ensureWorkspaceCodeState,
-  workspaceConfigPath,
-  workspaceEnvPath,
-} from "../workspace/paths";
+import { readRepoEnv, repoDefaultProjectKey, splitRepoEnv } from "../workspace/init";
+import { workspaceConfigPath, workspaceEnvPath } from "../workspace/paths";
 import { isGitHubAuthRejection, readGitHubCliToken } from "./github-cli-token";
 import type { GitHubCliToken, GitHubTokenSource } from "./github-cli-token";
+import { JIRA_TOKEN_VARIABLES, jiraTokenRequired } from "./worker-init-noninteractive-jira";
 import { resolveMarkdownTasksDir } from "./markdown-tasks-dir";
 import { TRACKER_SETUP } from "./scaffold";
-import { acquireWorkspaceInitLock, errorMessage, writeFileAtomic } from "./worker-init-fs";
-import { RECOMMENDED_WORKER_POLICY } from "./worker-init-policy";
+import { errorMessage } from "./worker-init-fs";
 import type {
   Env,
   InitErrorCode,
-  InitRepo,
   NonInteractiveInitArgs,
-  NonInteractiveInitReport,
 } from "./worker-init-noninteractive-types";
 
 /** Read the `--env-file`, refusing files readable by group or others. */
@@ -157,6 +153,8 @@ export interface Plan {
   githubTokenAuthRejected?: boolean;
   /** Why the probe failed, for the warning and failed-check message. */
   githubTokenFailure?: string;
+  /** A `gh` token was left unsaved because "Sign in with GitHub" is available. */
+  githubSignInPreferred?: boolean;
   /** One-line notes for the text output (for example a path made absolute). */
   notes: string[];
   /** Snapshot of workspace.toml when validated (null when absent). */
@@ -207,17 +205,89 @@ function readExistingWorkspace(workspaceDir: string):
   }
 }
 
+/**
+ * Without Linear sign-in (`--no-relay`, or a relay that lacks it) Linear cannot
+ * be connected after setup, so the API key is required unless every source
+ * already has a credential.
+ */
+async function linearKeyRequired(
+  tracker: string | undefined,
+  args: { noRelay?: boolean },
+  credentialEnv: Env,
+  existing: WorkspaceConfig | undefined,
+  workspaceDir: string,
+): Promise<boolean> {
+  if (tracker !== "linear" || credentialEnv.LINEAR_API_KEY) return false;
+  const teams = existing?.teams.filter((team) => team.tracker === "linear") ?? [];
+  const sources =
+    teams.length > 0
+      ? teams.map((team) => teamTrackerEnv(team, workspaceDir))
+      : [
+          {
+            ...credentialEnv,
+            DEVINTERN_WORKSPACE_DIR: workspaceDir,
+            DEVINTERN_WORKSPACE_TEAM: undefined,
+          },
+        ];
+  if (sources.every((env) => resolveLinearAuth(env))) return false;
+  const relayUrl = resolveRelayUrl(credentialEnv);
+  return !(await linearOAuthAvailability(relayUrl, { noRelay: args.noRelay }));
+}
+
+/**
+ * GitHub Issues without a token needs `GITHUB_TOKEN` up front only when
+ * signing in with GitHub is not an option (`--no-relay`, a relay without it)
+ * and no sign-in is stored; otherwise the checks ask for the sign-in.
+ */
+async function githubTokenRequired(
+  tracker: string | undefined,
+  args: { noRelay?: boolean },
+  credentialEnv: Env,
+  workspaceDir: string,
+  support: PlanQueryDeps["githubOAuthSupport"],
+): Promise<boolean> {
+  if (tracker !== "github" || credentialEnv.GITHUB_TOKEN) return false;
+  if (hasStoredGitHubSignIn(credentialEnv, workspaceDir)) return false;
+  return !(await githubSignInAvailable(args, credentialEnv, support));
+}
+
+/** Whether "Sign in with GitHub" is an option for this run. */
+async function githubSignInAvailable(
+  args: { noRelay?: boolean },
+  credentialEnv: Env,
+  support: PlanQueryDeps["githubOAuthSupport"],
+): Promise<boolean> {
+  if (args.noRelay) return false;
+  const ask = support ?? ((url: string) => githubOAuthSupport(url));
+  return (await ask(resolveRelayUrl(credentialEnv))) === "yes";
+}
+
+function hasStoredGitHubSignIn(credentialEnv: Env, workspaceDir: string): boolean {
+  const env = { ...credentialEnv, DEVINTERN_WORKSPACE_DIR: workspaceDir };
+  return resolveGitHubAuth(env)?.kind === "oauth";
+}
+
 /** Every missing flag and tracker variable, in one list. */
 function missingInputs(
   tracker: string | undefined,
   taskQuery: string | undefined,
   credentialEnv: Env,
+  required: { linearKey: boolean; jiraToken: boolean; githubToken: boolean },
 ): string[] {
   const missing: string[] = [];
   if (!tracker) missing.push("--tracker");
   if (!taskQuery) missing.push("--task-query");
   if (tracker) {
-    for (const key of trackerRequiredEnv(tracker)) if (!credentialEnv[key]) missing.push(key);
+    for (const key of trackerRequiredEnv(tracker)) {
+      if (credentialEnv[key]) continue;
+      // Linear, Jira Cloud and GitHub can be connected with OAuth after setup:
+      // the checks ask for that.
+      if (key === "LINEAR_API_KEY" && !required.linearKey) continue;
+      if (key === "GITHUB_TOKEN" && tracker === "github" && !required.githubToken) continue;
+      const jiraKey = (JIRA_TOKEN_VARIABLES as readonly string[]).includes(key);
+      if (tracker === "jira" && jiraKey && !required.jiraToken) continue;
+      missing.push(key);
+    }
   }
   return missing;
 }
@@ -370,6 +440,8 @@ export interface PlanQueryDeps {
   githubCliToken?: () => GitHubCliToken | null;
   /** Probe timeout (the run's own probe timeout). */
   probeTimeoutMs?: number;
+  /** Whether the relay offers "Sign in with GitHub"; defaults to asking it. */
+  githubOAuthSupport?: (relayUrl: string) => Promise<"yes" | "no" | "unknown">;
 }
 
 /** `owner/repo` of a GitHub remote this setup knows about, if any. */
@@ -421,12 +493,13 @@ async function githubCliTokenForPlan(
   tracker: string | undefined,
   draft: PlanDraft,
   credentialEnv: Env,
-  deps: PlanQueryDeps,
+  deps: PlanQueryDeps & { signInAvailable: () => Promise<boolean> },
   notes: string[],
 ): Promise<{
   token?: string;
   source?: GitHubTokenSource;
   failure?: { rejected: boolean; message: string };
+  signInPreferred?: boolean;
 }> {
   if (!needsGitHubToken(tracker, draft, credentialEnv) || credentialEnv.GITHUB_TOKEN) {
     return {};
@@ -438,6 +511,9 @@ async function githubCliTokenForPlan(
     token = null;
   }
   if (!token) return {};
+  // `gh` is the last option, also before the DevIntern sign-in: a saved
+  // GITHUB_TOKEN would override "Sign in with GitHub".
+  if (await deps.signInAvailable()) return { signInPreferred: true };
 
   const slug = githubSlugForToken(draft, credentialEnv);
   const probeEnv: Record<string, string> = { GITHUB_TOKEN: token.token };
@@ -480,10 +556,15 @@ async function registeredRepoEnv(
   return registered ? buildRepoCredentialEnv(registered.repo, ctx.workspaceDir) : {};
 }
 
-/** The plan fields that report a GitHub CLI token the probe refused or could not verify. */
-function githubTokenFailureFields(
-  failure: { rejected: boolean; message: string } | undefined,
-): Partial<Plan> {
+/** The plan fields that say why a GitHub CLI token was not used. */
+function githubCliPlanFields({
+  failure,
+  signInPreferred,
+}: {
+  failure?: { rejected: boolean; message: string };
+  signInPreferred?: boolean;
+}): Partial<Plan> {
+  if (signInPreferred) return { githubSignInPreferred: true };
   if (!failure) return {};
   return {
     githubTokenProbeFailed: true,
@@ -539,7 +620,21 @@ export async function planQuery(
     envFileValues = await resolveMarkdownTasksDir(args, envFileValues, credentialEnv, ctx, notes);
   }
 
-  const githubCli = await githubCliTokenForPlan(tracker, draft, credentialEnv, deps, notes);
+  // A saved `gh` token would take precedence over a sign-in, so `gh` is not
+  // read while a sign-in is stored.
+  const githubCli = hasStoredGitHubSignIn(credentialEnv, ctx.workspaceDir)
+    ? {}
+    : await githubCliTokenForPlan(
+        tracker,
+        draft,
+        credentialEnv,
+        {
+          ...deps,
+          signInAvailable: () =>
+            githubSignInAvailable(args, credentialEnv, deps.githubOAuthSupport),
+        },
+        notes,
+      );
   if (githubCli.token) credentialEnv.GITHUB_TOKEN = githubCli.token;
   const tokenSource = githubCli.source ?? credentialTokenSource(draft, ctx, workspaceEnv, repoEnv);
 
@@ -552,7 +647,17 @@ export async function planQuery(
     githubCli.token,
   );
 
-  const missing = missingInputs(tracker, taskQuery, credentialEnv);
+  const missing = missingInputs(tracker, taskQuery, credentialEnv, {
+    linearKey: await linearKeyRequired(tracker, args, credentialEnv, existing, ctx.workspaceDir),
+    jiraToken: await jiraTokenRequired(tracker, args, credentialEnv, existing, ctx.workspaceDir),
+    githubToken: await githubTokenRequired(
+      tracker,
+      args,
+      credentialEnv,
+      ctx.workspaceDir,
+      deps.githubOAuthSupport,
+    ),
+  });
   if (missing.length > 0) return missingInputFailure(tracker, missing);
   if (fallbackQuery) notes.push(fallbackQueryNote(tracker!, fallbackQuery));
 
@@ -586,177 +691,11 @@ export async function planQuery(
       credentialEnv,
       envUpdates,
       ...(tokenSource ? { tokenSource } : {}),
-      ...githubTokenFailureFields(githubCli.failure),
+      ...githubCliPlanFields(githubCli),
       notes,
       configSnapshot,
       writeRecommendedPolicy: false,
       ...(envFilePath ? { envFilePath } : {}),
     },
   };
-}
-
-/** workspace.toml text after applying the plan to `current`, and the repo entry it implies. */
-export function renderPlannedConfig(
-  plan: Plan,
-  current: string | null,
-): { content: string; repo: InitRepo | null; seededProject?: string } {
-  let content = upsertWorkspaceDefaults(current ?? CONFIG_TEMPLATE, {
-    tracker: plan.setTracker ? plan.tracker : undefined,
-    taskQuery: plan.setTaskQuery ? plan.taskQuery : undefined,
-  });
-  let repo: InitRepo | null = null;
-  let seededProject: string | undefined;
-  if (plan.repo) {
-    const appended = appendRepoEntry(content, plan.repo.remote, {
-      conflicts: plan.repo.conflicts,
-      projectKey: plan.repo.projectKey,
-      defaultBranch: plan.repo.defaultBranch,
-    });
-    content = appended.content;
-    seededProject = appended.seededProject;
-    repo = {
-      name: appended.name,
-      remote: redactUrlCredentials(plan.repo.remote),
-      added: appended.added,
-      ...(appended.added && plan.repo.defaultBranch
-        ? { defaultBranch: plan.repo.defaultBranch }
-        : {}),
-      ...(plan.repo.branch ? { branch: plan.repo.branch } : {}),
-    };
-  }
-  if (plan.writeRecommendedPolicy) {
-    // Last, exactly where the wizard's settings step writes them.
-    content = upsertWorkerOperatingPolicy(content, {
-      ...RECOMMENDED_WORKER_POLICY,
-      activeWindows: [],
-    });
-  }
-  return { content, repo, seededProject };
-}
-
-/** True when applying the plan would change neither workspace.toml nor `.env`. */
-export function planChangesNothing(plan: Plan, workspaceDir: string): boolean {
-  if (plan.configSnapshot === null) return false;
-  if (Object.keys(plan.envUpdates).length > 0) return false;
-  if (!existsSync(workspaceEnvPath(workspaceDir))) return false;
-  return renderPlannedConfig(plan, plan.configSnapshot).content === plan.configSnapshot;
-}
-
-/** What {@link applyPlan} replaced, so a failed run can put it back. */
-export interface AppliedWrite {
-  path: string;
-  /** Content before this run, or null when the file did not exist. */
-  previous: string | null;
-  written: string;
-}
-
-/** Phase 2: write workspace.toml and `.env` under the workspace lock. */
-export function applyPlan(
-  plan: Plan,
-  workspaceDir: string,
-):
-  | {
-      ok: true;
-      filesWritten: string[];
-      writes: AppliedWrite[];
-      repo: NonInteractiveInitReport["repo"];
-      seededProject?: string;
-    }
-  | PlanFailure {
-  try {
-    mkdirSync(workspaceDir, { recursive: true, mode: 0o700 });
-  } catch (error) {
-    return {
-      ok: false,
-      code: "write_failed",
-      error: `Cannot create ${workspaceDir}: ${errorMessage(error)}`,
-    };
-  }
-  const lock = acquireWorkspaceInitLock(workspaceDir);
-  if (!lock.ok) return { ...lock, code: "workspace_busy" };
-  try {
-    const configPath = workspaceConfigPath(workspaceDir);
-    const current = existsSync(configPath) ? readFileSync(configPath, "utf8") : null;
-    if (current !== plan.configSnapshot) {
-      return {
-        ok: false,
-        code: "workspace_busy",
-        error: `The workspace is being modified: ${configPath} changed while this command ran. Re-run it.`,
-      };
-    }
-
-    const { content, repo, seededProject } = renderPlannedConfig(plan, current);
-    try {
-      parseWorkspaceConfig(content, configPath);
-    } catch (error) {
-      return {
-        ok: false,
-        code: "workspace_invalid",
-        error: `Refusing to write an invalid ${configPath}: ${errorMessage(error)}`,
-      };
-    }
-
-    const writes: AppliedWrite[] = [];
-    // Credentials first: a config that names a tracker without its
-    // credentials is worse than credentials with no config change.
-    const envPath = workspaceEnvPath(workspaceDir);
-    const envExists = existsSync(envPath);
-    if (!envExists || Object.keys(plan.envUpdates).length > 0) {
-      const previous = envExists ? readFileSync(envPath, "utf8") : null;
-      const written = upsertEnvVars(previous ?? ENV_TEMPLATE, plan.envUpdates);
-      writeFileAtomic(envPath, written, 0o600);
-      writes.push({ path: envPath, previous, written });
-    }
-    if (content !== current) {
-      writeFileAtomic(configPath, content);
-      writes.push({ path: configPath, previous: current, written: content });
-    }
-    ensureWorkspaceCodeState(workspaceDir);
-    return {
-      ok: true,
-      filesWritten: writes.map((write) => write.path),
-      writes,
-      repo,
-      seededProject,
-    };
-  } catch (error) {
-    return {
-      ok: false,
-      code: "write_failed",
-      error: `Cannot write to ${workspaceDir}: ${errorMessage(error)}`,
-    };
-  } finally {
-    lock.release();
-  }
-}
-
-/**
- * Put back what {@link applyPlan} wrote, under the workspace lock. A file that
- * changed again since (another process) is left alone and reported.
- *
- * @returns Files that could not be restored, with the reason.
- */
-export function rollbackWrites(workspaceDir: string, writes: AppliedWrite[]): string[] {
-  if (writes.length === 0) return [];
-  const lock = acquireWorkspaceInitLock(workspaceDir);
-  if (!lock.ok) return writes.map((write) => `${write.path}: ${lock.error}`);
-  const problems: string[] = [];
-  try {
-    for (const write of [...writes].reverse()) {
-      try {
-        const now = existsSync(write.path) ? readFileSync(write.path, "utf8") : null;
-        if (now !== write.written) {
-          problems.push(`${write.path}: changed by another process; left as it is`);
-          continue;
-        }
-        if (write.previous === null) rmSync(write.path, { force: true });
-        else writeFileAtomic(write.path, write.previous);
-      } catch (error) {
-        problems.push(`${write.path}: ${errorMessage(error)}`);
-      }
-    }
-  } finally {
-    lock.release();
-  }
-  return problems;
 }

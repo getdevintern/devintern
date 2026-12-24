@@ -4,16 +4,21 @@
  * adds a line.
  */
 
-import type { FormEvent, KeyboardEvent, ReactNode } from "react";
+import type { ClipboardEvent, FormEvent, KeyboardEvent, ReactNode } from "react";
 import { ArrowUp, Square } from "lucide-react";
 
+import { AttachButton, AttachmentList } from "@/components/Attachments";
 import { Button } from "@/components/ui/button";
+import { attachmentsError, pastedFiles } from "@/lib/attachments";
 import { cn } from "@/lib/utils";
 
 interface PromptInputProps {
   value: string;
   onChange: (value: string) => void;
   onSubmit: (text: string) => void;
+  /** Files to send with the message. */
+  files: readonly File[];
+  onFilesChange: (files: File[]) => void;
   onStop: () => void;
   /** A reply is in flight: the button stops it instead of sending. */
   busy: boolean;
@@ -29,6 +34,8 @@ export function PromptInput({
   value,
   onChange,
   onSubmit,
+  files,
+  onFilesChange,
   onStop,
   busy,
   disabled = false,
@@ -36,7 +43,16 @@ export function PromptInput({
   header,
   disabledNotice,
 }: PromptInputProps) {
-  const canSend = !disabled && !busy && value.trim() !== "";
+  const fileProblem = attachmentsError(files);
+  const canSend = !disabled && !busy && value.trim() !== "" && !fileProblem;
+  const addFiles = (added: File[]) => onFilesChange([...files, ...added]);
+  // A pasted screenshot becomes an attachment instead of being dropped.
+  const onPaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
+    const pasted = pastedFiles(event.clipboardData);
+    if (pasted.length === 0) return;
+    event.preventDefault();
+    addFiles(pasted);
+  };
   const submit = (event?: FormEvent) => {
     event?.preventDefault();
     if (canSend) onSubmit(value.trim());
@@ -56,7 +72,17 @@ export function PromptInput({
       )}
     >
       {header}
+      <AttachmentList
+        files={files}
+        onRemove={(index) => onFilesChange(files.filter((_, at) => at !== index))}
+      />
+      {fileProblem ? (
+        <p role="alert" className="px-1 text-xs text-danger">
+          {fileProblem}
+        </p>
+      ) : null}
       <div className="flex items-end gap-2">
+        <AttachButton disabled={disabled} onAdd={addFiles} />
         <textarea
           aria-label="Message the assistant"
           className="max-h-40 min-h-9 flex-1 resize-none bg-transparent px-1 py-1.5 text-[0.8125rem] leading-relaxed text-foreground outline-none [field-sizing:content] placeholder:text-subtle-foreground disabled:cursor-not-allowed"
@@ -66,6 +92,7 @@ export function PromptInput({
           disabled={disabled}
           onChange={(event) => onChange(event.target.value)}
           onKeyDown={onKeyDown}
+          onPaste={onPaste}
         />
         {busy ? (
           <Button type="button" size="icon" variant="outline" aria-label="Stop" onClick={onStop}>

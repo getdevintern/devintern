@@ -22,6 +22,24 @@ import {
 export const QUESTION_STATUSES = ["open", "answered"] as const;
 export type QuestionStatus = (typeof QUESTION_STATUSES)[number];
 
+/**
+ * Prefix of `answered_by` on a question a person dismissed: it is closed like
+ * an answered one, but nobody answered it. The rest is the actor.
+ */
+const DISMISSED_BY_PREFIX = "dismissed:";
+
+/** Whether a person closed the question without answering it. */
+export function isDismissedQuestion(question: Pick<PlanQuestion, "answeredBy">): boolean {
+  return question.answeredBy?.startsWith(DISMISSED_BY_PREFIX) ?? false;
+}
+
+/** Who dismissed the question, or undefined when it was not dismissed. */
+export function dismissedBy(question: Pick<PlanQuestion, "answeredBy">): string | undefined {
+  return isDismissedQuestion(question)
+    ? question.answeredBy?.slice(DISMISSED_BY_PREFIX.length)
+    : undefined;
+}
+
 /** A question the supervisor (or a rule) put to a person. */
 export interface PlanQuestion {
   id: number;
@@ -37,7 +55,19 @@ export interface PlanQuestion {
   createdAt: number;
   answeredAt?: number;
   answeredBy?: string;
+  /**
+   * Set when a plain acceptance may close the question without a turn (review
+   * gaps, a turn that changed nothing); `option` is the offered answer that
+   * accepts.
+   */
+  acceptance?: { option?: string };
 }
+
+/** Why a finished task's pull request is reviewed again. */
+export type PlanRecheck =
+  | { cause: "contract_amended" }
+  /** `followUp` is the localId of the supervisor-added task that finished. */
+  | { cause: "follow_up_finished"; followUp: string };
 
 /** A request for a supervisor turn on one plan. */
 export interface PlanTrigger {
@@ -48,6 +78,10 @@ export interface PlanTrigger {
   taskKey?: string;
   /** What the supervisor is told about it. */
   detail: string;
+  /** Set on a conformance review that repeats an earlier one. */
+  recheck?: PlanRecheck;
+  /** localIds of the two tasks a paired interface review (or its mismatch) is about. */
+  pair?: [string, string];
   createdAt: number;
 }
 
@@ -79,8 +113,23 @@ export interface PlanSupervisionState {
   pausedBy?: string;
   /** Id of the last `plan_events` row the rules layer has handled. */
   eventCursor: number;
-  /** Supervisor turns the plan has used. */
+  /** Supervisor turns the plan has run. */
   turnCount: number;
+  /** How many of them a person started; those are not charged to the turn cap. */
+  personTurnCount: number;
+}
+
+/** Add a column a database created by an older version lacks. */
+export function addColumn(db: Database, table: string, definition: string): void {
+  const name = definition.split(" ", 1)[0];
+  const columns = db.query(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+  if (columns.some((column) => column.name === name)) return;
+  try {
+    db.run(`ALTER TABLE ${table} ADD COLUMN ${definition}`);
+  } catch (error) {
+    // Another process added it between the check and here.
+    if (!String(error).includes("duplicate column")) throw error;
+  }
 }
 
 /** Create the supervision tables. Safe to run concurrently and repeatedly. */
@@ -91,7 +140,8 @@ export function initSupervisionSchema(db: Database): void {
       paused INTEGER NOT NULL DEFAULT 0,
       paused_by TEXT,
       event_cursor INTEGER NOT NULL DEFAULT 0,
-      turn_count INTEGER NOT NULL DEFAULT 0
+      turn_count INTEGER NOT NULL DEFAULT 0,
+      person_turn_count INTEGER NOT NULL DEFAULT 0
     )
   `);
   db.run(`
@@ -106,7 +156,9 @@ export function initSupervisionSchema(db: Database): void {
       asked_by TEXT NOT NULL,
       created_at INTEGER NOT NULL,
       answered_at INTEGER,
-      answered_by TEXT
+      answered_by TEXT,
+      acceptable INTEGER NOT NULL DEFAULT 0,
+      accept_option TEXT
     )
   `);
   db.run(`
@@ -138,6 +190,13 @@ export function initSupervisionSchema(db: Database): void {
       label TEXT NOT NULL
     )
   `);
+  addColumn(db, "plan_supervisor", "person_turn_count INTEGER NOT NULL DEFAULT 0");
+  addColumn(db, "plan_questions", "acceptable INTEGER NOT NULL DEFAULT 0");
+  addColumn(db, "plan_questions", "accept_option TEXT");
+  addColumn(db, "plan_questions", "close_after_event INTEGER");
+  addColumn(db, "plan_questions", "keep_open_starts INTEGER NOT NULL DEFAULT 0");
+  addColumn(db, "plan_triggers", "recheck TEXT");
+  addColumn(db, "plan_triggers", "pair TEXT");
   db.run("CREATE INDEX IF NOT EXISTS idx_plan_instructions_plan ON plan_instructions(plan_id, id)");
   db.run("CREATE INDEX IF NOT EXISTS idx_plan_questions_plan ON plan_questions(plan_id, status)");
   db.run("CREATE INDEX IF NOT EXISTS idx_plan_triggers_plan ON plan_triggers(plan_id, handled_at)");
@@ -158,7 +217,9 @@ function parseQuestionRow(value: unknown): PlanQuestion {
   } catch {
     // Malformed options read as free text only.
   }
+  const acceptOption = optionalString(row, "accept_option", QUESTION_CONTEXT);
   return {
+    ...(row.acceptable === 1 ? { acceptance: acceptOption ? { option: acceptOption } : {} } : {}),
     id: requireNumber(row, "id", QUESTION_CONTEXT),
     planId: requireString(row, "plan_id", QUESTION_CONTEXT),
     ...(taskKey ? { taskKey } : {}),
@@ -173,10 +234,40 @@ function parseQuestionRow(value: unknown): PlanQuestion {
   };
 }
 
+/** The stored `recheck` column; anything unreadable is a first review. */
+function parseRecheck(value: unknown): PlanRecheck | undefined {
+  if (typeof value !== "string") return undefined;
+  try {
+    const { cause, followUp } = parseRowObject(JSON.parse(value), TRIGGER_CONTEXT);
+    if (cause === "contract_amended") return { cause };
+    if (cause === "follow_up_finished" && typeof followUp === "string") return { cause, followUp };
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
+/** The stored `pair` column; anything unreadable names no pair. */
+function parsePairColumn(value: unknown): [string, string] | undefined {
+  if (typeof value !== "string") return undefined;
+  try {
+    const parsed: unknown = JSON.parse(value);
+    if (!Array.isArray(parsed) || parsed.length !== 2) return undefined;
+    const [a, b] = parsed as unknown[];
+    return typeof a === "string" && typeof b === "string" ? [a, b] : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function parseTriggerRow(value: unknown): PlanTrigger {
   const row = parseRowObject(value, TRIGGER_CONTEXT);
   const taskKey = optionalString(row, "task_key", TRIGGER_CONTEXT);
+  const recheck = parseRecheck(row.recheck);
+  const pair = parsePairColumn(row.pair);
   return {
+    ...(recheck ? { recheck } : {}),
+    ...(pair ? { pair } : {}),
     id: requireNumber(row, "id", TRIGGER_CONTEXT),
     planId: requireString(row, "plan_id", TRIGGER_CONTEXT),
     kind: requireString(row, "kind", TRIGGER_CONTEXT),
@@ -202,7 +293,12 @@ function parseInstructionRow(value: unknown): PlanInstruction {
   };
 }
 
-const EMPTY_STATE: PlanSupervisionState = { paused: false, eventCursor: 0, turnCount: 0 };
+const EMPTY_STATE: PlanSupervisionState = {
+  paused: false,
+  eventCursor: 0,
+  turnCount: 0,
+  personTurnCount: 0,
+};
 
 /** Reads and writes the supervision tables of the plan store's database. */
 export class PlanSupervisionStore {
@@ -234,6 +330,7 @@ export class PlanSupervisionStore {
       ...(pausedBy ? { pausedBy } : {}),
       eventCursor: Number(row.event_cursor ?? 0),
       turnCount: Number(row.turn_count ?? 0),
+      personTurnCount: Number(row.person_turn_count ?? 0),
     };
   }
 
@@ -262,14 +359,18 @@ export class PlanSupervisionStore {
     ]);
   }
 
-  /** Count one supervisor turn against the plan (`-1` refunds one); returns the new total. */
-  incrementTurns(planId: string, delta = 1): number {
+  /**
+   * Count one supervisor turn of the plan (`delta: -1` refunds one), noting
+   * whether a person started it; returns the new total.
+   */
+  incrementTurns(planId: string, delta = 1, byPerson = false): number {
     const db = this.write();
     this.ensureRow(db, planId);
-    db.run("UPDATE plan_supervisor SET turn_count = MAX(0, turn_count + ?) WHERE plan_id = ?", [
-      delta,
-      planId,
-    ]);
+    db.run(
+      `UPDATE plan_supervisor SET turn_count = MAX(0, turn_count + ?),
+         person_turn_count = MAX(0, person_turn_count + ?) WHERE plan_id = ?`,
+      [delta, byPerson ? delta : 0, planId],
+    );
     return this.state(planId).turnCount;
   }
 
@@ -277,6 +378,9 @@ export class PlanSupervisionStore {
    * Record a question. An open question with the same text about the same task
    * is returned instead of a duplicate (events repeat; a person should not).
    *
+   * @param input - `closesAfter` limits {@link closeRuleQuestions} to task
+   *   events recorded after this call; with `taskPending` the first start after
+   *   it does not count either (the question is about that run)
    * @returns The question and whether it is new
    */
   addQuestion(
@@ -286,6 +390,8 @@ export class PlanSupervisionStore {
       question: string;
       options?: readonly string[];
       askedBy: string;
+      acceptance?: PlanQuestion["acceptance"];
+      closesAfter?: { taskPending: boolean };
     },
     now: number = Date.now(),
   ): { question: PlanQuestion; created: boolean } {
@@ -296,11 +402,30 @@ export class PlanSupervisionStore {
          WHERE plan_id = ? AND status = 'open' AND question = ? AND COALESCE(task_key, '') = ?`,
       )
       .get(input.planId, input.question, input.taskKey ?? "");
-    if (existing) return { question: parseQuestionRow(existing), created: false };
+    const question = existing ? parseQuestionRow(existing) : this.insertQuestion(db, input, now);
+    // Also on a repeat: the person is asked again as of now.
+    if (input.closesAfter) {
+      db.run(
+        `UPDATE plan_questions
+         SET keep_open_starts = ?,
+             close_after_event = (SELECT COALESCE(MAX(id), 0) FROM plan_events WHERE plan_id = ?)
+         WHERE id = ?`,
+        [input.closesAfter.taskPending ? 1 : 0, input.planId, question.id],
+      );
+    }
+    return { question, created: !existing };
+  }
+
+  private insertQuestion(
+    db: Database,
+    input: Parameters<PlanSupervisionStore["addQuestion"]>[0],
+    now: number,
+  ): PlanQuestion {
     const row = db
       .query(
-        `INSERT INTO plan_questions (plan_id, task_key, question, options, asked_by, created_at)
-         VALUES (?, ?, ?, ?, ?, ?) RETURNING *`,
+        `INSERT INTO plan_questions
+           (plan_id, task_key, question, options, asked_by, created_at, acceptable, accept_option)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`,
       )
       .get(
         input.planId,
@@ -309,8 +434,10 @@ export class PlanSupervisionStore {
         JSON.stringify(input.options ?? []),
         input.askedBy,
         now,
+        input.acceptance ? 1 : 0,
+        input.acceptance?.option ?? null,
       );
-    return { question: parseQuestionRow(row), created: true };
+    return parseQuestionRow(row);
   }
 
   getQuestion(id: number): PlanQuestion | null {
@@ -331,14 +458,16 @@ export class PlanSupervisionStore {
   }
 
   /**
-   * Answer an open question and ask for a supervisor turn that carries the
-   * answer. Returns null when the question is unknown or already answered.
+   * Answer an open question and, unless `turn` is false, ask for a supervisor
+   * turn that carries the answer. Returns null when the question is unknown or
+   * already answered.
    */
   answerQuestion(
     id: number,
     answer: string,
     actor: string,
     now: number = Date.now(),
+    { turn = true }: { turn?: boolean } = {},
   ): PlanQuestion | null {
     const db = this.write();
     return db.transaction(() => {
@@ -350,6 +479,7 @@ export class PlanSupervisionStore {
         .get(answer, actor, now, id);
       if (!row) return null;
       const question = parseQuestionRow(row);
+      if (!turn) return question;
       db.run(
         `INSERT INTO plan_triggers (plan_id, kind, task_key, detail, created_at)
          VALUES (?, 'answer', ?, ?, ?)`,
@@ -364,30 +494,72 @@ export class PlanSupervisionStore {
     })();
   }
 
-  /** Ask for a supervisor turn. An identical unhandled trigger is not repeated. */
+  /**
+   * Close an open question without answering it: no supervisor turn is asked
+   * for. `answer` keeps the person's reason (empty without one). Returns null
+   * when the question is unknown or no longer open.
+   */
+  dismissQuestion(
+    id: number,
+    reason: string,
+    actor: string,
+    now: number = Date.now(),
+  ): PlanQuestion | null {
+    const row = this.write()
+      .query(
+        `UPDATE plan_questions SET status = 'answered', answer = ?, answered_by = ?, answered_at = ?
+         WHERE id = ? AND status = 'open' RETURNING *`,
+      )
+      .get(reason, `${DISMISSED_BY_PREFIX}${actor}`, now, id);
+    return row ? parseQuestionRow(row) : null;
+  }
+
+  /**
+   * Ask for a supervisor turn or a review. An identical unhandled trigger is not
+   * repeated, unless `replace` is set: then the new one takes its place, because
+   * the old one may belong to a review that is already running on older commits.
+   */
   addTrigger(
-    input: { planId: string; kind: string; taskKey?: string; detail: string },
+    input: {
+      planId: string;
+      kind: string;
+      taskKey?: string;
+      detail: string;
+      recheck?: PlanRecheck;
+      pair?: [string, string];
+      replace?: boolean;
+    },
     now: number = Date.now(),
   ): void {
     const db = this.write();
     const existing = db
-      .query(
-        `SELECT 1 FROM plan_triggers
+      .query<{ id: number }, [string, string, string, string]>(
+        `SELECT id FROM plan_triggers
          WHERE plan_id = ? AND kind = ? AND COALESCE(task_key, '') = ? AND detail = ?
            AND handled_at IS NULL`,
       )
       .get(input.planId, input.kind, input.taskKey ?? "", input.detail);
-    if (existing) return;
+    if (existing && !input.replace) return;
+    if (existing) db.run("DELETE FROM plan_triggers WHERE id = ?", [existing.id]);
     db.run(
-      `INSERT INTO plan_triggers (plan_id, kind, task_key, detail, created_at)
-       VALUES (?, ?, ?, ?, ?)`,
-      [input.planId, input.kind, input.taskKey ?? null, input.detail, now],
+      `INSERT INTO plan_triggers (plan_id, kind, task_key, detail, recheck, pair, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      [
+        input.planId,
+        input.kind,
+        input.taskKey ?? null,
+        input.detail,
+        input.recheck ? JSON.stringify(input.recheck) : null,
+        input.pair ? JSON.stringify(input.pair) : null,
+        now,
+      ],
     );
   }
 
   /**
    * Close the open questions a rule asked about a task that has since moved on
-   * (it was retried or resumed), without asking the supervisor to react.
+   * (it was retried or resumed, cancelled, superseded, or removed from the
+   * plan), without asking the supervisor to react.
    *
    * @returns The questions closed
    */
@@ -396,16 +568,33 @@ export class PlanSupervisionStore {
     taskKey: string,
     note: string,
     now: number = Date.now(),
+    event?: { id: number; start: boolean },
   ): PlanQuestion[] {
-    const rows = this.write()
-      .query(
-        `UPDATE plan_questions
-         SET status = 'answered', answer = ?, answered_by = 'system', answered_at = ?
-         WHERE plan_id = ? AND task_key = ? AND status = 'open' AND asked_by = 'rules'
-         RETURNING *`,
-      )
-      .all(note, now, planId, taskKey);
-    return rows.map(parseQuestionRow);
+    const db = this.write();
+    const eventId = event?.id ?? null;
+    const start = event?.start ? 1 : 0;
+    return db.transaction(() => {
+      const rows = db
+        .query(
+          `UPDATE plan_questions
+           SET status = 'answered', answer = ?, answered_by = 'system', answered_at = ?
+           WHERE plan_id = ? AND task_key = ? AND status = 'open' AND asked_by = 'rules'
+             AND (? IS NULL OR close_after_event IS NULL OR close_after_event < ?)
+             AND (? = 0 OR keep_open_starts = 0)
+           RETURNING *`,
+        )
+        .all(note, now, planId, taskKey, eventId, eventId, start);
+      if (event?.start) {
+        // This was the run the question is about; the next start is a restart.
+        db.run(
+          `UPDATE plan_questions SET keep_open_starts = 0, close_after_event = ?
+           WHERE plan_id = ? AND task_key = ? AND status = 'open' AND keep_open_starts = 1
+             AND close_after_event < ?`,
+          [event.id, planId, taskKey, event.id],
+        );
+      }
+      return rows.map(parseQuestionRow);
+    })();
   }
 
   /** Unhandled triggers of a plan, oldest first. */

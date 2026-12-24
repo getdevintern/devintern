@@ -308,8 +308,8 @@ async function runInstall(
   if (deps.collectReadiness) {
     log("📋 Readiness (the same checks as `devintern worker doctor`):");
     try {
-      checks = await deps.collectReadiness(workspaceDir);
-      const { renderReadinessReport } = await import("../observability/readiness");
+      const { asStartupChecks, renderReadinessReport } = await import("../observability/readiness");
+      checks = asStartupChecks(await deps.collectReadiness(workspaceDir));
       for (const line of renderReadinessReport(checks).lines) log(`   ${line}`);
     } catch (error) {
       log(`   ⚠️  Could not run the checks: ${(error as Error).message}`);
@@ -328,7 +328,11 @@ async function runInstall(
       result: onlyActions ? "action_required" : "refused",
       ...(code ? { code } : {}),
       error: onlyActions
-        ? "Not installed: the worker would not start until you sign in."
+        ? `Not installed: the worker would not start until you ${
+            blockers.every((check) => check.id === "entitlement")
+              ? "sign in"
+              : "finish the steps below"
+          }.`
         : "Not installed: the worker would not start with the problems above.",
       nextSteps: [
         ...blockerNextSteps(blockers, {
@@ -647,6 +651,7 @@ export async function collectServiceReadiness(workspaceDir: string): Promise<Rea
           supabaseConfig: bootstrap.loadSupabaseConfig(workspaceCodeStateDir(dir)),
           requireAutomation: true,
           allowTrial: true,
+          allowPublicRepos: true,
           setup: true,
           loginCommand: workerLoginCommandFor(configPath),
         }),

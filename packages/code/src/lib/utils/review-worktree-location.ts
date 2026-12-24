@@ -2,11 +2,12 @@
  * Where review worktrees live, and the ownership checks that keep another
  * user's files out of them.
  *
- * By default the worktrees sit inside a per-user private directory under
- * `tmpdir()` (`devintern-review-<uid>`, mode 0700), not directly in the
- * shared, world-writable `/tmp`: a fixed name there may already exist and
- * belong to someone else. Staying under `tmpdir()` keeps the agent
- * sandbox's writable-path grant (it allows `tmpdir()`) working unchanged.
+ * By default the worktrees sit in `<workspace>/review-worktrees` (mode 0700),
+ * next to the task worktrees. They are kept for reuse with dependencies
+ * installed, tens of thousands of files each, so they must not live in the
+ * temp directory: that is usually a tmpfs, and a handful of them exhausts its
+ * inodes. The agent sandbox grants each run its working directory, so the
+ * location needs no extra grant.
  * `DEVINTERN_REVIEW_WORKTREE_PATH` overrides the base path outright.
  */
 
@@ -15,14 +16,27 @@ import { chmodSync, lstatSync, mkdirSync } from "fs";
 import { tmpdir, userInfo } from "os";
 import { join } from "path";
 
+import { resolveWorkspaceDir } from "@devintern/workspace";
+
 /** Directory name prefix of review worktrees (`<name>-<branch>-<repo-hash>`). */
 const REVIEW_WORKTREE_DIR_NAME = "devintern-review-worktree";
 
 /**
- * Base path older versions used, directly in the shared `/tmp`. Worktrees
- * left there are cleaned up only when they belong to the current user.
+ * Base paths older versions used: directly in the shared `/tmp`, then in a
+ * per-user directory under the temp dir. Worktrees left there are cleaned up
+ * only when they belong to the current user.
  */
-export const LEGACY_REVIEW_WORKTREE_BASE = `/tmp/${REVIEW_WORKTREE_DIR_NAME}`;
+export function legacyReviewWorktreeBases(): string[] {
+  return [
+    `/tmp/${REVIEW_WORKTREE_DIR_NAME}`,
+    join(tmpdir(), `devintern-review-${userKey()}`, REVIEW_WORKTREE_DIR_NAME),
+  ];
+}
+
+/** Directory holding the lease files of the review worktrees at `base`. */
+export function reviewWorktreeLeaseDirFor(base: string): string {
+  return `${base}.leases`;
+}
 
 const PRIVATE_DIR_MODE = 0o700;
 
@@ -49,14 +63,14 @@ export function hasReviewWorktreePathOverride(): boolean {
   return Boolean(process.env.DEVINTERN_REVIEW_WORKTREE_PATH);
 }
 
-/** Per-user private parent of the default review worktree base. */
+/** Private parent of the default review worktree base. */
 export function privateReviewWorktreeRoot(): string {
-  return join(tmpdir(), `devintern-review-${userKey()}`);
+  return join(resolveWorkspaceDir(), "review-worktrees");
 }
 
 /**
  * Base review worktree path: `DEVINTERN_REVIEW_WORKTREE_PATH` when set,
- * otherwise `<tmpdir>/devintern-review-<uid>/devintern-review-worktree`.
+ * otherwise `<workspace>/review-worktrees/devintern-review-worktree`.
  */
 export function reviewWorktreeBasePath(): string {
   return (
@@ -75,7 +89,7 @@ function ownerProblem(path: string, stat: Stats): string | null {
 }
 
 /**
- * Create the per-user private parent (mode 0700) when the default base path
+ * Create the private parent (mode 0700) when the default base path
  * is in use; a no-op under `DEVINTERN_REVIEW_WORKTREE_PATH`.
  *
  * @throws {UnsafeReviewWorktreePathError} See {@link ensurePrivateDirectory}.

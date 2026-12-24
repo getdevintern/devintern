@@ -18,9 +18,10 @@
  * working unchanged.
  */
 
-import { existsSync, readFileSync, renameSync, writeFileSync } from "fs";
+import { existsSync, readFileSync } from "fs";
 
 import type { BaseProjectConfig, ProjectSettings } from "../../types/settings";
+import { writeFileAtomic } from "../utils/atomic-file";
 import { asTable } from "./config-readers";
 import { resolveWorkspaceDir, workspaceConfigPath } from "./paths";
 import { parseToml } from "./toml";
@@ -207,9 +208,7 @@ export function appendTrackerSettings(
   const updated = `${text.endsWith("\n") ? text : `${text}\n`}${block}`;
   validate(updated);
   // Atomic replace: concurrent writers never leave a half-written file, and
-  // each writes a complete, validated document.
-  const temp = `${configPath}.${process.pid}.${Date.now()}.tmp`;
-  writeFileSync(temp, updated);
-  renameSync(temp, configPath);
+  // each writes a complete, validated document. The file's mode is kept.
+  writeFileAtomic(configPath, updated);
   return added;
 }

@@ -75,6 +75,23 @@ function capture() {
   };
 }
 
+test("setting an earlier limit shortens the running worker's window", () => {
+  withQueue((queue) => {
+    const failover = new WorkerFailover({
+      chain: chain([["codex", "/bin/true"]]),
+      queue,
+      log: () => {},
+    });
+    const later = Date.now() + 7_200_000;
+    const earlier = later - 3_600_000;
+    failover.setLimit("codex", later);
+    failover.setLimit("codex", earlier);
+    expect(failover.limitedUntil("codex")).toBe(earlier);
+    expect(queue.getAllRateLimits().codex).toBe(earlier);
+    failover.stop();
+  });
+});
+
 describe("harness clear-limit without a worker", () => {
   test("clears only the persisted window and reports the next-start behavior", async () => {
     const until = Date.now() + 60_000;

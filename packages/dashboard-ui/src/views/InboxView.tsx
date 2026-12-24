@@ -39,6 +39,7 @@ import type {
 import { isDemoMode } from "@/lib/demo";
 import { centerHorizontally } from "@/lib/scroll";
 import { formatTime } from "@/lib/utils";
+import { InboxSuggestions } from "@/views/InboxSuggestions";
 
 const PAGE_SIZE = 50;
 /** The API caps one page at 200 rows. */
@@ -345,6 +346,8 @@ export function InboxView() {
           ) : null}
         </section>
       )}
+
+      {tab === "needs_you" || tab === "all" ? <InboxSuggestions now={now} /> : null}
 
       <MutedGroups actionsEnabled={actionsEnabled} />
       <MuteDialog target={muteTarget} onClose={() => setMuteTarget(null)} />

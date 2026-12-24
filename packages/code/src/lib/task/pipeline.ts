@@ -1,77 +1,69 @@
-import { mkdirSync, unlinkSync } from "fs";
+// Task pipeline: runs one task end to end. Prepares the task, resolves its
+// branch, execution preferences, and session pickup, then runs the ordered
+// steps (branch, prompt, feasibility, In Progress, implementation).
+import { unlinkSync } from "fs";
 import { basename, join } from "path";
+import { resolveJiraSiteUrl } from "../trackers/jira/auth";
 import { UsageLimitError } from "@devintern/agent-harness";
-import { isMarkdownFilePath } from "@devintern/task-trackers";
 import { runAnalysisWithFallback } from "../agent/analysis-mode";
-import { runClarityCheck } from "../agent/clarity";
+import { postClarityComment, runClarityCheck } from "../agent/clarity";
 import { resolveExecutionPreferences } from "../agent/execution-preferences";
 import type { EffectiveExecutionPreferences } from "../agent/execution-preferences";
-import type { readImplementationReport } from "../agent/implementation-report";
 import { recordImplementationStage } from "./implementation-stage";
 import { resolveAgentEffort, resolveAgentModel } from "../agent/model";
 import { getAgentRuntimeOverrides, setAgentRuntimeOverrides } from "../agent/runtime-overrides";
 import type { AgentRuntimeOverrides } from "../agent/runtime-overrides";
 import { runAgentHarness } from "../agent/run-harness";
+import {
+  reportAgentSessionChecking,
+  reportAgentSessionNeedsDetails,
+  reportAgentSessionStarted,
+} from "./agent-session-report";
+import { moveToInProgress } from "./in-progress-transition";
 import { runContext } from "../cli/context";
 import { GitHubAppAuth } from "../code-host/github/app-auth";
-import { resolveOutputDir } from "../config/output-dir";
-import {
-  getInProgressStatusForProject,
-  loadProjectSettings,
-  resolveProjectKey,
-} from "../config/project-settings";
-import { validateEnvironment } from "../config/validate-environment";
+import { getInProgressStatusForProject, loadProjectSettings } from "../config/project-settings";
 import { DEFAULT_AUTO_REVIEW_ITERATIONS } from "../review/auto-review-config";
-import { shouldSkipRetry } from "../state/retry-gate";
-import { clearRetryState, getRetryState } from "../state/retry-state";
-import { actionedSourceKeyFromEnv, recordTaskActioned } from "./actioned-state";
-import { recordActionedWithoutPr } from "./actioned-without-pr";
-import { WorkerState } from "../state/worker-state";
-import { QUEUE_CLAIM_ENV } from "../workspace/queue-failure-reason";
+import type { getRetryState } from "../state/retry-state";
 import {
   RunStore,
-  beginRun,
   getActiveRunContext,
-  recordRunBranch,
   recordRunHarness,
   recordRunStage,
-  recordRunTicket,
 } from "../state/run-recorder";
-import { failureFromError } from "../state/run-outcome";
 import { pickupSelection, resolveSessionPickup } from "../state/session-pickup";
 import type { SessionPickupDecision, SessionPickupOptions } from "../state/session-pickup";
 import { finishTaskRun } from "../state/task-run";
-import {
-  deliveryDispositionFailure,
-  deliveryRunDisposition,
-  noopOutcomeReason,
-  outcomeRunDisposition,
-} from "../agent/implementation-outcome";
 import { TaskFormatter } from "../task/formatter";
 import type { StackBase } from "../dependencies/gate";
-import {
-  renderStackedOnSection,
-  resetStackBaseRelease,
-  stackBaseFromEnv,
-  takeStackBaseFromEnv,
-} from "../dependencies/stacked-base";
+import { resetStackBaseRelease, stackBaseFromEnv } from "../dependencies/stacked-base";
+import { resolveDeliveryResume, resolveSessionResume } from "./deferred-resume";
 import { finishUnfinishedRun } from "./preserve-work";
 import { dropUnusedStackBase, recordConfirmedStackBase, runStackBase } from "./stack-base-run";
-import { reopenSucceededPickupOption } from "./reopen-pickup";
-import type { RetryPromptContext } from "../task/formatter";
-import { buildTicketUrl } from "../task/ticket-url";
+import { deferredChangeRequestPickupOption, reopenSucceededPickupOption } from "./reopen-pickup";
 import type { TaskTrackerClient } from "../trackers/client";
-import { TaskTrackerManager } from "../trackers/manager";
 import { isMarkdownTaskTracker } from "../trackers/markdown/markdown-task-tracker-client";
 import type { MarkdownTaskRaw } from "../trackers/markdown/markdown-task-tracker-client";
 import { Utils } from "../utils";
-import { TASK_SKIP_EXIT_CODE, isWorkerChild } from "../worker/usage-limit-protocol";
 import { WORKSPACE_REPO_ENV } from "../workspace/env";
-import { resolveWorkspaceDir, worktreesDir } from "../workspace/paths";
 import { handleTaskFailure } from "./task-failure";
-import { resolveRunIdentity } from "./run-identity";
 import { runTaskSteps } from "./step-runner";
 import type { TaskStep } from "./step-runner";
+import { hasGitHubCredential } from "../code-host/github/auth";
+import {
+  assertGitHubConnectionUsable,
+  isGitHubHttpsRemote,
+} from "../code-host/github/reauth-guard";
+import { commitIdentityReauthError } from "../utils/git-identity";
+import { ensureFeatureBranch, resolveEffectiveTargetBranch } from "./feature-branch";
+import { settleImplementationRun } from "./run-settlement";
+import { displayTaskSummary, prepareTask } from "./task-preparation";
+import { materializeTaskPrompt } from "./task-prompt";
+
+// Moved out of this module; re-exported so existing imports keep working.
+export { ensureFeatureBranch, resolveEffectiveTargetBranch } from "./feature-branch";
+export { settleImplementationRun } from "./run-settlement";
+export { buildRetryPromptContext } from "./task-prompt";
 
 /** Inputs for {@link runFeasibilityCheck}. */
 interface FeasibilityCheckInput {
@@ -106,11 +98,12 @@ async function runFeasibilityCheck(input: FeasibilityCheckInput): Promise<void> 
   TaskFormatter.saveClarityAssessment(
     taskDetails,
     clarityInputFile,
-    process.env.JIRA_BASE_URL,
+    resolveJiraSiteUrl(process.env),
     attachmentMap,
   );
 
   const feasibilityStartedAt = Date.now();
+  await reportAgentSessionChecking();
   try {
     const assessment = await runAnalysisWithFallback(resolvedAgent.harness, 10, (runOptions) =>
       runClarityCheck(
@@ -135,6 +128,9 @@ async function runFeasibilityCheck(input: FeasibilityCheckInput): Promise<void> 
           `\n⚠️  Task ${workflowKey} failed clarity assessment but continuing with batch processing...`,
         );
       } else {
+        if (!(await reportAgentSessionNeedsDetails(assessment)) && !options.skipComments) {
+          await postClarityComment(tracker, workflowKey, assessment);
+        }
         await finishTaskRun("abandoned", "failed feasibility assessment", {
           failure: { outcomeClass: "agent", stage: "feasibility" },
         });
@@ -190,6 +186,8 @@ interface ImplementationInput {
   resumeBranch?: string;
   /** The PR this run is stacked on, when `effectiveTargetBranch` is its branch. */
   stackBase?: StackBase;
+  /** Session pickup decision, for resuming a deferred run's delivery. */
+  pickup?: SessionPickupDecision;
 }
 
 /**
@@ -204,7 +202,7 @@ async function runImplementation(input: ImplementationInput): Promise<void> {
 
   // Get GitHub App author info for commits if configured
   let gitAuthor: { name: string; email: string } | undefined;
-  if (options.git && options.autoCommit && !process.env.GITHUB_TOKEN) {
+  if (options.git && options.autoCommit && !hasGitHubCredential()) {
     const githubAppAuth = GitHubAppAuth.fromEnvironment();
     if (githubAppAuth) {
       try {
@@ -216,6 +214,21 @@ async function runImplementation(input: ImplementationInput): Promise<void> {
       }
     }
   }
+
+  // Read before the summary files of earlier attempts are removed below.
+  const resumeDelivery = await resolveDeliveryResume({
+    pickup: input.pickup,
+    taskDir,
+    targetBranch: effectiveTargetBranch,
+    comments: taskDetails.comments,
+  });
+  const resumeSession = resumeDelivery
+    ? undefined
+    : await resolveSessionResume({
+        pickup: input.pickup,
+        harness: resolvedAgent.harness,
+        comments: taskDetails.comments,
+      });
 
   if (isMarkdownTaskTracker(tracker)) {
     for (const summaryName of [
@@ -232,7 +245,8 @@ async function runImplementation(input: ImplementationInput): Promise<void> {
 
   console.log(`\n🤖 Running ${resolvedAgent.harness.displayName} with task details...`);
   const implementationStartedAt = Date.now();
-  await runAgentHarness({
+  await reportAgentSessionStarted();
+  const haltReason = await runAgentHarness({
     taskFile: outputFile,
     harness: resolvedAgent.harness,
     executablePath: resolvedAgent.path,
@@ -255,6 +269,8 @@ async function runImplementation(input: ImplementationInput): Promise<void> {
     requestedPrTargetBranch: options.requestedPrTargetBranch,
     resumeBranch: input.resumeBranch,
     stackBase: input.stackBase,
+    resumeDelivery,
+    resumeSession,
   });
 
   // An incomplete-summary file written during this run means the agent
@@ -283,738 +299,28 @@ async function runImplementation(input: ImplementationInput): Promise<void> {
     workflowKey,
     taskDir,
     incomplete: implementationIncomplete,
+    haltReason,
     outcome,
   });
 }
 
 /**
- * Mark a markdown task actioned, re-reading the file this run read: ad-hoc and
- * automation task files live outside `MARKDOWN_TASKS_DIR`, where the key alone
- * does not resolve.
+ * Fail a run that needs GitHub (a PR, an HTTPS github.com remote, or commits
+ * only the connected user can author) before any network git command or agent
+ * work when the stored connection needs re-authorization.
  */
-async function recordMarkdownTaskActioned(
-  tracker: TaskTrackerClient,
-  task: ImplementationInput["task"],
-  taskKey: string,
-): Promise<void> {
-  const workerState = new WorkerState();
-  try {
-    await recordTaskActioned({
-      workerState,
-      source: actionedSourceKeyFromEnv(),
-      tracker,
-      taskKey,
-      rereadRef: (task.raw as MarkdownTaskRaw | undefined)?.filePath,
-      fallbackTask: task,
-    });
-  } finally {
-    workerState.close();
-  }
-}
-
-/**
- * Finish the run record after the agent session and clear the active task
- * context: mark a markdown task Done only on success, record the ticket as
- * actioned, and end the run with the disposition from the agent's outcome
- * marker and any PR delivery failure the harness left on
- * `runContext.activeTaskContext`. Exported for pipeline-level tests.
- */
-export async function settleImplementationRun(input: {
-  tracker: TaskTrackerClient;
-  task: ImplementationInput["task"];
-  workflowKey: string;
-  taskDir: string;
-  incomplete: boolean;
-  outcome: ReturnType<typeof readImplementationReport>["outcome"];
-}): Promise<void> {
-  const { tracker, task, workflowKey, taskDir, outcome } = input;
-  // The in-memory halt flag backs up the incomplete-summary file, which may
-  // have failed to write.
-  const implementationIncomplete =
-    input.incomplete || runContext.activeTaskContext?.deliveryHalt !== undefined;
-  // The agent's own outcome marker decides between success and escalation
-  // for a clean run, and a requested PR that failed after the push turns it
-  // into a failure. Resolve it before any tracker transition so a blocked or
-  // undelivered markdown task is not written as Done.
-  // A no-change delivery accepted on the agent's `noop` marker keeps its
-  // `noop: …` reason so those runs stay queryable, and so does a `noop` run
-  // with git off (an automation that opens no PR), which delivers nothing
-  // either way. A git run that delivered changes keeps a plain success.
-  const options = runContext.options as typeof runContext.options | undefined;
-  const gitOff = options !== undefined && !(options.git && options.autoCommit);
-  const noopDeliveryReason =
-    runContext.activeTaskContext?.noopDeliveryReason ??
-    (gitOff && outcome?.status === "noop" ? noopOutcomeReason(outcome) : undefined);
-  const disposition = deliveryRunDisposition(
-    noopDeliveryReason === undefined
-      ? outcomeRunDisposition(outcome)
-      : { status: "succeeded", reason: noopDeliveryReason },
-    runContext.activeTaskContext?.prDeliveryFailure?.message,
-  );
-  if (
-    isMarkdownTaskTracker(tracker) &&
-    disposition.status === "succeeded" &&
-    !implementationIncomplete
-  ) {
-    await tracker.markDoneIfSuccessful(workflowKey, taskDir);
-  }
-  // A closed stacked base escalates even without the incomplete summary (skipped during shutdown).
-  const stackBlocked = runContext.activeTaskContext?.stackBlocked;
-  if (implementationIncomplete || stackBlocked) {
-    // Default classes for this path; a failure noted where it happened (the
-    // verify machinery, a push) wins and names its stage and cause instead.
-    await finishUnfinishedRun(
-      "escalated",
-      stackBlocked
-        ? `implementation handed back to a human: ${stackBlocked}`
-        : "implementation incomplete; handed back to a human",
-      stackBlocked
-        ? { outcomeClass: "review_hold", stage: "stack_base" }
-        : { outcomeClass: "agent", stage: "implementation" },
-    );
-  } else {
-    // Markdown tasks have no remote PR, so `applyActionedTransition` is a
-    // no-op for them; record the file (Done, or left open when blocked) as
-    // actioned here so a sweep does not re-implement it until the file changes.
-    if (isMarkdownTaskTracker(tracker)) {
-      await recordMarkdownTaskActioned(tracker, task, workflowKey);
-    } else {
-      await recordActionedWithoutPr({
-        tracker,
-        task,
-        taskKey: workflowKey,
-        prCreationFailure: runContext.activeTaskContext?.prCreationFailure,
-      });
-    }
-    // A blocked run keeps the remaining success side effects above (actioned
-    // record, PR status, retry-state reset) so polling does not re-dispatch
-    // it; a markdown task stays out of Done so the file still shows it open.
-    if (disposition.status === "escalated") {
-      console.log(`\n🛑 Agent reported the goal as not met (${disposition.reason})`);
-    } else if (disposition.status === "failed") {
-      console.log(`\n❌ Run not delivered: ${disposition.reason}`);
-    } else if (disposition.reason) {
-      console.log(`\nℹ️  Agent reported the goal as ${disposition.reason}`);
-    }
-    // The run delivered (pushed, PR attempted), so there is nothing to preserve.
-    await finishTaskRun(disposition.status, disposition.reason, {
-      failure: deliveryDispositionFailure(
-        disposition.status,
-        runContext.activeTaskContext?.prDeliveryFailure?.message,
-        runContext.activeTaskContext?.prDeliveryFailure?.permanent === true,
-      ),
-    });
-    // A later reopen of the ticket starts with a clean retry slate.
-    clearRetryState(workflowKey);
-  }
-  runContext.activeTaskContext = null;
-}
-
-/** Resolved task/tracker context for one pipeline run. */
-interface PreparedTask {
-  taskPrefix: string;
-  markdownInput: boolean;
-  tracker: TaskTrackerClient;
-  task: Awaited<ReturnType<TaskTrackerClient["getTask"]>>;
-  workflowKey: string;
-  comments: Awaited<ReturnType<TaskTrackerClient["getComments"]>>;
-  linkedResources: ReturnType<TaskTrackerClient["extractLinkedResources"]>;
-  relatedIssues: Awaited<ReturnType<TaskTrackerClient["getRelatedWorkItems"]>>;
-  taskDetails: ReturnType<TaskTrackerClient["formatTaskDetails"]>;
-  projectSettings: ReturnType<typeof loadProjectSettings>;
-  projectKey: string;
-  descriptionText: ReturnType<TaskTrackerClient["extractDescriptionText"]>;
-  priorRetryState: ReturnType<typeof getRetryState>;
-}
-
-/**
- * Validate the environment, fetch the task and its context, apply the retry
- * gate, and open the run record. Returns `null` when the retry gate skips a
- * batch task; single-task skips exit directly (with
- * {@link TASK_SKIP_EXIT_CODE} in a worker child, 0 otherwise).
- */
-async function prepareTask(input: {
-  taskKey: string;
-  taskIndex: number;
-  totalTasks: number;
-}): Promise<PreparedTask | null> {
-  const { taskKey, taskIndex, totalTasks } = input;
+async function assertGitHubDeliveryCredential(): Promise<void> {
   const options = runContext.options;
-  const resolvedAgent = runContext.resolvedAgent;
-
-  const taskPrefix = totalTasks > 1 ? `[${taskIndex + 1}/${totalTasks}] ` : "";
-  const markdownInput = isMarkdownFilePath(taskKey);
-
-  if (!markdownInput) {
-    await validateEnvironment();
+  if (!options.git) return;
+  const origin = await Utils.executeGitCommand(["remote", "get-url", "origin"]);
+  if (!origin.success) return;
+  const remote = origin.output.trim();
+  if (options.createPr || isGitHubHttpsRemote(remote)) {
+    await assertGitHubConnectionUsable(remote, process.env);
+    return;
   }
-
-  const tracker = new TaskTrackerManager().getClient(taskKey);
-
-  if (options.verbose && !markdownInput) {
-    console.log("📥 Fetching task details...");
-  }
-
-  if (!markdownInput) {
-    console.log(`${taskPrefix}🔍 Fetching task: ${taskKey}`);
-  }
-
-  const task = await tracker.getTask(taskKey);
-  const workflowKey = task.key;
-
-  if (markdownInput && isMarkdownTaskTracker(tracker)) {
-    const raw = task.raw as MarkdownTaskRaw;
-    console.log(`${taskPrefix}📄 Processing markdown file: ${raw.filePath}`);
-  }
-
-  // Load project settings to get status transitions
-  const projectSettings = loadProjectSettings();
-  const projectKey = resolveProjectKey(workflowKey, task);
-  runContext.activeTaskContext = {
-    taskKey: workflowKey,
-    tracker,
-    projectKey,
-    movedToInProgress: false,
-  };
-
-  // Fetch comments before the retry gate: a new comment since the last
-  // incomplete attempt counts as a clarification and unlocks a retry.
-  if (!isMarkdownTaskTracker(tracker)) {
-    console.log("💬 Fetching comments...");
-  }
-  const comments = await tracker.getComments(workflowKey);
-  if (!isMarkdownTaskTracker(tracker)) {
-    console.log(`✅ Successfully fetched ${comments.length} comments`);
-  }
-
-  const retry = await applyRetryGate({ tracker, task, workflowKey, comments, totalTasks });
-  if (!retry) return null;
-  const { descriptionText, priorRetryState } = retry;
-
-  // Structured run record for this attempt (skips above are not attempts).
-  // Scheduled automations run through this same pipeline with their prompt
-  // materialized as a markdown task; env markers attribute those runs.
-  // Dashboard "Run now" triggers use the same markers with a `manual`
-  // origin so run history distinguishes them from scheduled runs.
-  const scheduledAutomationId = process.env.DEVINTERN_AUTOMATION_ID;
-  const trackerName = process.env.TASK_TRACKER || "jira";
-  const identity = resolveRunIdentity(process.env);
-  beginRun({
-    origin: identity.origin,
-    queueClaim: process.env[QUEUE_CLAIM_ENV],
-    taskKey: workflowKey,
-    tracker: identity.tracker,
-    team: identity.team,
-    repo: identity.repo,
-    // The harness that will implement this run (resolved at startup).
-    harness: resolvedAgent.harness.name,
-    ...(identity.automationId ? { automationId: identity.automationId } : {}),
-    // Ticket link for remote trackers only: markdown-file inputs and
-    // materialized automation prompts have no tracker page, and deriving
-    // URLs from their synthetic keys would point nowhere.
-    ticketUrl:
-      markdownInput || scheduledAutomationId ? undefined : buildTicketUrl(trackerName, workflowKey),
-  });
-
-  if (!isMarkdownTaskTracker(tracker)) {
-    console.log("🔗 Extracting linked resources...");
-  }
-  const linkedResources = tracker.extractLinkedResources(task);
-  if (!isMarkdownTaskTracker(tracker)) {
-    console.log(`✅ Successfully extracted ${linkedResources.length} linked resources`);
-  }
-
-  if (!isMarkdownTaskTracker(tracker)) {
-    console.log("🔗 Fetching related work items...");
-  }
-  const relatedIssues = await tracker.getRelatedWorkItems(task);
-  if (!isMarkdownTaskTracker(tracker)) {
-    console.log(`✅ Successfully fetched ${relatedIssues.length} related work items`);
-  }
-
-  if (!isMarkdownTaskTracker(tracker)) {
-    console.log("📝 Formatting task details...");
-    console.log(
-      "🔍 Task structure:",
-      JSON.stringify(
-        {
-          key: task.key,
-          summary: task.summary,
-          issueType: task.issueType,
-        },
-        null,
-        2,
-      ),
-    );
-  }
-
-  let taskDetails;
-  try {
-    taskDetails = tracker.formatTaskDetails(task, comments, linkedResources, relatedIssues);
-    console.log("✅ Successfully formatted task details");
-  } catch (formatError) {
-    console.error("❌ Error formatting task details:", formatError);
-    throw formatError;
-  }
-
-  // A tracker ticket the worker stacked on an unmerged blocker's branch: the
-  // worker passes the base via env because the ticket's own description lives
-  // in the tracker.
-  if (!markdownInput) {
-    const stackedOn = takeStackBaseFromEnv(descriptionText, (message) =>
-      console.warn(`⚠️  ${message}`),
-    );
-    if (stackedOn) {
-      taskDetails.stackedOnSection = renderStackedOnSection(stackedOn);
-      console.log(
-        `🧱 Stacked on ${stackedOn.taskKey} PR #${stackedOn.prNumber} (${stackedOn.branch})`,
-      );
-    }
-  }
-
-  // Snapshot the ticket's description as markdown for the run record so the
-  // dashboard shows what was asked even if the ticket changes or is deleted.
-  recordRunTicket({
-    description: TaskFormatter.buildTaskDescriptionMarkdown(taskDetails),
-  });
-  return {
-    taskPrefix,
-    markdownInput,
-    tracker,
-    task,
-    workflowKey,
-    comments,
-    linkedResources,
-    relatedIssues,
-    taskDetails,
-    projectSettings,
-    projectKey,
-    descriptionText,
-    priorRetryState,
-  };
-}
-
-/** Result of the retry gate: the state needed downstream when not skipped. */
-interface RetryGateResult {
-  descriptionText: ReturnType<TaskTrackerClient["extractDescriptionText"]>;
-  priorRetryState: ReturnType<typeof getRetryState>;
-}
-
-/**
- * Skip an unchanged incomplete task. Returns `null` when the task should be
- * skipped (batch returns, single exits with {@link TASK_SKIP_EXIT_CODE} for a
- * worker child); otherwise returns the retry state.
- */
-async function applyRetryGate(input: {
-  tracker: TaskTrackerClient;
-  task: Awaited<ReturnType<TaskTrackerClient["getTask"]>>;
-  workflowKey: string;
-  comments: Awaited<ReturnType<TaskTrackerClient["getComments"]>>;
-  totalTasks: number;
-}): Promise<RetryGateResult | null> {
-  const { tracker, task, workflowKey, comments, totalTasks } = input;
-  const options = runContext.options;
-
-  // Retry gate: skip only when a previous attempt was reported incomplete
-  // and nothing about the ticket has changed since (see lib/retry-gate.ts).
-  const descriptionText = tracker.extractDescriptionText(task);
-  const priorRetryState = isMarkdownTaskTracker(tracker) ? null : getRetryState(workflowKey);
-  if (!isMarkdownTaskTracker(tracker)) {
-    console.log("🔍 Checking for previous incomplete implementation attempts...");
-
-    const decision = await shouldSkipRetry({
-      taskKey: workflowKey,
-      state: priorRetryState,
-      description: descriptionText,
-      comments,
-      tracker,
-      force: options.force,
-    });
-
-    if (decision.skip) {
-      console.log(`\n⏭️  Skipping ${workflowKey} - ${decision.reason}`);
-      console.log();
-
-      // For batch processing, just return to continue with next task
-      // For single task processing, this will end execution
-      if (totalTasks > 1) {
-        return null;
-      }
-      // Release lock before exiting
-      if (runContext.lockManager) {
-        runContext.lockManager.release();
-      }
-      // A worker child must not report a skip as success: exit 0 makes the
-      // poller log "completed" and the fleet tear down the worktree even
-      // though no run happened. Interactive runs keep a plain zero exit.
-      process.exit(isWorkerChild() ? TASK_SKIP_EXIT_CODE : 0);
-    }
-
-    if (priorRetryState) {
-      console.log(`🔁 Retrying ${workflowKey}: ${decision.reason}`);
-    }
-  }
-  return { descriptionText, priorRetryState };
-}
-
-/** Print the fetched task summary and linked/related items. */
-function displayTaskSummary(input: {
-  taskDetails: ReturnType<TaskTrackerClient["formatTaskDetails"]>;
-  tracker: TaskTrackerClient;
-  linkedResources: ReturnType<TaskTrackerClient["extractLinkedResources"]>;
-  relatedIssues: Awaited<ReturnType<TaskTrackerClient["getRelatedWorkItems"]>>;
-  comments: Awaited<ReturnType<TaskTrackerClient["getComments"]>>;
-}): void {
-  const { taskDetails, tracker, linkedResources, relatedIssues, comments } = input;
-  const options = runContext.options;
-
-  // Display summary
-  console.log("\n📋 Task Summary:");
-  console.log(`   Key: ${taskDetails.key}`);
-  console.log(`   Summary: ${taskDetails.summary}`);
-  console.log(`   Type: ${taskDetails.issueType}`);
-  console.log(`   Status: ${taskDetails.status}`);
-  if (!isMarkdownTaskTracker(tracker)) {
-    console.log(`   Priority: ${taskDetails.priority || "Not specified"}`);
-    console.log(`   Assignee: ${taskDetails.assignee || "Unassigned"}`);
-  }
-
-  if (linkedResources.length > 0) {
-    console.log(`   Linked Resources: ${linkedResources.length} found`);
-    if (options.verbose) {
-      linkedResources.forEach((resource) => {
-        if (resource.url) {
-          console.log(`     - ${resource.description}: ${resource.url}`);
-        } else if (resource.issueKey) {
-          console.log(`     - ${resource.linkType}: ${resource.issueKey}`);
-        }
-      });
-    }
-  }
-
-  if (relatedIssues.length > 0) {
-    console.log(`   Related Work Items: ${relatedIssues.length} found`);
-    if (options.verbose) {
-      relatedIssues.forEach((relatedIssue) => {
-        console.log(
-          `     - ${relatedIssue.linkType}: ${relatedIssue.key} - ${relatedIssue.summary} (${relatedIssue.status})`,
-        );
-      });
-    }
-  }
-
-  if (comments.length > 0) {
-    console.log(`   Comments: ${comments.length} found`);
-  }
-}
-
-/**
- * Resolve the PR target branch: per-task override from the description, else the
- * CLI option, validated against the remote default branch.
- */
-export async function resolveEffectiveTargetBranch(
-  descriptionText: string | undefined,
-  stackedBranch?: string,
-): Promise<string> {
-  const options = runContext.options;
-
-  // Extract target branch from task description if present
-  // This allows per-task branch targeting via patterns like "Target branch: develop"
-  // Falls back to --pr-target-branch CLI option (default: main)
-  let effectiveTargetBranch = options.prTargetBranch;
-  const extractedBranch = Utils.extractTargetBranch(descriptionText) ?? stackedBranch ?? null;
-
-  if (extractedBranch) {
-    console.log(
-      Utils.extractTargetBranch(descriptionText)
-        ? `   🎯 Detected target branch from description: ${extractedBranch}`
-        : `   🎯 Using stacked base branch: ${extractedBranch}`,
-    );
-    if (options.verbose) {
-      // Show context around the match for debugging
-      const lines = descriptionText?.split("\n") || [];
-      const matchingLine = lines.find(
-        (line) =>
-          line.toLowerCase().includes("target branch") ||
-          line.toLowerCase().includes("base branch"),
-      );
-      if (matchingLine) {
-        console.log(
-          `      Context: "${matchingLine.substring(0, 100)}${matchingLine.length > 100 ? "..." : ""}"`,
-        );
-      }
-    }
-    effectiveTargetBranch = extractedBranch;
-  } else {
-    console.log(`   🎯 Using target branch: ${effectiveTargetBranch} (from CLI option)`);
-  }
-
-  // Validate the target branch actually exists on the remote. A wrong or missing
-  // target (e.g. `--pr-target-branch main` on a `master` repo) otherwise makes GitHub
-  // reject the PR with "Validation Failed", leaving a pushed branch and no PR. Fall
-  // back to the repo's real default branch so the PR target, the feature-branch base,
-  // and the auto-review diff base all stay consistent.
-  if (
-    options.git &&
-    !(await Utils.remoteBranchExists(effectiveTargetBranch, { verbose: options.verbose }))
-  ) {
-    const defaultBranch = await Utils.getMainBranchName();
-    if (defaultBranch !== effectiveTargetBranch) {
-      console.log(
-        `   ⚠️  Target branch '${effectiveTargetBranch}' not found on remote, falling back to '${defaultBranch}'`,
-      );
-      effectiveTargetBranch = defaultBranch;
-    }
-  }
-  return effectiveTargetBranch;
-}
-
-/**
- * Build the retry/prompt context handed to the formatter, or undefined when
- * there is nothing to tell the agent.
- *
- * The resume branch, prior report, and landed-work summary are only claimed
- * when git delivery is enabled: {@link ensureFeatureBranch} skips the checkout
- * under `--no-git`, so the prompt must not tell the agent a branch was resumed
- * when it will not be.
- *
- * @param input.pickup - Session pickup decision from the run store
- * @param input.priorRetryState - Prior incomplete-attempt state, when retrying
- * @param input.gitEnabled - Whether the feature branch will be checked out
- * @param input.lastFailureSummary - Fallback failure summary for a plain retry
- */
-export function buildRetryPromptContext(input: {
-  pickup: SessionPickupDecision;
-  priorRetryState: ReturnType<typeof getRetryState>;
-  gitEnabled: boolean;
-  lastFailureSummary?: string;
-}): RetryPromptContext | undefined {
-  const { pickup, priorRetryState, gitEnabled, lastFailureSummary } = input;
-  if (!priorRetryState && pickup.kind !== "resume") {
-    return undefined;
-  }
-  const priorAttempt = pickup.kind === "resume" ? pickup.session.attempt : undefined;
-  const retryContext: RetryPromptContext = {
-    attempt: priorRetryState ? priorRetryState.attemptCount + 1 : (priorAttempt ?? 1) + 1,
-    newSinceMs: priorRetryState?.reportedAt,
-  };
-  if (pickup.kind === "resume") {
-    if (gitEnabled) {
-      retryContext.resumeBranch = pickup.session.branch;
-      retryContext.previousReport = pickup.session.report;
-      retryContext.landedWork = pickup.session.landed;
-    }
-    retryContext.previousFailureSummary = pickup.session.outcomeReason;
-  } else {
-    retryContext.previousFailureSummary = lastFailureSummary;
-  }
-  return retryContext;
-}
-
-/**
- * Create the task output directory, download direct and embedded attachments,
- * and write the agent prompt file (including retry context when applicable).
- */
-async function materializeTaskPrompt(input: {
-  task: Awaited<ReturnType<TaskTrackerClient["getTask"]>>;
-  taskDetails: ReturnType<TaskTrackerClient["formatTaskDetails"]>;
-  tracker: TaskTrackerClient;
-  relatedIssues: Awaited<ReturnType<TaskTrackerClient["getRelatedWorkItems"]>>;
-  workflowKey: string;
-  priorRetryState: ReturnType<typeof getRetryState>;
-  pickup: SessionPickupDecision;
-}): Promise<{ taskDir: string; outputFile: string; attachmentMap: Map<string, string> }> {
-  const { task, taskDetails, tracker, relatedIssues, workflowKey, priorRetryState, pickup } = input;
-
-  // Create unified task-specific directory structure
-  const baseOutputDir = resolveOutputDir();
-  const taskDir = join(baseOutputDir, workflowKey.toLowerCase());
-  const taskFileName = "task-details.md";
-
-  // Create task directory if it doesn't exist
-  mkdirSync(taskDir, { recursive: true });
-
-  const outputFile = join(taskDir, taskFileName);
-  const attachmentDir = join(taskDir, "attachments");
-
-  // Download attachments automatically - both direct attachments and embedded ones
-  let attachmentMap: Map<string, string> | undefined;
-
-  // First, download direct attachments
-  if (taskDetails.attachments.length > 0) {
-    console.log(`\n📎 Downloading ${taskDetails.attachments.length} direct attachments...`);
-    attachmentMap = await tracker.downloadAttachments(workflowKey, attachmentDir);
-  } else {
-    attachmentMap = new Map<string, string>();
-  }
-
-  if (!isMarkdownTaskTracker(tracker)) {
-    console.log("\n🔍 Scanning content for embedded attachments...");
-  }
-  let allHtmlContent = "";
-
-  // Collect all HTML content from descriptions and comments
-  if (taskDetails.renderedDescription) {
-    allHtmlContent += taskDetails.renderedDescription;
-  }
-
-  // Add comments
-  taskDetails.comments.forEach((comment) => {
-    if (comment.renderedBody) {
-      allHtmlContent += comment.renderedBody;
-    }
-  });
-
-  // Add related issues HTML content
-  relatedIssues.forEach((relatedIssue) => {
-    if (relatedIssue.renderedDescription) {
-      allHtmlContent += relatedIssue.renderedDescription;
-    }
-  });
-
-  // Download embedded attachments
-  if (allHtmlContent) {
-    attachmentMap = await tracker.downloadAttachmentsFromContent(
-      allHtmlContent,
-      attachmentDir,
-      attachmentMap,
-    );
-  }
-
-  if (attachmentMap.size > 0) {
-    console.log(`✅ Downloaded ${attachmentMap.size} total attachments to: ${attachmentDir}`);
-  }
-
-  // On a retry, tell the agent it is a retry, why the last attempt
-  // stopped, and which comments arrived since. When the prior attempt left
-  // resumable state (a branch and its own report), session pickup hands that
-  // to the agent so it continues instead of re-deriving it.
-  let retryContext: RetryPromptContext | undefined;
-  if (priorRetryState || pickup.kind === "resume") {
-    let lastFailureSummary: string | undefined;
-    if (pickup.kind !== "resume") {
-      try {
-        const lastRun = new RunStore()
-          .listRuns({ taskKey: workflowKey, limit: 10 })
-          .find((run) => run.status === "escalated" || run.status === "failed");
-        lastFailureSummary = lastRun?.outcomeReason;
-      } catch {
-        // Prompt context only — proceed without it.
-      }
-    }
-    retryContext = buildRetryPromptContext({
-      pickup,
-      priorRetryState,
-      gitEnabled: Boolean(runContext.options.git),
-      lastFailureSummary,
-    });
-  }
-
-  if (isMarkdownTaskTracker(tracker)) {
-    // Local task files (including `worker add` ad-hoc tasks) get the same
-    // resume guidance, so a re-queued task continues its inherited branch.
-    tracker.writeAgentPrompt(
-      outputFile,
-      task,
-      retryContext ? TaskFormatter.formatRetrySection(retryContext) : undefined,
-    );
-    console.log(`\n💾 Saved task details to: ${outputFile}`);
-  } else {
-    console.log(`\n💾 Saving formatted task details to: ${outputFile}`);
-    TaskFormatter.saveFormattedTask(
-      taskDetails,
-      outputFile,
-      process.env.JIRA_BASE_URL!,
-      attachmentMap,
-      undefined,
-      retryContext,
-    );
-  }
-  return { taskDir, outputFile, attachmentMap };
-}
-
-/**
- * Create (or resume) the feature branch before the agent runs, and prepare the
- * fleet worktree when one is configured. Exits when branch creation fails.
- */
-export async function ensureFeatureBranch(input: {
-  taskKey: string;
-  workflowKey: string;
-  effectiveTargetBranch: string;
-  resumeBranch?: string;
-}): Promise<boolean> {
-  const { taskKey, workflowKey, effectiveTargetBranch, resumeBranch } = input;
-  const options = runContext.options;
-
-  // Create feature branch before running Agent (unless disabled)
-  if (options.git) {
-    // Session pickup: a prior attempt's branch is inherited when it still
-    // exists, so already-landed work survives. A missing branch falls back to
-    // the normal fresh-branch path below.
-    if (resumeBranch) {
-      console.log(`\n♻️  Resuming prior attempt's branch '${resumeBranch}'...`);
-      const repo = process.env[WORKSPACE_REPO_ENV];
-      const resumed = await Utils.continueFeatureBranch(resumeBranch, {
-        ownedWorktreeRoot: repo ? join(worktreesDir(resolveWorkspaceDir()), repo) : undefined,
-      });
-      if (resumed.success) {
-        console.log(`✅ ${resumed.message}`);
-        recordRunBranch(resumed.branchName);
-        if (process.env[WORKSPACE_REPO_ENV]) {
-          await Utils.prepareWorktreeForAgent(process.cwd());
-        }
-        return true;
-      }
-      console.warn(`⚠️  ${resumed.message}; starting a fresh branch instead`);
-    }
-
-    console.log("\n🌿 Creating feature branch...");
-    const branchResult = await Utils.createFeatureBranch(workflowKey, effectiveTargetBranch);
-
-    if (branchResult.success) {
-      console.log(`✅ ${branchResult.message}`);
-      // Record the actual branch (it can gain an attempt suffix) so the
-      // dashboard shows which branch a run worked on.
-      recordRunBranch(branchResult.branchName);
-    } else {
-      // Branch creation failed - this is critical for safety
-      console.error(`\n❌ Failed to create feature branch: ${branchResult.message}`);
-
-      if (branchResult.message.includes("uncommitted changes")) {
-        console.error("Please commit or stash your changes before running devintern.");
-        console.error('You can use: git add . && git commit -m "your commit message"');
-      } else {
-        console.error(
-          "Cannot proceed without a feature branch to prevent accidental commits to main/master.",
-        );
-        console.error(`\nPlease create a feature branch manually:`);
-        console.error(`   git checkout -b feature/${workflowKey.toLowerCase()}`);
-        console.error(`\nThen run devintern again with --no-git flag:`);
-        console.error(`   devintern ${taskKey} --no-git`);
-      }
-
-      await finishTaskRun("abandoned", "feature branch creation failed", {
-        failure: failureFromError(new Error(branchResult.message), "branch"),
-      });
-      // Release lock before exiting
-      if (runContext.lockManager) {
-        runContext.lockManager.release();
-      }
-      process.exit(1);
-    }
-  }
-
-  // Fleet worktrees are created at the repository's default branch, while
-  // the task may target another base branch. Install only after branch
-  // preparation so dependencies match the checkout the agent will inspect.
-  // This subprocess already carries the workspace/repo/team environment,
-  // including private-registry credentials. The same placement also makes
-  // persistent automation worktrees reinstall on every occurrence and keeps
-  // dependency directories out of the destructive pre-branch cleanup.
-  if (process.env[WORKSPACE_REPO_ENV]) {
-    await Utils.prepareWorktreeForAgent(process.cwd());
-  }
-  return false;
+  const error = await commitIdentityReauthError(process.cwd());
+  if (error) throw error;
 }
 
 /** Move the task to its In Progress status now that implementation is starting. */
@@ -1046,23 +352,13 @@ async function transitionToInProgress(input: {
       }
     }
   } else if (!options.skipComments) {
-    const inProgressStatus = getInProgressStatusForProject(projectKey, projectSettings);
-    if (inProgressStatus && inProgressStatus.trim()) {
-      try {
-        console.log(`\n🔄 Transitioning ${workflowKey} to '${inProgressStatus}'...`);
-        await tracker.transitionStatus(workflowKey, inProgressStatus.trim());
-        console.log(`✅ Task moved to '${inProgressStatus}'`);
-        if (runContext.activeTaskContext && runContext.activeTaskContext.taskKey === workflowKey) {
-          runContext.activeTaskContext.movedToInProgress = true;
-        }
-      } catch (statusError) {
-        console.warn(
-          `⚠️  Failed to transition task to '${inProgressStatus}': ${
-            (statusError as Error).message
-          }`,
-        );
-        console.log("   Continuing with task processing...");
-      }
+    const moved = await moveToInProgress({
+      tracker,
+      taskKey: workflowKey,
+      configuredStatus: getInProgressStatusForProject(projectKey, projectSettings),
+    });
+    if (moved && runContext.activeTaskContext?.taskKey === workflowKey) {
+      runContext.activeTaskContext.movedToInProgress = true;
     }
   }
 }
@@ -1113,7 +409,12 @@ export const taskSteps: readonly TaskStep<TaskExecutionContext>[] = [
       attachmentMap,
       totalTasks,
       skipClarityCheck,
+      pickup,
     }) => {
+      if (pickup?.kind === "resume" && pickup.session.deferred?.feasibilityDone) {
+        console.log("\n⏭️  Feasibility check passed before the run was deferred; skipping");
+        return;
+      }
       if (!skipClarityCheck) {
         await runFeasibilityCheck({ taskDetails, workflowKey, tracker, attachmentMap, totalTasks });
       }
@@ -1136,8 +437,10 @@ export const taskSteps: readonly TaskStep<TaskExecutionContext>[] = [
       effectiveTargetBranch,
       resumeBranch,
       stackBase,
+      pickup,
     }) =>
       runImplementation({
+        pickup,
         outputFile,
         taskDir,
         workflowKey,
@@ -1209,6 +512,8 @@ export async function processSingleTask(
 
     displayTaskSummary({ taskDetails, tracker, linkedResources, relatedIssues, comments });
 
+    await assertGitHubDeliveryCredential();
+
     resetStackBaseRelease();
     // Set only for a tracker ticket the worker stacked (see prepareTask).
     const stackBase = stackBaseFromEnv();
@@ -1217,6 +522,9 @@ export async function processSingleTask(
       stackBase?.branch,
     );
     recordConfirmedStackBase(taskKey, stackBase, effectiveTargetBranch);
+    if (runContext.activeTaskContext) {
+      runContext.activeTaskContext.targetBranch = effectiveTargetBranch;
+    }
     // Before the prompt and PR body are built, so neither claims a dropped stack.
     dropUnusedStackBase(stackBase, effectiveTargetBranch, taskDetails);
 
@@ -1282,6 +590,9 @@ export async function processSingleTask(
           origin: scope.origin,
           gitEnabled: Boolean(runContext.options.git),
         }),
+        // A deferred run may have waited past the merge or close of its
+        // branch's PR; that branch is finished.
+        ...deferredChangeRequestPickupOption({ gitEnabled: Boolean(runContext.options.git) }),
         branchExists: async (branch) =>
           (await Utils.gitRefExists(`refs/heads/${branch}`)) ||
           (await Utils.gitRefExists(`refs/remotes/origin/${branch}`)),

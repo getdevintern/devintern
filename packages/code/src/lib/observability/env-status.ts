@@ -8,8 +8,10 @@
  * set only in the worker service's own environment are not visible here.
  */
 
+import { resolveSentryAuth } from "./sentry-auth";
 import { isAbsolute, join } from "path";
 
+import { withoutOAuthSatisfiedKeys } from "@devintern/task-trackers";
 import { TRACKER_CAPABILITIES } from "../trackers/capabilities";
 import { loadWorkspaceConfig } from "../workspace/config";
 import type { RepoConfig, WorkspaceConfig } from "../workspace/config";
@@ -18,10 +20,12 @@ import {
   buildTeamEnv,
   gitHubSlugFromRemote,
   parseEnvFile,
+  teamTrackerEnv,
 } from "../workspace/env";
 import { workspaceConfigPath, workspaceEnvPath } from "../workspace/paths";
 import { isAutomationsOnly } from "../workspace/worker-mode";
 import { describeEnvFile } from "./dashboard-workspace";
+import { hasGitHubCredential } from "../code-host/github/auth";
 
 /** One place keys are set. */
 export interface EnvScopeStatus {
@@ -52,6 +56,10 @@ export interface CredentialStatus {
   requires: "all" | "any";
   keys: { name: string; set: boolean }[];
   satisfied: boolean;
+  /** Error monitors: which credential is used, when there is one. */
+  credentialKind?: "api-token" | "oauth";
+  /** Sentry integration: it has to be installed again. */
+  needsReauth?: boolean;
 }
 
 export interface EnvStatus {
@@ -123,26 +131,39 @@ function credential(
   return { kind, subject, requires, keys, satisfied };
 }
 
+/** A tracker's row; a stored Linear OAuth connection stands in for `LINEAR_API_KEY`. */
+function trackerCredential(
+  tracker: string,
+  subject: string,
+  env: Record<string, string | undefined>,
+): CredentialStatus {
+  const status = credential(
+    "tracker",
+    subject,
+    TRACKER_CAPABILITIES[tracker]?.requiredEnv ?? [],
+    env,
+  );
+  const unset = status.keys.filter((key) => !key.set).map((key) => key.name);
+  return { ...status, satisfied: withoutOAuthSatisfiedKeys(tracker, unset, env).length === 0 };
+}
+
 function trackerCredentials(config: WorkspaceConfig, workspaceDir: string): CredentialStatus[] {
   if (config.teams.length > 0) {
     return config.teams.map((team) =>
-      credential(
-        "tracker",
+      trackerCredential(
+        team.tracker,
         `${team.tracker} (team ${team.name})`,
-        TRACKER_CAPABILITIES[team.tracker]?.requiredEnv ?? [],
-        buildTeamEnv(team, workspaceDir),
+        teamTrackerEnv(team, workspaceDir),
       ),
     );
   }
   if (isAutomationsOnly(config)) return [];
   const tracker = config.defaults.tracker;
   return [
-    credential(
-      "tracker",
-      tracker,
-      TRACKER_CAPABILITIES[tracker]?.requiredEnv ?? [],
-      parseEnvFile(workspaceEnvPath(workspaceDir)),
-    ),
+    trackerCredential(tracker, tracker, {
+      ...parseEnvFile(workspaceEnvPath(workspaceDir)),
+      DEVINTERN_WORKSPACE_DIR: workspaceDir,
+    }),
   ];
 }
 
@@ -162,7 +183,15 @@ function codeHostCredentials(config: WorkspaceConfig, workspaceDir: string): Cre
     const host = codeHostKeys(repo);
     if (!host) return [];
     const env = buildRepoCredentialEnv(repo, workspaceDir);
-    return [credential("code_host", `${host.host} repo ${repo.name}`, host.keys, env, "any")];
+    const status = credential("code_host", `${host.host} repo ${repo.name}`, host.keys, env, "any");
+    const connected =
+      host.host === "github" &&
+      hasGitHubCredential({
+        ...env,
+        DEVINTERN_WORKSPACE_DIR: workspaceDir,
+        DEVINTERN_WORKSPACE_REPO: repo.name,
+      });
+    return [{ ...status, satisfied: status.satisfied || connected }];
   });
 }
 
@@ -186,14 +215,19 @@ function errorMonitorCredentials(
       ...fileEnv,
       ...monitor.env,
     };
-    return [
-      credential(
-        "error_monitor",
-        `${monitor.provider} monitor ${monitor.id}`,
-        ["SENTRY_AUTH_TOKEN"],
-        env,
-      ),
-    ];
+    const status = credential(
+      "error_monitor",
+      `${monitor.provider} monitor ${monitor.id}`,
+      ["SENTRY_AUTH_TOKEN"],
+      env,
+    );
+    // The Sentry integration stands in for the token.
+    const auth = resolveSentryAuth(monitor, env, workspaceDir);
+    if (auth?.kind !== "oauth") {
+      return [{ ...status, ...(auth ? { credentialKind: auth.kind } : {}) }];
+    }
+    const needsReauth = auth.installation.needsReauth === true;
+    return [{ ...status, satisfied: !needsReauth, credentialKind: auth.kind, needsReauth }];
   });
 }
 

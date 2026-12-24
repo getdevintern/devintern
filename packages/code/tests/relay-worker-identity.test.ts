@@ -9,6 +9,8 @@ import { relayReadinessCheck } from "../src/lib/observability/relay-readiness";
 import { RelayAcquirer } from "../src/lib/relay/acquirer";
 import { connectRelayTarget, loadRelayState, saveRelayState } from "../src/lib/relay/connect";
 import type { ConnectOutcome, RelayConnectState } from "../src/lib/relay/connect";
+import { refreshWorkerOwned } from "../src/lib/relay/state";
+import type { RelayRegistration } from "../src/lib/relay/state";
 import {
   registerRelayWorker,
   relayWorkerClaims,
@@ -38,6 +40,10 @@ function fakeRelay(options: {
   conflictKeys?: string[];
   registerStatus?: number;
   sourceConflict?: boolean;
+  /** The `/v1/status` registrations; defaults to the fixture's owned and unowned repos. */
+  statusRegistrations?: Array<Record<string, unknown>>;
+  /** Mark the `register-source` registration as owned by the requesting worker. */
+  registerSourceOwned?: boolean;
   created?: boolean;
   cursor?: number;
 }): typeof fetch {
@@ -75,7 +81,7 @@ function fakeRelay(options: {
         customerId: "user_1",
         licenseSource: "solo-automation",
         buffered: 0,
-        registrations: [
+        registrations: options.statusRegistrations ?? [
           {
             kind: "repo",
             key: "acme/web",
@@ -106,7 +112,17 @@ function fakeRelay(options: {
         customerId: "user_1",
         licenseSource: "solo-automation",
         ingestUrl: `${RELAY_URL}/ingest/jira/${"c".repeat(64)}`,
-        registrations: [{ kind: "source", key: "jira", createdAt: 1, lastEventAt: null }],
+        registrations: [
+          {
+            kind: "source",
+            key: "jira",
+            createdAt: 1,
+            lastEventAt: null,
+            ...(options.registerSourceOwned && typeof body?.workerId === "string"
+              ? { ownerWorkerId: body.workerId }
+              : {}),
+          },
+        ],
       });
     }
     return reply(404, { error: "not found" });
@@ -259,11 +275,30 @@ describe("relay worker identity", () => {
     expect(outcomes[0]).toMatchObject({ kind: "connected", repos: ["acme/web"] });
   });
 
+  test("connect refreshes worker.owned from the registrations the relay returns", async () => {
+    seedState({ sources: [] });
+    const code = await connectRelayTarget("jira", {
+      workingDir: dir,
+      jiraApiToken: true,
+      relayUrl: RELAY_URL,
+      fetchImpl: fakeRelay({
+        calls,
+        registerSourceOwned: true,
+        statusRegistrations: [],
+      }),
+      getAccessToken: async () => "supa-access",
+    });
+
+    expect(code).toBe(0);
+    expect(loadRelayState(dir)?.worker?.owned).toEqual([{ kind: "source", key: "jira" }]);
+  });
+
   test("tracker registration sends the worker id and surfaces a 409 conflict", async () => {
     seedState({ sources: [] });
     const outcomes: ConnectOutcome[] = [];
     const code = await connectRelayTarget("jira", {
       workingDir: dir,
+      jiraApiToken: true,
       relayUrl: RELAY_URL,
       fetchImpl: fakeRelay({ calls, sourceConflict: true }),
       getAccessToken: async () => "supa-access",
@@ -281,6 +316,7 @@ describe("relay worker identity", () => {
     calls.length = 0;
     const taken = await connectRelayTarget("jira", {
       workingDir: dir,
+      jiraApiToken: true,
       takeover: true,
       relayUrl: RELAY_URL,
       fetchImpl: fakeRelay({ calls, sourceConflict: true }),
@@ -402,6 +438,71 @@ describe("relay worker identity", () => {
     });
     expect(JSON.stringify(relayWorkerView(dir))).not.toContain("drt_");
     expect(readFileSync(join(dir, "state", "code", "relay.json"), "utf8")).toContain(WORKER_ID);
+  });
+});
+
+describe("refreshWorkerOwned", () => {
+  const stateWithOwned = (owned: Array<{ kind: "repo" | "source" | "code-host"; key: string }>) =>
+    ({
+      relayUrl: RELAY_URL,
+      customerId: "user_1",
+      connectedAt: "2026-11-01T00:00:00.000Z",
+      registrations: [],
+      worker: {
+        workerId: WORKER_ID,
+        label: "host-a:ws-00000000",
+        registeredAt: "2026-11-01T00:00:00.000Z",
+        startCursor: 0,
+        owned,
+      },
+    }) satisfies RelayConnectState;
+
+  const registration = (
+    kind: RelayRegistration["kind"],
+    key: string,
+    ownerWorkerId?: string | null,
+    team?: string,
+  ): RelayRegistration => ({
+    kind,
+    key,
+    createdAt: 1,
+    lastEventAt: null,
+    ...(team ? { team } : {}),
+    ...(ownerWorkerId !== undefined ? { ownerWorkerId } : {}),
+  });
+
+  test("an empty registration list clears owned", () => {
+    const state = stateWithOwned([{ kind: "repo", key: "acme/web" }]);
+    const next = refreshWorkerOwned(state, []);
+    expect(next.worker?.owned).toEqual([]);
+  });
+
+  test("an unannotated legacy list preserves owned", () => {
+    const state = stateWithOwned([{ kind: "repo", key: "acme/web" }]);
+    const next = refreshWorkerOwned(state, [registration("source", "jira")]);
+    expect(next.worker?.owned).toEqual([{ kind: "repo", key: "acme/web" }]);
+  });
+
+  test("a mixed annotated list keeps only this worker's registrations", () => {
+    const state = stateWithOwned([{ kind: "repo", key: "acme/web" }]);
+    const next = refreshWorkerOwned(state, [
+      registration("repo", "acme/web", WORKER_ID),
+      registration("source", "linear", WORKER_ID, "growth"),
+      registration("source", "jira", OTHER_ID),
+      registration("repo", "acme/api", null),
+      registration("repo", "acme/legacy"),
+    ]);
+    expect(next.worker?.owned).toEqual([
+      { kind: "repo", key: "acme/web" },
+      { kind: "source", key: "linear", team: "growth" },
+    ]);
+  });
+
+  test("missing registrations or a missing worker leaves the state unchanged", () => {
+    const state = stateWithOwned([{ kind: "repo", key: "acme/web" }]);
+    expect(refreshWorkerOwned(state, undefined)).toBe(state);
+    const { worker: _worker, ...noWorker } = state;
+    expect(refreshWorkerOwned(noWorker, [])).toBe(noWorker);
   });
 });
 

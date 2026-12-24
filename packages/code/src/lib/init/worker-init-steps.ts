@@ -16,17 +16,11 @@ import { join } from "path";
 
 import { condenseMessage, createPromptAttempts, defaultProbe } from "@devintern/task-trackers";
 
-import {
-  WORKER_PILOT_OFFER,
-  shellQuote,
-  signInCommand,
-  workspaceEnvPrefixFor,
-} from "../account/worker-pilot";
+import { shellQuote, workspaceEnvPrefixFor } from "../account/worker-pilot";
 
 import { trackFunnelStep, trackWorkerInitFailed } from "../observability/analytics";
 import { hasReachedFunnelStep } from "../observability/setup-funnel";
-import { humanText } from "../observability/next-steps-text";
-import { renderReadinessReport } from "../observability/readiness";
+import { asStartupChecks, renderReadinessReport } from "../observability/readiness";
 import type { ReadinessCheck } from "../observability/readiness";
 import { toReportCheck, queryMatchCount } from "../observability/readiness-json";
 import { collectWorkerDoctorChecks } from "../observability/worker-readiness";
@@ -41,7 +35,6 @@ import {
   supportsPolling,
   trackersSupportingPolling,
 } from "../trackers/capabilities";
-import { trackerRequiredEnv } from "../trackers/manager";
 import { loadWorkspaceConfig } from "../workspace/config";
 import {
   ensureWorkspaceAndAddRepo,
@@ -61,13 +54,20 @@ import {
   relayStep,
   serviceStep,
 } from "./worker-init-activation";
+import { flagsSignInStep } from "./worker-init-flags-signin";
 import { readGitHubCliToken } from "./github-cli-token";
 import { pickReadyAgent } from "./worker-init-agent";
+import { flagsCredentialCheck, usesStoredAuth } from "./worker-init-credential-probe";
 import { recordRepoDefaultBranch } from "./worker-init-branch";
 import { errorMessage } from "./worker-init-fs";
+import { jiraWizardConnect } from "./worker-init-jira";
+import { linearWizardConnect } from "./worker-init-linear";
+import { githubWizardConnect } from "./worker-init-github-signin";
 import { githubTokenStep } from "./worker-init-github-token";
+import { missingGitHubCredentialCheck } from "./worker-init-noninteractive-github";
+import { readinessBlockers } from "./worker-init-readiness-blockers";
 import { hostStep, withoutRepeatedHostFailures } from "./worker-init-host";
-import { defaultDevinternLabelOps } from "./worker-init-label";
+import { defaultDevinternLabelOps, labelEnv, labelPlan } from "./worker-init-label";
 import { ensurePlannedTasksDir, missingTasksDirFromError } from "./markdown-tasks-dir";
 import { describeQueryFailure, githubCredentialRow } from "./worker-init-query-failure";
 import {
@@ -78,16 +78,11 @@ import {
 import {
   applyPlan,
   planChangesNothing,
-  planQuery,
-  planWorkspace,
   renderPlannedConfig,
-} from "./worker-init-noninteractive-plan";
-import type { Plan, PlanFailure } from "./worker-init-noninteractive-plan";
-import type {
-  InitCheck,
-  NonInteractiveInitArgs,
-  NonInteractiveInitDeps,
-} from "./worker-init-noninteractive-types";
+} from "./worker-init-noninteractive-apply";
+import { planQuery, planWorkspace } from "./worker-init-noninteractive-plan";
+import type { PlanFailure } from "./worker-init-noninteractive-plan";
+import type { InitCheck, NonInteractiveInitArgs } from "./worker-init-noninteractive-types";
 import {
   RECOMMENDED_WORKER_POLICY,
   RECOMMENDED_WORKER_SETTINGS_SUMMARY,
@@ -97,7 +92,7 @@ import {
 } from "./worker-init-policy";
 import { DEFAULT_PROBE_TIMEOUT_MS, secretValues, withTimeout } from "./worker-init-run";
 import type { FlagsRun, PromptRun, ReadinessBlocker, SetupRun } from "./worker-init-run";
-import { runWorkerSentrySetup } from "./worker-sentry-setup";
+import { runWizardSentrySetup } from "./worker-init-sentry";
 import { tryRepoName, tryTasksDir, TRY_TASK_QUERY } from "./try-mode";
 import { planTracker } from "./worker-init-noninteractive-tracker";
 import { tryStep, writeFlagsTryTasks } from "./worker-init-try";
@@ -297,6 +292,9 @@ async function trackerStep(run: SetupRun): Promise<boolean> {
     : await defaultEnsureTracker(run.cwd, run.prompt, run.promptSecret, run.log, {
         ...(run.deps.githubCliToken ? { githubCliToken: run.deps.githubCliToken } : {}),
         ...(run.deps.tryMode ? { tryMode: tryModeOffer(run) } : {}),
+        linear: linearWizardConnect(run),
+        jira: jiraWizardConnect(run),
+        ...(run.deps.githubSignIn ? { github: githubWizardConnect(run) } : {}),
       });
   if (!trackerType) {
     run.log("❌ Tracker setup did not finish. Re-run `devintern worker init`.");
@@ -415,9 +413,16 @@ async function queryStep(run: SetupRun): Promise<StepResult> {
       probe: run.deps.probe ?? defaultProbe,
       githubCliToken,
       ...(run.deps.probeTimeoutMs ? { probeTimeoutMs: run.deps.probeTimeoutMs } : {}),
+      ...(run.deps.githubOAuthSupport ? { githubOAuthSupport: run.deps.githubOAuthSupport } : {}),
     });
     if (!planned.ok) return failFlags(run, planned);
     run.plan = planned.plan;
+    if (planned.plan.githubSignInPreferred) {
+      run.report.warnings.push(
+        "Found a GitHub CLI (`gh`) token and did not save it, because Sign in with GitHub comes " +
+          "first. To use a token instead, set GITHUB_TOKEN or re-run with --no-relay.",
+      );
+    }
     if (planned.plan.githubTokenProbeFailed) {
       const reason = planned.plan.githubTokenAuthRejected
         ? "was rejected"
@@ -432,11 +437,40 @@ async function queryStep(run: SetupRun): Promise<StepResult> {
   }
   const { workspaceDir } = run;
   const currentQuery = loadWorkspaceConfig(workspaceConfigPath(workspaceDir)).defaults.taskQuery;
+  if (!currentQuery && (await applyTryQuery(run))) {
+    writeWorkspaceDefaults(workspaceDir, { tracker: run.trackerType, taskQuery: TRY_TASK_QUERY });
+    run.log(`💾 Wrote [defaults].task_query to ${join(workspaceDir, "workspace.toml")}`);
+    return true;
+  }
   const { query, back } = await promptReadyQuery(run, currentQuery);
   // Saved before going back too: the revisited query prompt offers it as the default.
   writeWorkspaceDefaults(workspaceDir, { tracker: run.trackerType, taskQuery: query });
   run.log(`💾 Wrote [defaults].task_query to ${join(workspaceDir, "workspace.toml")}`);
   return back ? { back: "tracker" } : true;
+}
+
+/**
+ * Try mode picks the one sensible query without asking: DevIntern wrote the
+ * tasks itself with `status: todo`. Skipped with `--customize`, and when the
+ * dry run fails (a broken folder gets the interactive recovery prompt).
+ */
+async function applyTryQuery(run: PromptRun): Promise<boolean> {
+  if (!run.trial || run.deps.customize) return false;
+  let count: number | undefined;
+  if (run.deps.dryRunQuery) {
+    try {
+      count = await run.deps.dryRunQuery(TRY_TASK_QUERY);
+    } catch {
+      return false;
+    }
+    void trackFunnelStep("query_checked", { result: "passed", tracker: run.trackerType });
+  }
+  run.log(
+    `\n3️⃣  Tasks: the worker picks up the try tasks (${TRY_TASK_QUERY}); ` +
+      "change [defaults].task_query in workspace.toml later.",
+  );
+  if (count !== undefined) run.log(`✅ Query works: ${count} task(s) match right now.`);
+  return true;
 }
 
 /**
@@ -463,10 +497,14 @@ async function handleDryRunFailure(
     // Not the query's fault: editing it cannot help, the tracker settings can.
     run.log(`❌ ${failure.text}`);
     if (await askBackToTracker(run)) return "back";
-    run.log(
-      `   Keeping the query. Fix the token or GITHUB_REPO in ${workspaceEnvPath(run.workspaceDir || resolveWorkspaceDir())}, ` +
-        "then check with `devintern worker doctor`.",
-    );
+    const envPath = workspaceEnvPath(run.workspaceDir || resolveWorkspaceDir());
+    const fix =
+      run.trackerType === "linear"
+        ? "Fix the Linear connection"
+        : run.trackerType === "jira"
+          ? `Fix the Jira connection or the credentials in ${envPath}`
+          : `Fix the token or GITHUB_REPO in ${envPath}`;
+    run.log(`   Keeping the query. ${fix}, then check with \`devintern worker doctor\`.`);
     return "keep";
   }
   run.log(`❌ Query failed against ${run.trackerName}: ${failure.text}`);
@@ -564,7 +602,7 @@ async function promptReadyQuery(
       }
     }
     await offerDevinternLabel(run, query);
-    if ((await reviewQueryLabels(run, query, process.env, handled)) === "fix") {
+    if ((await reviewQueryLabels(run, query, labelEnv(run, process.env), handled)) === "fix") {
       correctQuery();
       continue;
     }
@@ -581,7 +619,7 @@ async function promptReadyQuery(
 async function offerDevinternLabel(run: PromptRun, query: string): Promise<void> {
   const { trackerType, trackerName } = run;
   if (!isDefaultTaskQuery(trackerType, query) || !supportsLabelCreation(trackerType)) return;
-  const ops = run.deps.devinternLabelOps?.(trackerType, process.env);
+  const ops = run.deps.devinternLabelOps?.(trackerType, labelEnv(run, process.env));
   if (!ops) return;
   try {
     if (await ops.exists()) return;
@@ -654,14 +692,7 @@ async function settingsStep(run: SetupRun): Promise<boolean> {
       false,
     )
   ) {
-    await runWorkerSentrySetup({
-      workspaceDir,
-      repoName: run.repoName,
-      prompt: run.prompt,
-      promptSecret: run.promptSecret,
-      log: run.log,
-      validateSentry: run.deps.validateSentry,
-    });
+    await runWizardSentrySetup(run);
   } else {
     run.log("   Sentry auto-fixes skipped; add [[error_monitors]] to workspace.toml later.");
   }
@@ -758,6 +789,7 @@ function noteRepo(run: FlagsRun): void {
 async function readinessStep(run: SetupRun): Promise<boolean> {
   if (run.input === "flags") {
     run.report.checks = await runFlagsChecks(run);
+    await flagsSignInStep(run);
     if (run.agentCheck) run.report.checks.push(run.agentCheck);
     if (run.signInCheck) run.report.checks.push(run.signInCheck);
     return true;
@@ -766,7 +798,7 @@ async function readinessStep(run: SetupRun): Promise<boolean> {
   if (run.deps.collectReadiness) {
     run.log("\n📋 Readiness (the same checks as `devintern worker doctor`):");
     try {
-      checks = await run.deps.collectReadiness(run.workspaceDir);
+      checks = asStartupChecks(await run.deps.collectReadiness(run.workspaceDir));
       const shown = withoutRepeatedHostFailures(checks, run.host);
       for (const line of renderReadinessReport(shown).lines) run.log(`   ${line}`);
     } catch (error) {
@@ -795,43 +827,25 @@ function installAgentBlocker(
   return { ...blocker, text: `${harness.label}: install the agent CLI (${how})` };
 }
 
-/** Probe the tracker credentials the way the wizard does. */
-async function credentialCheck(
-  plan: Plan,
-  probe: NonNullable<NonInteractiveInitDeps["probe"]>,
-  timeoutMs: number,
-): Promise<InitCheck> {
-  const name = trackerDisplayName(plan.tracker);
-  const keys = trackerRequiredEnv(plan.tracker);
-  const base = { name: "tracker-auth", label: "Tracker credential probe" } as const;
-  if (plan.tracker === "markdown") {
-    return { ...base, status: "skipped", message: "markdown tracker: no credentials to check" };
-  }
-  const env: Record<string, string> = {};
-  for (const [key, value] of Object.entries(plan.credentialEnv)) if (value) env[key] = value;
-  try {
-    await withTimeout(probe(plan.tracker, env), timeoutMs, `${name} credential check`);
-    // Only name variables the probe actually exercised: without GITHUB_REPO
-    // the GitHub check covers the token alone.
-    const verified = keys.filter((key) => env[key] || key !== "GITHUB_REPO");
-    return { ...base, status: "pass", message: `${name} accepted ${verified.join(", ")}` };
-  } catch (error) {
-    const message = errorMessage(error);
-    // An invalid token or one that cannot see the repository: the wizard's wording.
-    const github = plan.tracker === "github" ? githubCredentialRow(message, env.GITHUB_REPO) : null;
-    if (github)
-      return { ...base, status: "fail", ...github, message: `${name}: ${github.message}` };
-    // The HTTP status a tracker error names, for the credential-probe message.
-    const status = /\b(401|403)\b/.exec(message)?.[1];
-    return {
-      ...base,
-      status: "fail",
-      message: status
-        ? `${name} rejected the credentials (HTTP ${status}): ${message}`
-        : `${name} credential check failed: ${message}`,
-      hint: `Check ${keys.join(", ")} in the environment or --env-file`,
-    };
-  }
+/** Remember the next step an `action` check carries: report rows do not hold it. */
+function keepCheckStep(run: FlagsRun, row: InitCheck, check: ReadinessCheck): void {
+  if (check.status !== "action" || !check.nextStep) return;
+  (run.checkSteps ??= new Map()).set(row, check.nextStep);
+}
+
+/**
+ * Add setup's extra GitHub credential row, upgrading a same-named doctor row
+ * (for example the optional warning when the sign-in is now required) so the
+ * report never has two `github-credential` checks.
+ */
+function mergeGitHubCredentialCheck(
+  readiness: ReadinessCheck[],
+  check: ReadinessCheck | null,
+): void {
+  if (!check) return;
+  const existing = readiness.findIndex((row) => row.id === check.id);
+  if (existing >= 0) readiness[existing] = check;
+  else readiness.push(check);
 }
 
 /** Flags mode: credential probe plus every `worker doctor` check, as report rows. */
@@ -839,10 +853,14 @@ async function runFlagsChecks(run: FlagsRun): Promise<InitCheck[]> {
   const { deps, workspaceDir } = run;
   const plan = run.plan!;
   const timeoutMs = deps.probeTimeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS;
-  const auth = await credentialCheck(plan, deps.probe ?? defaultProbe, timeoutMs);
+  const auth = await flagsCredentialCheck(plan, deps.probe ?? defaultProbe, timeoutMs);
   const authFailed = auth.status === "fail";
   // The credential probe above already ran; do not repeat it inside doctor.
-  const doctorDeps: WorkerDoctorDeps = { probeCredentials: async () => {}, ...deps.doctor };
+  const doctorDeps: WorkerDoctorDeps = {
+    ...(usesStoredAuth(plan) ? {} : { probeCredentials: async () => {} }),
+    ...(deps.githubOAuthSupport ? { githubOAuthSupport: deps.githubOAuthSupport } : {}),
+    ...deps.doctor,
+  };
   // The license step already checked the entitlement; report its verdict.
   const entitlement = run.entitlement;
   if (entitlement) doctorDeps.checkEntitlement = () => entitlement;
@@ -850,11 +868,21 @@ async function runFlagsChecks(run: FlagsRun): Promise<InitCheck[]> {
     // The query cannot pass with rejected credentials; skip the API call.
     doctorDeps.dryRunQuery = () => Promise.reject(new Error("skipped"));
   }
-  const readiness = await collectWorkerDoctorChecks(
-    { workspacePath: workspaceConfigPath(workspaceDir) },
-    { processEnv: deps.processEnv ?? process.env, probeTimeoutMs: timeoutMs, ...doctorDeps },
+  const readiness = asStartupChecks(
+    await collectWorkerDoctorChecks(
+      { workspacePath: workspaceConfigPath(workspaceDir), noRelay: run.args.noRelay },
+      { processEnv: deps.processEnv ?? process.env, probeTimeoutMs: timeoutMs, ...doctorDeps },
+    ),
   );
 
+  const githubCredential = missingGitHubCredentialCheck(
+    run,
+    readiness,
+    initRerunCommand(run.args, rerunContext(run, plan.envFilePath), {
+      envFile: plan.envFilePath ?? "<path>",
+    }),
+  );
+  mergeGitHubCredentialCheck(readiness, githubCredential);
   run.outcome.queryMatches = queryMatchCount(readiness);
   const checks: InitCheck[] = [auth];
   const label = authFailed ? undefined : await labelCheck(run, timeoutMs);
@@ -874,6 +902,7 @@ async function runFlagsChecks(run: FlagsRun): Promise<InitCheck[]> {
     // The entitlement row has the same verdict as `worker doctor`: `action`
     // when nobody is signed in yet, `fail` for anything else.
     checks.push(mapped);
+    keepCheckStep(run, mapped, check);
     // A dry run that ran (0 matches warns); once, for the workspace query.
     if (
       check.id === "query" &&
@@ -882,7 +911,7 @@ async function runFlagsChecks(run: FlagsRun): Promise<InitCheck[]> {
     ) {
       labelsChecked = true;
       // The label row above already covers the devintern label.
-      const labels = await queryLabelsCheck(plan, {
+      const labels = await queryLabelsCheck(labelPlan(run), {
         labelOps: run.deps.devinternLabelOps ?? defaultDevinternLabelOps,
         timeoutMs,
         skip: label ? [DEVINTERN_LABEL] : [],
@@ -940,7 +969,7 @@ async function labelCheck(run: FlagsRun, timeoutMs: number): Promise<InitCheck |
   }
   const ops = (run.deps.devinternLabelOps ?? defaultDevinternLabelOps)(
     plan.tracker,
-    plan.credentialEnv,
+    labelEnv(run, plan.credentialEnv),
   );
   if (!ops) return undefined;
   try {
@@ -967,27 +996,4 @@ async function labelCheck(run: FlagsRun, timeoutMs: number): Promise<InitCheck |
       hint: `Create the ${DEVINTERN_LABEL} label in ${name} (the token may lack permission to manage labels)`,
     };
   }
-}
-
-export function readinessBlockers(
-  checks: ReadinessCheck[] | undefined,
-  licenseFailure: string | null | undefined,
-): ReadinessBlocker[] {
-  if (checks) {
-    return checks
-      .filter((check) => check.status === "fail" || check.status === "action")
-      .map((check) => ({
-        text: `${check.label}: ${check.hint ? humanText(check.hint) : (check.detail ?? "see the check above")}`,
-        action: check.status === "action",
-      }));
-  }
-  if (licenseFailure) {
-    return [
-      {
-        text: `Automation entitlement: run \`${signInCommand()}\` to begin your ${WORKER_PILOT_OFFER}, or set LICENSE_KEY in the workspace .env`,
-        action: false,
-      },
-    ];
-  }
-  return [];
 }

@@ -1,0 +1,11 @@
+{
+  "description": "The plan rate-limit message behind an Error: prefix. Constructed from the known message.",
+  "provenance": "assumed",
+  "exitCode": 1,
+  "stdout": "",
+  "stderr": "Error: You’ve hit the rate limit for your plan. Upgrade your account or try again later.\n",
+  "expect": {
+    "limited": true,
+    "source": "text"
+  }
+}

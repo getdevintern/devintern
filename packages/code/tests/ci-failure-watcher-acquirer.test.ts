@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
-import { rmSync } from "fs";
+import { readFileSync, rmSync } from "fs";
 import { join } from "path";
 import { tmpdir } from "os";
 
@@ -22,6 +22,7 @@ import { WebhookQueue } from "../src/lib/state/webhook-queue";
 import { WorkerState } from "../src/lib/state/worker-state";
 import { RunStore } from "../src/lib/state/run-recorder";
 import { settleInProgressCiFixRun } from "../src/lib/state/orphaned-follow-ups";
+import { latestNoChangeExplanation } from "../src/lib/review/ci-fix-explanation";
 
 describe("truncateCiLogs", () => {
   test("returns null for empty input", () => {
@@ -57,6 +58,39 @@ describe("truncateCiLogs", () => {
     const excerpt = truncateCiLogs(raw, { maxChars: 200 })!;
     expect(excerpt.length).toBeLessThanOrEqual(210);
     expect(excerpt.startsWith("...")).toBe(true);
+  });
+
+  test("keeps the first error block and the footer when many tests fail", () => {
+    const lines = ["bun test v1.3", ...Array.from({ length: 30 }, (_, i) => `ok line ${i}`)];
+    lines.push(
+      "error: expect(received).toBe(expected)",
+      "Expected: 1",
+      "Received: 2",
+      "      at /repo/tests/run-harness.test.ts:42:5",
+    );
+    for (let i = 0; i < 100; i++) lines.push(`ok filler ${i}`);
+    for (let i = 0; i < 160; i++) {
+      lines.push(
+        `2026-12-19T12:12:13.0258964Z (fail) runAgentHarness suite > a fairly long test name number ${i} [5.7ms]`,
+      );
+    }
+    lines.push(" 93 fail", "Ran 8700 tests across 400 files. [60.00s]", "exit code 1");
+    const maxChars = 4000;
+    const excerpt = truncateCiLogs(lines.join("\n"), { maxChars })!;
+    expect(excerpt.length).toBeLessThanOrEqual(maxChars);
+    expect(excerpt).toContain("error: expect(received).toBe(expected)");
+    expect(excerpt).toContain("at /repo/tests/run-harness.test.ts:42:5");
+    expect(excerpt).toContain("more (fail) lines");
+    expect(excerpt).toContain(" 93 fail");
+    expect(excerpt).toContain("Ran 8700 tests");
+    expect(excerpt.trimEnd().endsWith("exit code 1")).toBe(true);
+    // Every non-marker line is a whole original line.
+    const original = new Set(lines);
+    for (const line of excerpt.split("\n")) {
+      if (line !== "..." && !line.startsWith("... ")) {
+        expect(original.has(line)).toBe(true);
+      }
+    }
   });
 
   test("keeps only the last maxLines lines", () => {
@@ -180,6 +214,11 @@ describe("CiFailureWatcherAcquirer", () => {
       fixResults?: CiFixResult[];
       enabled?: () => boolean;
       now?: () => number;
+      readNoChangeExplanation?: (
+        repo: string,
+        prNumber: number,
+        headSha: string,
+      ) => string | undefined;
     } = {},
   ) {
     const fixed: string[] = [];
@@ -206,6 +245,7 @@ describe("CiFailureWatcherAcquirer", () => {
       },
       enabled: overrides.enabled,
       now: overrides.now,
+      readNoChangeExplanation: overrides.readNoChangeExplanation,
       verbose: false,
     };
     if (overrides.maxAttempts !== undefined) {
@@ -638,7 +678,8 @@ describe("CiFailureWatcherAcquirer", () => {
       provider: createGitHubCiProvider(makeGithub(gh)),
       watchedChanges: () => [{ repo: key, prNumber: 17 }],
       namespace: "gitlab",
-      fixPr: async (repo, n, _path, expectedHead) => {
+      fixPr: async (repo, n, path, expectedHead) => {
+        expect(JSON.parse(readFileSync(path, "utf8")).headSha).toBe(sha1);
         fixed.push(`${repo}!${n}@${expectedHead}`);
         return true;
       },
@@ -1325,6 +1366,83 @@ describe("CiFailureWatcherAcquirer", () => {
     expect(comments).toHaveLength(1);
     expect(settled).toEqual(["acme/widgets#42"]);
     expect(lines.some((line) => line.includes("did not complete"))).toBe(true);
+  });
+
+  async function escalationComment(
+    readNoChangeExplanation?: (
+      repo: string,
+      prNumber: number,
+      headSha: string,
+    ) => string | undefined,
+  ): Promise<string> {
+    workerState.recordAgentPr({ repo: "acme/widgets", prNumber: 42 });
+    workerState.setCiFixState("acme/widgets", 42, { consecutiveFailures: 2 });
+    const gh: FakeGitHubState = {
+      prState: "open",
+      headSha: sha1,
+      workflowRuns: [failingRun(830)],
+    };
+    const { acquirer, comments } = makeAcquirer(gh, {
+      maxAttempts: 3,
+      fixResults: [false],
+      readNoChangeExplanation,
+    });
+    await acquirer.tick();
+    expect(comments).toHaveLength(1);
+    expect(workerState.getCiFixState("acme/widgets", 42).escalatedSha).toBe(sha1);
+    return comments[0]!;
+  }
+
+  const bareComment =
+    "⚠️ I could not fix the following CI failure(s) automatically after 3 attempt(s):\n\n" +
+    "- workflow-830\n\n" +
+    "I have stopped retrying to avoid churn. " +
+    "Push a new commit (or mention me) and I will take another look.";
+
+  test("the escalation comment quotes the explanation for the current head", async () => {
+    const lookups: string[] = [];
+    const comment = await escalationComment((repo, prNumber, headSha) => {
+      lookups.push(`${repo}#${prNumber}@${headSha}`);
+      return "A timeout.\n\nRe-run the job.";
+    });
+    expect(lookups).toEqual([`acme/widgets#42@${sha1}`]);
+    expect(comment).toContain(
+      "The agent's assessment, from its latest attempt that made no change:\n\n" +
+        "> A timeout.\n>\n> Re-run the job.\n\nI have stopped retrying",
+    );
+    expect(comment).toEndWith("Re-running the failed job is also an option.");
+    expect(comment).not.toContain("flaky");
+  });
+
+  test("an explanation from an older head is not used", async () => {
+    const runStore = new RunStore(dbPath);
+    const runId = runStore.createRun({ origin: "ci_fix", repo: "acme/widgets", prNumber: 42 });
+    runStore.addStage(
+      runId,
+      "implementation",
+      "skipped",
+      "explained",
+      JSON.stringify({ noChangeHeadSha: sha2, report: "about another head" }),
+    );
+    try {
+      const comment = await escalationComment((repo, prNumber, headSha) =>
+        latestNoChangeExplanation(runStore, repo, prNumber, headSha),
+      );
+      expect(comment).toBe(bareComment);
+    } finally {
+      runStore.close();
+    }
+  });
+
+  test("without an explanation the comment is unchanged", async () => {
+    expect(await escalationComment(() => undefined)).toBe(bareComment);
+  });
+
+  test("a failed explanation read still posts the comment and records the escalation", async () => {
+    const comment = await escalationComment(() => {
+      throw new Error("database is locked");
+    });
+    expect(comment).toBe(bareComment);
   });
 
   test("a disabled watcher makes no GitHub requests", async () => {

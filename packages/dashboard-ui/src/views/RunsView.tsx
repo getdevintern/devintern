@@ -1,4 +1,4 @@
-import { Fragment, useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useState } from "react";
 import { ChevronDown, ChevronLeft, ChevronRight, CornerDownRight } from "lucide-react";
 
 import { OutcomeClassBadge } from "@/components/OutcomeClassBadge";
@@ -18,6 +18,8 @@ import { usePoll } from "@/lib/api";
 import type { RunOrigin, RunOutcomeClass, RunRecord, RunStatus, RunsResponse } from "@/lib/api";
 import { groupRunAttempts } from "@/lib/run-groups";
 import { formatRunOrigin } from "@/lib/run-origin";
+import { RUN_ORIGINS, RUN_STATUSES } from "@/lib/routes";
+import type { RunsQuery } from "@/lib/routes";
 import {
   OUTCOME_CLASSES,
   OUTCOME_CLASS_META,
@@ -31,57 +33,61 @@ import { cn, formatDuration, formatPastTime } from "@/lib/utils";
 
 const PAGE_SIZE = 25;
 
-const STATUS_FILTERS: (RunStatus | "all")[] = [
-  "all",
-  "in_progress",
-  "succeeded",
-  "failed",
-  "escalated",
-  "deferred",
-  "abandoned",
-];
-const ORIGIN_FILTERS: (RunOrigin | "all")[] = [
-  "all",
-  "task",
-  "error_monitor",
-  "pr_mention",
-  "ci_fix",
-  "conflict_resolution",
-  "auto_merge",
-  "scheduled",
-  "estimate",
-  "manual",
-  "local",
-];
-
+const STATUS_FILTERS: (RunStatus | "all")[] = ["all", ...RUN_STATUSES];
+const ORIGIN_FILTERS: (RunOrigin | "all")[] = ["all", ...RUN_ORIGINS];
 const CLASS_FILTERS: (RunOutcomeClass | "all")[] = ["all", ...OUTCOME_CLASSES];
 
-/** Paginated, filterable list of worker runs. */
-export function RunsView({
-  onOpenRun,
-  initialOutcomeClass = "all",
-}: {
-  onOpenRun: (id: number) => void;
-  initialOutcomeClass?: RunOutcomeClass | "all";
-}) {
-  const [status, setStatus] = useState<RunStatus | "all">("all");
-  const [origin, setOrigin] = useState<RunOrigin | "all">("all");
-  const [outcomeClass, setOutcomeClass] = useState<RunOutcomeClass | "all">(initialOutcomeClass);
-  const [page, setPage] = useState(0);
+function pageCount(total: number): number {
+  return Math.max(1, Math.ceil(total / PAGE_SIZE));
+}
 
+/** Poll the page of runs `query` names, moving a page past the end back to the last one. */
+function useRunsPage(query: RunsQuery, onQueryChange: (query: RunsQuery) => void) {
+  const { status, origin, outcomeClass, page = 1 } = query;
   const url = useMemo(() => {
     const params = new URLSearchParams({
       limit: String(PAGE_SIZE),
-      offset: String(page * PAGE_SIZE),
+      offset: String((page - 1) * PAGE_SIZE),
     });
-    if (status !== "all") params.set("status", status);
-    if (origin !== "all") params.set("origin", origin);
-    if (outcomeClass !== "all") params.set("outcomeClass", outcomeClass);
+    if (status) params.set("status", status);
+    if (origin) params.set("origin", origin);
+    if (outcomeClass) params.set("outcomeClass", outcomeClass);
     return `/api/runs?${params}`;
   }, [status, origin, outcomeClass, page]);
 
-  const { data, error } = usePoll<RunsResponse>(url);
-  const totalPages = data ? Math.max(1, Math.ceil(data.total / PAGE_SIZE)) : 1;
+  const { data, dataUrl, error } = usePoll<RunsResponse>(url);
+
+  // A bookmarked or restored URL can name a page past the end.
+  // `data` still answers the previous URL until the new response arrives.
+  const lastPage = data && dataUrl === url ? pageCount(data.total) : undefined;
+  const pastEnd = lastPage !== undefined && page > lastPage;
+  useEffect(() => {
+    if (pastEnd) onQueryChange({ ...query, page: lastPage });
+  }, [pastEnd, lastPage, query, onQueryChange]);
+
+  return { data, error };
+}
+
+/** Paginated, filterable list of worker runs; filters and page live in the route. */
+export function RunsView({
+  onOpenRun,
+  query,
+  onQueryChange,
+}: {
+  onOpenRun: (id: number) => void;
+  query: RunsQuery;
+  onQueryChange: (query: RunsQuery) => void;
+}) {
+  const status = query.status ?? "all";
+  const origin = query.origin ?? "all";
+  const outcomeClass = query.outcomeClass ?? "all";
+  const page = (query.page ?? 1) - 1;
+  const setPage = (next: number) => onQueryChange({ ...query, page: next + 1 });
+  /** A filter change starts again from the first page. */
+  const setFilter = (change: RunsQuery) => onQueryChange({ ...query, ...change, page: undefined });
+
+  const { data, error } = useRunsPage(query, onQueryChange);
+  const totalPages = data ? pageCount(data.total) : 1;
 
   return (
     <div className="space-y-4">
@@ -90,30 +96,21 @@ export function RunsView({
           label="Status"
           options={STATUS_FILTERS}
           value={status}
-          onChange={(next) => {
-            setStatus(next);
-            setPage(0);
-          }}
+          onChange={(next) => setFilter({ status: next === "all" ? undefined : next })}
         />
         <FilterSelect
           label="Origin"
           options={ORIGIN_FILTERS}
           value={origin}
           formatLabel={(option) => (option === "all" ? "all" : formatRunOrigin(option))}
-          onChange={(next) => {
-            setOrigin(next);
-            setPage(0);
-          }}
+          onChange={(next) => setFilter({ origin: next === "all" ? undefined : next })}
         />
         <FilterSelect
           label="Class"
           options={CLASS_FILTERS}
           value={outcomeClass}
           formatLabel={(option) => (option === "all" ? "all" : OUTCOME_CLASS_META[option].label)}
-          onChange={(next) => {
-            setOutcomeClass(next);
-            setPage(0);
-          }}
+          onChange={(next) => setFilter({ outcomeClass: next === "all" ? undefined : next })}
         />
         {data ? (
           <>
@@ -129,7 +126,7 @@ export function RunsView({
 
       {!data && !error ? <RunsSkeleton /> : null}
 
-      {data && data.runs.length === 0 ? (
+      {data && data.runs.length === 0 && page === 0 ? (
         <EmptyState
           title="No runs yet"
           body="Runs appear here as the worker picks up tasks, PR mentions, and scheduled automations."

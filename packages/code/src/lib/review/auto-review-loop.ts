@@ -16,6 +16,12 @@ import { join } from "path";
 import { UsageLimitError, resolveExecutablePathWithRetry } from "@devintern/agent-harness";
 import type { AgentHarness } from "@devintern/agent-harness";
 import { agentTimeoutMinutes, runAgentProcess } from "../agent/agent-process";
+import {
+  completedJsonBeforeLimit,
+  completedSummaryBeforeLimit,
+  hasCompleteJson,
+  hasCompleteSummary,
+} from "../agent/completed-before-limit";
 import { parseAgentJsonObject } from "../agent/json";
 import {
   buildHeadlessAgentInvocation,
@@ -24,6 +30,7 @@ import {
 } from "../agent/spawn";
 import { resolveAgentEffort, resolveAgentModel } from "../agent/model";
 import { FIX_PASS_SUMMARY_INSTRUCTIONS, fixPassHistoryFields } from "../agent/delivery-summary";
+import { SCRATCH_DIR_NOTE } from "../prompts/scratch-dir";
 import type { FixPassHistoryFields } from "../agent/delivery-summary";
 import { loadPrompt } from "../prompts/loader";
 import { untrustedContentBlock } from "../prompts/untrusted-content";
@@ -52,6 +59,7 @@ import type {
   ReviewFeedbackItem,
   ReviewPriority,
 } from "../../types/auto-review.js";
+import { refreshGitHubToken } from "../code-host/github/auth";
 
 // Kept exported here because callers and tests import them from this module.
 export { amendCommit, commitChanges } from "./auto-review-git";
@@ -150,7 +158,7 @@ export function generateFixPrompt(
   );
   // The summary lets the run's PR body and implementation stage describe what
   // this pass changed and what it verified (see `delivery-summary.ts`).
-  return `${prompt}\n\n${FIX_PASS_SUMMARY_INSTRUCTIONS}`;
+  return `${prompt}\n\n${SCRATCH_DIR_NOTE}\n\n${FIX_PASS_SUMMARY_INSTRUCTIONS}`;
 }
 
 /**
@@ -362,6 +370,7 @@ export async function runAgentPrompt(
   });
 
   const timeoutMinutes = agentTimeoutMinutes();
+  const parseVerdict = (output: string) => parseReviewFeedback(output, { enforceApproval: false });
   const { args: agentArgs, env: agentEnv } = await buildHeadlessAgentInvocation(
     harness,
     resolvedPath,
@@ -393,7 +402,18 @@ export async function runAgentPrompt(
         command: [resolvedPath, ...agentArgs],
       }),
     },
-    { harness, timeoutMinutes },
+    {
+      harness,
+      timeoutMinutes,
+      // A verdict is complete once its JSON parses; other prompts that ask for
+      // a summary block (fix passes) are complete once that block is closed.
+      ...(options.verdict
+        ? {
+            completedOutput: completedJsonBeforeLimit(parseVerdict),
+            completeResult: hasCompleteJson(parseVerdict),
+          }
+        : { completedOutput: completedSummaryBeforeLimit, completeResult: hasCompleteSummary }),
+    },
   );
   switch (exit.kind) {
     case "spawn_error":
@@ -401,7 +421,7 @@ export async function runAgentPrompt(
     case "timed_out":
       throw new Error(`${harness.displayName} timed out after ${exit.timeoutMinutes} minutes`);
     case "usage_limited":
-      throw new UsageLimitError(exit.usage.resetsAt, exit.usage.period);
+      throw new UsageLimitError(exit.usage.resetsAt, exit.usage.period, exit.usage.source);
     case "exited":
       if (exit.code !== 0) {
         throw new Error(`${harness.displayName} exited with code ${exit.code}: ${exit.stderr}`);
@@ -533,6 +553,7 @@ export async function runAutoReviewLoop(
     } else {
       console.log(`📥 Fetching updated PR diff (after iteration ${iteration - 1} fixes)...`);
     }
+    await refreshGitHubToken();
     const prDiff = deps.getPRDiff(baseBranch, workingDir);
     // The review describes HEAD as it is now, before this round's fixes.
     reviewCommitSha = deps.readHeadSha(workingDir);
@@ -696,6 +717,7 @@ export async function runAutoReviewLoop(
     // After amending (iteration 2+), force-with-lease is needed
     if (!skipPush) {
       console.log("📤 Pushing changes...");
+      await refreshGitHubToken();
       deps.pushChanges(prBranch, workingDir, iteration > 1);
     } else {
       console.log("⏸️  Skipping push (deferred mode)");

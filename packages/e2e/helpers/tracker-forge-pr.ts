@@ -17,6 +17,7 @@ import {
   FakeGitlabForge,
   installForgeGitRewrite,
 } from "./fake-gitlab-forge";
+import type { ForgePushHold } from "./fake-gitlab-forge";
 import { checkedCommand } from "./process";
 import type { WorkerActionedTask, WorkerFixture } from "./worker";
 
@@ -57,6 +58,8 @@ export interface ForgeRemoteOptions {
    * unset, so the code host must reuse (or refuse) the tracker token.
    */
   codeHostToken?: boolean;
+  /** Hold each worker `git push` after it landed; see {@link ForgePushHold}. */
+  holdPush?: ForgePushHold;
 }
 
 /**
@@ -90,7 +93,7 @@ export async function startForgeRemote(
     });
     if (options.codeHostToken === false) delete worker.env.GITLAB_CODE_HOST_TOKEN;
     else worker.env.GITLAB_CODE_HOST_TOKEN = options.token;
-    installForgeGitRewrite(worker, options.gitBin, remoteUrl);
+    installForgeGitRewrite(worker, options.gitBin, remoteUrl, options.holdPush);
     const tomlPath = join(worker.workspaceDir, "workspace.toml");
     const remoteLine = `remote = "${worker.remote}"`;
     const toml = readFileSync(tomlPath, "utf8");

@@ -277,6 +277,42 @@ function writeCache(cachePath: string, cache: UpdateCache): void {
 }
 
 /**
+ * The latest published version of `packageName`: from the shared update-check
+ * cache while it is fresh, otherwise from the npm registry (bounded by
+ * `fetchTimeoutMs`), updating the cache. A failed fetch counts as a check and
+ * falls back to the cached version.
+ *
+ * Never throws; null when no version is known.
+ */
+export async function getLatestCliVersion(options: {
+  packageName: string;
+  homeDir?: string;
+  cachePath?: string;
+  checkIntervalMs?: number;
+  fetchTimeoutMs?: number;
+  fetchFn?: typeof fetch;
+  now?: () => number;
+}): Promise<string | null> {
+  const now = options.now ?? Date.now;
+  const cachePath = options.cachePath ?? defaultCachePath(options.homeDir ?? homedir());
+  const cache = readCache(cachePath);
+  const entry = cache[options.packageName] ?? { checkedAt: 0 };
+  const age = now() - (entry.checkedAt || 0);
+
+  if (age >= (options.checkIntervalMs ?? DEFAULT_CHECK_INTERVAL_MS) || !entry.latestVersion) {
+    const fetched = await fetchLatestVersion(options.packageName, {
+      fetchFn: options.fetchFn,
+      timeoutMs: options.fetchTimeoutMs,
+    });
+    entry.checkedAt = now();
+    if (fetched) entry.latestVersion = fetched;
+    cache[options.packageName] = entry;
+    writeCache(cachePath, cache);
+  }
+  return entry.latestVersion ?? null;
+}
+
+/**
  * Whether a registry check for `packageName` is due, judged from the shared
  * update-check cache without any network access.
  *
@@ -590,24 +626,17 @@ async function prepareUpdateContext(config: CliUpdateConfig): Promise<UpdateCont
     return null;
   }
 
+  const latestVersion = await getLatestCliVersion({
+    packageName: config.packageName,
+    homeDir,
+    cachePath,
+    checkIntervalMs: config.checkIntervalMs,
+    fetchTimeoutMs: config.fetchTimeoutMs,
+    fetchFn: config.fetchFn,
+    now,
+  });
   const cache = readCache(cachePath);
   const entry = cache[config.packageName] ?? { checkedAt: 0 };
-  const age = now() - (entry.checkedAt || 0);
-  let latestVersion = entry.latestVersion;
-
-  if (age >= (config.checkIntervalMs ?? DEFAULT_CHECK_INTERVAL_MS) || !latestVersion) {
-    const fetched = await fetchLatestVersion(config.packageName, {
-      fetchFn: config.fetchFn,
-      timeoutMs: config.fetchTimeoutMs,
-    });
-    entry.checkedAt = now();
-    if (fetched) {
-      entry.latestVersion = fetched;
-      latestVersion = fetched;
-    }
-    cache[config.packageName] = entry;
-    writeCache(cachePath, cache);
-  }
 
   if (!latestVersion || !isNewerVersion(latestVersion, config.currentVersion)) {
     return null;

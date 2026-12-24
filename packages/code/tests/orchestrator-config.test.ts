@@ -9,20 +9,20 @@ describe("[orchestrator]", () => {
   test("defaults apply when the table is absent", () => {
     expect(parseWorkspaceConfig(BASE).orchestrator).toEqual({
       conformanceReview: true,
-      maxSupervisorTurns: 10,
-      maxTurnsPerTask: 3,
-      maxAutoRetries: 2,
+      maxTurnsPerTask: 5,
+      maxAutoRetries: 3,
     });
   });
 
   test("reads every key and canonicalizes the harness", () => {
     const config = parseWorkspaceConfig(
-      `${BASE}[orchestrator]\nmax_supervisor_turns = 4\nmax_turns_per_task = 1\nmax_auto_retries = 0\nharness = "claude"\n`,
+      `${BASE}[orchestrator]\nmax_supervisor_turns = 4\nmax_turns_per_task = 1\nmax_auto_retries = 0\nmax_added_tasks = 2\nharness = "claude"\n`,
     );
     expect(config.orchestrator).toMatchObject({
       maxSupervisorTurns: 4,
       maxTurnsPerTask: 1,
       maxAutoRetries: 0,
+      maxAddedTasks: 2,
     });
     expect(config.orchestrator.harness).toBeTruthy();
   });
@@ -37,6 +37,7 @@ describe("[orchestrator]", () => {
     ["max_supervisor_turns = -1", "[orchestrator].max_supervisor_turns must be an integer"],
     ['max_turns_per_task = "3"', "[orchestrator].max_turns_per_task must be an integer"],
     ["max_auto_retries = 1.5", "[orchestrator].max_auto_retries must be an integer"],
+    ["max_added_tasks = -1", "[orchestrator].max_added_tasks must be an integer"],
     ['harness = "nope"', '[orchestrator].harness "nope" is not a known agent harness'],
     ["retries = 3", "[orchestrator].retries is not supported"],
   ])("rejects %s", (line, message) => {

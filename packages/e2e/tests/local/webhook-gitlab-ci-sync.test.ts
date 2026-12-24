@@ -18,7 +18,8 @@
  *   rejected with 401 before anything is queued.
  */
 
-import { afterEach, expect, test } from "bun:test";
+import { expect, test } from "bun:test";
+import { afterEachCleanup } from "../../helpers/cleanup-hooks";
 import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
 import { cliPath } from "../../helpers/fixture-workspace";
@@ -61,7 +62,7 @@ const MERGED_GREETING = 'export const greeting = "Hello, merged!";\n';
 /** Everything a test created, torn down by `afterEach` even after a failure. */
 const owned: ScenarioOwner = {};
 
-afterEach(async () => {
+afterEachCleanup(async () => {
   await cleanupScenario(owned);
 });
 

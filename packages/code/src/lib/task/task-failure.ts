@@ -7,18 +7,19 @@ import { captureError, flushErrorTracking } from "@devintern/utils";
 import { adoptAgentCreatedChangeRequest } from "../agent/adopt-change-request";
 import {
   AGENT_START_STAGE,
+  agentStartFixHint,
   agentStartMaxAttempts,
   agentStartReason,
 } from "../agent/agent-start-failure";
 import { HarnessUnavailableError } from "../agent/harness-startup";
 import { flushAnalyticsAndExit } from "../cli/bootstrap";
 import { isWorkerTaskProcess, runContext } from "../cli/context";
+import { isShuttingDown } from "../cli/shutdown-state";
 import { getActiveTrackerType } from "../config/project-settings";
 import { readAgentStartFailureStreak } from "../observability/agent-start-health";
 import { flushAnalytics, trackInteractiveTaskRun } from "../observability/analytics";
 import { failureFromError, formatFailureCause } from "../state/run-outcome";
 import { currentRunStep, getActiveRunContext } from "../state/run-recorder";
-import { finishTaskRun } from "../state/task-run";
 import { resolveQueueDbPath } from "../state/webhook-queue";
 import {
   HARNESS_UNAVAILABLE_EXIT_CODE,
@@ -27,6 +28,7 @@ import {
   writeUsageLimitHint,
 } from "../worker/usage-limit-protocol";
 import { reportDevInternDefect } from "./defect-report";
+import { finishDeferredRun } from "./preserve-deferred-work";
 import { finishUnfinishedRun } from "./preserve-work";
 import { reportProcessingFailure, returnDeferredTaskToReady } from "./processing-failure";
 
@@ -42,11 +44,17 @@ export interface TaskAttempt {
  * other errors record tracker feedback and either rethrow (batch) or exit.
  */
 export async function handleTaskFailure(error: unknown, attempt: TaskAttempt): Promise<never> {
+  // A termination signal kills the agent too, so its failure is not the task's.
+  // The shutdown handler reports the interruption and exits; reporting, saving,
+  // or pushing from here would race it.
+  if (isShuttingDown()) return new Promise<never>(() => {});
+
   const { taskKey, taskIndex, totalTasks } = attempt;
   const options = runContext.options;
 
   if (error instanceof UsageLimitError) {
-    await finishTaskRun("deferred", error.message);
+    // Before anything else: the retry continues from the work saved here.
+    await finishDeferredRun(error.message);
     if (isWorkerChild()) {
       console.warn(`\n⏳ ${error.message}. Signaling worker to fail over.`);
       await returnDeferredTaskToReady();
@@ -88,12 +96,10 @@ export async function handleTaskFailure(error: unknown, attempt: TaskAttempt): P
         : 0) + 1;
     const maxAttempts = agentStartMaxAttempts();
     if (attempt >= maxAttempts) {
-      await finishTaskRun("failed", agentStartReason(error.message), {
-        failure: {
-          outcomeClass: "environment",
-          stage: AGENT_START_STAGE,
-          cause: formatFailureCause(error.message),
-        },
+      await finishDeferredRun(agentStartReason(error.message), {
+        outcomeClass: "environment",
+        stage: AGENT_START_STAGE,
+        cause: formatFailureCause(error.message),
       });
       console.error(
         `\n❌ ${error.message}. The agent CLI failed to start ${attempt} time(s) in a row; ` +
@@ -104,7 +110,7 @@ export async function handleTaskFailure(error: unknown, attempt: TaskAttempt): P
       }
       await flushAnalyticsAndExit(1);
     }
-    await finishTaskRun("deferred", agentStartReason(error.message));
+    await finishDeferredRun(agentStartReason(error.message));
     console.warn(
       `\n🛠️  ${error.message}. Start attempt ${attempt}/${maxAttempts}; ` +
         "signaling worker to try the next harness or retry later.",
@@ -120,17 +126,32 @@ export async function handleTaskFailure(error: unknown, attempt: TaskAttempt): P
   // Captured before the run ends so a defect report can be attached to it.
   const failedRunId = getActiveRunContext()?.id;
   const failedStep = currentRunStep();
+  // A failed run may still have pushed a branch and opened a PR itself (agents
+  // sometimes run `gh pr create`). Register and label it so review polling and
+  // PR metadata stay correct; the run remains failed.
+  // Before the run ends, so its Linear agent session still takes the link.
+  const context = runContext.activeTaskContext;
+  await adoptAgentCreatedChangeRequest({
+    taskKey,
+    ticket: context
+      ? {
+          tracker: context.tracker,
+          taskKey: context.taskKey,
+          summary: context.summary ?? "",
+          skipComments: options.skipComments,
+        }
+      : undefined,
+  });
+
   // An exception reaching here is a DevIntern step failing (or the
   // environment), unless the step that halted already classified it.
   await finishUnfinishedRun("failed", err.message, failureFromError(err, failedStep));
 
-  // A failed run may still have pushed a branch and opened a PR itself (agents
-  // sometimes run `gh pr create`). Register and label it so review polling and
-  // PR metadata stay correct; the run remains failed.
-  await adoptAgentCreatedChangeRequest({ taskKey });
-
   const taskPrefix = totalTasks > 1 ? `[${taskIndex + 1}/${totalTasks}] ` : "";
   console.error(`${taskPrefix}❌ Error processing ${taskKey}: ${err.message}`);
+  if (error instanceof HarnessUnavailableError) {
+    console.error(`   Fix: ${agentStartFixHint(error.harnessName, err.message)}`);
+  }
   if (options.verbose && err.stack) {
     console.error(err.stack);
   }

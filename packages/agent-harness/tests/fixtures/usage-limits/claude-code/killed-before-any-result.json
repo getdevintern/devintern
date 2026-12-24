@@ -1,0 +1,11 @@
+{
+  "description": "Killed while the agent was quoting a limit message; no result event.",
+  "provenance": "assumed",
+  "exitCode": 1,
+  "stdout": "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"00000000-0000-4000-8000-000000000000\"}\n{\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"You've hit your session limit\"}]},\"session_id\":\"00000000-0000-4000-8000-000000000000\"}\n",
+  "stderr": "",
+  "expect": {
+    "limited": false
+  },
+  "events": true
+}

@@ -68,8 +68,16 @@ function diagnostics(worker: WorkerFixture, tracker: FakeJiraTracker): string {
   );
 }
 
-function agentModes(worker: WorkerFixture): string[] {
-  return worker.agentInvocations().map((invocation) => invocation.mode);
+/**
+ * Agent modes of the runs whose prompt carried one ticket's marker. The worker
+ * runs a tick's tickets without a cross-ticket ordering guarantee, so only the
+ * sequence within a ticket is asserted.
+ */
+function agentModes(worker: WorkerFixture, ticketMarker: string): string[] {
+  return worker
+    .agentInvocations()
+    .filter((invocation) => invocation.promptMarkers?.includes(ticketMarker))
+    .map((invocation) => invocation.mode);
 }
 
 function count(haystack: string, needle: string): number {
@@ -107,6 +115,9 @@ test.skipIf(!existsSync(cliPath))(
     const marker = `E2EPOLL${token}`;
     const incompleteMarker = `E2EINCOMPLETE${token}`;
     const decoyMarker = `E2EDECOY${token}`;
+    // Recorded by the fake agent, to attribute each invocation to its ticket.
+    const issuePromptMarker = `E2EPROMPTMARKERISSUE${token}`;
+    const failingPromptMarker = `E2EPROMPTMARKERFAILING${token}`;
     const query = `text ~ "${marker}"`;
     // Resources are recorded as they are created and released in finally.
     // Same workflow as the one-shot offline lifecycle (in-progress == actioned
@@ -131,11 +142,11 @@ test.skipIf(!existsSync(cliPath))(
 
       const issue = await tracker.createTicket({
         title: "Expand the greeting",
-        body: `# Expand the greeting\n\nChange the greeting to Hello, world! and run bun test.\n\n${marker}\n`,
+        body: `# Expand the greeting\n\nChange the greeting to Hello, world! and run bun test.\n\n${marker}\n\n${issuePromptMarker}\n`,
       });
       const failing = await tracker.createTicket({
         title: "Expand the greeting (reports incomplete)",
-        body: `# Incomplete\n\nThe deterministic agent reports this one incomplete.\n\n${marker}\n\n${incompleteMarker}\n`,
+        body: `# Incomplete\n\nThe deterministic agent reports this one incomplete.\n\n${marker}\n\n${incompleteMarker}\n\n${failingPromptMarker}\n`,
       });
       const decoy = await tracker.createTicket({
         title: "Expand the greeting (decoy)",
@@ -213,7 +224,10 @@ test.skipIf(!existsSync(cliPath))(
 
       // 2. No re-run while unchanged ----------------------------------------
       await waitForTicks(w, tracker, query, QUIET_TICKS);
-      expect(agentModes(w), detail()).toEqual(["implement", "incomplete"]);
+      expect(agentModes(w, issuePromptMarker), detail()).toEqual(["implement"]);
+      expect(agentModes(w, failingPromptMarker), detail()).toEqual(["incomplete"]);
+      // No invocation outside the two tickets.
+      expect(w.agentInvocations(), detail()).toHaveLength(2);
       expect(w.logs, detail()).toContain(
         `skipping ${issue.key} (already actioned; no change since the PR)`,
       );
@@ -225,7 +239,7 @@ test.skipIf(!existsSync(cliPath))(
       // 3. Re-arm on a human edit -------------------------------------------
       const stampBefore = tracker.getUpdated(issue.key);
       await tracker.editTicket(issue.key, {
-        body: `# Expand the greeting\n\nChange the greeting to Hello, world! and run bun test. Also keep the export name.\n\n${marker}\n`,
+        body: `# Expand the greeting\n\nChange the greeting to Hello, world! and run bun test. Also keep the export name.\n\n${marker}\n\n${issuePromptMarker}\n`,
       });
       expect(tracker.getUpdated(issue.key)).not.toBe(stampBefore);
       await w.waitFor(
@@ -237,7 +251,9 @@ test.skipIf(!existsSync(cliPath))(
         60_000,
       );
       await waitForTicks(w, tracker, query, QUIET_TICKS);
-      expect(agentModes(w), detail()).toEqual(["implement", "incomplete", "implement"]);
+      expect(agentModes(w, issuePromptMarker), detail()).toEqual(["implement", "implement"]);
+      expect(agentModes(w, failingPromptMarker), detail()).toEqual(["incomplete"]);
+      expect(w.agentInvocations(), detail()).toHaveLength(3);
       expect(
         w.runRecords(issue.key).map((run) => run.status),
         detail(),
@@ -251,8 +267,7 @@ test.skipIf(!existsSync(cliPath))(
       );
       await w.waitFor(
         "the commented issue to retry",
-        () =>
-          agentModes(w).filter((mode) => mode === "incomplete").length >= 2 ? true : undefined,
+        () => (agentModes(w, failingPromptMarker).length >= 2 ? true : undefined),
         60_000,
       );
       await w.waitFor(
@@ -264,12 +279,9 @@ test.skipIf(!existsSync(cliPath))(
         60_000,
       );
       await waitForTicks(w, tracker, query, QUIET_TICKS);
-      expect(agentModes(w), detail()).toEqual([
-        "implement",
-        "incomplete",
-        "implement",
-        "incomplete",
-      ]);
+      expect(agentModes(w, issuePromptMarker), detail()).toEqual(["implement", "implement"]);
+      expect(agentModes(w, failingPromptMarker), detail()).toEqual(["incomplete", "incomplete"]);
+      expect(w.agentInvocations(), detail()).toHaveLength(4);
       expect(
         w.runRecords(failing.key).map((run) => run.status),
         detail(),
@@ -290,7 +302,7 @@ test.skipIf(!existsSync(cliPath))(
       const cursor = w.pollCursor(SOURCE);
       expect(Number(cursor), detail()).toBeGreaterThan(0);
       const searchesBeforeRestart = tracker.searches.length;
-      const modesBeforeRestart = agentModes(w);
+      const invocationsBeforeRestart = w.agentInvocations();
       const runsBeforeRestart = w.runRecords().length;
 
       w.start();
@@ -300,7 +312,7 @@ test.skipIf(!existsSync(cliPath))(
       // A null cursor would drain the backlog with the user query first; a
       // resumed cursor sends the detector window first.
       expect(afterRestart[0], detail()).toMatch(DETECTOR_JQL);
-      expect(agentModes(w), detail()).toEqual(modesBeforeRestart);
+      expect(w.agentInvocations(), detail()).toEqual(invocationsBeforeRestart);
       expect(w.runRecords(), detail()).toHaveLength(runsBeforeRestart);
       expect(w.logs, detail()).not.toContain("picking up");
       expect(w.logs, detail()).toContain(

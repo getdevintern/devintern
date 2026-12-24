@@ -31,6 +31,15 @@ const packageRoot = resolve(import.meta.dir, "..");
 const fixture = join(packageRoot, "fixtures/simple-project");
 const runNowFileName = ".run-now";
 
+/** Phases of {@link WorkerFixture.stop}, in the order they can run. */
+const STOP_GRACE_MS = 25_000;
+const STOP_KILL_WAIT_MS = 5_000;
+const DESCENDANT_TERM_WAIT_MS = 5_000;
+const DESCENDANT_KILL_WAIT_MS = 2_000;
+/** Longest {@link WorkerFixture.stop} waits with its default grace period. */
+export const WORKER_STOP_WORST_CASE_MS =
+  STOP_GRACE_MS + STOP_KILL_WAIT_MS + DESCENDANT_TERM_WAIT_MS + DESCENDANT_KILL_WAIT_MS;
+
 /** One row from the worker's durable injected-task queue. */
 export interface WorkerInjectedTask {
   id: number;
@@ -38,7 +47,7 @@ export interface WorkerInjectedTask {
   repo: string;
   title: string;
   body: string;
-  status: "pending" | "running" | "done" | "failed";
+  status: "pending" | "running" | "done" | "failed" | "cancelled";
   message: string | null;
   task_file: string;
   idempotency_key: string | null;
@@ -89,7 +98,11 @@ export function automationTable(automation: WorkerAutomation): string[] {
   } else {
     lines.push(`cron = ${JSON.stringify(automation.cron ?? "* * * * *")}`);
   }
-  lines.push(`prompt = ${JSON.stringify(automation.prompt)}`);
+  if (automation.promptFile !== undefined) {
+    lines.push(`prompt_file = ${JSON.stringify(automation.promptFile)}`);
+  } else {
+    lines.push(`prompt = ${JSON.stringify(automation.prompt)}`);
+  }
   if (automation.repo !== undefined) lines.push(`repo = ${JSON.stringify(automation.repo)}`);
   if (automation.openPr !== undefined) lines.push(`open_pr = ${automation.openPr}`);
   if (automation.allowNoChanges !== undefined) {
@@ -134,11 +147,15 @@ export interface WorkerRunRecord {
   automation_id: string | null;
   task_key: string | null;
   team: string | null;
+  /** Harness that did the run's work. */
+  harness: string | null;
   status: string;
   branch: string | null;
   repo: string | null;
   pr_url: string | null;
   outcome_reason: string | null;
+  /** `review_hold`, `agent`, `internal` or `environment` for unsuccessful runs. */
+  outcome_class: string | null;
   attempt: number | null;
   started_at: number;
   finished_at: number | null;
@@ -166,6 +183,8 @@ export interface WorkerAutomation {
   cron?: string;
   interval?: string;
   prompt: string;
+  /** Written as `prompt_file` instead of `prompt`, which is then ignored. */
+  promptFile?: string;
   repo?: string;
   /** Opt-in PR creation; omitted leaves it unset so the default applies. */
   openPr?: boolean;
@@ -195,6 +214,9 @@ export interface WorkerAutomationSchedule {
   schedule_spec: string;
   next_due_at: number;
   last_scheduled_at: number | null;
+  lease_owner: string | null;
+  /** 1 while `next_due_at` is a queued catch-up rather than a scheduled occurrence. */
+  catch_up_pending: number;
 }
 
 /** Worker-embedded dashboard settings written into the generated workspace.toml. */
@@ -385,14 +407,14 @@ export class WorkerFixture {
   }
 
   /** Records written by the deterministic agent, one per invocation. */
-  agentInvocations(): Array<{ mode: string; automation?: string }> {
+  agentInvocations(): Array<{ mode: string; promptMarkers?: string[]; automation?: string }> {
     const path = this.env.E2E_AGENT_INVOCATIONS;
     if (!path || !existsSync(path)) return [];
     return readFileSync(path, "utf8")
       .trim()
       .split("\n")
       .filter(Boolean)
-      .map((line) => JSON.parse(line) as { mode: string; automation?: string });
+      .map((line) => JSON.parse(line) as ReturnType<WorkerFixture["agentInvocations"]>[number]);
   }
 
   /** Sentinel path a running daemon consumes for one manual drain. */
@@ -779,7 +801,7 @@ export class WorkerFixture {
   /** Read run records, optionally scoped to one task key. */
   runRecords(taskKey?: string): WorkerRunRecord[] {
     const columns =
-      "id, origin, automation_id, task_key, team, status, branch, repo, pr_url, outcome_reason, attempt, started_at, finished_at";
+      "id, origin, automation_id, task_key, team, harness, status, branch, repo, pr_url, outcome_reason, outcome_class, attempt, started_at, finished_at";
     return taskKey === undefined
       ? this.query<WorkerRunRecord>(`SELECT ${columns} FROM runs ORDER BY id`)
       : this.query<WorkerRunRecord>(`SELECT ${columns} FROM runs WHERE task_key = ? ORDER BY id`, [
@@ -828,9 +850,35 @@ export class WorkerFixture {
   /** Durable schedule cursors, including automations that have not run yet. */
   automationSchedules(): WorkerAutomationSchedule[] {
     return this.query<WorkerAutomationSchedule>(
-      `SELECT automation_id, schedule_spec, next_due_at, last_scheduled_at
+      `SELECT automation_id, schedule_spec, next_due_at, last_scheduled_at, lease_owner,
+              catch_up_pending
          FROM automation_schedules ORDER BY automation_id`,
     );
+  }
+
+  /**
+   * Insert finished run records, as earlier work would have left them, while
+   * the worker is stopped. The queue database and its `runs` table must exist,
+   * so start the worker once first.
+   */
+  insertFinishedRuns(runs: Array<{ startedAt: number; finishedAt: number }>): void {
+    if (this.running) throw new Error("Cannot insert run records while the worker is running");
+    if (!existsSync(this.dbPath)) {
+      throw new Error(`Queue database does not exist at ${this.dbPath}`);
+    }
+    const db = new Database(this.dbPath);
+    try {
+      db.run("PRAGMA busy_timeout = 5000");
+      for (const run of runs) {
+        db.run(
+          `INSERT INTO runs (origin, repo, status, started_at, finished_at)
+           VALUES ('task', ?, 'succeeded', ?, ?)`,
+          [this.repoName, run.startedAt, run.finishedAt],
+        );
+      }
+    } finally {
+      db.close();
+    }
   }
 
   /**
@@ -1029,7 +1077,7 @@ export class WorkerFixture {
   }
 
   /** SIGTERM the daemon, wait for a graceful exit, then force-kill its group. */
-  async stop(timeoutMs = 25_000): Promise<void> {
+  async stop(timeoutMs = STOP_GRACE_MS): Promise<void> {
     const child = this.child;
     if (!child) return;
     this.stopTrackingDescendants();
@@ -1046,7 +1094,7 @@ export class WorkerFixture {
         this.signal("SIGTERM");
         if (!(await this.waitForExit(timeoutMs))) {
           this.signal("SIGKILL");
-          if (!(await this.waitForExit(5_000))) {
+          if (!(await this.waitForExit(STOP_KILL_WAIT_MS))) {
             throw new Error(`Worker process did not exit after SIGKILL\n${this.tail()}`);
           }
         }
@@ -1289,11 +1337,11 @@ export class WorkerFixture {
     for (const pid of survivors) {
       this.signalPid(pid, "SIGTERM");
     }
-    await this.waitForPidsToExit(survivors, 5_000);
+    await this.waitForPidsToExit(survivors, DESCENDANT_TERM_WAIT_MS);
     for (const pid of survivors.filter(isAlive)) {
       this.signalPid(pid, "SIGKILL");
     }
-    await this.waitForPidsToExit(survivors, 2_000);
+    await this.waitForPidsToExit(survivors, DESCENDANT_KILL_WAIT_MS);
     return survivors.filter(isAlive);
   }
 

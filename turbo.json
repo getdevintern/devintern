@@ -55,6 +55,7 @@
     "@devintern/e2e#test": {
       "dependsOn": ["@getdevintern/code#build"],
       "env": ["AGENT_CLI_PATH"],
+      "passThroughEnv": ["DEVINTERN_E2E_ALLOW_STALE_CLI"],
       "cache": false
     },
     "typecheck": {}

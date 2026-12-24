@@ -1,0 +1,10 @@
+{
+  "description": "A failure that is not a quota error, in Muse's own form. Constructed.",
+  "provenance": "assumed",
+  "exitCode": 1,
+  "stdout": "",
+  "stderr": "agent loop failed: model failed: API error 400: unsupported parameter (invalid_request_error)\n",
+  "expect": {
+    "limited": false
+  }
+}

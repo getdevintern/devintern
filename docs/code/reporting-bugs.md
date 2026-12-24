@@ -4,7 +4,7 @@ sidebarLabel: "Bug Reports"
 description: "File a redacted DevIntern bug report from the CLI or the dashboard, attach a relevant run, and preview the evidence before sending."
 section: "Automation Reference"
 order: 2
-dateModified: 2026-12-01
+dateModified: 2026-12-10
 tags: ["troubleshooting", "bug-report", "diagnostics", "privacy"]
 ---
 
@@ -20,7 +20,7 @@ Use it when a run completes with incorrect behavior, DevIntern crashes, a run fa
 devintern report
 ```
 
-The command prompts for a title and a multiline description, shows a preview, and asks before submitting. Signed-in users get follow-up through their account; anonymous reports require a contact email:
+The command prompts for a title, asks whether this is a security issue, and prompts for a multiline description (what happened, what you expected, steps to reproduce). It then shows a preview and asks before submitting. A very short description, or one that only repeats the title, gets a warning but can still be sent. `--yes` skips the security question and the confirmations. Signed-in users get follow-up through their account; anonymous reports require a contact email:
 
 ```bash
 devintern report --email you@example.com
@@ -28,15 +28,27 @@ devintern report --email you@example.com
 
 Reporting never requires a license, and it works when sign-in is broken.
 
+If a newer CLI version is published, the command suggests upgrading and checking whether the problem persists. Security reports skip this, and `DEVINTERN_NO_UPDATE=1` turns it off.
+
+## Report a security issue
+
+```bash
+devintern report --security
+```
+
+The report is marked as a security issue and handled privately. Include the affected component or behavior, and don't post the details publicly, such as in a GitHub issue. If you cannot use the CLI, email security@devintern.com.
+
 ## Attach a failed run
 
-`--last` attaches the most recent failed or escalated run: status, failed stage, duration, warnings, and the recorded failure reason.
+`--last` attaches the most recent failed or escalated run: status, failed stage, duration, warnings, and the recorded failure reason. Without a run flag, the latest run is attached.
 
 ```bash
 devintern report --last
 devintern report --task PROJ-123
 devintern report --run 482
 ```
+
+The preview shows the run's task title, status, reason, and start time. The title is shown only to you and never sent. Unless you named the run with `--run`, the command asks whether to attach it; answer `n` if it is unrelated to the problem.
 
 For worker runs, a tail of the captured logs is attached automatically. For an interactive run, save the terminal output and pass it explicitly:
 
@@ -45,7 +57,7 @@ devintern PROJ-123 --create-pr 2>&1 | tee /tmp/devintern-run.log
 devintern report --last --log /tmp/devintern-run.log
 ```
 
-Log attachment is bounded (64 KB per source) and credentials are masked. Pass `--no-logs` to omit log text, or `--no-diagnostics` to skip run metadata, logs, and worker readiness.
+Log attachment is bounded (64 KB per source) and credentials are masked. Repeated blocks of lines are collapsed into one copy with a repeat count, and lines from the time of the attached run are kept ahead of newer ones. Pass `--no-logs` to omit log text, or `--no-diagnostics` to skip run metadata, logs, and worker readiness.
 
 ## Report from the dashboard
 

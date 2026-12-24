@@ -5,7 +5,7 @@ description: "Implement GitLab issues and experimentally create merge requests o
 section: "Automation"
 order: 6
 sidebarHidden: true
-dateModified: 2026-11-26
+dateModified: 2026-12-15
 tags: ["gitlab", "gitlab-self-hosted", "devintern/code", "integration"]
 ---
 
@@ -48,7 +48,9 @@ Batch runs accept familiar qualifiers, always scoped to `GITLAB_PROJECT`: `is:op
 devintern --query "is:open label:bug assignee:@me" --create-pr
 ```
 
-Files embedded in the issue (`/uploads/...`) are downloaded for the agent. Use `--skip-clarity-check` to skip the feasibility check and `--skip-comments` to skip comments and label changes. `--estimate` posts a comment only; see [Story Points Estimation](./story-points-estimation.md).
+Uploads linked by full URL on your GitLab instance (`https://.../uploads/...`) in the issue description or comments are downloaded for the agent. This needs GitLab 17.4 or later, and only uploads of the configured project are downloaded. Relative `/uploads/...` links are not downloaded. Use `--skip-clarity-check` to skip the feasibility check and `--skip-comments` to skip comments and label changes. `--estimate` posts a comment only; see [Story Points Estimation](./story-points-estimation.md).
+
+The merge or pull request shows up on the issue: GitLab links a merge request in the same project whose description references the issue (`#123`), otherwise DevIntern posts one comment with the link.
 
 ## Status mapping
 
@@ -87,6 +89,8 @@ GitLab code-host support is **experimental**. Enable it with a separate code-hos
 | `GITLAB_CODE_HOST_CA_FILE`                | PEM bundle for an internal certificate authority (do not disable TLS verification)                |
 | `GITLAB_CODE_HOST_PROXY`                  | Proxy for GitLab requests; overrides `HTTP_PROXY` / `HTTPS_PROXY`                                  |
 | `GITLAB_REVIEWER_ALLOWLIST`               | Comma-separated usernames allowed to trigger automatic review addressing                           |
+
+On a GitLab checkout, `devintern worker init` asks for a merge request token, unless one is already saved or exported, and saves it to `~/.devintern/.env`: as `GITLAB_TOKEN` if your tracker is GitLab on the same instance, otherwise as `GITLAB_CODE_HOST_TOKEN`. It does not turn merge requests on: set the flag above.
 
 `devintern PROJ-123 --create-pr` then opens a merge request on a GitLab remote. `--pr-target-branch` overrides the default branch; `PR_LABELS` applies only labels that already exist in the project. If MR creation fails, the pushed branch remains and the run reports the failure.
 

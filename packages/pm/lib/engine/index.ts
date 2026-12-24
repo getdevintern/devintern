@@ -286,6 +286,20 @@ function isDecompositionPayload(value: unknown): value is DecompositionPayload {
 }
 
 /**
+ * Map each requested label to a catalog id. Accepts the id itself (desktop
+ * picker) or a name that identifies exactly one label (CLI `--label`, on
+ * trackers like Linear where ids are opaque). Unmatched entries are undefined.
+ */
+function resolveLabelIds(labels: string[], catalog: LabelListResult): Array<string | undefined> {
+  const known = new Set(catalog.labels.map((label) => label.id));
+  return labels.map((requested) => {
+    if (known.has(requested)) return requested;
+    const named = catalog.labels.filter((label) => label.name === requested);
+    return named.length === 1 ? named[0]?.id : undefined;
+  });
+}
+
+/**
  * Create a {@link PmEngine} bound to a loaded config and its task backend.
  *
  * @param config - Loaded application config (tracker + agent harness).
@@ -378,27 +392,29 @@ export async function createEngine(
           "Cannot apply labels: tracker supports labels but does not expose a label catalog",
         );
       }
+      let labelIds = labels;
       if (!taskOptions.labelsPrevalidated && !backend.supportsFreeformLabels) {
         const cacheKey = taskOptions.projectKey ?? "";
         let catalog = labelsByProject.get(cacheKey);
         if (!catalog) {
           catalog = await loadLabels(taskOptions.projectKey);
         }
-        let known = new Set(catalog.labels.map((label) => label.id));
-        let unknown = labels.filter((id) => !known.has(id));
+        let resolved = resolveLabelIds(labels, catalog);
+        let unknown = labels.filter((_, i) => resolved[i] === undefined);
         // Soft-capped catalogs can miss real labels — exhaust before rejecting.
         if (unknown.length > 0 && catalog.truncated) {
           catalog = await loadLabels(taskOptions.projectKey, {
             maxLabels: Number.POSITIVE_INFINITY,
           });
-          known = new Set(catalog.labels.map((label) => label.id));
-          unknown = labels.filter((id) => !known.has(id));
+          resolved = resolveLabelIds(labels, catalog);
+          unknown = labels.filter((_, i) => resolved[i] === undefined);
         }
         if (unknown.length > 0) {
           throw new Error(`Unknown label(s): ${unknown.join(", ")}`);
         }
+        labelIds = [...new Set(resolved.filter((id): id is string => id !== undefined))];
       }
-      await backend.applyLabels(taskKey, labels);
+      await backend.applyLabels(taskKey, labelIds);
       return { labelsApplied: true };
     } catch (error) {
       return {
@@ -542,6 +558,7 @@ export async function createEngine(
             messages.failure,
             describeAgentFailure(result, {
               harness: candidate.harness,
+              sandboxed: process.env.SANDBOX_RUNTIME === "1",
               alternatives: agentCandidates(config, model, effort)
                 .map((entry) => entry.harness.name)
                 .filter((name) => name !== candidate.harness.name),

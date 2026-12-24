@@ -5,7 +5,7 @@ description: "Fetch GitHub issues, track status labels, implement with your codi
 section: "Automation"
 order: 5
 sidebarHidden: true
-dateModified: 2026-11-26
+dateModified: 2026-12-23
 tags: ["github", "github-issues", "devintern/code", "integration"]
 ---
 
@@ -18,7 +18,7 @@ For PR review automation, use the [worker](./worker.md) with the [relay](./relay
 ## Prerequisites
 
 - `@getdevintern/code` installed and a Git repository for your project
-- A GitHub token: fine-grained (recommended) limited to this repository with **Contents**, **Pull requests**, and **Issues** set to Read and write and **Metadata** Read, or classic with the `repo` scope. See [Token permissions](./configuration.md#github-authentication) for the links
+- A [GitHub sign-in](./configuration.md#sign-in-with-github-recommended), or a GitHub token: fine-grained limited to this repository with **Contents**, **Pull requests**, and **Issues** set to Read and write and **Metadata** Read, or classic with the `repo` scope. See [Token permissions](./configuration.md#github-authentication) for the links
 
 ## Setup
 
@@ -27,11 +27,11 @@ Set in the workspace `.env` (`~/.devintern/.env`, written by `devintern worker i
 | Variable               | Required | Description                                                                         |
 | ---------------------- | -------- | ----------------------------------------------------------------------------------- |
 | `TASK_TRACKER`         | Yes      | `github`                                                                            |
-| `GITHUB_TOKEN`         | Yes      | Personal access token (the same one used for PR creation)                            |
+| `GITHUB_TOKEN`         | No       | Personal access token. Leave it unset to [sign in with GitHub](./configuration.md#sign-in-with-github-recommended)   |
 | `GITHUB_REPO`          | Yes      | Repository whose issues you implement, as `owner/repo`. `devintern worker init` derives it from your `origin` remote and writes it to the workspace `.env`, so you only set it by hand for another repository. When it differs from every worker repository, `worker init` and `worker doctor` show an info line ("Tickets come from …, PRs go to …"): fine if intended, otherwise a typo to fix |
 | `GITHUB_STATUS_LABELS` | No       | Comma-separated status labels (e.g. `To Do,In Progress,In Review`); on each transition the others are removed |
 
-GitHub App credentials (`GITHUB_APP_ID` + private key) cannot replace `GITHUB_TOKEN` for this tracker. See [GitHub authentication](./configuration.md#github-authentication).
+Customer-owned GitHub App credentials (`GITHUB_APP_ID` + private key) cannot replace a GitHub sign-in or `GITHUB_TOKEN` for this tracker. See [GitHub authentication](./configuration.md#github-authentication).
 
 ## Run a task
 
@@ -48,7 +48,29 @@ Batch runs use [GitHub search qualifiers](https://docs.github.com/en/search-gith
 devintern --query "is:open label:bug" --create-pr
 ```
 
-Use `--skip-clarity-check` to skip the feasibility check and `--skip-comments` to skip comments and label changes. `--estimate` posts a comment only (GitHub has no estimate field); see [Story Points Estimation](./story-points-estimation.md).
+Files uploaded to GitHub and embedded in the issue description or comments are downloaded for the agent; if a download fails, the agent gets the original link. Use `--skip-clarity-check` to skip the feasibility check and `--skip-comments` to skip comments and label changes. `--estimate` posts a comment only (GitHub has no estimate field); see [Story Points Estimation](./story-points-estimation.md).
+
+The pull request shows up on the issue: GitHub links it when its description references the issue (`#123`), otherwise DevIntern posts one comment with the link.
+
+## Public repositories
+
+Anyone can write on a public repository, so DevIntern limits which issue text reaches your agent. Private repositories are not filtered.
+
+| Text | What the agent gets |
+| --- | --- |
+| Comments | Only those by people with write, maintain, or admin access, and bots listed in `GITHUB_TRUSTED_BOTS`. The agent is told how many were left out. A comment by anyone else does not retry an incomplete task |
+| Issue by someone with write access | The title and description as they are now |
+| Issue by anyone else | The title and description accepted when someone with write access (or a trusted bot) applied the trigger label |
+
+The trigger label is the `label:` in your task query (`task_query`, or `--query`), or `devintern` if the query has none. If your queries name several labels, applying any one of them confirms the text.
+
+A trigger label applied by anyone else does not count. That includes labels added by an issue template (GitHub records them as the author's own), by triage users, and by bots not in `GITHUB_TRUSTED_BOTS` (such as `github-actions[bot]`). If only they applied it, DevIntern holds the issue: remove the label and apply it yourself.
+
+If an outsider's description is edited after the label was last applied, or their title is changed by someone without write access, DevIntern does not run the task and comments on the issue. Check the new text, then remove the label and apply it again. `--force` does not override this.
+
+`--estimate` and scheduled estimations are stricter: they skip an outsider's issue unless someone with write access has applied the trigger label from `task_query` (or `devintern`), even if nobody edited it. Labels in the estimation query do not count, and no comment is posted.
+
+The description check counts every edit, including your own. If DevIntern cannot check someone's access, it treats their text as untrusted.
 
 ## Status mapping
 
@@ -76,6 +98,8 @@ pr_status = "In Review"
 
 | Symptom                                          | Fix                                                                                     |
 | ------------------------------------------------ | --------------------------------------------------------------------------------------- |
-| `Missing required GitHub environment variables`  | Set `GITHUB_TOKEN` and `GITHUB_REPO`. An App ID and key are not enough.                  |
+| `Missing required GitHub environment variables`  | Set `GITHUB_REPO`, and sign in with GitHub or set `GITHUB_TOKEN`. An App ID and key are not enough.                  |
 | `Label "In Progress" not found in the repository` | Create the label (Issues → Labels) or change the names in `[trackers]`; the error lists existing labels. |
+| "DevIntern held this task"                       | The issue changed after it was labeled, or the label came from someone without write access. Remove and re-apply the trigger label. See [Public repositories](#public-repositories). |
+| A comment is ignored on a public repository      | Its author needs write access to the repository.                                         |
 | Old status labels pile up                        | Set `GITHUB_STATUS_LABELS` to the full list of status labels.                            |

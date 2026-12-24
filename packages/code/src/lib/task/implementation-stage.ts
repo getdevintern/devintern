@@ -1,3 +1,4 @@
+import { parseRecordedAgentSession } from "../state/agent-session-record";
 import { readImplementationReport } from "../agent/implementation-report";
 import { parseRunSuggestions } from "../agent/run-suggestions";
 import { loadDashboardWorkspaceConfig } from "../observability/dashboard-workspace";
@@ -12,15 +13,24 @@ import {
   replaceRunStage,
 } from "../state/run-recorder";
 
-/** Extract the `report` and agent `durationMs` from a recorded stage's JSON detail. */
-function readStageDetail(detail: string | undefined): { report?: string; durationMs?: number } {
+/** Extract the report fields and agent `durationMs` from a recorded stage's JSON detail. */
+function readStageDetail(detail: string | undefined): {
+  report?: string;
+  briefing?: string;
+  durationMs?: number;
+} {
   if (!detail) return {};
   try {
-    const parsed = JSON.parse(detail) as { report?: unknown; durationMs?: unknown };
+    const parsed = JSON.parse(detail) as {
+      report?: unknown;
+      briefing?: unknown;
+      durationMs?: unknown;
+    };
     return {
       ...(typeof parsed.report === "string" && parsed.report.trim()
         ? { report: parsed.report }
         : {}),
+      ...(typeof parsed.briefing === "string" ? { briefing: parsed.briefing } : {}),
       ...(typeof parsed.durationMs === "number" ? { durationMs: parsed.durationMs } : {}),
     };
   } catch {
@@ -77,7 +87,7 @@ export function recordImplementationStage(
   execution: { model?: string; effort?: string } = {},
 ): ReturnType<typeof readImplementationReport> {
   const implementationReport = readImplementationReport(taskDir, implementationStartedAt);
-  const { incomplete, report, fullReport } = implementationReport;
+  const { incomplete, report, briefing, fullReport } = implementationReport;
   recordReportedSuggestions(fullReport);
 
   const stage = {
@@ -92,6 +102,7 @@ export function recordImplementationStage(
       ...(execution.effort === undefined ? {} : { effort: execution.effort }),
       durationMs: Date.now() - implementationStartedAt,
       ...(report === undefined ? {} : { report }),
+      ...(briefing === undefined ? {} : { briefing }),
     },
   };
 
@@ -99,15 +110,21 @@ export function recordImplementationStage(
   if (!recorded) {
     recordRunStage("implementation", stage);
   } else {
-    const { report: recordedReport, durationMs: recordedDuration } = readStageDetail(
-      recorded.detail,
-    );
-    const reportChanged = report !== undefined && report !== recordedReport;
+    const {
+      report: recordedReport,
+      briefing: recordedBriefing,
+      durationMs: recordedDuration,
+    } = readStageDetail(recorded.detail);
+    // A later pass can change only what lies past the excerpt.
+    const reportChanged =
+      report !== undefined && (report !== recordedReport || briefing !== recordedBriefing);
     if (recorded.status !== stage.status || reportChanged) {
+      const session = parseRecordedAgentSession(recorded.detail);
       replaceRunStage("implementation", {
         ...stage,
         detail: {
           ...stage.detail,
+          ...(session === undefined ? {} : { session }),
           // Keep the agent's own time from the early record; this pass runs
           // after verify and self-review, so its clock covers the whole run.
           ...(recordedDuration === undefined ? {} : { durationMs: recordedDuration }),

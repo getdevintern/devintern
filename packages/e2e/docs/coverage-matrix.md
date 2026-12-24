@@ -15,7 +15,7 @@ rarely change.
 
 | Status    | Meaning                                                                                                     |
 | --------- | ----------------------------------------------------------------------------------------------------------- |
-| `default` | Runs in `bun run test` (offline, credential-free).                                                          |
+| `default` | Runs in `bun run test:e2e-local` (offline, credential-free).                                                |
 | `live`    | Opt-in package script against a real service; requires credentials or local infrastructure.                 |
 | `partial` | Some layers are covered, but the listed behavior or edge case is not.                                       |
 | `gap`     | No end-to-end coverage; a unit test may exist.                                                              |
@@ -84,6 +84,7 @@ Runtime and services:
 - [coverage/services.md](coverage/services.md): auth, licensing, Sentry monitors, telemetry, and update checks.
 - [coverage/dashboard.md](coverage/dashboard.md): standalone and worker-embedded dashboard.
 - [coverage/webhook.md](coverage/webhook.md): `devintern webhook serve`.
+- [coverage/orchestrator.md](coverage/orchestrator.md): orchestrator plans, the plan supervisor, and the final report.
 
 Commands:
 

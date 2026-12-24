@@ -26,14 +26,26 @@
  * @see https://x.ai/cli
  */
 
+import { classifyOwnMessages } from "../classify-limit.js";
 import { effectiveSkipPermissions, isConstrainedMode, assertModeSupported } from "../modes.js";
 import type { AgentHarness, AgentRunOptions } from "../types.js";
+
+/** The limit messages Grok Build's headless mode prints. */
+const GROK_LIMIT_MESSAGES = [
+  /^you(?:'|’)ve hit the rate limit for your plan\./i,
+  /^you(?:'|’)ve hit your team(?:'|’)s api rate limit\./i,
+  /^you(?:'|’)ve reached your free grok build usage limit\b/i,
+  /^resource-exhausted:\s+too many requests for team\b/i,
+  // Paid-balance exhaustion, on its own or inside the `Internal error` JSON object.
+  /(?:^|:\s*")(?:api error \(status 402 payment required\):\s*)?grok build usage balance exhausted\b/i,
+] as const;
 
 export class GrokHarness implements AgentHarness {
   readonly name = "grok";
   readonly displayName = "Grok Build";
   readonly defaultPath = "grok";
   readonly promptFlag = "-p";
+  readonly classifyLimit = classifyOwnMessages(GROK_LIMIT_MESSAGES);
   readonly supportedModes = ["plan", "readonly"] as const;
   /** `--output-format json` emits one JSON object (text, stopReason, session, usage). */
   readonly supportsStructuredOutput = true;

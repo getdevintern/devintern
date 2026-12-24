@@ -231,8 +231,8 @@ export class AssistantRoutes {
   }
 
   /**
-   * Apply or discard a proposal. Every kind needs `act`; config proposals
-   * need `admin`.
+   * Apply or discard a proposal. Every kind needs `act`; config and
+   * automation prompt proposals need `admin`.
    */
   async proposalAction(
     proposalId: string,
@@ -253,7 +253,9 @@ export class AssistantRoutes {
         body: { error: "forbidden: applying a proposal needs act access", requiredLevel: "act" },
       });
     }
-    if (proposal.kind === "workspace_config" && !levelSatisfies(access.level, "admin")) {
+    const changesWorkspace =
+      proposal.kind === "workspace_config" || proposal.kind === "automation_prompt";
+    if (changesWorkspace && !levelSatisfies(access.level, "admin")) {
       return json({
         status: 403,
         body: {

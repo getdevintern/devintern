@@ -4,10 +4,12 @@
  */
 
 import { useId, useState } from "react";
-import type { FormEvent, KeyboardEvent } from "react";
+import type { ClipboardEvent, FormEvent, KeyboardEvent } from "react";
 
+import { AttachButton, AttachmentList } from "@/components/Attachments";
 import { Button } from "@/components/ui/button";
 import { openAssistant } from "@/lib/assistant-bus";
+import { attachmentsError, pastedFiles } from "@/lib/attachments";
 import { DOCS_URL } from "@/lib/feedback-links";
 import { cn } from "@/lib/utils";
 
@@ -30,18 +32,30 @@ function ComposerForm({
   disabled: boolean;
   /** Typing is allowed but nothing can be sent, so the text stays here. */
   paused?: boolean;
-  onSubmit?: (text: string) => void;
+  onSubmit?: (text: string, files: File[]) => void;
 }) {
   const id = useId();
   const [text, setText] = useState("");
+  const [files, setFiles] = useState<File[]>([]);
   const [focused, setFocused] = useState(false);
-  const collapsed = compact && !focused && text === "";
+  const collapsed = compact && !focused && text === "" && files.length === 0;
   const request = text.trim();
+  const fileProblem = attachmentsError(files);
+  const cannotSend = disabled || paused || !request || fileProblem !== null;
+  const addFiles = (added: File[]) => setFiles((current) => [...current, ...added]);
 
   const submit = () => {
-    if (disabled || paused || !request) return;
-    onSubmit?.(request);
+    if (cannotSend) return;
+    onSubmit?.(request, files);
     setText("");
+    setFiles([]);
+  };
+  // A pasted screenshot becomes an attachment instead of being dropped.
+  const onPaste = (event: ClipboardEvent) => {
+    const pasted = pastedFiles(event.clipboardData);
+    if (pasted.length === 0) return;
+    event.preventDefault();
+    addFiles(pasted);
   };
   const onFormSubmit = (event: FormEvent) => {
     event.preventDefault();
@@ -71,11 +85,25 @@ function ComposerForm({
           onFocus={() => setFocused(true)}
           onBlur={() => setFocused(false)}
           onKeyDown={onKeyDown}
+          onPaste={onPaste}
         />
-        <Button type="submit" size="sm" disabled={disabled || paused || !request}>
-          Plan it
-        </Button>
+        <AttachmentList
+          files={files}
+          onRemove={(index) => setFiles(files.filter((_, at) => at !== index))}
+        />
+        {/* Keeps the textarea focused, so the composer does not collapse under the click. */}
+        <div className="flex items-center gap-2" onMouseDown={(event) => event.preventDefault()}>
+          <AttachButton disabled={disabled} onAdd={addFiles} />
+          <Button type="submit" size="sm" disabled={cannotSend}>
+            Plan it
+          </Button>
+        </div>
       </div>
+      {fileProblem ? (
+        <p role="alert" className="text-xs text-danger">
+          {fileProblem}
+        </p>
+      ) : null}
     </form>
   );
 }
@@ -111,12 +139,13 @@ export function OrchestratorComposer({ compact = false }: { compact?: boolean })
         compact={compact}
         disabled={assistant.state !== "ready"}
         paused={paused !== null}
-        onSubmit={(draft) =>
+        onSubmit={(draft, files) =>
           openAssistant({
             kind: "workspace",
             pageContext: { kind: "orchestrator" },
             draft,
             send: true,
+            ...(files.length > 0 ? { files } : {}),
           })
         }
       />

@@ -26,7 +26,8 @@ export interface GitHubPullRequest {
   number: number;
   title: string;
   body: string | null;
-  state: "open" | "closed";
+  /** `unknown` only on an event built from a REST payload with no readable state. */
+  state: "open" | "closed" | "unknown";
   /** Whether a closed PR was merged. */
   merged?: boolean;
   merged_at?: string | null;
@@ -35,7 +36,8 @@ export interface GitHubPullRequest {
   head: {
     ref: string;
     sha: string;
-    repo: GitHubRepository;
+    /** `null` for a deleted fork; absent in minimal payloads. */
+    repo?: (Partial<GitHubRepository> & Pick<GitHubRepository, "full_name">) | null;
   };
   base: {
     ref: string;

@@ -1,4 +1,5 @@
 import { describe, expect, test, afterEach } from "bun:test";
+import { chmodSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { getModuleDir } from "./lib/runtime/path.js";
 import { readFile, rm, writeFile, mkdir } from "./lib/runtime/fs.js";
@@ -40,6 +41,19 @@ describe("upsertEnvVars", () => {
     const content = await readFile(envPath);
     expect(content).toContain("SLACK_BOT_TOKEN=xoxb-real");
     expect(content).not.toContain("xoxb-your-bot-token");
+  });
+
+  test.skipIf(process.platform === "win32")("creates a new env file as 0600", async () => {
+    await upsertEnvVars(envPath, { TELEGRAM_BOT_TOKEN: "123:abc" });
+    expect(statSync(envPath).mode & 0o777).toBe(0o600);
+  });
+
+  test.skipIf(process.platform === "win32")("tightens an existing 0644 env file", async () => {
+    await mkdir(TEST_DIR);
+    await writeFile(envPath, "TELEGRAM_BOT_TOKEN=old\n");
+    chmodSync(envPath, 0o644);
+    await upsertEnvVars(envPath, { TELEGRAM_BOT_TOKEN: "123:new" });
+    expect(statSync(envPath).mode & 0o777).toBe(0o600);
   });
 
   test("writes multiple vars at once", async () => {

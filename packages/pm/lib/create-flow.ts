@@ -5,6 +5,7 @@ import { formatCliError } from "./runtime/proxy.js";
 import { loadConfig } from "./config";
 import { EngineError } from "./engine";
 import type { PmEngine, SourceInput, StoryDraft } from "./engine";
+import type { DirectCreateArgs } from "./parse-args";
 import { runInteractiveMode } from "./components/interactive";
 
 /** Extract the last non-empty line from an agent stderr chunk for status display. */
@@ -50,9 +51,34 @@ interface CreateFlowParams {
   issueType: string;
   projectKey?: string;
   attachments?: Array<{ path: string; name?: string }>;
+  /** Existing tracker labels for the top-level issue. Subtasks are not labeled. */
+  labels?: string[];
   interactiveHandle: Awaited<ReturnType<typeof runInteractiveMode>> | null;
   config: Awaited<ReturnType<typeof loadConfig>>;
   engine: PmEngine;
+}
+
+/** Labels to send to `createTask`, warning when the tracker cannot apply any. */
+function resolveRequestedLabels(
+  engine: PmEngine,
+  labels: string[] | undefined,
+): string[] | undefined {
+  if (!labels?.length) return undefined;
+  if (!engine.supportsLabels) {
+    console.error(
+      `⚠️  Warning: ${engine.backendName} does not support labels; --label ${labels.join(", ")} was ignored.`,
+    );
+    return undefined;
+  }
+  return labels;
+}
+
+/** Success-screen text for interactive mode, including a label failure if there was one. */
+function describeCreatedTask(createResult: Awaited<ReturnType<PmEngine["createTask"]>>): string {
+  const message = `Task created: ${createResult.task.url}`;
+  return createResult.labelsApplyError
+    ? `${message}\nWarning: Failed to apply labels: ${createResult.labelsApplyError}`
+    : message;
 }
 
 /** Human-readable label for the source type. */
@@ -271,6 +297,11 @@ function reportCreateTaskResult(params: {
   }
   if (createResult.labelsApplyError) {
     console.error(`⚠️  Warning: Failed to apply labels: ${createResult.labelsApplyError}`);
+    // The ticket exists, but unattended callers need to notice it is unlabeled.
+    if (!interactiveHandle) {
+      console.error(`   ${createdTask.url} was created without the requested labels.`);
+      process.exitCode = 1;
+    }
   }
   if (createResult.attachmentsUploaded > 0 && !interactiveHandle) {
     console.log(`📎 Uploaded ${createResult.attachmentsUploaded} attachment(s)`);
@@ -418,6 +449,33 @@ function printDecomposeSummary(params: {
   console.log("\n🎉 Done!");
 }
 
+/** Create a ticket the caller already wrote, without running an agent. */
+export async function runDirectCreate(engine: PmEngine, args: DirectCreateArgs): Promise<void> {
+  const { draft, issueType, epicKey, attachments } = args;
+  const labels = resolveRequestedLabels(engine, args.labels);
+  // With no agent to read them, files the tracker can't store would be silently dropped.
+  if (attachments?.length && !engine.supportsAttachments) {
+    throw new Error(
+      `${engine.backendName} does not support attachments, so no ticket was created. ` +
+        `Run again without --attach. Not uploadable: ${attachments.map((a) => a.path).join(", ")}`,
+    );
+  }
+  const createResult = await engine.createTask(draft, {
+    issueType,
+    epicKey,
+    attachments,
+    labels,
+  });
+  reportCreateTaskResult({
+    engine,
+    createResult,
+    createdTask: createResult.task,
+    interactiveHandle: null,
+    issueType,
+    epicKey,
+  });
+}
+
 /**
  * Runs agent generation + task creation for one CLI or interactive create cycle.
  *
@@ -494,6 +552,7 @@ export async function runCreateFlow(params: CreateFlowParams): Promise<boolean> 
       projectKey,
       epicKey,
       attachments,
+      labels: resolveRequestedLabels(engine, params.labels),
     });
     const createdTask = createResult.task;
     reportCreateTaskResult({
@@ -521,7 +580,7 @@ export async function runCreateFlow(params: CreateFlowParams): Promise<boolean> 
       if (interactiveHandle) {
         await showInteractiveMessageAndRestart(
           interactiveHandle,
-          `Task created: ${createdTask.url}`,
+          describeCreatedTask(createResult),
         );
         return true; // continue create-another loop (same Ink session)
       }
@@ -555,7 +614,7 @@ export async function runCreateFlow(params: CreateFlowParams): Promise<boolean> 
 
     // In interactive mode, show success and wait for user to start another task
     if (interactiveHandle) {
-      await showInteractiveMessageAndRestart(interactiveHandle, `Task created: ${createdTask.url}`);
+      await showInteractiveMessageAndRestart(interactiveHandle, describeCreatedTask(createResult));
       return true; // continue create-another loop (same Ink session)
     }
     return false;

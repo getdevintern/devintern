@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { cliPath, FixtureWorkspace } from "../../helpers/fixture-workspace";
-import { checkedCommand } from "../../helpers/process";
+import { checkedCommand, AGENT_TEST_TIMEOUT_MS } from "../../helpers/process";
 
 /**
  * Seed a local bare Git remote so the run exercises the production git path
@@ -64,7 +64,7 @@ test.skipIf(!existsSync(cliPath))(
       run.dispose();
     }
   },
-  60_000,
+  AGENT_TEST_TIMEOUT_MS,
 );
 
 test.skipIf(!existsSync(cliPath))(
@@ -105,7 +105,7 @@ test.skipIf(!existsSync(cliPath))(
       run.dispose();
     }
   },
-  60_000,
+  AGENT_TEST_TIMEOUT_MS,
 );
 
 /** Drop the identity `isolatedEnvironment` injects, leaving git none at all. */
@@ -166,6 +166,6 @@ for (const scenario of [
         run.dispose();
       }
     },
-    60_000,
+    AGENT_TEST_TIMEOUT_MS,
   );
 }

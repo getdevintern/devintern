@@ -33,6 +33,7 @@ import {
 import type { AgentEffort } from "@devintern/agent-harness";
 
 import { harnessModelEnvKey } from "./model";
+import { RUN_HARNESS_CHAIN_ENV } from "./run-harness-chain";
 import { USAGE_LIMIT_FILE_ENV, WORKER_CHILD_ENV } from "../worker/usage-limit-protocol";
 
 /** Optional per-entry agent overrides parsed from an automation/estimation. */
@@ -301,6 +302,7 @@ export function pinnedHarnessChildEnv(
     [WORKER_CHILD_ENV]: "1",
   };
   delete env[USAGE_LIMIT_FILE_ENV];
+  delete env[RUN_HARNESS_CHAIN_ENV];
   // Guards direct callers that pin without pre-composing the selection.
   dropForeignHarnessCliPaths(env, harnessPin, primaryHarnessName(base.AGENT_HARNESS));
   return env;

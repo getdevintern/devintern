@@ -64,7 +64,8 @@ export class FakeGitHubPulls {
   readonly owner = "e2e-org";
   readonly repo = "fixture";
   readonly number = 7;
-  readonly token = `ghp_e2e_${crypto.randomUUID().replace(/-/g, "")}`;
+  /** The only accepted bearer token; a test may replace it. */
+  token = `ghp_e2e_${crypto.randomUUID().replace(/-/g, "")}`;
   readonly requests: FakeGitHubPullsRequest[] = [];
   readonly unexpectedRequests: FakeGitHubPullsRequest[] = [];
   labels: string[] = [];
@@ -108,7 +109,16 @@ export class FakeGitHubPulls {
     this.server.stop(true);
   }
 
+  /** Hook for subclasses: observe every request before it is routed. */
+  protected onRequest(_request: Request): void {}
+
+  /** Body of `GET /user` for the accepted token. */
+  protected userJson(): Record<string, unknown> {
+    return { login: LOGIN, id: 1, type: this.userType };
+  }
+
   private async handle(request: Request): Promise<Response> {
+    this.onRequest(request);
     const url = new URL(request.url);
     let body: unknown;
     if (request.method !== "GET" && request.method !== "DELETE") {
@@ -128,7 +138,7 @@ export class FakeGitHubPulls {
   }
 
   /** Removing a label the PR lacks is a 404 the client tolerates. */
-  private isExpected404(entry: FakeGitHubPullsRequest): boolean {
+  protected isExpected404(entry: FakeGitHubPullsRequest): boolean {
     return entry.method === "DELETE" && entry.path.includes("/labels/");
   }
 
@@ -138,7 +148,7 @@ export class FakeGitHubPulls {
     }
     const method = request.method;
     if (method === "GET" && pathname === "/user") {
-      return Response.json({ login: LOGIN, id: 1, type: this.userType });
+      return Response.json(this.userJson());
     }
     const prefix = `/repos/${this.slug}`;
     if (!pathname.startsWith(prefix)) return notFound();

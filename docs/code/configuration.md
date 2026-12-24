@@ -4,7 +4,7 @@ sidebarLabel: "Configuration"
 description: "Use when setting up the .env file, choosing a task tracker, connecting GitHub or Bitbucket, or finding the page for agent, sandbox, and advanced settings in DevIntern Code."
 section: "Automation Reference"
 order: 0
-dateModified: 2026-11-26
+dateModified: 2026-12-16
 ---
 
 # DevIntern Code Configuration
@@ -59,19 +59,53 @@ Status transitions and story-point fields go in `[trackers]` in `workspace.toml`
 
 ## GitHub authentication
 
-Set `GITHUB_TOKEN` for CLI runs and for workspace automation. A workspace paired with the hosted [relay](./relay.md) receives events through the central [DevIntern AI App](https://github.com/apps/devintern-ai/installations/new); the token stays on your machine and you don't create a GitHub App yourself. Unattended runs also need the [Worker Pilot](./worker.md#worker-pilot-and-licenses) or a `LICENSE_KEY` ([pricing](https://devintern.com/pricing/)).
+Sign in with GitHub, or set a personal access token in `GITHUB_TOKEN`. Either way the credential stays on your machine and you don't create a GitHub App yourself. Unattended runs also need the [Worker Pilot](./worker.md#worker-pilot-and-licenses) or a `LICENSE_KEY` ([pricing](https://devintern.com/pricing/)), except on [public repositories](./worker.md#free-for-public-repositories), where `pr_attribution` is ignored and the PR footer stays on.
 
-If `GITHUB_TOKEN` is unset and the [GitHub CLI](https://cli.github.com) is signed in, `devintern init` and `devintern worker init` offer to use `gh auth token` instead of asking you to create a token; `worker init --non-interactive` uses it automatically. Setup validates it with the same repository-access probe as a pasted token and never saves one the probe rejects. For the GitHub tracker a rejected token stops non-interactive setup with the `fix-credentials` next step. For any other tracker it is only the optional PR token, so setup warns and continues — unless the repository check itself needs that token, such as a private HTTPS GitHub remote; then setup fails and restores the files it wrote. In the wizard it falls back to asking for a token, as it does when `gh` is missing or signed out. CI status access is checked separately by `worker doctor` when auto-merge or automatic CI fixes need it.
+### Sign in with GitHub (recommended)
+
+```bash
+devintern worker connect github
+```
+
+After pairing the [relay](./relay.md), the command opens GitHub for you to approve the [DevIntern AI App](https://github.com/apps/devintern-ai/installations/new) (over SSH it prints the URL) and prints the GitHub username that pull requests, comments and commits will appear as. `devintern worker init` offers the same sign-in. You need the DevIntern sign-in (`devintern worker login`).
+
+- A configured `GITHUB_TOKEN` always wins. Remove it and run the command again to switch to sign-in, or pass `--pat` to skip sign-in.
+- Change the GitHub account with `devintern worker connect github --reauthorize`. A team with its own credentials signs in with `--team <name>`.
+- `devintern worker doctor` shows the method and username in its **GitHub credential** row, and the command to run if the sign-in was revoked.
+- If another worker on your DevIntern account already serves a repository, the sign-in or token still connects and the command reports `connected` with a warning and the `--takeover` command that moves its events.
+- If the command says GitHub sign-in is not available on this relay, use a token. If it cannot check the relay and you have no credential, it returns `action_required` with a `github_authorize` step instead of reporting success; run that command (or `--status` when a sign-in is pending), or set `GITHUB_TOKEN`.
+- A customer-owned GitHub App (below) does not replace the sign-in or `GITHUB_TOKEN` for a relay-paired workspace.
+
+Sign-in tokens can do what both you and the App are allowed to do in a repository. The App asks for these repository permissions (plus the organization permission Members: Read):
+
+| Permission      | Access         | Used for                                              |
+| --------------- | -------------- | ----------------------------------------------------- |
+| Contents        | Read and write | Cloning, pushing branches, merging PRs                |
+| Pull requests   | Read and write | Creating and updating PRs, comments, review replies   |
+| Issues          | Read and write | PR comments; issue comments, labels and state         |
+| Workflows       | Read and write | Pushing changes under `.github/workflows/`            |
+| Actions         | Read           | Workflow runs and job logs for CI fixes               |
+| Checks          | Read           | Check results for CI fixes and auto-merge             |
+| Commit statuses | Read           | Status results for CI fixes and auto-merge            |
+| Metadata        | Read           | Repository access and collaborator permission checks  |
+
+If GitHub asks you to approve new permissions for the App, approve them on the installation, or the actions that need them fail.
+
+### Personal access token
+
+Set `GITHUB_TOKEN` for CLI runs and for workspace automation.
+
+If `GITHUB_TOKEN` is unset and the [GitHub CLI](https://cli.github.com) is signed in, `devintern init` and `devintern worker init` offer to use `gh auth token` instead of asking you to create a token; `worker init --non-interactive` uses it automatically only when GitHub sign-in is not an option (`--no-relay`, or a relay that does not offer it or cannot be reached); otherwise it saves no token and returns a `github_authorize` next step, whatever the tracker, preceded by a `sign-in` step if you are not signed in to DevIntern yet. `worker init` offers GitHub sign-in first. Setup checks that the token can reach the repository and never saves one that GitHub rejects. CI status access is checked separately by `worker doctor` when auto-merge or automatic CI fixes need it.
 
 The saved token is a copy for DevIntern alone. It does not change when `gh` re-authenticates or when you sign in to a different GitHub account. To update it, replace `GITHUB_TOKEN` in the workspace `.env` (`~/.devintern/.env`) or the repo's env file under `~/.devintern/env/`, or re-run setup with a fresh token in an env file passed with `--env-file`.
 
-| What you want                                                                     | Need                                                   |
-| --------------------------------------------------------------------------------- | ------------------------------------------------------ |
-| Implement tickets and open PRs from the CLI                                       | `GITHUB_TOKEN`                                         |
-| GitHub Issues as the task tracker (`TASK_TRACKER=github`)                         | `GITHUB_TOKEN` (an App cannot substitute)              |
-| Worker review polling and replies                                                 | `GITHUB_TOKEN`                                         |
-| `@devintern-ai` on any PR                                                         | `GITHUB_TOKEN` + relay + DevIntern AI App installation |
-| Air-gapped mentions, `devintern webhook serve`, or custom `slug[bot]` attribution | Customer-owned GitHub App (below)                      |
+| What you want                                                                     | Need                                                                  |
+| --------------------------------------------------------------------------------- | --------------------------------------------------------------------- |
+| Implement tickets and open PRs                                                    | GitHub sign-in or `GITHUB_TOKEN`                                      |
+| GitHub Issues as the task tracker (`TASK_TRACKER=github`)                         | GitHub sign-in or `GITHUB_TOKEN` (a customer-owned App cannot substitute) |
+| Worker review polling and replies                                                 | GitHub sign-in or `GITHUB_TOKEN`                                      |
+| `@devintern-ai` on any PR                                                         | GitHub sign-in or `GITHUB_TOKEN`, plus the relay                      |
+| Air-gapped mentions, `devintern webhook serve`, or custom `slug[bot]` attribution | Customer-owned GitHub App (below)                                     |
 
 **Token permissions.** Use either kind of personal access token:
 
@@ -115,7 +149,7 @@ DevIntern commits with whatever identity git already has on the host (`git confi
 | Source                                    | Identity                                                                       |
 | ----------------------------------------- | ------------------------------------------------------------------------------ |
 | `git_author_name` + `git_author_email`    | The values you set (below)                                                     |
-| `GITHUB_TOKEN`                            | The token's GitHub user: display name (or login) and `<id>+<login>@users.noreply.github.com` |
+| `GITHUB_TOKEN` or GitHub sign-in          | That GitHub user: display name (or login) and `<id>+<login>@users.noreply.github.com` |
 | GitLab code-host token                    | The token's GitLab user and its commit email                                   |
 | Nothing set                               | `DevIntern <devintern@users.noreply.github.com>`, with a warning in the log    |
 
@@ -128,6 +162,33 @@ git_author_email = "devintern@acme.example"
 ```
 
 For runs outside a workspace, set `DEVINTERN_GIT_AUTHOR_NAME` and `DEVINTERN_GIT_AUTHOR_EMAIL` in `.env`. The customer-owned GitHub App mode commits as `slug[bot]` instead. `devintern worker doctor` shows the identity in its **Git commit identity** row.
+
+## Confidential tasks
+
+Mark a ticket confidential when its title or description must not be published, for example a security fix in a public repository. Either signal is enough (both are case-insensitive):
+
+| Signal                                         | Default                        | Change it with            |
+| ---------------------------------------------- | ------------------------------ | ------------------------- |
+| A tracker label (`labels:` in a markdown task) | `confidential`                 | `CONFIDENTIAL_LABELS`     |
+| A tag anywhere in the title                    | `[Confidential]`, `[Security]` | `CONFIDENTIAL_TITLE_TAGS` |
+
+Both settings take a comma-separated list that replaces the default; an empty value turns that signal off. Set them in the workspace `.env`, or in a repo's or team's `env_file` or inline env for just those tasks. A value set only in the worker's shell is not seen by `devintern worker add`, so an ad-hoc task's key could still include the title.
+
+For a confidential task:
+
+- Commit messages are `feat: implement <key>`, including fix rounds. Messages of unpushed commits the agent made itself are rewritten to match.
+- The PR is titled `[<key>] Confidential change`, its body names only the key, and no run artifacts are attached.
+- An ad-hoc task with a tagged title gets a neutral key (`local-task`, `local-task-2`), so its branch name does not repeat the title.
+- A run that fails or is handed back does not push its branch unless the code host confirms the repository is private. The work stays on the local branch in a kept worktree, the run's outcome says it was not pushed, and a re-run on the same machine resumes it. If visibility cannot be checked (missing token or permission), nothing is pushed.
+
+Limits:
+
+- **Code is not redacted.** File names, code, comments, and tests in the diff can still reveal the issue, so review them before merging. A successful run pushes its branch and opens a PR even on a public repository.
+- Ticket keys are published as they are. In a markdown task file, set a neutral `key:`; otherwise the file name becomes the key and branch name.
+- Mark the task before its first run. Already pushed commits and branches are not rewritten, and an ad-hoc task keeps the key it was created with.
+- The agent is told not to push or open a PR itself, but this is an instruction, not an enforced block.
+- Ticket comments and the local dashboard still show the full details. If your tracker is public (such as issues on a public repository), the ticket itself is not hidden.
+- Later PR review replies are written from the PR discussion and the code, and are not filtered.
 
 ## Agent harness
 

@@ -17,11 +17,15 @@ function repoName(repo: string | undefined): string {
  * Identity of the work a run attempts. Retries reuse the task key (scheduled
  * runs: their per-occurrence key), so origin + task key + repo names one
  * piece of work; PR-driven runs without a task key use the PR. Runs with
- * neither stand alone.
+ * neither stand alone. A retry of an error monitor run records as `task`, so
+ * the two origins share a task key's group.
  */
 export function runGroupKey(run: RunRecord): string {
   const repo = repoName(run.repo);
-  if (run.taskKey) return `${run.origin}|${repo}|task:${run.taskKey}`;
+  if (run.taskKey) {
+    const origin = run.origin === "error_monitor" ? "task" : run.origin;
+    return `${origin}|${repo}|task:${run.taskKey}`;
+  }
   if (run.prNumber !== undefined) return `${run.origin}|${repo}|pr:${run.prNumber}`;
   return `run:${run.id}`;
 }

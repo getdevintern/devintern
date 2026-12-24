@@ -16,6 +16,7 @@ import {
   runResolveConflictsViaCli,
   teamPrStateCursorSource,
 } from "../src/lib/acquirers/review-polling";
+import type { ResolveConflicts } from "../src/lib/acquirers/base-sync";
 import type {
   AutomaticResolveResult,
   ConditionalResult,
@@ -87,15 +88,19 @@ describe("ReviewPollingAcquirer", () => {
       conflictWindowGraceMs?: number;
       conflictResolution?: ConflictResolutionMode;
       disableResolveConflicts?: boolean;
-      resolveImpl?: (repo: string, prNumber: number) => Promise<AutomaticResolveResult>;
+      resolveImpl?: ResolveConflicts;
       shouldPollFeedback?: () => boolean;
       feedbackFallbackIntervalSeconds?: number;
+      admissionsBlocked?: () => boolean;
+      isRepoHeld?: (repo: string) => boolean;
     } = {},
   ) {
     const addressed: string[] = [];
     const resolved: string[] = [];
     const acquirer = new ReviewPollingAcquirer({
       intervalSeconds: 60,
+      admissionsBlocked: options.admissionsBlocked,
+      isRepoHeld: options.isRepoHeld,
       shouldPollFeedback: options.shouldPollFeedback,
       feedbackFallbackIntervalSeconds: options.feedbackFallbackIntervalSeconds,
       workerState,
@@ -176,6 +181,21 @@ describe("ReviewPollingAcquirer", () => {
     // Same review on the next tick is deduped.
     await acquirer.tick();
     expect(addressed).toEqual(["acme/widgets#42"]);
+  });
+
+  test("a held repository is neither polled nor addressed", async () => {
+    workerState.recordAgentPr({ repo: "acme/widgets", prNumber: 42 });
+    const gh: FakeGitHubState = {
+      prState: "open",
+      reviews: [{ id: 1, state: "changes_requested", user: human }],
+      comments: [],
+    };
+    const { acquirer, addressed } = makeAcquirer(gh, { isRepoHeld: () => true });
+
+    await acquirer.tick();
+    expect(gh.seenReviewsEtag).toBeUndefined();
+    expect(gh.seenSince).toBeUndefined();
+    expect(addressed).toEqual([]);
   });
 
   test("healthy relay suppresses feedback polling but not PR reconciliation", async () => {
@@ -906,6 +926,49 @@ describe("ReviewPollingAcquirer", () => {
     }
   });
 
+  test.each([
+    { name: "the recorded run id", recordingFails: false },
+    { name: "no run id when recording failed", recordingFails: true },
+  ])("base sync hands the resolver $name", async ({ recordingFails }) => {
+    workerState.recordAgentPr({ repo: "acme/widgets", prNumber: 42 });
+    const runStore = new RunStore(dbPath);
+    const createRun = spyOn(runStore, "createRun");
+    if (recordingFails) {
+      createRun.mockImplementation(() => {
+        throw new Error("database is locked");
+      });
+    }
+    const runIds: Array<number | undefined> = [];
+    const { acquirer } = makeAcquirer(
+      {
+        prState: "open",
+        mergeableState: "dirty",
+        headSha: "head1",
+        baseSha: "base1",
+        baseIncluded: false,
+        reviews: [],
+        comments: [],
+      },
+      {
+        runStore,
+        resolveImpl: async (_repo, _n, _expected, runId) => {
+          runIds.push(runId);
+          return { outcome: "clean", message: "merged" };
+        },
+      },
+    );
+    try {
+      await acquirer.tick();
+      await acquirer.waitForBaseSyncs();
+
+      const recorded = runStore.listRuns({ origin: "conflict_resolution" });
+      expect(recorded).toHaveLength(recordingFails ? 0 : 1);
+      expect(runIds).toEqual([recorded[0]?.id]);
+    } finally {
+      runStore.close();
+    }
+  });
+
   test("orphaned base-sync attempts back off after each restart and stop at the cap", async () => {
     workerState.recordAgentPr({ repo: "acme/widgets", prNumber: 42 });
     queue.close();
@@ -1614,6 +1677,66 @@ describe("ReviewPollingAcquirer", () => {
     await restarted.acquirer.tick();
     expect(restarted.resolved).toEqual(["acme/widgets#42"]);
     expect(windowState().windowCapAt).toBe(windowAt + 120 * MIN);
+  });
+
+  for (const successor of [false, true]) {
+    const where = successor ? "in the successor worker" : "once the hold lifts";
+    test(`a conflict held past the window's original close syncs ${where}`, async () => {
+      workerState.recordAgentPr({ repo: "acme/widgets", prNumber: 42 });
+      const clock = { now: 1_750_000_000_000 };
+      const gh = { ...conflictGh(), mergeableState: "clean" };
+      const options = {
+        conflictSchedule: dailySchedule,
+        conflictWindowGraceMs: 60 * MIN,
+        now: () => clock.now,
+      };
+      let blocked = true;
+      const made = makeAcquirer(gh, { ...options, admissionsBlocked: () => blocked });
+      await made.acquirer.tick();
+      clock.now += DAY_MS;
+      const windowAt = clock.now;
+      await made.acquirer.tick();
+      expect(windowState().windowOpenUntil).toBe(windowAt + 60 * MIN);
+
+      gh.mergeableState = "dirty";
+      for (let minute = 40; minute <= 80; minute++) {
+        clock.now = windowAt + minute * MIN;
+        await made.acquirer.tick();
+      }
+      expect(made.resolved).toEqual([]);
+      expect(windowState().windowOpenUntil).toBe(windowAt + 95 * MIN);
+
+      blocked = false;
+      const next = successor ? makeAcquirer(gh, options) : made;
+      clock.now = windowAt + 81 * MIN;
+      await next.acquirer.tick();
+      expect(next.resolved).toEqual(["acme/widgets#42"]);
+    });
+  }
+
+  test("a restart hold never keeps the window open past its hard cap", async () => {
+    workerState.recordAgentPr({ repo: "acme/widgets", prNumber: 42 });
+    const clock = { now: 1_750_000_000_000 };
+    let blocked = true;
+    const made = makeAcquirer(conflictGh(), {
+      conflictSchedule: dailySchedule,
+      conflictWindowGraceMs: 60 * MIN,
+      now: () => clock.now,
+      admissionsBlocked: () => blocked,
+    });
+    await made.acquirer.tick();
+    clock.now += DAY_MS;
+    const windowAt = clock.now;
+    for (let minute = 0; minute <= 130; minute++) {
+      clock.now = windowAt + minute * MIN;
+      await made.acquirer.tick();
+      expect(windowState().windowOpenUntil).toBeLessThanOrEqual(windowAt + 120 * MIN);
+    }
+
+    blocked = false;
+    clock.now = windowAt + 131 * MIN;
+    await made.acquirer.tick();
+    expect(made.resolved).toEqual([]);
   });
 
   test("disabled mode never detects or resolves conflicts", async () => {

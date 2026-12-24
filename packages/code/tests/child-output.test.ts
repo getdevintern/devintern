@@ -4,7 +4,7 @@ import { join } from "path";
 import { tmpdir } from "os";
 
 import { runAddressReviewViaCli } from "../src/lib/acquirers/review-cli";
-import { childOutputMode } from "../src/lib/observability/child-output";
+import { childOutputMode, forwardedOutputEnv } from "../src/lib/observability/child-output";
 import { startWorkerCapture } from "../src/lib/observability/worker-capture";
 import type { WorkerCaptureHandle } from "../src/lib/observability/worker-capture";
 
@@ -22,6 +22,7 @@ describe("worker subprocess output", () => {
       [
         'console.log("child-out " + process.argv.slice(2).join(" "));',
         'console.error("child-err line");',
+        'console.log("marker=" + process.env.DEVINTERN_FORWARDED_OUTPUT);',
         'process.stdout.write("partial-without-newline");',
       ].join("\n"),
     );
@@ -41,6 +42,12 @@ describe("worker subprocess output", () => {
     expect(childOutputMode("ignore")).toBe("ignore");
   });
 
+  test("marks forwarded-output children only when output is piped", () => {
+    expect(forwardedOutputEnv("pipe")).toEqual({ DEVINTERN_FORWARDED_OUTPUT: "1" });
+    expect(forwardedOutputEnv("inherit")).toEqual({});
+    expect(forwardedOutputEnv("ignore")).toEqual({});
+  });
+
   test("address-review child output and the --mention arg reach the worker log", async () => {
     capture = startWorkerCapture(dir);
     const result = await runAddressReviewViaCli("acme/e2e", 47, {
@@ -58,6 +65,7 @@ describe("worker subprocess output", () => {
     expect(out).toContain(
       `${label} child-out address-review https://github.com/acme/e2e/pull/47 --mention issue_comment:501`,
     );
+    expect(out).toContain(`${label} marker=1`);
     expect(out).toContain(`${label} partial-without-newline`);
     expect(err).toContain(`${label} child-err line`);
   });

@@ -84,12 +84,30 @@ export interface PlanConformance {
   prUrl?: string;
 }
 
+/** The latest paired interface review of a task with one other task. */
+export interface PlanInterfaceReview {
+  /** localId of the other task. */
+  with: string;
+  verdict: "matches" | "mismatch";
+  /** The mismatch was accepted as it is. */
+  accepted?: boolean;
+  items: Array<{ producer: string; consumer: string; detail: string; evidence: string }>;
+  at: number;
+}
+
 /** The plan's final report. */
 export interface PlanReport {
   markdown: string;
   outcome: "completed" | "blocked" | "cancelled";
   createdAt: number;
 }
+
+/** A supervisor decision made because of a task's review findings. */
+export type PlanTaskDecision = { eventId: number; at: number; reason: string } & (
+  | { kind: "follow_up"; localId: string; title: string }
+  | { kind: "accepted" }
+  | { kind: "contract_amended" }
+);
 
 export interface PlanTaskView {
   localId: string;
@@ -104,6 +122,9 @@ export interface PlanTaskView {
   /** Plan tasks that failed or were cancelled and keep this one from starting. */
   blockedBy?: string[];
   conformance?: PlanConformance;
+  interfaces?: PlanInterfaceReview[];
+  /** What the supervisor did about the review findings, oldest first. */
+  decisions?: PlanTaskDecision[];
   result?: PlanTaskResult;
 }
 
@@ -120,6 +141,7 @@ export interface PlanQuestion {
   askedBy: string;
   createdAt: number;
   answeredBy?: string;
+  answeredAt?: number;
 }
 
 /** An instruction given to the supervisor, and its reply once a turn handled it. */
@@ -142,10 +164,16 @@ export interface SupervisorUsage {
   until?: number;
   busiestTask?: { localId: string; turns: number };
   instructions: SupervisorInstruction[];
+  /** Turns charged to the cap. */
   turns: number;
   maxTurns: number;
+  /** Turns a person's answers and instructions started; not charged. */
+  personTurns: number;
   maxTurnsPerTask: number;
   maxAutoRetries: number;
+  /** Tasks added on the supervisor's own initiative, against their cap. */
+  addedTasks: number;
+  maxAddedTasks: number;
 }
 
 export interface PlanEvent {
@@ -248,6 +276,22 @@ export function answerQuestion(
   answer: string,
 ): Promise<PlanControlResult> {
   return postControl(`${planUrl(planId)}/questions/${questionId}/answer`, { answer });
+}
+
+/** Close a question without answering it; no supervisor turn runs for it. */
+export function dismissQuestion(planId: string, questionId: number): Promise<PlanControlResult> {
+  return postControl(`${planUrl(planId)}/questions/${questionId}/dismiss`, {});
+}
+
+/** `answeredBy` of a dismissed question is this prefix followed by who dismissed it. */
+const DISMISSED_BY_PREFIX = "dismissed:";
+
+/** How a closed question was closed, for display (`answered by …`, `dismissed by …`). */
+export function closedByLabel(question: Pick<PlanQuestion, "answeredBy">): string {
+  const by = question.answeredBy;
+  if (by?.startsWith(DISMISSED_BY_PREFIX))
+    return `dismissed by ${by.slice(DISMISSED_BY_PREFIX.length)}`;
+  return `answered by ${by ?? "a person"}`;
 }
 
 /** Instruct the plan's supervisor; its next turn handles it. */

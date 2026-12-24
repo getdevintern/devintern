@@ -32,6 +32,8 @@ interface Scenario {
 
 let scenario: Scenario = { code: 0 };
 
+const sinkContexts: Array<{ label?: string; origin?: string }> = [];
+
 /** Build a child stand-in that emits the configured outcome on the next tick. */
 function makeChild(): ChildProcess {
   const child = new EventEmitter() as ChildProcess;
@@ -69,7 +71,10 @@ mock.module("../src/lib/agent/sandbox", () => ({
 }));
 mock.module("../src/lib/observability/harness-logs", () => ({
   ...realHarnessLogs,
-  createHarnessLogSink: () => null,
+  createHarnessLogSink: (ctx: { label?: string; origin?: string }) => {
+    sinkContexts.push(ctx);
+    return undefined;
+  },
 }));
 
 const { runAgent } = await import("../src/lib/review/address");
@@ -131,5 +136,32 @@ describe("runAgent failure details", () => {
     expect(result.success).toBe(false);
     expect(result.maxTurnsReached).toBe(true);
     expect(result.failureReason).toBe("reached max turns limit");
+  });
+});
+
+describe("runAgent transcript attribution", () => {
+  test("labels the log address-review with no origin override by default", async () => {
+    scenario = { code: 0 };
+    sinkContexts.length = 0;
+
+    await runAgent("address this review", "/tmp", false);
+
+    expect(sinkContexts[0]?.label).toBe("address-review");
+    expect(sinkContexts[0]?.origin).toBeUndefined();
+  });
+
+  test("uses the caller's label and origin", async () => {
+    scenario = { code: 0 };
+    sinkContexts.length = 0;
+
+    await runAgent("resolve this merge", "/tmp", false, {
+      origin: "conflict_resolution",
+      label: "conflict-resolution",
+    });
+
+    expect(sinkContexts[0]).toMatchObject({
+      origin: "conflict_resolution",
+      label: "conflict-resolution",
+    });
   });
 });

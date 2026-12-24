@@ -3,8 +3,9 @@ import {
   IMPLEMENTATION_SUMMARY_END as SUMMARY_END,
   IMPLEMENTATION_SUMMARY_START as SUMMARY_START,
 } from "@devintern/agent-harness";
+import { SCRATCH_DIR_NOTE } from "../prompts/scratch-dir";
 import { resolveRunIdentity } from "../task/run-identity";
-import { IMPLEMENTATION_OUTCOME_INSTRUCTIONS } from "./implementation-outcome";
+import { implementationOutcomeInstructions } from "./implementation-outcome";
 import { RUN_SUGGESTIONS_INSTRUCTIONS } from "./run-suggestions";
 
 /**
@@ -17,9 +18,27 @@ function suggestionsInstructions(): string {
   return origin === "scheduled" || origin === "manual" ? `\n\n${RUN_SUGGESTIONS_INSTRUCTIONS}` : "";
 }
 
-/** Request a complete final summary in implementation and repair sessions. */
-export function withImplementationSummary(prompt: string): string {
+const TICKET_COMMENT_INSTRUCTIONS = `## Ticket comment
+DevIntern posts your final summary to the ticket as a comment after delivery. If the task asks
+you to comment or report back on the ticket, put that content in your summary.
+Do not post tracker comments yourself.
+
+`;
+
+/**
+ * Request a complete final summary in implementation and repair sessions.
+ *
+ * @param prompt - Task prompt to extend
+ * @param options - `postsTicketComment` when DevIntern will post the summary
+ *   on the run's ticket, so the agent must not try to (it has no tracker access)
+ */
+export function withImplementationSummary(
+  prompt: string,
+  { postsTicketComment = false }: { postsTicketComment?: boolean } = {},
+): string {
   return `${prompt}
+
+${SCRATCH_DIR_NOTE}
 
 ## Final implementation summary
 When implementation is complete, finish your response with a concise reviewer briefing
@@ -47,7 +66,7 @@ ${SUMMARY_END}
 Do not leave sections empty or use N/A for information you did not investigate.
 Do not repeat the instructional placeholder text above in your summary.
 
-${IMPLEMENTATION_OUTCOME_INSTRUCTIONS}${suggestionsInstructions()}`;
+${postsTicketComment ? TICKET_COMMENT_INSTRUCTIONS : ""}${implementationOutcomeInstructions(postsTicketComment)}${suggestionsInstructions()}`;
 }
 
 /**

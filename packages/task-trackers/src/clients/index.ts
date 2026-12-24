@@ -25,7 +25,9 @@ export type {
 } from "./azure-devops.ts";
 
 export { GitHubClient } from "./github.ts";
+export type { GitHubIssueTextHistory } from "./github-issue-history.ts";
 export type {
+  GitHubClientToken,
   GitHubIssue,
   GitHubIssueBlocker,
   GitHubIssueComment,
@@ -43,6 +45,15 @@ export type {
   GitLabUser,
 } from "./gitlab.ts";
 
+export { PR_LINK_COMMENT_MARKER } from "./pull-request-link.ts";
+export type { PullRequestLink } from "./pull-request-link.ts";
+
+export type {
+  LinearAgentActivityContent,
+  LinearAgentExternalUrl,
+  LinearAgentPlanStep,
+  LinearAgentPrompt,
+} from "./linear-agent-session.ts";
 export { LinearClient } from "./linear.ts";
 export type {
   LinearAttachment,
@@ -69,6 +80,7 @@ export type {
 } from "./trello.ts";
 
 export { JiraClient, JIRA_SEARCH_ISSUE_FIELDS } from "./jira.ts";
+export { parseJiraIssue } from "./jira-responses.ts";
 export type {
   JiraAttachment,
   JiraClientConfig,
@@ -81,3 +93,4 @@ export type {
 } from "./jira.ts";
 
 export { mimeTypeFromFilename } from "./mime.ts";
+export { fetchWithPinnedAuth } from "./fetch-with-pinned-auth.ts";

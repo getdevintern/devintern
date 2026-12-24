@@ -4,7 +4,8 @@ export interface PullRequestInfo {
   number: number;
   title: string;
   body: string | null;
-  state: "open" | "closed";
+  /** `unknown` when GitHub sent no readable state: neither open nor closed. */
+  state: "open" | "closed" | "unknown";
   /** Whether a closed PR was merged. */
   merged?: boolean;
   merged_at?: string | null;

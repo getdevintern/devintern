@@ -56,6 +56,12 @@ export interface ReviewFeedbackItem {
 
   /** Suggested fix or improvement */
   suggestion: string;
+
+  /**
+   * The verifier's unchecked claim that this requirement cannot be met in this
+   * repository. `lib/agent/verify-scope.ts` validates it; auto-review ignores it.
+   */
+  outOfRepo?: unknown;
 }
 
 export interface ReviewFeedback {

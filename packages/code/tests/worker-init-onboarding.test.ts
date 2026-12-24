@@ -36,6 +36,7 @@ describe("worker init onboarding", () => {
   const saved: Record<string, string | undefined> = {};
   const ENV_KEYS = [
     "TASK_TRACKER",
+    "MARKDOWN_TASKS_DIR",
     "DEVINTERN_WORKSPACE_DIR",
     "GITHUB_TOKEN",
     "GITHUB_REPO",
@@ -52,6 +53,8 @@ describe("worker init onboarding", () => {
       '[defaults]\ntracker = "markdown"\n\n[[repos]]\nname = "app"\nremote = "git@github.com:acme/app.git"\n',
     );
     process.env.TASK_TRACKER = "markdown";
+    // A leaked folder from an earlier file would make the tracker look configured and skip the picker.
+    delete process.env.MARKDOWN_TASKS_DIR;
     process.env.DEVINTERN_WORKSPACE_DIR = workspaceDir;
     delete process.env.LICENSE_KEY;
     logs = [];
@@ -92,6 +95,72 @@ describe("worker init onboarding", () => {
       },
     };
   }
+
+  describe("ready-tasks query in try mode", () => {
+    const tryDeps = () => ({
+      scan: async () => {
+        throw new Error("no agent");
+      },
+      runForeground: async () => 0,
+      isAutomated: () => true,
+      isTty: () => false,
+    });
+
+    /** Runs the wizard through the real picker, choosing "Try it on this repo first". */
+    async function runTry(
+      overrides: Partial<Parameters<typeof runWorkerInit>[0]> = {},
+      pick = "1",
+    ) {
+      const { questions, deps: d } = deps(
+        (question) => (/Choose|\[1\]|1-/.test(question) ? pick : ""),
+        {
+          tryMode: tryDeps(),
+          ...overrides,
+        },
+      );
+      delete (d as { ensureTracker?: unknown }).ensureTracker;
+      const result = await runWorkerInit(d);
+      return { result, questions };
+    }
+
+    test("is not asked, and is validated and saved", async () => {
+      const dryRuns: string[] = [];
+      const { questions } = await runTry({
+        dryRunQuery: async (query) => {
+          dryRuns.push(query);
+          return 3;
+        },
+      });
+      expect(questions.some((q) => q.startsWith("Ready-tasks query"))).toBe(false);
+      expect(dryRuns).toEqual(["status=todo"]);
+      expect(logs.join("\n")).toContain("Tasks: the worker picks up the try tasks (status=todo)");
+      expect(logs.join("\n")).toContain("✅ Query works: 3 task(s) match");
+      const config = loadWorkspaceConfig(path.join(workspaceDir, "workspace.toml"));
+      expect(config.defaults.taskQuery).toBe("status=todo");
+    });
+
+    test("falls back to the prompt when the dry run fails", async () => {
+      let attempts = 0;
+      const { questions } = await runTry({
+        dryRunQuery: async () => {
+          if (++attempts === 1) throw new Error("folder is broken");
+          return 1;
+        },
+      });
+      expect(questions.some((q) => q.startsWith("Ready-tasks query"))).toBe(true);
+    });
+
+    test("--customize still asks", async () => {
+      const { questions } = await runTry({ customize: true, dryRunQuery: async () => 1 });
+      expect(questions.some((q) => q.startsWith("Ready-tasks query"))).toBe(true);
+    });
+
+    test("a different tracker choice still asks", async () => {
+      const { questions, deps: d } = deps(() => "", { dryRunQuery: async () => 1 });
+      await runWorkerInit(d);
+      expect(questions.some((q) => q.startsWith("Ready-tasks query"))).toBe(true);
+    });
+  });
 
   describe("recommended worker settings", () => {
     test("a new workspace gets the recommended settings without a question", async () => {

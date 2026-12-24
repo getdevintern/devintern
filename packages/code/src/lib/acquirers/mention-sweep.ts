@@ -103,6 +103,8 @@ export interface MentionSweepAcquirerOptions {
   intervalSeconds: number;
   /** Whether mention acquisition should run. */
   shouldPollFeedback?: () => boolean;
+  /** `true` while the repository must not be swept at all (needs a paid license). */
+  isHeld?: () => boolean;
   /** Safety sweep cadence while relay is healthy. Defaults to 30 minutes. */
   feedbackFallbackIntervalSeconds?: number;
   workerState: WorkerState;
@@ -259,6 +261,7 @@ export class MentionSweepAcquirer implements Acquirer {
     try {
       const fallbackMs = (this.options.feedbackFallbackIntervalSeconds ?? 30 * 60) * 1000;
       const now = Date.now();
+      if (this.options.isHeld?.()) return;
       if (
         !(this.options.shouldPollFeedback?.() ?? true) &&
         now - this.lastFeedbackPollAt < fallbackMs

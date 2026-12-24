@@ -9,7 +9,8 @@
 import type { ChildProcess } from "child_process";
 import { preparePromptWithAttachments } from "../attachments.js";
 import { detectMaxTurnsReached } from "../detect-max-turns.js";
-import { detectUsageLimit, UsageLimitError } from "../detect-usage-limit.js";
+import { classifyHarnessLimit } from "../classify-limit.js";
+import { UsageLimitError } from "../detect-usage-limit.js";
 import { assertModeSupported } from "../modes.js";
 import { buildHarnessInvocation } from "../probe.js";
 import { buildPromptArgs } from "../prompt-args.js";
@@ -19,6 +20,7 @@ import { assertRunFeaturesSupported } from "../run-features.js";
 import { createAgentEventStream } from "../stream-events.js";
 import { assertStructuredOutputSupported, parseStructuredOutput } from "../structured-output.js";
 import type { AgentHarness, AgentRunOptions, AgentRunResult } from "../types.js";
+import { createUsageLimitIdleWatch } from "../usage-limit-at-exit.js";
 
 export interface NodeRunnerOptions extends AgentRunOptions {
   /** Working directory for the subprocess. */
@@ -127,18 +129,7 @@ export async function runAgentNode(
       let stdout = "";
       let stderr = "";
       let timedOut = false;
-      let usageLimit: ReturnType<typeof detectUsageLimit> | undefined;
-
-      const stopOnUsageLimit = (): void => {
-        if (usageLimit?.limited) {
-          return;
-        }
-        const detected = detectUsageLimit(stdout, stderr);
-        if (detected.limited) {
-          usageLimit = detected;
-          reapTree(proc, "SIGTERM");
-        }
-      };
+      const idleWatch = createUsageLimitIdleWatch(harness, () => reapTree(proc, "SIGTERM"));
 
       const markOutput = (stream: "stdout" | "stderr", chunk: string): void => {
         if (!gotOutput && chunk.length > 0) {
@@ -171,7 +162,7 @@ export async function runAgentNode(
           const chunk = data.toString();
           stdout += chunk;
           events?.write(data);
-          stopOnUsageLimit();
+          idleWatch.onOutput("stdout", stdout);
           markOutput("stdout", chunk);
           if (options.displayRealtime) {
             process.stdout.write(chunk);
@@ -183,7 +174,7 @@ export async function runAgentNode(
         proc.stderr.on("data", (data: Buffer) => {
           const chunk = data.toString();
           stderr += chunk;
-          stopOnUsageLimit();
+          idleWatch.onOutput("stderr", stderr);
           markOutput("stderr", chunk);
           if (options.displayRealtime) {
             process.stderr.write(chunk);
@@ -193,6 +184,7 @@ export async function runAgentNode(
 
       proc.on("error", (error: NodeJS.ErrnoException) => {
         clearTimeout(timeout);
+        idleWatch.dispose();
         if (error.code === "ENOENT") {
           reject(
             new Error(
@@ -207,10 +199,12 @@ export async function runAgentNode(
 
       proc.on("close", (code: number | null) => {
         clearTimeout(timeout);
+        idleWatch.dispose();
+        const usage = classifyHarnessLimit(harness, { exitCode: code, stdout, stderr });
         if (timedOut) {
           reject(new Error(`${harness.displayName} timed out after ${timeoutMinutes} minutes`));
-        } else if (usageLimit?.limited) {
-          reject(new UsageLimitError(usageLimit.resetsAt, usageLimit.period));
+        } else if (usage.limited) {
+          reject(new UsageLimitError(usage.resetsAt, usage.period, usage.source));
         } else {
           events?.finish(code ?? 1, stderr);
           const result: AgentRunResult = {

@@ -10,7 +10,7 @@
  */
 
 import type { Task } from "../../types/task-tracker";
-import type { RoutingRule, WorkspaceConfig } from "./config";
+import type { RoutingRule, TeamConfig, WorkspaceConfig } from "./config";
 
 /** The routing-relevant projection of a task. */
 export interface RoutableTask {
@@ -96,6 +96,20 @@ export function effectiveRoutingRules(
     return config.routing;
   }
   return config.routing.filter((rule) => !rule.team || rule.team.toLowerCase() === norm(team));
+}
+
+/**
+ * Repos a team's tasks can route to: its fixed `repo`, else the repos its
+ * effective routing rules name, else (one-repo workspace) the only repo.
+ */
+export function teamRepoNames(
+  config: Pick<WorkspaceConfig, "repos" | "routing">,
+  team: Pick<TeamConfig, "name" | "repo">,
+): Set<string> {
+  if (team.repo) return new Set([team.repo]);
+  const names = new Set(effectiveRoutingRules(config, team.name).map((rule) => rule.repo));
+  if (config.repos.length === 1) names.add(config.repos[0]!.name);
+  return names;
 }
 
 /**

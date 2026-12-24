@@ -66,6 +66,7 @@ const FIXED_URLS = [
   "/api/task-activity",
   "/api/sources",
   "/api/automations",
+  "/api/suggestions",
   "/api/workspace",
   "/api/agent-prs",
   "/api/agent-prs?state=merged",

@@ -5,6 +5,10 @@
  * Every test owns one temporary root holding HOME, the workspace, a local
  * bare Git remote plus a checkout whose `origin` points at it, and a Markdown
  * task folder, so no tracker account, code host, or network is involved.
+ * The relay is pinned to a closed loopback port: `worker init` asks it whether
+ * Jira/Linear sign-in is offered, and the hosted relay's answer would otherwise
+ * decide the outcome wherever it is reachable. A test that needs an answer sets
+ * `WORKER_RELAY_URL` to a fake (`helpers/capabilities-relay.ts`).
  *
  * PATH is built from scratch instead of inheriting the contributor's: a
  * `tools/` directory with only `git`, `which`, and `bun`, plus (optionally) a stub
@@ -42,6 +46,8 @@ export interface WorkerInitReport {
   taskQuery: string | null;
   repo: { name: string; remote: string; added: boolean } | null;
   filesWritten: string[];
+  persisted?: boolean;
+  tokenSource?: "env" | "env-file" | "gh";
   warnings?: string[];
   /** `--remove-env-file`: the `--env-file` was deleted after a successful run. */
   envFileRemoved?: boolean;
@@ -55,7 +61,13 @@ export interface WorkerInitReport {
     hint?: string;
   }>;
   nextSteps: Array<{ id: string; message: string; command: string }>;
-  signIn?: { url: string | null; method: string; expiresAt: string; complete: string };
+  signIn?: {
+    url: string | null;
+    confirmationCode: string;
+    method: string;
+    expiresAt: string;
+    complete: string;
+  };
   /** `--start`: what happened to the background service. */
   start?: { result: "installed" | "after_sign_in" | "not_ready" | "failed" };
   /** `--start`: the embedded `devintern.worker-service` document. */
@@ -65,7 +77,7 @@ export interface WorkerInitReport {
 /** The parts of `workspace.toml` the init tests assert on. */
 export interface InitWorkspaceToml {
   defaults?: { tracker?: string; task_query?: string };
-  repos?: Array<{ name: string; remote: string }>;
+  repos?: Array<{ name: string; remote: string; default_branch?: string }>;
 }
 
 export interface WorkerInitFixtureOptions {
@@ -74,6 +86,9 @@ export interface WorkerInitFixtureOptions {
   /** Number of `status: todo` Markdown tasks to seed (default 1). */
   tasks?: number;
 }
+
+/** Nothing listens here, so the relay never answers. */
+const UNREACHABLE_RELAY_URL = "http://127.0.0.1:1";
 
 /** Stack-trace and abort-noise markers that must never reach the user. */
 export const STACK_TRACE_PATTERNS: readonly RegExp[] = [
@@ -118,7 +133,7 @@ export class WorkerInitFixture {
     const base = isolatedEnvironment(this.root);
     // Init writes TASK_TRACKER itself; leave it unset so the flags decide.
     delete base.TASK_TRACKER;
-    this.env = { ...base, PATH: path.join(delimiter) };
+    this.env = { ...base, PATH: path.join(delimiter), WORKER_RELAY_URL: UNREACHABLE_RELAY_URL };
     this.workspaceDir = this.env.DEVINTERN_WORKSPACE_DIR!;
     this.configPath = join(this.workspaceDir, "workspace.toml");
     this.envPath = join(this.workspaceDir, ".env");
@@ -217,6 +232,30 @@ export class WorkerInitFixture {
   release(): void {
     rmSync(this.root, { recursive: true, force: true });
   }
+}
+
+/**
+ * Make the fixture's `claude` a signed-out Claude Code: `auth status` prints
+ * `"loggedIn": false` and exits 1, until `signIn()` is called.
+ */
+export function installSignedOutAgent(fixture: WorkerInitFixture): { signIn: () => void } {
+  const stub = join(fixture.root, "agent-bin", "claude");
+  const marker = join(fixture.root, "agent-signed-in");
+  writeFileSync(
+    stub,
+    [
+      "#!/bin/sh",
+      'if [ "$1" = "auth" ] && [ "$2" = "status" ]; then',
+      `  if [ -f '${marker}' ]; then echo '{"loggedIn": true}'; exit 0; fi`,
+      `  echo '{"loggedIn": false}'`,
+      "  exit 1",
+      "fi",
+      "echo 'stub agent 0.0.0'",
+      "",
+    ].join("\n"),
+  );
+  chmodSync(stub, 0o755);
+  return { signIn: () => writeFileSync(marker, "") };
 }
 
 /** Parse stdout as exactly one JSON document (throws on trailing text). */

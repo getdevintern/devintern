@@ -13,9 +13,11 @@ import {
   extractTextFromADF,
   formatIssueDetails,
   getRelatedWorkItems,
+  parseJiraIssue,
 } from "@devintern/task-trackers";
-import type { JiraIssue } from "@devintern/task-trackers";
+import type { JiraClientAuth, JiraIssue, PullRequestLink } from "@devintern/task-trackers";
 import { markdownToADFContent } from "@devintern/text-formatter";
+import { z } from "zod";
 import {
   isAutomationFailureCommentText,
   isDevInternCommentText,
@@ -31,16 +33,35 @@ import type {
 import type { TaskBlocker, TaskTrackerClient } from "../client";
 import { JiraFormatter } from "./jira-formatter";
 
+/** The estimate handed to the comment builder through the tracker-neutral interface. */
+const estimationResultSchema = z.object({
+  storyPoints: z.number(),
+  confidence: z.enum(["high", "medium", "low"]),
+  implementationConfidence: z.number().optional().catch(undefined),
+  reasoning: z.string().catch(""),
+  // Elements are unchecked agent JSON and reach the ADF as received.
+  risks: z.array(z.unknown()).catch([]),
+  unclearAreas: z.array(z.unknown()).catch([]),
+  summary: z.string().catch(""),
+});
+
 export class JiraTaskTrackerClient implements TaskTrackerClient {
   private jiraClient: BaseJiraClient;
 
   /** Backward-compatible API delegate for tests that mock at the HTTP layer. */
-  jiraApiCall = async (method: string, url: string, body?: any): Promise<any> => {
+  jiraApiCall = async (method: string, url: string, body?: unknown): Promise<unknown> => {
     return this.jiraClient.jiraApiCall(method, url, body);
   };
 
-  constructor(baseUrl: string, email: string, apiToken: string) {
-    this.jiraClient = new BaseJiraClient(baseUrl, email, apiToken);
+  constructor(auth: JiraClientAuth);
+  constructor(baseUrl: string, email: string, apiToken: string);
+  constructor(authOrBaseUrl: JiraClientAuth | string, email?: string, apiToken?: string) {
+    this.jiraClient =
+      typeof authOrBaseUrl === "string"
+        ? new BaseJiraClient(authOrBaseUrl, email ?? "", apiToken ?? "")
+        : "getAccessToken" in authOrBaseUrl
+          ? new BaseJiraClient(authOrBaseUrl)
+          : new BaseJiraClient(authOrBaseUrl.baseUrl, authOrBaseUrl.email, authOrBaseUrl.apiToken);
 
     // Set up a mockable jiraApiCall proxy. When tests override
     // `client.jiraApiCall`, the internal BaseJiraClient also routes
@@ -48,7 +69,11 @@ export class JiraTaskTrackerClient implements TaskTrackerClient {
     const originalInternal = this.jiraClient.jiraApiCall.bind(this.jiraClient);
     const defaultDelegate = this.jiraApiCall;
 
-    this.jiraClient.jiraApiCall = async (method: string, url: string, body?: any): Promise<any> => {
+    this.jiraClient.jiraApiCall = async (
+      method: string,
+      url: string,
+      body?: unknown,
+    ): Promise<unknown> => {
       if (this.jiraApiCall !== defaultDelegate) {
         return this.jiraApiCall(method, url, body);
       }
@@ -68,7 +93,7 @@ export class JiraTaskTrackerClient implements TaskTrackerClient {
   async searchTasks(query: string): Promise<{ tasks: Task[]; total: number }> {
     const result = await this.jiraClient.searchIssues(query);
     return {
-      tasks: result.issues.map((issue: any) => this.normalizeIssue(issue)),
+      tasks: result.issues.map((issue) => this.normalizeIssue(issue)),
       total: result.total,
     };
   }
@@ -129,7 +154,8 @@ export class JiraTaskTrackerClient implements TaskTrackerClient {
       "GET",
       `/rest/api/3/issue/${encodeURIComponent(taskKey)}?fields=issuelinks`,
     );
-    return extractIssueBlockers(issue ?? {});
+    const parsed = parseJiraIssue(issue);
+    return parsed ? extractIssueBlockers(parsed) : [];
   }
 
   async getRelatedWorkItems(task: Task): Promise<DetailedRelatedIssue[]> {
@@ -166,6 +192,10 @@ export class JiraTaskTrackerClient implements TaskTrackerClient {
   // ------------------------------------------------------------------
   // Comments
   // ------------------------------------------------------------------
+
+  async linkPullRequest(taskKey: string, link: PullRequestLink): Promise<void> {
+    await this.jiraClient.linkPullRequest(taskKey, link);
+  }
 
   async postComment(taskKey: string, content: TaskTrackerCommentContent): Promise<void> {
     if (content.format === "markdown") {
@@ -247,7 +277,7 @@ export class JiraTaskTrackerClient implements TaskTrackerClient {
   }
 
   async postEstimationComment(taskKey: string, result: unknown): Promise<void> {
-    await this.jiraClient.postEstimationComment(taskKey, result as any);
+    await this.jiraClient.postEstimationComment(taskKey, estimationResultSchema.parse(result));
   }
 
   async updateEstimationComment(
@@ -255,15 +285,19 @@ export class JiraTaskTrackerClient implements TaskTrackerClient {
     commentId: string,
     result: unknown,
   ): Promise<void> {
-    await this.jiraClient.updateEstimationComment(taskKey, commentId, result as any);
+    await this.jiraClient.updateEstimationComment(
+      taskKey,
+      commentId,
+      estimationResultSchema.parse(result),
+    );
   }
 
   // ------------------------------------------------------------------
   // Helpers
   // ------------------------------------------------------------------
 
-  private normalizeIssue(issue: any): Task {
-    const fields = issue.fields || {};
+  private normalizeIssue(issue: JiraIssue): Task {
+    const fields: Partial<JiraIssue["fields"]> = issue.fields || {};
     return {
       key: issue.key || "Unknown",
       summary: fields.summary || "No summary",
@@ -277,8 +311,8 @@ export class JiraTaskTrackerClient implements TaskTrackerClient {
       created: fields.created || "",
       updated: fields.updated || "",
       labels: fields.labels || [],
-      components: fields.components?.map((c: any) => c?.name || "Unknown") || [],
-      fixVersions: fields.fixVersions?.map((v: any) => v?.name || "Unknown") || [],
+      components: fields.components?.map((c) => c?.name || "Unknown") || [],
+      fixVersions: fields.fixVersions?.map((v) => v?.name || "Unknown") || [],
       raw: issue,
     };
   }

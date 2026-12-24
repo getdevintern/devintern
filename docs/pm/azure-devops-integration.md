@@ -50,7 +50,7 @@ The issue type step lists the types in your process template, e.g. **User Story*
 
 ## Troubleshooting
 
-**"Azure DevOps backend selected but … configuration is missing"**: set all three `AZURE_DEVOPS_*` variables.
+**"Missing required environment variables: …"**: set all three `AZURE_DEVOPS_*` variables.
 
 **"Azure DevOps API error (401)"**: the PAT is invalid, expired, has extra spaces, or isn't scoped to the org in `AZURE_DEVOPS_ORG`.
 

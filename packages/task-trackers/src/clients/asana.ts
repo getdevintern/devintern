@@ -1,3 +1,5 @@
+import { mentionsUrl, pullRequestLinkComment } from "./pull-request-link.ts";
+import type { PullRequestLink } from "./pull-request-link.ts";
 import { readFileSync } from "node:fs";
 import { basename } from "node:path";
 import { markdownToAsanaHtmlNotes } from "@devintern/text-formatter";
@@ -648,6 +650,20 @@ export class AsanaClient {
       });
       return story.gid;
     }
+  }
+
+  /**
+   * Comment a pull request URL on a task, once per URL. The comment is plain
+   * text, which Asana auto-links and keeps the URL searchable in.
+   *
+   * @throws When the Asana API request fails.
+   */
+  async linkPullRequest(taskGid: string, link: PullRequestLink): Promise<void> {
+    const stories = await this.getStories(taskGid);
+    if (stories.some((story) => mentionsUrl(story.text ?? "", link.url))) return;
+    await this.request(`/tasks/${taskGid}/stories`, "POST", {
+      data: { text: pullRequestLinkComment(link) },
+    });
   }
 
   /**

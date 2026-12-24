@@ -74,7 +74,10 @@ export async function runWorkerSignInFollowUp(
   options: WorkerSignInFollowUpOptions,
   deps: WorkerSignInFollowUpDeps = {},
 ): Promise<WorkerSignInFollowUp> {
-  const log = options.log ?? ((line: string) => console.log(line));
+  // Bind the current console.log: `worker connect --json` replaces it with a
+  // writer that calls back into `log`, which would otherwise recurse forever.
+  const print = console.log.bind(console);
+  const log = options.log ?? ((line: string) => print(line));
   const recorded = options.signedIn ? loadWorkerStartIntent(options.workspaceDir) : null;
   // A relay-only intent belongs to the sign-in setup reported. One recorded
   // before the sign-in being completed belongs to an earlier run: forget it

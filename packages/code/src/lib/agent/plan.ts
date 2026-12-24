@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, writeFileSync } from "fs";
 import { join } from "path";
-import { resolveOutputDir } from "../config/output-dir";
+import { taskOutputDir } from "../config/output-dir";
 
 /**
  * Append a git hook failure record to the per-task hook error log file.
@@ -19,8 +19,7 @@ export function logHookErrorToFile(
   fixed: boolean,
 ): void {
   try {
-    const baseOutputDir = resolveOutputDir();
-    const taskDir = join(baseOutputDir, taskKey.toLowerCase());
+    const taskDir = taskOutputDir(taskKey);
     const hookErrorFile = join(taskDir, "git-hook-errors.log");
 
     const timestamp = new Date().toISOString();

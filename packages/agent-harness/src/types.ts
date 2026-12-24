@@ -2,6 +2,8 @@
  * Core types for the agent harness abstraction.
  */
 
+import type { ClassifyLimit, TaskEventSupport } from "./limit-types.js";
+
 /**
  * How the agent should run relative to workspace mutation.
  *
@@ -119,6 +121,13 @@ export interface AgentRunOptions {
    */
   resumeSessionId?: string;
   /**
+   * Id to start a new agent session under, from
+   * {@link AgentSessionResume.createSessionId}, so the run can be resumed
+   * later with {@link AgentRunOptions.resumeSessionId}. Ignored with
+   * `resumeSessionId` and by harnesses whose CLI picks the id itself.
+   */
+  newSessionId?: string;
+  /**
    * MCP servers to make available for this run only, keyed by server name
    * (letters, digits, `_` and `-`). Requires `AgentHarness.supportsMcpConfig`.
    * Where the CLI allows it, the user's own MCP servers are not loaded.
@@ -128,6 +137,37 @@ export interface AgentRunOptions {
   onStdout?: (chunk: string) => void;
   /** Called with each stderr chunk as the agent runs (for live status updates). */
   onStderr?: (chunk: string) => void;
+}
+
+/** Captured output of a finished agent process. */
+export interface AgentProcessOutput {
+  stdout: string;
+  stderr: string;
+}
+
+/**
+ * How an unattended, plain-text run of a harness can be continued in the same
+ * conversation by a later process ({@link AgentRunOptions.resumeSessionId}).
+ * A harness provides this only when its CLI both exposes the session id of
+ * such a run and reports a missing session in a recognizable way.
+ */
+export interface AgentSessionResume {
+  /**
+   * For CLIs that accept a caller-chosen id: a fresh id to pass as
+   * {@link AgentRunOptions.newSessionId}. Omitted when the CLI picks the id.
+   */
+  createSessionId?(): string;
+  /**
+   * For CLIs that pick the id: the id a run reported in its output, or
+   * undefined when the output carries none. Works on partial output (a run
+   * stopped by a usage limit).
+   */
+  readSessionId?(output: AgentProcessOutput): string | undefined;
+  /**
+   * Whether a failed resume run never started because the CLI has no session
+   * `sessionId` (expired, deleted, or recorded for another directory).
+   */
+  isSessionMissing(output: AgentProcessOutput, sessionId: string): boolean;
 }
 
 /** A stdio MCP server injected into a single agent run. */
@@ -296,6 +336,24 @@ export interface AgentHarness {
    */
   readonly supportsMaxTurns?: boolean;
   /**
+   * Whether this harness's CLI can stay alive after it hit a usage limit.
+   * Runners then stop the process once the limit message has been its last
+   * output for a while. Omitted / false means the process is left to exit (or
+   * time out) on its own.
+   */
+  readonly hangsAfterUsageLimit?: boolean;
+  /**
+   * Decide whether a finished run of this CLI hit a usage limit, from its exit
+   * code, typed events (when it ran with {@link taskEvents}) and final output
+   * lines. Omitted means the shared text detector (`classifyUsageLimitAtExit`).
+   */
+  readonly classifyLimit?: ClassifyLimit;
+  /**
+   * How task runs use this CLI's typed event output. `spawnAgent` applies it
+   * and hands callers the same plain text the CLI prints without it.
+   */
+  readonly taskEvents?: TaskEventSupport;
+  /**
    * Whether this harness's CLI can emit machine-readable structured (JSON)
    * output when {@link AgentRunOptions.structuredOutput} is requested
    * (e.g. Claude Code `--output-format json`, Codex `--json`, Cline
@@ -341,6 +399,11 @@ export interface AgentHarness {
   readonly supportsStreamEvents?: boolean;
   /** Whether {@link AgentRunOptions.resumeSessionId} is supported. */
   readonly supportsResume?: boolean;
+  /**
+   * Set when an unattended run can be interrupted and later continued in the
+   * same session. Omitted means callers must start a fresh session.
+   */
+  readonly sessionResume?: AgentSessionResume;
   /** Whether {@link AgentRunOptions.mcpServers} is supported. */
   readonly supportsMcpConfig?: boolean;
   /**

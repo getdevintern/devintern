@@ -28,8 +28,12 @@ import { spawnSync } from "child_process";
 import { existsSync, mkdirSync, readFileSync, renameSync } from "fs";
 import { dirname, join } from "path";
 
+import { parseGitHubIdentityFields } from "@devintern/task-trackers";
+
+import { githubTokenEnv } from "../code-host/github/auth";
+import { isGitHubRemote, storedGitHubReauthError } from "../code-host/github/reauth-guard";
 import { workspaceCodeStateDir } from "../workspace/paths";
-import { gitCredentialSources, gitSubcommand } from "./git-credentials";
+import { gitCredentialSources, gitSubcommand, withStoredGitHubToken } from "./git-credentials";
 import { writeSecretFile } from "./secret-file";
 
 type Env = NodeJS.ProcessEnv;
@@ -208,12 +212,11 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 /** Parse GitHub's `GET /user`. */
 export function parseGitHubUser(body: unknown): HostUser | undefined {
-  if (!isRecord(body) || typeof body.login !== "string" || typeof body.id !== "number") {
-    return undefined;
-  }
-  const login = body.login;
+  if (!isRecord(body)) return undefined;
+  const { login, userId } = parseGitHubIdentityFields({ login: body.login, userId: body.id });
+  if (login === undefined || userId === undefined) return undefined;
   const name = typeof body.name === "string" && body.name.trim() ? body.name.trim() : login;
-  return { name, email: `${body.id}+${login}@users.noreply.github.com` };
+  return { name, email: `${userId}+${login}@users.noreply.github.com` };
 }
 
 /** Parse GitLab's `GET /api/v4/user`; `host` names the noreply domain. */
@@ -397,7 +400,9 @@ export async function resolveCommitIdentity(
   if (name && email) return { name, email, source: "workspace" };
 
   const host = remoteHost((deps.remoteUrl ?? defaultRemoteUrl)(options.cwd, env));
-  const sources = tokenSources(env, host);
+  // A stored GitHub connection counts as the GitHub token.
+  const credentialed = options.offline ? withStoredGitHubToken(env) : await githubTokenEnv(env);
+  const sources = tokenSources(credentialed, host);
   const key = JSON.stringify([
     options.offline === true,
     sources.map((s) => tokenKey(s.provider, s.url, s.token)),
@@ -467,6 +472,9 @@ export async function commitIdentityEnv(
     const configured = readConfiguredIdentity(cwd, env, leadingConfigArgs(args));
     if (isIdentityComplete(configured)) return undefined;
     const identity = await resolveCommitIdentity(env, { cwd, deps });
+    if (identity.source === "fallback" && needsStoredGitHubIdentity(cwd, env, deps)) {
+      return undefined;
+    }
     if (identity.source === "fallback" && !fallbackWarned) {
       fallbackWarned = true;
       (deps?.warn ?? testDeps.warn ?? console.warn)(
@@ -478,6 +486,36 @@ export async function commitIdentityEnv(
   } catch {
     return undefined;
   }
+}
+
+/**
+ * Whether the checkout's commits belong to a stored GitHub user whose
+ * connection needs re-authorization: no placeholder author stands in for them.
+ */
+function needsStoredGitHubIdentity(
+  cwd: string | undefined,
+  env: Env,
+  deps?: IdentityDeps,
+): boolean {
+  if (!storedGitHubReauthError(env)) return false;
+  const remote = ({ ...testDeps, ...deps }.remoteUrl ?? defaultRemoteUrl)(cwd, env);
+  return remote !== undefined && isGitHubRemote(remote);
+}
+
+/**
+ * The error for a checkout where {@link commitIdentityEnv} would supply no
+ * identity because of a stored GitHub connection that needs re-authorization:
+ * git would refuse the run's commits. `undefined` when commits can be authored.
+ */
+export async function commitIdentityReauthError(
+  cwd: string,
+  env: Env = process.env,
+): Promise<ReturnType<typeof storedGitHubReauthError>> {
+  if (isIdentityComplete(readConfiguredIdentity(cwd, env))) return undefined;
+  // Refreshes a connection that is due, so a revoked grant is marked by now.
+  const identity = await resolveCommitIdentity(env, { cwd });
+  if (identity.source !== "fallback" || !needsStoredGitHubIdentity(cwd, env)) return undefined;
+  return storedGitHubReauthError(env);
 }
 
 /** Git's messages for a missing or unusable commit identity. */

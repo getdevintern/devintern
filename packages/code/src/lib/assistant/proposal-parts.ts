@@ -1,7 +1,8 @@
 /**
  * Turns the agent's `devintern` MCP proposal calls into the typed proposal
  * parts the dashboard renders as cards (`tool-proposeConfigChange`,
- * `tool-proposeTask`, `tool-proposeRunAutomation`, `tool-proposePrFeedback`).
+ * `tool-proposeTask`, `tool-proposeRunAutomation`, `tool-proposePrFeedback`,
+ * `tool-proposeAutomationPrompt`).
  *
  * A proposal call's part is held back until its result arrives: only a
  * successful result carries the proposal id. The part's input is then built
@@ -24,6 +25,7 @@ const PROPOSAL_TOOLS: Readonly<Record<string, Proposal["kind"]>> = {
   [`mcp__${DEVINTERN_MCP_SERVER}__propose_task`]: "task",
   [`mcp__${DEVINTERN_MCP_SERVER}__propose_run_automation`]: "run_automation",
   [`mcp__${DEVINTERN_MCP_SERVER}__propose_pr_feedback`]: "pr_feedback",
+  [`mcp__${DEVINTERN_MCP_SERVER}__propose_automation_prompt_change`]: "automation_prompt",
 };
 
 /** The UI tool name (`tool-<name>` part) of each proposal kind. */
@@ -32,6 +34,7 @@ export const PROPOSAL_PART_TOOL_NAMES: Readonly<Record<Proposal["kind"], string>
   task: "proposeTask",
   run_automation: "proposeRunAutomation",
   pr_feedback: "proposePrFeedback",
+  automation_prompt: "proposeAutomationPrompt",
 };
 
 /** The `devintern` MCP tool that stores a plan; its call becomes a `tool-proposePlan` part. */
@@ -119,7 +122,7 @@ export function proposalIdFromToolOutput(output: unknown): string | null {
 }
 
 /** Contract input of a proposal's typed part (`{ proposalId, rationale, ... }`). */
-export function proposalPartInput(proposal: Proposal): Record<string, string | number> {
+export function proposalPartInput(proposal: Proposal): Record<string, string | number | string[]> {
   const common = { proposalId: proposal.id, rationale: proposal.rationale ?? "" };
   switch (proposal.kind) {
     case "workspace_config":
@@ -140,6 +143,15 @@ export function proposalPartInput(proposal: Proposal): Record<string, string | n
         prNumber: proposal.payload.prNumber,
         prUrl: proposal.payload.prUrl,
         body: proposal.payload.body,
+      };
+    case "automation_prompt":
+      return {
+        ...common,
+        automationId: proposal.payload.automationId,
+        path: proposal.payload.path,
+        automationIds: proposal.payload.automationIds,
+        diff: proposal.payload.diff,
+        baseHash: proposal.payload.baseHash,
       };
   }
 }

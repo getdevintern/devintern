@@ -33,12 +33,14 @@ import { mergeUnobservableRepos } from "../workspace/dependency-hosts";
 import {
   enqueueInjectedTask,
   InjectedTaskDependencyError,
+  MAX_INJECTED_BODY_CHARS,
+} from "../workspace/injected-enqueue";
+import {
   MAX_INJECTED_ATTACHMENT_BYTES,
   MAX_INJECTED_ATTACHMENTS,
   MAX_INJECTED_ATTACHMENTS_TOTAL_BYTES,
-  MAX_INJECTED_BODY_CHARS,
-} from "../workspace/injected-enqueue";
-import type { InjectedAttachment } from "../workspace/injected-enqueue";
+} from "../workspace/attachment-files";
+import type { InjectedAttachment } from "../workspace/attachment-files";
 import { cancelTaskAction } from "../workspace/cancel-task";
 import {
   injectedChildStillRunningMessage,
@@ -475,13 +477,12 @@ export function handleCreateTask(
     );
     const suggestion =
       suggestionId !== undefined && request.parentRunId !== undefined
-        ? markDelegatedSuggestion(
-            data.dbPath,
-            request.parentRunId,
+        ? markDelegatedSuggestion(data.dbPath, {
+            runId: request.parentRunId,
             suggestionId,
-            task.taskKey,
+            taskKey: task.taskKey,
             actor,
-          )
+          })
         : undefined;
     const body: DashboardTaskResponse = {
       id: task.id,

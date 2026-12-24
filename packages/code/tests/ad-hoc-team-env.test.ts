@@ -125,6 +125,15 @@ describe("buildRepoRunEnv", () => {
     );
   });
 
+  test("a borrowed Linear team names its connection without attributing the run", () => {
+    const repo = findRepo(CONFIG, "plain")!;
+    const base = resolveCredentialTeam(CONFIG, repo.name, "routed");
+    const team = { ...(base.ok ? base.team! : undefined)!, tracker: "linear" };
+    const env = buildRepoRunEnv(repo, team, workspaceDir);
+    expect(env.DEVINTERN_LINEAR_CREDENTIAL_TEAM).toBe("routed");
+    expect(env.DEVINTERN_WORKSPACE_TEAM).toBeUndefined();
+  });
+
   test("a team's namespaced workspace values apply, matching polled team tasks", () => {
     writeFileSync(
       join(workspaceDir, ".env"),

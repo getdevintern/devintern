@@ -38,7 +38,7 @@ import {
 } from "fs";
 import { join, resolve, sep } from "path";
 
-import { detectMaxTurnsReached, detectUsageLimit } from "@devintern/agent-harness";
+import { classifyHarnessLimit, detectMaxTurnsReached } from "@devintern/agent-harness";
 import type { AgentHarness, AgentOutputSink, AgentRunOutcome } from "@devintern/agent-harness";
 
 import { getActiveRunContext } from "../state/run-recorder";
@@ -87,7 +87,7 @@ const MAX_DETECT_BYTES = 256 * 1024;
  */
 export interface HarnessLogContext {
   /** Harness identity persisted in the header. */
-  harness: Pick<AgentHarness, "name" | "displayName" | "supportsMaxTurns">;
+  harness: Pick<AgentHarness, "name" | "displayName" | "supportsMaxTurns" | "classifyLimit">;
   /**
    * Which spawn path this is, e.g. `implementation`, `clarity`, `verify #1`,
    * `review fix #2` (see {@link harnessRoundLabel}).
@@ -101,7 +101,17 @@ export interface HarnessLogContext {
   command?: readonly string[];
   /** Working directory the agent runs in. */
   cwd?: string;
+  /**
+   * The run's stdout is Claude Code `stream-json` with partial messages. The
+   * transcript then omits the token-level `stream_event` lines (the complete
+   * `assistant`/`user`/`system`/`result` lines stay); the detector tails are
+   * unaffected. Codex `--json` emits only completed items, so it needs no filter.
+   */
+  streamJson?: boolean;
 }
+
+/** A partial-message delta line of Claude Code's stream-json output. */
+const STREAM_EVENT_LINE = /^\s*\{"type":\s*"stream_event"/;
 
 /** Metadata parsed from a harness log filename plus its on-disk stat. */
 export interface HarnessLogFile {
@@ -483,10 +493,30 @@ export function createHarnessLogSink(ctx: HarnessLogContext): AgentOutputSink | 
     }
   };
 
+  // Stdout line buffer for stream-json runs: only complete lines are judged.
+  let pendingStdout = "";
+  const keepLine = (line: string): boolean => !STREAM_EVENT_LINE.test(line);
+
+  const writeStdout = (chunk: string): void => {
+    if (ctx.streamJson !== true) {
+      writeTranscript(chunk);
+      return;
+    }
+    const combined = pendingStdout + chunk;
+    const lastNewline = combined.lastIndexOf("\n");
+    if (lastNewline === -1) {
+      pendingStdout = combined;
+      return;
+    }
+    pendingStdout = combined.slice(lastNewline + 1);
+    const lines = combined.slice(0, lastNewline + 1).split(/(?<=\n)/);
+    writeTranscript(lines.filter(keepLine).join(""));
+  };
+
   return {
     stdout(chunk: string): void {
       accumulate("stdout", chunk);
-      writeTranscript(chunk);
+      writeStdout(chunk);
     },
     stderr(chunk: string): void {
       accumulate("stderr", chunk);
@@ -497,6 +527,10 @@ export function createHarnessLogSink(ctx: HarnessLogContext): AgentOutputSink | 
         return;
       }
       closed = true;
+      if (pendingStdout !== "") {
+        if (keepLine(pendingStdout)) writeTranscript(pendingStdout);
+        pendingStdout = "";
+      }
       // Terminate a trailing partial line so the footer starts cleanly.
       if (lastChar !== "" && lastChar !== "\n") {
         writeBody("\n");
@@ -507,7 +541,12 @@ export function createHarnessLogSink(ctx: HarnessLogContext): AgentOutputSink | 
         stderrTail,
         ctx.harness.supportsMaxTurns === true,
       );
-      const usage = detectUsageLimit(stdoutTail, stderrTail);
+      const usage = classifyHarnessLimit(ctx.harness, {
+        exitCode: outcome.exitCode ?? null,
+        stdout: stdoutTail,
+        stderr: stderrTail,
+        ...(outcome.events ? { events: outcome.events } : {}),
+      });
       const footerFields: Array<[string, string | number | boolean | undefined]> = [
         ["finishedAt", finishedAt.toISOString()],
         ["durationMs", finishedAt.getTime() - startedMs],

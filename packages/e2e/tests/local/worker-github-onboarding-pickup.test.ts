@@ -26,7 +26,8 @@
  * through a fetch preload that every Bun child inherits via `BUN_OPTIONS`.
  */
 
-import { afterEach, expect, test } from "bun:test";
+import { expect, test } from "bun:test";
+import { afterEachCleanup } from "../../helpers/cleanup-hooks";
 import {
   chmodSync,
   cpSync,
@@ -64,7 +65,7 @@ const REQUEST_TIMEOUT_MS = 30_000;
 const PICKUP_TIMEOUT_MS = REQUEST_TIMEOUT_MS + 2 * POLL_SECONDS * 1000 + 10_000;
 
 const cleanups: Array<() => Promise<void> | void> = [];
-afterEach(async () => {
+afterEachCleanup(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
 
@@ -87,7 +88,6 @@ function applyGoldenPathSettings(path: string, slug: string, dashboardPort: numb
     `[trackers.github.projects."${slug}"]`,
     `todo_status = "${STATUS.todo}"`,
     `in_progress_status = "${STATUS.inProgress}"`,
-    `pr_status = "${STATUS.pr}"`,
     "",
   ].join("\n");
   writeFileSync(path, toml);
@@ -161,6 +161,22 @@ test("a worker set up by `worker init --tracker github` picks up a labelled issu
   const agentBin = join(root, "bin");
   mkdirSync(agentBin);
   symlinkSync(agent, join(agentBin, "claude"));
+  // `git remote get-url` reports the insteadOf target (a file path), so the
+  // host would not be detected as GitHub and no PR would be created. Hide the
+  // rewrite from that one command, as on a real box with an https origin.
+  const realGit = Bun.which("git", { PATH: env.PATH });
+  if (!realGit) throw new Error("git not found on PATH");
+  const gitWrapper = join(agentBin, "git");
+  writeFileSync(
+    gitWrapper,
+    [
+      "#!/bin/sh",
+      'if [ "$1" = "remote" ] && [ "$2" = "get-url" ]; then unset GIT_CONFIG_GLOBAL; fi',
+      `exec "${realGit}" "$@"`,
+      "",
+    ].join("\n"),
+  );
+  chmodSync(gitWrapper, 0o700);
   env.PATH = [agentBin, env.PATH].join(delimiter);
   const invocations = join(root, "agent-invocations.jsonl");
   const envFile = join(home, "devintern.env");
@@ -295,4 +311,27 @@ test("a worker set up by `worker init --tracker github` picks up a labelled issu
   );
   expect(modes, detail()).toEqual(["implement"]);
   expect(github.issueLabels(issue), detail()).toContain(STATUS.inProgress);
+
+  // Default setup (no pr_status): the PR is recorded as actioned with an
+  // informational line, not a warning, and later polls skip the issue.
+  await waitFor(
+    `#${issue} to be recorded as actioned`,
+    () => (output.text.includes(`✅ Recorded ${issue} as actioned`) ? true : undefined),
+    60_000,
+    detail,
+  );
+  expect(output.text, detail()).toContain(`ℹ️  Recorded ${issue} as actioned`);
+  expect(output.text, detail()).not.toContain("No prStatus configured");
+  expect(output.text, detail()).not.toContain("⚠️  No prStatus");
+  const pickups = () => output.text.split(`📌 [poll:github] picking up ${issue}`).length - 1;
+  const pickupsAfterPr = pickups();
+  const searchesAfterPr = github.searches(`label:${TRIGGER_LABEL}`).length;
+  await waitFor(
+    "two more polls after the PR",
+    () =>
+      github.searches(`label:${TRIGGER_LABEL}`).length >= searchesAfterPr + 2 ? true : undefined,
+    60_000,
+    detail,
+  );
+  expect(pickups(), detail()).toBe(pickupsAfterPr);
 }, 240_000);

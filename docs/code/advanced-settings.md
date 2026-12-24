@@ -19,6 +19,7 @@ Unless noted otherwise, set these in the repository's env file (`~/.devintern/en
 | `--max-turns`                    | `500`   | Turn limit for implementation runs (the clarity check always uses 10)                                                     |
 | `CLAUDE_MAX_TURNS`               | `500`   | Turn limit for PR follow-up runs (`address-review`, `resolve-conflicts`, auto-merge review, webhook reviews), which don't accept `--max-turns` |
 | `HOOK_RETRIES`                   | `10`    | Attempts to fix failing git hooks in `address-review` and webhook review jobs                                             |
+| `AGENT_HARNESS_PLAIN_OUTPUT`     |         | DevIntern detects Claude Code usage limits from its JSON event output, and Codex usage limits from the session log Codex writes. If a CLI release breaks that, list the agents to run with plain-text output instead: `claude-code`, `codex`, or `all` |
 | `AGENT_SPAWN_ENOENT_RETRIES`     | `5`     | Retries when the agent CLI is briefly missing, for example while it updates itself                                        |
 | `AGENT_SPAWN_ENOENT_BACKOFF_MS`  | `1000`  | Delay before the first of those retries, doubling each time                                                               |
 | `--agent-path`                   |         | Agent executable to use for this run (same as `AGENT_CLI_PATH`)                                                          |
@@ -41,6 +42,7 @@ The same setting covers CLI runs, workers, and the webhook server. Workers can a
 | Variable                                | Default | Effect                                                                    |
 | --------------------------------------- | ------- | ------------------------------------------------------------------------- |
 | `DEVINTERN_VERBOSE`                     | unset   | `1` logs every API call, response, and retry to the console               |
+| `DEVINTERN_NO_BROWSER`                  | unset   | `1` stops sign-in and connect commands opening a browser (set in your shell) |
 | `DEVINTERN_HARNESS_LOGS`                | on      | `0` turns off agent run transcripts                                       |
 | `DEVINTERN_HARNESS_LOG_MAX_FILE_MB`     | `10`    | A transcript is truncated at this size                                    |
 | `DEVINTERN_HARNESS_LOG_RETENTION_DAYS`  | `30`    | Transcripts older than this are deleted                                   |
@@ -58,7 +60,7 @@ You can open a run's logs from its page in the [dashboard](./dashboard.md), or r
 ## Output directory
 
 ```bash
-DEVINTERN_OUTPUT_DIR=./devintern-output   # default: /tmp/devintern-tasks
+DEVINTERN_OUTPUT_DIR=./devintern-output   # default: <tmpdir>/devintern-tasks-<uid>
 ```
 
 Each task gets `{output-dir}/{task-key}/` containing the formatted task (`task-details.md`), the clarity check result, the implementation summary (`implementation-summary.md`, or `implementation-summary-incomplete.md` on failure), verify and auto-review results, and any downloaded attachments. These are debug files and safe to delete. Retry state and run history live in `~/.devintern/state/queue.db` instead.

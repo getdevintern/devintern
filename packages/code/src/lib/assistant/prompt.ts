@@ -57,7 +57,7 @@ function applySection(autoApply: boolean): string[] {
         "  tracker queries, teams, repo branches, routing, automations, [worker.schedule],",
         "  worktrees_ttl_days and max_concurrency apply on their own. Any other setting (remotes,",
         "  paths, pipeline_file, env, notifications, auto-merge, [assistant], [dashboard]) and",
-        "  task and automation proposals wait for the user's click.",
+        "  task, automation and prompt file proposals wait for the user's click.",
       ]
     : [
         "- Each proposal appears in the chat as a card; the user reviews it and clicks Apply",
@@ -89,6 +89,11 @@ function preamble(input: FirstTurnPromptInput): string {
     "  `get_workspace_config`, edit the full text (keep `__DEVINTERN_SECRET_<n>__` placeholders as",
     "  they are), check it with `validate_workspace_config`, then submit it with",
     "  `propose_workspace_change` and the baseHash. Fix and resubmit when a tool returns errors.",
+    "- Change an automation's prompt file (`prompt_file`) only through the same server: read it",
+    "  with `get_automation_prompt`, then submit the full new text with",
+    "  `propose_automation_prompt_change` and its baseHash. Never write a copy for the user to move",
+    "  into place. If several automations share the file, tell the user which ones change. An",
+    "  inline `prompt` is part of the workspace config.",
     "- Delegate implementation work only with `propose_task`, and start an automation run only",
     "  with `propose_run_automation`. Never run `devintern worker add` or edit files to do either.",
     "- For work that needs several dependent tasks, discuss the split first, then call",

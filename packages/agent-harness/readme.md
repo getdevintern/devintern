@@ -212,13 +212,40 @@ open-question detectors) working exactly as before.
 
 ## Usage-limit detection (required review)
 
-[`src/detect-usage-limit.ts`](src/detect-usage-limit.ts) classifies agent
-output so callers don't retry pointlessly on rate limits — a usage limit must
-NOT be retried until the reset window passes (see the module header for the
-Claude Code messages like
-`You've hit your session limit · resets 7:20pm (...)` and the opencode/Vercel
-AI SDK examples like `AI_RetryError: ... Too Many Requests`). It also extracts
-reset hints ("resets in 2h 15m") via `resetHintToMs`.
+A usage limit must NOT be retried until the reset window passes, and a false
+positive parks a healthy run for hours. Runners decide once, after the agent
+exits, through [`classifyHarnessLimit`](src/classify-limit.ts):
+
+- **Claude Code and Codex** are classified from typed events and error results
+  only, never from assistant text or tool output
+  ([`taskEvents`](src/limit-types.ts), collected in
+  [`spawnAgent`](src/spawn-agent.ts)). Claude Code runs with stream-json output,
+  decoded back into plain text. Codex keeps its plain output, and its events are
+  read from the session log it writes under `$CODEX_HOME/sessions`, because
+  `--json` leaves out much of what Codex prints.
+  `AGENT_HARNESS_PLAIN_OUTPUT=claude-code,codex` (or `all`) turns this off.
+  Claude Code leaves some of its own stderr notices out in stream-json mode (such
+  as a retired-model warning), so those do not appear in harness logs.
+  When the session log is missing, unreadable or holds no turn result, the plain
+  transcript is read instead. There a limit counts only from the same `ERROR:`
+  line printed twice at the end of a failed run (Codex prints a failed turn's
+  error twice), and never from a killed run or from the final answer on stdout.
+  A transcript with no message or command block goes to the shared detector.
+  Plain text cannot separate everything: if a run fails without printing an
+  error of its own, right after an intermediate assistant message that ends with
+  that error line twice, or after command output that holds a blank line and
+  then that line twice, the two lines read the same as a real limit.
+- **opencode** is classified from its JSON error events or its error log lines.
+- **Grok and agy** match only their own messages in the final output lines.
+- **pi and Muse** match only their own messages in the final stderr lines of a
+  failed run.
+- **A harness without `classifyLimit`** uses the shared text detector in
+  [`src/detect-usage-limit.ts`](src/detect-usage-limit.ts).
+
+**Every detector or classifier change needs a fixture** in
+[`tests/fixtures/usage-limits/`](tests/fixtures/usage-limits/): the real limit
+it should catch, or the false detection it should stop catching, redacted. See
+the [fixture README](tests/fixtures/usage-limits/README.md).
 
 When adding a harness:
 
@@ -241,7 +268,9 @@ When adding a harness:
   single-quoted and template literals that embed double quotes — as transcript
   text. A fixture such as this package's own `OPENCODE_LIMIT_LOG` must never be
   read as live output: doing so killed a healthy run with a fake limit window.
-- Add cases to [`tests/detect-usage-limit.test.ts`](tests/detect-usage-limit.test.ts).
+- Add a fixture for the new harness, and unit cases to
+  [`tests/detect-usage-limit.test.ts`](tests/detect-usage-limit.test.ts) when
+  the shared patterns change.
 
 ## Related diagnostics to review
 
@@ -289,7 +318,7 @@ From this package directory (`packages/agent-harness`):
 
 ```bash
 bun run test        # bun test --timeout=30000
-bun run typecheck   # tsc --noEmit
+bun run typecheck   # bun check
 bun run lint        # oxlint .
 ```
 

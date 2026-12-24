@@ -10,8 +10,8 @@ describe("JiraFormatter - @devintern/code Comment Markers", () => {
 
     // Should have header with robot emoji
     expect(adf[0].type).toBe("heading");
-    expect(adf[0].content[0].type).toBe("emoji");
-    expect(adf[0].content[1].text).toContain("Implementation Completed by @devintern/code");
+    expect(adf[0].content?.[0].type).toBe("emoji");
+    expect(adf[0].content?.[1].text).toContain("Implementation Completed by @devintern/code");
 
     // Verify marker text is present (emoji is separate in ADF)
     const adfString = JSON.stringify(adf);
@@ -32,8 +32,8 @@ describe("JiraFormatter - @devintern/code Comment Markers", () => {
 
     // Should have header with robot emoji
     expect(adf[0].type).toBe("heading");
-    expect(adf[0].content[0].type).toBe("emoji");
-    expect(adf[0].content[1].text).toContain("Automated Task Feasibility Assessment");
+    expect(adf[0].content?.[0].type).toBe("emoji");
+    expect(adf[0].content?.[1].text).toContain("Automated Task Feasibility Assessment");
 
     // Verify marker text is present (emoji is separate in ADF)
     const adfString = JSON.stringify(adf);
@@ -49,8 +49,8 @@ describe("JiraFormatter - @devintern/code Comment Markers", () => {
 
     // Should have header with warning emoji
     expect(adf[0].type).toBe("heading");
-    expect(adf[0].content[0].type).toBe("emoji");
-    expect(adf[0].content[1].text).toContain("Implementation Incomplete");
+    expect(adf[0].content?.[0].type).toBe("emoji");
+    expect(adf[0].content?.[1].text).toContain("Implementation Incomplete");
 
     // Verify marker text is present (emoji is separate in ADF)
     const adfString = JSON.stringify(adf);
@@ -101,6 +101,49 @@ describe("JiraFormatter - @devintern/code Comment Markers", () => {
     expect(adfString).toContain("Migrating existing sessions");
   });
 
+  test("renders issues with a missing severity or description", () => {
+    const adfString = JSON.stringify(
+      JiraFormatter.createClarityAssessmentADF({
+        clarityScore: 4,
+        isImplementable: false,
+        summary: "Unclear",
+        issues: [
+          { category: "Scope", description: "No acceptance criteria" },
+          { severity: "major", category: "Data" },
+        ],
+      }),
+    );
+    expect(adfString).toContain("Critical Issues Identified:");
+    expect(adfString).toContain('"text":"🔵 "');
+    expect(adfString).toContain('"text":"Scope"');
+    expect(adfString).toContain(": No acceptance criteria");
+    expect(adfString).toContain('"text":"🟡 "');
+    expect(adfString).toContain('"text":"Data"');
+    expect(adfString).toContain(": undefined");
+  });
+
+  test("renders an assessment without a score or verdict", () => {
+    const adfString = JSON.stringify(JiraFormatter.createClarityAssessmentADF({}));
+    expect(adfString).toContain("undefined/10");
+    expect(adfString).toContain("Needs fundamental clarification");
+  });
+
+  test("keeps non-string list items as their JSON text", () => {
+    const adfString = JSON.stringify(
+      JiraFormatter.createClarityAssessmentADF({
+        clarityScore: 6,
+        isImplementable: true,
+        recommendations: [42],
+        assumptions: [{ area: "auth" }],
+        outOfScope: ["Sessions", false],
+      }),
+    );
+    expect(adfString).toContain("Recommendations:");
+    expect(adfString).toContain('"text":"42"');
+    expect(adfString).toContain(JSON.stringify(JSON.stringify({ area: "auth" })));
+    expect(adfString).toContain('"text":"false"');
+  });
+
   test("omits assumptions and out-of-scope sections when absent", () => {
     const adf = JiraFormatter.createClarityAssessmentADF({
       clarityScore: 8,
@@ -126,11 +169,11 @@ describe("JiraFormatter - @devintern/code Comment Markers", () => {
     const incompleteADF = JiraFormatter.createIncompleteImplementationCommentADF("test");
 
     // Each should have its unique header text for identification
-    expect(implementationADF[0].content[1].text).toBe(
+    expect(implementationADF[0].content?.[1].text).toBe(
       " Implementation Completed by @devintern/code",
     );
-    expect(assessmentADF[0].content[1].text).toBe(" Automated Task Feasibility Assessment");
-    expect(incompleteADF[0].content[1].text).toBe(" Implementation Incomplete");
+    expect(assessmentADF[0].content?.[1].text).toBe(" Automated Task Feasibility Assessment");
+    expect(incompleteADF[0].content?.[1].text).toBe(" Implementation Incomplete");
 
     // These text markers (without emoji) should be sufficient for filtering in getComments
     const implementationStr = JSON.stringify(implementationADF);
@@ -145,5 +188,44 @@ describe("JiraFormatter - @devintern/code Comment Markers", () => {
     expect(implementationStr).toContain("🤖");
     expect(assessmentStr).toContain("🤖");
     expect(incompleteStr).toContain("⚠️");
+  });
+});
+
+describe("JiraFormatter - short agent output", () => {
+  const SUCCESS_FALLBACK = "completed the implementation successfully";
+
+  test.each(["Error: Reached max turns (500)", "Done"])(
+    "incomplete comment shows short output %p verbatim without claiming success",
+    (output) => {
+      const adf = JiraFormatter.createIncompleteImplementationCommentADF(output);
+      const adfString = JSON.stringify(adf);
+      expect(adfString).toContain(output);
+      expect(adfString).not.toContain(SUCCESS_FALLBACK);
+    },
+  );
+
+  test.each(["", "  \n\n ", "\u001b[31m\u001b[0m"])(
+    "incomplete comment says there was no output for %p",
+    (output) => {
+      const adfString = JSON.stringify(
+        JiraFormatter.createIncompleteImplementationCommentADF(output),
+      );
+      expect(adfString).toContain("The agent produced no output.");
+      expect(adfString).not.toContain(SUCCESS_FALLBACK);
+    },
+  );
+
+  test.each(["", "Done"])("success summary replaces short output %p", (output) => {
+    const adfString = JSON.stringify(JiraFormatter.createImplementationCommentADF(output));
+    expect(adfString).toContain(
+      "@devintern completed the implementation successfully. Please check the committed changes for details.",
+    );
+  });
+
+  test("success summary keeps output of 50 characters or more", () => {
+    const output = "Added the login form and covered it with unit tests.";
+    const adfString = JSON.stringify(JiraFormatter.createImplementationCommentADF(output));
+    expect(adfString).toContain(output);
+    expect(adfString).not.toContain(SUCCESS_FALLBACK);
   });
 });

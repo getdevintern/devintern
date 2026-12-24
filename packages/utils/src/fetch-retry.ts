@@ -51,38 +51,60 @@ function defaultMaxRetries(): number {
   return parsed;
 }
 
+/** Wait a `Retry-After` header asks for (seconds or an HTTP date), or `undefined` without one. */
+function retryAfterMs(header: string | null): number | undefined {
+  if (!header) return undefined;
+  const seconds = Number.parseInt(header, 10);
+  if (!Number.isNaN(seconds)) return seconds * 1000;
+  return Math.max(0, new Date(header).getTime() - Date.now());
+}
+
+/** Exponential backoff before the next attempt, capped, with up to 50% jitter. */
+function backoffMs(attempt: number, baseDelay: number, maxDelay: number, jitter: boolean): number {
+  const delay = Math.min(baseDelay * 2 ** (attempt - 1), maxDelay);
+  return jitter ? delay + Math.random() * delay * 0.5 : delay;
+}
+
 /**
  * Fetch with exponential backoff retry for transient failures.
  * Automatically retries on network errors and retryable HTTP status codes.
  *
  * @param url - The URL to fetch
  * @param options - Fetch options (method, headers, body, etc.)
- * @param retryOptions - Retry configuration
+ * @param retryOptions - Retry configuration; `fetchImpl` replaces the global
+ *   `fetch` (tests/proxies). `shouldRetry` is asked right before each repeat of
+ *   the request; `false` returns the last response or throws the last error
  * @returns The fetch Response object
  */
 export async function fetchWithRetry(
   url: string,
   options?: RequestInit,
-  retryOptions?: {
+  retryOptions: {
     maxRetries?: number;
     baseDelay?: number;
     maxDelay?: number;
     jitter?: boolean;
     verbose?: boolean;
-  },
+    fetchImpl?: typeof fetch;
+    shouldRetry?: () => boolean;
+  } = {},
 ): Promise<Response> {
-  const maxRetries = retryOptions?.maxRetries ?? defaultMaxRetries();
-  const baseDelay = retryOptions?.baseDelay ?? 1000;
-  const maxDelay = retryOptions?.maxDelay ?? 30000;
-  const jitter = retryOptions?.jitter ?? true;
-  const verbose = retryOptions?.verbose ?? false;
+  const {
+    maxRetries = defaultMaxRetries(),
+    baseDelay = 1000,
+    maxDelay = 30000,
+    jitter = true,
+    verbose = false,
+    fetchImpl = fetch,
+    shouldRetry = () => true,
+  } = retryOptions;
 
   let lastError: Error | null = null;
   let failedAttempts = 0;
 
   for (let attempt = 1; attempt <= maxRetries + 1; attempt++) {
     try {
-      const response = await fetch(url, options);
+      const response = await fetchImpl(url, options);
 
       if (RETRYABLE_STATUS_CODES.has(response.status)) {
         failedAttempts++;
@@ -91,23 +113,9 @@ export async function fetchWithRetry(
           return response;
         }
 
-        const retryAfter = response.headers.get("Retry-After");
-        let delay: number;
-
-        if (retryAfter) {
-          const seconds = Number.parseInt(retryAfter, 10);
-          if (!Number.isNaN(seconds)) {
-            delay = seconds * 1000;
-          } else {
-            const date = new Date(retryAfter);
-            delay = Math.max(0, date.getTime() - Date.now());
-          }
-        } else {
-          delay = Math.min(baseDelay * 2 ** (attempt - 1), maxDelay);
-          if (jitter) {
-            delay = delay + Math.random() * delay * 0.5;
-          }
-        }
+        const delay =
+          retryAfterMs(response.headers.get("Retry-After")) ??
+          backoffMs(attempt, baseDelay, maxDelay, jitter);
 
         if (verbose) {
           console.warn(
@@ -115,6 +123,7 @@ export async function fetchWithRetry(
           );
         }
         await sleep(delay);
+        if (!shouldRetry()) return response;
         continue;
       }
 
@@ -143,10 +152,7 @@ export async function fetchWithRetry(
         throw lastError;
       }
 
-      let delay = Math.min(baseDelay * 2 ** (attempt - 1), maxDelay);
-      if (jitter) {
-        delay = delay + Math.random() * delay * 0.5;
-      }
+      const delay = backoffMs(attempt, baseDelay, maxDelay, jitter);
 
       if (verbose) {
         console.warn(
@@ -154,6 +160,7 @@ export async function fetchWithRetry(
         );
       }
       await sleep(delay);
+      if (!shouldRetry()) throw lastError;
     }
   }
 

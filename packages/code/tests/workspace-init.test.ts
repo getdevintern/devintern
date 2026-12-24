@@ -18,8 +18,8 @@ import {
   runWorkerScaffold,
   upsertWorkerOperatingPolicy,
   upsertWorkspaceDefaults,
-  writeSentryErrorMonitor,
 } from "../src/lib/workspace/init";
+import { writeSentryErrorMonitor } from "../src/lib/workspace/sentry-monitor";
 import { workspaceConfigPath, workspaceEnvPath } from "../src/lib/workspace/paths";
 
 function git(cwd: string, command: string): string {
@@ -86,6 +86,11 @@ describe("worker scaffold/add-repo", () => {
     expect(config.repos).toEqual([]);
 
     expect(runWorkerScaffold()).toBe(1); // second run refuses
+  });
+
+  test.skipIf(process.platform === "win32")("scaffold creates an owner-only config", () => {
+    expect(runWorkerScaffold()).toBe(0);
+    expect(statSync(workspaceConfigPath()).mode & 0o777).toBe(0o600);
   });
 
   test("scaffold next steps name tracker, task_query, env path, and doctor", () => {
@@ -333,7 +338,7 @@ catch_up_missed = true
       repo: "origin",
       query: "environment:production",
     });
-    const firstEnvPath = join(workspaceDir, first.envFile);
+    const firstEnvPath = join(workspaceDir, first.envFile!);
     chmodSync(firstEnvPath, 0o644);
     const duplicate = writeSentryErrorMonitor(workspaceDir, {
       authToken: "token-1",
@@ -378,7 +383,7 @@ catch_up_missed = true
 
     expect(result.id).toBe("sentry-api-2");
     expect(readFileSync(occupiedPath, "utf8")).toBe("KEEP_ME=1\n");
-    expect(readFileSync(join(workspaceDir, result.envFile), "utf8")).toBe(
+    expect(readFileSync(join(workspaceDir, result.envFile!), "utf8")).toBe(
       "SENTRY_AUTH_TOKEN=new-token\n",
     );
   });

@@ -395,6 +395,7 @@ describe("page chat turns", () => {
       expect.arrayContaining([
         join(workspaceDir, ".env"),
         join(workspaceDir, "env"),
+        join(workspaceDir, "credentials"),
         workspaceConfigPath(workspaceDir),
         stateDir,
       ]),
@@ -421,6 +422,7 @@ describe("page chat turns", () => {
     expect(workspace?.policy.denyReadPaths).toEqual([
       join(workspaceDir, ".env"),
       join(workspaceDir, "env"),
+      join(workspaceDir, "credentials"),
     ]);
   });
 
@@ -466,6 +468,8 @@ describe("page chat turns", () => {
     for (const name of [
       "propose_workspace_change",
       "propose_run_automation",
+      "propose_automation_prompt_change",
+      "get_automation_prompt",
       "validate_workspace_config",
       "get_workspace_config",
       "delegate_task",
@@ -916,6 +920,22 @@ describe("propose_pr_feedback", () => {
       expect(worker.dispatched).toHaveLength(0);
       expect(fake.posted).toHaveLength(0);
     }
+  });
+
+  test("an unreadable PR state fails the apply instead of refusing it as closed", async () => {
+    const proposal = propose();
+    const worker = fakeDispatcher();
+    const fake = fakeChannel(RELAY_BOT_LOGIN, { state: "unknown" });
+    await expect(
+      dispatchPrFeedback(
+        workspaceDir,
+        { ...feedbackPayload(proposal), alsoPostComment: true },
+        { proposalId: proposal.id, actor: "cli" },
+        { channel: fake.channel, dispatch: worker.dispatch },
+      ),
+    ).rejects.toThrow("unreadable PR state");
+    expect(worker.dispatched).toHaveLength(0);
+    expect(fake.posted).toHaveLength(0);
   });
 
   test("apply re-checks the registry, and needs a worker to dispatch to", async () => {

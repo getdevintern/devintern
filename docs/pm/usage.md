@@ -4,7 +4,7 @@ sidebarLabel: "Using DevIntern PM"
 description: "Interactive drafting, source inputs, and posting flows for @devintern/pm."
 section: "Create Tasks"
 order: 1
-dateModified: 2026-11-18
+dateModified: 2026-12-11
 ---
 
 # DevIntern PM Usage Guide
@@ -44,6 +44,8 @@ devpm --log <text> [options]
 devpm --prompt <text> [options]
 ```
 
+To create a ticket you have already written, see [Create without an agent](#create-without-an-agent).
+
 | Option                | Description                                                                                                                                           |
 | --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `--figma <url>`       | Figma design node URL. Needs Claude Code with the [Figma MCP server](https://developers.figma.com/docs/figma-mcp-server/remote-server-installation/). |
@@ -53,6 +55,7 @@ devpm --prompt <text> [options]
 | `--type, -t <type>`   | Issue type, default `Task` (e.g. Story, Bug, Epic). Ignored by Linear, Trello, and Asana.                                                             |
 | `--custom, -c <text>` | Extra instructions for the draft.                                                                                                                     |
 | `--attach <path>`     | Attach a local file (repeatable, max 10). See [Attachments](#attachments).                                                                            |
+| `--label <name>`      | Apply an existing tracker label (repeatable or comma-separated). See [Labels](#labels).                                                               |
 | `--style, -s <style>` | `pm` (default: user story, Given/When/Then criteria, non-goals, success metrics) or `technical` (adds Technical Considerations).                      |
 | `--harness <name>`    | Agent to run for this command. See [Configuration](./configuration.md#agent-harness).                                                                 |
 | `--model, -m <model>` | Model for this run (overrides `AGENT_MODEL`); format depends on the harness.                                                                          |
@@ -61,6 +64,7 @@ devpm --prompt <text> [options]
 | `--confirm`           | Confirm each subtask before it is created.                                                                                                            |
 | `--verbose, -v`       | Log API calls (same as `DEVINTERN_VERBOSE=1`).                                                                                                        |
 | `--no-update`         | Skip the update check for this run.                                                                                                                   |
+| `--version, -V`       | Show the version.                                                                                                                                     |
 | `--help, -h`          | Show help.                                                                                                                                            |
 
 ### Examples
@@ -71,6 +75,28 @@ devpm --log "$(cat error.log)" --type Bug --style technical
 devpm --prompt "Implement OAuth login" --decompose --confirm
 devpm --prompt "Refine checkout" --attach ./notes.md --attach ./shot.png
 ```
+
+## Create without an agent
+
+Pass the title and body yourself and `devpm` creates the ticket as is, without running an AI agent:
+
+```bash
+devpm --title "Fix login redirect" --description "$(cat ticket.md)" --type Bug
+```
+
+Both flags are required. `--type`, `--epic`, `--label`, and `--attach` work as above, except that GitHub and GitLab can't store attachments, so `--attach` fails there without creating a ticket; `--prompt`, `--log`, `--figma`, `--custom`, `--decompose`, and `--confirm` are rejected.
+
+Use this from inside a sandboxed Claude Code run, such as a scheduled automation. Claude Code's sandbox hides its sign-in from the commands it runs, so `devpm --prompt` fails there with `Claude Code is not signed in`. Logging in again does not help.
+
+## Labels
+
+Use `--label` to label the new ticket, for example to route it to the repository your DevIntern worker maps to `site`:
+
+```bash
+devpm --prompt "Update the pricing page" --label site
+```
+
+Labels must already exist in your tracker (Markdown accepts any name) and are applied to the ticket only, not to `--decompose` subtasks. If a label is unknown or can't be applied, the ticket is still created without any of the requested labels, `devpm` prints a warning, and exits with code 1. Don't retry the whole command, or you'll get a duplicate ticket; add the label in your tracker.
 
 ## Attachments
 

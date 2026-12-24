@@ -9,9 +9,38 @@ import type {
 import { GitLabReviewsClient } from "./reviews";
 import { resolveGitLabCodeHostConfig } from "../index";
 import { extractAgentSummary } from "../../review/formatter";
+import {
+  dashboardConversationComment,
+  dashboardFeedbackReply,
+  feedbackCallerLabel,
+  feedbackOriginLabel,
+} from "../../review/dashboard-feedback";
+import type { DashboardFeedbackOutcome } from "../../review/dashboard-feedback";
+import type { DashboardFeedbackTrigger } from "../../review/mention-trigger";
+
+/** Leave the worker's note on the MR for a request that has no GitLab note of its own. */
+async function postDashboardNote(
+  client: GitLabReviewsClient,
+  mr: { projectId: number; iid: number },
+  request: DashboardFeedbackTrigger,
+  outcome: DashboardFeedbackOutcome,
+): Promise<void> {
+  try {
+    await client.postMergeRequestNote(
+      mr.projectId,
+      mr.iid,
+      dashboardFeedbackReply(request, outcome),
+    );
+  } catch (error) {
+    // The change is already pushed; a missing note must not fail the run.
+    console.warn(`   ⚠️  Could not post the dashboard feedback reply: ${(error as Error).message}`);
+  }
+}
 
 export async function createGitLabReviewAdapter(
   identity: ChangeRequestIdentity,
+  /** Text typed in the dashboard or a Linear agent session, addressed as feedback itself. */
+  dashboard?: DashboardFeedbackTrigger,
 ): Promise<ReviewAdapter> {
   const config = resolveGitLabCodeHostConfig(identity.instanceUrl);
   if (!config.ok) throw new Error(config.message);
@@ -31,6 +60,11 @@ export async function createGitLabReviewAdapter(
   let processedComments: ProcessedReviewComment[] = [];
   let processedConversationComments: ProcessedConversationComment[] = [];
   let gitlabDiscussionIds: string[] = [];
+  const replyNote = async (outcome: DashboardFeedbackOutcome) => {
+    if (!dashboard) return;
+    const mr = { projectId: gitlabContext.projectId, iid: prNumber };
+    await postDashboardNote(gitlabClient, mr, dashboard, outcome);
+  };
   return {
     change: pr,
     async loadFeedback() {
@@ -65,28 +99,50 @@ export async function createGitLabReviewAdapter(
         console.log(`   ${alreadyAddressed} already addressed (skipping)`);
       }
       console.log(`   ${remainingIds.size} remaining to address`);
-      if (remainingIds.size === 0) {
+      if (remainingIds.size === 0 && !dashboard) {
         console.log("\n✅ All unresolved GitLab feedback has been addressed already.");
         console.log(`   View MR: ${prUrl}`);
         return null;
       }
 
+      // Not in `processedConversationComments`: that list gets addressed marks.
+      const conversationComments = dashboard
+        ? [dashboardConversationComment(dashboard), ...processedConversationComments]
+        : processedConversationComments;
       const feedback: ProcessedReviewFeedback = {
         ...gitlabContext.feedback,
+        // With no pending note, the person who asked is the only reviewer.
+        ...(dashboard && remainingIds.size === 0
+          ? { reviewer: feedbackCallerLabel(dashboard.actor) }
+          : {}),
         comments: processedComments,
-        conversationComments:
-          processedConversationComments.length > 0 ? processedConversationComments : undefined,
+        conversationComments: conversationComments.length > 0 ? conversationComments : undefined,
       };
+      const requested = dashboard
+        ? ` (requested from ${feedbackOriginLabel(dashboard.actor)})`
+        : "";
 
       return {
         feedback,
-        stageSummary: `addressing ${remainingIds.size} GitLab feedback note(s) from ${feedback.reviewer}`,
+        stageSummary: `addressing ${remainingIds.size} GitLab feedback note(s) from ${feedback.reviewer}${requested}`,
         stageDetail: {
           provider: "gitlab",
           reviewers: feedback.reviewer,
           reviewComments: processedComments.length,
           conversationComments: processedConversationComments.length,
+          // The full request stays on the run record; the MR note never quotes Linear text.
+          ...(dashboard
+            ? {
+                dashboardRequest: {
+                  proposalId: dashboard.proposalId,
+                  actor: dashboard.actor,
+                  chatId: dashboard.chatId,
+                  body: dashboard.body,
+                },
+              }
+            : {}),
         },
+        ...(dashboard ? { dashboardRequest: dashboard } : {}),
       };
     },
     async beforePush() {
@@ -128,6 +184,8 @@ export async function createGitLabReviewAdapter(
           `   ⚠️  Could not reply to ${replies.failures.length} discussion(s): ${replies.failures.join("; ")}`,
         );
       }
+      await replyNote("addressed");
     },
+    ...(dashboard ? { reportNoChanges: () => replyNote("no_changes") } : {}),
   };
 }

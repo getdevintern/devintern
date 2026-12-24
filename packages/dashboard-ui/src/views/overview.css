@@ -494,7 +494,9 @@
 
 /* Every row, queued included, stacks below 540px. */
 @container (max-width: 540px) {
-  .aw-row {
+  .aw-row,
+  /* The wide queued template is more specific than `.aw-row`, so name it too. */
+  .aq-item > details > summary.aw-row {
     grid-template-columns: minmax(0, 1fr) 4.75rem;
     gap: 8px 12px;
   }

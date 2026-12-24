@@ -106,6 +106,19 @@ export function saveSpoolEntry(
   return path;
 }
 
+/**
+ * Return the file holding this report, writing `payload` into it first.
+ *
+ * An existing entry keeps its metadata but takes the new payload, so a retry
+ * from the file sends what was last attempted (e.g. with `--security` added).
+ */
+export function upsertSpoolEntry(dir: string, payload: BugReportPayload): string {
+  const found = findSpoolEntryFile(dir, payload.reportId);
+  if (!found) return saveSpoolEntry(dir, payload);
+  writeJson(found.path, { ...found.entry, payload } satisfies SpoolEntry);
+  return found.path;
+}
+
 /** Read a payload or spool entry from a file. */
 export function readSpoolFile(path: string): SpoolEntry | null {
   try {

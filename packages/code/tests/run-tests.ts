@@ -3,6 +3,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -13,7 +14,7 @@ import { delimiter, join, resolve } from "node:path";
 import { sweepStaleDevinternTempDirs } from "../src/lib/utils/temp-cleanup";
 import { GUARD_FILES } from "./setup/guard-files";
 import { mutatingServiceCalls, SERVICE_MANAGER_COMMANDS } from "./setup/service-stubs";
-import { normalizeTestArgs } from "./setup/test-args";
+import { normalizeTestArgs, parallelTestFlags } from "./setup/test-args";
 import { stripWorkerInjectedEnv } from "./setup/worker-env";
 
 // Test temp dirs are removed on process exit, which a SIGKILLed or timed-out
@@ -22,10 +23,12 @@ import { stripWorkerInjectedEnv } from "./setup/worker-env";
 // an agent sandbox with its own TMPDIR prunes that directory too.
 sweepStaleDevinternTempDirs();
 
-const existingCeilings = process.env.GIT_CEILING_DIRECTORIES;
-const gitCeilingDirectories = [resolve(tmpdir()), existingCeilings]
-  .filter((value): value is string => Boolean(value))
-  .join(delimiter);
+// Give the test child its own TMPDIR so every temp directory a test creates is
+// contained in one per-run root. The parent removes that root after the child
+// exits (covering crashed/killed runs and leaks), and can inspect it first to
+// notice new per-test leaks reliably without racing other processes using the
+// host's shared temp directory.
+const runTempRoot = mkdtempSync(join(tmpdir(), "devintern-test-run-"));
 
 // Give every bun test child a safe WEBHOOK_QUEUE_DB in its process-start
 // environment. The per-file guard (tests/setup/guard-queue-db.ts) re-pins it
@@ -46,11 +49,19 @@ const gitCeilingDirectories = [resolve(tmpdir()), existingCeilings]
 const queueDbTempDir = mkdtempSync(join(tmpdir(), "devintern-test-state-"));
 process.on("exit", () => {
   try {
+    rmSync(runTempRoot, { recursive: true, force: true });
     rmSync(queueDbTempDir, { recursive: true, force: true });
   } catch {
     // Best effort: leftover temp state under the OS tmpdir is harmless.
   }
 });
+
+const existingCeilings = process.env.GIT_CEILING_DIRECTORIES;
+// The child's tmpdir() resolves to runTempRoot, so the git ceiling must include
+// that path (and the parent tmpdir it lives under).
+const gitCeilingDirectories = [resolve(tmpdir()), resolve(runTempRoot), existingCeilings]
+  .filter((value): value is string => Boolean(value))
+  .join(delimiter);
 
 // Service-manager commands resolve through PATH, so shadow them with stubs
 // that never reach the real systemd/launchd. The service unit name is fixed
@@ -122,6 +133,7 @@ for (const key of [
   "DEVINTERN_WORKER_CHILD",
   "DEVINTERN_WORKSPACE_REPO",
   "DEVINTERN_WORKSPACE_TEAM",
+  "DEVINTERN_LINEAR_CREDENTIAL_TEAM",
   "DEVINTERN_WORKSPACE_PIPELINE_REPO",
   "DEVINTERN_RUN_ORIGIN",
   "DEVINTERN_ACTIONED_SOURCE",
@@ -149,17 +161,27 @@ const GUARD_PRELOADS = GUARD_FILES.flatMap((name) => [
 // exist relative to the invoking directory into tests/-relative ones.
 const testArgs = normalizeTestArgs(process.argv.slice(2), process.cwd(), import.meta.dir);
 
-const child = Bun.spawn(["bun", "test", "--timeout=30000", ...GUARD_PRELOADS, ...testArgs], {
+// Test files run in parallel worker processes (one per CPU core). Each worker
+// starts with the environment below and re-runs the guard preloads for every
+// file, which pin a fresh queue DB and workspace dir. DEVINTERN_TEST_SERIAL=1
+// runs everything in one process instead.
+const parallelFlags = parallelTestFlags(testArgs, process.env);
+
+const command = ["bun", "test", "--timeout=30000", ...parallelFlags, ...GUARD_PRELOADS];
+const child = Bun.spawn([...command, ...testArgs], {
   cwd: import.meta.dir,
   env: {
     ...childEnv,
     PATH: [serviceStubDir, childEnv.PATH].filter(Boolean).join(delimiter),
     GIT_CEILING_DIRECTORIES: gitCeilingDirectories,
+    TMPDIR: runTempRoot,
     WEBHOOK_QUEUE_DB: join(queueDbTempDir, "queue.db"),
     DEVINTERN_WORKSPACE_DIR: join(queueDbTempDir, "workspace"),
     SENTRY_DISABLED: "1",
     // Test dashboards never shell out to the developer's real `tailscale`.
     DASHBOARD_TAILSCALE_AUTODETECT: "0",
+    // Code under test never opens the developer's real browser.
+    DEVINTERN_NO_BROWSER: "1",
   },
   stdin: "inherit",
   stdout: "inherit",
@@ -167,8 +189,30 @@ const child = Bun.spawn(["bun", "test", "--timeout=30000", ...GUARD_PRELOADS, ..
 });
 
 const exitCode = await child.exited;
+// Long-lived shared temp locations plus tool caches are intentional; anything
+// else left in the per-run root is an uncleaned per-test directory/file.
+const ALLOWED_TEMP_LEFTOVERS = [
+  /^devintern-prompts(?:-\d+)?$/,
+  /^devintern-tasks(?:-\d+)?$/,
+  /^node-compile-cache$/,
+  // Created by the v8-compile-cache package in tools tests spawn (e.g. yarn 1).
+  /^v8-compile-cache(?:-\d+)?$/,
+];
+const tempLeftovers = readdirSync(runTempRoot).sort();
+const unexpectedLeftovers = tempLeftovers.filter(
+  (name) => !ALLOWED_TEMP_LEFTOVERS.some((pattern) => pattern.test(name)),
+);
+if (unexpectedLeftovers.length > 0) {
+  console.error(
+    "\n❌ Tests left temp entries behind in TMPDIR:\n" +
+      unexpectedLeftovers.map((name) => `   ${name}`).join("\n") +
+      "\nClean them up in the test (or its afterEach/afterAll), even when the test fails.",
+  );
+}
 const calls = existsSync(serviceStubLog) ? readFileSync(serviceStubLog, "utf8") : "";
 const mutating = mutatingServiceCalls(calls);
+rmSync(runTempRoot, { recursive: true, force: true });
+rmSync(queueDbTempDir, { recursive: true, force: true });
 if (mutating.length > 0) {
   console.error(
     "\n❌ Tests ran state-changing service-manager commands (stubbed, so nothing reached the real " +
@@ -177,4 +221,5 @@ if (mutating.length > 0) {
   );
   process.exit(exitCode === 0 ? 1 : exitCode);
 }
-process.exit(exitCode);
+const finalExitCode = exitCode === 0 && unexpectedLeftovers.length > 0 ? 1 : exitCode;
+process.exit(finalExitCode);

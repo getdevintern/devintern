@@ -35,7 +35,8 @@ export function proposalsUsage(): string {
     "  list           Pending and in-progress proposals, newest first (default;",
     "                 --all includes applied/discarded)",
     "  show <id>      One proposal with its diff or task details",
-    "  apply <id>     Apply it: write workspace.toml, enqueue the task, or run the automation",
+    "  apply <id>     Apply it: write workspace.toml or an automation's prompt file,",
+    "                 enqueue the task, or run the automation",
     "  discard <id>   Drop a pending proposal (kept as history)",
     "",
     "Options:",
@@ -70,7 +71,9 @@ function renderShow(proposal: Proposal): string {
   if (view.rationale) lines.push(`  Why: ${view.rationale}`);
   if (view.lastError) lines.push(`  Last apply failed: ${view.lastError}`);
   if (view.result) lines.push(`  Result: ${view.result.summary}`);
-  if (proposal.kind === "workspace_config") lines.push("", proposal.payload.diff.trimEnd());
+  if (proposal.kind === "workspace_config" || proposal.kind === "automation_prompt") {
+    lines.push("", proposal.payload.diff.trimEnd());
+  }
   if (proposal.kind === "task" || proposal.kind === "pr_feedback") {
     lines.push("", proposal.payload.body);
   }

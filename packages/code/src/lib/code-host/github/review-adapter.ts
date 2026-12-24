@@ -10,7 +10,12 @@ import type {
 import { GitHubReviewsClient, resolveGitHubAuthMode } from "./reviews";
 import { GitHubAppAuth } from "./app-auth";
 import { botMentionCandidates, mentionsAnyBot, mentionsBot } from "../../acquirers/mention-sweep";
-import { dashboardFeedbackReply, feedbackCallerLabel } from "../../review/dashboard-feedback";
+import {
+  dashboardConversationComment,
+  dashboardFeedbackReply,
+  feedbackCallerLabel,
+  feedbackOriginLabel,
+} from "../../review/dashboard-feedback";
 import type { DashboardFeedbackOutcome } from "../../review/dashboard-feedback";
 import type {
   CommentMentionTrigger,
@@ -20,6 +25,7 @@ import type {
 import { AuthorGate } from "../../review/author-gate";
 import { MENTION_KIND_LABEL, loadMention, mentionAuthorized } from "./mention-item";
 import type { FeedbackReview, MentionItem } from "./mention-item";
+import { hasGitHubCredential } from "./auth";
 /** Hidden marker that lets a retried run recognize its own fork-refusal comment. */
 const REFUSAL_MARKER = "<!-- devintern:fork-refusal -->";
 
@@ -362,7 +368,8 @@ async function collectConversationCandidates(
     const reviewSubmittedAt = new Date(review.submittedAt);
     candidates.push(
       ...rawIssueComments.filter(
-        (c) => c.user.login === review.reviewer && new Date(c.created_at) >= reviewSubmittedAt,
+        (c): c is typeof c & { user: { login: string } } =>
+          c.user?.login === review.reviewer && new Date(c.created_at) >= reviewSubmittedAt,
       ),
     );
   }
@@ -422,18 +429,6 @@ async function postDashboardReply(
   }
 }
 
-/** The dashboard request as the conversation comment the agent reads. */
-function dashboardConversationComment(
-  request: DashboardFeedbackTrigger,
-): ProcessedConversationComment {
-  return {
-    id: 0,
-    body: request.body,
-    author: feedbackCallerLabel(request.actor),
-    createdAt: new Date().toISOString(),
-  };
-}
-
 /** Assemble the feedback a run addresses plus its run-record stage. */
 function buildFeedbackSelection(input: {
   pr: { title: string; head: { ref: string } };
@@ -468,7 +463,7 @@ function buildFeedbackSelection(input: {
     conversationComments: conversationComments.length > 0 ? conversationComments : undefined,
   };
   const mentionSummary = dashboard
-    ? " (requested from the DevIntern dashboard)"
+    ? ` (requested from ${feedbackOriginLabel(dashboard.actor)})`
     : mentionItem
       ? ` (triggered by an @mention in a ${MENTION_KIND_LABEL[mentionItem.trigger.kind]})`
       : "";
@@ -512,7 +507,7 @@ export async function createGitHubReviewAdapter(
   const mention = options.mention?.kind === "dashboard" ? undefined : options.mention;
   // Get GitHub App author info if available (for commit attribution)
   let gitAuthor: { name: string; email: string } | undefined;
-  if (!process.env.GITHUB_TOKEN) {
+  if (!hasGitHubCredential()) {
     const githubAppAuth = GitHubAppAuth.fromEnvironment();
     if (githubAppAuth) {
       try {

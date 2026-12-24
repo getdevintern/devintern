@@ -209,12 +209,14 @@ describe("resolveConflictsOnPr", () => {
 
   test("resolves a conflicted merge via the agent and pushes", async () => {
     const prompts: string[] = [];
+    const logs: unknown[] = [];
     const result = await resolveConflictsOnPr(PR_URL, {
       cwd: repoDir,
       noComment: true,
       fetchPr: async () => prInfo(),
-      agentRunner: async (prompt, workDir) => {
+      agentRunner: async (prompt, workDir, _verbose, log) => {
         prompts.push(prompt);
+        logs.push(log);
         // Resolve like a competent agent: merge both intents, finish the merge.
         writeFileSync(join(workDir, "greeting.txt"), "hello from main and the branch\n");
         git(workDir, "add -A");
@@ -225,6 +227,7 @@ describe("resolveConflictsOnPr", () => {
 
     expect(result.outcome).toBe("resolved");
     expect(prompts[0]).toContain("greeting.txt");
+    expect(logs).toEqual([{ origin: "conflict_resolution", label: "conflict-resolution" }]);
 
     // The merge landed on origin's feature branch.
     const shipped = mkdtempSync(join(tmpdir(), "devintern-conflict-verify-"));
@@ -630,6 +633,7 @@ describe("resolveConflictsOnPr", () => {
     writeFileSync(hookPath, "#!/bin/sh\necho 'hook exploded' >&2\nexit 1\n", { mode: 0o755 });
 
     const comments: string[] = [];
+    const hookFixLogs: unknown[] = [];
     const result = await resolveConflictsOnPr(PR_URL, {
       cwd: repoDir,
       verifyAttempts: 1,
@@ -637,8 +641,9 @@ describe("resolveConflictsOnPr", () => {
         comments.push(body);
       },
       fetchPr: async () => prInfo(),
-      agentRunner: async (prompt, workDir) => {
+      agentRunner: async (prompt, workDir, _verbose, log) => {
         if (prompt.includes("Fix Pre-Push Hook Failures")) {
+          hookFixLogs.push(log);
           // The hook is permanently broken here; the agent cannot fix it.
           return { success: true, output: "cannot fix" };
         }
@@ -655,6 +660,10 @@ describe("resolveConflictsOnPr", () => {
     expect(comments).toHaveLength(1);
     expect(comments[0]).toContain("could not publish the merge");
     expect(comments[0]).toContain("manual action needed");
+    expect(hookFixLogs[0]).toEqual({
+      origin: "conflict_resolution",
+      label: "conflict-resolution",
+    });
 
     // Origin's feature branch never received the merge.
     expect(git(seedDir, "rev-parse origin/feature/change").trim()).toBe(untouchedHead);

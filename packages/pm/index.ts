@@ -18,11 +18,12 @@ import { initializeProject } from "./lib/init";
 import { isInteractive, runPmInitWizard } from "./lib/init-wizard";
 import {
   extractHarnessFlags,
+  extractLabelFlags,
   parseArgs,
   parseEffortValue,
   validateHarnessName,
 } from "./lib/parse-args";
-import type { CLIArgs, ParsedArgs } from "./lib/parse-args";
+import type { CLIArgs, DirectCreateArgs, ParsedArgs } from "./lib/parse-args";
 import { runConnect } from "./lib/chat/connect";
 import { runServe } from "./lib/chat/serve";
 import {
@@ -42,7 +43,7 @@ import {
 } from "@devintern/utils";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { isInteractiveCancelled, runCreateFlow } from "./lib/create-flow";
+import { isInteractiveCancelled, runCreateFlow, runDirectCreate } from "./lib/create-flow";
 import type { InteractiveHandle } from "./lib/create-flow";
 
 // Version is injected at build time via --define; falls back to package.json for `bun run`.
@@ -147,8 +148,8 @@ async function main() {
   }
 
   // handleUtilityCommand consumed every command sentinel; what remains is a
-  // one-shot CLI run or interactive mode.
-  const taskArgs = parsedArgs as CLIArgs | null;
+  // one-shot CLI run (agent-drafted or direct) or interactive mode.
+  const taskArgs = parsedArgs as CLIArgs | DirectCreateArgs | null;
 
   // Validate the harness name (if any) only for modes that actually use it.
   validateHarnessName(harnessFlags.harness);
@@ -171,16 +172,22 @@ async function main() {
       harnessName: harnessFlags.harness,
     });
 
+    const draftingArgs = taskArgs && "source" in taskArgs ? taskArgs : undefined;
     const engine: PmEngine = await createEngine(configForInteractive, {
       // loadConfig() has already loaded .devintern-pm/.env into process.env,
       // so AGENT_MODEL / AGENT_EFFORT from the project config are visible
       // here. The --model / --effort flags win over the environment.
-      model: taskArgs?.model ?? process.env.AGENT_MODEL,
-      effort: taskArgs?.effort ?? resolveEnvEffort(),
+      model: draftingArgs?.model ?? process.env.AGENT_MODEL,
+      effort: draftingArgs?.effort ?? resolveEnvEffort(),
     });
 
     if (taskArgs === null) {
-      await runInteractiveSession(engine, configForInteractive);
+      await runInteractiveSession(engine, configForInteractive, extractLabelFlags(args));
+      return;
+    }
+
+    if ("draft" in taskArgs) {
+      await runDirectCreate(engine, taskArgs);
       return;
     }
 
@@ -211,6 +218,7 @@ async function main() {
       issueType,
       projectKey,
       attachments,
+      labels: cliArgs.labels,
       interactiveHandle: null,
       config,
       engine,
@@ -307,7 +315,11 @@ type LoadedConfig = Awaited<ReturnType<typeof loadConfig>>;
  * Run the interactive wizard, reusing one Ink session across create-another
  * cycles. Resolves when the user finishes; exits the process on cancel.
  */
-async function runInteractiveSession(engine: PmEngine, config: LoadedConfig): Promise<void> {
+async function runInteractiveSession(
+  engine: PmEngine,
+  config: LoadedConfig,
+  labels: string[] | undefined,
+): Promise<void> {
   console.clear();
 
   // Fetch projects user has access to
@@ -434,6 +446,7 @@ async function runInteractiveSession(engine: PmEngine, config: LoadedConfig): Pr
       model: undefined,
       issueType: interactiveConfig.issueType,
       projectKey: interactiveConfig.projectKey,
+      labels,
       interactiveHandle,
       config,
       engine,

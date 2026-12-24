@@ -10,7 +10,7 @@ import { existsSync } from "fs";
 import { parseEnvFile } from "../workspace/env";
 import { workspaceEnvPath } from "../workspace/paths";
 import { findAgentReuseOffer, saveAgentHarness } from "./agent-reuse";
-import type { AppliedWrite } from "./worker-init-noninteractive-plan";
+import type { AppliedWrite } from "./worker-init-noninteractive-apply";
 import type { InitCheck } from "./worker-init-noninteractive-types";
 import type { FlagsRun } from "./worker-init-run";
 

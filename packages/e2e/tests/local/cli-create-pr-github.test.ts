@@ -1,0 +1,106 @@
+/**
+ * One-shot `devintern <task> --create-pr` against GitHub, offline.
+ *
+ * The built CLI runs a Markdown task from the seeded checkout, whose
+ * `https://github.com/...` origin is mapped to a local bare repository, against
+ * the loopback GitHub PR fake, with the deterministic agent. The remote's HEAD
+ * is `e2e-base` (not `main`), so the PR base shows how the target was resolved:
+ * without `--pr-target-branch` it is the remote's default branch, even when the
+ * checkout starts on another branch; with the flag it follows the flag.
+ */
+
+import { expect, test } from "bun:test";
+import { afterEachCleanup } from "../../helpers/cleanup-hooks";
+import { Database } from "bun:sqlite";
+import { existsSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { cliPath } from "../../helpers/fixture-workspace";
+import { GitHubStandaloneScenario } from "../../helpers/github-standalone-scenario";
+import {
+  BASE_BRANCH,
+  commitParents,
+  revParse,
+  SECOND_BRANCH,
+  showFile,
+} from "../../helpers/gitlab-webhook-scenario";
+import { checkedCommand, AGENT_TEST_TIMEOUT_MS } from "../../helpers/process";
+
+const cliTest = test.skipIf(!existsSync(cliPath));
+
+const TASK_KEY = "e2e-create-pr";
+const FEATURE_BRANCH = `feature/${TASK_KEY}`;
+
+let scenario: GitHubStandaloneScenario | undefined;
+
+afterEachCleanup(() => {
+  scenario?.dispose();
+  scenario = undefined;
+});
+
+for (const { name, startBranch, flags, base } of [
+  {
+    name: "without --pr-target-branch targets the remote default branch, not the starting branch",
+    startBranch: SECOND_BRANCH,
+    flags: [],
+    base: BASE_BRANCH,
+  },
+  {
+    name: "with --pr-target-branch targets that branch",
+    startBranch: BASE_BRANCH,
+    flags: ["--pr-target-branch", SECOND_BRANCH],
+    base: SECOND_BRANCH,
+  },
+]) {
+  cliTest(
+    `--create-pr (GitHub) ${name}`,
+    async () => {
+      const s = (scenario = new GitHubStandaloneScenario());
+      await s.open(undefined, { servePull: false });
+      await checkedCommand(["git", "checkout", startBranch], s.seed, s.env);
+      const baseHead = revParse(s.gitBin, s.remote, base);
+      const task = join(s.root, `${TASK_KEY}.md`);
+      writeFileSync(
+        task,
+        `---\nkey: ${TASK_KEY}\n---\n# Expand the greeting\n\nChange the greeting to Hello, world!\n`,
+      );
+
+      const result = await s.run(
+        [
+          task,
+          "--create-pr",
+          ...flags,
+          "--skip-clarity-check",
+          "--skip-comments",
+          "--hook-retries",
+          "0",
+          "--no-update",
+        ],
+        { E2E_AGENT_MODE: "implement" },
+      );
+      expect(result.exitCode, s.output(result)).toBe(0);
+      expect(result.stdout).toContain(`Pull request created: ${s.github.prUrl}`);
+
+      expect(s.github.writes("POST", `/repos/${s.github.slug}/pulls`)).toHaveLength(1);
+      expect(s.github.created).toMatchObject({ head: FEATURE_BRANCH, base });
+      // The task branch was cut from the target and pushed with the agent's edit.
+      const pushed = revParse(s.gitBin, s.remote, FEATURE_BRANCH);
+      expect(commitParents(s.gitBin, s.remote, pushed)).toEqual([baseHead]);
+      expect(showFile(s.gitBin, s.remote, FEATURE_BRANCH, "src/greeting.ts")).toBe(
+        'export const greeting = "Hello, world!";\n',
+      );
+
+      const db = new Database(s.env.WEBHOOK_QUEUE_DB, { readonly: true });
+      try {
+        expect(db.query("SELECT task_key, status, pr_url FROM runs").all()).toEqual([
+          { task_key: TASK_KEY, status: "succeeded", pr_url: s.github.prUrl },
+        ]);
+      } finally {
+        db.close();
+      }
+      expect(s.github.unexpectedRequests).toEqual([]);
+      expect(s.leaksToken(result)).toBe(false);
+      expect(s.filesContainingToken()).toEqual([]);
+    },
+    AGENT_TEST_TIMEOUT_MS,
+  );
+}

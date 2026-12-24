@@ -8,14 +8,20 @@
  * - `POST /repos/:o/:r/pulls` creates the PR (number 7); `GET .../pulls?head=`
  *   finds it. The head SHA and changed files are read from the local bare
  *   remote on every request, so a push by the worker is visible at once.
- * - `GET /repos/:o/:r` serves the repository metadata (default branch, push access).
+ * - `GET /repos/:o/:r` serves the repository metadata (default branch, push
+ *   access, and `private` per {@link repoPrivate}), or the HTTP error set in
+ *   {@link repoStatus}.
  * - `GET .../collaborators/:login/permission` answers `write` for everyone (the
- *   review author gate only lets people with write access steer a run).
+ *   review author gate only lets people with write access steer a run), `read`
+ *   for {@link readOnlyLogins}, and the HTTP error set in
+ *   {@link permissionStatus}.
+ * - `GET .../pulls/7` with the diff media type serves `git diff base...head`.
  * - `GET .../commits/<base>/status|check-runs` answer empty (the CI-permission probe).
  * - `GET .../pulls/7/reviews` and `.../pulls/7/comments` serve reviews and
  *   inline review comments the test adds with {@link addReview} and
  *   {@link addReviewComment}; `POST .../comments/:id/replies` and the review
  *   comment / issue comment `reactions` routes record the worker's answers.
+ *   The review list carries an ETag, so an unchanged list revalidates as 304.
  *
  * CI state for the worker's CI-repair loop is set per head SHA with
  * {@link failCommitStatus} and {@link failWorkflowRun}; it serves the combined
@@ -31,6 +37,7 @@
  */
 
 import { FAKE_GITHUB_LOGIN, FakeGitHubPulls } from "./fake-github-pulls";
+import type { FakeGitHubPullsRequest } from "./fake-github-pulls";
 
 /** A review submitted on the PR. */
 export interface FakeReview {
@@ -91,6 +98,14 @@ export interface FakeFeedIssueComment {
 /** Login of the human reviewer the tests act as; never the token's user. */
 export const FAKE_REVIEWER_LOGIN = "e2e-reviewer";
 
+/** Author of a review or comment; GitHub reports Apps as `Bot` with a `[bot]` login. */
+export interface FakeAuthor {
+  login: string;
+  type: "User" | "Bot";
+}
+
+const REVIEWER: FakeAuthor = { login: FAKE_REVIEWER_LOGIN, type: "User" };
+
 export class FakeGitHubWorkerPulls extends FakeGitHubPulls {
   reviews: FakeReview[] = [];
   reviewComments: FakeReviewComment[] = [];
@@ -107,11 +122,39 @@ export class FakeGitHubWorkerPulls extends FakeGitHubPulls {
   prAuthor: string | undefined;
   /** Logins whose collaborator permission is `read` instead of `write`. */
   readOnlyLogins = new Set<string>();
+  /** Logins whose permission lookup fails with this HTTP status (404, 502, …). */
+  permissionStatus = new Map<string, number>();
   /** Logins whose collaborator permission was probed, in request order. */
   permissionProbes: string[] = [];
+  /** `private` in the repository metadata; `undefined` omits the field. */
+  repoPrivate: boolean | undefined;
+  /** Fail the repository metadata read with this HTTP status (403, 404, …). */
+  repoStatus: number | undefined;
   private readonly failedStatuses = new Map<string, FakeFailedStatus[]>();
   private readonly failedRuns = new Map<string, FakeWorkflowRun[]>();
   created: { title: string; body: string; head: string; base: string } | undefined;
+  /** Bodies of `POST /pulls` without head/base (the doctor's permission probe). */
+  readonly pullProbes: unknown[] = [];
+  /** Bodies of `POST /pulls` that tried to create a PR. */
+  readonly pullCreateAttempts: unknown[] = [];
+  /** Answer the doctor's probe with this status instead of 422 (403, 404, 5xx). */
+  probeResponse: { status: number; message: string } | undefined;
+  /** Answer a real PR creation with this status instead of creating the PR. */
+  createResponse: { status: number; message: string } | undefined;
+  /**
+   * Answers for the next `PUT .../merge` requests, consumed in order (one per
+   * request); the PR is not merged by these. Empty falls through to the base
+   * merge, which accepts a matching `sha` and answers 409 for a stale one.
+   */
+  mergeResponses: Array<{ status: number; body: Record<string, unknown> }> = [];
+  /**
+   * Move the PR head to this SHA when the next `PUT .../merge` arrives, as if a
+   * push landed between the watcher's evaluation and the merge. The PUT (still
+   * carrying the old `sha`) then fails with GitHub's 409; later requests report
+   * the new head.
+   */
+  moveHeadOnNextMerge: string | undefined;
+  private headShaOverride: string | undefined;
   private nextId = 100;
 
   /** @param bare Local bare repository serving as `https://github.com/<slug>.git`. */
@@ -131,21 +174,34 @@ export class FakeGitHubWorkerPulls extends FakeGitHubPulls {
     });
   }
 
-  /** Submit a review by the human reviewer. */
-  addReview(state: FakeReview["state"], body: string): FakeReview {
+  /** Submit a review, by default as the human reviewer. */
+  addReview(
+    state: FakeReview["state"],
+    body: string,
+    author: FakeAuthor = REVIEWER,
+    submittedAt = new Date().toISOString(),
+  ): FakeReview {
     const review: FakeReview = {
       id: this.nextId++,
       state,
       body,
-      user: { login: FAKE_REVIEWER_LOGIN, type: "User" },
-      submitted_at: new Date().toISOString(),
+      user: { ...author },
+      submitted_at: submittedAt,
     };
     this.reviews.push(review);
     return review;
   }
 
-  /** Add an inline comment by the human reviewer, optionally belonging to `review`. */
-  addReviewComment(body: string, path: string, review?: FakeReview): FakeReviewComment {
+  /**
+   * Add an inline comment, optionally belonging to `review`. The author
+   * defaults to the review's author, else the human reviewer.
+   */
+  addReviewComment(
+    body: string,
+    path: string,
+    review?: FakeReview,
+    author: { login: string; type: string } = review?.user ?? REVIEWER,
+  ): FakeReviewComment {
     const comment: FakeReviewComment = {
       id: this.nextId++,
       body,
@@ -153,7 +209,7 @@ export class FakeGitHubWorkerPulls extends FakeGitHubPulls {
       line: 1,
       side: "RIGHT",
       diff_hunk: "@@ -1 +1 @@\n-old\n+new",
-      user: { login: FAKE_REVIEWER_LOGIN, type: "User" },
+      user: { ...author },
       created_at: new Date().toISOString(),
       ...(review ? { pull_request_review_id: review.id } : {}),
     };
@@ -208,6 +264,29 @@ export class FakeGitHubWorkerPulls extends FakeGitHubPulls {
     return this.reviewComments.filter((c) => c.user.login === FAKE_GITHUB_LOGIN);
   }
 
+  /** HTTP statuses of the review-list reads, in request order (304 = ETag matched). */
+  reviewListStatuses(): number[] {
+    return this.requests
+      .filter((r) => r.method === "GET" && r.path.endsWith(`/pulls/${this.number}/reviews`))
+      .map((r) => r.status);
+  }
+
+  /** `since` of each review-comment read, in request order (unfiltered reads are skipped). */
+  reviewCommentCursors(): string[] {
+    return this.requests
+      .filter((r) => r.method === "GET" && r.path.endsWith(`/pulls/${this.number}/comments`))
+      .flatMap((r) => new URLSearchParams(r.query).get("since") ?? []);
+  }
+
+  /** A 404 the test configured is not an unknown route. */
+  protected override isExpected404(entry: FakeGitHubPullsRequest): boolean {
+    if (this.repoStatus === 404 && entry.path === `/repos/${this.slug}`) return true;
+    if (entry.method === "POST" && entry.path === `/repos/${this.slug}/pulls`) return true;
+    const login = /\/collaborators\/(.+)\/permission$/.exec(entry.path)?.[1];
+    if (login && this.permissionStatus.get(login) === 404) return true;
+    return super.isExpected404(entry);
+  }
+
   protected override extraRoute(
     request: Request,
     rest: string,
@@ -215,17 +294,12 @@ export class FakeGitHubWorkerPulls extends FakeGitHubPulls {
   ): Response | undefined {
     const method = request.method;
     if (method === "POST" && rest === "/pulls") return this.createPull(body);
-    if (method === "GET" && rest === "") {
-      return Response.json({
-        full_name: this.slug,
-        default_branch: this.pr.baseRef,
-        permissions: { admin: false, push: true, pull: true },
-      });
-    }
+    if (method === "GET" && rest === "") return this.repository();
     const feed =
       this.feedRoute(request, rest) ??
       this.permissionRoute(request, rest) ??
-      this.overriddenPullRoute(request, rest);
+      this.pullReadRoute(request, rest) ??
+      this.scriptedMerge(request, rest);
     if (feed) return feed;
     // The CI-permission probe reads checks of the base branch; answer them empty.
     const probe = /^\/commits\/([^/]+)\/(status|check-runs)$/.exec(rest);
@@ -247,7 +321,7 @@ export class FakeGitHubWorkerPulls extends FakeGitHubPulls {
     if (ci) return ci;
     const pull = `/pulls/${this.number}`;
     if (method === "GET" && rest === "/pulls") return this.listPulls(url);
-    if (method === "GET" && rest === `${pull}/reviews`) return pageOf(this.reviews, url);
+    if (method === "GET" && rest === `${pull}/reviews`) return this.listReviews(request, url);
     if (method === "GET" && rest === `${pull}/comments`) return this.listReviewComments(url);
     const reply = new RegExp(`^${pull}/comments/(\\d+)/replies$`).exec(rest);
     if (method === "POST" && reply) return this.reply(Number(reply[1]), body);
@@ -264,12 +338,75 @@ export class FakeGitHubWorkerPulls extends FakeGitHubPulls {
     return undefined;
   }
 
-  /** `GET collaborators/:login/permission`: `write` unless the login is in {@link readOnlyLogins}. */
+  /** The configured answer for this merge request, or `undefined` for the base merge. */
+  private scriptedMerge(request: Request, rest: string): Response | undefined {
+    if (!this.created || request.method !== "PUT" || rest !== `/pulls/${this.number}/merge`) {
+      return undefined;
+    }
+    if (this.moveHeadOnNextMerge !== undefined) {
+      this.headShaOverride = this.moveHeadOnNextMerge;
+      this.moveHeadOnNextMerge = undefined;
+      this.pr.headSha = this.headShaOverride;
+      return Response.json(
+        { message: "Head branch was modified. Review and try the merge again." },
+        { status: 409 },
+      );
+    }
+    const next = this.mergeResponses.shift();
+    return next ? Response.json(next.body, { status: next.status }) : undefined;
+  }
+
+  /** `GET pulls/:n` answers that replace the base fake's JSON. */
+  private pullReadRoute(request: Request, rest: string): Response | undefined {
+    return this.diffRoute(request, rest) ?? this.overriddenPullRoute(request, rest);
+  }
+
+  /** `GET pulls/:n` asking for the diff media type, served from the bare remote. */
+  private diffRoute(request: Request, rest: string): Response | undefined {
+    if (!this.created || request.method !== "GET" || rest !== `/pulls/${this.number}`) {
+      return undefined;
+    }
+    if (!request.headers.get("accept")?.includes(".diff")) return undefined;
+    this.refreshFromRemote();
+    const result = Bun.spawnSync([
+      "git",
+      `--git-dir=${this.bare}`,
+      "diff",
+      `${this.pr.baseSha}...${this.pr.headSha}`,
+    ]);
+    if (result.exitCode !== 0) throw new Error(result.stderr.toString());
+    return new Response(result.stdout.toString(), {
+      headers: { "content-type": "text/plain" },
+    });
+  }
+
+  /** `GET /repos/:o/:r`, with the visibility the test configured. */
+  private repository(): Response {
+    if (this.repoStatus !== undefined) {
+      return Response.json({ message: "Unavailable" }, { status: this.repoStatus });
+    }
+    return Response.json({
+      full_name: this.slug,
+      default_branch: this.pr.baseRef,
+      permissions: { admin: false, push: true, pull: true },
+      ...(this.repoPrivate === undefined ? {} : { private: this.repoPrivate }),
+    });
+  }
+
+  /**
+   * `GET collaborators/:login/permission`: the {@link permissionStatus} error
+   * when set, else `read` for {@link readOnlyLogins} and `write` for the rest.
+   */
   private permissionRoute(request: Request, rest: string): Response | undefined {
     const collaborator = /^\/collaborators\/([^/]+)\/permission$/.exec(rest);
     if (request.method !== "GET" || !collaborator) return undefined;
     const login = decodeURIComponent(collaborator[1]!);
     this.permissionProbes.push(login);
+    const status = this.permissionStatus.get(login);
+    if (status !== undefined) {
+      const message = status === 404 ? "Not Found" : "Server Error";
+      return Response.json({ message }, { status });
+    }
     const level = this.readOnlyLogins.has(login) ? "read" : "write";
     return Response.json({ permission: level, role_name: level });
   }
@@ -290,6 +427,8 @@ export class FakeGitHubWorkerPulls extends FakeGitHubPulls {
         ? Response.json(found)
         : Response.json({ message: "Not Found" }, { status: 404 });
     }
+    // No PR yet: GitHub lists none (the mention sweep's reviews feed asks).
+    if (rest === "/pulls" && !this.created) return Response.json([]);
     if (rest === "/issues/comments") {
       return pageOf(
         this.feedIssueComments.filter((c) => c.created_at >= since),
@@ -423,6 +562,19 @@ export class FakeGitHubWorkerPulls extends FakeGitHubPulls {
   }
 
   private createPull(body: unknown): Response {
+    const request = (body ?? {}) as { head?: unknown; base?: unknown };
+    // The worker doctor's permission probe sends no head/base: GitHub authorizes,
+    // then fails validation with 422 and creates nothing.
+    const isProbe = request.head === undefined && request.base === undefined;
+    if (isProbe) this.pullProbes.push(body);
+    else this.pullCreateAttempts.push(body);
+    const configured = isProbe ? this.probeResponse : this.createResponse;
+    if (configured) {
+      return Response.json({ message: configured.message }, { status: configured.status });
+    }
+    if (isProbe) {
+      return Response.json({ message: "Validation Failed" }, { status: 422 });
+    }
     const {
       title,
       body: text,
@@ -470,6 +622,12 @@ export class FakeGitHubWorkerPulls extends FakeGitHubPulls {
     };
   }
 
+  /** Later pages stay empty; an unchanged list revalidates as 304. */
+  private listReviews(request: Request, url: URL): Response {
+    const first = Number(url.searchParams.get("page") ?? "1") <= 1;
+    return withEtag(request, first ? this.reviews : []);
+  }
+
   private listReviewComments(url: URL): Response {
     const since = url.searchParams.get("since");
     const comments = since
@@ -504,8 +662,14 @@ export class FakeGitHubWorkerPulls extends FakeGitHubPulls {
       }
       return result.stdout.toString().trim();
     };
-    this.pr.headSha = git("rev-parse", `refs/heads/${this.pr.headRef}`);
     this.pr.baseSha = git("rev-parse", `refs/heads/${this.pr.baseRef}`);
+    // A moved head (see moveHeadOnNextMerge) is not a real commit: keep the
+    // files the PR had and report the moved SHA.
+    if (this.headShaOverride !== undefined) {
+      this.pr.headSha = this.headShaOverride;
+      return;
+    }
+    this.pr.headSha = git("rev-parse", `refs/heads/${this.pr.headRef}`);
     this.pr.files = git("diff", "--name-only", `${this.pr.baseSha}...${this.pr.headSha}`)
       .split("\n")
       .filter(Boolean);

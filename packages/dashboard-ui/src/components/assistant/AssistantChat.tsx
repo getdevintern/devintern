@@ -11,7 +11,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useChat } from "@ai-sdk/react";
 import { DefaultChatTransport } from "ai";
-import type { UIMessage } from "ai";
+import type { FileUIPart, UIMessage } from "ai";
 import { Settings2 } from "lucide-react";
 
 import { Conversation } from "@/components/ai/conversation";
@@ -23,6 +23,7 @@ import { ASSISTANT_CHAT_URL, assistantFetch, stopChatTurn } from "@/lib/assistan
 import type { ChatKind, ProposalOutcome } from "@/lib/assistant-api";
 import { openAssistant } from "@/lib/assistant-bus";
 import type { ComposerDraft } from "@/lib/assistant-bus";
+import { fileToBase64 } from "@/lib/attachments";
 import {
   contextLabel,
   contextMetadata,
@@ -56,6 +57,21 @@ export interface AssistantChatProps {
   draft?: ComposerDraft | null;
   /** Called once a `send` draft was sent, or `held` in the composer while paused. */
   onDraftSent?: (held: boolean) => void;
+}
+
+/** The message's file parts: each file as a `data:` URL the server stores. */
+function toFileParts(files: File[]): Promise<FileUIPart[]> {
+  return Promise.all(
+    files.map(async (file) => {
+      const mediaType = file.type || "application/octet-stream";
+      return {
+        type: "file" as const,
+        mediaType,
+        filename: file.name,
+        url: `data:${mediaType};base64,${await fileToBase64(file)}`,
+      };
+    }),
+  );
 }
 
 /** Grows whenever the visible conversation does, to keep it scrolled down. */
@@ -163,13 +179,14 @@ function useComposerDraft(
   draft: ComposerDraft | null | undefined,
   options: {
     setInput: (text: string) => void;
-    send: (text: string) => void;
+    setFiles: (files: File[]) => void;
+    send: (text: string, files?: File[]) => void;
     paused: boolean;
     onSent?: (held: boolean) => void;
   },
 ): void {
-  const latest = useRef(options);
-  latest.current = options;
+  const latest = useRef({ ...options, files: draft?.files });
+  latest.current = { ...options, files: draft?.files };
   // A draft is sent once, however often the effect runs for it.
   const sent = useRef<number | null>(null);
   const seq = draft?.seq;
@@ -179,16 +196,19 @@ function useComposerDraft(
     if (seq === undefined || !text) return;
     if (!autoSend) {
       latest.current.setInput(text);
+      if (latest.current.files) latest.current.setFiles(latest.current.files);
       return;
     }
     if (sent.current === seq) return;
     // Deferred: StrictMode's simulated unmount stops the chat, which would
     // cancel a message sent straight from the effect.
     const timer = setTimeout(() => {
-      const { setInput, send, paused, onSent } = latest.current;
+      const { setInput, setFiles, send, paused, onSent } = latest.current;
       sent.current = seq;
-      if (paused) setInput(text);
-      else send(text);
+      if (paused) {
+        setInput(text);
+        setFiles(latest.current.files ?? []);
+      } else send(text, latest.current.files);
       onSent?.(paused);
     }, 0);
     return () => clearTimeout(timer);
@@ -211,6 +231,10 @@ export function AssistantChat({
     () =>
       new DefaultChatTransport<UIMessage>({
         api: ASSISTANT_CHAT_URL,
+        // The server reads only the last message; earlier attachments are not re-uploaded.
+        prepareSendMessagesRequest: ({ id, messages, body, trigger, messageId }) => ({
+          body: { ...body, id, messages: messages.slice(-1), trigger, messageId },
+        }),
         // Bun's `typeof fetch` adds `preconnect`, which the transport never calls.
         fetch: assistantFetch as typeof fetch,
       }),
@@ -226,6 +250,7 @@ export function AssistantChat({
     resume: resume.current,
   });
   const [input, setInput] = useState("");
+  const [files, setFiles] = useState<File[]>([]);
   const busy = status === "submitted" || status === "streaming";
   const paused = pausedNotice !== null;
   const contextRef = useRef(context);
@@ -234,15 +259,26 @@ export function AssistantChat({
   asSubjectRef.current = asSubject;
 
   const send = useCallback(
-    (text: string) => {
+    (text: string, attached: File[] = []) => {
       const chip = contextRef.current;
       const metadata = chip ? contextMetadata(chip, { asSubject: asSubjectRef.current }) : null;
-      void sendMessage({ text, ...(metadata ? { metadata } : {}) });
+      const message = { text, ...(metadata ? { metadata } : {}) };
       if (chip) onClearContext();
+      if (attached.length === 0) {
+        void sendMessage(message);
+        return;
+      }
+      void toFileParts(attached)
+        .then((parts) => sendMessage({ ...message, files: parts }))
+        .catch(() => {
+          // A file could not be read (moved or deleted): give everything back.
+          setInput(text);
+          setFiles(attached);
+        });
     },
     [sendMessage, onClearContext],
   );
-  useComposerDraft(draft, { setInput, send, paused, onSent: onDraftSent });
+  useComposerDraft(draft, { setInput, setFiles, send, paused, onSent: onDraftSent });
   const pageChat = kind === "page";
   const starters =
     pageChat && messages.length === 0 && isSubjectContext(context)
@@ -309,9 +345,12 @@ export function AssistantChat({
           value={input}
           onChange={setInput}
           onSubmit={(text) => {
-            send(text);
+            send(text, files);
             setInput("");
+            setFiles([]);
           }}
+          files={files}
+          onFilesChange={setFiles}
           onStop={onStop}
           busy={busy}
           disabled={paused}

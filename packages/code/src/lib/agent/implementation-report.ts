@@ -2,10 +2,32 @@ import { existsSync, readFileSync, statSync } from "fs";
 import { join } from "path";
 import { parseImplementationOutcome } from "./implementation-outcome";
 import type { ImplementationOutcome } from "./implementation-outcome";
+import { extractImplementationSummary } from "./implementation-summary";
 import { stripSuggestionsBlock, SUGGESTIONS_START } from "./run-suggestions";
 
 /** Cap the persisted agent report so a huge transcript cannot bloat the DB. */
 export const IMPLEMENTATION_REPORT_EXCERPT_LENGTH = 10_000;
+
+/**
+ * Cap of the complete briefing kept beside a cut excerpt. Together with the
+ * excerpts it must stay under the stage detail's JSON limit.
+ */
+export const IMPLEMENTATION_BRIEFING_MAX_LENGTH = 16_000;
+
+/**
+ * The final briefing of a report too long for the excerpt. One over its own cap
+ * loses its middle, and says so: "Why" opens it and "Verification" closes it.
+ */
+function boundedBriefing(report: string): string {
+  const briefing = extractImplementationSummary(report);
+  if (briefing.length <= IMPLEMENTATION_BRIEFING_MAX_LENGTH) return briefing;
+  const half = IMPLEMENTATION_BRIEFING_MAX_LENGTH / 2;
+  return [
+    briefing.slice(0, half),
+    `[${briefing.length - 2 * half} characters of this report were left out here when it was recorded]`,
+    briefing.slice(-half),
+  ].join("\n\n");
+}
 
 /**
  * Slack applied when comparing a summary file's mtime with the attempt start.
@@ -26,6 +48,8 @@ export interface ImplementationReport {
   incomplete: boolean;
   /** Agent-written report excerpt, when a fresh file exists. */
   report?: string;
+  /** The final briefing, set only when `report` had to cut the summary file. */
+  briefing?: string;
   /**
    * The whole summary file, set only for a complete implementation whose
    * report carries a suggestions block (the excerpt may cut it off).
@@ -89,10 +113,14 @@ export function readImplementationReport(taskDir: string, sinceMs: number): Impl
   try {
     const content = readFileSync(reportPath, "utf8");
     const outcome = incomplete ? undefined : parseImplementationOutcome(content);
+    // The suggestions block is stored as cards, not prose.
+    const prose = stripSuggestionsBlock(content);
     return {
       incomplete,
-      // The suggestions block is stored as cards, not prose.
-      report: stripSuggestionsBlock(content).slice(0, IMPLEMENTATION_REPORT_EXCERPT_LENGTH),
+      report: prose.slice(0, IMPLEMENTATION_REPORT_EXCERPT_LENGTH),
+      ...(prose.length > IMPLEMENTATION_REPORT_EXCERPT_LENGTH
+        ? { briefing: boundedBriefing(prose) }
+        : {}),
       ...(!incomplete && content.includes(SUGGESTIONS_START) ? { fullReport: content } : {}),
       ...(outcome === undefined ? {} : { outcome }),
     };

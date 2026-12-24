@@ -19,6 +19,8 @@ import type { OverviewResponse } from "../observability/dashboard-overview";
 import { renderAgentStartFailures } from "../observability/agent-start-health";
 import type { AgentStartFailureView } from "../observability/agent-start-health";
 import { queuedDependencyStatus } from "../observability/queued-work";
+import { usageLimitWaitMessage } from "../state/usage-limit-waits";
+import type { OpenUsageLimitWait } from "../state/usage-limit-waits";
 import type { QueuedWorkResponse } from "../observability/queued-work";
 import type { TaskArtifactContent, TaskArtifactFile } from "../observability/task-artifacts";
 import type { HarnessLogContent } from "../observability/harness-logs";
@@ -26,7 +28,7 @@ import { hourProfile, quietestWindow } from "../state/run-activity";
 import type { RunRecord, RunStageRecord } from "../state/run-recorder";
 import type { RunStats } from "../state/run-stats";
 import type { WorkerLogsResult } from "../observability/worker-logs";
-import type { StoredRunSuggestion } from "../state/run-suggestions";
+import type { OpenRunSuggestions, StoredRunSuggestion } from "../state/run-suggestions";
 import { summarizeStartupFailure } from "./lifecycle";
 import {
   formatBytes,
@@ -36,6 +38,7 @@ import {
   table,
 } from "./dashboard-read-format";
 import type { DailyCapStatus } from "./daily-cap";
+import type { UsageStatus } from "../observability/usage-status";
 
 function runSubject(run: RunRecord): string {
   return run.taskKey ?? run.automationId ?? (run.prNumber ? `PR #${run.prNumber}` : "-");
@@ -165,6 +168,23 @@ export function renderRunSuggestions(body: { suggestions: StoredRunSuggestion[] 
       return `${item.id}  [${item.kind}] ${item.status}${where}${task}  ${item.title}`;
     })
     .join("\n");
+}
+
+export function renderOpenSuggestions(body: OpenRunSuggestions): string {
+  if (body.suggestions.length === 0) return `No open suggestions (total ${body.total}).`;
+  const rows = body.suggestions.map((item) => [
+    item.id,
+    item.kind,
+    item.repo ?? "-",
+    item.automationId ?? "-",
+    formatDuration(Date.now() - item.startedAt),
+    item.title,
+  ]);
+  return [
+    table(["ID", "KIND", "REPO", "AUTOMATION", "AGE", "TITLE"], rows),
+    "",
+    `Showing ${body.suggestions.length} of ${body.total} open suggestion(s).`,
+  ].join("\n");
 }
 
 export function renderArtifacts(body: { artifacts: TaskArtifactFile[] }): string {
@@ -342,8 +362,27 @@ function agentStartSection(failures: AgentStartFailureView[] | undefined): strin
   return lines.length > 0 ? ["", ...lines] : [];
 }
 
+/** Tasks waiting out a usage limit, for `worker queue` and `worker status` (blank line first). */
+function usageLimitSection(
+  waits: readonly { taskKey?: string; harness: string; until: number }[],
+): string[] {
+  if (waits.length === 0) return [];
+  return [
+    "",
+    "Waiting for a usage limit to reset:",
+    ...waits.map((wait) => `  ${wait.taskKey ?? "-"}  ${usageLimitWaitMessage(wait)}`),
+  ];
+}
+
 export function renderQueue(body: QueuedWorkResponse): string {
-  const cancelled = [...agentStartSection(body.agentStartFailures), ...renderCancelled(body)];
+  const waits = body.items.flatMap((item) =>
+    item.usageLimitWait ? [{ taskKey: item.taskKey, ...item.usageLimitWait }] : [],
+  );
+  const cancelled = [
+    ...usageLimitSection(waits),
+    ...agentStartSection(body.agentStartFailures),
+    ...renderCancelled(body),
+  ];
   if (body.items.length === 0) return ["Nothing queued.", ...cancelled].join("\n");
   return [
     table(
@@ -411,6 +450,8 @@ export function renderStatus(body: {
   relay?: RelayWorkerView | null;
   agentStartFailures?: AgentStartFailureView[];
   dailyCap?: DailyCapStatus;
+  usageLimitWaits?: OpenUsageLimitWait[];
+  usage?: UsageStatus;
 }): string {
   const { queue } = body;
   const lines = [
@@ -422,6 +463,8 @@ export function renderStatus(body: {
     `Retries:    ${queue.retries.pending} pending, ${queue.retries.running} running`,
     `Agent PRs:  ${body.agentPrs.open} open, ${body.agentPrs.closed} closed`,
     ...dailyCapLines(body.dailyCap),
+    ...usageLimitSection(body.usageLimitWaits ?? []),
+    ...harnessUsageLines(body.usage),
     ...agentStartSection(body.agentStartFailures),
   ];
   if (body.cursors.length > 0) {
@@ -431,6 +474,25 @@ export function renderStatus(body: {
     }
   }
   return lines.join("\n");
+}
+
+/** `Harness:` lines for `worker status`: open limits, with unconfirmed short windows named. */
+function harnessUsageLines(usage: UsageStatus | undefined): string[] {
+  if (!usage) return [];
+  return usage.harnesses.flatMap((harness) => {
+    const lines: string[] = [];
+    if (harness.limited) {
+      lines.push(
+        harness.unconfirmed && harness.recheckAt
+          ? `Harness:    ${harness.name} usage limit unconfirmed (rechecking at ${harness.recheckAt})`
+          : `Harness:    ${harness.name} usage-limited until ${harness.limitedUntil}`,
+      );
+    }
+    if (harness.quota) {
+      lines.push(`Harness:    ${harness.name}: ${harness.quota.summary}`);
+    }
+    return lines;
+  });
 }
 
 /** `Daily cap:` line for `worker status`, when a per-day cap is configured. */

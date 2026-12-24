@@ -22,6 +22,7 @@ import { dirname } from "path";
 
 import type { DependencyMode } from "../dependencies/gate";
 import { configureSqliteConnection } from "./sqlite";
+import { assertStateDbWritable } from "./state-write-guard";
 
 /** Table name, shared with the read-only readers. */
 export const TRACKER_DEPENDENCIES_TABLE = "tracker_dependencies";
@@ -115,6 +116,7 @@ export class TrackerDependencyStore {
   constructor(dbPath: string) {
     const dir = dirname(dbPath);
     if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
+    assertStateDbWritable(dbPath);
     this.db = new Database(dbPath);
     configureSqliteConnection(this.db);
     ensureSchema(this.db);

@@ -193,6 +193,7 @@ describe("GitHubTaskTrackerClient.transitionStatus", () => {
 describe("GitHubTaskTrackerClient.getComments", () => {
   test("filters devintern automation comments", async () => {
     const adapter = makeAdapter({
+      getRepositoryVisibility: async () => "private",
       listIssueComments: async () => [
         {
           id: 1,

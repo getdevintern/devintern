@@ -79,6 +79,20 @@ describe("humanNextStep", () => {
     expect(connect.message).toContain("Approve the GitHub App in your browser");
   });
 
+  test.each(["linear_authorize", "jira_authorize", "sentry_authorize"])(
+    "sign-in comes before %s",
+    (id) => {
+      const authorize: ReadinessCheck = {
+        id: "credentials",
+        label: "Credentials",
+        status: "fail",
+        nextStep: { id, message: "Connect", command: "devintern worker connect" },
+      };
+      const steps = blockerNextSteps([authorize, notSignedIn()], { workspaceDir, env: {} });
+      expect(steps.map((step) => step.id)).toEqual(["sign-in", id]);
+    },
+  );
+
   test("commands quoted in a message lose the machine flags too", () => {
     const [install] = blockerNextSteps(
       [{ id: "harness", label: "Agent harness", status: "fail", detail: "claude not found" }],
@@ -104,7 +118,7 @@ describe("humanNextStep", () => {
     expect(hint).toBe(
       `Sign in to start your free 14-day Worker Pilot: \`devintern worker login --workspace ${configPath}\` ` +
         "(no card required). Already have a Solo, Team, or Business license? Set LICENSE_KEY " +
-        "in the workspace .env instead. See https://devintern.com/docs/code/worker#worker-pilot-and-licenses.",
+        "in the workspace .env instead. Public repositories run free after the Pilot. See https://devintern.com/docs/code/worker#worker-pilot-and-licenses.",
     );
   });
 
@@ -112,19 +126,19 @@ describe("humanNextStep", () => {
     const step = (suffix: string) => ({
       id: "complete-sign-in",
       message:
-        "A person opens the sign-in url in any browser and signs in. The browser then lands on a " +
-        "127.0.0.1 page that does not load: pass that page's full address to this command on this host" +
+        "A person opens the sign-in url in any browser and signs in. Run this command on this host " +
+        "to wait for that and finish the sign-in" +
         suffix,
-      command: "devintern worker login --complete '<address>'",
+      command: "devintern worker login --complete",
     });
     const full = humanNextStep(
       step(". It also pairs the relay and installs and starts the worker service"),
     );
     expect(full.message).toStartWith("Open the sign-in address in any browser");
     expect(full.message).toEndWith(
-      "into this command on this host. It also pairs the relay and installs and starts the worker service",
+      "It waits until the sign-in is done. It also pairs the relay and installs and starts the worker service",
     );
-    expect(humanNextStep(step("")).message).toEndWith("into this command on this host");
+    expect(humanNextStep(step("")).message).toEndWith("It waits until the sign-in is done");
   });
 
   test("renderNextSteps numbers each step with its command below", () => {

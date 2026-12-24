@@ -45,6 +45,36 @@ test("offers Cancel only on pending ad-hoc rows and shows the deferred time", ()
   expect(html).toContain("Eligible");
 });
 
+test("says why a claimed ad-hoc task is held and offers Cancel", () => {
+  const held: QueuedWorkItem = { ...adHoc, notBefore: undefined };
+  const reasons = [
+    ["daily-cap", "Daily cap reached"],
+    ["memory", "Waiting for free memory"],
+    ["disk", "Waiting for free disk space"],
+    ["repo", "Waiting for a slot"],
+    ["global", "Waiting for a slot"],
+  ] as const;
+  for (const [waitingOn, reason] of reasons) {
+    const html = render({ items: [{ ...held, waitingOn, message: "Held by the worker" }] });
+    expect(html).toContain(reason);
+    expect(html).toContain("<dt>Waiting</dt><dd>Held by the worker</dd>");
+    expect(html).toContain("Cancel task");
+  }
+});
+
+test("hides Cancel on a held row that is already cancelling", () => {
+  const html = render({
+    items: [{ ...adHoc, notBefore: undefined, waitingOn: "daily-cap", cancelling: true }],
+  });
+  expect(html).toContain("Cancelling");
+  expect(html).not.toContain("Cancel task");
+});
+
+test("labels a held task of unknown origin as a task", () => {
+  const html = render({ items: [{ ...retry, id: "tracker:job", kind: "tracker" }] });
+  expect(html).toContain("<dt>Source</dt><dd>Task</dd>");
+});
+
 test("shows the ad-hoc prompt above the Cancel control", () => {
   const html = render({
     items: [{ ...adHoc, body: "Retry the **checkout** step.", bodyTruncated: true }],
@@ -238,4 +268,13 @@ test("names the repo of a cross-repo dependency and notes it waits for the merge
   expect(html.match(/>waits for merge</g)).toHaveLength(1);
   expect(html).toMatch(/><code[^>]*>local-docs</);
   expect(html).toContain("Waiting: waiting for lib:local-lib PR #12 to merge");
+});
+
+test("queued rows use the stacked grid template in the narrow container query", async () => {
+  const css = await Bun.file(new URL("../../views/overview.css", import.meta.url)).text();
+  const narrow = css.slice(css.indexOf("@container (max-width: 540px)"));
+  const rule = narrow.slice(0, narrow.indexOf("}") + 1);
+  // The wide queued template outranks a bare `.aw-row`, so the query must match its selector.
+  expect(rule).toContain(".aq-item > details > summary.aw-row {");
+  expect(rule).toContain("grid-template-columns: minmax(0, 1fr) 4.75rem;");
 });

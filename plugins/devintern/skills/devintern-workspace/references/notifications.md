@@ -1,6 +1,6 @@
 # Configure notifications
 
-Use `[notifications]` when the user wants the worker to tell them about work that needs attention (escalations, exhausted retries, broken automations, unhealthy sources) through desktop notifications, Slack, or a webhook. Nothing is delivered unless a channel table exists; the dashboard inbox works either way. Read the [notifications guide](https://devintern.com/docs/code/notifications). In a source checkout, use `docs/code/notifications.md` and `packages/code/src/lib/notifications/delivery/config.ts`. Installed skills must work without that checkout.
+Use `[notifications]` when the user wants the worker to tell them about work that needs attention (escalations, exhausted retries, broken automations, unhealthy sources) through desktop notifications, Slack, or a webhook. Nothing is delivered unless a channel table exists; the dashboard inbox works either way. User guide: [notifications](https://devintern.com/docs/code/notifications). In a source checkout, use `docs/code/notifications.md` and `packages/code/src/lib/notifications/delivery/config.ts`. Installed skills must work without that checkout.
 
 ## Keys
 
@@ -27,7 +27,7 @@ One table per channel: `[notifications.desktop]`, `[notifications.slack]`, `[not
 | `url` / `url_env` (webhook) | `url_env = "DEVINTERN_NOTIFICATION_WEBHOOK_URL"` | Endpoint inline or from a `.env` variable.                       |
 | `secret_env` (webhook) | none     | `.env` variable with an HMAC signing secret; requests then carry `X-DevIntern-Signature`.     |
 
-Kinds: `escalated`, `retries_exhausted`, `automation_broke`, `work_spawned`, `pr_opened`, `pr_auto_merged`, `source_unhealthy`, `internal_error`. Unknown keys and kinds fail validation.
+Kinds: `escalated`, `retries_exhausted`, `automation_broke`, `work_spawned`, `pr_opened`, `pr_auto_merged`, `source_unhealthy`, `internal_error`, `harness_limit_cleared`, `plan_question`, `plan_blocked`, `plan_report`. Unknown keys and kinds fail validation.
 
 ## Safety notes
 

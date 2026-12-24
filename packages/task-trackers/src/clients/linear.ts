@@ -12,6 +12,22 @@
 
 import { readFileSync } from "node:fs";
 import { basename } from "node:path";
+import { fetchWithRetry } from "@devintern/utils";
+import type { LinearClientAuth } from "../linear-oauth/resolve.ts";
+import {
+  createLinearAgentActivity,
+  setLinearAgentSessionExternalUrls,
+  setLinearAgentSessionPlan,
+  isLinearIssueDelegatedToViewer,
+  listLinearAgentPrompts,
+} from "./linear-agent-session.ts";
+import type {
+  LinearAgentActivityContent,
+  LinearAgentExternalUrl,
+  LinearAgentPlanStep,
+  LinearAgentPrompt,
+} from "./linear-agent-session.ts";
+import { attachLinearPullRequest, createLinearAttachment } from "./linear-attachments.ts";
 import { mimeTypeFromFilename } from "./mime.ts";
 
 export interface LinearTeam {
@@ -30,6 +46,8 @@ export interface LinearWorkflowState {
   id: string;
   name: string;
   type: string;
+  /** Order within the state's type group; lower comes first. */
+  position: number;
 }
 
 export interface LinearLabel {
@@ -108,7 +126,8 @@ function isLinearNotFoundError(error: unknown): boolean {
 }
 
 export class LinearClient {
-  private apiKey: string;
+  private auth: LinearClientAuth;
+  private fetchImpl?: typeof fetch;
   private baseUrl = "https://api.linear.app/graphql";
   private teamsCache: LinearTeam[] | null = null;
   private issueIdCache = new Map<string, string>();
@@ -117,12 +136,79 @@ export class LinearClient {
   /**
    * Create a Linear GraphQL API client.
    *
-   * @param config - Personal API key from Linear settings. `baseUrl` and
+   * @param config - A personal API key (`apiKey`) or an OAuth token source
+   *   (`getAccessToken`, sent as a Bearer token). `baseUrl`, `fetchImpl` and
    *   `LINEAR_API_URL` are for tests/proxies; production uses Linear's API.
    */
-  constructor(config: { apiKey: string; baseUrl?: string }) {
-    this.apiKey = config.apiKey;
+  constructor(config: LinearClientAuth & { baseUrl?: string; fetchImpl?: typeof fetch }) {
+    this.auth = config;
+    this.fetchImpl = config.fetchImpl;
     this.baseUrl = config.baseUrl ?? process.env.LINEAR_API_URL ?? "https://api.linear.app/graphql";
+  }
+
+  /** `Authorization` header value for Linear requests (API and uploads). */
+  async authorizationHeader(): Promise<string> {
+    return "getAccessToken" in this.auth
+      ? `Bearer ${await this.auth.getAccessToken()}`
+      : this.auth.apiKey;
+  }
+
+  /**
+   * The authenticated user and organization. With an `actor=app` OAuth token
+   * the user is the app's own user.
+   */
+  async getViewer(): Promise<{
+    id: string;
+    organization: { id: string; name: string };
+  }> {
+    const data = await this.request<{
+      viewer: { id: string; organization: { id: string; name: string } };
+    }>(`query Viewer { viewer { id organization { id name } } }`);
+    return data.viewer;
+  }
+
+  /**
+   * Post an activity into an Agent Session. Needs the `actor=app` OAuth token
+   * of the app the session belongs to.
+   *
+   * @throws When Linear rejects the activity.
+   */
+  async createAgentActivity(
+    agentSessionId: string,
+    content: LinearAgentActivityContent,
+  ): Promise<void> {
+    await createLinearAgentActivity(this.request.bind(this), agentSessionId, content);
+  }
+
+  /**
+   * Replace the external links of an Agent Session.
+   *
+   * @throws When Linear rejects the update.
+   */
+  async setAgentSessionExternalUrls(
+    agentSessionId: string,
+    externalUrls: LinearAgentExternalUrl[],
+  ): Promise<void> {
+    await setLinearAgentSessionExternalUrls(this.request.bind(this), agentSessionId, externalUrls);
+  }
+
+  /**
+   * Replace the plan of an Agent Session.
+   *
+   * @throws When Linear rejects the update.
+   */
+  async setAgentSessionPlan(agentSessionId: string, plan: LinearAgentPlanStep[]): Promise<void> {
+    await setLinearAgentSessionPlan(this.request.bind(this), agentSessionId, plan);
+  }
+
+  /** Whether an issue (id or identifier) is delegated to the connected app. */
+  async isIssueDelegatedToViewer(issueId: string): Promise<boolean> {
+    return isLinearIssueDelegatedToViewer(this.request.bind(this), issueId);
+  }
+
+  /** The user messages among a session's 50 newest activities, oldest first. */
+  async getAgentSessionPrompts(agentSessionId: string): Promise<LinearAgentPrompt[]> {
+    return listLinearAgentPrompts(this.request.bind(this), agentSessionId);
   }
 
   /**
@@ -154,17 +240,26 @@ export class LinearClient {
    * @param query - GraphQL document string.
    * @param variables - Optional GraphQL variables map.
    * @returns The `data` payload from a successful response.
-   * @throws When HTTP fails or GraphQL returns errors.
+   * @throws When HTTP fails or GraphQL returns errors. Queries retry transient
+   *   failures; mutations are sent once, so a retry cannot duplicate a write.
+   *   Network failures are kept out of error tracking either way.
    */
   private async request<T>(query: string, variables?: Record<string, unknown>): Promise<T> {
-    const response = await fetch(this.baseUrl, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: this.apiKey,
+    const response = await fetchWithRetry(
+      this.baseUrl,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: await this.authorizationHeader(),
+        },
+        body: JSON.stringify({ query, variables }),
       },
-      body: JSON.stringify({ query, variables }),
-    });
+      {
+        fetchImpl: this.fetchImpl,
+        maxRetries: query.trimStart().startsWith("mutation") ? 0 : undefined,
+      },
+    );
 
     if (!response.ok) {
       const errorText = await response.text();
@@ -621,28 +716,21 @@ export class LinearClient {
       throw new Error(`Linear file PUT failed (${putResponse.status}): ${errorText}`);
     }
 
-    const attachData = await this.request<{
-      attachmentCreate: { success: boolean };
-    }>(
-      `
-      mutation AttachmentCreate($input: AttachmentCreateInput!) {
-        attachmentCreate(input: $input) {
-          success
-        }
-      }
-      `,
-      {
-        input: {
-          issueId,
-          title: filename,
-          url: assetUrl,
-        },
-      },
-    );
+    await createLinearAttachment(this.request.bind(this), {
+      issueId,
+      title: filename,
+      url: assetUrl,
+    });
+  }
 
-    if (!attachData.attachmentCreate.success) {
-      throw new Error("Linear attachmentCreate mutation failed");
-    }
+  /**
+   * Attach a pull or merge request to an issue (once per URL).
+   *
+   * @param issueId - Issue UUID.
+   * @throws When the attachment cannot be created.
+   */
+  async attachPullRequest(issueId: string, link: { url: string; title: string }): Promise<void> {
+    await attachLinearPullRequest(this.request.bind(this), { issueId, ...link });
   }
 
   /**
@@ -692,6 +780,7 @@ export class LinearClient {
               id
               name
               type
+              position
             }
           }
         }

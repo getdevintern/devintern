@@ -38,6 +38,8 @@ const EnvStatusOutput = z.looseObject({
       requires: z.enum(["all", "any"]),
       keys: z.array(z.object({ name: z.string(), set: z.boolean() })),
       satisfied: z.boolean(),
+      credentialKind: z.enum(["api-token", "oauth"]).optional(),
+      needsReauth: z.boolean().optional(),
     }),
   ),
   note: z.string(),
@@ -47,7 +49,30 @@ const UsageStatusOutput = z.looseObject({
   checkedAt: z.string(),
   chain: z.array(z.string()),
   harnesses: z.array(
-    z.looseObject({ name: z.string(), limited: z.boolean(), limitedUntil: z.string().optional() }),
+    z.looseObject({
+      name: z.string(),
+      limited: z.boolean(),
+      limitedUntil: z.string().optional(),
+      quota: z
+        .looseObject({
+          observedAt: z.string(),
+          reservePercent: z.number(),
+          windows: z.array(
+            z.looseObject({
+              window: z.string(),
+              label: z.string(),
+              utilization: z.number().optional(),
+              usedPercent: z.number().optional(),
+              resetsAt: z.string().optional(),
+              status: z.string().optional(),
+            }),
+          ),
+          summary: z.string(),
+          reserveReached: z.boolean().optional(),
+          blockedUntil: z.string().optional(),
+        })
+        .optional(),
+    }),
   ),
   allPaused: z.boolean(),
   pausedUntil: z.string().optional(),
@@ -148,10 +173,11 @@ export function registerWorkspaceTools(server: McpServer, ctx: McpContext): void
     {
       title: "Get usage status",
       description:
-        "Is an agent rate-limited? Returns whether each agent harness is paused by a usage limit and " +
-        "until when, whether the whole chain is paused, and the remaining daily caps. Works while the " +
-        "worker runs elsewhere. Use get_env_status for missing credentials and get_overview for " +
-        "overall health.",
+        "Is an agent rate-limited? Returns whether each agent harness is paused by a usage limit or " +
+        "close to its quota limit and until when, its latest reported quota windows where known, " +
+        "whether the whole chain is paused, and the remaining daily caps. Works while the worker " +
+        "runs elsewhere. Use get_env_status for missing credentials and get_overview for overall " +
+        "health.",
       inputSchema: {},
       outputSchema: UsageStatusOutput,
       annotations: READ_ONLY,

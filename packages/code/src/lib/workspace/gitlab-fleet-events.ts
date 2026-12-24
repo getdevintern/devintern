@@ -1,10 +1,14 @@
 import { randomUUID } from "crypto";
+import { isRepoHeld } from "../worker/repo-access";
 import type { Acquirer } from "../../worker";
+import type { TaskExecutionResult } from "../acquirers/task-polling";
 import { createGitLabCiProvider } from "../code-host/gitlab/ci-provider";
+import type { DashboardFeedbackTrigger } from "../review/mention-trigger";
 import { JobNotStartedError } from "../worker/supervisor";
 import type { JobKind, TaskSupervisor } from "../worker/supervisor";
 import { RunStore } from "../state/run-recorder";
 import { settleInProgressCiFixRun } from "../state/orphaned-follow-ups";
+import { latestNoChangeExplanation } from "../review/ci-fix-explanation";
 import type {
   AgentPr,
   AgentPrCloseReason,
@@ -60,6 +64,21 @@ export function gitLabCiMarkClosed(
       merge,
     );
   };
+}
+
+/**
+ * The watcher addresses MRs by instance-qualified project key, while run rows
+ * store the project path.
+ *
+ * @param store - Run store shared with the repair subprocess
+ * @param ciRow - Looks up the registered MR row by project key and IID
+ */
+export function gitLabCiExplanationReader(
+  store: Pick<RunStore, "listRuns" | "listStages">,
+  ciRow: (key: string, number: number) => AgentPr | undefined,
+): (key: string, number: number, headSha: string) => string | undefined {
+  return (key, number, headSha) =>
+    latestNoChangeExplanation(store, ciRow(key, number)?.projectPath ?? key, number, headSha);
 }
 
 /** Supervisor exclusive key for one GitLab MR (`<instance>:<group/project>!<iid>`). */
@@ -140,6 +159,9 @@ export async function buildGitLabFleetAcquirers(options: {
     });
     return remote?.provider === "gitlab" && resolveGitLabCodeHostConfig(remote.instanceUrl, env).ok;
   });
+  let addressGitLabMr:
+    | ((mr: AgentPr, mention?: DashboardFeedbackTrigger) => Promise<TaskExecutionResult>)
+    | undefined;
   let reconcileGitLabRelay:
     | ((
         envelope: import("../relay/acquirer").RelayEnvelope & {
@@ -154,6 +176,10 @@ export async function buildGitLabFleetAcquirers(options: {
     const { GitLabReviewsClient } = await import("../code-host/gitlab/reviews");
     const { runAddressReviewUrlViaCli, runResolveConflictsUrlViaCli } =
       await import("../acquirers/review-polling");
+    const isPollable = (mr: AgentPr) => {
+      const repo = resolveGitLabRepo(mr);
+      return Boolean(repo) && !isRepoHeld(repo?.name);
+    };
     const clientForGitLabMr = (mr: import("../state/worker-state").AgentPr) => {
       const repo = resolveGitLabRepo(mr);
       if (!repo) return null;
@@ -172,33 +198,34 @@ export async function buildGitLabFleetAcquirers(options: {
         return null;
       }
     };
+    // Polled feedback and Linear session replies share this job, so both queue
+    // behind other work on the same MR.
+    const addressMr = async (mr: AgentPr, mention?: DashboardFeedbackTrigger) => {
+      const repo = resolveGitLabRepo(mr);
+      if (!repo) return false;
+      const invoke = async (base: string, signal?: AbortSignal) => {
+        return runAddressReviewUrlViaCli(mr.webUrl, gitLabMrExclusiveKey(mr), {
+          cwd: base,
+          signal,
+          env: prJobEnv(config, buildFleetEventEnv(config, repo, workspaceDir)),
+          ...(mention ? { mention } : {}),
+        });
+      };
+      try {
+        return await runJob(repo, mr, "review", "gitlab:feedback", invoke);
+      } catch (error) {
+        if (error instanceof JobNotStartedError) return "deferred";
+        throw error;
+      }
+    };
+    addressGitLabMr = addressMr;
     const gitlabPoller = new GitLabReviewPollingAcquirer({
       intervalSeconds,
       workerState: state.workerState,
       queue: state.queue,
-      allowed: (mr) => Boolean(resolveGitLabRepo(mr)),
+      allowed: isPollable,
       clientFor: clientForGitLabMr,
-      addressMr: async (mr) => {
-        const repo = resolveGitLabRepo(mr);
-        if (!repo) return false;
-        const invoke = async (base: string, signal?: AbortSignal) => {
-          return runAddressReviewUrlViaCli(
-            mr.webUrl,
-            `${mr.instanceUrl}:${mr.projectPath}!${mr.changeNumber}`,
-            {
-              cwd: base,
-              signal,
-              env: prJobEnv(config, buildFleetEventEnv(config, repo, workspaceDir)),
-            },
-          );
-        };
-        try {
-          return await runJob(repo, mr, "review", "gitlab:feedback", invoke);
-        } catch (error) {
-          if (error instanceof JobNotStartedError) return "deferred";
-          throw error;
-        }
-      },
+      addressMr: (mr) => addressMr(mr),
       // Scheduled GitLab conflict windows need provider-neutral durable
       // scheduling state; until that lands, never violate a scheduled policy.
       shouldResolve: () => config.workspace.conflictResolution === "auto",
@@ -270,7 +297,7 @@ export async function buildGitLabFleetAcquirers(options: {
         gitlabCiRows.clear();
         return state.workerState
           .listOpenAgentChangeRequests()
-          .filter((mr) => mr.provider === "gitlab" && Boolean(resolveGitLabRepo(mr)))
+          .filter((mr) => mr.provider === "gitlab" && isPollable(mr))
           .map((mr) => {
             const key = ciKey(mr);
             const rows = gitlabCiRows.get(key) ?? new Map();
@@ -288,6 +315,7 @@ export async function buildGitLabFleetAcquirers(options: {
           CI_FIX_INCOMPLETE_REASON,
         );
       },
+      readNoChangeExplanation: gitLabCiExplanationReader(gitlabRunStore, ciRow),
       provider: createGitLabCiProvider(resolveCi),
       fixPr: async (key, n, feedbackPath, expectedHeadSha) => {
         const { mr, client } = resolveCi(key, n);
@@ -349,5 +377,5 @@ export async function buildGitLabFleetAcquirers(options: {
     };
   }
 
-  return { acquirers, reconcile: reconcileGitLabRelay };
+  return { acquirers, reconcile: reconcileGitLabRelay, addressMr: addressGitLabMr };
 }

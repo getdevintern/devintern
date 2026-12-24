@@ -16,9 +16,9 @@
  */
 
 import {
+  classifyUsageLimitAtExit,
   createAgentEventStream,
-  detectUsageLimit,
-  getHarnessCliCommand,
+  createUsageLimitIdleWatch,
   reapTree,
   resolveExecutablePathWithRetry,
   spawnAgent,
@@ -42,11 +42,15 @@ import {
   harnessSpawnEnv,
 } from "../agent/spawn";
 import { pageChatSpawnEnv } from "./page-chat-env";
+import { turnCliCommand } from "./selection";
+import { withAgentGitHubToken } from "../code-host/github/auth";
 
 /** Everything one turn needs. */
 export interface AssistantTurnSpec {
   harness: AgentHarness;
   prompt: string;
+  /** Workspace home, whose worker settings decide the CLI path (see {@link turnCliCommand}). */
+  workspaceDir: string;
   /** The chat's stable working directory (needed for `--resume`). */
   cwd: string;
   resumeSessionId?: string;
@@ -318,10 +322,13 @@ async function launchTurn(
     ...(spec.effort ? { effort: spec.effort } : {}),
     ...(spec.mcpServers ? { mcpServers: spec.mcpServers } : {}),
   };
-  const resolvedPath = await resolveExecutablePathWithRetry(getHarnessCliCommand(harness), {
-    cwd: spec.cwd,
-    displayName: harness.displayName,
-  });
+  const resolvedPath = await resolveExecutablePathWithRetry(
+    turnCliCommand(harness, spec.workspaceDir),
+    {
+      cwd: spec.cwd,
+      displayName: harness.displayName,
+    },
+  );
   const built = await buildHeadlessAgentInvocation(harness, resolvedPath, spec.prompt, options);
   const invocation = fileRules
     ? {
@@ -333,28 +340,38 @@ async function launchTurn(
         ],
       }
     : built;
-  const events = createAgentEventStream(harness, options);
+  let answered = false;
+  const events = createAgentEventStream(harness, {
+    ...options,
+    onEvent: (event) => {
+      if (event.type === "done") answered = true;
+      spec.onEvent(event);
+    },
+  });
   let spawned: Awaited<ReturnType<typeof spawnAgent>>;
   try {
-    spawned = await deps.spawnAgent({
-      resolvedPath,
-      args: invocation.args,
-      spawnOptions: {
-        cwd: spec.cwd,
-        stdio: HEADLESS_AGENT_STDIO,
-        // A page chat (open to `act`) must not inherit the workspace secrets
-        // the worker merged into process.env.
-        env: spec.pageChat ? pageChatSpawnEnv(invocation.env) : harnessSpawnEnv(invocation.env),
-      },
-      sandbox,
-      policy: { ...spec.policy, workingDir: spec.cwd },
-      sink: createHarnessLogSink({
-        harness,
-        label: "assistant",
-        cwd: spec.cwd,
-        command: [resolvedPath, ...invocation.args],
+    spawned = await deps.spawnAgent(
+      await withAgentGitHubToken({
+        resolvedPath,
+        args: invocation.args,
+        spawnOptions: {
+          cwd: spec.cwd,
+          stdio: HEADLESS_AGENT_STDIO,
+          // A page chat (open to `act`) must not inherit the workspace secrets
+          // the worker merged into process.env.
+          env: spec.pageChat ? pageChatSpawnEnv(invocation.env) : harnessSpawnEnv(invocation.env),
+        },
+        sandbox,
+        policy: { ...spec.policy, workingDir: spec.cwd },
+        sink: createHarnessLogSink({
+          harness,
+          label: "assistant",
+          streamJson: harness.name === "claude-code",
+          cwd: spec.cwd,
+          command: [resolvedPath, ...invocation.args],
+        }),
       }),
-    });
+    );
   } catch (error) {
     invocation.cleanup?.();
     throw error;
@@ -363,6 +380,7 @@ async function launchTurn(
     child: spawned.child,
     harness,
     events,
+    answered: () => answered,
     timeoutMs: (deps.timeoutMs ?? timeoutMs)(),
     cleanup: () => {
       invocation.cleanup?.();
@@ -376,6 +394,8 @@ interface TurnProcess {
   child: Awaited<ReturnType<typeof spawnAgent>>["child"];
   harness: AgentHarness;
   events: ReturnType<typeof createAgentEventStream>;
+  /** Whether the event stream has delivered the turn's result (`done`). */
+  answered: () => boolean;
   timeoutMs: number;
   /** Removes per-run files; called once when the process is gone. */
   cleanup: () => void;
@@ -410,15 +430,7 @@ function watchTurnProcess(turn: TurnProcess): RunningAssistantTurn {
     let stdout = "";
     let stderr = "";
     let timedOut = false;
-    let usageLimit: ReturnType<typeof detectUsageLimit> | undefined;
-    const checkUsageLimit = (): void => {
-      if (usageLimit?.limited) return;
-      const detected = detectUsageLimit(stdout, stderr);
-      if (detected.limited) {
-        usageLimit = detected;
-        reapTree(child, "SIGTERM");
-      }
-    };
+    const idleWatch = createUsageLimitIdleWatch(harness, () => reapTree(child, "SIGTERM"));
     const timer = setTimeout(() => {
       timedOut = true;
       kill();
@@ -427,17 +439,18 @@ function watchTurnProcess(turn: TurnProcess): RunningAssistantTurn {
     child.stdout?.on("data", (data: Buffer) => {
       stdout += data.toString();
       if (!killed) events.write(data);
-      checkUsageLimit();
+      idleWatch.onOutput("stdout", stdout);
     });
     child.stderr?.on("data", (data: Buffer) => {
       stderr += data.toString();
-      checkUsageLimit();
+      idleWatch.onOutput("stderr", stderr);
     });
     let spawnFailed = false;
     child.on("error", (error) => {
       // A spawn failure may never emit `close`.
       spawnFailed = true;
       clearTimeout(timer);
+      idleWatch.dispose();
       cleanupOnce();
       reject(new Error(`Failed to run ${harness.displayName}: ${error.message}`));
     });
@@ -447,8 +460,19 @@ function watchTurnProcess(turn: TurnProcess): RunningAssistantTurn {
         reject(
           new Error(`${harness.displayName} timed out after ${describeTimeout(turn.timeoutMs)}`),
         );
-      } else if (usageLimit?.limited) {
-        reject(new UsageLimitError(usageLimit.resetsAt, usageLimit.period));
+        return;
+      }
+      // A turn that was stopped is not judged: its output is cut off.
+      const usage = killed
+        ? { limited: false as const }
+        : classifyUsageLimitAtExit({
+            exitCode: code,
+            stdout,
+            stderr,
+            isComplete: () => turn.answered(),
+          });
+      if (usage.limited) {
+        reject(new UsageLimitError(usage.resetsAt, usage.period, usage.source));
       } else {
         if (!killed) events.finish(code ?? 1, stderr);
         resolve();
@@ -456,6 +480,7 @@ function watchTurnProcess(turn: TurnProcess): RunningAssistantTurn {
     };
     child.on("close", (code) => {
       clearTimeout(timer);
+      idleWatch.dispose();
       cleanupOnce();
       // Bun emits `close` before `error` when the spawn itself fails: let a
       // pending `error` settle the turn with the real cause.

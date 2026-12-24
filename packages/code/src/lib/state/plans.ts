@@ -25,6 +25,8 @@ import {
   requireString,
 } from "./row-parse";
 import { initSupervisionSchema, PlanSupervisionStore } from "./plan-supervision";
+import { initPlanThreadSchema, setProposerThread } from "./plan-thread-reports";
+import type { PlanThreadChoice } from "./plan-thread-reports";
 import { configureSqliteConnection } from "./sqlite";
 import { prepareQueueDbDirectory } from "./webhook-queue";
 
@@ -75,6 +77,8 @@ export interface NewPlan {
   tasks: readonly NewPlanTask[];
   /** Advisory findings shown with the plan (recorded on its `proposed` event). */
   warnings?: readonly string[];
+  /** The host thread to report the plan back to, or the proposer's opt-out. */
+  thread?: PlanThreadChoice;
 }
 
 /** One entry of a plan's append-only log. */
@@ -140,6 +144,7 @@ export function initPlanSchema(db: Database): void {
   db.run("CREATE INDEX IF NOT EXISTS idx_plans_status ON plans(status)");
   db.run("CREATE INDEX IF NOT EXISTS idx_plan_tasks_key ON plan_tasks(task_key)");
   initSupervisionSchema(db);
+  initPlanThreadSchema(db);
   db.run("CREATE INDEX IF NOT EXISTS idx_plan_events_plan ON plan_events(plan_id, id)");
 }
 
@@ -284,6 +289,15 @@ export class PlanStore {
     return db;
   }
 
+  /**
+   * Run `read` in one read transaction, so everything it reads from this store
+   * sees the same database state while another process keeps writing.
+   */
+  snapshot<T>(read: () => T): T {
+    const db = this.readDb();
+    return db ? db.transaction(read)() : read();
+  }
+
   /** Store a plan and its tasks as `draft`, with a `proposed` event. */
   create(input: NewPlan, now: number = Date.now()): Plan {
     const db = this.writeDb();
@@ -294,6 +308,7 @@ export class PlanStore {
          VALUES (?, ?, ?, ?, 'draft', ?, ?, ?)`,
         [id, input.title, input.goal, input.contract, input.createdBy, now, now],
       );
+      if (input.thread) setProposerThread(db, id, input.thread);
       input.tasks.forEach((task, position) => {
         db.run(
           `INSERT INTO plan_tasks

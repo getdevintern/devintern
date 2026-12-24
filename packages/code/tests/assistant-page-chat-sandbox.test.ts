@@ -53,6 +53,7 @@ beforeEach(() => {
   secrets = [
     touch(join(workspaceDir, ".env")),
     touch(join(workspaceDir, "env", "web.env")),
+    touch(join(workspaceDir, "credentials", "linear.json")),
     touch(join(workspaceDir, "workspace.toml")),
     touch(join(workspaceDir, "workspace.toml.bak")),
     touch(join(workspaceDir, "state", "code", "relay.json")),

@@ -1,5 +1,4 @@
 export type {
-  AtlassianDocument,
   AtlassianDocumentNode,
   JiraComponent,
   JiraFormattedIssueDetails,

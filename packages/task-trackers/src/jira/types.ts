@@ -67,34 +67,28 @@ export interface JiraIssueAttachment {
   author: JiraUser;
 }
 
+/** The issue on the other end of a link. Jira may omit any of its properties. */
+interface JiraLinkedIssue {
+  id: string;
+  key?: string | null;
+  fields?: {
+    summary?: string;
+    status?: JiraStatus;
+    priority?: JiraPriority;
+    issuetype?: JiraIssueType;
+  } | null;
+}
+
 export interface JiraIssueLink {
   id: string;
-  type: {
-    id: string;
-    name: string;
-    inward: string;
-    outward: string;
-  };
-  inwardIssue?: {
-    id: string;
-    key: string;
-    fields: {
-      summary: string;
-      status: JiraStatus;
-      priority: JiraPriority;
-      issuetype: JiraIssueType;
-    };
-  };
-  outwardIssue?: {
-    id: string;
-    key: string;
-    fields: {
-      summary: string;
-      status: JiraStatus;
-      priority: JiraPriority;
-      issuetype: JiraIssueType;
-    };
-  };
+  type?: {
+    id?: string;
+    name?: string | null;
+    inward?: string | null;
+    outward?: string | null;
+  } | null;
+  inwardIssue?: JiraLinkedIssue | null;
+  outwardIssue?: JiraLinkedIssue | null;
 }
 
 export interface AtlassianDocumentNode {

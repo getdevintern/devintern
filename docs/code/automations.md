@@ -4,7 +4,7 @@ sidebarLabel: "Automations"
 description: "Use when the worker should run a prompt on a schedule: [[automations]] entries, prompt writing, opt-in PRs, no-op and blocked runs, and per-schedule agents."
 section: "Automation"
 order: 2.1
-dateModified: 2026-12-02
+dateModified: 2026-12-11
 ---
 
 # Recurring Automations
@@ -58,7 +58,7 @@ Prompt files keep `workspace.toml` short enough to read once you have more than 
 | `on_usage_limit`   | `catch_up` (default) runs an occurrence missed on a usage limit once, a few minutes after the limit resets, restarting the prompt from the beginning. `skip` waits for the next scheduled occurrence. |
 | `harness`, `model`, `effort` | Agent for this schedule. See [Choosing the agent per schedule](#choosing-the-agent-per-schedule). |
 
-A worker with at least one automation runs even without a task query. Edits to `workspace.toml` apply without a restart; an invalid entry is logged and the last valid config keeps running. A prompt file is read when each occurrence starts, so prompt edits apply to the next run without a reload. `devintern worker doctor` reports a `prompt_file` that is missing or empty.
+A worker with at least one automation runs even without a task query. Edits to `workspace.toml` apply without a restart; an invalid entry is logged and the last valid config keeps running. A prompt file is read when each occurrence starts, so prompt edits apply to the next run without a reload. `devintern worker doctor` reports a `prompt_file` that is missing or empty. You can also ask the [dashboard assistant](./dashboard-assistant.md#proposals-and-apply) to edit a prompt file in `~/.devintern/prompts/`.
 
 To try an entry without waiting for its schedule, use **Run now** in the [dashboard](./dashboard.md#run-an-automation-now). It runs the same pipeline with the same `open_pr` setting.
 
@@ -131,11 +131,13 @@ The run page then shows a **Suggestions** section with one card per suggestion (
 
 Tick several `task` cards and choose **Delegate selected** to queue them together; **Run one after another** makes each wait for the one before. **Discuss** opens the [assistant](./dashboard-assistant.md#discuss-a-run-or-pr) with the suggestion quoted. Delegated tasks are listed under **Follow-ups** on the run page, with their status and PR, and show "Sourced from run #N". Asking the assistant to "turn its suggestions into tasks" does the same; it reads the suggestions itself. For a run without a block, it picks candidates from the report and proposes them as new tasks.
 
+The dashboard **Inbox** also lists the open suggestions of all runs under **Needs you** and **All**, each linking to its run page. `devintern worker suggestions` lists them in a terminal, and [`worker add --suggestion <id>`](./delegation.md) delegates one.
+
 Dismiss and Delegate need `act` access; with `read` access the cards show without buttons. A suggestion that is not valid is ignored and never fails the run, and a repository the workspace does not know falls back to the run's repository.
 
 ## Choosing the agent per schedule
 
-By default every run uses the workspace `AGENT_HARNESS`, `AGENT_MODEL`, and `AGENT_EFFORT`. An `[[automations]]` or `[[estimations]]` entry can override them, so a cheap model can do daily triage while a stronger one does release work:
+By default a run uses `AGENT_HARNESS`, `AGENT_MODEL`, and `AGENT_EFFORT` from the workspace, or from its repository or team when they [set their own harness](./agent-harness.md#per-repository-harness). An `[[automations]]` or `[[estimations]]` entry can override them, so a cheap model can do daily triage while a stronger one does release work:
 
 ```toml
 [[automations]]
@@ -167,6 +169,8 @@ Changes apply to the next occurrence; a run in progress keeps its agent.
 
 - Missed occurrences (for example while the worker was down) collapse into at most one run after startup.
 - If the previous occurrence of the same automation is still running, or another task holds the repository, the occurrence is skipped, not queued.
+- While the worker waits to restart or update, a due occurrence is not skipped: it stays due and runs once new work is allowed again or after the restart. Several missed occurrences run only once.
+- An occurrence that cannot start (the repository cannot be fetched because the network is down, the disk is full, the prompt file cannot be read) is not lost silently. The worker records a failed run with the reason, so it shows in `devintern worker runs` and the dashboard, and retries once a few minutes later if that comes before the next scheduled occurrence. A retry that fails again waits for the next scheduled occurrence. After the host wakes from sleep, each automation runs at most once for the occurrences it missed.
 - When every agent harness is usage-limited, or a run stops on a usage limit, the occurrence is deferred: it runs once a few minutes after the limit resets, unless the next scheduled occurrence comes first. Occurrences missed during one limit run only once. Set `on_usage_limit = "skip"` to wait for the next scheduled occurrence instead. A catch-up runs the whole prompt again from the start, so work a stopped run already did (files written outside the repository, commits pushed, a PR opened, a message posted) can happen twice; use `skip` for jobs that are not safe to repeat. The dashboard shows such a job as **Deferred until** the reset time, next to its last run. **Run now** on a deferred job replaces its pending catch-up.
 - An entry with `harness` set is deferred the same way while that agent is usage-limited. A pinned run that hits a limit records the agent's reset time, so later occurrences and dashboard **Run now** wait for it instead of starting into the same limit. The pinned run is not retried on another agent. A **Run now** run that stops on a limit is not re-queued.
 - Changing an entry's schedule resets it: the next run is the next scheduled time.
@@ -190,6 +194,7 @@ These files are only run inputs and are safe to delete.
 | `cannot start: prompt_file … does not exist` (or `is empty`) | Create the file, or fix the path. Relative paths start at `~/.devintern`, not the repository. |
 | `occurrence skipped: previous run is active` | The previous occurrence is still running. Use a longer schedule for long prompts.                      |
 | `occurrence skipped: repository is busy`     | Another task holds the repo lock. The next occurrence runs normally.                                   |
+| `occurrence held: the worker is not starting new work` | The worker is waiting to restart or shutting down. No action needed; the occurrence runs afterwards. |
 | `occurrence deferred: no agent harness is available until …` or `deferred: <harness> usage limit until …` | The agent is usage-limited. The occurrence catches up after the reset; add a fallback to `AGENT_HARNESS` to keep running meanwhile. |
 | Scheduled runs missing from the dashboard    | Filter runs by origin `scheduled`. Check the startup log for a license problem.                        |
 | A PR-opening run fails with `Implementation was not committed` | Have the prompt report `status=noop` when there is nothing to do, or set `allow_no_changes = true` to accept any run that changes nothing. |

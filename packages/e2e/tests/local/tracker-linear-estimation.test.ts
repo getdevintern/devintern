@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { checkedCommand } from "../../helpers/process";
+import { checkedCommand, AGENT_TEST_TIMEOUT_MS } from "../../helpers/process";
 import { cliPath, FixtureWorkspace } from "../../helpers/fixture-workspace";
 import { FakeLinearTracker } from "../../providers/fake-linear";
 import type { FakeLinearOptions } from "../../providers/fake-linear";
@@ -117,7 +117,7 @@ test.skipIf(!existsSync(cliPath))(
       expect(tracker.operations).not.toContain("CommentUpdate");
       expect(tracker.unexpectedOperations).toEqual([]);
     }),
-  120_000,
+  AGENT_TEST_TIMEOUT_MS,
 );
 
 test.skipIf(!existsSync(cliPath))(
@@ -173,7 +173,7 @@ test.skipIf(!existsSync(cliPath))(
       await assertNoGitDelivery(run, issue.key);
       expect(tracker.unexpectedOperations).toEqual([]);
     }),
-  150_000,
+  AGENT_TEST_TIMEOUT_MS,
 );
 
 test.skipIf(!existsSync(cliPath))(
@@ -196,7 +196,7 @@ test.skipIf(!existsSync(cliPath))(
       ).toEqual([]);
       expect(tracker.unexpectedOperations).toEqual([]);
     }),
-  90_000,
+  AGENT_TEST_TIMEOUT_MS,
 );
 
 test.skipIf(!existsSync(cliPath))(
@@ -232,5 +232,5 @@ test.skipIf(!existsSync(cliPath))(
       await assertNoGitDelivery(run, issue.key);
       expect(tracker.unexpectedOperations).toEqual([]);
     }),
-  120_000,
+  AGENT_TEST_TIMEOUT_MS,
 );

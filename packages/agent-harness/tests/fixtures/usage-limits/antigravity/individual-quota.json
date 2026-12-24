@@ -1,0 +1,12 @@
+{
+  "description": "agy quota message with its reset on the next line.",
+  "provenance": "reported",
+  "exitCode": 1,
+  "stdout": "",
+  "stderr": "⚠ Individual quota reached. Please upgrade your subscription to increase your limits.\nResets in 143h57m55s.\n",
+  "expect": {
+    "limited": true,
+    "source": "text",
+    "resetsAt": "143h57m55s"
+  }
+}

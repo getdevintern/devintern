@@ -1,3 +1,4 @@
+import { withoutOAuthSatisfiedKeys } from "@devintern/task-trackers";
 import { flushAnalyticsAndExit } from "../cli/bootstrap";
 import { TRACKER_CAPABILITIES, supportedTrackers } from "../trackers/capabilities";
 import { printMissingEnvHelp } from "./project-settings";
@@ -24,7 +25,11 @@ export async function validateEnvironment(): Promise<void> {
     return;
   }
 
-  const missing = capabilities.requiredEnv.filter((key) => !process.env[key]);
+  const missing = withoutOAuthSatisfiedKeys(
+    trackerType,
+    capabilities.requiredEnv.filter((key) => !process.env[key]),
+    process.env,
+  );
   if (missing.length > 0) {
     console.error(`❌ Missing required ${capabilities.displayName} environment variables:`);
     missing.forEach((key) => console.error(`   - ${key}`));

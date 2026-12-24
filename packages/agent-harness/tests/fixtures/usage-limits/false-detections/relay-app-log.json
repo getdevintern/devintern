@@ -1,0 +1,4 @@
+{
+  "description": "39948556: an application log line printed by a test run.",
+  "text": "⚠️  [relay] poll failed (retrying in 5s): GitHub API error (403): API rate limit exceeded"
+}

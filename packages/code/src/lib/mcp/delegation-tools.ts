@@ -15,11 +15,7 @@
 
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { RequestHandlerExtra } from "@modelcontextprotocol/sdk/shared/protocol.js";
-import type {
-  CallToolResult,
-  ServerNotification,
-  ServerRequest,
-} from "@modelcontextprotocol/sdk/types.js";
+import type { ServerNotification, ServerRequest } from "@modelcontextprotocol/sdk/types.js";
 import { existsSync } from "fs";
 import { z } from "zod";
 
@@ -29,7 +25,7 @@ import type { InjectedTaskFilter } from "../state/injected-tasks";
 import { parseRunId, RUN_ID_ENV } from "../state/run-outputs";
 import { listDelegatedTasks } from "../workspace/delegated-tasks";
 import { MAX_INJECTED_BODY_CHARS } from "../workspace/injected-enqueue";
-import { loadWorkspaceMcpSettings } from "../workspace/mcp-settings";
+import { directDelegationRefusal, MAX_MCP_WAIT_SECONDS } from "../workspace/mcp-settings";
 import { workspaceConfigPath, workspaceDbPath } from "../workspace/paths";
 import { parseAgentEdit } from "../workspace/task-update";
 import { waitForTaskKeys } from "../workspace/wait-command";
@@ -38,10 +34,7 @@ import type { ErrorDetails } from "../cli/error-codes";
 import { codedError, errorResult, jsonResult, READ_ONLY, withToolError } from "./tool-result";
 import type { McpContext } from "./tool-result";
 
-export type ToolExtra = RequestHandlerExtra<ServerRequest, ServerNotification>;
-
-/** Longest `wait_for_tasks` call, in seconds; longer requests are cut to this. */
-export const MAX_MCP_WAIT_SECONDS = 600;
+type ToolExtra = RequestHandlerExtra<ServerRequest, ServerNotification>;
 
 /** Most tasks one `list_my_tasks` call returns. */
 const MAX_LISTED_TASKS = 50;
@@ -51,11 +44,6 @@ const DEFAULT_LIST_MINUTES = 24 * 60;
 
 /** How often a long wait reports progress to a client that asked for it. */
 const WAIT_PROGRESS_INTERVAL_MS = 15_000;
-
-const DIRECT_DELEGATION_OFF =
-  "Direct delegation is turned off for this workspace ([mcp] allow_direct_delegation = false " +
-  "in workspace.toml). Use propose_task instead: it stores the task as a proposal that a " +
-  "person applies with `devintern worker proposals apply <id>`.";
 
 /** `worker add` rejects a flag value that starts with a dash. */
 const flagValue = (label: string) =>
@@ -101,6 +89,9 @@ const DELEGATE_DESCRIPTION = [
   "Success means queued, not implemented: follow up with",
   "wait_for_tasks or get_task. When this is refused because direct delegation is off, use",
   "propose_task.",
+  "When T3CODE_THREAD_ID is set in your shell (you are inside a T3 Code thread), pass",
+  "thread_id with that value so the worker reports the settled result back to this thread;",
+  "pass notify_thread: false to opt out of reporting.",
 ].join(" ");
 
 const WAIT_DESCRIPTION = [
@@ -150,21 +141,6 @@ function workerAddArgs(
     args.push(input.dependencyMode === "stacked" ? "--stack" : "--wait-merge");
   }
   return args;
-}
-
-/** Why delegation is refused here, or undefined when `delegate_task` may enqueue. */
-export function delegationRefusal(ctx: McpContext): CallToolResult | undefined {
-  const policy = loadWorkspaceMcpSettings(ctx.workspaceDir);
-  if (!policy.ok) {
-    return codedError(
-      ctx,
-      "workspace_invalid",
-      `${policy.error}\nFix the [mcp] table, or use propose_task meanwhile.`,
-    );
-  }
-  return policy.settings.allowDirectDelegation
-    ? undefined
-    : codedError(ctx, "delegation_disabled", DIRECT_DELEGATION_OFF);
 }
 
 /**
@@ -228,6 +204,24 @@ function registerDelegateTask(server: McpServer, ctx: McpContext): void {
         harness: z.string().optional().describe("Pin the run to this agent harness"),
         model: z.string().optional().describe("Pin the run to this model"),
         effort: z.string().optional().describe("Reasoning effort: low, medium, or high"),
+        thread_id: z
+          .string()
+          .optional()
+          .describe(
+            "T3 Code thread that delegated this task; pass T3CODE_THREAD_ID when it is set " +
+              "in your shell. Wins over T3CODE_THREAD_ID.",
+          ),
+        notify_thread: z
+          .boolean()
+          .optional()
+          .describe(
+            "Set false to skip reporting the settled result back to the T3 Code thread " +
+              "(same as `worker add --no-notify-thread`).",
+          ),
+        no_notify_thread: z
+          .boolean()
+          .optional()
+          .describe("True opts out of reporting the result to the T3 Code thread."),
       },
       outputSchema: withToolError(
         z.looseObject({
@@ -251,21 +245,33 @@ function registerDelegateTask(server: McpServer, ctx: McpContext): void {
         openWorldHint: false,
       },
     },
-    async ({ body, harness, model, effort, ...input }) => {
-      const refusal = delegationRefusal(ctx);
-      if (refusal) return refusal;
+    async ({
+      body,
+      harness,
+      model,
+      effort,
+      thread_id,
+      notify_thread,
+      no_notify_thread,
+      ...input
+    }) => {
+      const refusal = directDelegationRefusal(ctx.workspaceDir);
+      if (refusal) return codedError(ctx, refusal.code, refusal.message);
       const selection = agentSelection({ harness, model, effort });
       if (!selection.ok) return codedError(ctx, "invalid_arguments", selection.error);
       // Lazy: `worker add` pulls in the license check and harness registry.
       const { runWorkerAdd } = await import("../workspace/add-command");
       const stdout: string[] = [];
       const stderr: string[] = [];
+      const notifyThread = notify_thread === false || no_notify_thread === true ? false : undefined;
       const code = await runWorkerAdd(workerAddArgs(ctx.workspaceDir, input), {
         readStdin: () => body,
         log: (message) => stdout.push(message),
         error: (message) => stderr.push(message),
         env: ctx.env ?? process.env,
         ...(selection.agent ? { agent: selection.agent } : {}),
+        threadId: thread_id,
+        notifyThread,
       });
       if (code !== 0) {
         const message = stderr.join("\n").trim() || `devintern worker add exited ${code}`;

@@ -180,7 +180,7 @@ describe("Linear getBlockers", () => {
       });
     }) as unknown as typeof fetch);
 
-    const client = new LinearTaskTrackerClient("lin_api_test");
+    const client = new LinearTaskTrackerClient({ apiKey: "lin_api_test" });
     expect(await client.getBlockers("ENG-9")).toEqual([
       { key: "ENG-1", done: false, status: "In Progress" },
       { key: "ENG-2", done: true, status: "Done" },
@@ -194,7 +194,7 @@ describe("Linear getBlockers", () => {
   test("a missing issue has no blockers", async () => {
     fetchSpy = spyOn(globalThis, "fetch").mockImplementation((async () =>
       jsonResponse({ data: { issue: null } })) as unknown as typeof fetch);
-    const client = new LinearTaskTrackerClient("lin_api_test");
+    const client = new LinearTaskTrackerClient({ apiKey: "lin_api_test" });
     expect(await client.getBlockers("ENG-404")).toEqual([]);
   });
 });

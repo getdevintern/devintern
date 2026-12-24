@@ -1,4 +1,5 @@
 import { VERDICT_DISALLOWED_TOOLS } from "./verdict-delivery";
+import { finishWithoutChanges } from "./finish-without-changes";
 import { createReviewAdapter } from "../code-host/review-provider-factory";
 import { assertCurrentGitLabOrigin } from "../code-host/change-origin";
 /**
@@ -9,7 +10,8 @@ import { assertCurrentGitLabOrigin } from "../code-host/change-origin";
 
 import {
   detectMaxTurnsReached,
-  detectUsageLimit,
+  classifyHarnessLimit,
+  createUsageLimitIdleWatch,
   resolveHarness,
   spawnAgent,
   reapTree,
@@ -25,6 +27,7 @@ import {
 import { resolveAgentEffort, resolveAgentModel } from "../agent/model";
 import { parseChangeRequestUrl } from "../code-host/index";
 import { agentSandboxPolicy, getSandbox } from "../agent/sandbox";
+import { shouldEchoAgentOutput } from "../observability/child-output";
 import { createHarnessLogSink } from "../observability/harness-logs";
 import { redactSecrets, stripAnsi } from "../observability/worker-logs";
 import { beginRun, currentRunStep, endRun, recordRunStage } from "../state/run-recorder";
@@ -43,6 +46,10 @@ import { PrHeadMovedError, WorktreeBusyError } from "../worker/usage-limit-proto
 import { restoreWorktreeGitIdentity, setWorktreeGitIdentity } from "../utils/worktree-setup";
 import type { GitIdentityRestore } from "../utils/worktree-setup";
 import { isCommitAlreadyComplete, runAgentHarnessToFixGitHook } from "../agent/git-hook-fixer";
+import { withAgentGitHubToken } from "../code-host/github/auth";
+import type { PushFixLease } from "../agent/git-hook-fixer";
+import { readPublishedBranch } from "../agent/run-harness-git";
+import { trackHarnessQuota } from "../worker/quota-report";
 
 export interface AddressReviewOptions {
   noPush?: boolean;
@@ -52,7 +59,10 @@ export interface AddressReviewOptions {
   ciFeedbackPath?: string;
   /** Internal worker guard: refuse stale feedback after the MR head moves. */
   expectedHeadSha?: string;
-  /** Internal worker mode: the @mention that triggered this run (GitHub only). */
+  /**
+   * Internal worker mode: what triggered this run. An @mention comment is
+   * GitHub only; typed feedback also applies to GitLab MRs.
+   */
   mention?: MentionTrigger;
 }
 
@@ -161,34 +171,38 @@ export async function runAgent(
       let stdoutOutput = "";
       let stderrOutput = "";
       let timedOut = false;
-      let usageLimited = false;
 
-      const { child: agent, cleanup: sandboxCleanup } = await spawnAgent({
-        resolvedPath,
-        args: agentArgs,
-        spawnOptions: {
-          cwd: workDir,
-          stdio: HEADLESS_AGENT_STDIO,
-          env: harnessSpawnEnv(agentEnv),
-        },
-        sandbox: await getSandbox(harness.name),
-        policy: agentSandboxPolicy(),
-        sink: createHarnessLogSink({
-          harness,
-          label: log.label ?? "address-review",
-          ...(log.origin ? { origin: log.origin } : {}),
-          cwd: workDir,
-          command: [resolvedPath, ...agentArgs],
-        }),
+      const logSink = createHarnessLogSink({
+        harness,
+        label: log.label ?? "address-review",
+        ...(log.origin ? { origin: log.origin } : {}),
+        cwd: workDir,
+        command: [resolvedPath, ...agentArgs],
       });
+      const echoAgent = shouldEchoAgentOutput(logSink !== undefined);
 
-      const stopOnUsageLimit = (): void => {
-        if (usageLimited) return;
-        if (detectUsageLimit(stdoutOutput, stderrOutput).limited) {
-          usageLimited = true;
-          reapTree(agent, "SIGTERM");
-        }
-      };
+      const {
+        child: agent,
+        cleanup: sandboxCleanup,
+        run,
+      } = await spawnAgent(
+        await withAgentGitHubToken({
+          taskEvents: harness,
+          resolvedPath,
+          args: agentArgs,
+          spawnOptions: {
+            cwd: workDir,
+            stdio: HEADLESS_AGENT_STDIO,
+            env: harnessSpawnEnv(agentEnv),
+          },
+          sandbox: await getSandbox(harness.name),
+          policy: agentSandboxPolicy(),
+          sink: logSink,
+        }),
+      );
+
+      const stopQuotaWatch = trackHarnessQuota(harness, run);
+      const idleWatch = createUsageLimitIdleWatch(harness, () => reapTree(agent, "SIGTERM"));
 
       const timeout = setTimeout(
         () => {
@@ -211,8 +225,8 @@ export async function runAgent(
         agent.stdout.on("data", (data: Buffer) => {
           const text = data.toString();
           stdoutOutput += text;
-          stopOnUsageLimit();
-          process.stdout.write(text);
+          idleWatch.onOutput("stdout", stdoutOutput);
+          if (echoAgent) process.stdout.write(text);
         });
       }
 
@@ -220,13 +234,15 @@ export async function runAgent(
         agent.stderr.on("data", (data: Buffer) => {
           const text = data.toString();
           stderrOutput += text;
-          stopOnUsageLimit();
-          process.stderr.write(text);
+          idleWatch.onOutput("stderr", stderrOutput);
+          if (echoAgent) process.stderr.write(text);
         });
       }
 
       agent.on("error", (error: NodeJS.ErrnoException) => {
         clearTimeout(timeout);
+        idleWatch.dispose();
+        stopQuotaWatch();
         sandboxCleanup().catch(() => {});
         resolve({
           success: false,
@@ -238,10 +254,18 @@ export async function runAgent(
 
       agent.on("close", (code: number | null) => {
         clearTimeout(timeout);
+        idleWatch.dispose();
+        stopQuotaWatch();
         sandboxCleanup().catch(() => {});
-        if (usageLimited) {
-          const usage = detectUsageLimit(stdoutOutput, stderrOutput);
-          reject(new UsageLimitError(usage.resetsAt, usage.period));
+        const events = run?.events();
+        const usage = classifyHarnessLimit(harness, {
+          exitCode: code,
+          stdout: stdoutOutput,
+          stderr: stderrOutput,
+          ...(events ? { events } : {}),
+        });
+        if (usage.limited && !timedOut) {
+          reject(new UsageLimitError(usage.resetsAt, usage.period, usage.source));
           return;
         }
         const maxTurnsReached = detectMaxTurnsReached(
@@ -464,7 +488,7 @@ async function commitWithHookRetry(params: {
         params.harness,
         params.executablePath,
         params.maxTurns,
-        { cwd: params.workDir, expectedBranch: params.prBranch },
+        { hookError: commitResult.hookError, cwd: params.workDir, expectedBranch: params.prBranch },
       );
       if (fixed) {
         if (await isCommitAlreadyComplete(params.workDir)) {
@@ -495,7 +519,6 @@ async function commitWithHookRetry(params: {
   }
 }
 
-/** Push the branch, retrying through fixable pre-push hook failures. */
 /** Push the review fix, letting the agent repair a failing pre-push hook. Exported for tests. */
 export async function pushWithHookRetry(params: {
   workDir: string;
@@ -505,6 +528,8 @@ export async function pushWithHookRetry(params: {
   executablePath: string;
   maxTurns: number;
   prBranch: string;
+  /** PR branch and commit recorded before the agent ran, so a rebase can be published. */
+  lease?: PushFixLease;
 }): Promise<void> {
   let pushAttempt = 0;
   let pushSuccess = false;
@@ -515,6 +540,7 @@ export async function pushWithHookRetry(params: {
       verbose: params.verbose,
       cwd: params.workDir,
       expectedBranch: params.prBranch,
+      lease: params.lease,
     });
 
     if (pushResult.success) {
@@ -532,7 +558,12 @@ export async function pushWithHookRetry(params: {
         params.harness,
         params.executablePath,
         params.maxTurns,
-        { cwd: params.workDir, expectedBranch: params.prBranch },
+        {
+          hookError: pushResult.hookError,
+          cwd: params.workDir,
+          expectedBranch: params.prBranch,
+          lease: params.lease,
+        },
       );
       if (fixed) {
         console.log(
@@ -629,37 +660,6 @@ function assertExpectedHead(actualSha: string, expected: string | undefined, lab
     throw new PrHeadMovedError(
       `${label} head changed before CI repair started; refusing stale feedback.`,
     );
-  }
-}
-
-/** Stop without failing when the agent produced no commits or working changes. */
-function stopIfNoChanges(
-  hasUncommitted: boolean,
-  hasUnpushed: boolean,
-  ciFeedback: CiFailureFeedback | undefined,
-  prUrl: string,
-): boolean {
-  if (hasUncommitted || hasUnpushed) return false;
-  console.log("\n⚠️  No changes were made by @devintern/code");
-  console.log(`   View PR: ${prUrl}`);
-  if (ciFeedback) {
-    throw tagOutcomeClass(new Error("CI fix agent made no changes"), "agent");
-  }
-  endRun("succeeded", "agent made no changes");
-  return true;
-}
-
-/** Tell whoever asked (a dashboard request) that the agent changed nothing; never fails the run. */
-async function reportNoChangesIfAsked(
-  adapter: ReviewAdapter,
-  ciFeedback: CiFailureFeedback | undefined,
-  noReply: boolean,
-): Promise<void> {
-  if (ciFeedback || noReply) return;
-  try {
-    await adapter.reportNoChanges?.();
-  } catch (error) {
-    console.warn(`⚠️  Could not post the no-change reply: ${(error as Error).message}`);
   }
 }
 
@@ -802,7 +802,7 @@ export async function addressReview(
   console.log(`   Repository: ${repoSlug}`);
   console.log(`   ${changeKind} #${prNumber}`);
 
-  if (options.mention && identity.provider !== "github") {
+  if (options.mention && options.mention.kind !== "dashboard" && identity.provider !== "github") {
     console.warn("⚠️  --mention applies to GitHub PRs only; ignoring it.");
   }
   const adapter = await createReviewAdapter(identity, verbose, { mention: options.mention });
@@ -865,6 +865,9 @@ export async function addressReview(
   const identityRestore = await configureBotGitAuthor(workDir, gitAuthor, verbose);
 
   try {
+    // Recorded before the agent can rebase or amend the PR branch.
+    const lease = await readPublishedBranch({ cwd: workDir });
+
     // Run Agent (prompt is passed via stdin, no file created)
     console.log("\n🤖 Running Agent to address review feedback...");
     const agentResult = await runAgent(prompt, workDir, verbose);
@@ -882,8 +885,15 @@ export async function addressReview(
     const work = hasUncommittedWork(workDir);
     const hasUncommitted = work.success && work.dirty;
 
-    if (!hasUncommitted && !hasUnpushed) await reportNoChangesIfAsked(adapter, ciFeedback, noReply);
-    if (stopIfNoChanges(hasUncommitted, hasUnpushed, ciFeedback, prUrl)) {
+    if (!hasUncommitted && !hasUnpushed) {
+      await finishWithoutChanges({
+        adapter,
+        ciFeedback,
+        noReply,
+        prUrl,
+        headSha: pr.head.sha,
+        answer: agentResult.stdout,
+      });
       return;
     }
 
@@ -935,6 +945,7 @@ export async function addressReview(
         executablePath,
         maxTurns,
         prBranch,
+        lease,
       });
     } else {
       console.log("\n⏭️  Skipping push (--no-push flag)");

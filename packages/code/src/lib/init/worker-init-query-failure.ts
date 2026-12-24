@@ -2,8 +2,9 @@ import { condenseMessage, describeGitHubTokenProblem } from "@devintern/task-tra
 
 /**
  * Turn a ready-tasks dry-run error into one readable line. A GitHub search
- * the token cannot run (the repository is missing or not granted to it) is a
- * credentials problem, flagged `access` so the wizard does not blame the query.
+ * the token cannot run (the repository is missing or not granted to it), or a
+ * credential Linear refuses, is a credentials problem, flagged `access` so the
+ * wizard does not blame the query.
  *
  * @param message - The error message from the tracker client
  * @param githubRepo - Configured `GITHUB_REPO`, named in the access message
@@ -31,6 +32,16 @@ export function describeQueryFailure(
       text: problem
         ? `${problem.text}. ${problem.hint}.`
         : "GitHub rejected the token (401): it is mistyped, expired, or revoked.",
+      access: true,
+    };
+  }
+  if (
+    /Linear authorization expired or was revoked|Linear API error \(401\)|AUTHENTICATION_ERROR/.test(
+      message,
+    )
+  ) {
+    return {
+      text: "Linear rejected the saved credential: it expired or was revoked.",
       access: true,
     };
   }

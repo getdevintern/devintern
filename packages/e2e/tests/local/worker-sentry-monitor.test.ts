@@ -14,7 +14,7 @@ import { FakeSentryServer } from "../../providers/fake-sentry";
  */
 const EXPECTED_SUCCESS_COMMENT =
   "🤖 DevIntern completed an automated remediation run for this issue. " +
-  "The issue remains unresolved pending deployment and verification.";
+  "If it produced a fix, the issue stays open in Sentry until the fix ships.";
 
 /** One Sentry source pointing at the in-process fake. */
 function monitorConfig(baseUrl: string): string {

@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { mkdtempSync, rmSync } from "fs";
 import { join } from "path";
@@ -151,11 +151,33 @@ describe("stacked PR maintainer", () => {
         expectedHeadSha: "feature/local-b-head",
         onto: "main",
         oldBaseCandidates: ["a-merged-head", "a-tip"],
+        mergedBaseHead: "a-merged-head",
       },
     ]);
     expect(store.stackedOn).toEqual([[2, null]]);
     // Nothing left to maintain.
     expect((await maintainer.tick()).size).toBe(0);
+  });
+
+  test("a link of a held repository is left alone until it is released", async () => {
+    host.pr(15, { headRef: "feature/local-a", headSha: "a-merged-head", state: "merged" });
+    let held = true;
+    const gated = new StackMaintainer({
+      store,
+      host,
+      git: gitOps,
+      isRepoHeld: (repo) => held && repo === "backend",
+    });
+    const getPr = spyOn(host, "getPr");
+
+    expect((await gated.tick()).size).toBe(0);
+    expect(getPr).not.toHaveBeenCalled();
+    expect(host.retargets).toEqual([]);
+    expect(gitOps.calls).toEqual([]);
+    expect(store.stackedOn).toEqual([]);
+
+    held = false;
+    expect((await gated.tick()).get("local-b")).toBe("retargeted");
   });
 
   test("base merged, host already retargeted: restacks without retargeting", async () => {
@@ -240,6 +262,27 @@ describe("stacked PR maintainer", () => {
     expect((await maintainer.tick()).get("local-b")).toBe("conflict");
     expect(gitOps.calls).toHaveLength(2);
     expect(conflictLines()).toHaveLength(2);
+  });
+
+  test("an open-base conflict is retried when only the base head moves", async () => {
+    host.pr(15, { headRef: "feature/local-a", headSha: "a-fixed" });
+    gitOps.results = [{ kind: "conflict", detail: "CONFLICT" }];
+    await maintainer.tick();
+
+    host.pr(15, { headRef: "feature/local-a", headSha: "a-fixed-2" });
+    expect((await maintainer.tick()).get("local-b")).toBe("restacked");
+  });
+
+  test("a restack only a person can do is warned once and claims no hand-off", async () => {
+    host.pr(15, { headRef: "feature/local-a", headSha: "a-fixed" });
+    gitOps.results = [{ kind: "conflict", detail: "CONFLICT", mergesCleanly: true }];
+
+    await maintainer.tick();
+    await maintainer.tick();
+
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain("no conflict resolution will run");
+    expect(logs.join("\n")).not.toContain("leaving it to base sync");
   });
 
   test("an open-base push the remote rejects is warned once and not retried", async () => {

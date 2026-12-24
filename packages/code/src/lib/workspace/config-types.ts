@@ -168,6 +168,12 @@ export interface AutoMergeSettings {
   agent?: AgentSelection;
 }
 
+/**
+ * What a task interrupted by a usage limit does (`usage_limit_resume`):
+ * `failover` to the next agent harness, or `wait` for the one it ran on.
+ */
+export type UsageLimitResume = "failover" | "wait";
+
 /** Fleet-wide defaults from the `[defaults]` table. */
 export interface WorkspaceDefaults {
   /** Tracker driving the fleet query (must support polling). */
@@ -197,6 +203,14 @@ export interface WorkspaceDefaults {
    * repos, `merged` elsewhere).
    */
   dependencyMode?: DependencyMode;
+  /** `usage_limit_resume` for tasks without a repo or team value. Unset: `failover`. */
+  usageLimitResume?: UsageLimitResume;
+  /**
+   * `harness_quota_reserve_percent`: stop starting new runs on a harness when
+   * a reported quota window is within this percentage of its limit (default
+   * `10`; `0` disables). Only harnesses that report quota are affected.
+   */
+  harnessQuotaReservePercent?: number;
 }
 
 /**
@@ -224,6 +238,8 @@ export interface TeamConfig {
    * blockers; falls back to `[defaults].dependency_mode`.
    */
   dependencyMode?: DependencyMode;
+  /** `usage_limit_resume` for this team's tasks; wins over the repo's. */
+  usageLimitResume?: UsageLimitResume;
 }
 
 /** One managed repository from a `[[repos]]` entry. */
@@ -261,6 +277,8 @@ export interface RepoConfig {
    * over `[defaults].pipeline_file`.
    */
   pipelineFile?: string;
+  /** Per-repo `usage_limit_resume`; wins over `[defaults]`. */
+  usageLimitResume?: UsageLimitResume;
   /** Per-repo `auto_merge_safe_paths`; replaces the workspace list when set. */
   autoMergeSafePaths?: string[];
   /** Per-repo `auto_merge_deny_paths`; replaces the workspace list when set. */
@@ -406,12 +424,21 @@ export interface AssistantSettings {
 export interface OrchestratorSettings {
   /** Check each finished plan task against its brief and the contract (`conformance_review`, default true). */
   conformanceReview: boolean;
-  /** Supervisor turns one plan may use before it asks a person (`max_supervisor_turns`, default 10). */
-  maxSupervisorTurns: number;
-  /** Supervisor turns one plan task may use (`max_turns_per_task`, default 3). */
+  /**
+   * Supervisor turns one plan may start on its own before it asks a person
+   * (`max_supervisor_turns`). Unset: sized by the plan, see
+   * `effectiveMaxSupervisorTurns`.
+   */
+  maxSupervisorTurns?: number;
+  /** Supervisor turns one plan task may use (`max_turns_per_task`, default 5). */
   maxTurnsPerTask: number;
-  /** Automatic retries of a task after a temporary failure (`max_auto_retries`, default 2). */
+  /** Automatic retries of a task after a temporary failure (`max_auto_retries`, default 3). */
   maxAutoRetries: number;
+  /**
+   * Tasks the supervisor may add to one plan on its own before it asks a person
+   * (`max_added_tasks`). Unset: sized by the plan, see `effectiveMaxAddedTasks`.
+   */
+  maxAddedTasks?: number;
   /** Harness for supervisor turns (canonical name); unset follows the assistant's selection. */
   harness?: string;
 }

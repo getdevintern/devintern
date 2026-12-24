@@ -1,6 +1,14 @@
 import { expect, test } from "bun:test";
 
-import { parseHash, planHash, redirectHash, RUNS_HASH, runHash, shareHash } from "@/lib/routes";
+import {
+  parseHash,
+  planHash,
+  redirectHash,
+  RUNS_HASH,
+  runHash,
+  runsHash,
+  shareHash,
+} from "@/lib/routes";
 
 test("the landing hash is the overview", () => {
   expect(parseHash("")).toEqual({ view: "overview" });
@@ -62,4 +70,34 @@ test("plan hashes round-trip", () => {
   expect(parseHash("#/plans")).toEqual({ view: "plans" });
   expect(parseHash(planHash("plan_0123abcd"))).toEqual({ view: "plan", id: "plan_0123abcd" });
   expect(parseHash("#/plans/%E0%A4%A")).toEqual({ view: "plans" });
+});
+
+test("the runs list keeps filters and page in the hash", () => {
+  const query = {
+    status: "failed",
+    origin: "scheduled",
+    outcomeClass: "internal",
+    page: 2,
+  } as const;
+  const hash = runsHash(query);
+
+  expect(hash).toBe("#/runs?status=failed&origin=scheduled&class=internal&page=2");
+  expect(parseHash(hash)).toEqual({ view: "runs", query });
+});
+
+test("default runs filters are omitted from the hash", () => {
+  expect(runsHash({})).toBe(RUNS_HASH);
+  expect(runsHash({ page: 1 })).toBe(RUNS_HASH);
+  expect(runsHash({ status: "failed", page: 1 })).toBe("#/runs?status=failed");
+});
+
+test("unknown or invalid runs values are ignored", () => {
+  expect(parseHash("#/runs?status=bogus&page=-1")).toEqual({ view: "runs" });
+  expect(parseHash("#/runs?origin=all&class=&page=1.5&x=1")).toEqual({ view: "runs" });
+  expect(parseHash("#/runs?page=1e30")).toEqual({ view: "runs" });
+  expect(parseHash("#/runs?")).toEqual({ view: "runs" });
+  expect(parseHash("#/runs?status=bogus&origin=task")).toEqual({
+    view: "runs",
+    query: { origin: "task" },
+  });
 });

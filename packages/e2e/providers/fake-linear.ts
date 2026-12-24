@@ -17,7 +17,16 @@
  */
 
 import { SearchRejections, linearAuthenticationError, linearValidationError } from "./fake-auth";
-import { compileDateCondition, compileEqualityCondition } from "./fake-linear-filter";
+import { FakeLinearAgentSessions } from "./fake-linear-agent-sessions";
+import { applyAttachmentCreate } from "./fake-linear-attachments";
+import { asRecord, json } from "./fake-linear-json";
+import { FakeLinearWebhooks } from "./fake-linear-webhooks";
+import type { FakeLinearAttachment } from "./fake-linear-attachments";
+import {
+  compileDateCondition,
+  compileEqualityCondition,
+  compileStringCondition,
+} from "./fake-linear-filter";
 import type { TrackerComment, TrackerFixture, TrackerTicket, TrackerTicketState } from "./tracker";
 
 interface FakeLinearLabel {
@@ -48,6 +57,7 @@ interface FakeLinearIssue {
   createdAt: string;
   updatedAt: string;
   comments: FakeLinearComment[];
+  attachments: FakeLinearAttachment[];
 }
 
 /**
@@ -123,6 +133,12 @@ export interface FakeLinearOptions {
   clock?: "fixed" | "wall";
   /** Caller-chosen API key; any other `Authorization` value gets Linear's 401. */
   apiKey?: string;
+  /**
+   * OAuth access token the app acts with; any `Authorization` value other
+   * than `Bearer <token>` gets Linear's 401. Ignored when `apiKey` is set.
+   * A function is read per request, for a token that rotates.
+   */
+  oauthToken?: string | (() => string);
 }
 
 /** One `SearchIssues` request the fake received, recorded for assertions. */
@@ -179,6 +195,12 @@ export class FakeLinearTracker implements TrackerFixture {
   /** Every blocker (`inverseRelations`) read, oldest first. */
   readonly blockerRequests: FakeLinearBlockerRequest[] = [];
 
+  /** Linear Agent API state: delegates, session activities, plans, URLs, and prompts. */
+  readonly agentSessions = new FakeLinearAgentSessions();
+
+  /** `webhookCreate` mutations received, with failure scripting. */
+  readonly webhooks = new FakeLinearWebhooks();
+
   /** Failure injected into blocker reads; see {@link setBlockerFailure}. */
   private blockerFailure: FakeLinearBlockerFailure;
   private readonly relations: FakeLinearRelation[] = [];
@@ -194,12 +216,14 @@ export class FakeLinearTracker implements TrackerFixture {
   private readonly extraStates: string[];
   private readonly canceledStates: string[];
   private readonly apiKey: string | undefined;
+  private readonly oauthToken: FakeLinearOptions["oauthToken"];
   private readonly searchRejections = new SearchRejections();
   /** Requests answered with Linear's authentication error. */
   unauthorizedRequests = 0;
 
   constructor(options: FakeLinearOptions = {}) {
     this.apiKey = options.apiKey;
+    this.oauthToken = options.oauthToken;
     this.teamKeyValue = options.teamKey ?? "ENG";
     this.statuses = { ...FAKE_LINEAR_STATUSES, ...options.statuses };
     this.openState = this.statuses.todo;
@@ -244,6 +268,7 @@ export class FakeLinearTracker implements TrackerFixture {
     labels?: string[];
     /** Initial workflow state name; defaults to the `todo` status. */
     state?: string;
+    attachments?: Array<Omit<FakeLinearAttachment, "id">>;
   }): Promise<TrackerTicket> {
     if (input.state !== undefined && !this.hasState(input.state)) {
       throw new Error(`Fake Linear workflow state not found: ${input.state}`);
@@ -267,6 +292,7 @@ export class FakeLinearTracker implements TrackerFixture {
       createdAt: timestamp,
       updatedAt: timestamp,
       comments: [],
+      attachments: (input.attachments ?? []).map((file, i) => ({ id: `file-${i + 1}`, ...file })),
     };
     this.issues.set(identifier.toUpperCase(), issue);
     return { key: identifier, url: issue.url };
@@ -444,7 +470,9 @@ export class FakeLinearTracker implements TrackerFixture {
     if (method !== "POST" || url.pathname !== "/graphql") {
       return this.unexpected(`Unmatched fake Linear request: ${method} ${url.pathname}`, 404);
     }
-    if (this.apiKey !== undefined && request.headers.get("authorization") !== this.apiKey) {
+    const token = typeof this.oauthToken === "function" ? this.oauthToken() : this.oauthToken;
+    const expected = this.apiKey ?? (token === undefined ? undefined : `Bearer ${token}`);
+    if (expected !== undefined && request.headers.get("authorization") !== expected) {
       this.unauthorizedRequests += 1;
       return linearAuthenticationError();
     }
@@ -466,7 +494,9 @@ export class FakeLinearTracker implements TrackerFixture {
     const response =
       operation === "IssueById" && /\binverseRelations\b/.test(query)
         ? this.issueBlockers(query, variables)
-        : this.route(operation, variables);
+        : operation === "CreateWebhook" && /\bwebhookCreate\s*\(/.test(query)
+          ? this.webhooks.create(variables.input, request.headers.get("authorization"))
+          : this.route(operation, variables);
     this.operations.push(operation ?? "<anonymous>");
     return response;
   }
@@ -479,6 +509,8 @@ export class FakeLinearTracker implements TrackerFixture {
         return this.issueComments(variables);
       case "TeamStates":
         return this.teamStates(variables);
+      case "AttachmentCreate":
+        return this.attachmentCreate(variables);
       case "CommentCreate":
         return this.commentCreate(variables);
       case "CommentUpdate":
@@ -489,8 +521,16 @@ export class FakeLinearTracker implements TrackerFixture {
         return this.searchIssues(variables);
       case "Teams": // the credential probe (`LinearClient.getTeams`)
         return json({ data: { teams: { nodes: [{ id: this.teamId, key: this.teamKeyValue }] } } });
-      default:
+      default: {
+        const agent = this.agentSessions.answer(
+          operation,
+          variables,
+          (value) => this.findIssue(value)?.id,
+        );
+        if (agent)
+          return "error" in agent ? this.unexpected(agent.error) : json({ data: agent.data });
         return this.unexpected(`Unsupported GraphQL operation: ${operation ?? "<anonymous>"}`);
+      }
     }
   }
 
@@ -618,11 +658,31 @@ export class FakeLinearTracker implements TrackerFixture {
               id: state.id,
               name: state.name,
               type: state.type,
+              position: this.states.indexOf(state),
             })),
           },
         },
       },
     });
+  }
+
+  private attachmentCreate(variables: Record<string, unknown>): Response {
+    const invalid = applyAttachmentCreate(
+      variables.input,
+      (id) => this.findIssue(id),
+      () => this.timestamp(),
+    );
+    if (invalid) return this.unexpected(invalid);
+    return json({ data: { attachmentCreate: { success: true } } });
+  }
+
+  /** Delegate an issue to the app, as a user does in Linear. */
+  delegateToApp(ticketKey: string): void {
+    this.agentSessions.delegateToApp(this.requireIssue(ticketKey).id);
+  }
+
+  attachments(ticketKey: string): FakeLinearAttachment[] {
+    return this.requireIssue(ticketKey).attachments.map((attachment) => ({ ...attachment }));
   }
 
   private commentCreate(variables: Record<string, unknown>): Response {
@@ -791,7 +851,7 @@ export class FakeLinearTracker implements TrackerFixture {
       labels: {
         nodes: issue.labels.map((label) => ({ id: label.id, name: label.name })),
       },
-      attachments: { nodes: [] },
+      attachments: { nodes: issue.attachments },
     };
   }
 
@@ -929,51 +989,4 @@ function compileIssueFilter(value: unknown, context: FilterContext): IssueMatche
   }
 
   return (issue) => matchers.every((matcher) => matcher(issue));
-}
-
-/** Compile a `{containsIgnoreCase|contains|eq|neq}` condition on one text field. */
-function compileStringCondition(
-  field: "title" | "description",
-  condition: unknown,
-): IssueMatcher | undefined {
-  const operations = asRecord(condition);
-  if (!operations) return undefined;
-
-  const matchers: IssueMatcher[] = [];
-  for (const [operation, rawValue] of Object.entries(operations)) {
-    if (typeof rawValue !== "string") return undefined;
-    switch (operation) {
-      case "eq":
-        matchers.push((issue) => issue[field] === rawValue);
-        break;
-      case "neq":
-        matchers.push((issue) => issue[field] !== rawValue);
-        break;
-      case "contains":
-        matchers.push((issue) => issue[field].includes(rawValue));
-        break;
-      case "containsIgnoreCase": {
-        const needle = rawValue.toLowerCase();
-        matchers.push((issue) => issue[field].toLowerCase().includes(needle));
-        break;
-      }
-      default:
-        return undefined;
-    }
-  }
-
-  return (issue) => matchers.every((matcher) => matcher(issue));
-}
-
-function json(value: unknown, status = 200): Response {
-  return new Response(JSON.stringify(value), {
-    status,
-    headers: { "content-type": "application/json; charset=utf-8" },
-  });
-}
-
-function asRecord(value: unknown): Record<string, unknown> | undefined {
-  return value !== null && typeof value === "object"
-    ? (value as Record<string, unknown>)
-    : undefined;
 }

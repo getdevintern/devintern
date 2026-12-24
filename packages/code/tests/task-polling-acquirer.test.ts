@@ -4,13 +4,13 @@ import { join } from "path";
 import { tmpdir } from "os";
 
 import { createMarkdownChangeDetector } from "../src/lib/acquirers/change-detector";
-import {
-  processedTaskId,
-  runTaskViaCli,
-  TaskPollingAcquirer,
-} from "../src/lib/acquirers/task-polling";
+import { processedTaskId, TaskPollingAcquirer } from "../src/lib/acquirers/task-polling";
+import { runTaskViaCli } from "../src/lib/acquirers/run-task-cli";
 import type { ReadyTask, TaskExecutionResult } from "../src/lib/acquirers/task-polling";
 import type { PickupGate } from "../src/lib/worker/schedule";
+import { RUN_OUTCOME_FILE_ENV } from "../src/lib/worker/run-outcome-protocol";
+import type { RunOutcomeHint } from "../src/lib/worker/run-outcome-protocol";
+import { TASK_SKIP_EXIT_CODE } from "../src/lib/worker/usage-limit-protocol";
 import { processGroupAlive } from "../src/lib/worker/process-group";
 import { TASK_POLL_LAST_DRAIN_KEY, WorkerState } from "../src/lib/state/worker-state";
 import { WebhookQueue } from "../src/lib/state/webhook-queue";
@@ -53,6 +53,30 @@ describe("runTaskViaCli", () => {
       expect(result).toBe(true);
       expect(spawnedPids).toHaveLength(1);
       expect(spawnedPids[0]).toBeGreaterThan(0);
+    } finally {
+      process.argv[1] = originalArgv1;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("reports the run status the child recorded before a clean exit", async () => {
+    const dir = uniqueDir("task-via-cli-outcome");
+    mkdirSync(dir, { recursive: true });
+    const script = join(dir, "fake-escalated.ts");
+    writeFileSync(
+      script,
+      `require("fs").writeFileSync(process.env.${RUN_OUTCOME_FILE_ENV}, JSON.stringify({ status: "escalated", reason: "blocked: gate" }));\n`,
+    );
+    const originalArgv1 = process.argv[1];
+    const outcomes: unknown[] = [];
+    try {
+      process.argv[1] = script;
+      const result = await runTaskViaCli("local-escalated", [], {
+        env: { ...process.env },
+        onOutcome: (outcome) => outcomes.push(outcome),
+      });
+      expect(result).toBe(true);
+      expect(outcomes).toEqual([{ status: "escalated", reason: "blocked: gate" }]);
     } finally {
       process.argv[1] = originalArgv1;
       rmSync(dir, { recursive: true, force: true });
@@ -348,6 +372,7 @@ describe("TaskPollingAcquirer", () => {
     tasks: ReadyTask[];
     executed: string[];
     executeResult?: TaskExecutionResult;
+    recordedOutcome?: RunOutcomeHint;
     gate?: PickupGate;
     isTaskActionedUnchanged?: (task: ReadyTask) => Promise<boolean>;
     harnessBlockedUntil?: () => number | undefined;
@@ -374,13 +399,61 @@ describe("TaskPollingAcquirer", () => {
       workerState,
       queue,
       searchTasks: async () => ({ tasks: options.tasks }),
-      executeTask: async (key) => {
+      executeTask: async (key, onOutcome) => {
         options.executed.push(key);
+        if (options.recordedOutcome) onOutcome(options.recordedOutcome);
         return options.executeResult ?? true;
       },
     });
     return { acquirer, seenCursors };
   }
+
+  test("logs the reason a held child recorded before it skipped", async () => {
+    const dir = uniqueDir("task-polling-held");
+    mkdirSync(dir, { recursive: true });
+    const script = join(dir, "fake-held.ts");
+    writeFileSync(
+      script,
+      `require("fs").writeFileSync(process.env.${RUN_OUTCOME_FILE_ENV}, JSON.stringify({ status: "escalated", reason: "held: apply the label" }));\nprocess.exit(${TASK_SKIP_EXIT_CODE});\n`,
+    );
+    const log = spyOn(console, "log");
+    const results: TaskExecutionResult[] = [];
+    const acquirer = new TaskPollingAcquirer({
+      trackerType: "markdown",
+      query: "status=todo",
+      intervalSeconds: 60,
+      detector: {
+        source: "markdown",
+        async changesSince() {
+          return { changed: true, nextCursor: "1" };
+        },
+      },
+      workerState,
+      queue,
+      searchTasks: async () => ({ tasks: [{ key: "TASK-1", updated: "a" }] }),
+      executeTask: async (key, onOutcome) => {
+        const result = await runTaskViaCli(key, [], {
+          env: { ...process.env },
+          entrypoint: script,
+          onOutcome,
+        });
+        results.push(result);
+        return result;
+      },
+    });
+    try {
+      await acquirer.tick();
+      expect(results).toEqual(["skipped"]);
+      const lines = log.mock.calls.map((call) => String(call[0]));
+      expect(lines).toContainEqual(
+        expect.stringContaining("TASK-1 skipped (held: apply the label)"),
+      );
+      expect(lines.join("\n")).not.toContain("previous attempt reported incomplete");
+    } finally {
+      log.mockRestore();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 
   test("reads task_query dynamically and stays dormant while it is absent", async () => {
     let query: string | undefined;
@@ -1022,6 +1095,25 @@ describe("TaskPollingAcquirer", () => {
       false,
     );
     expect(queue.hasProcessed("markdown", "task:DEV-188:a")).toBe(true);
+  });
+
+  test("a run recorded as escalated is logged as escalated, not completed", async () => {
+    const { acquirer } = makeAcquirer({
+      detectorResults: [{ changed: true, nextCursor: "100" }],
+      tasks: [{ key: "DEV-7", updated: "a" }],
+      executed: [],
+      recordedOutcome: { status: "escalated", reason: "blocked: no access" },
+    });
+
+    const log = spyOn(console, "log").mockImplementation(() => {});
+    try {
+      await acquirer.tick();
+      const lines = log.mock.calls.map((args) => args.join(" "));
+      expect(lines).toContain("🛑 [poll:markdown] DEV-7 escalated: blocked: no access");
+      expect(lines.some((line) => line.includes("DEV-7 completed"))).toBe(false);
+    } finally {
+      log.mockRestore();
+    }
   });
 
   test("a deferred task retries while completed tasks stay deduped", async () => {

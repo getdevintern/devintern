@@ -1,4 +1,5 @@
 import { describe, expect, spyOn, test } from "bun:test";
+import { pullRequestInfoSchema } from "../src/lib/code-host/github/response-schemas";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
@@ -574,6 +575,29 @@ describe("autoMergePr", () => {
     const github = fakeGitHub([file("README.md")], { prs: [pr({ changed_files: 3500 })] });
     expect((await autoMergePr(URL, options(github))).outcome).toBe("rejected");
   });
+
+  test("an unreadable changed-file count is rejected like a truncated list", async () => {
+    const parsed = pullRequestInfoSchema.parse({ ...pr(), changed_files: "many" });
+    const github = fakeGitHub([file("README.md")], { prs: [parsed] });
+    expect((await autoMergePr(URL, options(github))).outcome).toBe("rejected");
+    expect(github.merges).toHaveLength(0);
+  });
+
+  test.each([{}, { full_name: null }, { full_name: "" }, "acme/widgets"])(
+    "an unreadable head repository %p is skipped as a fork",
+    async (repo) => {
+      const parsed = pullRequestInfoSchema.parse({
+        ...pr(),
+        head: { ref: "feature/x", sha: HEAD, repo },
+      });
+      const github = fakeGitHub([file("README.md")], { prs: [parsed] });
+      expect(await autoMergePr(URL, options(github))).toMatchObject({
+        outcome: "skipped",
+        message: "fork PRs are never auto-merged",
+      });
+      expect(github.merges).toHaveLength(0);
+    },
+  );
 
   test.each([
     [{ mergeable_state: "unstable" }, "waiting"],
@@ -1847,5 +1871,41 @@ describe("checkout diff commands ignore PR-controlled .gitattributes", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("autoMergePr operator task", () => {
+  const operatorLookups = {
+    prTaskKey: () => "local-raise-caps",
+    adHocTask: () => ({
+      title: "Raise caps",
+      body: "Raise the supervisor caps to 10",
+      actor: "local:add",
+    }),
+    delegatingRun: () => undefined,
+    latestRun: () => null,
+  };
+
+  test("an operator-requested task reaches the review and the status comment", async () => {
+    const github = fakeGitHub([file("src/x.ts")], { prs: [pr({ body: "AGENT-WRITTEN-BODY" })] });
+    const opts = options(github, { provenanceLookups: operatorLookups });
+    await autoMergePr(URL, opts);
+    expect(opts.agentCalls[0]).toContain("Raise the supervisor caps to 10");
+    expect(opts.agentCalls[0]).toContain("Default-flip exemption");
+    expect(opts.agentCalls[0]).not.toContain("AGENT-WRITTEN-BODY");
+    expect(github.comments[0]).toContain("Reviewed with the operator's task: `local-raise-caps`");
+  });
+
+  test("an agent-delegated task adds nothing", async () => {
+    const github = fakeGitHub([file("src/x.ts")]);
+    const opts = options(github, {
+      provenanceLookups: {
+        ...operatorLookups,
+        adHocTask: () => ({ title: "t", body: "b", actor: "local:add", parentRunId: 3 }),
+      },
+    });
+    await autoMergePr(URL, opts);
+    expect(opts.agentCalls[0]).not.toContain("Default-flip exemption");
+    expect(github.comments[0]).not.toContain("operator's task");
   });
 });

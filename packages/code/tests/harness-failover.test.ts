@@ -212,11 +212,13 @@ describe("HarnessFailover", () => {
     expect(h.state.active).toBe("claude-code");
   });
 
-  test("restore ignores windows for harnesses outside the chain", () => {
+  test("restore keeps open windows for harnesses outside the chain", () => {
     const h = makeFailover(["claude-code", "codex"]);
-    const warnings = h.failover.restore({ grok: 5000 }, null);
-    expect(warnings).toHaveLength(1);
-    expect(h.failover.isLimited("grok")).toBe(false);
+    const warnings = h.failover.restore({ grok: 5000, opencode: 500 }, null);
+    expect(warnings).toEqual([]);
+    expect(h.failover.isLimited("grok")).toBe(true);
+    expect(h.cleared).toEqual(["opencode"]);
+    expect(h.failover.earliestResetMs()).toBeNull();
     expect(h.failover.activeName).toBe("claude-code");
   });
 

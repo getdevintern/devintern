@@ -256,7 +256,11 @@ describe("assistant chat over HTTP", () => {
       expect(first.prompt).toContain("Hi there");
       expect(first.policy.writablePaths).toEqual([first.cwd]);
       expect(first.policy.readablePaths).toEqual([dir]);
-      expect(first.policy.denyReadPaths).toEqual([join(dir, ".env"), join(dir, "env")]);
+      expect(first.policy.denyReadPaths).toEqual([
+        join(dir, ".env"),
+        join(dir, "env"),
+        join(dir, "credentials"),
+      ]);
       expect(first.allowUnsandboxed).toBe(false);
 
       const detail = await fetch(`${base}/api/assistant/chats/chat1`);
@@ -359,7 +363,11 @@ describe("assistant service", () => {
     const chatDir = join(dir, "assistant", "chats", "c1");
     expect(spec.policy.writablePaths).toEqual([chatDir]);
     expect(spec.policy.fileToolWritablePaths).toEqual([chatDir]);
-    expect(spec.policy.denyReadPaths).toEqual([join(dir, ".env"), join(dir, "env")]);
+    expect(spec.policy.denyReadPaths).toEqual([
+      join(dir, ".env"),
+      join(dir, "env"),
+      join(dir, "credentials"),
+    ]);
     // workspace.toml is never writable, by the agent or through the MCP grants.
     const configPath = join(dir, "workspace.toml");
     expect(spec.policy.writablePaths).not.toContain(configPath);
@@ -374,6 +382,7 @@ describe("assistant service", () => {
     expect(spec.prompt).toContain("`propose_workspace_change`");
     expect(spec.prompt).toContain("`propose_task`");
     expect(spec.prompt).toContain("`propose_run_automation`");
+    expect(spec.prompt).toContain("`propose_automation_prompt_change`");
     expect(spec.prompt).toContain("`get_env_status`");
     expect(spec.prompt).toContain("devintern worker connect");
     expect(spec.prompt).toContain("If the `devintern` MCP tools are missing");
@@ -694,6 +703,7 @@ describe("harness launcher", () => {
     const running = await launchHarnessTurn({
       harness: getHarness("claude-code")!,
       prompt: "hi",
+      workspaceDir: dir,
       cwd: chatDir,
       policy: {},
       allowUnsandboxed: true,
@@ -715,6 +725,7 @@ describe("harness launcher", () => {
     const running = await launchHarnessTurn({
       harness: getHarness("claude-code")!,
       prompt: "hi",
+      workspaceDir: dir,
       cwd: dir,
       policy: {},
       allowUnsandboxed: true,
@@ -837,6 +848,7 @@ describe("harness launcher", () => {
       const error = await launcher({
         harness: getHarness(harnessName)!,
         prompt: "hi",
+        workspaceDir: dir,
         cwd: dir,
         policy: { writablePaths: [join(dir, "chat")], readablePaths: [dir] },
         mcpServers: MCP_SERVERS,
@@ -1033,12 +1045,13 @@ describe("harness launcher", () => {
       const running = await launcher({
         harness: getHarness("claude-code")!,
         prompt: "hi",
+        workspaceDir: dir,
         cwd: chatDir,
         policy: {
           writablePaths: [chatDir],
           fileToolWritablePaths: [chatDir],
           readablePaths: [dir],
-          denyReadPaths: [join(dir, ".env"), join(dir, "env")],
+          denyReadPaths: [join(dir, ".env"), join(dir, "env"), join(dir, "credentials")],
         },
         allowUnsandboxed: false,
         onEvent: () => {},

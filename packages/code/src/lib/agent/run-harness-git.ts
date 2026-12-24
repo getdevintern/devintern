@@ -1,22 +1,30 @@
+import type { DeliveryCheckpoint } from "../task/delivery-checkpoint";
 import { captureError, redactText } from "@devintern/utils";
 import type { AgentHarness } from "@devintern/agent-harness";
 import { isWorkerTaskProcess, runContext } from "../cli/context";
+import type { PrDeliveryFailure } from "../cli/context";
 import { PRManager } from "../code-host";
 import { isFinalPrDeliveryAttempt, MAX_PR_DELIVERY_ATTEMPTS } from "../task/actioned-without-pr";
 import { loadProjectSettings } from "../config/project-settings";
 import { applyActionedTransition } from "../task/actioned-transition";
-import { recordRunPr, recordRunPrFailure } from "../state/run-recorder";
+import { linkPullRequestToTask } from "../task/link-pull-request";
+import { recordRunPr, recordRunPrFailure, recordRunPush } from "../state/run-recorder";
+import { isShuttingDown } from "../cli/shutdown-state";
+import { readHeadSha } from "../utils/git-head";
+import { reportAgentSessionPullRequest } from "../task/agent-session-report";
 import { markPullRequestOpened } from "../observability/setup-funnel";
 import { parseGitHubPrUrl, recordAgentPrFromUrl } from "../state/worker-state";
 import type { TaskTrackerClient } from "../trackers/client";
 import type { Task } from "../../types/task-tracker";
 import { Utils } from "../utils";
-import { findRemoteRefSha } from "../utils/git-commit-push";
+import { findRemoteRefSha } from "../utils/git-remote-branch";
 import { runAgentHarnessToFixGitHook } from "./git-hook-fixer";
 import { logHookErrorToFile } from "./plan";
 import type { VerifyConfig } from "./verify";
 import type { ResolvedPipelineStep } from "../task/pipeline-config";
 import type { StackBase } from "../dependencies/gate";
+import { isConfidentialTask } from "../task/confidential";
+import { neutralizeTaskCommits } from "../task/confidential-commits";
 
 /** What the local auto-review loop left behind, for the post-PR log line. */
 export interface AutoReviewOutcome {
@@ -38,6 +46,13 @@ export interface FinalizeContext {
   enableGit: boolean;
   /** Branch successfully inherited from a prior attempt. */
   resumeBranch?: string;
+  /**
+   * Set when delivery resumes a deferred run whose implementation had
+   * completed: the delivery step that run was in. Earlier steps are skipped.
+   */
+  resumeFromStep?: string;
+  /** What the skipped delivery steps had produced; absent when it was not saved. */
+  resumeCheckpoint?: DeliveryCheckpoint;
   task?: Task;
   createPr: boolean;
   /** Treat a run that makes no repository changes as a successful no-op. */
@@ -168,6 +183,46 @@ export async function headAdvancedDuringRun(ctx: FinalizeContext): Promise<boole
   return current !== undefined && current !== ctx.headBeforeRun;
 }
 
+/**
+ * Whether the agent moved `HEAD` only onto commits another remote branch
+ * already holds, committing nothing of its own: it checked out or
+ * fast-forwarded to existing work, such as a pull request it was asked to
+ * verify. Delivering that `HEAD` would open a second PR carrying the other
+ * branch's commits.
+ *
+ * Fetches `origin` first (best effort) so a branch the agent fetched without a
+ * tracking ref is still known. The run's own branch on `origin` does not
+ * count: commits the agent pushed there are its own work.
+ *
+ * @param ctx - Delivery context carrying the pre-run `HEAD`
+ */
+export async function headMovedOntoExistingWork(ctx: FinalizeContext): Promise<boolean> {
+  if (!ctx.headBeforeRun) return false;
+  const branch = await Utils.getCurrentBranch();
+  if (!branch) return false;
+  await Utils.executeGitCommand(["fetch", "--quiet", "origin"], {
+    timeoutMs: 60_000,
+    env: { GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "Never" },
+  });
+  const own = await Utils.executeGitCommand([
+    "rev-list",
+    "--count",
+    "HEAD",
+    "--not",
+    ctx.headBeforeRun,
+    `--exclude=origin/${branch}`,
+    "--remotes=origin",
+  ]);
+  const borrowed = own.success && own.output.trim() === "0";
+  if (borrowed) {
+    console.log(
+      "ℹ️  The agent moved the branch onto commits another remote branch already has and " +
+        "committed nothing of its own; they are not delivered as this run's work",
+    );
+  }
+  return borrowed;
+}
+
 export function createGitHelpers(ctx: FinalizeContext) {
   const {
     harness,
@@ -196,6 +251,17 @@ export function createGitHelpers(ctx: FinalizeContext) {
         : ctx.publishedBeforeRun?.branch,
     lease: ctx.publishedBeforeRun,
   });
+  // Recorded before anything that may push: a stop can kill this process after
+  // the remote took the commits and before it gets to say so.
+  const recordPushIntent = async () => {
+    const branch = await Utils.getCurrentBranch();
+    const sha = readHeadSha();
+    if (!branch || !sha) return undefined;
+    const published = ctx.publishedBeforeRun;
+    const push = { branch, sha, before: published?.branch === branch ? published.sha : undefined };
+    recordRunPush(push);
+    return push;
+  };
   const validatePrePushHook = async (phase: string) => {
     let attempt = 0;
     while (attempt <= hookRetries) {
@@ -216,7 +282,10 @@ export function createGitHelpers(ctx: FinalizeContext) {
           `\n⚠️  Pre-push hook failed during ${phase} (attempt ${attempt}/${hookRetries + 1})`,
         );
         const target = publishTarget();
+        // The fix agent is told to re-run `git push`, so it can publish.
+        await recordPushIntent();
         const fixed = await runAgentHarnessToFixGitHook("push", harness, executablePath, maxTurns, {
+          hookError: hookResult.hookError,
           expectedBranch: target.expectedBranch,
           lease: target.lease,
         });
@@ -255,11 +324,19 @@ export function createGitHelpers(ctx: FinalizeContext) {
     let attempt = 0;
     while (attempt <= hookRetries) {
       attempt++;
+      // Before every attempt: a hook fix may have added commits of its own.
+      if (taskKey && isConfidentialTask(task)) {
+        const neutral = await neutralizeTaskCommits({ taskKey, baseBranch: ctx.prTargetBranch });
+        if (!neutral.success) return { success: false, result: { message: neutral.error } };
+      }
+      // Stays unconfirmed through a hook fix, whose agent may push an amended commit.
+      const intent = await recordPushIntent();
       const pushResult = await Utils.pushCurrentBranch({
         verbose: runContext.options.verbose,
         ...publishTarget(),
       });
       if (pushResult.success) {
+        if (intent) recordRunPush({ ...intent, confirmed: true });
         console.log(`✅ ${pushResult.message}`);
         return { success: true, result: pushResult };
       }
@@ -269,6 +346,7 @@ export function createGitHelpers(ctx: FinalizeContext) {
         );
         const target = publishTarget();
         const fixed = await runAgentHarnessToFixGitHook("push", harness, executablePath, maxTurns, {
+          hookError: pushResult.hookError,
           expectedBranch: target.expectedBranch,
           lease: target.lease,
         });
@@ -305,7 +383,11 @@ export function createGitHelpers(ctx: FinalizeContext) {
   // interactive CLI run gets neutral re-run guidance instead.
   const notePrCreationFailure = async (
     message: string,
-    options: { branch?: string; permanent?: boolean } = {},
+    options: {
+      branch?: string;
+      permanent?: boolean;
+      failureCode?: PrDeliveryFailure["failureCode"];
+    } = {},
   ) => {
     // Always on the run record (permanent or not): positive evidence for the
     // dashboard that this run asked for a PR and did not get one (so its branch
@@ -316,6 +398,7 @@ export function createGitHelpers(ctx: FinalizeContext) {
       runContext.activeTaskContext.prDeliveryFailure = {
         message,
         permanent: options.permanent === true,
+        ...(options.failureCode ? { failureCode: options.failureCode } : {}),
       };
       if (!options.permanent) runContext.activeTaskContext.prCreationFailure = message;
     }
@@ -399,8 +482,14 @@ export function createGitHelpers(ctx: FinalizeContext) {
           requestedTargetBranch: requestedPrTargetBranch,
           artifactComment,
           openReviewFindings: autoReviewOutcome?.openFindings,
+          isCancelled: isShuttingDown,
         },
       );
+
+      if (prResult.cancelled) {
+        console.log("⏹️  Stopping: pull request creation was called off");
+        return;
+      }
 
       if (prResult.success) {
         const changeLabel =
@@ -421,6 +510,17 @@ export function createGitHelpers(ctx: FinalizeContext) {
               }
             : parseGitHubPrUrl(prResult.url);
           recordRunPr({ ...runChange, url: prResult.url });
+          await reportAgentSessionPullRequest(prResult.url, changeLabel);
+          // Before the actioned transition, whose marker must include this write.
+          if (taskKey && tracker) {
+            await linkPullRequestToTask({
+              tracker,
+              taskKey,
+              summary: task.summary,
+              url: prResult.url,
+              skipComments,
+            });
+          }
         }
 
         if (taskKey && tracker) {
@@ -452,15 +552,20 @@ export function createGitHelpers(ctx: FinalizeContext) {
         // An `origin` on no supported code host is the user's setup, not a
         // fault: nothing to report, flag, or comment on.
         if (!prResult.unsupportedPlatform) {
-          // prResult.message can quote API errors; captureError redacts
-          // token-like substrings.
-          captureError(new Error(prResult.message || "PR creation failed"), {
-            taskKey,
-            stage: "create-pr",
-          });
+          // A missing GitHub credential is likewise the user's setup: it is
+          // flagged on the run below, but is not a DevIntern error to report.
+          if (prResult.failureCode !== "github_not_configured") {
+            // prResult.message can quote API errors; captureError redacts
+            // token-like substrings.
+            captureError(new Error(prResult.message || "PR creation failed"), {
+              taskKey,
+              stage: "create-pr",
+            });
+          }
           await notePrCreationFailure(prResult.message || "PR creation failed", {
             branch: branchForPr,
             permanent: prResult.permanent === true,
+            ...(prResult.failureCode ? { failureCode: prResult.failureCode } : {}),
           });
         }
       }

@@ -9,23 +9,26 @@ import {
   loadSupabaseConfig,
 } from "../cli/bootstrap";
 import { isPromptAbort } from "../cli/prompt-abort";
-import { exitAfterFlush, writeStdout } from "../cli/stdio";
+import { exitAfterFlush, redirectConsoleToStderr, writeStdout } from "../cli/stdio";
 import { flushAnalytics, trackWorkerConnect } from "../observability/analytics";
 import { initSentryOnce } from "../observability/sentry-init";
 import { beginSetupFunnel } from "../observability/setup-funnel";
 import { TaskTrackerManager } from "../trackers/manager";
 import { applyWorkspaceProcessEnv } from "../workspace/env";
+import { stripTaskThreadEnv } from "../notifications/task-thread-target";
 import {
   ensureWorkspaceCodeState,
   resolveWorkspaceDir,
   workspaceCodeStateDir,
   workspaceConfigPath,
 } from "../workspace/paths";
+import { setLicenseScope } from "../config/license-scope";
 import { startWorkerCapture } from "../observability/worker-capture";
 import { sweepStaleDevinternTempDirs } from "../utils/temp-cleanup";
 import { parseRunNowArgs, runWorkerRunNow } from "./run-now";
 import {
   armWorkerStartupGuard,
+  checkLicenseWaitingForSignInServer,
   exitWorkerStartupPermanently,
   isPermanentLicenseDenial,
 } from "./startup";
@@ -43,6 +46,7 @@ const WORKER_READ_SUBCOMMANDS = new Set([
   "overview",
   "logs",
   "plans",
+  "suggestions",
 ]);
 
 /** Sign in to the selected worker workspace without changing project login. */
@@ -309,6 +313,15 @@ const WORKER_INIT_USAGE = [
   "Checks this host (agent CLI, git, service manager) first, then writes the",
   "recommended worker settings to a new workspace without asking.",
   "",
+  "With Linear it offers Connect with Linear (recommended, a workspace admin",
+  "approves) or an API key. Without a terminal and without LINEAR_API_KEY, setup",
+  "is saved and a linear_authorize next step connects it. With --no-relay, or a",
+  "relay without Linear sign-in, LINEAR_API_KEY or an existing connection is needed.",
+  "",
+  "GitHub sign-in comes first. Without a terminal, a `gh` token is used only with",
+  "--no-relay or a relay without GitHub sign-in; otherwise a github_authorize next",
+  "step connects GitHub. A GITHUB_TOKEN you provide is always used.",
+  "",
   "Options:",
   "  --customize         Ask each worker setting (CI repair, conflicts, active hours)",
   "                      and offer Sentry auto-fixes instead of the recommended settings",
@@ -338,8 +351,8 @@ const WORKER_INIT_USAGE = [
   "  --json              Print one JSON document with checks, files, and next steps",
   "",
   "Exit codes: 0 ready or unchanged, 2 only a step for you is left (sign in to start",
-  "the 14-day free Worker Pilot, no card required), 1 a check failed or the input was",
-  "invalid. A rejected credential, query, or repository is never saved.",
+  "the 14-day free Worker Pilot, no card required, or connect Linear), 1 a check failed",
+  "or the input was invalid. A rejected credential, query, or repository is never saved.",
   "",
   "Secrets are never accepted as flags. See https://devintern.com/docs/code/worker-setup",
 ].join("\n");
@@ -375,11 +388,7 @@ async function runWorkerInitNonInteractive(args: string[]): Promise<never> {
   const { json } = parsed.args;
   if (json) {
     // stdout carries only the JSON document; route library chatter to stderr.
-    const toStderr = (...parts: unknown[]) => console.error(...parts);
-    console.log = toStderr;
-    console.info = toStderr;
-    console.warn = toStderr;
-    console.debug = toStderr;
+    redirectConsoleToStderr(["log", "info", "warn", "debug"]);
   }
   const { trackWorkerInitCompleted, trackWorkerInitFailed, trackWorkerInitStarted } =
     await import("../observability/analytics");
@@ -498,6 +507,7 @@ export async function runInteractiveWorkerInit(args: string[]): Promise<number> 
         return defaultCheckHost({ noService });
       },
       devinternLabelOps: defaultDevinternLabelOps,
+      githubSignIn: {},
       firstTask: { sampleTicketOps: defaultSampleTicketOps },
       tryMode: defaultTryDeps(),
       dryRunQuery: async (query) => {
@@ -506,8 +516,9 @@ export async function runInteractiveWorkerInit(args: string[]): Promise<number> 
         const result = await trackerManager.getClient().searchTasks(query);
         return result.tasks.length;
       },
-      checkAutomationLicense: async (workspaceDir) => {
+      checkAutomationLicense: async (workspaceDir, onFreeTier) => {
         const license = await checkWorkerEntitlement(workspaceDir);
+        if (license.valid && license.scope === "public-repos") onFreeTier?.();
         return license.valid ? null : license.message;
       },
       collectReadiness: async (workspaceDir) => {
@@ -520,7 +531,10 @@ export async function runInteractiveWorkerInit(args: string[]): Promise<number> 
           // Unreadable workspace .env: the config check reports it.
         }
         return collectWorkerDoctorChecks(
-          { workspacePath: workspaceConfigPath(workspaceDir) },
+          {
+            workspacePath: workspaceConfigPath(workspaceDir),
+            noRelay: args.includes("--no-relay"),
+          },
           { processEnv, checkEntitlement: checkWorkerEntitlement },
         );
       },
@@ -626,6 +640,10 @@ async function runWorkerDaemon(args: string[]): Promise<void> {
         "  proposals           Review and apply changes proposed through `devintern mcp`",
       );
       console.log("");
+      console.log("Orchestrator plans (`devintern worker plans --help`):");
+      const { PLAN_ACTION_HELP_LINES } = await import("./plans-command");
+      for (const line of PLAN_ACTION_HELP_LINES) console.log(line);
+      console.log("");
       console.log("Read-only dashboard data (no dashboard, worker, or network needed; --json");
       console.log("prints the matching /api response body):");
       const { WORKER_READ_HELP_LINES } = await import("./dashboard-read-cli");
@@ -669,6 +687,7 @@ async function runWorkerDaemon(args: string[]): Promise<void> {
   armWorkerStartupGuard(selectedWorkspaceDir);
   ensureWorkspaceCodeState(selectedWorkspaceDir);
   applyWorkspaceProcessEnv(selectedWorkspaceDir);
+  stripTaskThreadEnv(process.env);
   initSentryOnce(`code@${VERSION}`);
 
   // License check — the worker is unattended automation, so it always
@@ -679,17 +698,21 @@ async function runWorkerDaemon(args: string[]): Promise<void> {
   const loginCommand = workerLoginCommandFor(
     workspacePath ? resolve(workspacePath) : workspaceConfigPath(selectedWorkspaceDir),
   );
-  const licenseResult = await checkLicense({
-    productKey: "devintern/code",
-    supabaseConfig,
-    requireAutomation: true,
-    allowTrial: true,
-    loginCommand,
-  });
+  const licenseResult = await checkLicenseWaitingForSignInServer(() =>
+    checkLicense({
+      productKey: "devintern/code",
+      supabaseConfig,
+      requireAutomation: true,
+      allowTrial: true,
+      allowPublicRepos: true,
+      loginCommand,
+    }),
+  );
   if (!licenseResult.valid) {
     await exitOnLicenseDenial(licenseResult, loginCommand);
   }
   await enforceLicenseOrExit(licenseResult);
+  setLicenseScope(licenseResult.scope);
   if (licenseResult.source === "trial") {
     process.env.DEVINTERN_WORKER_TRIAL = "1";
   }
@@ -805,6 +828,7 @@ async function startWorkspaceDaemon(
         supabaseConfig,
         requireAutomation: true,
         allowTrial: true,
+        allowPublicRepos: true,
         loginCommand,
       });
       if (access.trialAvailable) {
@@ -816,6 +840,8 @@ async function startWorkspaceDaemon(
       }
       if (access.source === "trial") process.env.DEVINTERN_WORKER_TRIAL = "1";
       else delete process.env.DEVINTERN_WORKER_TRIAL;
+      // A denial keeps the last scope for the runs still in flight.
+      if (access.valid) setLicenseScope(access.scope);
       return access;
     },
   });
@@ -830,6 +856,33 @@ async function runWorkerRestartSubcommand(args: string[]): Promise<never> {
   const exitCode = await runWorkerRestartCommand(args);
   await flushAnalytics();
   return exitAfterFlush(exitCode);
+}
+
+/**
+ * The read-only dashboard commands, and the `plans` subcommands that change or
+ * wait on a plan.
+ */
+async function runWorkerDashboardSubcommand(subcommand: string, args: string[]): Promise<never> {
+  let readArgs = args;
+  if (subcommand === "plans") {
+    const plans = await import("./plans-command");
+    const route = plans.routePlansArgs(args);
+    if (route.kind === "unknown") {
+      return exitAfterFlush(plans.reportUnknownPlanAction(route.name, route.args));
+    }
+    if (route.kind === "action") {
+      if (route.args.includes("--json")) {
+        // stdout carries only the JSON object; route library chatter to stderr.
+        redirectConsoleToStderr(["log", "info", "debug"]);
+      }
+      return exitAfterFlush(await plans.runWorkerPlanAction(route.name, route.args));
+    }
+    readArgs = route.args;
+  }
+  const { isWorkerReadCommand, runWorkerReadCommand } = await import("./dashboard-read-cli");
+  // `WORKER_READ_SUBCOMMANDS` mirrors `WORKER_READ_COMMANDS`, so this always holds.
+  if (!isWorkerReadCommand(subcommand)) throw new Error(`Unknown worker command: ${subcommand}`);
+  return exitAfterFlush(runWorkerReadCommand(subcommand, readArgs));
 }
 
 /**
@@ -867,10 +920,7 @@ export async function runWorkerCli(args: string[]): Promise<void> {
     return exitAfterFlush(await runWorkerServiceCommand(rest));
   }
   if (subcommand && WORKER_READ_SUBCOMMANDS.has(subcommand)) {
-    const { isWorkerReadCommand, runWorkerReadCommand } = await import("./dashboard-read-cli");
-    if (isWorkerReadCommand(subcommand)) {
-      return exitAfterFlush(runWorkerReadCommand(subcommand, rest));
-    }
+    return runWorkerDashboardSubcommand(subcommand, rest);
   }
   return runWorkerDaemon(args);
 }

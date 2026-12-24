@@ -1,0 +1,63 @@
+Reading additional input from stdin. Close stdin to start the turn.
+OpenAI Codex v0.178.0
+--------
+workdir: /repo
+model: gpt-5
+provider: mock
+approval: never
+sandbox: danger-full-access
+reasoning effort: none
+reasoning summaries: none
+session id: 00000000-0000-4000-8000-000000000000
+--------
+user
+do the thing
+warning: Model metadata for `gpt-5` not found. Defaulting to fallback metadata; this can degrade performance and cause issues.
+**Thinking about it**
+
+First look.
+codex
+Let me look.
+exec
+/usr/bin/bash -lc 'echo hello; echo world' in /repo
+ succeeded in 0ms:
+hello
+world
+
+exec
+/usr/bin/bash -lc 'echo bad >&2; exit 3' in /repo
+ exited 3 in 0ms:
+bad
+
+apply patch
+patch: completed
+/repo/note.txt
+diff --git a/note.txt b/note.txt
+new file mode 100644
+index 0000000000000000000000000000000000000000..06fcdd77c9348567c50638b30d406500f521c304
+--- /dev/null
++++ b/note.txt
+@@ -0,0 +1,2 @@
++first line
++second line
+
+apply patch
+patch: completed
+/repo/note.txt
+diff --git a/note.txt b/note.txt
+new file mode 100644
+index 0000000000000000000000000000000000000000..33a68d96c843418e96104c204fb7093fef9e748d
+--- /dev/null
++++ b/note.txt
+@@ -0,0 +1,2 @@
++changed line
++second line
+
+mcp: demo/ping started
+mcp: demo/ping (completed)
+codex
+All done.
+
+second line
+tokens used
+9,180
