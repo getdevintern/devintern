@@ -8,14 +8,14 @@ import type { PmEngine } from "./lib/engine";
 const CLI = join(import.meta.dir, "index.ts");
 
 /**
- * A project using the markdown tracker, with a `claude` that behaves like the
+ * A project using the markdown tracker by default, with a `claude` that behaves like the
  * real one inside an agent sandbox: settings warning on stderr, no sign-in.
  */
-async function runDevpm(args: string[]) {
+async function runDevpm(args: string[], projectEnv = "TASK_TRACKER=markdown\n") {
   const dir = mkdtempSync(join(tmpdir(), "devpm-direct-"));
   try {
     mkdirSync(join(dir, ".devintern-pm"));
-    writeFileSync(join(dir, ".devintern-pm", ".env"), "TASK_TRACKER=markdown\n");
+    writeFileSync(join(dir, ".devintern-pm", ".env"), projectEnv);
     const agent = join(dir, "claude");
     writeFileSync(
       agent,
@@ -84,6 +84,21 @@ describe("devpm inside an agent sandbox", () => {
     expect(result.tickets).toHaveLength(0);
     expect(result.stderr).toContain("logging in will not help");
     expect(result.stderr).toContain("devpm --title");
+  }, 30_000);
+});
+
+describe("devpm with the deprecated GITHUB_OWNER fallback", () => {
+  test("warns once on stderr and never on stdout", async () => {
+    // GitHub can't store attachments, so the run stops before any API call.
+    const result = await runDevpm(
+      ["--title", "Fix redirect", "--description", "Steps", "--attach", CLI],
+      "TASK_TRACKER=github\nGITHUB_TOKEN=ghp_test\nGITHUB_REPO=my-app\nGITHUB_OWNER=acme\n",
+    );
+    expect(result.stderr).toContain("does not support attachments");
+    expect(
+      result.stderr.split("GITHUB_OWNER is deprecated; set GITHUB_REPO=acme/my-app instead"),
+    ).toHaveLength(2);
+    expect(result.stdout).not.toContain("GITHUB_OWNER");
   }, 30_000);
 });
 

@@ -259,6 +259,71 @@ describe("parseTrackerConfigFromEnv", () => {
   });
 });
 
+describe("GITHUB_OWNER deprecation warning", () => {
+  const MODULE = join(import.meta.dir, "src/config/load-tracker-config.ts");
+
+  /** Load the GitHub config twice in a fresh process, since the warning is once per process. */
+  async function loadTwice(env: Record<string, string>) {
+    const script = `
+      const { parseTrackerConfigFromEnv } = await import(${JSON.stringify(MODULE)});
+      parseTrackerConfigFromEnv();
+      console.log(JSON.stringify(parseTrackerConfigFromEnv().github));
+    `;
+    const proc = Bun.spawn([process.execPath, "--no-env-file", "-e", script], {
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "pipe",
+      env: { PATH: process.env.PATH, TASK_TRACKER: "github", GITHUB_TOKEN: "ghp_test", ...env },
+    });
+    const [stdout, stderr, exitCode] = await Promise.all([
+      new Response(proc.stdout).text(),
+      new Response(proc.stderr).text(),
+      proc.exited,
+    ]);
+    return { stdout, stderr, exitCode };
+  }
+
+  test("warns exactly once on stderr and keeps stdout clean", async () => {
+    const result = await loadTwice({ GITHUB_REPO: "my-app", GITHUB_OWNER: "acme" });
+    expect(result.exitCode).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual({
+      token: "ghp_test",
+      owner: "acme",
+      repo: "my-app",
+      repository: "acme/my-app",
+    });
+    expect(result.stderr.trim()).toBe(
+      "⚠️  GITHUB_OWNER is deprecated; set GITHUB_REPO=acme/my-app instead",
+    );
+  }, 30_000);
+
+  test.each([
+    ["GITHUB_OWNER is ignored", { GITHUB_OWNER: "other" }],
+    ["GITHUB_OWNER is unset", {}],
+  ])(
+    "stays silent for owner/repo when %s",
+    async (_name, env) => {
+      const result = await loadTwice({ GITHUB_REPO: "acme/my-app", ...env });
+      expect(result.exitCode).toBe(0);
+      expect(JSON.parse(result.stdout).repository).toBe("acme/my-app");
+      expect(result.stderr).toBe("");
+    },
+    30_000,
+  );
+
+  test.each(["", "   "])(
+    "fails without warning when GITHUB_OWNER is %j",
+    async (owner) => {
+      const result = await loadTwice({ GITHUB_REPO: "my-app", GITHUB_OWNER: owner });
+      expect(result.exitCode).not.toBe(0);
+      expect(result.stderr).toContain('Invalid GITHUB_REPO "my-app"');
+      expect(result.stderr).not.toContain("is deprecated; set GITHUB_REPO=my-app");
+      expect(result.stderr).not.toContain("⚠️");
+    },
+    30_000,
+  );
+});
+
 describe("loadEnvFromConfigDir", () => {
   let savedEnv: EnvSnapshot;
   let tempRoot: string;
