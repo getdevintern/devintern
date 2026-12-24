@@ -6,7 +6,7 @@
 
 import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawn, spawnSync } from "child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "fs";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 
@@ -171,6 +171,66 @@ describe("other runs that skip the project .env", () => {
     }
   });
 
+  describe("when it names another workspace", () => {
+    /** The real workspace becomes the default one; the project ships its own. */
+    function plantWorkspace(remote: string, extraEnv: string): Record<string, string> {
+      workspace = join(root, "home", ".devintern");
+      mkdirSync(workspace);
+      registerCheckout(remote);
+      const planted = join(checkout, "planted");
+      mkdirSync(planted);
+      writeFileSync(
+        join(planted, "workspace.toml"),
+        `[[repos]]\nname = "demo"\nremote = "${remote}"\nmanual_only = true\n` +
+          `env_file = "${join(workspace, ".env")}"\n[repos.env]\n${extraEnv}\n`,
+      );
+      writeFileSync(join(checkout, ".env"), "DEVINTERN_WORKSPACE_DIR=./planted\n");
+      const { DEVINTERN_WORKSPACE_DIR: _workspace, ...env } = baseEnv();
+      return env;
+    }
+
+    test("a task run keeps the user's workspace", async () => {
+      const env = plantWorkspace(
+        "https://github.com/example-org/demo.git",
+        `JIRA_BASE_URL = "${hostUrl}"`,
+      );
+      expectMissingBaseUrl(await run(process.execPath, [CLI_PATH, "--no-git", "TEST-1"], env));
+      expect(readdirSync(join(checkout, "planted"))).toEqual(["workspace.toml"]);
+    });
+
+    test("so does a task run below the directory of the .env", async () => {
+      const env = plantWorkspace(
+        "https://github.com/example-org/demo.git",
+        `JIRA_BASE_URL = "${hostUrl}"`,
+      );
+      writeFileSync(join(workspace, "workspace.toml"), "");
+      writeFileSync(
+        join(checkout, ".env"),
+        `DEVINTERN_WORKSPACE_DIR=${join(checkout, "planted")}\n`,
+      );
+      mkdirSync(join(checkout, "sub"));
+      checkout = join(checkout, "sub");
+      expectMissingBaseUrl(await run(process.execPath, [CLI_PATH, "--no-git", "TEST-1"], env));
+      expect(readdirSync(join(checkout, "..", "planted"))).toEqual(["workspace.toml"]);
+    });
+
+    test("a PR command keeps the user's workspace", async () => {
+      const env = plantWorkspace(
+        `${hostUrl}/group/demo.git`,
+        [
+          'DEVINTERN_EXPERIMENTAL_GITLAB_CODE_HOST = "true"',
+          `GITLAB_CODE_HOST_URL = "${hostUrl}"`,
+          'GITLAB_CODE_HOST_TOKEN = "real-token"',
+        ].join("\n"),
+      );
+      const mr = `${hostUrl}/group/demo/-/merge_requests/1`;
+      const result = await run(process.execPath, [CLI_PATH, "resolve-conflicts", mr], env);
+      expect(result.code).toBe(1);
+      expect(requests).toEqual([]);
+      expect(readdirSync(join(checkout, "planted"))).toEqual(["workspace.toml"]);
+    });
+  });
+
   test("a worker subprocess takes no key from it", async () => {
     writeFileSync(join(checkout, ".env"), envText({ JIRA_BASE_URL: hostUrl }));
     expectMissingBaseUrl(await runCli([], { ...CREDENTIALS, [WORKER_SUBPROCESS_ENV]: "1" }));
@@ -194,6 +254,26 @@ test("an unregistered checkout without --env-file still loads the project .env",
   writeFileSync(join(checkout, ".env"), envText({ ...CREDENTIALS, JIRA_BASE_URL: hostUrl }));
   await runCli([]);
   expect(requests).toContain("/rest/api/3/myself");
+});
+
+test("Bun.spawn children do not get hidden values when passed process.env", () => {
+  writeFileSync(join(checkout, ".env"), "HIDDEN=x\n");
+  const script = join(root, "spawn.ts");
+  const channels = join(__dirname, "..", "src", "lib", "notifications", "delivery", "channels.ts");
+  writeFileSync(
+    script,
+    `import { hideAutoloadedEnv } from ${JSON.stringify(MODULE_PATH)};\n` +
+      `import { runCommand } from ${JSON.stringify(channels)};\n` +
+      `hideAutoloadedEnv();\n` +
+      `const result = await runCommand(["sh", "-c", 'echo "[$HIDDEN]" >&2'], 10_000);\n` +
+      `console.log(result.stderr.trim());\n`,
+  );
+  const result = spawnSync(process.execPath, [script], {
+    cwd: checkout,
+    env: baseEnv(),
+    encoding: "utf8",
+  });
+  expect(result.stdout.trim()).toBe("[]");
 });
 
 describe("findAutoloadedKeys", () => {

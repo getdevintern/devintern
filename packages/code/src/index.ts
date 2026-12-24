@@ -31,9 +31,7 @@ import {
 import { acquireRunLocks } from "./lib/cli/run-locks";
 import { applyManualWorkspaceRun, findWorkspaceRepoForCheckout } from "./lib/workspace/manual-run";
 import { moveLegacyCheckoutState } from "./lib/workspace/migrate-checkout";
-import { restoreAutoloadedEnv } from "./lib/cli/autoloaded-env";
-import { bootstrapCheckoutEnv } from "./lib/cli/checkout-env";
-import { isWorkerSubprocess } from "./lib/config/config-dir";
+import { bootstrapCheckoutEnv, exposeProjectEnv } from "./lib/cli/checkout-env";
 import { Utils } from "./lib/utils";
 import { isAutomatedEnvironment } from "./lib/config/env-detector";
 import {
@@ -79,9 +77,8 @@ const __dirname_resolved = dirname(__filename_resolved);
 setEnvironmentEntryDir(__dirname_resolved);
 
 // Bun loaded the working directory's `.env` files before this ran, and the
-// first import above hid them. With `--env-file`, and in worker tasks, they
-// stay hidden; `bootstrapCheckoutEnv` drops them for registered checkouts.
-if (!isWorkerSubprocess() && !findEnvFileArg(process.argv)) restoreAutoloadedEnv();
+// first import above hid them. Only runs that read the project `.env` get them back.
+await exposeProjectEnv(process.argv);
 
 const KNOWN_SANDBOX_PROVIDERS = new Set(["none", "auto", "native", "nono", "docker", "container"]);
 

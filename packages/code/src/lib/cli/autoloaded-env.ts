@@ -9,13 +9,17 @@
  * The values are removed in place rather than by re-executing with
  * `--no-env-file`: a re-exec closes the result pipe the worker opens for its
  * children (`DEVINTERN_RESULT_FD`).
+ *
+ * `Bun.spawn` without an `env` option gives the child the environment Bun
+ * started with, including the removed values. Always pass `env: process.env`.
+ * `child_process` reads `process.env` and is not affected.
  */
 
 import { spawnSync } from "child_process";
 import { readdirSync, readFileSync } from "fs";
 
-/** Values Bun loaded from project files, until they are dropped. */
-let autoloaded: Record<string, string> = {};
+/** Values Bun loaded from project files. */
+const autoloaded: Record<string, string> = {};
 
 /** Names in the environment this process was started with, where the OS exposes it. */
 function startEnvironmentKeys(platform: string): Set<string> | null {
@@ -91,15 +95,34 @@ export function hideAutoloadedEnv(): void {
   }
 }
 
-/** Put hidden values back, for runs that do read the project `.env`. */
+/** Whether Bun loaded anything from the working directory's `.env*` files. */
+export function hasAutoloadedEnv(): boolean {
+  return Object.keys(autoloaded).length > 0;
+}
+
+/**
+ * Put hidden values back, for runs that do read the project `.env`.
+ *
+ * Never the workspace location: it decides which checkouts are registered and
+ * where credentials are read from, so a project must not choose it.
+ */
 export function restoreAutoloadedEnv(): void {
+  delete autoloaded.DEVINTERN_WORKSPACE_DIR;
   for (const [key, value] of Object.entries(autoloaded)) process.env[key] ??= value;
 }
 
-/** Remove restored values again once the run turns out to skip the project `.env`. */
-export function dropAutoloadedEnv(): void {
-  for (const [key, value] of Object.entries(autoloaded)) {
-    if (process.env[key] === value) delete process.env[key];
+/**
+ * Run a workspace lookup without the project's values in `process.env`.
+ *
+ * They return only when the lookup finds nothing (null) and they were visible
+ * before; a run that takes its settings from the workspace never sees them.
+ */
+export async function withoutAutoloadedEnv<T>(lookup: () => Promise<T | null>): Promise<T | null> {
+  const visible = Object.entries(autoloaded).filter(([key, value]) => process.env[key] === value);
+  for (const [key] of visible) delete process.env[key];
+  const found = await lookup();
+  if (found === null) {
+    for (const [key, value] of visible) process.env[key] ??= value;
   }
-  autoloaded = {};
+  return found;
 }

@@ -10,13 +10,40 @@
 import { existsSync, readFileSync } from "fs";
 import { isAbsolute, join } from "path";
 
-import { dropAutoloadedEnv } from "./autoloaded-env";
-import { getLoadedEnvPath, loadEnvironment } from "./bootstrap";
+import { hasAutoloadedEnv, restoreAutoloadedEnv, withoutAutoloadedEnv } from "./autoloaded-env";
+import { findEnvFileArg, getLoadedEnvPath, loadEnvironment } from "./bootstrap";
+import { isSubcommandCommand } from "./program";
+import { isWorkerSubprocess } from "../config/config-dir";
 import { parseEnvFile } from "../workspace/env";
 import { applyManualWorkspaceRun, findWorkspaceRepoForCheckout } from "../workspace/manual-run";
 import type { ManualWorkspaceRun } from "../workspace/manual-run";
 import { migrateLegacyCheckout } from "../workspace/migrate-checkout";
 import { workspaceConfigPath, workspaceEnvPath } from "../workspace/paths";
+
+/** Subcommands that, like task runs, take a registered checkout's settings from the workspace. */
+const CHECKOUT_COMMANDS = new Set([
+  "address-review",
+  "auto-merge",
+  "doctor",
+  "resolve-conflicts",
+  "sandbox",
+]);
+
+/**
+ * Give back the values Bun loaded from the working directory's `.env` files
+ * (hidden by the entry point's first import) when this run reads the project
+ * `.env`. With `--env-file`, in worker tasks, and in registered checkouts they
+ * stay hidden. Runs before the update check, whose installer and re-exec
+ * inherit `process.env`.
+ */
+export async function exposeProjectEnv(argv: readonly string[]): Promise<void> {
+  if (!hasAutoloadedEnv() || isWorkerSubprocess() || findEnvFileArg(argv)) return;
+  const command = argv[2];
+  if (!isSubcommandCommand(command) || CHECKOUT_COMMANDS.has(command ?? "")) {
+    if (await findWorkspaceRepoForCheckout()) return;
+  }
+  restoreAutoloadedEnv();
+}
 
 /**
  * Load the environment for a command running in the current checkout.
@@ -33,11 +60,11 @@ import { workspaceConfigPath, workspaceEnvPath } from "../workspace/paths";
 export async function bootstrapCheckoutEnv(
   options: { envFile?: string; migrate?: boolean } = {},
 ): Promise<ManualWorkspaceRun | null> {
-  if (options.migrate) await migrateLegacyCheckout();
-  const run = await findWorkspaceRepoForCheckout();
+  const run = await withoutAutoloadedEnv(async () => {
+    if (options.migrate) await migrateLegacyCheckout();
+    return findWorkspaceRepoForCheckout();
+  });
   if (run) {
-    // Before the workspace layers, which fall back to `process.env`.
-    dropAutoloadedEnv();
     applyManualWorkspaceRun(run, {
       runtimeOnly: Boolean(options.envFile),
       ensureState: Boolean(options.migrate),
