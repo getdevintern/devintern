@@ -192,7 +192,8 @@ const RUNS_SPEC: CommandSpec = {
 const RUNS_SHOW_SPEC: CommandSpec = {
   usage: "runs show <id>",
   route: "GET /api/runs/:id",
-  description: "Show one run: stages (with detail), retry eligibility, harness logs, artifacts.",
+  description:
+    "Show one run: stages (with detail), agent time and tokens, retry eligibility, harness logs, artifacts.",
   options: {},
   optionHelp: [],
   positionals: { min: 1, max: 1 },
@@ -261,7 +262,8 @@ const SPECS: Record<string, CommandSpec> = {
   stats: {
     usage: "stats [--window 7d|30d|90d|all] [--tz <zone>]",
     route: "GET /api/stats",
-    description: "Aggregate run statistics over a time window.",
+    description:
+      "Aggregate run statistics over a time window, with agent time and tokens by step and model.",
     options: { window: { type: "string" }, tz: { type: "string" } },
     optionHelp: [
       "  --window <window>   7d | 30d | 90d | all (default 30d)",

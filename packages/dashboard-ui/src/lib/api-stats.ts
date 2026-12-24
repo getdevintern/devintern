@@ -46,3 +46,33 @@ export interface StatsShipped {
   /** Weekly split: every `mergedPrsPerWeek` bucket plus any other shipped week, zero-filled. */
   perWeek: StatsShippedWeek[];
 }
+
+/** Tokens as the harness reported them; a count it did not report is absent, not zero. */
+export interface AgentTokenCounts {
+  inputTokens?: number;
+  outputTokens?: number;
+  cachedInputTokens?: number;
+  reasoningTokens?: number;
+}
+
+/** Agent calls that share a step, harness, and model. */
+export interface AgentUsageGroup {
+  step: string;
+  harness: string;
+  /** Absent when unknown. */
+  model?: string;
+  calls: number;
+  /** Calls whose harness reported tokens; `usage` covers only these. */
+  callsWithTokens: number;
+  durationMs: number;
+  usage?: AgentTokenCounts;
+  /** `verify` only: passes matched to these calls; absent when none matched. */
+  verifyPasses?: { total: number; approved: number };
+}
+
+/** Agent time and tokens of a stats window or one run, most agent time first. */
+export interface AgentUsageBreakdown {
+  calls: number;
+  callsWithTokens: number;
+  groups: AgentUsageGroup[];
+}

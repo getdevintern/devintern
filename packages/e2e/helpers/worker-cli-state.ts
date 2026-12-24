@@ -183,6 +183,13 @@ export interface CliOverview {
   capacity: { running: number; maxConcurrency: number };
 }
 
+/** Agent calls by step, harness, and model, in `worker stats` and `worker runs show`. */
+export interface CliAgentUsage {
+  calls: number;
+  callsWithTokens: number;
+  groups: { step: string; harness: string; model?: string; calls: number; durationMs: number }[];
+}
+
 /** `worker stats --json` (`GET /api/stats`). */
 export interface CliStats {
   window: string;
@@ -199,6 +206,7 @@ export interface CliStats {
       automationRuns: number;
       perWeek: { weekStart: string }[];
     };
+    agentUsage?: CliAgentUsage;
   } | null;
 }
 
@@ -233,6 +241,7 @@ export interface CliRunDetail {
   run: CliRun;
   stages: Array<{ stage: string; status: string }>;
   retry: { eligible: boolean; reason?: string };
+  agentUsage?: CliAgentUsage;
   harnessLogs: Array<{ name: string; runId?: number }>;
   artifacts: Array<{ id: string; name: string }>;
 }
