@@ -15,6 +15,14 @@ const PAUSED_QUEUE_WINDOW_MS = 60 * 60 * 1000;
 
 export { freePort };
 
+/** Failover state reported by `GET /health`. */
+export interface HarnessHealth {
+  active: string;
+  chain: string;
+  /** Open limit window end per harness (epoch ms). */
+  rateLimitedUntil: Record<string, number>;
+}
+
 export interface WebhookServerFixtureOptions {
   webhookSecret?: string;
   gitlabWebhookSecret?: string;
@@ -127,6 +135,19 @@ export function queuedEventRows(dbPath: string): Array<{ status: string; attempt
     return db
       .query("SELECT status, attempts FROM webhook_events ORDER BY created_at")
       .all() as ReturnType<typeof queuedEventRows>;
+  } finally {
+    db.close();
+  }
+}
+
+/** Run records in the queue database with the harness that ran each, oldest first. */
+export function runHarnessRows(dbPath: string): Array<{ status: string; harness: string | null }> {
+  const db = new Database(dbPath, { readonly: true });
+  try {
+    db.run("PRAGMA busy_timeout = 5000");
+    return db.query("SELECT status, harness FROM runs ORDER BY id").all() as ReturnType<
+      typeof runHarnessRows
+    >;
   } finally {
     db.close();
   }
@@ -278,6 +299,12 @@ export class WebhookServerFixture {
   /** Captured stderr, useful in failure messages. */
   get stderr(): string {
     return this.stderrChunks.join("");
+  }
+
+  /** The `harness` section of `GET /health`. */
+  async harnessHealth(): Promise<HarnessHealth> {
+    const response = await fetch(`${this.baseUrl}/health`);
+    return ((await response.json()) as { harness: HarnessHealth }).harness;
   }
 
   /** Poll the health endpoint until the server is ready or the child exits. */

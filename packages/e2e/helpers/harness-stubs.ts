@@ -358,11 +358,12 @@ export interface FailoverStubs {
 export interface ConfigureFailoverOptions {
   /**
    * Fallback (`codex`) behavior: `delegate` to the fixture agent (default),
-   * `limit` on every spawn, or `gated`, which delegates only after
+   * `limit` on every spawn, `limit-once`, which delegates after the first
+   * spawn, or `gated`, which delegates only after
    * {@link FailoverStubs.fallbackGate} exists.
    */
-  fallback?: "delegate" | "gated" | "limit";
-  /** Reset hint a `limit` fallback prints; defaults to {@link ONE_HOUR_RESET}. */
+  fallback?: "delegate" | "gated" | "limit" | "limit-once";
+  /** Reset hint a `limit` or `limit-once` fallback prints; defaults to {@link ONE_HOUR_RESET}. */
   fallbackResetHint?: string;
   /**
    * Primary (`claude-code`) behavior: `limit` on every spawn (default, a text
@@ -397,7 +398,7 @@ export interface ConfigureFailoverOptions {
  * retry spawn the codex stub instead of the primary again.
  */
 export function configureFailover(
-  worker: WorkerFixture,
+  worker: Pick<WorkerFixture, "root" | "env">,
   options: ConfigureFailoverOptions = {},
 ): FailoverStubs {
   const dir = join(worker.root, "harness-stubs");
@@ -439,13 +440,43 @@ export function configureFailover(
             agentPath,
             fallbackGate,
           )
-        : createDelegateStub(dir, `${fallbackHarness}-delegate.sh`, fallbackInvocations, agentPath);
+        : options.fallback === "limit-once"
+          ? createLimitOnceStub(
+              dir,
+              `${fallbackHarness}-limit-once.sh`,
+              fallbackInvocations,
+              agentPath,
+              options.fallbackResetHint ?? ONE_HOUR_RESET,
+            )
+          : createDelegateStub(
+              dir,
+              `${fallbackHarness}-delegate.sh`,
+              fallbackInvocations,
+              agentPath,
+            );
 
   delete worker.env.AGENT_CLI_PATH;
   worker.env.AGENT_HARNESS = `claude-code,${fallbackHarness}`;
   worker.env.CLAUDE_CODE_CLI_PATH = primary;
   worker.env[`${fallbackHarness.toUpperCase().replaceAll("-", "_")}_CLI_PATH`] = fallback;
   return { dir, primaryInvocations, fallbackInvocations, fallbackGate };
+}
+
+/**
+ * {@link configureFailover} for a `webhook serve` environment.
+ *
+ * `WebhookServerFixture` pins its inert agent stub as `AGENT_CLI_PATH` unless
+ * the scenario sets that variable, so it is set to an empty string here (the
+ * CLI reads that as unset) instead of being left out.
+ */
+export function configureWebhookFailover(
+  root: string,
+  env: Record<string, string>,
+  options: ConfigureFailoverOptions = {},
+): FailoverStubs {
+  const stubs = configureFailover({ root, env }, options);
+  env.AGENT_CLI_PATH = "";
+  return stubs;
 }
 
 /** Number of times a stub was spawned. */
