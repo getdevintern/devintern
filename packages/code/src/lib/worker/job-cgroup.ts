@@ -8,13 +8,21 @@
  *
  *     devintern-worker.service/     MemoryMax= budget (all jobs together)
  *     ├── devintern-daemon/         the worker itself
- *     ├── job-<pid>-1/              memory.max = per-job cap
+ *     ├── job-<pid>-1/              memory.max = per-job cap + reserve
+ *     │   ├── cli/                  the job CLI
+ *     │   └── agents/               memory.max = per-job cap
  *     └── job-<pid>-2/
  *
- * A runaway job hits its own `memory.max`, so the kernel OOM killer picks a
+ * A runaway job hits its own limit, so the kernel OOM killer picks a
  * process inside that job and the worker and other jobs stay up. Jobs stay
  * inside the service cgroup, so the service-wide budget (`memory-budget.ts`)
  * still bounds them in total, and systemd stops them with the unit as before.
+ *
+ * Agents run one level further down with the whole cap, and the job gets a
+ * small reserve on top. A runaway then hits the agents' limit, where the job
+ * CLI is not a candidate and keeps the reserve to itself. In a single cgroup the CLI could be OOM-killed right
+ * after the runaway: a parent can see an OOM victim exit before the victim's
+ * memory is uncharged, and the next allocation then kills a second process.
  *
  * The job's process joins its cgroup before it execs: the spawn goes through
  * `/bin/sh -c 'echo $$ > <cgroup.procs>; exec "$@"'`, so there is no window in
@@ -24,8 +32,9 @@
  * installed before this change, cgroup v1) jobs run unlimited, as before.
  */
 
+import { AGENT_CGROUP_PROCS_ENV } from "@devintern/agent-harness";
 import { existsSync, mkdirSync, readFileSync, rmdirSync, writeFileSync } from "fs";
-import { dirname, join } from "path";
+import { basename, dirname, join } from "path";
 
 import type { WorkspaceExecutionSettings } from "../workspace/config-types";
 // The daemon's leaf: cgroup v2 forbids processes in an inner node.
@@ -37,6 +46,12 @@ export const DELEGATED_CGROUP_ENV = "DEVINTERN_DELEGATED_CGROUP";
 export const JOB_MEMORY_LIMIT_ENV = "DEVINTERN_JOB_MEMORY_LIMIT";
 
 const CGROUP_ROOT = "/sys/fs/cgroup";
+
+/** A job cgroup's children: cgroup v2 forbids processes in an inner node. */
+const CLI_LEAF = "cli";
+const AGENTS_LEAF = "agents";
+/** Most the job may use on top of the cap, for its CLI (a quarter of small caps). */
+const MAX_CLI_RESERVE_BYTES = 512 * 1024 ** 2;
 
 /** Where the cgroup v2 hierarchy and this process's membership are read (tests). */
 export interface JobCgroupDeps {
@@ -193,6 +208,13 @@ export interface JobMemorySpawn {
 }
 
 function removeCgroup(dir: string): boolean {
+  for (const leaf of [AGENTS_LEAF, CLI_LEAF]) {
+    try {
+      rmdirSync(join(dir, leaf));
+    } catch {
+      // Never created, or still busy: then removing `dir` fails too.
+    }
+  }
   try {
     rmdirSync(dir);
     return true;
@@ -212,6 +234,27 @@ function readOomKills(dir: string): number {
 }
 
 /**
+ * Split a new, still empty job cgroup into the CLI's and the agents' leaves.
+ * Agents keep the whole cap; the job's own limit grows by the CLI's reserve.
+ *
+ * @returns False when it cannot be split; the job then runs as one cgroup.
+ */
+function addAgentCgroup(dir: string, limitBytes: number): boolean {
+  const agents = join(dir, AGENTS_LEAF);
+  try {
+    mkdirSync(join(dir, CLI_LEAF));
+    mkdirSync(agents);
+    writeFileSync(join(dir, "cgroup.subtree_control"), "+memory");
+    const reserve = Math.min(MAX_CLI_RESERVE_BYTES, Math.floor(limitBytes / 4));
+    writeFileSync(join(agents, "memory.max"), String(limitBytes));
+    writeFileSync(join(dir, "memory.max"), String(limitBytes + reserve));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Wrap a job subprocess so it runs in its own memory-limited cgroup.
  *
  * Unchanged command/args/env when per-job cgroups are not enabled, so every
@@ -227,7 +270,7 @@ export function jobMemorySpawn(
   env: Record<string, string | undefined>,
 ): JobMemorySpawn {
   // A job never owns the service cgroup, even if an agent starts a worker in it.
-  const { [DELEGATED_CGROUP_ENV]: _delegated, ...jobEnv } = env;
+  const { [DELEGATED_CGROUP_ENV]: _delegated, [AGENT_CGROUP_PROCS_ENV]: _agents, ...jobEnv } = env;
   const passthrough: JobMemorySpawn = {
     command,
     args: [...args],
@@ -257,6 +300,7 @@ export function jobMemorySpawn(
       // RAM-only cap.
     }
   }
+  const split = addAgentCgroup(dir, limitBytes);
   let closed: JobMemoryClose | undefined;
   return {
     command: "/bin/sh",
@@ -264,12 +308,16 @@ export function jobMemorySpawn(
     // and must not read the daemon's counter as its own.
     args: [
       "-c",
-      `echo $$ > "$0" 2>/dev/null || unset ${JOB_MEMORY_LIMIT_ENV}; exec "$@"`,
-      join(dir, "cgroup.procs"),
+      `echo $$ > "$0" 2>/dev/null || unset ${JOB_MEMORY_LIMIT_ENV} ${AGENT_CGROUP_PROCS_ENV}; exec "$@"`,
+      join(dir, split ? CLI_LEAF : "", "cgroup.procs"),
       command,
       ...args,
     ],
-    env: { ...jobEnv, [JOB_MEMORY_LIMIT_ENV]: label },
+    env: {
+      ...jobEnv,
+      [JOB_MEMORY_LIMIT_ENV]: label,
+      ...(split ? { [AGENT_CGROUP_PROCS_ENV]: join(dir, AGENTS_LEAF, "cgroup.procs") } : {}),
+    },
     onClose: () => {
       if (closed) return closed;
       closed = readOomKills(dir) > 0 ? { exceeded: true, label } : { exceeded: false };
@@ -291,6 +339,17 @@ export function jobMemoryLimitReason(
 }
 
 /**
+ * The job cgroup this process belongs to. Its OOM-kill counter includes the
+ * kills in both leaves.
+ */
+function ownJobCgroup(deps: JobCgroupDeps): string | undefined {
+  const relative = ownCgroupPath(deps);
+  if (!relative) return undefined;
+  const own = join(deps.cgroupRoot ?? CGROUP_ROOT, relative);
+  return [CLI_LEAF, AGENTS_LEAF].includes(basename(own)) ? dirname(own) : own;
+}
+
+/**
  * Inside a job: this cgroup's OOM-kill counter, captured before an agent
  * starts. Undefined outside a limited job.
  */
@@ -299,9 +358,8 @@ export function jobMemoryOomSnapshot(
   deps: JobCgroupDeps = {},
 ): number | undefined {
   if (!env[JOB_MEMORY_LIMIT_ENV]) return undefined;
-  const relative = ownCgroupPath(deps);
-  if (!relative) return undefined;
-  return readOomKills(join(deps.cgroupRoot ?? CGROUP_ROOT, relative));
+  const dir = ownJobCgroup(deps);
+  return dir === undefined ? undefined : readOomKills(dir);
 }
 
 /**
@@ -313,7 +371,6 @@ export function jobMemoryExceededSince(
   deps: JobCgroupDeps = {},
 ): boolean {
   if (snapshot === undefined) return false;
-  const relative = ownCgroupPath(deps);
-  if (!relative) return false;
-  return readOomKills(join(deps.cgroupRoot ?? CGROUP_ROOT, relative)) > snapshot;
+  const dir = ownJobCgroup(deps);
+  return dir !== undefined && readOomKills(dir) > snapshot;
 }

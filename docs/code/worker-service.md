@@ -93,7 +93,7 @@ memory_swap_max_percent = 15   # 0 gives the worker no swap
 devintern worker service install
 ```
 
-Each job (a task run, review fix, conflict resolution, CI fix, auto-merge, or scheduled automation) also gets its own memory cap inside that budget. A runaway job is stopped at its own cap, so the worker and the other jobs keep running, and the run records `agent exceeded the job memory limit (<size>)`. By default each job may use half of `memory_max_percent` (32% of RAM with the defaults), always below `memory_high_percent`. Keep an explicit value below `memory_high_percent` too: a job that reaches the throttle instead of its own cap slows every job down instead of being stopped. Turn it off with `0`; restart the worker after changing it:
+Each job (a task run, review fix, conflict resolution, CI fix, auto-merge, or scheduled automation) also gets its own memory cap inside that budget. A runaway job is stopped at its own cap, so the worker and the other jobs keep running, and the run records `agent exceeded the job memory limit (<size>)`. By default each job may use half of `memory_max_percent` (32% of RAM with the defaults), always below `memory_high_percent`. The agent and what it starts may use the whole cap; the job's own process gets up to 512 MB on top (a quarter of caps under 2 GB), so it survives to report the failure. Keep an explicit value below `memory_high_percent` too: a job that reaches the throttle instead of its own cap slows every job down instead of being stopped. Turn it off with `0`; restart the worker after changing it:
 
 ```toml
 [workspace.execution]
