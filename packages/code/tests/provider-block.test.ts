@@ -342,7 +342,13 @@ process.exit(${PROVIDER_BLOCKED_EXIT_CODE});
           agent,
         ],
         cwd: repo,
-        env: { ...process.env, AGENT_HARNESS: "claude-code", DEVINTERN_WORKER_CHILD: "1" },
+        env: {
+          ...process.env,
+          AGENT_HARNESS: "claude-code",
+          DEVINTERN_WORKER_CHILD: "1",
+          // CI counts as automated, which would stop the run at the license gate.
+          DEVINTERN_SKIP_LICENSE_CHECK: "1",
+        },
         stdout: "pipe",
         stderr: "pipe",
       });
