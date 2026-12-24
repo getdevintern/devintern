@@ -4,7 +4,7 @@ sidebarLabel: "Agent Harness"
 description: "Use when choosing which AI agent CLI DevIntern Code runs, setting its model or reasoning effort, configuring failover across agents, or overriding the agent per task."
 section: "Automation Reference"
 order: 0.1
-dateModified: 2026-11-18
+dateModified: 2026-12-24
 ---
 
 # Agent Harness Configuration
@@ -216,6 +216,8 @@ Effort: high
 ```
 
 Each line is optional. `Model:` is passed to the harness exactly as written. Setting only `Harness:` doesn't carry `AGENT_MODEL` over; that harness uses its `<HARNESS>_MODEL` or its default model. Invalid or conflicting values fail the task with an error message. For the full syntax, including the hidden-comment form and trackers that flatten headings, see [Per-task execution preferences](./usage.md#per-task-execution-preferences).
+
+To verify or review with a different agent or model than the one that implements, set it on the pipeline step: see [Choosing the agent for a step](./pipelines.md#choosing-the-agent-for-a-step).
 
 ## Read-only analysis runs
 

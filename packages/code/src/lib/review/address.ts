@@ -16,7 +16,6 @@ import {
   spawnAgent,
   reapTree,
   resolveExecutablePathWithRetry,
-  ProviderBlockedError,
   UsageLimitError,
 } from "@devintern/agent-harness";
 import { readFileSync } from "fs";
@@ -43,14 +42,15 @@ import {
   realWorkHiddenFromGit,
   switchBackKeepingWork,
 } from "../utils/git-stage";
-import { providerBlockedError } from "../agent/provider-block";
-import { isWorkerChild, PrHeadMovedError, WorktreeBusyError } from "../worker/usage-limit-protocol";
+import { defersTaskRun, providerBlockedError } from "../agent/provider-block";
+import { PrHeadMovedError, WorktreeBusyError } from "../worker/usage-limit-protocol";
 import { restoreWorktreeGitIdentity, setWorktreeGitIdentity } from "../utils/worktree-setup";
 import type { GitIdentityRestore } from "../utils/worktree-setup";
 import { isCommitAlreadyComplete, runAgentHarnessToFixGitHook } from "../agent/git-hook-fixer";
 import { withAgentGitHubToken } from "../code-host/github/auth";
 import type { PushFixLease } from "../agent/git-hook-fixer";
 import { readPublishedBranch } from "../agent/run-harness-git";
+import { pullRequestStep, trackAgentUsage } from "../agent/agent-usage";
 import { trackHarnessQuota } from "../worker/quota-report";
 
 export interface AddressReviewOptions {
@@ -203,6 +203,15 @@ export async function runAgent(
         }),
       );
 
+      trackAgentUsage(
+        harness,
+        { child: agent, run },
+        {
+          step: pullRequestStep(log.origin),
+          model: runOptions.model,
+          effort: runOptions.effort,
+        },
+      );
       const stopQuotaWatch = trackHarnessQuota(harness, run);
       const idleWatch = createUsageLimitIdleWatch(harness, () => reapTree(agent, "SIGTERM"));
 
@@ -788,10 +797,7 @@ export function requirePreparedWorktree(result: {
 
 /** Close a thrown review run: deferred when a later pass retries it, else failed. */
 function endInterruptedRun(error: unknown): void {
-  if (
-    error instanceof UsageLimitError ||
-    (error instanceof ProviderBlockedError && isWorkerChild())
-  ) {
+  if (defersTaskRun(error)) {
     endRun("deferred", error.message);
     return;
   }

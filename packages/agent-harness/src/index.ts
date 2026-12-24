@@ -252,6 +252,7 @@ export { classifyClaudeProviderBlock } from "./provider-block.js";
 export type {
   AgentLimitEvent,
   AgentQuotaSnapshot,
+  AgentRunUsage,
   AgentQuotaWindow,
   AgentTaskEvents,
   HarnessLimitExit,

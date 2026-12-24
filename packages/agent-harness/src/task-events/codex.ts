@@ -8,8 +8,8 @@
  * running in plain-text mode, and the session id from its startup header
  * locates the log. The turn result (`task_complete`, with `error` and
  * `codex_error_info` when it failed) and the account's rate-limit windows
- * (`token_count`) are read from there once the process has exited. Shapes
- * captured from Codex 0.178.
+ * (`token_count`) are read from there once the process has exited, and so are
+ * the model (`turn_context`) and token counts. Shapes captured from Codex 0.178.
  */
 
 import { readdirSync, readFileSync } from "fs";
@@ -25,6 +25,7 @@ import type {
   TaskEventContext,
   TaskEventSupport,
 } from "../limit-types.js";
+import { CLOCK_SLACK_MS, parseSessionLogLine, readCodexRunUsage } from "./codex-usage.js";
 
 /** The id in the startup header, which Codex prints before it echoes the prompt. */
 const SESSION_ID_LINE =
@@ -32,9 +33,6 @@ const SESSION_ID_LINE =
 
 /** How much stderr is searched for the header. Warnings can precede it. */
 const HEADER_SEARCH_CHARS = 256 * 1024;
-
-/** Allowance for a log timestamp that is slightly older than our spawn time. */
-const CLOCK_SLACK_MS = 2000;
 
 function codexHome(context: TaskEventContext): string {
   const home = context.env.CODEX_HOME?.trim();
@@ -143,14 +141,6 @@ function turnEnd(payload: Record<string, unknown>): AgentLimitEvent | "unknown" 
   return asString(payload.last_agent_message) ? { type: "turn-succeeded" } : "unknown";
 }
 
-function parseLine(line: string): Record<string, unknown> | undefined {
-  try {
-    return asObject(JSON.parse(line));
-  } catch {
-    return undefined;
-  }
-}
-
 /**
  * Payloads of the log's `event_msg` records from `sinceMs` on, with their timestamps.
  *
@@ -162,7 +152,7 @@ function* eventPayloads(
 ): Generator<{ payload: Record<string, unknown>; atMs: number | undefined }> {
   for (const line of text.split("\n")) {
     if (!line.includes('"event_msg"')) continue;
-    const record = parseLine(line);
+    const record = parseSessionLogLine(line);
     if (asString(record?.type) !== "event_msg") continue;
     const timestamp = asString(record?.timestamp) ?? "";
     const atMs = Date.parse(timestamp);
@@ -247,7 +237,10 @@ class CodexSessionLogObserver implements SessionLogObserver {
     );
     if (!path) return undefined;
     try {
-      return readCodexSessionLog(readFileSync(path, "utf8"), this.startedAtMs);
+      const text = readFileSync(path, "utf8");
+      const result = readCodexSessionLog(text, this.startedAtMs);
+      const usage = readCodexRunUsage(text, this.startedAtMs);
+      return usage ? { events: [], ...result, usage } : result;
     } catch {
       return undefined;
     }

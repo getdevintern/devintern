@@ -94,7 +94,12 @@ export async function runAgentHarnessForReview(
           command: [resolvedPath, ...agentArgs],
         }),
       },
-      { harness, timeoutMinutes, echo: true },
+      {
+        harness,
+        call: { step: "review-feedback", model: runOptions.model, effort: runOptions.effort },
+        timeoutMinutes,
+        echo: true,
+      },
     );
     const providerBlocked =
       exit.kind === "exited"

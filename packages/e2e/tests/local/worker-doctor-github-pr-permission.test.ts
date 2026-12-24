@@ -20,6 +20,11 @@ import { GitHubOfflineWorker } from "../../helpers/github-offline-worker";
 
 const cliTest = test.skipIf(!existsSync(cliPath));
 
+/** The write-access fix; reading and pushing work, so the remote URL is not in doubt. */
+const WRITE_HINT =
+  "Give GITHUB_TOKEN write access to the repository: for a fine-grained token, set " +
+  "Contents, Pull requests, and Issues set to Read and write";
+
 const fixtures: GitHubOfflineWorker[] = [];
 afterEachCleanup(async () => {
   for (const fixture of fixtures.splice(0)) await fixture.dispose();
@@ -69,6 +74,8 @@ cliTest("worker doctor fails and names Pull requests: Read and write on a 403 de
   expect(result.stdout, label).toContain("cannot open pull requests");
   expect(result.stdout, label).toContain("Pull requests: Read and write");
   expect(result.stdout, label).toContain("Resource not accessible by personal access token");
+  expect(result.stdout, label).toContain(WRITE_HINT);
+  expect(result.stdout, label).not.toContain("Check the remote URL");
   expect(result.stdout, label).toContain(
     "❌ Not ready — the worker would sit idle or fail. Fix the checks above.",
   );
@@ -85,6 +92,8 @@ cliTest("worker doctor --json carries the failing repository check", async () =>
   const repo = document.checks.find((check: { name: string }) => check.name === "repo");
   expect(repo, label).toMatchObject({ status: "fail" });
   expect(JSON.stringify(repo), label).toContain("Pull requests: Read and write");
+  expect(repo.hint, label).toStartWith(WRITE_HINT);
+  expect(result.stdout, label).not.toContain("Check the remote URL");
 });
 
 for (const probe of [

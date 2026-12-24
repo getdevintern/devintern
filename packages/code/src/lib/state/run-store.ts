@@ -17,11 +17,14 @@ import type { RunStats } from "./run-stats";
 import { configureSqliteConnection } from "./sqlite";
 import { cancelRunForTask } from "./run-cancel";
 import { recordPlanPrUpdate } from "./plan-task-events";
+import { RunAgentUsageTable } from "./run-agent-usage";
+import { queryAgentUsageBreakdown } from "./run-agent-usage-breakdown";
+import type { AgentUsageBreakdown, AgentUsageScope } from "./run-agent-usage-breakdown";
+import { ownerProcessColumns } from "./run-owner";
 import { initRunsSchema } from "./run-schema";
 import { listShippedRunCandidates } from "./run-shipped";
 import type { ShippedRunCandidates } from "./run-shipped";
 import { appendStageRow, replaceStageRows } from "./run-stage-rows";
-import { currentProcessStartedAt } from "../utils/process-liveness";
 import { prepareQueueDbDirectory, resolveQueueDbPath } from "./webhook-queue";
 import { runOutputsDir } from "../workspace/paths";
 import { ingestRunOutputsFile, insertRunOutputs, listRunOutputs } from "./run-outputs";
@@ -53,21 +56,6 @@ import type {
   RunStatus,
   StageStatus,
 } from "./run-types";
-
-/** Owning-process pid and start time recorded for a new run. */
-function ownerProcessColumns(meta: RunMeta): {
-  ownerPid: number;
-  ownerStartedAt: number | undefined;
-} {
-  const ownerPid = meta.ownerPid ?? process.pid;
-  if (meta.ownerStartedAt !== undefined) {
-    return { ownerPid, ownerStartedAt: meta.ownerStartedAt };
-  }
-  return {
-    ownerPid,
-    ownerStartedAt: ownerPid === process.pid ? currentProcessStartedAt() : undefined,
-  };
-}
 
 /** Cap persisted ticket descriptions so a huge ticket cannot bloat the DB. */
 const MAX_DESCRIPTION_LENGTH = 20_000;
@@ -123,6 +111,16 @@ export class RunStore {
   /** Suggestions stored for a run, in report order. */
   listSuggestions(runId: number): StoredRunSuggestion[] {
     return listRunSuggestions(this.db, runId);
+  }
+
+  /** Model and token usage of each agent process of a run. */
+  get agentUsage(): RunAgentUsageTable {
+    return new RunAgentUsageTable(this.db);
+  }
+
+  /** Agent time and tokens by step, harness, and model. */
+  agentUsageBreakdown(scope: AgentUsageScope): AgentUsageBreakdown {
+    return queryAgentUsageBreakdown(this.db, scope);
   }
 
   /** Outputs records stored for a run, oldest first. */
@@ -407,14 +405,16 @@ export class RunStore {
   }
 
   /**
-   * Delete a run and its stages. For runs opened only to show work live that
-   * turned out to be no-ops (an auto-merge check whose PR was not ready).
+   * Delete a run with its stages and agent usage. For runs opened only to show
+   * work live that turned out to be no-ops (an auto-merge check whose PR was not
+   * ready).
    *
    * @param runId - Run id
    */
   discardRun(runId: number): void {
     this.db.transaction(() => {
       this.db.run("DELETE FROM run_stages WHERE run_id = ?", [runId]);
+      this.agentUsage.deleteRun(runId);
       this.db.run("DELETE FROM runs WHERE id = ?", [runId]);
     })();
   }

@@ -1,4 +1,4 @@
-import type { ParseReviewFeedbackOptions } from "../review/auto-review-loop";
+import type { AgentPromptOptions, ParseReviewFeedbackOptions } from "../review/auto-review-loop";
 import type { ReviewFeedback, ReviewFeedbackItem, ReviewPriority } from "../../types/auto-review";
 import type { ProjectSettings } from "../../types/settings";
 import type { TaskTrackerClient } from "../trackers/client";
@@ -46,7 +46,7 @@ export interface PipelineContext {
    * names the run's transcript on the dashboard; it defaults to the name of
    * the step making the call.
    */
-  runAgentPrompt(prompt: string, options?: { label?: string; verdict?: boolean }): Promise<string>;
+  runAgentPrompt(prompt: string, options?: AgentPromptOptions): Promise<string>;
   /** Read the current diff against the configured PR target branch. */
   getDiff(): string;
   /** Parse an agent review verdict and filter findings by priority. */

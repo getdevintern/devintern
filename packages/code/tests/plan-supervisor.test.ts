@@ -926,6 +926,35 @@ describe("limits", () => {
 });
 
 describe("notifications", () => {
+  test("the notification of a question carries its recommendation, when it has one", async () => {
+    enqueueDefaultPlan();
+    const { supervisor } = makeSupervisor((toolbox) => {
+      const ask = (question: string, extra: Record<string, unknown> = {}) =>
+        toolbox.call("ask_question", {
+          planId: toolbox.planId,
+          question,
+          options: ["Yes", "No"],
+          ...extra,
+        });
+      ask("With?", { recommendedOption: "No", recommendationReason: "It is safer." });
+      ask("Without?");
+    });
+    settle("failed", "typecheck failed");
+    await supervisor.tick();
+    await supervisor.idle();
+    const db = new Database(workspaceDbPath(dir), { readonly: true });
+    try {
+      const bodies = db
+        .query("SELECT body FROM notifications WHERE kind = 'plan_question'")
+        .all()
+        .map((row) => (row as { body: string }).body);
+      expect(bodies).toContain("With?\nRecommended: No\nWhy: It is safer.");
+      expect(bodies).toContain("Without?");
+    } finally {
+      db.close();
+    }
+  });
+
   test("a question and a blocked plan reach the notification inbox", async () => {
     const { planId } = enqueueDefaultPlan();
     const { supervisor } = makeSupervisor();
@@ -1223,13 +1252,33 @@ describe("turn caps and charges", () => {
     db.run("ALTER TABLE plan_supervisor DROP COLUMN person_turn_count");
     db.run("ALTER TABLE plan_questions DROP COLUMN acceptable");
     db.run("ALTER TABLE plan_questions DROP COLUMN accept_option");
+    db.run("ALTER TABLE plan_questions DROP COLUMN recommended_option");
+    db.run("ALTER TABLE plan_questions DROP COLUMN recommendation_reason");
+    db.run(
+      `INSERT INTO plan_questions (plan_id, question, options, asked_by, created_at)
+       VALUES (?, 'old', '["Yes","No"]', 'supervisor', 1)`,
+      [planId],
+    );
     db.close();
     expect(usage(planId)).toMatchObject({ turns: 2, personTurns: 0 });
+    // Read before anything migrated the table, and again after.
+    expect(readPlanView(dir, planId)!.questions[0]).not.toHaveProperty("recommendation");
+    const recommendation = { option: "A", reason: "It is safer." };
     withPlans((plans) => {
       plans.supervision().incrementTurns(planId, 1, true);
-      plans.supervision().addQuestion({ planId, question: "q", askedBy: "rules", acceptance: {} });
+      plans.supervision().addQuestion({
+        planId,
+        question: "q",
+        options: ["A"],
+        askedBy: "rules",
+        acceptance: {},
+        recommendation,
+      });
     });
     expect(usage(planId)).toMatchObject({ turns: 2, personTurns: 1 });
-    expect(readPlanView(dir, planId)!.questions[0]!.acceptance).toEqual({});
+    const [old, added] = readPlanView(dir, planId)!.questions;
+    expect(old).toMatchObject({ question: "old", options: ["Yes", "No"] });
+    expect(old).not.toHaveProperty("recommendation");
+    expect(added).toMatchObject({ acceptance: {}, recommendation });
   });
 });

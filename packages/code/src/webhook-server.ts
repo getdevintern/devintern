@@ -13,6 +13,7 @@ import type { IncomingMessage, ServerResponse } from "http";
 import { parseEnvInteger } from "./lib/config/env-integer";
 import { initSentryOnce } from "./lib/observability/sentry-init";
 import { captureError, flushErrorTracking } from "@devintern/utils";
+import { claimStateWrites } from "./lib/state/state-write-guard";
 import { GitHubReviewsClient } from "./lib/code-host/github/reviews";
 import { LEGACY_DB_PATH, WebhookQueue, resolveQueueDbPath } from "./lib/state/webhook-queue";
 import { providerBlockedMessage } from "./lib/worker/harness-block";
@@ -603,6 +604,7 @@ export async function startWebhookServer(
 // environment loading, Sentry init, and the process-level fatal handlers.
 // This standalone entry (`bun src/webhook-server.ts`) must set those up itself.
 if (import.meta.main) {
+  claimStateWrites();
   initSentryOnce();
 
   const reportFatal = (kind: string, error: unknown): void => {

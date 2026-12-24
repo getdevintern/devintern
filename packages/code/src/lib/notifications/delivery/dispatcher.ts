@@ -46,6 +46,7 @@ import { recapStatsReader } from "./recap-stats";
 import type { RecapStatsReader } from "./recap-stats";
 import { DeliveryStateStore } from "./state";
 import type { ChannelState } from "./state";
+import { assertStateDbWritable } from "../../state/state-write-guard";
 
 /** Interval between delivery ticks. */
 export const DELIVERY_INTERVAL_MS = 30_000;
@@ -567,6 +568,7 @@ export function startNotificationDelivery(
   let db: Database;
   let dispatcher: NotificationDispatcher;
   try {
+    assertStateDbWritable(dbPath);
     db = new Database(dbPath);
     configureSqliteConnection(db);
     dispatcher = new NotificationDispatcher(db, options);

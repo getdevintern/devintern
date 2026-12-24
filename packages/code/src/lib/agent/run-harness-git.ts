@@ -18,6 +18,7 @@ import type { TaskTrackerClient } from "../trackers/client";
 import type { Task } from "../../types/task-tracker";
 import { Utils } from "../utils";
 import { findRemoteRefSha } from "../utils/git-remote-branch";
+import type { AgentUsageStep } from "../state/run-agent-usage";
 import { runAgentHarnessToFixGitHook } from "./git-hook-fixer";
 import { logHookErrorToFile } from "./plan";
 import type { VerifyConfig } from "./verify";
@@ -107,6 +108,9 @@ export interface FinalizeContext {
   runRepair?: (
     prompt: string,
     label: string,
+    step: AgentUsageStep,
+    /** Model for this repair only; default: the implementation's. */
+    model?: string,
   ) => Promise<{ kind: "complete"; stdout: string } | { kind: "halted" }>;
   projectSettings: ReturnType<typeof loadProjectSettings>;
   resolve: () => void;

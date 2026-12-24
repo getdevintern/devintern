@@ -239,6 +239,10 @@ if (agentInput.includes('"isImplementable"')) {
       assumptions: [],
       outOfScope: [],
       summary: "The task is clear.",
+      size: "small",
+      sizeConfidence: "high",
+      sizeReason: "Only the greeting and its test change.",
+      traits: ["ux", "e2e-unknown-trait"],
     }),
   );
   process.exit(0);
