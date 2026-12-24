@@ -27,6 +27,8 @@ import {
   processGroupAlive,
   stopProcessTree,
 } from "../src/lib/worker/process-group";
+import { spawnHeldGroup, spawnSlowTerminatingGroup } from "./helpers/ready-process-group";
+import type { ReadyProcessGroup } from "./helpers/ready-process-group";
 
 const WORKSPACE_TOML = `[defaults]
 tracker = "markdown"
@@ -36,18 +38,28 @@ name = "backend"
 remote = "git@github.com:acme/backend.git"
 `;
 
+/**
+ * SIGTERM grace for a cancel of a held group. Long enough that a slow host
+ * still returns from `--no-wait` first, short enough that a cancel that wrongly
+ * waits for the stop fails on its assertions before the 30 s test timeout.
+ */
+const HELD_GROUP_GRACE_MS = 15_000;
+
 let dir: string;
 let dbPath: string;
 let spawned: number[] = [];
+/** Tasks whose stop still runs in this process after the cancel call returned. */
+let backgroundStops: string[] = [];
 
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "injected-cancel-running-"));
   writeFileSync(workspaceConfigPath(dir), WORKSPACE_TOML);
   dbPath = workspaceDbPath(dir);
   spawned = [];
+  backgroundStops = [];
 });
 
-afterEach(() => {
+afterEach(async () => {
   for (const pid of spawned) {
     try {
       process.kill(-pid, "SIGKILL");
@@ -55,7 +67,21 @@ afterEach(() => {
       // Already gone.
     }
   }
-  rmSync(dir, { recursive: true, force: true });
+  try {
+    // A background stop opens the workspace DB when it settles the row, which
+    // recreates `dir` if it was already removed. The groups are dead now, so
+    // let it finish first, also when the test failed on an earlier assertion.
+    for (const taskKey of backgroundStops) {
+      const store = new InjectedTaskStore(dbPath);
+      try {
+        await waitForStatus(store, taskKey, "cancelled");
+      } finally {
+        store.close();
+      }
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 function withStore<T>(fn: (store: InjectedTaskStore) => T): T {
@@ -89,14 +115,13 @@ function spawnTerminatingGroup(): number {
   return child.pid!;
 }
 
-/** A detached process group that exits 1.5 s after SIGTERM. */
-function spawnSlowTerminatingGroup(): number {
-  const child = spawn("sh", ["-c", 'trap "sleep 1.5; exit 0" TERM; while :; do sleep 0.2; done'], {
-    detached: true,
-    stdio: "ignore",
+/** Claim the only pending task for `group`, as a worker that then died would leave it. */
+function claimForGroup(group: ReadyProcessGroup): void {
+  spawned.push(group.pid);
+  withStore((store) => {
+    const claimed = store.claimNext()!;
+    store.setChildPid(claimed.id, group.pid, readProcessStartTime(group.pid) ?? Date.now());
   });
-  spawned.push(child.pid!);
-  return child.pid!;
 }
 
 /** A detached process group that ignores SIGTERM (parent and child). */
@@ -128,7 +153,7 @@ async function waitForStatus(
   store: InjectedTaskStore,
   taskKey: string,
   status: string,
-  timeoutMs = 5_000,
+  timeoutMs = 15_000,
 ): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
@@ -244,30 +269,31 @@ describe("cancelling a running ad-hoc task", () => {
 
   test("stale-pid path honors --no-wait and settles in the background", async () => {
     seed("local-a");
-    const pid = spawnSlowTerminatingGroup();
-    withStore((store) => {
-      const claimed = store.claimNext()!;
-      store.setChildPid(claimed.id, pid, readProcessStartTime(pid) ?? Date.now());
-    });
+    const group = await spawnHeldGroup();
+    claimForGroup(group);
     const store = new InjectedTaskStore(dbPath);
     let check: InjectedTaskStore | undefined;
     try {
-      const started = Date.now();
       const report = await cancelTaskAction({
         store,
         workspaceDir: dir,
         taskKey: "local-a",
         actor: "cli",
         wait: false,
+        waitMs: HELD_GROUP_GRACE_MS,
       });
-      expect(Date.now() - started).toBeLessThan(500);
+      backgroundStops.push("local-a");
       expect(report.outcome).toBe("cancelling");
+      // Only this test can end the group, so the call returned before the stop.
+      expect(processGroupAlive(group.pid)).toBe(true);
+      expect(store.getByTaskKey("local-a")!.status).toBe("running");
       // The CLI closes its store as soon as the call returns; the background
       // stop must still settle the row with its own handle.
       store.close();
+      group.release();
       check = new InjectedTaskStore(dbPath);
       await waitForStatus(check, "local-a", "cancelled");
-      expect(processGroupAlive(pid)).toBe(false);
+      expect(processGroupAlive(group.pid)).toBe(false);
     } finally {
       store.close();
       check?.close();
@@ -276,24 +302,21 @@ describe("cancelling a running ad-hoc task", () => {
 
   test("stale-pid --no-wait can hand the stop to a detached process", async () => {
     seed("local-a");
-    const pid = spawnSlowTerminatingGroup();
-    withStore((store) => {
-      const claimed = store.claimNext()!;
-      store.setChildPid(claimed.id, pid, readProcessStartTime(pid) ?? Date.now());
-    });
+    const group = await spawnHeldGroup();
+    claimForGroup(group);
     const store = new InjectedTaskStore(dbPath);
     try {
-      const started = Date.now();
       const report = await cancelTaskAction({
         store,
         workspaceDir: dir,
         taskKey: "local-a",
         actor: "cli",
         wait: false,
+        waitMs: HELD_GROUP_GRACE_MS,
         detachStaleStop: () => true,
       });
-      expect(Date.now() - started).toBeLessThan(500);
       expect(report.outcome).toBe("cancelling");
+      expect(processGroupAlive(group.pid)).toBe(true);
       // The detached helper owns the stop; this process must not settle it.
       expect(store.getByTaskKey("local-a")!.status).toBe("running");
     } finally {
@@ -303,14 +326,10 @@ describe("cancelling a running ad-hoc task", () => {
 
   test("stale-pid path bounds the stop grace by a short --timeout", async () => {
     seed("local-a");
-    const pid = spawnSlowTerminatingGroup();
-    withStore((store) => {
-      const claimed = store.claimNext()!;
-      store.setChildPid(claimed.id, pid, readProcessStartTime(pid) ?? Date.now());
-    });
+    const group = await spawnSlowTerminatingGroup(10);
+    claimForGroup(group);
     const store = new InjectedTaskStore(dbPath);
     try {
-      const started = Date.now();
       const report = await cancelTaskAction({
         store,
         workspaceDir: dir,
@@ -318,10 +337,11 @@ describe("cancelling a running ad-hoc task", () => {
         actor: "cli",
         waitMs: 50,
       });
-      // The child waits 1.5 s after TERM; a 50 ms timeout must KILL it instead.
-      expect(Date.now() - started).toBeLessThan(1_500);
       expect(report.outcome).toBe("cancelled");
-      expect(processGroupAlive(pid)).toBe(false);
+      expect(processGroupAlive(group.pid)).toBe(false);
+      // The child exits 0 by itself 10 s after TERM; a 50 ms timeout must KILL
+      // it before that, while the default 30 s grace would let it finish.
+      expect(await group.exited).toEqual({ code: null, signal: "SIGKILL" });
     } finally {
       store.close();
     }
