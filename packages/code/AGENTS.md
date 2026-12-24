@@ -165,6 +165,8 @@ List the e2e files you ran, and their results, in the final summary.
 
 Sandbox tests that need a fixture root outside the OS temp dir skip when there is none (a checkout under `/tmp` with `/var/tmp` unwritable, as in review worktrees), so a green run there does not cover them. New ones should gate on `outsideTempSkipReason()` from `packages/e2e/helpers/sandbox.ts`.
 
+Tests that need a Unix socket (supervisor turns, through the MCP bridge) skip where an agent sandbox refuses to listen on one (`EPERM`/`EACCES`), so run those files outside the sandbox to cover them; with `CI` set the refusal fails instead. Gate new ones on `unixSocketSkipReason()` from `packages/e2e/helpers/unix-socket.ts`.
+
 ## State write guard (live `queue.db`)
 
 Agent harnesses, verify commands, and hooks inherit the worker's environment, `WEBHOOK_QUEUE_DB` included. `lib/state/state-write-guard.ts` therefore refuses writable opens of a live database from any process that is not a DevIntern entry point (`src/index.ts`, standalone `webhook-server.ts` call `claimStateWrites()`). Live means the default `~/.devintern/state/queue.db` or a path in `DEVINTERN_OWNED_STATE_DBS`, which entry points export as they open databases. A new writable store opens through `prepareQueueDbDirectory` or calls `assertStateDbWritable` first; a new entry point that writes state calls `claimStateWrites()`.

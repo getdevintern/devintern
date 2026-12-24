@@ -24,6 +24,7 @@
  * is re-evaluated even when an overlapping tick already advanced the cursor.
  */
 
+import { AdmissionHoldNotice } from "./admission-hold-notice";
 import { startFirstTickInBackground } from "./background-tick";
 import type { TaskExecutionResult } from "./run-task-cli";
 import { runCompletionMessage } from "../worker/run-outcome-protocol";
@@ -140,6 +141,13 @@ export interface TaskPollingAcquirerOptions {
    * pending, without holding back the cursor or other tasks.
    */
   isTaskHarnessBlocked?: (taskKey: string) => boolean;
+  /**
+   * Whether the worker is rejecting new jobs (waiting to restart, or shutting
+   * down). While `true` the tick claims nothing and runs no detection or
+   * search, so the cursor, pending re-admissions, and a queued manual pickup
+   * are kept for the first tick after the hold.
+   */
+  admissionsBlocked?: () => boolean;
   /** Clock for the waiting re-check backoff (injected for tests). */
   now?: () => number;
   verbose?: boolean;
@@ -205,10 +213,17 @@ export class TaskPollingAcquirer implements Acquirer {
   private pausedUntil: number | undefined;
   /** Keys the per-task harness gate is holding, so each hold is logged once. */
   private readonly harnessHeldKeys = new Set<string>();
+  private readonly admissionHold: AdmissionHoldNotice;
 
   constructor(options: TaskPollingAcquirerOptions) {
     this.options = options;
     this.name = `poll:${options.trackerType}`;
+    this.admissionHold = new AdmissionHoldNotice(options.admissionsBlocked, {
+      held:
+        `⏸️  [${this.name}] pickup paused: the worker is not starting new work ` +
+        "(waiting to restart or shutting down); ready tasks start afterwards",
+      resumed: `▶️  [${this.name}] pickup resumed: the worker is starting new work again`,
+    });
   }
 
   /** Start polling: immediate first tick, then on the configured interval. */
@@ -266,8 +281,8 @@ export class TaskPollingAcquirer implements Acquirer {
 
   /**
    * One detect → evaluate → dedupe → execute cycle. The detect/evaluate/claim
-   * phase is skipped while busy, while every harness is usage-limited, and
-   * while the working-window gate is closed
+   * phase is skipped while busy, while the worker admits no new jobs, while
+   * every harness is usage-limited, and while the working-window gate is closed
    * (unless overridden for a manual run or startup catch-up). The scheduled
    * executions are awaited only after the busy gate is released, so the next
    * interval tick keeps polling and fills free concurrency slots while the
@@ -555,14 +570,15 @@ export class TaskPollingAcquirer implements Acquirer {
   }
 
   /**
-   * Pre-tick gates: the harness-chain pause, then the working window (quiet
-   * hours) unless bypassed. The harness check runs first so a queued manual
-   * pickup is not consumed by a tick that could not start anything anyway.
+   * Pre-tick gates: the admission hold and the harness-chain pause, then the
+   * working window (quiet hours) unless bypassed. The first two run first so a
+   * queued manual pickup is not consumed by a tick that could not start
+   * anything anyway.
    * Gated out means no detection, no evaluation, no new tasks, and no cursor
    * movement; whatever is already running finishes naturally.
    */
   private pickupAllowed(bypass: { ignoreGate?: boolean }): boolean {
-    if (this.harnessPaused()) return false;
+    if (this.admissionHold.holds() || this.harnessPaused()) return false;
     const gate = this.options.gate;
     if (bypass.ignoreGate || !gate) return true;
     if (this.scheduleGuard(() => gate.consumeManualPickup(), false)) {

@@ -144,6 +144,33 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Missing: Release of the held task (after `clear-limit` or when the window ends) is not asserted. Observed (unconfirmed intent, likely a bug): after `worker harness clear-limit codex --json` answers `cleared: true` and removes the window, the held row keeps its `not_before` (the old window end) and was still `pending` 45 s later, so it does not start until the cleared window would have ended (checked by hand). The wait line also appears only after the first one-minute deferral backoff, which spends one of the task's 24 deferrals.
 - Last reviewed: 2026-12-22
 
+### Worker: a review run that hits a usage limit continues on the next harness (offline)
+
+- Gap: `e2e-harnesses-review-failover`
+- Surface: `devintern worker` review polling / external dependency: agent harness CLIs
+- Status: `default`
+- Evidence: `tests/local/worker-review-ci-failover.test.ts`. `bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test worker-review-ci-failover`.
+- Missing: Only GitHub polling with a `CHANGES_REQUESTED` review; `@mention`, relay, dashboard-feedback, and GitLab or Bitbucket review runs are not driven under a limit, nor is a review with every harness limited. Only plain-text limit output. Observed: a polled review run is stored with origin `pr_mention` in `worker runs --json`, one `deferred` row for the limited harness and one `succeeded` row for the fallback.
+- Last reviewed: 2026-12-24
+
+### Worker: a CI repair fails over within one attempt, and an exhausted chain defers without a "could not fix" comment (offline)
+
+- Gap: `e2e-harnesses-ci-repair-failover`
+- Surface: `devintern worker` CI repair (`ci_failure_fix`) / external dependency: agent harness CLIs
+- Status: `default`
+- Evidence: `tests/local/worker-review-ci-failover.test.ts`. `bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test worker-review-ci-failover`.
+- Missing: The deferred repair is released with `worker harness clear-limit`, not by its window ending, and a worker restart while it is deferred is not driven. Only a failed commit status on GitHub; GitLab and Bitbucket CI repairs under a limit are not covered. Repairs that make no change are out of scope here.
+- Last reviewed: 2026-12-24
+
+### Worker: a usage limit hit only by a pipeline step's own harness is recorded and the next task skips that harness (offline)
+
+- Gap: `e2e-harnesses-step-limit-recorded`
+- Surface: Workspace `pipeline_file` step `harness` / external dependency: agent harness CLIs
+- Status: `default`
+- Evidence: `tests/local/worker-step-harness-limit.test.ts`. `bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test worker-step-harness-limit`.
+- Missing: Only `verify` with a step harness outside the worker's `AGENT_HARNESS` chain; `auto-review`, a step harness that is also a chain entry, `usage_limit_resume = "wait"`, and the step harness being used again after its window ends are not driven.
+- Last reviewed: 2026-12-24
+
 ## Backlog
 
 Priority numbers are the global ranking from the
@@ -473,4 +500,45 @@ only when their argv carries the task's prompt.
 ```sh
 bun run --filter @getdevintern/code build
 bun run --filter @devintern/e2e test worker-task-harness-pin
+```
+
+### Usage-limit failover in review runs and CI repair
+
+`tests/local/worker-review-ci-failover.test.ts` runs the built worker with an
+`AGENT_HARNESS=claude-code,codex` chain of local stubs, a local bare remote and
+the loopback GitHub fake. Both stubs delegate to the deterministic agent until
+the test creates their limit file. claude-code therefore implements the task and
+opens PR #7 first, and the limit can only hit the follow-up run. No agent CLI,
+account, model call, or network access is needed.
+
+- **Review.** A `CHANGES_REQUESTED` review with an inline comment spawns
+  claude-code once more (limited), then codex, which addresses it. The branch
+  gets one ordinary push, the comment one reaction, the claude-code window is
+  stored, codex becomes the active harness, and later polls start nothing.
+- **CI repair, one harness limited.** With `CI_FIX_MAX_ATTEMPTS=1` a failed commit
+  status is repaired by codex as attempt 1/1, with one ordinary push and no
+  "could not fix" comment.
+- **CI repair, both harnesses limited.** The repair is deferred: over several
+  polls neither harness is spawned again, nothing is pushed, and no comment
+  appears. After codex works again and `worker harness clear-limit codex --json`
+  runs, the next poll delivers the repair, still as attempt 1/1.
+
+```sh
+bun run --filter @getdevintern/code build
+bun run --filter @devintern/e2e test worker-review-ci-failover
+```
+
+### Usage limit of a pipeline step's own harness
+
+`tests/local/worker-step-harness-limit.test.ts` gives the repository a workspace
+pipeline whose `verify` step names `harness: "codex"`, with a codex stub that
+always reports a limit. Tasks run on the deterministic claude-code agent, and
+there are no other prerequisites. The first task succeeds with its verdict from
+claude-code; the worker stores a codex window, `worker status --json` lists only
+codex as limited, and the worker never leaves claude-code. The second task also
+succeeds without starting codex.
+
+```sh
+bun run --filter @getdevintern/code build
+bun run --filter @devintern/e2e test worker-step-harness-limit
 ```

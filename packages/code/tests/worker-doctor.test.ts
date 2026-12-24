@@ -1250,6 +1250,14 @@ describe("gitFailureCause", () => {
     expect(gitFailureCause("remote: \nremote: -----\n")).toBeUndefined();
   });
 
+  test("names a failed host key check instead of ssh's preamble", () => {
+    expect(
+      gitFailureCause(
+        `No ED25519 host key is known for github.com and you have requested strict checking.\nHost key verification failed.\n${boilerplate}`,
+      ),
+    ).toBe("Host key verification failed.");
+  });
+
   test("keeps the detail bounded", () => {
     const cause = gitFailureCause(`fatal: ${"x".repeat(500)}`);
     expect(cause?.length).toBeLessThanOrEqual(200);
@@ -1462,6 +1470,9 @@ describe("repository access fixes by credential", () => {
     apiStatus?: number;
     pushDenied?: boolean;
     gitRefused?: boolean;
+    gitReason?: string;
+    remote?: string;
+    helper?: boolean;
     env?: string;
   }) {
     await saveGitHubOAuthCredential(
@@ -1474,7 +1485,10 @@ describe("repository access fixes by credential", () => {
       },
       { workspaceDir },
     );
-    const workspacePath = writeWorkspace(TEAMS_CONFIG, `${JIRA_ONLY_ENV}\n${options.env ?? ""}`);
+    const workspacePath = writeWorkspace(
+      TEAMS_CONFIG.replace("git@github.com:acme/backend.git", options.remote ?? "$&"),
+      `${JIRA_ONLY_ENV}\n${options.env ?? ""}`,
+    );
     const tokens: string[] = [];
     const checks = await collectWorkerDoctorChecks(
       { workspacePath },
@@ -1488,8 +1502,10 @@ describe("repository access fixes by credential", () => {
             );
           },
           lsRemote: async () =>
-            options.gitRefused ? { ok: false, reason: "git ls-remote exited 128" } : { ok: true },
-          hasHelper: () => false,
+            options.gitRefused
+              ? { ok: false, reason: options.gitReason ?? "git ls-remote exited 128" }
+              : { ok: true },
+          hasHelper: () => options.helper ?? false,
           pushDryRun: async () =>
             options.pushDenied ? { status: "denied", reason: "remote: denied" } : { status: "ok" },
           prProbe: async () => ({
@@ -1533,13 +1549,84 @@ describe("repository access fixes by credential", () => {
 
   test.each([
     ["push denied", { pushDenied: true }, "cannot push branches or open pull requests"],
-    ["git refused", { gitRefused: true }, "git cannot clone it"],
+    [
+      "git refused over HTTPS",
+      { gitRefused: true, remote: "https://github.com/acme/backend.git" },
+      "git cannot clone it",
+    ],
   ])("sign-in token, %s: the organization's installations", async (_name, options, reason) => {
     const { check, step } = await diagnose(options);
     expect(check?.detail).toContain(signIn);
     expect(check?.detail).toContain(reason);
     expect(check?.detail).not.toContain("GITHUB_TOKEN");
     expect(step?.url).toBe("https://github.com/organizations/acme/settings/installations");
+  });
+
+  describe("git refused over SSH", () => {
+    const TOKEN_ENV = "GITHUB_TOKEN=ghp_configured\n";
+    const NO_KEY = "git ls-remote exited 128: git@github.com: Permission denied (publickey).";
+    const USES_SSH =
+      "This remote uses SSH, so git needs an SSH key and does not use the GitHub sign-in or GITHUB_TOKEN";
+    const HTTPS_FIX =
+      "change this repository's `remote` in workspace.toml to https://github.com/acme/backend.git";
+    const MISSING_KEY = "Give the user that runs the worker an SSH key with access to acme/backend";
+
+    /** Asserts what every SSH failure shares, and returns its hint. */
+    async function sshHint(options: Parameters<typeof diagnose>[0]): Promise<string> {
+      const { check, step } = await diagnose({ gitRefused: true, ...options });
+      const who = options.env ? "GITHUB_TOKEN" : signIn;
+      expect(check?.status).toBe("fail");
+      expect(check?.detail).toEndWith(
+        `: ${who} can read acme/backend through the API, but git cannot clone it (${options.gitReason})`,
+      );
+      const hint = check?.hint ?? "";
+      expect(hint).toStartWith(USES_SSH);
+      expect(hint).toContain(HTTPS_FIX);
+      // The next step carries the same fix, with no token settings or App page added.
+      expect(step?.message).toContain(hint);
+      expect(step?.url).toBeUndefined();
+      expect(step?.command).toStartWith("devintern worker doctor --json");
+      const text = `${check?.detail} ${hint} ${step?.message}`;
+      expect(text).not.toMatch(
+        /gh auth login|credential helper|Contents|Read and write|personal.access.token|installation|StrictHostKeyChecking/i,
+      );
+      return hint;
+    }
+
+    test.each([
+      ["sign-in, no helper", { helper: false }],
+      ["sign-in, helper", { helper: true }],
+      ["GITHUB_TOKEN, no helper", { helper: false, env: TOKEN_ENV }],
+      ["GITHUB_TOKEN, helper", { helper: true, env: TOKEN_ENV }],
+      ["ssh:// remote", { remote: "ssh://git@github.com/acme/backend.git" }],
+    ])("no usable key, %s: asks for an SSH key", async (_name, options) => {
+      const hint = await sshHint({ gitReason: NO_KEY, ...options });
+      expect(hint).toContain(MISSING_KEY);
+      expect(hint).toContain("`ssh -T git@github.com` tests it");
+    });
+
+    test.each([
+      ["sign-in", {}],
+      ["GITHUB_TOKEN", { env: TOKEN_ENV }],
+    ])("untrusted host key, %s: says so, not that a key is missing", async (_name, options) => {
+      const hint = await sshHint({
+        gitReason: "git ls-remote exited 128: Host key verification failed.",
+        ...options,
+      });
+      expect(hint).toContain("github.com's host key is not trusted yet");
+      expect(hint).not.toContain(MISSING_KEY);
+    });
+
+    test.each([
+      "git ls-remote timed out after 30s",
+      "git ls-remote exited 128: ssh: connect to host github.com port 22: Connection timed out",
+      "git ls-remote exited 128: ssh: Could not resolve hostname github.com: Name or service not known",
+      "git ls-remote exited 128: Connection closed by 140.82.121.4 port 22",
+    ])("connection failure (%s): points at reachability", async (gitReason) => {
+      const hint = await sshHint({ gitReason });
+      expect(hint).toContain("check that this host can reach github.com over SSH");
+      expect(hint).not.toContain(MISSING_KEY);
+    });
   });
 
   test("sign-in token, API 404: the App install page", async () => {

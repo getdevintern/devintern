@@ -21,7 +21,8 @@ import { GitHubReviewsClient } from "../src/lib/code-host/github/reviews";
 import { WebhookQueue } from "../src/lib/state/webhook-queue";
 import { Utils } from "../src/lib/utils";
 import { processReviewWithPersistence } from "../src/lib/webhook/review-pipeline";
-import { runtime } from "../src/lib/webhook/runtime";
+import { reviewQueue, runtime } from "../src/lib/webhook/runtime";
+import { ensureWorkerFailover, WorkerFailover } from "../src/lib/worker/failover";
 import type { PullRequestReviewEvent, WebhookServerConfig } from "../src/types/github-webhooks";
 
 const realFactory = { ...(await import("../src/lib/code-host/review-provider-factory")) };
@@ -151,6 +152,8 @@ afterEach(() => {
   for (const key of [
     "AGENT_HARNESS",
     "AGENT_CLI_PATH",
+    "CODEX_CLI_PATH",
+    "CLAUDE_CODE_CLI_PATH",
     "AGENT_SANDBOX",
     "DEVINTERN_OUTPUT_DIR",
     "GITHUB_TOKEN",
@@ -263,4 +266,89 @@ describe.each([
       expect(remoteFiles()).toContain("upstream.txt");
     },
   );
+});
+
+test("a completed webhook review forgets the harness's unconfirmed text limit", async () => {
+  const { manager } = ensureWorkerFailover();
+  manager.setLimitState("claude-code", {
+    source: "text",
+    confirmed: false,
+    unconfirmedUntilMs: Date.now() - 1,
+  });
+
+  await runWebhookReview();
+
+  expect(remoteTip()).not.toBe(publishedSha);
+  expect(manager.limitState("claude-code")).toBeUndefined();
+});
+
+describe("a limit reported after the primary's window ended mid-run", () => {
+  const HOUR = 3_600_000;
+  let failover: WorkerFailover;
+
+  beforeEach(() => {
+    process.env.AGENT_HARNESS = "codex,claude-code";
+    delete process.env.AGENT_CLI_PATH;
+    process.env.CODEX_CLI_PATH = join(dir, "agent");
+    process.env.CLAUDE_CODE_CLI_PATH = join(dir, "agent");
+    failover = new WorkerFailover({ checkInstalled: false, log: () => {} });
+    runtime.failover = failover;
+    // Keeps the requeued review from running.
+    reviewQueue.pause();
+  });
+
+  afterEach(() => {
+    reviewQueue.clear();
+    reviewQueue.start();
+    failover.stop();
+    runtime.failover = null;
+  });
+
+  test.each([
+    { turn: "review", script: "review.sh" },
+    { turn: "hook repair", script: "fix.sh" },
+  ])("is charged to the fallback that ran the $turn turn", async ({ script }) => {
+    const resetMs = Math.floor(Date.now() / 1000) * 1000 + 5 * HOUR;
+    const started = join(dir, "started");
+    const release = join(dir, "release");
+    const events = [
+      {
+        type: "rate_limit_event",
+        session_id: "s1",
+        rate_limit_info: {
+          status: "rejected",
+          rateLimitType: "five_hour",
+          resetsAt: resetMs / 1000,
+        },
+      },
+      {
+        type: "result",
+        session_id: "s1",
+        is_error: true,
+        api_error_status: 429,
+        api_error: "usage_limit_reached",
+        result: "Request refused",
+      },
+    ];
+    if (script === "fix.sh") installFailingHook(0);
+    writeScript(join(dir, script), [
+      `touch "${started}"`,
+      `while [ ! -f "${release}" ]; do sleep 0.02; done`,
+      ...events.map((event) => `echo '${JSON.stringify(event)}'`),
+      "exit 1",
+    ]);
+    failover.reportFromHint({ untilMs: Date.now() + HOUR, source: "event" }, "codex");
+    expect(failover.activeName).toBe("claude-code");
+
+    const run = runWebhookReview();
+    while (!existsSync(started)) await Bun.sleep(10);
+    // Same effect as the failback timer: the primary is active again.
+    expect(failover.clearLimit("codex")).toBe("codex");
+    writeFileSync(release, "");
+    await run;
+
+    expect(failover.windows()).toEqual({ "claude-code": resetMs });
+    expect(failover.activeName).toBe("codex");
+    expect(reviewQueue.size).toBe(1);
+  });
 });

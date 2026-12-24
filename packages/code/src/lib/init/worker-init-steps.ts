@@ -295,6 +295,7 @@ async function trackerStep(run: SetupRun): Promise<boolean> {
         linear: linearWizardConnect(run),
         jira: jiraWizardConnect(run),
         ...(run.deps.githubSignIn ? { github: githubWizardConnect(run) } : {}),
+        customize: run.deps.customize,
       });
   if (!trackerType) {
     run.log("❌ Tracker setup did not finish. Re-run `devintern worker init`.");

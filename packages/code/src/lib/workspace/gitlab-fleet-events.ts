@@ -286,6 +286,7 @@ export async function buildGitLabFleetAcquirers(options: {
     const gitlabCiWatcher = new CiFailureWatcherAcquirer({
       intervalSeconds,
       enabled: () => config.workspace.ciFailureFix,
+      admissionsBlocked: () => options.supervisor?.admissionsBlocked() ?? false,
       workerState: state.workerState,
       queue: state.queue,
       namespace: "gitlab",

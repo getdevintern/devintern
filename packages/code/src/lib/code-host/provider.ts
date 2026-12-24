@@ -105,6 +105,13 @@ function parseRemoteParts(remoteUrl: string): RemoteParts | null {
   return { hostname: scp[1].toLowerCase(), httpHost: null, path: scp[2].replace(/^\/+/, "") };
 }
 
+/** Whether git reaches the remote over SSH: `ssh://` or scp-like `git@host:path`. */
+export function isSshRemote(remoteUrl: string): boolean {
+  const scheme = /^([a-z][a-z\d+.-]*):\/\//i.exec(remoteUrl.trim())?.[1]?.toLowerCase();
+  if (scheme) return scheme === "ssh" || scheme === "git+ssh" || scheme === "ssh+git";
+  return parseRemoteParts(remoteUrl) !== null;
+}
+
 function cleanProjectPath(path: string): string | null {
   const cleaned = path
     .replace(/\/+$/, "")

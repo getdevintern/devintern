@@ -662,7 +662,11 @@ the relay, and the cases decline it, so relay pairing is skipped without a
 second sign-in question. The sign-in case turns licensing on with no key or
 session instead. The PATH has no `systemctl`, so no service step is offered. HTTP(S) goes through a
 refusing loopback proxy that must see zero requests. The PTY cases skip only
-where Bun has no PTY support (Windows).
+where Bun has no PTY support (Windows). GitHub Issues cases run against
+`FakeGitHubIssues` with an exported `GITHUB_TOKEN` and stop at the query prompt:
+a GitHub `origin` is used without a repository or status-label question, the
+repository is asked for a local `origin` or one with issues disabled, and
+`--customize` asks both.
 
 ### Worker init against tracker fakes (`worker init --non-interactive`)
 

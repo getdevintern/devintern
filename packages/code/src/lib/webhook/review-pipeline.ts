@@ -3,6 +3,7 @@ import { tmpdir } from "os";
 import { join } from "path";
 import { UsageLimitError } from "@devintern/agent-harness";
 import { captureError } from "@devintern/utils";
+import { reportStepHarnessSuccess } from "../agent/harness-limit-hold";
 import { readPublishedBranch } from "../agent/run-harness-git";
 import { GitHubReviewsClient } from "../code-host/github/reviews";
 import { beginRun, endRun } from "../state/run-recorder";
@@ -164,7 +165,7 @@ export async function processReviewWithPersistence(
       // Deferred by an account-global usage limit — fail over to the next
       // harness (or pause and re-queue for after reset) instead of counting
       // a failure. The delivery stays in flight until the retry settles.
-      handleUsageLimit(error.resetHint, error.period);
+      handleUsageLimit(error);
       if (eventId && runtime.queue) {
         runtime.queue.requeuePending(eventId);
       }
@@ -241,7 +242,7 @@ export async function processIssueCommentWithPersistence(
     const rerun = () => processIssueCommentWithPersistence(eventId, event, config, delivery);
     if (deferIfProviderBlocked(error, eventId, rerun)) return;
     if (error instanceof UsageLimitError) {
-      handleUsageLimit(error.resetHint, error.period);
+      handleUsageLimit(error);
       if (eventId && runtime.queue) {
         runtime.queue.requeuePending(eventId);
       }
@@ -492,6 +493,24 @@ async function runAgentWithPromptFile(
 }
 
 /**
+ * A usage limit or network block is not this event's failure: signal the
+ * wrapper to fail over to the next harness, or to hold the event until one is
+ * usable again.
+ *
+ * @param result - Outcome of the agent run
+ * @param harness - Harness the run used, charged with a usage limit
+ */
+function throwIfAgentDeferred(
+  result: Awaited<ReturnType<typeof runAgentWithPromptFile>>,
+  harness: string,
+): void {
+  if (result.providerBlocked) throw result.providerBlocked;
+  if (result.usageLimited) {
+    throw new UsageLimitError(result.usageResetHint, undefined, result.usageSource, harness);
+  }
+}
+
+/**
  * Process a `changes_requested` review: worktree, agent, commit, push, reactions.
  *
  * @param event - Pull request review webhook payload
@@ -659,19 +678,14 @@ async function processOpenPrReviewAsync(
 
     // Run Agent to address the feedback
     console.log("🤖 Running Agent to address review feedback...");
+    // Captured before the spawn: a limit window can end during the run and
+    // change the active harness.
+    const agentHarness = resolveActiveHarness().harness.name;
     const agentResult = await runAgentWithPromptFile(prompt, prNumber, worktreePath);
 
     const hitMaxTurns = agentResult.maxTurnsReached === true;
 
-    // A usage limit is account-global: don't burn this event as a failure —
-    // signal the wrapper to fail over to the next harness (or pause the queue
-    // and re-queue the event for after reset).
-    if (agentResult.providerBlocked) {
-      throw agentResult.providerBlocked;
-    }
-    if (agentResult.usageLimited) {
-      throw new UsageLimitError(agentResult.usageResetHint, undefined, agentResult.usageSource);
-    }
+    throwIfAgentDeferred(agentResult, agentHarness);
 
     if (!agentResult.success) {
       console.error(`❌ Agent failed: ${agentResult.message}`);
@@ -680,7 +694,7 @@ async function processOpenPrReviewAsync(
     }
 
     // The agent got through, so a later network block starts from the short wait.
-    ensureWorkerFailover().recordSuccess(resolveActiveHarness().harness.name);
+    ensureWorkerFailover().recordSuccess(agentHarness);
 
     if (hitMaxTurns) {
       console.warn("⚠️  Agent hit max turns limit");
@@ -745,6 +759,9 @@ async function processOpenPrReviewAsync(
 
     // Mark comments as addressed with hooray reaction
     await markCommentsAsAddressed(githubClient, owner, repo, processedComments, config.debug);
+
+    // The quota works, so a remembered text limit was not confirmed.
+    reportStepHarnessSuccess(agentHarness);
 
     console.log(`\n✅ Successfully addressed review for PR #${prNumber}`);
   } catch (error) {

@@ -17,11 +17,23 @@ import {
   supervisorEntries,
   UNSANDBOXED_ASSISTANT_TOML,
 } from "../../helpers/supervisor-script";
+import { unixSocketSkipReason } from "../../helpers/unix-socket";
 import { cliPath } from "../../helpers/worker";
 import type { WorkerFixture } from "../../helpers/worker";
 import { cliReadJson, cliRuns, pollCli, singleJson } from "../../helpers/worker-cli-state";
 
-const cliTest = test.skipIf(!existsSync(cliPath));
+const cliMissing = !existsSync(cliPath);
+// Every turn reaches its plan tools over the MCP bridge's Unix socket.
+const noSockets = await unixSocketSkipReason();
+if (noSockets && !cliMissing) {
+  console.warn(`Skipping the supervisor turn tests: ${noSockets}`);
+}
+const socketNote = noSockets ? ` [skipped: ${noSockets}]` : "";
+
+/** A test that runs a supervisor turn through the built CLI. */
+function turnTest(name: string, fn: () => Promise<void>, timeoutMs: number): void {
+  test.skipIf(cliMissing || noSockets !== undefined)(`${name}${socketNote}`, fn, timeoutMs);
+}
 
 const FAIL_MARKER = "E2EFAILONCESTEPA";
 /** The supervisor passes every 5 s, so this covers at least two more passes. */
@@ -94,7 +106,7 @@ function expectHarnessFlags(worker: WorkerFixture): void {
   );
 }
 
-cliTest(
+turnTest(
   "a failed task gets one supervisor turn that retries it, and the plan completes",
   () =>
     withSupervisorFixture(async (worker, client) => {
@@ -167,7 +179,7 @@ cliTest(
   240_000,
 );
 
-cliTest(
+turnTest(
   "a refused cancel_task cancels nothing and becomes one question for a person",
   () =>
     withSupervisorFixture(async (worker, client) => {
@@ -210,7 +222,7 @@ cliTest(
   180_000,
 );
 
-cliTest(
+turnTest(
   "ask_question shows its recommendation in the CLI and the inbox; an invalid one keeps the question",
   () =>
     withSupervisorFixture(async (worker, client) => {
@@ -268,7 +280,7 @@ cliTest(
   180_000,
 );
 
-cliTest(
+turnTest(
   "CLI instruct starts a turn with the message and stores the reply; refusals start none",
   () =>
     withSupervisorFixture(async (worker, client) => {

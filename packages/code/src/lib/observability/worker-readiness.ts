@@ -40,6 +40,7 @@ import { repositoryAccessChecks } from "./repo-access-readiness";
 import type { RepoAccessResult } from "./repo-access-readiness";
 import { resolveWorkspaceDir, workspaceConfigPath, workspaceEnvPath } from "../workspace/paths";
 import { getTrackerDisplayName } from "@devintern/task-trackers";
+import { isSshRemote } from "../code-host/provider";
 import { repoFailureWording } from "./repo-access-failure";
 import {
   WORKER_PILOT_OFFER,
@@ -212,7 +213,8 @@ export function gitProbeEnv(env: Env): Env {
 const MAX_GIT_CAUSE_LENGTH = 200;
 
 /** Lines that name a specific failure, as opposed to git's trailing advice. */
-const GIT_CAUSE_LINE = /^(fatal:|error:|ssh:|remote:|.*Permission denied)/i;
+const GIT_CAUSE_LINE =
+  /^(fatal:|error:|ssh:|remote:|Host key verification failed|.*Permission denied)/i;
 
 /** Git's generic follow-up after the real error ("Could not read from remote repository." …). */
 const GIT_BOILERPLATE_LINE =
@@ -227,7 +229,7 @@ const GIT_BANNER_LINE = /^(remote:)?[\s=*_-]*$/i;
 /**
  * Pick the most specific cause from `git ls-remote` stderr. Git prints the
  * real error first and generic access-rights advice last, so the first
- * `fatal:`/`error:`/`ssh:`/`Permission denied` line that is not boilerplate
+ * `fatal:`/`error:`/`ssh:`/`Permission denied`/host key line that is not boilerplate
  * wins; otherwise the first non-empty line. Banner lines that are only a
  * `remote:` prefix or a `=`/`-` rule are skipped. URL userinfo is stripped and the
  * result is one bounded line. Exported for tests.
@@ -303,7 +305,8 @@ export interface RepoAccessProbes {
  * with `git ls-remote`, which gets GITHUB_TOKEN the same way the worker's
  * clone, fetch, and push do. When the API can see the repository but git is
  * refused, the reason names the cause: a configured credential helper that
- * takes precedence over GITHUB_TOKEN, or a token without contents access.
+ * takes precedence over GITHUB_TOKEN, a token without contents access, or, for
+ * an SSH remote, the SSH key or connection (no token is involved there).
  * Everything else uses `git ls-remote` only.
  */
 export function createDefaultRepoAccessCheck(
@@ -355,6 +358,7 @@ export function createDefaultRepoAccessCheck(
       // A refused clone names its own cause (helper precedence, Contents access);
       // a clone that only timed out says less than a definite push denial.
       if (!git.ok && !(pushDenied && /timed out/.test(git.reason))) {
+        if (isSshRemote(repo.remote)) return wording.sshRefused(git.reason);
         return wording.gitRefused(
           git.reason,
           hasHelper("https://github.com", gitProbeEnv(env)),

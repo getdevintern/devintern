@@ -149,6 +149,8 @@ export class UsageLimitError extends Error {
     public readonly resetHint?: string,
     public readonly period?: UsageLimitPeriod,
     public readonly source: UsageLimitSource = "text",
+    /** Harness the limited run used, when the thrower knows it. */
+    public readonly harness?: string,
   ) {
     super(`Agent usage limit reached${resetHint ? ` (resets ${resetHint})` : ""}`);
     this.name = "UsageLimitError";

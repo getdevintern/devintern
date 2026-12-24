@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from "http";
 import PQueue from "p-queue";
-import type { ResolvedHarness, UsageLimitPeriod } from "@devintern/agent-harness";
+import type { ResolvedHarness, UsageLimitError } from "@devintern/agent-harness";
 import { ensureWorkerFailover } from "../worker/failover";
 import type { WorkerFailover } from "../worker/failover";
 import { DEFAULT_AUTO_REVIEW_ITERATIONS } from "../review/auto-review-config";
@@ -75,7 +75,7 @@ export function resolveActiveHarness(): ResolvedHarness {
 }
 
 /**
- * Handle a usage-limit report from the active harness.
+ * Handle a usage-limit report from an in-process agent run.
  *
  * With a multi-harness `AGENT_HARNESS` chain, fail over to the highest-priority
  * harness whose limit window has elapsed and keep processing — the queue only
@@ -84,14 +84,21 @@ export function resolveActiveHarness(): ResolvedHarness {
  * harness and the failback timer armed, so the worker returns to the primary
  * harness as soon as its window ends.
  *
- * @param resetHint - Human-readable reset hint from the agent output
- * @param period - Quota period the limit message named, if any
+ * @param error - The limit, with how it was detected: a structured (`event`)
+ *   one is trusted until its stated reset, a text one is first rechecked. It is
+ *   charged to `error.harness`: a window can end during the run, so the harness
+ *   active now may not be the limited one. Without it, the active one is charged
  */
-export function handleUsageLimit(resetHint?: string, period?: UsageLimitPeriod): void {
-  ensureFailover().reportFromHint({
-    ...(resetHint ? { resetsAt: resetHint } : {}),
-    ...(period ? { period } : {}),
-  });
+export function handleUsageLimit(error: UsageLimitError): void {
+  const { resetHint, period, source, harness } = error;
+  ensureFailover().reportFromHint(
+    {
+      ...(resetHint ? { resetsAt: resetHint } : {}),
+      ...(period ? { period } : {}),
+      source,
+    },
+    harness,
+  );
 }
 
 /**

@@ -14,6 +14,7 @@ import { gitHubSlugFromRemote } from "../workspace/env";
 import { workspaceConfigPath, workspaceEnvPath } from "../workspace/paths";
 import { describeGitHubCliToken, readGitHubCliToken } from "./github-cli-token";
 import type { GitHubCliToken } from "./github-cli-token";
+import { offerGitHubCliToken } from "./github-cli-token-offer";
 import { GITHUB_PR_TOKEN_STEP, TRACKER_SETUP } from "./scaffold";
 import { githubWizardConnect } from "./worker-init-github-signin";
 import {
@@ -23,7 +24,7 @@ import {
 } from "./worker-init-code-host-token";
 import type { LogFn } from "./worker-init-policy";
 import type { PromptRun, SetupRun } from "./worker-init-run";
-import { logGitHubPrTokenIntro, offerGitHubCliToken } from "./wizard";
+import { logGitHubPrTokenIntro } from "./wizard";
 
 /**
  * Pull-request token. When the tracker is not GitHub, the worker still opens

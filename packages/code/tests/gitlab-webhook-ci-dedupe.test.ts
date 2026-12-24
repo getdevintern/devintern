@@ -5,7 +5,7 @@
  * CI-repair run may start for the same failures.
  */
 
-import { afterAll, afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
+import { afterAll, afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { mkdtempSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
@@ -46,14 +46,14 @@ mock.module("../src/lib/code-host/gitlab/reviews", () => ({
   },
 }));
 
-const { resetWorkerFailover, startWorkerFailover } = await import("../src/lib/worker/failover");
 const { PROVIDER_BLOCK_COOLDOWN_MS } = await import("../src/lib/worker/failover-types");
-const { reviewQueue } = await import("../src/lib/webhook/runtime");
 const { normalizeGitLabWebhook } = await import("../src/lib/code-host/gitlab/webhook");
 const { WebhookQueue } = await import("../src/lib/state/webhook-queue");
 const { WorkerState } = await import("../src/lib/state/worker-state");
 const { processGitLabWithPersistence } = await import("../src/lib/webhook/gitlab-webhook");
-const { runtime } = await import("../src/lib/webhook/runtime");
+const { reviewQueue, runtime } = await import("../src/lib/webhook/runtime");
+const { resetWorkerFailover, startWorkerFailover, WorkerFailover } =
+  await import("../src/lib/worker/failover");
 
 afterAll(() => {
   mock.module("../src/lib/acquirers/ci-failure-watcher", () => ({ ...realWatcher }));
@@ -242,5 +242,61 @@ describe("GitLab webhook CI repair dedupe", () => {
     } finally {
       resetWorkerFailover();
     }
+  });
+
+  describe("a repair its child deferred", () => {
+    let failover: InstanceType<typeof WorkerFailover>;
+    const spyOnTimers = () => spyOn(globalThis, "setTimeout");
+    let timers: ReturnType<typeof spyOnTimers>;
+
+    beforeEach(() => {
+      fixResult = "deferred";
+      failover = new WorkerFailover({
+        checkInstalled: false,
+        raw: "claude-code,codex",
+        log: () => {},
+        onPause: () => reviewQueue.pause(),
+      });
+      runtime.failover = failover;
+      timers = spyOnTimers();
+    });
+
+    afterEach(() => {
+      // Also drops a retry the test left scheduled.
+      for (const result of timers.mock.results) {
+        if (result.type === "return") clearTimeout(result.value);
+      }
+      timers.mockRestore();
+      failover.stop();
+      runtime.failover = null;
+      reviewQueue.clear();
+      reviewQueue.start();
+    });
+
+    test("records no limit on a usable harness and retries later", async () => {
+      const queued = failedPipeline(101);
+      const id = runtime.queue!.enqueue("gitlab:ci", queued);
+      await processGitLabWithPersistence(id, queued);
+
+      expect(failover.manager.windows()).toEqual({});
+      expect(failover.activeName).toBe("claude-code");
+      expect(runtime.queue!.getEvent(id)).toMatchObject({ status: "pending", attempts: 0 });
+      expect(fixRuns).toEqual([HEAD]);
+      expect(reviewQueue.size).toBe(0);
+      expect(timers.mock.calls.map(([, delay]) => delay)).toContain(60_000);
+    });
+
+    test("keeps the recorded windows and waits in the paused queue when all are limited", async () => {
+      const untilMs = Date.now() + 5 * 60_000;
+      failover.reportFromHint({ untilMs, source: "event" }, "claude-code");
+      failover.reportFromHint({ untilMs, source: "event" }, "codex");
+
+      await processGitLabWithPersistence(undefined, failedPipeline(101));
+
+      expect(failover.manager.windows()).toEqual({ "claude-code": untilMs, codex: untilMs });
+      expect(failover.manager.limitState("codex")).toEqual({ source: "event" });
+      expect(reviewQueue.isPaused).toBe(true);
+      expect(reviewQueue.size).toBe(1);
+    });
   });
 });

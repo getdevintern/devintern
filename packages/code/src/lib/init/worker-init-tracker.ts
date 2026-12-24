@@ -40,6 +40,7 @@ import type { LogFn, PromptFn } from "./worker-init-policy";
 import type { PromptRun } from "./worker-init-run";
 import { runTrackerSetup, updateTrackerCredentials } from "./wizard";
 import type { GitHubWizardConnect } from "./github-credential-prompt";
+import { checkGitHubIssues } from "./github-repository-prompt";
 
 /** How often one wizard run may go back from the query step to the tracker step. */
 export const MAX_TRACKER_REVISITS = 3;
@@ -111,6 +112,7 @@ export async function reconfigureTracker(run: PromptRun): Promise<boolean> {
     github: githubWizardConnect(run),
     // The worker's own GitHub-token step offers the PR token.
     offerPrToken: false,
+    customize: run.deps.customize,
     ...(sharedBy
       ? { confirmOverwrite: (keys: string[]) => confirmSharedOverwrite(run, keys, sharedBy) }
       : {}),
@@ -379,6 +381,8 @@ export async function defaultEnsureTracker(
     jira?: JiraWizardConnect;
     /** Offer "Sign in with GitHub" when the tracker is GitHub Issues. */
     github?: GitHubWizardConnect;
+    /** Ask the optional GitHub questions too (`--customize`). */
+    customize?: boolean;
   } = {},
 ): Promise<string | null> {
   const { githubCliToken, tryMode, linear, jira, github } = options;
@@ -425,6 +429,8 @@ export async function defaultEnsureTracker(
     promptSecret,
     envLabel: sharedEnvPath,
     stepDefaults: originSlug ? { GITHUB_REPO: originSlug } : undefined,
+    checkGitHubIssues,
+    customize: options.customize,
     // The worker's own GitHub-token step offers this after the workspace is
     // known, so a declined offer is not repeated here.
     offerPrToken: false,
