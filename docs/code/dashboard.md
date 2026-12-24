@@ -26,7 +26,7 @@ The dashboard shows what the worker has been doing: current and past runs, agent
 **Overview** shows:
 
 - **Uptime, working window, and queue mix**: how long the worker has been up, when its working window opens or closes, and what is queued.
-- **Active work**: runs in progress against `max_concurrency` and `max_concurrency_per_repo`. Every in-progress run counts, including PR review, CI fix, and conflict runs.
+- **Active work**: runs in progress against `max_concurrency` and `max_concurrency_per_repo`. PR review, CI fix, and conflict runs count too. A repository can run one PR job on top of a full limit, and automations are outside the per-repo limit; both are listed next to the count, for example **8 / 8** and **+ 1 PR job**. **over capacity** means more jobs are recorded as running than the worker would start, usually runs left behind by a crash.
 - **Agent harnesses**: your `AGENT_HARNESS` failover chain, which one is active, and any usage-limit window with its end time. A first limit detected only from message text reads **limit unconfirmed** and is rechecked after about 10 minutes. After a limit ends, a harness reads **quota unconfirmed** until a run on it succeeds.
 - **Tracker sources**: when each team's tracker was last polled. A source that missed more than three poll intervals is flagged.
 - **Restart pending**: while `devintern worker restart --when-idle` waits for running jobs, a banner says how many jobs are finishing and that new work is held. Queued work resumes after the restart.
