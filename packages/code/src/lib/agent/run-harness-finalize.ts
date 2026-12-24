@@ -52,6 +52,7 @@ import { restoreDeliveryCheckpoint, withDeliveryCheckpoint } from "../task/deliv
 import type { TaskStep, TaskStepResult } from "../task/step-runner";
 import type { ReviewFeedback, ReviewPriority } from "../../types/auto-review";
 import type { PipelineContext } from "../task/pipeline-registry";
+import { isHarnessDeferralError } from "./provider-block";
 import { buildRepairPrompt, verifyDependencies, verifyImplementation } from "./verify";
 import { withImplementationSummary } from "./implementation-summary";
 import {
@@ -520,7 +521,7 @@ export async function reviewImplementation(
     }
     state.hookValidated = true;
   } catch (error) {
-    if (error instanceof UsageLimitError) throw error;
+    if (isHarnessDeferralError(error)) throw error;
     state.hookValidated = false;
     recordRunStage("auto_review", autoReviewStage(error, reviewStartedAt));
     console.warn(
@@ -962,7 +963,7 @@ export function finalizeAgentRun(ctx: FinalizeContext): void {
       ctx.resolve();
     })
     .catch((error: unknown) => {
-      if (error instanceof UsageLimitError || state.failedPlugin || state.committed) {
+      if (isHarnessDeferralError(error) || state.failedPlugin || state.committed) {
         ctx.reject(error instanceof Error ? error : new Error(String(error)));
         return;
       }

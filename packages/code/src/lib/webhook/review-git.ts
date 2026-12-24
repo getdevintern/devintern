@@ -1,3 +1,4 @@
+import { ProviderBlockedError } from "@devintern/agent-harness";
 import type { ResolvedHarness } from "@devintern/agent-harness";
 import { mkdtempSync } from "fs";
 import { tmpdir } from "os";
@@ -135,6 +136,7 @@ export async function runTriggeredAutoReview(params: {
 
     console.log(`\n✅ Successfully completed auto-review for PR #${prNumber}`);
   } catch (error) {
+    if (error instanceof ProviderBlockedError) throw error;
     console.error(`❌ Auto-review loop failed: ${(error as Error).message}`);
     // Don't fall through to normal flow - just return
   }
@@ -288,6 +290,7 @@ export async function runAutoReviewBeforePush(
     }
     return { autoReviewRan: true, ok: true };
   } catch (error) {
+    if (error instanceof ProviderBlockedError) throw error;
     console.error(`❌ Auto-review loop failed: ${(error as Error).message}`);
     // Continue with push even if auto-review fails
     return { autoReviewRan: false, ok: true };

@@ -14,6 +14,7 @@ import { VERDICT_DISALLOWED_TOOLS } from "./verdict-delivery";
 import { execFileSync } from "child_process";
 import { join } from "path";
 import { UsageLimitError, resolveExecutablePathWithRetry } from "@devintern/agent-harness";
+import { isHarnessDeferralError, throwIfProviderBlocked } from "../agent/provider-block";
 import type { AgentHarness } from "@devintern/agent-harness";
 import { agentTimeoutMinutes, runAgentProcess } from "../agent/agent-process";
 import {
@@ -423,6 +424,7 @@ export async function runAgentPrompt(
     case "usage_limited":
       throw new UsageLimitError(exit.usage.resetsAt, exit.usage.period, exit.usage.source);
     case "exited":
+      throwIfProviderBlocked(harness, { ...exit, exitCode: exit.code });
       if (exit.code !== 0) {
         throw new Error(`${harness.displayName} exited with code ${exit.code}: ${exit.stderr}`);
       }
@@ -675,7 +677,7 @@ export async function runAutoReviewLoop(
       });
       fixReport = fixPassHistoryFields(fixOutput);
     } catch (error) {
-      if (error instanceof UsageLimitError) {
+      if (isHarnessDeferralError(error)) {
         throw error;
       }
       console.error(`⚠️  Error running Agent for fixes: ${error}`);

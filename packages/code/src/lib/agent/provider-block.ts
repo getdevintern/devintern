@@ -1,4 +1,4 @@
-import { ProviderBlockedError } from "@devintern/agent-harness";
+import { ProviderBlockedError, UsageLimitError } from "@devintern/agent-harness";
 import type { AgentHarness, HarnessLimitExit } from "@devintern/agent-harness";
 
 /** The error for a failed run the provider refused the network of, else undefined. */
@@ -17,4 +17,14 @@ export function throwIfProviderBlocked(
 ): void {
   const error = providerBlockedError(harness, exit);
   if (error) throw error;
+}
+
+/**
+ * A harness that cannot run right now (usage limit or provider network block).
+ * Best-effort passes rethrow these instead of carrying on without the agent.
+ */
+export function isHarnessDeferralError(
+  error: unknown,
+): error is UsageLimitError | ProviderBlockedError {
+  return error instanceof UsageLimitError || error instanceof ProviderBlockedError;
 }

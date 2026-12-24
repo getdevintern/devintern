@@ -4,6 +4,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { getHarness, ProviderBlockedError } from "@devintern/agent-harness";
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
@@ -12,6 +13,11 @@ import { CiFailureWatcherAcquirer, runCiFixViaCli } from "../src/lib/acquirers/c
 import { createGitHubCiProvider } from "../src/lib/code-host/github/ci-provider";
 import type { CiFailureWatcherGitHub } from "../src/lib/code-host/github/ci-provider";
 import { WebhookQueue } from "../src/lib/state/webhook-queue";
+import { runAgentHarnessToFixGitHook } from "../src/lib/agent/git-hook-fixer";
+import { runAgent } from "../src/lib/review/address";
+import { runAgentPrompt } from "../src/lib/review/auto-review-loop";
+import { runAgentHarnessForReview } from "../src/lib/webhook/agent-review";
+import { runtime } from "../src/lib/webhook/runtime";
 import { WorkerState } from "../src/lib/state/worker-state";
 import { resetWorkerFailover, startWorkerFailover } from "../src/lib/worker/failover";
 import { providerBlockedMessage } from "../src/lib/worker/harness-block";
@@ -59,6 +65,22 @@ function spawner(codes: Record<string, number>) {
     return codes[env.AGENT_HARNESS!] ?? 0;
   };
   return { spawned, spawn };
+}
+
+/** A fake Claude Code whose run ends with the network refusal. */
+function blockedAgent(): string {
+  const agent = join(dir, "claude");
+  const result = JSON.stringify({
+    type: "result",
+    subtype: "success",
+    is_error: true,
+    api_error_status: 403,
+    session_id: "s",
+    result: BLOCKED,
+  });
+  writeFileSync(agent, `#!/bin/sh\ncat <<'END'\n${result}\nEND\nexit 1\n`);
+  chmodSync(agent, 0o755);
+  return agent;
 }
 
 describe("provider network block", () => {
@@ -169,18 +191,60 @@ process.exit(${exitCode});
     }
   });
 
+  test.each([
+    [
+      "the feedback run",
+      async (path: string) => {
+        const saved = { ...process.env };
+        process.env.AGENT_HARNESS = "claude-code";
+        process.env.CLAUDE_CLI_PATH = path;
+        try {
+          return await runAgent("prompt", dir, false);
+        } finally {
+          process.env.AGENT_HARNESS = saved.AGENT_HARNESS;
+          process.env.CLAUDE_CLI_PATH = saved.CLAUDE_CLI_PATH;
+          if (saved.AGENT_HARNESS === undefined) delete process.env.AGENT_HARNESS;
+          if (saved.CLAUDE_CLI_PATH === undefined) delete process.env.CLAUDE_CLI_PATH;
+        }
+      },
+    ],
+    [
+      "a review or verify pass",
+      (path: string) => runAgentPrompt("prompt", dir, getHarness("claude-code")!, path),
+    ],
+    [
+      "a git hook fix",
+      (path: string) =>
+        runAgentHarnessToFixGitHook("commit", getHarness("claude-code")!, path, 5, {
+          cwd: dir,
+          hookError: "lint failed",
+        }),
+    ],
+  ])("%s raises the block", async (_name, run) => {
+    await expect(run(blockedAgent())).rejects.toBeInstanceOf(ProviderBlockedError);
+  });
+
+  test("an in-process webhook review reports the block", async () => {
+    const previous = process.env.CLAUDE_CLI_PATH;
+    process.env.CLAUDE_CLI_PATH = blockedAgent();
+    try {
+      await startFailover("claude-code");
+      runtime.failover = null;
+      const promptFile = join(dir, "prompt.md");
+      writeFileSync(promptFile, "Address the feedback.");
+
+      const result = await runAgentHarnessForReview(promptFile, dir);
+
+      expect(result.providerBlocked).toBeInstanceOf(ProviderBlockedError);
+    } finally {
+      runtime.failover = null;
+      if (previous === undefined) delete process.env.CLAUDE_CLI_PATH;
+      else process.env.CLAUDE_CLI_PATH = previous;
+    }
+  });
+
   test("a task run's worker child exits with the block code", async () => {
-    const agent = join(dir, "claude");
-    const result = JSON.stringify({
-      type: "result",
-      subtype: "success",
-      is_error: true,
-      api_error_status: 403,
-      session_id: "s",
-      result: BLOCKED,
-    });
-    writeFileSync(agent, `#!/bin/sh\ncat <<'END'\n${result}\nEND\nexit 1\n`);
-    chmodSync(agent, 0o755);
+    const agent = blockedAgent();
     writeFileSync(join(dir, "task.md"), "# Task\n\nDo the thing.\n");
 
     const child = Bun.spawn({

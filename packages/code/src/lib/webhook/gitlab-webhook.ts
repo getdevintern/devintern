@@ -25,6 +25,7 @@ import type { WebhookServerConfig } from "../../types/github-webhooks";
 
 import { handleUsageLimit, jsonResponse, rateLimiter, reviewQueue, runtime } from "./runtime";
 import type { WebhookDeliveryRef } from "./runtime";
+import { deferIfProviderBlocked, throwIfChainNetworkBlocked } from "./provider-block-defer";
 import { classifyWebhookError } from "./webhook-errors";
 import { listenerMayAct } from "./public-access";
 
@@ -218,6 +219,8 @@ export async function processGitLabWithPersistence(
     if (eventId && runtime.queue) runtime.queue.markCompleted(eventId);
     settle?.("handled");
   } catch (error) {
+    const rerun = () => processGitLabWithPersistence(eventId, queued, settle);
+    if (deferIfProviderBlocked(error, eventId, rerun)) return;
     if (error instanceof UsageLimitError) {
       handleUsageLimit(error.resetHint, error.period);
       if (eventId && runtime.queue) runtime.queue.requeuePending(eventId);
@@ -302,6 +305,21 @@ export async function noteAuthorMayTrigger(
   return true;
 }
 
+/** A failed conflict run fails the event; one the network blocked is held. */
+function throwIfResolveUnfinished(result: { outcome: string; message: string }): void {
+  if (result.outcome === "deferred") throwIfChainNetworkBlocked();
+  if (result.outcome === "failed") throw new Error(result.message);
+}
+
+/**
+ * A deferred CLI child is a network block (already recorded; hold the event)
+ * or else treated as a usage limit.
+ */
+function throwDeferredRun(): never {
+  throwIfChainNetworkBlocked();
+  throw new UsageLimitError();
+}
+
 async function processGitLabEvent({ event, target }: QueuedGitLabWebhook): Promise<void> {
   const serializationKey = `${target.instanceUrl}:${target.projectPath}!${target.changeNumber}`;
   if (event.kind === "lifecycle") {
@@ -331,7 +349,7 @@ async function processGitLabEvent({ event, target }: QueuedGitLabWebhook): Promi
       cwd: process.cwd(),
       env: process.env,
     });
-    if (result === "deferred") throw new UsageLimitError();
+    if (result === "deferred") throwDeferredRun();
     if (!result) throw new Error("GitLab feedback run failed");
     return;
   }
@@ -353,7 +371,7 @@ async function processGitLabEvent({ event, target }: QueuedGitLabWebhook): Promi
       expectedHeadSha: current.head.sha,
       expectedBaseSha: current.base.sha || undefined,
     });
-    if (result.outcome === "failed") throw new Error(result.message);
+    throwIfResolveUnfinished(result);
     return;
   }
 
@@ -499,7 +517,7 @@ async function runGitLabCiRepair(
       serializationKey,
       expectedHeadSha: head.sha,
     });
-    if (ok === "deferred") throw new UsageLimitError();
+    if (ok === "deferred") throwDeferredRun();
     if (ok === "superseded") {
       console.log(
         `⏭️  GitLab CI repair for ${target.projectPath}!${target.changeNumber}: head moved; skipping the stale repair`,

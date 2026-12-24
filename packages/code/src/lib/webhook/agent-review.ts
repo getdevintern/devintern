@@ -4,7 +4,7 @@ import {
   findMaxTurnsReachedLine,
   resolveExecutablePathWithRetry,
 } from "@devintern/agent-harness";
-import type { UsageLimitSource } from "@devintern/agent-harness";
+import type { ProviderBlockedError, UsageLimitSource } from "@devintern/agent-harness";
 import { agentTimeoutMinutes, runAgentProcess } from "../agent/agent-process";
 import type { AgentProcessExit } from "../agent/agent-process";
 import {
@@ -12,6 +12,7 @@ import {
   harnessSpawnEnv,
   HEADLESS_AGENT_STDIO,
 } from "../agent/spawn";
+import { providerBlockedError } from "../agent/provider-block";
 import { resolveAgentEffort, resolveAgentModel } from "../agent/model";
 import { agentSandboxPolicy, getSandbox } from "../agent/sandbox";
 import { createHarnessLogSink } from "../observability/harness-logs";
@@ -27,6 +28,8 @@ interface ReviewAgentResult {
   usageLimited?: boolean;
   usageResetHint?: string;
   usageSource?: UsageLimitSource;
+  /** Set when the provider refused the network of the run. */
+  providerBlocked?: ProviderBlockedError;
 }
 
 /**
@@ -93,7 +96,14 @@ export async function runAgentHarnessForReview(
       },
       { harness, timeoutMinutes, echo: true },
     );
-    return toReviewResult(exit, harness.supportsMaxTurns === true);
+    const providerBlocked =
+      exit.kind === "exited"
+        ? providerBlockedError(harness, { ...exit, exitCode: exit.code })
+        : undefined;
+    return {
+      ...toReviewResult(exit, harness.supportsMaxTurns === true),
+      ...(providerBlocked ? { providerBlocked } : {}),
+    };
   } catch (error) {
     return {
       success: false,

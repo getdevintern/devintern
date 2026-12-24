@@ -46,6 +46,9 @@ mock.module("../src/lib/code-host/gitlab/reviews", () => ({
   },
 }));
 
+const { resetWorkerFailover, startWorkerFailover } = await import("../src/lib/worker/failover");
+const { PROVIDER_BLOCK_COOLDOWN_MS } = await import("../src/lib/worker/failover-types");
+const { reviewQueue } = await import("../src/lib/webhook/runtime");
 const { normalizeGitLabWebhook } = await import("../src/lib/code-host/gitlab/webhook");
 const { WebhookQueue } = await import("../src/lib/state/webhook-queue");
 const { WorkerState } = await import("../src/lib/state/worker-state");
@@ -208,5 +211,36 @@ describe("GitLab webhook CI repair dedupe", () => {
 
     expect(settled).toBe("transient");
     expect(fixRuns).toEqual([]);
+  });
+
+  test("a network block requeues the repair without recording a usage limit", async () => {
+    const realNow = Date.now.bind(Date);
+    // The harness clock runs behind, so the cooldown ends 300ms from now.
+    const failover = await startWorkerFailover({
+      checkInstalled: false,
+      sandboxName: "none",
+      raw: "claude-code",
+      now: () => realNow() - PROVIDER_BLOCK_COOLDOWN_MS + 300,
+      log: () => {},
+    });
+    try {
+      failover.reportProviderBlocked("claude-code");
+      fixResult = "deferred";
+      let settled: string | undefined;
+      await processGitLabWithPersistence(undefined, failedPipeline(101), (outcome) => {
+        settled = outcome;
+      });
+
+      expect(settled).toBeUndefined();
+      expect(failover.windows()).toEqual({});
+
+      fixResult = true;
+      await Bun.sleep(500);
+      await reviewQueue.onIdle();
+      expect(settled).toBe("handled");
+      expect(fixRuns).toEqual([HEAD, HEAD]);
+    } finally {
+      resetWorkerFailover();
+    }
   });
 });
