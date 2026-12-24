@@ -44,7 +44,8 @@ import {
   ORPHANED_FOLLOW_UP_REASON,
   settleOrphanedFollowUps,
 } from "./orphaned-follow-ups";
-import { runFilterClause, runFromRow, stageFromRow } from "./run-rows";
+import { runFromRow, stageFromRow } from "./run-rows";
+import { runWhereClause } from "./run-search";
 import type {
   DeadRunSelector,
   ReapOrphanedRunsOptions,
@@ -700,7 +701,7 @@ export class RunStore {
   listRuns(options: RunFilter & { limit?: number; offset?: number } = {}): RunRecord[] {
     const limit = options.limit ?? 100;
     const offset = options.offset ?? 0;
-    const { where, params } = runFilterClause(options);
+    const { where, params } = runWhereClause(this.db, options);
     const rows = this.db
       .query(`SELECT * FROM runs ${where} ORDER BY started_at DESC, id DESC LIMIT ? OFFSET ?`)
       .all(...params, limit, offset) as Record<string, unknown>[];
@@ -735,10 +736,10 @@ export class RunStore {
   /**
    * Count runs matching a filter (pagination totals).
    *
-   * @param filter - Optional task-key/status/origin filter
+   * @param filter - Optional run filter
    */
   countFilteredRuns(filter: RunFilter = {}): number {
-    const { where, params } = runFilterClause(filter);
+    const { where, params } = runWhereClause(this.db, filter);
     const row = this.db.query(`SELECT COUNT(*) AS count FROM runs ${where}`).get(...params) as {
       count: number;
     };

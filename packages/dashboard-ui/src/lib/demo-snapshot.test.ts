@@ -74,6 +74,22 @@ test("answers run list queries with the server's filters and paging", () => {
   expect(page.total).toBe(5);
 });
 
+test("answers run searches like the server", () => {
+  const all = [
+    run(4, { taskTitle: "Fix the DEVPORT default" }),
+    run(3, { prNumber: 1222, repo: "acme/web" }),
+    run(2, { prNumber: 12, branch: "feature/t-2-login" }),
+    run(1, { status: "failed", repo: "acme/web" }),
+  ];
+  const ids = (query: string) =>
+    filterRecordedRuns(all, `/api/runs?${new URLSearchParams(query)}`).runs.map((r) => r.id);
+  expect(ids("search=dev_port")).toEqual([4]);
+  expect(ids("search=%231222")).toEqual([3]);
+  expect(ids("search=122")).toEqual([]);
+  expect(ids("search=LOGIN")).toEqual([2]);
+  expect(ids("search=acme/web&status=failed")).toEqual([1]);
+});
+
 test("moves epoch-ms and ISO timestamps exactly and date keys by whole weeks", () => {
   const day = 86_400_000;
   const recordedAt = Date.parse("2026-11-20T10:00:00.000Z");
