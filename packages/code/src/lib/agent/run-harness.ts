@@ -49,6 +49,7 @@ import {
   describeAgentExitFailure,
   detectHarnessStartupFailure,
 } from "./harness-startup";
+import { throwIfProviderBlocked } from "./provider-block";
 import { resolveAgentEffort, resolveAgentModel } from "./model";
 import { agentSandboxPolicy, getSandbox } from "./sandbox";
 import { harnessSpawnEnv } from "./spawn";
@@ -393,6 +394,13 @@ function throwOnAgentFailure(
   }
 
   if (exit.code === 0) return exit;
+
+  throwIfProviderBlocked(harness, {
+    exitCode: exit.code,
+    stdout: exit.stdout,
+    stderr: exit.stderr,
+    events: exit.events,
+  });
 
   // The agent (or a test it started) was killed at the job memory cap:
   // the most actionable reason. A zero exit means the agent handled it.

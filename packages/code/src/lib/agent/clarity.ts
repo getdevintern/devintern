@@ -14,6 +14,7 @@ import { agentTimeoutMinutes, runAgentProcess } from "./agent-process";
 import { completedJsonBeforeLimit, hasCompleteJson } from "./completed-before-limit";
 import { ReadonlyAnalysisError } from "./analysis-mode";
 import { HarnessUnavailableError, detectHarnessStartupFailure } from "./harness-startup";
+import { throwIfProviderBlocked } from "./provider-block";
 import { parseAgentJsonObject } from "./json";
 import { agentSandboxPolicy, getSandbox } from "./sandbox";
 import { harnessSpawnEnv } from "./spawn";
@@ -135,6 +136,7 @@ export async function runClarityCheck(
 
   const { code, stdout, stderr, events } = exit;
   if (code !== 0) {
+    throwIfProviderBlocked(harness, { exitCode: code, stdout, stderr, events });
     const startupFailure = detectHarnessStartupFailure({
       exitCode: code,
       stdout,

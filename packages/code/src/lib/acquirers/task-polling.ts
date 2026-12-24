@@ -35,7 +35,7 @@ import { TASK_POLL_LAST_DRAIN_KEY } from "../state/worker-state";
 import type { WebhookQueue } from "../state/webhook-queue";
 import type { WorkerState } from "../state/worker-state";
 import type { Acquirer } from "../../worker";
-import { harnessBlockedReason } from "../worker/failover";
+import { harnessBlockedReason } from "../worker/harness-block";
 
 export type { TaskExecutionResult } from "./run-task-cli";
 

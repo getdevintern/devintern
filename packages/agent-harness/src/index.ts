@@ -31,7 +31,7 @@ export type {
 } from "./types.js";
 
 // Shared errors
-export { HarnessUnavailableError } from "./errors.js";
+export { HarnessUnavailableError, ProviderBlockedError } from "./errors.js";
 
 // Run modes (plan / readonly) and capability checks
 export {
@@ -248,6 +248,7 @@ export {
 } from "./detect-usage-limit.js";
 
 export { classifyHarnessLimit } from "./classify-limit.js";
+export { classifyClaudeProviderBlock } from "./provider-block.js";
 export type {
   AgentLimitEvent,
   AgentQuotaSnapshot,

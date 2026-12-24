@@ -638,7 +638,7 @@ export class InjectedTaskAcquirer implements Acquirer {
   /** Window end for a pinned harness's usage limit, or `null` when it can run. */
   private harnessLimitedUntil(harness: string): number | null {
     const gate = this.options.harnessLimitedUntil;
-    return gate ? gate(harness) : (getWorkerFailover()?.limitedUntil(harness) ?? null);
+    return gate ? gate(harness) : (getWorkerFailover()?.heldUntil(harness) ?? null);
   }
 
   /** Whether another injected task may start globally right now. */

@@ -22,6 +22,8 @@ import type { CiChecksProblem } from "../review/ci-checks";
 import { runHarnessChain } from "../agent/run-harness-chain";
 import { pinnedRetryAt, reportedPinnedRetryAt } from "../worker/pinned-usage-limit";
 import { getWorkerFailover } from "../worker/failover";
+import { providerBlockedMessage } from "../worker/harness-block";
+import { PROVIDER_BLOCKED_REASON } from "../worker/failover-types";
 import { runWithFailover } from "../worker/failover-run";
 import {
   reclaimRunFromChild,
@@ -33,6 +35,7 @@ import { jobMemoryLimitReason, jobMemorySpawn } from "../worker/job-cgroup";
 import {
   AUTOMATION_ACCESS_EXIT_CODE,
   HARNESS_UNAVAILABLE_EXIT_CODE,
+  PROVIDER_BLOCKED_EXIT_CODE,
   readUsageLimitHint,
   isProtocolExitCode,
   USAGE_LIMIT_EXIT_CODE,
@@ -299,12 +302,15 @@ function failoverRetryAt(now: number, env: AutoMergeCliOptions["env"]): number |
   return failover?.chainUsableAtMs() ?? failover?.earliestChainResetMs(now);
 }
 
-function quotaDeferral(retryAt: number | undefined): AutoMergeResult {
+function quotaDeferral(retryAt: number | undefined, cause?: string): AutoMergeResult {
+  const resumes = retryAt ? `; review resumes after ${new Date(retryAt).toISOString()}` : "";
   return {
     outcome: "deferred",
-    message: retryAt
-      ? `agent usage limit; review resumes after ${new Date(retryAt).toISOString()}`
-      : "no agent harness is available right now",
+    message: cause
+      ? `${cause}${resumes}`
+      : retryAt
+        ? `agent usage limit${resumes}`
+        : "no agent harness is available right now",
     reviewed: false,
     ...(retryAt ? { retryAt } : {}),
   };
@@ -322,6 +328,8 @@ async function runPinned(
 ): Promise<AutoMergeResult> {
   const blockedUntil = getWorkerFailover()?.limitedUntil(opts.harnessPin) ?? null;
   if (blockedUntil !== null) return quotaDeferral(blockedUntil);
+  const networkBlocked = getWorkerFailover()?.manager.networkBlockedUntil(opts.harnessPin) ?? null;
+  if (networkBlocked !== null) return quotaDeferral(networkBlocked, PROVIDER_BLOCKED_REASON);
   const hintDir = mkdtempSync(join(tmpdir(), "devintern-auto-merge-limit-"));
   const hintPath = join(hintDir, "hint.json");
   try {
@@ -332,6 +340,14 @@ async function runPinned(
     const spawned = await spawnOnce(prUrl, args, { ...opts, env });
     if (spawned.code === USAGE_LIMIT_EXIT_CODE) {
       return quotaDeferral(pinnedRetryAt(readUsageLimitHint(hintPath), opts.harnessPin));
+    }
+    if (spawned.code === PROVIDER_BLOCKED_EXIT_CODE) {
+      const failover = getWorkerFailover();
+      failover?.reportProviderBlocked(opts.harnessPin);
+      return quotaDeferral(
+        failover?.manager.networkBlockedUntil(opts.harnessPin) ?? undefined,
+        PROVIDER_BLOCKED_REASON,
+      );
     }
     const retryAt = reportedPinnedRetryAt(hintPath, opts.harnessPin);
     if (
@@ -380,7 +396,9 @@ export function runAutoMergeViaCli(
     }, opts.env ?? process.env);
     // Every harness is limited (or none could start): the chain's windows say
     // when the earliest one returns.
-    if (status === "deferred") return quotaDeferral(failoverRetryAt(Date.now(), opts.env));
+    if (status === "deferred") {
+      return quotaDeferral(failoverRetryAt(Date.now(), opts.env), providerBlockedMessage(opts.env));
+    }
     return (
       last ?? {
         outcome: "failed",

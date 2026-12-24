@@ -6,7 +6,8 @@
 
 import { runHarnessChain } from "../agent/run-harness-chain";
 import { defaultHarnessBlockedUntil } from "../automation/acquirer";
-import { getWorkerFailover, harnessChainBlockedUntil } from "../worker/failover";
+import { getWorkerFailover } from "../worker/failover";
+import { harnessChainBlockedUntil } from "../worker/harness-block";
 import type { AutomationConfig } from "../automation/config";
 import type { EstimationConfig } from "../automation/estimation-config";
 import { findRepo, findTeam, resolveCredentialTeam } from "./config";
