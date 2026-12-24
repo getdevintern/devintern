@@ -1,4 +1,4 @@
-import { AGENT_CGROUP_PROCS_ENV, joinAgentCgroup } from "@devintern/agent-harness";
+import { AGENT_CGROUP_PROCS_ENV, spawnInAgentCgroup } from "@devintern/agent-harness";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { spawnSync } from "child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs";
@@ -163,7 +163,9 @@ describe("jobMemorySpawn", () => {
     const procs = job.args[2];
     const jobDir = join(procs, "../..");
     expect(procs).toBe(join(jobDir, "cli", "cgroup.procs"));
-    expect(readFileSync(join(jobDir, "memory.max"), "utf8")).toBe(String(4 * GIB));
+    expect(readFileSync(join(jobDir, "memory.max"), "utf8")).toBe(
+      String(4 * GIB + 512 * 1024 ** 2),
+    );
     expect(job.env[JOB_MEMORY_LIMIT_ENV]).toBe("4 GB");
     expect(job.env[DELEGATED_CGROUP_ENV]).toBeUndefined();
 
@@ -172,12 +174,10 @@ describe("jobMemorySpawn", () => {
     expect(run.stdout).toBe("hello $HOME\n");
     expect(Number(readFileSync(procs, "utf8"))).toBeGreaterThan(0);
 
-    // Agents get their own leaf, capped below the job to leave the CLI room.
+    // Agents get their own leaf with the whole cap; the job's reserve is on top.
     expect(job.env[AGENT_CGROUP_PROCS_ENV]).toBe(join(jobDir, "agents", "cgroup.procs"));
     expect(readFileSync(join(jobDir, "cgroup.subtree_control"), "utf8")).toBe("+memory");
-    expect(readFileSync(join(jobDir, "agents", "memory.max"), "utf8")).toBe(
-      String(4 * GIB - 512 * 1024 ** 2),
-    );
+    expect(readFileSync(join(jobDir, "agents", "memory.max"), "utf8")).toBe(String(4 * GIB));
 
     // cgroupfs lets rmdir remove a dir with control files; a plain dir needs them gone.
     for (const file of [
@@ -211,13 +211,45 @@ describe("jobMemorySpawn", () => {
   });
 });
 
-describe("joinAgentCgroup", () => {
-  test("moves the PID into the job's agent cgroup, and does nothing without one", () => {
-    const procs = join(dir, "agents.procs");
-    joinAgentCgroup(123, {});
-    expect(existsSync(procs)).toBe(false);
-    joinAgentCgroup(123, { [AGENT_CGROUP_PROCS_ENV]: procs });
-    expect(readFileSync(procs, "utf8")).toBe("123");
+describe("spawnInAgentCgroup", () => {
+  const read = (leaf: string) => {
+    const file = join(serviceDir, "job-1-1", leaf, "cgroup.procs");
+    return existsSync(file) ? readFileSync(file, "utf8") : undefined;
+  };
+  const run = (self: string, spawn: () => unknown) => {
+    for (const leaf of ["cli", "agents"]) {
+      mkdirSync(join(serviceDir, "job-1-1", leaf), { recursive: true });
+    }
+    setSelf(`${SERVICE}/${self}`);
+    const env = {
+      [AGENT_CGROUP_PROCS_ENV]: join(serviceDir, "job-1-1", "agents", "cgroup.procs"),
+    };
+    return spawnInAgentCgroup(spawn, env, selfCgroupFile);
+  };
+  const pid = String(process.pid);
+
+  test("enters the agent cgroup for the spawn, then returns to the CLI's", () => {
+    const during = run("job-1-1/cli", () => [read("agents"), read("cli")]);
+    expect(during).toEqual([pid, undefined]);
+    expect(read("cli")).toBe(pid);
+  });
+
+  test("returns to the CLI's cgroup when the spawn throws", () => {
+    expect(() =>
+      run("job-1-1/cli", () => {
+        throw new Error("spawn failed");
+      }),
+    ).toThrow("spawn failed");
+    expect(read("cli")).toBe(pid);
+  });
+
+  test("a CLI started by an agent stays in the agent cgroup", () => {
+    expect(run("job-1-1/agents", () => "ran")).toBe("ran");
+    expect([read("agents"), read("cli")]).toEqual([undefined, undefined]);
+  });
+
+  test("only spawns outside a job", () => {
+    expect(spawnInAgentCgroup(() => "ran", {})).toBe("ran");
   });
 });
 

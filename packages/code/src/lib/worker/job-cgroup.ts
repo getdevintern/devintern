@@ -8,19 +8,19 @@
  *
  *     devintern-worker.service/     MemoryMax= budget (all jobs together)
  *     ├── devintern-daemon/         the worker itself
- *     ├── job-<pid>-1/              memory.max = per-job cap
+ *     ├── job-<pid>-1/              memory.max = per-job cap + reserve
  *     │   ├── cli/                  the job CLI
- *     │   └── agents/               memory.max = cap - reserve
+ *     │   └── agents/               memory.max = per-job cap
  *     └── job-<pid>-2/
  *
- * A runaway job hits its own `memory.max`, so the kernel OOM killer picks a
+ * A runaway job hits its own limit, so the kernel OOM killer picks a
  * process inside that job and the worker and other jobs stay up. Jobs stay
  * inside the service cgroup, so the service-wide budget (`memory-budget.ts`)
  * still bounds them in total, and systemd stops them with the unit as before.
  *
- * Agents run one level further down with a slightly lower limit. A runaway
- * then hits the agents' limit, where the job CLI is not a candidate and keeps
- * the reserve to itself. In a single cgroup the CLI could be OOM-killed right
+ * Agents run one level further down with the whole cap, and the job gets a
+ * small reserve on top. A runaway then hits the agents' limit, where the job
+ * CLI is not a candidate and keeps the reserve to itself. In a single cgroup the CLI could be OOM-killed right
  * after the runaway: a parent can see an OOM victim exit before the victim's
  * memory is uncharged, and the next allocation then kills a second process.
  *
@@ -50,7 +50,7 @@ const CGROUP_ROOT = "/sys/fs/cgroup";
 /** A job cgroup's children: cgroup v2 forbids processes in an inner node. */
 const CLI_LEAF = "cli";
 const AGENTS_LEAF = "agents";
-/** Most of the cap kept from agents for the job CLI (a quarter of small caps). */
+/** Most the job may use on top of the cap, for its CLI (a quarter of small caps). */
 const MAX_CLI_RESERVE_BYTES = 512 * 1024 ** 2;
 
 /** Where the cgroup v2 hierarchy and this process's membership are read (tests). */
@@ -235,6 +235,7 @@ function readOomKills(dir: string): number {
 
 /**
  * Split a new, still empty job cgroup into the CLI's and the agents' leaves.
+ * Agents keep the whole cap; the job's own limit grows by the CLI's reserve.
  *
  * @returns False when it cannot be split; the job then runs as one cgroup.
  */
@@ -245,7 +246,8 @@ function addAgentCgroup(dir: string, limitBytes: number): boolean {
     mkdirSync(agents);
     writeFileSync(join(dir, "cgroup.subtree_control"), "+memory");
     const reserve = Math.min(MAX_CLI_RESERVE_BYTES, Math.floor(limitBytes / 4));
-    writeFileSync(join(agents, "memory.max"), String(limitBytes - reserve));
+    writeFileSync(join(agents, "memory.max"), String(limitBytes));
+    writeFileSync(join(dir, "memory.max"), String(limitBytes + reserve));
     return true;
   } catch {
     return false;
