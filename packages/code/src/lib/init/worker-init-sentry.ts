@@ -58,7 +58,7 @@ export async function runWizardSentrySetup(run: PromptRun): Promise<void> {
     overrides?.getAccessToken ?? sessionToken,
   );
   if (integration !== "yes" || !(await choosesIntegration(run))) return tokenSetup();
-  if (!(await ensureSignedIn(run, workspaceDir, "Sentry"))) {
+  if ((await ensureSignedIn(run, workspaceDir, "Sentry")) !== "signed_in") {
     run.log("⚠️  Sentry setup skipped: the integration needs your sign-in.");
     run.log(LATER);
     return;
