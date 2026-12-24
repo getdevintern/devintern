@@ -12,6 +12,8 @@ import { buildHeadlessAgentInvocation, harnessSpawnEnv, HEADLESS_AGENT_STDIO } f
 import { resolveAgentEffort, resolveAgentModel } from "./model";
 import { agentSandboxPolicy, getSandbox } from "./sandbox";
 import { mentionsHookBypass } from "./delivery-summary";
+import { startPushHookTrace } from "./push-hook-trace";
+import type { PushHookTrace } from "./push-hook-trace";
 import { createHarnessLogSink } from "../observability/harness-logs";
 import { Utils } from "../utils";
 import { headOnlyRemovesPublishedCommit } from "../utils/git-remote-branch";
@@ -66,8 +68,15 @@ async function readTrackingTip(branch: string, cwd: string): Promise<string | un
   return tip.success ? tip.output.trim() || undefined : undefined;
 }
 
-/** A branch, and the commit origin had for it when the push-fix agent started. */
-type BranchBeforePush = { branch: string; tip: string | undefined };
+/**
+ * A branch, the commit origin had for it when the push-fix agent started, and
+ * the trace of the agent's git commands (absent when it could not be set up).
+ */
+type BranchBeforePush = {
+  branch: string;
+  tip: string | undefined;
+  trace: PushHookTrace | undefined;
+};
 
 /**
  * Record what origin has before a push-fix agent runs. `undefined` when the
@@ -82,13 +91,15 @@ async function readBranchBeforePush(
     return undefined;
   }
   const branch = options.expectedBranch ?? (await Utils.getCurrentBranch(cwd));
-  return branch ? { branch, tip: await readTrackingTip(branch, cwd) } : undefined;
+  if (!branch) return undefined;
+  return { branch, tip: await readTrackingTip(branch, cwd), trace: startPushHookTrace() };
 }
 
 /**
  * Whether the push-fix agent itself published the current HEAD, through the
  * hook. A commit that was on origin before the agent started does not count:
- * the hook has just failed for it and nothing shows it passed since.
+ * the hook has just failed for it and nothing shows it passed since. Nor does a
+ * moved branch alone: git's trace must show that the hook ran and passed.
  *
  * @param before - Result of {@link readBranchBeforePush}
  * @param agentOutput - Everything the agent printed, searched for a hook bypass
@@ -106,7 +117,10 @@ async function agentPublishedHead(
     console.log("⚠️  The agent's output mentions bypassing git hooks; its push does not count");
     return false;
   }
-  return true;
+  const topLevel = await Utils.executeGitCommand(["rev-parse", "--show-toplevel"], { cwd });
+  if (topLevel.success && before.trace?.passed(topLevel.output.trim())) return true;
+  console.log("⚠️  Nothing shows that the agent's push passed the pre-push hook; running it again");
+  return false;
 }
 
 /**
@@ -442,9 +456,9 @@ export async function runAgentHarnessToFixGitHook(
     displayName: harness.displayName,
   });
 
+  let before: BranchBeforePush | undefined;
   try {
-    const before =
-      hookType === "push" ? await readBranchBeforePush(options, workingDir) : undefined;
+    if (hookType === "push") before = await readBranchBeforePush(options, workingDir);
 
     console.log(`\n🔧 Attempting to fix git hook errors with ${harness.displayName}...`);
 
@@ -483,7 +497,7 @@ export async function runAgentHarnessToFixGitHook(
           spawnOptions: {
             stdio: HEADLESS_AGENT_STDIO,
             cwd: workingDir,
-            env: harnessSpawnEnv(agentEnv),
+            env: harnessSpawnEnv(before?.trace ? { ...agentEnv, ...before.trace.env } : agentEnv),
           },
           sandbox: await getSandbox(harness.name),
           policy: agentSandboxPolicy(),
@@ -535,6 +549,8 @@ export async function runAgentHarnessToFixGitHook(
       `❌ Failed to run ${harness.displayName} for git hook fix: ${error instanceof Error ? error.message : String(error)}`,
     );
     return false;
+  } finally {
+    before?.trace?.dispose();
   }
 }
 
