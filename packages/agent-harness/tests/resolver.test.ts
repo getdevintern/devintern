@@ -339,6 +339,33 @@ describe("resolveExecutablePath", () => {
     expect(resolveExecutablePath("/usr/bin/claude")).toBe("/usr/bin/claude");
   });
 
+  test.skipIf(process.platform === "win32").each(["~", "$HOME", "${HOME}"])(
+    "expands a leading %p in a configured path",
+    (prefix) => {
+      const home = mkdtempSync(join(tmpdir(), "resolver home-"));
+      const originalHome = process.env.HOME;
+      try {
+        const cli = join(home, "fake-cli");
+        writeFileSync(cli, "#!/bin/sh\n");
+        chmodSync(cli, 0o755);
+        process.env.HOME = home;
+
+        expect(resolveExecutablePath(`${prefix}/fake-cli`)).toBe(cli);
+        expect(isHarnessCliAvailable(`${prefix}/fake-cli`)).toBe(true);
+        expect(isHarnessCliAvailable(`${prefix}/missing-cli`)).toBe(false);
+      } finally {
+        if (originalHome === undefined) delete process.env.HOME;
+        else process.env.HOME = originalHome;
+        rmSync(home, { recursive: true, force: true });
+      }
+    },
+  );
+
+  test("only expands a home reference at the start of a path", () => {
+    expect(resolveExecutablePath("/opt/$HOME/cli")).toBe("/opt/$HOME/cli");
+    expect(resolveExecutablePath("$HOMEBREW/missing-cli")).toBe("$HOMEBREW/missing-cli");
+  });
+
   test("resolves relative path when it exists", () => {
     const result = resolveExecutablePath("./package.json");
     expect(result.endsWith("package.json")).toBe(true);

@@ -33,7 +33,7 @@ import { findTeam } from "./config";
 import { repoGitHubSlug } from "./env";
 import type { WorkspaceConfig } from "./config";
 import { createDependencyMergeStateResolver } from "./dependency-merge-state";
-import type { UnknownMergeStateLookup } from "./injected-acquirer-options";
+import type { UnknownMergeStateLookup } from "./injected-acquirer";
 import { MERGE_STATE_LOOKUP_COOLDOWN_MS, MERGE_STATE_LOOKUP_TIMEOUT_MS } from "./injected-acquirer";
 
 /**
