@@ -241,9 +241,10 @@ export function gitFailureCause(stderr: string): string | undefined {
     lines.find((line) => GIT_CAUSE_LINE.test(line) && !GIT_BOILERPLATE_LINE.test(line)) ?? lines[0];
   if (!chosen) return undefined;
   const redacted = redactUrlCredentials(chosen).replace(/\s+/g, " ");
-  return redacted.length > MAX_GIT_CAUSE_LENGTH
-    ? `${redacted.slice(0, MAX_GIT_CAUSE_LENGTH - 1)}…`
-    : redacted;
+  if (redacted.length <= MAX_GIT_CAUSE_LENGTH) return redacted;
+  // Git puts the path or URL first and the reason last, so cut the middle.
+  const half = Math.floor((MAX_GIT_CAUSE_LENGTH - 1) / 2);
+  return `${redacted.slice(0, half)}…${redacted.slice(-half)}`;
 }
 
 /**

@@ -6,7 +6,7 @@
  * operation and stages changes through the shared worktree helpers.
  */
 
-import { execFileSync, execSync } from "child_process";
+import { execFileSync } from "child_process";
 import { branchPushRefspec } from "../utils/branch-name";
 import { gitCredentialEnv, redactGitCredentials } from "../utils/git-credentials";
 import { hasStagedChanges, stageWorkTreeChanges } from "../utils/git-stage";
@@ -48,7 +48,7 @@ export function commitChanges(message: string, workingDir: string): void {
       return;
     }
 
-    execSync(`git commit -m ${shellEscape(message)}`, {
+    execFileSync("git", ["commit", "-m", message], {
       cwd: workingDir,
       maxBuffer: 10 * 1024 * 1024,
       encoding: "utf-8",
@@ -74,7 +74,7 @@ export function amendCommit(additionalMessage: string, workingDir: string): void
     }
 
     // Get existing commit message
-    const existingMessage = execSync("git log -1 --format=%B", {
+    const existingMessage = execFileSync("git", ["log", "-1", "--format=%B"], {
       cwd: workingDir,
       encoding: "utf-8",
       maxBuffer: 10 * 1024 * 1024,
@@ -82,7 +82,7 @@ export function amendCommit(additionalMessage: string, workingDir: string): void
 
     const newMessage = `${existingMessage}\n\n${additionalMessage}`;
 
-    execSync(`git commit --amend -m ${shellEscape(newMessage)}`, {
+    execFileSync("git", ["commit", "--amend", "-m", newMessage], {
       cwd: workingDir,
       maxBuffer: 10 * 1024 * 1024,
       encoding: "utf-8",
@@ -93,11 +93,6 @@ export function amendCommit(additionalMessage: string, workingDir: string): void
   }
 }
 
-/** Escape a string for safe use as a single-quoted shell argument. */
-function shellEscape(s: string): string {
-  return "'" + s.replace(/'/g, "'\\''") + "'";
-}
-
 /**
  * Return the branch the working tree's HEAD is currently on, or "" when
  * detached / unknown.
@@ -106,7 +101,7 @@ function shellEscape(s: string): string {
  */
 function getCurrentBranch(workingDir: string): string {
   try {
-    return execSync("git rev-parse --abbrev-ref HEAD", {
+    return execFileSync("git", ["rev-parse", "--abbrev-ref", "HEAD"], {
       cwd: workingDir,
       encoding: "utf-8",
       maxBuffer: 10 * 1024 * 1024,
