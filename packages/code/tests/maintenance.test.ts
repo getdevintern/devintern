@@ -7,7 +7,7 @@ import { join } from "path";
 import {
   NOTIFICATION_SWEEP_INTERVAL_MS,
   notificationRetentionMs,
-  pruneResolvedNotifications,
+  sweepNotifications,
   startNotificationSweeper,
 } from "../src/lib/notifications/maintenance";
 import { NotificationStore } from "../src/lib/notifications/store";
@@ -67,7 +67,7 @@ describe("notificationRetentionMs", () => {
   });
 });
 
-describe("pruneResolvedNotifications", () => {
+describe("sweepNotifications", () => {
   test("deletes aged-out rows and keeps open actionable ones", () => {
     const writer = new Database(dbPath);
     const store = new NotificationStore(writer, () => 1_000);
@@ -77,7 +77,7 @@ describe("pruneResolvedNotifications", () => {
     writer.close();
 
     // Real clock: the rows were written at epoch 1_000, far past a 1-day window.
-    pruneResolvedNotifications(dbPath, DAY_MS);
+    sweepNotifications(dbPath, DAY_MS);
 
     const reader = new Database(dbPath);
     try {
@@ -90,7 +90,7 @@ describe("pruneResolvedNotifications", () => {
 
   test("is a no-op when the database cannot be opened", () => {
     const missing = join(dir, "missing-dir", "queue.db");
-    expect(() => pruneResolvedNotifications(missing, DAY_MS)).not.toThrow();
+    expect(() => sweepNotifications(missing, DAY_MS)).not.toThrow();
   });
 
   test("the periodic sweeper prunes on its interval", async () => {

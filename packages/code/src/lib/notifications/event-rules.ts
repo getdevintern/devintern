@@ -7,7 +7,8 @@
  * | `pr_opened`        | the agent PR registry records a new (or reopened) PR; grouped per repo per day | (informational) |
  * | `source_unhealthy` | a source read turns bad: auth failed, or {@link UNREADABLE_THRESHOLD} unreadable reads in a row | the next `ok` read |
  *
- * A closed or merged PR resolves the `escalated` notifications about it.
+ * A closed or merged PR resolves the `escalated` notifications about it and
+ * refreshes the `work_spawned` rollup of the run that delegated it.
  * Every entry point is best-effort and never throws.
  */
 
@@ -16,6 +17,7 @@ import type { Database } from "bun:sqlite";
 import { redactText } from "@devintern/utils";
 import { NotificationEmitter, safely } from "./emitter";
 import { localDay, prSubject } from "./run-rules";
+import { refreshWorkSpawnedForPr } from "./work-spawned-refresh";
 
 /** Consecutive `unreadable` reads before a source counts as unhealthy (one blip is not news). */
 export const UNREADABLE_THRESHOLD = 3;
@@ -67,7 +69,7 @@ export function notifyPrOpened(db: Database, pr: OpenedPr, now: () => number = D
 /**
  * A PR closed or merged: resolve the escalations about it (an auto-merge
  * escalation names the PR as its subject; a task run's escalation recorded
- * the PR on its run).
+ * the PR on its run), and update the delegating run's rollup.
  *
  * @param db - Writable workspace DB connection
  * @param prUrl - Web URL of the closed PR
@@ -80,6 +82,7 @@ export function notifyPrClosed(db: Database, prUrl: string, now: () => number = 
       runPrUrl: prUrl,
     });
   });
+  refreshWorkSpawnedForPr(db, prUrl);
 }
 
 /** One source read, with the stored state from before it. */

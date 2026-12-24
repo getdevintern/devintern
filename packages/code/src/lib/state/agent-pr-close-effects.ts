@@ -1,5 +1,5 @@
 /**
- * Side effects of an agent PR leaving the open state: resolve the
+ * Side effects of an agent PR leaving the open state: resolve or refresh the
  * notifications about it and settle its deferred PR-driven runs. Split out of
  * `worker-state.ts`, whose close paths call {@link settleClosedAgentPr} after
  * the registry row is closed.

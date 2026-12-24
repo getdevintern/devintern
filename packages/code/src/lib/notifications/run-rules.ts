@@ -7,7 +7,7 @@
  * | `escalated`         | a run finished `escalated`                                      | PR merged/closed, or a later success on the subject |
  * | `retries_exhausted` | a task run failed and nothing retries it automatically          | a later success for the task              |
  * | `automation_broke`  | an automation run failed right after a succeeded run            | the automation's next success             |
- * | `work_spawned`      | a run delegated ad-hoc tasks and/or filed tracker tickets       | (informational; rolls up child progress)  |
+ * | `work_spawned`      | a run delegated ad-hoc tasks and/or filed tracker tickets       | (informational; rolls up child progress, refreshed when a child's PR closes) |
  * | `pr_auto_merged`    | an auto-merge run merged a PR (grouped per repo per day)        | (informational)                           |
  * | `internal_error`    | a run's outcome class is `internal` (grouped by stage + error signature) | every affected subject's latest run (same origin family) succeeded |
  * | `source_unhealthy`  | a run's outcome class is `environment` (grouped by stage + signature)    | every affected subject's latest run (same origin family) succeeded |
@@ -38,6 +38,8 @@ import type { Database } from "bun:sqlite";
 
 import { findInjectedTaskOutputParent, listRunOutputs } from "../state/run-outputs";
 import type { TrackerIssueOutput } from "../state/run-outputs";
+import { readAgentPrOutcome } from "./agent-pr-outcome";
+import type { AgentPrOutcome } from "./agent-pr-outcome";
 import { baseSyncExhaustedGroupKey } from "./base-sync";
 import { NotificationEmitter, safely } from "./emitter";
 import { hasTable } from "./store";
@@ -110,7 +112,7 @@ function int(value: unknown): number | undefined {
 }
 
 /** Parse a raw `runs` row; null when it lacks the identity columns. */
-function toRunFacts(raw: unknown): RunFacts | null {
+export function toRunFacts(raw: unknown): RunFacts | null {
   if (typeof raw !== "object" || raw === null) return null;
   const row = raw as Record<string, unknown>;
   const id = int(row.id);
@@ -138,7 +140,7 @@ function toRunFacts(raw: unknown): RunFacts | null {
   };
 }
 
-function readRun(db: Database, id: number): RunFacts | null {
+export function readRun(db: Database, id: number): RunFacts | null {
   if (!hasTable(db, "runs")) return null;
   return toRunFacts(db.query("SELECT * FROM runs WHERE id = ?").get(id));
 }
@@ -626,9 +628,11 @@ export interface SpawnedChild {
   /** Queue status, when the row still exists. */
   queueStatus?: string;
   latestRun?: RunFacts;
+  /** Registry state of the latest run's PR; unset when the registry does not know it. */
+  prOutcome?: AgentPrOutcome;
 }
 
-type ChildState = "pending" | "pr_open" | "done" | "failed" | "escalated";
+type ChildState = "pending" | `pr_${AgentPrOutcome}` | "done" | "failed" | "escalated";
 
 function childState(child: SpawnedChild): ChildState {
   const run = child.latestRun;
@@ -636,7 +640,7 @@ function childState(child: SpawnedChild): ChildState {
   if (!run || !SETTLED_STATUSES.has(run.status)) {
     return child.queueStatus === "done" ? "done" : "pending";
   }
-  if (run.status === "succeeded") return run.prUrl ? "pr_open" : "done";
+  if (run.status === "succeeded") return run.prUrl ? `pr_${child.prOutcome ?? "open"}` : "done";
   if (run.status === "escalated") return "escalated";
   return "failed";
 }
@@ -688,7 +692,9 @@ export function spawnedChildren(db: Database, parentRunId: number): SpawnedChild
   }
   return [...byKey.values()].map((child) => {
     const latestRun = latestRunForTask(db, child.taskKey);
-    return latestRun ? { ...child, latestRun } : child;
+    if (!latestRun) return child;
+    const prOutcome = latestRun.prUrl ? readAgentPrOutcome(db, latestRun.prUrl) : undefined;
+    return { ...child, latestRun, ...(prOutcome ? { prOutcome } : {}) };
   });
 }
 
@@ -703,6 +709,28 @@ function plural(count: number, noun: string, pluralNoun = `${noun}s`): string {
   return `${count} ${count === 1 ? noun : pluralNoun}`;
 }
 
+/** Rollup wording per settled child state, in display order. */
+const STATE_LABELS: ReadonlyArray<[ChildState, (count: number) => string]> = [
+  ["pr_merged", (count) => `${plural(count, "PR")} merged`],
+  ["pr_open", (count) => `${plural(count, "PR")} open`],
+  ["pr_closed_unmerged", (count) => `${plural(count, "PR")} closed without merging`],
+  ["pr_closed", (count) => `${plural(count, "PR")} closed`],
+  ["done", (count) => `${count} done`],
+  ["escalated", (count) => `${count} escalated`],
+  ["failed", (count) => `${count} failed`],
+];
+
+/** "4/4 finished: 3 PRs merged, 1 PR open". */
+function progressLine(children: readonly SpawnedChild[]): string {
+  const states = children.map(childState);
+  const settled = states.filter((state) => state !== "pending").length;
+  const detail = STATE_LABELS.flatMap(([state, label]) => {
+    const count = states.filter((entry) => entry === state).length;
+    return count > 0 ? [label(count)] : [];
+  });
+  return `${settled}/${children.length} finished${detail.length > 0 ? `: ${detail.join(", ")}` : ""}`;
+}
+
 /** Title, rollup body, and links of a `work_spawned` notification. */
 export function describeSpawnedWork(
   parent: RunFacts,
@@ -715,26 +743,7 @@ export function describeSpawnedWork(
   const title = `${runLabel(parent)} ${parts.join(" and ")}`;
 
   const lines: string[] = [];
-  if (children.length > 0) {
-    const counts: Record<ChildState, number> = {
-      pending: 0,
-      pr_open: 0,
-      done: 0,
-      failed: 0,
-      escalated: 0,
-    };
-    for (const child of children) counts[childState(child)] += 1;
-    const settled = children.length - counts.pending;
-    const detail = [
-      counts.pr_open > 0 ? `${plural(counts.pr_open, "PR")} open` : "",
-      counts.done > 0 ? `${counts.done} done` : "",
-      counts.escalated > 0 ? `${counts.escalated} escalated` : "",
-      counts.failed > 0 ? `${counts.failed} failed` : "",
-    ].filter(Boolean);
-    lines.push(
-      `${settled}/${children.length} finished${detail.length > 0 ? `: ${detail.join(", ")}` : ""}`,
-    );
-  }
+  if (children.length > 0) lines.push(progressLine(children));
   if (tickets.length > 0) lines.push(`Filed: ${tickets.map((ticket) => ticket.key).join(", ")}`);
 
   const links: NotificationLink[] = [{ label: `Run #${parent.id}`, runId: parent.id }];
@@ -767,9 +776,19 @@ type SpawnSync =
   /** A child settled: update an open notification; resurface when it failed. */
   | { mode: "child_settled"; failed: boolean }
   /** A task was delegated after the parent settled: create or resurface. */
-  | { mode: "task_added" };
+  | { mode: "task_added" }
+  /** A child's PR may have merged or closed: rewrite the progress text only. */
+  | { mode: "refresh" };
 
-function syncWorkSpawned(
+/** Whether a child's outcome is still on record (its queue row may be pruned). */
+function hasKnownState(child: SpawnedChild): boolean {
+  return (
+    child.queueStatus !== undefined ||
+    (child.latestRun !== undefined && SETTLED_STATUSES.has(child.latestRun.status))
+  );
+}
+
+export function syncWorkSpawned(
   emitter: NotificationEmitter,
   db: Database,
   parent: RunFacts,
@@ -781,6 +800,14 @@ function syncWorkSpawned(
   if (children.length === 0 && tickets.length === 0) return;
   const view = describeSpawnedWork(parent, children, tickets);
   const groupKey = workSpawnedGroup(parent.id);
+  if (sync.mode === "refresh") {
+    const current = emitter.store.findOpenGroup(groupKey);
+    // Once queue rows are pruned the rollup cannot be rebuilt in full; the
+    // stored text then knows more than a recount would.
+    if (current?.title !== view.title || !children.every(hasKnownState)) return;
+    if (current.body !== view.body) emitter.update(groupKey, { body: view.body });
+    return;
+  }
   if (sync.mode === "child_settled") {
     emitter.update(groupKey, view, { resurface: sync.failed });
     return;
@@ -798,7 +825,7 @@ function syncWorkSpawned(
 }
 
 /** The run that delegated an ad-hoc task (queue row first, outputs fallback). */
-function delegatingRunId(db: Database, run: RunFacts): number | undefined {
+export function delegatingRunId(db: Database, run: RunFacts): number | undefined {
   const taskKey = run.taskKey;
   if (!taskKey) return undefined;
   if (hasTable(db, "injected_tasks")) {
