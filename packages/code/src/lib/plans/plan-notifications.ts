@@ -1,7 +1,7 @@
 /**
  * Notifications of the plan supervisor, through the existing notification
  * store: an open question and a blocked plan show in the dashboard inbox and
- * reach Slack, email or a webhook when `[notifications]` delivers them.
+ * reach the desktop, Slack or a webhook when `[notifications]` delivers them.
  * Every call is best-effort (`safely`): a notification must never fail the
  * supervisor.
  */
