@@ -188,8 +188,13 @@ cliTest(
       });
       worker.start();
       await worker.waitForReady();
-      expect(worker.logs, diagnostics()).toContain(
-        'Persisted active harness "codex" is not in the current AGENT_HARNESS chain',
+      // The warning goes to stderr and the readiness line to stdout. The fixture
+      // reads the two pipes independently, so readiness does not imply that the
+      // earlier warning has been captured yet.
+      await worker.waitForOutput(
+        /Persisted active harness "codex" is not in the current AGENT_HARNESS chain/,
+        20_000,
+        "the stale active harness warning",
       );
       expect(await settle(worker, second, diagnostics), diagnostics()).toEqual(["succeeded"]);
 

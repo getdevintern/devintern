@@ -15,7 +15,7 @@ The dashboard shows what the worker has been doing: current and past runs, agent
 | --------------- | -------------------------------------------------------------------------------------------------------------- |
 | **Overview**    | Worker health, active and queued work, recently finished tasks. The landing page.                              |
 | **Inbox**       | Notifications: what needs you, and what DevIntern changed outside itself. See [Inbox](#inbox).                 |
-| **Runs**        | Full run history, filterable by status, origin, and [outcome class](#why-a-run-did-not-succeed). Open a run to follow its stages, read each agent transcript, open the task or PR, retry, or report a problem. |
+| **Runs**        | Full run history, filterable by status, origin, and [outcome class](#why-a-run-did-not-succeed). Filters and the page are part of the URL, so Back, reload, and bookmarks keep them. Open a run to follow its stages, read each agent transcript, open the task or PR, retry, or report a problem. |
 | **Automations** | Recurring automations, estimations, and scheduled jobs, with **Run now**.                                      |
 | **Pull requests** | The agent's PRs, grouped by repository and switchable between **Open** (awaiting review, oldest first) and **Merged** (up to the 50 most recently merged, newest first), each linked to its ticket. The repository with the first PR in that order is listed first. Merges are recorded when the worker sees them, so PRs merged before this feature and PRs closed without merging are not listed. **Last activity** shows the worker's latest run on each PR (such as an auto-merge escalation or a CI fix), with its status and reason, and links to that run. **Diff** opens the changes, description, and comments in place; see [Read a PR diff](#read-a-pr-diff). |
 | **Workspace**   | A read-only view of `workspace.toml`: routing, repositories, automations, credentials (key names only), and policy. |
@@ -223,6 +223,7 @@ Every read-only dashboard view is also a `devintern worker` subcommand. These co
 | `devintern worker runs logs <id> [name]`  | A run's agent transcripts, or the redacted tail of one                |
 | `devintern worker runs artifacts <id> [artifact-id]` | A run's artifacts, or one artifact's content               |
 | `devintern worker runs suggestions <id>`  | Follow-up suggestions an automation run reported, and what was done with each |
+| `devintern worker suggestions`            | Open follow-up suggestions of all runs (newest 50, with the total)    |
 | `devintern worker stats`                  | Success rates, durations, agent PRs merged in the window, the shipped total, and activity by hour (`--window 7d\|30d\|90d\|all`, default `30d`; `--tz <zone>`). Rates and the median duration exclude auto-merge decisions and runs interrupted by a worker stop or restart, each shown on its own line |
 | `devintern worker automations`            | Automations and estimation sweeps with next and last run. Read from `workspace.toml`, so it omits the **Conflicts** and **Auto-merge** entries a running worker's dashboard adds |
 | `devintern worker prs`                    | PRs and MRs opened by the agent: open (default) or recently merged (`--state open\|merged`; `--limit N`, 1..500, default 50) |

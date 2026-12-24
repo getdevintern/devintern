@@ -651,11 +651,31 @@ describe("plan message text", () => {
     expect(message).toEndWith(`Plan: ${url}`);
   });
 
+  test("a question message shows the recommendation as advice, and only when there is one", () => {
+    const plan = { id: "plan_x", title: "T" };
+    const question = { id: 3, question: "Ship it?", options: ["Yes", "No"] };
+    const message = buildPlanQuestionMessage(
+      plan,
+      { ...question, recommendation: { option: "No", reason: "It is safer." } },
+      undefined,
+    );
+    expect(message).toContain("- Yes\n- No\nRecommended: No\nWhy: It is safer.\n");
+    expect(message).toContain("pick an option yourself, not even the recommended one.");
+    const plain = buildPlanQuestionMessage(plan, question, undefined);
+    expect(plain).toContain("pick an option yourself.");
+    expect(plain).not.toMatch(/recommended/i);
+  });
+
   test("free text is redacted and capped", () => {
     const secret = `ghp_${"a1B2".repeat(9)}`;
     const message = buildPlanQuestionMessage(
       { id: "plan_x", title: "Secrets" },
-      { id: 3, question: `The push failed with ${secret}. ${"x".repeat(5000)}`, options: [secret] },
+      {
+        id: 3,
+        question: `The push failed with ${secret}. ${"x".repeat(5000)}`,
+        options: [secret],
+        recommendation: { option: secret, reason: `Uses ${secret}` },
+      },
       undefined,
     );
     expect(message).not.toContain(secret);

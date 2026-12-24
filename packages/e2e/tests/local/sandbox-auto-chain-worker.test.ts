@@ -29,13 +29,12 @@ import {
   rmSync,
   symlinkSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { ONE_HOUR_RESET } from "../../helpers/harness-stubs";
 import {
   createSandboxHome,
-  isAtOrBelow,
   nonoPath,
+  outsideTempSkipReason,
   pathWithoutProvider,
   runtimeBinDir,
   stubExecutable,
@@ -63,11 +62,10 @@ function nonoSkipReason(): string | undefined {
   if (process.env.NONO_CAP_FILE) {
     return "this test process already runs inside a nono sandbox, and nono cannot nest";
   }
+  const noOutsideBase = outsideTempSkipReason();
+  if (noOutsideBase) return noOutsideBase;
   const home = createSandboxHome("devintern-e2e-nono-start-probe-");
   try {
-    if (isAtOrBelow(realpathSync(home), realpathSync(tmpdir()))) {
-      return "no writable fixture base outside the OS temp dir (nono refuses a HOME under /tmp)";
-    }
     const work = join(home, "work");
     mkdirSync(work, { recursive: true });
     const probe = Bun.spawnSync([nono, "run", "--allow", work, "--", "true"], {

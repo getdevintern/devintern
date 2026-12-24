@@ -820,7 +820,10 @@ const PLAN_BRIEF =
   "## Acceptance\n- covered by a test\n";
 
 /** An enqueued two-task plan with one open question; returns its id. */
-function seedPlan(workspaceDir: string): string {
+function seedPlan(
+  workspaceDir: string,
+  recommendation?: { option: string; reason?: string },
+): string {
   const proposal = proposePlan(
     workspaceDir,
     {
@@ -845,6 +848,7 @@ function seedPlan(workspaceDir: string): string {
     question: "Retry on 429 too?",
     options: ["Yes", "No"],
     askedBy: "supervisor",
+    ...(recommendation ? { recommendation } : {}),
   });
   plans.close();
   return planId;
@@ -917,6 +921,21 @@ describe("devintern worker plans", () => {
       expect(detail.stdout).toContain(text);
     }
     expect(detail.stdout).not.toContain("Rule 9.");
+  });
+
+  test("show prints a question's recommendation, and nothing when it has none", () => {
+    const recommendation = { option: "No", reason: "It is safer." };
+    const id = seedPlan(workspaceDir, recommendation);
+    expect(run("plans", ["show", id]).stdout).toContain(
+      "      - No\n      Recommended: No\n      Why: It is safer.\n",
+    );
+    expect(JSON.parse(run("plans", ["show", id, "--json"]).stdout).questions).toMatchObject([
+      { recommendation },
+    ]);
+    const plain = seedPlan(workspaceDir);
+    expect(run("plans", ["show", plain]).stdout).not.toContain("Recommended");
+    const [question] = JSON.parse(run("plans", ["show", plain, "--json"]).stdout).questions;
+    expect(question).not.toHaveProperty("recommendation");
   });
 
   test("an invalid --status names the flag; an unknown or malformed id is not_found", () => {

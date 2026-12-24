@@ -251,6 +251,7 @@ export { classifyHarnessLimit } from "./classify-limit.js";
 export type {
   AgentLimitEvent,
   AgentQuotaSnapshot,
+  AgentRunUsage,
   AgentQuotaWindow,
   AgentTaskEvents,
   HarnessLimitExit,

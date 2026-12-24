@@ -38,7 +38,29 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Missing: Worker/lifecycle/review/CI/conflict coverage.
 - Last reviewed: 2026-11-17
 
+### GitLab: CI repair gives up with one MR note quoting the agent
+
+- Surface: External dependency: source control
+- Status: `default`
+- Evidence: `tests/local/worker-gitlab-ci-escalation.test.ts` (`bun run --filter @devintern/e2e test`), a real `devintern worker` with `CI_FIX_MAX_ATTEMPTS=1`, a relayed `ci.changed` and `helpers/fake-gitlab-forge.ts`. A CI-fix turn that edits nothing ends in exactly one MR note, the only write to the forge, naming the failed job, "after 1 attempt(s)", the quoted summary block and the GitLab recovery sentence ("Push a new commit and I will take another look. Re-running the failed job is also an option."). One agent run, one failed `ci_fix` run, no push, MR head unchanged.
+- Missing: Real GitLab and the polled (non-relay) trigger are not exercised. Not covered on GitLab: redaction and length cut of the explanation (covered on GitHub), the default budget of 3 attempts, budget renewal after a human push, and a failed note post.
+- Last reviewed: 2026-12-23
+
+### GitLab: CI escalation happens once per head, and without an assessment after a crash
+
+- Surface: External dependency: source control
+- Status: `default`
+- Evidence: `tests/local/worker-gitlab-ci-escalation.test.ts`. After the note, a new relay delivery for the same head, then a second failed job on it, each re-read the pipeline jobs but read no trace, start no run and add no note. An attempt where the agent crashes gives up with a note that has no assessment and no re-run hint.
+- Missing: A worker restart after escalation. An explanation from an earlier attempt when the last one crashes.
+- Last reviewed: 2026-12-23
+
 ## Test notes
+
+### `tests/local/worker-gitlab-ci-escalation.test.ts` (default offline suite)
+
+Proves what a GitLab MR gets when CI repair runs out of attempts: one note quoting the agent's explanation, nothing more for later events on the same head, and no assessment after a crashed attempt. `poll_interval` is an hour, so only relay envelopes start work. `E2E_CI_NO_CHANGE_FILE` supplies the agent's no-change answer and `E2E_FAIL_ONCE_FILE` the crash. Three tests, about 10 s.
+
+Run: `bun run --filter @getdevintern/code build`, then `bun test tests/local/worker-gitlab-ci-escalation.test.ts` from `packages/e2e`. Prerequisites: the built CLI and `git`; no credentials, network or container. The tests skip when the CLI is not built.
 
 ### Local GitLab lifecycle
 

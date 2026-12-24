@@ -32,6 +32,8 @@ export interface RetryQueueAcquirerOptions {
     routable: RoutableTask,
     retry: ScheduledRetry,
     queueClaim: string,
+    /** Call when the run actually starts; a deferred retry may never get there. */
+    onStart: () => void,
   ) => Promise<TaskExecutionResult>;
   intervalSeconds: number;
   /**
@@ -153,13 +155,19 @@ export class RetryQueueAcquirer implements Acquirer {
     const { store, execute, verbose } = this.options;
     // The dashboard picks the claim at schedule time so its audit entry links to this run.
     const queueClaim = retry.queueClaim ?? randomUUID();
-    console.log(`🔁 [${this.name}] re-running ${retry.taskKey} (scheduled by ${retry.actor})`);
+    // Announced by the executor: a claimed row is not yet a run.
+    let started = false;
+    const onStart = () => {
+      started = true;
+      console.log(`🔁 [${this.name}] re-running ${retry.taskKey} (scheduled by ${retry.actor})`);
+    };
     try {
       const result = await execute(
         retry.taskKey,
         toRoutableTask({ key: retry.taskKey, labels: [], components: [] }),
         retry,
         queueClaim,
+        onStart,
       );
       if (result === true) {
         store.finish(retry.id, "done");
@@ -172,7 +180,8 @@ export class RetryQueueAcquirer implements Acquirer {
         // Repo busy (or otherwise not started): back to the queue; stop this
         // drain so the row is not re-claimed until the next tick.
         store.requeue(retry.id);
-        console.log(`⏳ [${this.name}] ${retry.taskKey} deferred; will retry next tick`);
+        const state = started ? "deferred after starting" : "not started yet";
+        console.log(`⏳ [${this.name}] ${retry.taskKey} ${state}; still queued for the next tick`);
         return false;
       } else {
         store.finish(retry.id, "failed", queueFailureReason(this.options.runDbPath, queueClaim));

@@ -18,7 +18,11 @@ import {
   SUGGESTIONS_START,
   SuggestionWorker,
 } from "../../helpers/run-suggestions";
-import type { Suggestion, SuggestionRunDetail } from "../../helpers/run-suggestions";
+import type {
+  OpenSuggestions,
+  Suggestion,
+  SuggestionRunDetail,
+} from "../../helpers/run-suggestions";
 import { cliPath } from "../../helpers/worker";
 
 const builtCli = existsSync(cliPath);
@@ -72,6 +76,15 @@ test.skipIf(!builtCli)(
       const expected = expectedItems(run.id);
       expect(await context.suggestions(run.id), worker.tail()).toEqual(expected);
       expect(await context.cli(run.id, true)).toEqual(expected);
+      const open = await context.get<OpenSuggestions>("/api/suggestions");
+      expect(open).toEqual({
+        total: expected.length,
+        suggestions: expected.map((item) => ({
+          ...item,
+          automationId: run.automation_id!,
+          startedAt: run.started_at,
+        })),
+      });
 
       const detail = await context.get<SuggestionRunDetail>(`/api/runs/${run.id}`);
       expect(detail.suggestions).toEqual(expected);
@@ -182,6 +195,12 @@ test.skipIf(!builtCli)(
       }
       expect((await context.act(note, "dismiss")).status).toBe(200);
 
+      // Only the open ones are listed across runs.
+      const open = await context.get<OpenSuggestions>("/api/suggestions");
+      expect(open.total).toBe(2);
+      expect(open.suggestions.map((item) => item.id)).not.toContain(task.id);
+      expect(open.suggestions.map((item) => item.id)).not.toContain(note.id);
+
       const before = await context.suggestions(runId);
       expect(before.map((item) => item.status)).toEqual(["open", "open", "dismissed", "delegated"]);
       await worker.stop();
@@ -195,6 +214,57 @@ test.skipIf(!builtCli)(
       expect(text).toContain(
         `${task.id}  [task] delegated repo=fixture task=${taskKey}  ${task.title}`,
       );
+    });
+  },
+  180_000,
+);
+
+test.skipIf(!builtCli)(
+  "worker add --suggestion closes the stored suggestion for every surface",
+  async () => {
+    await withSuggestionRun(async (context, runId, items) => {
+      const { worker } = context;
+      const task = items[3]!;
+      const listed = async () => {
+        const result = await worker.runCli(["worker", "suggestions", "--json"]);
+        expect(result.exitCode, result.stderr).toBe(0);
+        return JSON.parse(result.stdout) as OpenSuggestions;
+      };
+      expect(await listed()).toEqual(await context.get<OpenSuggestions>("/api/suggestions"));
+
+      const args = [
+        "worker",
+        "add",
+        "--repo",
+        task.repo!,
+        "--title",
+        task.title,
+        "--body",
+        task.body,
+      ];
+      const added = await worker.runCli([...args, "--suggestion", task.id, "--json"]);
+      expect(added.exitCode, added.stderr).toBe(0);
+      const { id, taskKey } = JSON.parse(added.stdout) as { id: number; taskKey: string };
+
+      const open = await context.get<OpenSuggestions>("/api/suggestions");
+      expect(open.total).toBe(items.length - 1);
+      expect(open.suggestions.map((item) => item.id)).not.toContain(task.id);
+      expect(await listed()).toEqual(open);
+      expect((await context.suggestions(runId)).find((item) => item.id === task.id)).toMatchObject({
+        status: "delegated",
+        taskKey,
+        actedBy: "local:add",
+      });
+
+      const again = await worker.runCli([...args, "--suggestion", task.id, "--json"]);
+      expect(again.exitCode).toBe(1);
+      expect(JSON.parse(again.stdout)).toMatchObject({ errorCode: "conflict" });
+      expect(worker.injectedRows().map((row) => row.task_key)).toEqual([taskKey]);
+
+      const settled = await worker.waitForSettled(id);
+      expect(settled.task.status, worker.tail()).toBe("done");
+      const child = await context.get<SuggestionRunDetail>(`/api/runs/${settled.runs[0]!.id}`);
+      expect(child.lineage.parent).toMatchObject({ runId, relation: "delegated" });
     });
   },
   180_000,

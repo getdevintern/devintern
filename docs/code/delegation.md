@@ -120,6 +120,7 @@ All accept `--json`. See [Adjust and Inspect Delegated Tasks](./delegation-contr
 | `--stack`                  | Dependency mode `stacked`: start on an unmerged dependency's branch once it succeeded (overrides `[defaults].dependency_mode`) |
 | `--wait-merge`             | Dependency mode `merged`: wait until every dependency's PR merged (overrides `[defaults].dependency_mode`)                      |
 | `--parent-run <runId>`     | Record the run that delegated this task (default: `DEVINTERN_RUN_ID`; see [Run lineage](#run-lineage)) |
+| `--suggestion <id>`        | Mark this open `task` [suggestion](./automations.md#suggestions-from-automation-runs) delegated to the new task (ids: `devintern worker suggestions`). The suggestion's run is the parent run unless one is set |
 | `--no-notify-thread`       | Do not report the result back to the T3 Code thread that delegated this task; see [T3 Code](agent-handoff.md#t3-code) |
 | `--resume <taskKey>`       | Re-queue a settled or running-cancelled ad-hoc task under its existing key; it continues the prior branch unless that branch is gone or its PR was merged or closed |
 | `--wait`                   | Block until the run finishes; exit `0` on success, `1` on failure, `3` if the task was [cancelled](#cancel-a-pending-task) first |

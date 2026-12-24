@@ -57,3 +57,34 @@ describe("auto-review commit/amend with only sandbox placeholders", () => {
     expect(git(dir, "ls-files").trim()).toBe("a.txt");
   });
 });
+
+describe("auto-review commit messages", () => {
+  let dir: string;
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "devintern-auto-review-message-"));
+    git(dir, "init -q");
+    git(dir, "config user.email t@t.co");
+    git(dir, "config user.name T");
+  });
+
+  afterEach(() => {
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  // Git ends the stored message with one newline.
+  const message = () => git(dir, "log -1 --format=%B").replace(/\n\n$/, "");
+
+  test("commit and amend round-trip shell metacharacters exactly", () => {
+    const subject = `fix: it's "quoted" $HOME $(echo no) \`echo no\` \\n ünïcode 🎉`;
+    const committed = `${subject}\n\nsecond 'line'; & | > < * %PATH% !\nthird\ttabbed`;
+    writeFileSync(join(dir, "a.txt"), "v1\n");
+    commitChanges(committed, dir);
+    expect(message()).toBe(committed);
+
+    const appended = `Iteration 2: "more" '$x' \`y\`\nnext line — ✓`;
+    writeFileSync(join(dir, "a.txt"), "v2\n");
+    amendCommit(appended, dir);
+    expect(message()).toBe(`${committed}\n\n${appended}`);
+  });
+});

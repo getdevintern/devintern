@@ -49,6 +49,7 @@ import {
 } from "./add-target";
 import type { AddTarget } from "./add-target";
 import { checkAutomationAccess } from "./add-access";
+import { checkAddSuggestion, markAddSuggestion } from "./add-suggestion";
 import { parseWorkerAddArgs, workerAddUsage } from "./add-args";
 import {
   DEFAULT_WAIT_TIMEOUT_SECONDS,
@@ -227,6 +228,15 @@ export async function runWorkerAdd(
         message: "Could not resolve the task's repo and body.",
       });
     }
+    if (add.suggestion) {
+      const refused = checkAddSuggestion(
+        workspaceDbPath(selectedDir),
+        store,
+        { suggestion: add.suggestion, idempotencyKey: add.idempotencyKey },
+        steps,
+      );
+      if (refused) return fail(refused);
+    }
     // `await` is load-bearing: without it the surrounding `finally` would
     // `store.close()` while `reportTask`/`waitForTask` is still polling.
     return await enqueueNewTask(add, target, context);
@@ -348,6 +358,13 @@ async function enqueueNewTask(
     });
   }
   const { task, deduplicated, ignoredDependencies } = enqueued;
+  if (add.suggestion) {
+    markAddSuggestion(
+      workspaceDbPath(selectedDir),
+      { suggestion: add.suggestion, taskKey: task.taskKey, actor: ctx.actor ?? "local:add" },
+      ctx.error,
+    );
+  }
   if (deduplicated) {
     return await reportTask(task, ctx);
   }

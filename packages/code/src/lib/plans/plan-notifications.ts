@@ -1,7 +1,7 @@
 /**
  * Notifications of the plan supervisor, through the existing notification
  * store: an open question and a blocked plan show in the dashboard inbox and
- * reach Slack, email or a webhook when `[notifications]` delivers them.
+ * reach the desktop, Slack or a webhook when `[notifications]` delivers them.
  * Every call is best-effort (`safely`): a notification must never fail the
  * supervisor.
  */
@@ -14,6 +14,7 @@ import type { PlanQuestion } from "../state/plan-supervision";
 import { queuePlanThreadReport } from "../state/plan-thread-reports";
 import type { PlanThreadEvent } from "../state/plan-thread-reports";
 import { initPlanSchema } from "../state/plans";
+import { recommendationLines } from "./question-recommendation";
 
 /** A plan as the notifications name it. */
 export interface NotifiedPlan {
@@ -76,7 +77,7 @@ export function notifyPlanQuestion(
       groupKey: `plan_question:${question.id}`,
       subject: questionSubject(question.id),
       title: `Plan "${plan.title}" has a question`,
-      body: question.question,
+      body: [question.question, ...recommendationLines(question.recommendation)].join("\n"),
       links: links(plan),
     });
   });

@@ -46,6 +46,7 @@ const WORKER_READ_SUBCOMMANDS = new Set([
   "overview",
   "logs",
   "plans",
+  "suggestions",
 ]);
 
 /** Sign in to the selected worker workspace without changing project login. */
