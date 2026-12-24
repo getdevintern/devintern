@@ -112,6 +112,7 @@ export async function runClarityCheck(
     },
     {
       harness,
+      call: { step: "feasibility", model: runOptions.model, effort: runOptions.effort },
       timeoutMinutes: agentTimeoutMinutes(),
       completedOutput: completedJsonBeforeLimit(parseClarityResponse),
       completeResult: hasCompleteJson(parseClarityResponse),

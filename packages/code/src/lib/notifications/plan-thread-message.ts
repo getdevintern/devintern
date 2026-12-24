@@ -9,6 +9,10 @@ import { redactText } from "@devintern/utils";
 import type { PlanQuestion } from "../state/plan-supervision";
 import type { PlanReportOutcome } from "../state/plans";
 import type { PlanTaskView, PlanView } from "../plans/plan-view";
+import {
+  MAX_RECOMMENDATION_REASON_CHARS,
+  recommendationLines,
+} from "../plans/question-recommendation";
 
 /** Longest message sent to a thread. */
 export const MAX_PLAN_THREAD_MESSAGE_CHARS = 4_000;
@@ -86,17 +90,27 @@ export function buildPlanEndMessage(
  */
 export function buildPlanQuestionMessage(
   plan: PlanFacts,
-  question: Pick<PlanQuestion, "id" | "question" | "options">,
+  question: Pick<PlanQuestion, "id" | "question" | "options" | "recommendation">,
   url: string | undefined,
 ): string {
   const options = question.options.slice(0, MAX_OPTIONS);
+  const { recommendation } = question;
   return [
     `[DevIntern automated message] Plan ${plan.id} — ${singleLine(plan.title, MAX_TITLE_CHARS)} needs a decision`,
     `Question ${question.id}: ${clip(redactText(question.question.trim()), MAX_QUESTION_CHARS)}`,
     ...(options.length > 0
       ? ["Options:", ...options.map((option) => `- ${singleLine(option, MAX_OPTION_CHARS)}`)]
       : []),
-    "Ask the user how to answer. Do not invent an answer or pick an option yourself.",
+    ...recommendationLines(
+      recommendation && {
+        option: singleLine(recommendation.option, MAX_OPTION_CHARS),
+        ...(recommendation.reason
+          ? { reason: singleLine(recommendation.reason, MAX_RECOMMENDATION_REASON_CHARS) }
+          : {}),
+      },
+    ),
+    "Ask the user how to answer. Do not invent an answer or pick an option yourself" +
+      (recommendation ? ", not even the recommended one." : "."),
     `Once they decide, pass their answer to the answer_plan_question tool (planId "${plan.id}", ` +
       `questionId ${question.id}), or they can answer in the dashboard.`,
     detailsLine(plan.id, url),

@@ -19,14 +19,14 @@ The dashboard shows what the worker has been doing: current and past runs, agent
 | **Automations** | Recurring automations, estimations, and scheduled jobs, with **Run now**.                                      |
 | **Pull requests** | The agent's PRs, grouped by repository and switchable between **Open** (awaiting review, oldest first) and **Merged** (up to the 50 most recently merged, newest first), each linked to its ticket. The repository with the first PR in that order is listed first. Merges are recorded when the worker sees them, so PRs merged before this feature and PRs closed without merging are not listed. **Last activity** shows the worker's latest run on each PR (such as an auto-merge escalation or a CI fix), with its status and reason, and links to that run. **Diff** opens the changes, description, and comments in place; see [Read a PR diff](#read-a-pr-diff). |
 | **Workspace**   | A read-only view of `workspace.toml`: routing, repositories, automations, credentials (key names only), and policy. |
-| **Stats**       | Success rates, durations, **PRs merged** (agent PRs whose merge time falls in the window), and **When runs happen**, a weekday × hour heatmap. Use it to move automations into quiet hours, or [share your results](#share-your-results). Success and escalation rates and the median duration exclude auto-merge decisions and runs interrupted by a worker stop or restart (the work resumes in a new run); each is shown on its own line. |
+| **Stats**       | Success rates, durations, **PRs merged** (agent PRs whose merge time falls in the window), and **When runs happen**, a weekday × hour heatmap. Use it to move automations into quiet hours, or [share your results](#share-your-results). Success and escalation rates and the median duration exclude auto-merge decisions and runs interrupted by a worker stop or restart (the work resumes in a new run); each is shown on its own line. Also breaks down [agent time and tokens](#agent-time-and-tokens). |
 
 ## Check worker health
 
 **Overview** shows:
 
 - **Uptime, working window, and queue mix**: how long the worker has been up, when its working window opens or closes, and what is queued.
-- **Active work**: runs in progress against `max_concurrency` and `max_concurrency_per_repo`. Every in-progress run counts, including PR review, CI fix, and conflict runs.
+- **Active work**: runs in progress against `max_concurrency` and `max_concurrency_per_repo`. PR review, CI fix, and conflict runs count too. A repository can run one PR job on top of a full limit, and automations are outside the per-repo limit; both are listed next to the count, for example **8 / 8** and **+ 1 PR job**. **over capacity** means more jobs are recorded as running than the worker would start, usually runs left behind by a crash.
 - **Agent harnesses**: your `AGENT_HARNESS` failover chain, which one is active, and any usage-limit window with its end time. A first limit detected only from message text reads **limit unconfirmed** and is rechecked after about 10 minutes. After a limit ends, a harness reads **quota unconfirmed** until a run on it succeeds.
 - **Tracker sources**: when each team's tracker was last polled. A source that missed more than three poll intervals is flagged.
 - **Restart pending**: while `devintern worker restart --when-idle` waits for running jobs, a banner says how many jobs are finishing and that new work is held. Queued work resumes after the restart.
@@ -100,6 +100,14 @@ The banner also shows the work status: **Work saved on branch** (a retry continu
 ## Suggestions and follow-ups
 
 A run of an [automation](./automations.md#suggestions-from-automation-runs) can list follow-up suggestions. The run page shows them as cards you can **Delegate**, **Discuss** with the assistant, or **Dismiss**. Tasks created from the run, whether from a card, an assistant proposal, or by the agent itself, are listed under **Follow-ups** with their status and PR link, and each of those runs shows "Sourced from run #N". Delegating and dismissing need `act` access.
+
+## Agent time and tokens
+
+**Stats** and each run page break agent work down by step, harness, and model: number of calls, total time, and input, cached input, and output tokens, with the most agent time first. Use it to find the steps worth moving to another model.
+
+- Tokens are what the harness reported. Claude Code and Codex report them; calls to other harnesses show as unknown, not zero. A line such as "Tokens reported for 410 of 507 calls" says how much the numbers cover. Runs recorded by older versions have no calls to show.
+- Harnesses count cached input differently, so compare tokens within one harness.
+- **Approved**, on **Verify** rows, is the share of verification passes that approved the work, so you can judge a model change. Passes without a verdict, or that cannot be matched to one model, are left out.
 
 ## Retry a failed run
 
@@ -219,12 +227,12 @@ Every read-only dashboard view is also a `devintern worker` subcommand. These co
 | Command                                   | Shows                                                                 |
 | ----------------------------------------- | --------------------------------------------------------------------- |
 | `devintern worker runs`                   | Recorded runs, newest first. Filter with `--automation`, `--origin`, `--status`, `--task-key`, `--limit`, `--offset`. |
-| `devintern worker runs show <id>`         | One run with its stages, retry status, harness logs, and artifacts    |
+| `devintern worker runs show <id>`         | One run with its stages, [agent time and tokens](#agent-time-and-tokens), retry status, harness logs, and artifacts |
 | `devintern worker runs logs <id> [name]`  | A run's agent transcripts, or the redacted tail of one                |
 | `devintern worker runs artifacts <id> [artifact-id]` | A run's artifacts, or one artifact's content               |
 | `devintern worker runs suggestions <id>`  | Follow-up suggestions an automation run reported, and what was done with each |
 | `devintern worker suggestions`            | Open follow-up suggestions of all runs (newest 50, with the total)    |
-| `devintern worker stats`                  | Success rates, durations, agent PRs merged in the window, the shipped total, and activity by hour (`--window 7d\|30d\|90d\|all`, default `30d`; `--tz <zone>`). Rates and the median duration exclude auto-merge decisions and runs interrupted by a worker stop or restart, each shown on its own line |
+| `devintern worker stats`                  | Success rates, durations, agent PRs merged in the window, the shipped total, activity by hour, and [agent time and tokens](#agent-time-and-tokens) (`--window 7d\|30d\|90d\|all`, default `30d`; `--tz <zone>`). Rates and the median duration exclude auto-merge decisions and runs interrupted by a worker stop or restart, each shown on its own line |
 | `devintern worker automations`            | Automations and estimation sweeps with next and last run. Read from `workspace.toml`, so it omits the **Conflicts** and **Auto-merge** entries a running worker's dashboard adds |
 | `devintern worker prs`                    | PRs and MRs opened by the agent: open (default) or recently merged (`--state open\|merged`; `--limit N`, 1..500, default 50) |
 | `devintern worker queue`                  | Queued work that has not started                                      |

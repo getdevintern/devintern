@@ -275,6 +275,53 @@ describe("loadProject suitability", () => {
     }
   });
 
+  test("opens a project that still uses the deprecated GITHUB_OWNER fallback", async () => {
+    setSessionGitExecForTests(noRemoteGitExec());
+    tempDir = await mkdtemp(join(tmpdir(), "pm-desktop-load-"));
+    await createGitDirectory(tempDir);
+    const plainDir = join(tempDir, "plain");
+    await mkdir(plainDir);
+    const agent = join(tempDir, "claude");
+    await writeFile(agent, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+    await mkdir(join(tempDir, ".devintern-pm"));
+    const projectEnv = {
+      TASK_TRACKER: "github",
+      GITHUB_TOKEN: "ghp_test",
+      GITHUB_REPO: "my-app",
+      GITHUB_OWNER: "acme",
+      AGENT_HARNESS: "claude-code",
+      AGENT_CLI_PATH: agent,
+    };
+    await writeFile(
+      join(tempDir, ".devintern-pm", ".env"),
+      Object.entries(projectEnv)
+        .map(([key, value]) => `${key}=${value}\n`)
+        .join(""),
+    );
+    const savedEnv = Object.keys(projectEnv).map((key) => [key, process.env[key]] as const);
+    const savedFetch = globalThis.fetch;
+    // Loading lists projects and labels; keep that off the network.
+    globalThis.fetch = (async () =>
+      new Response("{}", { status: 401 })) as unknown as typeof globalThis.fetch;
+    try {
+      const status = await loadProject(tempDir);
+      expect(status.configError).toBeUndefined();
+      expect(status.configured).toBe(true);
+      expect(getSession()?.config.github?.repository).toBe("acme/my-app");
+    } finally {
+      globalThis.fetch = savedFetch;
+      for (const [key, value] of savedEnv) {
+        if (value === undefined) {
+          delete process.env[key];
+        } else {
+          process.env[key] = value;
+        }
+      }
+      // Drop the live session so later tests start without one.
+      await loadProject(plainDir);
+    }
+  });
+
   test("treats a plain project .env without .devintern-pm as unconfigured", async () => {
     setSessionGitExecForTests(noRemoteGitExec());
     // Mirrors folders like security-agent: git + root .env, no PM config dir.

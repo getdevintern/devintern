@@ -232,6 +232,9 @@ test.skipIf(!builtCli)(
         "Size:       small (predicted, high confidence): Only the greeting and its test change.",
       );
       expect(shownRun.stdout).toContain("Traits:     ux\n");
+      expect(detail.agentUsage?.groups).toContainEqual(
+        expect.objectContaining({ step: "implement", harness: "claude-code" }),
+      );
 
       // Each command with an /api counterpart, and the query parameter each
       // CLI flag maps to (`logs --lines` → `limit`, `runs --task-key` → `taskKey`).
@@ -278,6 +281,8 @@ test.skipIf(!builtCli)(
       expect(stats.stats?.byOrigin.local).toBe(1);
       expect(stats.stats?.mergedPrs).toBe(0);
       expect(stats.stats?.interruptedByStop).toBe(0);
+      // The only run of the window: its agent calls are the window's.
+      expect(stats.stats?.agentUsage).toEqual(detail.agentUsage);
       // One local run and no merges or automation runs: nothing shipped yet.
       expect(stats.stats?.shipped).toMatchObject({
         total: 0,
@@ -399,6 +404,11 @@ test.skipIf(!builtCli)(
       expect(statsText.stdout).toContain(
         "Shipped:          0 (0 PRs merged, 0 teammate PRs auto-merged, 0 automation runs)",
       );
+      const { calls, callsWithTokens } = detail.agentUsage!;
+      const usageLine = `Agent usage: tokens reported for ${callsWithTokens} of ${calls} call`;
+      expect(statsText.stdout).toContain(usageLine);
+      const showText = await worker.runCli(["worker", "runs", "show", String(runId)]);
+      expect(showText.stdout).toContain(usageLine);
       // No worker stop interrupted a run, so the interrupted line stays hidden.
       expect(statsText.stdout).not.toContain("Interrupted:");
       const statusText = await worker.runCli(["worker", "status"]);
@@ -539,8 +549,8 @@ test.skipIf(!builtCli)(
       const db = new Database(worker.dbPath);
       try {
         db.run(
-          `INSERT INTO plan_questions (plan_id, question, options, asked_by, created_at)
-           VALUES (?, 'Which greeting?', '["Hello","Hi"]', 'supervisor', ?)`,
+          `INSERT INTO plan_questions (plan_id, question, options, asked_by, created_at, recommended_option, recommendation_reason)
+           VALUES (?, 'Which greeting?', '["Hello","Hi"]', 'supervisor', ?, 'Hi', 'It is shorter.')`,
           [planId, Date.now()],
         );
       } finally {
@@ -553,7 +563,14 @@ test.skipIf(!builtCli)(
       );
       const shown = await worker.runCli(["worker", "plans", "show", planId]);
       expect(shown.exitCode, shown.stderr).toBe(0);
-      for (const text of ["Greet the world", "Which greeting?", "- Hello", "After: a"]) {
+      for (const text of [
+        "Greet the world",
+        "Which greeting?",
+        "- Hello",
+        "Recommended: Hi",
+        "Why: It is shorter.",
+        "After: a",
+      ]) {
         expect(shown.stdout).toContain(text);
       }
 

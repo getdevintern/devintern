@@ -289,7 +289,10 @@ export interface PromptRun {
   promptSecret: PromptFn;
   /** Turns Ctrl+C during a browser sign-in wait into a prompt abort. */
   guard: PromptSession["guard"];
-  /** The user declined (or skipped) sign-in earlier in this run; do not ask again. */
+  /**
+   * A sign-in earlier in this run was declined, skipped, or failed: later steps
+   * do not ask on their own. It does not say which; `signInOnce` returns that.
+   */
   signInDeclined?: boolean;
   /** Set by the host step when it ran. */
   host?: HostReport;

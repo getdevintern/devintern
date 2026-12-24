@@ -178,12 +178,14 @@ async function implementPlan(
   const resolvedPath = await resolveExecutablePathWithRetry(ctx.executablePath, {
     displayName: ctx.harness.displayName,
   });
+  const model = resolveAgentModel(ctx.harness.name);
+  const effort = resolveAgentEffort();
   const { args, env: agentEnv } = await buildHarnessInvocation(ctx.harness, resolvedPath, {
     maxTurns: ctx.maxTurns,
     skipPermissions: true,
     workingDir: process.cwd(),
-    model: resolveAgentModel(ctx.harness.name),
-    effort: resolveAgentEffort(),
+    model,
+    effort,
   });
   const spawnArgs = [...args, ...buildPromptArgs(ctx.harness, prompt)];
   const exit = await runAgentProcess(
@@ -203,6 +205,7 @@ async function implementPlan(
     },
     {
       harness: ctx.harness,
+      call: { step: "implement", model, effort },
       timeoutMinutes: agentTimeoutMinutes(),
       echo: true,
       completedOutput: completedSummaryBeforeLimit,
@@ -625,6 +628,7 @@ async function repairImplementation(state: DeliveryState) {
   const result = await state.context.runRepair(
     buildRepairPrompt(state.context.taskContent, feedback, state.briefing.remainingWork()),
     harnessRoundLabel("verify fix", currentAgentRound(state, "verify")),
+    "verify-fix",
   );
   if (result.kind === "halted") {
     return { kind: "halt" as const, reason: "Agent could not complete verification repairs" };
@@ -679,6 +683,7 @@ const implementStep: TaskStep<DeliveryState> = {
     const result = await state.context.runRepair(
       prompt,
       harnessRoundLabel("implementation retry", nextAgentRound(state, "implementation retry")),
+      "implement",
     );
     if (result.kind === "halted") {
       return { kind: "halt", reason: "Agent could not complete implementation retry" };

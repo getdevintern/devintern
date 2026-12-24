@@ -13,10 +13,12 @@ import type {
   AgentLimitEvent,
   AgentQuotaSnapshot,
   AgentQuotaWindow,
+  AgentRunUsage,
   TaskEventDecoder,
   TaskEventOutput,
   TaskEventSupport,
 } from "../limit-types.js";
+import { ClaudeRunUsage } from "./claude-usage.js";
 
 function secondsToMs(value: unknown): number | undefined {
   const seconds = asNumber(value);
@@ -82,6 +84,7 @@ class ClaudeTaskEventDecoder implements TaskEventDecoder {
   private printed = false;
   private worked = false;
   private signInError: string | undefined;
+  private readonly runUsage = new ClaudeRunUsage();
 
   constructor(
     private readonly output: TaskEventOutput,
@@ -92,6 +95,7 @@ class ClaudeTaskEventDecoder implements TaskEventDecoder {
     const line = asObject(value);
     // Every stream-json line names its session. JSON without one is output.
     if (!line || !asString(line.type) || !asString(line.session_id)) return false;
+    this.runUsage.event(line);
     if (line.type === "rate_limit_event") this.onRateLimit(asObject(line.rate_limit_info) ?? {});
     else if (line.type === "assistant") this.onAssistant(line);
     else if (line.type === "result") this.onResult(line);
@@ -169,6 +173,10 @@ class ClaudeTaskEventDecoder implements TaskEventDecoder {
 
   limitEvents(): readonly AgentLimitEvent[] {
     return this.events;
+  }
+
+  usage(): AgentRunUsage | undefined {
+    return this.runUsage.read();
   }
 
   quota(): AgentQuotaSnapshot | undefined {

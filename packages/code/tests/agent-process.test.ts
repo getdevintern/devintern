@@ -56,11 +56,12 @@ const VERDICT = JSON.stringify({
 });
 
 const harness = { name: "fake", displayName: "Fake Agent" };
+const call = { step: "other" } as const;
 const spawn = { resolvedPath: "/bin/fake", args: [] };
 
 function run(drive: typeof script, timeoutMinutes = 60) {
   script = drive;
-  return runAgentProcess(spawn, { harness, timeoutMinutes });
+  return runAgentProcess(spawn, { harness, call, timeoutMinutes });
 }
 
 beforeEach(() => {
@@ -152,6 +153,7 @@ describe("runAgentProcess", () => {
       };
       const exit = await runAgentProcess(spawn, {
         harness,
+        call,
         timeoutMinutes: 60,
         completedOutput: () => "result",
       });
@@ -161,7 +163,7 @@ describe("runAgentProcess", () => {
       script = () => {
         throw new Error("must not spawn");
       };
-      const held = await runAgentProcess(spawn, { harness, timeoutMinutes: 60 });
+      const held = await runAgentProcess(spawn, { harness, call, timeoutMinutes: 60 });
       expect(held.kind).toBe("usage_limited");
       if (held.kind === "usage_limited") expect(held.usage.resetsAt).toBe("5pm");
       expect(cleanups).toBe(1);
@@ -178,6 +180,7 @@ describe("runAgentProcess", () => {
       let after = "";
       await runAgentProcess(spawn, {
         harness,
+        call,
         timeoutMinutes: 60,
         completedOutput: (_stdout, _stderr, stderrAfter) => {
           after = stderrAfter("summary".length);
@@ -205,6 +208,7 @@ describe("runAgentProcess", () => {
       };
       const exit = await runAgentProcess(spawn, {
         harness,
+        call,
         timeoutMinutes: 60,
         completedOutput: completedSummaryBeforeLimit,
       });
@@ -218,6 +222,7 @@ describe("runAgentProcess", () => {
       };
       const exit = await runAgentProcess(spawn, {
         harness,
+        call,
         timeoutMinutes: 60,
         completedOutput: () => undefined,
       });
@@ -260,6 +265,7 @@ describe("runAgentProcess", () => {
       };
       const pending = runAgentProcess(spawn, {
         harness: hangingHarness,
+        call,
         timeoutMinutes: 60,
         idleTimers: clock.timers,
       });
@@ -283,6 +289,7 @@ describe("runAgentProcess", () => {
       };
       const pending = runAgentProcess(spawn, {
         harness: hangingHarness,
+        call,
         timeoutMinutes: 60,
         idleTimers: clock.timers,
       });
@@ -300,6 +307,7 @@ describe("runAgentProcess", () => {
       };
       const pending = runAgentProcess(spawn, {
         harness,
+        call,
         timeoutMinutes: 60,
         idleTimers: clock.timers,
       });
@@ -369,6 +377,7 @@ describe("runAgentProcess", () => {
       };
       return runAgentProcess(withSink ? { ...spawn, sink } : spawn, {
         harness,
+        call,
         timeoutMinutes: 60,
         echo: true,
       });
