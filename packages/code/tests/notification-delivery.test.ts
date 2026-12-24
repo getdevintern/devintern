@@ -8,6 +8,7 @@ import { join } from "path";
 import {
   channelAvailability,
   desktopCommand,
+  desktopContent,
   runCommand,
   sendToChannel,
   slackPayload,
@@ -35,8 +36,11 @@ import {
   rateLimitAllows,
 } from "../src/lib/notifications/delivery/policy";
 import { NotificationEmitter } from "../src/lib/notifications/emitter";
+import { NotificationStore } from "../src/lib/notifications/store";
 import type { Notification, NotificationInput } from "../src/lib/notifications/types";
 import { collectWorkerDoctorChecks } from "../src/lib/observability/worker-readiness";
+import { notifyPlanQuestion } from "../src/lib/plans/plan-notifications";
+import type { PlanQuestion } from "../src/lib/state/plan-supervision";
 import { parseWorkspaceConfig } from "../src/lib/workspace/config";
 
 const MINUTE = 60_000;
@@ -350,6 +354,89 @@ describe("messages", () => {
         "internal error · repo acme/web · <http://localhost:4400/#/runs/953|Open in dashboard>",
       ].join("\n"),
     );
+  });
+
+  describe("plan question", () => {
+    /** The message for a question, stored by the real plan notifier. */
+    function questionMessage(
+      question: Partial<PlanQuestion>,
+      event: "created" | "resolved" = "created",
+    ) {
+      const db = new Database(":memory:");
+      try {
+        notifyPlanQuestion(
+          db,
+          { id: "p1", title: "Plan" },
+          {
+            id: 1,
+            planId: "p1",
+            question: "Ship it?",
+            options: ["Yes", "No"],
+            askedBy: "supervisor",
+            status: "open",
+            createdAt: 1,
+            ...question,
+          },
+        );
+        const [stored] = new NotificationStore(db).list().notifications;
+        return buildNotificationMessage(stored!, event, "http://h");
+      } finally {
+        db.close();
+      }
+    }
+
+    test("Slack and desktop show the recommendation under the question", () => {
+      const message = questionMessage({
+        question: "Ship it?\nThe tests are red.",
+        recommendation: { option: "No", reason: "<main> is safer." },
+      });
+      expect(slackPayload(message).text.split("\n").slice(1, -1)).toEqual([
+        "Ship it?",
+        "Recommended: No",
+        "Why: &lt;main&gt; is safer.",
+      ]);
+      expect(desktopContent(message).body).toBe(
+        "Ship it?\nRecommended: No\nWhy: <main> is safer.\nhttp://h/#/inbox",
+      );
+    });
+
+    test("no recommendation, or a resolved question, adds no lines", () => {
+      const plain = questionMessage({});
+      expect(slackPayload(plain).text.split("\n")).toHaveLength(3);
+      expect(desktopContent(plain).body).toBe("Ship it?\nhttp://h/#/inbox");
+      const resolved = questionMessage({ recommendation: { option: "No" } }, "resolved");
+      expect(slackPayload(resolved).text).not.toContain("Recommended");
+      expect(desktopContent(resolved).body).toBe("http://h/#/inbox");
+    });
+
+    test("a long question gives way on the desktop to the recommendation and the link", () => {
+      const { body } = desktopContent(
+        questionMessage({
+          question: "q".repeat(1000),
+          recommendation: { option: "Keep the old API", reason: "r".repeat(300) },
+        }),
+      );
+      expect(body.length).toBeLessThanOrEqual(400);
+      expect(body).toContain("\nRecommended: Keep the old API\nWhy: rrr");
+      expect(body).toEndWith("…\nhttp://h/#/inbox");
+    });
+
+    test("secrets in the recommendation are redacted", () => {
+      const secret = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
+      const message = questionMessage({ recommendation: { option: "No", reason: secret } });
+      expect(message.details).toHaveLength(2);
+      expect(slackPayload(message).text).not.toContain(secret);
+      expect(desktopContent(message).body).not.toContain(secret);
+    });
+
+    test("other kinds never show such a line from their body", () => {
+      const message = buildNotificationMessage(
+        notification({ body: "boom\nRecommended: upgrade" }),
+        "created",
+        "http://h",
+      );
+      expect(slackPayload(message).text).not.toContain("Recommended");
+    });
   });
 
   test("webhook payload carries the notification domain type", () => {

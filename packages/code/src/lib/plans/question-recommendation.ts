@@ -10,6 +10,8 @@ import type { QuestionRecommendation } from "../state/plan-supervision";
 /** Longest stored reason; a longer one is cut, not refused. */
 export const MAX_RECOMMENDATION_REASON_CHARS = 300;
 
+const RECOMMENDED_PREFIX = "Recommended: ";
+
 /** What the supervisor passed about its recommendation. */
 export interface RecommendationInput {
   options?: readonly string[];
@@ -50,5 +52,18 @@ export function checkRecommendation(input: RecommendationInput): {
 export function recommendationLines(recommendation: QuestionRecommendation | undefined): string[] {
   if (!recommendation) return [];
   const { option, reason } = recommendation;
-  return [`Recommended: ${option}`, ...(reason ? [`Why: ${reason}`] : [])];
+  return [`${RECOMMENDED_PREFIX}${option}`, ...(reason ? [`Why: ${reason}`] : [])];
+}
+
+/**
+ * The {@link recommendationLines} at the end of a question notification's body;
+ * none when it has no recommendation. The body's first line is the question.
+ */
+export function recommendationLinesInBody(body: string | undefined): string[] {
+  const lines = (body ?? "")
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean);
+  const start = lines.map((line) => line.startsWith(RECOMMENDED_PREFIX)).lastIndexOf(true);
+  return start > 0 ? lines.slice(start) : [];
 }
