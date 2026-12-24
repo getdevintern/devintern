@@ -2,8 +2,9 @@
  * Opt-in e2e suites that are intentionally excluded from the default local run.
  *
  * `tests/local/opt-in-suites.test.ts` turns this registry into skipped tests
- * (implemented suites) and todo entries (planned coverage), so `bun run test`
- * shows what it does not exercise instead of leaving those suites invisible.
+ * (implemented suites) and todo entries (planned coverage), so
+ * `bun run test:e2e-local` shows what it does not exercise instead of leaving
+ * those suites invisible.
  *
  * Keep `script` values equal to package.json script names; the local test
  * asserts every implemented (`skip`) entry still exists. Planned (`todo`)

@@ -10,7 +10,7 @@ default suite). The Jira/Trello Layer 2 live suites and the Trello part of Layer
 3 remain planned.
 
 This plan describes how `packages/e2e` grows tracker coverage without making the
-default `bun run test` depend on the network or credentials, and without writing
+default local suite depend on the network or credentials, and without writing
 test data into the trackers a worker actually uses.
 
 ## Goals
@@ -18,7 +18,7 @@ test data into the trackers a worker actually uses.
 - Cover the task trackers used by a real worker workspace: Jira, Trello,
   Markdown, GitHub Issues, GitLab Issues, and eventually Linear, Asana, and
   Azure DevOps.
-- Keep the ordinary local suite (`tests/local`, `bun run test`) offline,
+- Keep the ordinary local suite (`tests/local`, `bun run test:e2e-local`) offline,
   credential-free, and fast.
 - Never mutate a production Jira project or Trello board. Write suites must use
   explicitly configured, dedicated fixtures.

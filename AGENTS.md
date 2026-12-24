@@ -29,12 +29,15 @@ bun install
 bun run build
 bun run dev
 bun run typecheck
-bun run test
+bun run test            # everything except the offline e2e suite
 bun run format
 bun run lint
 
+# Full offline e2e suite (several minutes; builds the CLI first; gates releases)
+bun run test:e2e-local
+
 # Bypass a cached result while troubleshooting
-bun run turbo run test --force
+bun run turbo run test --filter='!@devintern/e2e' --force
 
 # Single package
 bun run --filter @getdevintern/code test
