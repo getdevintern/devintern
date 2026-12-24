@@ -22,6 +22,7 @@ import { WebhookQueue } from "../src/lib/state/webhook-queue";
 import { Utils } from "../src/lib/utils";
 import { processReviewWithPersistence } from "../src/lib/webhook/review-pipeline";
 import { runtime } from "../src/lib/webhook/runtime";
+import { ensureWorkerFailover } from "../src/lib/worker/failover";
 import type { PullRequestReviewEvent, WebhookServerConfig } from "../src/types/github-webhooks";
 
 const realFactory = { ...(await import("../src/lib/code-host/review-provider-factory")) };
@@ -263,4 +264,18 @@ describe.each([
       expect(remoteFiles()).toContain("upstream.txt");
     },
   );
+});
+
+test("a completed webhook review forgets the harness's unconfirmed text limit", async () => {
+  const { manager } = ensureWorkerFailover();
+  manager.setLimitState("claude-code", {
+    source: "text",
+    confirmed: false,
+    unconfirmedUntilMs: Date.now() - 1,
+  });
+
+  await runWebhookReview();
+
+  expect(remoteTip()).not.toBe(publishedSha);
+  expect(manager.limitState("claude-code")).toBeUndefined();
 });
