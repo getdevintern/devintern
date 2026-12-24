@@ -76,7 +76,7 @@ The bell in the header shows how many notifications are unread; a `!` on the cou
 | **Activity**           | PRs DevIntern opened or auto-merged, and work a run delegated or tickets it filed.                |
 | **All**                | Everything.                                                                                       |
 
-Repeats of the same event share one row with a count such as **×88**, and the row comes back as unread when it happens again. Each row links to its run, PR, or ticket. On a delegated-work row, **Show spawned work** lists the child tasks and tickets with their current status.
+Repeats of the same event share one row with a count such as **×88**, and the row comes back as unread when it happens again. Each row links to its run, PR, or ticket. On a delegated-work row, **Show spawned work** lists the child tasks and tickets with their current status. Its summary follows the PRs those tasks opened, for example **4/4 finished: 3 PRs merged, 1 PR open**, without marking the row unread again. A row with many links shows the first few; **Show all** lists the rest.
 
 - **Mark read** clears the unread state. **Mark all read** does it for every row.
 - **Resolve** closes a row you have dealt with. Rows also resolve on their own when the problem goes away, for example when a later run of the same task succeeds. Turn on **Show resolved** to see them again.
