@@ -24,6 +24,7 @@ import { interruptedChildStillRunning } from "../workspace/injected-recovery";
 import { cancelInjectedTask, cancelRunningInjectedTask } from "../workspace/injected-cancel";
 import { settleDeadRunsForTask } from "./dead-run";
 import { stopProcessTree } from "./process-group";
+import { assertStateDbWritable } from "../state/state-write-guard";
 
 export interface WorkerControlHandlerDeps {
   workspaceDir: string;
@@ -184,6 +185,7 @@ function handleClearLimit(
       `${request.harness}; active harness is ${active}.`,
   );
   try {
+    assertStateDbWritable(deps.dbPath);
     const db = new Database(deps.dbPath);
     try {
       notifyHarnessLimitChanged(db, {
