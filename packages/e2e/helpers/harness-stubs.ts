@@ -321,6 +321,31 @@ export function createLimitOnceStub(
 }
 
 /**
+ * Stub that reports a usage limit while the `limitFile` exists and delegates to
+ * the fixture agent otherwise. A test creates the file to exhaust the harness
+ * partway through a worker's life (after it opened a PR, for example) and
+ * removes it to give the quota back.
+ */
+export function createSwitchedLimitStub(
+  dir: string,
+  name: string,
+  invocations: string,
+  agentPath: string,
+  limitFile: string,
+): string {
+  const path = join(dir, name);
+  writeStub(path, [
+    "#!/bin/sh",
+    recordInvocation(invocations),
+    `if [ -e "${limitFile}" ]; then`,
+    ...limitAndExit(ONE_HOUR_RESET),
+    "fi",
+    delegateTo(agentPath),
+  ]);
+  return path;
+}
+
+/**
  * Stub that records its spawn, then blocks until the `gate` file exists before
  * handing the original argv to the fixture agent. A test holds a run in flight
  * on this harness for as long as it likes, then releases it by creating the
