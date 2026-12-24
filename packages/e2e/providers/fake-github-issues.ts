@@ -90,6 +90,8 @@ export class FakeGitHubIssues {
   private readonly labels: string[];
   /** Anyone can open and comment on issues of a public repository. */
   publicRepo = false;
+  /** The repository's `has_issues`; GitHub turns issues off on forks. */
+  issuesEnabled = true;
   private nextNumber = 100;
   private nextCommentId = 1;
   /** Created pull requests, oldest first; numbered from 1. */
@@ -301,6 +303,7 @@ export class FakeGitHubIssues {
         name: this.repo,
         owner: { login: this.owner },
         private: !this.publicRepo,
+        has_issues: this.issuesEnabled,
         default_branch: "main",
         permissions: { admin: false, push: true, pull: true },
       });

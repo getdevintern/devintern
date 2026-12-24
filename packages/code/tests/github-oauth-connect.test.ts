@@ -1129,8 +1129,7 @@ describe("worker init with Sign in with GitHub", () => {
         else process.env.GITHUB_REPO = before;
       }
 
-      expect(questions).toHaveLength(2);
-      expect(questions.join("\n")).not.toContain("token");
+      expect(questions).toEqual(["Repository [acme/api]: "]);
       expect(ghReads).toBe(0);
       const env = readFileSync(join(workspaceDir, ".env"), "utf8");
       expect(env).toContain("GITHUB_REPO=acme/issues");
@@ -1148,8 +1147,7 @@ describe("worker init with Sign in with GitHub", () => {
         else process.env.GITHUB_REPO = before;
       }
 
-      expect(questions[0]).toBe("Enter 1 or 2 [1]: ");
-      expect(questions).toHaveLength(3);
+      expect(questions).toEqual(["Enter 1 or 2 [1]: ", "Repository [acme/api]: "]);
       expect(stored()?.login).toBe("octocat");
       expect(readFileSync(join(workspaceDir, ".env"), "utf8")).not.toContain("GITHUB_TOKEN");
     });
