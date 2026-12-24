@@ -33,6 +33,8 @@ More settings:
 
 In a repository registered in `~/.devintern/workspace.toml`, settings come from the workspace: the shared `~/.devintern/.env`, then the repo's `env_file` and `[repos.env]` (see [Workspaces](./workspaces.md)); `--env-file` still applies on top. Otherwise DevIntern looks for `.env` in this order and uses the first match: `--env-file <path>`, then `.env` in the current directory and each parent up to the git root, then `~/.env`, then the tool's install directory. This means you can run `devintern` from any subdirectory of the project. With `--env-file`, only that file is loaded. Values in the file override variables already set in your shell.
 
+With `--env-file`, or in a registered repository, nothing is read from the project's `.env`, `.env.local`, or similar files, even when you run `devintern` from their directory. Variables exported in your shell still apply. On macOS and Windows, an exported variable with the same value as one in the project file counts as coming from the file and is ignored, so set it in your `--env-file` or workspace env instead.
+
 ## Choosing a task tracker
 
 Set `TASK_TRACKER` to pick the tracker. The default is `jira`.

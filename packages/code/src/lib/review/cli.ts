@@ -1,4 +1,5 @@
 import { captureError, flushErrorTracking } from "@devintern/utils";
+import { dropAutoloadedEnv } from "../cli/autoloaded-env";
 import { loadEnvironment } from "../cli/bootstrap";
 import { setManualWorkspaceStateDir } from "../config/config-dir";
 import { endRun } from "../state/run-recorder";
@@ -27,6 +28,7 @@ async function loadReviewEnvironment(changeUrl: string): Promise<void> {
     const workspaceDir = resolveWorkspaceDir();
     ensureWorkspaceCodeState(workspaceDir);
     setManualWorkspaceStateDir(workspaceDir);
+    dropAutoloadedEnv();
     Object.assign(process.env, credentials);
     // Run records and addressed-feedback state go to this workspace's DB.
     process.env.WEBHOOK_QUEUE_DB ||= workspaceDbPath(workspaceDir);

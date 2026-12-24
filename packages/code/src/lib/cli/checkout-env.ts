@@ -10,6 +10,7 @@
 import { existsSync, readFileSync } from "fs";
 import { isAbsolute, join } from "path";
 
+import { dropAutoloadedEnv } from "./autoloaded-env";
 import { getLoadedEnvPath, loadEnvironment } from "./bootstrap";
 import { parseEnvFile } from "../workspace/env";
 import { applyManualWorkspaceRun, findWorkspaceRepoForCheckout } from "../workspace/manual-run";
@@ -35,6 +36,8 @@ export async function bootstrapCheckoutEnv(
   if (options.migrate) await migrateLegacyCheckout();
   const run = await findWorkspaceRepoForCheckout();
   if (run) {
+    // Before the workspace layers, which fall back to `process.env`.
+    dropAutoloadedEnv();
     applyManualWorkspaceRun(run, {
       runtimeOnly: Boolean(options.envFile),
       ensureState: Boolean(options.migrate),

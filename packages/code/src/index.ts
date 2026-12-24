@@ -1,5 +1,7 @@
 #!/usr/bin/env node
 
+// oxlint-disable-next-line import/no-unassigned-import -- must run before any other module reads process.env.
+import "./lib/cli/hide-autoloaded-env";
 import { dirname } from "path";
 import { fileURLToPath } from "url";
 import { checkLicense } from "@devintern/license-check";
@@ -29,7 +31,9 @@ import {
 import { acquireRunLocks } from "./lib/cli/run-locks";
 import { applyManualWorkspaceRun, findWorkspaceRepoForCheckout } from "./lib/workspace/manual-run";
 import { moveLegacyCheckoutState } from "./lib/workspace/migrate-checkout";
+import { restoreAutoloadedEnv } from "./lib/cli/autoloaded-env";
 import { bootstrapCheckoutEnv } from "./lib/cli/checkout-env";
+import { isWorkerSubprocess } from "./lib/config/config-dir";
 import { Utils } from "./lib/utils";
 import { isAutomatedEnvironment } from "./lib/config/env-detector";
 import {
@@ -73,6 +77,11 @@ import { claimStateWrites } from "./lib/state/state-write-guard";
 const __filename_resolved = fileURLToPath(import.meta.url);
 const __dirname_resolved = dirname(__filename_resolved);
 setEnvironmentEntryDir(__dirname_resolved);
+
+// Bun loaded the working directory's `.env` files before this ran, and the
+// first import above hid them. With `--env-file`, and in worker tasks, they
+// stay hidden; `bootstrapCheckoutEnv` drops them for registered checkouts.
+if (!isWorkerSubprocess() && !findEnvFileArg(process.argv)) restoreAutoloadedEnv();
 
 const KNOWN_SANDBOX_PROVIDERS = new Set(["none", "auto", "native", "nono", "docker", "container"]);
 
