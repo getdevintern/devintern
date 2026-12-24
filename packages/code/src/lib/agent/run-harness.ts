@@ -103,6 +103,8 @@ interface RunAgentHarnessOptions {
   resumeDelivery?: { step: string; summary: string; checkpoint?: DeliveryCheckpoint };
   /** Agent session of a run a usage limit interrupted, for the implementation session to continue. */
   resumeSession?: SessionResumeRequest;
+  /** The operator's replies for auto-review prompts; the task file already holds them. */
+  operatorReply?: string;
 }
 
 /** Outcome reason of each way a session halts before delivery. */

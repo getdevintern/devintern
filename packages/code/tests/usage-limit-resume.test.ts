@@ -591,6 +591,22 @@ describe("resuming delivery", () => {
     };
   }
 
+  test("implementation runs again when the operator replied since the deferral", async () => {
+    writeFileSync(join(repo, "feature.ts"), "work\n");
+    const deliver = (repliedAt?: number) =>
+      resolveDeliveryResume({
+        pickup: pickup(),
+        taskDir: dir,
+        targetBranch: "main",
+        comments: [],
+        repliedAt,
+      });
+    expect(await deliver()).toBeDefined();
+    // The deferred attempt had already read a reply sent before it started.
+    expect(await deliver(1)).toBeDefined();
+    expect(await deliver(Date.now() + 60_000)).toBeUndefined();
+  });
+
   test("implementation runs again when a comment arrived since the deferral", async () => {
     commitWork();
     expect(await resolve(pickup(), [comment(Date.now() + 60_000)])).toBeUndefined();

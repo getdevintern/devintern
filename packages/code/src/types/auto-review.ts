@@ -111,6 +111,10 @@ export interface AutoReviewLoopOptions {
    * Useful when running local hook validation before a single final push.
    */
   skipPush?: boolean;
+
+  /** Replies from the operator (a trusted prompt section) reviews and fixes must respect. */
+  operatorReply?: string;
+
   /** Capture freshly written outputs before a later iteration can overwrite them. */
   onArtifact?: (artifact: import("../lib/artifacts/types").ArtifactInput) => Promise<void>;
 }

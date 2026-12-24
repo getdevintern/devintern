@@ -5,6 +5,7 @@
 
 import { parseSuggestionId } from "../agent/run-suggestions";
 import type { DependencyMode } from "../dependencies/gate";
+import { MAX_TASK_MESSAGE_CHARS, parseTaskMessage } from "../state/injected-task-messages";
 
 export interface AddOptions {
   workspacePath?: string;
@@ -17,6 +18,8 @@ export interface AddOptions {
   idempotencyKey?: string;
   /** Re-queue this settled ad-hoc task instead of enqueuing a new one. */
   resume?: string;
+  /** `--message`: the person's reply for the next run (with `--resume` only). */
+  message?: string;
   wait: boolean;
   json: boolean;
   /** `--wait` deadline in seconds; `0` waits without a limit (default 6h). */
@@ -69,6 +72,8 @@ export function workerAddUsage(): string {
     "                            that delegated this task",
     "  --resume <taskKey>        Re-queue a settled ad-hoc task (continues its branch and open",
     "                            PR; a fresh branch if it is gone or the PR merged/closed)",
+    "  --message <text>          With --resume: your reply to the agent, for example how to",
+    `                            handle what blocked it (at most ${MAX_TASK_MESSAGE_CHARS} characters)`,
     "  --wait                    Block until the run finishes; exit with its status",
     "                            (3 when the task is cancelled before it runs)",
     "  --wait-timeout <seconds>  Give up waiting after this long (0 = no limit; default 21600)",
@@ -88,6 +93,7 @@ const VALUE_FLAGS = new Set([
   "--body-file",
   "--idempotency-key",
   "--resume",
+  "--message",
   "--wait-timeout",
   "--after",
   "--parent-run",
@@ -103,7 +109,11 @@ const VALUE_FLAGS = new Set([
  * @returns An error message, or null when the arguments are acceptable
  */
 function validateResumeArgs(options: AddOptions): string | null {
-  if (options.resume === undefined) return null;
+  if (options.resume === undefined) {
+    return options.message === undefined
+      ? null
+      : "--message requires --resume <taskKey>; use --body to describe a new task.";
+  }
   if (!options.resume.trim()) {
     return "--resume requires a task key.";
   }
@@ -124,6 +134,13 @@ function validateResumeArgs(options: AddOptions): string | null {
     return `--resume re-queues the existing task; drop ${conflicting.join(", ")}.`;
   }
   return null;
+}
+
+/** A positive integer run id, or undefined. */
+function parseRunId(value: string): number | undefined {
+  const trimmed = value.trim();
+  const id = Number(trimmed);
+  return /^\d+$/.test(trimmed) && Number.isSafeInteger(id) && id > 0 ? id : undefined;
 }
 
 /**
@@ -157,19 +174,22 @@ function applyValueFlag(options: AddOptions, flag: string, value: string): strin
     case "--resume":
       options.resume = value;
       break;
+    case "--message": {
+      const parsed = parseTaskMessage(value);
+      if (!parsed.ok) return `--${parsed.error}.`;
+      options.message = parsed.message;
+      break;
+    }
     case "--after":
       if (!value.trim()) return "--after requires a task key.";
       options.after.push(value.trim());
       break;
-    case "--parent-run": {
-      const trimmed = value.trim();
-      const id = Number(trimmed);
-      if (!/^\d+$/.test(trimmed) || !Number.isSafeInteger(id) || id <= 0) {
+    case "--parent-run":
+      options.parentRunId = parseRunId(value);
+      if (options.parentRunId === undefined) {
         return "--parent-run requires a positive integer run id.";
       }
-      options.parentRunId = id;
       break;
-    }
     case "--suggestion":
       if (parseSuggestionId(value.trim()) === undefined) {
         return "--suggestion requires a suggestion id like 3071-0.";

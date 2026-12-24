@@ -495,6 +495,7 @@ export async function reviewImplementation(
         await state.artifacts.addFile(artifact);
       },
       skipPush: true,
+      ...(ctx.operatorReply ? { operatorReply: ctx.operatorReply } : {}),
     });
     const summaryPath = join(taskDir, "auto-review-summary.json");
     writeFileSync(summaryPath, JSON.stringify(result, null, 2));

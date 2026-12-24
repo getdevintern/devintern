@@ -12,6 +12,7 @@ import {
   addChildStartedAtColumn,
   addColumnIfMissing,
 } from "./injected-tasks-migrations";
+import { initTaskMessageSchema } from "./injected-task-messages";
 import { initTaskThreadReportSchema } from "./task-thread-reports";
 
 /**
@@ -187,4 +188,5 @@ export function initInjectedTaskSchema(db: Database): void {
      ON injected_tasks(idempotency_key) WHERE idempotency_key IS NOT NULL`,
   );
   initTaskThreadReportSchema(db);
+  initTaskMessageSchema(db);
 }

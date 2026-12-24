@@ -684,7 +684,11 @@ const expected =
   mode === "implement"
     ? 'export const greeting = "Hello";\n'
     : 'export const greeting = "Hello, world!";\n';
-if (mode !== "conflict" && readFileSync(path, "utf8") !== expected)
+// A task re-queued with a reply continues its branch, where the greeting is
+// already edited; each reply adds its own change so the run has work to deliver.
+const replies =
+  mode === "implement" ? [...agentInput.matchAll(/^### Reply \d+, from /gm)].length : 0;
+if (mode !== "conflict" && replies === 0 && readFileSync(path, "utf8") !== expected)
   throw new Error("Unexpected fixture contents; refusing to edit this workspace");
 if (mode === "review" && !agentInput.includes("E2E_REVIEW_GREETING")) {
   throw new Error("Review feedback marker was not delivered to the agent");
@@ -706,7 +710,8 @@ const replacement =
 // `E2E_HOOK_MARKER_MODE` moves the plant to another turn (default `implement`).
 const markerTurn = process.env.E2E_HOOK_MARKER_MODE ?? "implement";
 const hookMarker = mode === markerTurn ? process.env.E2E_HOOK_MARKER : undefined;
-writeFileSync(path, hookMarker ? `${replacement}// ${hookMarker}\n` : replacement);
+const suffix = hookMarker ?? (replies > 0 ? `Answered reply ${replies}` : undefined);
+writeFileSync(path, suffix ? `${replacement}// ${suffix}\n` : replacement);
 if (mode === "conflict") {
   // The merge resolver trusts the index, not the agent's output: stage the
   // resolved file so `git diff --diff-filter=U` no longer reports it.
@@ -754,8 +759,13 @@ The greeting test consumes the export and still passes.
 ## Verification
 Ran bun test successfully in the fixture project.
 <!-- devintern:summary:end -->`);
-// A run the agent hands back: the edit is made, but the goal is reported blocked.
-if (mode === "implement" && agentInput.includes("E2EOUTCOMEBLOCKED")) {
+// A run the agent hands back: the edit is made, but the goal is reported blocked,
+// until the operator's reply accepts the blocker.
+if (
+  mode === "implement" &&
+  agentInput.includes("E2EOUTCOMEBLOCKED") &&
+  !agentInput.includes("E2EACCEPTBLOCKER")
+) {
   console.log('<!-- devintern:outcome status=blocked reason="E2E fixture gate failed" -->');
 }
 // Opt-in extra report text, e.g. a long summary followed by a suggestions block.

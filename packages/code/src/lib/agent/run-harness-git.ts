@@ -65,6 +65,8 @@ export interface FinalizeContext {
   prTargetBranch: string;
   /** The PR this run is stacked on, when its target is that PR's branch. */
   stackBase?: StackBase;
+  /** The operator's replies on a re-queued ad-hoc task, for auto-review prompts. */
+  operatorReply?: string;
   tracker?: TaskTrackerClient;
   skipComments: boolean;
   hookRetries: number;

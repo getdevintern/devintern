@@ -31,6 +31,13 @@ import { clearAdHocUsageLimitWait } from "./usage-limit-waits";
 import { injectedAttachmentsDir } from "./injected-task-files";
 import { InjectedHarnessHolds } from "./injected-harness-holds";
 import { InjectedTaskControls } from "./injected-task-controls";
+import {
+  deleteTaskHistory,
+  insertTaskMessage,
+  lastStopReason,
+  listTaskMessages,
+} from "./injected-task-messages";
+import type { InjectedTaskMessage, InjectedTaskReply } from "./injected-task-messages";
 import { parseDependsOn, rowToInjectedTask, threadTargetColumnValues } from "./injected-task-row";
 import type {
   InjectedCancelActor,
@@ -569,15 +576,16 @@ export class InjectedTaskStore {
    * must refuse the re-queue while that process is alive, because the retried
    * run would force-remove the worktree the surviving agent is working in. A
    * re-queue that passes the liveness check overwrites both fields when the next
-   * child spawns.
+   * child spawns. `reply` is saved only when the row was re-queued.
    */
   requeueSettled(
     taskKey: string,
-    options: { includeCancelled?: boolean; notBefore?: number } = {},
+    options: { includeCancelled?: boolean; notBefore?: number; reply?: InjectedTaskReply } = {},
   ): InjectedTask | null {
     const statuses = options.includeCancelled ? "'done','failed','cancelled'" : "'done','failed'";
     const db = this.ensureDb();
     const tx = db.transaction(() => {
+      const stopReason = options.reply && lastStopReason(db, taskKey);
       const row = db
         .query(
           `UPDATE injected_tasks
@@ -590,9 +598,15 @@ export class InjectedTaskStore {
         )
         .get(options.notBefore ?? null, taskKey) as InjectedTaskRow | null;
       if (row) db.run("DELETE FROM injected_task_thread_reports WHERE task_id = ?", [row.id]);
+      if (row && options.reply) insertTaskMessage(db, taskKey, options.reply, stopReason);
       return row ? rowToInjectedTask(row) : null;
     });
     return tx.immediate();
+  }
+
+  /** Replies people sent when re-queueing this task, oldest first. */
+  listMessages(taskKey: string): InjectedTaskMessage[] {
+    return listTaskMessages(this.ensureDb(), taskKey);
   }
 
   /**
@@ -922,7 +936,7 @@ export class InjectedTaskStore {
       );
       for (const row of settled) {
         save.run(row.id, row.repo, row.status, row.message, now);
-        db.run("DELETE FROM injected_task_edits WHERE task_key = ?", [row.task_key]);
+        deleteTaskHistory(db, row.task_key);
       }
       const result = db.run(
         `DELETE FROM injected_tasks

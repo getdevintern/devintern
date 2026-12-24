@@ -11,6 +11,8 @@ import { randomUUID } from "crypto";
 
 import type { ManualTriggerOutcome } from "../automation/acquirer";
 import type { RunRecord } from "../state/run-recorder";
+import { parseReplyBody } from "../state/injected-task-messages";
+import type { InjectedTaskReply } from "../state/injected-task-messages";
 import { spawnCliForceRetry } from "../state/run-retry";
 import type { RetryActor, SpawnedRetryProcess } from "../state/run-retry";
 import {
@@ -34,6 +36,18 @@ export interface RetryHandlerDeps {
   spawn?: (taskKey: string, workingDir: string) => SpawnedRetryProcess;
   /** Re-run the automation that produced the run (automation-run retries). */
   trigger?: (automationId: string) => Promise<ManualTriggerOutcome>;
+}
+
+/** The reply sent with a retry; only an ad-hoc task can deliver one to its agent. */
+function replyForRetry(
+  raw: unknown,
+  actor: string,
+  adHoc: boolean,
+): ReturnType<typeof parseReplyBody> {
+  const body = parseReplyBody(raw, actor);
+  return body.ok && body.reply && !adHoc
+    ? { ok: false, error: "a message can only be sent when re-queueing an ad-hoc task" }
+    : body;
 }
 
 /**
@@ -64,12 +78,15 @@ export interface RetryHandlerDeps {
  * @param data - Dashboard data source (also owns the in-flight guard)
  * @param idParam - Raw id path segment
  * @param deps - Injected collaborator overrides (tests)
+ * @param caller - Who the server resolved as the requester
+ * @param raw - Decoded JSON body (`{ message?: string }`, ad-hoc runs only), or undefined
  */
 export async function handleRetryRun(
   data: DashboardData,
   idParam: string,
   deps: RetryHandlerDeps = {},
   caller?: string,
+  raw?: unknown,
 ): Promise<ApiResponse> {
   const id = parseInt(idParam, 10);
   if (!Number.isFinite(id) || String(id) !== idParam) {
@@ -90,6 +107,9 @@ export async function handleRetryRun(
   // The caller the server resolved (`dashboard:<login>`) names who acted.
   const actorLabel =
     caller ?? (await deps.resolveActor?.(data.workingDir))?.email ?? "local-dashboard";
+
+  const body = replyForRetry(raw, actorLabel, eligibility.kind === "injected");
+  if (!body.ok) return badRequest(body.error);
 
   // Automation runs: re-run the automation (its taskKey is only the markdown
   // occurrence file's stem and must never be forced as a tracker key).
@@ -121,7 +141,7 @@ export async function handleRetryRun(
   // a `local-…` key through the CLI would 404 against the tracker, and a fresh
   // `worker add` would start a new branch instead of resuming this attempt.
   if (eligibility.kind === "injected") {
-    return retryInjectedRun(data, id, taskKey, actorLabel);
+    return retryInjectedRun(data, id, taskKey, actorLabel, body.reply);
   }
 
   return data.retryMode === "schedule"
@@ -264,6 +284,7 @@ function retryInjectedRun(
   runId: number,
   taskKey: string,
   actorLabel: string,
+  reply?: InjectedTaskReply,
 ): ApiResponse {
   const store = data.getInjectedTaskStore();
   const task = store.getByTaskKey(taskKey);
@@ -289,7 +310,10 @@ function retryInjectedRun(
   if (interruptedChildStillRunning(task)) {
     return conflict(injectedChildStillRunningMessage(taskKey, task.childPid!));
   }
-  const revived = store.requeueSettled(taskKey, { includeCancelled: true });
+  const revived = store.requeueSettled(taskKey, {
+    includeCancelled: true,
+    ...(reply ? { reply } : {}),
+  });
   if (!revived) {
     return conflict(`ad-hoc task ${taskKey} moved on; reload the run and try again`);
   }

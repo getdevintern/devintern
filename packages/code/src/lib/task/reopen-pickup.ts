@@ -46,12 +46,14 @@ export async function isChangeRequestOpen(
  * @param input.origin - Origin of the run being picked up for
  * @param input.gitEnabled - Whether the feature branch will be checked out
  * @param input.env - Environment carrying the injected row's enqueue time
+ * @param input.repliedAt - When the operator last replied to the task, if ever
  * @param input.lookup - PR state lookup override (tests)
  */
 export function reopenSucceededPickupOption(input: {
   origin?: string;
   gitEnabled: boolean;
   env?: NodeJS.ProcessEnv;
+  repliedAt?: number;
   lookup?: Parameters<typeof isChangeRequestOpen>[1];
 }): Pick<SessionPickupOptions, "reopenSucceeded"> {
   if (input.origin !== "local" || !input.gitEnabled) return {};
@@ -60,6 +62,7 @@ export function reopenSucceededPickupOption(input: {
   return {
     reopenSucceeded: {
       notBefore,
+      ...(input.repliedAt !== undefined ? { repliedAt: input.repliedAt } : {}),
       isChangeRequestOpen: ({ branch }) => isChangeRequestOpen(branch, input.lookup),
     },
   };

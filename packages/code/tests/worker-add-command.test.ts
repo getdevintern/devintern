@@ -119,6 +119,28 @@ describe("worker add argument parsing", () => {
     expect(parseWorkerAddArgs(["--title", "x", "--wait-timeout", "-1"]).kind).toBe("error");
   });
 
+  test("--message needs --resume and a non-empty text within the limit", () => {
+    const parse = (...args: string[]) => parseWorkerAddArgs(args);
+    expect(parse("--resume", "local-x", "--message", " ship it ")).toMatchObject({
+      kind: "ok",
+      options: { resume: "local-x", message: "ship it" },
+    });
+    expect(parse("--title", "x", "--message", "hi")).toEqual({
+      kind: "error",
+      message: expect.stringContaining("--message requires --resume"),
+    });
+    expect(parse("--resume", "local-x", "--message", "  ")).toEqual({
+      kind: "error",
+      message: "--message cannot be empty.",
+    });
+    expect(parse("--resume", "local-x", "--message", "x".repeat(4_000)).kind).toBe("ok");
+    expect(parse("--resume", "local-x", "--message", "x".repeat(4_001))).toEqual({
+      kind: "error",
+      message: expect.stringContaining("the limit is 4000"),
+    });
+    expect(parse("--resume", "local-x", "--message").kind).toBe("error");
+  });
+
   test("parses --resume and rejects flags that fight the existing row", () => {
     expect(parseWorkerAddArgs(["--resume", "local-fix-flaky-test"])).toMatchObject({
       kind: "ok",
@@ -320,6 +342,43 @@ describe("runWorkerAdd", () => {
       expect(revived?.status).toBe("pending");
       expect(revived?.message).toBeUndefined();
       expect(revived?.taskFile).toBe(task.taskFile);
+    } finally {
+      after.close();
+    }
+  });
+
+  test("--resume --message stores the reply, and refuses it for an active task", async () => {
+    const dbPath = workspaceDbPath(dir);
+    const seeded = new InjectedTaskStore(dbPath);
+    seeded.enqueue({
+      taskKey: "local-blocked",
+      repo: "backend",
+      title: "Blocked task",
+      body: "",
+      taskFile: join(dir, "injected", "local-blocked.md"),
+    });
+    seeded.finish(seeded.claimNext()!.id, "failed", "lint fails");
+    seeded.close();
+    const args = ["--workspace", configPath, "--resume", "local-blocked", "--message", " ship it "];
+
+    const first = capture();
+    expect(await runWorkerAdd(args, first.options)).toBe(0);
+    expect(first.out.join("\n")).toContain("Saved your message");
+    // Now pending: the reply is refused rather than dropped without a word.
+    const second = capture();
+    expect(await runWorkerAdd(args, second.options)).not.toBe(0);
+    expect(second.err.join("\n")).toContain("your message was not saved");
+
+    const after = new InjectedTaskStore(dbPath);
+    try {
+      expect(after.listMessages("local-blocked")).toEqual([
+        {
+          actor: "cli",
+          message: "ship it",
+          stopReason: "lint fails",
+          createdAt: expect.any(Number),
+        },
+      ]);
     } finally {
       after.close();
     }
