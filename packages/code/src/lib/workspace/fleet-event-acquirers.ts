@@ -622,6 +622,7 @@ async function buildPrAndRelayAcquirers(options: FleetEventAcquirerOptions): Pro
       queue: state.queue,
       provider: buildFleetCiProvider(gh, ownerOf, nameOf, isGitHubNotFound),
       fixPr,
+      admissionsBlocked: () => options.supervisor?.admissionsBlocked() ?? false,
       settleCiFixRun: (repo, prNumber) => {
         settleInProgressCiFixRun(runStore, repo, prNumber, CI_FIX_INCOMPLETE_REASON);
       },
@@ -639,6 +640,7 @@ async function buildPrAndRelayAcquirers(options: FleetEventAcquirerOptions): Pro
       queue: state.queue,
       gh,
       mergePr: createFleetAutoMerge(eventDeps),
+      admissionsBlocked: () => options.supervisor?.admissionsBlocked() ?? false,
       runStore,
       intervalSeconds,
       verbose,

@@ -663,7 +663,11 @@ Enter skips the wait without a second sign-in, and Ctrl+D or Ctrl+C there
 pauses setup. The PATH has no `systemctl`, so no service step is offered.
 HTTP(S) goes through a refusing loopback proxy that must see zero requests,
 except the sign-in wait's own polling of devintern.com. The PTY cases skip only
-where Bun has no PTY support (Windows).
+where Bun has no PTY support (Windows). GitHub Issues cases run against
+`FakeGitHubIssues` with an exported `GITHUB_TOKEN` and stop at the query prompt:
+a GitHub `origin` is used without a repository or status-label question, the
+repository is asked for a local `origin` or one with issues disabled, and
+`--customize` asks both.
 
 ### Worker init against tracker fakes (`worker init --non-interactive`)
 

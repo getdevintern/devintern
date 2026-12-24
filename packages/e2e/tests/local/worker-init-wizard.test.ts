@@ -16,6 +16,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { cliPath } from "../../helpers/fixture-workspace";
+import { checkedCommand } from "../../helpers/process";
 import { proxyEnvironment, startRecordingProxy } from "../../helpers/recording-proxy";
 import type { RecordingProxy } from "../../helpers/recording-proxy";
 import {
@@ -561,36 +562,143 @@ ptyTest(
   180_000,
 );
 
+/** Environment and origin for a GitHub Issues run against the fake. */
+async function useGitHubOrigin(
+  fixture: WorkerInitFixture,
+  github: FakeGitHubIssues,
+): Promise<Record<string, string>> {
+  await checkedCommand(
+    ["git", "remote", "set-url", "origin", `https://github.com/${github.slug}.git`],
+    fixture.repoDir,
+    fixture.env,
+  );
+  return githubTokenEnvironment(github);
+}
+
+function githubTokenEnvironment(github: FakeGitHubIssues): Record<string, string> {
+  return {
+    GITHUB_TOKEN: github.token,
+    BUN_OPTIONS: `--preload ${join(import.meta.dir, "../../helpers/github-api-redirect-preload.cjs")}`,
+    E2E_GITHUB_API_URL: github.url,
+    NO_PROXY: "127.0.0.1,localhost,::1",
+  };
+}
+
+const USE_ENV_TOKEN: Answer = [/Use GITHUB_TOKEN from your environment\? \[Y\/n\]: $/, "\r"];
+/** The tracker step is done; stop at the next question. */
+const STOP_AT_QUERY: Answer = [/Ready-tasks query[^\n]*: $/, CTRL_C];
+
 ptyTest(
   "worker init wizard: an exported GITHUB_TOKEN is offered for the GitHub tracker, saved, and never printed or prompted for",
   async () => {
     await withWizardFixture(async (fixture, proxy) => {
       const github = new FakeGitHubIssues([]);
       try {
+        // The fixture's origin is a local path, so the repository is asked.
         const answers: Answer[] = [
           [TRACKER_PROMPT, "github\r"],
-          [/Use GITHUB_TOKEN from your environment\? \[Y\/n\]: $/, "\r"],
+          USE_ENV_TOKEN,
           [/Repository \(e\.g\. owner\/repo\): $/, `${github.slug}\r`],
-          [/Comma-separated status label names[^\n]*: $/, "\r"],
-          // The tracker step is done; stop at the next question.
-          [/Ready-tasks query[^\n]*: $/, CTRL_C],
+          STOP_AT_QUERY,
         ];
         const run = await runWizard(fixture, proxy, answers, {
           licensing: false,
-          env: {
-            GITHUB_TOKEN: github.token,
-            BUN_OPTIONS: `--preload ${join(import.meta.dir, "../../helpers/github-api-redirect-preload.cjs")}`,
-            E2E_GITHUB_API_URL: github.url,
-            NO_PROXY: "127.0.0.1,localhost,::1",
-          },
+          env: githubTokenEnvironment(github),
         });
         expect(run.output).not.toContain("GITHUB_TOKEN is required");
         expect(run.output).not.toContain("GitHub personal access token");
+        expect(run.output).not.toContain("status label names");
         expect(run.output).toContain("Using GITHUB_TOKEN from your environment");
         expect(run.output).toContain("Connection verified");
         expect(run.rawOutput).not.toContain(github.token);
         expect(readFileSync(fixture.envPath, "utf8")).toContain(`GITHUB_TOKEN=${github.token}`);
         expect(statSync(fixture.envPath).mode & 0o777).toBe(0o600);
+      } finally {
+        github.stop();
+      }
+    });
+  },
+  180_000,
+);
+
+ptyTest(
+  "worker init wizard: GitHub Issues on a GitHub origin asks neither the repository nor status labels",
+  async () => {
+    await withWizardFixture(async (fixture, proxy) => {
+      const github = new FakeGitHubIssues([]);
+      try {
+        const env = await useGitHubOrigin(fixture, github);
+        // Enter everywhere: GitHub is the default for this origin and token.
+        const answers: Answer[] = [[TRACKER_PROMPT, "\r"], USE_ENV_TOKEN, STOP_AT_QUERY];
+        const run = await runWizard(fixture, proxy, answers, { licensing: false, env });
+        expect(run.output).toContain(`Repository: ${github.slug} (from origin)`);
+        expect(run.output).toContain(
+          "Status labels are optional: set their names under [trackers] in workspace.toml,",
+        );
+        expect(run.output).toContain(
+          "list them all in GITHUB_STATUS_LABELS in the env file so old ones are removed.",
+        );
+        expect(run.output).not.toContain("Repository [");
+        expect(run.output).not.toContain("status label names");
+        expect(run.output).toContain("Connection verified");
+        const saved = readFileSync(fixture.envPath, "utf8");
+        expect(saved).toContain(`GITHUB_REPO=${github.slug}\n`);
+        expect(saved).not.toContain("GITHUB_STATUS_LABELS");
+      } finally {
+        github.stop();
+      }
+    });
+  },
+  180_000,
+);
+
+ptyTest(
+  "worker init wizard: the repository is asked when issues are disabled on origin",
+  async () => {
+    await withWizardFixture(async (fixture, proxy) => {
+      const github = new FakeGitHubIssues([]);
+      github.issuesEnabled = false;
+      try {
+        const env = await useGitHubOrigin(fixture, github);
+        const answers: Answer[] = [
+          [TRACKER_PROMPT, "\r"],
+          USE_ENV_TOKEN,
+          [/Repository \[e2e-org\/fixture\]: $/, "\r"],
+          STOP_AT_QUERY,
+        ];
+        const run = await runWizard(fixture, proxy, answers, { licensing: false, env });
+        expect(run.output).toContain(`Issues are disabled on ${github.slug} (origin).`);
+        expect(run.output).not.toContain("(from origin)");
+      } finally {
+        github.stop();
+      }
+    });
+  },
+  180_000,
+);
+
+ptyTest(
+  "worker init wizard: --customize still asks the repository and the status labels",
+  async () => {
+    await withWizardFixture(async (fixture, proxy) => {
+      const github = new FakeGitHubIssues([]);
+      try {
+        const env = await useGitHubOrigin(fixture, github);
+        const answers: Answer[] = [
+          [TRACKER_PROMPT, "\r"],
+          USE_ENV_TOKEN,
+          [/Repository \[e2e-org\/fixture\]: $/, "\r"],
+          [/Comma-separated status label names[^\n]*: $/, "To Do,In Review\r"],
+          STOP_AT_QUERY,
+        ];
+        await runWizard(fixture, proxy, answers, {
+          licensing: false,
+          args: ["--customize"],
+          env,
+        });
+        const saved = readFileSync(fixture.envPath, "utf8");
+        expect(saved).toContain(`GITHUB_REPO=${github.slug}\n`);
+        expect(saved).toContain("GITHUB_STATUS_LABELS=To Do,In Review\n");
       } finally {
         github.stop();
       }

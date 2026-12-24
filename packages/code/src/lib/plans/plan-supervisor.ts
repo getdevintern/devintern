@@ -40,6 +40,8 @@ import { CONFORMANCE_GAPS_TRIGGER, createGhDiffFetcher, createGhHeadFetcher } fr
 import type { DiffFetcher, HeadFetcher } from "./conformance";
 import { guardSilentTurn, mismatchAcceptance } from "./silent-turn";
 import { pendingPlanWork, runPlanReviews } from "./review-batch";
+import { loadPlanPolicy } from "./plan-policy";
+import type { PlanPolicy } from "./plan-policy";
 import { publishPlanReport } from "./plan-report";
 import { gatherBriefing } from "./supervisor-briefing";
 import { PlanEventRules, RULES_ACTOR } from "./plan-event-rules";
@@ -98,6 +100,7 @@ export class PlanSupervisor {
       limitedUntil: (harness) => this.limitedUntil(harness),
       askQuestion: (context, plan, input) => this.askQuestion(context, plan, input),
       notified: (plan) => this.notified(plan),
+      policy: () => this.policy(),
     });
     this.assistantView = options.assistant ?? workspaceFileView(options.workspaceDir);
     this.usageLimits =
@@ -231,6 +234,16 @@ export class PlanSupervisor {
     return Math.min(...(untils as number[]));
   }
 
+  /** What the workspace allows; undefined when its config cannot be read right now. */
+  private policy(): PlanPolicy | undefined {
+    try {
+      return loadPlanPolicy(this.options.workspaceDir);
+    } catch (error) {
+      this.log(`⚠️  [plans] could not read the workspace config: ${(error as Error).message}`);
+      return undefined;
+    }
+  }
+
   // ---- questions ---------------------------------------------------------
 
   private notified(plan: Pick<Plan, "id" | "title">) {
@@ -258,6 +271,8 @@ export class PlanSupervisor {
       pair?: [string, string];
       /** The question is about an instruction the supervisor did not act on. */
       instruction?: boolean;
+      /** The question says the task's dependents cannot start; it closes when they do. */
+      blocksDependents?: boolean;
     },
   ): void {
     const { plans, queue } = context;
@@ -597,6 +612,9 @@ export class PlanSupervisor {
         planId: plan.id,
         settings: this.options.settings(),
         personRequested: triggers.length === 0 && instructions.length > 0,
+        partials: new Set(
+          triggers.flatMap((t) => (t.kind === "partial" && t.taskKey ? [t.taskKey] : [])),
+        ),
         gaps: {
           taskKeys: new Set(gaps.flatMap((t) => (t.taskKey ? [t.taskKey] : []))),
           only: gaps.length > 0 && gaps.length === triggers.length && instructions.length === 0,

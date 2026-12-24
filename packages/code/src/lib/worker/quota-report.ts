@@ -1,9 +1,13 @@
 /**
- * Record the quota a harness reported during a run. In a process with the
+ * Harness capacity shared through the queue database.
+ *
+ * Records the quota a harness reported during a run. In a process with the
  * worker's failover controller the snapshot updates routing directly; in a
  * worker child (or a one-shot CLI run) it is written to the shared queue so
  * the worker and dashboard can pick it up without waiting for this process.
  */
+
+import { existsSync } from "fs";
 
 import type { AgentHarness, AgentQuotaSnapshot } from "@devintern/agent-harness";
 
@@ -75,4 +79,25 @@ export function trackHarnessQuota(
     const final = run?.quota();
     if (final) report(final);
   };
+}
+
+/**
+ * When a harness's usage limit recorded by the worker ends, for a process that
+ * does not own the queue. A missing or unreadable database counts as no limit.
+ *
+ * @param harness - Canonical harness name
+ * @returns Epoch ms, or null without a recorded limit
+ */
+export function readHarnessLimit(harness: string): number | null {
+  let queue: WebhookQueue | null = null;
+  try {
+    const dbPath = resolveQueueDbPath();
+    if (!existsSync(dbPath)) return null;
+    queue = new WebhookQueue({ dbPath, readonly: true });
+    return queue.getRateLimit(harness);
+  } catch {
+    return null;
+  } finally {
+    queue?.close();
+  }
 }

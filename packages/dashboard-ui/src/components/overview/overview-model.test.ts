@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 
 import {
+  capacityExtras,
   capacityRatio,
   formatAgo,
   formatIn,
@@ -43,7 +44,16 @@ function overview(overrides: Partial<OverviewResponse> = {}): OverviewResponse {
     generatedAt: NOW,
     worker: { status: "running", pid: 42, startedAt: new Date(NOW - 3 * HOUR).toISOString() },
     config: { status: "ok", path: "/w/workspace.toml" },
-    capacity: { running: 0, maxConcurrency: 4, perRepo: [], unattributed: 0, runs: [] },
+    capacity: {
+      running: 0,
+      maxConcurrency: 4,
+      slotRuns: 0,
+      waiting: 0,
+      overCapacity: false,
+      perRepo: [],
+      unattributed: 0,
+      runs: [],
+    },
     harnesses: harnesses(),
     trackers: {
       mode: "teams",
@@ -328,4 +338,14 @@ test("an elapsed limit with nothing run since is flagged as unconfirmed, not hea
       }),
     ),
   ).toEqual({ kind: "limited", names: ["codex"] });
+});
+
+test("capacity extras name the jobs outside the per-repo count", () => {
+  const none = { exemptPrJobs: 0, outOfBudget: 0, waiting: 0 };
+  expect(capacityExtras(none)).toBeNull();
+  expect(capacityExtras({ ...none, exemptPrJobs: 1 })).toBe("+ 1 PR job");
+  expect(capacityExtras({ ...none, outOfBudget: 2 })).toBe("+ 2 automations");
+  expect(capacityExtras({ exemptPrJobs: 1, outOfBudget: 1, waiting: 3 })).toBe(
+    "+ 1 PR job, 1 automation, 3 waiting",
+  );
 });

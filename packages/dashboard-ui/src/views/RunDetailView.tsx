@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 
+import { AgentUsageSection } from "@/components/AgentUsage";
 import { AskButton, SubjectChats } from "@/components/assistant/AskAssistant";
 import { openAssistant } from "@/lib/assistant-bus";
 import { RunResult } from "@/components/RunResult";
@@ -774,6 +775,11 @@ export function RunDetailView({ runId }: { runId: number; onBack?: () => void })
                 stages={data.stages}
                 artifacts={data.artifacts}
                 compact={Boolean(report)}
+              />
+              <AgentUsageSection
+                usage={data.agentUsage}
+                empty="No finished agent calls recorded for this run."
+                heading="h3"
               />
             </div>
             <aside aria-label="Run facts" className="rd-rail space-y-6">

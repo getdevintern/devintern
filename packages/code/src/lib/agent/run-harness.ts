@@ -102,6 +102,8 @@ interface RunAgentHarnessOptions {
    * it (`summary` is its report) and was deferred during `step`.
    */
   resumeDelivery?: { step: string; summary: string; checkpoint?: DeliveryCheckpoint };
+  /** Model of this one session, instead of the task's (a repair's `fixModel`). */
+  sessionModel?: string;
   /** Agent session of a run a usage limit interrupted, for the implementation session to continue. */
   resumeSession?: SessionResumeRequest;
 }
@@ -189,7 +191,7 @@ export async function runAgentSession(
 
   const timeoutMinutes = agentTimeoutMinutes();
 
-  const model = resolveAgentModel(harness.name);
+  const model = options.sessionModel ?? resolveAgentModel(harness.name);
   const effort = resolveAgentEffort();
   const { args: agentArgs, env: agentEnv } = await buildHarnessInvocation(harness, resolvedPath, {
     maxTurns,
@@ -741,8 +743,9 @@ export async function runAgentHarness(input: RunAgentHarnessOptions): Promise<st
         pipelineDir: pipelineDirFor(selection),
         artifactPolicy: configuredPipeline?.artifacts,
         artifactUploader,
-        runRepair: async (prompt, label, step) => {
-          const repair = await runAgentSession(input, prompt, label, undefined, step);
+        runRepair: async (prompt, label, step, model) => {
+          const repairInput = model ? { ...input, sessionModel: model } : input;
+          const repair = await runAgentSession(repairInput, prompt, label, undefined, step);
           return repair.kind === "complete"
             ? { kind: "complete", stdout: repair.context.stdoutOutput }
             : { kind: "halted" };

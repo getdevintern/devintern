@@ -288,6 +288,49 @@ describe("createTrackerClient (explicit env)", () => {
     }
   });
 
+  // The setup wizard tells users to list their labels in GITHUB_STATUS_LABELS for this reason.
+  test.each([
+    [undefined, ["devintern", "In Progress", "In Review"]],
+    ["In Progress,In Review", ["devintern", "In Review"]],
+  ])("GitHub transitions with GITHUB_STATUS_LABELS=%s leave %j", async (statusLabels, expected) => {
+    let issueLabels = ["devintern"];
+    const toLabels = (names: string[]) => names.map((name) => ({ name, description: null }));
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const { pathname } = new URL(input instanceof Request ? input.url : String(input));
+      const method = init?.method ?? "GET";
+      if (method === "GET" && pathname === "/repos/acme/webapp/labels") {
+        return Response.json(toLabels(["devintern", "In Progress", "In Review"]));
+      }
+      if (method === "GET" && pathname === "/repos/acme/webapp/issues/7") {
+        return Response.json({ number: 7, state: "open", labels: toLabels(issueLabels) });
+      }
+      const labelsPath = "/repos/acme/webapp/issues/7/labels";
+      if (method === "POST" && pathname === labelsPath) {
+        issueLabels.push(...JSON.parse(String(init?.body)).labels);
+        return Response.json(toLabels(issueLabels));
+      }
+      if (method === "DELETE" && pathname.startsWith(`${labelsPath}/`)) {
+        const removed = decodeURIComponent(pathname.slice(labelsPath.length + 1));
+        issueLabels = issueLabels.filter((name) => name !== removed);
+        return Response.json(toLabels(issueLabels));
+      }
+      throw new Error(`Unexpected request: ${method} ${pathname}`);
+    }) as unknown as typeof fetch;
+    try {
+      const client = createTrackerClient("github", {
+        GITHUB_TOKEN: "ghp_test",
+        GITHUB_REPO: "acme/webapp",
+        ...(statusLabels ? { GITHUB_STATUS_LABELS: statusLabels } : {}),
+      });
+      await client.transitionStatus("7", "In Progress");
+      await client.transitionStatus("7", "In Review");
+      expect(issueLabels).toEqual(expected);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
   test("throws on missing credentials in the provided map only", () => {
     expect(() => createTrackerClient("linear", {})).toThrow(/LINEAR_API_KEY/);
   });

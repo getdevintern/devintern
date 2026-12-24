@@ -583,7 +583,6 @@ describe("runInitWizard", () => {
       "github",
       "ghp_token",
       "acme/widgets",
-      "", // skip status labels
       "n", // decline sign-in offer
     ]);
 
@@ -984,7 +983,6 @@ describe("runInitUpgrade", () => {
         "github", // target tracker
         "", // accept the GitHub CLI token
         "acme/app", // GITHUB_REPO
-        "", // skip status labels
       ]);
       await runInitUpgrade({
         envPath: upgradeEnvPath(),

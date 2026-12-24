@@ -14,6 +14,7 @@ import { existsSync } from "fs";
 import { tmpdir } from "os";
 import { dirname, isAbsolute, join, resolve } from "path";
 import { StringDecoder } from "string_decoder";
+import { spawnInAgentCgroup } from "./agent-cgroup.js";
 import type { AgentTaskEvents, TaskEventSupport } from "./limit-types.js";
 import { resolveOutputBaseDir } from "./private-dir.js";
 import { spawnReapable } from "./process-reaper.js";
@@ -356,7 +357,7 @@ export async function spawnAgent(options: SpawnAgentOptions): Promise<SpawnedAge
   const args = events?.args ?? options.args;
   /** Spawn, decode event output when requested, then attach the sink to the result. */
   const start = (path: string, argv: readonly string[], opts: SpawnOptions) => {
-    const child = spawnReapable(path, argv, opts);
+    const child = spawnInAgentCgroup(() => spawnReapable(path, argv, opts));
     const releaseOutput = events || sink ? holdOutput(child) : undefined;
     const run =
       events &&

@@ -37,7 +37,10 @@ const log = (message: string) => logs.push(message);
 const configPath = () => join(workspace, "workspace.toml");
 
 beforeEach(() => {
-  for (const key of ENV_KEYS) saved[key] = process.env[key];
+  for (const key of ENV_KEYS) {
+    saved[key] = process.env[key];
+    delete process.env[key];
+  }
   root = mkdtempSync(join(tmpdir(), "onboarding-manual-repo-"));
   checkout = join(root, "checkout");
   workspace = join(root, "home");
@@ -152,18 +155,15 @@ describe("devintern init wizard", () => {
     };
   }
 
-  test("defaults the repo from origin, keeps it on edit, records the tracker, skips sign-in", async () => {
+  test("uses the repo from origin, keeps it on edit, records the tracker, skips sign-in", async () => {
     const seen: Array<Record<string, string>> = [];
     await runInitWizard({
       prompt: queue([
         "github",
-        "ghp_first",
-        "", // repo: origin default
-        "", // labels
+        "ghp_first", // the repo comes from origin
         "e", // edit values after the failed check
         "", // token: keep
         "", // repo: keep
-        "", // labels
         "y", // sign in
       ]),
       probe: (_, env) => {
@@ -175,6 +175,7 @@ describe("devintern init wizard", () => {
       signIn: () => Promise.reject(new LoginSkippedError()),
       listInstalledAgents: agents,
       githubCliToken: () => null,
+      checkGitHubIssues: async () => "readable",
       cwd: checkout,
       log,
     });
@@ -182,6 +183,7 @@ describe("devintern init wizard", () => {
     expect(seen[1]?.GITHUB_TOKEN).toBe("ghp_first");
     expect(loadWorkspaceConfig(configPath()).defaults.tracker).toBe("github");
     const all = logs.join("\n");
+    expect(all).toContain("Repository: acme/notes (from origin)");
     expect(all).toContain("Initializing @getdevintern/code");
     expect(all).toContain("Sign-in skipped. Sign in later with `devintern worker login");
     // Setup carries on to the readiness checklist.
@@ -211,7 +213,7 @@ describe("devintern init wizard", () => {
   });
 
   test("skipping validation names the env file the values went to", async () => {
-    const answers = ["github", "ghp_x", "acme/notes", "", "s"];
+    const answers = ["github", "ghp_x", "acme/notes", "s"];
     await runTrackerSetup(
       () => Promise.resolve(answers.shift() ?? ""),
       log,

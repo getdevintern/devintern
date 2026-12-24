@@ -28,6 +28,7 @@
  *   or CI passes, which resets the budget outright.
  */
 
+import { AdmissionHoldNotice } from "./admission-hold-notice";
 import { startFirstTickInBackground } from "./background-tick";
 import { mkdtempSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
@@ -51,6 +52,7 @@ import { GreenPollBackoff } from "./ci-green-backoff";
 import { truncateCiLogs } from "./ci-log-excerpt";
 import type { CiFixResult } from "./ci-fix-cli";
 import { postCiEscalation } from "./ci-escalation";
+import { parseSnapshot } from "./ci-snapshot";
 
 import type {
   CiProvider,
@@ -93,6 +95,8 @@ export interface CiFailureWatcherAcquirerOptions {
   maxAttempts?: number;
   /** Live workspace switch; false suppresses all GitHub polling and fixes. */
   enabled?: () => boolean;
+  /** Whether the worker is rejecting new jobs; CI is observed but no repair starts. */
+  admissionsBlocked?: () => boolean;
   /** Clock override for deterministic scheduling tests. */
   now?: () => number;
   verbose?: boolean;
@@ -126,12 +130,6 @@ export const CI_FIX_INCOMPLETE_REASON = "CI fix attempt did not complete";
 /** Default consecutive-attempt cap per PR (`CI_FIX_MAX_ATTEMPTS` override). */
 export const DEFAULT_CI_FIX_MAX_ATTEMPTS = 3;
 
-interface CachedCiSnapshot {
-  sha: string;
-  state: CiAggregateState;
-  failures: PendingFailure[];
-}
-
 type PollOutcome = "active" | "unchanged-green" | "removed";
 
 /** One ETag-cached change fetch from the CI provider. */
@@ -164,18 +162,6 @@ interface CiPollProgress {
   ciQueried: boolean;
 }
 
-function parseSnapshot(value?: string): CachedCiSnapshot | null {
-  if (!value?.startsWith("{")) return null;
-  try {
-    const parsed = JSON.parse(value) as CachedCiSnapshot;
-    return parsed && typeof parsed.sha === "string" && Array.isArray(parsed.failures)
-      ? parsed
-      : null;
-  } catch {
-    return null;
-  }
-}
-
 /**
  * Watches CI on the agent's own PRs and triggers autofix runs.
  */
@@ -186,12 +172,18 @@ export class CiFailureWatcherAcquirer implements Acquirer {
   private busy = false;
   private greenBackoff = new GreenPollBackoff(() => this.now());
   private authFailures = new CiAuthFailureThrottle(this.name, () => this.now());
+  private readonly admissionHold: AdmissionHoldNotice;
 
   constructor(options: CiFailureWatcherAcquirerOptions) {
     this.options = {
       ...options,
       maxAttempts: options.maxAttempts ?? parseMaxAttemptsFromEnv(DEFAULT_CI_FIX_MAX_ATTEMPTS),
     };
+    this.admissionHold = new AdmissionHoldNotice(options.admissionsBlocked, {
+      held:
+        `⏸️  [${this.name}] CI fixes held: the worker is not starting new work ` +
+        "(waiting to restart or shutting down); failing PRs are repaired afterwards",
+    });
   }
 
   /** Start watching: immediate first tick, then on the configured interval. */
@@ -243,6 +235,8 @@ export class CiFailureWatcherAcquirer implements Acquirer {
     this.busy = true;
 
     try {
+      // Notice a lifted hold even when nothing fails, so the next one is logged.
+      this.admissionHold.blocked();
       this.authFailures.beginTick();
       const watchedPrs =
         this.options.watchedChanges?.() ?? this.options.workerState.listOpenAgentPrs();
@@ -397,7 +391,8 @@ export class CiFailureWatcherAcquirer implements Acquirer {
       return "active";
     }
 
-    if (fresh.length === 0) {
+    // Held failures stay unprocessed, so the first poll after the hold repairs them.
+    if (fresh.length === 0 || this.admissionHold.holds()) {
       return "active";
     }
 

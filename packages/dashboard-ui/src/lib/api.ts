@@ -7,7 +7,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { AutomationActivity, AutomationDeferral } from "@/lib/api-automations";
-import type { RunActivity, StatsShipped } from "@/lib/api-stats";
+import type { AgentUsageBreakdown, RunActivity, StatsShipped } from "@/lib/api-stats";
 import { TASKS_URL } from "@/lib/api-create-task";
 import type { RunSuggestion } from "./api-suggestions";
 
@@ -148,6 +148,8 @@ export interface RunDetailResponse {
   stages: RunStageRecord[];
   /** Retry action metadata for this run (eligibility + audit trail). */
   retry: RetryInfo;
+  /** Agent time and tokens of this run (absent from older servers). */
+  agentUsage?: AgentUsageBreakdown;
   /** Per-execution harness transcripts attributed to this run, newest first. */
   harnessLogs: HarnessLogFile[];
   /** Task artifacts under the run's output directory, sorted by path. */
@@ -536,6 +538,7 @@ export interface StatsResponse {
     /** Merged PRs per week: `runsPerWeek` buckets plus merge-only weeks. Absent from older workers. */
     mergedPrsPerWeek?: { weekStart: string; count: number }[];
     shipped?: StatsShipped; // Absent from older workers.
+    agentUsage?: AgentUsageBreakdown; // Absent from older workers.
     medianDurationMs: number | null;
     byHarness: {
       harness: string;

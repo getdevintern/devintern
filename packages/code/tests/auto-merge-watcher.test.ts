@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "fs";
 import { join } from "path";
 import { tmpdir } from "os";
@@ -43,7 +43,12 @@ describe("AutoMergeWatcherAcquirer", () => {
 
   const liveRuns = () => runs.filter((run) => run !== null);
   const watcher = (
-    extra: { quietSeconds?: number; harness?: string; recheckOnPush?: boolean } = {},
+    extra: {
+      quietSeconds?: number;
+      harness?: string;
+      recheckOnPush?: boolean;
+      admissionsBlocked?: () => boolean;
+    } = {},
   ) =>
     new AutoMergeWatcherAcquirer({
       intervalSeconds: 60,
@@ -52,6 +57,7 @@ describe("AutoMergeWatcherAcquirer", () => {
       enabled: () => enabled,
       now: () => now,
       quietSeconds: extra.quietSeconds ?? 0,
+      admissionsBlocked: extra.admissionsBlocked,
       fetchPr: async () => ({ data: pr, notModified: false }),
       mergePr: async (_repo, prNumber, sha, { lastAttempt, ciWaitPosted }) => {
         calls.push({
@@ -132,6 +138,57 @@ describe("AutoMergeWatcherAcquirer", () => {
     });
     await held.tick();
     expect(calls).toHaveLength(0);
+  });
+
+  describe("admission hold", () => {
+    test("checks nothing and logs once while held, then checks the PR once", async () => {
+      let held = true;
+      const w = watcher({ admissionsBlocked: () => held });
+      const log = spyOn(console, "log").mockImplementation(() => {});
+      try {
+        for (let i = 0; i < 3; i++) await w.tick();
+        expect(calls).toHaveLength(0);
+        expect(runs).toHaveLength(0);
+        expect(log).toHaveBeenCalledTimes(1);
+        expect(String(log.mock.calls[0]?.[0])).toContain("auto-merge checks held");
+        // The clock has not moved, so any backoff would skip this pass.
+        held = false;
+        await w.tick();
+        await w.tick();
+        expect(calls).toHaveLength(1);
+      } finally {
+        log.mockRestore();
+      }
+    });
+
+    test("a Run now requested while held applies to the first pass after it", async () => {
+      let held = true;
+      const w = watcher({ quietSeconds: 300, admissionsBlocked: () => held });
+      expect(w.runNow()).toEqual({ ok: true });
+      await w.tick();
+      expect(calls).toHaveLength(0);
+      held = false;
+      await w.tick();
+      expect(calls).toHaveLength(1);
+    });
+
+    test("a hold that begins mid-pass stops it and keeps its Run now", async () => {
+      workerState.recordAgentPr({ repo: REPO, prNumber: 8 });
+      let held = true;
+      const w = watcher({
+        quietSeconds: 300,
+        // The first check of a PR starts the hold.
+        admissionsBlocked: () => held || calls.length === 1,
+      });
+      w.runNow();
+      held = false;
+      await w.tick();
+      expect(calls).toHaveLength(1);
+      expect(runs).toHaveLength(1);
+      const first = calls.splice(0)[0]?.prNumber;
+      await w.tick();
+      expect([first, calls[0]?.prNumber].sort()).toEqual([7, 8]);
+    });
   });
 
   test("does nothing while disabled", async () => {
