@@ -24,16 +24,15 @@
  */
 
 import { expect, test } from "bun:test";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync } from "node:fs";
 import { throwCleanupFailures } from "../../helpers/cleanup";
 import type { CleanupFailure } from "../../helpers/cleanup";
 import { statusesFor } from "../../helpers/offline-jira";
 import { checkedCommand } from "../../helpers/process";
 import { IMPLEMENTATION_COMMENT_MARKER } from "../../helpers/tracker-lifecycle";
-import { buildTrackerSettings } from "../../helpers/tracker-scenario";
 import { cliPath, WorkerFixture } from "../../helpers/worker";
 import { FakeJiraTracker, JIRA_BLOCKS_LINK, JIRA_RELATES_LINK } from "../../providers/fake-jira";
+import { writeTrackerSettings } from "../../helpers/tracker-settings";
 
 /** Poll ticks to observe after each settled state, proving nothing else runs. */
 const QUIET_TICKS = 3;
@@ -191,16 +190,7 @@ async function assertNeverStarted(
  */
 async function startWorker(worker: WorkerFixture, tracker: FakeJiraTracker): Promise<void> {
   await worker.prepare();
-  const settingsDir = join(worker.seed, ".devintern-code");
-  mkdirSync(settingsDir, { recursive: true });
-  writeFileSync(
-    join(settingsDir, "settings.json"),
-    `${JSON.stringify(buildTrackerSettings("jira", tracker.projectKey(), statusesFor(tracker)), null, 2)}\n`,
-  );
-  const seedGit = (...args: string[]) => checkedCommand(["git", ...args], worker.seed, worker.env);
-  await seedGit("add", "-f", ".devintern-code/settings.json");
-  await seedGit("commit", "-m", "Add Jira project settings");
-  await seedGit("push");
+  writeTrackerSettings(worker, "jira", tracker.projectKey(), statusesFor(tracker));
   worker.start();
   await worker.waitForReady();
 }

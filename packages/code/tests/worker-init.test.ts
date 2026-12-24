@@ -29,7 +29,6 @@ import {
 } from "../src/lib/observability/analytics";
 import {
   configureWorkerOperatingPolicy,
-  copyProjectSessionToWorkspace,
   defaultEnsureTracker,
   generateWebhookSecret,
   renderLaunchdPlist,
@@ -160,9 +159,8 @@ describe("runWorkerInit", () => {
   beforeEach(() => {
     tempDir = mkdtempSync(path.join(tmpdir(), "devintern-worker-init-"));
     workspaceDir = path.join(tempDir, "workspace");
-    mkdirSync(path.join(tempDir, ".devintern-code"), { recursive: true });
     mkdirSync(workspaceDir, { recursive: true });
-    writeFileSync(path.join(tempDir, ".devintern-code", ".env"), "TASK_TRACKER=markdown\n", "utf8");
+    writeFileSync(path.join(workspaceDir, ".env"), "TASK_TRACKER=markdown\n", "utf8");
     writeFileSync(
       path.join(workspaceDir, "workspace.toml"),
       '[defaults]\ntracker = "markdown"\n\n[[repos]]\nname = "app"\nremote = "git@github.com:acme/app.git"\n',
@@ -250,7 +248,7 @@ describe("runWorkerInit", () => {
     const config = loadWorkspaceConfig(path.join(workspaceDir, "workspace.toml"));
     expect(config.defaults.taskQuery).toBe("status=todo");
     expect(config.defaults.tracker).toBe("markdown");
-    const env = readFileSync(path.join(tempDir, ".devintern-code", ".env"), "utf8");
+    const env = readFileSync(path.join(workspaceDir, ".env"), "utf8");
     expect(env).not.toContain("WORKER_TASK_QUERY");
     expect(logs.join("\n")).toContain("3 task(s) match");
     expect(logs.join("\n")).not.toContain("webhook listener");
@@ -2559,8 +2557,8 @@ GITLAB_WEBHOOK_ADMIN_TOKEN = "admin"
     const log = (m: string) => logs.push(m);
 
     beforeEach(() => {
-      // No legacy checkout .env and no TASK_TRACKER anywhere.
-      rmSync(path.join(tempDir, ".devintern-code"), { recursive: true, force: true });
+      // No TASK_TRACKER anywhere.
+      rmSync(path.join(workspaceDir, ".env"), { force: true });
       delete process.env.TASK_TRACKER;
       delete process.env.GITHUB_TOKEN;
       delete process.env.GITHUB_REPO;
@@ -2659,36 +2657,17 @@ GITLAB_WEBHOOK_ADMIN_TOKEN = "admin"
   });
 });
 
-test("worker setup copies an existing project session without replacing workspace sign-in", () => {
-  const root = mkdtempSync(path.join(tmpdir(), "worker-session-copy-"));
-  try {
-    const project = path.join(root, "project");
-    const workspace = path.join(root, "workspace");
-    mkdirSync(path.join(project, ".devintern-code"), { recursive: true });
-    writeFileSync(path.join(project, ".devintern-code", ".auth-session.json"), "project-session");
-    expect(copyProjectSessionToWorkspace(project, workspace)).toBe(true);
-    const target = path.join(workspace, "state", "code", ".auth-session.json");
-    expect(readFileSync(target, "utf8")).toBe("project-session");
-    expect(statSync(target).mode & 0o777).toBe(0o600);
-    writeFileSync(target, "workspace-session");
-    expect(copyProjectSessionToWorkspace(project, workspace)).toBe(false);
-    expect(readFileSync(target, "utf8")).toBe("workspace-session");
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
-});
-
 describe("workerAuthSessionPath (DEV-126)", () => {
   test("resolves to the workspace's code state directory", () => {
     const workspaceDir = path.join(tmpdir(), "worker-auth-ws");
-    expect(workerAuthSessionPath("/imported/repo", workspaceDir)).toBe(
+    expect(workerAuthSessionPath(workspaceDir)).toBe(
       path.join(workspaceDir, "state", "code", ".auth-session.json"),
     );
   });
 
-  test("falls back to the project config dir before the workspace exists", () => {
-    expect(workerAuthSessionPath("/imported/repo")).toBe(
-      path.join("/imported/repo", ".devintern-code", ".auth-session.json"),
+  test("defaults to the resolved workspace before it is written", () => {
+    expect(workerAuthSessionPath()).toBe(
+      path.join(process.env.DEVINTERN_WORKSPACE_DIR!, "state", "code", ".auth-session.json"),
     );
   });
 });

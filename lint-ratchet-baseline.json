@@ -343,9 +343,6 @@
   "packages/code/src/lib/workspace/gitlab-fleet-events.ts": {
     "max-lines-per-function": 1
   },
-  "packages/code/src/lib/workspace/init.ts": {
-    "max-lines": 1
-  },
   "packages/code/src/lib/workspace/injected-enqueue.ts": {
     "complexity": 1
   },

@@ -4,7 +4,7 @@ sidebarLabel: "Configuration"
 description: "Use when setting up the .env file, choosing a task tracker, connecting GitHub or Bitbucket, or finding the page for agent, sandbox, and advanced settings in DevIntern Code."
 section: "Automation Reference"
 order: 0
-dateModified: 2026-12-16
+dateModified: 2026-12-24
 ---
 
 # DevIntern Code Configuration
@@ -12,16 +12,6 @@ dateModified: 2026-12-16
 DevIntern Code keeps its settings in `~/.devintern`, outside your repositories. `devintern init` registers the current repository in `~/.devintern/workspace.toml` (as a `manual_only` repo, which the [worker](./worker.md) skips) and writes its settings to `~/.devintern/env/<repo>.env`. To let the worker run tasks there too, run `devintern worker init` or `devintern worker add-repo` in the checkout: either one turns the manual-only entry into a worker repository. Each repository has its own file, so several projects can use different trackers and credentials. A repository without a GitHub, GitLab, or Bitbucket `origin` (for example a fresh `git init`) is registered by its directory instead.
 
 In a terminal, `devintern init` first asks how you want to run tickets: automatically with a worker (recommended, the same wizard as `devintern worker init`) or by hand from this terminal. For manual runs the wizard asks which tracker you use, links to the provider's token page, checks the credentials, and writes the file. With `--yes` (or `--no-interactive`), or when stdin is not a terminal, it writes a commented template for you to fill in instead. Run `devintern init` again in the repository to update the file; a repository already set up for manual runs goes straight to that update.
-
-### Moving from `.devintern-code/`
-
-Older releases kept settings in the repository's `.devintern-code/` folder. The first time this release runs in such a repository (any `devintern` task run or `devintern init`), it moves them automatically:
-
-- `.devintern-code/.env` becomes `~/.devintern/env/<repo>.env`, and the repository is registered as a `manual_only` repo.
-- Your sign-in moves to `~/.devintern/state/code/`.
-- Status names from `.devintern-code/settings.json` are copied to `[trackers]` in `~/.devintern/workspace.toml`. The worker does the same for the repositories it runs when it starts.
-
-Committed files (`settings.json`, `.env.example`) are left in place; delete them from the repository once everyone has upgraded. Past manual run history is not carried over.
 
 More settings:
 

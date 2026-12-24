@@ -190,7 +190,7 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 `127.0.0.1:0` and owns one team, its workflow states, issues, labels, and
 markdown comments in memory. `tests/local/tracker-linear-fake.test.ts` seeds an
 expected issue plus a decoy outside the selector, writes per-team statuses into
-`.devintern-code/settings.json`, and runs the production Linear client through
+`[trackers]` in `workspace.toml`, and runs the production Linear client through
 the built CLI for both explicit-key and JSON IssueFilter `--query` selection.
 State is read back through the fixture rather than CLI stdout. The fixture sets
 `TASK_TRACKER=linear`, a synthetic `LINEAR_API_KEY`, and
@@ -389,8 +389,8 @@ No prerequisites beyond the built CLI; the test skips only when
 daemon with `tracker = "linear"`, a `task_query` that matches the issue's
 description marker in every workflow state (so only the actioned gate can stop
 a re-run), `poll_interval = 1`, `--create-pr --skip-clarity-check` with tracker
-writes on, and the Linear workflow states committed in
-`.devintern-code/settings.json`. The repo remote is a loopback GitLab project
+writes on, and the Linear workflow states set under
+`[trackers]` in `workspace.toml`. The repo remote is a loopback GitLab project
 (`helpers/fake-gitlab-forge.ts` with MR creation, wired through
 `helpers/tracker-forge-pr.ts`), and a refusing recording proxy is the HTTP(S)
 proxy. Per-test random tokens are used for Linear and the forge.

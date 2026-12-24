@@ -142,13 +142,13 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Missing: Non-interactively a re-run only prints guidance; it does not rewrite the env file (the interactive update path in `updateRegisteredCheckout` needs a PTY, so "updates that file" from `--help` is untested). Closing stdin at a prompt (one-line stop message) is unreachable without a TTY: prompts only open on a terminal, so that path is not covered.
 - Last reviewed: 2026-12-06
 
-### `init` legacy `.devintern-code/` migration
+### Legacy `.devintern-code/` folder is left alone
 
 - Surface: `devintern` command surface
 - Status: `default`
-- Evidence: `tests/local/cli-init.test.ts`: a checkout with `.devintern-code/.env` and `settings.json` is registered by `init` as a `manual_only` repo, the `.env` moves to `env/<repo>.env` (local copy removed), tracker status names from `settings.json` are copied into `workspace.toml`, `settings.json` stays, and the next task run uses the migrated `DEVINTERN_OUTPUT_DIR`.
-- Missing: Sign-in/license-cache move to `state/code/`; migration on a plain task run (only `init` is driven); a checkout with `settings.json` only.
-- Last reviewed: 2026-12-06
+- Evidence: `tests/local/cli-init.test.ts`: in a checkout with `.devintern-code/.env` and `settings.json`, a task run does not register the checkout, `init` writes the commented template instead of the legacy values, no status names reach `workspace.toml`, and both legacy files stay byte-identical.
+- Missing: None.
+- Last reviewed: 2026-12-24
 
 ### `workspace`
 

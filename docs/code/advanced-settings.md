@@ -4,7 +4,7 @@ sidebarLabel: "Advanced Settings"
 description: "Use when tuning DevIntern Code run limits, the auto-review loop, logging, telemetry, the output directory, prompt overrides, tracker status settings, or checking setup with devintern doctor."
 section: "Automation Reference"
 order: 0.3
-dateModified: 2026-11-18
+dateModified: 2026-12-24
 ---
 
 # Advanced Settings
@@ -108,8 +108,6 @@ To override `clarity.md` or `estimation.md`, put a file with the same name in `~
 
 `review.md` and `fix.md` always come from the bundled copy, because their verdicts decide whether a PR is approved.
 
-Overrides in a project's `.devintern-code/prompts/` are no longer read; DevIntern prints a warning when it finds one. Move the files to `~/.devintern/prompts/`.
-
 ## Tracker status settings
 
 Status mappings and the story-points field are set per tracker project. With a workspace, put them in `~/.devintern/workspace.toml`:
@@ -133,8 +131,6 @@ pr_status = "In Review"
 | `story_points_field` | Custom field for story points. Found automatically if omitted                                                        |
 
 Trackers are `jira`, `linear`, `trello`, `azure-devops`, `asana`, `github`, `gitlab`, and `markdown`. Each uses its own project key (Jira project, Linear team key, Trello board ID, `owner/repo` for GitHub, and so on); see that tracker's integration guide. Quote keys that contain spaces or slashes, for example `[trackers.github.projects."acme/web"]`. Only the section for the active `TASK_TRACKER` is used.
-
-A repository's `.devintern-code/settings.json` is no longer read. Its tracker sections are copied to `[trackers]` automatically the first time DevIntern runs there (or when the worker starts).
 
 To add verification or custom steps, use a workspace `pipeline_file`; see [Customizing the Task Pipeline](./pipelines.md).
 

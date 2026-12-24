@@ -43,7 +43,6 @@ import { signInCommand, workerLoginCommandFor } from "../account/worker-pilot";
 import { isPromptAbort } from "../cli/prompt-abort";
 import { resolveWizardPrompts } from "../cli/prompt-session";
 import type { PromptSession } from "../cli/prompt-session";
-import { resolveProjectConfigDir } from "../config/config-dir";
 import type { SetupSignInStatus, SetupSource } from "../observability/analytics";
 import {
   trackFunnelStep,
@@ -124,16 +123,15 @@ export interface InitWizardDeps {
 export interface InitTarget {
   /** Env file holding the tracker credentials and agent settings. */
   envPath: string;
-  /** Workspace home when the checkout was registered in the workspace. */
-  workspaceDir?: string;
+  /** Workspace home the checkout was registered in. */
+  workspaceDir: string;
 }
 
 /** Supabase auth config matching what the CLI uses at runtime. */
-function wizardSupabaseConfig(cwd: string, target?: InitTarget): SupabaseAuthConfig {
-  const stateDir = target?.workspaceDir
-    ? workspaceCodeStateDir(target.workspaceDir)
-    : resolveProjectConfigDir(cwd);
-  return createDefaultSupabaseAuthConfig(join(stateDir, ".auth-session.json"));
+function wizardSupabaseConfig(target: InitTarget): SupabaseAuthConfig {
+  return createDefaultSupabaseAuthConfig(
+    join(workspaceCodeStateDir(target.workspaceDir), ".auth-session.json"),
+  );
 }
 
 /**
@@ -145,7 +143,6 @@ function wizardSupabaseConfig(cwd: string, target?: InitTarget): SupabaseAuthCon
  *   the setup analytics event
  */
 async function runPostSetup(
-  cwd: string,
   session: Pick<PromptSession, "prompt" | "guard">,
   log: (message: string) => void,
   deps: InitWizardDeps,
@@ -169,7 +166,7 @@ async function runPostSetup(
   }
 
   // Inline sign-in offer
-  const supabaseConfig = wizardSupabaseConfig(cwd, target);
+  const supabaseConfig = wizardSupabaseConfig(target);
   const getUser = deps.getUser ?? (() => getAuthenticatedUser(supabaseConfig));
   let user: InitWizardUserLike | null = null;
   try {
@@ -179,11 +176,7 @@ async function runPostSetup(
   }
   let signedIn: SetupSignInStatus = "skipped";
   if (user) void trackFunnelStep("sign_in", { result: "passed", signedIn: "success" });
-  const later = signInCommand(
-    target.workspaceDir
-      ? workerLoginCommandFor(workspaceConfigPath(target.workspaceDir))
-      : undefined,
-  );
+  const later = signInCommand(workerLoginCommandFor(workspaceConfigPath(target.workspaceDir)));
   if (!user) {
     const answer = await prompt(
       "\nSign in to DevIntern now? Enables worker connect and license entitlements. [Y/n] ",
@@ -305,7 +298,7 @@ export async function runInitWizard(deps: InitWizardDeps = {}): Promise<void> {
     }
     const target: InitTarget = { envPath: result.envPath, workspaceDir };
 
-    const postSetup = await runPostSetup(cwd, session, log, deps, target);
+    const postSetup = await runPostSetup(session, log, deps, target);
     trackSetupCompleted({
       tracker: result.trackerId,
       signedIn: postSetup.signedIn,
@@ -587,7 +580,7 @@ async function collectTrackerCredentials(options: {
 
 /**
  * Tracker-only subset of `devintern init`: pick a tracker, collect credentials,
- * validate, and scaffold `.devintern-code/`. Used by `devintern init` and by
+ * validate, and save the env file. Used by `devintern init` and by
  * `devintern worker init` when the repo has no tracker config yet.
  *
  * @returns Tracker id and collected values, or null when scaffolding refused

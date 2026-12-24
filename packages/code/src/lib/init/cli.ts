@@ -16,7 +16,6 @@ import {
 } from "../observability/analytics";
 import { beginSetupFunnel, endSetupFunnel } from "../observability/setup-funnel";
 import { findWorkspaceRepoForCheckout } from "../workspace/manual-run";
-import { migrateLegacyCheckout } from "../workspace/migrate-checkout";
 import type { ManualWorkspaceRun } from "../workspace/manual-run";
 import { workspaceConfigPath, workspaceEnvPath } from "../workspace/paths";
 import { registerManualCheckout } from "../workspace/register-checkout";
@@ -46,8 +45,8 @@ const INIT_USAGE = [
 ].join("\n");
 
 /**
- * Scaffold `.devintern-code/` with env template, settings, and gitignore
- * entries (non-interactive fallback for `init --yes` / piped stdin).
+ * Register the checkout in the workspace with an env template
+ * (non-interactive fallback for `init --yes` / piped stdin).
  */
 async function initializeProject(cwd: string, log: (message: string) => void): Promise<void> {
   log("🚀 Initializing @getdevintern/code for this project...");
@@ -169,7 +168,6 @@ export async function runInit(deps: InitCommandDeps = {}): Promise<number> {
   // One random id per run groups its funnel events; `worker init` below joins it.
   beginSetupFunnel({ fresh: true });
   try {
-    await migrateLegacyCheckout(cwd);
     const registered = await findWorkspaceRepoForCheckout({ cwd });
     if (registered) {
       return await updateRegisteredCheckout(registered, interactive, deps);

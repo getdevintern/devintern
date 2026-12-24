@@ -31,21 +31,17 @@ import { RECOMMENDED_WORKER_POLICY } from "./worker-init-policy";
 export function renderPlannedConfig(
   plan: Plan,
   current: string | null,
-): { content: string; repo: InitRepo | null; seededProject?: string } {
+): { content: string; repo: InitRepo | null } {
   let content = upsertWorkspaceDefaults(current ?? CONFIG_TEMPLATE, {
     tracker: plan.setTracker ? plan.tracker : undefined,
     taskQuery: plan.setTaskQuery ? plan.taskQuery : undefined,
   });
   let repo: InitRepo | null = null;
-  let seededProject: string | undefined;
   if (plan.repo) {
     const appended = appendRepoEntry(content, plan.repo.remote, {
-      conflicts: plan.repo.conflicts,
-      projectKey: plan.repo.projectKey,
       defaultBranch: plan.repo.defaultBranch,
     });
     content = appended.content;
-    seededProject = appended.seededProject;
     repo = {
       name: appended.name,
       remote: redactUrlCredentials(plan.repo.remote),
@@ -63,7 +59,7 @@ export function renderPlannedConfig(
       activeWindows: [],
     });
   }
-  return { content, repo, seededProject };
+  return { content, repo };
 }
 
 /** True when applying the plan would change neither workspace.toml nor `.env`. */
@@ -92,7 +88,6 @@ export function applyPlan(
       filesWritten: string[];
       writes: AppliedWrite[];
       repo: NonInteractiveInitReport["repo"];
-      seededProject?: string;
     }
   | PlanFailure {
   try {
@@ -117,7 +112,7 @@ export function applyPlan(
       };
     }
 
-    const { content, repo, seededProject } = renderPlannedConfig(plan, current);
+    const { content, repo } = renderPlannedConfig(plan, current);
     try {
       parseWorkspaceConfig(content, configPath);
     } catch (error) {
@@ -150,7 +145,6 @@ export function applyPlan(
       filesWritten: writes.map((write) => write.path),
       writes,
       repo,
-      seededProject,
     };
   } catch (error) {
     return {

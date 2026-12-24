@@ -1,4 +1,4 @@
-// Settings types for .devintern-code/settings.json
+// Workflow settings types: `[trackers]` in workspace.toml and pipeline files
 
 /**
  * Common project configuration fields shared across all task trackers.

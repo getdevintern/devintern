@@ -24,7 +24,6 @@ import { dirname, join } from "path";
 import { fileURLToPath } from "url";
 import { parseFrontmatter } from "./frontmatter";
 import type { FrontmatterAttributes } from "./frontmatter";
-import { resolveProjectConfigDir } from "../config/config-dir";
 import { WORKSPACE_REPO_ENV } from "../workspace/env";
 import { resolveWorkspaceDir } from "../workspace/paths";
 
@@ -106,7 +105,6 @@ function overrideDirs(options: LoadPromptOptions): string[] {
     dirs.push(join(workspacePrompts, repo));
   }
   dirs.push(workspacePrompts);
-  warnIgnoredProjectPrompts();
   return dirs;
 }
 
@@ -118,25 +116,6 @@ export function workspacePromptsDir(workspaceDir: string = resolveWorkspaceDir()
 /** A repo name usable as one path segment (no separators or dot segments). */
 function isSafeRepoSegment(repo: string): boolean {
   return !/[\\/]/.test(repo) && repo !== "." && repo !== "..";
-}
-
-let warnedProjectPromptsDir: string | null = null;
-
-/**
- * Warn once per directory when a project still has `.devintern-code/prompts/`.
- * Those overrides are no longer read: they moved to `~/.devintern/prompts/`.
- */
-function warnIgnoredProjectPrompts(): void {
-  let dir: string;
-  try {
-    dir = join(resolveProjectConfigDir(), "prompts");
-  } catch {
-    return;
-  }
-  if (dir === warnedProjectPromptsDir || !existsSync(dir)) return;
-  warnedProjectPromptsDir = dir;
-  console.warn(`⚠️  Ignoring prompt overrides in ${dir}.`);
-  console.warn(`   Move them to ${workspacePromptsDir()}/ to keep using them.`);
 }
 
 /**

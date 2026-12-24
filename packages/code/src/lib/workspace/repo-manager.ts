@@ -37,7 +37,6 @@ import type { RepoConfig } from "./config";
 import { reposDir, resolveWorkspaceDir, worktreesDir } from "./paths";
 import { buildRepoCredentialEnv } from "./env";
 import { pickGitCredentialEnv } from "../utils/git-credentials";
-import { migrateCommittedTrackerSettings } from "./migrate-checkout";
 
 type Env = Record<string, string | undefined>;
 
@@ -674,9 +673,6 @@ export class RepoManager {
       throw new Error(`Failed to add worktree at ${path} (${ref}): ${result.error}`);
     }
     await Utils.isolateWorktreeHooks(path);
-    // Repos that still commit `.devintern-code/settings.json` keep their
-    // status names: copy new tracker keys into workspace.toml [trackers].
-    migrateCommittedTrackerSettings(this.workspaceDir, path);
   }
 
   /**

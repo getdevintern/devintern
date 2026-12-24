@@ -20,10 +20,8 @@
  */
 
 import { expect, test } from "bun:test";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync } from "node:fs";
 import type { FakeGitlabForge } from "../../helpers/fake-gitlab-forge";
-import { checkedCommand } from "../../helpers/process";
 import { proxyEnvironment, startRecordingProxy } from "../../helpers/recording-proxy";
 import type { RecordingProxy } from "../../helpers/recording-proxy";
 import {
@@ -38,10 +36,10 @@ import {
   waitForPollTicks,
 } from "../../helpers/tracker-forge-pr";
 import { IMPLEMENTATION_COMMENT_MARKER } from "../../helpers/tracker-lifecycle";
-import { buildTrackerSettings } from "../../helpers/tracker-scenario";
 import { cliPath, WorkerFixture } from "../../helpers/worker";
 import { randomToken } from "../../helpers/worker-doctor";
 import { FakeLinearTracker } from "../../providers/fake-linear";
+import { writeTrackerSettings } from "../../helpers/tracker-settings";
 
 const SOURCE = "linear";
 /** Poll ticks to observe after each settled state, proving nothing else runs. */
@@ -66,8 +64,7 @@ interface Scenario {
 
 /**
  * Seed one Linear issue, a worker whose repo remote is the forge, and the
- * Linear statuses in `.devintern-code/settings.json` (what the task child
- * reads for team key `ENG`), then run `body` and release everything.
+ * Linear statuses in `[trackers]` for team key `ENG`, then run `body` and release everything.
  */
 async function withScenario(
   prStatus: (tracker: FakeLinearTracker) => string,
@@ -115,16 +112,7 @@ async function withScenario(
       prStatus: prStatus(tracker),
     };
     expect(statuses.prStatus).not.toBe(statuses.inProgressStatus);
-    const settingsDir = join(w.seed, ".devintern-code");
-    mkdirSync(settingsDir, { recursive: true });
-    writeFileSync(
-      join(settingsDir, "settings.json"),
-      `${JSON.stringify(buildTrackerSettings("linear", tracker.projectKey(), statuses), null, 2)}\n`,
-    );
-    const seedGit = (...args: string[]) => checkedCommand(["git", ...args], w.seed, w.env);
-    await seedGit("add", "-f", ".devintern-code/settings.json");
-    await seedGit("commit", "-m", "Configure Linear workflow states");
-    await seedGit("push");
+    writeTrackerSettings(w, "linear", tracker.projectKey(), statuses);
 
     forge = await startForgeRemote(w, { gitBin, sourceBranch: branch, token: forgeToken });
     const f = forge;

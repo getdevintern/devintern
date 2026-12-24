@@ -75,10 +75,7 @@ import type { WorkerRuntime } from "./worker-runtime";
 import { startWorkerDashboard } from "./worker-dashboard";
 import { resolveFleetAutomations, startWorkerConfigReloader } from "./worker-reload";
 import { DEFAULT_HARNESS_QUOTA_RESERVE_PERCENT } from "../worker/harness-quota";
-import {
-  migrateWorkspaceTrackerSettings,
-  recoverOrphanedWorkspaceRuns,
-} from "./worker-startup-recovery";
+import { recoverOrphanedWorkspaceRuns } from "./worker-startup-recovery";
 import {
   ensureAgentWritableWorkspaceDirs,
   pruneInjectedTasks,
@@ -439,7 +436,6 @@ export async function runWorkspaceWorker(options: RunWorkspaceWorkerOptions): Pr
   await startRepoAccess({ runtime, config, workspaceDir, dbPath: state.dbPath });
 
   // Startup recovery finishes before any acquirer is constructed or polls.
-  migrateWorkspaceTrackerSettings(config, workspaceDir);
   const orphanRecovery = await recoverOrphanedWorkspaceRuns({
     config,
     workspaceDir,

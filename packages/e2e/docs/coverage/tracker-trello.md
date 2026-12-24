@@ -111,7 +111,7 @@ Required variables (exact names open for review); see the shared rules in
 `127.0.0.1:0` and owns the board, lists, labels, cards, comment actions,
 checklists, and attachments in memory. `tests/local/tracker-trello-fake.test.ts`
 seeds an expected card plus a decoy outside the selector, writes per-board list
-statuses into `.devintern-code/settings.json`, and runs the production Trello
+statuses into `[trackers]` in `workspace.toml`, and runs the production Trello
 client through the built CLI for both explicit short-link and `--query`
 selection. The list name is the status, so a run moves the card from the todo
 list to the configured actioned list. It reads state back through the fixture
@@ -226,7 +226,7 @@ one-second `poll_interval` and a `task_query` of `is:open <marker>` that matches
 the card in every list. The repo remote is a loopback GitLab project
 (`helpers/fake-gitlab-forge.ts` with merge-request creation, wired through
 `helpers/tracker-forge-pr.ts`), so the run opens a real MR. The board lists come
-from `.devintern-code/settings.json` committed to the repo, and a refusing
+from `[trackers]` in `workspace.toml`, and a refusing
 recording proxy proves nothing else is contacted. The fake records every list
 move the product makes (`listMoves`).
 

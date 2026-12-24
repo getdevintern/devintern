@@ -436,11 +436,10 @@ describe.concurrent("CLI Argument Handling", () => {
     expect(result.stdout).toContain("Processing");
   });
 
-  test("should honor AUTO_REVIEW_ITERATIONS from .devintern-code/.env", async () => {
+  test("should honor AUTO_REVIEW_ITERATIONS from the project .env", async () => {
     const result = await runCLI(["TEST-123", "--create-pr", "--auto-review"], {
       prepareDir: (dir) => {
-        mkdirSync(join(dir, ".devintern-code"), { recursive: true });
-        writeFileSync(join(dir, ".devintern-code", ".env"), "AUTO_REVIEW_ITERATIONS=3\n");
+        writeFileSync(join(dir, ".env"), "AUTO_REVIEW_ITERATIONS=3\n");
       },
     });
     const output = result.stdout + result.stderr;
@@ -450,11 +449,10 @@ describe.concurrent("CLI Argument Handling", () => {
     expect(result.stdout).toContain("Processing");
   });
 
-  test("should reject an invalid AUTO_REVIEW_ITERATIONS from .devintern-code/.env before any agent runs", async () => {
+  test("should reject an invalid AUTO_REVIEW_ITERATIONS from the project .env before any agent runs", async () => {
     const result = await runCLI(["TEST-123", "--create-pr", "--auto-review"], {
       prepareDir: (dir) => {
-        mkdirSync(join(dir, ".devintern-code"), { recursive: true });
-        writeFileSync(join(dir, ".devintern-code", ".env"), "AUTO_REVIEW_ITERATIONS=abc\n");
+        writeFileSync(join(dir, ".env"), "AUTO_REVIEW_ITERATIONS=abc\n");
       },
     });
     const output = result.stdout + result.stderr;

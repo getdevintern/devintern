@@ -1,6 +1,14 @@
 import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 
@@ -123,6 +131,41 @@ describe("read-only commands leave the workspace untouched", () => {
 
     expect(existsSync(join(workspaceDir, "state"))).toBe(false);
     expect(existsSync(join(legacyDir, "relay.json"))).toBe(true);
+  });
+});
+
+describe("legacy config directories in an unregistered checkout", () => {
+  test("a task run, status, and init leave them alone and print no warning", () => {
+    const configPath = join(workspaceDir, "workspace.toml");
+    const config =
+      '[defaults]\ntracker = "markdown"\n\n[[repos]]\nname = "other"\nremote = "https://github.com/example-org/other.git"\n';
+    writeFileSync(configPath, config);
+    const oldDir = join(checkoutDir, ".claude-intern");
+    mkdirSync(oldDir);
+    const legacyDir = join(checkoutDir, ".devintern-code");
+    const legacyEnv = join(legacyDir, ".env");
+
+    // Without .devintern-code/, older releases renamed .claude-intern to it.
+    const first = runCli(["TASK-1"]);
+    expect(first).not.toContain("Migrated legacy config directory");
+    expect(existsSync(oldDir)).toBe(true);
+    expect(existsSync(legacyDir)).toBe(false);
+
+    mkdirSync(join(legacyDir, "prompts"), { recursive: true });
+    writeFileSync(join(legacyDir, "prompts", "clarity.md"), "mine");
+    writeFileSync(join(legacyDir, "automations.toml"), "");
+    writeFileSync(legacyEnv, "TASK_TRACKER=markdown\nLEGACY_ONLY=1\n");
+    for (const args of [["TASK-1"], ["status"], ["doctor"]]) {
+      expect(runCli(args)).not.toMatch(/Ignoring|Moved this repository/);
+    }
+    expect(existsSync(join(workspaceDir, "env"))).toBe(false);
+    expect(readFileSync(configPath, "utf8")).toBe(config);
+
+    runCli(["init", "--yes"]);
+    expect(readFileSync(join(workspaceDir, "env", "demo.env"), "utf8")).not.toContain(
+      "LEGACY_ONLY",
+    );
+    expect(readFileSync(legacyEnv, "utf8")).toContain("LEGACY_ONLY=1");
   });
 });
 

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { checkedCommand, AGENT_TEST_TIMEOUT_MS } from "../../helpers/process";
 import { cliPath, FixtureWorkspace } from "../../helpers/fixture-workspace";
@@ -9,7 +9,6 @@ import {
   IMPLEMENTATION_COMMENT_MARKER,
 } from "../../helpers/tracker-lifecycle";
 import {
-  buildTrackerSettings,
   collectTrackerCleanupFailures,
   TRACKER_UNRELATED_LABEL,
 } from "../../helpers/tracker-scenario";
@@ -17,6 +16,7 @@ import type { TrackerStatusSettings } from "../../helpers/tracker-scenario";
 import { throwCleanupFailures } from "../../helpers/cleanup";
 import type { TrackerTicket } from "../../providers/tracker";
 import { FakeAsanaTracker } from "../../providers/fake-asana";
+import { writeTrackerSettings } from "../../helpers/tracker-settings";
 
 interface AsanaSeed {
   issue: TrackerTicket;
@@ -64,12 +64,7 @@ function writeAsanaSettings(
   projectGid: string,
   statuses: Required<TrackerStatusSettings>,
 ): void {
-  const settingsDir = join(run.cwd, ".devintern-code");
-  mkdirSync(settingsDir, { recursive: true });
-  writeFileSync(
-    join(settingsDir, "settings.json"),
-    `${JSON.stringify(buildTrackerSettings("asana", projectGid, statuses), null, 2)}\n`,
-  );
+  writeTrackerSettings(run, "asana", projectGid, statuses);
 }
 
 /** Initialize the isolated local bare remote and prepare the CLI workspace. */

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { command, AGENT_TEST_TIMEOUT_MS } from "../../helpers/process";
 import type { CommandResult } from "../../helpers/process";
@@ -8,9 +8,9 @@ import {
   assertImplementationComment,
   assertProcessingFailureComment,
 } from "../../helpers/tracker-lifecycle";
-import { buildTrackerSettings } from "../../helpers/tracker-scenario";
 import type { TrackerStatusSettings } from "../../helpers/tracker-scenario";
 import { FakeJiraTracker } from "../../providers/fake-jira";
+import { writeTrackerSettings } from "../../helpers/tracker-settings";
 
 /** Unique, branch-safe token so batch task keys cannot collide across tests. */
 function batchToken(): string {
@@ -183,14 +183,7 @@ test.skipIf(!existsSync(cliPath))(
       await command(["git", "init", "--bare", remote], run.root, run.env);
       await run.prepare(remote, "test-token", tracker.environment());
 
-      // Written after prepare, like the other tracker scenarios, so the
-      // pre-branch cleanup cannot remove it before settings are read.
-      const settingsDir = join(run.cwd, ".devintern-code");
-      mkdirSync(settingsDir, { recursive: true });
-      writeFileSync(
-        join(settingsDir, "settings.json"),
-        `${JSON.stringify(buildTrackerSettings("jira", tracker.projectKey(), statuses), null, 2)}\n`,
-      );
+      writeTrackerSettings(run, "jira", tracker.projectKey(), statuses);
 
       const markdownKey = `e2e-mixed-file-${token}`;
       const markdownTask = writeMarkdownTask(
@@ -314,13 +307,7 @@ test.skipIf(!existsSync(cliPath))(
       await command(["git", "init", "--bare", remote], run.root, run.env);
       await run.prepare(remote, "test-token", tracker.environment());
 
-      // Written after prepare so the pre-branch cleanup cannot remove it.
-      const settingsDir = join(run.cwd, ".devintern-code");
-      mkdirSync(settingsDir, { recursive: true });
-      writeFileSync(
-        join(settingsDir, "settings.json"),
-        `${JSON.stringify(buildTrackerSettings("jira", tracker.projectKey(), statuses), null, 2)}\n`,
-      );
+      writeTrackerSettings(run, "jira", tracker.projectKey(), statuses);
 
       const markdownKey = `e2e-tracker-failure-file-${token}`;
       const markdownTask = writeMarkdownTask(

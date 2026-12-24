@@ -361,14 +361,11 @@ or credentials), then asserts the on-disk result rather than CLI prose:
 - `worker scaffold` writes `workspace.toml` and the shared `.env` with mode
   `0600`; a second run exits non-zero without changing either file.
 - The generated TOML parses through a follow-up `worker add` invocation.
-- `worker add-repo` derives a filesystem-safe `[[repos]]` name from the remote,
-  does not pin a transient `origin/HEAD`, and seeds a `[[routing.rules]]` entry
-  from `JIRA_DEFAULT_PROJECT_KEY` (or `LINEAR_DEFAULT_TEAM_KEY`).
-- Missing repo env keys merge into the shared `.env`; conflicting values are
-  demoted to the repo's inline `[repos.env]` instead of overwriting shared
-  values.
-- Re-running `add-repo` is idempotent, and running from a package subdirectory
-  still resolves the repository-root `.devintern-code/.env`.
+- `worker add-repo` derives a filesystem-safe `[[repos]]` name from the remote
+  and does not pin a transient `origin/HEAD`.
+- A legacy `.devintern-code/.env` in the checkout is not imported: the shared
+  `.env`, `[repos.env]`, and `[[routing.rules]]` stay as they were.
+- Re-running `add-repo` is idempotent, also from a package subdirectory.
 - A missing workspace or a checkout without an `origin` exits non-zero and
   writes nothing.
 

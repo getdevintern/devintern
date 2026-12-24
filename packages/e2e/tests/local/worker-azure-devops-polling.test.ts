@@ -1,13 +1,12 @@
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { checkedCommand } from "../../helpers/process";
 import { IMPLEMENTATION_COMMENT_MARKER } from "../../helpers/tracker-lifecycle";
-import { buildTrackerSettings } from "../../helpers/tracker-scenario";
 import { cliPath, WorkerFixture } from "../../helpers/worker";
 import { FakeAzureDevOpsTracker } from "../../providers/fake-azure-devops";
 import type { FakeAzureDevOpsWiqlRequest } from "../../providers/fake-azure-devops";
+import { writeTrackerSettings } from "../../helpers/tracker-settings";
 
 /**
  * Worker Azure DevOps polling against the offline fake WIQL server.
@@ -179,25 +178,11 @@ test.skipIf(!existsSync(cliPath))(
       await worker.prepare();
       // Project settings are read from the task's cwd (its worktree), so the
       // per-project states ship in the seeded repository itself.
-      const settingsDir = join(worker.seed, ".devintern-code");
-      mkdirSync(settingsDir, { recursive: true });
-      writeFileSync(
-        join(settingsDir, "settings.json"),
-        `${JSON.stringify(
-          buildTrackerSettings("azure-devops", tracker.projectKey(), {
-            todoStatus: todo,
-            inProgressStatus: inProgress,
-            prStatus: tracker.statuses.pr,
-          }),
-          null,
-          2,
-        )}\n`,
-      );
-      const git = (...args: string[]) => checkedCommand(["git", ...args], worker.seed, worker.env);
-      // The fixture ignores `.devintern-code/`; a tracked file still checks out.
-      await git("add", "--force", ".devintern-code/settings.json");
-      await git("commit", "-m", "Add Azure DevOps project states");
-      await git("push", "origin", worker.baseBranch);
+      writeTrackerSettings(worker, "azure-devops", tracker.projectKey(), {
+        todoStatus: todo,
+        inProgressStatus: inProgress,
+        prStatus: tracker.statuses.pr,
+      });
 
       worker.start();
       await worker.waitForReady();
