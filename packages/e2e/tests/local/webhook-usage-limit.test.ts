@@ -5,7 +5,8 @@
  * CLIs are shell stubs (`helpers/harness-stubs.ts`). A limited run must be
  * finished by the next harness; with every harness limited the queue must
  * pause, keep its events across a restart, and run each one once when a window
- * ends. All limits are text messages. No real agent CLI is involved.
+ * ends. Limits are text messages unless a test uses the `event-limit` stub. No
+ * real agent CLI is involved.
  */
 
 import { expect, test } from "bun:test";
@@ -154,6 +155,29 @@ cliTest(
     expect(spawns(stubs)).toEqual({ claude: 1, codex: 1 });
     expect(s.github.requests.length).toBe(requestsBefore);
     t.expectAddressedOnce();
+    t.expectNoLeaks();
+  },
+  180_000,
+);
+
+cliTest(
+  "e2e-webhook-usage-limit-failover-github: a limit reported as typed events waits until its reset time",
+  async () => {
+    const t = await openGitHub({ primary: "event-limit" });
+    const { s, stubs, payload } = t;
+
+    const accepted = await s.deliver("pull_request_review", payload);
+    expect(accepted.status, s.diagnostics()).toBe(200);
+    await s.waitFor("the delivery to settle", () => s.deliverySettled(accepted.deliveryId));
+
+    expect(spawns(stubs), s.diagnostics()).toEqual({ claude: 1, codex: 1 });
+    t.expectAddressedOnce();
+    const health = await s.server.harnessHealth();
+    expect(health.active).toBe("codex");
+    // The stub's reset is an hour after setup; an unconfirmed window is 10 minutes.
+    const minutesLeft = (health.rateLimitedUntil["claude-code"]! - Date.now()) / 60_000;
+    expect(minutesLeft, s.diagnostics()).toBeGreaterThan(50);
+    expect(minutesLeft).toBeLessThanOrEqual(60);
     t.expectNoLeaks();
   },
   180_000,

@@ -3,6 +3,7 @@ import { tmpdir } from "os";
 import { join } from "path";
 import { UsageLimitError } from "@devintern/agent-harness";
 import { captureError } from "@devintern/utils";
+import { reportStepHarnessSuccess } from "../agent/harness-limit-hold";
 import { readPublishedBranch } from "../agent/run-harness-git";
 import { GitHubReviewsClient } from "../code-host/github/reviews";
 import { beginRun, endRun } from "../state/run-recorder";
@@ -145,7 +146,7 @@ export async function processReviewWithPersistence(
       // Deferred by an account-global usage limit — fail over to the next
       // harness (or pause and re-queue for after reset) instead of counting
       // a failure. The delivery stays in flight until the retry settles.
-      handleUsageLimit(error.resetHint, error.period);
+      handleUsageLimit(error);
       if (eventId && runtime.queue) {
         runtime.queue.requeuePending(eventId);
       }
@@ -222,7 +223,7 @@ export async function processIssueCommentWithPersistence(
     }
   } catch (error) {
     if (error instanceof UsageLimitError) {
-      handleUsageLimit(error.resetHint, error.period);
+      handleUsageLimit(error);
       if (eventId && runtime.queue) {
         runtime.queue.requeuePending(eventId);
       }
@@ -646,6 +647,9 @@ async function processOpenPrReviewAsync(
 
     // Run Agent to address the feedback
     console.log("🤖 Running Agent to address review feedback...");
+    // Captured before the spawn: a limit window can end during the run and
+    // change the active harness.
+    const agentHarness = resolveActiveHarness().harness.name;
     const agentResult = await runAgentWithPromptFile(prompt, prNumber, worktreePath);
 
     const hitMaxTurns = agentResult.maxTurnsReached === true;
@@ -654,7 +658,8 @@ async function processOpenPrReviewAsync(
     // signal the wrapper to fail over to the next harness (or pause the queue
     // and re-queue the event for after reset).
     if (agentResult.usageLimited) {
-      throw new UsageLimitError(agentResult.usageResetHint, undefined, agentResult.usageSource);
+      const { usageResetHint, usageSource } = agentResult;
+      throw new UsageLimitError(usageResetHint, undefined, usageSource, agentHarness);
     }
 
     if (!agentResult.success) {
@@ -726,6 +731,9 @@ async function processOpenPrReviewAsync(
 
     // Mark comments as addressed with hooray reaction
     await markCommentsAsAddressed(githubClient, owner, repo, processedComments, config.debug);
+
+    // The quota works, so a remembered text limit was not confirmed.
+    reportStepHarnessSuccess(agentHarness);
 
     console.log(`\n✅ Successfully addressed review for PR #${prNumber}`);
   } catch (error) {

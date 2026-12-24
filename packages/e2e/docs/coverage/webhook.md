@@ -174,8 +174,8 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Surface: External dependency: agent CLI usage limits / GitHub webhook delivery
 - Status: `default`
 - Evidence: `tests/local/webhook-usage-limit.test.ts` (`bun run --filter @devintern/e2e test`)
-- Missing: A limit reported as typed events (see below); an `issue_comment` run that hits the limit itself; a limit during a hook repair or auto-review turn; an agent that leaves edits before the limit; failback to the primary; a real agent CLI.
-- Observed (unconfirmed intent): in the direct GitHub path the limit's source is dropped, so a limit reported as typed events with a reset an hour away opened a window of about 10 minutes, while `docs/code/agent-harness.md` says a structured limit waits until the reset time right away. Seen once with the `event-limit` stub; the test uses text limits and does not pin it.
+- Missing: An `issue_comment` run that hits the limit itself; a limit during a hook repair or auto-review turn; an agent that leaves edits before the limit; failback to the primary; a real agent CLI.
+- Limit windows: a limit reported as typed events (`event-limit` stub) holds claude-code until the stated reset an hour away; a text limit opens the 10-minute unconfirmed window (pinned in `packages/code/tests/webhook-usage-limit.test.ts`). When the primary's window ends mid-run, the limit is still charged to the fallback that ran (pinned in `packages/code/tests/review-push-lease.test.ts`).
 - Last reviewed: 2026-12-24
 
 ### `e2e-webhook-usage-limit-pause-drain`: with every harness limited the queue pauses, survives a restart, and drains once
@@ -184,7 +184,7 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Status: `default`
 - Evidence: `tests/local/webhook-usage-limit.test.ts` (`bun run --filter @devintern/e2e test`)
 - Missing: A window that ends while the server is down, and a restarted server that drains (the restart and the drain are separate tests); GitLab events in a paused queue; a second limit after the window (the confirmed-limit path); `worker harness clear-limit` against this server.
-- Observed (unconfirmed intent): in the direct GitHub path a successful run does not clear the remembered text limit (`limit_state:codex` was still stored after two successful codex runs), so a later limit on that harness would count as confirmed. The docs describe confirmation as the next run hitting a limit too. Not pinned.
+- Remembered limit: a completed review clears the harness's remembered text limit, so a later one is unconfirmed again (pinned in `packages/code/tests/review-push-lease.test.ts`, not here).
 - Last reviewed: 2026-12-24
 
 ### `e2e-webhook-usage-limit-failover-gitlab`: a usage-limited GitLab MR note is finished once by the next harness
@@ -192,7 +192,7 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Surface: External dependency: agent CLI usage limits / GitLab webhook delivery
 - Status: `default`
 - Evidence: `tests/local/webhook-usage-limit.test.ts` (`bun run --filter @devintern/e2e test`)
-- Missing: Every harness limited on this path (pause and requeue of a GitLab event); usage-limited CI repair and conflict runs; a real GitLab instance or agent CLI.
+- Missing: Every harness limited on this path (pause and requeue of a GitLab event); usage-limited CI repair and conflict runs; a real GitLab instance or agent CLI. That a deferred child adds no second limit is pinned in `packages/code/tests/gitlab-webhook-ci-dedupe.test.ts`.
 - Last reviewed: 2026-12-24
 
 ## Backlog
@@ -515,8 +515,8 @@ run is recorded `failed`.
 
 `tests/local/webhook-usage-limit.test.ts` runs the GitHub and GitLab scenarios
 above with `AGENT_HARNESS=claude-code,codex`, where both CLIs are shell stubs
-from `helpers/harness-stubs.ts` that print a text usage limit or hand over to
-the fixture agent. It needs only the built CLI:
+from `helpers/harness-stubs.ts` that report a usage limit or hand over to the
+fixture agent. It needs only the built CLI:
 
 ```sh
 bun run --filter @getdevintern/code build
@@ -528,6 +528,8 @@ cd packages/e2e && bun test tests/local/webhook-usage-limit.test.ts
   `hooray` reaction, and the run history a `deferred` and a `succeeded` run.
   `GET /health` shows codex active and claude-code's window. A redelivery runs
   nothing.
+- Structured limit: the same failover with a limit reported as typed events.
+  `GET /health` shows claude-code held until the reset an hour away.
 - Pause and restart: both harnesses are limited. The review stays `pending`, a
   signed PR comment is accepted and also waits, and nothing is pushed or written
   to GitHub. A restarted server recovers both events, keeps the same windows,

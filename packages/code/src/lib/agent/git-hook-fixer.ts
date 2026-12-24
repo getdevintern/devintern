@@ -444,7 +444,8 @@ export async function runAgentHarnessToFixGitHook(
       return false;
     }
     if (exit.kind === "usage_limited") {
-      throw new UsageLimitError(exit.usage.resetsAt, exit.usage.period, exit.usage.source);
+      const { resetsAt, period, source } = exit.usage;
+      throw new UsageLimitError(resetsAt, period, source, harness.name);
     }
     if (exit.code !== 0) {
       console.log(
