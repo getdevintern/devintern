@@ -20,16 +20,22 @@ import { buildRepoRunEnv, buildTeamWorkspaceContextEnv } from "./env";
  */
 export type OwnChainWait = number | null | undefined;
 
-function ownChainWait(composeEnv: () => Record<string, string | undefined>): OwnChainWait {
-  const failover = getWorkerFailover();
-  if (!failover) return undefined;
-  let chain: string[] | undefined;
+type RunEnv = Record<string, string | undefined>;
+
+/** The composed env, or undefined when an env file is unreadable: the run then fails itself. */
+function tryComposeEnv(composeEnv: () => RunEnv): RunEnv | undefined {
   try {
-    chain = runHarnessChain(composeEnv());
+    return composeEnv();
   } catch {
-    // An unreadable env file fails the run itself, with its own message.
     return undefined;
   }
+}
+
+function ownChainWait(composeEnv: () => RunEnv): OwnChainWait {
+  const failover = getWorkerFailover();
+  if (!failover) return undefined;
+  const env = tryComposeEnv(composeEnv);
+  const chain = env && runHarnessChain(env);
   if (!chain) return undefined;
   failover.refreshQuotas();
   return failover.manager.usableAtMs(chain);
@@ -44,16 +50,35 @@ export function repoHarnessWait(
   return ownChainWait(() => buildRepoRunEnv(repo, team, workspaceDir));
 }
 
-/** {@link repoHarnessWait} for queued work that names its repo (and maybe a team). */
+/** Repo and credential team of queued work that names its repo (and maybe a team). */
+function queuedWorkTarget(
+  config: WorkspaceConfig,
+  work: { repo?: string; team?: string },
+): { repo: RepoConfig; team: TeamConfig | undefined } | undefined {
+  const repo = work.repo ? findRepo(config, work.repo) : undefined;
+  if (!repo) return undefined;
+  const credentials = resolveCredentialTeam(config, repo.name, work.team);
+  return { repo, team: credentials.ok ? credentials.team : undefined };
+}
+
+/** {@link repoHarnessWait} for queued work. */
 export function queuedHarnessWait(
   config: WorkspaceConfig,
   workspaceDir: string,
   work: { repo?: string; team?: string },
 ): OwnChainWait {
-  const repo = work.repo ? findRepo(config, work.repo) : undefined;
-  if (!repo) return undefined;
-  const credentials = resolveCredentialTeam(config, repo.name, work.team);
-  return repoHarnessWait(repo, credentials.ok ? credentials.team : undefined, workspaceDir);
+  const target = queuedWorkTarget(config, work);
+  return target && repoHarnessWait(target.repo, target.team, workspaceDir);
+}
+
+/** Composed env of queued work, which names the harness chain it runs on. */
+export function queuedRunEnv(
+  config: WorkspaceConfig,
+  workspaceDir: string,
+  work: { repo?: string; team?: string },
+): RunEnv | undefined {
+  const target = queuedWorkTarget(config, work);
+  return target && tryComposeEnv(() => buildRepoRunEnv(target.repo, target.team, workspaceDir));
 }
 
 /**

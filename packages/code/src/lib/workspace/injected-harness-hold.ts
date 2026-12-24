@@ -11,7 +11,7 @@
 
 import type { InjectedTask, InjectedTaskStore } from "../state/injected-tasks";
 import { getWorkerFailover } from "../worker/failover";
-import { providerBlockedMessage } from "../worker/harness-block";
+import { harnessRunBlockedUntil, providerBlockedMessage } from "../worker/harness-block";
 import { PROVIDER_BLOCKED_REASON } from "../worker/failover-types";
 
 /** Log that a row waits for a pinned harness's limit, or for its repo's own chain. */
@@ -38,6 +38,8 @@ interface HarnessHoldOptions {
   waitingHarness?: (task: InjectedTask) => string | undefined;
   /** State of an unpinned row's own repo/team chain; see the acquirer option. */
   ownChainWait?: (task: InjectedTask) => number | null | undefined;
+  /** Composed env of an unpinned row's run; see the acquirer option. */
+  runEnv?: (task: InjectedTask) => Record<string, string | undefined> | undefined;
   /** Window end for a harness's usage limit, or `null` when it can run. */
   harnessLimitedUntil: (harness: string) => number | null;
 }
@@ -109,13 +111,15 @@ export class HarnessHold {
 
   /**
    * A provider network block is not the task's fault: requeue the row outside
-   * its deferral budget until the harness is tried again.
+   * its deferral budget until the harness is tried again. Judged on the chain
+   * the row runs on: its pin, its repo/team's own chain, or the worker's.
    */
   private settleNetworkBlocked(task: InjectedTask): boolean {
     const failover = getWorkerFailover();
     const pinned = task.agent?.harness;
-    if (!failover || !providerBlockedMessage(undefined, pinned)) return false;
-    const until = pinned ? failover.heldUntil(pinned) : failover.chainUsableAtMs();
+    const env = pinned ? undefined : this.options.runEnv?.(task);
+    if (!failover || !providerBlockedMessage(env, pinned)) return false;
+    const until = pinned ? failover.heldUntil(pinned) : harnessRunBlockedUntil(env, failover);
     if (!until) return false;
     this.options.store.harnessHolds().requeueForUsageLimit(task.id, until);
     console.log(

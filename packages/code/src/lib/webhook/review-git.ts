@@ -6,7 +6,10 @@ import { join } from "path";
 import { GitHubAppAuth } from "../code-host/github/app-auth";
 import { WorkerState } from "../state/worker-state";
 import { Utils } from "../utils";
+import { GIT_CLEAN_ARGS } from "../utils/constants";
+import { readHeadSha } from "../utils/git-head";
 import { switchBackKeepingWork } from "../utils/git-stage";
+import { ensureWorkerFailover } from "../worker/failover";
 import { WorktreeBusyError } from "../worker/usage-limit-protocol";
 import { setWorktreeGitIdentity } from "../utils/worktree-setup";
 import { isCommitAlreadyComplete, runAgentHarnessToFixGitHook } from "../agent/git-hook-fixer";
@@ -246,7 +249,28 @@ export async function validateLocalPrePushHook(
   return false;
 }
 
-/** Optionally run the auto-review loop (skipPush), then re-validate the hook. */
+/**
+ * Put the review branch back at the commit that passed the pre-push hook,
+ * dropping whatever an interrupted auto-review committed or left behind.
+ */
+async function resetToValidatedCommit(ctx: ReviewGitContext, sha: string): Promise<boolean> {
+  const git = { verbose: false, cwd: ctx.worktreePath };
+  const reset = await Utils.executeGitCommand(["checkout", "-f", "-B", ctx.branch, sha], git);
+  if (!reset.success) {
+    console.error(`❌ Could not restore the validated commit: ${reset.error}`);
+    return false;
+  }
+  await Utils.executeGitCommand(GIT_CLEAN_ARGS, git);
+  return true;
+}
+
+/**
+ * Optionally run the auto-review loop (skipPush), then re-validate the hook.
+ *
+ * When the provider refuses the network, only auto-review is given up: the
+ * caller still pushes the already validated commit, because a rerun of the
+ * event resets the worktree to the remote branch and would lose it.
+ */
 export async function runAutoReviewBeforePush(
   ctx: ReviewGitContext,
 ): Promise<{ autoReviewRan: boolean; ok: boolean }> {
@@ -257,6 +281,7 @@ export async function runAutoReviewBeforePush(
   console.log("\n🔄 Running auto-review loop (without pushing)...");
   const autoReviewOutputDir = mkdtempSync(join(tmpdir(), `devintern-auto-review-${ctx.prNumber}-`));
   const { harness: reviewHarness, path: reviewPath } = resolveActiveHarness();
+  const validatedSha = readHeadSha(ctx.worktreePath);
   try {
     const autoReviewResult = await runAutoReviewLoop({
       repository: `${ctx.owner}/${ctx.repo}`,
@@ -290,7 +315,12 @@ export async function runAutoReviewBeforePush(
     }
     return { autoReviewRan: true, ok: true };
   } catch (error) {
-    if (error instanceof ProviderBlockedError) throw error;
+    if (error instanceof ProviderBlockedError) {
+      if (!validatedSha || !(await resetToValidatedCommit(ctx, validatedSha))) throw error;
+      if (error.harnessName) ensureWorkerFailover().reportProviderBlocked(error.harnessName);
+      console.warn(`⚠️  Skipping auto-review: ${error.message}`);
+      return { autoReviewRan: false, ok: true };
+    }
     console.error(`❌ Auto-review loop failed: ${(error as Error).message}`);
     // Continue with push even if auto-review fails
     return { autoReviewRan: false, ok: true };

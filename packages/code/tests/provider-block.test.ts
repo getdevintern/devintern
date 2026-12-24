@@ -11,6 +11,9 @@ import { tmpdir } from "os";
 import { join } from "path";
 
 import { CiFailureWatcherAcquirer, runCiFixViaCli } from "../src/lib/acquirers/ci-failure-watcher";
+import { runAutoMergeViaCli } from "../src/lib/acquirers/auto-merge-cli";
+import { runResolveConflictsViaCli } from "../src/lib/acquirers/review-cli";
+import type { AutoMergePolicy } from "../src/lib/review/auto-merge";
 import { createGitHubCiProvider } from "../src/lib/code-host/github/ci-provider";
 import type { CiFailureWatcherGitHub } from "../src/lib/code-host/github/ci-provider";
 import { WebhookQueue } from "../src/lib/state/webhook-queue";
@@ -190,6 +193,60 @@ process.exit(${exitCode});
       workerState.close();
       queue.close();
     }
+  });
+
+  test.each([
+    [
+      "conflict resolution",
+      (entrypoint: string) =>
+        runResolveConflictsViaCli("acme/widgets", 7, {
+          entrypoint,
+          harnessPin: "claude-code",
+          env: { ...process.env },
+        }),
+    ],
+    [
+      "auto-merge review",
+      (entrypoint: string) =>
+        runAutoMergeViaCli("acme/widgets", 7, {
+          entrypoint,
+          harnessPin: "claude-code",
+          expectedHeadSha: "abc123",
+          policy: {
+            method: "squash",
+            review: true,
+            safePaths: [],
+            denyPaths: [],
+          } as unknown as AutoMergePolicy,
+          env: { ...process.env },
+        }),
+    ],
+  ])("a pinned %s waits out the block, then runs again", async (_name, run) => {
+    const failover = await startFailover("claude-code,codex");
+    const calls = join(dir, "calls.txt");
+    const script = join(dir, "child.ts");
+    writeFileSync(
+      script,
+      `import { appendFileSync } from "node:fs";
+appendFileSync(${JSON.stringify(calls)}, process.env.AGENT_HARNESS + "\\n");
+process.exit(${PROVIDER_BLOCKED_EXIT_CODE});
+`,
+    );
+    const deferred = {
+      outcome: "deferred",
+      message: expect.stringContaining(PROVIDER_BLOCKED_REASON),
+      retryAt: clock + PROVIDER_BLOCK_COOLDOWN_MS,
+    };
+
+    expect(await run(script)).toMatchObject(deferred);
+    // Held for the same window without starting a child.
+    expect(await run(script)).toMatchObject(deferred);
+    expect(readFileSync(calls, "utf8")).toBe("claude-code\n");
+    expect(failover.windows()).toEqual({});
+
+    clock += PROVIDER_BLOCK_COOLDOWN_MS + 1;
+    expect(await run(script)).toMatchObject({ outcome: "deferred" });
+    expect(readFileSync(calls, "utf8")).toBe("claude-code\nclaude-code\n");
   });
 
   test.each([

@@ -50,7 +50,7 @@ import {
 } from "./review-git";
 import { ensureWorkerFailover } from "../worker/failover";
 import { isHarnessDeferralError } from "../agent/provider-block";
-import { deferIfProviderBlocked, throwIfChainNetworkBlocked } from "./provider-block-defer";
+import { deferIfProviderBlocked, selectHarnessForEvent } from "./provider-block-defer";
 import { runAgentHarnessForReview } from "./agent-review";
 
 /**
@@ -143,8 +143,8 @@ export async function processReviewWithPersistence(
 
   try {
     await unlessHeld(event.repository.full_name, () => {
-      // While the network is refused, hold the event instead of starting an agent.
-      throwIfChainNetworkBlocked();
+      // Return to a recovered agent, or hold the event while the network is refused.
+      selectHarnessForEvent();
       return processReviewAsync(event, config);
     });
 
@@ -226,8 +226,8 @@ export async function processIssueCommentWithPersistence(
 
   try {
     await unlessHeld(event.repository.full_name, () => {
-      // While the network is refused, hold the event instead of starting an agent.
-      throwIfChainNetworkBlocked();
+      // Return to a recovered agent, or hold the event while the network is refused.
+      selectHarnessForEvent();
       return processIssueCommentAsync(event, config);
     });
 

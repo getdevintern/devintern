@@ -5,7 +5,7 @@
 
 import { ProviderBlockedError } from "@devintern/agent-harness";
 
-import { ensureWorkerFailover } from "../worker/failover";
+import { ensureWorkerFailover, getWorkerFailover } from "../worker/failover";
 import { harnessChainBlockedUntil, providerBlockedMessage } from "../worker/harness-block";
 import { reviewQueue, runtime } from "./runtime";
 
@@ -16,6 +16,22 @@ import { reviewQueue, runtime } from "./runtime";
 export function throwIfChainNetworkBlocked(): void {
   const reason = providerBlockedMessage();
   if (reason) throw new ProviderBlockedError(reason);
+}
+
+/**
+ * Pick the harness for one in-process event before any of its steps runs.
+ * A cooldown that ends while a fallback is usable fires no timer, so without
+ * this the event would stay on the fallback. Call it once per event, so the
+ * event's steps do not move to another harness halfway.
+ *
+ * @throws {ProviderBlockedError} See {@link throwIfChainNetworkBlocked}
+ */
+export function selectHarnessForEvent(): void {
+  const failover = getWorkerFailover();
+  failover?.refreshQuotas();
+  // refreshQuotas does nothing without a persisted queue.
+  failover?.manager.ensureAvailableActive();
+  throwIfChainNetworkBlocked();
 }
 
 /**
