@@ -12,6 +12,7 @@ import { existsSync } from "fs";
 
 import type { RunSuggestion, SuggestionKind } from "../agent/run-suggestions";
 import { configureSqliteConnection } from "./sqlite";
+import { assertStateDbWritable } from "./state-write-guard";
 
 export type SuggestionStatus = "open" | "delegated" | "dismissed";
 
@@ -241,6 +242,7 @@ function readOrElse<T>(dbPath: string, none: T, read: (db: Database) => T): T {
  * (dashboard actions; the worker holds its own connection).
  */
 export function withWritableRunsDb<T>(dbPath: string, fn: (db: Database) => T): T {
+  assertStateDbWritable(dbPath);
   const db = new Database(dbPath);
   try {
     configureSqliteConnection(db);

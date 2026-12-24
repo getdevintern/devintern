@@ -13,6 +13,7 @@ import { RepoAccess, setRepoAccess, VISIBILITY_TTL_MS } from "../worker/repo-acc
 import type { RepoConfig, WorkspaceConfig } from "./config";
 import { buildFleetEventEnv, gitHubSlugFromRemote } from "./env";
 import type { WorkerRuntime } from "./worker-runtime";
+import { assertStateDbWritable } from "../state/state-write-guard";
 
 /**
  * Visibility of one configured repository, read with the credentials its PR
@@ -48,6 +49,7 @@ function recordHeldState(
   state: { held: true; message: string } | { held: false },
 ): void {
   safely("repo-license-state", () => {
+    assertStateDbWritable(dbPath);
     const db = new Database(dbPath);
     try {
       configureSqliteConnection(db);

@@ -161,6 +161,10 @@ bun run test ./lock-manager.test.ts -t "acquire"   # other bun test flags pass t
 
 List the e2e files you ran, and their results, in the final summary.
 
+## State write guard (live `queue.db`)
+
+Agent harnesses, verify commands, and hooks inherit the worker's environment, `WEBHOOK_QUEUE_DB` included. `lib/state/state-write-guard.ts` therefore refuses writable opens of a live database from any process that is not a DevIntern entry point (`src/index.ts`, standalone `webhook-server.ts` call `claimStateWrites()`). Live means the default `~/.devintern/state/queue.db` or a path in `DEVINTERN_OWNED_STATE_DBS`, which entry points export as they open databases. A new writable store opens through `prepareQueueDbDirectory` or calls `assertStateDbWritable` first; a new entry point that writes state calls `claimStateWrites()`.
+
 ## Testing: state database isolation
 
 Tests must never touch a developer's real queue DB (webhook queue, worker cursors, run records, retry state, addressed PR feedback). Three layers enforce this:

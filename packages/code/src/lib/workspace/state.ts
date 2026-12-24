@@ -23,6 +23,7 @@ import { configureSqliteConnection } from "../state/sqlite";
 import { WebhookQueue } from "../state/webhook-queue";
 import { WorkerState } from "../state/worker-state";
 import { locksDir, resolveWorkspaceDir, workspaceDbPath } from "./paths";
+import { assertStateDbWritable } from "../state/state-write-guard";
 
 /** Reason a task was not routed to any repo. */
 export type RoutingSkipReason = "ambiguous" | "unrouted";
@@ -115,6 +116,7 @@ export class RoutingSkipStore {
     if (!existsSync(dir)) {
       mkdirSync(dir, { recursive: true });
     }
+    assertStateDbWritable(dbPath);
     this.db = new Database(dbPath);
     configureSqliteConnection(this.db);
     this.db.run(`

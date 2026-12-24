@@ -21,6 +21,7 @@ import {
 } from "../worker/harness-quota";
 import { configureSqliteConnection } from "./sqlite";
 import { WebhookQueue } from "./webhook-queue";
+import { assertStateDbWritable } from "./state-write-guard";
 
 /** A task pinned to the harness it was running on when the limit hit. */
 export interface UsageLimitWait {
@@ -47,6 +48,7 @@ const TABLE = "usage_limit_waits";
 function withWritableDb<T>(dbPath: string, run: (db: Database) => T): T {
   const dir = dirname(dbPath);
   if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
+  assertStateDbWritable(dbPath);
   const db = new Database(dbPath);
   try {
     configureSqliteConnection(db);
