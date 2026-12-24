@@ -17,6 +17,8 @@ import { HarnessUnavailableError, detectHarnessStartupFailure } from "./harness-
 import { parseAgentJsonObject } from "./json";
 import { agentSandboxPolicy, getSandbox } from "./sandbox";
 import { harnessSpawnEnv } from "./spawn";
+import { parseTaskPrediction } from "./task-prediction";
+import type { TaskPrediction } from "./task-prediction";
 import { taskOutputDir } from "../config/output-dir";
 import { createHarnessLogSink } from "../observability/harness-logs";
 import {
@@ -25,7 +27,8 @@ import {
 } from "../task/agent-session-report";
 import type { TaskTrackerClient } from "../trackers/client";
 
-export interface ClarityAssessment {
+/** The feasibility verdict, plus the {@link TaskPrediction} recorded with it. */
+export interface ClarityAssessment extends TaskPrediction {
   isImplementable: boolean;
   clarityScore: number;
   issues: Array<{
@@ -375,10 +378,14 @@ export function parseClarityResponse(output: string): ClarityAssessment {
       throw new Error("warn: Invalid assessment structure - missing required fields");
     }
 
+    // The raw prediction values are taken out, so an invalid one is not stored.
+    const { size, sizeConfidence, sizeReason, traits, ...verdict } = assessment;
+
     // `assumptions`/`outOfScope` were added later; tolerate agents (or cached
     // responses) that omit them by normalizing to empty arrays.
     return {
-      ...(assessment as unknown as ClarityAssessment),
+      ...(verdict as unknown as ClarityAssessment),
+      ...parseTaskPrediction({ size, sizeConfidence, sizeReason, traits }),
       assumptions: Array.isArray(assessment.assumptions)
         ? assessment.assumptions.filter((value): value is string => typeof value === "string")
         : [],
