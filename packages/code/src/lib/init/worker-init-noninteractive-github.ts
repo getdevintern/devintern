@@ -4,6 +4,7 @@
  */
 
 import { uncredentialedGitHubCheck } from "../observability/github-credential-check";
+import { personStepOf } from "../observability/person-step";
 import type { ReadinessCheck } from "../observability/readiness";
 import { loadWorkspaceConfig } from "../workspace/config";
 import type { WorkspaceConfig } from "../workspace/config";
@@ -24,11 +25,10 @@ export function missingGitHubCredentialCheck(
   readiness: readonly ReadinessCheck[],
   rerun: string,
 ): ReadinessCheck | null {
-  const asked = readiness.some(
-    (check) =>
-      check.status === "action" &&
-      (check.id === "repo" || check.nextStep?.id === "github_authorize"),
-  );
+  const asked = readiness.some((check) => {
+    const step = personStepOf(check);
+    return step?.kind === "connect" && step.target === "github";
+  });
   if (asked) return null;
   let config: WorkspaceConfig;
   try {
