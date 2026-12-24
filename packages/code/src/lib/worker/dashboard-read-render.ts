@@ -32,6 +32,8 @@ import type { OpenRunSuggestions, StoredRunSuggestion } from "../state/run-sugge
 import type { AgentUsageBreakdown } from "../state/run-agent-usage-breakdown";
 import { summarizeStartupFailure } from "./lifecycle";
 import { renderAgentUsage } from "./dashboard-read-usage";
+import { renderPrOutcomes } from "./dashboard-read-pr-outcomes";
+import type { PrOutcomes } from "../observability/dashboard-pr-outcomes";
 import {
   formatBytes,
   formatDuration,
@@ -234,7 +236,11 @@ export function renderStats(body: {
   window: string;
   stats:
     | (RunStats &
-        Partial<StatsMergedPrs> & { shipped?: StatsShipped; agentUsage?: AgentUsageBreakdown })
+        Partial<StatsMergedPrs> & {
+          shipped?: StatsShipped;
+          agentUsage?: AgentUsageBreakdown;
+          prOutcomes?: PrOutcomes;
+        })
     | null;
 }): string {
   const { stats } = body;
@@ -286,6 +292,7 @@ export function renderStats(body: {
       ),
     );
   }
+  lines.push(...renderPrOutcomes(stats.prOutcomes));
   lines.push(...renderAgentUsage(stats.agentUsage));
   return lines.join("\n");
 }

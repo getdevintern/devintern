@@ -207,6 +207,11 @@ export interface CliStats {
       perWeek: { weekStart: string }[];
     };
     agentUsage?: CliAgentUsage;
+    prOutcomes?: {
+      prs: number;
+      groups: { harness: string; model?: string; prs: number }[];
+      tokensPerMergedPr: { harness: string; mergedPrs: number }[];
+    };
   } | null;
 }
 

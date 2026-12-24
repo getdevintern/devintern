@@ -135,6 +135,8 @@ export const pullRequestInfoSchema: z.ZodType<PullRequestInfo> = z.looseObject({
     .nullish()
     .catch(Number.POSITIVE_INFINITY)
     .transform((count) => count ?? undefined),
+  additions: z.number().optional().catch(undefined),
+  deletions: z.number().optional().catch(undefined),
 });
 
 export const collaboratorPermissionSchema = z.object({

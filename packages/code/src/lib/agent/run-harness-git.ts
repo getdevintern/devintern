@@ -10,6 +10,7 @@ import { applyActionedTransition } from "../task/actioned-transition";
 import { linkPullRequestToTask } from "../task/link-pull-request";
 import { recordRunPr, recordRunPrFailure, recordRunPush } from "../state/run-recorder";
 import { isShuttingDown } from "../cli/shutdown-state";
+import { countChangedLines } from "../utils/git-diff-size";
 import { readHeadSha } from "../utils/git-head";
 import { reportAgentSessionPullRequest } from "../task/agent-session-report";
 import { markPullRequestOpened } from "../observability/setup-funnel";
@@ -504,7 +505,13 @@ export function createGitHelpers(ctx: FinalizeContext) {
         // Register the PR so worker review-polling watches it automatically.
         if (prResult.url) {
           markPullRequestOpened();
-          recordAgentPrFromUrl(prResult.url, branchForPr, taskKey, prResult.changeRequest);
+          recordAgentPrFromUrl(
+            prResult.url,
+            branchForPr,
+            taskKey,
+            prResult.changeRequest,
+            countChangedLines(effectivePrTargetBranch),
+          );
           const runChange = prResult.changeRequest
             ? {
                 repo: prResult.changeRequest.projectPath,

@@ -32,6 +32,8 @@ export interface PullRequestInfo {
   draft?: boolean;
   /** Total changed files (the files API stops listing at 3000). */
   changed_files?: number;
+  additions?: number;
+  deletions?: number;
 }
 
 /** One changed file from `GET /pulls/{n}/files`. */

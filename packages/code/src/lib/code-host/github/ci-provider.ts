@@ -1,3 +1,4 @@
+import { changedLinesFromPr } from "../change-diff";
 import type {
   CiProvider,
   CiConditionalResult,
@@ -11,6 +12,8 @@ export interface PolledCiPr {
   merged?: unknown;
   /** ISO merge timestamp, `null` when not merged. */
   merged_at?: unknown;
+  additions?: unknown;
+  deletions?: unknown;
   head?: {
     sha: string;
     /** Head repository; differs from the base repo for fork PRs. */
@@ -142,6 +145,7 @@ export function createGitHubCiProvider(client: CiFailureWatcherGitHub): CiProvid
               state: result.data.state,
               merged: result.data.merged,
               mergedAt: result.data.merged_at,
+              changedLines: changedLinesFromPr(result.data),
               headSha: result.data.head?.sha,
               headRepository: result.data.head?.repo?.full_name,
             }

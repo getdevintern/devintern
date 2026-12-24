@@ -263,7 +263,7 @@ const SPECS: Record<string, CommandSpec> = {
     usage: "stats [--window 7d|30d|90d|all] [--tz <zone>]",
     route: "GET /api/stats",
     description:
-      "Aggregate run statistics over a time window, with agent time and tokens by step and model.",
+      "Aggregate run statistics over a time window, with PR outcomes by implementation model and agent time and tokens by step and model.",
     options: { window: { type: "string" }, tz: { type: "string" } },
     optionHelp: [
       "  --window <window>   7d | 30d | 90d | all (default 30d)",
