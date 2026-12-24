@@ -47,6 +47,7 @@ import type { ReviewRound } from "./review-ledger";
 import { agentSandboxPolicy, getSandbox } from "../agent/sandbox";
 import { createHarnessLogSink, harnessRoundLabel } from "../observability/harness-logs";
 import { gitCredentialEnv } from "../utils/git-credentials";
+import type { AgentUsageStep } from "../state/run-agent-usage";
 import { readHeadSha } from "../utils/git-head";
 import { amendCommit, assertOnExpectedBranch, commitChanges, pushChanges } from "./auto-review-git";
 import { reportIterationFeedback, saveIterationArtifacts } from "./iteration-report";
@@ -343,6 +344,16 @@ export function parseReviewFeedback(
   }
 }
 
+/** Options of one {@link runAgentPrompt} run. */
+export interface AgentPromptOptions {
+  /** Names the run's transcript (e.g. `review #1`). */
+  label?: string;
+  /** The turn ends in a JSON verdict parsed from stdout. */
+  verdict?: boolean;
+  /** Step the run's token usage is recorded under. Default `other`. */
+  usageStep?: AgentUsageStep;
+}
+
 /**
  * Run the agent harness with a prompt and capture stdout.
  *
@@ -360,7 +371,7 @@ export async function runAgentPrompt(
   workingDir: string,
   harness: AgentHarness,
   executablePath: string,
-  options: { label?: string; verdict?: boolean } = {},
+  options: AgentPromptOptions = {},
 ): Promise<string> {
   // Wait out any in-progress CLI auto-update swap before spawning, so a
   // transient `spawn ENOENT` doesn't abort the review.
@@ -371,6 +382,8 @@ export async function runAgentPrompt(
 
   const timeoutMinutes = agentTimeoutMinutes();
   const parseVerdict = (output: string) => parseReviewFeedback(output, { enforceApproval: false });
+  const model = resolveAgentModel(harness.name);
+  const effort = resolveAgentEffort();
   const { args: agentArgs, env: agentEnv } = await buildHeadlessAgentInvocation(
     harness,
     resolvedPath,
@@ -379,8 +392,8 @@ export async function runAgentPrompt(
       maxTurns: 500,
       skipPermissions: true,
       workingDir,
-      model: resolveAgentModel(harness.name),
-      effort: resolveAgentEffort(),
+      model,
+      effort,
       ...(options.verdict ? { disallowedTools: VERDICT_DISALLOWED_TOOLS } : {}),
     },
   );
@@ -404,6 +417,7 @@ export async function runAgentPrompt(
     },
     {
       harness,
+      call: { step: options.usageStep ?? "other", model, effort },
       timeoutMinutes,
       // A verdict is complete once its JSON parses; other prompts that ask for
       // a summary block (fix passes) are complete once that block is closed.
@@ -572,7 +586,11 @@ export async function runAutoReviewLoop(
       workingDir,
       harness,
       executablePath,
-      { label: harnessRoundLabel("review", iteration), verdict: true },
+      {
+        label: harnessRoundLabel("review", iteration),
+        verdict: true,
+        usageStep: "auto-review",
+      },
     );
 
     // Step 3: Parse feedback
@@ -672,6 +690,7 @@ export async function runAutoReviewLoop(
     try {
       const fixOutput = await deps.runAgentPrompt(fixPrompt, workingDir, harness, executablePath, {
         label: harnessRoundLabel("review fix", iteration),
+        usageStep: "auto-review-fix",
       });
       fixReport = fixPassHistoryFields(fixOutput);
     } catch (error) {

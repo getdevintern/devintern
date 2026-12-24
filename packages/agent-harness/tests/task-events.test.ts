@@ -16,6 +16,7 @@ import { CodexHarness } from "../src/harnesses/codex.js";
 import { Readable } from "stream";
 import { holdOutput, spawnAgent } from "../src/spawn-agent.js";
 import type { AgentRunOutcome } from "../src/spawn-agent.js";
+import { readCodexRunUsage } from "../src/task-events/codex-usage.js";
 import { PLAIN_OUTPUT_ENV } from "../src/task-events/decode-child.js";
 import type { AgentHarness } from "../src/types.js";
 
@@ -68,7 +69,7 @@ async function runFake(fake: FakeRun) {
     child.stderr?.on("data", (chunk: Buffer) => (stderr += chunk.toString()));
     const code = await new Promise<number | null>((resolve) => child.on("close", resolve));
     const argv = readFileSync(join(dir, "argv"), "utf8").trimEnd().split("\n");
-    return { code, stdout, stderr, argv, sink, events: run?.events(), quota: run?.quota() };
+    return { code, stdout, stderr, argv, sink, events: run?.events(), quota: run?.quota(), usage: run?.usage() };
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -106,6 +107,46 @@ describe("Claude Code task events", () => {
     expect(run.stderr).toBe("");
     expect(run.sink.outcome?.events?.events).toEqual([{ type: "turn-succeeded" }]);
     expect(harness.classifyLimit({ exitCode: 0, ...run }).limited).toBe(false);
+  });
+
+  test("reports the model and adds up the usage of every result", async () => {
+    const usage = { input_tokens: 10, output_tokens: 20, cache_read_input_tokens: 30 };
+    const reply = (id: string, extra: object = {}) => ({
+      type: "assistant",
+      message: { id, model: "claude-x", content: [], usage: { ...usage, output_tokens: 1 } },
+      session_id: SESSION,
+      ...extra,
+    });
+    const init = { type: "system", subtype: "init", model: "claude-x", session_id: SESSION };
+    const finished = await runFake({
+      harness,
+      args,
+      stdout: jsonl(
+        init,
+        reply("a"),
+        { ...result("one"), usage },
+        { ...result("two"), usage: { ...usage, output_tokens_details: { thinking_tokens: 5 } } },
+      ),
+    });
+    expect(finished.usage).toEqual({
+      model: "claude-x",
+      tokens: { inputTokens: 20, outputTokens: 40, cachedInputTokens: 60, reasoningTokens: 5 },
+    });
+
+    // Stopped before a result: each reply once, without its placeholder output count.
+    const stopped = await runFake({
+      harness,
+      args,
+      exitCode: 143,
+      stdout: jsonl(init, reply("a"), reply("a"), reply("b"), reply("s", { parent_tool_use_id: "t" })),
+    });
+    expect(stopped.usage).toEqual({
+      model: "claude-x",
+      tokens: { inputTokens: 20, cachedInputTokens: 60 },
+    });
+
+    const silent = await runFake({ harness, args, stdout: jsonl(result("no usage")) });
+    expect(silent.usage).toBeUndefined();
   });
 
   test("prints a later result after a blank line", async () => {
@@ -317,6 +358,43 @@ describe("Codex task events", () => {
     expect(resumed.events?.events).toEqual([{ type: "turn-succeeded" }]);
     const silent = await runCodex({ stdout: "", stderr, exitCode: 1 }, earlier);
     expect(silent.events).toBeUndefined();
+  });
+
+  test("reports the usage of a failed turn from the session log", async () => {
+    const captured = fixture("usage-limit-after-work-session-log");
+    const run = await runCodex(captured, logAt(captured.sessionLog));
+    expect(run.usage?.tokens).toEqual({
+      inputTokens: 2000,
+      outputTokens: 30,
+      cachedInputTokens: 500,
+      reasoningTokens: 10,
+    });
+  });
+
+  test("counts only this run's share of a resumed session's running total", () => {
+    const at = (seconds: number, type: string, payload: object) =>
+      `${JSON.stringify({ timestamp: new Date(1e12 + seconds * 1000).toISOString(), type, payload })}\n`;
+    const started = (seconds: number) => at(seconds, "event_msg", { type: "task_started" });
+    const total = (seconds: number, input: number, output: number) =>
+      at(seconds, "event_msg", {
+        type: "token_count",
+        info: { total_token_usage: { input_tokens: input, output_tokens: output } },
+      });
+    const context = (seconds: number, model: string) => at(seconds, "turn_context", { model });
+    // The earlier run ended a second before this one, inside the clock slack.
+    const earlier = started(-60) + context(-60, "old") + total(-30, 500, 50) + total(-1, 1000, 100);
+    const own = started(1) + context(1, "new") + total(2, 1000, 100) + total(3, 1700, 130);
+    expect(readCodexRunUsage(earlier + own, 1e12)).toEqual({
+      model: "new",
+      tokens: { inputTokens: 700, outputTokens: 30 },
+    });
+    // A count that started over is all this run's.
+    expect(readCodexRunUsage(earlier + started(1) + total(2, 40, 4), 1e12)?.tokens).toEqual({
+      inputTokens: 40,
+      outputTokens: 4,
+    });
+    // Repeating the old total reports nothing about this run.
+    expect(readCodexRunUsage(earlier + started(1) + total(2, 1000, 100), 1e12)).toBeUndefined();
   });
 
   test("only trusts the session id the CLI prints first", async () => {
