@@ -4,7 +4,7 @@ sidebarLabel: "Pipelines"
 description: "Use when adding verification or custom TypeScript steps to task delivery, or giving repositories different pipelines across a fleet."
 section: "Automation Reference"
 order: 2
-dateModified: 2026-11-18
+dateModified: 2026-12-24
 ---
 
 # Customizing the Task Pipeline
@@ -59,6 +59,19 @@ The `clarity` marker only reserves a position. Whether the feasibility check run
 Pre-push hooks are validated before publishing whether or not `auto-review` is in the pipeline.
 
 There is no `--verify` flag. Turn verification on by adding `{ "use": "verify" }` to the pipeline. You can add it more than once with different prompts, for example a functional check and a security check.
+
+## Built-in auto-review (`auto-review`)
+
+With `--auto-review` and `--create-pr`, `auto-review` runs the [review–fix loop](./advanced-settings.md#auto-review-loop) on the committed diff before the branch is pushed. You can set its options on the step:
+
+```json
+{ "use": "auto-review", "minSeverity": "high", "maxIterations": 3 }
+```
+
+| Option          | Default                                                             | Meaning                                                                                                      |
+| --------------- | ------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| `minSeverity`   | `"medium"`                                                          | Lowest priority the loop fixes: `critical`, `high`, `medium`, `low`, `info`.                                 |
+| `maxIterations` | `--auto-review-iterations`, else `AUTO_REVIEW_ITERATIONS`, else `2` | Maximum review–fix cycles, a whole number of at least `1`. When set, it overrides the flag and the variable. |
 
 ## Built-in verification (`verify`)
 
