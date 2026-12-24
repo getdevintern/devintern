@@ -17,6 +17,7 @@ import { join } from "path";
 import {
   getLinearAccessToken,
   githubTokenGrantHint,
+  githubTokenWriteHint,
   LinearTokenError,
   saveGitHubOAuthCredential,
   saveLinearOAuthCredential,
@@ -1578,7 +1579,7 @@ describe("repository access fixes by credential", () => {
     },
   );
 
-  test("explicit GITHUB_TOKEN, PR denied: unchanged message and the token settings link", async () => {
+  test("explicit GITHUB_TOKEN, PR denied: write-access hint and the token settings link", async () => {
     const { check, step, tokens } = await diagnose({ env: "GITHUB_TOKEN=ghp_configured\n" });
     expect(tokens).toEqual(["Bearer ghp_configured"]);
     expect(check?.detail).toBe(
@@ -1586,9 +1587,7 @@ describe("repository access fixes by credential", () => {
         "GITHUB_TOKEN can push to acme/backend but cannot open pull requests (GitHub: Resource not accessible by integration). " +
         `Grant Pull requests: Read and write. ${githubTokenGrantHint("acme/backend")}`,
     );
-    expect(check?.hint).toBe(
-      'Check the remote URL for "backend" and that GITHUB_TOKEN (or your git credentials) can read it',
-    );
+    expect(check?.hint).toBe(githubTokenWriteHint());
     expect(check?.signInFix).toBeUndefined();
     expect(step).toMatchObject({ command: PAT_URL, url: PAT_URL });
   });
