@@ -68,6 +68,8 @@ const SIMPLE: Record<string, (event: PlanEvent) => string> = {
     event.detail.pair
       ? `Supervisor accepted the interface mismatch of ${pairOf(event.detail)}${because(event.detail)}`
       : `Supervisor accepted the review gaps of ${subject(event.detail)}${because(event.detail)}`,
+  supervisor_accept_partial: (event) =>
+    `Supervisor accepted the partial result of ${subject(event.detail)}${because(event.detail)}`,
   conformance_verdict: (event) =>
     `Conformance review of ${subject(event.detail)}: ${text(event.detail.verdict).replace("_", " ")}`,
   conformance_failed: (event) =>

@@ -208,6 +208,7 @@ export function initSupervisionSchema(db: Database): void {
   addColumn(db, "plan_questions", "recommendation_reason TEXT");
   addColumn(db, "plan_questions", "close_after_event INTEGER");
   addColumn(db, "plan_questions", "keep_open_starts INTEGER NOT NULL DEFAULT 0");
+  addColumn(db, "plan_questions", "blocks_dependents INTEGER NOT NULL DEFAULT 0");
   addColumn(db, "plan_triggers", "recheck TEXT");
   addColumn(db, "plan_triggers", "pair TEXT");
   db.run("CREATE INDEX IF NOT EXISTS idx_plan_instructions_plan ON plan_instructions(plan_id, id)");
@@ -403,7 +404,9 @@ export class PlanSupervisionStore {
    *
    * @param input - `closesAfter` limits {@link closeRuleQuestions} to task
    *   events recorded after this call; with `taskPending` the first start after
-   *   it does not count either (the question is about that run)
+   *   it does not count either (the question is about that run).
+   *   `blocksDependents` marks a question about the task's dependents being
+   *   unable to start, for {@link closeDependentsQuestions}
    * @returns The question and whether it is new
    */
   addQuestion(
@@ -416,6 +419,7 @@ export class PlanSupervisionStore {
       acceptance?: PlanQuestion["acceptance"];
       recommendation?: QuestionRecommendation;
       closesAfter?: { taskPending: boolean };
+      blocksDependents?: boolean;
     },
     now: number = Date.now(),
   ): { question: PlanQuestion; created: boolean } {
@@ -449,8 +453,8 @@ export class PlanSupervisionStore {
       .query(
         `INSERT INTO plan_questions
            (plan_id, task_key, question, options, asked_by, created_at, acceptable, accept_option,
-            recommended_option, recommendation_reason)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`,
+            recommended_option, recommendation_reason, blocks_dependents)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`,
       )
       .get(
         input.planId,
@@ -463,6 +467,7 @@ export class PlanSupervisionStore {
         input.acceptance?.option ?? null,
         input.recommendation?.option ?? null,
         input.recommendation?.reason ?? null,
+        input.blocksDependents ? 1 : 0,
       );
     return parseQuestionRow(row);
   }
@@ -622,6 +627,40 @@ export class PlanSupervisionStore {
       }
       return rows.map(parseQuestionRow);
     })();
+  }
+
+  /** Task keys with an open question about their dependents being unable to start. */
+  tasksBlockingDependents(planId: string): string[] {
+    const rows = this.write()
+      .query<{ task_key: string }, [string]>(
+        `SELECT DISTINCT task_key FROM plan_questions
+         WHERE plan_id = ? AND status = 'open' AND blocks_dependents = 1 AND task_key IS NOT NULL`,
+      )
+      .all(planId);
+    return rows.map((row) => row.task_key);
+  }
+
+  /**
+   * Close the open questions about a task's dependents being unable to start:
+   * they did start. Other questions about the task stay open.
+   *
+   * @returns The questions closed
+   */
+  closeDependentsQuestions(
+    planId: string,
+    taskKey: string,
+    note: string,
+    now: number = Date.now(),
+  ): PlanQuestion[] {
+    return this.write()
+      .query(
+        `UPDATE plan_questions
+         SET status = 'answered', answer = ?, answered_by = 'system', answered_at = ?
+         WHERE plan_id = ? AND task_key = ? AND status = 'open' AND blocks_dependents = 1
+         RETURNING *`,
+      )
+      .all(note, now, planId, taskKey)
+      .map(parseQuestionRow);
   }
 
   /** Unhandled triggers of a plan, oldest first. */

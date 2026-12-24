@@ -9,10 +9,12 @@ import {
   listHarnessLogs,
   readHarnessLogContent,
 } from "../observability/harness-logs";
-import type { InjectedTask } from "../state/injected-tasks";
+import { classifyDependency } from "../dependencies/gate";
+import type { InjectedTask, InjectedTaskStore } from "../state/injected-tasks";
 import { RunStore } from "../state/run-recorder";
 import type { RunRecord } from "../state/run-recorder";
 import { injectedRunScope } from "../workspace/injected-task-runs";
+import { judgmentKind } from "./plan-rules";
 import type { RunFacts } from "./plan-rules";
 
 /** Longest log excerpt handed to a supervisor turn. */
@@ -70,6 +72,22 @@ export function readTaskRunFacts(dbPath: string, task: InjectedTask): TaskRunFac
   } finally {
     store?.close();
   }
+}
+
+/**
+ * The recorded caveat of a finished task that reported `partial` and whose pull
+ * request is open or merged; undefined for any other task.
+ */
+export function deliveredPartial(
+  queue: Pick<InjectedTaskStore, "dependencyFacts">,
+  dbPath: string,
+  task: InjectedTask,
+): string | undefined {
+  if (task.status !== "done") return undefined;
+  const run = readTaskRunFacts(dbPath, task);
+  if (!run?.prUrl || judgmentKind(run, false) !== "partial") return undefined;
+  const [facts] = queue.dependencyFacts([task.taskKey]);
+  return facts && classifyDependency(facts).state !== "blocked" ? run.outcomeReason : undefined;
 }
 
 /** The last lines of the task's newest harness log (redacted), or undefined. */
