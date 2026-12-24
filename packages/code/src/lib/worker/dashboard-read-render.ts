@@ -4,6 +4,7 @@
  * stable contract.
  */
 
+import { parseTaskPrediction } from "../agent/task-prediction";
 import type { RelayWorkerView } from "../relay/worker-identity";
 import type {
   DashboardAutomationView,
@@ -88,6 +89,25 @@ function indent(text: string, prefix: string): string {
     .join("\n");
 }
 
+/** `Size:` and `Traits:` values predicted by the run's latest feasibility check. */
+function predictionFields(stages: RunStageRecord[]): [string, string | undefined][] {
+  const detail = stages.filter((stage) => stage.stage === "feasibility").at(-1)?.detail;
+  if (!detail) return [];
+  let assessment: unknown;
+  try {
+    assessment = JSON.parse(detail);
+  } catch {
+    return [];
+  }
+  const { size, sizeConfidence, sizeReason, traits } = parseTaskPrediction(assessment);
+  const confidence = sizeConfidence ? `, ${sizeConfidence} confidence` : "";
+  const reason = sizeReason ? `: ${sizeReason}` : "";
+  return [
+    ["Size", size && `${size} (predicted${confidence})${reason}`],
+    ["Traits", traits && (traits.join(", ") || "none")],
+  ];
+}
+
 export function renderRunDetail(body: {
   run: RunRecord;
   stages: RunStageRecord[];
@@ -114,6 +134,7 @@ export function renderRunDetail(body: {
     ["Duration", runDuration(run)],
     ["Step", run.step ? `${run.step}${run.stepActive ? " (active)" : ""}` : undefined],
     ["Outcome", run.outcomeReason],
+    ...predictionFields(body.stages),
   ];
   const lines = [`Run ${run.id}`];
   for (const [label, value] of fields) {
