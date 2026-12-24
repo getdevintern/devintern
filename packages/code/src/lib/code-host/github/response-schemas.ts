@@ -272,6 +272,7 @@ const workflowRunSchema: z.ZodType<WorkflowRunSummary> = z.looseObject({
   status: text,
   conclusion: nullableText,
   html_url: optionalText,
+  run_attempt: z.number().optional().catch(undefined),
 });
 
 export const workflowRunsSchema = z.object({ workflow_runs: listOf(workflowRunSchema) });

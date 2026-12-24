@@ -8,7 +8,10 @@ interface CiEscalation {
   change: string;
   /** Names of the checks that are still failing. */
   failureNames: string[];
-  maxAttempts: number;
+  /** Repairs that ran before giving up. */
+  attempts: number;
+  /** The checks failed again when their jobs were re-run on the same commit. */
+  failedOnRerun?: boolean;
   /** Provider-specific recovery sentence. */
   recoveryText?: string;
   /**
@@ -33,14 +36,17 @@ function formatComment(params: CiEscalation): string {
   const names = params.failureNames.map((name) => `- ${name}`).join("\n");
   return (
     "⚠️ I could not fix the following CI failure(s) automatically after " +
-    `${params.maxAttempts} attempt(s):\n\n${names}\n\n` +
+    `${params.attempts} attempt(s):\n\n${names}\n\n` +
     (explanation
       ? "The agent's assessment, from its latest attempt that made no change:\n\n" +
         `${quoteExplanation(explanation)}\n\n`
       : "") +
+    (params.failedOnRerun
+      ? "I also re-ran the failed job(s) once on the same commit, and they failed again.\n\n"
+      : "") +
     "I have stopped retrying to avoid churn. " +
     (params.recoveryText ?? "Push a new commit (or mention me) and I will take another look.") +
-    (explanation ? " Re-running the failed job is also an option." : "")
+    (explanation && !params.failedOnRerun ? " Re-running the failed job is also an option." : "")
   );
 }
 
@@ -51,7 +57,7 @@ export async function postCiEscalation(params: CiEscalation): Promise<void> {
     await params.postComment(body);
     console.log(
       `📣 [${params.source}] ${params.change}: posted escalation comment after ` +
-        `${params.maxAttempts} failed attempt(s)`,
+        `${params.attempts} failed attempt(s)`,
     );
   } catch (error) {
     console.warn(

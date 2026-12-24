@@ -72,6 +72,14 @@ export function initWorkerStateSchema(db: Database): void {
     )
   `);
 
+  const ciFixColumns = readColumnNames(db, "ci_fix_state");
+  if (!ciFixColumns.includes("rerun_sha")) {
+    db.run("ALTER TABLE ci_fix_state ADD COLUMN rerun_sha TEXT");
+  }
+  if (!ciFixColumns.includes("rerun_accepted")) {
+    db.run("ALTER TABLE ci_fix_state ADD COLUMN rerun_accepted INTEGER NOT NULL DEFAULT 0");
+  }
+
   initActionedTaskSchema(db);
 }
 
