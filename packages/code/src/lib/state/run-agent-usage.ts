@@ -19,7 +19,7 @@ import {
   requireString,
 } from "./row-parse";
 
-const AGENT_USAGE_STEPS = [
+export const AGENT_USAGE_STEPS = [
   "feasibility",
   "implement",
   "commit-fix",

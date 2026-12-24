@@ -29,7 +29,9 @@ import type { RunRecord, RunStageRecord } from "../state/run-recorder";
 import type { RunStats } from "../state/run-stats";
 import type { WorkerLogsResult } from "../observability/worker-logs";
 import type { OpenRunSuggestions, StoredRunSuggestion } from "../state/run-suggestions";
+import type { AgentUsageBreakdown } from "../state/run-agent-usage-breakdown";
 import { summarizeStartupFailure } from "./lifecycle";
+import { renderAgentUsage } from "./dashboard-read-usage";
 import {
   formatBytes,
   formatDuration,
@@ -90,6 +92,7 @@ export function renderRunDetail(body: {
   run: RunRecord;
   stages: RunStageRecord[];
   retry: RunRetryInfo;
+  agentUsage?: AgentUsageBreakdown;
   harnessLogs: RunHarnessLogFile[];
   artifacts: TaskArtifactFile[];
 }): string {
@@ -123,6 +126,7 @@ export function renderRunDetail(body: {
     );
     if (stage.detail) lines.push(indent(formatStageDetail(stage.detail), "      "));
   }
+  lines.push(...renderAgentUsage(body.agentUsage));
   const retry = body.retry;
   lines.push(
     "",
@@ -228,7 +232,10 @@ function shippedLine(shipped: StatsShipped): string {
 
 export function renderStats(body: {
   window: string;
-  stats: (RunStats & Partial<StatsMergedPrs> & { shipped?: StatsShipped }) | null;
+  stats:
+    | (RunStats &
+        Partial<StatsMergedPrs> & { shipped?: StatsShipped; agentUsage?: AgentUsageBreakdown })
+    | null;
 }): string {
   const { stats } = body;
   if (!stats) return `No run statistics (window ${body.window}).`;
@@ -279,6 +286,7 @@ export function renderStats(body: {
       ),
     );
   }
+  lines.push(...renderAgentUsage(stats.agentUsage));
   return lines.join("\n");
 }
 
