@@ -31,6 +31,7 @@ import {
   signInOnce,
   workerAuthSessionPath,
 } from "./worker-init-activation";
+import type { SignInResult } from "./worker-init-activation";
 import { askYesNo } from "./worker-init-policy";
 import type { PromptRun } from "./worker-init-run";
 
@@ -60,7 +61,7 @@ export async function ensureSignedIn(
   workspaceDir: string,
   tracker = "Linear",
   options: { alreadyAsked?: boolean } = {},
-): Promise<boolean> {
+): Promise<SignInResult> {
   try {
     copyProjectSessionToWorkspace(run.projectRoot, workspaceDir);
   } catch {
@@ -69,15 +70,15 @@ export async function ensureSignedIn(
   const signedIn = await currentUser(run, workspaceDir);
   if (signedIn) {
     run.user = signedIn;
-    return true;
+    return "signed_in";
   }
   run.log(`   Connecting ${tracker} goes through the DevIntern relay, which needs your sign-in.`);
   // `alreadyAsked`: the caller's own question (a chosen "Sign in") was the consent.
   if (!options.alreadyAsked && !(await askYesNo(run, "Sign in with GitHub now? [Y/n]: ", true))) {
     run.signInDeclined = true;
-    return false;
+    return "skipped";
   }
-  return (await signInOnce(run, workspaceDir)) !== null;
+  return signInOnce(run, workspaceDir);
 }
 
 /** `connect linear` against the default workspace, which may not have a config yet. */
@@ -87,7 +88,7 @@ async function connectLinear(
   relayUrl: string,
 ): Promise<boolean> {
   ensureWorkspaceCodeState(workspaceDir);
-  if (!(await ensureSignedIn(run, workspaceDir))) return false;
+  if ((await ensureSignedIn(run, workspaceDir)) !== "signed_in") return false;
   const runConnect = run.deps.runRelayConnect ?? connectRelayTarget;
   try {
     const code = await run.guard(

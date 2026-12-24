@@ -73,6 +73,10 @@ const RULES = [
   "this plan. For those, and whenever you are unsure what the person wants, call `ask_question`",
   "(plan id, one clear question, 2-4 short options when the answer is a choice). A question you",
   "ask is better than a wrong change. Do not repeat a question that is already open.",
+  "Whenever you give options, recommend one: set `recommendedOption` to that option, word for word,",
+  "and `recommendationReason` to one short sentence saying why. If you truly cannot recommend one,",
+  'leave both out and say in the question what information is missing. Never write "(recommended)"',
+  "into an option: the person sees your recommendation next to the options.",
   "",
   "A conformance review checked a finished task's pull request against its brief and the contract",
   "and found gaps (`conformance_gaps`): the unmet requirements are in the trigger. Decide: append a",
@@ -83,7 +87,7 @@ const RULES = [
   "contradicts, or a cosmetic deviation that no other task relies on; say which in the `reason`. A",
   "real deviation from the contract, and anything you are unsure about, goes to `ask_question`.",
   "When you ask about a gap, offer an option that accepts it as it is and name that option in",
-  "`acceptOption`.",
+  "`acceptOption`. It may also be the option you recommend.",
   "",
   "An interface review compared the pull requests of two tasks and found that what one sends,",
   "calls or writes is not what the other reads, expects or handles (`interface_mismatch`). Decide",
@@ -161,6 +165,12 @@ function focusSection(task: TaskBriefing): string {
   return lines.join("\n");
 }
 
+/** What was recommended, so an answer like "do what you recommend" still means something. */
+function recommendedNote(question: PlanQuestion): string {
+  const option = question.recommendation?.option;
+  return option ? `\n  You recommended: ${singleLineText(option)}` : "";
+}
+
 function questionSection(questions: readonly PlanQuestion[]): string[] {
   if (questions.length === 0) return [];
   const lines = questions.map((q) =>
@@ -168,7 +178,7 @@ function questionSection(questions: readonly PlanQuestion[]): string[] {
       ? `- (dismissed by ${dismissedBy(q)}: not answered, and nothing to act on) ${q.question}` +
         (q.answer ? `\n  Reason: ${untrustedContentBlock(q.answer, "dismissal reason")}` : "")
       : q.status === "answered"
-        ? `- (answered by ${q.answeredBy ?? "a person"}) ${q.question}\n  Answer: ${untrustedContentBlock(q.answer ?? "", "answer")}`
+        ? `- (answered by ${q.answeredBy ?? "a person"}) ${q.question}${recommendedNote(q)}\n  Answer: ${untrustedContentBlock(q.answer ?? "", "answer")}`
         : `- (still open) ${q.question}`,
   );
   return ["## Questions so far", ...lines];

@@ -20,11 +20,22 @@ export interface OverviewRunningRun {
 export interface OverviewRepoCapacity {
   /** Workspace repo name, or the run's raw repo when it matched none. */
   repo: string;
+  /** Every unfinished run of the repo: the sum of the four counts below. */
   running: number;
   /** `max_concurrency_per_repo`; null without a valid config. */
   maxConcurrency: number | null;
   /** Whether the repo is declared in `workspace.toml`. */
   configured: boolean;
+  /** Task and PR jobs counted against `maxConcurrency`. */
+  budgetRuns: number;
+  /** 1 when the repo's only PR job runs on top of a full budget, which is allowed. */
+  exemptPrJobs: number;
+  /** Automations, which the per-repo limit does not cover. */
+  outOfBudget: number;
+  /** PR jobs with a run record that still wait for a slot. */
+  waiting: number;
+  /** `budgetRuns` exceeds the limit: more than the scheduler admits. */
+  overCapacity: boolean;
 }
 
 export interface OverviewCapacity {
@@ -32,6 +43,12 @@ export interface OverviewCapacity {
   running: number;
   /** `max_concurrency`; null without a valid config. */
   maxConcurrency: number | null;
+  /** Runs holding a global slot: `running` without the ones in `waiting`. */
+  slotRuns: number;
+  /** PR jobs with a run record that still wait for a slot. */
+  waiting: number;
+  /** `slotRuns` exceeds `maxConcurrency`: more than the scheduler admits. */
+  overCapacity: boolean;
   /** Configured repos first (config order), then unmatched run repos. */
   perRepo: OverviewRepoCapacity[];
   /** Running runs without any repo. */

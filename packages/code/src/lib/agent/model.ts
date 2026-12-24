@@ -100,6 +100,14 @@ function configuredChain(): string[] {
 }
 
 /**
+ * The harness that settings written without a harness name were chosen for:
+ * the first configured entry, whatever a failover or the task selected.
+ */
+export function configuredPrimaryHarness(): string {
+  return configuredChain()[0]!;
+}
+
+/**
  * Read the model for one harness spawn, if any.
  *
  * A per-task override wins over every environment value, but only for the

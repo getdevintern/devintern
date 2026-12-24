@@ -40,6 +40,13 @@ export function dismissedBy(question: Pick<PlanQuestion, "answeredBy">): string 
     : undefined;
 }
 
+/** The offered answer the supervisor proposes. Advice only: nothing answers with it by itself. */
+export interface QuestionRecommendation {
+  /** One of the question's options, word for word. */
+  option: string;
+  reason?: string;
+}
+
 /** A question the supervisor (or a rule) put to a person. */
 export interface PlanQuestion {
   id: number;
@@ -61,6 +68,8 @@ export interface PlanQuestion {
    * accepts.
    */
   acceptance?: { option?: string };
+  /** Absent on questions DevIntern raises itself and on ones stored before it existed. */
+  recommendation?: QuestionRecommendation;
 }
 
 /** Why a finished task's pull request is reviewed again. */
@@ -158,7 +167,9 @@ export function initSupervisionSchema(db: Database): void {
       answered_at INTEGER,
       answered_by TEXT,
       acceptable INTEGER NOT NULL DEFAULT 0,
-      accept_option TEXT
+      accept_option TEXT,
+      recommended_option TEXT,
+      recommendation_reason TEXT
     )
   `);
   db.run(`
@@ -193,6 +204,8 @@ export function initSupervisionSchema(db: Database): void {
   addColumn(db, "plan_supervisor", "person_turn_count INTEGER NOT NULL DEFAULT 0");
   addColumn(db, "plan_questions", "acceptable INTEGER NOT NULL DEFAULT 0");
   addColumn(db, "plan_questions", "accept_option TEXT");
+  addColumn(db, "plan_questions", "recommended_option TEXT");
+  addColumn(db, "plan_questions", "recommendation_reason TEXT");
   addColumn(db, "plan_questions", "close_after_event INTEGER");
   addColumn(db, "plan_questions", "keep_open_starts INTEGER NOT NULL DEFAULT 0");
   addColumn(db, "plan_triggers", "recheck TEXT");
@@ -218,6 +231,8 @@ function parseQuestionRow(value: unknown): PlanQuestion {
     // Malformed options read as free text only.
   }
   const acceptOption = optionalString(row, "accept_option", QUESTION_CONTEXT);
+  const recommended = optionalString(row, "recommended_option", QUESTION_CONTEXT);
+  const recommendationReason = optionalString(row, "recommendation_reason", QUESTION_CONTEXT);
   return {
     ...(row.acceptable === 1 ? { acceptance: acceptOption ? { option: acceptOption } : {} } : {}),
     id: requireNumber(row, "id", QUESTION_CONTEXT),
@@ -225,6 +240,14 @@ function parseQuestionRow(value: unknown): PlanQuestion {
     ...(taskKey ? { taskKey } : {}),
     question: requireString(row, "question", QUESTION_CONTEXT),
     options,
+    ...(recommended
+      ? {
+          recommendation: {
+            option: recommended,
+            ...(recommendationReason ? { reason: recommendationReason } : {}),
+          },
+        }
+      : {}),
     status: requireEnum(QUESTION_STATUSES, row.status, "status", QUESTION_CONTEXT),
     ...(answer !== undefined ? { answer } : {}),
     askedBy: requireString(row, "asked_by", QUESTION_CONTEXT),
@@ -391,6 +414,7 @@ export class PlanSupervisionStore {
       options?: readonly string[];
       askedBy: string;
       acceptance?: PlanQuestion["acceptance"];
+      recommendation?: QuestionRecommendation;
       closesAfter?: { taskPending: boolean };
     },
     now: number = Date.now(),
@@ -424,8 +448,9 @@ export class PlanSupervisionStore {
     const row = db
       .query(
         `INSERT INTO plan_questions
-           (plan_id, task_key, question, options, asked_by, created_at, acceptable, accept_option)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`,
+           (plan_id, task_key, question, options, asked_by, created_at, acceptable, accept_option,
+            recommended_option, recommendation_reason)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`,
       )
       .get(
         input.planId,
@@ -436,6 +461,8 @@ export class PlanSupervisionStore {
         now,
         input.acceptance ? 1 : 0,
         input.acceptance?.option ?? null,
+        input.recommendation?.option ?? null,
+        input.recommendation?.reason ?? null,
       );
     return parseQuestionRow(row);
   }

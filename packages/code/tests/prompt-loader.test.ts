@@ -61,6 +61,7 @@ function taskReplacements(overrides: Record<string, string> = {}): Record<string
     relatedIssues:
       "## Related Work Items\n\n- **is child of**: TEST-100 - Parent epic (In Progress)",
     comments: "## Recent Comments\n\n**Alice**: Please use PKCE",
+    taskTraits: '- "docs": mainly documentation',
     ...overrides,
   };
 }
