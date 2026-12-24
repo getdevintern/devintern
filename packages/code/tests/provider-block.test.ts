@@ -5,7 +5,8 @@
 
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { getHarness, ProviderBlockedError } from "@devintern/agent-harness";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs";
+import { execFileSync } from "child_process";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 
@@ -243,32 +244,63 @@ process.exit(${exitCode});
     }
   });
 
-  test("a task run's worker child exits with the block code", async () => {
-    const agent = blockedAgent();
-    writeFileSync(join(dir, "task.md"), "# Task\n\nDo the thing.\n");
+  test.each([
+    ["the first session", false],
+    ["the retry of a plan-only session", true],
+  ])(
+    "a task run's worker child exits with the block code: %s",
+    async (_name, planFirst) => {
+      const agent = blockedAgent();
+      if (planFirst) {
+        const plan = JSON.stringify({
+          type: "result",
+          subtype: "success",
+          is_error: false,
+          session_id: "s",
+          result: `I've created a plan for the requested change. ${"It covers each step in order. ".repeat(12)}`,
+        });
+        const [shebang, ...blocked] = readFileSync(agent, "utf8").split("\n");
+        const marker = join(dir, "planned");
+        const planned = `if [ ! -e '${marker}' ]; then\ntouch '${marker}'\ncat <<'END'\n${plan}\nEND\nexit 0\nfi`;
+        writeFileSync(agent, [shebang, planned, ...blocked].join("\n"));
+      }
+      const repo = join(dir, "repo");
+      mkdirSync(repo);
+      writeFileSync(join(repo, "task.md"), "# Task\n\nDo the thing.\n");
+      const git = (...args: string[]) => execFileSync("git", args, { cwd: repo, stdio: "ignore" });
+      git("init", "-q", "-b", "main");
+      git("config", "user.email", "test@example.com");
+      git("config", "user.name", "Test");
+      git("config", "commit.gpgsign", "false");
+      git("add", "task.md");
+      git("commit", "-q", "-m", "base");
 
-    const child = Bun.spawn({
-      cmd: [
-        process.execPath,
-        join(__dirname, "..", "src", "index.ts"),
-        "./task.md",
-        "--no-git",
-        "--skip-clarity-check",
-        "--agent-path",
-        agent,
-      ],
-      cwd: dir,
-      env: { ...process.env, AGENT_HARNESS: "claude-code", DEVINTERN_WORKER_CHILD: "1" },
-      stdout: "pipe",
-      stderr: "pipe",
-    });
-    const [stdout, stderr, code] = await Promise.all([
-      new Response(child.stdout).text(),
-      new Response(child.stderr).text(),
-      child.exited,
-    ]);
+      const child = Bun.spawn({
+        cmd: [
+          process.execPath,
+          join(__dirname, "..", "src", "index.ts"),
+          "./task.md",
+          "--skip-clarity-check",
+          "--agent-path",
+          agent,
+        ],
+        cwd: repo,
+        env: { ...process.env, AGENT_HARNESS: "claude-code", DEVINTERN_WORKER_CHILD: "1" },
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      const [stdout, stderr, code] = await Promise.all([
+        new Response(child.stdout).text(),
+        new Response(child.stderr).text(),
+        child.exited,
+      ]);
 
-    expect(`${stdout}${stderr}`).toContain("refused the network");
-    expect(code).toBe(PROVIDER_BLOCKED_EXIT_CODE);
-  }, 40000);
+      const output = `${stdout}${stderr}`;
+      expect(output.includes("Re-running to execute the plan")).toBe(planFirst);
+      expect(output).toContain("refused the network");
+      expect(output).not.toContain("Plan implementation failed");
+      expect(code).toBe(PROVIDER_BLOCKED_EXIT_CODE);
+    },
+    40000,
+  );
 });

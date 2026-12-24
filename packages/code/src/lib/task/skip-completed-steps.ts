@@ -30,7 +30,7 @@ export function skipCompletedSteps<Context>(
       run: async (context) => {
         if (skipped) return step.run(context);
         skipped = true;
-        console.log(`⏭️  ${step.name}: completed before the usage limit; skipping`);
+        console.log(`⏭️  ${step.name}: completed before the run was deferred; skipping`);
       },
     };
   });

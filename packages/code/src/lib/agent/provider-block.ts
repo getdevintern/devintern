@@ -1,5 +1,6 @@
 import { ProviderBlockedError, UsageLimitError } from "@devintern/agent-harness";
 import type { AgentHarness, HarnessLimitExit } from "@devintern/agent-harness";
+import { isWorkerChild } from "../worker/usage-limit-protocol";
 
 /** The error for a failed run the provider refused the network of, else undefined. */
 export function providerBlockedError(
@@ -27,4 +28,15 @@ export function isHarnessDeferralError(
   error: unknown,
 ): error is UsageLimitError | ProviderBlockedError {
   return error instanceof UsageLimitError || error instanceof ProviderBlockedError;
+}
+
+/**
+ * Whether a task run ended by this error is deferred, so its recorded work must
+ * stay resumable. A network block defers only a worker child; in a run a person
+ * started it is an ordinary failure.
+ */
+export function defersTaskRun(error: unknown): error is UsageLimitError | ProviderBlockedError {
+  return (
+    isHarnessDeferralError(error) && (!(error instanceof ProviderBlockedError) || isWorkerChild())
+  );
 }

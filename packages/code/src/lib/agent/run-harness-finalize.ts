@@ -52,7 +52,7 @@ import { restoreDeliveryCheckpoint, withDeliveryCheckpoint } from "../task/deliv
 import type { TaskStep, TaskStepResult } from "../task/step-runner";
 import type { ReviewFeedback, ReviewPriority } from "../../types/auto-review";
 import type { PipelineContext } from "../task/pipeline-registry";
-import { isHarnessDeferralError } from "./provider-block";
+import { isHarnessDeferralError, throwIfProviderBlocked } from "./provider-block";
 import { buildRepairPrompt, verifyDependencies, verifyImplementation } from "./verify";
 import { withImplementationSummary } from "./implementation-summary";
 import {
@@ -217,6 +217,7 @@ async function implementPlan(
     console.error(`❌ Failed to re-run Agent: ${exit.error.message}`);
     return undefined;
   }
+  if (exit.kind === "exited") throwIfProviderBlocked(ctx.harness, { ...exit, exitCode: exit.code });
   console.log("\n" + "=".repeat(60));
   if (exit.kind === "timed_out" || exit.code !== 0) {
     console.log("⚠️  Plan implementation failed");
