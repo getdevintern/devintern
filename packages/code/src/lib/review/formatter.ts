@@ -4,6 +4,7 @@
  * Formats PR review feedback into structured prompts for Agent.
  */
 
+import { IMPLEMENTATION_SUMMARY_END, IMPLEMENTATION_SUMMARY_START } from "@devintern/agent-harness";
 import type { ProcessedReviewComment, ProcessedReviewFeedback } from "../../types/github-webhooks";
 import { SCRATCH_DIR_NOTE } from "../prompts/scratch-dir";
 import { untrustedContentBlock } from "../prompts/untrusted-content";
@@ -431,6 +432,7 @@ export function formatCiFixPrompt(feedback: CiFailureFeedback): string {
           `5. The checks failed on exactly \`${headSha}\`, so a local pass does not mean the failure is stale: compare \`git rev-parse HEAD\` with that SHA, and if it does not reproduce locally, look for what differs in CI (test order or isolation, environment, missing setup) instead of assuming an older commit`,
         ]
       : []),
+    `${headSha ? 6 : 5}. If no code change is right, make none, and let your final message say what failed, why no change is needed, and what a person should do next. Put that explanation between a \`${IMPLEMENTATION_SUMMARY_START}\` line and a \`${IMPLEMENTATION_SUMMARY_END}\` line`,
     "",
     "**IMPORTANT:**",
     "- Commit the changes with a descriptive message",

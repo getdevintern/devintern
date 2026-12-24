@@ -9,15 +9,20 @@
  * for the unattended worker.
  */
 
-import { existsSync, readFileSync, readdirSync, rmSync } from "fs";
+import { existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from "fs";
 import { join } from "path";
 
-import { createPromptAttempts } from "@devintern/task-trackers";
+import {
+  createPromptAttempts,
+  parseMarkdownFrontmatter,
+  updateMarkdownFrontmatterField,
+} from "@devintern/task-trackers";
 
 import { trackFunnelStep } from "../observability/analytics";
 import { isAutomatedEnvironment } from "../config/env-detector";
 import { Utils } from "../utils";
 import { detectCheckoutBranches } from "../workspace/checkout-branches";
+import type { RunOutcomeHint } from "../worker/run-outcome-protocol";
 import { parseEnvFile } from "../workspace/env";
 import { resolveWorkspaceDir, workspaceEnvPath } from "../workspace/paths";
 import { SAMPLE_MARKDOWN_STEM } from "./worker-init-first-task";
@@ -102,6 +107,13 @@ async function leaveRunBranch(
   if (preRunBranch) {
     const status = await Utils.executeGitCommand(["status", "--porcelain"], { cwd: run.cwd });
     const clean = status.success && status.output.trim() === "";
+    if (status.success && !clean) {
+      run.log(
+        `\n⚠️  The checkout is still on ${branch} (not ${preRunBranch}) because it has uncommitted files.`,
+      );
+      run.log("   They are left as they are. To go back once you have dealt with them:");
+      run.log(`   git checkout ${shellQuote(preRunBranch)}`);
+    }
     if (
       clean &&
       (await Utils.executeGitCommand(["checkout", preRunBranch, "--"], { cwd: run.cwd })).success
@@ -126,12 +138,23 @@ async function tryBranchCompareUrl(
   return slug ? tryCompareUrl(slug, base ?? "main", branch) : undefined;
 }
 
-/** Run the chosen task in the foreground and report what it pushed/opened. */
+/** What one foreground try run left behind. */
+interface TryForegroundResult {
+  code: number;
+  outcome?: RunOutcomeHint;
+  /** The branch the run created, when the checkout ended up on a new one. */
+  newBranch?: string;
+  /** Whether that branch is on `origin`, or the run has a pull request. */
+  pushed: boolean;
+  compareUrl?: string;
+}
+
+/** Run the chosen task in the foreground and look at what it pushed. */
 async function runTryForeground(
   run: PromptRun,
   first: TryTask,
   runForeground: NonNullable<TryDeps["runForeground"]>,
-): Promise<{ code: number; missingGithubClient: boolean; compareUrl?: string }> {
+): Promise<TryForegroundResult> {
   const { branch: preRunBranch } = await detectCheckoutBranches(run.cwd);
   let result: TryRunResult;
   try {
@@ -144,12 +167,94 @@ async function runTryForeground(
     result = { code: 1 };
   }
   const { runBranch, defaultBranch } = await leaveRunBranch(run, preRunBranch);
-  const missingGithubClient = result.outcome?.prFailureCode === "github_not_configured";
+  // A run that stopped before creating its branch can leave the default branch checked out.
+  const newBranch =
+    runBranch !== preRunBranch && runBranch !== defaultBranch ? runBranch : undefined;
+  const pushed =
+    Boolean(result.outcome?.prUrl) ||
+    (newBranch !== undefined &&
+      (await Utils.gitRefExists(`refs/remotes/origin/${newBranch}`, { cwd: run.cwd })));
   const compareUrl =
-    missingGithubClient && runBranch && runBranch !== preRunBranch
-      ? await tryBranchCompareUrl(run.cwd, runBranch, defaultBranch ?? preRunBranch)
+    result.outcome?.prFailureCode === "github_not_configured" && newBranch
+      ? await tryBranchCompareUrl(run.cwd, newBranch, defaultBranch ?? preRunBranch)
       : undefined;
-  return { code: result.code, missingGithubClient, ...(compareUrl ? { compareUrl } : {}) };
+  return {
+    code: result.code,
+    ...(result.outcome ? { outcome: result.outcome } : {}),
+    ...(newBranch ? { newBranch } : {}),
+    pushed,
+    ...(compareUrl ? { compareUrl } : {}),
+  };
+}
+
+/** The recorded status says more than the exit code: a clean exit also covers escalated runs. */
+function runCompleted(result: TryForegroundResult): boolean {
+  return result.outcome ? result.outcome.status === "succeeded" : result.code === 0;
+}
+
+/** The closing message of the foreground run. */
+async function logTryResult(
+  run: PromptRun,
+  first: TryTask,
+  result: TryForegroundResult,
+): Promise<void> {
+  const { log } = run;
+  const { outcome } = result;
+  if (runCompleted(result)) {
+    log(
+      outcome?.prUrl
+        ? `\n✅ The run finished. Pull request: ${outcome.prUrl}`
+        : "\n✅ The run finished; its result (pull request or branch, summary, caveats) is above.",
+    );
+    return;
+  }
+  const missingGithubClient = outcome?.prFailureCode === "github_not_configured";
+  // Pushed, only the pull request is missing: that text says all there is to say.
+  if (missingGithubClient && outcome.status === "failed") {
+    logMissingGithubClient(log, first, result.compareUrl);
+    return;
+  }
+  if (outcome) {
+    log(`\n⚠️  The run did not complete: ${outcome.reason ?? `recorded as ${outcome.status}`}`);
+    if (outcome.prUrl) log(`   Pull request: ${outcome.prUrl}`);
+  } else {
+    log(`\n⚠️  The run ended with exit code ${result.code}; what it did is above.`);
+  }
+  if (missingGithubClient) {
+    logMissingGithubClient(log, first, result.compareUrl);
+    return;
+  }
+  // The reason `notePushFailure` records for a branch that never reached origin.
+  if (outcome?.reason?.startsWith("publish: push failed") && result.newBranch) {
+    const onGitHub = Boolean(await originGitHubSlug(run.cwd));
+    log(`   The branch stays in this checkout. Push it yourself:`);
+    log(`   git push -u origin ${shellQuote(result.newBranch)}`);
+    log(`   Or ${onGitHub ? "set GITHUB_TOKEN" : "fix the git credentials"} and run again:`);
+  } else {
+    log("   Run the task again:");
+  }
+  log(`   ${tryRunCommand(first)}`);
+}
+
+function taskStatus(path: string): string | undefined {
+  return parseMarkdownFrontmatter(readFileSync(path, "utf8")).frontmatter.status;
+}
+
+/**
+ * A run that did not complete leaves its file In Progress so the worker does
+ * not loop on it. A first try that pushed nothing gets its old status back
+ * instead, so the worker or a second run picks it up.
+ *
+ * @returns Whether the task has that status (again).
+ */
+function restoreTaskStatus(path: string, previous: string): boolean {
+  const current = taskStatus(path);
+  if (current === previous) return true;
+  if (current !== "In Progress") return false;
+  const updated = updateMarkdownFrontmatterField(readFileSync(path, "utf8"), "status", previous);
+  if (!updated) return false;
+  writeFileSync(path, updated, "utf8");
+  return true;
 }
 
 /**
@@ -178,6 +283,7 @@ export async function tryStep(run: PromptRun): Promise<boolean> {
   tasks.forEach((task, index) => log(`   ${index + 1}. ${task.title}`));
 
   const first = await askFirstTask(run, tasks);
+  let firstIsReadyAgain = false;
   const blocker = foregroundRunBlocker({
     automated: (deps.isAutomated ?? isAutomatedEnvironment)(),
     tty: (deps.isTty ?? (() => Boolean(process.stdin.isTTY && process.stdout.isTTY)))(),
@@ -194,29 +300,22 @@ export async function tryStep(run: PromptRun): Promise<boolean> {
       taskKind: "try",
       tryMode: true,
     });
-    const runResult = await runTryForeground(run, first, deps.runForeground);
-    if (runResult.code === 0) {
-      log("\n✅ The run finished; its result (pull request or branch, summary, caveats) is above.");
-    } else {
-      log(`\n⚠️  The run ended with exit code ${runResult.code}; what it did is above.`);
-      if (!runResult.missingGithubClient) {
-        log("   If it could not push or open a pull request (for example, no GitHub token), the");
-        log(
-          "   branch stays in this checkout: push it yourself, or set GITHUB_TOKEN and run again:",
-        );
-        log(`   ${tryRunCommand(first)}`);
-      }
-    }
-    if (runResult.missingGithubClient) {
-      logMissingGithubClient(log, first, runResult.compareUrl);
+    const previousStatus = taskStatus(first.path);
+    const result = await runTryForeground(run, first, deps.runForeground);
+    await logTryResult(run, first, result);
+    if (!runCompleted(result) && !result.pushed && previousStatus) {
+      firstIsReadyAgain = restoreTaskStatus(first.path, previousStatus);
+      if (firstIsReadyAgain) log(`   "${first.title}" is marked ${previousStatus} again.`);
     }
   }
 
   const others = tasks.length - 1;
-  const question =
-    others > 0
-      ? `\nLet the worker do the other ${others} in the background? [Y/n]: `
-      : "\nSet up the background worker so it keeps picking up tasks? [Y/n]: ";
+  let question = "\nSet up the background worker so it keeps picking up tasks? [Y/n]: ";
+  if (firstIsReadyAgain && others > 0) {
+    question = `\nLet the worker do the ${tasks.length} tasks in the background? [Y/n]: `;
+  } else if (others > 0) {
+    question = `\nLet the worker do the other ${others} in the background? [Y/n]: `;
+  }
   if (await askYesNo(run, question, true)) {
     log("   Setting up the worker (one sign-in for the 14-day Worker Pilot, then the service).");
     return true;

@@ -1,7 +1,7 @@
 /**
  * Stable error codes for the delegation and queue commands (`worker add`,
  * `worker wait`, `worker task show|update`, `worker cancel`,
- * `worker harness clear-limit`, `worker runs show|logs|artifacts`, `worker plans show` and
+ * `worker harness clear-limit`, the read-only `worker runs|overview|queue|...` commands and
  * the `worker plans` actions) and the
  * `devintern mcp` tools that wrap them.
  *
@@ -100,7 +100,8 @@ export const ERROR_CODES = {
     nextStep: "Enqueue without `--after`, or fix the workspace setting the message names.",
   },
   not_found: {
-    meaning: "No ad-hoc task, run, log, artifact, plan, or plan question with that key or id.",
+    meaning:
+      "No ad-hoc task, run, log, artifact, suggestion, plan, or plan question with that key or id.",
     nextStep:
       "List what exists with `devintern worker queue --json`, `devintern worker runs --json`, " +
       "or `devintern worker plans --json`; for a question, " +
@@ -281,6 +282,15 @@ function listRunsStep(ctx: StepContext): NextStep {
     id: "list-runs",
     message: "List recorded runs and their ids.",
     command: workerCommand(ctx, "runs --json"),
+  };
+}
+
+/** List the open run suggestions and their ids. */
+export function listSuggestionsStep(ctx: StepContext): NextStep {
+  return {
+    id: "list-suggestions",
+    message: "List the open run suggestions and their ids.",
+    command: workerCommand(ctx, "suggestions --json"),
   };
 }
 

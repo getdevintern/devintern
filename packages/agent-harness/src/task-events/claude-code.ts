@@ -61,11 +61,27 @@ function resultText(line: Record<string, unknown>, errors: readonly string[]): s
   }
 }
 
+/**
+ * The whole message Claude Code prints when it has no usable credentials.
+ * Only meaningful as the agent's entire output: agents also quote it.
+ */
+export const CLAUDE_SIGNED_OUT_MESSAGE = /^(?:Not logged in|Invalid API key) · Please run \/login$/;
+
+/** The text blocks of an assistant message, joined. */
+function messageText(content: readonly unknown[]): string {
+  return content
+    .map((block) => asString(asObject(block)?.text) ?? "")
+    .join("")
+    .trim();
+}
+
 class ClaudeTaskEventDecoder implements TaskEventDecoder {
   private readonly events: AgentLimitEvent[] = [];
   private windows: Record<string, AgentQuotaWindow> = {};
   private observedAtMs: number | undefined;
   private printed = false;
+  private worked = false;
+  private signInError: string | undefined;
 
   constructor(
     private readonly output: TaskEventOutput,
@@ -77,6 +93,7 @@ class ClaudeTaskEventDecoder implements TaskEventDecoder {
     // Every stream-json line names its session. JSON without one is output.
     if (!line || !asString(line.type) || !asString(line.session_id)) return false;
     if (line.type === "rate_limit_event") this.onRateLimit(asObject(line.rate_limit_info) ?? {});
+    else if (line.type === "assistant") this.onAssistant(line);
     else if (line.type === "result") this.onResult(line);
     return true;
   }
@@ -98,6 +115,21 @@ class ClaudeTaskEventDecoder implements TaskEventDecoder {
     });
   }
 
+  private onAssistant(line: Record<string, unknown>): void {
+    const message = asObject(line.message) ?? {};
+    const content = asArray(message.content);
+    if (line.error === "authentication_failed") {
+      this.signInError ??= messageText(content) || "authentication_failed";
+      return;
+    }
+    // The CLI's own notices are `<synthetic>` or carry `error`; anything else
+    // the model wrote, and any tool call, is work.
+    const fromModel = line.error === undefined && message.model !== "<synthetic>";
+    if (fromModel || content.some((block) => asObject(block)?.type === "tool_use")) {
+      this.worked = true;
+    }
+  }
+
   private onResult(line: Record<string, unknown>): void {
     const errors = asArray(line.errors)
       .map((entry) => asString(entry) ?? asString(asObject(entry)?.message))
@@ -115,6 +147,10 @@ class ClaudeTaskEventDecoder implements TaskEventDecoder {
       this.events.push({ type: "turn-succeeded" });
       return;
     }
+    const result = asString(line.result)?.trim();
+    if (line.is_error === true && result && CLAUDE_SIGNED_OUT_MESSAGE.test(result)) {
+      this.signInError ??= result;
+    }
     const apiStatus = asNumber(line.api_error_status);
     const code = asString(line.api_error);
     this.events.push({
@@ -126,6 +162,10 @@ class ClaudeTaskEventDecoder implements TaskEventDecoder {
   }
 
   end(): void {}
+
+  signedOut(): string | undefined {
+    return this.worked ? undefined : this.signInError;
+  }
 
   limitEvents(): readonly AgentLimitEvent[] {
     return this.events;

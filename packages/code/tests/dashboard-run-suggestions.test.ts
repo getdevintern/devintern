@@ -1,3 +1,4 @@
+import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
@@ -14,6 +15,7 @@ import { DashboardData, handleRunDetail } from "../src/lib/observability/dashboa
 import {
   handleRunSuggestions,
   handleSuggestionStatus,
+  routeRunSuggestions,
 } from "../src/lib/observability/dashboard-run-suggestions";
 import { handleCreateTask } from "../src/lib/observability/dashboard-tasks";
 import type { DashboardTaskResponse } from "../src/lib/observability/dashboard-tasks";
@@ -73,6 +75,61 @@ describe("run suggestions API", () => {
       store.close();
     }
   };
+
+  test("GET /api/suggestions lists open ones, newest run first, capped with a total", () => {
+    const list = (source = data) =>
+      routeRunSuggestions(source, "GET", "/api/suggestions", "")!.body as {
+        suggestions: { id: string; automationId?: string; startedAt: number }[];
+        total: number;
+      };
+    const runs = new RunStore(dbPath);
+    const newer = runs.createRun({ origin: "scheduled", automationId: "deps" });
+    runs.saveSuggestions(
+      newer,
+      Array.from({ length: 50 }, (_, index) => ({
+        id: `${newer}-${index}`,
+        kind: "note" as const,
+        title: `Note ${index}`,
+        body: "Body.",
+      })),
+    );
+    runs.close();
+
+    const capped = list();
+    expect(capped.total).toBe(52);
+    expect(capped.suggestions.map((s) => s.id)).toEqual(
+      Array.from({ length: 50 }, (_, index) => `${newer}-${index}`),
+    );
+    expect(capped.suggestions[0]).toMatchObject({ automationId: "deps" });
+    expect(capped.suggestions[0]!.startedAt).toBeGreaterThan(0);
+
+    for (let index = 0; index < 49; index++) {
+      handleSuggestionStatus(data, String(newer), `${newer}-${index}`, "dismiss", "dashboard:t");
+    }
+    expect(list().total).toBe(3);
+    expect(list().suggestions.map((s) => s.id)).toEqual([
+      `${newer}-49`,
+      `${runId}-0`,
+      `${runId}-1`,
+    ]);
+  });
+
+  test("GET /api/suggestions is empty without a database or suggestions table", () => {
+    const empty = { status: 200, body: { suggestions: [], total: 0 } };
+    const read = (path: string) => {
+      const source = new DashboardData({ dbPath: path, workingDir: dir, logDirs: [] });
+      try {
+        return routeRunSuggestions(source, "GET", "/api/suggestions", "");
+      } finally {
+        source.close();
+      }
+    };
+    expect(read(join(dir, "missing.db"))).toEqual(empty);
+    const db = new Database(dbPath);
+    db.run("DROP TABLE run_suggestions");
+    db.close();
+    expect(read(dbPath)).toEqual(empty);
+  });
 
   test("run detail and the sibling route list the suggestions", () => {
     const detail = handleRunDetail(data, String(runId)).body as { suggestions: { id: string }[] };

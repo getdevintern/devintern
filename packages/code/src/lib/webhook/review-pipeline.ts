@@ -32,7 +32,8 @@ import type {
 
 import { debugLog, handleUsageLimit, resolveActiveHarness, reviewQueue, runtime } from "./runtime";
 import type { WebhookDeliveryRef } from "./runtime";
-import { keepAuthorizedComments, refuseForkReview } from "./review-guards";
+import { keepAuthorizedComments, refuseReview } from "./review-guards";
+import { listenerMayAct } from "./public-access";
 import { botMentionCandidates } from "../acquirers/mention-sweep";
 import { classifyWebhookError } from "./webhook-errors";
 import type { ReviewGitContext } from "./review-git";
@@ -103,6 +104,11 @@ function isAutoReviewTrigger(reviewBody: string | null, botName?: string): boole
   );
 }
 
+/** A held event is acknowledged like a handled one, without any work. */
+async function unlessHeld(fullName: string, work: () => Promise<void>): Promise<void> {
+  if (await listenerMayAct({ provider: "github", projectPath: fullName })) await work();
+}
+
 /**
  * Run {@link processReviewAsync} with SQLite queue status updates.
  *
@@ -123,7 +129,7 @@ export async function processReviewWithPersistence(
   }
 
   try {
-    await processReviewAsync(event, config);
+    await unlessHeld(event.repository.full_name, () => processReviewAsync(event, config));
 
     // Record the delivery as handled first, so a crash before the row is
     // removed cannot make a later redelivery run it again.
@@ -206,7 +212,7 @@ export async function processIssueCommentWithPersistence(
   }
 
   try {
-    await processIssueCommentAsync(event, config);
+    await unlessHeld(event.repository.full_name, () => processIssueCommentAsync(event, config));
 
     if (delivery && runtime.queue) {
       runtime.queue.completeDelivery(delivery.source, delivery.externalId);
@@ -296,7 +302,8 @@ export async function processIssueCommentAsync(
       merged_at: pr.merged_at,
       html_url: pr.html_url,
       user: event.issue.user,
-      head: { ref: pr.head.ref, sha: pr.head.sha, repo: event.repository },
+      // The PR's own head repository, so the fork refusal applies here too.
+      head: { ref: pr.head.ref, sha: pr.head.sha, repo: pr.head.repo },
       base: { ref: pr.base.ref, sha: "", repo: event.repository },
     },
     repository: event.repository,
@@ -569,7 +576,8 @@ async function processOpenPrReviewAsync(
     }
     debugLog(config, `Permission gate passed for @${actor}`);
 
-    if (await refuseForkReview(githubClient, event)) return;
+    const mention = { comments: allRawComments, botName: botNameOrUndefined, botCandidates };
+    if (await refuseReview(githubClient, event, mention)) return;
     const authorizedComments = await keepAuthorizedComments(
       githubClient,
       { owner, repo, prNumber },

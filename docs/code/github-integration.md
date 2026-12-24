@@ -31,7 +31,7 @@ On a merged or closed PR, a mention in a review body or top-level comment starts
 
 - A **customer-owned GitHub App** (`GITHUB_APP_ID` + private key). It supplies the bot identity used for `@mention` matching and `slug[bot]` commits. See [Advanced: customer-owned GitHub App](./configuration.md#advanced-customer-owned-github-app).
 - A **webhook secret** you generate yourself (`openssl rand -hex 32`). Put the same value in the App's webhook **Secret** field and in `WEBHOOK_SECRET`.
-- An **automation license** (Solo, Team, or Business) in `LICENSE_KEY`. The listener runs unattended, so it fails the license check without one.
+- For a private or internal repository, an **automation license** (Solo, Team, or Business) in `LICENSE_KEY`. On a public repository, signing in with `devintern login` is enough; see [Free for public repositories](./worker.md#free-for-public-repositories).
 - Your coding agent CLI installed, and Git credentials that can push to the target repositories.
 
 ## Update App permissions
@@ -48,7 +48,7 @@ Then under **Webhooks**, set the URL to `https://<your-host>/webhooks/github`, t
 | Variable                                                          | Default                     | Description                                                       |
 | ----------------------------------------------------------------- | --------------------------- | ----------------------------------------------------------------- |
 | `WEBHOOK_SECRET`                                                  | (required)                  | Shared secret used to verify `X-Hub-Signature-256`                |
-| `LICENSE_KEY`                                                     | (required)                  | Automation license key from [devintern.com/account](https://devintern.com/account) |
+| `LICENSE_KEY`                                                     | —                           | Automation license key from [devintern.com/account](https://devintern.com/account); needed only for private or internal repositories. Public ones are free after `devintern login` |
 | `GITHUB_APP_ID`                                                   | —                           | App ID; required for mention-gated triggers and bot commits       |
 | `GITHUB_APP_PRIVATE_KEY_PATH` or `GITHUB_APP_PRIVATE_KEY_BASE64`  | —                           | App private key                                                   |
 | `GITHUB_TOKEN`                                                    | —                           | Fallback when no App is configured (no mention matching). [Permissions](./configuration.md#github-authentication) |
@@ -148,4 +148,4 @@ Check logs with `journalctl --user -u devintern-webhooks -f`, the health endpoin
 | 530 from the public URL    | The tunnel's DNS record is missing or points at an old tunnel; re-run `route dns --overwrite-dns`      |
 | `Tunnel not found` in logs | The tunnel was deleted or belongs to another account; recreate it with `cloudflared tunnel create`     |
 | `bun: command not found`   | Pin `PATH` in the service unit to include the directory that contains `bun`                            |
-| License check failed       | Set `LICENSE_KEY` to a Solo, Team, or Business automation key                                     |
+| License check failed       | Private or internal repository: set `LICENSE_KEY` to a Solo, Team, or Business automation key. Public repository: run `devintern login` |

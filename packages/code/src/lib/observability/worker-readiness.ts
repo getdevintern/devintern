@@ -47,6 +47,8 @@ import {
   workerLoginCommandFor,
   workspaceFlagFor,
 } from "../account/worker-pilot";
+import { planCoverageChecks, withoutUncoveredRepos } from "./plan-coverage";
+import type { RepoCoverageProbes } from "./plan-coverage";
 import { resolveDashboardPort } from "./dashboard-port";
 import { entitlementCheck } from "./worker-entitlement";
 import type { WorkerEntitlementLike } from "./worker-entitlement";
@@ -66,6 +68,7 @@ import type { WorkerStatusView } from "./dashboard-api";
 import type { ReadinessCheck } from "./readiness";
 import { defaultCheckHarness, harnessEnvScopes } from "./harness-readiness";
 import type { HarnessEnvScope } from "./harness-readiness";
+import type { HarnessSignInContext } from "./harness-sign-in";
 import { notificationDoctorCheck } from "../notifications/delivery/doctor";
 import { gitCommitIdentityCheck } from "./git-identity-readiness";
 import { isAutomationsOnly } from "../workspace/worker-mode";
@@ -120,8 +123,14 @@ export interface WorkerDoctorDeps extends CiPermissionDoctorDeps {
   checkRepoAccess?: (repo: RepoConfig, env: Env) => Promise<RepoAccessResult>;
   /** Automation entitlement for the workspace (license, trial, or grace). */
   checkEntitlement?: (workspaceDir: string) => Promise<WorkerEntitlementLike>;
+  /** Repository visibility behind the Free for public repositories rows. */
+  repoCoverage?: RepoCoverageProbes;
   /** Agent harness chain check over the composed workspace environment. */
-  checkHarness?: (env: Env, scopes: HarnessEnvScope[]) => Promise<ReadinessCheck>;
+  checkHarness?: (
+    env: Env,
+    scopes: HarnessEnvScope[],
+    signIn?: Partial<HarnessSignInContext>,
+  ) => Promise<ReadinessCheck>;
   /** Sandbox provider check over the composed workspace environment. */
   checkSandbox?: (env: Env) => Promise<ReadinessCheck>;
   /** Which identity the worker's commits will carry (see `git-identity-readiness.ts`). */
@@ -839,7 +848,9 @@ export async function collectWorkerDoctorChecks(
       "or set LICENSE_KEY in the workspace .env (https://devintern.com/pricing)";
     try {
       const license = await (deps.checkEntitlement ?? defaultCheckEntitlement)(workspaceDir);
-      checks.push(entitlementCheck(license, loginCommand, entitlementHint));
+      const row = entitlementCheck(license, loginCommand, entitlementHint);
+      const coverage = { config, workspaceDir, timeoutMs, probes: deps.repoCoverage };
+      checks.push(...(await planCoverageChecks(row, license, coverage)));
     } catch (error) {
       checks.push({
         id: "entitlement",
@@ -851,12 +862,23 @@ export async function collectWorkerDoctorChecks(
     }
   }
 
+  // Worker liveness (local lock file only). Read before the harness check: a
+  // lock held in another PID namespace means this process is in a sandbox.
+  let worker: WorkerStatusView = { status: "stopped" };
+  try {
+    worker = (deps.workerStatus ?? defaultWorkerStatus)(workspaceDir);
+  } catch {
+    // Unreadable lock: report as before, without a Worker row.
+  }
+  // A sandbox may hide the agent's login, so "signed out" is only a warning there.
+  const signIn = worker.reason === "pid-namespace" ? { loginHidden: true } : {};
+
   // 6. Harness and sandbox chain (local only). The harness check resolves CLI
   // paths from each repo's spawn env, the way the task subprocess does.
   const scopes = harnessEnvScopes(processEnv, workspaceDir, config);
   const checkHarness = deps.checkHarness ?? defaultCheckHarness;
   for (const run of [
-    (env: Env) => checkHarness(env, scopes),
+    (env: Env) => checkHarness(env, scopes, signIn),
     deps.checkSandbox ?? defaultCheckSandbox,
   ]) {
     try {
@@ -874,26 +896,22 @@ export async function collectWorkerDoctorChecks(
 
   // 6b. Relay pairing (local state only; runs under --offline too), then
   // whether the relay holds a route for each connected integration.
-  checks.push(relayReadinessCheck(workspaceDir, config));
+  const relayConfig = withoutUncoveredRepos(config, checks);
+  checks.push(relayReadinessCheck(workspaceDir, relayConfig));
   if (!offline && !options.noRelay) {
     checks.push(
       ...(await relayRouteChecks({
-        config,
+        config: relayConfig,
         workspaceDir,
         processEnv,
         timeoutMs,
         fetchStatus: deps.fetchRelayStatus,
+        withoutGitLab: checks.some((check) => check.coverage),
       })),
     );
   }
 
-  // 7. Worker liveness (local lock file only; runs under --offline too)
-  let worker: WorkerStatusView = { status: "stopped" };
-  try {
-    worker = (deps.workerStatus ?? defaultWorkerStatus)(workspaceDir);
-  } catch {
-    // Unreadable lock: report as before, without a Worker row.
-  }
+  // 7. Worker liveness row (runs under --offline too)
   const workerCheck = workerLivenessCheck(worker);
   if (workerCheck) checks.push(workerCheck);
 

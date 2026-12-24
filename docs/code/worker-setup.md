@@ -80,10 +80,10 @@ On GitHub and GitLab, setup also checks every `label:` term in your `--task-quer
 | ----------------- | --------- | --------------------------------------------------------------------------------------------- |
 | `success`         | 0         | Every check passed or warned. The worker can start                                            |
 | `unchanged`       | 0         | The workspace already had exactly this setup and every check passed; nothing was written     |
-| `action_required` | 2         | The configuration is saved and nothing is broken; a step for you is left: sign in to start the Worker Pilot, or connect Jira, Linear, or GitHub. Follow `nextSteps`, then run `worker doctor` |
+| `action_required` | 2         | The configuration is saved and nothing is broken; a step for you is left: sign in to start the Worker Pilot, sign the agent CLI in, or connect Jira, Linear, or GitHub. Follow `nextSteps`, then run `worker doctor` |
 | `failure`         | 1         | A check failed, or the input was invalid. `error` or the failed check says why, and `code` names it. `persisted` says whether the configuration was kept |
 
-A signed-in account without an entitlement (for example a Pilot already used), or a `LICENSE_KEY` that does not validate, is a `failure`. With `--json`, stdout holds only this document. `version` changes only when the shape breaks; new `result` and `status` values can be added, so treat any value you do not know as not ready:
+A signed-in account whose selected repositories are all public needs no license ([Free for public repositories](./worker.md#free-for-public-repositories)). A signed-in account with no covered repository (for example a Pilot already used and only private repositories), or a `LICENSE_KEY` that does not validate, is a `failure`. With `--json`, stdout holds only this document. `version` changes only when the shape breaks; new `result` and `status` values can be added, so treat any value you do not know as not ready:
 
 ```json
 {
@@ -112,6 +112,7 @@ Every `nextSteps` entry has `id`, `message`, and `command`, plus `url` when a pe
 | ------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
 | `sign-in`, `complete-sign-in`                           | Start the Worker Pilot sign-in, or finish one `--sign-in` started (`url` is the page to open)      |
 | `install-agent`                                         | Install the agent CLI: npm when it is on `PATH`, otherwise a standalone installer or `bun install -g` |
+| `sign-in-agent`                                         | The agent CLI is signed out: sign it in as the user the worker runs as (or set `CLAUDE_CODE_OAUTH_TOKEN` in the workspace `.env`), then run `command` to check again |
 | `linear_authorize` | Connect Linear: it prints an address for a workspace admin and the `--status` command that finishes. Needs sign-in first |
 | `jira_authorize` | Connect Jira Cloud: it prints an address to approve (actions appear as the approving Atlassian account) and the `--status` command that finishes. Needs sign-in first |
 | `sentry_authorize` | Connect Sentry for a monitor without a working credential: on sentry.io it prints an address to open and the `--status` command that finishes (needs sign-in first); for a self-hosted Sentry, set `SENTRY_AUTH_TOKEN` in the environment before running it |

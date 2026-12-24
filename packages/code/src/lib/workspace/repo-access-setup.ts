@@ -5,6 +5,7 @@
 
 import { Database } from "bun:sqlite";
 import { PRManager } from "../code-host/manager";
+import { isPublicReposScope } from "../config/license-scope";
 import type { RepositoryVisibility } from "../code-host/shared";
 import { NotificationEmitter, safely } from "../notifications/emitter";
 import { configureSqliteConnection } from "../state/sqlite";
@@ -71,6 +72,17 @@ function recordHeldState(
   });
 }
 
+/** Say why a free-tier worker with only private repositories will sit idle. */
+function warnWhenEverythingIsHeld(access: RepoAccess, config: WorkspaceConfig): void {
+  if (!isPublicReposScope() || config.repos.length === 0) return;
+  if (config.repos.some((repo) => !access.isHeld(repo.name))) return;
+  console.warn(
+    "⚠️  No configured repository is confirmed public, so nothing will run: Free for public " +
+      "repositories covers only public ones. Private repositories need Solo or Team " +
+      "(https://devintern.com/pricing). `devintern worker doctor` shows why each one is held.",
+  );
+}
+
 /**
  * Register the worker's repository gate, look every repository up before
  * anything polls, and keep the answers fresh.
@@ -92,6 +104,7 @@ export async function startRepoAccess(options: {
   });
   setRepoAccess(access);
   await access.refresh();
+  warnWhenEverythingIsHeld(access, config);
   const timer = setInterval(() => void access.refresh(), VISIBILITY_TTL_MS);
   timer.unref?.();
   runtime.onConfigApplied(() => void access.refresh());

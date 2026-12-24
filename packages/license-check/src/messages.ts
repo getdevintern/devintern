@@ -17,6 +17,7 @@ export function workerPilotSignInMessage(loginCommand: string = "devintern worke
   return (
     `Sign in to start your free 14-day Worker Pilot: \`${loginCommand}\` (no card required). ` +
     "Already have a Solo, Team, or Business license? Set LICENSE_KEY in the workspace .env instead. " +
+    "Public repositories run free after the Pilot. " +
     `See ${WORKER_PILOT_DOCS_URL}`
   );
 }

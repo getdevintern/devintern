@@ -19,7 +19,7 @@ Coding agents can install the [devintern-delegate skill](agent-skills.md), which
 ## Before you delegate
 
 - **A workspace with the repository registered.** The target repository must be a `[[repos]]` entry in the workspace (default `~/.devintern/workspace.toml`, or the path given by `--workspace` or `DEVINTERN_WORKSPACE_DIR`). Register a checkout with `devintern worker add-repo`; see [Workspaces](workspaces.md).
-- **A worker with automation access.** The worker must run with the no-card Worker Pilot or a paid automation license. A task enqueued while no worker is running stays queued until one starts.
+- **A worker with automation access.** The worker must run with the no-card Worker Pilot or a paid automation license, or on a public repository under [Free for public repositories](worker.md#free-for-public-repositories). A task enqueued while no worker is running stays queued until one starts.
 - **A CLI that supports the command.** Check `devintern worker add --help`. Older installations do not have `worker add`, or may lack some flags used below.
 
 Missing workspace configuration, credentials, or automation access are setup issues. Fix them through [setup](quick-start.md) rather than changing worker policy to make enqueueing succeed.
@@ -120,6 +120,7 @@ All accept `--json`. See [Adjust and Inspect Delegated Tasks](./delegation-contr
 | `--stack`                  | Dependency mode `stacked`: start on an unmerged dependency's branch once it succeeded (overrides `[defaults].dependency_mode`) |
 | `--wait-merge`             | Dependency mode `merged`: wait until every dependency's PR merged (overrides `[defaults].dependency_mode`)                      |
 | `--parent-run <runId>`     | Record the run that delegated this task (default: `DEVINTERN_RUN_ID`; see [Run lineage](#run-lineage)) |
+| `--suggestion <id>`        | Mark this open `task` [suggestion](./automations.md#suggestions-from-automation-runs) delegated to the new task (ids: `devintern worker suggestions`). The suggestion's run is the parent run unless one is set |
 | `--no-notify-thread`       | Do not report the result back to the T3 Code thread that delegated this task; see [T3 Code](agent-handoff.md#t3-code) |
 | `--resume <taskKey>`       | Re-queue a settled or running-cancelled ad-hoc task under its existing key; it continues the prior branch unless that branch is gone or its PR was merged or closed |
 | `--wait`                   | Block until the run finishes; exit `0` on success, `1` on failure, `3` if the task was [cancelled](#cancel-a-pending-task) first |

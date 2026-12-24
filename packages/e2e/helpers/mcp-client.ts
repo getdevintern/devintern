@@ -32,8 +32,14 @@ export class McpStdioClient {
   private readonly child: ReturnType<typeof Bun.spawn<"pipe", "pipe", "pipe">>;
   private readonly pumps: Promise<void>[];
 
-  constructor(workspaceDir: string, env: Record<string, string>, cwd: string = workspaceDir) {
-    this.child = Bun.spawn([process.execPath, cliPath, "mcp", "--workspace", workspaceDir], {
+  constructor(
+    workspaceDir: string,
+    env: Record<string, string>,
+    cwd: string = workspaceDir,
+    /** Another server command, such as the one an agent's `--mcp-config` names. */
+    command: string[] = [process.execPath, cliPath, "mcp", "--workspace", workspaceDir],
+  ) {
+    this.child = Bun.spawn(command, {
       cwd,
       env,
       stdin: "pipe",

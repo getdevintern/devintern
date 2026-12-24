@@ -30,6 +30,7 @@ import type { WebhookQueue } from "../state/webhook-queue";
 import type { WorkerState } from "../state/worker-state";
 import { classifyWebhookError } from "../webhook/webhook-errors";
 import { RelayCursorWindow } from "./cursor-window";
+import { RelayDeniedError, relayResponseError } from "./state";
 import type { Acquirer } from "../../worker";
 
 export type RelayEventType =
@@ -80,6 +81,8 @@ export interface RelayEnvelope {
   };
   deliveryId: string;
   ts: string;
+  /** GitHub's `repository.private`; the relay applies the free tier with it. */
+  repoPrivate?: boolean;
   /** `task.delegated`: Linear's agent guidance rules, as the webhook sent them. */
   guidance?: unknown;
   /** `task.delegated`: Linear's formatted prompt context, as the webhook sent it. */
@@ -324,6 +327,9 @@ export class RelayAcquirer implements Acquirer {
     }
 
     if (!response.ok) {
+      // A coded denial explains itself; anything else is reported by status.
+      const error = await relayResponseError(response);
+      if (error instanceof RelayDeniedError) throw error;
       throw new Error(`relay returned HTTP ${response.status}`);
     }
 

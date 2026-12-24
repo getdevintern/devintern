@@ -25,6 +25,7 @@ import {
 import { sampleTaskAddCommand } from "../init/worker-init-first-task";
 import { workspaceConfigPath, workspaceEnvPath } from "../workspace/paths";
 import { SIGN_IN_FOR_GITHUB_LEAD } from "./next-steps-text";
+import type { RepoCoverage } from "./plan-coverage";
 import type { ReadinessCheck } from "./readiness";
 import type { WorkerPlan } from "./worker-plan";
 
@@ -42,6 +43,8 @@ export interface ReportCheck {
   status: CheckStatus;
   message: string;
   hint?: string;
+  /** `repo-plan` only: whether Free for public repositories covers the repository. */
+  coverage?: RepoCoverage;
 }
 
 /** Map a readiness row to the JSON check shape. */
@@ -58,6 +61,7 @@ export function toReportCheck(check: ReadinessCheck): ReportCheck {
     status,
     message: condenseMessage(check.detail ?? ""),
     ...(check.hint && status !== "pass" ? { hint: check.hint } : {}),
+    ...(check.coverage ? { coverage: check.coverage } : {}),
   };
 }
 
@@ -207,6 +211,18 @@ export function installAgentStep(
     message: `Install the agent CLI (${known.label}) on this host.${signIn} Then run \`${then}\``,
     command,
     ...(/^https?:\/\//.test(command) ? { url: command } : {}),
+  };
+}
+
+/**
+ * Next step for an installed but signed-out agent. The login is interactive, so
+ * `command` only checks again once a person has signed in.
+ */
+function signInAgentStep(check: ReadinessCheck, recheck: string): NextStep {
+  return {
+    id: "sign-in-agent",
+    message: `${check.hint ?? "Sign in to the agent CLI"}. Then check again with this command`,
+    command: recheck,
   };
 }
 
@@ -507,6 +523,8 @@ export function blockerNextSteps(
       add(signInStep(options.workspaceDir, options.home, { noRelay: options.noRelay }));
     } else if (check.id === "harness" && check.status === "fail") {
       add(installAgentStep(options.env, { which: options.which, thenCommand: fixes.recheck }));
+    } else if (check.id === "harness" && check.status === "action") {
+      add(signInAgentStep(check, fixes.recheck));
     } else {
       add(check.nextStep ?? fixStep(check, options, fixes));
     }
@@ -551,6 +569,7 @@ export function setupStateFor(
   if (actions.length > 0) {
     const left = [
       ...(actions.some((check) => check.id === "entitlement") ? ["signing in"] : []),
+      ...(actions.some((check) => check.id === "harness") ? ["signing in the agent"] : []),
       ...new Set(
         actions
           .filter(

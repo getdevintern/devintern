@@ -17,6 +17,8 @@ import {
   parseOwnershipConflicts,
   relayConfigDir,
   RelayOwnershipConflictError,
+  publicReposOnlyDenial,
+  RelayDeniedError,
   relayResponseError,
   resolveRelayUrl,
   verifiedGitHubRelayRepositories,
@@ -30,6 +32,9 @@ import type {
   RelayOwnershipConflict,
   VerifiedGitHubRelayRepository,
 } from "./state";
+
+/** Verify reason for a repository the free tier leaves out. */
+export const PRIVATE_REPOSITORY_REASON = "private_repository";
 
 /** A repository the relay could not verify without a browser pairing. */
 export interface UnverifiedGitHubRelayRepository {
@@ -88,7 +93,7 @@ async function applyVerificationResponse(
 ): Promise<GitHubRepoVerificationResult> {
   if (!response.ok) {
     if (await isVerificationUnsupported(response)) return { kind: "unsupported" };
-    throw await relayResponseError(response);
+    throw await relayResponseError(response, requested);
   }
   const data = (await response.json().catch(() => null)) as VerifyResponse | null;
   if (!data || typeof data.customerId !== "string" || !data.customerId) {
@@ -272,21 +277,30 @@ export async function startGitHubRepoPairing(
       if (verification.verified.length > 0) {
         options.onVerified?.(verification.verified.map((repository) => repository.repo));
       }
-      if (verification.unverified.length === 0) {
+      // Private repositories on the free tier: a browser pairing cannot add them.
+      const pairable = verification.unverified.filter(
+        (entry) => entry.reason !== PRIVATE_REPOSITORY_REASON,
+      );
+      if (pairable.length === 0) {
+        if (verification.verified.length === 0 && verification.unverified.length > 0) {
+          const names = verification.unverified.map((entry) => entry.repo);
+          throw new RelayDeniedError(publicReposOnlyDenial(names), "public_repos_only");
+        }
         return { kind: "verified", state: verification.state, relayToken };
       }
-      for (const entry of verification.unverified) {
+      for (const entry of pairable) {
         if (entry.reason === "not_paired_or_installed") {
           console.log(
             `ℹ️  ${entry.repo}: the App installation isn't linked to this account yet; authorizing once links it.`,
           );
         }
       }
-      repos = verification.unverified.map((entry) => entry.repo);
+      repos = pairable.map((entry) => entry.repo);
     }
   } catch (error) {
     // Another worker owns a repository: a browser pairing would be refused too.
     if (error instanceof RelayOwnershipConflictError) throw error;
+    if (error instanceof RelayDeniedError) throw error;
     console.warn(
       `⚠️  Browser-free GitHub verification failed (${(error as Error).message}); ` +
         "continuing with the GitHub App pairing.",
@@ -468,7 +482,7 @@ async function beginGitHubPairing(
     deps,
   );
   if (!response.ok) {
-    throw await relayResponseError(response);
+    throw await relayResponseError(response, repos);
   }
   const data = (await response.json()) as {
     installUrl: string;
@@ -511,7 +525,8 @@ function authorizeFields(
 export type GitHubPairingFailureCode =
   | "relay_unauthorized"
   | "relay_unavailable"
-  | "relay_rejected";
+  | "relay_rejected"
+  | "public_repos_only";
 
 export type GitHubPairingFailure = {
   kind: "failure";
@@ -562,6 +577,7 @@ export function isTransientPairingFailure(poll: GitHubPairingFailure): boolean {
 /** One-line description of a failed pairing check, with the next step. */
 export function describeGitHubPairingFailure(poll: GitHubPairingFailure): string {
   const suffix = poll.detail ? `: ${poll.detail}` : "";
+  if (poll.code === "public_repos_only") return poll.detail;
   if (poll.code === "relay_unauthorized") {
     return (
       `The relay rejected the session (HTTP ${poll.status})${suffix}. The session expired or is invalid; ` +
@@ -621,6 +637,12 @@ export async function pollGitHubPairing(options: {
     return { kind: "pending" };
   }
   if (response.status === 404) return { kind: "expired" };
+  if (response.status === 403) {
+    const denial = await relayResponseError(response.clone(), options.pairing.repos);
+    if (denial instanceof RelayDeniedError && denial.code === "public_repos_only") {
+      return { kind: "failure", code: denial.code, status: 403, detail: denial.message };
+    }
+  }
   return {
     kind: "failure",
     code: pairingFailureCode(response.status),

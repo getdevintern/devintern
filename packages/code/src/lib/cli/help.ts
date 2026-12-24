@@ -81,6 +81,7 @@ Licensing:
   (worker, CI, cron) require an automation license; a signed-in user can start
   the 14-day free Worker Pilot first (no card required, no task limit): run
   'devintern worker login github' to sign in, then 'devintern worker'.
+  Public repositories need no paid plan, only sign-in.
 
 Run 'devintern <subcommand> --help' for subcommand-specific options.`;
 

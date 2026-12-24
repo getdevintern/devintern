@@ -857,6 +857,31 @@ export class WorkerFixture {
   }
 
   /**
+   * Insert finished run records, as earlier work would have left them, while
+   * the worker is stopped. The queue database and its `runs` table must exist,
+   * so start the worker once first.
+   */
+  insertFinishedRuns(runs: Array<{ startedAt: number; finishedAt: number }>): void {
+    if (this.running) throw new Error("Cannot insert run records while the worker is running");
+    if (!existsSync(this.dbPath)) {
+      throw new Error(`Queue database does not exist at ${this.dbPath}`);
+    }
+    const db = new Database(this.dbPath);
+    try {
+      db.run("PRAGMA busy_timeout = 5000");
+      for (const run of runs) {
+        db.run(
+          `INSERT INTO runs (origin, repo, status, started_at, finished_at)
+           VALUES ('task', ?, 'succeeded', ?, ?)`,
+          [this.repoName, run.startedAt, run.finishedAt],
+        );
+      }
+    } finally {
+      db.close();
+    }
+  }
+
+  /**
    * Move one durable schedule cursor to `nextDueAt`.
    *
    * The running daemon's timer does not observe this write, so stop the worker

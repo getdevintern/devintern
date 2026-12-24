@@ -9,6 +9,10 @@ import { RunStore } from "../src/lib/state/run-recorder";
 import { resetWorkerFailover } from "../src/lib/worker/failover";
 import { RetryHeldError, RetryQueueAcquirer } from "../src/lib/workspace/retry-acquirer";
 import type { TaskExecutionResult } from "../src/lib/acquirers/task-polling";
+import { parseWorkspaceConfig } from "../src/lib/workspace/config";
+import { buildRetryQueueAcquirer } from "../src/lib/workspace/retry-queue-builder";
+import { openWorkspaceState } from "../src/lib/workspace/state";
+import { claimTask } from "../src/lib/workspace/task-claims";
 
 describe("RetryQueueAcquirer", () => {
   let dir: string;
@@ -468,5 +472,91 @@ describe("RetryQueueAcquirer", () => {
     expect(calls).toEqual(["PROJ-3"]);
     expect(store.hasActive("PROJ-1")).toBe(true);
     expect(store.hasActive("PROJ-2")).toBe(true);
+  });
+
+  test("a retry deferred by a held claim runs once and announces only the real run", async () => {
+    const state = openWorkspaceState(dir);
+    store.schedule({ taskKey: "PROJ-1", repo: "backend", actor: "a@x.com" });
+    let runs = 0;
+    const acquirer = buildRetryQueueAcquirer(
+      {
+        config: parseWorkspaceConfig(`
+[defaults]
+tracker = "jira"
+
+[[repos]]
+name = "backend"
+remote = "git@example.com:acme/backend.git"
+`),
+        workspaceDir: dir,
+        skips: state.skips,
+        repoManager: {
+          ensureBareClone: async () => dir,
+          fetch: async () => {},
+          ensureBaseWorktree: async () => dir,
+          ensurePrJobWorktree: async () => dir,
+          createTaskWorktree: async () => dir,
+          removeTaskWorktree: async () => {},
+          sweepStaleWorktrees: async () => [],
+        },
+        isHarnessExhausted: () => false,
+        runTask: async () => {
+          runs++;
+          return true;
+        },
+      },
+      store,
+    );
+    const log = spyOn(console, "log").mockImplementation(() => {});
+    const retryLines = () =>
+      log.mock.calls
+        .map((call) => String(call[0]))
+        .filter((line) => line.includes("[retry-queue]"));
+    try {
+      // The first run has recorded its failure but not yet released the ticket.
+      const held = claimTask(dir, undefined, "PROJ-1", "poll:jira")!;
+      await acquirer.tick();
+      expect(runs).toBe(0);
+      expect(store.hasPending()).toBe(true);
+      expect(retryLines()).toEqual([
+        "⏳ [retry-queue] PROJ-1 not started yet; still queued for the next tick",
+      ]);
+
+      held.release();
+      log.mockClear();
+      await acquirer.tick();
+      expect(runs).toBe(1);
+      expect(retryLines()).toEqual(["🔁 [retry-queue] re-running PROJ-1 (scheduled by a@x.com)"]);
+      expect(store.hasActive("PROJ-1")).toBe(false);
+      const db = new Database(dbPath, { readonly: true });
+      expect(db.query("SELECT status FROM scheduled_retries").all()).toEqual([{ status: "done" }]);
+      db.close();
+    } finally {
+      log.mockRestore();
+      state.close();
+    }
+  });
+
+  test("a run that defers after starting is not reported as never started", async () => {
+    store.schedule({ taskKey: "PROJ-1", actor: "a@x.com" });
+    const acquirer = new RetryQueueAcquirer({
+      store,
+      execute: async (_taskKey, _routable, _retry, _claim, onStart) => {
+        onStart();
+        return "deferred";
+      },
+      intervalSeconds: 3600,
+    });
+    const log = spyOn(console, "log").mockImplementation(() => {});
+    try {
+      await acquirer.tick();
+      expect(log.mock.calls.map((call) => String(call[0]))).toEqual([
+        "🔁 [retry-queue] re-running PROJ-1 (scheduled by a@x.com)",
+        "⏳ [retry-queue] PROJ-1 deferred after starting; still queued for the next tick",
+      ]);
+      expect(store.hasPending()).toBe(true);
+    } finally {
+      log.mockRestore();
+    }
   });
 });

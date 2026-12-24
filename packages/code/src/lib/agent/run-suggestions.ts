@@ -71,6 +71,13 @@ export function suggestionId(runId: number, index: number): string {
   return `${runId}-${index}`;
 }
 
+/** The run that reported a suggestion id, or undefined when `id` is not one. */
+export function parseSuggestionId(id: string): number | undefined {
+  const match = id.match(/^([1-9]\d*)-(?:0|[1-9]\d*)$/);
+  const runId = Number(match?.[1]);
+  return Number.isSafeInteger(runId) ? runId : undefined;
+}
+
 /** Mark each line as inside or outside a fenced code block. */
 function classifyLines(lines: string[]): boolean[] {
   let fence: { marker: string; length: number } | undefined;
@@ -277,4 +284,6 @@ The block is one JSON array. Each item has:
 - repo: optional repository name; it defaults to this run's repository.
 Use the block only for follow-ups you did not already delegate (for example with devintern worker add).
 Keep each body under ${SUGGESTION_BODY_MAX_LENGTH} characters and list at most ${SUGGESTIONS_MAX_ITEMS} items. Never put secrets in it.
-Leave the block out when there is nothing to suggest.`;
+Leave the block out when there is nothing to suggest.
+Before delegating a follow-up with devintern worker add, check devintern worker suggestions --json and
+pass --suggestion <id> when an open task suggestion describes the same work. Do not list a follow-up that is already open there.`;

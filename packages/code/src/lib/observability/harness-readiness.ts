@@ -30,11 +30,15 @@
  *
  * A configured path that does not resolve is reported with its key, value,
  * and the file that set it.
+ *
+ * Each installed entry is also asked whether it is signed in, with that same
+ * environment (`harness-sign-in.ts`).
  */
 
 import { existsSync } from "fs";
 import { isAbsolute, join } from "path";
 import {
+  activeSandboxName,
   getHarness,
   parseHarnessList,
   resolveExecutablePath,
@@ -46,6 +50,8 @@ import type { WorkspaceConfig } from "../workspace/config";
 import { namespacedTeamEnv, parseEnvFile } from "../workspace/env";
 import { teamRepoNames } from "../workspace/router";
 import { workspaceEnvPath } from "../workspace/paths";
+import { signInVerdict } from "./harness-sign-in";
+import type { HarnessSignInContext } from "./harness-sign-in";
 import { withEnvOverlay } from "./readiness";
 import type { ReadinessCheck } from "./readiness";
 
@@ -187,7 +193,7 @@ function overlayFor(scope: HarnessEnvScope, rawHarness: string | undefined): Env
   return overlay;
 }
 
-type ScopeVerdict = Pick<ReadinessCheck, "status" | "detail" | "hint">;
+type ScopeVerdict = Pick<ReadinessCheck, "status" | "detail" | "hint" | "signedOut">;
 
 /** "in <file>" or "in the environment": the last scope layer that set `key` to `value`. */
 function whereSet(scope: HarnessEnvScope, key: string, value: string): string {
@@ -198,7 +204,11 @@ function whereSet(scope: HarnessEnvScope, key: string, value: string): string {
 }
 
 /** Verdict for a repo or team that runs its own `AGENT_HARNESS` chain. */
-async function evaluateOwnChain(scope: HarnessEnvScope, chain: string[]): Promise<ScopeVerdict> {
+async function evaluateOwnChain(
+  scope: HarnessEnvScope,
+  chain: string[],
+  signIn: HarnessSignInContext,
+): Promise<ScopeVerdict> {
   const raw = chain.join(",");
   const where = whereSet(scope, "AGENT_HARNESS", scope.env.AGENT_HARNESS ?? "");
   const hint = `Install the agent CLI, or change AGENT_HARNESS ${where}`;
@@ -210,8 +220,9 @@ async function evaluateOwnChain(scope: HarnessEnvScope, chain: string[]): Promis
       hint: `Fix AGENT_HARNESS ${where}`,
     };
   }
-  const verdict = await evaluateScope(scope, raw, { ownChain: true });
-  return verdict.status === "ok" ? verdict : { ...verdict, hint };
+  const verdict = await evaluateScope(scope, raw, { ownChain: true, signIn });
+  // A signed-out agent is installed: keep its sign-in hint.
+  return verdict.status === "ok" || verdict.signedOut ? verdict : { ...verdict, hint };
 }
 
 /** A configured (not default) path that does not resolve, with where it was set. */
@@ -273,7 +284,7 @@ async function selectWorkerEntries(
 async function evaluateScope(
   scope: HarnessEnvScope,
   rawHarness: string | undefined,
-  options: { ownChain?: boolean } = {},
+  options: { ownChain?: boolean; signIn: HarnessSignInContext },
 ): Promise<ScopeVerdict> {
   const unreadable = scope.layers.find((layer) => layer.readError !== undefined);
   if (unreadable) {
@@ -308,12 +319,34 @@ async function evaluateScope(
   // An own chain's fallbacks never receive `AGENT_CLI_PATH`.
   const fallback = options.ownChain ? undefined : await fallbackPathProblem(scope, chain.entries);
   if (fallback) warnings.push(fallback);
+  const signedOut = await signInVerdict(
+    await pinnedEntries(scope, installed, options.ownChain),
+    scope.env,
+    options.signIn,
+  );
+  if (signedOut?.status === "action") return signedOut;
+  if (signedOut) warnings.push(signedOut);
   if (warnings.length === 0) return { status: "ok", detail: names };
   return {
     status: "warn",
     detail: warnings.map((warning) => warning.detail).join(" "),
     hint: warnings.map((warning) => warning.hint).join("; "),
   };
+}
+
+/** Each entry with the binary its pinned task subprocess spawns (see {@link fallbackPathProblem}). */
+async function pinnedEntries(
+  scope: HarnessEnvScope,
+  entries: readonly HarnessChainEntry[],
+  ownChain: boolean | undefined,
+): Promise<readonly HarnessChainEntry[]> {
+  if (ownChain || !scope.env.AGENT_CLI_PATH) return entries;
+  const pinned: HarnessChainEntry[] = [];
+  for (const [index, entry] of entries.entries()) {
+    const own = index === 0 ? undefined : (await resolveInScope(scope, entry.name)).entries[0];
+    pinned.push(own ?? entry);
+  }
+  return pinned;
 }
 
 /**
@@ -356,7 +389,39 @@ function scopeLabel(scope: HarnessEnvScope): string | undefined {
   return scope.team ? `repo "${scope.repo}" (team "${scope.team}")` : `repo "${scope.repo}"`;
 }
 
-const SEVERITY: Record<ReadinessCheck["status"], number> = { ok: 0, action: 1, warn: 2, fail: 3 };
+// `action` outranks `warn`: a warning elsewhere must not let setup read as ready.
+const SEVERITY: Record<ReadinessCheck["status"], number> = { ok: 0, warn: 1, action: 2, fail: 3 };
+
+/**
+ * The row for every scope's verdict: the worst status, with the scopes that
+ * have it named unless they all say the same, then the own-chain listings.
+ */
+function mergeVerdicts(
+  verdicts: readonly ScopeVerdict[],
+  scopeLabels: readonly (string | undefined)[],
+  ownChains: readonly string[],
+): ScopeVerdict {
+  const worst = Math.max(...verdicts.map((verdict) => SEVERITY[verdict.status]));
+  const shown = verdicts
+    .map((verdict, index) => ({ verdict, label: scopeLabels[index] }))
+    .filter(({ verdict }) => SEVERITY[verdict.status] === worst);
+  const details = [...new Set(shown.map(({ verdict }) => verdict.detail))];
+  // The same message for every repo: show it once, unprefixed.
+  const detail =
+    details.length === 1 && shown.length === verdicts.length
+      ? details[0]
+      : shown
+          .map(({ verdict, label }) => (label ? `${label}: ${verdict.detail}` : verdict.detail))
+          .join("; ");
+  const { status = "ok", hint, signedOut } = shown[0]?.verdict ?? {};
+  const listed = [detail, ...ownChains].filter(Boolean).join("; ");
+  return {
+    status,
+    ...(listed ? { detail: listed } : {}),
+    ...(hint ? { hint } : {}),
+    ...(signedOut ? { signedOut } : {}),
+  };
+}
 
 /**
  * Default harness check: resolve the `AGENT_HARNESS` chain like the worker does.
@@ -364,12 +429,20 @@ const SEVERITY: Record<ReadinessCheck["status"], number> = { ok: 0, action: 1, w
  * @param env - The worker's environment (process env plus the workspace `.env`).
  * @param scopes - Per-repository spawn environments ({@link harnessEnvScopes});
  *   defaults to `env` alone.
+ * @param signInOptions - How the sign-in probe runs (tests), and whether this
+ *   process may not see the agent's login.
  */
 export async function defaultCheckHarness(
   env: Env,
   scopes: HarnessEnvScope[] = [{ env, layers: [{ source: PROCESS_ENV_SOURCE, values: env }] }],
+  signInOptions: Partial<HarnessSignInContext> = {},
 ): Promise<ReadinessCheck> {
   const label = "Agent harness";
+  const signIn: HarnessSignInContext = {
+    deps: signInOptions.deps ?? {},
+    loginHidden: signInOptions.loginHidden ?? activeSandboxName() !== undefined,
+    cache: signInOptions.cache ?? new Map(),
+  };
   try {
     // One at a time: each evaluation overlays process.env until it finishes.
     const worker = await selectWorkerEntries(env, env.AGENT_HARNESS);
@@ -389,8 +462,8 @@ export async function defaultCheckHarness(
         );
       }
       const verdict = own
-        ? await evaluateOwnChain(scope, own)
-        : await evaluateScope(scope, worker.selected);
+        ? await evaluateOwnChain(scope, own, signIn)
+        : await evaluateScope(scope, worker.selected, { signIn });
       // A healthy own chain is already described by its listing.
       if (own && verdict.status === "ok") continue;
       verdicts.push(verdict);
@@ -400,28 +473,7 @@ export async function defaultCheckHarness(
       verdicts.push({ status: "ok", detail: parseHarnessList(worker.selected).join(", ") });
       scopeLabels.push(undefined);
     }
-    const worst = Math.max(...verdicts.map((verdict) => SEVERITY[verdict.status]));
-    const status = verdicts.find((verdict) => SEVERITY[verdict.status] === worst)?.status ?? "ok";
-    const shown = verdicts
-      .map((verdict, index) => ({ verdict, label: scopeLabels[index] }))
-      .filter(({ verdict }) => SEVERITY[verdict.status] === worst);
-    const details = [...new Set(shown.map(({ verdict }) => verdict.detail))];
-    // The same message for every repo: show it once, unprefixed.
-    const detail =
-      details.length === 1 && shown.length === verdicts.length
-        ? details[0]
-        : shown
-            .map(({ verdict, label }) => (label ? `${label}: ${verdict.detail}` : verdict.detail))
-            .join("; ");
-    const hint = shown[0]?.verdict.hint;
-    const listed = [detail, ...ownChains].filter(Boolean).join("; ");
-    return {
-      id: "harness",
-      label,
-      status,
-      ...(listed ? { detail: listed } : {}),
-      ...(hint ? { hint } : {}),
-    };
+    return { id: "harness", label, ...mergeVerdicts(verdicts, scopeLabels, [...ownChains]) };
   } catch (error) {
     return {
       id: "harness",

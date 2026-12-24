@@ -282,7 +282,7 @@ test.skipIf(!builtCli)(
       // An invalid --window fails the same way on both surfaces.
       const badWindow = await worker.runCli(["worker", "stats", "--window", "1y", "--json"]);
       expect(badWindow.exitCode).toBe(1);
-      expect(badWindow.stdout).toBe("");
+      expect(JSON.parse(badWindow.stdout)).toMatchObject({ errorCode: "invalid_arguments" });
       expect(badWindow.stderr).toContain("--window must be one of: 7d, 30d, 90d, all");
       const badWindowApi = await fetch(`${baseUrl}/api/stats?window=1y`);
       expect(badWindowApi.status).toBe(400);
@@ -426,11 +426,8 @@ test.skipIf(!builtCli)(
           missingWorkspace,
           "--json",
         ]);
-        expect({ command, exitCode: result.exitCode, stdout: result.stdout }).toEqual({
-          command,
-          exitCode: 1,
-          stdout: "",
-        });
+        expect({ command, exitCode: result.exitCode }).toEqual({ command, exitCode: 1 });
+        expect(JSON.parse(result.stdout)).toMatchObject({ errorCode: "no_workspace" });
         expect(result.stderr).toContain(`No workspace.toml at ${missingWorkspace}`);
       }
       const stoppedBadWindow = await worker.runCli(["worker", "stats", "--window", "1y"]);

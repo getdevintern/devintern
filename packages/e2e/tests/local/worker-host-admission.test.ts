@@ -3,7 +3,7 @@
  *
  * A real `devintern worker` runs with `helpers/fake-host-pressure-preload.cjs`,
  * which answers `/proc/meminfo`, `/proc/pressure/memory`, and `statfsSync` of
- * the worker's temp directory from a JSON control file the test rewrites while
+ * the worker's temp and workspace directories from a JSON control file the test rewrites while
  * the worker runs. Each gate must hold an injected task (no run record, the
  * agent never starts), say why in the worker log, leave an already running job
  * alone, and start the task by itself once the signal clears. While held, the
@@ -31,19 +31,25 @@ const BODY = "Change the greeting to Hello, world! and run bun test.";
 interface HostState {
   memAvailableKb?: number;
   psiSomeAvg10?: number;
+  /** The filesystem of the temp directory. */
   disk?: { bavail?: number; ffree?: number };
+  /** The filesystem of the workspace directory. */
+  workspaceDisk?: { bavail?: number; ffree?: number };
 }
 
 const LOW_MEMORY: HostState = { memAvailableKb: 500 * 1024 };
 const HIGH_PSI: HostState = { psiSomeAvg10: 60 };
 const FULL_DISK: HostState = { disk: { bavail: 100_000 } };
 const NO_INODES: HostState = { disk: { ffree: 5_000 } };
+const FULL_WORKSPACE_DISK: HostState = { workspaceDisk: { bavail: 100_000 } };
+const NO_WORKSPACE_INODES: HostState = { workspaceDisk: { ffree: 5_000 } };
 const HEALTHY: HostState = {};
 
 interface QueueEntry {
   taskKey?: string;
   waitingOn?: string;
   message?: string;
+  blockReason?: string;
 }
 
 /** What the queue says about a task held by each gate. */
@@ -82,9 +88,10 @@ class PressuredWorker {
     this.controlFile = join(this.worker.root, "host-pressure.json");
     this.gateFile = join(this.worker.root, "agent-gate");
     // The worker's `os.tmpdir()` is the fixture root (TMPDIR), the path the
-    // disk gate reads first.
+    // disk gate reads first; the workspace directory is the one it reads next.
     this.worker.env.E2E_HOST_PRESSURE_FILE = this.controlFile;
     this.worker.env.E2E_FAKE_DISK_PATH = this.worker.root;
+    this.worker.env.E2E_FAKE_WORKSPACE_DISK_PATH = this.worker.workspaceDir;
     this.setState(HEALTHY);
   }
 
@@ -269,6 +276,42 @@ cliTest(
       await host.waitForLog(new RegExp(DISK_RELEASE), 2, "the second disk release line");
       await host.expectDone(inodes);
       expect(host.logCount(/pausing new jobs: .*memory/)).toBe(0);
+    } finally {
+      await host.worker.dispose();
+    }
+  },
+  240_000,
+);
+
+cliTest(
+  "a nearly full workspace filesystem holds new jobs while the temp filesystem is healthy",
+  async () => {
+    const host = new PressuredWorker({}, 1, await freePort());
+    try {
+      host.setState(FULL_WORKSPACE_DISK);
+      const space = await host.startUp("Workspace space held job");
+      const path = host.worker.workspaceDir.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const spaceReason = `${path} is nearly full: \\d+ MB free \\(limit \\d+(\\.\\d)? GB\\)`;
+      const inodeReason = `${path} is nearly out of inodes: 5,000 free \\(limit 200,000\\)`;
+
+      await host.waitForLog(new RegExp(PAUSE + spaceReason), 1, "the workspace-space pause line");
+      await host.expectHeld(space, 0);
+      await host.expectListedAsWaiting(space, "disk");
+      expect((await host.apiQueue(space))[0]?.blockReason).toMatch(new RegExp(`^${spaceReason}$`));
+      host.setState(HEALTHY);
+      await host.waitForLog(new RegExp(DISK_RELEASE), 1, "the disk release line");
+      await host.expectDone(space);
+      expect(await host.apiQueue(space)).toEqual([]);
+      expect(host.worker.agentInvocations(), host.diagnostics()).toHaveLength(1);
+
+      host.setState(NO_WORKSPACE_INODES);
+      const inodes = await host.add("Workspace inode held job");
+      await host.waitForLog(new RegExp(PAUSE + inodeReason), 1, "the workspace-inode pause line");
+      await host.expectHeld(inodes, 1);
+      host.setState(HEALTHY);
+      await host.waitForLog(new RegExp(DISK_RELEASE), 2, "the second disk release line");
+      await host.expectDone(inodes);
+      expect(host.worker.agentInvocations(), host.diagnostics()).toHaveLength(2);
     } finally {
       await host.worker.dispose();
     }

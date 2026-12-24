@@ -22,6 +22,7 @@ export function readinessBlockers(
         )
           ? { linear: true }
           : {}),
+        ...(action && group.some((check) => check.id === "harness") ? { agent: true } : {}),
       };
     });
   }

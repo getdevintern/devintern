@@ -114,6 +114,44 @@ export function listRunSuggestions(db: Database, runId: number): StoredRunSugges
   return rows.map(toStored);
 }
 
+/** An open suggestion with the automation and start time of its run. */
+export interface OpenRunSuggestion extends StoredRunSuggestion {
+  automationId?: string;
+  startedAt: number;
+}
+
+export interface OpenRunSuggestions {
+  suggestions: OpenRunSuggestion[];
+  /** All open suggestions, including those beyond the returned rows. */
+  total: number;
+}
+
+/** Most rows {@link listOpenSuggestions} returns. */
+export const OPEN_SUGGESTIONS_LIMIT = 50;
+
+/** Open suggestions across all runs: newest run first, report order within a run. */
+export function listOpenSuggestions(db: Database): OpenRunSuggestions {
+  const from = `FROM run_suggestions s JOIN runs r ON r.id = s.run_id WHERE s.status = 'open'`;
+  const rows = db
+    .query(
+      `SELECT s.*, r.automation_id, r.started_at ${from}
+       ORDER BY r.started_at DESC, r.id DESC, s.rowid LIMIT ?`,
+    )
+    .all(OPEN_SUGGESTIONS_LIMIT) as (SuggestionRow & {
+    automation_id: string | null;
+    started_at: number;
+  })[];
+  const { total } = db.query(`SELECT COUNT(*) AS total ${from}`).get() as { total: number };
+  return {
+    suggestions: rows.map((row) => ({
+      ...toStored(row),
+      ...(row.automation_id ? { automationId: row.automation_id } : {}),
+      startedAt: row.started_at,
+    })),
+    total,
+  };
+}
+
 /** One suggestion, or null. */
 export function getRunSuggestion(
   db: Database,
@@ -176,14 +214,23 @@ export function actOnRunSuggestion(
  * reads as none.
  */
 export function readRunSuggestions(dbPath: string, runId: number): StoredRunSuggestion[] {
-  if (!existsSync(dbPath)) return [];
+  return readOrElse(dbPath, [], (db) => listRunSuggestions(db, runId));
+}
+
+/** {@link listOpenSuggestions} over a read-only connection, like {@link readRunSuggestions}. */
+export function readOpenSuggestions(dbPath: string): OpenRunSuggestions {
+  return readOrElse(dbPath, { suggestions: [], total: 0 }, listOpenSuggestions);
+}
+
+function readOrElse<T>(dbPath: string, none: T, read: (db: Database) => T): T {
+  if (!existsSync(dbPath)) return none;
   let db: Database | undefined;
   try {
     db = new Database(dbPath, { readonly: true });
     configureSqliteConnection(db, { readonly: true });
-    return listRunSuggestions(db, runId);
+    return read(db);
   } catch {
-    return [];
+    return none;
   } finally {
     db?.close();
   }

@@ -33,7 +33,7 @@ const TOKEN_SOURCE_LABEL = {
 /** Checks about this machine rather than the input: the agent CLI and its sandbox. */
 const HOST_CHECKS = new Set(["harness", "sandbox"]);
 /** Next steps that fix a host check. */
-const HOST_STEPS = new Set(["install-agent", "fix-sandbox"]);
+const HOST_STEPS = new Set(["install-agent", "sign-in-agent", "fix-sandbox"]);
 
 /**
  * `items` with the host problems first, the rest in their original order.
@@ -82,10 +82,16 @@ function actionRequiredClosingLine(report: NonInteractiveInitReport): string {
     actions.some((check) => check.name === "entitlement") ||
     report.nextSteps.some((step) => step.id === "sign-in");
   const targets = pendingConnectTargets(report);
-  if (targets.length > 0) {
+  const agent = actions.some((check) => check.name === "harness");
+  if (targets.length > 0 || agent) {
+    const left = [
+      ...(signIn ? ["sign in"] : []),
+      ...(targets.length > 0 ? [`connect ${joinLabels(targets)}`] : []),
+      ...(agent ? ["sign the agent CLI in"] : []),
+    ];
     return (
-      `👉 Configuration saved. Left for you: ${signIn ? "sign in, then " : ""}` +
-      `connect ${joinLabels(targets)} (see the next steps above), then \`devintern worker doctor\`.`
+      `👉 Configuration saved. Left for you: ${left.join(", then ")} ` +
+      "(see the next steps above), then `devintern worker doctor`."
     );
   }
   const signInStep = report.nextSteps.find((step) => step.id === "sign-in");
@@ -137,7 +143,7 @@ export function renderNonInteractiveReport(report: NonInteractiveInitReport): st
   lines.push("", "Checks:");
   const checks = hostProblemsFirst(
     report.checks,
-    (check) => HOST_CHECKS.has(check.name) && (check.status === "fail" || check.status === "warn"),
+    (check) => HOST_CHECKS.has(check.name) && check.status !== "pass" && check.status !== "skipped",
   );
   for (const check of checks) {
     lines.push(`  ${STATUS_ICON[check.status]} ${check.name}: ${check.message}`);

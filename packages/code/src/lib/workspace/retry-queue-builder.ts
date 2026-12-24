@@ -34,7 +34,7 @@ export function buildRetryQueueAcquirer(
   return new RetryQueueAcquirer({
     store,
     runDbPath: workspaceDbPath(deps.workspaceDir),
-    execute: async (taskKey, routable, retry, queueClaim) => {
+    execute: async (taskKey, routable, retry, queueClaim, onStart) => {
       const retryTeam = retry.team ? findTeam(deps.config, retry.team) : undefined;
       // Dashboard retries are tracker tickets: run them through their
       // source's native-blocker gate like a poll would, so a ticket still
@@ -67,6 +67,7 @@ export function buildRetryQueueAcquirer(
           // branch and prior report instead of the just-opened run.
           pickupRunId: retry.runId,
           dependencyGate,
+          onStart,
           onDeferred: (reason, repo) => {
             if (reason === "repo_held") heldRepo = repo;
           },

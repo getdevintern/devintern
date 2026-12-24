@@ -1,3 +1,4 @@
+import { saveRelayState } from "../src/lib/relay/state";
 import { describe, test, expect, beforeEach, afterEach } from "bun:test";
 import {
   chmodSync,
@@ -1452,6 +1453,61 @@ describe("runWorkerInit", () => {
       expect(logs.join("\n")).toContain("Not pairing acme/app yet: finish acme/other first");
     });
 
+    test("a private repository paired first does not hold back the public ones", async () => {
+      writeFileSync(
+        path.join(workspaceDir, "workspace.toml"),
+        '[defaults]\ntracker = "markdown"\n\n[[repos]]\nname = "closed"\nremote = "git@github.com:acme/closed.git"\n\n[[repos]]\nname = "open"\nremote = "git@github.com:acme/open.git"\n',
+      );
+      const state = {
+        relayUrl: "https://relay.test",
+        customerId: "cus",
+        connectedAt: new Date().toISOString(),
+        registrations: [],
+        relayToken: "drt_x",
+        githubRepositories: [{ repo: "acme/open", installationId: 1, repositoryId: 2 }],
+      };
+      const githubConnects: string[] = [];
+      const result = await runWorkerInit(
+        deps(["status=todo"], {
+          bootstrapWorkspace: async () => ({ workspaceDir, repoName: "closed" }),
+          getUser: async () => ({ id: "u1", email: "me@x.test" }),
+          runRelayConnect: (async (
+            target: string,
+            connectDeps: { repo?: string; onOutcome?: (outcome: never) => void },
+          ) => {
+            if (target !== "github") return 0;
+            githubConnects.push(connectDeps.repo ?? "");
+            if (connectDeps.repo === "acme/closed") {
+              const waiting = { ...pairing, repos: ["acme/closed"] };
+              connectDeps.onOutcome?.({ kind: "pending", pairing: waiting } as never);
+            } else {
+              saveRelayState(state, workspaceDir);
+            }
+            return 0;
+          }) as never,
+          detectGithubRepo: async () => "acme/closed",
+          githubAppWait: {
+            openUrl: async () => {},
+            watchSkip: () => ({ skipped: new Promise(() => {}), stop: () => {} }),
+            sleep: async () => {},
+            poll: async () => ({
+              kind: "complete",
+              state: { ...state, githubRepositories: [] },
+            }),
+            privateRepos: async (missing) => missing,
+          },
+        }),
+      );
+      expect(result.ok).toBe(true);
+      expect(githubConnects).toEqual(["acme/closed", "acme/open"]);
+      const all = logs.join("\n");
+      expect(all).toContain('"acme/closed" needs a Solo or Team license');
+      expect(all).toContain("Relay pairing stored");
+      expect(all).not.toContain("Not pairing");
+      expect(all).not.toContain("did not grant");
+      expect(all).not.toContain("No verified GitHub App pairing was recorded");
+    });
+
     test("an expired GitHub App pairing points at a fresh connect, not --status", async () => {
       const result = await runWorkerInit(
         deps(["status=todo"], {
@@ -1698,6 +1754,36 @@ GITLAB_WEBHOOK_ADMIN_TOKEN = "admin"
       { target: "gitlab", repo: undefined, projectPath: "acme/platform" },
     ]);
     expect(logs.join("\n")).toContain("Relay pairing stored");
+  });
+
+  test("GitLab projects left to polling do not count as a stored pairing", async () => {
+    writeFileSync(
+      path.join(workspaceDir, "workspace.toml"),
+      `[defaults]
+tracker = "markdown"
+
+[[repos]]
+name = "gitlab-app"
+remote = "git@gitlab.com:acme/platform.git"
+[repos.env]
+GITLAB_WEBHOOK_ADMIN_TOKEN = "admin"
+`,
+    );
+
+    const result = await runWorkerInit(
+      deps(["status=todo", "n", "", "n"], {
+        getUser: async () => ({ id: "user-1", email: "dev@example.com" }),
+        runRelayConnect: async (_target, connectDeps) => {
+          connectDeps.onLeftOut?.();
+          return 0;
+        },
+      }),
+    );
+
+    expect(result.ok).toBe(true);
+    expect(logs.join("\n")).toContain("GitLab projects use polling");
+    expect(logs.join("\n")).not.toContain("Relay pairing stored");
+    expect(logs.join("\n")).not.toContain("Some relay sources did not connect");
   });
 
   describe("GitHub App step", () => {
