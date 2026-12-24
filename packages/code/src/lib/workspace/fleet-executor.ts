@@ -331,6 +331,7 @@ export function createWorkspaceTaskAcquirer(deps: WorkspaceTaskAcquirerDeps): Ta
     },
     executeTask,
     capacity,
+    admissionsBlocked: () => supervisor?.admissionsBlocked() ?? false,
     verbose,
     harnessBlockedUntil:
       deps.harnessBlockedUntil ??
