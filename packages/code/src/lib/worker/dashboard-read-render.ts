@@ -28,7 +28,7 @@ import { hourProfile, quietestWindow } from "../state/run-activity";
 import type { RunRecord, RunStageRecord } from "../state/run-recorder";
 import type { RunStats } from "../state/run-stats";
 import type { WorkerLogsResult } from "../observability/worker-logs";
-import type { StoredRunSuggestion } from "../state/run-suggestions";
+import type { OpenRunSuggestions, StoredRunSuggestion } from "../state/run-suggestions";
 import { summarizeStartupFailure } from "./lifecycle";
 import {
   formatBytes,
@@ -168,6 +168,23 @@ export function renderRunSuggestions(body: { suggestions: StoredRunSuggestion[] 
       return `${item.id}  [${item.kind}] ${item.status}${where}${task}  ${item.title}`;
     })
     .join("\n");
+}
+
+export function renderOpenSuggestions(body: OpenRunSuggestions): string {
+  if (body.suggestions.length === 0) return `No open suggestions (total ${body.total}).`;
+  const rows = body.suggestions.map((item) => [
+    item.id,
+    item.kind,
+    item.repo ?? "-",
+    item.automationId ?? "-",
+    formatDuration(Date.now() - item.startedAt),
+    item.title,
+  ]);
+  return [
+    table(["ID", "KIND", "REPO", "AUTOMATION", "AGE", "TITLE"], rows),
+    "",
+    `Showing ${body.suggestions.length} of ${body.total} open suggestion(s).`,
+  ].join("\n");
 }
 
 export function renderArtifacts(body: { artifacts: TaskArtifactFile[] }): string {

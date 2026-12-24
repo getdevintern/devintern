@@ -131,7 +131,7 @@ The run page then shows a **Suggestions** section with one card per suggestion (
 
 Tick several `task` cards and choose **Delegate selected** to queue them together; **Run one after another** makes each wait for the one before. **Discuss** opens the [assistant](./dashboard-assistant.md#discuss-a-run-or-pr) with the suggestion quoted. Delegated tasks are listed under **Follow-ups** on the run page, with their status and PR, and show "Sourced from run #N". Asking the assistant to "turn its suggestions into tasks" does the same; it reads the suggestions itself. For a run without a block, it picks candidates from the report and proposes them as new tasks.
 
-The dashboard **Inbox** also lists the open suggestions of all runs under **Needs you** and **All**, each linking to its run page.
+The dashboard **Inbox** also lists the open suggestions of all runs under **Needs you** and **All**, each linking to its run page. `devintern worker suggestions` lists them in a terminal, and [`worker add --suggestion <id>`](./delegation.md) delegates one.
 
 Dismiss and Delegate need `act` access; with `read` access the cards show without buttons. A suggestion that is not valid is ignored and never fails the run, and a repository the workspace does not know falls back to the run's repository.
 

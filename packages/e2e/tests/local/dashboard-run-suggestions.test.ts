@@ -218,3 +218,54 @@ test.skipIf(!builtCli)(
   },
   180_000,
 );
+
+test.skipIf(!builtCli)(
+  "worker add --suggestion closes the stored suggestion for every surface",
+  async () => {
+    await withSuggestionRun(async (context, runId, items) => {
+      const { worker } = context;
+      const task = items[3]!;
+      const listed = async () => {
+        const result = await worker.runCli(["worker", "suggestions", "--json"]);
+        expect(result.exitCode, result.stderr).toBe(0);
+        return JSON.parse(result.stdout) as OpenSuggestions;
+      };
+      expect(await listed()).toEqual(await context.get<OpenSuggestions>("/api/suggestions"));
+
+      const args = [
+        "worker",
+        "add",
+        "--repo",
+        task.repo!,
+        "--title",
+        task.title,
+        "--body",
+        task.body,
+      ];
+      const added = await worker.runCli([...args, "--suggestion", task.id, "--json"]);
+      expect(added.exitCode, added.stderr).toBe(0);
+      const { id, taskKey } = JSON.parse(added.stdout) as { id: number; taskKey: string };
+
+      const open = await context.get<OpenSuggestions>("/api/suggestions");
+      expect(open.total).toBe(items.length - 1);
+      expect(open.suggestions.map((item) => item.id)).not.toContain(task.id);
+      expect(await listed()).toEqual(open);
+      expect((await context.suggestions(runId)).find((item) => item.id === task.id)).toMatchObject({
+        status: "delegated",
+        taskKey,
+        actedBy: "local:add",
+      });
+
+      const again = await worker.runCli([...args, "--suggestion", task.id, "--json"]);
+      expect(again.exitCode).toBe(1);
+      expect(JSON.parse(again.stdout)).toMatchObject({ errorCode: "conflict" });
+      expect(worker.injectedRows().map((row) => row.task_key)).toEqual([taskKey]);
+
+      const settled = await worker.waitForSettled(id);
+      expect(settled.task.status, worker.tail()).toBe("done");
+      const child = await context.get<SuggestionRunDetail>(`/api/runs/${settled.runs[0]!.id}`);
+      expect(child.lineage.parent).toMatchObject({ runId, relation: "delegated" });
+    });
+  },
+  180_000,
+);
