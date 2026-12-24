@@ -5,7 +5,7 @@ description: "Fetch GitHub issues, track status labels, implement with your codi
 section: "Automation"
 order: 5
 sidebarHidden: true
-dateModified: 2026-12-23
+dateModified: 2026-12-24
 tags: ["github", "github-issues", "devintern/code", "integration"]
 ---
 
@@ -28,7 +28,7 @@ Set in the workspace `.env` (`~/.devintern/.env`, written by `devintern worker i
 | ---------------------- | -------- | ----------------------------------------------------------------------------------- |
 | `TASK_TRACKER`         | Yes      | `github`                                                                            |
 | `GITHUB_TOKEN`         | No       | Personal access token. Leave it unset to [sign in with GitHub](./configuration.md#sign-in-with-github-recommended)   |
-| `GITHUB_REPO`          | Yes      | Repository whose issues you implement, as `owner/repo`. `devintern worker init` derives it from your `origin` remote and writes it to the workspace `.env`, so you only set it by hand for another repository. When it differs from every worker repository, `worker init` and `worker doctor` show an info line ("Tickets come from …, PRs go to …"): fine if intended, otherwise a typo to fix |
+| `GITHUB_REPO`          | Yes      | Repository whose issues you implement, as `owner/repo`. `devintern init` and `devintern worker init` take it from your `origin` remote and ask only when `origin` is not on GitHub, has issues disabled, or cannot be read. To use another repository, set it here or run a first setup with `devintern worker init --customize`. When it differs from every worker repository, `worker init` and `worker doctor` show an info line ("Tickets come from …, PRs go to …"): fine if intended, otherwise a typo to fix |
 | `GITHUB_STATUS_LABELS` | No       | Comma-separated status labels (e.g. `To Do,In Progress,In Review`); on each transition the others are removed |
 
 Customer-owned GitHub App credentials (`GITHUB_APP_ID` + private key) cannot replace a GitHub sign-in or `GITHUB_TOKEN` for this tracker. See [GitHub authentication](./configuration.md#github-authentication).
@@ -88,6 +88,12 @@ pr_status = "In Review"
 | `in_progress_status` | Implementation starts (after the feasibility check)  |
 | `pr_status`         | A pull request is created                            |
 | `todo_status`       | The run is incomplete, fails, or hits the turn limit |
+
+Also list all of these labels in `GITHUB_STATUS_LABELS` in the env file (see [Setup](#setup)). Without it, DevIntern adds the new label but never removes the old one, so an issue ends up with both "In Progress" and "In Review".
+
+```bash
+GITHUB_STATUS_LABELS=To Do,In Progress,In Review
+```
 
 ## Worker notes
 
