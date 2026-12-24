@@ -259,7 +259,7 @@ export function staleRunAfterMs(env: Record<string, string | undefined> = proces
  * `acquirers/auto-merge-watcher.ts`; inlined to keep this module free of the
  * acquirer's imports).
  */
-const AUTO_MERGE_WAITING_STEP = "waiting-for-slot";
+export const AUTO_MERGE_WAITING_STEP = "waiting-for-slot";
 
 /**
  * Start times of the `in_progress` records that may belong to a live job.

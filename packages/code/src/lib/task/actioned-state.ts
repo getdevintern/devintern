@@ -364,9 +364,14 @@ export function createTaskActionedGate(deps: {
 
       // Verified match, or the first successful read since an unverified
       // record: refresh so the marker reflects the live post-transition state,
-      // and pin the stamp so an unchanged next tick skips the read.
+      // and pin the stamp so an unchanged next tick skips the read. The write
+      // replaces the whole row, so carry over the transition the run recorded:
+      // a search answered before that transition gets here with an older stamp.
       if (!record.verified || (stamp && record.updatedStamp !== stamp)) {
-        deps.workerState.markTaskActioned(deps.source, taskKey, signal, true, stamp);
+        deps.workerState.markTaskActioned(deps.source, taskKey, signal, true, stamp, {
+          transitioned: record.transitioned,
+          transitionStatus: record.transitionStatus ?? undefined,
+        });
       }
       return true;
     } catch (error) {

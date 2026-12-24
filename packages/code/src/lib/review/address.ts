@@ -49,6 +49,7 @@ import { isCommitAlreadyComplete, runAgentHarnessToFixGitHook } from "../agent/g
 import { withAgentGitHubToken } from "../code-host/github/auth";
 import type { PushFixLease } from "../agent/git-hook-fixer";
 import { readPublishedBranch } from "../agent/run-harness-git";
+import { pullRequestStep, trackAgentUsage } from "../agent/agent-usage";
 import { trackHarnessQuota } from "../worker/quota-report";
 
 export interface AddressReviewOptions {
@@ -201,6 +202,15 @@ export async function runAgent(
         }),
       );
 
+      trackAgentUsage(
+        harness,
+        { child: agent, run },
+        {
+          step: pullRequestStep(log.origin),
+          model: runOptions.model,
+          effort: runOptions.effort,
+        },
+      );
       const stopQuotaWatch = trackHarnessQuota(harness, run);
       const idleWatch = createUsageLimitIdleWatch(harness, () => reapTree(agent, "SIGTERM"));
 

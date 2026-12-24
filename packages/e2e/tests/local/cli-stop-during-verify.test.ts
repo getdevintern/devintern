@@ -1,3 +1,4 @@
+import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -77,6 +78,18 @@ test.skipIf(!existsSync(cliPath))(
       expect(stdout).not.toContain("as actioned");
       expect(run.runRecords()).toEqual([
         expect.objectContaining({ status: "in_progress", pr_url: null }),
+      ]);
+      // The stopped verify agent is recorded like the finished implementation.
+      const db = new Database(run.env.WEBHOOK_QUEUE_DB, { readonly: true });
+      const usage = db
+        .query(
+          "SELECT step, harness FROM run_agent_usage WHERE duration_ms IS NOT NULL ORDER BY id",
+        )
+        .all();
+      db.close();
+      expect(usage).toEqual([
+        { step: "implement", harness: "claude-code" },
+        { step: "verify", harness: "claude-code" },
       ]);
       expect(await run.git("ls-remote", "origin", "refs/heads/feature/*")).toBe("");
     } finally {

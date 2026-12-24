@@ -6,6 +6,7 @@
 
 import type { Database } from "bun:sqlite";
 
+import { initRunAgentUsageSchema } from "./run-agent-usage";
 import { initRunOutputsSchema } from "./run-outputs";
 import { initRunSuggestionsSchema } from "./run-suggestions";
 
@@ -159,6 +160,7 @@ export function initRunsSchema(db: Database): void {
   repairSupersededRunFinishTimes(db);
   initRunOutputsSchema(db);
   initRunSuggestionsSchema(db);
+  initRunAgentUsageSchema(db);
 }
 
 /** Add the owning-process columns to databases created before them. */

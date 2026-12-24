@@ -1,3 +1,4 @@
+import { AGENT_CGROUP_PROCS_ENV, spawnInAgentCgroup } from "@devintern/agent-harness";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { spawnSync } from "child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs";
@@ -19,6 +20,7 @@ import {
 import { DAEMON_CGROUP_LEAF } from "../src/lib/worker/host-memory";
 
 const SRC = join(import.meta.dir, "../src/lib/worker");
+const HARNESS_SRC = join(import.meta.dir, "../../agent-harness/src");
 
 /** A systemd user manager that can run a transient service with a delegated cgroup. */
 function delegatedServiceAvailable(): boolean {
@@ -159,8 +161,11 @@ describe("jobMemorySpawn", () => {
     enable();
     const job = jobMemorySpawn("/bin/echo", ["hello $HOME"], { [DELEGATED_CGROUP_ENV]: "1" });
     const procs = job.args[2];
-    const jobDir = join(procs, "..");
-    expect(readFileSync(join(jobDir, "memory.max"), "utf8")).toBe(String(4 * GIB));
+    const jobDir = join(procs, "../..");
+    expect(procs).toBe(join(jobDir, "cli", "cgroup.procs"));
+    expect(readFileSync(join(jobDir, "memory.max"), "utf8")).toBe(
+      String(4 * GIB + 512 * 1024 ** 2),
+    );
     expect(job.env[JOB_MEMORY_LIMIT_ENV]).toBe("4 GB");
     expect(job.env[DELEGATED_CGROUP_ENV]).toBeUndefined();
 
@@ -169,8 +174,20 @@ describe("jobMemorySpawn", () => {
     expect(run.stdout).toBe("hello $HOME\n");
     expect(Number(readFileSync(procs, "utf8"))).toBeGreaterThan(0);
 
+    // Agents get their own leaf with the whole cap; the job's reserve is on top.
+    expect(job.env[AGENT_CGROUP_PROCS_ENV]).toBe(join(jobDir, "agents", "cgroup.procs"));
+    expect(readFileSync(join(jobDir, "cgroup.subtree_control"), "utf8")).toBe("+memory");
+    expect(readFileSync(join(jobDir, "agents", "memory.max"), "utf8")).toBe(String(4 * GIB));
+
     // cgroupfs lets rmdir remove a dir with control files; a plain dir needs them gone.
-    for (const file of ["cgroup.procs", "memory.max"]) rmSync(join(jobDir, file));
+    for (const file of [
+      "cli/cgroup.procs",
+      "agents/memory.max",
+      "cgroup.subtree_control",
+      "memory.max",
+    ]) {
+      rmSync(join(jobDir, file));
+    }
     expect(job.onClose()).toEqual({ exceeded: false });
     expect(existsSync(jobDir)).toBe(false);
   });
@@ -178,7 +195,7 @@ describe("jobMemorySpawn", () => {
   test("reports an OOM kill recorded in the job cgroup", () => {
     enable();
     const job = jobMemorySpawn("/bin/true", [], {});
-    const jobDir = join(job.args[2], "..");
+    const jobDir = join(job.args[2], "../..");
     writeFileSync(join(jobDir, "memory.events"), "low 0\nhigh 0\nmax 12\noom 1\noom_kill 1\n");
     expect(job.onClose()).toEqual({ exceeded: true, label: "4 GB" });
     // Idempotent: a second close (error after close) returns the same answer.
@@ -191,6 +208,48 @@ describe("jobMemorySpawn", () => {
     const job = jobMemorySpawn("/bin/true", ["a"], {});
     expect(job.command).toBe("/bin/true");
     expect(job.env[JOB_MEMORY_LIMIT_ENV]).toBeUndefined();
+  });
+});
+
+describe("spawnInAgentCgroup", () => {
+  const read = (leaf: string) => {
+    const file = join(serviceDir, "job-1-1", leaf, "cgroup.procs");
+    return existsSync(file) ? readFileSync(file, "utf8") : undefined;
+  };
+  const run = (self: string, spawn: () => unknown) => {
+    for (const leaf of ["cli", "agents"]) {
+      mkdirSync(join(serviceDir, "job-1-1", leaf), { recursive: true });
+    }
+    setSelf(`${SERVICE}/${self}`);
+    const env = {
+      [AGENT_CGROUP_PROCS_ENV]: join(serviceDir, "job-1-1", "agents", "cgroup.procs"),
+    };
+    return spawnInAgentCgroup(spawn, env, selfCgroupFile);
+  };
+  const pid = String(process.pid);
+
+  test("enters the agent cgroup for the spawn, then returns to the CLI's", () => {
+    const during = run("job-1-1/cli", () => [read("agents"), read("cli")]);
+    expect(during).toEqual([pid, undefined]);
+    expect(read("cli")).toBe(pid);
+  });
+
+  test("returns to the CLI's cgroup when the spawn throws", () => {
+    expect(() =>
+      run("job-1-1/cli", () => {
+        throw new Error("spawn failed");
+      }),
+    ).toThrow("spawn failed");
+    expect(read("cli")).toBe(pid);
+  });
+
+  test("a CLI started by an agent stays in the agent cgroup", () => {
+    expect(run("job-1-1/agents", () => "ran")).toBe("ran");
+    expect([read("agents"), read("cli")]).toEqual([undefined, undefined]);
+  });
+
+  test("only spawns outside a job", () => {
+    expect(spawnInAgentCgroup(() => "ran", {})).toBe("ran");
   });
 });
 
@@ -211,6 +270,18 @@ describe("in-job OOM detection", () => {
     expect(jobMemoryExceededSince(undefined, deps)).toBe(false);
   });
 
+  test("reads the whole job's counter from either of its leaves", () => {
+    const jobDir = join(serviceDir, "job-1-1");
+    mkdirSync(jobDir);
+    writeFileSync(join(jobDir, "memory.events"), "oom_kill 1\n");
+    for (const leaf of ["cli", "agents"]) {
+      setSelf(`${SERVICE}/job-1-1/${leaf}`);
+      const deps = { cgroupRoot, selfCgroupFile };
+      expect(jobMemoryOomSnapshot({ [JOB_MEMORY_LIMIT_ENV]: "4 GB" }, deps)).toBe(1);
+      expect(jobMemoryExceededSince(0, deps)).toBe(true);
+    }
+  });
+
   test("names the cap in the failure reason", () => {
     expect(jobMemoryLimitReason("4 GB")).toBe("agent exceeded the job memory limit (4 GB)");
   });
@@ -220,27 +291,37 @@ describe("real delegated service cgroup", () => {
   test.skipIf(!delegatedServiceAvailable())(
     "a runaway job is OOM-killed at its cap while the job and the daemon survive",
     () => {
-      // Mirrors a real job: one process supervises the agent and reads the OOM
-      // counter after it dies. Nothing may be exec'd after the kill: CI has
-      // OOM-killed processes started at that point. The runaway raises its own
-      // oom_score_adj, so the larger Bun supervisor is never the victim.
-      const supervisor = join(dir, "supervisor.ts");
+      // Like a real job: the CLI spawns the agent through `spawnAgent`, then
+      // checks the OOM counter and starts another process. That last step is
+      // what a single shared cgroup could not survive reliably.
+      const check = join(dir, "check.ts");
       writeFileSync(
-        supervisor,
+        check,
+        `console.log("job-exceeded=" + process.argv[2] + " arg=" + process.argv[3]);
+process.exit(3);
+`,
+      );
+      const runaway = `const a = [Buffer.alloc(16 << 20, 1)];
+const own = require("fs").readFileSync("/proc/self/cgroup", "utf8").trim();
+console.log("runaway-cgroup=" + own.split("/").pop());
+for (;;) a.push(Buffer.alloc(16 << 20, 1));`;
+      const job = join(dir, "job.ts");
+      writeFileSync(
+        job,
         `import { spawnSync } from "child_process";
+import { spawnAgent } from ${JSON.stringify(join(HARNESS_SRC, "spawn-agent.ts"))};
 import { jobMemoryExceededSince, jobMemoryOomSnapshot } from ${JSON.stringify(join(SRC, "job-cgroup.ts"))};
 const snapshot = jobMemoryOomSnapshot();
-const runaway = spawnSync("/bin/sh", [
-  "-c",
-  'echo 1000 > /proc/self/oom_score_adj; exec "$@"',
-  "sh",
-  process.execPath,
-  "-e",
-  "const a = []; for (;;) a.push(Buffer.alloc(16 << 20, 1));",
-]);
-console.log("runaway-signal=" + runaway.signal);
-console.log("job-exceeded=" + jobMemoryExceededSince(snapshot) + " arg=" + process.argv[2]);
-process.exit(3);
+const { child } = await spawnAgent({
+  resolvedPath: process.execPath,
+  args: ["-e", ${JSON.stringify(runaway)}],
+  spawnOptions: { stdio: "inherit" },
+});
+const signal = await new Promise((resolve) => child.on("close", (_code, signal) => resolve(signal)));
+console.log("runaway-signal=" + signal);
+const exceeded = String(jobMemoryExceededSince(snapshot));
+const report = spawnSync(process.execPath, [${JSON.stringify(check)}, exceeded, process.argv[2]], { stdio: "inherit" });
+process.exit(report.status ?? 1);
 `,
       );
       const daemon = join(dir, "daemon.ts");
@@ -249,7 +330,7 @@ process.exit(3);
         `import { spawn } from "child_process";
 import { enableJobCgroups, jobMemorySpawn } from ${JSON.stringify(join(SRC, "job-cgroup.ts"))};
 console.log(enableJobCgroups({ percent: 1, totalMemoryBytes: 256 * 100 * 1024 * 1024 }));
-const job = jobMemorySpawn(process.execPath, [${JSON.stringify(supervisor)}, "keep $HOME"], process.env);
+const job = jobMemorySpawn(process.execPath, [${JSON.stringify(job)}, "keep $HOME"], process.env);
 const child = spawn(job.command, job.args, { stdio: "inherit", env: job.env });
 child.on("close", (code, signal) => console.log("code=" + code + " daemon=" + JSON.stringify(job.onClose()) + " signal=" + signal));
 `,
@@ -281,6 +362,7 @@ child.on("close", (code, signal) => console.log("code=" + code + " daemon=" + JS
         { encoding: "utf8", timeout: 60_000 },
       );
       expect(run.stdout).toContain("Job memory limit: 256 MB per job");
+      expect(run.stdout).toContain("runaway-cgroup=agents");
       expect(run.stdout).toContain("runaway-signal=SIGKILL");
       expect(run.stdout).toContain("job-exceeded=true arg=keep $HOME");
       expect(run.stdout).toContain('code=3 daemon={"exceeded":true,"label":"256 MB"}');

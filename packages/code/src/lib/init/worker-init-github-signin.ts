@@ -37,9 +37,10 @@ async function signIn(
   relayUrl: string,
 ): Promise<"connected" | "skipped" | "failed"> {
   ensureWorkspaceCodeState(workspaceDir);
-  if (!(await ensureSignedIn(run, workspaceDir, "GitHub", { alreadyAsked: true }))) {
-    return run.signInDeclined ? "skipped" : "failed";
-  }
+  const devInternSignIn = await ensureSignedIn(run, workspaceDir, "GitHub", {
+    alreadyAsked: true,
+  });
+  if (devInternSignIn !== "signed_in") return devInternSignIn;
   try {
     const code = await run.guard(
       connectGitHubSignIn({

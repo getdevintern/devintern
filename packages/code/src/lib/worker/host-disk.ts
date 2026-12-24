@@ -6,13 +6,16 @@
  * is nearly full, instead of starting jobs that each fail at once with
  * `ENOSPC`. Two filesystems are checked: the one holding the OS temp
  * directory and the one holding the workspace directory (task and review
- * worktrees live there). A filesystem shared by both is read once. Running
- * jobs are never interrupted.
+ * worktrees live there). Each path is read until one blocks; when they share a
+ * filesystem and read identically, the reading is evaluated once. Running jobs
+ * are never interrupted.
  *
  * A filesystem is "nearly full" when its available bytes fall below
  * max(1 GiB, 2% of its size), or its free inodes fall below
- * max(10,000, 2% of its inodes). Filesystems that report no inode total
- * (`files === 0`) give no inode signal.
+ * max(10,000, 2% of its inodes). The absolute floors (1 GiB, 10,000) are capped
+ * at 10% of the filesystem's total: on a small filesystem (a 512 MB tmpfs) they
+ * could otherwise exceed what it holds even when empty, and block forever.
+ * Filesystems that report no inode total (`files === 0`) give no inode signal.
  *
  * Every reader is best-effort: a failing `statfs` means no signal for that
  * path, and no error ever reaches the scheduler.
@@ -50,11 +53,11 @@ export interface HostDiskDeps {
 export interface DiskAdmissionLimits {
   /** Available space must be at least this share of the filesystem. Default 2%. */
   minFreeShare?: number;
-  /** Available space must be at least this many bytes. Default 1 GiB. */
+  /** Available space must be at least this many bytes. Default 1 GiB, at most 10% of the filesystem. */
   minFreeBytes?: number;
   /** Free inodes must be at least this share of the total. Default 2%. */
   minFreeInodeShare?: number;
-  /** Free inodes must be at least this many. Default 10,000. */
+  /** Free inodes must be at least this many. Default 10,000, at most 10% of the total. */
   minFreeInodes?: number;
 }
 
@@ -62,6 +65,12 @@ const DEFAULT_MIN_FREE_SHARE = 0.02;
 const DEFAULT_MIN_FREE_BYTES = 1024 * 1024 * 1024;
 const DEFAULT_MIN_FREE_INODE_SHARE = 0.02;
 const DEFAULT_MIN_FREE_INODES = 10_000;
+/**
+ * Cap on the default absolute floors, as a share of the filesystem's total. 10%
+ * free still means "nearly full", and the cap only applies below 10 GiB or
+ * 100,000 inodes, so larger filesystems keep the plain floors.
+ */
+const MAX_DEFAULT_FLOOR_SHARE = 0.1;
 
 /** Human size for reason strings. */
 function size(bytes: number): string {
@@ -100,7 +109,7 @@ export function diskAdmissionBlockReason(
   const total = stats.blocks * stats.bsize;
   const available = stats.bavail * stats.bsize;
   const requiredBytes = Math.max(
-    limits.minFreeBytes ?? DEFAULT_MIN_FREE_BYTES,
+    limits.minFreeBytes ?? Math.min(DEFAULT_MIN_FREE_BYTES, total * MAX_DEFAULT_FLOOR_SHARE),
     total * (limits.minFreeShare ?? DEFAULT_MIN_FREE_SHARE),
   );
   if (total > 0 && available < requiredBytes) {
@@ -108,7 +117,8 @@ export function diskAdmissionBlockReason(
   }
   if (stats.files > 0) {
     const requiredInodes = Math.max(
-      limits.minFreeInodes ?? DEFAULT_MIN_FREE_INODES,
+      limits.minFreeInodes ??
+        Math.min(DEFAULT_MIN_FREE_INODES, stats.files * MAX_DEFAULT_FLOOR_SHARE),
       stats.files * (limits.minFreeInodeShare ?? DEFAULT_MIN_FREE_INODE_SHARE),
     );
     if (stats.ffree < requiredInodes) {
@@ -122,8 +132,8 @@ export function diskAdmissionBlockReason(
 }
 
 /**
- * Build the supervisor's disk admission probe. Reads each distinct filesystem
- * on every call and never throws. `DEVINTERN_DISK_ADMISSION=0` disables it.
+ * Build the supervisor's disk admission probe. Each call reads the paths in order
+ * until one blocks, and never throws. `DEVINTERN_DISK_ADMISSION=0` disables it.
  *
  * @param options - Threshold overrides plus injectable reader, paths, and environment (tests)
  * @returns A function returning a reason when new work should wait
@@ -146,7 +156,7 @@ export function createHostDiskAdmission(
     for (const path of paths) {
       try {
         const stats = statfs(path);
-        // Paths on one filesystem read identically; check each reading once.
+        // Paths on one filesystem read identically; evaluate each distinct reading once.
         const key = [stats.blocks, stats.bavail, stats.files, stats.ffree, stats.bsize].join(":");
         if (seen.has(key)) continue;
         seen.add(key);

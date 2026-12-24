@@ -1,6 +1,7 @@
 import { writeFileSync } from "fs";
 import TurndownService from "turndown";
 import { convertADFToMarkdown } from "@devintern/task-trackers";
+import { renderTraitDefinitions } from "../agent/task-prediction";
 import { loadPrompt } from "../prompts/loader";
 import type { LoadPromptOptions } from "../prompts/loader";
 import { untrustedContentBlock } from "../prompts/untrusted-content";
@@ -826,6 +827,7 @@ If you need clarification on any requirements or if the task description is uncl
           this.renderRecentComments(comments, trackerBaseUrl, attachmentMap, richContentConverter),
           taskDetails.omittedCommentCount,
         ),
+        taskTraits: renderTraitDefinitions(),
       },
       promptOptions,
     );

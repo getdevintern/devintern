@@ -8,6 +8,7 @@
  * `helpers/fake-agent.ts`). Wiring as in `worker-github-auto-merge.test.ts`.
  */
 
+import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -173,6 +174,18 @@ cliTest(
     expect(github.writes("PUT", "/merge"), detail()).toEqual([]);
     expect(github.merged).toBe(false);
     expect(github.labels, detail()).not.toContain("auto-merged");
+    // The review ran in a child process; its usage row is on the worker's own run.
+    const db = new Database(worker.env.WEBHOOK_QUEUE_DB, { readonly: true });
+    const usage = db
+      .query(
+        `SELECT r.origin, u.step, u.harness FROM run_agent_usage u
+         JOIN runs r ON r.id = u.run_id WHERE u.step = 'merge-review'`,
+      )
+      .all();
+    db.close();
+    expect(usage, detail()).toEqual([
+      { origin: "auto_merge", step: "merge-review", harness: "claude-code" },
+    ]);
     expectClean();
   },
   180_000,

@@ -141,11 +141,16 @@ export async function licenseStep(run: SetupRun): Promise<boolean> {
     // The one sign-in question: it starts the Pilot and lets the relay pair.
     // Not asked when the license is already OK (nothing to start).
     let pilotStarted = false;
-    // Not asked again when connecting Linear already got a "no" in this run.
+    // Not asked again when an earlier sign-in in this run was declined or failed.
     if (failure !== null && !signedIn && !process.env.LICENSE_KEY && !run.signInDeclined) {
       if (await askYesNo(run, "Sign in with GitHub now to start the Worker Pilot? [Y/n]: ", true)) {
-        const user = await signInOnce(run, workspaceDir);
-        if (user && failure !== undefined && failure !== null && run.deps.checkAutomationLicense) {
+        const signIn = await signInOnce(run, workspaceDir);
+        if (
+          signIn === "signed_in" &&
+          failure !== undefined &&
+          failure !== null &&
+          run.deps.checkAutomationLicense
+        ) {
           failure = await run.deps.checkAutomationLicense(workspaceDir, onFreeTier);
           pilotStarted = failure === null && !freeTier;
         }
@@ -363,14 +368,14 @@ function workerSignInCommand(workspaceDir?: string): string {
   );
 }
 
+/** How a DevIntern sign-in ended: `skipped` is the user's choice, `failed` is an error. */
+export type SignInResult = "signed_in" | "skipped" | "failed";
+
 /**
  * Run the sign-in flow once. Ctrl+C stops setup (rethrown); a skipped or
- * failed sign-in is reported and returns null.
+ * failed sign-in is reported, and keeps later steps from asking on their own.
  */
-export async function signInOnce(
-  ctx: PromptRun,
-  workspaceDir: string,
-): Promise<InitUserLike | null> {
+export async function signInOnce(ctx: PromptRun, workspaceDir: string): Promise<SignInResult> {
   const signIn = ctx.deps.signIn ?? defaultSignIn;
   void trackFunnelStep("sign_in", { result: "started" });
   try {
@@ -379,22 +384,22 @@ export async function signInOnce(
       ctx.user = user;
       ctx.log(`✅ Signed in as ${user.email || user.id}.`);
       void trackFunnelStep("sign_in", { result: "passed", signedIn: "success" });
-    } else {
-      ctx.signInDeclined = true;
-      void trackFunnelStep("sign_in", { result: "skipped", signedIn: "skipped" });
+      return "signed_in";
     }
-    return user;
+    ctx.signInDeclined = true;
+    void trackFunnelStep("sign_in", { result: "skipped", signedIn: "skipped" });
+    return "skipped";
   } catch (error) {
     if (isPromptAbort(error)) throw error;
     ctx.signInDeclined = true;
     if (isLoginSkipped(error)) {
       ctx.log(`⏭️  Sign-in skipped. Sign in later with \`${workerSignInCommand(workspaceDir)}\`.`);
       void trackFunnelStep("sign_in", { result: "skipped", signedIn: "skipped" });
-    } else {
-      ctx.log(`⚠️  Sign-in failed: ${(error as Error).message}`);
-      void trackFunnelStep("sign_in", { result: "failed", signedIn: "failed" });
+      return "skipped";
     }
-    return null;
+    ctx.log(`⚠️  Sign-in failed: ${(error as Error).message}`);
+    void trackFunnelStep("sign_in", { result: "failed", signedIn: "failed" });
+    return "failed";
   }
 }
 

@@ -13,7 +13,7 @@ function openRun(id: number): void {
 }
 
 const CAPACITY_HINT =
-  "Counts every in-progress run against the workspace's max_concurrency, including PR review, CI fix and conflict runs.";
+  "Counts every job holding a slot against the workspace's max_concurrency, including PR review, CI fix and conflict runs.";
 
 /** Info hint carrying the capacity semantics, instead of an always-on footnote. */
 function CapacityHint() {
@@ -81,7 +81,8 @@ export function ActiveWorkSection({
   now: number;
 }) {
   const work = buildActiveWork(capacity.runs, activityRuns ?? [], now);
-  const { running, maxConcurrency: max } = capacity;
+  const { running, slotRuns, waiting, overCapacity, maxConcurrency: max } = capacity;
+  const waitingForSlot = waiting > 0 ? ` · ${waiting} waiting for a slot` : "";
   const limit = configOk ? "no limit set" : "limit unknown until workspace.toml loads";
   const slots =
     max !== null
@@ -126,7 +127,7 @@ export function ActiveWorkSection({
             <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
               {quiet ? (
                 <span className="text-[0.9375rem] font-semibold text-foreground tabular-nums">
-                  {max !== null ? `${running} of ${max}` : running}{" "}
+                  {max !== null ? `${slotRuns} of ${max}` : slotRuns}{" "}
                   <span className="font-normal text-muted-foreground">
                     {workerStopped
                       ? "stalled · not advancing while the worker is stopped"
@@ -134,26 +135,36 @@ export function ActiveWorkSection({
                         ? "waiting · paused until a usage window ends"
                         : "in progress"}
                     {max === null ? ` · ${limit}` : ""}
+                    {waitingForSlot}
                   </span>
                 </span>
               ) : (
                 <span className="text-muted-foreground tabular-nums">
                   <strong className="text-2xl font-semibold tracking-[-0.02em] text-foreground">
-                    {running}
+                    {slotRuns}
                   </strong>
                   {max !== null ? <span className="text-lg"> of {max}</span> : null}
                   <span className="ml-2.5 text-[0.8125rem] text-subtle-foreground">
                     {max !== null ? "in progress" : `in progress · ${limit}`}
+                    {waitingForSlot}
                   </span>
                 </span>
               )}
               <CapacityHint />
               <span className="ml-auto">
-                {stalled ? null : <CapacityBadge running={running} max={max} />}
+                {stalled ? null : (
+                  <CapacityBadge running={slotRuns} max={max} over={overCapacity} />
+                )}
               </span>
             </div>
             {max !== null ? (
-              <Meter running={running} max={max} label="Worker capacity" stalled={stalled} />
+              <Meter
+                running={slotRuns}
+                max={max}
+                over={overCapacity}
+                label="Worker capacity"
+                stalled={stalled}
+              />
             ) : null}
           </div>
         )}

@@ -47,7 +47,7 @@ async function connectJira(
   site: string | undefined,
 ): Promise<boolean> {
   ensureWorkspaceCodeState(workspaceDir);
-  if (!(await ensureSignedIn(run, workspaceDir, "Jira"))) return false;
+  if ((await ensureSignedIn(run, workspaceDir, "Jira")) !== "signed_in") return false;
   const runConnect = run.deps.runRelayConnect ?? connectRelayTarget;
   try {
     const code = await run.guard(

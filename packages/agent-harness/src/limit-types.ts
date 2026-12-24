@@ -4,6 +4,7 @@
  */
 
 import type { UsageLimitResult } from "./detect-usage-limit.js";
+import type { AgentStreamUsage } from "./types.js";
 
 /** One subscription rate-limit window, as the CLI last reported it. */
 export interface AgentQuotaWindow {
@@ -20,6 +21,17 @@ export interface AgentQuotaSnapshot {
   /** When the provider emitted this snapshot, epoch ms, when known. */
   observedAtMs?: number;
   windows: Readonly<Record<string, AgentQuotaWindow>>;
+}
+
+/**
+ * What a run's CLI reported about its own model and token use. Fields the CLI
+ * did not report are absent: absent is unknown, not zero.
+ */
+export interface AgentRunUsage {
+  /** Model id the CLI says it ran. */
+  model?: string;
+  /** Token counts in the CLI's own meaning; at least one count is set. */
+  tokens?: AgentStreamUsage;
 }
 
 /**
@@ -110,6 +122,8 @@ export interface TaskEventDecoder {
   end(): void;
   limitEvents(): readonly AgentLimitEvent[];
   quota(): AgentQuotaSnapshot | undefined;
+  /** Model and tokens reported so far; undefined when the CLI reported neither. */
+  usage(): AgentRunUsage | undefined;
   /**
    * The sign-in error of a run whose agent did no work at all, for CLIs whose
    * events mark it. Undefined once the agent wrote a reply or used a tool.
@@ -119,15 +133,20 @@ export interface TaskEventDecoder {
 
 /** What a CLI's own session log says about one finished run. */
 export interface SessionLogResult {
+  /** Empty when the log does not say how the run ended. */
   events: readonly AgentLimitEvent[];
   quota?: AgentQuotaSnapshot;
+  usage?: AgentRunUsage;
 }
 
 /** Follows a run whose typed events are in a file the CLI writes. */
 export interface SessionLogObserver {
   /** A stderr chunk of the running process, unmodified. */
   stderr(text: string): void;
-  /** Called after the process closed; undefined when the log says nothing usable. */
+  /**
+   * Read what the log holds now; undefined when it says nothing usable. The
+   * result is final once the process has closed.
+   */
   read(): SessionLogResult | undefined;
 }
 
