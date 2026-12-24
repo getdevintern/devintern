@@ -47,7 +47,9 @@ const TRACKER_PROMPT = /Enter a number \(1-\d+\) or tracker id( \[\d+\])?: $/;
 const QUERY_PROMPT = /Ready-tasks query( \[status=todo\])?: $/;
 
 const TOKEN_PROMPT = /GitHub token for creating pull requests[^\n]*: $/;
-const SIGN_IN_PROMPT = /Sign in with GitHub now to start the Worker Pilot\? \[Y\/n\]: $/;
+/** The sign-in wait: the address and code are on screen, and Enter skips. */
+const SIGN_IN_WAIT =
+  /Confirmation code: \S+[\s\S]*Press Enter to skip and sign in later with `devintern worker login[^`]*`\.\s+Waiting for authentication callback[^\n]*\n$/;
 const AGENT_SIGN_IN_PROMPT =
   /Sign in to Claude Code in another terminal, then press Enter to check again \(s to continue without it\): $/;
 const CONTINUE_PROMPT = /Continue setup without the agent CLI\?[^\n]*\[Y\/n\]: $/;
@@ -64,7 +66,7 @@ interface AnswerOptions {
   expandedSettings?: boolean;
   /**
    * False when the run skips the license check (`licensing: false`): the check
-   * passes, so the wizard does not ask for a Pilot sign-in.
+   * passes, so the wizard does not start a Pilot sign-in.
    */
   licensing?: boolean;
 }
@@ -87,10 +89,10 @@ function markdownAnswers(fixture: WorkerInitFixture, options: AnswerOptions = {}
           [/Watch a Sentry project[^\n]*\[y\/N\]: $/, "n\r"],
         ] as Answer[])
       : []),
-    // One sign-in step: declining it also leaves relay pairing out, with no
-    // second sign-in question. It is asked only when the license check needs a
+    // One sign-in step, with no yes/no before the address: Enter skips it and
+    // leaves relay pairing out. It runs only when the license check needs a
     // sign-in; a skipped check passes, so there is nothing to start.
-    ...(options.licensing === false ? [] : ([[SIGN_IN_PROMPT, "n\r"]] as Answer[])),
+    ...(options.licensing === false ? [] : ([[SIGN_IN_WAIT, "\r"]] as Answer[])),
   ];
 }
 
@@ -123,7 +125,7 @@ async function runWizard(
       ...proxyEnvironment(proxy.url),
       TERM: "xterm",
       // Licensing on, with no key or session in the temp HOME: the wizard
-      // offers the Worker Pilot sign-in, which most cases decline.
+      // starts the Worker Pilot sign-in, which the cases skip.
       DEVINTERN_SKIP_LICENSE_CHECK: options.licensing === false ? "1" : "0",
       WORKER_RELAY_URL: proxy.url,
       DEVINTERN_API_BASE: proxy.url,
@@ -175,13 +177,19 @@ async function runWizard(
 
 async function withWizardFixture(
   run: (fixture: WorkerInitFixture, proxy: RecordingProxy) => Promise<void>,
+  options: { allowSignInHost?: boolean } = {},
 ): Promise<void> {
   const fixture = new WorkerInitFixture();
   const proxy = await startRecordingProxy();
   try {
     await fixture.seedRepository();
     await run(fixture, proxy);
-    expect(proxy.requests()).toEqual([]);
+    // The sign-in wait polls devintern.com (refused here); nothing else may be reached.
+    expect(
+      proxy
+        .requests()
+        .filter((request) => !(options.allowSignInHost && request.host === "devintern.com")),
+    ).toEqual([]);
   } finally {
     await proxy.close();
     fixture.release();
@@ -301,52 +309,93 @@ ptyTest(
 );
 
 ptyTest(
-  "worker init wizard: declining the sign-in saves the setup and says signing in is the one step left",
+  "worker init wizard: skipping the sign-in saves the setup and says signing in is the one step left",
   async () => {
-    await withWizardFixture(async (fixture, proxy) => {
-      // The relay follows the sign-in step: declining it also skips pairing,
-      // with no second sign-in question.
-      const answers = markdownAnswers(fixture);
-      const run = await runWizard(fixture, proxy, answers);
-      expect(run.answered).toHaveLength(answers.length);
-      for (const pattern of STACK_TRACE_PATTERNS) expect(run.output).not.toMatch(pattern);
-      // The recommended settings are written without a question.
-      expect(run.output).toContain("💾 Wrote the recommended worker settings to workspace.toml (");
-      expect(run.output).toContain("`devintern worker init --customize`");
-      expect(run.output).not.toContain("Use the recommended worker settings?");
-      expect(run.output).not.toContain("Automatically repair failing CI");
-      expect(run.output).not.toContain("Watch a Sentry project");
-      // Declining the Pilot sign-in is not followed by a second sign-in question.
-      expect(run.output).not.toContain("Sign in now to connect the relay");
-      expect(run.output).toContain("Relay needs sign-in; skipped.");
-      expect(run.output).toContain("📋 Readiness (the same checks as `devintern worker doctor`):");
-      // No session yet is a step, not a broken setup.
-      expect(run.output).toContain(
-        "👉 Automation entitlement — Not started: sign in to begin your 14-day free Worker Pilot, no card required",
-      );
-      expect(run.output).not.toMatch(/❌ Automation entitlement/);
-      expect(run.output).toContain(
-        "👉 Worker setup saved. One step left: sign in to begin your 14-day free Worker Pilot, no card required.",
-      );
-      expect(run.output).not.toContain("not ready yet");
-      expect(run.output).toMatch(
-        /1\. Automation entitlement: Sign in to start your free 14-day Worker Pilot: `devintern worker login( --workspace \S+)?` \(no card required\)\./,
-      );
-      // Text output is for a person: the interactive sign-in, without agent flags.
-      expect(run.output).not.toContain("worker login github");
-      expect(run.output).not.toContain("--no-wait");
-      expect(run.output).not.toContain("🎉 Worker setup complete");
-      // Setup is saved and only signing in is left: exit 2, like non-interactive init.
-      expect(run.exitCode, run.output).toBe(2);
-      // The setup itself is kept.
-      expect(fixture.config().defaults).toMatchObject({
-        tracker: "markdown",
-        task_query: "status=todo",
-      });
-    });
+    await withWizardFixture(
+      async (fixture, proxy) => {
+        // The relay follows the sign-in step: skipping it also skips pairing,
+        // with no second sign-in.
+        const answers = markdownAnswers(fixture);
+        const run = await runWizard(fixture, proxy, answers);
+        expect(run.answered).toHaveLength(answers.length);
+        for (const pattern of STACK_TRACE_PATTERNS) expect(run.output).not.toMatch(pattern);
+        // The recommended settings are written without a question.
+        expect(run.output).toContain(
+          "💾 Wrote the recommended worker settings to workspace.toml (",
+        );
+        expect(run.output).toContain("`devintern worker init --customize`");
+        expect(run.output).not.toContain("Use the recommended worker settings?");
+        expect(run.output).not.toContain("Automatically repair failing CI");
+        expect(run.output).not.toContain("Watch a Sentry project");
+        // The step goes straight to the address: no yes/no before it.
+        const signInStep = run.output.slice(
+          run.output.indexOf("5️⃣  Sign in with GitHub to start your 14-day Worker Pilot"),
+          run.output.indexOf("📋 Readiness"),
+        );
+        expect(signInStep).not.toMatch(/\[Y\/n\]/i);
+        expect(signInStep).toContain("Open this address in a browser to sign in with GitHub:");
+        expect(signInStep).toContain("Sign-in skipped. Sign in later with `devintern worker login");
+        // Skipping it is not followed by a second sign-in.
+        expect(signInStep.match(/Waiting for authentication callback/g)).toHaveLength(1);
+        expect(run.output).toContain("Relay needs sign-in; skipped.");
+        expect(run.output).toContain(
+          "📋 Readiness (the same checks as `devintern worker doctor`):",
+        );
+        // No session yet is a step, not a broken setup.
+        expect(run.output).toContain(
+          "👉 Automation entitlement — Not started: sign in to begin your 14-day free Worker Pilot, no card required",
+        );
+        expect(run.output).not.toMatch(/❌ Automation entitlement/);
+        expect(run.output).toContain(
+          "👉 Worker setup saved. One step left: sign in to begin your 14-day free Worker Pilot, no card required.",
+        );
+        expect(run.output).not.toContain("not ready yet");
+        expect(run.output).toMatch(
+          /1\. Automation entitlement: Sign in to start your free 14-day Worker Pilot: `devintern worker login( --workspace \S+)?` \(no card required\)\./,
+        );
+        // Text output is for a person: the interactive sign-in, without agent flags.
+        const readiness = run.output.slice(run.output.indexOf("📋 Readiness"));
+        expect(readiness).not.toContain("worker login github");
+        expect(run.output).not.toContain("--no-wait");
+        expect(run.output).not.toContain("🎉 Worker setup complete");
+        // Setup is saved and only signing in is left: exit 2, like non-interactive init.
+        expect(run.exitCode, run.output).toBe(2);
+        // The setup itself is kept.
+        expect(fixture.config().defaults).toMatchObject({
+          tracker: "markdown",
+          task_query: "status=todo",
+        });
+      },
+      { allowSignInHost: true },
+    );
   },
   180_000,
 );
+
+for (const [name, key] of [
+  ["Ctrl+D", CTRL_D],
+  ["Ctrl+C", CTRL_C],
+] as const) {
+  ptyTest(
+    `worker init wizard: ${name} during the sign-in wait pauses setup`,
+    async () => {
+      await withWizardFixture(
+        async (fixture, proxy) => {
+          const run = await runWizard(fixture, proxy, [
+            ...markdownAnswers(fixture).slice(0, -1),
+            [SIGN_IN_WAIT, key],
+          ]);
+          expect(run.exitCode, run.output).toBe(1);
+          for (const pattern of STACK_TRACE_PATTERNS) expect(run.output).not.toMatch(pattern);
+          expect(run.output).toContain("⏸️  Setup paused. Your answers so far are saved in");
+          expect(run.output).not.toContain("📋 Readiness");
+        },
+        { allowSignInHost: true },
+      );
+    },
+    120_000,
+  );
+}
 
 ptyTest(
   "worker init wizard: after a non-interactive init it reuses the tracker instead of asking again",

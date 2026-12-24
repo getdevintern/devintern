@@ -669,8 +669,8 @@ describe.skipIf(!enabled)("onboarding golden path", () => {
       ["ci-repair", /Automatically repair failing CI[^\n]*\]: $/, "n\r"],
       ["hours", /Limit new-task pickup to active hours[^\n]*\]: $/, "n\r"],
       ["sentry", /Sentry[^\n]*\]: $/, "n\r"],
-      // One sign-in step: declining it also leaves relay pairing out.
-      ["sign-in", /Sign in with GitHub now to start the Worker Pilot[^\n]*\]: $/, "n\r"],
+      // One sign-in step, straight to the address: Enter skips it and leaves relay pairing out.
+      ["sign-in", /Waiting for authentication callback[^\n]*\n$/, "\r"],
       // Any other GitHub sign-in question: its default would start a browser flow.
       ["github-sign-in", /sign[ -]in with GitHub[^\n]*\]: $/i, "n\r"],
       ["service", /background service[^\n]*\]: $/, "n\r"],
