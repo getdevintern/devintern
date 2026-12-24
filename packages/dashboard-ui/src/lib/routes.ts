@@ -1,6 +1,7 @@
 import type { RunOrigin, RunOutcomeClass, RunStatus } from "@/lib/api";
 import { RUN_ORIGIN_LABELS } from "@/lib/run-origin";
 import { OUTCOME_CLASSES } from "@/lib/run-outcome";
+import { MAX_RUN_SEARCH_LENGTH } from "@/lib/run-search";
 import type { ShareCardKind, ShareWindow } from "@/lib/share-card";
 
 /** Share dialog preset from a `#/stats?share=…&window=…` deep link. */
@@ -23,6 +24,8 @@ export interface RunsQuery {
   status?: RunStatus;
   origin?: RunOrigin;
   outcomeClass?: RunOutcomeClass;
+  /** Free-text term, `q` in the hash. */
+  search?: string;
   /** 1-based page, only set past the first. */
   page?: number;
 }
@@ -72,35 +75,39 @@ export const RUN_ORIGINS = Object.keys(RUN_ORIGIN_LABELS) as RunOrigin[];
 const MAX_RUNS_PAGE = 1_000_000;
 
 /** A runs query without unset filters or the first page. */
-function compactRunsQuery({ status, origin, outcomeClass, page }: RunsQuery): RunsQuery {
+function compactRunsQuery({ status, origin, outcomeClass, search, page }: RunsQuery): RunsQuery {
   return {
     ...(status ? { status } : {}),
     ...(origin ? { origin } : {}),
     ...(outcomeClass ? { outcomeClass } : {}),
+    ...(search ? { search } : {}),
     ...(page && page > 1 ? { page } : {}),
   };
 }
 
 /** Hash of the runs list with its filters and page, e.g. `#/runs?status=failed&page=2`. */
 export function runsHash(query: RunsQuery): string {
-  const { status, origin, outcomeClass, page } = compactRunsQuery(query);
+  const { status, origin, outcomeClass, search, page } = compactRunsQuery(query);
   const params = new URLSearchParams({
     ...(status ? { status } : {}),
     ...(origin ? { origin } : {}),
     ...(outcomeClass ? { class: outcomeClass } : {}),
+    ...(search ? { q: search } : {}),
     ...(page ? { page: String(page) } : {}),
   }).toString();
   return params ? `${RUNS_HASH}?${params}` : RUNS_HASH;
 }
 
 /** The runs list route of a hash query; unknown or invalid values are ignored. */
-function parseRunsQuery(search: string): Route {
-  const params = new URLSearchParams(search);
+function parseRunsQuery(hashQuery: string): Route {
+  const params = new URLSearchParams(hashQuery);
   const page = Number(params.get("page"));
+  const search = params.get("q")?.trim() ?? "";
   const query = compactRunsQuery({
     status: RUN_STATUSES.find((option) => option === params.get("status")),
     origin: RUN_ORIGINS.find((option) => option === params.get("origin")),
     outcomeClass: OUTCOME_CLASSES.find((option) => option === params.get("class")),
+    search: search.length <= MAX_RUN_SEARCH_LENGTH ? search : undefined,
     page: Number.isInteger(page) && page <= MAX_RUNS_PAGE ? page : undefined,
   });
   return Object.keys(query).length > 0 ? { view: "runs", query } : { view: "runs" };

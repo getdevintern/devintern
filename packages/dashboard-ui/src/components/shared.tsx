@@ -156,7 +156,9 @@ export function EmptyState({
         <Glyph className="size-5" aria-hidden="true" />
       </span>
       <div className="text-sm font-semibold">{title}</div>
-      <div className="mt-1 max-w-md text-sm text-muted-foreground">{body}</div>
+      <div className="mt-1 max-w-md text-sm text-muted-foreground [overflow-wrap:anywhere]">
+        {body}
+      </div>
       {action ? <div className="mt-4">{action}</div> : null}
     </div>
   );

@@ -253,6 +253,11 @@ describe("devintern worker read-only dashboard commands", () => {
         ],
         [
           "runs",
+          ["--search", "proj", "--status", "failed"],
+          () => handleRuns(data, new URLSearchParams({ search: "proj", status: "failed" })),
+        ],
+        [
+          "runs",
           ["show", String(runIds.failed)],
           () => handleRunDetail(data, String(runIds.failed)),
         ],

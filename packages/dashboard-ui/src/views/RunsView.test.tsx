@@ -258,3 +258,27 @@ test("formatStarted shows yesterday's time without a leading zero, like the over
   expect(formatStarted(yesterday, now)).toBe(`Yesterday ${time}`);
   expect(time.startsWith("0")).toBe(false);
 });
+
+test("rows show the task title when there is one", () => {
+  const html = renderToStaticMarkup(
+    createElement(RunsTable, {
+      runs: [run({ taskTitle: "Pin provider versions" }), run({ id: 8, taskKey: "DEV-8" })],
+      onOpenRun: () => {},
+    }),
+  );
+  // Once in the table, once in the narrow-screen list.
+  expect(html.split(">Pin provider versions<")).toHaveLength(3);
+});
+
+test("a search result names a match its row does not show", () => {
+  const html = (search: string) =>
+    renderToStaticMarkup(
+      createElement(RunsTable, {
+        runs: [run({ branch: "feature/dev-7-login", taskTitle: "Sign in with SSO", prNumber: 12 })],
+        onOpenRun: () => {},
+        search,
+      }),
+    );
+  expect(html("login")).toContain(">Branch feature/dev-7-login<");
+  for (const shown of ["DEV-7", "sso", "#12"]) expect(html(shown)).not.toContain(">Branch ");
+});
