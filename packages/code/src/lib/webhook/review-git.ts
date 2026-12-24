@@ -9,7 +9,7 @@ import { switchBackKeepingWork } from "../utils/git-stage";
 import { WorktreeBusyError } from "../worker/usage-limit-protocol";
 import { setWorktreeGitIdentity } from "../utils/worktree-setup";
 import { isCommitAlreadyComplete, runAgentHarnessToFixGitHook } from "../agent/git-hook-fixer";
-import type { PushFixLease } from "../agent/git-hook-fixer";
+import type { HookFixOutcome, PushFixLease } from "../agent/git-hook-fixer";
 import { retryThroughGitHook } from "../agent/git-hook-retry";
 import { runAutoReviewLoop } from "../review/auto-review-loop";
 import { processReviewComment } from "../code-host/github/webhook";
@@ -169,7 +169,7 @@ function fixReviewHook(
   ctx: ReviewGitContext,
   hookType: "commit" | "push",
   options: { hookError: string; lease?: PushFixLease },
-): Promise<boolean> {
+): Promise<HookFixOutcome> {
   return runAgentHarnessToFixGitHook(hookType, ctx.harness, ctx.executablePath, ctx.maxTurns, {
     cwd: ctx.worktreePath,
     expectedBranch: ctx.branch,
@@ -187,7 +187,7 @@ export async function commitUncommittedReviewChanges(ctx: ReviewGitContext): Pro
         author: ctx.gitAuthor,
         cwd: ctx.worktreePath,
       }),
-    fix: (hookError) => fixReviewHook(ctx, "commit", { hookError }),
+    fix: async (hookError) => (await fixReviewHook(ctx, "commit", { hookError })) !== false,
     completedByFix: () => isCommitAlreadyComplete(ctx.worktreePath),
     lines: {
       hookFailed: "Git pre-commit hook failed",
@@ -218,11 +218,18 @@ export async function validateLocalPrePushHook(
   phase: string,
   ctx: ReviewGitContext,
 ): Promise<boolean> {
+  let published = false;
   const verdict = await retryThroughGitHook({
     retries: ctx.hookRetries,
     run: () => Utils.runPrePushHookLocally({ verbose: ctx.config.debug, cwd: ctx.worktreePath }),
-    fix: (hookError) => fixReviewHook(ctx, "push", { hookError, lease: ctx.lease }),
+    fix: async (hookError) => {
+      const outcome = await fixReviewHook(ctx, "push", { hookError, lease: ctx.lease });
+      published = outcome === "published";
+      return outcome !== false;
+    },
+    completedByFix: async () => published,
     lines: {
+      alreadyCompleted: `Skipping the pre-push hook re-run: ${ctx.harness.displayName} pushed this commit and the hook passed`,
       hookFailed: `Pre-push hook failed during ${phase}`,
       retrying: `Retrying local hook validation after ${ctx.harness.displayName} fixed the issues...`,
       unfixable: "Could not fix pre-push hook errors automatically",
@@ -238,6 +245,7 @@ export async function validateLocalPrePushHook(
     );
     return true;
   }
+  if (verdict.kind === "completed_by_fix") return true;
   if (verdict.kind === "failed") {
     console.error(`\n❌ Pre-push hook validation failed: ${verdict.result.message}`);
   }
@@ -313,7 +321,8 @@ export async function pushReviewedChanges(
         expectedBranch: ctx.branch,
         lease: ctx.lease,
       }),
-    fix: (hookError) => fixReviewHook(ctx, "push", { hookError, lease: ctx.lease }),
+    fix: async (hookError) =>
+      (await fixReviewHook(ctx, "push", { hookError, lease: ctx.lease })) !== false,
     lines: {
       hookFailed: "Git pre-push hook failed during actual push",
       retrying: `Retrying push after ${ctx.harness.displayName} fixed and amended the commit...`,

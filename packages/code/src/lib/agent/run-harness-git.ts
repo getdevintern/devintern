@@ -298,8 +298,14 @@ export function createGitHelpers(ctx: FinalizeContext) {
           "push-local-validation",
           attempt,
           hookResult.hookError,
-          fixed,
+          fixed !== false,
         );
+        if (fixed === "published") {
+          console.log(
+            `✅ Skipping the pre-push hook re-run: ${harness.displayName} pushed this commit and the hook passed`,
+          );
+          return { success: true, result: hookResult };
+        }
         if (fixed) {
           console.log(
             `\n🔄 Retrying local hook validation after ${harness.displayName} fixed the issues...`,
@@ -354,7 +360,13 @@ export function createGitHelpers(ctx: FinalizeContext) {
           expectedBranch: target.expectedBranch,
           lease: target.lease,
         });
-        logHookErrorToFile(taskKey ?? "unknown", "push", attempt, pushResult.hookError, fixed);
+        logHookErrorToFile(
+          taskKey ?? "unknown",
+          "push",
+          attempt,
+          pushResult.hookError,
+          fixed !== false,
+        );
         if (fixed) {
           console.log(
             `\n🔄 Retrying push after ${harness.displayName} fixed and amended the commit...`,

@@ -598,15 +598,16 @@ if (mode === "auto-review-fix") {
 // the fixture's pre-commit hook rejects. `E2E_HOOK_FIX` picks the outcome:
 // `fix` removes the marker and leaves the commit to the production retry,
 // `fix-commit` also commits itself (through the hook), and `noop` (default)
-// leaves the marker in place so every retry fails the hook again.
+// leaves the marker in place so every retry fails the hook again. `push` changes
+// nothing and pushes HEAD, as an agent does after an intermittent pre-push failure.
 // `E2E_HOOK_FIX_GREETING` overrides the greeting a fix restores.
 if (mode === "hook-fix") {
   const marker = process.env.E2E_HOOK_MARKER;
   const behavior = process.env.E2E_HOOK_FIX ?? "noop";
-  if (!marker) throw new Error("hook-fix mode requires E2E_HOOK_MARKER");
+  if (!marker && behavior !== "push") throw new Error("hook-fix mode requires E2E_HOOK_MARKER");
   if (behavior === "fix" || behavior === "fix-commit") {
     const fixedPath = "src/greeting.ts";
-    if (!readFileSync(fixedPath, "utf8").includes(marker)) {
+    if (!marker || !readFileSync(fixedPath, "utf8").includes(marker)) {
       throw new Error("Hook marker is missing; refusing to edit this workspace");
     }
     const restored = process.env.E2E_HOOK_FIX_GREETING ?? "Hello, world!";
@@ -623,6 +624,13 @@ if (mode === "hook-fix") {
       }
     }
     console.log("Removed the hook marker from src/greeting.ts.");
+  } else if (behavior === "push") {
+    const push = Bun.spawnSync(["git", "push", "origin", "HEAD"], {
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    if (push.exitCode !== 0) throw new Error(push.stdout.toString() + push.stderr.toString());
+    console.log("The push succeeded on the first try, so there was nothing to fix.");
   } else {
     console.log("Inspected the hook failure and left src/greeting.ts unchanged.");
   }
