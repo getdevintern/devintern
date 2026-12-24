@@ -64,6 +64,7 @@ import {
 import type { LastLimitHit } from "./webhook-queue-harness-meta";
 import type { PersistedQuotaSnapshot } from "../worker/harness-quota";
 import { copyLegacyQueueDb, initWebhookQueueSchema } from "./webhook-queue-schema";
+import { assertStateDbWritable } from "./state-write-guard";
 
 export type { BaseSyncEvent } from "./webhook-queue-base-sync";
 export type { WebhookDeliveryRef, WebhookEvent } from "./webhook-queue-event-reads";
@@ -108,11 +109,12 @@ export function resolveQueueDbPath(): string {
 
 /**
  * Create the state database's directory. Shared by every store that opens
- * `queue.db` for writing.
+ * `queue.db` for writing, so it also enforces the state-write guard.
  *
  * @param dbPath - Path of the database file about to be opened
  */
 export function prepareQueueDbDirectory(dbPath: string): void {
+  assertStateDbWritable(dbPath);
   const dir = dirname(dbPath);
   if (!existsSync(dir)) {
     mkdirSync(dir, { recursive: true });

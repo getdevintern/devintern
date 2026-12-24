@@ -300,7 +300,7 @@ import { enableJobCgroups, jobMemorySpawn } from ${JSON.stringify(join(SRC, "job
 console.log(enableJobCgroups({ percent: 1, totalMemoryBytes: 256 * 100 * 1024 * 1024 }));
 const job = jobMemorySpawn(process.execPath, [${JSON.stringify(job)}, "keep $HOME"], process.env);
 const child = spawn(job.command, job.args, { stdio: "inherit", env: job.env });
-child.on("close", (code) => console.log("code=" + code + " daemon=" + JSON.stringify(job.onClose())));
+child.on("close", (code, signal) => console.log("code=" + code + " daemon=" + JSON.stringify(job.onClose()) + " signal=" + signal));
 `,
       );
       const run = spawnSync(

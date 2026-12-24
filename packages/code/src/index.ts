@@ -67,6 +67,7 @@ import { runLoginCommand, runLogoutCommand, runWhoamiCommand } from "./lib/accou
 import { runSandboxCommand } from "./lib/agent/cli";
 import { runAutomationsCommand } from "./lib/automation/cli";
 import { runReportCommand } from "./lib/report/cli";
+import { claimStateWrites } from "./lib/state/state-write-guard";
 
 // Get the directory of this script at runtime (works in both ESM and bundled environments)
 const __filename_resolved = fileURLToPath(import.meta.url);
@@ -96,6 +97,9 @@ function buildCliRunProps(tracker: string): Record<string, AnalyticsPropValue | 
 // Sentry error tracking — uses the baked-in DevIntern DSN unless SENTRY_DISABLED=1.
 // Shared entry-point init (worker/webhook standalone reuse this too); call sites
 // pass the release so standalone entries stay attributed to the CLI version.
+
+// This process is a real command: it may write to the live state database.
+claimStateWrites();
 
 // `devintern mcp` speaks JSON-RPC on stdout, so it starts before the legacy
 // migration and the update check below, which can print. It never returns.
