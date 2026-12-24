@@ -4,11 +4,65 @@
 
 ### Removed
 
-- **Automatic migration from `.devintern-code/`**: checkouts not yet migrated are no longer migrated automatically. If you upgrade from a release before 2.29.0, first run any release from 2.29.0 to 2.53.0 once in each repository (and start the worker once with it), or move the files by hand:
+- **Automatic migration from `.devintern-code/`**: checkouts not yet migrated are no longer migrated automatically. If you upgrade from a release before 2.29.0, first run any release from 2.29.0 to 2.54.0 once in each repository (and start the worker once with it), or move the files by hand:
   - Credentials: run `devintern init --yes` in the repository, then `mv .devintern-code/.env ~/.devintern/env/<repo>.env` (`init` prints the exact path). Until then, runs fail with "Missing required environment variables"
   - Status names in `.devintern-code/settings.json`: add them under `[trackers.<tracker>.projects.<KEY>]` in `~/.devintern/workspace.toml`
   - Sign-in: run `devintern login` again. A worker whose relay and GitHub App records are still in `~/.devintern/.devintern-code/` needs `mkdir -p ~/.devintern/state/code && mv ~/.devintern/.devintern-code/{relay,github-app}.json ~/.devintern/state/code/`
 - **Legacy checkout files are ignored without a warning**: `.devintern-code/prompts/`, `automations.toml`, and `settings.json` pipelines no longer print a notice, and `worker init` and `worker add-repo` no longer import `.devintern-code/.env` or seed a routing rule from it. Existing `.devintern-code/` and `.claude-intern/` folders are left untouched
+
+## [2.54.0] - 2026-12-24
+
+Public repositories and agent usage release: a signed-in account can run the worker and `webhook serve` on public repositories without a paid plan, every agent step records its model, time and tokens, and `verify` and `auto-review` can use their own harness and model. A signed-out agent is reported at setup and no longer counts as a failed attempt at a ticket, and tasks the worker is holding are listed with the reason and can be cancelled immediately.
+
+### Added
+
+- **Free for public repositories**: a signed-in account without a paid plan can run the worker, single tasks, and `devintern webhook serve` on repositories confirmed public. Private, internal, and unknown-visibility repositories are held with the reason and the plan they need. `worker doctor`, `init`, and service install show the coverage per repository, and the PR footer stays on for this tier
+- **Own model for `verify` and `auto-review`**: set `harness`, `model`, `effort`, and `fixModel` on either pipeline step to review with a different or cheaper model than the implementation. If the step's harness is limited or cannot start, the pass runs on the task's own harness
+- **Agent time and tokens per step and model**: the dashboard Stats view and run page, and the matching `worker` commands with `--json`, show which steps and models use the most agent time and tokens, and how often each model's verify passes approve the work. Tokens are recorded for Claude Code and Codex
+- **Predicted task size and traits**: the feasibility check records the expected PR size and the kind of judgment a task needs, shown in `worker runs show` and on the run page. The prediction does not change the run
+- **Open automation suggestions in one place**: the dashboard Inbox lists open suggestions from all automation runs, and `devintern worker suggestions` prints them. `devintern worker add --suggestion <id>` links a new task to the suggestion it covers and marks it delegated
+- **Held tasks in the queue**: the dashboard's Queued list shows tasks the worker has claimed but not started, with the reason (daily cap, memory, disk space, or a free slot)
+- **Recommended answers on plan questions**: when the plan supervisor offers options it recommends one with a reason, shown on the dashboard, in `worker plans`, and in notifications
+- **Shorter GitHub Issues setup** (DEV-235): the wizard takes the repository from `origin` when it can and no longer asks for status labels. Use `--customize` to be asked for the repository
+- **CI repair explains itself**: when the agent decides no code change is right, the "I could not fix" comment on the pull or merge request quotes what it found
+- **Dashboard Runs filters in the URL**: filters and page survive Back and reload, and a filtered list can be bookmarked or shared
+
+### Fixed
+
+- **Public repositories: only trusted text reaches the agent**: on a public GitHub repository, issue comments from people without write access are left out of the prompt and no longer retry a task, and an outsider's issue is held when it was edited after the trigger label was applied, or when only accounts without write access applied the label. Someone with write access re-applies the label to release it; for a labelling bot, add it to `GITHUB_TRUSTED_BOTS`
+- **Signed-out agents**: setup and `worker doctor` report an installed but signed-out agent as a step to take instead of ready, and a sign-out during a run is a start failure that is retried with backoff instead of a failed attempt that leaves the ticket stuck
+- **Cancelling a held ad-hoc task takes effect immediately** instead of when the task is admitted
+- **`worker harness clear-limit` releases ad-hoc tasks** held for that harness, and `--until` can shorten a limit
+- **`webhook serve` waits until the stated reset time** of a structured usage limit instead of 10 minutes, and charges the limit to the harness that ran
+- **Webhook deliveries run once**: a restart no longer re-runs a delivery that a redelivery already handled
+- **Pollers wait during a pending restart**: tracker polling, CI repair, and auto-merge no longer claim ready work on every poll while the worker waits to restart
+- **Disk gate on small filesystems**: the free-space and inode limits are capped at 10% of the filesystem, so a small `/tmp` no longer holds every job forever
+- **Dashboard "over capacity" warning** appears only when more jobs run than the scheduler allows
+- **Plans: a partial task with a PR** counts as delivered and no longer raises a "did not finish" question
+- **Automation suggestions are stored again**: trimming late replies from the final report no longer drops the suggestions block
+- **Git hook repair sees the failure**: the fix prompt includes the failing hook output and asks the agent to re-run only the failing check first
+- **Auto-merge and conflict runs keep their result** when the child process closes before its result data arrives
+- **Assistant and plan supervisor turns honor `AGENT_CLI_PATH`**
+- **OAuth token refresh while offline** reports a temporary network outage instead of asking to sign in and connect again
+- **PR creation refused**: the advice names the credential that was actually used, and `worker doctor` says to grant write access when a `GITHUB_TOKEN` can push but cannot open pull requests
+- **`worker doctor` SSH remotes**: a refused SSH remote gets an SSH key, host key, or network hint instead of HTTPS credential advice, and long git errors keep the reason at the end
+- **Setup wizard**: a failed DevIntern sign-in is asked again instead of being treated as skipped, and a first try run that did not finish is reported as such and keeps its task available
+- **`--json` read failures**: `worker overview`, `queue`, `runs`, and the other read commands print one JSON error object instead of nothing
+- **Bypassed hooks are still flagged**: a report such as "could not commit without `--no-verify`" is listed as a verification caveat again
+- **Branches are pushed with full refspecs**, so a tag with the same name or a `push.default` setting no longer breaks or redirects the push
+- **Live worker state is protected**: scripts and tests that import DevIntern modules can no longer write to the live state database
+- **Owner-only files**: new `workspace.toml` and generated task files are readable only by their owner, and rewriting tracker settings keeps the existing file mode
+- **Markdown task keys made only of dots** are rejected, so output cannot land outside the task's own directory
+- **Auto-review git commands and CLI lookups run without a shell**, so quoting no longer affects them
+- **Agents keep logs and scratch files in a private temp directory**, so concurrent runs no longer overwrite each other's output
+- **`devintern --help`** shows the repository default branch as the `--pr-target-branch` default
+
+### Technical
+
+- Moved to Bun 1.5.0, `bun check` for type checking, and `bun test --parallel` for the unit tests
+- The webhook review commit, pre-push check, and push loops share one git hook retry engine
+- The release workflow waits longer for npm to serve a new version before publishing to the MCP Registry
+- Offline e2e coverage for usage-limit failover, webhook crash recovery, orchestrator plans, dashboard proposals and suggestions, CI repair, agent merge review, and public repositories; Unix socket tests are skipped when the sandbox refuses sockets
 
 ## [2.53.0] - 2026-12-21
 

@@ -5,11 +5,6 @@
  * import cycle.
  */
 
-import { promptSteps } from "@devintern/task-trackers";
-import type { LogFn, PromptFn } from "@devintern/task-trackers";
-
-import type { EnvPromptStep } from "./scaffold";
-
 /**
  * Offers "Sign in with GitHub" and runs it when chosen. Resolves to `oauth`
  * when the workspace signs in with GitHub, `token` when the token questions
@@ -25,22 +20,16 @@ export type GitHubCredentialChoice = "oauth" | "token" | "paste" | "later";
  * Ask how to connect GitHub Issues. With the sign-in as the credential only
  * the repository is left to ask.
  *
- * @param values - Receives the answers
+ * @param askRest - Asks what is left after a sign-in
  * @returns `oauth` when signed in and nothing else needs asking, else how to ask for the token
  */
 export async function askGitHubCredential(
   github: GitHubWizardConnect,
-  io: { prompt: PromptFn; promptSecret: PromptFn; log: LogFn },
-  steps: EnvPromptStep[],
-  values: Record<string, string>,
-  stepDefaults: Record<string, string> | undefined,
+  askRest: () => Promise<void>,
 ): Promise<GitHubCredentialChoice> {
   if (process.env.GITHUB_TOKEN) return "token";
   const choice = await github();
   if (choice !== "oauth") return choice;
-  const repoSteps = steps
-    .filter((step) => step.key !== "GITHUB_TOKEN")
-    .map((step) => ({ ...step, defaultValue: stepDefaults?.[step.key] ?? step.defaultValue }));
-  await promptSteps(repoSteps, io.prompt, io.log, values, io.promptSecret);
+  await askRest();
   return "oauth";
 }

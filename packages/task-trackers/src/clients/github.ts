@@ -390,12 +390,30 @@ export class GitHubClient {
    * @throws When the repo is not visible to the token or the request fails.
    */
   async verifyRepoAccess(): Promise<void> {
+    await this.fetchRepository();
+  }
+
+  /**
+   * Whether the configured repository has GitHub Issues turned on (forks have
+   * them off by default).
+   *
+   * @returns `undefined` when the answer does not say.
+   * @throws Like {@link verifyRepoAccess}.
+   */
+  async hasIssuesEnabled(): Promise<boolean | undefined> {
+    const response = await this.fetchRepository();
+    const repository = (await response.json()) as { has_issues?: unknown };
+    return typeof repository.has_issues === "boolean" ? repository.has_issues : undefined;
+  }
+
+  /** The configured repository's successful response; see {@link verifyRepoAccess} for errors. */
+  private async fetchRepository(): Promise<Response> {
     const slug = `${this.owner}/${this.repo}`;
     const response = await this.send(
       `/repos/${encodeURIComponent(this.owner)}/${encodeURIComponent(this.repo)}`,
       "GET",
     );
-    if (response.ok) return;
+    if (response.ok) return response;
     if (response.status === 404 || response.status === 403) {
       const body = await response.text();
       // GitHub reuses 403 for primary/secondary rate limits and abuse

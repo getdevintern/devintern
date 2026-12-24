@@ -1,7 +1,6 @@
 import { mkdtempSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
-import { UsageLimitError } from "@devintern/agent-harness";
 import { WorkerState } from "../state/worker-state";
 import type { AgentPr, AgentPrMergeDetails } from "../state/worker-state";
 import type { WebhookQueue } from "../state/webhook-queue";
@@ -23,10 +22,25 @@ import {
 } from "../acquirers/review-polling";
 import type { WebhookServerConfig } from "../../types/github-webhooks";
 
-import { handleUsageLimit, jsonResponse, rateLimiter, reviewQueue, runtime } from "./runtime";
+import { jsonResponse, rateLimiter, reviewQueue, runtime } from "./runtime";
 import type { WebhookDeliveryRef } from "./runtime";
 import { classifyWebhookError } from "./webhook-errors";
 import { listenerMayAct } from "./public-access";
+
+/** Delay before retrying a deferred event while a harness is still usable. */
+const DEFERRED_RETRY_MS = 60_000;
+
+/**
+ * The CLI child could not run now: every harness is blocked, or another job
+ * holds the MR's worktree. `runWithFailover` already recorded any usage limit
+ * on the harness that hit it, so this must not be reported as another one.
+ */
+class ChildRunDeferredError extends Error {
+  constructor() {
+    super("GitLab run deferred");
+    this.name = "ChildRunDeferredError";
+  }
+}
 
 export interface QueuedGitLabWebhook {
   event: GitLabWebhookEvent;
@@ -218,14 +232,20 @@ export async function processGitLabWithPersistence(
     if (eventId && runtime.queue) runtime.queue.markCompleted(eventId);
     settle?.("handled");
   } catch (error) {
-    if (error instanceof UsageLimitError) {
-      handleUsageLimit(error.resetHint, error.period);
+    if (error instanceof ChildRunDeferredError) {
       if (eventId && runtime.queue) runtime.queue.requeuePending(eventId);
-      reviewQueue
-        .add(() => processGitLabWithPersistence(eventId, queued, settle))
-        .catch((cause) => {
-          console.error("❌ Error reprocessing deferred GitLab webhook:", cause);
-        });
+      const retry = (): void => {
+        reviewQueue
+          .add(() => processGitLabWithPersistence(eventId, queued, settle))
+          .catch((cause) => {
+            console.error("❌ Error reprocessing deferred GitLab webhook:", cause);
+          });
+      };
+      // An exhausted chain pauses the queue, which then holds the retry until a
+      // harness is back. Otherwise (busy worktree) wait instead of spinning.
+      runtime.failover?.refreshQuotas();
+      if (reviewQueue.isPaused) retry();
+      else setTimeout(retry, DEFERRED_RETRY_MS);
       return;
     }
     const permanent = classifyWebhookError(error) === "permanent";
@@ -331,7 +351,7 @@ async function processGitLabEvent({ event, target }: QueuedGitLabWebhook): Promi
       cwd: process.cwd(),
       env: process.env,
     });
-    if (result === "deferred") throw new UsageLimitError();
+    if (result === "deferred") throw new ChildRunDeferredError();
     if (!result) throw new Error("GitLab feedback run failed");
     return;
   }
@@ -499,7 +519,7 @@ async function runGitLabCiRepair(
       serializationKey,
       expectedHeadSha: head.sha,
     });
-    if (ok === "deferred") throw new UsageLimitError();
+    if (ok === "deferred") throw new ChildRunDeferredError();
     if (ok === "superseded") {
       console.log(
         `⏭️  GitLab CI repair for ${target.projectPath}!${target.changeNumber}: head moved; skipping the stale repair`,

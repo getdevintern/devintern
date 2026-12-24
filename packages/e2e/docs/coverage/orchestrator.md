@@ -11,8 +11,8 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Surface: `devintern worker` surface / `devintern mcp`
 - Status: `default`
 - Evidence: `tests/local/orchestrator-plan-lifecycle.test.ts` (`bun run --filter @devintern/e2e test`): a warning-free two-task draft (`b` depends on `a`), enqueue and a no-op re-enqueue with no duplicate rows, the shared contract in both stored briefs and both agent prompts, an `active` plan while no worker runs, `b` waiting while `a` runs and starting after it finished, the worker writing the report and `plan_report` notification itself (seen before any `wait_for_plan` could publish them), `completed` through `get_plan`, `worker plans show --json`, and `wait_for_plan`, a report naming the goal and both tasks, and exactly one `plan_report` inbox notification after later supervisor passes
-- Missing: Stacked and merge-waiting plan tasks that open real PRs (the offline run delivers no PR, so `merged` mode is satisfied by "nothing to deliver"), cross-repo plans, dashboard Enqueue (`POST /api/plans/:id/enqueue`), and delivery of `plan_report` to Slack, email, or a webhook. Observed (unconfirmed intent): plan enqueue ignores `[defaults] dependency_mode` and uses only the task's `dependencyMode` or the repo's default (found in `plans/enqueue-plan.ts`, not exercised by a test), while `docs/code/delegation-dependencies.md` calls that key the workspace default.
-- Last reviewed: 2026-12-07
+- Missing: Cross-repo plans and delivery of `plan_report` to Slack, email, or a webhook. Observed (unconfirmed intent): plan enqueue ignores `[defaults] dependency_mode` and uses only the task's `dependencyMode` or the repo's default (found in `plans/enqueue-plan.ts`, not exercised by a test), while `docs/code/delegation-dependencies.md` calls that key the workspace default. Plan tasks that open PRs and dashboard Enqueue have their own rows below (`e2e-orchestrator-plan-merged-prs`, `e2e-orchestrator-conformance-diff-unreadable`, `e2e-orchestrator-dashboard-enqueue`).
+- Last reviewed: 2026-12-24
 
 ### Supervisor rules: cancelled dependency blocks dependents and opens a question; cancel_plan withdraws pending tasks and writes the report once
 
@@ -75,8 +75,8 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Surface: `devintern worker` surface / `devintern mcp`
 - Status: `default`
 - Evidence: `tests/local/orchestrator-plan-pause-resume.test.ts` (`bun run --filter @devintern/e2e test`; single file: `bun test tests/local/orchestrator-plan-pause-resume.test.ts` from `packages/e2e`): a two-task plan paused with `worker plans pause --json` before `a` is cancelled; while a never-paused control plan on the same worker gets its question, and for 12 s more (the supervisor passes every 5 s), the paused plan has no question, no `dependents_blocked` or `question_asked` event, no `plan_question` notification, and `plans show --json` reports `paused: true`. MCP `resume_plan` then yields exactly one rules question about `a` and one notification, still one 12 s later, with `paused`, `resumed`, `dependents_blocked`, `question_asked` in that order. Repeated `pause` (CLI and MCP) and repeated `resume` report `changed: false`; `pause` and `resume` on a draft or cancelled plan exit 1 with `invalid_arguments`, and an unknown plan with `not_found`
-- Missing: Events other than a cancelled dependency while paused (failed tasks, retries, supervisor turns, instructions), and dashboard pause and resume.
-- Last reviewed: 2026-12-22
+- Missing: Events other than a cancelled dependency while paused (failed tasks, retries, supervisor turns, instructions). Dashboard pause and resume are covered by `e2e-orchestrator-dashboard-enqueue`.
+- Last reviewed: 2026-12-24
 
 ### e2e-orchestrator-cli-questions-answer: `worker plans questions`, `answer`, and `cancel` against a running worker
 
@@ -102,13 +102,37 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Missing: The `instruct_plan_supervisor` MCP tool and the dashboard route, an instruction given while a turn is running, and an instruction the turn does not act on
 - Last reviewed: 2026-12-23
 
+### e2e-orchestrator-plan-merged-prs: a `merged` plan task waits for its dependency's PR to merge, then opens its own
+
+- Surface: `devintern worker` surface / `devintern mcp`
+- Status: `default`
+- Evidence: `tests/local/orchestrator-plan-prs.test.ts` (`bun run --filter @devintern/e2e test`; single file: `bun test tests/local/orchestrator-plan-prs.test.ts` from `packages/e2e`): `a` opens a PR on the default branch; while it is open, and 12 s later, `get_plan` shows `b` pending with `<key> PR #<n> not merged`, and `b` has no run and no PR; after the merge `b` branches from the squash commit and opens a PR on the default branch, not a stacked one. One `completed` event, one report and one `plan_report` notification, still one 12 s later; the report names both PRs as `(merged)` and `(open)` and lists the open one as a follow-up; no supervisor turn
+- Missing: A plan dependency whose PR is closed without merging, cross-repo plans, and auto-merge of plan PRs
+- Last reviewed: 2026-12-24
+
+### e2e-orchestrator-conformance-diff-unreadable: the default review is skipped with a reason when the PR diff cannot be read
+
+- Surface: `devintern worker` surface
+- Status: `default`
+- Evidence: `tests/local/orchestrator-plan-prs.test.ts` (`bun run --filter @devintern/e2e test`; single file: `bun test tests/local/orchestrator-plan-prs.test.ts` from `packages/e2e`): `conformance_review` is not set, so its default applies. In a stacked two-task plan (`b`'s PR is based on `a`'s branch) the worker runs `gh pr diff <PR url>` once per PR with the `[repos.env]` token and not the worker's own. Each task gets one `conformance_skipped` event whose reason says the diff could not be read, names `GITHUB_TOKEN from repo fixture [repos.env]`, and shows the token `gh` printed as `***`. No verdict, no question, no reviewer or supervisor turn, and the plan completes with both tasks `not reviewed`. Neither token appears in the worker log, MCP output, plan document, or notifications
+- Missing: A readable diff and its verdict (Priority 22, needs an agent turn), team, `env_file`, worker-token and `gh` login credentials (unit tests only), and paired interface reviews
+- Last reviewed: 2026-12-24
+
+### e2e-orchestrator-dashboard-enqueue: a plan the agent may not enqueue is enqueued, paused, and resumed from the dashboard API
+
+- Surface: `devintern dashboard` API / `devintern worker` surface / `devintern mcp`
+- Status: `default`
+- Evidence: `tests/local/orchestrator-dashboard-enqueue.test.ts` (`bun run --filter @devintern/e2e test`; single file: `bun test tests/local/orchestrator-dashboard-enqueue.test.ts` from `packages/e2e`): with `allow_direct_delegation = false`, `enqueue_plan` is refused and the plan stays a draft with an empty queue; `enqueue`, `pause` and `resume` on an unknown plan id return 404 and change nothing; `POST /api/plans/:id/enqueue` activates the plan; a second POST returns the same tasks with `alreadyEnqueued: true` and queues nothing more; `pause` and `resume` move `supervisor.state` in `get_plan` from `idle` to `paused` and back; the worker then runs `a` before `b` and completes the plan with no supervisor turn
+- Missing: The Enqueue button itself (browser), the worker-embedded dashboard for these routes, `act` access refusals, and the dashboard's cancel, instruct, answer and dismiss routes
+- Last reviewed: 2026-12-24
+
 ## Backlog
 
 Priority numbers are the global ranking from the
 [index](../coverage-matrix.md#priority-backlog); lower runs first.
 
 - Priority 21: Supervisor turns (`gap`): added dependency or fix-up task, contract amendment, a brief rewrite after a failure, turn caps, and answering a question. Retry and a refused call are covered; the scriptable supervisor harness is `helpers/fake-supervisor-agent.ts`.
-- Priority 22: Conformance review (`gap`): verdicts and the follow-up turn need the scriptable supervisor harness plus a fake `gh pr diff`. The path where the diff cannot be read and the timeline records it may be testable offline without the harness verdict.
+- Priority 22: Conformance review (`gap`): verdicts and the follow-up turn need the scriptable supervisor harness plus a fake `gh pr diff`. The path where the diff cannot be read is covered by `e2e-orchestrator-conformance-diff-unreadable`; verdicts still need an agent turn.
 - Priority 23: Temporary-failure auto-retry (`gap`): backoff starts at one minute, so it needs a slow test or a clock control.
 - Priority 24: Usage-limit waits (`gap`) for plan tasks and the supervisor.
 - ~~Priority 25: `pause_plan` and `resume_plan` (`gap`), including events handled after resume.~~
@@ -147,7 +171,25 @@ bun run --filter @devintern/e2e test
 
 ### Orchestrator supervisor turns
 
-`tests/local/orchestrator-supervisor-turn.test.ts` holds four scenarios: a retried failure, a refused `cancel_task`, two `ask_question` calls with a valid and an invalid recommendation, and a CLI instruction with its refusals. `helpers/supervisor-script.ts` installs `helpers/fake-supervisor-agent.ts` as the workspace's `claude`: it answers a supervisor turn from a JSON script (`E2E_SUPERVISOR_SCRIPT`) over the turn's real MCP socket bridge, logs each call, and hands every other invocation to `fake-agent.ts`. The fixture puts it first on `PATH` and in `CLAUDE_CLI_PATH`, so an installed Claude Code is never started. Each scenario includes a 12 s quiet period. It needs no credentials or network, but it must be able to listen on a Unix socket (some agent sandboxes forbid that, and the turn then fails with `listen EPERM`), and skips only when the CLI build is missing:
+`tests/local/orchestrator-supervisor-turn.test.ts` holds four scenarios: a retried failure, a refused `cancel_task`, two `ask_question` calls with a valid and an invalid recommendation, and a CLI instruction with its refusals. `helpers/supervisor-script.ts` installs `helpers/fake-supervisor-agent.ts` as the workspace's `claude`: it answers a supervisor turn from a JSON script (`E2E_SUPERVISOR_SCRIPT`) over the turn's real MCP socket bridge, logs each call, and hands every other invocation to `fake-agent.ts`. The fixture puts it first on `PATH` and in `CLAUDE_CLI_PATH`, so an installed Claude Code is never started. Each scenario includes a 12 s quiet period. It needs no credentials or network, but it must be able to listen on a Unix socket: where an agent sandbox refuses that, all four scenarios skip and say so (in CI they fail instead). They also skip when the CLI build is missing:
+
+```sh
+bun run --filter @getdevintern/code build
+bun run --filter @devintern/e2e test
+```
+
+### Orchestrator plan pull requests
+
+`tests/local/orchestrator-plan-prs.test.ts` holds two scenarios: a `merged` dependency that waits for a real merge, and the default conformance review when the PR diff cannot be read. `helpers/github-plans.ts` runs the plan fixture on `GitHubOfflineWorker` with the multi-PR fake (`providers/fake-github-stacked-pulls.ts`) and a local bare remote. The repository's `[repos.env]` token is the only one the fake accepts; the worker's own `GITHUB_TOKEN` differs. A stub `gh` is first on `PATH`, logs its arguments and which token it had (never the value), prints that token to stderr, and exits 1, so a real `gh` never runs. The review stops at the unreadable diff, before its agent turn, so the file needs neither a Unix socket nor `[assistant] allow_unsandboxed`. The file takes about a minute, 36 s of it quiet periods. It needs no credentials or network and skips only when the CLI build is missing:
+
+```sh
+bun run --filter @getdevintern/code build
+bun run --filter @devintern/e2e test
+```
+
+### Orchestrator dashboard Enqueue
+
+`tests/local/orchestrator-dashboard-enqueue.test.ts` holds one scenario on the plan fixture (`helpers/plans.ts`, no PRs) and a standalone `devintern dashboard` on a free loopback port. The plan is enqueued, paused and resumed before the worker starts, so no supervisor pass races the state checks. It needs no credentials or network and skips only when the CLI build is missing:
 
 ```sh
 bun run --filter @getdevintern/code build

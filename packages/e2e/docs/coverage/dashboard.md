@@ -149,6 +149,30 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Missing: The `read`/`act` access levels on these routes.
 - Last reviewed: 2026-12-23
 
+### e2e-dashboard-proposal-task-apply: apply an edited task proposal, discard another
+
+- Surface: `devintern worker` surface
+- Status: `default`
+- Evidence: `tests/local/dashboard-proposals.test.ts` (`bun run --filter @devintern/e2e test`)
+- Missing: Two applies at the same moment, a proposal linked to a run suggestion, the `read`/`act` access levels, and PR feedback and automation prompt proposals. Observed (unconfirmed intent): after an edited apply, `worker proposals show` still prints the proposed title and body in `details`, not the edited ones that were queued.
+- Last reviewed: 2026-12-24
+
+### e2e-dashboard-proposal-config-apply: apply a config proposal on a running worker, conflict after a hand edit
+
+- Surface: `devintern worker` surface
+- Status: `default`
+- Evidence: `tests/local/dashboard-proposals.test.ts` (`bun run --filter @devintern/e2e test`)
+- Missing: A change the worker's reload rejects, a startup-only change (`restart_required`), and `[assistant] auto_apply`.
+- Last reviewed: 2026-12-24
+
+### e2e-dashboard-proposal-run-automation: apply a proposed automation run
+
+- Surface: `devintern worker` surface
+- Status: `default`
+- Evidence: `tests/local/dashboard-proposals.test.ts` (`bun run --filter @devintern/e2e test`)
+- Missing: A disabled automation, one removed between propose and Apply, and `worker proposals apply` for this kind.
+- Last reviewed: 2026-12-24
+
 ## Backlog
 
 Priority numbers are the global ranking from the
@@ -545,3 +569,41 @@ cd packages/e2e && bun test tests/local/dashboard-run-suggestions.test.ts
 
 Prerequisites: the built CLI and local bare Git remotes only. The file takes
 about 6 s.
+
+### Assistant proposals: apply and discard
+
+Proves: a person's decision on a stored proposal takes effect once on a running
+worker, and a refused one changes nothing.
+
+How: `helpers/dashboard-proposals.ts` starts a `WorkerFixture` with its embedded
+dashboard and a `devintern mcp` client on the same workspace. Proposals are made
+with the MCP `propose_*` tools and decided over
+`POST /api/assistant/proposals/:id/apply|discard`. No assistant chat starts. The
+workspace has one automation that is never due, because a worker with no
+configured work refuses to start.
+
+- Task: nothing is queued before Apply, and a `title` without a `body` is a 400
+  that leaves the proposal pending. Applying with edits queues one task, and
+  the prompt markers show that the agent got only the edited brief. Repeats
+  return the first answer. A discarded proposal answers `discarded` again, and
+  applying it is a 409.
+- Config: `max_concurrency` 1 to 2 is written, and the worker confirms it (the
+  reload record in the answer, `configSync` with a newer `appliedAt`, the reload
+  log). After a hand edit a second proposal is a 409 `conflict`: the file keeps
+  the edit and the worker still runs a task. A fake `[repos.env]` secret, raw or
+  URL-encoded, is in no MCP message, HTTP response or CLI output.
+- Automation run: Apply starts one manual run, and repeats start no other. While
+  `E2E_AGENT_GATE` holds that run open, a second proposal is a 422 with the
+  reason and stays pending. It applies once the run has settled.
+
+The fixed 2.5 s pauses only prove that nothing more starts.
+
+Run:
+
+```sh
+bun run --filter @getdevintern/code build
+cd packages/e2e && bun test tests/local/dashboard-proposals.test.ts
+```
+
+Prerequisites: the built CLI only (the `dist/` skip guard is the only skip).
+The file takes about 11 s.

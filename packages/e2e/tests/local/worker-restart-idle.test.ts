@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { existsSync, mkdirSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { cliPath, WorkerFixture } from "../../helpers/worker";
@@ -269,4 +269,64 @@ test.skipIf(!existsSync(cliPath))(
     }
   },
   180_000,
+);
+
+test.skipIf(!existsSync(cliPath))(
+  "a tracker ticket that becomes ready during the restart hold is not claimed until the restart",
+  async () => {
+    const worker = new WorkerFixture({
+      maxConcurrency: 2,
+      maxConcurrencyPerRepo: 2,
+      env: { E2E_AGENT_DELAY_MS: "10000" },
+      workspaceTomlExtra: 'poll_interval = 1\ntask_query = "status=todo"',
+    });
+    let restart: ReturnType<WorkerFixture["spawnCli"]> | undefined;
+    try {
+      await worker.prepare();
+      const tasksDir = join(worker.root, "markdown-tasks");
+      mkdirSync(tasksDir, { recursive: true });
+      worker.env.MARKDOWN_TASKS_DIR = tasksDir;
+      await worker.addTask({
+        title: "Keep the worker busy",
+        body: "Change the greeting to Hello, world! and run bun test.",
+      });
+
+      worker.start();
+      await worker.waitForReady();
+      await worker.waitFor(
+        "the agent run to start",
+        () => (worker.agentInvocations().length > 0 ? true : undefined),
+        30_000,
+      );
+
+      restart = worker.spawnCli(["worker", "restart", "--when-idle", "--timeout", "60", "--json"]);
+      await worker.waitForOutput(/holding new admissions/, 20_000, "the admission hold");
+      writeFileSync(
+        join(tasksDir, "ready-during-hold.md"),
+        "---\nstatus: todo\n---\n# Change the greeting\n\nChange the greeting to Hello, world! and run bun test.\n",
+      );
+      await worker.waitForOutput(/pickup paused: the worker is not starting/, 20_000, "the notice");
+      // Several poll ticks while the first task is still running.
+      await Bun.sleep(3000);
+      const ticketRuns = () =>
+        worker.runRecords().filter((run) => run.task_key?.includes("ready-during-hold"));
+      expect(worker.logs.match(/pickup paused/g), worker.tail()).toHaveLength(1);
+      expect(worker.logs).not.toContain("picking up");
+      expect(ticketRuns()).toEqual([]);
+
+      const result = await restart.result;
+      expect(result.exitCode, `${result.stdout}\n${result.stderr}\n${worker.tail()}`).toBe(0);
+      expect((JSON.parse(result.stdout.trim()) as RestartDoc).result).toBe("restarted");
+
+      // The original daemon is gone, so poll the run records directly.
+      const deadline = Date.now() + 30_000;
+      while (ticketRuns().length === 0 && Date.now() < deadline) await Bun.sleep(200);
+      expect(ticketRuns(), JSON.stringify(worker.runRecords())).toHaveLength(1);
+    } finally {
+      restart?.kill();
+      await worker.stopLockHolder();
+      await worker.dispose();
+    }
+  },
+  150_000,
 );

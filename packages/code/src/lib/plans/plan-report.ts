@@ -29,6 +29,7 @@ const ACTION_KINDS = new Set([
   "supervisor_add_task",
   "supervisor_amend_contract",
   "supervisor_accept_verdict",
+  "supervisor_accept_partial",
   "retry_scheduled",
   "retry_after_limit",
   "dependents_blocked",
@@ -109,11 +110,27 @@ function interfaceLines(task: PlanTaskView): string[] {
   ]);
 }
 
-function taskSection(task: PlanTaskView): string[] {
+/** What the task's latest attempt reported as missing when it ended `partial`. */
+function partialCaveat(view: PlanView, task: PlanTaskView): string | undefined {
+  if (!task.taskKey || task.status !== "done") return undefined;
+  const latest = view.events
+    .filter(
+      (event) =>
+        event.detail.taskKey === task.taskKey &&
+        (event.kind === "task_started" ||
+          (event.kind === "needs_judgment" && event.detail.trigger === "partial")),
+    )
+    .at(-1);
+  return latest?.kind === "needs_judgment" ? text(latest.detail.reason) : undefined;
+}
+
+function taskSection(view: PlanView, task: PlanTaskView): string[] {
+  const caveat = partialCaveat(view, task);
   const lines = [
     `### ${task.localId}: ${task.title}`,
     `- Repo: ${task.repo}`,
     `- Outcome: ${taskOutcome(task)}`,
+    ...(caveat ? [`- Caveat: ${caveat}`] : []),
     `- Pull request: ${pullRequest(task)}`,
   ];
   const conformance = task.conformance;
@@ -230,7 +247,7 @@ export function buildPlanReport(view: PlanView, facts: ReportFacts): string {
     view.goal,
     "",
     "## Tasks",
-    ...view.tasks.flatMap((task) => [...taskSection(task), ""]),
+    ...view.tasks.flatMap((task) => [...taskSection(view, task), ""]),
     "## Contract changes",
     ...bullets(contractChanges),
     "",
