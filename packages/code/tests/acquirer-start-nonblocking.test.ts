@@ -22,6 +22,7 @@ import { GitLabReviewPollingAcquirer } from "../src/lib/acquirers/gitlab-review-
 import { MentionSweepAcquirer } from "../src/lib/acquirers/mention-sweep";
 import { ReviewPollingAcquirer } from "../src/lib/acquirers/review-polling";
 import { TaskPollingAcquirer } from "../src/lib/acquirers/task-polling";
+import { resetShutdownState } from "../src/lib/cli/shutdown-state";
 import { createGitHubCiProvider } from "../src/lib/code-host/github/ci-provider";
 import { ScheduledRetryStore } from "../src/lib/state/run-retry";
 import { WebhookQueue } from "../src/lib/state/webhook-queue";
@@ -428,6 +429,7 @@ describe("startWorker", () => {
             (process as NodeJS.EventEmitter).removeListener(signal, listener);
         }
       }
+      resetShutdownState();
       await flush();
     }
   });
