@@ -127,42 +127,74 @@ type PrChats = ReadonlyMap<string, ChatSummary[]>;
 
 const NO_CHATS: PrChats = new Map();
 
+/** The PR number as the link to the code host, for a PR without a known title. */
+function PrNumberLink({ pr }: { pr: AgentPrRecord }) {
+  return (
+    <a href={pr.prUrl} target="_blank" rel="noreferrer" className="prs-pr-link">
+      {/* The group header shows the repo; keep it in the link's name. */}
+      <span className="sr-only">{pr.repo}</span>
+      <span className="prs-num">#{pr.prNumber}</span>
+      <ExternalLink className="prs-ext size-3" aria-hidden="true" />
+    </a>
+  );
+}
+
+/**
+ * What the PR is about, linked to the code host. A long title is clamped by
+ * CSS only: its full text stays in the link's name, and focus unclamps it.
+ */
+function PrTitleLink({ pr, title }: { pr: AgentPrRecord; title: string }) {
+  return (
+    <a href={pr.prUrl} target="_blank" rel="noreferrer" className="prs-title-link" title={title}>
+      {title}
+      <span className="sr-only">{` (${pr.repo} #${pr.prNumber})`}</span>
+    </a>
+  );
+}
+
 function PrCells({ pr, chats }: { pr: AgentPrRecord; chats: PrChats }) {
   const askContext = prAskContext(pr);
+  const details = (
+    <>
+      <span className="prs-pr-line">
+        {pr.title ? <span className="prs-num">#{pr.prNumber}</span> : <PrNumberLink pr={pr} />}
+        {/* The recorded demo holds no diffs. */}
+        {isDemoMode() ? null : (
+          <a
+            href={prDiffHash({
+              provider: pr.provider ?? "github",
+              repo: pr.repo,
+              number: pr.prNumber,
+              instance: pr.instanceUrl,
+            })}
+            className="ref-link prs-diff-link"
+            aria-label={`View diff of ${pr.repo} #${pr.prNumber}`}
+          >
+            <FileDiff className="size-3.5" aria-hidden="true" />
+            Diff
+          </a>
+        )}
+        <AskButton context={askContext} compact />
+      </span>
+      <SubjectChatList
+        context={askContext}
+        chats={chats.get(prChatKey(pr.repo, pr.prNumber)) ?? []}
+        compact
+      />
+    </>
+  );
   return (
     <>
-      <span role="cell" className="prs-pr">
-        <span className="prs-pr-line">
-          <a href={pr.prUrl} target="_blank" rel="noreferrer" className="prs-pr-link">
-            {/* The group header shows the repo; keep it in the link's name. */}
-            <span className="sr-only">{pr.repo}</span>
-            <span className="prs-num">#{pr.prNumber}</span>
-            <ExternalLink className="prs-ext size-3" aria-hidden="true" />
-          </a>
-          {/* The recorded demo holds no diffs. */}
-          {isDemoMode() ? null : (
-            <a
-              href={prDiffHash({
-                provider: pr.provider ?? "github",
-                repo: pr.repo,
-                number: pr.prNumber,
-                instance: pr.instanceUrl,
-              })}
-              className="ref-link prs-diff-link"
-              aria-label={`View diff of ${pr.repo} #${pr.prNumber}`}
-            >
-              <FileDiff className="size-3.5" aria-hidden="true" />
-              Diff
-            </a>
-          )}
-          <AskButton context={askContext} compact />
+      {pr.title ? (
+        <span role="cell" className="prs-pr-titled">
+          <PrTitleLink pr={pr} title={pr.title} />
+          <span className="prs-pr">{details}</span>
         </span>
-        <SubjectChatList
-          context={askContext}
-          chats={chats.get(prChatKey(pr.repo, pr.prNumber)) ?? []}
-          compact
-        />
-      </span>
+      ) : (
+        <span role="cell" className="prs-pr">
+          {details}
+        </span>
+      )}
       <span role="cell" className="prs-ticket">
         <TicketKey label={pr.taskKey} href={pr.ticketUrl} />
       </span>
@@ -186,6 +218,9 @@ function PrCells({ pr, chats }: { pr: AgentPrRecord; chats: PrChats }) {
     </>
   );
 }
+
+const rowClass = (pr: AgentPrRecord): string =>
+  cn("prs-row prs-item", pr.title && "prs-item-titled");
 
 function PrHead({ ageLabel }: { ageLabel: string }) {
   return (
@@ -288,7 +323,7 @@ export function AgentPrsTable({
           const waitingMs = now - pr.createdAt;
           const stale = waitingMs > STALE_AFTER_MS;
           return (
-            <div role="row" key={`${pr.provider ?? ""}:${pr.prUrl}`} className="prs-row prs-item">
+            <div role="row" key={`${pr.provider ?? ""}:${pr.prUrl}`} className={rowClass(pr)}>
               <PrCells pr={pr} chats={chats} />
               <span
                 role="cell"
@@ -338,7 +373,7 @@ export function MergedAgentPrsTable({
         ageLabel="Merged"
         prs={sorted}
         renderRow={(pr) => (
-          <div role="row" key={`${pr.provider ?? ""}:${pr.prUrl}`} className="prs-row prs-item">
+          <div role="row" key={`${pr.provider ?? ""}:${pr.prUrl}`} className={rowClass(pr)}>
             <PrCells pr={pr} chats={chats} />
             <span
               role="cell"

@@ -81,7 +81,7 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 
 - Surface: External dependency: GitHub pull request reads
 - Status: `default`
-- Evidence: `tests/local/dashboard-agent-pr-diff-github.test.ts` (first case: a PR opened by a real worker run; two and three pages of files, patches and omission reasons, the 300-file cap, description, paginated conversation comments, review and line comments, the repo's own token) (`bun run --filter @devintern/e2e test`)
+- Evidence: `tests/local/dashboard-agent-pr-diff-github.test.ts` (first case: a PR opened by a real worker run; two and three pages of files, patches and omission reasons, the 300-file cap, description, paginated conversation comments, review and line comments, the repo's own token; also the task title on `GET /api/agent-prs`) (`bun run --filter @devintern/e2e test`)
 - Missing: Bitbucket PRs; GitHub App credentials; the 2 MiB total patch budget and the description/comment size limits; the Diff view in the UI (only the HTTP API is driven); the worker-embedded dashboard (the worker is stopped so it does not act on the seeded reviews).
 - Last reviewed: 2026-12-12
 

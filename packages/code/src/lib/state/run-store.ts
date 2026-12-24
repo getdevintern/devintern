@@ -29,6 +29,8 @@ import { prepareQueueDbDirectory, resolveQueueDbPath } from "./webhook-queue";
 import { runOutputsDir } from "../workspace/paths";
 import { ingestRunOutputsFile, insertRunOutputs, listRunOutputs } from "./run-outputs";
 import type { RunOutputRecord, StoredRunOutput } from "./run-outputs";
+import { latestRunBy, listDescribedRuns } from "./run-lookups";
+import type { DescribedRun } from "./run-lookups";
 import { listRunSuggestions, saveRunSuggestions } from "./run-suggestions";
 import type { StoredRunSuggestion } from "./run-suggestions";
 import type { RunSuggestion } from "../agent/run-suggestions";
@@ -722,26 +724,12 @@ export class RunStore {
    * @param values - Values to look up; duplicates are ignored
    */
   latestRunBy(column: "task_key" | "pr_url", values: string[]): Map<string, RunRecord> {
-    const map = new Map<string, RunRecord>();
-    const keys = [...new Set(values)];
-    if (keys.length === 0) {
-      return map;
-    }
-    const placeholders = keys.map(() => "?").join(", ");
-    const rows = this.db
-      .query(
-        `SELECT * FROM (
-           SELECT *, ROW_NUMBER() OVER (
-             PARTITION BY ${column} ORDER BY started_at DESC, id DESC
-           ) AS rn
-           FROM runs WHERE ${column} IN (${placeholders})
-         ) WHERE rn = 1`,
-      )
-      .all(...keys) as Record<string, unknown>[];
-    for (const row of rows) {
-      map.set(row[column] as string, runFromRow(row));
-    }
-    return map;
+    return latestRunBy(this.db, column, values);
+  }
+
+  /** Runs with a task description on any of these PR URLs or task keys, latest first. */
+  describedRuns(wanted: { prUrls: string[]; taskKeys: string[] }): DescribedRun[] {
+    return listDescribedRuns(this.db, wanted);
   }
 
   /**

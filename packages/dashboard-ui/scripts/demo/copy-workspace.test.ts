@@ -16,10 +16,12 @@ import { join } from "node:path";
 
 import { ArtifactStore } from "../../../code/src/lib/artifacts/store";
 import { AutomationStateStore } from "../../../code/src/lib/automation/state";
+import { DashboardData, handleAgentPrs } from "../../../code/src/lib/observability/dashboard-api";
 import { initInjectedTaskSchema } from "../../../code/src/lib/state/injected-tasks-schema";
 import { RunStore } from "../../../code/src/lib/state/run-recorder";
 import { TaskFormatter } from "../../../code/src/lib/task/formatter";
 import { WorkerState } from "../../../code/src/lib/state/worker-state";
+import { createScrubber, scrubJson } from "./scrub";
 
 // Tests here spawn the export script; a loaded CI runner can take over 5s for one.
 setDefaultTimeout(30_000);
@@ -468,6 +470,28 @@ describe("copy-workspace security exclusions", () => {
       { pr_number: 260 },
     ]);
     db.close();
+  });
+
+  test("/api/agent-prs of the copy has titles for exported pull requests only, scrubbed", () => {
+    const data = new DashboardData({
+      dbPath: join(result.to, "state", "queue.db"),
+      workspaceDir: result.to,
+      workingDir: result.to,
+      logDirs: [],
+    });
+    const { body } = handleAgentPrs(data);
+    data.close();
+    const titles = (value: unknown) =>
+      (value as { prs: { prNumber: number; title?: string }[] }).prs
+        .map((pr) => [pr.prNumber, pr.title])
+        .sort();
+    expect(titles(body)).toEqual([
+      [200, "Add dark mode toggle"],
+      [260, "Rename the billing export"],
+    ]);
+    // What `snapshot.ts --scrub` does to every response.
+    const { scrub } = createScrubber({ secretValues: [], deny: ["billing"] });
+    expect(JSON.stringify(titles(scrubJson(body, scrub)))).not.toContain("billing");
   });
 
   test("leaves nothing of an excluded run anywhere in the output", () => {
