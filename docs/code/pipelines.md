@@ -144,7 +144,7 @@ The prompt sent and the parsed verdict are saved as `verify-prompt.txt` and `ver
 - `harness`, `model`, and `effort` apply only to the judging pass. Findings are repaired with the implementation's harness and model. `fixModel` changes only the model of those repairs.
 - For that step they win over the task's `Harness:`, `Model:`, and `Effort:` lines, an automation's settings, and environment variables such as `AGENT_MODEL`. Other steps are not affected.
 - `harness` takes one [harness name](./agent-harness.md#supported-harnesses), not a list. Without `model`, a harness that differs from the task's uses its own `<HARNESS>_MODEL`, or its default model.
-- Model names belong to one harness, so set `harness` together with `model` when tasks can run on different agents. A `model` without a `harness`, and `fixModel`, are ignored when the worker has [failed over](./agent-harness.md#failover-across-multiple-harnesses) to another agent.
+- Model names belong to one harness, so set `harness` together with `model` when tasks can run on different agents. A `model` without a `harness`, and `fixModel`, are ignored when the run is not on the first agent in `AGENT_HARNESS`: after a [failover](./agent-harness.md#failover-across-multiple-harnesses), or when the task has its own `Harness:` line. An automation or `worker add` task pinned to an agent counts as configured for that agent, so both still apply there.
 - If the step's harness is usage-limited, not installed, or can't start, the pass runs on the task's own harness and model, and the log says so. This also happens with `usage_limit_resume = "wait"`, which only covers the task's own harness.
 
 An unknown harness or an invalid value fails the run before the agent starts.

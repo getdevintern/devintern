@@ -194,14 +194,33 @@ export function writeUsageLimitHint(error: UsageLimitError, stepHarness?: string
   };
   const written = readHintFile(path);
   const steps = asRecord(written?.steps);
+  const stepsOk = written?.stepsOk;
   writeFileSync(
     path,
     JSON.stringify(
       stepHarness
         ? { ...written, steps: { ...steps, [stepHarness]: hint } }
-        : { ...hint, ...(steps ? { steps } : {}) },
+        : { ...hint, ...(steps ? { steps } : {}), ...(stepsOk ? { stepsOk } : {}) },
     ),
   );
+}
+
+/**
+ * Tell the parent that a pipeline step completed on `stepHarness`, a harness
+ * other than the one the child is pinned to. A limit the step reported earlier
+ * is dropped: the harness works again.
+ */
+export function writeStepHarnessSuccess(stepHarness: string): void {
+  const path = process.env[USAGE_LIMIT_FILE_ENV];
+  if (!path) return;
+  const written = readHintFile(path);
+  const { [stepHarness]: _recovered, ...steps } = asRecord(written?.steps) ?? {};
+  const stepsOk = [...new Set([...parseNames(written?.stepsOk), stepHarness])];
+  writeFileSync(path, JSON.stringify({ ...written, steps, stepsOk }));
+}
+
+function parseNames(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((name) => typeof name === "string") : [];
 }
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {
@@ -253,6 +272,16 @@ export function readStepUsageLimits(path: string | undefined): Record<string, Us
 }
 
 /**
+ * Harnesses other than the child's own that completed a pipeline step. One that
+ * is also in {@link readStepUsageLimits} hit its limit after that.
+ *
+ * @param path - Hint file path (from {@link USAGE_LIMIT_FILE_ENV})
+ */
+export function readStepHarnessSuccesses(path: string | undefined): string[] {
+  return path ? parseNames(readHintFile(path)?.stepsOk) : [];
+}
+
+/**
  * Read a hint file written by {@link writeUsageLimitHint}.
  *
  * Missing, empty, or malformed files yield a hint with no `untilMs`, so the
@@ -280,7 +309,8 @@ export function readReportedUsageLimit(path: string | undefined): UsageLimitHint
   } catch {
     return undefined;
   }
-  // Only a step's own harness was limited, not the one the child ran on.
+  // Only about step harnesses, not the one the child ran on. Every write that
+  // leaves a step entry behind also writes `steps`.
   const record = readHintFile(path);
   if (record?.steps !== undefined && record.untilMs === undefined) return undefined;
   return readUsageLimitHint(path);

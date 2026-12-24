@@ -14,6 +14,7 @@ import { getWorkerFailover } from "../worker/failover";
 import {
   isWorkerChild,
   usageLimitRetryAt,
+  writeStepHarnessSuccess,
   writeUsageLimitHint,
 } from "../worker/usage-limit-protocol";
 import { UNCONFIRMED_LIMIT_MS } from "../worker/usage-limit-state";
@@ -58,6 +59,29 @@ export function holdLimitedHarness(harness: Pick<AgentHarness, "name">, usage: U
     );
   } catch (error) {
     console.warn(`⚠️  Could not report the usage limit to the worker: ${(error as Error).message}`);
+  }
+}
+
+/**
+ * Report that a pipeline step completed on `harness`, which is not the run's
+ * own, so its quota works. Nobody else can: the worker only sees whether the
+ * run succeeded on the harness it pinned.
+ *
+ * @param harness - Canonical harness name
+ */
+export function reportStepHarnessSuccess(harness: string): void {
+  // The session printed its answer and then hit the limit.
+  if (heldUsageLimit({ name: harness })) return;
+  if (!isWorkerChild()) {
+    getWorkerFailover()?.recordSuccess(harness);
+    return;
+  }
+  try {
+    writeStepHarnessSuccess(harness);
+  } catch (error) {
+    console.warn(
+      `⚠️  Could not report a completed step to the worker: ${(error as Error).message}`,
+    );
   }
 }
 

@@ -10,14 +10,15 @@
  *
  * A step harness that is out of quota or cannot start is replaced by the run's
  * own harness for that pass, with the run's model. When the run's harness is
- * limited too, its error propagates and the worker's failover takes over. In
- * that fallback child a model written without a harness is dropped, because it
- * was chosen for the first harness of the chain.
+ * limited too, its error propagates and the worker's failover takes over.
+ *
+ * A model written without a harness was chosen for the configured primary
+ * harness. It is dropped when the run is on another one, after a failover or
+ * because the task named its own harness.
  */
 
 import {
   getHarness,
-  parseHarnessList,
   resolveExecutablePathStrict,
   resolveHarness,
   UsageLimitError,
@@ -30,9 +31,9 @@ import { isShuttingDown } from "../cli/shutdown-state";
 import { readHarnessLimit } from "../worker/quota-report";
 import { isWorkerChild } from "../worker/usage-limit-protocol";
 import { HarnessUnavailableError } from "./harness-startup";
-import { heldUsageLimit, holdLimitedHarness } from "./harness-limit-hold";
+import { heldUsageLimit, holdLimitedHarness, reportStepHarnessSuccess } from "./harness-limit-hold";
 import {
-  HARNESS_CHAIN_ENV,
+  configuredPrimaryHarness,
   resolveAgentEffort,
   resolveAgentModel,
   resolveHarnessModel,
@@ -59,18 +60,16 @@ export interface JudgingPass {
 }
 
 /**
- * True when this worker child runs on a fallback entry of the failover chain,
- * whose CLI cannot be assumed to know a model written without a harness.
+ * True when the run is not on the configured primary harness, so its CLI
+ * cannot be assumed to know a model written without a harness.
  */
-function onFallbackHarness(harness: string): boolean {
-  const raw = process.env[HARNESS_CHAIN_ENV];
-  const chain = raw ? parseHarnessList(raw) : [];
-  return chain.length > 1 && harness !== chain[0];
+function offPrimaryHarness(harness: string): boolean {
+  return harness !== configuredPrimaryHarness();
 }
 
 /** Settings of a judging pass on the run's own harness. */
 function ownHarnessSettings(step: StepAgentOptions, harness: string): AgentSettings {
-  const modelApplies = step.harness ? step.harness === harness : !onFallbackHarness(harness);
+  const modelApplies = step.harness ? step.harness === harness : !offPrimaryHarness(harness);
   return {
     model: (modelApplies ? step.model : undefined) ?? resolveAgentModel(harness),
     effort: step.effort ?? resolveAgentEffort(),
@@ -88,9 +87,10 @@ export function repairModel(
   harness: string,
 ): string | undefined {
   if (!step?.fixModel) return undefined;
-  if (!onFallbackHarness(harness)) return step.fixModel;
+  if (!offPrimaryHarness(harness)) return step.fixModel;
   console.warn(
-    `⚠️  fixModel "${step.fixModel}" ignored: this run is on fallback harness "${harness}".`,
+    `⚠️  fixModel "${step.fixModel}" ignored: this run is on "${harness}", not on ` +
+      `the configured harness "${configuredPrimaryHarness()}".`,
   );
   return undefined;
 }
@@ -107,10 +107,9 @@ export function repairSettings(
 /** Resolve the step harness and its CLI, or throw when it is not installed. */
 function resolveStepHarness(name: string): ResolvedHarness {
   // `AGENT_CLI_PATH` names the binary of the first configured harness only.
-  const primary = parseHarnessList(process.env[HARNESS_CHAIN_ENV] || process.env.AGENT_HARNESS)[0];
   const resolved = resolveHarness({
     harnessName: name,
-    ...(name === primary && process.env.AGENT_CLI_PATH
+    ...(name === configuredPrimaryHarness() && process.env.AGENT_CLI_PATH
       ? { cliPath: process.env.AGENT_CLI_PATH }
       : {}),
   });
@@ -159,6 +158,7 @@ async function runOnStepHarness(
       },
       reportStartFailure: true,
     });
+    reportStepHarnessSuccess(harness);
     return { output };
   } catch (error) {
     if (isShuttingDown()) throw error;
@@ -204,9 +204,10 @@ export async function runJudgingPass(run: RunPrompt, pass: JudgingPass): Promise
       `⚠️  ${result.unavailable}. Running this pass on ${own.harness.displayName} instead` +
         `${step.model ? `, without model "${step.model}"` : ""}.`,
     );
-  } else if (step.model && !step.harness && onFallbackHarness(ownName)) {
+  } else if (step.model && !step.harness && offPrimaryHarness(ownName)) {
     console.warn(
-      `⚠️  Model "${step.model}" ignored: this run is on fallback harness "${ownName}".`,
+      `⚠️  Model "${step.model}" ignored: this run is on "${ownName}", not on ` +
+        `the configured harness "${configuredPrimaryHarness()}".`,
     );
   }
   return runOnOwn(ownHarnessSettings(step, ownName));

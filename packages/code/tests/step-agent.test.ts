@@ -30,9 +30,11 @@ import { RunStore } from "../src/lib/state/run-store";
 import { WebhookQueue } from "../src/lib/state/webhook-queue";
 import {
   readReportedUsageLimit,
+  readStepHarnessSuccesses,
   readStepUsageLimits,
   USAGE_LIMIT_FILE_ENV,
   WORKER_CHILD_ENV,
+  writeStepHarnessSuccess,
   writeUsageLimitHint,
 } from "../src/lib/worker/usage-limit-protocol";
 import { resetWorkerFailover, startWorkerFailover } from "../src/lib/worker/failover";
@@ -110,6 +112,7 @@ beforeEach(() => {
   hintPath = join(dir, "hint.json");
   for (const key of ENV) delete process.env[key];
   process.env.AGENT_SANDBOX = "none";
+  process.env.AGENT_HARNESS = "codex";
   process.env.WEBHOOK_QUEUE_DB = join(dir, "queue.db");
   process.env.CODEX_HOME = dir;
   process.env.CLAUDE_CODE_CLI_PATH = cli("claude", `echo '${APPROVED}'`);
@@ -257,8 +260,90 @@ describe("failover of a step harness", () => {
   });
 });
 
+describe("a task that names its own harness", () => {
+  for (const [name, configured, chain] of [
+    ["one-shot run", "claude-code", undefined],
+    ["single-entry chain", "claude-code", "claude-code"],
+    ["multi-entry chain", "claude-code", "claude-code,grok"],
+  ] as const) {
+    test(`${name}: models written without a harness are dropped`, async () => {
+      setAgentRuntimeOverrides({ model: null, harness: "codex" });
+      process.env.AGENT_HARNESS = configured;
+      if (chain) process.env[HARNESS_CHAIN_ENV] = chain;
+      expect(repairModel({ fixModel: "opus" }, "codex")).toBeUndefined();
+      expect(repairModel({ fixModel: "opus" }, "claude-code")).toBe("opus");
+      await judge({ model: "sonnet" });
+      expect(calls("codex")[0]).not.toContain("sonnet");
+      await judge({ harness: "codex", model: "gpt" });
+      expect(calls("codex")[1]).toContain("gpt");
+    });
+  }
+});
+
 describe("the worker", () => {
   afterEach(resetWorkerFailover);
+
+  const HOUR = 3_600_000;
+
+  /** A worker on Codex; each run judges on Claude Code and reports through the hint file. */
+  async function stepWorker() {
+    const clock = { now: Date.now() };
+    const codex = { name: "codex", harness: harness("codex"), path: "codex", installed: true };
+    const failover = await startWorkerFailover({
+      chain: { entries: [codex], parsed: ["codex"], issues: [], multiHarness: false },
+      now: () => clock.now,
+    });
+    /** Run a child whose judging passes answer with `scripts`; returns Claude Code's cooldown. */
+    const run = async (...scripts: string[]): Promise<number | null> => {
+      clock.now += 7 * 24 * HOUR;
+      const result = await runWithFailover(async (env) => {
+        workerChild("codex", "codex");
+        process.env[USAGE_LIMIT_FILE_ENV] = env[USAGE_LIMIT_FILE_ENV];
+        for (const script of scripts) {
+          cli("claude", script);
+          await judge({ harness: "claude-code" });
+        }
+        // The child process ends here and takes its own holds with it.
+        resetHeldUsageLimits();
+        delete process.env[WORKER_CHILD_ENV];
+        return 0;
+      }, {});
+      expect(result).toBe("ok");
+      expect(failover.limitedUntil("codex")).toBeNull();
+      const until = failover.limitedUntil("claude-code");
+      return until === null ? null : until - clock.now;
+    };
+    return { failover, run };
+  }
+
+  const OK = `echo '${APPROVED}'`;
+  const LIMITED = `echo "${LIMIT}"; exit 1`;
+
+  test("a completed step pass resets its harness's limit streak", async () => {
+    const { run } = await stepWorker();
+    expect(await run(LIMITED)).toBe(HOUR / 6);
+    expect(await run(LIMITED)).toBe(HOUR);
+    expect(await run(LIMITED)).toBe(2 * HOUR);
+    expect(await run(OK)).toBeNull();
+    expect(await run(LIMITED)).toBe(HOUR / 6);
+    expect(await run(LIMITED)).toBe(HOUR);
+    // A pass that completed before the limit in the same run counts too.
+    expect(await run(OK, LIMITED)).toBe(HOUR / 6);
+  });
+
+  test("a success-only hint file is not a limit of the run's harness", () => {
+    process.env[USAGE_LIMIT_FILE_ENV] = hintPath;
+    writeStepHarnessSuccess("claude-code");
+    expect(readReportedUsageLimit(hintPath)).toBeUndefined();
+    expect(readStepHarnessSuccesses(hintPath)).toEqual(["claude-code"]);
+    // The run's own limit keeps the entry; a success after a step limit replaces it.
+    writeUsageLimitHint(new UsageLimitError("in 2 hours"), "grok");
+    writeStepHarnessSuccess("grok");
+    writeUsageLimitHint(new UsageLimitError("in 3 hours"));
+    expect(readReportedUsageLimit(hintPath)?.resetsAt).toBe("in 3 hours");
+    expect(readStepHarnessSuccesses(hintPath)).toEqual(["claude-code", "grok"]);
+    expect(readStepUsageLimits(hintPath)).toEqual({});
+  });
 
   test("charges a step's limit to the step's harness, not to the run's", async () => {
     const entry = (name: string) => ({ name, harness: harness(name), path: name, installed: true });

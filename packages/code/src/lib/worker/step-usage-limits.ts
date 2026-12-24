@@ -1,15 +1,18 @@
 import { getWorkerFailover } from "./failover";
-import { readStepUsageLimits } from "./usage-limit-protocol";
+import { readStepHarnessSuccesses, readStepUsageLimits } from "./usage-limit-protocol";
 
 /**
- * Record the limits a child hit on harnesses that only its `verify` or
- * `auto-review` step ran on, so later runs do not start on them.
+ * Record how the harnesses that only a child's `verify` or `auto-review` step
+ * ran on did: a limit, so later runs do not start on them, and a completed
+ * pass, so the next limit is not counted as one more in a row.
  *
  * @param hintPath - The child's usage-limit hint file
  */
-export function recordStepUsageLimits(hintPath: string | undefined): void {
+export function recordStepHarnessResults(hintPath: string | undefined): void {
   const failover = getWorkerFailover();
   if (!failover) return;
+  // Successes first: a harness listed in both was limited after its success.
+  for (const harness of readStepHarnessSuccesses(hintPath)) failover.recordSuccess(harness);
   for (const [harness, hint] of Object.entries(readStepUsageLimits(hintPath))) {
     failover.recordLimit(harness, hint);
   }
