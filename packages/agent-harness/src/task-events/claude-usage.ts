@@ -12,6 +12,7 @@ function addTokens(sum: AgentStreamUsage, next: AgentStreamUsage): AgentStreamUs
     inputTokens: add(sum.inputTokens, next.inputTokens),
     outputTokens: add(sum.outputTokens, next.outputTokens),
     cachedInputTokens: add(sum.cachedInputTokens, next.cachedInputTokens),
+    cacheWriteTokens: add(sum.cacheWriteTokens, next.cacheWriteTokens),
     reasoningTokens: add(sum.reasoningTokens, next.reasoningTokens),
   };
 }
@@ -29,14 +30,15 @@ function reported(tokens: AgentStreamUsage): AgentStreamUsage | undefined {
  * run can print several, so they are added up. The `modelUsage` totals are not
  * used: in a resumed session they include what earlier runs spent.
  *
- * A run that was stopped prints no result. Its assistant messages still carry
- * input and cache counts; their output count is a placeholder from before the
- * reply was written, so it stays unknown.
+ * A turn that was stopped prints no result. Its assistant messages still carry
+ * input and cache counts, which are added to the results of earlier turns; their
+ * output count is a placeholder from before the reply was written, so it is
+ * left out.
  */
 export class ClaudeRunUsage {
   private model: string | undefined;
   private results: AgentStreamUsage | undefined;
-  /** By message id: the messages of one reply repeat its usage. */
+  /** Replies since the last result, by message id: the messages of one reply repeat its usage. */
   private readonly messages = new Map<string, AgentStreamUsage>();
 
   event(line: Record<string, unknown>): void {
@@ -46,7 +48,10 @@ export class ClaudeRunUsage {
       this.onAssistant(line);
     } else if (line.type === "result") {
       const usage = parseClaudeUsage(line.usage);
-      if (usage) this.results = addTokens(this.results ?? {}, usage);
+      if (usage) {
+        this.results = addTokens(this.results ?? {}, usage);
+        this.messages.clear();
+      }
     }
   }
 
@@ -60,13 +65,13 @@ export class ClaudeRunUsage {
     const id = asString(message.id);
     const usage = parseClaudeUsage(message.usage);
     if (id && usage) {
-      const { inputTokens, cachedInputTokens } = usage;
-      this.messages.set(id, { inputTokens, cachedInputTokens });
+      const { inputTokens, cachedInputTokens, cacheWriteTokens } = usage;
+      this.messages.set(id, { inputTokens, cachedInputTokens, cacheWriteTokens });
     }
   }
 
   read(): AgentRunUsage | undefined {
-    const tokens = reported(this.results ?? [...this.messages.values()].reduce(addTokens, {}));
+    const tokens = reported([...this.messages.values()].reduce(addTokens, this.results ?? {}));
     if (!this.model && !tokens) return undefined;
     return { ...(this.model ? { model: this.model } : {}), ...(tokens ? { tokens } : {}) };
   }

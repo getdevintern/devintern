@@ -8,6 +8,7 @@ import type { Database } from "bun:sqlite";
 
 import { optionalNumber, optionalString, parseRowObject, requireNumber } from "./row-parse";
 import type { RowRecord } from "./row-parse";
+import { cacheWriteSql } from "./run-agent-usage";
 
 const CONTEXT = "pull request work";
 
@@ -68,6 +69,7 @@ function toCall(row: RowRecord): PrWorkCall {
     inputTokens: optionalNumber(row, "input_tokens", CONTEXT),
     outputTokens: optionalNumber(row, "output_tokens", CONTEXT),
     cachedInputTokens: optionalNumber(row, "cached_input_tokens", CONTEXT),
+    cacheWriteTokens: optionalNumber(row, "cache_write_tokens", CONTEXT),
     reasoningTokens: optionalNumber(row, "reasoning_tokens", CONTEXT),
   };
   const reported = Object.entries(counts).filter(([, tokens]) => tokens !== undefined);
@@ -112,14 +114,12 @@ export class RunPrWorkReader {
       return work;
     };
     const ids = JSON.stringify(runIds);
-    const hasCalls = this.db
-      .query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'run_agent_usage'")
-      .get();
-    const calls = hasCalls
+    const cacheWrite = cacheWriteSql(this.db);
+    const calls = cacheWrite
       ? this.db
           .query(
             `SELECT u.run_id, u.step, u.harness, u.model, u.input_tokens, u.output_tokens,
-               u.cached_input_tokens, u.reasoning_tokens,
+               u.cached_input_tokens, u.reasoning_tokens, ${cacheWrite} AS cache_write_tokens,
                (u.duration_ms IS NOT NULL OR r.finished_at IS NOT NULL) AS finished
              FROM run_agent_usage u JOIN runs r ON r.id = u.run_id
              WHERE u.run_id IN (SELECT value FROM json_each(?)) ORDER BY u.id`,

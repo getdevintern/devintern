@@ -110,7 +110,12 @@ describe("Claude Code task events", () => {
   });
 
   test("reports the model and adds up the usage of every result", async () => {
-    const usage = { input_tokens: 10, output_tokens: 20, cache_read_input_tokens: 30 };
+    const usage = {
+      input_tokens: 10,
+      output_tokens: 20,
+      cache_read_input_tokens: 30,
+      cache_creation_input_tokens: 40,
+    };
     const reply = (id: string, extra: object = {}) => ({
       type: "assistant",
       message: { id, model: "claude-x", content: [], usage: { ...usage, output_tokens: 1 } },
@@ -130,7 +135,13 @@ describe("Claude Code task events", () => {
     });
     expect(finished.usage).toEqual({
       model: "claude-x",
-      tokens: { inputTokens: 20, outputTokens: 40, cachedInputTokens: 60, reasoningTokens: 5 },
+      tokens: {
+        inputTokens: 20,
+        outputTokens: 40,
+        cachedInputTokens: 60,
+        cacheWriteTokens: 80,
+        reasoningTokens: 5,
+      },
     });
 
     // Stopped before a result: each reply once, without its placeholder output count.
@@ -142,8 +153,38 @@ describe("Claude Code task events", () => {
     });
     expect(stopped.usage).toEqual({
       model: "claude-x",
-      tokens: { inputTokens: 20, cachedInputTokens: 60 },
+      tokens: { inputTokens: 20, cachedInputTokens: 60, cacheWriteTokens: 80 },
     });
+
+    // Stopped in a later turn: its known counts join the first turn's result.
+    const stoppedLater = await runFake({
+      harness,
+      args,
+      exitCode: 143,
+      stdout: jsonl(init, reply("a"), { ...result("one"), usage }, reply("b"), reply("b")),
+    });
+    expect(stoppedLater.usage?.tokens).toEqual({
+      inputTokens: 20,
+      outputTokens: 20,
+      cachedInputTokens: 60,
+      cacheWriteTokens: 80,
+    });
+
+    // A reported zero is a count; a missing one stays unknown.
+    const zero = { ...usage, cache_creation_input_tokens: 0 };
+    const noWrites = await runFake({
+      harness,
+      args,
+      stdout: jsonl({ ...result("one"), usage: zero }),
+    });
+    expect(noWrites.usage?.tokens?.cacheWriteTokens).toBe(0);
+    const unreported = { input_tokens: 10, output_tokens: 20 };
+    const older = await runFake({
+      harness,
+      args,
+      stdout: jsonl({ ...result("one"), usage: unreported }),
+    });
+    expect(older.usage?.tokens).toEqual({ inputTokens: 10, outputTokens: 20 });
 
     const silent = await runFake({ harness, args, stdout: jsonl(result("no usage")) });
     expect(silent.usage).toBeUndefined();

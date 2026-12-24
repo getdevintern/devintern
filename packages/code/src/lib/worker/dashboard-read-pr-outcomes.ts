@@ -64,13 +64,22 @@ function tokenLines(harnesses: PrOutcomes["tokensPerMergedPr"]): string[] {
     "",
     "Average tokens per merged PR (compare within one harness only):",
     table(
-      ["HARNESS", "MERGED PRS", "WITH ALL TOKENS", "INPUT", "CACHED INPUT", "OUTPUT"],
+      [
+        "HARNESS",
+        "MERGED PRS",
+        "WITH ALL TOKENS",
+        "INPUT",
+        "CACHED INPUT",
+        "CACHE WRITE",
+        "OUTPUT",
+      ],
       harnesses.map(({ harness, mergedPrs, prsWithTokens, average }) => [
         harness,
         String(mergedPrs),
         String(prsWithTokens),
         tokens(average?.inputTokens),
         tokens(average?.cachedInputTokens),
+        tokens(average?.cacheWriteTokens),
         tokens(average?.outputTokens),
       ]),
     ),

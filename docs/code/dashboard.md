@@ -103,9 +103,10 @@ A run of an [automation](./automations.md#suggestions-from-automation-runs) can 
 
 ## Agent time and tokens
 
-**Stats** and each run page break agent work down by step, harness, and model: number of calls, total time, and input, cached input, and output tokens, with the most agent time first. Use it to find the steps worth moving to another model.
+**Stats** and each run page break agent work down by step, harness, and model: number of calls, total time, and input, cached input, cache write, and output tokens, with the most agent time first. Use it to find the steps worth moving to another model.
 
 - Tokens are what the harness reported. Claude Code and Codex report them; calls to other harnesses show as unknown, not zero. A line such as "Tokens reported for 410 of 507 calls" says how much the numbers cover. Runs recorded by older versions have no calls to show.
+- **Cache write** is input written to the prompt cache, which can be a large part of a short session. Only Claude Code reports it; Codex calls and calls recorded by older versions show as unknown.
 - Harnesses count cached input differently, so compare tokens within one harness.
 - **Approved**, on **Verify** rows, is the share of verification passes that approved the work, so you can judge a model change. Passes without a verdict, or that cannot be matched to one model, are left out.
 

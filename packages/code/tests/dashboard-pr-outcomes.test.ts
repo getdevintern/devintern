@@ -328,13 +328,20 @@ describe("implementation model", () => {
 
 describe("tokens per merged PR", () => {
   test("averages complete PRs within one harness, over all runs on the PR", () => {
-    const usage = { inputTokens: 100, outputTokens: 10, cachedInputTokens: 1_000 };
+    const usage = {
+      inputTokens: 100,
+      outputTokens: 10,
+      cachedInputTokens: 1_000,
+      cacheWriteTokens: 200,
+    };
     const first = implemented(1, "opus");
     call(first, "verify", { model: "sonnet", usage });
     db.run("UPDATE run_agent_usage SET input_tokens = 300, output_tokens = 30 WHERE run_id = ?", [
       first,
     ]);
-    db.run("UPDATE run_agent_usage SET cached_input_tokens = 0 WHERE step = 'implement'");
+    db.run(
+      "UPDATE run_agent_usage SET cached_input_tokens = 0, cache_write_tokens = 200 WHERE step = 'implement'",
+    );
     call(run({ origin: "ci_fix", prNumber: 1 }, { at: NOW }), "ci-fix", { usage });
     call(run({ origin: "pr_mention", prNumber: 1 }, { at: NOW }), "review-feedback", {
       harness: "codex",
@@ -354,7 +361,12 @@ describe("tokens per merged PR", () => {
         harness: "claude-code",
         mergedPrs: 2,
         prsWithTokens: 1,
-        average: { inputTokens: 700, outputTokens: 70, cachedInputTokens: 2_000 },
+        average: {
+          inputTokens: 700,
+          outputTokens: 70,
+          cachedInputTokens: 2_000,
+          cacheWriteTokens: 600,
+        },
       },
       {
         harness: "codex",
@@ -363,6 +375,20 @@ describe("tokens per merged PR", () => {
         average: { inputTokens: 7, outputTokens: 1 },
       },
     ]);
+    const cells = renderPrOutcomes(outcomes())
+      .join("\n")
+      .split("\n")
+      .map((line) => line.split(/ {2,}/));
+    expect(cells).toContainEqual(["claude-code", "2", "1", "700", "2,000", "600", "70"]);
+    expect(cells).toContainEqual(["codex", "1", "1", "7", "unknown", "unknown", "1"]);
+
+    // One call recorded before cache writes were: the PR's count is unknown.
+    db.run("UPDATE run_agent_usage SET cache_write_tokens = NULL WHERE step = 'ci-fix'");
+    expect(outcomes()?.tokensPerMergedPr[0]?.average).toEqual({
+      inputTokens: 700,
+      outputTokens: 70,
+      cachedInputTokens: 2_000,
+    });
   });
 
   const small = { inputTokens: 100, outputTokens: 10 };
@@ -533,7 +559,15 @@ describe("text output", () => {
     ]);
     expect(rows.map((row) => row.slice(0, 3))).toContainEqual(["claude-code", "unknown", "all"]);
     expect(rows).toContainEqual(["WEEK OF", "HARNESS", "MODEL", "PRS"]);
-    expect(rows).toContainEqual(["claude-code", "1", "0", "unknown", "unknown", "unknown"]);
+    expect(rows).toContainEqual([
+      "claude-code",
+      "1",
+      "0",
+      "unknown",
+      "unknown",
+      "unknown",
+      "unknown",
+    ]);
     // Only shown when a PR's outcome is unknown.
     expect(text).not.toContain("UNKNOWN");
   });

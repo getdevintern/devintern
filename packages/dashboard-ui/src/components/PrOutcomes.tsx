@@ -271,12 +271,15 @@ function TokensPerMergedPr({ harnesses }: { harnesses: HarnessMergedPrTokens[] }
                 from {prsWithTokens} of {prCount(mergedPrs)}
               </span>
             </div>
-            <dl className="grid grid-cols-3 gap-x-3">
+            <dl className="grid grid-cols-2 gap-x-3 gap-y-2 @md:grid-cols-4">
               <Count label="Input">
                 <Tokens count={average?.inputTokens} />
               </Count>
               <Count label="Cached input">
                 <Tokens count={average?.cachedInputTokens} />
+              </Count>
+              <Count label="Cache write">
+                <Tokens count={average?.cacheWriteTokens} />
               </Count>
               <Count label="Output">
                 <Tokens count={average?.outputTokens} />

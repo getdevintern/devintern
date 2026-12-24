@@ -88,6 +88,7 @@ const TOKEN_FIELDS = [
   "inputTokens",
   "outputTokens",
   "cachedInputTokens",
+  "cacheWriteTokens",
   "reasoningTokens",
 ] as const;
 
