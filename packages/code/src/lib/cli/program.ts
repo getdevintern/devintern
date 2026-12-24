@@ -85,10 +85,11 @@ export function createProgram(): Command {
       "--allow-no-changes",
       "Treat a run that makes no repository changes as a successful no-op",
     )
-    .option(
-      "--pr-target-branch <branch>",
-      "Target branch for pull request (omitting this uses the repository default branch)",
-      "main",
+    .addOption(
+      new Option("--pr-target-branch <branch>", "Target branch for pull request").default(
+        "main",
+        "repository default branch",
+      ),
     )
     .option(
       "--auto-review",
