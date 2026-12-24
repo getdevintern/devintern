@@ -62,6 +62,62 @@ async function runDevpm(args: string[], projectEnv = "TASK_TRACKER=markdown\n") 
   }
 }
 
+const ptyAvailable = typeof Bun.Terminal === "function" && process.platform !== "win32";
+
+/** Open `devpm --interactive` on a real terminal, quit with Ctrl+C, and return the raw output. */
+async function openWizard(rows: number): Promise<string> {
+  const dir = mkdtempSync(join(tmpdir(), "devpm-wizard-"));
+  const decoder = new TextDecoder();
+  let raw = "";
+  try {
+    mkdirSync(join(dir, ".devintern-pm"));
+    writeFileSync(
+      join(dir, ".devintern-pm", ".env"),
+      "TASK_TRACKER=github\nGITHUB_TOKEN=ghp_test\nGITHUB_REPO=my-app\nGITHUB_OWNER=acme\n",
+    );
+    const agent = join(dir, "claude");
+    writeFileSync(agent, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+    const child = Bun.spawn([process.execPath, CLI, "--interactive", "--no-update"], {
+      cwd: dir,
+      env: {
+        PATH: process.env.PATH,
+        HOME: dir,
+        TMPDIR: dir,
+        TERM: "xterm",
+        AGENT_HARNESS: "claude-code",
+        AGENT_CLI_PATH: agent,
+        SENTRY_DISABLED: "1",
+        // Keep any tracker request off the network.
+        HTTPS_PROXY: "http://127.0.0.1:1",
+      },
+      terminal: {
+        cols: 120,
+        rows,
+        data: (_terminal, data) => {
+          raw += decoder.decode(data, { stream: true });
+        },
+      },
+    });
+    try {
+      const deadline = Date.now() + 20_000;
+      while (!raw.includes("Ctrl+C: Exit")) {
+        if (child.exitCode !== null || Date.now() > deadline) {
+          throw new Error(`The wizard never appeared (exit ${child.exitCode}).\n${raw}`);
+        }
+        await Bun.sleep(20);
+      }
+      child.terminal!.write("\x03");
+      await child.exited;
+      return raw;
+    } finally {
+      child.kill();
+      child.terminal?.close();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 describe("devpm inside an agent sandbox", () => {
   test("--title/--description creates the ticket without launching the agent", async () => {
     const result = await runDevpm([
@@ -100,6 +156,20 @@ describe("devpm with the deprecated GITHUB_OWNER fallback", () => {
     ).toHaveLength(2);
     expect(result.stdout).not.toContain("GITHUB_OWNER");
   }, 30_000);
+
+  // A roomy terminal, and one so short that Ink clears it on every frame.
+  test.skipIf(!ptyAvailable).each([50, 8])(
+    "keeps the notice on screen in interactive mode with %d rows",
+    async (rows) => {
+      const screen = await openWizard(rows);
+      const lastClear = screen.lastIndexOf("\x1b[2J");
+      expect(lastClear).toBeGreaterThan(-1);
+      expect(screen.slice(lastClear)).toContain(
+        "Warning: GITHUB_OWNER is deprecated; set GITHUB_REPO=acme/my-app instead",
+      );
+    },
+    30_000,
+  );
 });
 
 describe("runDirectCreate attachments", () => {

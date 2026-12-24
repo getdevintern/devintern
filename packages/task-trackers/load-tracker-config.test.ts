@@ -267,7 +267,8 @@ describe("GITHUB_OWNER deprecation warning", () => {
     const script = `
       const { parseTrackerConfigFromEnv } = await import(${JSON.stringify(MODULE)});
       parseTrackerConfigFromEnv();
-      console.log(JSON.stringify(parseTrackerConfigFromEnv().github));
+      const { github, deprecations } = parseTrackerConfigFromEnv();
+      console.log(JSON.stringify({ ...github, deprecations }));
     `;
     const proc = Bun.spawn([process.execPath, "--no-env-file", "-e", script], {
       stdin: "ignore",
@@ -291,6 +292,8 @@ describe("GITHUB_OWNER deprecation warning", () => {
       owner: "acme",
       repo: "my-app",
       repository: "acme/my-app",
+      // Still reported on the second load, when stderr stays quiet.
+      deprecations: ["GITHUB_OWNER is deprecated; set GITHUB_REPO=acme/my-app instead"],
     });
     expect(result.stderr.trim()).toBe(
       "⚠️  GITHUB_OWNER is deprecated; set GITHUB_REPO=acme/my-app instead",
@@ -305,7 +308,9 @@ describe("GITHUB_OWNER deprecation warning", () => {
     async (_name, env) => {
       const result = await loadTwice({ GITHUB_REPO: "acme/my-app", ...env });
       expect(result.exitCode).toBe(0);
-      expect(JSON.parse(result.stdout).repository).toBe("acme/my-app");
+      const config = JSON.parse(result.stdout);
+      expect(config.repository).toBe("acme/my-app");
+      expect(config.deprecations).toBeUndefined();
       expect(result.stderr).toBe("");
     },
     30_000,
