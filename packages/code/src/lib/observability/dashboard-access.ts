@@ -5,8 +5,8 @@
  * Levels are ordered `read < act < admin`:
  * - `read`: every GET, plus marking notifications read;
  * - `act`: queue, retry, and cancel work, run automations, report problems,
- *   resolve and mute notifications (a muted group stops Slack/email delivery
- *   for everyone, not just this inbox);
+ *   resolve and mute notifications (a muted group stops desktop/Slack/webhook
+ *   delivery for everyone, not just this inbox);
  * - `admin`: change the worker's configuration (assistant config proposals)
  *   and use the workspace assistant. Assistant chats about one run, PR or
  *   automation (page chats) need `admin` too, unless `page_chat_level = "act"`
@@ -163,7 +163,7 @@ export const DASHBOARD_ROUTE_LEVELS: readonly DashboardRouteLevel[] = [
   // Notifications: marking read only changes this inbox's unread state.
   { method: "POST", pattern: /^\/api\/notifications\/[^/]+\/read$/, level: "read" },
   { method: "POST", pattern: /^\/api\/notifications\/read-all$/, level: "read" },
-  // Muting stops the group's external delivery (Slack, email) for everyone.
+  // Muting stops the group's delivery (desktop, Slack, webhook) for everyone.
   { method: "POST", pattern: /^\/api\/notifications\/(mute|unmute)$/, level: "act" },
   { method: "POST", pattern: /^\/api\/notifications\/[^/]+\/resolve$/, level: "act" },
   // Work: queue, retry, cancel, run now, report problems.
