@@ -477,13 +477,12 @@ export function handleCreateTask(
     );
     const suggestion =
       suggestionId !== undefined && request.parentRunId !== undefined
-        ? markDelegatedSuggestion(
-            data.dbPath,
-            request.parentRunId,
+        ? markDelegatedSuggestion(data.dbPath, {
+            runId: request.parentRunId,
             suggestionId,
-            task.taskKey,
+            taskKey: task.taskKey,
             actor,
-          )
+          })
         : undefined;
     const body: DashboardTaskResponse = {
       id: task.id,

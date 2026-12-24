@@ -15,6 +15,7 @@ import {
   withWritableRunsDb,
 } from "../state/run-suggestions";
 import type { StoredRunSuggestion } from "../state/run-suggestions";
+import type { InjectedTaskStore } from "../state/injected-tasks";
 
 /** A run id path segment as a positive integer, or undefined. */
 function parseRunId(raw: string): number | undefined {
@@ -28,6 +29,11 @@ export function handleRunSuggestions(data: DashboardData, idParam: string): ApiR
   if (id === undefined) return { status: 400, body: { error: "run id must be an integer" } };
   if (!data.getRunDetail(id)) return { status: 404, body: { error: `run ${id} not found` } };
   return { status: 200, body: { suggestions: readRunSuggestions(data.dbPath, id) } };
+}
+
+/** `GET /api/suggestions` (and `devintern worker suggestions`). */
+export function handleOpenSuggestions(data: DashboardData): ApiResponse {
+  return { status: 200, body: readOpenSuggestions(data.dbPath) };
 }
 
 /** Why a suggestion cannot be delegated now, as an HTTP response; null when it can. */
@@ -108,7 +114,7 @@ export function routeRunSuggestions(
   actor: string,
 ): ApiResponse | null {
   if (method === "GET" && pathname === "/api/suggestions") {
-    return { status: 200, body: readOpenSuggestions(data.dbPath) };
+    return handleOpenSuggestions(data);
   }
   const match = pathname.match(SUGGESTIONS_PATH);
   if (!match) return null;
@@ -126,14 +132,15 @@ export function routeRunSuggestions(
 
 /** True when the suggestion was delegated as the still-active task that owns this key. */
 export function isRetryOfDelegation(
-  data: DashboardData,
+  dbPath: string,
+  store: Pick<InjectedTaskStore, "findActiveByIdempotencyKey">,
   runId: number,
   suggestionId: string,
   idempotencyKey: string,
 ): boolean {
-  const current = readRunSuggestions(data.dbPath, runId).find((item) => item.id === suggestionId);
+  const current = readRunSuggestions(dbPath, runId).find((item) => item.id === suggestionId);
   if (current?.status !== "delegated" || !current.taskKey) return false;
-  const active = data.getInjectedTaskStore().findActiveByIdempotencyKey(idempotencyKey);
+  const active = store.findActiveByIdempotencyKey(idempotencyKey);
   return active?.taskKey === current.taskKey;
 }
 
@@ -153,7 +160,13 @@ export function checkLineage(
   // the enqueue deduplicates and the suggestion stays marked delegated.
   if (
     idempotencyKey !== undefined &&
-    isRetryOfDelegation(data, parentRunId, suggestionId, idempotencyKey)
+    isRetryOfDelegation(
+      data.dbPath,
+      data.getInjectedTaskStore(),
+      parentRunId,
+      suggestionId,
+      idempotencyKey,
+    )
   ) {
     return null;
   }
@@ -163,17 +176,16 @@ export function checkLineage(
 /** Mark the suggestion delegated; the task already exists, so a failure here is only logged. */
 export function markDelegatedSuggestion(
   dbPath: string,
-  runId: number,
-  suggestionId: string,
-  taskKey: string,
-  actor: string,
+  ref: { runId: number; suggestionId: string; taskKey: string; actor: string },
+  warn: (message: string) => void = console.warn,
 ): StoredRunSuggestion | undefined {
+  const failed = `⚠️  Could not mark suggestion ${ref.suggestionId} delegated`;
   try {
-    return markSuggestionDelegated(dbPath, { runId, suggestionId, taskKey, actor }) ?? undefined;
+    const marked = markSuggestionDelegated(dbPath, ref);
+    if (!marked) warn(`${failed}: it no longer exists.`);
+    return marked ?? undefined;
   } catch (error) {
-    console.warn(
-      `⚠️  Could not mark suggestion ${suggestionId} delegated: ${(error as Error).message}`,
-    );
+    warn(`${failed}: ${(error as Error).message}`);
     return undefined;
   }
 }

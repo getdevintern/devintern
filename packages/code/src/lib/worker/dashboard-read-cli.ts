@@ -1,5 +1,5 @@
 /**
- * Read-only `devintern worker <runs|stats|automations|prs|queue|status|overview|logs|plans>`
+ * Read-only `devintern worker <runs|stats|automations|prs|queue|status|overview|logs|plans|suggestions>`
  * commands: the dashboard's GET API without HTTP.
  *
  * Sandboxed agents cannot reach the worker dashboard on `localhost:4400` (a
@@ -38,7 +38,10 @@ import {
 import type { ApiResponse } from "../observability/dashboard-api";
 import { resolveWorkspaceArgPath } from "../observability/dashboard-db";
 import { handleOverview } from "../observability/dashboard-overview";
-import { handleRunSuggestions } from "../observability/dashboard-run-suggestions";
+import {
+  handleOpenSuggestions,
+  handleRunSuggestions,
+} from "../observability/dashboard-run-suggestions";
 import { handleQueuedWork } from "../observability/queued-work";
 import { errorDetails } from "../cli/error-codes";
 import type { ErrorCode, StepContext } from "../cli/error-codes";
@@ -53,6 +56,7 @@ import {
   renderRunSuggestions,
   renderLogs,
   renderMergedPrs,
+  renderOpenSuggestions,
   renderOverview,
   renderPrs,
   renderQueue,
@@ -75,6 +79,7 @@ export const WORKER_READ_COMMANDS = [
   "overview",
   "logs",
   "plans",
+  "suggestions",
 ] as const;
 
 export type WorkerReadCommand = (typeof WORKER_READ_COMMANDS)[number];
@@ -321,6 +326,15 @@ const SPECS: Record<string, CommandSpec> = {
     positionals: { min: 0, max: 0 },
     run: (data) => ({ response: handleOverview(data), render: renderOverview }),
   },
+  suggestions: {
+    usage: "suggestions",
+    route: "GET /api/suggestions",
+    description: "Open follow-up suggestions of all runs, newest run first (up to 50).",
+    options: {},
+    optionHelp: [],
+    positionals: { min: 0, max: 0 },
+    run: (data) => ({ response: handleOpenSuggestions(data), render: renderOpenSuggestions }),
+  },
   logs: {
     usage: "logs [--lines N] [--level all|info|warn|error]",
     route: "GET /api/logs",
@@ -392,6 +406,7 @@ export const WORKER_READ_HELP_LINES = [
   "  overview            Capacity, harness chain health, tracker freshness",
   "  logs                Recent worker log entries (--lines N, --level)",
   "  plans               Orchestrator plans (`plans show <id>` for one plan)",
+  "  suggestions         Open follow-up suggestions of all runs",
 ];
 
 /**
