@@ -349,8 +349,9 @@ export function maybePruneHarnessLogs(
 /**
  * Run a subprocess's transcripts belong to when the run row lives in its
  * parent: the worker opens an auto-merge run, then evaluates the PR in a
- * `devintern auto-merge` child that has no run context of its own. Only the
- * log filename uses it; the child never writes to the run.
+ * `devintern auto-merge` child that has no run context of its own. Names the
+ * log file and attributes the agent usage rows; the child writes nothing else
+ * to the run.
  */
 export const HARNESS_LOG_RUN_ID_ENV = "DEVINTERN_HARNESS_LOG_RUN_ID";
 
