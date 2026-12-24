@@ -32,6 +32,8 @@ export interface RetryQueueAcquirerOptions {
     routable: RoutableTask,
     retry: ScheduledRetry,
     queueClaim: string,
+    /** Call when the run actually starts; a deferred retry may never get there. */
+    onStart: () => void,
   ) => Promise<TaskExecutionResult>;
   intervalSeconds: number;
   /**
@@ -47,7 +49,16 @@ export interface RetryQueueAcquirerOptions {
    * follows the worker's chain (and {@link isPaused}), `null` when it can run.
    */
   ownChainWait?: (retry: ScheduledRetry) => number | null | undefined;
+  /** Rows of a held repository (one that needs a paid license) stay pending. */
+  isRepoHeld?: (repo: string) => boolean;
   verbose?: boolean;
+}
+
+/** A retry was not started because its repository is held. */
+export class RetryHeldError extends Error {
+  constructor(readonly repo: string) {
+    super(`repository "${repo}" is held`);
+  }
 }
 
 /**
@@ -59,6 +70,8 @@ export class RetryQueueAcquirer implements Acquirer {
   private options: RetryQueueAcquirerOptions;
   private timer: ReturnType<typeof setInterval> | null = null;
   private busy = false;
+  /** Repositories that retries without a pinned one turned out to route to. */
+  private readonly heldRoutes = new Map<number, string>();
 
   constructor(options: RetryQueueAcquirerOptions) {
     this.options = options;
@@ -113,13 +126,19 @@ export class RetryQueueAcquirer implements Acquirer {
     }
   }
 
-  /** Pending retries whose harness chain (own or the worker's) cannot run now. */
+  /**
+   * Pending retries that cannot run now: their repository is held, or their
+   * harness chain (own or the worker's) is limited.
+   */
   private heldRetryIds(paused: boolean): number[] {
-    const { store, ownChainWait } = this.options;
-    if (!ownChainWait) return [];
+    const { store, ownChainWait, isRepoHeld } = this.options;
+    if (!ownChainWait && !isRepoHeld) return [];
     return store
       .listPending()
       .filter((retry) => {
+        const repo = retry.repo ?? this.heldRoutes.get(retry.id);
+        if (repo && isRepoHeld?.(repo)) return true;
+        if (!ownChainWait) return false;
         const wait = ownChainWait(retry);
         return wait === undefined ? paused : wait !== null;
       })
@@ -136,13 +155,19 @@ export class RetryQueueAcquirer implements Acquirer {
     const { store, execute, verbose } = this.options;
     // The dashboard picks the claim at schedule time so its audit entry links to this run.
     const queueClaim = retry.queueClaim ?? randomUUID();
-    console.log(`🔁 [${this.name}] re-running ${retry.taskKey} (scheduled by ${retry.actor})`);
+    // Announced by the executor: a claimed row is not yet a run.
+    let started = false;
+    const onStart = () => {
+      started = true;
+      console.log(`🔁 [${this.name}] re-running ${retry.taskKey} (scheduled by ${retry.actor})`);
+    };
     try {
       const result = await execute(
         retry.taskKey,
         toRoutableTask({ key: retry.taskKey, labels: [], components: [] }),
         retry,
         queueClaim,
+        onStart,
       );
       if (result === true) {
         store.finish(retry.id, "done");
@@ -155,12 +180,19 @@ export class RetryQueueAcquirer implements Acquirer {
         // Repo busy (or otherwise not started): back to the queue; stop this
         // drain so the row is not re-claimed until the next tick.
         store.requeue(retry.id);
-        console.log(`⏳ [${this.name}] ${retry.taskKey} deferred; will retry next tick`);
+        const state = started ? "deferred after starting" : "not started yet";
+        console.log(`⏳ [${this.name}] ${retry.taskKey} ${state}; still queued for the next tick`);
         return false;
       } else {
         store.finish(retry.id, "failed", queueFailureReason(this.options.runDbPath, queueClaim));
       }
     } catch (error) {
+      if (error instanceof RetryHeldError) {
+        store.requeue(retry.id);
+        this.heldRoutes.set(retry.id, error.repo);
+        // Carry on only if the row is now excluded, so it cannot be re-claimed.
+        return this.options.isRepoHeld?.(error.repo) ?? false;
+      }
       const message = error instanceof Error ? error.message : String(error);
       store.finish(retry.id, "failed", message);
       console.error(`❌ [${this.name}] ${retry.taskKey} failed: ${message}`);

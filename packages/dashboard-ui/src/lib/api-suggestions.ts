@@ -19,6 +19,21 @@ export interface RunSuggestion {
   actedAt?: number;
 }
 
+/** An open suggestion with the automation and start time of its run. */
+export interface OpenRunSuggestion extends RunSuggestion {
+  automationId?: string;
+  startedAt: number;
+}
+
+/** `GET /api/suggestions`: open suggestions of all runs, newest run first, capped. */
+export interface OpenSuggestionsResponse {
+  suggestions: OpenRunSuggestion[];
+  /** All open suggestions, including those not returned. */
+  total: number;
+}
+
+export const OPEN_SUGGESTIONS_URL = "/api/suggestions";
+
 /** Dismiss or reopen a suggestion (`POST /api/runs/:id/suggestions/:sid/dismiss|reopen`). */
 export async function setSuggestionStatus(
   runId: number,

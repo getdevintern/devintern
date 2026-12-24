@@ -14,8 +14,14 @@ import { Database } from "bun:sqlite";
 import { existsSync, mkdirSync } from "fs";
 import { dirname } from "path";
 
+import {
+  DEFAULT_HARNESS_QUOTA_RESERVE_PERCENT,
+  normalizeQuotaReservePercent,
+  quotaBlockedUntilMs,
+} from "../worker/harness-quota";
 import { configureSqliteConnection } from "./sqlite";
 import { WebhookQueue } from "./webhook-queue";
+import { assertStateDbWritable } from "./state-write-guard";
 
 /** A task pinned to the harness it was running on when the limit hit. */
 export interface UsageLimitWait {
@@ -42,6 +48,7 @@ const TABLE = "usage_limit_waits";
 function withWritableDb<T>(dbPath: string, run: (db: Database) => T): T {
   const dir = dirname(dbPath);
   if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
+  assertStateDbWritable(dbPath);
   const db = new Database(dbPath);
   try {
     configureSqliteConnection(db);
@@ -201,6 +208,7 @@ export function readUsageLimitWait(
 export function listOpenUsageLimitWaits(
   dbPath: string,
   now: number = Date.now(),
+  quotaReservePercent: number = DEFAULT_HARNESS_QUOTA_RESERVE_PERCENT,
 ): OpenUsageLimitWait[] {
   const recorded = readRows(dbPath, "", []);
   if (recorded.length === 0) return [];
@@ -210,9 +218,14 @@ export function listOpenUsageLimitWaits(
   try {
     queue = new WebhookQueue({ dbPath, readonly: true });
     const windows = queue.getAllRateLimits();
+    const quotas = queue.getAllQuotaSnapshots();
+    const reserve = normalizeQuotaReservePercent(quotaReservePercent);
     return waits.flatMap((wait) => {
-      const until = windows[wait.harness];
-      return until !== undefined && until > now ? [{ ...wait, until }] : [];
+      const window = windows[wait.harness];
+      const rateUntil = window !== undefined && window > now ? window : 0;
+      const quotaUntil = quotaBlockedUntilMs(quotas[wait.harness], reserve, now) ?? 0;
+      const until = Math.max(rateUntil, quotaUntil);
+      return until > now ? [{ ...wait, until }] : [];
     });
   } catch {
     return [];

@@ -19,19 +19,26 @@
  * spawned WITHOUT an explicit env option inherit it.
  */
 
+import { afterAll } from "bun:test";
 import { mkdtempSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 
-/** Unique per-test-file temp workspace root; removed at process exit. */
+/** Unique per-test-file temp workspace root; removed after all tests / at exit. */
 const workspaceRoot = mkdtempSync(join(tmpdir(), "devintern-test-workspace-"));
 
 process.env.DEVINTERN_WORKSPACE_DIR = workspaceRoot;
 
-process.on("exit", () => {
+// Bun's test runner does not emit process "exit" for the per-file process, so
+// clean up in afterAll as well (which still runs when a test or assertion
+// fails); keep the exit hook for normal Bun/Node runs.
+function cleanupWorkspaceRoot(): void {
   try {
     rmSync(workspaceRoot, { recursive: true, force: true });
   } catch {
     // Best effort: leftover temp state under the OS tmpdir is harmless.
   }
-});
+}
+
+afterAll(cleanupWorkspaceRoot);
+process.on("exit", cleanupWorkspaceRoot);

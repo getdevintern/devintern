@@ -68,9 +68,12 @@ export class GitHubWebhookScenario {
   /**
    * Seed everything, then start `webhook serve` with the review queue live.
    * `prBranch` serves PR #7 from a new branch at the agent branch's head
-   * instead; `env` is added to the server environment.
+   * instead; `env` is added to the server environment. `prepare` runs on the
+   * seeded checkout before the server starts.
    */
-  async open(options: { prBranch?: string; env?: Record<string, string> } = {}): Promise<void> {
+  async open(
+    options: { prBranch?: string; env?: Record<string, string>; prepare?: () => void } = {},
+  ): Promise<void> {
     const s = this.standalone;
     await s.open();
     s.github.userType = "Bot";
@@ -84,7 +87,19 @@ export class GitHubWebhookScenario {
     }
     Object.assign(s.env, options.env);
     this.installGitLog();
-    this.server = await WebhookServerFixture.start({
+    options.prepare?.();
+    this.server = await this.startServer();
+  }
+
+  /** Stop `webhook serve` and start it again on the same checkout and queue DB. */
+  async restartServer(): Promise<void> {
+    await this.server.stop();
+    this.server = await this.startServer();
+  }
+
+  private startServer(): Promise<WebhookServerFixture> {
+    const s = this.standalone;
+    return WebhookServerFixture.start({
       root: s.root,
       env: s.env,
       cwd: s.seed,

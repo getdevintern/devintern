@@ -21,6 +21,7 @@ import {
   describeOwnershipConflict,
   fetchRelayStatus,
   loadRelayState,
+  ownedRegistrationRefs,
   parseOwnershipConflicts,
   relayResponseError,
   resolveRelayUrl,
@@ -160,13 +161,7 @@ async function ownedRegistrations(
 ): Promise<RelayRegistrationRef[]> {
   try {
     const status = await fetchRelayStatus(options);
-    return status.registrations
-      .filter((registration) => registration.ownerWorkerId === registered.workerId)
-      .map((registration) => ({
-        kind: registration.kind,
-        key: registration.key,
-        ...(registration.team ? { team: registration.team } : {}),
-      }));
+    return ownedRegistrationRefs(status.registrations, registered.workerId);
   } catch {
     const kept = (prior?.owned ?? []).filter(
       (ref) => !registered.conflicts.some((conflict) => sameRef(conflict, ref)),

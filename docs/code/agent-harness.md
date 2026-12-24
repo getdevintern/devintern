@@ -4,7 +4,7 @@ sidebarLabel: "Agent Harness"
 description: "Use when choosing which AI agent CLI DevIntern Code runs, setting its model or reasoning effort, configuring failover across agents, or overriding the agent per task."
 section: "Automation Reference"
 order: 0.1
-dateModified: 2026-11-18
+dateModified: 2026-12-24
 ---
 
 # Agent Harness Configuration
@@ -46,7 +46,7 @@ Usually `AGENT_HARNESS` is all you need. DevIntern finds the harness's standard 
 
 ### Muse Code
 
-Install Muse Code with `curl -fsSL https://dev.meta.ai/install.sh | sh` and check that `muse --version` reports 1.4.9 or newer. Sign in interactively the first time, or set `META_API_KEY` for workers and CI. The default model is `muse-spark-1.2`; to change it, set `AGENT_MODEL`/`MUSE_MODEL` or pass `--model`. `--max-turns` maps to Muse's model-step limit.
+Install Muse Code with `curl -fsSL https://dev.meta.ai/install.sh | sh` and check that `muse --version` reports 1.4.9 or newer. Sign in interactively the first time, or set `META_API_KEY` for workers and CI. The default model is `muse-spark-1.2`; to change it, set `AGENT_MODEL`/`MUSE_MODEL`. `--max-turns` maps to Muse's model-step limit.
 
 DevIntern runs `muse exec` so that it never stops to ask a question. Muse's own sandbox stays on, and its network is opened because nobody is there to approve requests (any outer sandbox's domain allowlist still applies). DevIntern never trusts the workspace for you, so a project's `AGENTS.md`, skills, and hooks load only after you trust that checkout yourself. Don't trust checkouts from untrusted PRs or forks. On macOS under `nono`, Muse requires `META_API_KEY`. An exit code of `0` means the turn finished, not that the task or your tests passed. See Meta's [authentication](https://dev.meta.ai/docs/muse-code/auth) and [permissions](https://dev.meta.ai/docs/muse-code/permissions) docs.
 
@@ -98,7 +98,7 @@ GROK_MODEL=grok-4.7
 ```
 
 - At startup the worker checks each entry and skips any that are unknown, not installed, or unable to start under the configured sandbox. It then logs the resulting chain and each entry's model.
-- When an agent stops on a usage limit message, the worker first skips that agent for 10 minutes, because the message may only be text the agent was quoting. The limit shows as unconfirmed during that time. If the next run on that agent hits a limit too, the worker waits until the reset time in the message. A clock time such as `resets 2am (Asia/Ho_Chi_Minh)` is read in the named timezone (or the worker's local time without one), and a time already past today means tomorrow. If the message has none, it waits 1 hour, doubling up to 24 hours on repeated limits. Meanwhile it retries the work on the next agent that has capacity, and returns to the first agent once that agent's limit resets.
+- When the agent CLI reports a usage limit as a structured error, the worker waits until the reset time right away. When the limit is only read from message text, the worker first skips that agent for 10 minutes, because the agent may only have been quoting it. The limit shows as unconfirmed during that time, and if the next run on that agent hits a limit too, the worker waits until the reset time. A clock time such as `resets 2am (Asia/Ho_Chi_Minh)` is read in the named timezone (or the worker's local time without one), and a time already past today means tomorrow. If the message has none, it waits 1 hour, doubling up to 24 hours on repeated limits. Meanwhile it retries the work on the next agent that has capacity, and returns to the first agent once that agent's limit resets.
 - If every agent is limited, new work waits until the first limit resets. Failover state survives worker restarts.
 - A task run that hits a limit keeps its work. See [When a task hits a usage limit](#when-a-task-hits-a-usage-limit).
 - An agent that fails to start is skipped for 1 minute, doubling up to 30 minutes on repeated failures. While every agent is either limited or skipped, new work stays queued without using up its start attempts, until the first agent becomes usable again. The skip resets when the worker restarts.
@@ -112,7 +112,7 @@ If the agent had already finished when the limit message appeared (it wrote its 
 
 A task run stopped by a usage limit is recorded as deferred, not failed. Its uncommitted changes are committed to the task branch as a `wip(<taskKey>)` commit, which is not pushed and gets the normal implementation commit message when the task is delivered. The retry, on the next agent or after the reset, continues on the same branch:
 
-- If the limit hit during implementation, the agent continues from the work already on the branch. With Claude Code and Codex, a retry on the same agent also continues the agent's own session, so it keeps what it had read and planned. If the session is gone, the task changed or got a new comment, or the original worktree path is not free, the retry starts a new session.
+- If the limit hit during implementation, the agent continues from the work already on the branch. With Claude Code and Codex, a retry on the same agent also continues the agent's own session, so it keeps what it had read and planned. When a Git hook rejected the WIP commit, the uncommitted work stays in its worktree, and a retry on the same agent continues in that worktree and resumes the session there, unless the worktree is marked for another reason (such as withheld secret-looking files), is on another branch or a detached HEAD, or another run is using it. If the session is gone, the task changed or got a new comment, or the worktree cannot be reused, the retry starts a new session.
 - If implementation had finished (the limit hit in verification, a verification fix, or auto-review), the retry goes straight back to that step. A task whose description changed, or that got a new comment, in the meantime is implemented again.
 - If the branch's pull request was merged or closed while the task waited, the retry starts on a new branch.
 
@@ -127,9 +127,10 @@ By default a task stopped by a usage limit moves to the next agent in the chain.
 usage_limit_resume = "wait"
 ```
 
-| Setting              | Values                   | Default    | Where                                                                  |
-| -------------------- | ------------------------ | ---------- | ---------------------------------------------------------------------- |
-| `usage_limit_resume` | `"failover"` or `"wait"` | `failover` | `[defaults]`, `[[repos]]` (overrides it), `[[teams]]` (overrides both) |
+| Setting                           | Values                   | Default    | Where                                                                  |
+| --------------------------------- | ------------------------ | ---------- | ---------------------------------------------------------------------- |
+| `usage_limit_resume`              | `"failover"` or `"wait"` | `failover` | `[defaults]`, `[[repos]]` (overrides it), `[[teams]]` (overrides both) |
+| `harness_quota_reserve_percent`   | `0`–`100`                | `10`       | `[defaults]`                                                           |
 
 - With `wait`, a tracker or `worker add` task that hits a limit mid-run is pinned to the agent it was running on and resumes there once that agent's limit resets. `devintern worker queue`, `devintern worker status`, and the dashboard show it as `waiting for claude-code usage limit to reset at …`.
 - Only the interrupted task waits. Tasks that have not started yet still run on the fallback agents, and so do PR reviews and automations.
@@ -137,7 +138,51 @@ usage_limit_resume = "wait"
 - The wait is only for the usage limit. If the agent cannot start when the task is retried (for example, it is logged out), the wait ends and the task follows the normal chain.
 - If the agent is removed from `AGENT_HARNESS` while a task waits, the task runs on the current chain after the limit ends. A task with its own agent selected always waits for that agent, whatever this setting says.
 
-`AGENT_CLI_PATH` and `AGENT_MODEL` apply **only to the first entry**, because model IDs and paths are specific to each provider. Give each fallback its own `<HARNESS>_MODEL` and, if needed, `<HARNESS>_CLI_PATH`.
+### Stop starting runs near a quota limit
+
+When a harness reports its remaining quota, DevIntern stops starting new runs on that harness once a quota window is within `harness_quota_reserve_percent` of its limit (default `10` percent; `0` disables this). New runs use the next harness in the chain; with `usage_limit_resume = "wait"`, tasks wait for that harness instead until its window resets. Runs already in progress are not interrupted. Stale snapshots (older than the window or past its reset time) are treated as unknown, and harnesses that do not report quota keep the normal behavior.
+
+```toml
+[defaults]
+harness_quota_reserve_percent = 10
+```
+
+Only some harnesses expose quota usage today: Claude Code reports window utilization in its stream-json events, and Codex reports it in its session log. `devintern worker status` and the dashboard show the latest reported quota where known.
+
+`AGENT_CLI_PATH` and `AGENT_MODEL` apply **only to the first entry**, because model IDs and paths are specific to each provider. Give each fallback its own `<HARNESS>_MODEL` and, if needed, `<HARNESS>_CLI_PATH`. Dashboard assistant chats and plan supervisor turns follow the same path rule, even when `[assistant]` or `[orchestrator]` picks their harness.
+
+## Credentials for unattended workers
+
+A worker that signs in to its agent interactively keeps working only as long as that login lasts. Claude Code's `claude` login has a fixed end date that renewing does not move; the CLI warns "this sign-in ends between <date> and <date>" and points to `claude setup-token` for unattended jobs. Without a long-lived credential, agent starts begin failing weeks after setup (see [The agent CLI fails to start](./worker-troubleshooting.md#the-agent-cli-fails-to-start)).
+
+**Claude Code.** Run `claude setup-token` once, as the user the worker runs as. It prints a long-lived subscription token. Put it in the workspace `.env` as `CLAUDE_CODE_OAUTH_TOKEN`, then restart the worker:
+
+```bash
+# ~/.devintern/.env  (keep the file mode 0600)
+CLAUDE_CODE_OAUTH_TOKEN=<token printed by claude setup-token>
+```
+
+```bash
+devintern worker restart --when-idle
+```
+
+`ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` take precedence over `CLAUDE_CODE_OAUTH_TOKEN` when they are also set, so remove them if you want the subscription token used. Don't paste the token into chat, tickets, or command-line flags.
+
+**Where to set it.**
+
+| Location                                   | When it is read                                     |
+| ------------------------------------------ | --------------------------------------------------- |
+| `~/.devintern/.env`                        | At worker start; restart after changing it          |
+| A repository's `env_file` or `[repos.env]` | For each task, so a change applies to the next task |
+| A team's `env_file` or `[teams.env]`       | At worker start; restart after changing it          |
+
+Use an `env_file` to give one repository or team its own account (a team's needs a worker restart, as listed under [Editing the config while running](./workspaces.md#editing-the-config-while-running)). See [Workspaces → Environment](./workspaces.md#environment) for the layering.
+
+**Codex.** Codex uses either a ChatGPT login (`~/.codex/auth.json`, created by `codex login`) or an API key in `CODEX_API_KEY`. `OPENAI_API_KEY` alone does not sign Codex in. For a headless host, see [Cloud VM](./cloud-vm.md#2-sign-in-to-the-agent-on-a-headless-host).
+
+**Other harnesses.** Each one's sign-in or key variable is in the [Supported harnesses](#supported-harnesses) table (for example `CURSOR_API_KEY`, `XAI_API_KEY`, `DEEPSEEK_API_KEY`, `ANTIGRAVITY_TOKEN`, `META_API_KEY`). Prefer the key variable over a browser login on a worker.
+
+**Check which account the worker uses.** `devintern doctor` shows it, for example `claude-code account: subscription login (CLAUDE_CODE_OAUTH_TOKEN)`.
 
 ## Per-repository harness
 
@@ -170,6 +215,8 @@ Effort: high
 ```
 
 Each line is optional. `Model:` is passed to the harness exactly as written. Setting only `Harness:` doesn't carry `AGENT_MODEL` over; that harness uses its `<HARNESS>_MODEL` or its default model. Invalid or conflicting values fail the task with an error message. For the full syntax, including the hidden-comment form and trackers that flatten headings, see [Per-task execution preferences](./usage.md#per-task-execution-preferences).
+
+To verify or review with a different agent or model than the one that implements, set it on the pipeline step: see [Choosing the agent for a step](./pipelines.md#choosing-the-agent-for-a-step).
 
 ## Read-only analysis runs
 

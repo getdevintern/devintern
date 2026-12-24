@@ -4,9 +4,13 @@
  * retry a temporary failure after a backoff, wait out a usage limit, block the
  * dependents of a failed or cancelled task and ask a question, or add a
  * trigger that asks for a supervisor turn when a judgment call is needed.
+ * Whether a delivered task blocks its dependents is read from the dependency
+ * check the worker starts them by (`dependencies/injected-gate.ts`).
  */
 
+import { evaluateInjectedTaskGate } from "../dependencies/injected-gate";
 import { InjectedTaskStore } from "../state/injected-tasks";
+import type { InjectedTask } from "../state/injected-tasks";
 import { isPlanTaskEventKind, PLAN_PR_UPDATED_EVENT } from "../state/plan-task-events";
 import { PlanStore } from "../state/plans";
 import type { Plan, PlanEvent, PlanTask } from "../state/plans";
@@ -14,9 +18,14 @@ import type { OrchestratorSettings } from "../workspace/config-types";
 import { CONFORMANCE_REVIEW_TRIGGER } from "./conformance";
 import { fixedByAddition, queueRechecks } from "./conformance-recheck";
 import { queueInterfaceReviews } from "./interface-pairs";
-import { notifyPlanBlocked, resolvePlanQuestionNotification } from "./plan-notifications";
-import { decideForEvent, taskEventFacts } from "./plan-rules";
-import type { RuleDecision } from "./plan-rules";
+import {
+  notifyPlanBlocked,
+  resolvePlanBlockedNotification,
+  resolvePlanQuestionNotification,
+} from "./plan-notifications";
+import type { PlanPolicy } from "./plan-policy";
+import { decideForEvent, judgmentKind, taskEventFacts } from "./plan-rules";
+import type { BlockCause, RuleDecision } from "./plan-rules";
 import { readTaskRunFacts } from "./supervisor-facts";
 
 /** Actor recorded on rules-layer events. */
@@ -40,8 +49,16 @@ export interface RuleDeps {
   askQuestion: (
     context: PassContext,
     plan: Plan,
-    input: { question: string; options?: string[]; taskKey?: string; askedBy: string },
+    input: {
+      question: string;
+      options?: string[];
+      taskKey?: string;
+      askedBy: string;
+      blocksDependents?: boolean;
+    },
   ) => void;
+  /** What the workspace allows, or undefined when its config cannot be read. */
+  policy: () => PlanPolicy | undefined;
   /** A plan as the notifications name it. */
   notified: (plan: Pick<Plan, "id" | "title">) => { id: string; title: string; url?: string };
 }
@@ -98,13 +115,74 @@ export class PlanEventRules {
     });
   }
 
+  /**
+   * The not yet started tasks that depend directly on `task` and that the
+   * dependency check blocks because of it, with its reason. A dependent that
+   * only waits (for a merge, or for another task) is not blocked.
+   */
+  private dependentsBlockedBy(
+    queue: InjectedTaskStore,
+    tasks: readonly PlanTask[],
+    task: PlanTask,
+  ): { dependents: PlanTask[]; reason?: string } {
+    const policy = this.deps.policy();
+    const dependents: PlanTask[] = [];
+    let reason: string | undefined;
+    for (const dependent of tasks) {
+      if (!dependent.dependsOn.includes(task.localId) || !dependent.taskKey) continue;
+      const row = queue.getByTaskKey(dependent.taskKey);
+      if (row?.status !== "pending") continue;
+      const { statuses } = evaluateInjectedTaskGate(queue, row, {
+        ...(policy?.dependenciesUnsupported
+          ? { dependenciesUnsupported: policy.dependenciesUnsupported }
+          : {}),
+        ...(policy ? { isRepoRegistered: (repo: string) => policy.repos.includes(repo) } : {}),
+      });
+      for (const status of statuses) {
+        if (status.key !== task.taskKey || status.state !== "blocked") continue;
+        dependents.push(dependent);
+        reason ??= status.reason;
+      }
+    }
+    return { dependents, ...(reason !== undefined ? { reason } : {}) };
+  }
+
+  /** `started` could start, so questions saying its dependencies hold it back may be moot. */
+  private closeUnblockedQuestions(
+    context: PassContext,
+    plan: Plan,
+    tasks: readonly PlanTask[],
+    started: PlanTask,
+  ): void {
+    const { plans, queue } = context;
+    const supervision = plans.supervision();
+    const now = this.deps.now();
+    for (const taskKey of supervision.tasksBlockingDependents(plan.id)) {
+      const task = tasks.find((entry) => entry.taskKey === taskKey);
+      if (!task || !started.dependsOn.includes(task.localId)) continue;
+      // Another dependent may still be stuck (this one had its dependency removed).
+      if (this.dependentsBlockedBy(queue, tasks, task).dependents.length > 0) continue;
+      const closed = supervision.closeDependentsQuestions(
+        plan.id,
+        taskKey,
+        `The dependent task ${started.localId} started.`,
+        now,
+      );
+      const stillBlocked = supervision.tasksBlockingDependents(plan.id).length > 0;
+      queue.immediateTransactionOn((db) => {
+        for (const question of closed) resolvePlanQuestionNotification(db, question.id);
+        if (!stillBlocked) resolvePlanBlockedNotification(db, plan.id);
+      });
+    }
+  }
+
   private handleTaskEvent(
     context: PassContext,
     plan: Plan,
     tasks: readonly PlanTask[],
     event: PlanEvent,
   ): void {
-    const { plans, queue, dbPath } = context;
+    const { queue } = context;
     const taskKey = typeof event.detail.taskKey === "string" ? event.detail.taskKey : undefined;
     const task = tasks.find((entry) => entry.taskKey === taskKey);
     const row = taskKey ? queue.getByTaskKey(taskKey) : null;
@@ -114,9 +192,10 @@ export class PlanEventRules {
         id: event.id,
         start: true,
       });
+      this.closeUnblockedQuestions(context, plan, tasks, task);
       return;
     }
-    // Before the decision below: a cancellation that blocks dependents asks a new question.
+    // Before the decision: a cancellation that blocks dependents asks a new question.
     if (event.kind === "task_cancelled") {
       this.closeRuleQuestions(context, plan, taskKey, "The run was cancelled.", {
         id: event.id,
@@ -125,10 +204,25 @@ export class PlanEventRules {
     }
     // The event may be stale: a person already resumed the task, or it moved on.
     if (event.kind === "task_failed" && row.status !== "failed") return;
+    this.decideTaskEvent(context, plan, tasks, { event, task, taskKey, row });
+  }
+
+  /** Let the rules decide about an event that is still current, and apply the result. */
+  private decideTaskEvent(
+    context: PassContext,
+    plan: Plan,
+    tasks: readonly PlanTask[],
+    current: { event: PlanEvent; task: PlanTask; taskKey: string; row: InjectedTask },
+  ): void {
+    const { plans, queue, dbPath } = context;
+    const { event, task, taskKey, row } = current;
     const run =
       event.kind === "task_failed" || event.kind === "task_succeeded"
         ? readTaskRunFacts(dbPath, row)
         : undefined;
+    const prUrl = event.kind === "task_succeeded" ? run?.prUrl : undefined;
+    const partial = prUrl !== undefined && judgmentKind(run, false) === "partial";
+    const stuck = partial ? this.dependentsBlockedBy(queue, tasks, task) : undefined;
     const dependents = this.openDependents(tasks, task.localId, queue);
     const decision = decideForEvent(
       taskEventFacts(event),
@@ -139,6 +233,7 @@ export class PlanEventRules {
         ...(row.agent?.harness ? { harness: row.agent.harness } : {}),
         autoRetries: plans.countEvents(plan.id, "retry_scheduled", taskKey),
         ...(run ? { run } : {}),
+        ...(stuck ? { delivered: stuck.reason ? { blocked: stuck.reason } : {} } : {}),
       },
       {
         settings: this.deps.settings(),
@@ -146,8 +241,13 @@ export class PlanEventRules {
         limitedUntil: (harness) => this.deps.limitedUntil(harness),
       },
     );
-    const prUrl = event.kind === "task_succeeded" ? run?.prUrl : undefined;
-    this.applyDecision(context, plan, { task, taskKey, dependents, prUrl }, decision);
+    const blocked = decision.blockDependents?.cause === "unusable" ? stuck?.dependents : undefined;
+    this.applyDecision(
+      context,
+      plan,
+      { task, taskKey, dependents: blocked ?? dependents, prUrl },
+      decision,
+    );
     if (prUrl) {
       this.recheckAfterFollowUp(context, plan, task, taskKey);
       this.requestInterfaceReviews(context, plan, task);
@@ -259,7 +359,7 @@ export class PlanEventRules {
       }
     }
     if (decision.blockDependents) {
-      this.blockDependents(context, plan, task, dependents, decision.blockDependents.cause);
+      this.blockDependents(context, plan, task, dependents, decision.blockDependents);
     }
     if (decision.trigger) {
       plans.supervision().addTrigger(
@@ -292,12 +392,17 @@ export class PlanEventRules {
     plan: Plan,
     task: PlanTask,
     dependents: readonly PlanTask[],
-    cause: "failed" | "cancelled",
+    block: BlockCause,
   ): void {
     if (dependents.length === 0) return;
     const { plans, queue } = context;
     const names = dependents.map((dependent) => dependent.localId);
-    const verb = cause === "failed" ? "did not finish" : "was cancelled";
+    const verb =
+      block.cause === "unusable"
+        ? `delivered work that cannot be built on (${block.reason})`
+        : block.cause === "failed"
+          ? "did not finish"
+          : "was cancelled";
     plans.appendEvent(
       plan.id,
       "dependents_blocked",
@@ -319,6 +424,7 @@ export class PlanEventRules {
       options,
       taskKey: task.taskKey,
       askedBy: RULES_ACTOR,
+      blocksDependents: true,
     });
     queue.immediateTransactionOn((db) =>
       notifyPlanBlocked(db, this.deps.notified(plan), question, this.deps.now),

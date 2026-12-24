@@ -7,7 +7,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { AutomationActivity, AutomationDeferral } from "@/lib/api-automations";
-import type { RunActivity, StatsShipped } from "@/lib/api-stats";
+import type { AgentUsageBreakdown, RunActivity, StatsShipped } from "@/lib/api-stats";
 import { TASKS_URL } from "@/lib/api-create-task";
 import type { RunSuggestion } from "./api-suggestions";
 
@@ -148,6 +148,8 @@ export interface RunDetailResponse {
   stages: RunStageRecord[];
   /** Retry action metadata for this run (eligibility + audit trail). */
   retry: RetryInfo;
+  /** Agent time and tokens of this run (absent from older servers). */
+  agentUsage?: AgentUsageBreakdown;
   /** Per-execution harness transcripts attributed to this run, newest first. */
   harnessLogs: HarnessLogFile[];
   /** Task artifacts under the run's output directory, sorted by path. */
@@ -536,6 +538,7 @@ export interface StatsResponse {
     /** Merged PRs per week: `runsPerWeek` buckets plus merge-only weeks. Absent from older workers. */
     mergedPrsPerWeek?: { weekStart: string; count: number }[];
     shipped?: StatsShipped; // Absent from older workers.
+    agentUsage?: AgentUsageBreakdown; // Absent from older workers.
     medianDurationMs: number | null;
     byHarness: {
       harness: string;
@@ -705,7 +708,7 @@ export type TaskDependent = {
   latestRunId?: number;
 } & Pick<QueuedWorkItem, "dependencyState" | "dependencyReason">;
 
-/** One pending item from `GET /api/queue`; running rows are active work instead. */
+/** One not-yet-started item from `GET /api/queue`; running work is active work instead. */
 export interface QueuedWorkItem {
   /** Stable across polls: `<kind>:<row id>`. */
   id: string;
@@ -737,9 +740,9 @@ export interface QueuedWorkItem {
   automationId?: string;
   /** PR job: worker job kind (`conflict`, `auto_merge`, `review`, `ci_fix`). */
   jobKind?: string;
-  /** PR job: blocked by another job on the same PR, the per-repo limit, the global limit, or host memory. */
-  waitingOn?: "exclusive" | "repo" | "global" | "memory" | "daily-cap";
-  /** PR job: when waiting on `memory`, the worker's detailed host-memory reason. */
+  /** PR job or held task: what the worker is waiting on before it starts. */
+  waitingOn?: "exclusive" | "repo" | "global" | "memory" | "disk" | "daily-cap";
+  /** PR job or held task: the worker's detailed memory, disk, or daily-cap reason. */
   blockReason?: string;
   /** Ad-hoc / tracker: task keys this task depends on (tracker: its native blockers). */
   dependsOn?: string[];
@@ -824,6 +827,8 @@ export const WORKSPACE_URL = "/api/workspace";
 
 export interface PollState<T> {
   data: T | null;
+  /** URL `data` answered; lags behind while a changed URL is loading. */
+  dataUrl: string | null;
   error: string | null;
   loading: boolean;
   refresh: () => void;
@@ -858,6 +863,7 @@ export function usePoll<T>(
 ): PollState<T> {
   const { refreshOn } = options;
   const [data, setData] = useState<T | null>(null);
+  const [dataUrl, setDataUrl] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const requestSeq = useRef(0);
@@ -876,6 +882,7 @@ export function usePoll<T>(
       .then((payload) => {
         if (seq === requestSeq.current) {
           setData(payload);
+          setDataUrl(url);
           setError(null);
           setLoading(false);
         }
@@ -911,5 +918,5 @@ export function usePoll<T>(
     };
   }, [load, intervalMs, refreshOn]);
 
-  return { data, error, loading, refresh: () => void load() };
+  return { data, dataUrl, error, loading, refresh: () => void load() };
 }

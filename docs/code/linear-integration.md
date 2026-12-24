@@ -38,7 +38,7 @@ The command prints a Linear authorization URL (and opens it when the host has a 
 2. Approves DevIntern in Linear.
 3. Clicks **Connect Linear** on the DevIntern page. The connection does not finish without this click.
 
-DevIntern then acts in Linear as its own app, receives issue events through the [relay](./relay.md), and renews its token automatically. The relay holds the OAuth app's client secret and runs the token exchange and refresh without storing the tokens; access tokens last 24 hours, so an OAuth connection needs the relay to stay reachable. Restart a running worker afterwards.
+DevIntern then acts in Linear as its own app, receives issue events through the [relay](./relay.md), and renews its token automatically. The relay holds the OAuth app's client secret and runs the token exchange and refresh without keeping tokens it can read; access tokens last 24 hours, so an OAuth connection needs the relay to stay reachable. Restart a running worker afterwards.
 
 Tokens are stored on your machine only, in `~/.devintern/credentials/linear.json` (`linear-<team>.json` for a [workspace team](./workspaces.md)). With several Linear teams, add `--team <name>`. An OAuth connection takes precedence over `LINEAR_API_KEY`; a team without a connection of its own uses `LINEAR_API_KEY` when set. Once the workspace has Linear teams, a set key also takes precedence over a connection made without a team (`linear.json`).
 
@@ -104,7 +104,7 @@ Delegation needs the [OAuth connection](#connect-with-oauth-recommended), which 
 - Mentioning DevIntern on an issue that is not delegated to it starts nothing.
 - If the issue gets a new agent session (for example from a mention) while DevIntern is still working on it, the earlier session is closed and progress continues in the new one.
 - Reply in the agent session to change DevIntern's open GitHub pull request or GitLab merge request for the issue. A reply sent during a run is applied after it. Anyone who can reply in the session can request changes, without needing GitHub or GitLab access.
-- Stopping the session cancels delegated work, including a run in progress: nothing more is pushed, no pull request is opened, and an existing one is left as is. The issue gets the usual comment saying processing was interrupted. A manual run or a pull request follow-up already under way finishes. If the issue also matches `task_query`, remove the label too, or the worker can pick it up again.
+- Stopping the session cancels delegated work, including a run in progress. Nothing is deleted or closed. A push or pull request request that is already in flight when you stop can still complete, so the final message says what the run left: the pull request, a pushed branch without one, or that DevIntern could not check the code host. The issue gets the usual comment saying processing was interrupted. A manual run or a pull request follow-up already under way finishes. If the issue also matches `task_query`, remove the label too, or the worker can pick it up again.
 - Agent guidance set for the workspace or team in Linear is passed to the coding agent (up to 4,000 characters).
 - The first message normally appears within seconds. It can be late while the worker is very busy or retrying earlier relay events.
 
@@ -139,6 +139,7 @@ pr_status = "In Review"
 | Delegated issue gets no reply in Linear           | Check that the worker is running and connected with OAuth (`devintern worker doctor`); its log says why a delegation was ignored. |
 | `Linear authorization expired or was revoked`     | Run `devintern worker connect linear` again (add `--team <name>` for a team).                                    |
 | `Linear OAuth tokens are refreshed through the DevIntern relay` | Sign in with `devintern worker login` and check that the worker can reach the relay; use `LINEAR_API_KEY` where the relay is unavailable. |
+| `the DevIntern sign-in server is unreachable` | Temporary network problem: restore the connection and the refresh is retried. You do not need to sign in or connect again. |
 | `This relay cannot exchange or refresh Linear tokens yet` | Update the relay (or use the hosted relay), or use `LINEAR_API_KEY`; a saved approval stays valid, so `--status` finishes it after the update. |
 | Issue does not change state                       | Check the state names, and that the `[trackers]` key is the team key from the identifier.            |
 | `Workflow state "In Progress" not found for team` | Fix the spelling; the error lists the team's available states.                                           |

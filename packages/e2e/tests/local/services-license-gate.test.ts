@@ -20,7 +20,7 @@ import { join } from "node:path";
 import { isolatedEnvironment } from "../../helpers/environment";
 import { FixtureWorkspace, cliPath } from "../../helpers/fixture-workspace";
 import type { CommandResult } from "../../helpers/process";
-import { checkedCommand, command } from "../../helpers/process";
+import { checkedCommand, command, AGENT_TEST_TIMEOUT_MS } from "../../helpers/process";
 import type { RecordingProxy } from "../../helpers/recording-proxy";
 import { proxyEnvironment, startRecordingProxy } from "../../helpers/recording-proxy";
 import { WorkerFixture } from "../../helpers/worker";
@@ -172,7 +172,7 @@ test.skipIf(skip)(
       expect(existsSync(run.env.WEBHOOK_QUEUE_DB) ? run.runRecords() : []).toEqual([]);
     });
   },
-  60_000,
+  AGENT_TEST_TIMEOUT_MS,
 );
 
 test.skipIf(skip)(
@@ -189,7 +189,7 @@ test.skipIf(skip)(
       await expectNoWork(run);
     });
   },
-  60_000,
+  AGENT_TEST_TIMEOUT_MS,
 );
 
 test.skipIf(skip)(
@@ -211,7 +211,7 @@ test.skipIf(skip)(
       await expectNoWork(run);
     });
   },
-  60_000,
+  AGENT_TEST_TIMEOUT_MS,
 );
 
 test.skipIf(skip)(
@@ -239,7 +239,7 @@ test.skipIf(skip)(
       await expectNoWork(run);
     });
   },
-  60_000,
+  AGENT_TEST_TIMEOUT_MS,
 );
 
 test.skipIf(skip)(
@@ -258,7 +258,7 @@ test.skipIf(skip)(
       expect(proxy.requestsTo(SUPABASE_HOST)).toEqual([]);
     });
   },
-  60_000,
+  AGENT_TEST_TIMEOUT_MS,
 );
 
 test.skipIf(skip)(
@@ -274,7 +274,7 @@ test.skipIf(skip)(
       await expectNoWork(run);
     });
   },
-  60_000,
+  AGENT_TEST_TIMEOUT_MS,
 );
 
 test.skipIf(skip)(

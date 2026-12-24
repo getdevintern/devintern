@@ -234,6 +234,30 @@ export class WorkerInitFixture {
   }
 }
 
+/**
+ * Make the fixture's `claude` a signed-out Claude Code: `auth status` prints
+ * `"loggedIn": false` and exits 1, until `signIn()` is called.
+ */
+export function installSignedOutAgent(fixture: WorkerInitFixture): { signIn: () => void } {
+  const stub = join(fixture.root, "agent-bin", "claude");
+  const marker = join(fixture.root, "agent-signed-in");
+  writeFileSync(
+    stub,
+    [
+      "#!/bin/sh",
+      'if [ "$1" = "auth" ] && [ "$2" = "status" ]; then',
+      `  if [ -f '${marker}' ]; then echo '{"loggedIn": true}'; exit 0; fi`,
+      `  echo '{"loggedIn": false}'`,
+      "  exit 1",
+      "fi",
+      "echo 'stub agent 0.0.0'",
+      "",
+    ].join("\n"),
+  );
+  chmodSync(stub, 0o755);
+  return { signIn: () => writeFileSync(marker, "") };
+}
+
 /** Parse stdout as exactly one JSON document (throws on trailing text). */
 export function parseReport(stdout: string): WorkerInitReport {
   return JSON.parse(stdout) as WorkerInitReport;

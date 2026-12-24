@@ -37,6 +37,31 @@ describe("fetchWithRetry", () => {
     expect(await response.text()).toBe("ok");
   });
 
+  test.each(["status", "network"])(
+    "shouldRetry stops a repeat after the backoff: %s",
+    async (kind) => {
+      let attempts = 0;
+      const result = await fetchWithRetry(
+        "https://example.com/stop",
+        {},
+        {
+          baseDelay: 1,
+          jitter: false,
+          shouldRetry: () => attempts < 2,
+          fetchImpl: (async () => {
+            attempts++;
+            if (kind === "network") throw new TypeError("fetch failed");
+            return new Response("busy", { status: 503 });
+          }) as unknown as typeof fetch,
+        },
+      ).catch((error: Error) => error);
+
+      expect(attempts).toBe(2);
+      if (kind === "network") expect((result as Error).message).toBe("fetch failed");
+      else expect((result as Response).status).toBe(503);
+    },
+  );
+
   test("retries retryable HTTP status codes", async () => {
     let attempts = 0;
     globalThis.fetch = async () => {

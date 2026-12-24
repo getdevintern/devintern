@@ -14,7 +14,8 @@
  * the only things it can reach.
  */
 
-import { afterEach, expect, test } from "bun:test";
+import { expect, test } from "bun:test";
+import { afterEachCleanup } from "../../helpers/cleanup-hooks";
 import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
 import { cliPath } from "../../helpers/fixture-workspace";
@@ -46,7 +47,7 @@ const cliTest = test.skipIf(!existsSync(cliPath));
 /** Everything a test created, torn down by `afterEach` even after a failure. */
 const owned: ScenarioOwner = {};
 
-afterEach(async () => {
+afterEachCleanup(async () => {
   await cleanupScenario(owned);
 });
 

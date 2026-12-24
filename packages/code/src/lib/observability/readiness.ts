@@ -22,6 +22,7 @@ import {
 import type { HarnessEntryReadiness } from "@devintern/agent-harness";
 import type { SupabaseAuthConfig } from "@devintern/auth";
 import { harnessModelEnvKey, resolveAgentModel } from "../agent/model";
+import type { RepoCoverage } from "./plan-coverage";
 import { TRACKER_CAPABILITIES } from "../trackers/capabilities";
 import { describeLinearAuth, linearReauthorizeStep } from "./linear-credential-check";
 import { signInCommand, workerLoginCommandFor } from "../account/worker-pilot";
@@ -50,10 +51,15 @@ export interface ReadinessCheck {
   /** The fix for a failed check, when the generic one for its id does not apply. */
   nextStep?: { id: string; message: string; command: string; url?: string };
   /**
-   * Set on a `repo` check that failed with a "Sign in with GitHub" token: the
-   * fix is `url` (the App installation) or the hint alone, never token settings.
+   * Set on a `repo` check that failed with a "Sign in with GitHub" token, or
+   * because git was refused over SSH: the fix is `url` (the App installation)
+   * or the hint alone, never token settings.
    */
   signInFix?: { url?: string };
+  /** Set on a `harness` `action` check: the installed agent that is signed out. */
+  signedOut?: { name: string; displayName: string };
+  /** Set on a `repo-plan` row: Free for public repositories coverage. */
+  coverage?: RepoCoverage;
   /** Tasks a `query` check's dry run found; absent when it was skipped or failed. */
   matches?: number;
 }

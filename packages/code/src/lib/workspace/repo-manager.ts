@@ -21,7 +21,7 @@
 
 import { existsSync, mkdirSync, readdirSync, realpathSync, statSync } from "fs";
 import { basename, dirname, join } from "path";
-import { randomUUID } from "crypto";
+import { createHash, randomUUID } from "crypto";
 
 import { Utils } from "../utils";
 import { withRepoGitLock } from "../utils/repo-git-lock";
@@ -29,8 +29,10 @@ import { hasUncommittedWork } from "../utils/git-stage";
 import {
   clearWorktreeKept,
   isPersistentBaseCheckout,
+  releaseSavedDeferredKeep,
   worktreeKeepReason,
 } from "../utils/worktree-keep";
+import { canTakeOverDeferredWorktree, isWorktreeInUse } from "./deferred-worktree";
 import type { RepoConfig } from "./config";
 import { reposDir, resolveWorkspaceDir, worktreesDir } from "./paths";
 import { buildRepoCredentialEnv } from "./env";
@@ -94,9 +96,18 @@ function isRefLockError(message: string | undefined): boolean {
   return /cannot lock ref|unable to (create|lock)|\.lock'?: File exists/i.test(message ?? "");
 }
 
+/** Longest task prefix kept as is; leaves room for `-<ms>-<uuid>` and `-kept-<ms>-<uuid>` under 255 bytes. */
+const MAX_TASK_PREFIX_CHARS = 100;
+
 /** Directory-name prefix of a task's worktrees (`<safe-key>-<ms>-<uuid>`). */
-function taskWorktreePrefix(taskKey: string): string {
-  return taskKey.toLowerCase().replace(/[^a-z0-9._-]+/g, "-");
+export function taskWorktreePrefix(taskKey: string): string {
+  const safe = taskKey.toLowerCase().replace(/[^a-z0-9._-]+/g, "-");
+  if (safe.length <= MAX_TASK_PREFIX_CHARS) return safe;
+  // Keep the tail (a path-shaped key ends in its file name) plus a hash of the
+  // full key, so long keys sharing a prefix stay distinct and the name stays short.
+  const hash = createHash("sha256").update(taskKey).digest("hex").slice(0, 10);
+  const tail = safe.slice(-(MAX_TASK_PREFIX_CHARS - hash.length - 1)).replace(/^[-.]+/, "");
+  return `${tail}-${hash}`;
 }
 
 function escapeRegExp(text: string): string {
@@ -448,14 +459,26 @@ export class RepoManager {
    * @param options.reusePath - Path of an earlier worktree of this task to
    *   create this one at, when it is gone or holds nothing unsaved. Agent CLIs
    *   scope their sessions to a directory, so resuming one needs the same path.
+   * @param options.takeOverBranch - Branch of the deferred run that ran in
+   *   `reusePath`. When that worktree still holds the run's uncommitted work on
+   *   this branch, it is handed over as it is instead of being recreated.
    * @returns Absolute worktree path: `reusePath` when it could be taken, else unique per call.
    */
   async createTaskWorktree(
     repo: RepoConfig,
     taskKey: string,
-    options: { reusePath?: string } = {},
+    options: { reusePath?: string; takeOverBranch?: string } = {},
   ): Promise<string> {
     return this.withAdminLock(repo.name, async () => {
+      if (options.reusePath && options.takeOverBranch) {
+        const kept = this.taskWorktreePathOf(repo.name, taskKey, options.reusePath);
+        const takeOver = {
+          workspaceDir: this.workspaceDir,
+          taskPrefix: taskWorktreePrefix(taskKey),
+          branch: options.takeOverBranch,
+        };
+        if (kept && (await canTakeOverDeferredWorktree(kept, takeOver))) return kept;
+      }
       const branch = await this.resolveDefaultBranch(repo);
       const reused = options.reusePath
         ? await this.reuseTaskWorktreePathUnlocked(repo.name, taskKey, options.reusePath)
@@ -490,14 +513,10 @@ export class RepoManager {
     taskKey: string,
     requested: string,
   ): Promise<string | undefined> {
-    const parent = this.repoWorktreesDir(repoName);
-    const name = basename(requested);
-    if (!name.startsWith(`${taskWorktreePrefix(taskKey)}-`) || !existsSync(parent)) return;
-    // A recorded path can outlive its workspace directory (moved or restored elsewhere).
-    if (!existsSync(dirname(requested))) return;
-    if (realpathSync(dirname(requested)) !== realpathSync(parent)) return;
-    const path = join(parent, name);
-    if (!existsSync(path)) return path;
+    const path = this.taskWorktreePathOf(repoName, taskKey, requested);
+    if (!path || !existsSync(path)) return path;
+    if (isWorktreeInUse(path, this.workspaceDir)) return;
+    await releaseSavedDeferredKeep(path);
     if (await worktreeKeepReason(path)) return;
     const work = hasUncommittedWork(path);
     if (!work.success || work.dirty) return;
@@ -508,6 +527,21 @@ export class RepoManager {
       cwd: this.bareClonePath(repoName),
     });
     return removed.success ? path : undefined;
+  }
+
+  /** `requested` as a path in the repo's worktrees directory, when it is named for `taskKey`. */
+  private taskWorktreePathOf(
+    repoName: string,
+    taskKey: string,
+    requested: string,
+  ): string | undefined {
+    const parent = this.repoWorktreesDir(repoName);
+    const name = basename(requested);
+    if (!name.startsWith(`${taskWorktreePrefix(taskKey)}-`) || !existsSync(parent)) return;
+    // A recorded path can outlive its workspace directory (moved or restored elsewhere).
+    if (!existsSync(dirname(requested))) return;
+    if (realpathSync(dirname(requested)) !== realpathSync(parent)) return;
+    return join(parent, name);
   }
 
   /**
@@ -534,8 +568,9 @@ export class RepoManager {
    * A task that keeps failing (an agent CLI that cannot start, say) keeps one
    * worktree per attempt until the TTL sweep, which can mean dozens of copies
    * of the repository. Keep only the newest `keep` of them; a worktree in
-   * `inUse` (a run still owns it) or marked as holding unsaved work
-   * (`utils/worktree-keep.ts`) is never removed and does not count.
+   * `inUse` or held by a live run's checkout lock, or marked as holding
+   * unsaved work (`utils/worktree-keep.ts`), is never removed and does not
+   * count.
    *
    * @param repoName - Workspace repo
    * @param taskKey - Task whose worktrees to prune
@@ -557,7 +592,7 @@ export class RepoManager {
       .map((entry) => ({ entry, match: pattern.exec(entry) }))
       .filter((item): item is { entry: string; match: RegExpExecArray } => item.match !== null)
       .map(({ entry, match }) => ({ path: join(dir, entry), createdAt: Number(match[1]) }))
-      .filter(({ path }) => !options.inUse?.has(path))
+      .filter(({ path }) => !options.inUse?.has(path) && !isWorktreeInUse(path, this.workspaceDir))
       .sort((a, b) => b.createdAt - a.createdAt);
     const removable: string[] = [];
     for (const { path } of candidates) {
@@ -576,7 +611,8 @@ export class RepoManager {
    * Remove leftover task worktrees older than the TTL.
    *
    * Runs on worker start. The base checkouts (including `base-alt` siblings)
-   * and the PR-job worktree are never swept, nor is a worktree marked as holding unsaved work (`utils/worktree-keep.ts`).
+   * and the PR-job worktree are never swept, nor is a worktree a live run holds
+   * the checkout lock on or one marked as holding unsaved work (`utils/worktree-keep.ts`).
    *
    * @returns Paths that were removed.
    */
@@ -599,7 +635,11 @@ export class RepoManager {
       } catch {
         continue;
       }
+      // A live run may hold the checkout lock on a deferred worktree for the
+      // whole retry; never drop its marker or remove it under that run.
+      if (isWorktreeInUse(path, this.workspaceDir)) continue;
       // A run that could not push its work marked the worktree as its only copy.
+      await releaseSavedDeferredKeep(path);
       const keep = await worktreeKeepReason(path);
       if (keep) {
         console.warn(

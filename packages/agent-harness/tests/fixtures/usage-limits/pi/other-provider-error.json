@@ -1,0 +1,10 @@
+{
+  "description": "A 429-less provider failure in pi's own form. Constructed.",
+  "provenance": "assumed",
+  "exitCode": 1,
+  "stdout": "",
+  "stderr": "400: {\"message\":\"Invalid value for parameter\",\"type\":\"invalid_request_error\"}\n",
+  "expect": {
+    "limited": false
+  }
+}

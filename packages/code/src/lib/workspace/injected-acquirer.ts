@@ -23,7 +23,7 @@ import type {
   MergeStateAnswer,
   StackBase,
 } from "../dependencies/gate";
-import { evaluateDependencyGate } from "../dependencies/gate";
+import { evaluateInjectedTaskGate } from "../dependencies/injected-gate";
 import { overlayObservedPrState, prLookupKey } from "../dependencies/observed-pr-state";
 import { applyStackBase } from "../dependencies/stacked-base";
 import { getWorkerFailover } from "../worker/failover";
@@ -33,7 +33,7 @@ import { rewriteInjectedTaskFile } from "./injected-enqueue";
 import { cleanExitFailureReason, queueFailureReason } from "./queue-failure-reason";
 import { settleCancelledAndLog } from "./injected-cancel";
 import { HarnessHold } from "./injected-harness-hold";
-import { settleDeferredInjectedTask } from "./injected-deferral";
+import { settleDeferredInjectedTask, settleSkippedInjectedTask } from "./injected-deferral";
 import type { CancelRequestMetadata } from "./injected-cancel";
 
 /**
@@ -94,6 +94,8 @@ export interface InjectedTaskAcquirerOptions {
    * function form is read on every claim (live `max_concurrency_per_repo`).
    */
   maxConcurrencyPerRepo?: number | (() => number);
+  /** Rows of a held repository (one that needs a paid license) stay pending. */
+  isRepoHeld?: (repo: string) => boolean;
   /**
    * Whether a graceful shutdown drain has begun. The pipeline reports a drain
    * abort as `"interrupted"`; this is the fallback for an executor that throws
@@ -331,8 +333,13 @@ export class InjectedTaskAcquirer implements Acquirer {
     // its own chain, follow those windows (below). The executor keeps its own
     // pre-git guard for work that starts between this check and the run.
     const paused = this.isPaused();
+    this.harnessHold.refresh();
     const waiting = this.harnessHold.heldRows();
-    const heldByPause = [...waiting, ...(paused ? this.rowsOnWorkerChain() : [])];
+    const heldByPause = [
+      ...waiting,
+      ...(paused ? this.rowsOnWorkerChain() : []),
+      ...this.rowsOfHeldRepos(),
+    ];
     if (paused && !this.options.store.hasPending({ excludeIds: heldByPause })) {
       return;
     }
@@ -408,6 +415,16 @@ export class InjectedTaskAcquirer implements Acquirer {
     await Promise.allSettled([...executions, regate]);
   }
 
+  /** Pending rows whose repository is held. */
+  private rowsOfHeldRepos(): number[] {
+    const { isRepoHeld, store } = this.options;
+    if (!isRepoHeld) return [];
+    return store
+      .listPending(Number.MAX_SAFE_INTEGER)
+      .filter((task) => isRepoHeld(task.repo))
+      .map((task) => task.id);
+  }
+
   private now(): number {
     return this.options.now?.() ?? Date.now();
   }
@@ -424,27 +441,16 @@ export class InjectedTaskAcquirer implements Acquirer {
 
   /** Evaluate one row's dependency gate from local facts. */
   private evaluateGate(task: InjectedTask): DependencyGateDecision {
-    const unsupported = this.options.dependenciesUnsupported;
-    if (unsupported && task.dependsOn.length > 0) {
-      return {
-        kind: "blocked",
-        reason: `depends on ${task.dependsOn.join(", ")}, but ${unsupported}`,
-        statuses: [],
-      };
-    }
-    const registered = this.options.isRepoRegistered;
-    return evaluateDependencyGate(
-      task.dependencyMode ?? "merged",
-      this.options.store.dependencyFacts(task.dependsOn, task.repo).map((facts) => {
-        const observed = overlayObservedPrState(task.repo, facts, this.observedPrStates, (key) => {
+    const { store, dependenciesUnsupported, isRepoRegistered } = this.options;
+    return evaluateInjectedTaskGate(store, task, {
+      ...(dependenciesUnsupported ? { dependenciesUnsupported } : {}),
+      ...(isRepoRegistered ? { isRepoRegistered } : {}),
+      overlay: (facts) =>
+        overlayObservedPrState(task.repo, facts, this.observedPrStates, (key) => {
           this.observedPrStates.delete(key);
           this.mergeLookups.delete(key);
-        });
-        return facts.crossRepo && facts.repo && registered && !registered(facts.repo)
-          ? { ...observed, repoUnavailable: true }
-          : observed;
-      }),
-    );
+        }),
+    });
   }
 
   /**
@@ -718,8 +724,7 @@ export class InjectedTaskAcquirer implements Acquirer {
       } else if (result === "skipped") {
         // Defensive: a skip means the ticket was left untouched, which is a
         // settled row rather than a failure.
-        store.finish(task.id, "done", "skipped: ticket unchanged since the incomplete attempt");
-        console.log(`⏭️  [${this.name}] ${task.taskKey} skipped; ticket unchanged`);
+        settleSkippedInjectedTask(task, { name: this.name, store, recorded });
       } else if (result === "deferred") {
         // Harness exhausted or unable to start: back to the queue with backoff,
         // under a durable consecutive-deferral budget so an unrecognized

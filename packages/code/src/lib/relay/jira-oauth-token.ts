@@ -9,6 +9,7 @@ import { JiraTokenError } from "@devintern/task-trackers";
 import type { JiraOAuthCredential, JiraTokenRefresh, JiraTokenSet } from "@devintern/task-trackers";
 
 import {
+  authUnreachable,
   isUnsupportedAction,
   refreshRelayUrl,
   scopesOf,
@@ -110,7 +111,10 @@ export interface RelayJiraRefreshOptions {
   now?: () => number;
 }
 
-function refreshUnavailable(): JiraTokenError {
+function refreshUnavailable(outageReason?: string): JiraTokenError {
+  if (outageReason !== undefined) {
+    return new JiraTokenError(...authUnreachable("Jira", outageReason));
+  }
   return new JiraTokenError(
     503,
     "relay_unavailable",

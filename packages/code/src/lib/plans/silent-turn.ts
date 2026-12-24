@@ -11,6 +11,7 @@ import { instructionTaskKey } from "./instruction-task";
 import { INTERFACE_MISMATCH_TRIGGER, pairKey } from "./interface-check";
 import { RULES_ACTOR } from "./plan-event-rules";
 import type { PassContext } from "./plan-event-rules";
+import { partialKey } from "./supervisor-toolbox";
 import type { SupervisorToolbox } from "./supervisor-toolbox";
 
 /** Turn-failure kinds the supervisor is called for and must never leave unanswered. */
@@ -55,7 +56,7 @@ export function guardSilentTurn(
   const { triggers, instructions } = turn.work;
   const { accepted } = toolbox;
   const quoted = summary ? ` ("${summary}")` : "";
-  // Accepting a verdict answers an instruction and that task's gaps, nothing else.
+  // Accepting answers an instruction and what was accepted, nothing else.
   for (const instruction of accepted.size > 0 ? [] : instructions) {
     const taskKey = instructionTaskKey({
       message: instruction.message,
@@ -80,7 +81,9 @@ export function guardSilentTurn(
       trigger.kind === INTERFACE_MISMATCH_TRIGGER &&
       trigger.pair !== undefined &&
       accepted.has(pairKey(trigger.pair));
-    if (gapsAccepted || mismatchAccepted) continue;
+    const partialAccepted =
+      trigger.kind === "partial" && accepted.has(partialKey(trigger.taskKey ?? ""));
+    if (gapsAccepted || mismatchAccepted || partialAccepted) continue;
     ask({
       question:
         `The supervisor looked at this and changed nothing${quoted}. ` +

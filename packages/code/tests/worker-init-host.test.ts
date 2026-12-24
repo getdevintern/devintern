@@ -211,6 +211,58 @@ describe("worker init host checks (wizard)", () => {
     expect(host.installAgent?.id).toBe("install-agent");
     expect(host.installAgent?.command).toBe("curl -fsSL https://claude.ai/install.sh | bash");
   });
+
+  const SIGNED_OUT: HostChecks = {
+    harness: {
+      id: "harness",
+      label: "Agent harness",
+      status: "action",
+      detail: "claude-code: installed but not signed in",
+      hint: "Sign in as the user the worker runs as: run `claude`, then `/login`",
+      signedOut: { name: "claude-code", displayName: "Claude Code" },
+    },
+    git: "/usr/bin/git",
+    harnessId: "claude-code",
+  };
+  const SIGN_IN_PROMPT =
+    "Sign in to Claude Code in another terminal, then press Enter to check again (s to continue without it): ";
+
+  test("a signed-out agent is a problem, and Enter checks again until it is signed in", async () => {
+    const { deps: wizard, events } = deps(SIGNED_OUT);
+    let probes = 0;
+    wizard.checkHost = async () =>
+      ++probes < 3
+        ? SIGNED_OUT
+        : { ...SIGNED_OUT, harness: { id: "harness", label: "Agent harness", status: "ok" } };
+    await runWorkerInit(wizard);
+    expect(events.filter((event) => event === `ask:${SIGN_IN_PROMPT}`)).toHaveLength(2);
+    const output = logs.join("\n");
+    expect(output).toContain("❌ Agent CLI: claude-code: installed but not signed in");
+    expect(output).toContain("run `claude`, then `/login`");
+    expect(output).toContain("✅ Agent CLI");
+  });
+
+  test("s continues without the agent sign-in and asks only once", async () => {
+    const { deps: wizard, events } = deps(SIGNED_OUT, (question) =>
+      question === SIGN_IN_PROMPT ? "s" : "",
+    );
+    await runWorkerInit(wizard);
+    expect(events.filter((event) => event === `ask:${SIGN_IN_PROMPT}`)).toHaveLength(1);
+    expect(events).toContain("tracker");
+  });
+
+  test("defaultCheckHost probes the configured agent even when AGENT_HARNESS is set", async () => {
+    const claude = path.join(tempDir, "claude");
+    writeFileSync(claude, "#!/bin/sh\necho '{\"loggedIn\": false}'\nexit 1\n", { mode: 0o755 });
+    const host = await defaultCheckHost({
+      processEnv: { PATH: `${tempDir}:/usr/bin:/bin`, AGENT_HARNESS: "claude-code" },
+      workspaceDir,
+      noService: true,
+      loginHidden: false,
+    });
+    expect(host.harness.status).toBe("action");
+    expect(host.harness.signedOut?.displayName).toBe("Claude Code");
+  });
 });
 
 describe("worker init --non-interactive host problems", () => {

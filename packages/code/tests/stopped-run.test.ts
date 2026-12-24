@@ -10,8 +10,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { publishImplementation } from "../src/lib/agent/run-harness-finalize";
+// oxlint-disable-next-line import/no-namespace -- spied on by the hook-fix test
+import * as gitHookFixer from "../src/lib/agent/git-hook-fixer";
+// oxlint-disable-next-line import/no-namespace -- spied on by the hook-fix test
+import * as plan from "../src/lib/agent/plan";
+import { createGitHelpers } from "../src/lib/agent/run-harness-git";
+import { PRManager } from "../src/lib/code-host";
+import { Utils } from "../src/lib/utils";
 import { runContext } from "../src/lib/cli/context";
-import { beginShutdown, resetShutdownState } from "../src/lib/cli/shutdown-state";
+import { beginShutdown, isShuttingDown, resetShutdownState } from "../src/lib/cli/shutdown-state";
 import { RUN_ORIGIN_ENV } from "../src/lib/observability/analytics";
 import { getRetryState, recordIncompleteAttempt } from "../src/lib/state/retry-state";
 import {
@@ -22,7 +29,7 @@ import {
   resetRunRecorder,
 } from "../src/lib/state/run-recorder";
 import { settleImplementationRun } from "../src/lib/task/pipeline";
-import { finishUnfinishedRun } from "../src/lib/task/preserve-work";
+import { finishUnfinishedRun, preserveUnfinishedWork } from "../src/lib/task/preserve-work";
 import { handleTaskFailure } from "../src/lib/task/task-failure";
 import type { TaskTrackerClient } from "../src/lib/trackers/client";
 
@@ -166,6 +173,220 @@ describe("stopped run", () => {
 
     const refs = git(repo, "ls-remote", "origin", "refs/heads/feature/*");
     expect(refs.trim().split("\t")[1] ?? "").toBe(pushed);
+  });
+
+  test.each([
+    { stopDuring: "rev-parse", pushes: 0, push: undefined },
+    { stopDuring: "push", pushes: 1, push: { branch: "feature/eng-keep", sha: "abc123" } },
+    {
+      stopDuring: "never",
+      pushes: 1,
+      push: { branch: "feature/eng-keep", sha: "abc123", confirmed: true },
+    },
+  ])("the preservation push is recorded and re-checks for a stop: %p", async (row) => {
+    const cwd = mkdtempSync(join(tmpdir(), "stopped-run-preserve-"));
+    dirs.push(cwd);
+    execFileSync("git", ["init", "--quiet", cwd]);
+    beginRun({ origin: "task", taskKey: "ENG-KEEP" });
+    const runId = getActiveRunContext()!.id;
+    let pushes = 0;
+    await preserveUnfinishedWork({
+      taskKey: "ENG-KEEP",
+      cwd,
+      git: async (args) => {
+        const command = args[0]!;
+        if (command === row.stopDuring) beginShutdown();
+        if (command === "push") pushes++;
+        const output =
+          { branch: "feature/eng-keep", "rev-list": "1", "rev-parse": "abc123" }[command] ?? "";
+        // A push the stop killed: git never reported success.
+        const success = !(command === "push" && row.stopDuring === "push");
+        return { success, output, error: "" };
+      },
+    });
+
+    expect(pushes).toBe(row.pushes);
+    const store = new RunStore();
+    try {
+      expect(store.getRun(runId)?.push).toEqual(row.push);
+    } finally {
+      store.close();
+    }
+  });
+
+  test.each([
+    { stopped: true, creates: 0 },
+    { stopped: false, creates: 1 },
+  ])("a stop after the pre-PR check is honored before the create request: %p", async (row) => {
+    const originalFetch = globalThis.fetch;
+    const originalToken = process.env.GITHUB_TOKEN;
+    const creates: string[] = [];
+    process.env.GITHUB_TOKEN = "test-token";
+    globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
+      if (init?.method === "POST") creates.push(String(input));
+      return Response.json({ message: "stub" }, { status: 400 });
+    }) as typeof fetch;
+    spyOn(Utils, "getCurrentBranch").mockResolvedValue("feature/eng-late");
+    spyOn(Utils, "isProtectedBranch").mockResolvedValue(false);
+    // The last thing awaited before the create request.
+    spyOn(Utils, "remoteBranchExists").mockImplementation(async () => {
+      if (row.stopped) beginShutdown();
+      return true;
+    });
+    spyOn(PRManager.prototype, "detectRepository").mockResolvedValue({
+      platform: "github",
+      provider: "github",
+      instanceUrl: "https://github.com",
+      projectPath: "acme/api",
+      repository: "acme/api",
+    });
+    beginRun({ origin: "task", taskKey: "ENG-LATE" });
+    const runId = getActiveRunContext()!.id;
+    try {
+      const { createPrAndTransition } = createGitHelpers({
+        task: { key: "ENG-LATE", summary: "Add search" },
+        prTargetBranch: "main",
+        prTargetBranchExplicit: true,
+        skipComments: true,
+      } as unknown as Parameters<typeof createGitHelpers>[0]);
+      await createPrAndTransition("done");
+    } finally {
+      globalThis.fetch = originalFetch;
+      if (originalToken === undefined) delete process.env.GITHUB_TOKEN;
+      else process.env.GITHUB_TOKEN = originalToken;
+    }
+
+    expect(creates).toHaveLength(row.creates);
+    const store = new RunStore();
+    try {
+      // A called-off create is not a PR failure; a rejected one is.
+      expect(store.getRun(runId)?.prFailure !== undefined).toBe(!row.stopped);
+    } finally {
+      store.close();
+    }
+  });
+
+  test.each([
+    { platform: "github", lost: false },
+    { platform: "github", lost: true },
+    { platform: "gitlab", lost: false },
+    { platform: "bitbucket", lost: false },
+  ] as const)("a stop while a create is being retried sends no second one: %p", async (row) => {
+    const originalFetch = globalThis.fetch;
+    const env = { ...process.env };
+    Object.assign(process.env, {
+      GITHUB_TOKEN: "test",
+      GITLAB_CODE_HOST_TOKEN: "test",
+      BITBUCKET_TOKEN: "test",
+      DEVINTERN_EXPERIMENTAL_GITLAB_CODE_HOST: "true",
+    });
+    delete process.env.DEVINTERN_FETCH_MAX_RETRIES;
+    let creates = 0;
+    globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
+      if (init?.method === "POST") {
+        creates++;
+        beginShutdown();
+        if (row.lost) throw new TypeError("fetch failed");
+        return new Response("{}", { status: 503, headers: { "Retry-After": "0" } });
+      }
+      if (String(input).endsWith("/version")) return Response.json({ version: "18.0.0" });
+      return Response.json({
+        id: 1,
+        name: "main",
+        default_branch: "main",
+        path_with_namespace: "acme/api",
+        web_url: "https://gitlab.com/acme/api",
+      });
+    }) as typeof fetch;
+    const manager = new PRManager();
+    spyOn(manager, "detectRepository").mockResolvedValue({
+      platform: row.platform,
+      provider: row.platform,
+      instanceUrl: `https://${row.platform}.com`,
+      projectPath: "acme/api",
+      repository: row.platform === "bitbucket" ? "api" : "acme/api",
+      workspace: "acme",
+    } as never);
+    try {
+      const result = await manager.createPullRequest(
+        { key: "ENG-RETRY", summary: "Add search" } as never,
+        "feature/eng-retry",
+        "main",
+        "done",
+        { isCancelled: isShuttingDown },
+      );
+      expect(result).toMatchObject({ success: false, cancelled: true });
+      expect(creates).toBe(1);
+    } finally {
+      globalThis.fetch = originalFetch;
+      for (const key of Object.keys(process.env)) if (!(key in env)) delete process.env[key];
+      Object.assign(process.env, env);
+    }
+  });
+
+  test.each([
+    { succeeds: true, after: { confirmed: true } },
+    { succeeds: false, after: {} },
+  ])("the push is recorded before it starts and confirmed after: %p", async (row) => {
+    beginRun({ origin: "task", taskKey: "ENG-PUSH" });
+    const runId = getActiveRunContext()!.id;
+    const read = () => {
+      const store = new RunStore();
+      try {
+        return store.getRun(runId)?.push;
+      } finally {
+        store.close();
+      }
+    };
+    let during: unknown;
+    spyOn(Utils, "getCurrentBranch").mockResolvedValue("feature/eng-push");
+    spyOn(Utils, "pushCurrentBranch").mockImplementation(async () => {
+      during = read();
+      return { success: row.succeeds, message: "stub" };
+    });
+    const { pushWithHookRetry } = createGitHelpers({
+      hookRetries: 0,
+    } as unknown as Parameters<typeof createGitHelpers>[0]);
+
+    await pushWithHookRetry();
+
+    const sha = execFileSync("git", ["rev-parse", "HEAD"], {
+      cwd: import.meta.dir,
+      encoding: "utf8",
+    }).trim();
+    expect(during).toEqual({ branch: "feature/eng-push", sha });
+    expect(read()).toEqual({ branch: "feature/eng-push", sha, ...row.after });
+  });
+
+  test("the push intent is recorded before a hook-fix agent that may push", async () => {
+    beginRun({ origin: "task", taskKey: "ENG-HOOK" });
+    const runId = getActiveRunContext()!.id;
+    let during: unknown;
+    spyOn(Utils, "getCurrentBranch").mockResolvedValue("feature/eng-hook");
+    spyOn(Utils, "runPrePushHookLocally").mockResolvedValue({
+      success: false,
+      message: "hook failed",
+      hookError: "lint",
+    });
+    spyOn(gitHookFixer, "runAgentHarnessToFixGitHook").mockImplementation(async () => {
+      const store = new RunStore();
+      try {
+        during = store.getRun(runId)?.push;
+      } finally {
+        store.close();
+      }
+      return false;
+    });
+    spyOn(plan, "logHookErrorToFile").mockImplementation(() => {});
+    const { validatePrePushHook } = createGitHelpers({
+      hookRetries: 1,
+      publishedBeforeRun: { branch: "feature/eng-hook", sha: "earlier" },
+    } as unknown as Parameters<typeof createGitHelpers>[0]);
+
+    await validatePrePushHook("test");
+
+    expect(during).toMatchObject({ branch: "feature/eng-hook", before: "earlier" });
+    expect(during).not.toHaveProperty("confirmed");
   });
 
   test("a stop that arrives during the push opens no pull request", async () => {

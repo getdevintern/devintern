@@ -27,6 +27,7 @@ import { command } from "../../helpers/process";
 import type { CommandResult } from "../../helpers/process";
 import { proxyEnvironment, startRecordingProxy } from "../../helpers/recording-proxy";
 import type { RecordingProxy } from "../../helpers/recording-proxy";
+import { stubHarness } from "../../helpers/sandbox";
 import { storeSession } from "../../helpers/signed-in-worker";
 import { FakeSupabaseAuth, fakeAccessToken } from "../../providers/fake-supabase-auth";
 
@@ -94,6 +95,8 @@ test.skipIf(!existsSync(cliPath))(
         WORKER_RELAY_URL: relay.url,
         E2E_SUPABASE_URL: auth.url,
         BUN_OPTIONS: `--preload ${SUPABASE_PRELOAD}`,
+        // Doctor asks the agent for its sign-in: never the contributor's own CLI.
+        CLAUDE_CODE_CLI_PATH: stubHarness(root, "claude"),
       };
       const workspaceDir = env.DEVINTERN_WORKSPACE_DIR!;
       mkdirSync(workspaceDir, { recursive: true });
@@ -251,6 +254,8 @@ test.skipIf(!existsSync(cliPath))(
         WORKER_RELAY_URL: relay.url,
         E2E_SUPABASE_URL: auth.url,
         BUN_OPTIONS: `--preload ${SUPABASE_PRELOAD}`,
+        // Doctor asks the agent for its sign-in: never the contributor's own CLI.
+        CLAUDE_CODE_CLI_PATH: stubHarness(root, "claude"),
       };
       const workspaceDir = env.DEVINTERN_WORKSPACE_DIR!;
       mkdirSync(workspaceDir, { recursive: true });
@@ -300,13 +305,14 @@ test.skipIf(!existsSync(cliPath))(
 
       poll = "authorized";
       const finished = await connect("--status");
-      expect(finished.exitCode, finished.stderr).toBe(1);
+      expect(finished.exitCode, finished.stderr).toBe(0);
       expect(document(finished)).toMatchObject({
         ...conflict,
-        result: "failure",
+        result: "connected",
         credential: { kind: "oauth" },
         login: "octocat",
       });
+      expect((document(finished).warnings as string[])[0]).toContain("owned by another worker");
       expect(stepIds(finished)).toEqual(["takeover"]);
       expect(
         JSON.parse(readFileSync(join(workspaceDir, "credentials", "github.json"), "utf8")),
@@ -319,6 +325,160 @@ test.skipIf(!existsSync(cliPath))(
       auth?.stop();
       await proxy?.close();
       rmSync(root, { recursive: true, force: true });
+    }
+  },
+  120_000,
+);
+
+/** A GitHub Issues-only workspace signed in to DevIntern, and the loopback fakes around it. */
+async function githubSignInFixture(failCapabilities: number) {
+  const root = mkdtempSync(join(tmpdir(), "devintern-e2e-github-oauth-capability-"));
+  const sessionToken = fakeAccessToken("e2e-user");
+  let relay: FakeRelay | undefined;
+  let auth: FakeSupabaseAuth | undefined;
+  let proxy: RecordingProxy | undefined;
+  try {
+    relay = new FakeRelay({
+      token: `drt_e2e${crypto.randomUUID().replace(/-/g, "")}`,
+      accessToken: sessionToken,
+      capabilities: { githubUserTokens: true },
+      connectActions: (action) => {
+        switch (action) {
+          case "github-oauth-start":
+            return { body: { authorizeUrl: AUTHORIZE_URL, expiresAt: Date.now() + 600_000 } };
+          case "github-oauth-poll":
+            return { body: { status: "pending" } };
+          default:
+            return undefined;
+        }
+      },
+    });
+    relay.failCapabilitiesNext(failCapabilities);
+    auth = new FakeSupabaseAuth(sessionToken);
+    proxy = await startRecordingProxy();
+    const env: Record<string, string> = {
+      ...isolatedEnvironment(root),
+      ...proxyEnvironment(proxy.url),
+      WORKER_RELAY_URL: relay.url,
+      E2E_SUPABASE_URL: auth.url,
+      BUN_OPTIONS: `--preload ${SUPABASE_PRELOAD}`,
+      // Doctor asks the agent for its sign-in: never the contributor's own CLI.
+      CLAUDE_CODE_CLI_PATH: stubHarness(root, "claude"),
+    };
+    const workspaceDir = env.DEVINTERN_WORKSPACE_DIR!;
+    mkdirSync(workspaceDir, { recursive: true });
+    writeFileSync(
+      join(workspaceDir, "workspace.toml"),
+      [
+        "[defaults]",
+        'tracker = "github"',
+        'task_query = "is:open label:devintern"',
+        "",
+        "[[repos]]",
+        'name = "app"',
+        'remote = "git@bitbucket.org:acme/app.git"',
+        "",
+      ].join("\n"),
+    );
+    writeFileSync(join(workspaceDir, ".env"), "TASK_TRACKER=github\nGITHUB_REPO=acme/issues\n", {
+      mode: 0o600,
+    });
+    storeSession(join(workspaceDir, "state", "code", ".auth-session.json"), {
+      accessToken: sessionToken,
+      refreshToken: "e2e-session-refresh",
+    });
+    const connect = (args: string[]) =>
+      command([process.execPath, cliPath, "worker", "connect", "github", ...args], root, env);
+    return {
+      relay,
+      proxy,
+      root,
+      connect,
+      cleanup: async () => {
+        await relay?.cleanup();
+        auth?.stop();
+        await proxy?.close();
+        rmSync(root, { recursive: true, force: true });
+      },
+    };
+  } catch (error) {
+    await relay?.cleanup();
+    auth?.stop();
+    await proxy?.close();
+    rmSync(root, { recursive: true, force: true });
+    throw error;
+  }
+}
+
+test.skipIf(!existsSync(cliPath))(
+  "connect github retries a failed sign-in capability check and starts the sign-in",
+  async () => {
+    const fixture = await githubSignInFixture(1);
+    try {
+      const started = await fixture.connect(["--no-wait", "--json"]);
+      expect(started.exitCode, started.stderr).toBe(2);
+      expect(document(started)).toMatchObject({
+        target: "github",
+        result: "action_required",
+        authorization: { state: "pending", authorizeUrl: AUTHORIZE_URL },
+      });
+      expect(document(started).nextSteps?.[0]).toMatchObject({
+        id: "github_authorize",
+        url: AUTHORIZE_URL,
+      });
+      expect(
+        fixture.relay.received.filter((request) => request === "GET /v1/capabilities"),
+      ).toHaveLength(2);
+      expect(fixture.proxy.requests()).toEqual([]);
+    } finally {
+      await fixture.cleanup();
+    }
+  },
+  120_000,
+);
+
+test.skipIf(!existsSync(cliPath))(
+  "connect github reports action_required when the capability check stays unavailable",
+  async () => {
+    const fixture = await githubSignInFixture(Number.POSITIVE_INFINITY);
+    try {
+      const started = await fixture.connect(["--no-wait", "--json"]);
+      expect(started.exitCode, started.stderr).toBe(2);
+      expect(document(started)).toMatchObject({
+        target: "github",
+        result: "action_required",
+        code: "github_oauth_unknown",
+      });
+      expect((document(started).warnings as string[])[0]).toContain(
+        "Could not check whether this relay offers GitHub sign-in",
+      );
+      expect(document(started).nextSteps?.[0]).toMatchObject({ id: "github_authorize" });
+      expect(document(started).nextSteps?.[0]?.command).toContain("--no-wait --json");
+      expect(
+        fixture.relay.connectRequests.filter((r) => r.action === "github-oauth-start"),
+      ).toEqual([]);
+
+      // A pending sign-in turns the next step into the --status command.
+      const pending = await githubSignInFixture(0);
+      try {
+        expect((await pending.connect(["--no-wait", "--json"])).exitCode).toBe(2);
+        pending.relay.failCapabilitiesNext(Number.POSITIVE_INFINITY);
+        const after = await pending.connect(["--takeover", "--json"]);
+        expect(after.exitCode, after.stderr).toBe(2);
+        expect(document(after)).toMatchObject({
+          target: "github",
+          result: "action_required",
+          code: "github_oauth_unknown",
+        });
+        expect(document(after).nextSteps?.[0]).toMatchObject({ id: "github_authorize" });
+        expect(document(after).nextSteps?.[0]?.command).toContain("--status --json");
+        expect(document(after).nextSteps?.[0]?.url).toBeUndefined();
+      } finally {
+        await pending.cleanup();
+      }
+      expect(fixture.proxy.requests()).toEqual([]);
+    } finally {
+      await fixture.cleanup();
     }
   },
   120_000,

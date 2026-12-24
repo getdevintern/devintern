@@ -1,4 +1,5 @@
 import { executeGitCommandWithConfigLockRetry, hasConfigLockError } from "./git-exec";
+import { branchPushRefspec } from "./branch-name";
 import { hasUncommittedWork, realWorkStashArgs, stageWorkTreeChanges } from "./git-stage";
 import { classifyCommitConfigError } from "./git-identity";
 import {
@@ -658,11 +659,11 @@ export async function pushCurrentBranch(options?: {
       // rewrite did not apply. Conflict resolution passes no lease, so a
       // normal push keeps its remote history untouched. A concurrent update
       // is rejected by Git and handled as divergence below.
-      pushResult = await pushWithTransientRetry(["push", "origin", currentBranch], currentBranch, {
-        verbose,
-        cwd,
-        transientRetryDelayMs,
-      });
+      pushResult = await pushWithTransientRetry(
+        ["push", "origin", branchPushRefspec(currentBranch)],
+        currentBranch,
+        { verbose, cwd, transientRetryDelayMs },
+      );
       if (pushResult.success) {
         return {
           success: true,
@@ -672,7 +673,7 @@ export async function pushCurrentBranch(options?: {
     } else {
       // Remote branch doesn't exist, push with -u flag to set upstream
       pushResult = await pushWithTransientRetry(
-        ["push", "-u", "origin", currentBranch],
+        ["push", "-u", "origin", branchPushRefspec(currentBranch)],
         currentBranch,
         { verbose, cwd, transientRetryDelayMs },
       );

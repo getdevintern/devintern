@@ -14,10 +14,11 @@
  * the (strictly sequential) task pipeline. Every call is best-effort:
  * recording must never fail or slow a run.
  */
-import { mkdirSync } from "fs";
+import { existsSync, mkdirSync } from "fs";
 import { dirname } from "path";
 import { runOutputsPath } from "../workspace/paths";
 import { ingestRunOutputsFile, RUN_ID_ENV, RUN_OUTPUTS_ENV } from "./run-outputs";
+import type { FinishedAgentUsage, StartedAgentUsage } from "./run-agent-usage";
 import type { RunSuggestion } from "../agent/run-suggestions";
 import type { RunFailure } from "./run-outcome";
 import { RunStore, warnRunRecordingFailure } from "./run-store";
@@ -25,14 +26,17 @@ import type {
   RunMeta,
   RunOrigin,
   RunOutcomeDetail,
+  RunPush,
   RunStage,
   RunStageRecord,
   RunStatus,
   StageStatus,
 } from "./run-types";
+import { resolveQueueDbPath } from "./webhook-queue";
 
 export { RunStore } from "./run-store";
 export type {
+  DeadRunSelector,
   ReapOrphanedRunsOptions,
   RunFilter,
   RunMeta,
@@ -305,6 +309,46 @@ export function recordRunSuggestions(suggestions: readonly RunSuggestion[]): voi
   }
 }
 
+/**
+ * Record that an agent process of a run started. The run may belong to the
+ * worker that spawned this process, which then has no store of its own open.
+ *
+ * @param row - Run, step, and what the process was configured with
+ * @param startedAt - Epoch ms when the process started
+ * @returns Completes the row; undefined when nothing was recorded
+ */
+export function beginAgentUsage(
+  row: StartedAgentUsage,
+  startedAt: number,
+): ((end: FinishedAgentUsage) => void) | undefined {
+  let opened: RunStore | undefined;
+  try {
+    if (!currentStore) {
+      if (!existsSync(resolveQueueDbPath())) return undefined;
+      opened = new RunStore();
+    }
+    const store = currentStore ?? opened;
+    const id = store?.agentUsage.start(row, startedAt);
+    if (!store || id === undefined) {
+      opened?.close();
+      return undefined;
+    }
+    return (end) => {
+      try {
+        store.agentUsage.finish(id, end);
+      } catch (error) {
+        warnRunRecordingFailure("agent-usage", error);
+      } finally {
+        opened?.close();
+      }
+    };
+  } catch (error) {
+    opened?.close();
+    warnRunRecordingFailure("agent-usage", error);
+    return undefined;
+  }
+}
+
 /** URL of the PR the current run opened or updated, if any. */
 export function getActiveRunPrUrl(): string | undefined {
   return currentRunId === null ? undefined : (currentRunPrUrl ?? undefined);
@@ -342,6 +386,24 @@ export function recordRunPrFailure(message: string): void {
     currentStore.setRunPrFailure(currentRunId, message);
   } catch (error) {
     warnRunRecordingFailure("pr-failure", error);
+  }
+}
+
+/**
+ * Record a push of the current run's work branch (no-op when no run is
+ * active). Called before the push with no `confirmed`, and again once it
+ * succeeded: a stop request reads this to say what the run left behind.
+ *
+ * @param push - Branch, commit, and whether the push is known to have landed
+ */
+export function recordRunPush(push: RunPush): void {
+  if (currentStore === null || currentRunId === null) {
+    return;
+  }
+  try {
+    currentStore.setRunPush(currentRunId, push);
+  } catch (error) {
+    warnRunRecordingFailure("push", error);
   }
 }
 

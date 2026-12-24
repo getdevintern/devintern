@@ -26,6 +26,7 @@ import { extname, join } from "path";
 
 import type { AgentSelection } from "../agent/selection";
 
+import type { TaskThreadTarget } from "../notifications/task-thread-target";
 import type { DependencyMode } from "../dependencies/gate";
 import { evaluateDependencyGate, findDependencyCycle } from "../dependencies/gate";
 import type {
@@ -249,6 +250,8 @@ export interface InjectedTaskRequest {
   mergeUnobservable?: ReadonlyMap<string, string>;
   /** Validated harness/model/effort for the task's runs (dashboard advanced options). */
   agent?: AgentSelection;
+  /** Host thread to report the settled result back to (T3 Code). */
+  threadTarget?: TaskThreadTarget;
   /**
    * Files saved next to the prompt and listed in an `## Attachments` section
    * of the body. Callers enforce the count and size limits. Chat uploads the
@@ -515,6 +518,7 @@ export function enqueueInjectedTask(
         actor: request.actor ?? "local:add",
         ...(request.parentRunId !== undefined ? { parentRunId: request.parentRunId } : {}),
         ...(request.agent && Object.keys(request.agent).length > 0 ? { agent: request.agent } : {}),
+        ...(request.threadTarget ? { threadTarget: request.threadTarget } : {}),
         dependsOn,
         dependencyMode,
         dependencyState: initial && initial.kind !== "ready" ? initial.kind : undefined,

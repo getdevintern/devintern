@@ -13,6 +13,7 @@
  * `devintern init`); everything effectful is injectable for tests.
  */
 
+import { publicReposOnlyMessage } from "../worker/repo-access";
 import { randomBytes } from "crypto";
 
 import { findProjectRoot } from "@devintern/utils";
@@ -112,7 +113,9 @@ function logGitHubAppClosing(ctx: PromptRun): void {
   if (relayConnected) {
     ctx.log("\n⚠️  Central GitHub App events are not enabled:");
     ctx.log("   @mentions on PRs this worker did not create will not fire.");
-    if (ctx.githubAppMissing && ctx.githubAppMissing.length > 0) {
+    if (ctx.githubAppPrivateCheckout) {
+      ctx.log(`   ${publicReposOnlyMessage(ctx.githubAppPrivateCheckout)}`);
+    } else if (ctx.githubAppMissing && ctx.githubAppMissing.length > 0) {
       ctx.log(`   The App installation did not grant: ${ctx.githubAppMissing.join(", ")}.`);
       ctx.log(
         "   Add them to the App installation, then run `devintern worker connect github` again.",
@@ -159,7 +162,7 @@ function logWorkerNextSteps(ctx: PromptRun): void {
     // a missing sign-in is one step left, not a broken setup.
     ctx.log(
       blockers.every((blocker) => blocker.action)
-        ? blockers.some((blocker) => blocker.linear)
+        ? blockers.some((blocker) => blocker.linear || blocker.agent)
           ? "\n👉 Worker setup saved. Left for you before the worker can start:"
           : `\n👉 Worker setup saved. One step left: sign in to begin your ${WORKER_PILOT_OFFER}.`
         : "\n⚠️  Worker setup saved, but the worker is not ready yet. Next steps:",

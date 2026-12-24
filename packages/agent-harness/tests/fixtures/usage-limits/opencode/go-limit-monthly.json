@@ -1,0 +1,13 @@
+{
+  "description": "Go plan limit with a window and upsell, from a past incident.",
+  "provenance": "reported",
+  "exitCode": 1,
+  "stdout": "",
+  "stderr": "Error: OpenCode Go usage limit reached (monthly, resets in 6d 23h). To keep going now, turn on Extra Usage.\n",
+  "expect": {
+    "limited": true,
+    "source": "text",
+    "resetsAt": "6d 23h",
+    "period": "monthly"
+  }
+}

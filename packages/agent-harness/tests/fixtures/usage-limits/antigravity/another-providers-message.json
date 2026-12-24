@@ -1,0 +1,10 @@
+{
+  "description": "A limit message agy does not print, at the end of a failed run.",
+  "provenance": "assumed",
+  "exitCode": 1,
+  "stdout": "Claude usage limit reached\n",
+  "stderr": "",
+  "expect": {
+    "limited": false
+  }
+}

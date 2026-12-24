@@ -196,6 +196,33 @@ describe("RelayAcquirer", () => {
     expect(queue.hasProcessed("relay", "github:dup")).toBe(true);
   });
 
+  test("a replayed envelope does not start a second run", async () => {
+    // A relay rewinds and re-sends withheld events, possibly long after the
+    // first delivery, with `repoPrivate` and fields this worker does not know.
+    const review = { ...envelope({ seq: 4, ref: { pr: 5 }, deliveryId: "replayed" }) };
+    const replay = { ...review, repoPrivate: false, somethingNew: true } as RelayEnvelope;
+    const cursor = () => workerState.getCursor(`relay:${RELAY_URL}`)?.cursorValue;
+    const first = makeAcquirer([{ events: [review], cursor: 4 }], {
+      agentPrs: [["acme/webapp", 5]],
+    });
+    first.acquirer.start();
+    await waitFor(() => cursor() === "4");
+    await first.acquirer.stop();
+
+    const second = makeAcquirer(
+      [
+        { events: [replay], cursor: 4 },
+        { events: [{ ...replay, seq: 9 }], cursor: 9 },
+      ],
+      { agentPrs: [["acme/webapp", 5]] },
+    );
+    second.acquirer.start();
+    await waitFor(() => cursor() === "9");
+    await second.acquirer.stop();
+
+    expect(log.addressed).toEqual([["acme/webapp", 5]]);
+  });
+
   test("reviews on non-agent PRs go to the mention review handler, not addressPr", async () => {
     const reviews: Array<[string, number, string]> = [];
     const ts = "2026-11-26T10:00:00Z";

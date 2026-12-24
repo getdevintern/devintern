@@ -3,6 +3,7 @@ import { dirname, resolve } from "path";
 import { enforceLicenseOrExit, loadEnvironment, loadSupabaseConfig } from "../cli/bootstrap";
 import { bootstrapCheckoutEnv, checkoutEnvPath } from "../cli/checkout-env";
 import { hasHelpArg } from "../cli/help";
+import { stripTaskThreadEnv } from "../notifications/task-thread-target";
 import { flushAnalytics, trackDoctorRun } from "./analytics";
 import type { runWorkerDoctorText } from "./worker-doctor-text";
 
@@ -12,6 +13,9 @@ import type { runWorkerDoctorText } from "./worker-doctor-text";
  */
 export async function runDashboardCommand(args: string[]): Promise<void> {
   loadEnvironment();
+  // Standalone retry/manual task spawns inherit this process environment, so
+  // drop an inherited T3 Code thread context before serving.
+  stripTaskThreadEnv(process.env);
 
   let port: number | undefined;
   let host: string | undefined;
@@ -108,6 +112,7 @@ export async function runDashboardCommand(args: string[]): Promise<void> {
     supabaseConfig: loadSupabaseConfig(),
     requireAutomation: true,
     allowTrial: true,
+    allowPublicRepos: true,
   });
   if (licenseResult.trialAvailable) {
     licenseResult.valid = false;

@@ -1,0 +1,11 @@
+{
+  "description": "Weekly window at 100% with credits available, and the turn failed for an unrelated reason whose message holds 429.",
+  "provenance": "assumed",
+  "exitCode": 1,
+  "stdout": "",
+  "stderr": "session id: 00000000-0000-4000-8000-000000000000\n--------\nuser\ndo the thing\nERROR: stream disconnected before completion: see line 429\nERROR: stream disconnected before completion: see line 429\n",
+  "sessionLog": "{\"timestamp\":\"2026-12-17T14:27:20.000Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"task_started\"}}\n{\"timestamp\":\"2026-12-17T14:27:20.000Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"token_count\",\"rate_limits\":{\"primary\":{\"used_percent\":41.5,\"window_minutes\":300,\"resets_at\":1797530000},\"secondary\":{\"used_percent\":100.0,\"window_minutes\":10080,\"resets_at\":1798039736},\"credits\":{\"has_credits\":true}}}}\n{\"timestamp\":\"2026-12-17T14:27:20.000Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"task_complete\",\"last_agent_message\":null,\"error\":{\"message\":\"stream disconnected before completion: see line 429\",\"codex_error_info\":\"other\"}}}\n",
+  "expect": {
+    "limited": false
+  }
+}

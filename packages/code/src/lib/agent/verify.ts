@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "fs";
 import { dirname, isAbsolute, join, resolve } from "path";
 import { UsageLimitError } from "@devintern/agent-harness";
-import { resolveOutputDir } from "../config/output-dir";
+import { ensureOutputDir, taskOutputDir } from "../config/output-dir";
 import {
   filterByPriority,
   getPRDiff,
@@ -10,7 +10,9 @@ import {
 } from "../review/auto-review-loop";
 import { buildVerdictFollowUpPrompt, VERDICT_DELIVERY_NOTE } from "../review/verdict-delivery";
 import type { ReviewFeedback, ReviewFeedbackItem, ReviewPriority } from "../../types/auto-review";
+import type { StepAgentOptions } from "../../types/settings";
 import { isShuttingDown } from "../cli/shutdown-state";
+import { SCRATCH_DIR_NOTE } from "../prompts/scratch-dir";
 import { untrustedContentBlock } from "../prompts/untrusted-content";
 import { MAX_DETAIL_LENGTH, noteRunFailure, recordRunStage } from "../state/run-recorder";
 import { failureFromError } from "../state/run-outcome";
@@ -18,6 +20,7 @@ import type { TaskStepResult } from "../task/step-runner";
 import type { DeliveryState } from "./run-harness-finalize";
 import { harnessRoundLabel } from "../observability/harness-logs";
 import { nextAgentRound } from "./agent-rounds";
+import { runJudgingPass } from "./step-agent";
 import { readHeadSha } from "../utils/git-head";
 import { runContext } from "../cli/context";
 import {
@@ -28,7 +31,7 @@ import {
 } from "./verify-scope";
 import type { RemainingWorkItem } from "./verify-scope";
 
-export interface VerifyConfig {
+export interface VerifyConfig extends StepAgentOptions {
   /** Inline instructions or a prompt file relative to the working directory. */
   prompt?: string;
   onFail?: "loopback" | "halt" | "warn";
@@ -79,7 +82,7 @@ function buildVerifyPrompt(config: VerifyConfig, taskContent: string, diff: stri
   // external diff here; re-framing the task would nest frames and neutralize the
   // authentic inner boundary markers.
   const framedDiff = untrustedContentBlock(`\`\`\`diff\n${diff}\n\`\`\``, "implementation diff");
-  return `${instructionsFor(config, cwd)}\n\n${PRE_DELIVERY_NOTE}\n\n${OUT_OF_REPO_NOTE}\n\n${VERDICT_DELIVERY_NOTE}\n\n## Task\n${taskContent.trimEnd()}\n\n## Implementation diff\n${framedDiff}`;
+  return `${instructionsFor(config, cwd)}\n\n${PRE_DELIVERY_NOTE}\n\n${SCRATCH_DIR_NOTE}\n\n${OUT_OF_REPO_NOTE}\n\n${VERDICT_DELIVERY_NOTE}\n\n## Task\n${taskContent.trimEnd()}\n\n## Implementation diff\n${framedDiff}`;
 }
 
 /**
@@ -111,7 +114,9 @@ export function buildRepairPrompt(
 /** Directory holding the task's verification artifacts. */
 function taskArtifactDir(state: DeliveryState): string {
   const ctx = state.context;
-  return ctx.taskKey ? join(resolveOutputDir(), ctx.taskKey.toLowerCase()) : dirname(ctx.taskFile);
+  if (!ctx.taskKey) return dirname(ctx.taskFile);
+  ensureOutputDir();
+  return taskOutputDir(ctx.taskKey);
 }
 
 async function saveVerification(
@@ -119,9 +124,9 @@ async function saveVerification(
   prompt: string,
   feedback: ReviewFeedback,
 ): Promise<void> {
-  const taskDir = taskArtifactDir(state);
   try {
-    mkdirSync(taskDir, { recursive: true });
+    const taskDir = taskArtifactDir(state);
+    mkdirSync(taskDir, { recursive: true, mode: 0o700 });
     writeFileSync(join(taskDir, "verify-prompt.txt"), prompt);
     writeFileSync(join(taskDir, "verify-feedback.json"), JSON.stringify(feedback, null, 2));
     await state.artifacts.addFile({
@@ -208,9 +213,9 @@ async function saveVerificationFailure(
   prompt: string,
   output: string,
 ): Promise<void> {
-  const taskDir = taskArtifactDir(state);
   try {
-    mkdirSync(taskDir, { recursive: true });
+    const taskDir = taskArtifactDir(state);
+    mkdirSync(taskDir, { recursive: true, mode: 0o700 });
     writeFileSync(join(taskDir, "verify-prompt.txt"), prompt);
     writeFileSync(join(taskDir, "verify-output.txt"), output);
     await state.artifacts.addFile({
@@ -272,8 +277,12 @@ export function describeVerificationFailure(
 export function verifyDependencies(state: DeliveryState): VerifyDependencies {
   return {
     getDiff: () => state.getDiff(),
-    runAgent: (prompt, _workingDir, _harness, _executablePath, options) =>
-      state.runAgentPrompt(prompt, options),
+    // The state's runner is bound to the run's harness and model, so a pass
+    // with the step's own agent goes around it.
+    runAgent: (prompt, workingDir, harness, executablePath, options) =>
+      options?.settings
+        ? runAgentPrompt(prompt, workingDir, harness, executablePath, options)
+        : state.runAgentPrompt(prompt, options),
     parseFeedback: (output) => state.parseReviewFeedback(output, { enforceApproval: false }),
     filterItems: (items, minPriority) => state.filterByPriority(items, minPriority),
     readHeadSha,
@@ -333,19 +342,22 @@ export async function verifyImplementation(
   // A transient-failure retry below reuses this round's label.
   const label = harnessRoundLabel("verify", nextAgentRound(state, "verify"));
 
+  const judge = (text: string, passLabel: string) =>
+    runJudgingPass(deps.runAgent, {
+      step: config,
+      own: { harness: state.context.harness, path: state.context.executablePath },
+      prompt: text,
+      workingDir,
+      options: { label: passLabel, verdict: true, usageStep: "verify" },
+    });
+
   // Transient diff, agent, and JSON failures get one retry. Usage limits are
   // account-wide and must propagate immediately to worker failover.
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
       const diff = deps.getDiff(state.context.prTargetBranch, workingDir);
       prompt = buildVerifyPrompt(config, state.context.taskContent, diff, workingDir);
-      output = await deps.runAgent(
-        prompt,
-        workingDir,
-        state.context.harness,
-        state.context.executablePath,
-        { label, verdict: true },
-      );
+      output = await judge(prompt, label);
       // Parse the verdict without the auto-review approval rule: this step owns
       // the policy (`minSeverity`), and resolving a contradiction below keeps a
       // deterministic rejection out of the transient-failure retry below.
@@ -354,13 +366,7 @@ export async function verifyImplementation(
       } catch {
         // The review may be fine but its verdict missing or in prose. Ask only
         // for the JSON instead of re-running the whole review.
-        output = await deps.runAgent(
-          buildVerdictFollowUpPrompt(output),
-          workingDir,
-          state.context.harness,
-          state.context.executablePath,
-          { label: `${label} verdict`, verdict: true },
-        );
+        output = await judge(buildVerdictFollowUpPrompt(output), `${label} verdict`);
         feedback = deps.parseFeedback(output, { enforceApproval: false });
       }
       break;

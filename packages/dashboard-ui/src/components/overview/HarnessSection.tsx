@@ -199,6 +199,14 @@ function HarnessRow({
             unknown
           </span>
         )}
+        {entry.quota ? (
+          <span
+            className="text-xs text-subtle-foreground tabular-nums"
+            title="Latest quota reported by the agent CLI"
+          >
+            {entry.quota.summary}
+          </span>
+        ) : null}
         <HarnessNotice notice={notice} />
       </span>
     </li>

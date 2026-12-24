@@ -14,6 +14,7 @@ import { isAbsolute, join } from "path";
 import { GITHUB_CREDENTIAL_TEAM_ENV, withoutOAuthSatisfiedKeys } from "@devintern/task-trackers";
 import { parseEnvText, repoCredentialEnv } from "@devintern/workspace";
 
+import { stripTaskThreadEnv } from "../notifications/task-thread-target";
 import {
   gitHubSlugFromRemote,
   resolveFleetEventTeam,
@@ -26,6 +27,7 @@ import { applyAgentSelectionEnv } from "../agent/selection";
 import type { AgentSelection } from "../agent/selection";
 import { ANALYTICS_CONFIG_DIR_ENV } from "../observability/analytics";
 import { WORKER_SUBPROCESS_ENV } from "../config/config-dir";
+import { applyLicenseScopeEnv } from "../config/license-scope";
 import { GIT_AUTHOR_EMAIL_ENV, GIT_AUTHOR_NAME_ENV } from "../utils/git-identity";
 import {
   normalizeCodeHostUrl,
@@ -87,7 +89,11 @@ export const parseEnvFileContent = parseEnvText;
 
 /** Apply shared workspace values to the worker process before its license gate. */
 export function applyWorkspaceProcessEnv(workspaceDir: string): void {
-  for (const [key, value] of Object.entries(parseEnvFile(workspaceEnvPath(workspaceDir)))) {
+  const workspaceEnv = parseEnvFile(workspaceEnvPath(workspaceDir));
+  // A stale T3 Code thread id in the workspace .env must never attach worker
+  // children to an old host thread.
+  stripTaskThreadEnv(workspaceEnv);
+  for (const [key, value] of Object.entries(workspaceEnv)) {
     process.env[key] = value;
   }
 }
@@ -358,6 +364,7 @@ function composeRepoEnv(
   }
 
   applyAgentSelectionEnv(env, options.agentSelection);
+  stripTaskThreadEnv(env);
 
   return {
     env,
@@ -468,10 +475,12 @@ export function buildTeamEnv(
   workspaceDir: string = resolveWorkspaceDir(),
 ): Record<string, string> {
   const workspaceEnv = parseEnvFile(workspaceEnvPath(workspaceDir));
-  return {
+  const env: Record<string, string> = {
     ...workspaceEnv,
     ...teamOverlayEnv(workspaceEnv, team, workspaceDir),
   };
+  stripTaskThreadEnv(env);
+  return env;
 }
 
 /**
@@ -541,6 +550,7 @@ export function buildTeamTaskEnv(
   });
   env.TASK_TRACKER = team.tracker;
   env[WORKSPACE_TEAM_ENV] = team.name;
+  stripTaskThreadEnv(env);
   return env;
 }
 
@@ -606,6 +616,7 @@ export function buildRepoRunEnv(
   if (team.tracker === "jira") env[JIRA_CREDENTIAL_TEAM_ENV] = team.name;
   // GitHub is the code host for teams of any tracker.
   env[GITHUB_CREDENTIAL_TEAM_ENV] = team.name;
+  stripTaskThreadEnv(env);
   return env;
 }
 
@@ -649,6 +660,7 @@ export function buildErrorMonitorEnv(
     : {};
   const result = { ...env, ...sourceFileEnv, ...source.env };
   pinWorkerRuntimeEnv(result, workspaceDir);
+  stripTaskThreadEnv(result);
   return result;
 }
 
@@ -669,6 +681,7 @@ export function buildWorkspaceContextEnv(
   delete env[RUN_HARNESS_CHAIN_ENV];
   pinWorkerRuntimeEnv(env, workspaceDir);
   applyAgentSelectionEnv(env, options.agentSelection);
+  stripTaskThreadEnv(env);
   return env;
 }
 
@@ -711,6 +724,7 @@ export function buildTeamWorkspaceContextEnv(
   });
   env.TASK_TRACKER = team.tracker;
   env[WORKSPACE_TEAM_ENV] = team.name;
+  stripTaskThreadEnv(env);
   return env;
 }
 
@@ -720,6 +734,7 @@ function pinWorkerRuntimeEnv(env: Record<string, string | undefined>, workspaceD
   env[ANALYTICS_CONFIG_DIR_ENV] = workspaceDir;
   env.DEVINTERN_WORKSPACE_DIR = workspaceDir;
   env[WORKER_SUBPROCESS_ENV] = "1";
+  applyLicenseScopeEnv(env);
 }
 
 /**

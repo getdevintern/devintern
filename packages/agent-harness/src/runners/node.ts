@@ -9,6 +9,7 @@
 import type { ChildProcess } from "child_process";
 import { preparePromptWithAttachments } from "../attachments.js";
 import { detectMaxTurnsReached } from "../detect-max-turns.js";
+import { classifyHarnessLimit } from "../classify-limit.js";
 import { UsageLimitError } from "../detect-usage-limit.js";
 import { assertModeSupported } from "../modes.js";
 import { buildHarnessInvocation } from "../probe.js";
@@ -19,7 +20,7 @@ import { assertRunFeaturesSupported } from "../run-features.js";
 import { createAgentEventStream } from "../stream-events.js";
 import { assertStructuredOutputSupported, parseStructuredOutput } from "../structured-output.js";
 import type { AgentHarness, AgentRunOptions, AgentRunResult } from "../types.js";
-import { classifyUsageLimitAtExit, createUsageLimitIdleWatch } from "../usage-limit-at-exit.js";
+import { createUsageLimitIdleWatch } from "../usage-limit-at-exit.js";
 
 export interface NodeRunnerOptions extends AgentRunOptions {
   /** Working directory for the subprocess. */
@@ -199,7 +200,7 @@ export async function runAgentNode(
       proc.on("close", (code: number | null) => {
         clearTimeout(timeout);
         idleWatch.dispose();
-        const usage = classifyUsageLimitAtExit({ exitCode: code, stdout, stderr });
+        const usage = classifyHarnessLimit(harness, { exitCode: code, stdout, stderr });
         if (timedOut) {
           reject(new Error(`${harness.displayName} timed out after ${timeoutMinutes} minutes`));
         } else if (usage.limited) {

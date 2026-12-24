@@ -13,7 +13,7 @@ import {
   UsageLimitError,
 } from "@devintern/agent-harness";
 import type { AgentHarness } from "@devintern/agent-harness";
-import { resolveOutputDir } from "../config/output-dir";
+import { taskOutputDir } from "../config/output-dir";
 import { loadProjectSettings } from "../config/project-settings";
 import { DEFAULT_AUTO_REVIEW_ITERATIONS } from "../review/auto-review-config";
 import { createHarnessLogSink } from "../observability/harness-logs";
@@ -56,6 +56,7 @@ import type { VerifyConfig } from "./verify";
 import { runResumableSession } from "./session-resume";
 import type { AgentSessionTracker, SessionResumeRequest } from "./session-resume";
 import { parseRecordedAgentSession } from "../state/agent-session-record";
+import type { AgentUsageStep } from "../state/run-agent-usage";
 import type { RecordedAgentSession } from "../state/agent-session-record";
 import { withImplementationSummary } from "./implementation-summary";
 import { willPostTicketComment } from "./run-delivery-summary-comment";
@@ -101,6 +102,8 @@ interface RunAgentHarnessOptions {
    * it (`summary` is its report) and was deferred during `step`.
    */
   resumeDelivery?: { step: string; summary: string; checkpoint?: DeliveryCheckpoint };
+  /** Model of this one session, instead of the task's (a repair's `fixModel`). */
+  sessionModel?: string;
   /** Agent session of a run a usage limit interrupted, for the implementation session to continue. */
   resumeSession?: SessionResumeRequest;
 }
@@ -150,6 +153,7 @@ export async function runAgentSession(
   promptOverride?: string,
   label = "implementation",
   sessionTracker?: AgentSessionTracker,
+  step: AgentUsageStep = "implement",
 ): Promise<AgentSessionResult> {
   const options = withSessionDefaults(input);
   const {
@@ -187,12 +191,14 @@ export async function runAgentSession(
 
   const timeoutMinutes = agentTimeoutMinutes();
 
+  const model = options.sessionModel ?? resolveAgentModel(harness.name);
+  const effort = resolveAgentEffort();
   const { args: agentArgs, env: agentEnv } = await buildHarnessInvocation(harness, resolvedPath, {
     maxTurns,
     skipPermissions: true,
     workingDir: process.cwd(),
-    model: resolveAgentModel(harness.name),
-    effort: resolveAgentEffort(),
+    model,
+    effort,
     ...sessionTracker?.runOptions(),
   });
   console.log(`🚀 Launching ${harness.displayName}...`);
@@ -244,6 +250,7 @@ export async function runAgentSession(
     },
     {
       harness,
+      call: { step, model, effort },
       timeoutMinutes,
       echo: true,
       completedOutput: completedSummaryBeforeLimit,
@@ -316,7 +323,7 @@ async function resumedSession(
   if (options.enableGit && !options.gitAuthor) await primeAgentCommitIdentity(process.cwd());
   if (options.taskKey) {
     // Rewritten so the report counts as this run's (summary files are read by mtime).
-    const taskDir = join(resolveOutputDir(), options.taskKey.toLowerCase());
+    const taskDir = taskOutputDir(options.taskKey);
     mkdirSync(taskDir, { recursive: true });
     writeFileSync(join(taskDir, "implementation-summary.md"), resume.summary, "utf8");
   }
@@ -410,6 +417,7 @@ function throwOnAgentFailure(
     stdout: exit.stdout,
     stderr: exit.stderr,
     durationMs: Date.now() - run.runStartedAt,
+    events: exit.events,
   });
   if (startupFailure) {
     console.log(`\n🛠️  ${harness.displayName} could not start: ${startupFailure.reason}`);
@@ -447,11 +455,7 @@ async function haltOnMaxTurns(halt: SessionHalt, stdout: string, stderr: string)
   const report = stdout.trim() ? stdout : (matchedLine ?? HALT_REASONS.maxTurns);
   if (taskKey) {
     try {
-      const summaryFile = join(
-        resolveOutputDir(),
-        taskKey.toLowerCase(),
-        "implementation-summary-incomplete.md",
-      );
+      const summaryFile = join(taskOutputDir(taskKey), "implementation-summary-incomplete.md");
       writeFileSync(summaryFile, report, "utf8");
       console.log(`\n💾 Saved incomplete implementation to: ${summaryFile}`);
 
@@ -489,8 +493,7 @@ async function haltOnUnfinishedWork(
   if (taskKey && stdout.trim()) {
     try {
       const summaryFile = join(
-        resolveOutputDir(),
-        taskKey.toLowerCase(),
+        taskOutputDir(taskKey),
         incomplete || detectOpenQuestions(stdout).awaitingInput
           ? "implementation-summary-incomplete.md"
           : "implementation-summary.md",
@@ -581,7 +584,7 @@ function recordCompletedImplementation(
   startedAt: number,
   session: RecordedAgentSession | undefined,
 ): void {
-  const taskDir = input.taskKey ? join(resolveOutputDir(), input.taskKey.toLowerCase()) : undefined;
+  const taskDir = input.taskKey ? taskOutputDir(input.taskKey) : undefined;
   if (!taskDir) return;
   const { incomplete, report, briefing } = readImplementationReport(taskDir, startedAt);
   const model = resolveAgentModel(input.harness.name);
@@ -649,7 +652,7 @@ function recordHaltedImplementation(
   startedAt: number,
   error: unknown,
 ): void {
-  const taskDir = input.taskKey ? join(resolveOutputDir(), input.taskKey.toLowerCase()) : undefined;
+  const taskDir = input.taskKey ? taskOutputDir(input.taskKey) : undefined;
   if (!taskDir || !hasRunStage("implementation")) return;
   const fresh = readImplementationReport(taskDir, startedAt);
   const recorded = recordedImplementation();
@@ -740,8 +743,9 @@ export async function runAgentHarness(input: RunAgentHarnessOptions): Promise<st
         pipelineDir: pipelineDirFor(selection),
         artifactPolicy: configuredPipeline?.artifacts,
         artifactUploader,
-        runRepair: async (prompt, label) => {
-          const repair = await runAgentSession(input, prompt, label);
+        runRepair: async (prompt, label, step, model) => {
+          const repairInput = model ? { ...input, sessionModel: model } : input;
+          const repair = await runAgentSession(repairInput, prompt, label, undefined, step);
           return repair.kind === "complete"
             ? { kind: "complete", stdout: repair.context.stdoutOutput }
             : { kind: "halted" };

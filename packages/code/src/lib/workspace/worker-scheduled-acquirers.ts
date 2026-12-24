@@ -11,6 +11,7 @@ import { AutomationAcquirer } from "../automation/acquirer";
 import type { AutomationRunContext } from "../automation/acquirer";
 import { automationTaskArgs } from "../automation/config";
 import { EstimationAcquirer } from "../automation/estimation-acquirer";
+import { isRepoHeld } from "../worker/repo-access";
 import { JobNotStartedError } from "../worker/supervisor";
 import type { TaskSupervisor } from "../worker/supervisor";
 import { findRepo } from "./config";
@@ -29,8 +30,12 @@ import type { WorkerReloadRegistry } from "./worker-runtime";
 /**
  * Admit an automation context and retain its supervisor slot until the
  * acquirer releases that context after its subprocess settles.
+ *
+ * @returns The admitted context, or `null` when `resolveContext` declined (busy)
+ * @throws {@link JobNotStartedError} when a hold or shutdown drain kept the run
+ *   from starting, which is not the same as busy: the occurrence stays due
  */
-async function withSupervisorSlot(
+export async function withSupervisorSlot(
   resolveContext: () => Promise<AutomationRunContext | null>,
   supervisor: TaskSupervisor,
   request: {
@@ -62,7 +67,7 @@ async function withSupervisorSlot(
       }
       if (signal.aborted) {
         await context.release();
-        throw new Error("The worker stopped while preparing the scheduled run.");
+        throw new JobNotStartedError("The worker stopped while preparing the scheduled run.");
       }
       const releaseContext = context.release;
       let released = false;
@@ -82,12 +87,7 @@ async function withSupervisorSlot(
     },
   });
   void scheduled.catch(rejectAdmission);
-  try {
-    return await admitted;
-  } catch (error) {
-    if (error instanceof JobNotStartedError) return null;
-    throw error;
-  }
+  return admitted;
 }
 
 /** The worker's automation and estimation schedulers. */
@@ -116,10 +116,15 @@ export function buildScheduledAcquirers(options: {
     automations: resolveFleetAutomations(config).automations,
     dbPath,
     workspaceDir,
+    admissionsBlocked: () => supervisor.admissionsBlocked(),
     // Each automation's `open_pr` decides PR creation — workspace-level
     // `worker_task_args` (`--create-pr --auto-review`) applies only when the
     // schedule opts in, and off/omitted runs get `--no-git` instead.
     automationArgs: (automation) => automationTaskArgs(automation, fleetTaskArgs(config)),
+    isHeld: (automation) =>
+      isRepoHeld(
+        automation.repo ?? (config.repos.length === 1 ? config.repos[0]?.name : undefined),
+      ),
     harnessBlockedUntil: (automation) =>
       automationHarnessBlockedUntil(config, workspaceDir, automation),
     resolveContext: async (automation) => {
@@ -144,6 +149,9 @@ export function buildScheduledAcquirers(options: {
   const estimations = new EstimationAcquirer({
     estimations: scheduledEstimations(config),
     dbPath,
+    admissionsBlocked: () => supervisor.admissionsBlocked(),
+    // A sweep reads the tracker without a repository, so none makes it public.
+    isHeld: (estimation) => isRepoHeld(undefined, `estimation ${estimation.id}`),
     harnessBlockedUntil: (estimation) =>
       estimationHarnessBlockedUntil(config, workspaceDir, estimation),
     resolveContext: (estimation) =>

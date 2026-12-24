@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "
 import { join } from "node:path";
 import { maxTurnsValues, recordedArgv, writeArgvRecorder } from "../../helpers/argv-recorder";
 import { cliPath, FixtureWorkspace } from "../../helpers/fixture-workspace";
-import { checkedCommand } from "../../helpers/process";
+import { checkedCommand, AGENT_TEST_TIMEOUT_MS } from "../../helpers/process";
 
 /** Dedicated fixture credential; it must never surface in hook logs. */
 const FIXTURE_TOKEN = "e2e-hook-retries-fixture-token";
@@ -125,7 +125,7 @@ test.skipIf(!existsSync(cliPath))(
       run.dispose();
     }
   },
-  60_000,
+  AGENT_TEST_TIMEOUT_MS,
 );
 
 test.skipIf(!existsSync(cliPath))(
@@ -158,7 +158,7 @@ test.skipIf(!existsSync(cliPath))(
       run.dispose();
     }
   },
-  60_000,
+  AGENT_TEST_TIMEOUT_MS,
 );
 
 test.skipIf(!existsSync(cliPath))(
@@ -184,7 +184,7 @@ test.skipIf(!existsSync(cliPath))(
       run.dispose();
     }
   },
-  60_000,
+  AGENT_TEST_TIMEOUT_MS,
 );
 
 test.skipIf(!existsSync(cliPath))(
@@ -215,7 +215,7 @@ test.skipIf(!existsSync(cliPath))(
       run.dispose();
     }
   },
-  60_000,
+  AGENT_TEST_TIMEOUT_MS,
 );
 
 /**
@@ -255,7 +255,7 @@ test.skipIf(!existsSync(cliPath))(
       run.dispose();
     }
   },
-  60_000,
+  AGENT_TEST_TIMEOUT_MS,
 );
 
 test.skipIf(!existsSync(cliPath))(
@@ -275,5 +275,5 @@ test.skipIf(!existsSync(cliPath))(
       run.dispose();
     }
   },
-  60_000,
+  AGENT_TEST_TIMEOUT_MS,
 );

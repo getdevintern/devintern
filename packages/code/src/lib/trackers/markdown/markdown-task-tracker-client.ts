@@ -120,8 +120,13 @@ export class MarkdownTaskTrackerClient implements TaskTrackerClient {
       hasFrontmatter && Object.prototype.hasOwnProperty.call(frontmatter, "status");
 
     const filenameStem = markdownFilenameStem(filePath);
-    const rawTaskKey = frontmatter.key ?? filenameStem;
-    const taskKey = sanitizeMarkdownTaskKey(rawTaskKey);
+    const taskKey =
+      sanitizeMarkdownTaskKey(frontmatter.key ?? "") || sanitizeMarkdownTaskKey(filenameStem);
+    if (!taskKey) {
+      throw new TaskTrackerError(
+        `No usable task key for ${filePath}: the frontmatter \`key\` or the file name needs a letter (a-z) or digit.`,
+      );
+    }
     const title = extractMarkdownTitle(body) ?? extractMarkdownTitle(fileContent) ?? filenameStem;
 
     this.filePathByKey.set(taskKey, filePath);

@@ -25,7 +25,7 @@ export interface DashboardFixtureOptions {
   cwd?: string;
   /** Loopback bind host; defaults to `127.0.0.1`. Also used for the health URL. */
   host?: string;
-  /** Port to bind; defaults to a free ephemeral port. */
+  /** Port to bind; defaults to one from `freePort`. */
   port?: number;
   /** Extra CLI arguments, e.g. `--allow-origin <origin>` or `--no-tailscale-autodetect`. */
   args?: string[];
@@ -213,7 +213,7 @@ async function waitForExit(child: Bun.Subprocess, timeoutMs: number): Promise<bo
 }
 
 /**
- * A built `devintern dashboard` process bound to an ephemeral loopback port.
+ * A built `devintern dashboard` process bound to a reserved loopback port.
  *
  * Start one with {@link DashboardFixture.start} after the worker has produced a
  * run, and call {@link DashboardFixture.stop} in `finally`. The dashboard is a

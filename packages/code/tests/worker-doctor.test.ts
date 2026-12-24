@@ -17,12 +17,15 @@ import { join } from "path";
 import {
   getLinearAccessToken,
   githubTokenGrantHint,
+  githubTokenWriteHint,
   LinearTokenError,
   saveGitHubOAuthCredential,
   saveLinearOAuthCredential,
 } from "@devintern/task-trackers";
 import type { LinearOAuthCredential } from "@devintern/task-trackers";
 
+import { authUnreachable } from "../src/lib/relay/oauth-relay-common";
+import { authSessionPath, saveRelayState } from "../src/lib/relay/state";
 import { workspaceFlagFor } from "../src/lib/account/worker-pilot";
 import { repoFailureWording } from "../src/lib/observability/repo-access-failure";
 import { workspaceConfigPath } from "../src/lib/workspace/paths";
@@ -406,6 +409,18 @@ repo = "backend"
       expect(row?.hint).toContain("devintern worker login");
       expect(row?.hint).not.toContain("Check that Linear is reachable");
       expect(row?.nextStep?.id).toBe("linear-relay-login");
+    });
+
+    test("an unreachable sign-in server asks for a retry, not a sign-in", async () => {
+      const row = await credentialRow(
+        new LinearTokenError(...authUnreachable("Linear", "getaddrinfo EAI_AGAIN")),
+      );
+      expect(row?.status).toBe("fail");
+      expect(row?.detail).toContain("sign-in server is unreachable");
+      expect(row?.hint).toContain("network connection");
+      expect(row?.hint).not.toContain("worker login");
+      expect(row?.nextStep?.id).toBe("retry-credentials");
+      expect(row?.nextStep?.message).not.toContain("worker login");
     });
 
     test("a genuine Linear/network probe failure still asks for a retry", async () => {
@@ -1235,10 +1250,27 @@ describe("gitFailureCause", () => {
     expect(gitFailureCause("remote: \nremote: -----\n")).toBeUndefined();
   });
 
+  test("names a failed host key check instead of ssh's preamble", () => {
+    expect(
+      gitFailureCause(
+        `No ED25519 host key is known for github.com and you have requested strict checking.\nHost key verification failed.\n${boilerplate}`,
+      ),
+    ).toBe("Host key verification failed.");
+  });
+
   test("keeps the detail bounded", () => {
     const cause = gitFailureCause(`fatal: ${"x".repeat(500)}`);
     expect(cause?.length).toBeLessThanOrEqual(200);
-    expect(cause?.endsWith("…")).toBe(true);
+    expect(cause).toContain("…");
+  });
+
+  test("keeps the reason after a long path", () => {
+    const cause = gitFailureCause(
+      `fatal: '/${"deep/".repeat(60)}gone.git' does not appear to be a git repository\n${boilerplate}`,
+    );
+    expect(cause?.length).toBeLessThanOrEqual(200);
+    expect(cause).toStartWith("fatal: '/deep/");
+    expect(cause).toEndWith("gone.git' does not appear to be a git repository");
   });
 });
 
@@ -1438,6 +1470,9 @@ describe("repository access fixes by credential", () => {
     apiStatus?: number;
     pushDenied?: boolean;
     gitRefused?: boolean;
+    gitReason?: string;
+    remote?: string;
+    helper?: boolean;
     env?: string;
   }) {
     await saveGitHubOAuthCredential(
@@ -1450,7 +1485,10 @@ describe("repository access fixes by credential", () => {
       },
       { workspaceDir },
     );
-    const workspacePath = writeWorkspace(TEAMS_CONFIG, `${JIRA_ONLY_ENV}\n${options.env ?? ""}`);
+    const workspacePath = writeWorkspace(
+      TEAMS_CONFIG.replace("git@github.com:acme/backend.git", options.remote ?? "$&"),
+      `${JIRA_ONLY_ENV}\n${options.env ?? ""}`,
+    );
     const tokens: string[] = [];
     const checks = await collectWorkerDoctorChecks(
       { workspacePath },
@@ -1464,8 +1502,10 @@ describe("repository access fixes by credential", () => {
             );
           },
           lsRemote: async () =>
-            options.gitRefused ? { ok: false, reason: "git ls-remote exited 128" } : { ok: true },
-          hasHelper: () => false,
+            options.gitRefused
+              ? { ok: false, reason: options.gitReason ?? "git ls-remote exited 128" }
+              : { ok: true },
+          hasHelper: () => options.helper ?? false,
           pushDryRun: async () =>
             options.pushDenied ? { status: "denied", reason: "remote: denied" } : { status: "ok" },
           prProbe: async () => ({
@@ -1509,13 +1549,84 @@ describe("repository access fixes by credential", () => {
 
   test.each([
     ["push denied", { pushDenied: true }, "cannot push branches or open pull requests"],
-    ["git refused", { gitRefused: true }, "git cannot clone it"],
+    [
+      "git refused over HTTPS",
+      { gitRefused: true, remote: "https://github.com/acme/backend.git" },
+      "git cannot clone it",
+    ],
   ])("sign-in token, %s: the organization's installations", async (_name, options, reason) => {
     const { check, step } = await diagnose(options);
     expect(check?.detail).toContain(signIn);
     expect(check?.detail).toContain(reason);
     expect(check?.detail).not.toContain("GITHUB_TOKEN");
     expect(step?.url).toBe("https://github.com/organizations/acme/settings/installations");
+  });
+
+  describe("git refused over SSH", () => {
+    const TOKEN_ENV = "GITHUB_TOKEN=ghp_configured\n";
+    const NO_KEY = "git ls-remote exited 128: git@github.com: Permission denied (publickey).";
+    const USES_SSH =
+      "This remote uses SSH, so git needs an SSH key and does not use the GitHub sign-in or GITHUB_TOKEN";
+    const HTTPS_FIX =
+      "change this repository's `remote` in workspace.toml to https://github.com/acme/backend.git";
+    const MISSING_KEY = "Give the user that runs the worker an SSH key with access to acme/backend";
+
+    /** Asserts what every SSH failure shares, and returns its hint. */
+    async function sshHint(options: Parameters<typeof diagnose>[0]): Promise<string> {
+      const { check, step } = await diagnose({ gitRefused: true, ...options });
+      const who = options.env ? "GITHUB_TOKEN" : signIn;
+      expect(check?.status).toBe("fail");
+      expect(check?.detail).toEndWith(
+        `: ${who} can read acme/backend through the API, but git cannot clone it (${options.gitReason})`,
+      );
+      const hint = check?.hint ?? "";
+      expect(hint).toStartWith(USES_SSH);
+      expect(hint).toContain(HTTPS_FIX);
+      // The next step carries the same fix, with no token settings or App page added.
+      expect(step?.message).toContain(hint);
+      expect(step?.url).toBeUndefined();
+      expect(step?.command).toStartWith("devintern worker doctor --json");
+      const text = `${check?.detail} ${hint} ${step?.message}`;
+      expect(text).not.toMatch(
+        /gh auth login|credential helper|Contents|Read and write|personal.access.token|installation|StrictHostKeyChecking/i,
+      );
+      return hint;
+    }
+
+    test.each([
+      ["sign-in, no helper", { helper: false }],
+      ["sign-in, helper", { helper: true }],
+      ["GITHUB_TOKEN, no helper", { helper: false, env: TOKEN_ENV }],
+      ["GITHUB_TOKEN, helper", { helper: true, env: TOKEN_ENV }],
+      ["ssh:// remote", { remote: "ssh://git@github.com/acme/backend.git" }],
+    ])("no usable key, %s: asks for an SSH key", async (_name, options) => {
+      const hint = await sshHint({ gitReason: NO_KEY, ...options });
+      expect(hint).toContain(MISSING_KEY);
+      expect(hint).toContain("`ssh -T git@github.com` tests it");
+    });
+
+    test.each([
+      ["sign-in", {}],
+      ["GITHUB_TOKEN", { env: TOKEN_ENV }],
+    ])("untrusted host key, %s: says so, not that a key is missing", async (_name, options) => {
+      const hint = await sshHint({
+        gitReason: "git ls-remote exited 128: Host key verification failed.",
+        ...options,
+      });
+      expect(hint).toContain("github.com's host key is not trusted yet");
+      expect(hint).not.toContain(MISSING_KEY);
+    });
+
+    test.each([
+      "git ls-remote timed out after 30s",
+      "git ls-remote exited 128: ssh: connect to host github.com port 22: Connection timed out",
+      "git ls-remote exited 128: ssh: Could not resolve hostname github.com: Name or service not known",
+      "git ls-remote exited 128: Connection closed by 140.82.121.4 port 22",
+    ])("connection failure (%s): points at reachability", async (gitReason) => {
+      const hint = await sshHint({ gitReason });
+      expect(hint).toContain("check that this host can reach github.com over SSH");
+      expect(hint).not.toContain(MISSING_KEY);
+    });
   });
 
   test("sign-in token, API 404: the App install page", async () => {
@@ -1555,7 +1666,7 @@ describe("repository access fixes by credential", () => {
     },
   );
 
-  test("explicit GITHUB_TOKEN, PR denied: unchanged message and the token settings link", async () => {
+  test("explicit GITHUB_TOKEN, PR denied: write-access hint and the token settings link", async () => {
     const { check, step, tokens } = await diagnose({ env: "GITHUB_TOKEN=ghp_configured\n" });
     expect(tokens).toEqual(["Bearer ghp_configured"]);
     expect(check?.detail).toBe(
@@ -1563,9 +1674,7 @@ describe("repository access fixes by credential", () => {
         "GITHUB_TOKEN can push to acme/backend but cannot open pull requests (GitHub: Resource not accessible by integration). " +
         `Grant Pull requests: Read and write. ${githubTokenGrantHint("acme/backend")}`,
     );
-    expect(check?.hint).toBe(
-      'Check the remote URL for "backend" and that GITHUB_TOKEN (or your git credentials) can read it',
-    );
+    expect(check?.hint).toBe(githubTokenWriteHint());
     expect(check?.signInFix).toBeUndefined();
     expect(step).toMatchObject({ command: PAT_URL, url: PAT_URL });
   });
@@ -1659,7 +1768,13 @@ describe("devintern worker doctor CLI", () => {
         missing,
         "--offline",
       ],
-      { cwd: workspaceDir, env: cliEnv(), encoding: "utf8", timeout: 60_000 },
+      // The harness check still runs; keep it off the developer's real agent CLI.
+      {
+        cwd: workspaceDir,
+        env: cliEnv({ AGENT_CLI_PATH: "/usr/bin/true" }),
+        encoding: "utf8",
+        timeout: 60_000,
+      },
     );
     expect(result.status).toBe(1);
     expect(result.stdout).toContain(`no workspace.toml at ${missing}`);
@@ -1855,5 +1970,67 @@ remote = "https://gitlab.com/acme/private.git"
     );
     expect(probed).toEqual(["team-token"]);
     expect(byId(checks, "repo").map((check) => check.status)).toEqual(["ok"]);
+  });
+});
+
+describe("a GitHub sign-in during a sign-in server outage", () => {
+  const originalFetch = globalThis.fetch;
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  test("both credential rows ask to check the network, not to sign in", async () => {
+    await saveGitHubOAuthCredential(
+      {
+        version: 1,
+        accessToken: "ghu_expired",
+        refreshToken: "ghr_stored",
+        expiresAt: Date.now() - 1000,
+        clientId: "Iv1.test",
+        login: "octocat",
+        userId: 1,
+      },
+      { workspaceDir },
+    );
+    saveRelayState(
+      {
+        relayUrl: "https://relay.test",
+        customerId: "customer-1",
+        connectedAt: "2026-01-01T00:00:00.000Z",
+        registrations: [],
+      },
+      workspaceDir,
+    );
+    writeFileSync(
+      authSessionPath(workspaceDir),
+      JSON.stringify({
+        accessToken: "session-access",
+        refreshToken: "session-refresh",
+        expiresAt: Math.floor(Date.now() / 1000) + 3600,
+        user: { id: "user-1", email: null, createdAt: null },
+      }),
+    );
+    globalThis.fetch = (async () => {
+      throw new TypeError("getaddrinfo EAI_AGAIN auth.test");
+    }) as unknown as typeof fetch;
+    const workspacePath = writeWorkspace(
+      '[defaults]\ntracker = "github"\ntask_query = "is:open"\n\n[[repos]]\nname = "app"\nremote = "git@github.com:acme/app.git"\n',
+      "GITHUB_REPO=acme/app\n",
+    );
+
+    const checks = await collectWorkerDoctorChecks(
+      { workspacePath },
+      passingDeps({ probeCredentials: undefined }),
+    );
+
+    const rows = checks.filter((check) => check.detail?.includes("sign-in server is unreachable"));
+    expect(rows.map((row) => row.label).sort()).toEqual([
+      "GitHub credential",
+      "Tracker credentials",
+    ]);
+    for (const row of rows) {
+      expect(row.hint).toContain("network connection");
+      expect(row.hint).not.toContain("worker login");
+    }
   });
 });

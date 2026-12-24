@@ -21,6 +21,7 @@ import {
 } from "../src/lib/observability/sentry-oauth-store";
 import type { SentryInstallation } from "../src/lib/observability/sentry-oauth-store";
 import { createRelaySentryRefresh } from "../src/lib/relay/sentry-oauth-token";
+import { loadRelayState, saveRelayState } from "../src/lib/relay/connect";
 import { loadWorkspaceConfig } from "../src/lib/workspace/config";
 
 const RELAY = "https://relay.test";
@@ -480,6 +481,53 @@ describe("connect sentry with a relay that has the integration", () => {
       expect(state.sources).toEqual([{ source: "sentry" }]);
       expect(state.registrations).toMatchObject([{ kind: "source", key: "sentry" }]);
       expect(jsonDoc().warnings).toBeUndefined();
+    });
+
+    test("refreshes worker.owned from the registrations the relay returns", async () => {
+      const otherId = `wkr_${"b".repeat(32)}`;
+      saveRelayState(
+        {
+          relayUrl: RELAY,
+          customerId: "c1",
+          connectedAt: new Date(0).toISOString(),
+          registrations: [],
+          relayToken: "drt_existing",
+          worker: {
+            workerId: WORKER_ID,
+            label: "host-a:ws-00000000",
+            registeredAt: new Date(0).toISOString(),
+            startCursor: 0,
+            owned: [{ kind: "source", key: "jira" }],
+          },
+        },
+        workspaceDir,
+      );
+      registerResponse = () =>
+        Response.json({
+          installationId: INSTALLATION_ID,
+          orgSlug: "acme",
+          registrations: [
+            {
+              kind: "source",
+              key: "sentry",
+              createdAt: 1,
+              lastEventAt: null,
+              ownerWorkerId: WORKER_ID,
+            },
+            {
+              kind: "source",
+              key: "jira",
+              createdAt: 1,
+              lastEventAt: null,
+              ownerWorkerId: otherId,
+            },
+          ],
+        });
+
+      expect(await connect(["--claim", CLAIM, "--project", "api", "--json"])).toBe(0);
+      expect(loadRelayState(workspaceDir)?.worker?.owned).toEqual([
+        { kind: "source", key: "sentry" },
+      ]);
     });
 
     test("an exchange that registered the installation needs no register call", async () => {
@@ -966,6 +1014,35 @@ describe("Sentry token refresh", () => {
 
     await expect(getToken()).rejects.toBeInstanceOf(SentryReauthRequiredError);
     expect(relayActions()).toEqual(["sentry-oauth-refresh"]);
+  });
+
+  test("a dead authorization recovers on its own once the relay can replace it", async () => {
+    await saveSentryInstallation(workspaceDir, installation({ needsReauth: true }));
+    const start = Date.now();
+    const tokenAt = (now: number) =>
+      getSentryAccessToken({
+        workspaceDir,
+        organization: "acme",
+        refreshTokens: refresh(),
+        now: () => now,
+      });
+
+    refreshResponse = () => refusal(409, "reauth_required");
+    await expect(tokenAt(start)).rejects.toBeInstanceOf(SentryReauthRequiredError);
+    await expect(tokenAt(start + 14 * 60_000)).rejects.toBeInstanceOf(SentryReauthRequiredError);
+    expect(relayActions()).toEqual(["sentry-oauth-refresh"]);
+
+    refreshResponse = () =>
+      Response.json({
+        accessToken: "recovered-access",
+        refreshToken: "recovered-refresh",
+        expiresAt: start + 8 * 3_600_000,
+      });
+    expect(await tokenAt(start + 15 * 60_000)).toBe("recovered-access");
+    const saved = findSentryInstallation(workspaceDir, "acme");
+    expect(saved).toMatchObject({ refreshToken: "recovered-refresh" });
+    expect(saved?.needsReauth).toBeUndefined();
+    expect(saved?.recoveryCheckedAt).toBeUndefined();
   });
 
   test("installation_not_registered marks needsReauth and doctor says to connect again", async () => {

@@ -17,6 +17,10 @@ import type { RunStats } from "./run-stats";
 import { configureSqliteConnection } from "./sqlite";
 import { cancelRunForTask } from "./run-cancel";
 import { recordPlanPrUpdate } from "./plan-task-events";
+import { RunAgentUsageTable } from "./run-agent-usage";
+import { queryAgentUsageBreakdown } from "./run-agent-usage-breakdown";
+import type { AgentUsageBreakdown, AgentUsageScope } from "./run-agent-usage-breakdown";
+import { ownerProcessColumns } from "./run-owner";
 import { initRunsSchema } from "./run-schema";
 import { listShippedRunCandidates } from "./run-shipped";
 import type { ShippedRunCandidates } from "./run-shipped";
@@ -30,6 +34,9 @@ import type { StoredRunSuggestion } from "./run-suggestions";
 import type { RunSuggestion } from "../agent/run-suggestions";
 import { notifyRunFinished } from "../notifications/run-rules";
 import type { RunFinishRuleOptions } from "../notifications/run-rules";
+import type { RunWork } from "./run-outcome";
+import { findRunForSpawn, settleInProgressRunOnDb } from "./run-dead-settlement";
+import type { SettleInProgressRunInput } from "./run-dead-settlement";
 import {
   notifyOrphanedBaseSyncExhausted,
   ORPHANED_FOLLOW_UP_REASON,
@@ -37,10 +44,12 @@ import {
 } from "./orphaned-follow-ups";
 import { runFilterClause, runFromRow, stageFromRow } from "./run-rows";
 import type {
+  DeadRunSelector,
   ReapOrphanedRunsOptions,
   RunFilter,
   RunMeta,
   RunOutcomeDetail,
+  RunPush,
   RunRecord,
   RunStage,
   RunStageRecord,
@@ -104,6 +113,16 @@ export class RunStore {
     return listRunSuggestions(this.db, runId);
   }
 
+  /** Model and token usage of each agent process of a run. */
+  get agentUsage(): RunAgentUsageTable {
+    return new RunAgentUsageTable(this.db);
+  }
+
+  /** Agent time and tokens by step, harness, and model. */
+  agentUsageBreakdown(scope: AgentUsageScope): AgentUsageBreakdown {
+    return queryAgentUsageBreakdown(this.db, scope);
+  }
+
   /** Outputs records stored for a run, oldest first. */
   listRunOutputs(runId: number): StoredRunOutput[] {
     return listRunOutputs(this.db, runId);
@@ -117,11 +136,12 @@ export class RunStore {
    */
   createRun(meta: RunMeta): number {
     const attempt = meta.attempt ?? (meta.taskKey ? this.countRuns(meta.taskKey) + 1 : null);
+    const { ownerPid, ownerStartedAt } = ownerProcessColumns(meta);
     const result = this.db.run(
       `INSERT INTO runs (origin, task_key, tracker, team, harness, branch, repo, pr_number, pr_url,
        automation_id, ticket_key, ticket_url, queue_claim, status, started_at, attempt,
-       dashboard_chat_id, dashboard_proposal_id, dashboard_actor)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'in_progress', ?, ?, ?, ?, ?)`,
+       dashboard_chat_id, dashboard_proposal_id, dashboard_actor, owner_pid, owner_started_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'in_progress', ?, ?, ?, ?, ?, ?, ?)`,
       [
         meta.origin,
         meta.taskKey ?? null,
@@ -141,9 +161,29 @@ export class RunStore {
         meta.dashboardChatId ?? null,
         meta.dashboardProposalId ?? null,
         meta.dashboardActor ?? null,
+        ownerPid,
+        ownerStartedAt ?? null,
       ],
     );
     return Number(result.lastInsertRowid);
+  }
+
+  /** Point an in-progress run at the child process that now owns it. */
+  setRunOwnerProcess(runId: number, pid: number, startedAt: number | undefined): void {
+    this.db.run(
+      `UPDATE runs SET owner_pid = ?, owner_started_at = ?
+       WHERE id = ? AND status = 'in_progress'`,
+      [pid, startedAt ?? null, runId],
+    );
+  }
+
+  /** Record where a settled run's unfinished work went. */
+  setRunWork(runId: number, work: RunWork): void {
+    this.db.run(`UPDATE runs SET work_status = ?, work_ref = ? WHERE id = ?`, [
+      work.status,
+      work.ref ?? null,
+      runId,
+    ]);
   }
 
   /** Record an actual step entry, including custom and repeated executions. */
@@ -253,6 +293,23 @@ export class RunStore {
   }
 
   /**
+   * Record a push of the run's work branch: without `confirmed` before the push
+   * starts, with it once git reported success. A confirmed push stays
+   * confirmed when a later push of the same branch is recorded.
+   *
+   * @param runId - Run id
+   * @param push - Branch, commit, and whether the push is known to have landed
+   */
+  setRunPush(runId: number, push: RunPush): void {
+    this.db.run(
+      `UPDATE runs SET push_branch = ?1, push_sha = ?2, push_before = ?3,
+         push_confirmed = CASE WHEN push_branch = ?1 AND push_confirmed = 1 THEN 1 ELSE ?4 END
+       WHERE id = ?5`,
+      [push.branch, push.sha, push.before ?? null, push.confirmed ? 1 : 0, runId],
+    );
+  }
+
+  /**
    * Attach the working branch to a run.
    *
    * The branch is recorded once the pipeline has created (or resumed) it,
@@ -348,14 +405,16 @@ export class RunStore {
   }
 
   /**
-   * Delete a run and its stages. For runs opened only to show work live that
-   * turned out to be no-ops (an auto-merge check whose PR was not ready).
+   * Delete a run with its stages and agent usage. For runs opened only to show
+   * work live that turned out to be no-ops (an auto-merge check whose PR was not
+   * ready).
    *
    * @param runId - Run id
    */
   discardRun(runId: number): void {
     this.db.transaction(() => {
       this.db.run("DELETE FROM run_stages WHERE run_id = ?", [runId]);
+      this.agentUsage.deleteRun(runId);
       this.db.run("DELETE FROM runs WHERE id = ?", [runId]);
     })();
   }
@@ -451,6 +510,31 @@ export class RunStore {
     options: { reason: string; notBefore?: number; now?: number },
   ): number | null {
     return cancelRunForTask(this.db, taskKey, options);
+  }
+
+  /**
+   * Settle one still-`in_progress` run whose owning process died, using the
+   * same conditional update and outcome stage as `reapOrphanedRuns`. A run the
+   * child already settled is left untouched; a newer run is never selected.
+   *
+   * @returns The run after settlement, or `null` when nothing was changed
+   */
+  settleInProgressRun(options: SettleInProgressRunInput): RunRecord | null {
+    const id = settleInProgressRunOnDb(this.db, options);
+    if (id === null) return null;
+    if (options.notify ?? true) {
+      try {
+        notifyRunFinished(this.db, id);
+      } catch {
+        // Best-effort: a notification failure must not undo settlement.
+      }
+    }
+    return this.getRun(id);
+  }
+
+  /** Whether any run, in any status, matches the spawn `selector`. */
+  hasRunForSpawn(selector: DeadRunSelector): boolean {
+    return findRunForSpawn(this.db, selector) !== null;
   }
 
   /**

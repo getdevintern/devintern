@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { UsageLimitError } from "@devintern/agent-harness";
 import type {
@@ -111,6 +112,9 @@ async function catchError(promise: Promise<unknown>): Promise<unknown> {
   try {
     await promise;
   } catch (error) {
+    if (error instanceof EngineError && error.dumpFile) {
+      rmSync(error.dumpFile, { force: true });
+    }
     return error;
   }
   throw new Error("expected rejection");

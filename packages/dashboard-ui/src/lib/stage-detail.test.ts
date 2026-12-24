@@ -59,6 +59,31 @@ test("feasibility stage renders summary as markdown and structured fields", () =
   expect((recs.value as { items: unknown[] }).items).toHaveLength(2);
 });
 
+test("feasibility stage shows the predicted size, its reason, and the traits", () => {
+  const verdict = { isImplementable: true, summary: "Clear." };
+  const predicted = (detail: object) =>
+    parseStageDetail("feasibility", JSON.stringify({ ...verdict, ...detail })).fields!.slice(1);
+  const text = (label: string, value: string) => ({ label, value: { kind: "text", text: value } });
+
+  expect(
+    predicted({
+      size: "large",
+      sizeConfidence: "low",
+      sizeReason: "Every client changes.",
+      traits: ["ux", "security"],
+    }),
+  ).toEqual([
+    text("Predicted size", "large (low confidence)"),
+    text("Size reason", "Every client changes."),
+    text("Traits", "ux, security"),
+  ] as never);
+  expect(predicted({ size: "small", traits: [] })).toEqual([
+    text("Predicted size", "small"),
+    text("Traits", "none"),
+  ] as never);
+  expect(predicted({})).toEqual([]);
+});
+
 test("implementation stage splits report markdown from structured fields", () => {
   const detail = JSON.stringify({
     harness: "Claude Code",

@@ -219,6 +219,7 @@ export class FakeRelay {
   private statusOverrides: Record<string, unknown> = {};
   private statusFailure: { status: number; error: string } | null = null;
   private registrationConflicts: FakeRelayOwnershipConflict[] = [];
+  private capabilityFailuresRemaining = 0;
 
   constructor(options: FakeRelayOptions) {
     this.token = options.token;
@@ -274,6 +275,38 @@ export class FakeRelay {
       ref: { task: input.task },
       deliveryId: input.deliveryId,
       ts: new Date().toISOString(),
+    };
+    this.envelopes.push(envelope);
+    this.wakeHolds();
+    return envelope;
+  }
+
+  /**
+   * Buffer one GitHub PR envelope (`pr.review_submitted`, `pr.comment_created`)
+   * and wake held polls. Pass the same `deliveryId` again for a redelivery.
+   *
+   * @returns The published envelope, with its assigned `seq`
+   */
+  publishPullRequestEvent(input: {
+    eventType: "pr.review_submitted" | "pr.comment_created";
+    repo: string;
+    pr: number;
+    commentId?: number;
+    deliveryId: string;
+    ts?: string;
+  }): FakeRelayEnvelope {
+    const envelope: FakeRelayEnvelope = {
+      version: 1,
+      seq: this.nextSeq++,
+      source: "github",
+      eventType: input.eventType,
+      repo: input.repo,
+      ref: {
+        pr: input.pr,
+        ...(input.commentId === undefined ? {} : { commentId: input.commentId }),
+      },
+      deliveryId: input.deliveryId,
+      ts: input.ts ?? new Date().toISOString(),
     };
     this.envelopes.push(envelope);
     this.wakeHolds();
@@ -409,6 +442,11 @@ export class FakeRelay {
   /** Answer every later `/v1/status` with this error instead of a body. */
   failStatus(status: number, error: string): void {
     this.statusFailure = { status, error };
+  }
+
+  /** Answer the next `count` capability probes with 503 (`Infinity`: always). */
+  failCapabilitiesNext(count = 1): void {
+    this.capabilityFailuresRemaining = count;
   }
 
   /** Refuse every later `register-source` with this status and error. */
@@ -560,6 +598,12 @@ export class FakeRelay {
     const url = new URL(request.url);
     this.received.push(`${request.method} ${url.pathname}`);
     if (request.method === "GET" && url.pathname === "/v1/capabilities" && this.capabilities) {
+      if (this.capabilityFailuresRemaining > 0) {
+        if (this.capabilityFailuresRemaining !== Number.POSITIVE_INFINITY) {
+          this.capabilityFailuresRemaining -= 1;
+        }
+        return Response.json({ error: "scripted capability outage" }, { status: 503 });
+      }
       return Response.json(this.capabilities);
     }
     if (this.sources && url.pathname.startsWith("/ingest/")) return this.handleIngest(request);

@@ -6,6 +6,8 @@
  * replacing the callback with executor dispatch.
  */
 
+import type { RunOrigin } from "../state/run-types";
+
 export type JobKind =
   | "task"
   | "review"
@@ -32,6 +34,75 @@ export type JobKind =
  */
 export type HostCheckoutClass = "task_worktree" | "pr_worktree" | "shared_base" | "workspace";
 
+/**
+ * Checkout class of the job that records runs of each origin, for readers that
+ * only have the runs database. Keep it in step with the `schedule()` callers:
+ * `workspace/fleet-executor.ts` (tasks), `workspace/fleet-events.ts` and
+ * `workspace/gitlab-fleet-events.ts` (PR jobs), and
+ * `workspace/worker-scheduled-acquirers.ts` (automations and estimations; an
+ * automation without a repository is a `workspace` job, and its runs carry no
+ * repository either).
+ */
+export const RUN_ORIGIN_CHECKOUT_CLASS = {
+  task: "task_worktree",
+  error_monitor: "task_worktree",
+  local: "task_worktree",
+  pr_mention: "pr_worktree",
+  ci_fix: "pr_worktree",
+  conflict_resolution: "pr_worktree",
+  auto_merge: "pr_worktree",
+  scheduled: "shared_base",
+  manual: "shared_base",
+  estimate: "workspace",
+} as const satisfies Record<RunOrigin, HostCheckoutClass>;
+
+/** Jobs running on one repository that share its `maxConcurrencyPerRepo` budget. */
+export interface RepoWorktreeCounts {
+  /** `task_worktree` jobs. */
+  tasks: number;
+  /** `pr_worktree` jobs. */
+  prs: number;
+}
+
+/**
+ * Whether the per-repo budget lets one more worktree job start.
+ *
+ * The first PR job on a repo always gets a slot, even when tasks fill the
+ * per-repo budget: before PR jobs had their own worktrees, one PR job per repo
+ * ran alongside tasks, and review replies, CI fixes, and merge checks must not
+ * wait for a long task to finish. Further PR jobs share the budget with tasks.
+ */
+export function repoBudgetAdmits(
+  checkoutClass: "task_worktree" | "pr_worktree",
+  running: RepoWorktreeCounts,
+  limit: number,
+): boolean {
+  if (checkoutClass === "pr_worktree" && running.prs === 0) return true;
+  return running.tasks + running.prs < limit;
+}
+
+/** How a repository's running worktree jobs fill its budget. */
+export interface RepoBudgetUse {
+  /** Jobs counted against the limit, without the exempt PR job. */
+  used: number;
+  /** 1 when the only running PR job started on top of a full budget. */
+  exemptPrJobs: 0 | 1;
+  /** More jobs run than any sequence of {@link repoBudgetAdmits} starts allows. */
+  over: boolean;
+}
+
+/**
+ * Judge a set of running jobs by the rule {@link repoBudgetAdmits} applies.
+ * The exemption only ever adds a repo's single PR job: a second one starts
+ * only within the budget, so with two or more nothing is exempt.
+ */
+export function repoBudgetUse(running: RepoWorktreeCounts, limit: number): RepoBudgetUse {
+  const total = running.tasks + running.prs;
+  const exemptPrJobs = running.prs === 1 && total > limit ? 1 : 0;
+  const used = total - exemptPrJobs;
+  return { used, exemptPrJobs, over: used > limit };
+}
+
 export interface ScheduleRequest<T> {
   id: string;
   source: string;
@@ -45,6 +116,12 @@ export interface ScheduleRequest<T> {
    * on one PR run strictly one after another.
    */
   exclusiveKey?: string;
+  /**
+   * Withdraws the job while it is still queued: {@link TaskSupervisor.schedule}
+   * rejects with {@link JobWithdrawnError} and frees the id. Ignored once
+   * `run` has been called; stopping a running job is the callback's business.
+   */
+  signal?: AbortSignal;
   run: (signal: AbortSignal) => Promise<T>;
 }
 
@@ -58,6 +135,8 @@ export type QueuedJobWaitReason =
   | "global"
   /** Host memory pressure: starting another job now could push the machine into swap. */
   | "memory"
+  /** A filesystem the worker writes to (temp or workspace) is nearly full. */
+  | "disk"
   /** A per-day cap (`max_runs_per_day`, `max_agent_minutes_per_day`) is reached until local midnight. */
   | "daily-cap";
 
@@ -158,11 +237,25 @@ export class JobNotStartedError extends Error {
   }
 }
 
+/**
+ * The caller withdrew the job through {@link ScheduleRequest.signal} before its
+ * callback began. Deliberately not a {@link JobNotStartedError}: that one is a
+ * deferral to re-offer, this work must not run.
+ */
+export class JobWithdrawnError extends Error {
+  constructor(message = "The queued job was withdrawn before it started.") {
+    super(message);
+    this.name = "JobWithdrawnError";
+  }
+}
+
 interface QueuedJob {
   request: ScheduleRequest<unknown>;
   resolve: (value: unknown) => void;
   reject: (error: unknown) => void;
   enqueuedAt: number;
+  /** Stop listening for withdrawal; set when the request carries a signal. */
+  detach?: () => void;
 }
 
 /**
@@ -206,8 +299,7 @@ export interface SupervisorOptions {
    * Called when host pressure starts holding back at least one queued job
    * (with the probe's reason) and again with `null` once nothing is held back
    * by it. Fires only on those transitions, so a long pressure spell logs
-   * twice, not once per retry. Covers task jobs, which the dashboard queue
-   * does not list.
+   * twice, not once per retry.
    */
   onBackpressureChange?: (reason: string | null) => void;
   /**
@@ -217,6 +309,13 @@ export interface SupervisorOptions {
    * interrupted. A throwing probe fails open. See `worker/daily-cap.ts`.
    */
   dailyCap?: (runningSince: readonly number[]) => string | null;
+  /**
+   * Disk probe, like {@link backpressure} but for a nearly full temp or
+   * workspace filesystem (jobs are reported with `waitingOn: "disk"`).
+   */
+  diskPressure?: () => string | null;
+  /** Like {@link onBackpressureChange}, for jobs held back by disk space. */
+  onDiskPressureChange?: (reason: string | null) => void;
   /** Like {@link onBackpressureChange}, for jobs held back by the daily cap. */
   onDailyCapChange?: (reason: string | null) => void;
 }
@@ -285,14 +384,26 @@ export function createTaskSupervisor(
     else counts.set(repo, next);
   };
   /** Task and PR worktree jobs running on `repo` (the per-repo budget). */
-  const repoWorktreeCount = (repo: string): number =>
-    (taskCounts.get(repo) ?? 0) + (prCounts.get(repo) ?? 0);
+  const repoWorktrees = (repo: string): RepoWorktreeCounts => ({
+    tasks: taskCounts.get(repo) ?? 0,
+    prs: prCounts.get(repo) ?? 0,
+  });
 
   /** Current host-pressure reason, or null. A throwing probe fails open. */
   const pressureReason = (): string | null => {
     if (!options.backpressure) return null;
     try {
       return options.backpressure();
+    } catch {
+      return null;
+    }
+  };
+
+  /** Current disk-space reason, or null. A throwing probe fails open. */
+  const diskReason = (): string | null => {
+    if (!options.diskPressure) return null;
+    try {
+      return options.diskPressure();
     } catch {
       return null;
     }
@@ -311,6 +422,7 @@ export function createTaskSupervisor(
   /** One admission snapshot: host pressure and the daily cap. */
   interface Gates {
     pressure: string | null;
+    disk: string | null;
     cap: string | null;
   }
 
@@ -321,24 +433,16 @@ export function createTaskSupervisor(
    */
   const blockedOn = (
     request: ScheduleRequest<unknown>,
-    { pressure, cap }: Gates,
+    { pressure, disk, cap }: Gates,
   ): QueuedJobWaitReason | null => {
     if (request.exclusiveKey !== undefined && heldExclusiveKeys.has(request.exclusiveKey)) {
       return "exclusive";
     }
-    if (request.checkoutClass === "task_worktree") {
-      if (repoWorktreeCount(request.repo!) >= limits.maxConcurrencyPerRepo) return "repo";
-    } else if (request.checkoutClass === "pr_worktree") {
-      // The first PR job on a repo always gets a slot, even when tasks fill
-      // the per-repo budget: before PR jobs had their own worktrees, one PR
-      // job per repo ran alongside tasks, and review replies, CI fixes, and
-      // merge checks must not wait for a long task to finish. Further PR
-      // jobs share the budget with tasks.
-      const prRunning = prCounts.get(request.repo!) ?? 0;
-      if (prRunning > 0 && repoWorktreeCount(request.repo!) >= limits.maxConcurrencyPerRepo) {
-        return "repo";
-      }
-    } else if (request.checkoutClass === "shared_base") {
+    const { checkoutClass } = request;
+    if (checkoutClass === "task_worktree" || checkoutClass === "pr_worktree") {
+      const running = repoWorktrees(request.repo!);
+      if (!repoBudgetAdmits(checkoutClass, running, limits.maxConcurrencyPerRepo)) return "repo";
+    } else if (checkoutClass === "shared_base") {
       if (occupiedBaseRepos.has(request.repo!)) return "repo";
     }
     if (running.size >= limits.maxConcurrency) return "global";
@@ -348,6 +452,8 @@ export function createTaskSupervisor(
     // Last: a slot is free, but the host has no memory headroom for another
     // agent process tree. The job stays queued and a timer re-checks.
     if (pressure !== null) return "memory";
+    // A full temp or workspace filesystem fails every start with ENOSPC.
+    if (disk !== null) return "disk";
     return null;
   };
 
@@ -401,16 +507,22 @@ export function createTaskSupervisor(
   let pumping = false;
   /** Whether the last pump left at least one queued job held back by pressure / the cap. */
   let heldByPressure = false;
+  let heldByDisk = false;
   let heldByCap = false;
   const reportGates = (gates: Gates): void => {
     const heldBy = (reason: QueuedJobWaitReason): boolean =>
       queued.some((job) => blockedOn(job.request, gates) === reason);
     const pressureHeld = gates.pressure !== null && heldBy("memory");
+    const diskHeld = gates.disk !== null && heldBy("disk");
     const capHeld = gates.cap !== null && heldBy("daily-cap");
     try {
       if (pressureHeld !== heldByPressure) {
         heldByPressure = pressureHeld;
         options.onBackpressureChange?.(pressureHeld ? gates.pressure : null);
+      }
+      if (diskHeld !== heldByDisk) {
+        heldByDisk = diskHeld;
+        options.onDiskPressureChange?.(diskHeld ? gates.disk : null);
       }
       if (capHeld !== heldByCap) {
         heldByCap = capHeld;
@@ -434,9 +546,10 @@ export function createTaskSupervisor(
     // the scan saw pressure, leaving queued work with nothing to re-pump it.
     // The daily cap is re-read after every admission (each one uses up part
     // of it); the last reading drives the timer.
-    const gates: Gates = { pressure: null, cap: null };
+    const gates: Gates = { pressure: null, disk: null, cap: null };
     try {
       gates.pressure = pressureReason();
+      gates.disk = diskReason();
       // Scan for the best admissible job each time. A saturated repository
       // must not block unrelated work queued behind it.
       for (;;) {
@@ -445,6 +558,7 @@ export function createTaskSupervisor(
         if (index < 0) return;
         const [job] = queued.splice(index, 1);
         if (!job) return;
+        job.detach?.();
 
         const { request } = job;
         const controller = new AbortController();
@@ -497,7 +611,7 @@ export function createTaskSupervisor(
         clearPressureTimer();
       } else if (
         pressureTimer === undefined &&
-        (gates.pressure !== null || gates.cap !== null || running.size === 0)
+        (gates.pressure !== null || gates.disk !== null || gates.cap !== null || running.size === 0)
       ) {
         pressureTimer = setTimeout(() => {
           pressureTimer = undefined;
@@ -512,9 +626,25 @@ export function createTaskSupervisor(
   const rejectQueued = (): void => {
     const error = new JobNotStartedError();
     for (const job of queued.splice(0)) {
+      job.detach?.();
       knownIds.delete(job.request.id);
       job.reject(error);
     }
+  };
+
+  /** Remove `job` if `signal` aborts while it is still queued. */
+  const withdrawOnAbort = (job: QueuedJob, signal: AbortSignal): void => {
+    const withdraw = (): void => {
+      const index = queued.indexOf(job);
+      if (index < 0) return;
+      queued.splice(index, 1);
+      knownIds.delete(job.request.id);
+      job.reject(new JobWithdrawnError());
+      // Re-evaluate the gates: this may have been the only job they held.
+      pump();
+    };
+    signal.addEventListener("abort", withdraw, { once: true });
+    job.detach = () => signal.removeEventListener("abort", withdraw);
   };
 
   /** Stop admitting new jobs for shutdown; queued-but-unstarted ones are rejected. */
@@ -532,18 +662,21 @@ export function createTaskSupervisor(
       } catch (error) {
         return Promise.reject(error);
       }
+      if (request.signal?.aborted) return Promise.reject(new JobWithdrawnError());
       if (admissionsBlocked()) return Promise.reject(new JobNotStartedError());
       if (knownIds.has(request.id)) {
         return Promise.reject(new Error(`A job with id "${request.id}" is already scheduled.`));
       }
       knownIds.add(request.id);
       const promise = new Promise<T>((resolve, reject) => {
-        queued.push({
+        const job: QueuedJob = {
           request: request as ScheduleRequest<unknown>,
           resolve: resolve as (value: unknown) => void,
           reject,
           enqueuedAt: now(),
-        });
+        };
+        queued.push(job);
+        if (request.signal) withdrawOnAbort(job, request.signal);
       });
       pump();
       return promise;
@@ -618,14 +751,18 @@ export function createTaskSupervisor(
       // the host's pressure or the cap.
       const gates: Gates = {
         pressure: pressureReason(),
+        disk: diskReason(),
         cap: queued.length > 0 ? capReason() : null,
       };
       return queued.map(({ request, enqueuedAt }) => {
         // A job left in the queue after a pump is blocked; "global" covers the
         // brief window before the pump admits it.
         const waitingOn = blockedOn(request, gates) ?? "global";
-        const blockReason =
-          waitingOn === "memory" ? gates.pressure : waitingOn === "daily-cap" ? gates.cap : null;
+        const blockReason = {
+          memory: gates.pressure,
+          disk: gates.disk,
+          "daily-cap": gates.cap,
+        }[waitingOn as string];
         return {
           id: request.id,
           source: request.source,
@@ -636,7 +773,7 @@ export function createTaskSupervisor(
           ...(request.exclusiveKey !== undefined ? { exclusiveKey: request.exclusiveKey } : {}),
           enqueuedAt,
           waitingOn,
-          ...(blockReason !== null ? { blockReason } : {}),
+          ...(blockReason ? { blockReason } : {}),
         };
       });
     },

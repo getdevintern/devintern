@@ -92,6 +92,8 @@ export interface AutoReviewLoopOptions {
   harness: import("@devintern/agent-harness").AgentHarness;
   /** Path to the agent CLI executable */
   executablePath: string;
+  /** The pipeline step's own agent for the review, and model for the fixes */
+  stepAgent?: import("./settings").StepAgentOptions;
 
   /** Maximum number of fix cycles; each fix is followed by a confirming review */
   maxIterations?: number;

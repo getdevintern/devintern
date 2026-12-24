@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { normalizeTestArgs } from "./setup/test-args";
+import { normalizeTestArgs, parallelTestFlags } from "./setup/test-args";
 
 const PKG = "/repo/packages/code";
 const TESTS = `${PKG}/tests`;
@@ -57,5 +57,25 @@ describe("normalizeTestArgs", () => {
       "--bail",
       "./worker-doctor.test.ts",
     ]);
+  });
+});
+
+describe("parallelTestFlags", () => {
+  test("adds --parallel by default, whatever else is passed", () => {
+    expect(parallelTestFlags([], {})).toEqual(["--parallel"]);
+    expect(parallelTestFlags(["./lock-manager.test.ts", "-t", "acquire"], {})).toEqual([
+      "--parallel",
+    ]);
+    expect(parallelTestFlags(["--parallel-delay=0"], {})).toEqual(["--parallel"]);
+  });
+
+  test("leaves a caller-chosen worker count alone", () => {
+    expect(parallelTestFlags(["--parallel"], {})).toEqual([]);
+    expect(parallelTestFlags(["--parallel=4"], {})).toEqual([]);
+  });
+
+  test("DEVINTERN_TEST_SERIAL=1 opts out", () => {
+    expect(parallelTestFlags([], { DEVINTERN_TEST_SERIAL: "1" })).toEqual([]);
+    expect(parallelTestFlags([], { DEVINTERN_TEST_SERIAL: "0" })).toEqual(["--parallel"]);
   });
 });

@@ -40,6 +40,7 @@ import { repositoryAccessChecks } from "./repo-access-readiness";
 import type { RepoAccessResult } from "./repo-access-readiness";
 import { resolveWorkspaceDir, workspaceConfigPath, workspaceEnvPath } from "../workspace/paths";
 import { getTrackerDisplayName } from "@devintern/task-trackers";
+import { isSshRemote } from "../code-host/provider";
 import { repoFailureWording } from "./repo-access-failure";
 import {
   WORKER_PILOT_OFFER,
@@ -47,6 +48,8 @@ import {
   workerLoginCommandFor,
   workspaceFlagFor,
 } from "../account/worker-pilot";
+import { planCoverageChecks, withoutUncoveredRepos } from "./plan-coverage";
+import type { RepoCoverageProbes } from "./plan-coverage";
 import { resolveDashboardPort } from "./dashboard-port";
 import { entitlementCheck } from "./worker-entitlement";
 import type { WorkerEntitlementLike } from "./worker-entitlement";
@@ -66,6 +69,7 @@ import type { WorkerStatusView } from "./dashboard-api";
 import type { ReadinessCheck } from "./readiness";
 import { defaultCheckHarness, harnessEnvScopes } from "./harness-readiness";
 import type { HarnessEnvScope } from "./harness-readiness";
+import type { HarnessSignInContext } from "./harness-sign-in";
 import { notificationDoctorCheck } from "../notifications/delivery/doctor";
 import { gitCommitIdentityCheck } from "./git-identity-readiness";
 import { isAutomationsOnly } from "../workspace/worker-mode";
@@ -120,8 +124,14 @@ export interface WorkerDoctorDeps extends CiPermissionDoctorDeps {
   checkRepoAccess?: (repo: RepoConfig, env: Env) => Promise<RepoAccessResult>;
   /** Automation entitlement for the workspace (license, trial, or grace). */
   checkEntitlement?: (workspaceDir: string) => Promise<WorkerEntitlementLike>;
+  /** Repository visibility behind the Free for public repositories rows. */
+  repoCoverage?: RepoCoverageProbes;
   /** Agent harness chain check over the composed workspace environment. */
-  checkHarness?: (env: Env, scopes: HarnessEnvScope[]) => Promise<ReadinessCheck>;
+  checkHarness?: (
+    env: Env,
+    scopes: HarnessEnvScope[],
+    signIn?: Partial<HarnessSignInContext>,
+  ) => Promise<ReadinessCheck>;
   /** Sandbox provider check over the composed workspace environment. */
   checkSandbox?: (env: Env) => Promise<ReadinessCheck>;
   /** Which identity the worker's commits will carry (see `git-identity-readiness.ts`). */
@@ -203,7 +213,8 @@ export function gitProbeEnv(env: Env): Env {
 const MAX_GIT_CAUSE_LENGTH = 200;
 
 /** Lines that name a specific failure, as opposed to git's trailing advice. */
-const GIT_CAUSE_LINE = /^(fatal:|error:|ssh:|remote:|.*Permission denied)/i;
+const GIT_CAUSE_LINE =
+  /^(fatal:|error:|ssh:|remote:|Host key verification failed|.*Permission denied)/i;
 
 /** Git's generic follow-up after the real error ("Could not read from remote repository." …). */
 const GIT_BOILERPLATE_LINE =
@@ -218,7 +229,7 @@ const GIT_BANNER_LINE = /^(remote:)?[\s=*_-]*$/i;
 /**
  * Pick the most specific cause from `git ls-remote` stderr. Git prints the
  * real error first and generic access-rights advice last, so the first
- * `fatal:`/`error:`/`ssh:`/`Permission denied` line that is not boilerplate
+ * `fatal:`/`error:`/`ssh:`/`Permission denied`/host key line that is not boilerplate
  * wins; otherwise the first non-empty line. Banner lines that are only a
  * `remote:` prefix or a `=`/`-` rule are skipped. URL userinfo is stripped and the
  * result is one bounded line. Exported for tests.
@@ -232,9 +243,10 @@ export function gitFailureCause(stderr: string): string | undefined {
     lines.find((line) => GIT_CAUSE_LINE.test(line) && !GIT_BOILERPLATE_LINE.test(line)) ?? lines[0];
   if (!chosen) return undefined;
   const redacted = redactUrlCredentials(chosen).replace(/\s+/g, " ");
-  return redacted.length > MAX_GIT_CAUSE_LENGTH
-    ? `${redacted.slice(0, MAX_GIT_CAUSE_LENGTH - 1)}…`
-    : redacted;
+  if (redacted.length <= MAX_GIT_CAUSE_LENGTH) return redacted;
+  // Git puts the path or URL first and the reason last, so cut the middle.
+  const half = Math.floor((MAX_GIT_CAUSE_LENGTH - 1) / 2);
+  return `${redacted.slice(0, half)}…${redacted.slice(-half)}`;
 }
 
 /**
@@ -293,7 +305,8 @@ export interface RepoAccessProbes {
  * with `git ls-remote`, which gets GITHUB_TOKEN the same way the worker's
  * clone, fetch, and push do. When the API can see the repository but git is
  * refused, the reason names the cause: a configured credential helper that
- * takes precedence over GITHUB_TOKEN, or a token without contents access.
+ * takes precedence over GITHUB_TOKEN, a token without contents access, or, for
+ * an SSH remote, the SSH key or connection (no token is involved there).
  * Everything else uses `git ls-remote` only.
  */
 export function createDefaultRepoAccessCheck(
@@ -345,6 +358,7 @@ export function createDefaultRepoAccessCheck(
       // A refused clone names its own cause (helper precedence, Contents access);
       // a clone that only timed out says less than a definite push denial.
       if (!git.ok && !(pushDenied && /timed out/.test(git.reason))) {
+        if (isSshRemote(repo.remote)) return wording.sshRefused(git.reason);
         return wording.gitRefused(
           git.reason,
           hasHelper("https://github.com", gitProbeEnv(env)),
@@ -386,6 +400,7 @@ async function defaultCheckEntitlement(workspaceDir: string): Promise<WorkerEnti
     supabaseConfig: loadSupabaseConfig(workspaceCodeStateDir(workspaceDir)),
     requireAutomation: true,
     allowTrial: true,
+    allowPublicRepos: true,
     // Doctor runs in a terminal or for an agent setting up, not as the daemon.
     setup: true,
     loginCommand: "devintern worker login",
@@ -759,8 +774,8 @@ async function dashboardPortCheck(
       status: "warn",
       detail: `127.0.0.1:${port} is in use by another process, not the running worker (pid ${worker.pid})`,
       hint:
-        "Dashboard settings take effect only at worker start: stop the process holding the port " +
-        "or pick another [workspace].dashboard_port, then restart the worker",
+        "The running worker retries binding the dashboard automatically once the port is free; " +
+        "stop the process holding it, or pick another [workspace].dashboard_port and restart the worker",
     };
   }
   return {
@@ -838,7 +853,9 @@ export async function collectWorkerDoctorChecks(
       "or set LICENSE_KEY in the workspace .env (https://devintern.com/pricing)";
     try {
       const license = await (deps.checkEntitlement ?? defaultCheckEntitlement)(workspaceDir);
-      checks.push(entitlementCheck(license, loginCommand, entitlementHint));
+      const row = entitlementCheck(license, loginCommand, entitlementHint);
+      const coverage = { config, workspaceDir, timeoutMs, probes: deps.repoCoverage };
+      checks.push(...(await planCoverageChecks(row, license, coverage)));
     } catch (error) {
       checks.push({
         id: "entitlement",
@@ -850,12 +867,23 @@ export async function collectWorkerDoctorChecks(
     }
   }
 
+  // Worker liveness (local lock file only). Read before the harness check: a
+  // lock held in another PID namespace means this process is in a sandbox.
+  let worker: WorkerStatusView = { status: "stopped" };
+  try {
+    worker = (deps.workerStatus ?? defaultWorkerStatus)(workspaceDir);
+  } catch {
+    // Unreadable lock: report as before, without a Worker row.
+  }
+  // A sandbox may hide the agent's login, so "signed out" is only a warning there.
+  const signIn = worker.reason === "pid-namespace" ? { loginHidden: true } : {};
+
   // 6. Harness and sandbox chain (local only). The harness check resolves CLI
   // paths from each repo's spawn env, the way the task subprocess does.
   const scopes = harnessEnvScopes(processEnv, workspaceDir, config);
   const checkHarness = deps.checkHarness ?? defaultCheckHarness;
   for (const run of [
-    (env: Env) => checkHarness(env, scopes),
+    (env: Env) => checkHarness(env, scopes, signIn),
     deps.checkSandbox ?? defaultCheckSandbox,
   ]) {
     try {
@@ -873,26 +901,22 @@ export async function collectWorkerDoctorChecks(
 
   // 6b. Relay pairing (local state only; runs under --offline too), then
   // whether the relay holds a route for each connected integration.
-  checks.push(relayReadinessCheck(workspaceDir, config));
+  const relayConfig = withoutUncoveredRepos(config, checks);
+  checks.push(relayReadinessCheck(workspaceDir, relayConfig));
   if (!offline && !options.noRelay) {
     checks.push(
       ...(await relayRouteChecks({
-        config,
+        config: relayConfig,
         workspaceDir,
         processEnv,
         timeoutMs,
         fetchStatus: deps.fetchRelayStatus,
+        withoutGitLab: checks.some((check) => check.coverage),
       })),
     );
   }
 
-  // 7. Worker liveness (local lock file only; runs under --offline too)
-  let worker: WorkerStatusView = { status: "stopped" };
-  try {
-    worker = (deps.workerStatus ?? defaultWorkerStatus)(workspaceDir);
-  } catch {
-    // Unreadable lock: report as before, without a Worker row.
-  }
+  // 7. Worker liveness row (runs under --offline too)
   const workerCheck = workerLivenessCheck(worker);
   if (workerCheck) checks.push(workerCheck);
 

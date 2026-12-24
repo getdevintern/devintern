@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, mock, test, spyOn } from "bun:test";
-import { mkdtempSync, readFileSync, existsSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, existsSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import {
@@ -7,6 +7,7 @@ import {
   WORKER_PILOT_DOCS_URL,
   activateWorkerTrial,
   checkLicense,
+  isAutomationSource,
   requireLicense,
   resolveApiBase,
   setReleaseBuildForTests,
@@ -45,8 +46,17 @@ mock.module("@devintern/auth", () => ({
   },
 }));
 
+const tempDirs: string[] = [];
+
+afterEach(() => {
+  for (const dir of tempDirs.splice(0)) {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 function freshSupabaseConfig() {
   const dir = mkdtempSync(join(tmpdir(), "license-check-test-"));
+  tempDirs.push(dir);
   return {
     url: "https://x.supabase.co",
     publishableKey: "pk",
@@ -760,5 +770,83 @@ describe("release build hardening", () => {
       if (saved === undefined) delete process.env.DEVINTERN_SKIP_LICENSE_CHECK;
       else process.env.DEVINTERN_SKIP_LICENSE_CHECK = saved;
     }
+  });
+});
+
+describe("checkLicense Free for public repositories", () => {
+  beforeEach(() => {
+    authenticated = true;
+    process.env.DEVINTERN_SKIP_LICENSE_CHECK = "0";
+    delete process.env.LICENSE_KEY;
+    process.env.DEVINTERN_API_BASE = "https://license.test";
+  });
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+    delete process.env.DEVINTERN_API_BASE;
+    mock.restore();
+  });
+
+  /** Answer license checks with `respond`, recording each query string. */
+  function serve(respond: () => Response): URLSearchParams[] {
+    const queries: URLSearchParams[] = [];
+    globalThis.fetch = (async (input) => {
+      queries.push(new URL(String(input)).searchParams);
+      return respond();
+    }) as typeof fetch;
+    return queries;
+  }
+
+  const publicRepos = () => Response.json({ entitled: true, source: "public-repos" });
+  const check = (supabaseConfig: ReturnType<typeof freshSupabaseConfig>, allow: boolean) =>
+    checkLicense({
+      productKey: "devintern/code",
+      retryBaseDelayMs: 1,
+      supabaseConfig,
+      requireAutomation: true,
+      allowPublicRepos: allow,
+    });
+
+  test("sends publicRepos=1 and reports the public-repos scope", async () => {
+    const queries = serve(publicRepos);
+
+    const result = await check(freshSupabaseConfig(), true);
+
+    expect(queries[0]?.get("publicRepos")).toBe("1");
+    expect(result).toMatchObject({ valid: true, source: "entitlement", scope: "public-repos" });
+    expect(result.entitlementSource).toBe("public-repos");
+    expect(isAutomationSource("public-repos")).toBe(false);
+  });
+
+  test("a paid answer has the full scope", async () => {
+    serve(() => Response.json({ entitled: true, source: "solo-automation" }));
+
+    expect((await check(freshSupabaseConfig(), true)).scope).toBe("all");
+  });
+
+  test("a check that does not allow public repositories neither asks nor accepts", async () => {
+    const queries = serve(publicRepos);
+
+    const result = await check(freshSupabaseConfig(), false);
+
+    expect(queries[0]?.has("publicRepos")).toBe(false);
+    expect(result.valid).toBe(false);
+  });
+
+  test("the grace window keeps the scope, only for checks that allow it", async () => {
+    const supabaseConfig = freshSupabaseConfig();
+    let down = false;
+    serve(() => (down ? new Response("", { status: 502 }) : publicRepos()));
+    const warnSpy = spyOn(console, "warn").mockImplementation(() => {});
+    await check(supabaseConfig, true);
+    down = true;
+
+    expect(await check(supabaseConfig, true)).toMatchObject({
+      valid: true,
+      source: "grace",
+      scope: "public-repos",
+    });
+    expect((await check(supabaseConfig, false)).valid).toBe(false);
+    warnSpy.mockRestore();
   });
 });

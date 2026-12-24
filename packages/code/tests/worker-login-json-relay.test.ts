@@ -11,6 +11,7 @@ import { join } from "path";
 import { runLoginCommand } from "../src/lib/account/cli";
 import { runWorkerConnectCommand } from "../src/lib/init/worker-connect";
 import { runWorkerSignInFollowUp } from "../src/lib/init/worker-sign-in-followup";
+import { resetGitHubOAuthAvailability } from "../src/lib/relay/github-oauth";
 
 const RELAY_URL = "https://relay.test";
 const INSTALL_URL = "https://github.com/apps/devintern-ai/installations/new?state=abc";
@@ -67,9 +68,11 @@ describe("worker login --complete --json with relay pairing", () => {
       '[defaults]\ntracker = "markdown"\n\n[[repos]]\nname = "app"\nremote = "git@github.com:acme/app.git"\n',
     );
     process.env.DEVINTERN_WORKSPACE_DIR = workspaceDir;
+    resetGitHubOAuthAvailability();
   });
 
   afterEach(() => {
+    resetGitHubOAuthAvailability();
     Object.assign(console, {
       log: original.log,
       info: original.info,
@@ -158,7 +161,49 @@ describe("worker login --complete --json with relay pairing", () => {
     expect(stderr.filter((line) => line.includes("GitHub pairing started."))).toHaveLength(1);
   });
 
-  test("an ownership conflict is reported with its next step", async () => {
+  test("a connected GitHub pairing keeps the conflict warning and takeover step", async () => {
+    writeFileSync(join(workspaceDir, ".env"), "GITHUB_TOKEN=ghp_e2e_conflict\n", { mode: 0o600 });
+    const previousToken = process.env.GITHUB_TOKEN;
+    try {
+      const { code, document } = await login([
+        {
+          kind: "repo",
+          key: "acme/app",
+          ownerWorkerId: `wkr_${"cd".repeat(16)}`,
+          ownerLabel: "other-box",
+          lastSeenAt: Date.now(),
+        },
+      ]);
+
+      expect(code).toBe(0);
+      expect(document).toMatchObject({
+        result: "signed_in",
+        relay: {
+          result: "connected",
+          targets: [
+            {
+              target: "github",
+              result: "connected",
+              code: "registration_owned_by_other_worker",
+              conflicts: [{ kind: "repo", key: "acme/app", ownerLabel: "other-box" }],
+            },
+          ],
+        },
+      });
+      const { relay, nextSteps } = document as {
+        relay: { targets: Array<{ warnings?: string[] }>; nextSteps?: Array<{ id: string }> };
+        nextSteps?: Array<{ id: string; command: string }>;
+      };
+      expect(relay.targets[0]?.warnings?.[0]).toContain("another worker");
+      expect(nextSteps?.[0]?.id).toBe("takeover");
+      expect(nextSteps?.[0]?.command).toContain("--takeover");
+    } finally {
+      if (previousToken === undefined) delete process.env.GITHUB_TOKEN;
+      else process.env.GITHUB_TOKEN = previousToken;
+    }
+  });
+
+  test("an ownership conflict without a credential reports github_oauth_unknown with its steps", async () => {
     const { code, stderr, document } = await login([
       {
         kind: "repo",
@@ -173,22 +218,24 @@ describe("worker login --complete --json with relay pairing", () => {
     expect(document).toMatchObject({
       result: "signed_in",
       relay: {
-        result: "failure",
+        result: "action_required",
         targets: [
           {
             target: "github",
-            code: "registration_owned_by_other_worker",
+            result: "action_required",
+            code: "github_oauth_unknown",
             conflicts: [{ kind: "repo", key: "acme/app", ownerLabel: "other-box" }],
           },
         ],
       },
     });
     const { relay, nextSteps } = document as {
-      relay: { nextSteps: Array<{ command: string }> };
-      nextSteps: Array<{ command: string }>;
+      relay: { nextSteps: Array<{ id: string; command: string }> };
+      nextSteps: Array<{ id: string; command: string }>;
     };
     expect(nextSteps).toEqual(relay.nextSteps);
-    expect(nextSteps[0]?.command).toContain("--takeover");
+    expect(nextSteps.map((step) => step.id)).toEqual(["github_authorize", "takeover"]);
+    expect(nextSteps[1]?.command).toContain("--takeover");
     expect(JSON.stringify(document)).not.toContain("call stack");
     expect(stderr.filter((line) => line.includes('served by worker "other-box"'))).toHaveLength(1);
   });

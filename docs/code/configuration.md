@@ -59,7 +59,7 @@ Status transitions and story-point fields go in `[trackers]` in `workspace.toml`
 
 ## GitHub authentication
 
-Sign in with GitHub, or set a personal access token in `GITHUB_TOKEN`. Either way the credential stays on your machine and you don't create a GitHub App yourself. Unattended runs also need the [Worker Pilot](./worker.md#worker-pilot-and-licenses) or a `LICENSE_KEY` ([pricing](https://devintern.com/pricing/)).
+Sign in with GitHub, or set a personal access token in `GITHUB_TOKEN`. Either way the credential stays on your machine and you don't create a GitHub App yourself. Unattended runs also need the [Worker Pilot](./worker.md#worker-pilot-and-licenses) or a `LICENSE_KEY` ([pricing](https://devintern.com/pricing/)), except on [public repositories](./worker.md#free-for-public-repositories), where `pr_attribution` is ignored and the PR footer stays on.
 
 ### Sign in with GitHub (recommended)
 
@@ -72,7 +72,9 @@ After pairing the [relay](./relay.md), the command opens GitHub for you to appro
 - A configured `GITHUB_TOKEN` always wins. Remove it and run the command again to switch to sign-in, or pass `--pat` to skip sign-in.
 - Change the GitHub account with `devintern worker connect github --reauthorize`. A team with its own credentials signs in with `--team <name>`.
 - `devintern worker doctor` shows the method and username in its **GitHub credential** row, and the command to run if the sign-in was revoked.
-- If the command says GitHub sign-in is not available, use a token.
+- If another worker on your DevIntern account already serves a repository, the sign-in or token still connects and the command reports `connected` with a warning and the `--takeover` command that moves its events.
+- If the command says GitHub sign-in is not available on this relay, use a token. If it cannot check the relay and you have no credential, it returns `action_required` with a `github_authorize` step instead of reporting success; run that command (or `--status` when a sign-in is pending), or set `GITHUB_TOKEN`.
+- A customer-owned GitHub App (below) does not replace the sign-in or `GITHUB_TOKEN` for a relay-paired workspace.
 
 Sign-in tokens can do what both you and the App are allowed to do in a repository. The App asks for these repository permissions (plus the organization permission Members: Read):
 

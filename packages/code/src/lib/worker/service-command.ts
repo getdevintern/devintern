@@ -651,6 +651,7 @@ export async function collectServiceReadiness(workspaceDir: string): Promise<Rea
           supabaseConfig: bootstrap.loadSupabaseConfig(workspaceCodeStateDir(dir)),
           requireAutomation: true,
           allowTrial: true,
+          allowPublicRepos: true,
           setup: true,
           loginCommand: workerLoginCommandFor(configPath),
         }),

@@ -15,7 +15,7 @@ import { parseAgentJsonObject } from "../agent/json";
 import { agentSandboxPolicy, getSandbox } from "../agent/sandbox";
 import { harnessSpawnEnv } from "../agent/spawn";
 import { createHarnessLogSink } from "../observability/harness-logs";
-import { resolveOutputDir } from "../config/output-dir";
+import { ensureOutputDir, taskOutputDir } from "../config/output-dir";
 import { getStoryPointsFieldForProject, resolveProjectKey } from "../config/project-settings";
 import type { TaskTrackerClient } from "../trackers/client";
 import type { ProjectSettings } from "../../types/settings";
@@ -142,7 +142,12 @@ export async function runEstimation(
         command: [resolvedPath, ...estimationSpawnArgs],
       }),
     },
-    { harness, timeoutMinutes: agentTimeoutMinutes(), activity: "estimation" },
+    {
+      harness,
+      call: { step: "estimate", model: runOptions.model, effort: runOptions.effort },
+      timeoutMinutes: agentTimeoutMinutes(),
+      activity: "estimation",
+    },
   );
   const stdout = successfulEstimationOutput(exit, harness, executablePath);
 
@@ -264,9 +269,9 @@ async function recordEstimation(
 
   // Save estimation result to task directory
   try {
-    const baseOutputDir = resolveOutputDir();
-    const taskDir = join(baseOutputDir, taskKey.toLowerCase());
-    mkdirSync(taskDir, { recursive: true });
+    ensureOutputDir();
+    const taskDir = taskOutputDir(taskKey);
+    mkdirSync(taskDir, { recursive: true, mode: 0o700 });
     const resultFile = join(taskDir, "estimation-result.json");
     writeFileSync(resultFile, JSON.stringify(result, null, 2), "utf8");
     console.log(`💾 Saved estimation result to: ${resultFile}`);

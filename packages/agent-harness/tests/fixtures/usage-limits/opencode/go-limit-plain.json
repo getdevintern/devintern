@@ -1,0 +1,12 @@
+{
+  "description": "Captured from opencode v2 run against a local mock provider; stack frames and ids trimmed.",
+  "provenance": "captured",
+  "exitCode": 1,
+  "stdout": "",
+  "stderr": "timestamp=2026-12-17T13:53:24.730Z level=ERROR run=227db334 message=\"Failed to drain Session\" cause=\"AI.Error: 5 hour usage limit reached. It will reset in 2 hours 3 minutes. To continue using this model now, enable usage from your available balance\\n    at SessionStep.attempt\" role=server\n\u001b[91m\u001b[1mError: \u001b[0m5 hour usage limit reached. It will reset in 2 hours 3 minutes. To continue using this model now, enable usage from your available balance\n",
+  "expect": {
+    "limited": true,
+    "source": "text",
+    "resetsAt": "2 hours 3 minutes"
+  }
+}

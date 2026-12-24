@@ -247,7 +247,7 @@ describe("runNonInteractiveWorkerInit", () => {
       const report = await run(
         { tracker: "jira", taskQuery: "project = APP", repoFromCwd: true },
         {
-          processEnv: { ...JIRA_ENV, OPENAI_API_KEY: "sk-x", CURSOR_API_KEY: "ck-x" },
+          processEnv: { ...JIRA_ENV, CODEX_API_KEY: "sk-x", CURSOR_API_KEY: "ck-x" },
           agentReuse: {
             which: (command) => (["codex", "cursor-agent"].includes(command) ? command : null),
           },
@@ -320,6 +320,9 @@ describe("runNonInteractiveWorkerInit", () => {
     const env = readFileSync(join(workspaceDir, ".env"), "utf8");
     expect(env).toContain("JIRA_API_TOKEN=ATATT-very-secret-token");
     expect(statSync(join(workspaceDir, ".env")).mode & 0o777).toBe(0o600);
+    if (process.platform !== "win32") {
+      expect(statSync(join(workspaceDir, "workspace.toml")).mode & 0o777).toBe(0o600);
+    }
     // The background service comes first; nothing blocks an agent waiting for a browser.
     expect(report.nextSteps.map((step) => step.id)).toEqual([
       "service",
@@ -379,6 +382,8 @@ describe("runNonInteractiveWorkerInit", () => {
           HOME: join(root, "home"),
           GIT_CONFIG_NOSYSTEM: "1",
           GIT_CONFIG_GLOBAL: "/dev/null",
+          // A key answers the sign-in check, so it does not run the real agent CLI from PATH.
+          ANTHROPIC_API_KEY: "test-key",
         },
         doctorOverrides: { checkGitIdentity: gitCommitIdentityCheck },
       },

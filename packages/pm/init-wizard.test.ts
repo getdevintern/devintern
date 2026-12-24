@@ -1,5 +1,14 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BUNDLED_TRELLO_API_KEY } from "@devintern/task-trackers";
@@ -136,6 +145,19 @@ describe("writePmProjectConfig / probePmConnection (programmatic init)", () => {
     expect(readEnv()).toContain("MARKDOWN_TASKS_DIR=.devintern-pm/tasks");
     expect(readFileSync(join(tempDir, ".gitignore"), "utf8")).toContain(".devintern-pm/.env");
   });
+
+  test.skipIf(process.platform === "win32")(
+    "writes the env file as 0600, also over an existing 0644 one",
+    async () => {
+      const options = { cwd: tempDir, trackerId: "markdown", values: {} };
+      const { envPath } = await writePmProjectConfig(options);
+      expect(statSync(envPath).mode & 0o777).toBe(0o600);
+
+      chmodSync(envPath, 0o644);
+      await writePmProjectConfig({ ...options, overwrite: true });
+      expect(statSync(envPath).mode & 0o777).toBe(0o600);
+    },
+  );
 
   test("refuses overwrite unless overwrite: true", async () => {
     await writePmProjectConfig({

@@ -1,4 +1,5 @@
 import { VERDICT_DISALLOWED_TOOLS } from "./verdict-delivery";
+import { finishWithoutChanges } from "./finish-without-changes";
 import { createReviewAdapter } from "../code-host/review-provider-factory";
 import { assertCurrentGitLabOrigin } from "../code-host/change-origin";
 /**
@@ -9,7 +10,7 @@ import { assertCurrentGitLabOrigin } from "../code-host/change-origin";
 
 import {
   detectMaxTurnsReached,
-  classifyUsageLimitAtExit,
+  classifyHarnessLimit,
   createUsageLimitIdleWatch,
   resolveHarness,
   spawnAgent,
@@ -48,6 +49,8 @@ import { isCommitAlreadyComplete, runAgentHarnessToFixGitHook } from "../agent/g
 import { withAgentGitHubToken } from "../code-host/github/auth";
 import type { PushFixLease } from "../agent/git-hook-fixer";
 import { readPublishedBranch } from "../agent/run-harness-git";
+import { pullRequestStep, trackAgentUsage } from "../agent/agent-usage";
+import { trackHarnessQuota } from "../worker/quota-report";
 
 export interface AddressReviewOptions {
   noPush?: boolean;
@@ -179,8 +182,13 @@ export async function runAgent(
       });
       const echoAgent = shouldEchoAgentOutput(logSink !== undefined);
 
-      const { child: agent, cleanup: sandboxCleanup } = await spawnAgent(
+      const {
+        child: agent,
+        cleanup: sandboxCleanup,
+        run,
+      } = await spawnAgent(
         await withAgentGitHubToken({
+          taskEvents: harness,
           resolvedPath,
           args: agentArgs,
           spawnOptions: {
@@ -194,6 +202,16 @@ export async function runAgent(
         }),
       );
 
+      trackAgentUsage(
+        harness,
+        { child: agent, run },
+        {
+          step: pullRequestStep(log.origin),
+          model: runOptions.model,
+          effort: runOptions.effort,
+        },
+      );
+      const stopQuotaWatch = trackHarnessQuota(harness, run);
       const idleWatch = createUsageLimitIdleWatch(harness, () => reapTree(agent, "SIGTERM"));
 
       const timeout = setTimeout(
@@ -234,6 +252,7 @@ export async function runAgent(
       agent.on("error", (error: NodeJS.ErrnoException) => {
         clearTimeout(timeout);
         idleWatch.dispose();
+        stopQuotaWatch();
         sandboxCleanup().catch(() => {});
         resolve({
           success: false,
@@ -246,11 +265,14 @@ export async function runAgent(
       agent.on("close", (code: number | null) => {
         clearTimeout(timeout);
         idleWatch.dispose();
+        stopQuotaWatch();
         sandboxCleanup().catch(() => {});
-        const usage = classifyUsageLimitAtExit({
+        const events = run?.events();
+        const usage = classifyHarnessLimit(harness, {
           exitCode: code,
           stdout: stdoutOutput,
           stderr: stderrOutput,
+          ...(events ? { events } : {}),
         });
         if (usage.limited && !timedOut) {
           reject(new UsageLimitError(usage.resetsAt, usage.period, usage.source));
@@ -476,7 +498,7 @@ async function commitWithHookRetry(params: {
         params.harness,
         params.executablePath,
         params.maxTurns,
-        { cwd: params.workDir, expectedBranch: params.prBranch },
+        { hookError: commitResult.hookError, cwd: params.workDir, expectedBranch: params.prBranch },
       );
       if (fixed) {
         if (await isCommitAlreadyComplete(params.workDir)) {
@@ -546,7 +568,12 @@ export async function pushWithHookRetry(params: {
         params.harness,
         params.executablePath,
         params.maxTurns,
-        { cwd: params.workDir, expectedBranch: params.prBranch, lease: params.lease },
+        {
+          hookError: pushResult.hookError,
+          cwd: params.workDir,
+          expectedBranch: params.prBranch,
+          lease: params.lease,
+        },
       );
       if (fixed) {
         console.log(
@@ -643,37 +670,6 @@ function assertExpectedHead(actualSha: string, expected: string | undefined, lab
     throw new PrHeadMovedError(
       `${label} head changed before CI repair started; refusing stale feedback.`,
     );
-  }
-}
-
-/** Stop without failing when the agent produced no commits or working changes. */
-function stopIfNoChanges(
-  hasUncommitted: boolean,
-  hasUnpushed: boolean,
-  ciFeedback: CiFailureFeedback | undefined,
-  prUrl: string,
-): boolean {
-  if (hasUncommitted || hasUnpushed) return false;
-  console.log("\n⚠️  No changes were made by @devintern/code");
-  console.log(`   View PR: ${prUrl}`);
-  if (ciFeedback) {
-    throw tagOutcomeClass(new Error("CI fix agent made no changes"), "agent");
-  }
-  endRun("succeeded", "agent made no changes");
-  return true;
-}
-
-/** Tell whoever asked (a dashboard request) that the agent changed nothing; never fails the run. */
-async function reportNoChangesIfAsked(
-  adapter: ReviewAdapter,
-  ciFeedback: CiFailureFeedback | undefined,
-  noReply: boolean,
-): Promise<void> {
-  if (ciFeedback || noReply) return;
-  try {
-    await adapter.reportNoChanges?.();
-  } catch (error) {
-    console.warn(`⚠️  Could not post the no-change reply: ${(error as Error).message}`);
   }
 }
 
@@ -899,8 +895,15 @@ export async function addressReview(
     const work = hasUncommittedWork(workDir);
     const hasUncommitted = work.success && work.dirty;
 
-    if (!hasUncommitted && !hasUnpushed) await reportNoChangesIfAsked(adapter, ciFeedback, noReply);
-    if (stopIfNoChanges(hasUncommitted, hasUnpushed, ciFeedback, prUrl)) {
+    if (!hasUncommitted && !hasUnpushed) {
+      await finishWithoutChanges({
+        adapter,
+        ciFeedback,
+        noReply,
+        prUrl,
+        headSha: pr.head.sha,
+        answer: agentResult.stdout,
+      });
       return;
     }
 

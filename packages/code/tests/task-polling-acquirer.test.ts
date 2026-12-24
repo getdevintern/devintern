@@ -10,6 +10,7 @@ import type { ReadyTask, TaskExecutionResult } from "../src/lib/acquirers/task-p
 import type { PickupGate } from "../src/lib/worker/schedule";
 import { RUN_OUTCOME_FILE_ENV } from "../src/lib/worker/run-outcome-protocol";
 import type { RunOutcomeHint } from "../src/lib/worker/run-outcome-protocol";
+import { TASK_SKIP_EXIT_CODE } from "../src/lib/worker/usage-limit-protocol";
 import { processGroupAlive } from "../src/lib/worker/process-group";
 import { TASK_POLL_LAST_DRAIN_KEY, WorkerState } from "../src/lib/state/worker-state";
 import { WebhookQueue } from "../src/lib/state/webhook-queue";
@@ -406,6 +407,53 @@ describe("TaskPollingAcquirer", () => {
     });
     return { acquirer, seenCursors };
   }
+
+  test("logs the reason a held child recorded before it skipped", async () => {
+    const dir = uniqueDir("task-polling-held");
+    mkdirSync(dir, { recursive: true });
+    const script = join(dir, "fake-held.ts");
+    writeFileSync(
+      script,
+      `require("fs").writeFileSync(process.env.${RUN_OUTCOME_FILE_ENV}, JSON.stringify({ status: "escalated", reason: "held: apply the label" }));\nprocess.exit(${TASK_SKIP_EXIT_CODE});\n`,
+    );
+    const log = spyOn(console, "log");
+    const results: TaskExecutionResult[] = [];
+    const acquirer = new TaskPollingAcquirer({
+      trackerType: "markdown",
+      query: "status=todo",
+      intervalSeconds: 60,
+      detector: {
+        source: "markdown",
+        async changesSince() {
+          return { changed: true, nextCursor: "1" };
+        },
+      },
+      workerState,
+      queue,
+      searchTasks: async () => ({ tasks: [{ key: "TASK-1", updated: "a" }] }),
+      executeTask: async (key, onOutcome) => {
+        const result = await runTaskViaCli(key, [], {
+          env: { ...process.env },
+          entrypoint: script,
+          onOutcome,
+        });
+        results.push(result);
+        return result;
+      },
+    });
+    try {
+      await acquirer.tick();
+      expect(results).toEqual(["skipped"]);
+      const lines = log.mock.calls.map((call) => String(call[0]));
+      expect(lines).toContainEqual(
+        expect.stringContaining("TASK-1 skipped (held: apply the label)"),
+      );
+      expect(lines.join("\n")).not.toContain("previous attempt reported incomplete");
+    } finally {
+      log.mockRestore();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 
   test("reads task_query dynamically and stays dormant while it is absent", async () => {
     let query: string | undefined;
@@ -1472,6 +1520,103 @@ describe("TaskPollingAcquirer", () => {
       });
       await acquirer.tick();
       expect(executed).toEqual(["TASK-1"]);
+    });
+  });
+
+  describe("admission hold", () => {
+    test("claims nothing while held, then runs waiting work once", async () => {
+      let held = false;
+      let rejecting = false;
+      let manualQueued = false;
+      let detections = 0;
+      let searches = 0;
+      const executed: string[] = [];
+      const acquirer = new TaskPollingAcquirer({
+        trackerType: "markdown",
+        query: "status=todo",
+        intervalSeconds: 60,
+        detector: {
+          source: "markdown",
+          async changesSince(cursor) {
+            detections++;
+            return { changed: cursor !== "100", nextCursor: "100" };
+          },
+        },
+        workerState,
+        queue,
+        searchTasks: async () => {
+          searches++;
+          return { tasks: [{ key: "TASK-1", updated: "a" }] };
+        },
+        executeTask: async (key) => {
+          executed.push(key);
+          return rejecting ? "deferred" : true;
+        },
+        gate: {
+          enabled: true,
+          pickupAllowed: () => false,
+          consumeManualPickup: () => {
+            const had = manualQueued;
+            manualQueued = false;
+            return had;
+          },
+          shouldCatchUpOnStart: () => false,
+          snapshot: () => {
+            throw new Error("unused in acquirer tests");
+          },
+          onChange: () => {},
+        },
+        admissionsBlocked: () => held,
+      });
+      const pendingKey = "task-poll:pending-rescans:markdown";
+      const logs: string[] = [];
+      const logSpy = spyOn(console, "log").mockImplementation((...args: unknown[]) => {
+        logs.push(args.map(String).join(" "));
+      });
+      try {
+        // The hold begins after the check: the pickup still defers safely.
+        manualQueued = true;
+        rejecting = true;
+        await acquirer.tick();
+        expect(executed).toEqual(["TASK-1"]);
+        expect(queue.hasProcessed("markdown", "task:TASK-1:a")).toBe(false);
+        const pending = workerState.getMeta(pendingKey);
+        expect(pending).toContain("TASK-1");
+
+        workerState.setCursor("markdown", "50");
+        held = true;
+        rejecting = false;
+        manualQueued = true;
+        logs.length = 0;
+        for (let i = 0; i < 4; i++) await acquirer.tick();
+        expect({ detections, searches, executed }).toEqual({
+          detections: 1,
+          searches: 1,
+          executed: ["TASK-1"],
+        });
+        expect(workerState.getCursor("markdown")?.cursorValue).toBe("50");
+        expect(workerState.getMeta(pendingKey)).toBe(pending);
+        expect(manualQueued).toBe(true);
+        expect(logs).toHaveLength(1);
+        expect(logs[0]).toContain("[poll:markdown] pickup paused");
+        expect(logs[0]).toContain("waiting to restart or shutting down");
+
+        held = false;
+        logs.length = 0;
+        await acquirer.tick();
+        await acquirer.tick();
+        expect(executed).toEqual(["TASK-1", "TASK-1"]);
+        expect(manualQueued).toBe(false);
+        expect(logs.filter((line) => line.includes("pickup resumed"))).toHaveLength(1);
+
+        // A second hold is announced again.
+        held = true;
+        logs.length = 0;
+        await acquirer.tick();
+        expect(logs.filter((line) => line.includes("pickup paused"))).toHaveLength(1);
+      } finally {
+        logSpy.mockRestore();
+      }
     });
   });
 

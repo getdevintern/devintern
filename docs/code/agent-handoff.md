@@ -57,6 +57,26 @@ claude mcp add --scope user devintern -- ssh devintern-worker devintern mcp
 
 For Codex, add the server to `~/.codex/config.toml`; see [Use DevIntern from your coding agent (MCP)](agent-skills.md#use-devintern-from-your-coding-agent-mcp) for that and the full tool list. If `devintern` isn't found over SSH, use its full path, usually `~/.bun/bin/devintern`.
 
+## T3 Code
+
+When a coding agent running in a [T3 Code](https://t3.codes) thread delegates a task, the worker reports the result back to that thread automatically once the task settles `done` or `failed`. No polling is needed: the message carries the task key, title, outcome, PR link, summary, verification caveats or error, and the dashboard run link. It works when T3 Code and the worker run on the same machine as the same user. Cancelled, deferred, and retrying tasks do not report, and a message is held while the thread is waiting on a question and retried a bounded number of times.
+
+Opt out for one task with `devintern worker add --no-notify-thread`, or with `notify_thread: false` on the `delegate_task` MCP tool. A `--resume` that settles again reports again. No `workspace.toml` setting is needed.
+
+An [orchestrator plan](orchestrator.md) proposed from a T3 Code thread reports to that thread as a whole instead of per task: once when it ends completed or blocked (with each task's PR), and whenever it needs you to answer a question or unblock it, but not when you cancel it. The proposer's thread is kept when someone else enqueues the plan; opt out with `notify_thread: false` on `propose_plan` or `enqueue_plan`, or `--no-notify-thread` on `devintern worker plans propose` or `enqueue`.
+
+To let a T3 Code agent call `delegate_task` directly, add the MCP server in **Settings → Tools** (or `mcpServers` in `~/.t3/userdata/settings.json`):
+
+```json
+{
+  "mcpServers": {
+    "devintern": { "command": "devintern", "args": ["mcp", "--profile", "delegate"] }
+  }
+}
+```
+
+Use the full path to `devintern` if T3 Code cannot find it. T3 Code passes these servers to Claude, Codex, OpenCode, Grok Build and ACP agents, not yet to Muse Code or Pi. Without the MCP server, `devintern worker add` still reports back automatically because T3 Code sets `T3CODE_THREAD_ID` in the agent shell.
+
 ## The loop
 
 1. **Agree on the work, then ask.** For example: "Hand the retry fix to DevIntern and keep going on the parser." The agent writes a brief and enqueues the task, which returns a task key such as `local-fix-checkout-retry`.

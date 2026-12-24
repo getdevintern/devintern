@@ -31,12 +31,12 @@ import {
   workerLoginCommandFor,
 } from "../account/worker-pilot";
 import { isPromptAbort } from "../cli/prompt-abort";
+import { publicReposOnlyMessage } from "../worker/repo-access";
 import { hasGitHubAppCredentials, loadGitHubAppRecord } from "../code-host/github/app-setup";
 import { hasGitHubPrCredential } from "../code-host/github/auth";
 import { PRManager } from "../code-host/index";
 import type { WorkerEntitlementLike } from "../observability/worker-readiness";
 import { connectRelayTarget, hasGitHubRelayRegistration, loadRelayState } from "../relay/connect";
-import type { PendingGitHubPairing } from "../relay/connect";
 import { pairingNextUrl } from "../relay/github-pairing";
 import { loadWorkspaceConfig } from "../workspace/config";
 import type { WorkspaceConfig } from "../workspace/config";
@@ -67,6 +67,8 @@ import {
   FINISH_GITHUB_PAIRING_COMMAND,
   waitForGitHubAppInstall,
 } from "./worker-init-github-app-wait";
+import { pairGitHubRepos } from "./worker-init-github-pairing";
+import type { GitHubPairingHooks } from "./worker-init-github-pairing";
 import type {
   Env,
   NonInteractiveInitDeps,
@@ -85,6 +87,11 @@ import type {
 } from "./worker-init-run";
 
 type RelayConnectDeps = Parameters<typeof connectRelayTarget>[1];
+
+// The tier only, not a verdict on the selected repositories: the readiness list gives that.
+const FREE_TIER_SETUP_NOTE =
+  "ℹ️  Free for public repositories: a repository runs free because it is public. Private " +
+  "ones need Solo or Team, or the Worker Pilot.";
 
 /**
  * License and sign-in, reported but never aborting setup. The wizard shows
@@ -107,11 +114,16 @@ export async function licenseStep(run: SetupRun): Promise<boolean> {
       run.user = signedIn;
       run.log(`   Signed in as ${signedIn.email || signedIn.id}.`);
     }
+    let freeTier = false;
+    const onFreeTier = () => {
+      freeTier = true;
+      run.log(FREE_TIER_SETUP_NOTE);
+    };
     let failure = run.deps.checkAutomationLicense
-      ? await run.deps.checkAutomationLicense(workspaceDir)
+      ? await run.deps.checkAutomationLicense(workspaceDir, onFreeTier)
       : undefined;
     if (failure === null) {
-      run.log("✅ Automation license OK.");
+      if (!freeTier) run.log("✅ Automation license OK.");
     } else if (failure !== undefined) {
       if (signedIn || process.env.LICENSE_KEY) {
         // Signed in (Pilot used or not granted) or a key that did not
@@ -124,13 +136,18 @@ export async function licenseStep(run: SetupRun): Promise<boolean> {
     // The one sign-in question: it starts the Pilot and lets the relay pair.
     // Not asked when the license is already OK (nothing to start).
     let pilotStarted = false;
-    // Not asked again when connecting Linear already got a "no" in this run.
+    // Not asked again when an earlier sign-in in this run was declined or failed.
     if (failure !== null && !signedIn && !process.env.LICENSE_KEY && !run.signInDeclined) {
       if (await askYesNo(run, "Sign in with GitHub now to start the Worker Pilot? [Y/n]: ", true)) {
-        const user = await signInOnce(run, workspaceDir);
-        if (user && failure !== undefined && failure !== null && run.deps.checkAutomationLicense) {
-          failure = await run.deps.checkAutomationLicense(workspaceDir);
-          pilotStarted = failure === null;
+        const signIn = await signInOnce(run, workspaceDir);
+        if (
+          signIn === "signed_in" &&
+          failure !== undefined &&
+          failure !== null &&
+          run.deps.checkAutomationLicense
+        ) {
+          failure = await run.deps.checkAutomationLicense(workspaceDir, onFreeTier);
+          pilotStarted = failure === null && !freeTier;
         }
       } else {
         run.signInDeclined = true;
@@ -199,10 +216,17 @@ export async function relayStep(run: SetupRun): Promise<boolean> {
   }
 
   run.log("   Connecting instant events through the DevIntern relay (no open port needed)...");
+  let gitLabLeftOut = false;
   const connectRelay =
     run.deps.connectRelay ??
     ((options) =>
       defaultConnectRelay(options, run.deps.runRelayConnect ?? connectRelayTarget, {
+        onLeftOut: (repo) => {
+          (run.githubAppPrivate ??= []).push(repo.toLowerCase());
+        },
+        onGitLabLeftOut: () => {
+          gitLabLeftOut = true;
+        },
         onGitHubPairing: async (pairing, getAccessToken) => {
           run.githubAppUrl = pairingNextUrl(pairing);
           run.githubAppWait = await waitForGitHubAppInstall(
@@ -212,9 +236,12 @@ export async function relayStep(run: SetupRun): Promise<boolean> {
               onMissingRepositories: (repos) => {
                 run.githubAppMissing = repos;
               },
+              onPrivateRepositories: (repos) => {
+                (run.githubAppPrivate ??= []).push(...repos.map((repo) => repo.toLowerCase()));
+              },
             },
           );
-          return run.githubAppWait === "installed";
+          return run.githubAppWait;
         },
       }));
   try {
@@ -228,7 +255,15 @@ export async function relayStep(run: SetupRun): Promise<boolean> {
     outcome.relayConnect = connected ? "succeeded" : "partial";
     if (connected) {
       run.log(`✅ Relay pairing stored under ${workspaceDir}.`);
-    } else if (run.githubAppWait && run.githubAppWait !== "installed") {
+    } else if (run.githubAppPrivate && !outcome.relayConnected) {
+      run.log("   Private repositories use polling on Free for public repositories.");
+    } else if (gitLabLeftOut && !outcome.relayConnected) {
+      run.log("   GitLab projects use polling on Free for public repositories.");
+    } else if (
+      run.githubAppWait &&
+      run.githubAppWait !== "installed" &&
+      run.githubAppWait !== "private_only"
+    ) {
       run.log("   Relay pairing is not finished yet. Polling still works in the meantime.");
     } else {
       run.log(
@@ -347,14 +382,14 @@ function workerSignInCommand(workspaceDir?: string): string {
   );
 }
 
+/** How a DevIntern sign-in ended: `skipped` is the user's choice, `failed` is an error. */
+export type SignInResult = "signed_in" | "skipped" | "failed";
+
 /**
  * Run the sign-in flow once. Ctrl+C stops setup (rethrown); a skipped or
- * failed sign-in is reported and returns null.
+ * failed sign-in is reported, and keeps later steps from asking on their own.
  */
-export async function signInOnce(
-  ctx: PromptRun,
-  workspaceDir: string,
-): Promise<InitUserLike | null> {
+export async function signInOnce(ctx: PromptRun, workspaceDir: string): Promise<SignInResult> {
   const signIn = ctx.deps.signIn ?? defaultSignIn;
   void trackFunnelStep("sign_in", { result: "started" });
   try {
@@ -363,22 +398,22 @@ export async function signInOnce(
       ctx.user = user;
       ctx.log(`✅ Signed in as ${user.email || user.id}.`);
       void trackFunnelStep("sign_in", { result: "passed", signedIn: "success" });
-    } else {
-      ctx.signInDeclined = true;
-      void trackFunnelStep("sign_in", { result: "skipped", signedIn: "skipped" });
+      return "signed_in";
     }
-    return user;
+    ctx.signInDeclined = true;
+    void trackFunnelStep("sign_in", { result: "skipped", signedIn: "skipped" });
+    return "skipped";
   } catch (error) {
     if (isPromptAbort(error)) throw error;
     ctx.signInDeclined = true;
     if (isLoginSkipped(error)) {
       ctx.log(`⏭️  Sign-in skipped. Sign in later with \`${workerSignInCommand(workspaceDir)}\`.`);
       void trackFunnelStep("sign_in", { result: "skipped", signedIn: "skipped" });
-    } else {
-      ctx.log(`⚠️  Sign-in failed: ${(error as Error).message}`);
-      void trackFunnelStep("sign_in", { result: "failed", signedIn: "failed" });
+      return "skipped";
     }
-    return null;
+    ctx.log(`⚠️  Sign-in failed: ${(error as Error).message}`);
+    void trackFunnelStep("sign_in", { result: "failed", signedIn: "failed" });
+    return "failed";
   }
 }
 
@@ -410,13 +445,7 @@ async function defaultConnectRelay(
     log: LogFn;
   },
   runConnect: typeof connectRelayTarget = connectRelayTarget,
-  hooks: {
-    /** A GitHub pairing waits for the App install; resolve true once it is verified. */
-    onGitHubPairing?: (
-      pairing: PendingGitHubPairing,
-      getAccessToken: () => Promise<string>,
-    ) => Promise<boolean>;
-  } = {},
+  hooks: GitHubPairingHooks & { onGitLabLeftOut?: () => void } = {},
 ): Promise<boolean> {
   const getAccessToken = async () => {
     const user = await requireAuthenticatedUser(
@@ -434,45 +463,35 @@ async function defaultConnectRelay(
   };
 
   const repos = workspaceGitHubRepos(workspace);
-  for (const [index, repo] of repos.entries()) {
-    // Start the pairing without the connect command's own wait, so the
-    // wizard's wait (with Enter to skip) takes over.
-    let pairing: PendingGitHubPairing | undefined;
-    const ok =
-      (await runConnect("github", {
-        ...deps,
-        repo,
-        noWait: true,
-        onOutcome: (outcome) => {
-          if (outcome.kind === "pending") pairing = outcome.pairing;
-        },
-      })) === 0;
-    if (pairing) {
-      const pending: PendingGitHubPairing = pairing;
-      const installed =
-        ok && hooks.onGitHubPairing ? await hooks.onGitHubPairing(pending, getAccessToken) : false;
-      results.push(installed);
-      const rest = repos.slice(index + 1);
-      if (!installed && rest.length > 0) {
-        // Only one pairing can wait at a time (`connect github --status`
-        // finishes the recorded one), so do not start, or wait for, the rest.
-        options.log(
-          `   Not pairing ${rest.join(", ")} yet: finish ${repo} first, then run ` +
-            "`devintern worker connect github`.",
-        );
-        results.push(false);
-        break;
-      }
-    } else {
-      results.push(ok);
-    }
-  }
+  results.push(
+    ...(await pairGitHubRepos(repos, {
+      workspaceDir: options.workspaceDir,
+      getAccessToken,
+      log: options.log,
+      runConnect,
+      hooks,
+    })),
+  );
   if (repos.length === 0) {
     options.log("   No GitHub remote detected; skipping GitHub relay registration.");
   }
   const gitlabProjects = workspaceGitLabRelayProjects(workspace, options.workspaceDir);
+  let gitLabLeftOut = false;
   for (const { env, instanceUrl, projectPath } of gitlabProjects) {
-    await connect("gitlab", { env, gitlabProject: { instanceUrl, projectPath } });
+    let leftOut = false;
+    const code = await runConnect("gitlab", {
+      ...deps,
+      env,
+      gitlabProject: { instanceUrl, projectPath },
+      onLeftOut: () => (leftOut = true),
+    });
+    // A project left to polling is neither connected nor a failure.
+    if (leftOut) {
+      gitLabLeftOut = true;
+      hooks.onGitLabLeftOut?.();
+    } else {
+      results.push(code === 0);
+    }
   }
   if (gitlabProjects.length === 0) {
     options.log("   No GitLab remote detected; skipping GitLab relay registration.");
@@ -489,6 +508,8 @@ async function defaultConnectRelay(
       options.trackerType === "linear" ? { linearApiKey: true } : {},
     );
   }
+  // Nothing connected at all must not read as a stored pairing.
+  if (gitLabLeftOut && results.length === 0 && !oauthTracker) return false;
   return results.every(Boolean);
 }
 
@@ -594,6 +615,11 @@ function relayGitHubApp(
     );
     return "existing";
   }
+  if (ctx.githubAppPrivate?.includes(githubRepo.toLowerCase())) {
+    ctx.githubAppPrivateCheckout = githubRepo;
+    ctx.log(`   ${publicReposOnlyMessage(githubRepo)}`);
+    return "skipped";
+  }
   ctx.log("   No verified GitHub App pairing was recorded.");
   // A completed pairing that granted other repositories: name what is missing
   // rather than sending the user to a generic fresh connect.
@@ -667,6 +693,7 @@ export async function checkWorkerEntitlement(
     supabaseConfig: loadSupabaseConfig(workspaceCodeStateDir(workspaceDir)),
     requireAutomation: true,
     allowTrial: true,
+    allowPublicRepos: true,
     setup: true,
     loginCommand: "devintern worker login",
     env,

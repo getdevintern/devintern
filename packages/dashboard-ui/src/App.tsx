@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useState } from "react";
 import {
   ArrowRight,
   Inbox,
@@ -44,9 +44,10 @@ import {
   redirectHash,
   RUNS_HASH,
   runHash,
+  runsHash,
 } from "@/lib/routes";
 import { centerHorizontally } from "@/lib/scroll";
-import type { PrDiffTarget, Route } from "@/lib/routes";
+import type { PrDiffTarget, Route, RunsQuery } from "@/lib/routes";
 import { cn } from "@/lib/utils";
 
 const sections = [
@@ -128,6 +129,8 @@ const openRun = (id: number): void => {
   window.location.hash = runHash(id);
 };
 
+const NO_RUNS_QUERY: RunsQuery = {};
+
 /** Read `/api/access/me` once per page load. */
 function useAccessMe(): AccessMe | null {
   const [me, setMe] = useState<AccessMe | null>(null);
@@ -157,6 +160,13 @@ function DashboardShell() {
   const [route, setRoute] = useState<Route>(currentHash);
   const [newTaskOpen, setNewTaskOpen] = useState(false);
   const newTask = useAccessGate("act");
+
+  // Replace the entry so one Back leaves the list; replaceState fires no hashchange.
+  const changeRunsQuery = useCallback((query: RunsQuery) => {
+    const hash = runsHash(query);
+    window.history.replaceState(null, "", hash);
+    setRoute(parseHash(hash));
+  }, []);
 
   useEffect(() => {
     const onHashChange = () => setRoute(currentHash());
@@ -290,7 +300,13 @@ function DashboardShell() {
 
         <main className="dashboard-content">
           {route.view === "overview" ? <OverviewView /> : null}
-          {route.view === "runs" ? <RunsView onOpenRun={openRun} /> : null}
+          {route.view === "runs" ? (
+            <RunsView
+              onOpenRun={openRun}
+              query={route.query ?? NO_RUNS_QUERY}
+              onQueryChange={changeRunsQuery}
+            />
+          ) : null}
           {route.view === "run" ? (
             <RunDetailView
               key={route.id}

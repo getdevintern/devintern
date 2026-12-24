@@ -28,6 +28,7 @@ import { parseAgentPrsQuery } from "./dashboard-agent-prs";
 import { MAX_RUNS_LIMIT, RUN_ORIGINS, RUN_STATUSES } from "./dashboard-run-filters";
 import { withAgentStartFailures } from "./agent-start-health";
 import { buildUsageStatus } from "./usage-status";
+import { readConfiguredHarnessQuotaReservePercent } from "../worker/harness-quota-config";
 import { withDailyCap } from "../worker/daily-cap";
 import { resolveWorkerStatus } from "./dashboard-worker-status";
 import { DashboardData } from "./dashboard-data";
@@ -266,6 +267,7 @@ export function handleRunDetail(data: DashboardData, idParam: string): ApiRespon
       run: detail.run,
       stages: detail.stages,
       retry,
+      agentUsage: data.getRunAgentUsage(id),
       harnessLogs: data.listRunHarnessLogs(id),
       artifacts: data.listRunArtifacts(id),
       lineage: readRunLineage(data.dbPath, data.queueDbPath, detail.run),
@@ -383,8 +385,12 @@ export function handleStats(data: DashboardData, params: URLSearchParams): ApiRe
   return { status: 200, body: { window, hostTimeZone: hostTimeZone(), stats } };
 }
 
-function withUsageLimitWaits(queueDbPath: string) {
-  const usageLimitWaits = listOpenUsageLimitWaits(queueDbPath);
+function withUsageLimitWaits(queueDbPath: string, workspaceDir: string) {
+  const usageLimitWaits = listOpenUsageLimitWaits(
+    queueDbPath,
+    Date.now(),
+    readConfiguredHarnessQuotaReservePercent(workspaceDir),
+  );
   return usageLimitWaits.length > 0 ? { usageLimitWaits } : {};
 }
 
@@ -429,7 +435,7 @@ export function handleWorkerStatus(data: DashboardData, serverPid?: number): Api
       // Additive, only when a per-day cap is configured: today's usage.
       ...withDailyCap(data.workspaceDir, data.dbPath),
       // Additive, only when present: tasks waiting for a usage limit to reset.
-      ...withUsageLimitWaits(data.queueDbPath),
+      ...withUsageLimitWaits(data.queueDbPath, data.workspaceDir),
       // Additive: per-harness usage-limit state (including an unconfirmed short window).
       usage: buildUsageStatus(data.workspaceDir, data.queueDbPath),
     },

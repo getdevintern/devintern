@@ -182,6 +182,41 @@ describe("EstimationAcquirer", () => {
     await acquirer.stop();
   });
 
+  test("an overdue held sweep is re-checked, never at 0 ms, and runs once the hold lifts", async () => {
+    let now = 0;
+    let held = true;
+    let runs = 0;
+    const delays: number[] = [];
+    const acquirer = new EstimationAcquirer({
+      estimations: [intervalEntry("groom")],
+      dbPath: newDb(),
+      now: () => now,
+      setTimer: (_callback, delay) => {
+        delays.push(delay);
+        return 1 as unknown as ReturnType<typeof setTimeout>;
+      },
+      clearTimer: () => {},
+      harnessBlockedUntil: () => null,
+      isHeld: () => held,
+      resolveContext: async () => ({ cwd: "/tmp", env: {}, release() {} }),
+      spawnRun: () => {
+        runs += 1;
+        return { completion: Promise.resolve(true), terminate() {} };
+      },
+    });
+
+    await acquirer.start();
+    now = 3_600_000;
+    await acquirer.tick();
+    expect(runs).toBe(0);
+    expect(delays).toEqual([30_000, 30_000]);
+
+    held = false;
+    await acquirer.tick();
+    expect(runs).toBe(1);
+    await acquirer.stop();
+  });
+
   test("disabled entries are never scheduled", async () => {
     const dbPath = newDb();
     const acquirer = new EstimationAcquirer({

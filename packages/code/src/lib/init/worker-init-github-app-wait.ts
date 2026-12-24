@@ -9,6 +9,7 @@
 import { canOpenBrowser, openBrowser, watchStdinLines } from "@devintern/auth";
 
 import { isPromptAbort } from "../cli/prompt-abort";
+import { leftOutAsPrivate } from "../relay/github-connection";
 import {
   clearPendingGitHubPairing,
   describeGitHubPairingFailure,
@@ -18,14 +19,25 @@ import {
 } from "../relay/github-pairing";
 import type { GitHubPairingPoll, PendingGitHubPairing } from "../relay/github-pairing";
 import { loadRelayState, verifiedGitHubRelayRepositories } from "../relay/state";
+import type { RelayConnectState } from "../relay/state";
+import { publicReposOnlyMessage } from "../worker/repo-access";
 import type { LogFn } from "./worker-init-policy";
 
 /**
  * `installed`: the relay verified the App for the paired repositories;
  * `partial`: the pairing completed but did not grant every paired repository;
+ * `private_only`: every paired repository is private on Free for public
+ * repositories (the pairing completed or was refused), so there is nothing to
+ * finish;
  * anything else leaves the pairing to finish later.
  */
-export type GitHubAppWaitResult = "installed" | "partial" | "skipped" | "expired" | "failed";
+export type GitHubAppWaitResult =
+  | "installed"
+  | "partial"
+  | "private_only"
+  | "skipped"
+  | "expired"
+  | "failed";
 
 /** A running Enter-to-skip listener. */
 export interface SkipWatch {
@@ -44,6 +56,10 @@ export interface GitHubAppWaitDeps {
   poll?: (pairing: PendingGitHubPairing) => Promise<GitHubPairingPoll>;
   /** Reports paired repositories a completed pairing did not grant (the App step names them). */
   onMissingRepositories?: (repos: string[]) => void;
+  /** Reports paired repositories the free tier left to polling for being private. */
+  onPrivateRepositories?: (repos: string[]) => void;
+  /** Which unreturned repositories are private (default: ask the relay). */
+  privateRepos?: (missing: string[], pairing: PendingGitHubPairing) => Promise<string[]>;
   sleep?: (ms: number) => Promise<void>;
   now?: () => number;
 }
@@ -95,6 +111,54 @@ export async function waitForGitHubAppInstall(
         relayUrl: pending.relayUrl,
       }));
 
+  const guard = options.guard ?? (<T>(work: Promise<T>) => work);
+  const findPrivate =
+    deps.privateRepos ??
+    (async (missing: string[], pending: PendingGitHubPairing) =>
+      leftOutAsPrivate(missing, {
+        accessToken: await getAccessToken(),
+        workingDir: workspaceDir,
+        relayUrl: pending.relayUrl,
+      }));
+
+  const finishCompletedPairing = async (state: RelayConnectState): Promise<GitHubAppWaitResult> => {
+    // A complete pairing only means the App authorization finished. Like
+    // `connect github --status`, confirm the relay actually granted every
+    // repository this pairing asked for before calling it installed.
+    const verified = new Set(
+      verifiedGitHubRelayRepositories(state).map((repository) => repository.repo),
+    );
+    let missing = pairing.repos.filter((repo) => !verified.has(repo.toLowerCase()));
+    clearPendingGitHubPairing(workspaceDir);
+    let privateRepos: string[] = [];
+    if (missing.length > 0) {
+      try {
+        privateRepos = await guard(findPrivate(missing, pairing));
+      } catch (error) {
+        // Unclassified repositories are reported as not granted.
+        if (isPromptAbort(error)) throw error;
+      }
+    }
+    if (privateRepos.length > 0) {
+      reportPrivate(privateRepos);
+      missing = missing.filter((repo) => !privateRepos.includes(repo));
+    }
+    if (missing.length > 0) {
+      log(`⚠️  The App installation did not grant: ${missing.join(", ")}.`);
+      log("   Add them to the App installation, then run `devintern worker connect github` again.");
+      deps.onMissingRepositories?.(missing);
+      return "partial";
+    }
+    if (privateRepos.length === pairing.repos.length) return "private_only";
+    log("✅ DevIntern GitHub App installed and verified.");
+    return "installed";
+  };
+
+  const reportPrivate = (repos: string[]) => {
+    for (const repo of repos) log(`ℹ️  ${publicReposOnlyMessage(repo)}`);
+    deps.onPrivateRepositories?.(repos);
+  };
+
   if (canOpenBrowser() || deps.openUrl) {
     try {
       await (deps.openUrl ?? openBrowser)(url);
@@ -115,7 +179,6 @@ export async function waitForGitHubAppInstall(
   void watch.skipped.then(() => {
     skipped = true;
   });
-  const guard = options.guard ?? (<T>(work: Promise<T>) => work);
   let pollErrorLogged = false;
   try {
     while (!skipped && now() < pairing.expiresAt) {
@@ -134,26 +197,14 @@ export async function waitForGitHubAppInstall(
         continue;
       }
       if (polled.kind === "complete") {
-        // A complete pairing only means the App authorization finished. Like
-        // `connect github --status`, confirm the relay actually granted every
-        // repository this pairing asked for before calling it installed.
-        const verified = new Set(
-          verifiedGitHubRelayRepositories(polled.state).map((repository) => repository.repo),
-        );
-        const missing = pairing.repos.filter((repo) => !verified.has(repo.toLowerCase()));
-        clearPendingGitHubPairing(workspaceDir);
-        if (missing.length > 0) {
-          log(`⚠️  The App installation did not grant: ${missing.join(", ")}.`);
-          log(
-            "   Add them to the App installation, then run `devintern worker connect github` again.",
-          );
-          deps.onMissingRepositories?.(missing);
-          return "partial";
-        }
-        log("✅ DevIntern GitHub App installed and verified.");
-        return "installed";
+        return await finishCompletedPairing(polled.state);
       }
       if (polled.kind === "expired") break;
+      if (polled.kind === "failure" && polled.code === "public_repos_only") {
+        clearPendingGitHubPairing(workspaceDir);
+        reportPrivate(pairing.repos);
+        return "private_only";
+      }
       if (polled.kind === "failure" && !isTransientPairingFailure(polled)) {
         log(`⚠️  ${describeGitHubPairingFailure(polled)}`);
         return "failed";

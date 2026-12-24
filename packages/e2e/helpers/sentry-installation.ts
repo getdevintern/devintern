@@ -6,7 +6,8 @@
  * The tokens are synthetic; {@link readSentryInstallationState} never returns them.
  */
 
-import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { chmodSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 export interface SeededSentryInstallation {
@@ -16,6 +17,12 @@ export interface SeededSentryInstallation {
   refreshToken: string;
   /** When the tokens were saved (ISO); an uninstall older than this is ignored. */
   connectedAt?: string;
+  /** Access token expiry (epoch ms); default a day ahead, so no refresh is attempted. */
+  expiresAt?: number;
+  /** The authorization is stored as dead. */
+  needsReauth?: boolean;
+  /** Last recovery attempt (epoch ms). */
+  recoveryCheckedAt?: number;
 }
 
 /** The credential file's path under a workspace directory. */
@@ -66,4 +73,52 @@ export function readSentryInstallationState(workspaceDir: string): SentryInstall
     orgSlug: entry.orgSlug,
     needsReauth: entry.needsReauth === true,
   }));
+}
+
+/** SHA-256 of a token, so a test can compare stored tokens without printing them. */
+export function tokenDigest(token: string): string {
+  return createHash("sha256").update(token).digest("hex");
+}
+
+/** A stored installation as a test may look at it: digests and flags, never a token. */
+export interface SentryInstallationDetails extends SentryInstallationState {
+  expiresAt: number;
+  /** Whether `recoveryCheckedAt` is stored. */
+  hasRecoveryCheckedAt: boolean;
+  recoveryCheckedAt: number | undefined;
+  accessTokenDigest: string;
+  refreshTokenDigest: string;
+  /** The credential file's permission bits. */
+  fileMode: number;
+}
+
+export function readSentryInstallationDetails(
+  workspaceDir: string,
+  installationId: string,
+): SentryInstallationDetails {
+  const path = sentryCredentialFile(workspaceDir);
+  const data = JSON.parse(readFileSync(path, "utf8")) as {
+    installations: Array<{
+      installationId: string;
+      orgSlug: string;
+      needsReauth?: boolean;
+      expiresAt: number;
+      recoveryCheckedAt?: number;
+      accessToken: string;
+      refreshToken: string;
+    }>;
+  };
+  const entry = data.installations.find((candidate) => candidate.installationId === installationId);
+  if (!entry) throw new Error(`No stored Sentry installation ${installationId}`);
+  return {
+    installationId: entry.installationId,
+    orgSlug: entry.orgSlug,
+    needsReauth: entry.needsReauth === true,
+    expiresAt: entry.expiresAt,
+    hasRecoveryCheckedAt: typeof entry.recoveryCheckedAt === "number",
+    recoveryCheckedAt: entry.recoveryCheckedAt,
+    accessTokenDigest: tokenDigest(entry.accessToken),
+    refreshTokenDigest: tokenDigest(entry.refreshToken),
+    fileMode: statSync(path).mode & 0o777,
+  };
 }

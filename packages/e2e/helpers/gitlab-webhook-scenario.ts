@@ -109,6 +109,8 @@ export interface ScenarioOptions {
    * are then signed.
    */
   auth?: "signature" | "token" | "both";
+  /** Extra `webhook serve` environment, built once the temporary root exists. */
+  env?: (root: string) => Record<string, string>;
 }
 
 /** Everything a test created, torn down by {@link cleanupScenario} even after a failure. */
@@ -417,13 +419,30 @@ export async function openScenario(
   const { env, ...prepared } = await prepareForge(owned, options, "devintern-e2e-webhook-gitlab-");
   const server = await WebhookServerFixture.start({
     root: prepared.root,
-    env,
+    env: { ...env, ...options.env?.(prepared.root) },
     cwd: prepared.seed,
     ...(signingToken ? { gitlabWebhookSigningToken: signingToken } : {}),
     ...(sharedToken ? { gitlabWebhookSecret: sharedToken } : {}),
   });
   owned.server = server;
   return { ...prepared, server, signingToken, sharedToken };
+}
+
+/**
+ * Start `webhook serve` again on the same checkout, queue database and
+ * environment, after the previous server was stopped or crashed.
+ */
+export async function restartScenarioServer(
+  owned: ScenarioOwner,
+  scenario: Scenario,
+): Promise<void> {
+  await scenario.server.stop();
+  scenario.server = await WebhookServerFixture.start({
+    root: scenario.root,
+    env: scenario.server.env,
+    cwd: scenario.seed,
+  });
+  owned.server = scenario.server;
 }
 
 /** Forge and repository for running a standalone CLI command (no `webhook serve`). */
@@ -456,7 +475,7 @@ export function runStandaloneCli(
   scenario: StandaloneScenario,
   args: string[],
 ): Promise<CommandResult> {
-  return command([process.execPath, cliPath, ...args], scenario.seed, scenario.env, 150_000);
+  return command([process.execPath, cliPath, ...args], scenario.seed, scenario.env);
 }
 
 /** Captured CLI output never contains the forge token, raw or URL-encoded. */

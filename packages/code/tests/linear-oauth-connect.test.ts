@@ -954,6 +954,61 @@ describe("registration during the code exchange", () => {
     expect(stored()?.accessToken).toBe("lin-access");
   });
 
+  test("refreshes worker.owned from annotated registrations after the exchange", async () => {
+    const workerId = `wkr_${"a".repeat(32)}`;
+    const otherId = `wkr_${"b".repeat(32)}`;
+    saveRelayState(
+      {
+        relayUrl: "https://relay.test",
+        customerId: "customer-1",
+        connectedAt: "2026-01-01T00:00:00.000Z",
+        registrations: [],
+        relayToken: "drt_test",
+        worker: {
+          workerId,
+          label: "host-a:ws-00000000",
+          registeredAt: "2026-01-01T00:00:00.000Z",
+          startCursor: 0,
+          owned: [{ kind: "source", key: "jira" }],
+        },
+      },
+      workspaceDir,
+    );
+    const registrations = [
+      {
+        kind: "source",
+        key: "linear",
+        createdAt: 7,
+        lastEventAt: null,
+        ownerWorkerId: workerId,
+      },
+      {
+        kind: "source",
+        key: "jira",
+        createdAt: 8,
+        lastEventAt: null,
+        ownerWorkerId: otherId,
+      },
+    ];
+    const { fetchImpl } = backend({
+      workerId,
+      ...exchanged({
+        status: "registered",
+        organizationId: "org-1",
+        organizationName: "Acme",
+        registrations,
+      }),
+    });
+    await runJson(["--no-wait"], fetchImpl);
+
+    const result = await runJson(["--status"], fetchImpl);
+
+    expect(result.code).toBe(0);
+    expect(loadRelayState(workspaceDir)?.worker?.owned).toEqual([
+      { kind: "source", key: "linear" },
+    ]);
+  });
+
   test.each([
     ["an older relay (no registration field)", undefined],
     ["a failed registration", { status: "failed", error: "Linear is down" }],

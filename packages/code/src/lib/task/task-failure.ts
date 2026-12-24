@@ -7,6 +7,7 @@ import { captureError, flushErrorTracking } from "@devintern/utils";
 import { adoptAgentCreatedChangeRequest } from "../agent/adopt-change-request";
 import {
   AGENT_START_STAGE,
+  agentStartFixHint,
   agentStartMaxAttempts,
   agentStartReason,
 } from "../agent/agent-start-failure";
@@ -148,6 +149,9 @@ export async function handleTaskFailure(error: unknown, attempt: TaskAttempt): P
 
   const taskPrefix = totalTasks > 1 ? `[${taskIndex + 1}/${totalTasks}] ` : "";
   console.error(`${taskPrefix}❌ Error processing ${taskKey}: ${err.message}`);
+  if (error instanceof HarnessUnavailableError) {
+    console.error(`   Fix: ${agentStartFixHint(error.harnessName, err.message)}`);
+  }
   if (options.verbose && err.stack) {
     console.error(err.stack);
   }

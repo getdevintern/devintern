@@ -16,6 +16,7 @@
  * remote and temporary directories.
  */
 
+import { AGENT_TEST_TIMEOUT_MS } from "../../helpers/process";
 import { expect, test } from "bun:test";
 import { existsSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -117,7 +118,7 @@ test.skipIf(skip)(
       run.dispose();
     }
   },
-  90_000,
+  AGENT_TEST_TIMEOUT_MS,
 );
 
 /**
@@ -169,6 +170,6 @@ for (const omitted of ABSENT_CANDIDATES) {
         run.dispose();
       }
     },
-    90_000,
+    AGENT_TEST_TIMEOUT_MS,
   );
 }

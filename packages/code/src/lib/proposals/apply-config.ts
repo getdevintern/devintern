@@ -4,7 +4,8 @@
  * whether the running worker applied or rejected it.
  */
 
-import { acquireWorkspaceInitLock, writeFileAtomic } from "../init/worker-init-fs";
+import { acquireWorkspaceInitLock } from "../init/worker-init-fs";
+import { writeFileAtomic } from "../utils/atomic-file";
 import { LockManager } from "../lock-manager";
 import type { PidLiveness } from "../lock-manager";
 import type { ProposalResult, WorkspaceConfigProposalPayload } from "../state/proposals";

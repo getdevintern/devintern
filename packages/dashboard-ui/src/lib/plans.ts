@@ -134,6 +134,8 @@ export interface PlanQuestion {
   question: string;
   /** Suggested answers; free text is always allowed. */
   options: string[];
+  /** The option the supervisor proposes; it is never answered automatically. */
+  recommendation?: { option: string; reason?: string };
   status: "open" | "answered";
   answer?: string;
   /** Plan-local id of the task it is about. */

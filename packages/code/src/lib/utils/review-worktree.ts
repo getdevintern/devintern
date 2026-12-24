@@ -18,9 +18,9 @@ import {
   releaseReviewWorktreeLease,
 } from "./review-worktree-lease";
 import {
-  LEGACY_REVIEW_WORKTREE_BASE,
   assertOwnedReviewWorktreePath,
   hasReviewWorktreePathOverride,
+  legacyReviewWorktreeBases,
   ownedDirectoryStat,
   reviewWorktreeBasePath,
 } from "./review-worktree-location";
@@ -233,11 +233,13 @@ export async function prepareReviewWorktree(
   const worktreePath = Utils.getReviewWorktreePath(branch, gitDir ?? undefined);
   let leased = false;
   try {
+    // Remove idle worktrees left over from reviews of other branches. Runs
+    // before the lease is written: on a full filesystem that write fails, and
+    // this cleanup is what frees the space.
+    await Utils.cleanupStaleReviewWorktrees(worktreePath, { verbose, cwd });
+
     acquireReviewWorktreeLease(worktreePath);
     leased = true;
-
-    // Remove idle worktrees left over from reviews of other branches.
-    await Utils.cleanupStaleReviewWorktrees(worktreePath, { verbose, cwd });
 
     logVerbose(verbose, `\n📂 Preparing review worktree for branch: ${branch}`);
     logVerbose(verbose, `   Worktree path: ${worktreePath}`);
@@ -320,8 +322,8 @@ export async function prepareReviewWorktree(
  * (`<base>-<branch>-<hash>`) so repositories sharing a branch name never map
  * to one directory.
  *
- * The base defaults to `devintern-review-worktree` inside a per-user private
- * directory under `os.tmpdir()` (`devintern-review-<uid>`, mode 0700).
+ * The base defaults to `devintern-review-worktree` inside the workspace's
+ * private `review-worktrees/` directory (mode 0700).
  * Honors `DEVINTERN_REVIEW_WORKTREE_PATH` so tests can point the base
  * worktree at an isolated directory.
  */
@@ -374,8 +376,8 @@ interface IdleReviewWorktree {
  *   (the path project test suites target) are never removed.
  * - Only real directories owned by the current user are considered; symlinks
  *   and other users' directories are left alone.
- * - With the default base, worktrees older versions left at the legacy
- *   `/tmp/devintern-review-worktree-*` location are removed once idle for
+ * - With the default base, worktrees older versions left in the temp
+ *   directory ({@link legacyReviewWorktreeBases}) are removed once idle for
  *   more than {@link REVIEW_WORKTREE_IDLE_MAX_AGE_MS}.
  *
  * Each repository's removals run under its git metadata lock and re-check
@@ -406,16 +408,7 @@ export async function cleanupStaleReviewWorktrees(
   for (const item of listReviewWorktreeDirs(reviewWorktreeBasePath(), keepPath)) {
     if (!isReviewWorktreeLeased(item.path, now)) addIdle(item.path, item.lastUsedMs);
   }
-  if (!hasReviewWorktreePathOverride()) {
-    // Legacy location: other versions' leases live next to it, and nothing
-    // new is created there, so only long-idle directories are removed.
-    for (const item of listReviewWorktreeDirs(LEGACY_REVIEW_WORKTREE_BASE, keepPath)) {
-      const expired = now - item.lastUsedMs > REVIEW_WORKTREE_IDLE_MAX_AGE_MS;
-      if (expired && !isLegacyReviewWorktreeLeased(item.path, now)) {
-        addIdle(item.path, item.lastUsedMs);
-      }
-    }
-  }
+  for (const item of listExpiredLegacyWorktrees(keepPath, now)) addIdle(item.path, item.lastUsedMs);
 
   for (const [owner, idle] of groups) {
     idle.sort((a, b) => a.lastUsedMs - b.lastUsedMs);
@@ -460,6 +453,22 @@ export async function cleanupStaleReviewWorktrees(
       Utils.executeGitCommand(["worktree", "prune"], { verbose: false, cwd }),
     );
   }
+}
+
+/**
+ * Long-idle worktrees older versions left in the temp directory. Other
+ * versions' leases live next to them, and nothing new is created there, so
+ * recent ones are left alone. Empty when the base path is overridden.
+ */
+function listExpiredLegacyWorktrees(keepPath: string, now: number): IdleReviewWorktree[] {
+  if (hasReviewWorktreePathOverride()) return [];
+  return legacyReviewWorktreeBases().flatMap((base) =>
+    listReviewWorktreeDirs(base, keepPath).filter(
+      (item) =>
+        now - item.lastUsedMs > REVIEW_WORKTREE_IDLE_MAX_AGE_MS &&
+        !isLegacyReviewWorktreeLeased(base, item.path, now),
+    ),
+  );
 }
 
 /**

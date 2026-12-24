@@ -1,5 +1,25 @@
 # Changelog
 
+## [Unreleased]
+
+### Deprecated
+
+- `GITHUB_OWNER` for GitHub Issues projects. If `.devintern-pm/.env` sets a bare `GITHUB_REPO=my-app` plus `GITHUB_OWNER=acme`, replace both with `GITHUB_REPO=acme/my-app`. Support ends in DevIntern PM 0.13.0.
+
+## [0.10.2] - 2026-12-22
+
+Steadier harness failover on usage limits and the latest devpm engine.
+
+### Fixed
+
+- Usage limits are recognized per agent harness from the harness's own error events, so a limit message quoted in agent output no longer stops a draft or switches harnesses, and real limits are detected more reliably.
+- Prompt files passed to agent harnesses are kept in a per-user private temporary directory instead of the shared one.
+- Jira and Azure DevOps responses are checked when they arrive, so an unexpected response gives a clear error instead of a confusing failure later.
+
+### Technical
+
+- License key validation pins the Polar API version so a provider-side default change can't break license checks.
+
 ## [0.10.1] - 2026-12-15
 
 Steadier Linear connections.

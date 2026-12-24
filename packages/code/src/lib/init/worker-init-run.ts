@@ -84,8 +84,14 @@ export interface WorkerInitDeps {
    * and prints the command that runs it.
    */
   tryMode?: TryDeps;
-  /** Automation license check; returns a human-readable failure, or null when entitled. */
-  checkAutomationLicense?: (workspaceDir: string) => Promise<string | null>;
+  /**
+   * Automation license check; returns a human-readable failure, or null when
+   * entitled. `onFreeTier` is called when that is Free for public repositories.
+   */
+  checkAutomationLicense?: (
+    workspaceDir: string,
+    onFreeTier?: () => void,
+  ) => Promise<string | null>;
   /** Override tracker-config step. Return tracker id, or null to abort. */
   ensureTracker?: (ctx: {
     cwd: string;
@@ -219,8 +225,6 @@ export interface HostChecks {
   installAgent?: NextStep;
   /** Another agent that is installed and signed in, when the default one is not usable. */
   agentOffer?: AgentReuseOffer;
-  /** Why the default agent is unusable (also known when no other agent could replace it). */
-  agentProblem?: AgentReuseOffer["defaultProblem"];
   /** The configured agent's `AGENT_HARNESS` id, for the setup funnel. */
   harnessId?: string;
 }
@@ -228,7 +232,7 @@ export interface HostChecks {
 /** The host step's result, read by later steps so they do not repeat it. */
 export interface HostReport {
   checks: HostChecks;
-  /** The harness failure was already shown; the readiness block refers back to it. */
+  /** The harness problem was already shown; the readiness block refers back to it. */
   harnessReported: boolean;
 }
 
@@ -238,6 +242,8 @@ export interface ReadinessBlocker {
   action: boolean;
   /** The step is connecting Linear, not signing in. */
   linear?: boolean;
+  /** The step is signing the agent CLI in. */
+  agent?: boolean;
 }
 
 export interface ServiceStepResult {
@@ -283,7 +289,10 @@ export interface PromptRun {
   promptSecret: PromptFn;
   /** Turns Ctrl+C during a browser sign-in wait into a prompt abort. */
   guard: PromptSession["guard"];
-  /** The user declined (or skipped) sign-in earlier in this run; do not ask again. */
+  /**
+   * A sign-in earlier in this run was declined, skipped, or failed: later steps
+   * do not ask on their own. It does not say which; `signInOnce` returns that.
+   */
   signInDeclined?: boolean;
   /** Set by the host step when it ran. */
   host?: HostReport;
@@ -295,6 +304,10 @@ export interface PromptRun {
   githubAppWait?: GitHubAppWaitResult;
   /** Paired repositories a completed App pairing did not grant (set with `partial`). */
   githubAppMissing?: string[];
+  /** Repositories the free tier left to polling for being private (lowercase). */
+  githubAppPrivate?: string[];
+  /** The checkout's repository, when it is one of those. */
+  githubAppPrivateCheckout?: string;
   /**
    * Set while a later step has sent the wizard back to this step id (the
    * query step, after a credential or repository-access failure); the

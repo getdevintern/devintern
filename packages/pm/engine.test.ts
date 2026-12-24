@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { rmSync } from "node:fs";
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { getModuleDir } from "./lib/runtime/path.js";
@@ -9,6 +10,13 @@ import type { CreatedTask, ProjectInfo, TaskBackend } from "./lib/backends";
 import type { AgentRunResult } from "@devintern/agent-harness";
 
 const PROMPTS_DIR = join(getModuleDir(import.meta.url), "prompts");
+
+/** Remove the raw-output debug dump a failing agent run leaves in tmpdir. */
+function cleanupDump(error: unknown): void {
+  if (error instanceof EngineError && error.dumpFile) {
+    rmSync(error.dumpFile, { force: true });
+  }
+}
 
 function isStory(value: unknown): value is StoryDraft {
   if (typeof value !== "object" || value === null) return false;
@@ -126,6 +134,7 @@ describe("extractJsonPayload", () => {
       extractJsonPayload("I could not produce JSON, sorry.", isStory, "missing fields");
     } catch (error) {
       caught = error;
+      cleanupDump(error);
     }
     expect(caught).toBeInstanceOf(EngineError);
     expect((caught as EngineError).code).toBe("parse-failed");
@@ -141,6 +150,7 @@ describe("extractJsonPayload", () => {
       extractJsonPayload('{"summary": "only summary"}', isStory, "missing fields");
     } catch (error) {
       caught = error;
+      cleanupDump(error);
     }
     expect(caught).toBeInstanceOf(EngineError);
     expect((caught as EngineError).message).toBe("missing fields");
@@ -262,6 +272,7 @@ describe("createEngine", () => {
       });
     } catch (error) {
       caught = error;
+      cleanupDump(error);
     }
     expect(caught).toBeInstanceOf(EngineError);
     expect((caught as EngineError).code).toBe("agent-failed");
@@ -290,6 +301,7 @@ describe("createEngine", () => {
       });
     } catch (error) {
       caught = error;
+      cleanupDump(error);
     }
     expect(caught).toBeInstanceOf(EngineError);
     expect((caught as EngineError).code).toBe("agent-failed");
@@ -314,6 +326,7 @@ describe("createEngine", () => {
       });
     } catch (error) {
       caught = error;
+      cleanupDump(error);
     }
     expect(caught).toBeInstanceOf(EngineError);
     expect((caught as EngineError).code).toBe("agent-failed");
@@ -342,6 +355,7 @@ describe("createEngine", () => {
       });
     } catch (error) {
       caught = error;
+      cleanupDump(error);
     }
     expect(caught).toBeInstanceOf(EngineError);
     expect((caught as EngineError).code).toBe("agent-failed");
@@ -367,6 +381,7 @@ describe("createEngine", () => {
       });
     } catch (error) {
       caught = error;
+      cleanupDump(error);
     }
     const detail = (caught as EngineError).detail ?? "";
     expect(detail.length).toBeLessThanOrEqual(401);
@@ -390,6 +405,7 @@ describe("createEngine", () => {
       });
     } catch (error) {
       caught = error;
+      cleanupDump(error);
     }
     expect((caught as EngineError).detail).toBe("Unknown agent error");
   });
@@ -455,6 +471,7 @@ describe("createEngine", () => {
       });
     } catch (error) {
       caught = error;
+      cleanupDump(error);
     }
     expect(calls).toBe(2);
     expect(caught).toBeInstanceOf(EngineError);
@@ -486,6 +503,7 @@ describe("createEngine", () => {
       });
     } catch (error) {
       caught = error;
+      cleanupDump(error);
     }
     expect(calls).toBe(1);
     expect((caught as EngineError).code).toBe("agent-failed");

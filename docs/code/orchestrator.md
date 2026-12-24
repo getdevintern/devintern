@@ -91,13 +91,14 @@ Once a plan is enqueued, a supervisor in the worker keeps it moving without you 
 | ------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
 | Temporary failure: the harness would not start, a network or 5xx error, a worker restart | Retries after a growing wait (1 min, 2 min, …), up to `max_auto_retries` times.   |
 | Usage limit                                                               | Waits for the limit to reset, then retries. This does not use up the retries.                  |
-| A task fails or is cancelled while others depend on it                    | Marks the dependents blocked and asks you what to do.                                          |
+| A task fails, is cancelled, or reports `partial` without a PR while others depend on it | Marks the dependents blocked and asks you what to do.                                          |
 | A real failure, a rejected verify, an escalated review, or a task that reports `blocked` or `partial` | Starts a **supervisor turn**: one agent run that sees the plan, its contract, the task's brief and result, and the end of its log. |
+| A task reports `partial` and has an open or merged PR                      | Counts as delivered: dependents start on its PR, or wait for its merge, without asking you. The supervisor turn still checks whether the caveat is a real gap. |
 | A conformance review found gaps in a task's PR                            | Starts a supervisor turn with the unmet requirements (see [Conformance review](#conformance-review)). |
 | A [paired review](#paired-interface-reviews) found two PRs that disagree | Starts a supervisor turn with both sides of the mismatch. |
 | Every task settled                                                        | Completes the plan and writes the [final report](#final-report).                               |
 
-In a turn the supervisor can retry a failed task, rewrite the brief of a pending task, add a dependency, append one small fix-up task (up to the [added-task limit](#pause-resume-and-limits)), and amend the contract, which is re-appended to every pending task's brief. It can also accept a conformance review's gaps when nothing needs to change. It runs in the same sandbox as the dashboard assistant, so it needs the same setup ([sandboxing](sandboxing.md)).
+In a turn the supervisor can retry a failed task, rewrite the brief of a pending task, add a dependency, append one small fix-up task (up to the [added-task limit](#pause-resume-and-limits)), and amend the contract, which is re-appended to every pending task's brief. It can also accept a conformance review's gaps, or a `partial` result that has a PR, when nothing needs to change; its reason goes on the timeline and you are not asked. It runs in the same sandbox as the dashboard assistant, so it needs the same setup ([sandboxing](sandboxing.md)).
 
 **What it asks you about.** It never cancels a running task, changes config, closes or merges PRs, or touches tasks outside the plan. For those, and whenever it is unsure, it records a question on the plan. A request for something it may not do becomes a question too.
 
@@ -156,28 +157,32 @@ Two PRs can each match a loosely written contract and still disagree with each o
 
 ## Final report
 
-When a plan completes or is cancelled, DevIntern writes a markdown report once and stores it on the plan. It lists the goal; per task the outcome, PR (merged or open), conformance verdict, and deviations; the contract changes made during the run; the supervisor's actions; open follow-ups (failed tasks, open questions, PRs still to merge); and the total time and number of runs. A plan that ended with failed or cancelled tasks is reported as blocked, and a cancelled plan is reported with its status and reason.
+When a plan completes or is cancelled, DevIntern writes a markdown report once and stores it on the plan. It lists the goal; per task the outcome, what a `partial` task reported as missing, PR (merged or open), conformance verdict, and deviations; the contract changes made during the run; the supervisor's actions; open follow-ups (failed tasks, open questions, PRs still to merge); and the total time and number of runs. A plan that ended with failed or cancelled tasks is reported as blocked, and a cancelled plan is reported with its status and reason.
 
-The report shows on the plan page, comes back from `get_plan`, and is sent as a `plan_report` [notification](notifications.md) to the inbox and any Slack, email, or webhook channel you configured.
+The report shows on the plan page, comes back from `get_plan`, and is sent as a `plan_report` [notification](notifications.md) to the inbox and any desktop, Slack, or webhook channel you configured.
 
 ## Questions
 
-Open questions show on the plan page as cards with answer buttons, or a free-text box (needs `act` access). Your answer goes to the next supervisor turn, which starts right away. An open question also appears in the dashboard [inbox](notifications.md), and reaches Slack, email, or a webhook if you configured them. A plan stays open while a question waits.
+Open questions show on the plan page as cards with answer buttons, or a free-text box (needs `act` access). Your answer goes to the next supervisor turn, which starts right away. An open question also appears in the dashboard [inbox](notifications.md), and reaches the desktop, Slack, or a webhook if you configured them. A plan stays open while a question waits.
+
+When the supervisor offers options, it also recommends one and says why. The card marks that option, and the recommendation also shows in `worker plans questions`, `plans show`, MCP, notifications, and T3 Code messages. You always decide: nothing is answered automatically.
 
 To leave a review gap, or something the supervisor looked at and did not change, as it is, pick the question's accept option, or answer `accept` or `accept, no fix-up`. The question closes, the acceptance goes on the timeline, and no turn runs. Any other answer starts a turn, as does any answer to a question the supervisor wrote without an accept option.
+
+A plan proposed from a T3 Code thread also sends its questions and its final result to that thread; see [T3 Code](agent-handoff.md#t3-code).
 
 A question can be answered from the dashboard, through MCP, or with `devintern worker plans answer`; whichever comes first closes it everywhere, and the plan records who answered (for example `dashboard:…`, `mcp`, or `cli`).
 
 If a question no longer matters, dismiss it instead: **Dismiss** on its card, `dismiss_plan_question`, or `devintern worker plans dismiss <planId> <questionId> [--reason <text>]`. It stops blocking the plan, no supervisor turn runs for it, and later turns see it as dismissed.
 
-Questions DevIntern itself raised about a task also close on their own when that task starts again, its run is cancelled, or a fix-up task supersedes it (unless other tasks still wait on it). This includes the question raised when the supervisor does not act on an instruction that names one task by its key or queue id and is not worded for the whole plan. If that task had not started yet, its first start leaves the question open. Plan-wide questions and questions the supervisor wrote itself stay open until you answer or dismiss them.
+Questions DevIntern itself raised about a task also close on their own when that task starts again, its run is cancelled, or a fix-up task supersedes it (unless other tasks still wait on it). This includes the question raised when the supervisor does not act on an instruction that names one task by its key or queue id and is not worded for the whole plan. If that task had not started yet, its first start leaves the question open. A question saying that a task's dependents cannot start also closes once they start. Plan-wide questions and questions the supervisor wrote itself stay open until you answer or dismiss them.
 
 ## Attach from a terminal agent
 
 A coding agent connected to [`devintern mcp`](agent-skills.md#delegate-tasks-through-mcp) can follow a plan and relay its questions to you, so you do not need the dashboard open:
 
 1. `wait_for_plan` (`planId`, `timeoutSeconds`, at most 600) returns when the plan completes or is cancelled (with the final report), when a question opens, or when the timeout passes (`timedOut: true`, not a failure). A question that is already open returns at once; `afterQuestionId` skips ones already relayed.
-2. `list_plan_questions` shows the open questions with their options. The agent asks you, then calls `answer_plan_question` with your answer.
+2. `list_plan_questions` shows the open questions with their options and the recommended one. The agent asks you, then calls `answer_plan_question` with your answer.
 3. The supervisor acts on the answer right away, and the agent waits again.
 4. When you want to change the running plan, the agent calls `instruct_plan_supervisor` with your words instead of editing tasks itself.
 

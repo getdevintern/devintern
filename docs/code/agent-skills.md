@@ -150,7 +150,7 @@ A coding agent can hand agreed work to the worker without shelling out to `devin
 
 | Tool             | What it does                                                                                                                                                                                                        |
 | ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `delegate_task`  | Enqueues an ad-hoc task, like `devintern worker add --json`: same checks, 20,000-character brief limit, and idempotency key. Accepts dependencies and a pinned harness, model, or effort                            |
+| `delegate_task`  | Enqueues an ad-hoc task, like `devintern worker add --json`: same checks, 20,000-character brief limit, and idempotency key. Accepts dependencies, a pinned harness, model, or effort, and a T3 Code `thread_id` to report the settled result back to (`notify_thread: false` opts out) |
 | `wait_for_tasks` | Waits for tasks to finish, like `devintern worker wait --json`, and returns each task's result (PR link, verification caveats, error). Each call waits at most 10 minutes; on timeout it returns the current states |
 | `list_my_tasks`  | Lists earlier delegated tasks with their status and a short result, filtered by the delegating run, an idempotency-key prefix, or age                                                                               |
 | `get_task`       | The full brief, state, and result of one task                                                                                                                                                                       |
@@ -158,6 +158,8 @@ A coding agent can hand agreed work to the worker without shelling out to `devin
 A failed call returns `isError` with `{ errorCode, message, nextSteps }` as `structuredContent`, the same codes and next steps as the CLI's `--json` failures. See [Delegation Errors and Exit Codes](./delegation-errors.md).
 
 When the agent runs inside a DevIntern task, the tasks it delegates are recorded under that run, as with `worker add`.
+
+When the agent runs in a T3 Code thread, pass `thread_id` with `T3CODE_THREAD_ID` (or just use `worker add`, which picks it up from the environment) so the worker reports the settled result back to the thread; `notify_thread: false` or `--no-notify-thread` opts out. Both T3 Code and the worker must run on the same machine; see [T3 Code](agent-handoff.md#t3-code).
 
 To make every task wait for your review instead, turn off direct delegation in `workspace.toml`. The agent then gets an error that points it to `propose_task`:
 

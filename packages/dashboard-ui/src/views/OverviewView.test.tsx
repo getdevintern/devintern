@@ -6,12 +6,33 @@ import { OverviewAlertBanner } from "@/components/overview/OverviewAlertBanner";
 import { queueBreakdown, queueParts, queueProgress } from "@/components/overview/WorkerFacts";
 import { OverviewScreen } from "@/views/OverviewView";
 import type { RunRecord, WorkerResponse } from "@/lib/api";
-import type { OverviewResponse } from "@/lib/api-overview";
+import type { OverviewRepoCapacity, OverviewResponse } from "@/lib/api-overview";
 import type { NotificationListResponse, NotificationRecord } from "@/lib/api-notifications";
 
 const NOW = new Date(2026, 10, 13, 12, 20, 0).getTime();
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
+
+/** A repo whose running jobs all count against its limit, unless overridden. */
+function repoCapacity(
+  repo: string,
+  running: number,
+  maxConcurrency: number | null,
+  overrides: Partial<OverviewRepoCapacity> = {},
+): OverviewRepoCapacity {
+  return {
+    repo,
+    running,
+    maxConcurrency,
+    configured: true,
+    budgetRuns: running,
+    exemptPrJobs: 0,
+    outOfBudget: 0,
+    waiting: 0,
+    overCapacity: false,
+    ...overrides,
+  };
+}
 
 function overview(overrides: Partial<OverviewResponse> = {}): OverviewResponse {
   return {
@@ -25,10 +46,10 @@ function overview(overrides: Partial<OverviewResponse> = {}): OverviewResponse {
     capacity: {
       running: 1,
       maxConcurrency: 4,
-      perRepo: [
-        { repo: "web", running: 1, maxConcurrency: 2, configured: true },
-        { repo: "api", running: 0, maxConcurrency: 2, configured: true },
-      ],
+      slotRuns: 1,
+      waiting: 0,
+      overCapacity: false,
+      perRepo: [repoCapacity("web", 1, 2), repoCapacity("api", 0, 2)],
       unattributed: 0,
       runs: [
         {
@@ -305,10 +326,10 @@ test("idle capacity collapses to one calm line and repos are summarised", () => 
     capacity: {
       running: 0,
       maxConcurrency: 16,
-      perRepo: [
-        { repo: "web", running: 0, maxConcurrency: 8, configured: true },
-        { repo: "api", running: 0, maxConcurrency: 8, configured: true },
-      ],
+      slotRuns: 0,
+      waiting: 0,
+      overCapacity: false,
+      perRepo: [repoCapacity("web", 0, 8), repoCapacity("api", 0, 8)],
       unattributed: 0,
       runs: [],
     },
@@ -326,12 +347,52 @@ test("a repo at its cap is marked at capacity", () => {
     overview({
       capacity: {
         ...overview().capacity,
-        perRepo: [{ repo: "web", running: 2, maxConcurrency: 2, configured: true }],
+        perRepo: [repoCapacity("web", 2, 2)],
       },
     }),
   );
 
   expect(html).toContain("at capacity");
+});
+
+/** Overview HTML with one repo row and a global limit far away. */
+function renderRepo(repo: OverviewRepoCapacity): string {
+  return render(overview({ capacity: { ...overview().capacity, perRepo: [repo] } }));
+}
+
+test("the exempt PR job on a full repo shows beside the count, without a warning", () => {
+  const html = renderRepo(repoCapacity("web", 9, 8, { budgetRuns: 8, exemptPrJobs: 1 }));
+
+  expect(html).toContain('aria-valuetext="8 of 8"');
+  expect(html).toContain("+ 1 PR job");
+  expect(html).toContain("at capacity");
+  expect(html).not.toContain("over capacity");
+  expect(html).not.toContain("data-over");
+});
+
+test("a repo running more than the scheduler admits is over capacity", () => {
+  const html = renderRepo(repoCapacity("web", 9, 8, { overCapacity: true }));
+
+  expect(html).toContain('aria-valuetext="9 of 8"');
+  expect(html).toContain("over capacity");
+  expect(html).toContain("data-over");
+});
+
+test("a repo without a limit shows every running job", () => {
+  const html = renderRepo(repoCapacity("web", 3, null, { budgetRuns: 2, outOfBudget: 1 }));
+
+  expect(html).toMatch(/tabular-nums">3<\/span>/);
+  expect(html).not.toContain("+ 1 automation");
+});
+
+test("a PR job still waiting for a slot does not fill the worker meter", () => {
+  const html = render(
+    overview({ capacity: { ...overview().capacity, running: 5, slotRuns: 4, waiting: 1 } }),
+  );
+
+  expect(html).toContain('aria-valuetext="4 of 4"');
+  expect(html).toContain("1 waiting for a slot");
+  expect(html).not.toContain("data-over");
 });
 
 test("queued work makes the paused banner say tickets wait", () => {
@@ -363,7 +424,16 @@ test("the queue progress says whether queued work has started, not the total", (
 test("idle copy follows how work can reach the worker", () => {
   const noTrackers = render(
     overview({
-      capacity: { running: 0, maxConcurrency: 4, perRepo: [], unattributed: 0, runs: [] },
+      capacity: {
+        running: 0,
+        maxConcurrency: 4,
+        slotRuns: 0,
+        waiting: 0,
+        overCapacity: false,
+        perRepo: [],
+        unattributed: 0,
+        runs: [],
+      },
       trackers: { mode: "none", sources: [] },
     }),
   );
@@ -373,7 +443,16 @@ test("idle copy follows how work can reach the worker", () => {
 test("idle copy waits for a closed working window instead of promising the next poll", () => {
   const html = render(
     overview({
-      capacity: { running: 0, maxConcurrency: 4, perRepo: [], unattributed: 0, runs: [] },
+      capacity: {
+        running: 0,
+        maxConcurrency: 4,
+        slotRuns: 0,
+        waiting: 0,
+        overCapacity: false,
+        perRepo: [],
+        unattributed: 0,
+        runs: [],
+      },
     }),
     {
       ...workerInfo,
@@ -521,7 +600,16 @@ test("idle with history keeps the calm line and a closed finished list", () => {
   const html = renderWork(
     [{ ...activityRun, status: "succeeded", finishedAt: NOW - HOUR }],
     overview({
-      capacity: { running: 0, maxConcurrency: 4, perRepo: [], unattributed: 0, runs: [] },
+      capacity: {
+        running: 0,
+        maxConcurrency: 4,
+        slotRuns: 0,
+        waiting: 0,
+        overCapacity: false,
+        perRepo: [],
+        unattributed: 0,
+        runs: [],
+      },
     }),
   );
   expect(html).toContain("Idle");

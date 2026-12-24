@@ -7,7 +7,7 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "bun check",
     "format": "oxfmt \"src/**/*.ts\" \"src/**/*.tsx\" \"vite.config.ts\"",
     "format:check": "oxfmt --check \"src/**/*.ts\" \"src/**/*.tsx\" \"vite.config.ts\"",
     "lint": "oxlint .",
@@ -34,7 +34,7 @@
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.3.5",
-    "@types/bun": "1.4.5",
+    "@types/bun": "1.5.0",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^5.0.0",

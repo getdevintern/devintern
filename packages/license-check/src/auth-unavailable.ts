@@ -20,7 +20,12 @@ export function authUnavailableResult(
   const { productKey, supabaseConfig, requireAutomation = false } = options;
   const cause = `sign-in server: ${reason}`;
   console.warn(`⚠️  Could not reach the sign-in server: ${reason}`);
-  const cached = readCachedEntitlement(supabaseConfig, productKey, requireAutomation);
+  const cached = readCachedEntitlement(
+    supabaseConfig,
+    productKey,
+    requireAutomation,
+    options.allowPublicRepos,
+  );
   if (cached) return graceResult(cached, cause);
   return {
     valid: false,

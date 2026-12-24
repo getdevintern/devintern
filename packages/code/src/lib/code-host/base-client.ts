@@ -1,7 +1,7 @@
 import type { JiraIssue } from "../../types/jira";
 import type { Task } from "../../types/task-tracker";
 import { buildPrBody, stackedOnFromDescription } from "./pr-body";
-import { parsePrAttribution } from "./shared";
+import { resolvePrAttribution } from "../config/license-scope";
 import type { PRInfo, PRResult } from "./shared";
 
 export abstract class PRClient {
@@ -45,7 +45,7 @@ export abstract class PRClient {
       taskSummary: summary,
       implementationSummary,
       stackedOn: stackedOnFromDescription((task as Task).description),
-      attribution: parsePrAttribution(process.env.PR_ATTRIBUTION),
+      attribution: resolvePrAttribution(),
     });
   }
 }

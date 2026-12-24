@@ -13,6 +13,7 @@ import {
 import type { DailyCapStatus, WorkerStatus } from "@/lib/api";
 import type {
   OverviewHarnesses,
+  OverviewRepoCapacity,
   OverviewResponse,
   OverviewTrackerSource,
 } from "@/lib/api-overview";
@@ -352,4 +353,20 @@ export function sameWallClock(a: string, b: string, at: number = Date.now()): bo
 export function capacityRatio(running: number, max: number | null): number | null {
   if (max === null || max <= 0) return null;
   return Math.min(1, Math.max(0, running / max));
+}
+
+/**
+ * Running jobs of a repo that its "used / limit" count leaves out, for example
+ * "+ 1 PR job, 1 automation"; null when there are none.
+ */
+export function capacityExtras(
+  repo: Pick<OverviewRepoCapacity, "exemptPrJobs" | "outOfBudget" | "waiting">,
+): string | null {
+  const parts: string[] = [];
+  if (repo.exemptPrJobs > 0) parts.push(`${repo.exemptPrJobs} PR job`);
+  if (repo.outOfBudget > 0) {
+    parts.push(`${repo.outOfBudget} ${repo.outOfBudget === 1 ? "automation" : "automations"}`);
+  }
+  if (repo.waiting > 0) parts.push(`${repo.waiting} waiting`);
+  return parts.length > 0 ? `+ ${parts.join(", ")}` : null;
 }

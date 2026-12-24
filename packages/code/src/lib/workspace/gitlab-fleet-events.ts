@@ -1,4 +1,5 @@
 import { randomUUID } from "crypto";
+import { isRepoHeld } from "../worker/repo-access";
 import type { Acquirer } from "../../worker";
 import type { TaskExecutionResult } from "../acquirers/task-polling";
 import { createGitLabCiProvider } from "../code-host/gitlab/ci-provider";
@@ -7,6 +8,7 @@ import { JobNotStartedError } from "../worker/supervisor";
 import type { JobKind, TaskSupervisor } from "../worker/supervisor";
 import { RunStore } from "../state/run-recorder";
 import { settleInProgressCiFixRun } from "../state/orphaned-follow-ups";
+import { latestNoChangeExplanation } from "../review/ci-fix-explanation";
 import type {
   AgentPr,
   AgentPrCloseReason,
@@ -62,6 +64,21 @@ export function gitLabCiMarkClosed(
       merge,
     );
   };
+}
+
+/**
+ * The watcher addresses MRs by instance-qualified project key, while run rows
+ * store the project path.
+ *
+ * @param store - Run store shared with the repair subprocess
+ * @param ciRow - Looks up the registered MR row by project key and IID
+ */
+export function gitLabCiExplanationReader(
+  store: Pick<RunStore, "listRuns" | "listStages">,
+  ciRow: (key: string, number: number) => AgentPr | undefined,
+): (key: string, number: number, headSha: string) => string | undefined {
+  return (key, number, headSha) =>
+    latestNoChangeExplanation(store, ciRow(key, number)?.projectPath ?? key, number, headSha);
 }
 
 /** Supervisor exclusive key for one GitLab MR (`<instance>:<group/project>!<iid>`). */
@@ -159,6 +176,10 @@ export async function buildGitLabFleetAcquirers(options: {
     const { GitLabReviewsClient } = await import("../code-host/gitlab/reviews");
     const { runAddressReviewUrlViaCli, runResolveConflictsUrlViaCli } =
       await import("../acquirers/review-polling");
+    const isPollable = (mr: AgentPr) => {
+      const repo = resolveGitLabRepo(mr);
+      return Boolean(repo) && !isRepoHeld(repo?.name);
+    };
     const clientForGitLabMr = (mr: import("../state/worker-state").AgentPr) => {
       const repo = resolveGitLabRepo(mr);
       if (!repo) return null;
@@ -202,7 +223,7 @@ export async function buildGitLabFleetAcquirers(options: {
       intervalSeconds,
       workerState: state.workerState,
       queue: state.queue,
-      allowed: (mr) => Boolean(resolveGitLabRepo(mr)),
+      allowed: isPollable,
       clientFor: clientForGitLabMr,
       addressMr: (mr) => addressMr(mr),
       // Scheduled GitLab conflict windows need provider-neutral durable
@@ -265,6 +286,7 @@ export async function buildGitLabFleetAcquirers(options: {
     const gitlabCiWatcher = new CiFailureWatcherAcquirer({
       intervalSeconds,
       enabled: () => config.workspace.ciFailureFix,
+      admissionsBlocked: () => options.supervisor?.admissionsBlocked() ?? false,
       workerState: state.workerState,
       queue: state.queue,
       namespace: "gitlab",
@@ -276,7 +298,7 @@ export async function buildGitLabFleetAcquirers(options: {
         gitlabCiRows.clear();
         return state.workerState
           .listOpenAgentChangeRequests()
-          .filter((mr) => mr.provider === "gitlab" && Boolean(resolveGitLabRepo(mr)))
+          .filter((mr) => mr.provider === "gitlab" && isPollable(mr))
           .map((mr) => {
             const key = ciKey(mr);
             const rows = gitlabCiRows.get(key) ?? new Map();
@@ -294,6 +316,7 @@ export async function buildGitLabFleetAcquirers(options: {
           CI_FIX_INCOMPLETE_REASON,
         );
       },
+      readNoChangeExplanation: gitLabCiExplanationReader(gitlabRunStore, ciRow),
       provider: createGitLabCiProvider(resolveCi),
       fixPr: async (key, n, feedbackPath, expectedHeadSha) => {
         const { mr, client } = resolveCi(key, n);

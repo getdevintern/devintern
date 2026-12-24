@@ -16,7 +16,8 @@ import type { FleetExecutorDeps } from "./fleet-executor";
 import { workspaceDbPath } from "./paths";
 import { repoHarnessWait } from "./repo-harness";
 import { waitingHarnessFor } from "./usage-limit-resume";
-import { RetryQueueAcquirer } from "./retry-acquirer";
+import { RetryHeldError, RetryQueueAcquirer } from "./retry-acquirer";
+import { isRepoHeld } from "../worker/repo-access";
 import type { TrackerDependencyGate } from "./tracker-dependency-gate";
 
 /**
@@ -33,18 +34,19 @@ export function buildRetryQueueAcquirer(
   return new RetryQueueAcquirer({
     store,
     runDbPath: workspaceDbPath(deps.workspaceDir),
-    execute: async (taskKey, routable, retry, queueClaim) => {
+    execute: async (taskKey, routable, retry, queueClaim, onStart) => {
       const retryTeam = retry.team ? findTeam(deps.config, retry.team) : undefined;
       // Dashboard retries are tracker tickets: run them through their
       // source's native-blocker gate like a poll would, so a ticket still
       // waiting does not start out of order and a stacked one keeps its base
       // (the gate's verdict feeds `STACKED_ON_ENV`).
       const sourceGate = dependencyGateFor?.(retry.team);
-      let held: string | undefined;
+      let blockedBy: string | undefined;
+      let heldRepo: string | undefined;
       const dependencyGate: TrackerDependencyGate | undefined = sourceGate
         ? async (key, repo) => {
             const outcome = await sourceGate(key, repo);
-            if (outcome.kind !== "ready") held = outcome.reason;
+            if (outcome.kind !== "ready") blockedBy = outcome.reason;
             return outcome;
           }
         : undefined;
@@ -65,18 +67,25 @@ export function buildRetryQueueAcquirer(
           // branch and prior report instead of the just-opened run.
           pickupRunId: retry.runId,
           dependencyGate,
+          onStart,
+          onDeferred: (reason, repo) => {
+            if (reason === "repo_held") heldRepo = repo;
+          },
         },
       )(taskKey, routable);
+      // A held repository keeps the row pending until it becomes eligible.
+      if (heldRepo) throw new RetryHeldError(heldRepo);
       if (result === "waiting") {
         // Settle the row instead of requeueing it: the drain stops at a
         // deferred row, so a long wait would hold up every later retry. The
         // poller still re-checks the ticket and starts it once unblocked.
-        throw new Error(`not started, ${held ?? "blockers not satisfied"}`);
+        throw new Error(`not started, ${blockedBy ?? "blockers not satisfied"}`);
       }
       return result;
     },
     intervalSeconds: parseEnvInteger("WORKER_RETRY_INTERVAL_SECONDS", 5, { min: 1 }),
     isPaused: () => getWorkerFailover()?.allExhausted() ?? false,
+    isRepoHeld,
     ownChainWait: (retry) => {
       const waitingFor = waitingHarnessFor(deps.config, deps.workspaceDir, {
         taskKey: retry.taskKey,

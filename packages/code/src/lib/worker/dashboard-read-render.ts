@@ -4,6 +4,7 @@
  * stable contract.
  */
 
+import { parseTaskPrediction } from "../agent/task-prediction";
 import type { RelayWorkerView } from "../relay/worker-identity";
 import type {
   DashboardAutomationView,
@@ -28,8 +29,10 @@ import { hourProfile, quietestWindow } from "../state/run-activity";
 import type { RunRecord, RunStageRecord } from "../state/run-recorder";
 import type { RunStats } from "../state/run-stats";
 import type { WorkerLogsResult } from "../observability/worker-logs";
-import type { StoredRunSuggestion } from "../state/run-suggestions";
+import type { OpenRunSuggestions, StoredRunSuggestion } from "../state/run-suggestions";
+import type { AgentUsageBreakdown } from "../state/run-agent-usage-breakdown";
 import { summarizeStartupFailure } from "./lifecycle";
+import { renderAgentUsage } from "./dashboard-read-usage";
 import {
   formatBytes,
   formatDuration,
@@ -86,10 +89,30 @@ function indent(text: string, prefix: string): string {
     .join("\n");
 }
 
+/** `Size:` and `Traits:` values predicted by the run's latest feasibility check. */
+function predictionFields(stages: RunStageRecord[]): [string, string | undefined][] {
+  const detail = stages.filter((stage) => stage.stage === "feasibility").at(-1)?.detail;
+  if (!detail) return [];
+  let assessment: unknown;
+  try {
+    assessment = JSON.parse(detail);
+  } catch {
+    return [];
+  }
+  const { size, sizeConfidence, sizeReason, traits } = parseTaskPrediction(assessment);
+  const confidence = sizeConfidence ? `, ${sizeConfidence} confidence` : "";
+  const reason = sizeReason ? `: ${sizeReason}` : "";
+  return [
+    ["Size", size && `${size} (predicted${confidence})${reason}`],
+    ["Traits", traits && (traits.join(", ") || "none")],
+  ];
+}
+
 export function renderRunDetail(body: {
   run: RunRecord;
   stages: RunStageRecord[];
   retry: RunRetryInfo;
+  agentUsage?: AgentUsageBreakdown;
   harnessLogs: RunHarnessLogFile[];
   artifacts: TaskArtifactFile[];
 }): string {
@@ -111,6 +134,7 @@ export function renderRunDetail(body: {
     ["Duration", runDuration(run)],
     ["Step", run.step ? `${run.step}${run.stepActive ? " (active)" : ""}` : undefined],
     ["Outcome", run.outcomeReason],
+    ...predictionFields(body.stages),
   ];
   const lines = [`Run ${run.id}`];
   for (const [label, value] of fields) {
@@ -123,6 +147,7 @@ export function renderRunDetail(body: {
     );
     if (stage.detail) lines.push(indent(formatStageDetail(stage.detail), "      "));
   }
+  lines.push(...renderAgentUsage(body.agentUsage));
   const retry = body.retry;
   lines.push(
     "",
@@ -170,6 +195,23 @@ export function renderRunSuggestions(body: { suggestions: StoredRunSuggestion[] 
     .join("\n");
 }
 
+export function renderOpenSuggestions(body: OpenRunSuggestions): string {
+  if (body.suggestions.length === 0) return `No open suggestions (total ${body.total}).`;
+  const rows = body.suggestions.map((item) => [
+    item.id,
+    item.kind,
+    item.repo ?? "-",
+    item.automationId ?? "-",
+    formatDuration(Date.now() - item.startedAt),
+    item.title,
+  ]);
+  return [
+    table(["ID", "KIND", "REPO", "AUTOMATION", "AGE", "TITLE"], rows),
+    "",
+    `Showing ${body.suggestions.length} of ${body.total} open suggestion(s).`,
+  ].join("\n");
+}
+
 export function renderArtifacts(body: { artifacts: TaskArtifactFile[] }): string {
   if (body.artifacts.length === 0) return "No artifacts for this run.";
   return body.artifacts.map(artifactLine).join("\n");
@@ -211,7 +253,10 @@ function shippedLine(shipped: StatsShipped): string {
 
 export function renderStats(body: {
   window: string;
-  stats: (RunStats & Partial<StatsMergedPrs> & { shipped?: StatsShipped }) | null;
+  stats:
+    | (RunStats &
+        Partial<StatsMergedPrs> & { shipped?: StatsShipped; agentUsage?: AgentUsageBreakdown })
+    | null;
 }): string {
   const { stats } = body;
   if (!stats) return `No run statistics (window ${body.window}).`;
@@ -262,6 +307,7 @@ export function renderStats(body: {
       ),
     );
   }
+  lines.push(...renderAgentUsage(stats.agentUsage));
   return lines.join("\n");
 }
 
@@ -462,13 +508,20 @@ export function renderStatus(body: {
 /** `Harness:` lines for `worker status`: open limits, with unconfirmed short windows named. */
 function harnessUsageLines(usage: UsageStatus | undefined): string[] {
   if (!usage) return [];
-  return usage.harnesses
-    .filter((harness) => harness.limited)
-    .map((harness) =>
-      harness.unconfirmed && harness.recheckAt
-        ? `Harness:    ${harness.name} usage limit unconfirmed (rechecking at ${harness.recheckAt})`
-        : `Harness:    ${harness.name} usage-limited until ${harness.limitedUntil}`,
-    );
+  return usage.harnesses.flatMap((harness) => {
+    const lines: string[] = [];
+    if (harness.limited) {
+      lines.push(
+        harness.unconfirmed && harness.recheckAt
+          ? `Harness:    ${harness.name} usage limit unconfirmed (rechecking at ${harness.recheckAt})`
+          : `Harness:    ${harness.name} usage-limited until ${harness.limitedUntil}`,
+      );
+    }
+    if (harness.quota) {
+      lines.push(`Harness:    ${harness.name}: ${harness.quota.summary}`);
+    }
+    return lines;
+  });
 }
 
 /** `Daily cap:` line for `worker status`, when a per-day cap is configured. */

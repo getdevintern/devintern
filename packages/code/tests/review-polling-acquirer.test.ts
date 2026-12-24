@@ -92,6 +92,7 @@ describe("ReviewPollingAcquirer", () => {
       shouldPollFeedback?: () => boolean;
       feedbackFallbackIntervalSeconds?: number;
       admissionsBlocked?: () => boolean;
+      isRepoHeld?: (repo: string) => boolean;
     } = {},
   ) {
     const addressed: string[] = [];
@@ -99,6 +100,7 @@ describe("ReviewPollingAcquirer", () => {
     const acquirer = new ReviewPollingAcquirer({
       intervalSeconds: 60,
       admissionsBlocked: options.admissionsBlocked,
+      isRepoHeld: options.isRepoHeld,
       shouldPollFeedback: options.shouldPollFeedback,
       feedbackFallbackIntervalSeconds: options.feedbackFallbackIntervalSeconds,
       workerState,
@@ -179,6 +181,21 @@ describe("ReviewPollingAcquirer", () => {
     // Same review on the next tick is deduped.
     await acquirer.tick();
     expect(addressed).toEqual(["acme/widgets#42"]);
+  });
+
+  test("a held repository is neither polled nor addressed", async () => {
+    workerState.recordAgentPr({ repo: "acme/widgets", prNumber: 42 });
+    const gh: FakeGitHubState = {
+      prState: "open",
+      reviews: [{ id: 1, state: "changes_requested", user: human }],
+      comments: [],
+    };
+    const { acquirer, addressed } = makeAcquirer(gh, { isRepoHeld: () => true });
+
+    await acquirer.tick();
+    expect(gh.seenReviewsEtag).toBeUndefined();
+    expect(gh.seenSince).toBeUndefined();
+    expect(addressed).toEqual([]);
   });
 
   test("healthy relay suppresses feedback polling but not PR reconciliation", async () => {

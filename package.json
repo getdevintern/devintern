@@ -24,15 +24,16 @@
     "validate:plugin": "bun x @anthropic-ai/claude-code@2.1.341 plugin validate plugins/devintern --profile directory --strict && bun x @anthropic-ai/claude-code@2.1.341 plugin validate . --strict",
     "prepare": "lefthook install",
     "typecheck": "turbo run typecheck && bun run typecheck:examples",
-    "typecheck:examples": "tsc --noEmit -p examples/pipeline-plugins",
-    "test": "turbo run test && bun run test:examples",
+    "typecheck:examples": "bun check -p examples/pipeline-plugins",
+    "test": "turbo run test --filter='!@devintern/e2e' && bun run test:examples",
+    "test:e2e-local": "turbo run test --filter=@devintern/e2e",
     "test:examples": "bun run examples/pipeline-plugins/run-tests.ts"
   },
   "dependencies": {
     "@radix-ui/react-slot": "^1.5.0"
   },
   "devDependencies": {
-    "@types/bun": "1.4.5",
+    "@types/bun": "1.5.0",
     "knip": "6.48.0",
     "lefthook": "^2.2.4",
     "oxfmt": "^0.70.0",
@@ -40,7 +41,7 @@
     "turbo": "^2.11.13",
     "typescript": "^5.3.0"
   },
-  "packageManager": "bun@1.4.0",
+  "packageManager": "bun@1.5.0",
   "trustedDependencies": [
     "electron"
   ]

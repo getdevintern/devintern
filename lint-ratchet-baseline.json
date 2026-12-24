@@ -31,17 +31,8 @@
   "packages/code/src/lib/account/cli.ts": {
     "max-params": 1
   },
-  "packages/code/src/lib/acquirers/auto-merge-watcher.ts": {
-    "complexity": 3,
-    "max-lines": 1,
-    "max-params": 1
-  },
   "packages/code/src/lib/acquirers/change-detector.ts": {
     "complexity": 1
-  },
-  "packages/code/src/lib/acquirers/ci-failure-watcher.ts": {
-    "complexity": 3,
-    "max-lines": 1
   },
   "packages/code/src/lib/acquirers/mention-sweep.ts": {
     "complexity": 1
@@ -151,19 +142,11 @@
     "complexity": 2,
     "max-lines": 1
   },
-  "packages/code/src/lib/init/worker-connect.ts": {
-    "complexity": 2,
-    "max-lines": 1,
-    "max-params": 2
-  },
   "packages/code/src/lib/init/worker-init-activation.ts": {
     "complexity": 1,
     "max-lines": 1
   },
   "packages/code/src/lib/init/worker-init-github-app-wait.ts": {
-    "complexity": 1
-  },
-  "packages/code/src/lib/init/worker-init-host.ts": {
     "complexity": 1
   },
   "packages/code/src/lib/init/worker-init-noninteractive-plan.ts": {
@@ -242,10 +225,6 @@
     "max-lines-per-function": 1,
     "max-statements": 1
   },
-  "packages/code/src/lib/review/cli.ts": {
-    "complexity": 3,
-    "max-statements": 1
-  },
   "packages/code/src/lib/state/injected-tasks.ts": {
     "complexity": 1,
     "max-lines": 1
@@ -270,10 +249,6 @@
   },
   "packages/code/src/lib/task/pipeline-config.ts": {
     "complexity": 1
-  },
-  "packages/code/src/lib/task/pipeline.ts": {
-    "complexity": 2,
-    "max-lines": 1
   },
   "packages/code/src/lib/task/preserve-work.ts": {
     "complexity": 1
@@ -389,8 +364,7 @@
     "max-lines-per-function": 1
   },
   "packages/code/src/webhook-server.ts": {
-    "complexity": 2,
-    "max-statements": 1
+    "complexity": 1
   },
   "packages/code/src/worker.ts": {
     "complexity": 1
@@ -604,7 +578,6 @@
     "complexity": 1
   },
   "packages/utils/src/fetch-retry.ts": {
-    "complexity": 1,
-    "max-depth": 2
+    "complexity": 1
   }
 }

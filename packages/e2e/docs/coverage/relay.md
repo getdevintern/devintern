@@ -59,8 +59,8 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Surface: `devintern worker` surface
 - Status: `live`
 - Evidence: GitLab relay suite (`tests/code/gitlab-relay.test.ts`)
-- Missing: GitHub relay PR events (`pr.review_submitted`, `pr.comment_created`): the GitHub API base URL is hardcoded, so they cannot be faked offline. GitLab v2 `change.feedback`/`change.changed` events now also have offline coverage (see the next row).
-- Last reviewed: 2026-11-24
+- Missing: live GitHub relay PR events. Offline, `pr.review_submitted` and `pr.comment_created` are covered (rows `e2e-relay-github-*` below; `helpers/github-api-redirect-preload.cjs` redirects `api.github.com` to a loopback fake), as are GitLab v2 `change.feedback`/`change.changed` events (see the next row).
+- Last reviewed: 2026-12-22
 
 ### Relay v2 GitLab code-host events (offline): `change.feedback` and `change.changed` reconcile registered MRs; ignored envelopes do not pin the cursor
 
@@ -159,7 +159,98 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Missing: the live relay contract; a real Jira webhook posting to the ingest URL; `--team`; `--json`; the automatic fallbacks to this flow (Data Center site, relay without Jira OAuth).
 - Last reviewed: 2026-12-16
 
+### Sentry integration token refresh, dead grant, and 15-minute recovery through the relay
+
+- Gap id: `e2e-relay-sentry-token-refresh`
+- Surface: `devintern worker` surface; External dependency: relay `sentry-oauth-refresh`
+- Status: `default`
+- Evidence: `tests/local/worker-sentry-token-refresh.test.ts`; `bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test` (or `bun test tests/local/worker-sentry-token-refresh.test.ts` from `packages/e2e`). A worker with one `[[error_monitors]]` entry on the default sentry.io URL and no `SENTRY_AUTH_TOKEN` uses a seeded installation. Rotation: a token with two minutes left is refreshed once (body is exactly `action`, the seeded `refreshToken`, `installationId`), the fake Sentry sees only the new bearer, `sentry.json` holds the new pair and a later `expiresAt` at mode 0600, and a second relayed poll sends no refresh. Dead grant (`reauth_required`): stored `needsReauth` with `recoveryCheckedAt`, no issue-list request, the `🔒 … devintern worker connect sentry --org e2e-org` line, and a later poll sends nothing. A 503 with the old token still valid keeps using it and marks nothing. Recovery: `recoveryCheckedAt` 20 minutes old gives one refresh, cleared flags, and a poll with the new token; one minute old sends no refresh and no Sentry request. No token (raw or URL-encoded) reaches worker logs; `relay.unexpectedRequests`, `sentry.unexpectedRequests`, and the refusing proxy stay empty.
+- Missing: `invalid_grant` and `installation_not_registered` codes (only `reauth_required` is driven); a transient failure after the token has already expired (read fails as unreadable); concurrent refreshes from several monitors or processes sharing one lock; the real relay's status codes and body shapes (the fake answers 400 `{ error: "reauth_required" }`); an expired DevIntern session (the refresh then reports `relay_unavailable`); token refresh timing against a real clock near the margin.
+- Last reviewed: 2026-12-21
+
+### Relay GitHub `pr.review_submitted` (offline): a review on the worker's own PR starts address-review
+
+- Gap id: `e2e-relay-github-pr-review-submitted`
+- Surface: `devintern worker` surface
+- Status: `default`
+- Evidence: `tests/local/worker-relay-github-events.test.ts` ("a relayed pr.review_submitted addresses the worker's own PR once; redelivery runs nothing"); `bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test`
+- Missing: the live relay and GitHub contracts; a review on a human PR (mention in the review body or a line comment, `ts` as the review's `submitted_at`); a `deferred` or `interrupted` run.
+- Observed (unconfirmed intent), asserted: the addressed inline comment gets a reaction and no thread reply.
+- Last reviewed: 2026-12-22
+
+### Relay GitHub `pr.comment_created` (offline): only a mention on a human PR runs the agent
+
+- Gap id: `e2e-relay-github-pr-comment-mention`
+- Surface: `devintern worker` surface
+- Status: `default`
+- Evidence: `tests/local/worker-relay-github-events.test.ts` ("a relayed pr.comment_created runs only for a mention, once across redelivery and a sweep"); same run commands
+- Missing: the live relay and GitHub contracts; through the relay, a mention by a user without push access, by a bot author, on a closed or merged PR, on a fork PR, or in a deleted comment. The polling sweep covers the first (this test's restart step, and `tests/local/worker-github-mention-sweep.test.ts` on a fork PR), and that file also covers bot authors and closed, merged, and fork PRs; neither path covers a deleted comment. Also the `@devintern-ai` alias.
+- Last reviewed: 2026-12-22
+
+### Relay GitHub redelivery and mention-sweep dedupe (offline)
+
+- Gap id: `e2e-relay-github-redelivery-dedupe`
+- Surface: `devintern worker` surface
+- Status: `default`
+- Evidence: both tests in `tests/local/worker-relay-github-events.test.ts`; same run commands. A redelivery under a new `seq` with the same `deliveryId` makes no GitHub request, run, or push, and the next long poll carries the later cursor, as it does after the ignored (no mention) envelope. After a restart the startup sweep reaches a later mention without running the relayed one again.
+- Missing: a sweep that runs while the relayed mention run is still in flight; a new `deliveryId` for an already addressed review or comment; a retryable failure rewinding the cursor.
+- Last reviewed: 2026-12-22
+
+### Jira OAuth refresh during a DevIntern sign-in outage: polling worker pauses and recovers
+
+- Gap id: `e2e-relay-oauth-refresh-sign-in-outage-jira`
+- Surface: `devintern worker` surface; External dependency: relay, DevIntern sign-in server
+- Status: `default`
+- Evidence: `tests/local/worker-oauth-refresh-outage.test.ts`; `bun run --filter @getdevintern/code build`, then `bun test tests/local/worker-oauth-refresh-outage.test.ts` from `packages/e2e`. Expired Jira token and expired session with the sign-in server refusing connections: the worker stays up across two failed ticks, logs the outage as temporary with no sign-in or reconnect advice, sends nothing to the relay or the Jira gateway, runs nothing and keeps the refresh token without `needsReauth`. After the server returns on the same port, without a restart: one session refresh, one `jira-oauth-refresh`, and the ready issue succeeds.
+- Missing: a sign-in server answering 5xx or hanging (only refused connections); the real supabase-js backoff timing (collapsed by a preload).
+- Last reviewed: 2026-12-23
+
+### `worker doctor` during a DevIntern sign-in outage (Jira and Linear OAuth)
+
+- Gap id: `e2e-relay-oauth-refresh-sign-in-outage-doctor`
+- Surface: `devintern worker doctor`; External dependency: DevIntern sign-in server
+- Status: `default`
+- Evidence: `tests/local/worker-oauth-refresh-outage.test.ts`; `bun run --filter @getdevintern/code build`, then `bun test tests/local/worker-oauth-refresh-outage.test.ts` from `packages/e2e`. For Jira and for Linear, `doctor --json` fails the `credentials` check with the unreachable message, the network hint and the `retry-credentials` next step, with no sign-in or reconnect step, and leaves the stored connection in place.
+- Missing: text (non-JSON) output; team-scoped credentials.
+- Last reviewed: 2026-12-23
+
+### GitHub user token refresh during a DevIntern sign-in outage
+
+- Gap id: `e2e-relay-oauth-refresh-sign-in-outage-github`
+- Surface: `devintern worker` and `worker doctor`; External dependency: relay, DevIntern sign-in server
+- Status: `default`
+- Evidence: `tests/local/worker-oauth-refresh-outage.test.ts`; `bun run --filter @getdevintern/code build`, then `bun test tests/local/worker-oauth-refresh-outage.test.ts` from `packages/e2e`. One queued task fails with `outcome_class` `environment` and the unreachable reason; no PR is attempted, the expired token reaches no API request, git gets no ambient or replacement credential, the connection keeps its refresh token without `needsReauth`, and doctor's `github-credential` row warns with the network hint.
+- Observed (unconfirmed intent): git is still offered the expired stored access token, the agent runs and the branch is pushed, then the run fails with `pushed but PR creation failed`. The push works here because the remote is a local bare repository; real GitHub is expected to refuse an expired token, which was not tested. The test does not pin the push.
+- Missing: an HTTPS remote that rejects the expired token; recovery after the outage.
+- Last reviewed: 2026-12-23
+
 ## Test notes
+
+### Relay GitHub PR events (offline)
+
+`tests/local/worker-relay-github-events.test.ts` starts a real
+`devintern worker` against the loopback relay fake (`publishPullRequestEvent`)
+and the fake GitHub (`providers/fake-github-worker-pulls.ts`), with Git mapped
+onto a local bare repository. The seeded pairing lists the repository as
+verified and `poll_interval = 3600`, so the pollers only run their startup
+tick, before the work under test exists. The tests prove:
+
+- a `pr.review_submitted` for the PR the worker opened starts one
+  address-review run within 30 seconds, fast-forwards the branch, and reacts to
+  the inline comment (a review left for 3 seconds with no envelope runs nothing);
+- a `pr.comment_created` without a mention reads the comment and runs nothing;
+  one with a mention by a user with push access runs once and pushes once;
+- a redelivered `deliveryId` does nothing on GitHub and advances the cursor;
+- after a restart the mention sweep re-reads the feed and does not run the
+  relayed mention again. A later mention by a read-only user being refused
+  shows that the sweep ran.
+
+```sh
+bun run --filter @getdevintern/code build
+bun run --filter @devintern/e2e test
+```
+
+No account or network access is needed.
 
 ### Relay `task.changed` delivery (offline)
 
@@ -196,8 +287,7 @@ Linear workflow states are committed to the fixture repo's base branch as
 `.devintern-code/settings.json`, because the task child reads settings from
 its worktree.
 
-Not covered: GitHub relay PR events (`pr.review_submitted`,
-`pr.comment_created`); a new `deliveryId` for an unchanged task; and a later
+GitHub relay PR events have their own test (above). Not covered here: a new `deliveryId` for an unchanged task; and a later
 poll sweep re-evaluating a task the relay already ran. Those last two rely on
 the actioned marker, which is written only after a PR is created, and the local
 bare remote exposes no code host.
@@ -419,6 +509,31 @@ Run with `bun test tests/local/worker-relay-sentry-events.test.ts` or
   `FakeSentryServer` gained `GET /api/0/organizations/<org>/projects/` for the
   project check. Output and request bodies are checked for the Sentry tokens,
   and the recording proxy must see no request.
+
+### Sentry integration token refresh (offline)
+
+`tests/local/worker-sentry-token-refresh.test.ts` runs five scenarios, each a fresh worker, through `helpers/sentry-refresh-worker.ts` (`SentryRefreshRig`): `FakeRelay` with `accessToken` and a `connectActions` hook that records each `sentry-oauth-refresh` body and returns the scripted answer, `FakeSupabaseAuth` for the stored DevIntern session, `FakeSentryServer` behind the sentry.io redirect, and a refusing recording proxy. The seeded installation comes from `writeSentryInstallations` (now accepting `expiresAt`, `needsReauth`, `recoveryCheckedAt`); `readSentryInstallationDetails` returns flags, `expiresAt`, the file mode, and SHA-256 digests of the stored tokens, never the tokens. The monitor polls once at startup (`poll_interval = 3600`); later polls are requested with a relayed `issue.created` event, and "no request" checks wait 9s after delivery (the acquirer waits 5s). Prerequisite: the built CLI only.
+
+```sh
+bun run --filter @getdevintern/code build
+cd packages/e2e && bun test tests/local/worker-sentry-token-refresh.test.ts
+```
+
+### OAuth refresh during a sign-in outage (offline)
+
+`tests/local/worker-oauth-refresh-outage.test.ts` seeds an expired tracker or
+GitHub token and an expired DevIntern session, then stops `FakeSupabaseAuth`
+(`goDown`, later `comeUp` on the same port) so connections are refused.
+`withJiraOAuthWorker` and `withGitHubOAuthWorker` take `expiredSession`, which
+also preloads `helpers/fast-auth-backoff-preload.cjs`. It proves that the
+outage reads as temporary for the Jira worker (which then recovers without a
+restart), for `worker doctor` (Jira, Linear, GitHub) and for a GitHub run.
+Prerequisite: the built CLI only.
+
+```sh
+bun run --filter @getdevintern/code build
+cd packages/e2e && bun test tests/local/worker-oauth-refresh-outage.test.ts
+```
 
 ### GitLab relay (live)
 

@@ -11,6 +11,7 @@ import { resolveGitHubAuth } from "@devintern/task-trackers";
 
 import { probePushAccess } from "../code-host/github/push-probe";
 import { warnUninstalledHarnessPins } from "../agent/selection";
+import { stripTaskThreadEnv } from "../notifications/task-thread-target";
 import { startWorkerFailover } from "../worker/failover";
 import { harnessPinnedJobs } from "./config";
 import type { WorkspaceConfig } from "./config";
@@ -142,12 +143,15 @@ export function attachPickupScheduleLogger(gate: PickupGate): void {
 /** Start harness failover, logging when a usage limit pauses and resumes agent work. */
 export async function startLoggedWorkerFailover(
   queue: NonNullable<Parameters<typeof startWorkerFailover>[0]>["queue"],
+  quotaReservePercent?: number | (() => number),
 ): Promise<void> {
   await startWorkerFailover({
     queue,
-    onPause: ({ untilMs, harness, resetHint }) => {
+    ...(quotaReservePercent === undefined ? {} : { quotaReservePercent }),
+    onPause: ({ untilMs, harness, resetHint, reason }) => {
+      const detail = reason === "quota" ? "is close to its usage limit" : "hit a usage limit";
       console.warn(
-        `⏳ ${harness} hit a usage limit${resetHint ? ` (resets ${resetHint})` : ""} and no fallback harness is available. ` +
+        `⏳ ${harness} ${detail}${resetHint ? ` (resets ${resetHint})` : ""} and no fallback harness is available. ` +
           `Deferring new agent work until ${new Date(untilMs).toISOString()}.`,
       );
     },
@@ -188,6 +192,9 @@ export function applyWorkspaceEnv(
   // Shared workspace values serve GitHub/review consumers and the legacy
   // single-defaults tracker. Team clients use explicit composed env maps.
   applyWorkspaceProcessEnv(workspaceDir);
+  // A worker started from a T3 Code thread shell must not attribute unrelated
+  // dashboard or agent work to that thread (also covers a stale workspace .env).
+  stripTaskThreadEnv(process.env);
   // In-process spawn sites (webhook reviews, hook fixes) build the sandbox
   // policy from this value; task subprocesses get it from `buildRepoEnv`.
   process.env.DEVINTERN_WORKSPACE_DIR = workspaceDir;

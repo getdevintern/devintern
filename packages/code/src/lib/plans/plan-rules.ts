@@ -9,6 +9,7 @@
  * | usage limit                   | retry once the limit window ends (no retry budget)    |
  * | real failure, blocked, partial| hand the task to a supervisor turn                    |
  * | failed or cancelled task      | block its dependents and raise a question             |
+ * | partial with a pull request   | the same, only if the dependency check blocks them    |
  */
 
 import { isBlockedOutcomeReason } from "../agent/implementation-outcome";
@@ -106,6 +107,11 @@ export interface TaskFacts {
   /** Automatic retries already scheduled for it (usage-limit waits excluded). */
   autoRetries: number;
   run?: RunFacts;
+  /**
+   * Set when a `partial` task opened a pull request: what the worker's dependency
+   * check says about its dependents. `blocked` is why it can never start them.
+   */
+  delivered?: { blocked?: string };
 }
 
 /** Environment of a decision. */
@@ -116,6 +122,12 @@ export interface RuleEnv {
   limitedUntil: (harness?: string) => number | null;
 }
 
+/** Why a task's dependents cannot start. */
+export type BlockCause =
+  | { cause: "failed" | "cancelled" }
+  /** The task delivered a pull request its dependents cannot build on. */
+  | { cause: "unusable"; reason: string };
+
 /** What the supervisor should do about one event. */
 export interface RuleDecision {
   /** Retry the task no earlier than `notBefore`. */
@@ -123,7 +135,7 @@ export interface RuleDecision {
   /** Ask for a supervisor turn. */
   trigger?: { kind: JudgmentKind; detail: string };
   /** Block the task's dependents in the plan and ask what to do. */
-  blockDependents?: { cause: "failed" | "cancelled" };
+  blockDependents?: BlockCause;
   /** A line for the plan's timeline, when the event is worth one. */
   note?: { kind: string; reason: string; detail?: Record<string, unknown> };
 }
@@ -182,6 +194,19 @@ function decideFailure(event: TaskEventFacts, task: TaskFacts, env: RuleEnv): Ru
 }
 
 /**
+ * Whether a finished task that needs a judgment call leaves its dependents
+ * stuck. A partial result with a pull request does so only when the dependency
+ * check says so: otherwise the worker starts them, or waits for the merge.
+ */
+function blockAfterSuccess(kind: JudgmentKind, task: TaskFacts): BlockCause | undefined {
+  if (kind === "partial" && task.delivered) {
+    const { blocked } = task.delivered;
+    return blocked === undefined ? undefined : { cause: "unusable", reason: blocked };
+  }
+  return kind === "blocked" || kind === "partial" ? { cause: "failed" } : undefined;
+}
+
+/**
  * Decide what to do about one task event.
  *
  * @param event - The event (`task_started`, `task_failed`, …)
@@ -194,15 +219,12 @@ export function decideForEvent(event: TaskEventFacts, task: TaskFacts, env: Rule
       return decideFailure(event, task, env);
     case "task_succeeded": {
       const kind = judgmentKind(task.run, false);
-      return kind
-        ? {
-            trigger: { kind, detail: describeFailure(event.message, task.run) },
-            // A blocked or partial result leaves its dependents without what they need.
-            ...(kind === "blocked" || kind === "partial"
-              ? { blockDependents: { cause: "failed" as const } }
-              : {}),
-          }
-        : NO_DECISION;
+      if (!kind) return NO_DECISION;
+      const blockDependents = blockAfterSuccess(kind, task);
+      return {
+        trigger: { kind, detail: describeFailure(event.message, task.run) },
+        ...(blockDependents ? { blockDependents } : {}),
+      };
     }
     case "task_cancelled":
       return task.openDependents.length > 0

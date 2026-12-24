@@ -81,7 +81,7 @@ jobs:
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
         with:
-          bun-version: latest
+          bun-version: 1.5.0
 
       - name: Install dependencies
         run: bun install --frozen-lockfile
@@ -182,12 +182,14 @@ jobs:
     needs: release-code
     if: startsWith(github.ref, 'refs/tags/code-v')
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     permissions:
       contents: read
       id-token: write # MCP Registry GitHub OIDC login (io.github.getdevintern/*)
     env:
       MCP_PUBLISHER_VERSION: v1.8.21
       VERSION: ${{ needs.release-code.outputs.version }}
+      RUN_ID: ${{ github.run_id }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -218,24 +220,52 @@ jobs:
 
       # The per-version document is not cached by npm's CDN, unlike the package
       # document `npm view` reads, which can stay stale for several minutes.
+      # npm can take 10 to 30 minutes to serve a new version ("still processing").
+      # Poll for up to 40 minutes (bounded by the job timeout), logging once a minute.
       - name: Wait for npm to serve the release
+        env:
+          MAX_WAIT_SECONDS: "2400"
+          POLL_SECONDS: "10"
         run: |
           url="https://registry.npmjs.org/@getdevintern%2fcode/${VERSION}"
-          for attempt in $(seq 1 60); do
+          started=$SECONDS
+          next_log=0
+          while :; do
+            elapsed=$((SECONDS - started))
             if [ "$(curl -fsSL "$url" 2>/dev/null | jq -r '.version // empty')" = "$VERSION" ]; then
-              echo "npm serves @getdevintern/code@${VERSION} (check ${attempt})"
+              echo "$(date -u +%H:%M:%SZ) npm serves @getdevintern/code@${VERSION} after ${elapsed}s"
               exit 0
             fi
-            sleep 10
+            if [ "$elapsed" -ge "$MAX_WAIT_SECONDS" ]; then
+              break
+            fi
+            if [ "$elapsed" -ge "$next_log" ]; then
+              echo "$(date -u +%H:%M:%SZ) npm does not serve @getdevintern/code@${VERSION} yet (${elapsed}s of ${MAX_WAIT_SECONDS}s)"
+              next_log=$((next_log + 60))
+            fi
+            sleep "$POLL_SECONDS"
           done
-          echo "::error::npm does not serve @getdevintern/code@${VERSION} after 10 minutes." >&2
+          echo "::error::npm does not serve @getdevintern/code@${VERSION} after $((MAX_WAIT_SECONDS / 60)) minutes. Once npm serves it, publish to the MCP Registry with: gh run rerun ${RUN_ID} --failed" >&2
           exit 1
 
+      # The registry validates the npm package itself, so retry a few times in
+      # case npm's propagation is still uneven.
       - name: Publish to the MCP Registry
         working-directory: packages/code
         run: |
           ../../mcp-publisher login github-oidc
-          ../../mcp-publisher publish
+          for attempt in 1 2 3 4; do
+            if ../../mcp-publisher publish; then
+              exit 0
+            fi
+            if [ "$attempt" -lt 4 ]; then
+              delay=$((attempt * 60))
+              echo "mcp-publisher publish failed (attempt ${attempt}/4); retrying in ${delay}s"
+              sleep "$delay"
+            fi
+          done
+          echo "::error::mcp-publisher publish failed after 4 attempts. Re-run with: gh run rerun ${RUN_ID} --failed" >&2
+          exit 1
 
   release-pm:
     if: >-
@@ -255,7 +285,7 @@ jobs:
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
         with:
-          bun-version: latest
+          bun-version: 1.5.0
 
       - name: Install dependencies
         run: bun install --frozen-lockfile

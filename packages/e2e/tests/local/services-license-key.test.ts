@@ -16,7 +16,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 
 import { dirname, join } from "node:path";
 import { FixtureWorkspace, cliPath } from "../../helpers/fixture-workspace";
 import type { CommandResult } from "../../helpers/process";
-import { checkedCommand } from "../../helpers/process";
+import { checkedCommand, AGENT_TEST_TIMEOUT_MS } from "../../helpers/process";
 import type { RecordingProxy } from "../../helpers/recording-proxy";
 import { proxyEnvironment, startRecordingProxy } from "../../helpers/recording-proxy";
 import { releaseAll } from "../../helpers/tracker-forge-pr";
@@ -208,7 +208,7 @@ test.skipIf(skip).each([
       expect(Date.parse(cached.checkedAt)).toBeLessThanOrEqual(Date.now());
     });
   },
-  60_000,
+  AGENT_TEST_TIMEOUT_MS,
 );
 
 test.skipIf(skip).each([
@@ -227,7 +227,7 @@ test.skipIf(skip).each([
       expect(existsSync(cachePath)).toBe(false);
     });
   },
-  60_000,
+  AGENT_TEST_TIMEOUT_MS,
 );
 
 test.skipIf(skip)(
@@ -244,7 +244,7 @@ test.skipIf(skip)(
       expect(existsSync(cachePath)).toBe(false);
     });
   },
-  60_000,
+  AGENT_TEST_TIMEOUT_MS,
 );
 
 test.skipIf(skip).each([
@@ -268,7 +268,7 @@ test.skipIf(skip).each([
       expect(readCache(cachePath).entitlementSource).toBe("solo-automation");
     });
   },
-  60_000,
+  AGENT_TEST_TIMEOUT_MS,
 );
 
 test.skipIf(skip)(
@@ -284,7 +284,7 @@ test.skipIf(skip)(
       expect(existsSync(cachePath)).toBe(false);
     });
   },
-  60_000,
+  AGENT_TEST_TIMEOUT_MS,
 );
 
 test.skipIf(skip).each([
@@ -344,5 +344,5 @@ test.skipIf(skip).each([
       expectKeyNotLeaked(run, denied);
     });
   },
-  120_000,
+  AGENT_TEST_TIMEOUT_MS,
 );

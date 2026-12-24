@@ -6,6 +6,7 @@
 
 import type { Database } from "bun:sqlite";
 
+import { initRunAgentUsageSchema } from "./run-agent-usage";
 import { initRunOutputsSchema } from "./run-outputs";
 import { initRunSuggestionsSchema } from "./run-suggestions";
 
@@ -43,7 +44,13 @@ export function initRunsSchema(db: Database): void {
       failure_stage TEXT,
       failure_cause TEXT,
       work_status TEXT,
-      work_ref TEXT
+      work_ref TEXT,
+      push_branch TEXT,
+      push_sha TEXT,
+      push_before TEXT,
+      push_confirmed INTEGER,
+      owner_pid INTEGER,
+      owner_started_at INTEGER
     )
   `);
 
@@ -105,11 +112,21 @@ export function initRunsSchema(db: Database): void {
   db.run(
     "CREATE INDEX IF NOT EXISTS idx_runs_dashboard_proposal ON runs(dashboard_proposal_id) WHERE dashboard_proposal_id IS NOT NULL",
   );
-  for (const column of ["failure_stage", "failure_cause", "work_status", "work_ref"]) {
-    if (!columns.some((c) => c.name === column)) {
-      db.run(`ALTER TABLE runs ADD COLUMN ${column} TEXT`);
+  for (const column of [
+    "failure_stage TEXT",
+    "failure_cause TEXT",
+    "work_status TEXT",
+    "work_ref TEXT",
+    "push_branch TEXT",
+    "push_sha TEXT",
+    "push_before TEXT",
+    "push_confirmed INTEGER",
+  ]) {
+    if (!columns.some((c) => c.name === column.split(" ")[0])) {
+      db.run(`ALTER TABLE runs ADD COLUMN ${column}`);
     }
   }
+  ensureRunOwnerColumns(db, columns);
   // Not unique: one queue claim can produce several runs when the worker changes harnesses.
   db.run("CREATE INDEX IF NOT EXISTS idx_runs_queue_claim ON runs(queue_claim)");
   db.run("CREATE INDEX IF NOT EXISTS idx_runs_automation_id ON runs(automation_id)");
@@ -143,6 +160,16 @@ export function initRunsSchema(db: Database): void {
   repairSupersededRunFinishTimes(db);
   initRunOutputsSchema(db);
   initRunSuggestionsSchema(db);
+  initRunAgentUsageSchema(db);
+}
+
+/** Add the owning-process columns to databases created before them. */
+function ensureRunOwnerColumns(db: Database, columns: Array<{ name: string }>): void {
+  for (const column of ["owner_pid", "owner_started_at"]) {
+    if (!columns.some((c) => c.name === column)) {
+      db.run(`ALTER TABLE runs ADD COLUMN ${column} INTEGER`);
+    }
+  }
 }
 
 /**

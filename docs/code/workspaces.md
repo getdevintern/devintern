@@ -87,13 +87,14 @@ Keys not shown here are documented on the page for their feature:
 | `[defaults].dependency_mode`                                                                                                                                                                       | [Delegation: Dependent tasks](./delegation.md#dependent-tasks---after)                               |
 | `[[teams]].dependency_mode`                                                                                                                                                                        | [Worker Daemon: Ticket dependencies](./worker.md#ticket-dependencies)                                |
 | `usage_limit_resume` (in `[defaults]`, `[[repos]]`, `[[teams]]`)                                                                                                                                   | [Agent Harness: Wait for the same agent instead](./agent-harness.md#wait-for-the-same-agent-instead) |
+| `harness_quota_reserve_percent` (in `[defaults]`)                                                                                                                                                  | [Agent Harness: Stop starting runs near a quota limit](./agent-harness.md#stop-starting-runs-near-a-quota-limit) |
 | `pipeline_file`                                                                                                                                                                                    | [below](#pipelines-for-the-fleet-and-per-repository)                                                 |
 
 Notes on the keys above:
 
 - `[defaults].tracker` can be any tracker with polling support.
 - A repo's `pr_labels` replaces `[defaults].pr_labels`. For a manual-only repo, set `PR_LABELS` (comma-separated) in its env file.
-- `pr_attribution` is on by default and adds the one-line DevIntern footer to PR and MR bodies; set it to `false` in `[defaults]` or a `[[repos]]` entry, or set `PR_ATTRIBUTION=false` in a repo's env file. A repo's value replaces the default.
+- `pr_attribution` is on by default and adds the one-line DevIntern footer to PR and MR bodies; set it to `false` in `[defaults]` or a `[[repos]]` entry, or set `PR_ATTRIBUTION=false` in a repo's env file. A repo's value replaces the default. The footer cannot be turned off on [Free for public repositories](./worker.md#free-for-public-repositories).
 - Repo names must be unique and filesystem-safe; they become directory names.
 
 ## Automations-only mode
@@ -190,7 +191,7 @@ max_concurrency_per_repo = 1     # task and PR jobs per repository
 
 Raising either limit above 1 requires `isolation = "best_effort_host"`. This is **not an isolation boundary**: parallel jobs share the host's ports, processes, Docker daemon, caches, and agent quota, which can cause `EADDRINUSE`, port conflicts, and lock errors. Every parallel PR worktree also installs its own dependencies, which uses more disk and install time. Use it only for repositories whose tasks tolerate that.
 
-The worker keeps idle PR worktrees for reuse, at most `max_concurrency_per_repo` (minimum 2) per repository, and removes any that have been unused for 24 hours. Worktrees of running jobs are never removed. Each repository gets its own worktree per branch, so repositories that use the same branch name never share one. Two open PRs from the same head branch in one repository do share a worktree. If both need work at the same moment, the second job is deferred without a PR comment and runs on a later pass.
+The worker keeps idle PR worktrees for reuse under `~/.devintern/review-worktrees/`, at most `max_concurrency_per_repo` (minimum 2) per repository, and removes any that have been unused for 24 hours. Worktrees of running jobs are never removed. Each repository gets its own worktree per branch, so repositories that use the same branch name never share one. Set `DEVINTERN_REVIEW_WORKTREE_PATH` to keep them elsewhere, but not on a small or memory-backed filesystem such as `/tmp`: each one holds a full install of the repository's dependencies. Two open PRs from the same head branch in one repository do share a worktree. If both need work at the same moment, the second job is deferred without a PR comment and runs on a later pass.
 
 ### Memory budget
 

@@ -662,8 +662,11 @@ function nextStepsFor(options: {
   const linearPending = options.checks.some(
     (check) => check.name === "credentials" && check.status === "action",
   );
+  const agentSignedOut = options.checks.some(
+    (check) => check.name === "harness" && check.status === "action",
+  );
   const tasksWaiting = waitingTasksHint(options.queryMatches);
-  if (options.hasRepo && !signInPending && !linearPending && !tasksWaiting) {
+  if (options.hasRepo && !signInPending && !linearPending && !agentSignedOut && !tasksWaiting) {
     steps.push(tryFirstTaskStep(workspaceDir, options.sampleRepo, home));
   }
   return steps;

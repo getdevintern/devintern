@@ -1,4 +1,7 @@
 import type { ResolvedHarness } from "@devintern/agent-harness";
+import { mkdtempSync } from "fs";
+import { tmpdir } from "os";
+import { join } from "path";
 import { GitHubAppAuth } from "../code-host/github/app-auth";
 import { WorkerState } from "../state/worker-state";
 import { Utils } from "../utils";
@@ -7,6 +10,7 @@ import { WorktreeBusyError } from "../worker/usage-limit-protocol";
 import { setWorktreeGitIdentity } from "../utils/worktree-setup";
 import { isCommitAlreadyComplete, runAgentHarnessToFixGitHook } from "../agent/git-hook-fixer";
 import type { PushFixLease } from "../agent/git-hook-fixer";
+import { retryThroughGitHook } from "../agent/git-hook-retry";
 import { runAutoReviewLoop } from "../review/auto-review-loop";
 import { processReviewComment } from "../code-host/github/webhook";
 import type { WebhookServerConfig } from "../../types/github-webhooks";
@@ -103,7 +107,7 @@ export async function runTriggeredAutoReview(params: {
   console.log(`\n🔄 Auto-review trigger detected: "${reviewBody?.trim()}"`);
   console.log("   Skipping normal review flow, running auto-review loop directly...");
 
-  const autoReviewOutputDir = `/tmp/devintern-auto-review-${prNumber}`;
+  const autoReviewOutputDir = mkdtempSync(join(tmpdir(), `devintern-auto-review-${prNumber}-`));
   const { harness: reviewHarness, path: reviewPath } = resolveActiveHarness();
   try {
     const autoReviewResult = await runAutoReviewLoop({
@@ -160,68 +164,53 @@ export async function restoreReviewBranch(ctx: ReviewGitContext): Promise<boolea
   return true;
 }
 
+/** Run the hook-fix agent in the review worktree. */
+function fixReviewHook(
+  ctx: ReviewGitContext,
+  hookType: "commit" | "push",
+  options: { hookError: string; lease?: PushFixLease },
+): Promise<boolean> {
+  return runAgentHarnessToFixGitHook(hookType, ctx.harness, ctx.executablePath, ctx.maxTurns, {
+    cwd: ctx.worktreePath,
+    expectedBranch: ctx.branch,
+    ...options,
+  });
+}
+
 /** Commit changes the agent left behind, retrying through hook failures. */
 export async function commitUncommittedReviewChanges(ctx: ReviewGitContext): Promise<boolean> {
-  let commitAttempt = 0;
-  let commitSuccess = false;
+  const verdict = await retryThroughGitHook({
+    retries: ctx.hookRetries,
+    run: () =>
+      Utils.commitChanges(`PR-${ctx.prNumber}`, `Address review feedback`, {
+        verbose: ctx.config.debug,
+        author: ctx.gitAuthor,
+        cwd: ctx.worktreePath,
+      }),
+    fix: (hookError) => fixReviewHook(ctx, "commit", { hookError }),
+    completedByFix: () => isCommitAlreadyComplete(ctx.worktreePath),
+    lines: {
+      hookFailed: "Git pre-commit hook failed",
+      retrying: `Retrying commit after ${ctx.harness.displayName} fixed the issues...`,
+      alreadyCompleted: "Commit already completed during hook fix",
+      unfixable: "Could not fix git hook errors automatically",
+      budget: "git hook fixes",
+    },
+  });
 
-  while (commitAttempt <= ctx.hookRetries && !commitSuccess) {
-    commitAttempt++;
-    const commitResult = await Utils.commitChanges(
-      `PR-${ctx.prNumber}`,
-      `Address review feedback`,
-      { verbose: ctx.config.debug, author: ctx.gitAuthor, cwd: ctx.worktreePath },
-    );
-
-    if (commitResult.success) {
+  switch (verdict.kind) {
+    case "passed":
       console.log("✅ Changes committed successfully");
-      commitSuccess = true;
-      break;
-    }
-
-    // Check if this is a git hook error that we can try to fix
-    if (commitResult.hookError && commitAttempt <= ctx.hookRetries) {
-      console.log(
-        `\n⚠️  Git pre-commit hook failed (attempt ${commitAttempt}/${ctx.hookRetries + 1})`,
-      );
-
-      // Try to fix the hook error with agent
-      const fixed = await runAgentHarnessToFixGitHook(
-        "commit",
-        ctx.harness,
-        ctx.executablePath,
-        ctx.maxTurns,
-        { cwd: ctx.worktreePath, expectedBranch: ctx.branch },
-      );
-
-      if (fixed) {
-        if (await isCommitAlreadyComplete(ctx.worktreePath)) {
-          console.log("✅ Commit already completed during hook fix");
-          commitSuccess = true;
-          break;
-        }
-
-        console.log(`\n🔄 Retrying commit after ${ctx.harness.displayName} fixed the issues...`);
-        continue;
-      } else {
-        console.log("\n❌ Could not fix git hook errors automatically");
-        break;
-      }
-    } else {
-      // Not a hook error or out of retries
-      if (commitAttempt > ctx.hookRetries) {
-        console.log(`\n❌ Max retries (${ctx.hookRetries}) exceeded for git hook fixes`);
-      }
-      console.error(`\n❌ Failed to commit changes: ${commitResult.message}`);
+      return true;
+    case "completed_by_fix":
+      return true;
+    case "failed":
+      console.error(`\n❌ Failed to commit changes: ${verdict.result.message}`);
       return false;
-    }
+    case "gave_up":
+      console.error("❌ Failed to commit changes after retries");
+      return false;
   }
-
-  if (!commitSuccess) {
-    console.error("❌ Failed to commit changes after retries");
-    return false;
-  }
-  return true;
 }
 
 /** Validate the pre-push hook locally, asking the agent to repair failures. */
@@ -229,58 +218,29 @@ export async function validateLocalPrePushHook(
   phase: string,
   ctx: ReviewGitContext,
 ): Promise<boolean> {
-  let attempt = 0;
+  const verdict = await retryThroughGitHook({
+    retries: ctx.hookRetries,
+    run: () => Utils.runPrePushHookLocally({ verbose: ctx.config.debug, cwd: ctx.worktreePath }),
+    fix: (hookError) => fixReviewHook(ctx, "push", { hookError, lease: ctx.lease }),
+    lines: {
+      hookFailed: `Pre-push hook failed during ${phase}`,
+      retrying: `Retrying local hook validation after ${ctx.harness.displayName} fixed the issues...`,
+      unfixable: "Could not fix pre-push hook errors automatically",
+      budget: "pre-push hook fixes",
+    },
+  });
 
-  while (attempt <= ctx.hookRetries) {
-    attempt++;
-    const hookResult = await Utils.runPrePushHookLocally({
-      verbose: ctx.config.debug,
-      cwd: ctx.worktreePath,
-    });
-
-    if (hookResult.success) {
-      if (attempt === 1) {
-        console.log(`✅ ${hookResult.message}`);
-      } else {
-        console.log(`✅ Pre-push hook passed after ${attempt} attempt(s)`);
-      }
-      return true;
-    }
-
-    // Check if this is a hook error that we can try to fix
-    if (hookResult.hookError && attempt <= ctx.hookRetries) {
-      console.log(
-        `\n⚠️  Pre-push hook failed during ${phase} (attempt ${attempt}/${ctx.hookRetries + 1})`,
-      );
-
-      // Try to fix the hook error with agent
-      const fixed = await runAgentHarnessToFixGitHook(
-        "push",
-        ctx.harness,
-        ctx.executablePath,
-        ctx.maxTurns,
-        { cwd: ctx.worktreePath, expectedBranch: ctx.branch, lease: ctx.lease },
-      );
-
-      if (fixed) {
-        console.log(
-          `\n🔄 Retrying local hook validation after ${ctx.harness.displayName} fixed the issues...`,
-        );
-        continue;
-      } else {
-        console.log("\n❌ Could not fix pre-push hook errors automatically");
-        return false;
-      }
-    } else {
-      // Not a hook error or out of retries
-      if (attempt > ctx.hookRetries) {
-        console.log(`\n❌ Max retries (${ctx.hookRetries}) exceeded for pre-push hook fixes`);
-      }
-      console.error(`\n❌ Pre-push hook validation failed: ${hookResult.message}`);
-      return false;
-    }
+  if (verdict.kind === "passed") {
+    console.log(
+      verdict.attempts === 1
+        ? `✅ ${verdict.result.message}`
+        : `✅ Pre-push hook passed after ${verdict.attempts} attempt(s)`,
+    );
+    return true;
   }
-
+  if (verdict.kind === "failed") {
+    console.error(`\n❌ Pre-push hook validation failed: ${verdict.result.message}`);
+  }
   return false;
 }
 
@@ -293,7 +253,7 @@ export async function runAutoReviewBeforePush(
   }
 
   console.log("\n🔄 Running auto-review loop (without pushing)...");
-  const autoReviewOutputDir = `/tmp/devintern-auto-review-${ctx.prNumber}`;
+  const autoReviewOutputDir = mkdtempSync(join(tmpdir(), `devintern-auto-review-${ctx.prNumber}-`));
   const { harness: reviewHarness, path: reviewPath } = resolveActiveHarness();
   try {
     const autoReviewResult = await runAutoReviewLoop({
@@ -344,63 +304,34 @@ export async function pushReviewedChanges(
     `\n📤 Pushing ${finalCommitsAhead}${autoReviewRan ? "+ auto-review" : ""} commit(s)...`,
   );
 
-  let pushAttempt = 0;
-  let pushSuccess = false;
+  const verdict = await retryThroughGitHook({
+    retries: ctx.hookRetries,
+    run: () =>
+      Utils.pushCurrentBranch({
+        verbose: ctx.config.debug,
+        cwd: ctx.worktreePath,
+        expectedBranch: ctx.branch,
+        lease: ctx.lease,
+      }),
+    fix: (hookError) => fixReviewHook(ctx, "push", { hookError, lease: ctx.lease }),
+    lines: {
+      hookFailed: "Git pre-push hook failed during actual push",
+      retrying: `Retrying push after ${ctx.harness.displayName} fixed and amended the commit...`,
+      unfixable: "Could not fix git pre-push hook errors automatically",
+      budget: "git hook fixes",
+    },
+  });
 
-  while (pushAttempt <= ctx.hookRetries && !pushSuccess) {
-    pushAttempt++;
-    const pushResult = await Utils.pushCurrentBranch({
-      verbose: ctx.config.debug,
-      cwd: ctx.worktreePath,
-      expectedBranch: ctx.branch,
-      lease: ctx.lease,
-    });
-
-    if (pushResult.success) {
-      console.log("✅ Changes pushed successfully");
-      pushSuccess = true;
-      break;
-    }
-
-    // Check if this is a git hook error that we can try to fix
-    if (pushResult.hookError && pushAttempt <= ctx.hookRetries) {
-      console.log(
-        `\n⚠️  Git pre-push hook failed during actual push (attempt ${pushAttempt}/${ctx.hookRetries + 1})`,
-      );
-
-      // Try to fix the hook error with agent
-      const fixed = await runAgentHarnessToFixGitHook(
-        "push",
-        ctx.harness,
-        ctx.executablePath,
-        ctx.maxTurns,
-        { cwd: ctx.worktreePath, expectedBranch: ctx.branch, lease: ctx.lease },
-      );
-
-      if (fixed) {
-        console.log(
-          `\n🔄 Retrying push after ${ctx.harness.displayName} fixed and amended the commit...`,
-        );
-        continue;
-      } else {
-        console.log("\n❌ Could not fix git pre-push hook errors automatically");
-        break;
-      }
-    } else {
-      // Not a hook error or out of retries
-      if (pushAttempt > ctx.hookRetries) {
-        console.log(`\n❌ Max retries (${ctx.hookRetries}) exceeded for git hook fixes`);
-      }
-      console.error(`\n❌ Failed to push changes: ${pushResult.message}`);
-      return false;
-    }
+  if (verdict.kind === "passed") {
+    console.log("✅ Changes pushed successfully");
+    return true;
   }
-
-  if (!pushSuccess) {
-    console.error("❌ Failed to push changes after retries");
-    return false;
-  }
-  return true;
+  console.error(
+    verdict.kind === "failed"
+      ? `\n❌ Failed to push changes: ${verdict.result.message}`
+      : "❌ Failed to push changes after retries",
+  );
+  return false;
 }
 
 /** Validate the hook, optionally auto-review, then push the reviewed commits. */

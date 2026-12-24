@@ -8,8 +8,8 @@ import { buildPrBody, stackedOnFromDescription } from "./pr-body";
 import { parseGitLabHostAliases, parseGitRemoteUrl } from "./provider";
 import type { ChangeRequestIdentity, CodeHostRepository } from "./provider";
 import {
+  cancelledPrResult,
   isTransientPrFailure,
-  parsePrAttribution,
   parsePrLabels,
   pullRequestTitle,
   resolveGitLabCodeHostConfig,
@@ -18,20 +18,33 @@ import type { PRInfo, PRResult, RepositoryVisibility } from "./shared";
 import { CONFIDENTIAL_SUMMARY, isConfidentialTask } from "../task/confidential";
 import type { ConfidentialSignals } from "../task/confidential";
 import type { StackPrSnapshot } from "../dependencies/stack-maintainer";
-import { GitHubReauthRequiredError } from "@devintern/task-trackers";
+import { GitHubReauthRequiredError, explicitGitHubToken } from "@devintern/task-trackers";
 import type { GitHubAuth } from "@devintern/task-trackers";
 import { resolveGitHubAuthForApi } from "./github/auth";
+import { resolvePrAttribution } from "../config/license-scope";
 
 export class PRManager {
   private githubClient?: GitHubPRClient;
   private githubOAuth?: Extract<GitHubAuth, { kind: "oauth" }>;
   private githubAppAuth?: GitHubAppAuth;
 
-  /** Initialize GitHub auth from environment: token, then OAuth connection, then App. */
-  constructor() {
-    const auth = resolveGitHubAuthForApi();
+  /**
+   * Initialize GitHub auth from environment: token, then OAuth connection, then App.
+   *
+   * @param env - Credentials to read (the App is always read from the process env)
+   */
+  constructor(private readonly env: Record<string, string | undefined> = process.env) {
+    const auth = resolveGitHubAuthForApi(env);
     if (auth?.kind === "token") {
-      this.githubClient = new GitHubPRClient(auth.token);
+      // A sign-in token injected into this run is not a GITHUB_TOKEN the user set.
+      const credential = explicitGitHubToken(env) ? "token" : "sign-in";
+      this.githubClient = new GitHubPRClient(
+        auth.token,
+        undefined,
+        undefined,
+        undefined,
+        credential,
+      );
     } else if (auth) {
       this.githubOAuth = auth;
     } else {
@@ -67,18 +80,22 @@ export class PRManager {
         git.on("close", () => {
           const remoteUrl = output.trim();
 
-          const parsed = parseGitRemoteUrl(remoteUrl, {
-            gitlabBaseUrl: process.env.GITLAB_CODE_HOST_URL,
-            gitlabHostAliases: parseGitLabHostAliases(process.env.GITLAB_CODE_HOST_ALIASES),
-          });
-          if (parsed) return resolve({ ...parsed, platform: parsed.provider });
-
-          resolve({ platform: "unknown", repository: "" });
+          resolve(this.parseRemote(remoteUrl));
         });
       });
     } catch {
       return { platform: "unknown", repository: "" };
     }
+  }
+
+  /** Platform and repository slug of a remote URL. */
+  private parseRemote(remoteUrl: string) {
+    const parsed = parseGitRemoteUrl(remoteUrl, {
+      gitlabBaseUrl: this.env.GITLAB_CODE_HOST_URL,
+      gitlabHostAliases: parseGitLabHostAliases(this.env.GITLAB_CODE_HOST_ALIASES),
+    });
+    if (parsed) return { ...parsed, platform: parsed.provider };
+    return { platform: "unknown" as const, repository: "" };
   }
 
   /**
@@ -93,7 +110,8 @@ export class PRManager {
    *   user supplied --pr-target-branch), `requestedTargetBranch` (original
    *   explicit target before Git fallback resolution), `artifactComment`
    *   (explicitly selected run artifacts published separately from the PR body),
-   *   and `openReviewFindings` (auto-review findings left open, shown in the body)
+   *   `openReviewFindings` (auto-review findings left open, shown in the body),
+   *   and `isCancelled` (asked right before each create request)
    */
   async createPullRequest(
     task: Task | JiraIssue,
@@ -106,6 +124,7 @@ export class PRManager {
       requestedTargetBranch?: string;
       artifactComment?: string;
       openReviewFindings?: string;
+      isCancelled?: () => boolean;
     } = {},
   ): Promise<PRResult> {
     const labels = options.labels ?? parsePrLabels(process.env.PR_LABELS);
@@ -140,6 +159,7 @@ export class PRManager {
             : ""
           : targetBranch,
       repository: repoInfo.repository,
+      ...(options.isCancelled ? { isCancelled: options.isCancelled } : {}),
       ...(labels.length > 0 ? { labels } : {}),
     };
 
@@ -162,9 +182,10 @@ export class PRManager {
         };
         result.warnings = [...(result.warnings ?? []), result.artifactPublication.message!];
       }
-      if (result.success || !isTransientPrFailure(result.message)) {
-        return result;
-      }
+      if (result.success || result.cancelled) return result;
+      // Stopped while the request was being retried: not a failure to report.
+      if (!result.permanent && options.isCancelled?.()) return cancelledPrResult();
+      if (!isTransientPrFailure(result.message)) return result;
       if (attempt < maxAttempts) {
         const delayMs = 2000 * 2 ** (attempt - 1);
         console.warn(
@@ -224,24 +245,26 @@ export class PRManager {
   /**
    * Whether this checkout's repository is visible to everyone.
    *
+   * @param remoteUrl - Check this remote instead of the checkout's `origin`
    * @returns `undefined` when it cannot be checked: unsupported platform, no
    *   credentials, or a failed lookup
    */
-  async getRepositoryVisibility(): Promise<RepositoryVisibility | undefined> {
-    const repoInfo = await this.detectRepository();
+  async getRepositoryVisibility(remoteUrl?: string): Promise<RepositoryVisibility | undefined> {
+    const repoInfo =
+      remoteUrl === undefined ? await this.detectRepository() : this.parseRemote(remoteUrl);
     try {
       if (repoInfo.platform === "github") {
         const client = await this.githubClientFor(repoInfo.repository);
         return await client?.getRepositoryVisibility(repoInfo.repository);
       }
       if (repoInfo.platform === "bitbucket") {
-        const token = process.env.BITBUCKET_TOKEN;
+        const token = this.env.BITBUCKET_TOKEN;
         if (!token || !repoInfo.workspace) return undefined;
         const client = new BitbucketPRClient(token, repoInfo.workspace);
         return await client.getRepositoryVisibility(repoInfo.repository);
       }
       if (repoInfo.platform === "gitlab") {
-        const config = resolveGitLabCodeHostConfig(repoInfo.instanceUrl ?? "");
+        const config = resolveGitLabCodeHostConfig(repoInfo.instanceUrl ?? "", this.env);
         if (!config.ok) return undefined;
         const client = new GitLabMRClient(config.token, config.instanceUrl, {
           caFile: config.caFile,
@@ -253,6 +276,19 @@ export class PRManager {
       console.warn(`⚠️  Could not check repository visibility: ${(error as Error).message}`);
     }
     return undefined;
+  }
+
+  /** Whether the remote is a GitLab `internal` project; `false` when it cannot be told. */
+  async isInternalRepository(remoteUrl: string): Promise<boolean> {
+    const repoInfo = this.parseRemote(remoteUrl);
+    if (repoInfo.platform !== "gitlab") return false;
+    const config = resolveGitLabCodeHostConfig(repoInfo.instanceUrl ?? "", this.env);
+    if (!config.ok) return false;
+    const client = new GitLabMRClient(config.token, config.instanceUrl, {
+      caFile: config.caFile,
+      proxy: config.proxy,
+    });
+    return client.isInternalProject(repoInfo.repository);
   }
 
   /**
@@ -339,8 +375,12 @@ export class PRManager {
         try {
           const { getToken, reportRejected } = this.githubOAuth;
           const token = await getToken();
-          const client = new GitHubPRClient(token, undefined, undefined, () =>
-            reportRejected(token),
+          const client = new GitHubPRClient(
+            token,
+            undefined,
+            undefined,
+            () => reportRejected(token),
+            "sign-in",
           );
           return await client.createPullRequest(prInfo);
         } catch (error) {
@@ -360,7 +400,13 @@ export class PRManager {
           const app = prInfo.artifactComment
             ? await this.githubAppAuth.getAppInfo().catch(() => undefined)
             : undefined;
-          const client = new GitHubPRClient(token, undefined, app ? `${app.slug}[bot]` : undefined);
+          const client = new GitHubPRClient(
+            token,
+            undefined,
+            app ? `${app.slug}[bot]` : undefined,
+            undefined,
+            "installation",
+          );
           return await client.createPullRequest(prInfo);
         } catch (error) {
           return {
@@ -447,7 +493,7 @@ export class PRManager {
       implementationSummary,
       stackedOn: stackedOnFromDescription((task as Task).description),
       openReviewFindings,
-      attribution: parsePrAttribution(process.env.PR_ATTRIBUTION),
+      attribution: resolvePrAttribution(),
       confidential: isConfidentialTask(task as ConfidentialSignals),
     });
   }

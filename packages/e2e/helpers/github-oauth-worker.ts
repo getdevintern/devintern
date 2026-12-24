@@ -43,6 +43,7 @@ import type { WorkerFixture, WorkerInjectedTask, WorkerRunRecord } from "./worke
 const PRELOADS = ["github-api-redirect-preload.cjs", "supabase-redirect-preload.cjs"]
   .map((name) => `--preload ${resolve(import.meta.dir, name)}`)
   .join(" ");
+const FAST_AUTH_BACKOFF_PRELOAD = resolve(import.meta.dir, "fast-auth-backoff-preload.cjs");
 
 /** The App's client id in every seeded credential. */
 const CLIENT_ID = "Iv1.e2edevintern";
@@ -123,6 +124,7 @@ export interface GitHubOAuthWorker {
   worker: WorkerFixture;
   github: FakeGitHubUserToken;
   relay: FakeRelay;
+  auth: FakeSupabaseAuth;
   /** Bodies of the `github-oauth-refresh` actions the relay accepted a bearer for. */
   refreshRequests: Array<Record<string, unknown>>;
   user: FakeGitHubUser;
@@ -156,6 +158,8 @@ export interface GitHubOAuthWorkerOptions {
   refreshAnswer?: () => { status?: number; body: unknown };
   /** Tokens the relay may hand out, for the leak check. */
   extraSecrets?: string[];
+  /** Store a DevIntern session that has expired, so using it needs the sign-in server. */
+  expiredSession?: boolean;
 }
 
 async function dashboardBodies(worker: WorkerFixture, runId: number): Promise<string[]> {
@@ -179,7 +183,8 @@ export async function withGitHubOAuthWorker(
   body: (rig: GitHubOAuthWorker) => Promise<void>,
 ): Promise<void> {
   const secrets = [options.acceptedToken, ...(options.extraSecrets ?? [])];
-  const session = newSession(secrets);
+  const sessionSeconds = options.expiredSession ? -60 : 3_600;
+  const session = newSession(secrets, sessionSeconds);
   const relayToken = `drt_e2e${crypto.randomUUID().replace(/-/g, "")}`;
   secrets.push(relayToken);
   const refreshRequests: Array<Record<string, unknown>> = [];
@@ -221,12 +226,15 @@ export async function withGitHubOAuthWorker(
       }
     }
     Object.assign(worker.env, proxyEnvironment(proxy.url), {
-      BUN_OPTIONS: PRELOADS,
+      // supabase-js retries an unreachable refresh for about 25 s.
+      BUN_OPTIONS: options.expiredSession
+        ? `${PRELOADS} --preload ${FAST_AUTH_BACKOFF_PRELOAD}`
+        : PRELOADS,
       E2E_SUPABASE_URL: auth.url,
       WORKER_RELAY_URL: relay.url,
     });
     const sessionPath = join(worker.workspaceDir, "state", "code", ".auth-session.json");
-    storeSession(sessionPath, session);
+    storeSession(sessionPath, session, sessionSeconds);
 
     const forms = () => secrets.flatMap((secret) => [secret, encodeURIComponent(secret)]);
     const leaks = (text: string) => forms().some((form) => text.includes(form));
@@ -246,6 +254,7 @@ export async function withGitHubOAuthWorker(
       worker,
       github: fake,
       relay,
+      auth,
       refreshRequests,
       user: options.user,
       seedCredential(tokens) {

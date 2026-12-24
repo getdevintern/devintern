@@ -22,7 +22,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join, sep } from "node:path";
 import { isolatedEnvironment } from "../../helpers/environment";
 import { cliPath, FixtureWorkspace } from "../../helpers/fixture-workspace";
-import { checkedCommand, command } from "../../helpers/process";
+import { checkedCommand, command, AGENT_TEST_TIMEOUT_MS } from "../../helpers/process";
 import { FakeLinearTracker } from "../../providers/fake-linear";
 import { FakeUploadHost } from "../../providers/fake-linear-uploads";
 
@@ -238,5 +238,5 @@ test.skipIf(!existsSync(cliPath))(
       }
     }
   },
-  120_000,
+  AGENT_TEST_TIMEOUT_MS,
 );

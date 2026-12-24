@@ -11,6 +11,7 @@ import { existsSync, statSync } from "fs";
 
 import {
   getHarness,
+  getHarnessCliCommand,
   listAssistantHarnessNames,
   parseHarnessList,
   supportsAssistant,
@@ -21,7 +22,8 @@ import { resolveHarnessChainSource } from "../observability/harness-pause";
 import { parseAssistantSection } from "../workspace/config-assistant";
 import { loadWorkspaceConfig } from "../workspace/config";
 import type { AssistantSettings } from "../workspace/config-types";
-import { workspaceConfigPath } from "../workspace/paths";
+import { parseEnvFile } from "../workspace/env";
+import { workspaceConfigPath, workspaceEnvPath } from "../workspace/paths";
 
 /** Outcome of harness selection. */
 export type AssistantSelection =
@@ -81,6 +83,28 @@ export function selectAssistantHarness(
 /** The worker's harness chain as configured for `workspaceDir`. */
 export function workerHarnessChain(workspaceDir: string): string[] {
   return parseHarnessList(resolveHarnessChainSource(workspaceDir).raw);
+}
+
+/**
+ * The CLI command or path an assistant or supervisor turn of `harness` runs,
+ * matching worker tasks: `AGENT_CLI_PATH` names the binary of the chain's first
+ * entry only; any other harness uses its own `<HARNESS>_CLI_PATH` or default.
+ *
+ * The workspace `.env` wins over the process env, as for the chain itself: a
+ * standalone `devintern dashboard` does not load that file into its env.
+ */
+export function turnCliCommand(harness: AgentHarness, workspaceDir: string): string {
+  if (harness.name === workerHarnessChain(workspaceDir)[0]) {
+    let fromWorkspace: string | undefined;
+    try {
+      fromWorkspace = parseEnvFile(workspaceEnvPath(workspaceDir)).AGENT_CLI_PATH;
+    } catch {
+      fromWorkspace = undefined;
+    }
+    const override = fromWorkspace ?? process.env.AGENT_CLI_PATH;
+    if (override) return override;
+  }
+  return getHarnessCliCommand(harness);
 }
 
 /**
