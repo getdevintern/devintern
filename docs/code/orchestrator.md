@@ -164,6 +164,8 @@ The report shows on the plan page, comes back from `get_plan`, and is sent as a 
 
 Open questions show on the plan page as cards with answer buttons, or a free-text box (needs `act` access). Your answer goes to the next supervisor turn, which starts right away. An open question also appears in the dashboard [inbox](notifications.md), and reaches the desktop, Slack, or a webhook if you configured them. A plan stays open while a question waits.
 
+When the supervisor offers options, it also recommends one and says why. The card marks that option, and the recommendation also shows in `worker plans questions`, `plans show`, MCP, notifications, and T3 Code messages. You always decide: nothing is answered automatically.
+
 To leave a review gap, or something the supervisor looked at and did not change, as it is, pick the question's accept option, or answer `accept` or `accept, no fix-up`. The question closes, the acceptance goes on the timeline, and no turn runs. Any other answer starts a turn, as does any answer to a question the supervisor wrote without an accept option.
 
 A plan proposed from a T3 Code thread also sends its questions and its final result to that thread; see [T3 Code](agent-handoff.md#t3-code).
@@ -179,7 +181,7 @@ Questions DevIntern itself raised about a task also close on their own when that
 A coding agent connected to [`devintern mcp`](agent-skills.md#delegate-tasks-through-mcp) can follow a plan and relay its questions to you, so you do not need the dashboard open:
 
 1. `wait_for_plan` (`planId`, `timeoutSeconds`, at most 600) returns when the plan completes or is cancelled (with the final report), when a question opens, or when the timeout passes (`timedOut: true`, not a failure). A question that is already open returns at once; `afterQuestionId` skips ones already relayed.
-2. `list_plan_questions` shows the open questions with their options. The agent asks you, then calls `answer_plan_question` with your answer.
+2. `list_plan_questions` shows the open questions with their options and the recommended one. The agent asks you, then calls `answer_plan_question` with your answer.
 3. The supervisor acts on the answer right away, and the agent waits again.
 4. When you want to change the running plan, the agent calls `instruct_plan_supervisor` with your words instead of editing tasks itself.
 

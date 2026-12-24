@@ -523,8 +523,8 @@ test.skipIf(!builtCli)(
       const db = new Database(worker.dbPath);
       try {
         db.run(
-          `INSERT INTO plan_questions (plan_id, question, options, asked_by, created_at)
-           VALUES (?, 'Which greeting?', '["Hello","Hi"]', 'supervisor', ?)`,
+          `INSERT INTO plan_questions (plan_id, question, options, asked_by, created_at, recommended_option, recommendation_reason)
+           VALUES (?, 'Which greeting?', '["Hello","Hi"]', 'supervisor', ?, 'Hi', 'It is shorter.')`,
           [planId, Date.now()],
         );
       } finally {
@@ -537,7 +537,14 @@ test.skipIf(!builtCli)(
       );
       const shown = await worker.runCli(["worker", "plans", "show", planId]);
       expect(shown.exitCode, shown.stderr).toBe(0);
-      for (const text of ["Greet the world", "Which greeting?", "- Hello", "After: a"]) {
+      for (const text of [
+        "Greet the world",
+        "Which greeting?",
+        "- Hello",
+        "Recommended: Hi",
+        "Why: It is shorter.",
+        "After: a",
+      ]) {
         expect(shown.stdout).toContain(text);
       }
 
