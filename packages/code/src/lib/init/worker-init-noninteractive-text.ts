@@ -11,6 +11,13 @@ import {
   humanText,
   renderNextSteps,
 } from "../observability/next-steps-text";
+import {
+  CONNECT_TARGET_ORDER,
+  connectTargetLabel,
+  connectTargetOfStep,
+  personStepOf,
+} from "../observability/person-step";
+import type { PersonStep } from "../observability/person-step";
 import type {
   CheckStatus,
   InitCheck,
@@ -48,41 +55,34 @@ function joinLabels(labels: readonly string[]): string {
   return `${labels.slice(0, -1).join(", ")} and ${labels.at(-1)}`;
 }
 
+/** What the report's `action` checks ask a person for. */
+function personSteps(report: NonInteractiveInitReport): PersonStep[] {
+  return report.checks.flatMap(
+    (check) => personStepOf({ id: check.name, status: check.status }, report.tracker) ?? [],
+  );
+}
+
 /**
  * Distinct connect targets still required by the report's action checks and
  * next steps. A tracker target comes first, then GitHub when a repository or
  * GitHub credential still needs a person.
  */
 function pendingConnectTargets(report: NonInteractiveInitReport): string[] {
-  const actions = report.checks.filter((check) => check.status === "action");
-  const credentialsAction = actions.some((check) => check.name === "credentials");
-  const targets: string[] = [];
-  const add = (target: string) => {
-    if (!targets.includes(target)) targets.push(target);
-  };
-  const hasStep = (id: string) => report.nextSteps.some((step) => step.id === id);
-  if (hasStep("jira_authorize") || (credentialsAction && report.tracker === "jira")) add("Jira");
-  if (hasStep("linear_authorize") || (credentialsAction && report.tracker === "linear")) {
-    add("Linear");
-  }
-  if (
-    actions.some((check) => check.name === "repo" || check.name === "github-credential") ||
-    hasStep("github_authorize") ||
-    (credentialsAction && report.tracker === "github")
-  ) {
-    add("GitHub");
-  }
-  return targets;
+  const pending = new Set([
+    ...report.nextSteps.map((step) => connectTargetOfStep(step.id)),
+    ...personSteps(report).map((step) => (step.kind === "connect" ? step.target : undefined)),
+  ]);
+  return CONNECT_TARGET_ORDER.filter((target) => pending.has(target)).map(connectTargetLabel);
 }
 
 /** Closing line when only actions (steps for a person) remain. */
 function actionRequiredClosingLine(report: NonInteractiveInitReport): string {
-  const actions = report.checks.filter((check) => check.status === "action");
+  const people = personSteps(report);
   const signIn =
-    actions.some((check) => check.name === "entitlement") ||
+    people.some((step) => step.kind === "sign-in") ||
     report.nextSteps.some((step) => step.id === "sign-in");
   const targets = pendingConnectTargets(report);
-  const agent = actions.some((check) => check.name === "harness");
+  const agent = people.some((step) => step.kind === "sign-in-agent");
   if (targets.length > 0 || agent) {
     const left = [
       ...(signIn ? ["sign in"] : []),

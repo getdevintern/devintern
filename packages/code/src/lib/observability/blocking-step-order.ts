@@ -4,6 +4,7 @@
  * outputs keep their own `nextSteps`.
  */
 import { humanText } from "./next-steps-text";
+import { personStepOf } from "./person-step";
 import type { ReadinessCheck } from "./readiness";
 
 export interface BlockingStep {
@@ -31,7 +32,7 @@ function stepText(check: ReadinessCheck, signInFirst: boolean): string {
  */
 export function blockingSteps(checks: ReadinessCheck[]): BlockingStep[] {
   const open = checks.filter((check) => check.status === "fail" || check.status === "action");
-  const signIn = open.find((check) => check.id === "entitlement" && check.status === "action");
+  const signIn = open.find((check) => personStepOf(check)?.kind === "sign-in");
   const connects = open.some(
     (check) =>
       check.status === "action" &&
