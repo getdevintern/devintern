@@ -258,18 +258,35 @@ describe("runAgentProcess", () => {
 
     const hangingHarness = { ...harness, name: "fake-hanging", hangsAfterUsageLimit: true };
 
-    test("stops a flagged process after 60 s of silence after the limit", async () => {
-      const clock = fakeTimers();
+    /**
+     * Start a run and wait until `drive` has fed the fake child, so the fake
+     * clock never advances before the watch has seen the output.
+     */
+    async function startDriven(
+      watched: Parameters<typeof runAgentProcess>[1]["harness"],
+      idleTimers: ReturnType<typeof fakeTimers>["timers"],
+      drive: (child: FakeChild) => void,
+    ) {
+      const driven = Promise.withResolvers<void>();
       script = (c) => {
-        c.stdout.emit("data", Buffer.from(`${LIMIT}\n`));
+        drive(c);
+        driven.resolve();
       };
       const pending = runAgentProcess(spawn, {
-        harness: hangingHarness,
+        harness: watched,
         call,
         timeoutMinutes: 60,
-        idleTimers: clock.timers,
+        idleTimers,
       });
-      await Bun.sleep(5);
+      await driven.promise;
+      return { pending };
+    }
+
+    test("stops a flagged process after 60 s of silence after the limit", async () => {
+      const clock = fakeTimers();
+      const { pending } = await startDriven(hangingHarness, clock.timers, (c) => {
+        c.stdout.emit("data", Buffer.from(`${LIMIT}\n`));
+      });
       expect(signals).toEqual([]);
       clock.advance(59_999);
       expect(signals).toEqual([]);
@@ -282,18 +299,11 @@ describe("runAgentProcess", () => {
 
     test("does not stop a flagged process while output continues", async () => {
       const clock = fakeTimers();
-      script = (c) => {
+      const { pending } = await startDriven(hangingHarness, clock.timers, (c) => {
         c.stdout.emit("data", Buffer.from(`${LIMIT}\n`));
         clock.advance(59_000);
         c.stdout.emit("data", Buffer.from("continuing work\n"));
-      };
-      const pending = runAgentProcess(spawn, {
-        harness: hangingHarness,
-        call,
-        timeoutMinutes: 60,
-        idleTimers: clock.timers,
       });
-      await Bun.sleep(5);
       clock.advance(120_000);
       expect(signals).toEqual([]);
       child.emit("close", 0);
@@ -302,16 +312,9 @@ describe("runAgentProcess", () => {
 
     test("never stops a harness that does not declare the trait", async () => {
       const clock = fakeTimers();
-      script = (c) => {
+      const { pending } = await startDriven(harness, clock.timers, (c) => {
         c.stdout.emit("data", Buffer.from(`${LIMIT}\n`));
-      };
-      const pending = runAgentProcess(spawn, {
-        harness,
-        call,
-        timeoutMinutes: 60,
-        idleTimers: clock.timers,
       });
-      await Bun.sleep(5);
       clock.advance(120_000);
       expect(signals).toEqual([]);
       child.emit("close", 1);
