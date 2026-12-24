@@ -29,6 +29,7 @@ function questionDocument(question: PlanQuestion) {
     id: question.id,
     question: question.question,
     options: question.options,
+    ...(question.recommendation ? { recommendation: question.recommendation } : {}),
     status: question.status,
     askedBy: question.askedBy,
     createdAt: question.createdAt,
@@ -44,8 +45,9 @@ const listQuestionsOperation = definePlanOperation({
   title: "List plan questions",
   description:
     "The questions a plan's supervisor put to the person, oldest first. By default only open " +
-    "ones. Relay an open question to your user with its options, then pass their answer to " +
-    "answer_plan_question.",
+    "ones. Relay an open question to your user with its options and, when it has one, the " +
+    "supervisor's `recommendation` (`option` and `reason`), then pass their answer to " +
+    "answer_plan_question. The recommendation is advice: the user still decides.",
   inputShape: {
     planId: PlanId,
     status: z

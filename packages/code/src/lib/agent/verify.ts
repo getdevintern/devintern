@@ -347,7 +347,7 @@ export async function verifyImplementation(
         workingDir,
         state.context.harness,
         state.context.executablePath,
-        { label, verdict: true },
+        { label, verdict: true, usageStep: "verify" },
       );
       // Parse the verdict without the auto-review approval rule: this step owns
       // the policy (`minSeverity`), and resolving a contradiction below keeps a
@@ -362,7 +362,7 @@ export async function verifyImplementation(
           workingDir,
           state.context.harness,
           state.context.executablePath,
-          { label: `${label} verdict`, verdict: true },
+          { label: `${label} verdict`, verdict: true, usageStep: "verify" },
         );
         feedback = deps.parseFeedback(output, { enforceApproval: false });
       }

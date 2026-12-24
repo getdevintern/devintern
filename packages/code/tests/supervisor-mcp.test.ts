@@ -94,6 +94,77 @@ describe("supervisor-scoped MCP server", () => {
     ]);
   });
 
+  test.each([
+    [
+      "a valid one is stored",
+      { recommendedOption: "No", recommendationReason: "It is\n safer." },
+      { option: "No", reason: "It is safer." },
+      undefined,
+    ],
+    ["the reason is optional", { recommendedOption: "No" }, { option: "No" }, undefined],
+    [
+      "it may also be the accept option",
+      { recommendedOption: "No", acceptOption: "No" },
+      { option: "No" },
+      undefined,
+    ],
+    [
+      "one that is not an option is dropped",
+      { recommendedOption: "No (recommended)", recommendationReason: "It is safer." },
+      undefined,
+      "must be one of the options",
+    ],
+    ["an empty one is dropped", { recommendedOption: "" }, undefined, "must be one of the options"],
+    [
+      "one without options is dropped",
+      { options: undefined, recommendedOption: "No" },
+      undefined,
+      "must be one of the options",
+    ],
+    [
+      "a reason alone is dropped",
+      { recommendationReason: "It is safer." },
+      undefined,
+      "needs a recommendedOption",
+    ],
+    [
+      "one of the wrong type is dropped",
+      { recommendedOption: 2, recommendationReason: null },
+      undefined,
+      undefined,
+    ],
+    [
+      "a long reason is cut",
+      { recommendedOption: "No", recommendationReason: "x".repeat(5000) },
+      { option: "No", reason: `${"x".repeat(299)}…` },
+      undefined,
+    ],
+  ])(
+    "ask_question keeps the question whatever is recommended: %s",
+    async (_name, extra, recommendation, problem) => {
+      const asked = (await client.callTool({
+        name: "ask_question",
+        arguments: { planId, question: "Ship it?", options: ["Yes", "No"], ...extra },
+      })) as Result;
+      expect(asked.isError).toBeFalsy();
+      if (problem) expect(asked.content[0]!.text).toContain(problem);
+      else expect(asked.content[0]!.text).not.toContain("without your recommendation");
+      const [question] = readPlanView(dir, planId)!.questions;
+      expect(question).toMatchObject({ question: "Ship it?", status: "open" });
+      expect(question!.recommendation).toEqual(recommendation);
+    },
+  );
+
+  test("ask_question offers the recommendation as optional text fields", async () => {
+    const { tools } = await client.listTools();
+    const { inputSchema } = tools.find((tool) => tool.name === "ask_question")!;
+    expect(inputSchema.properties).toMatchObject({
+      recommendedOption: { type: "string" },
+      recommendationReason: { type: "string" },
+    });
+    expect(inputSchema.required).toEqual(["planId", "question"]);
+  });
+
   test("malformed arguments are rejected before the toolbox runs", async () => {
     const bad = (await client.callTool({
       name: "retry_task",

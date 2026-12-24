@@ -385,6 +385,8 @@ export async function runAgentHarnessToFixGitHook(
         runContext.activeTaskContext?.confidential,
       );
 
+      const model = resolveAgentModel(harness.name);
+      const effort = resolveAgentEffort();
       const { args: agentArgs, env: agentEnv } = await buildHeadlessAgentInvocation(
         harness,
         resolvedPath,
@@ -393,8 +395,8 @@ export async function runAgentHarnessToFixGitHook(
           maxTurns,
           skipPermissions: true,
           workingDir,
-          model: resolveAgentModel(harness.name),
-          effort: resolveAgentEffort(),
+          model,
+          effort,
         },
       );
 
@@ -420,7 +422,12 @@ export async function runAgentHarnessToFixGitHook(
             command: [resolvedPath, ...agentArgs],
           }),
         },
-        { harness, timeoutMinutes: agentTimeoutMinutes(), echo: true },
+        {
+          harness,
+          call: { step: "commit-fix", model, effort },
+          timeoutMinutes: agentTimeoutMinutes(),
+          echo: true,
+        },
       );
     });
 

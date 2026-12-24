@@ -117,7 +117,8 @@ function parseItem(value: unknown): CodexItem {
   return { kind: "other", id, type };
 }
 
-function parseUsage(value: unknown): AgentStreamUsage | undefined {
+/** Token counts of a Codex usage object; undefined when it is not an object. */
+export function parseCodexUsage(value: unknown): AgentStreamUsage | undefined {
   const usage = asObject(value);
   if (!usage) {
     return undefined;
@@ -150,7 +151,7 @@ function parseCodexLine(value: unknown): CodexLine {
         item: parseItem(line?.item),
       };
     case "turn.completed":
-      return { kind: "turn-completed", usage: parseUsage(line?.usage) };
+      return { kind: "turn-completed", usage: parseCodexUsage(line?.usage) };
     case "turn.failed":
       return {
         kind: "failed",

@@ -1,5 +1,6 @@
 import { useState } from "react";
 
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { MarkdownText } from "@/lib/markdown";
 import { formatPastTime } from "@/lib/utils";
@@ -47,6 +48,7 @@ export function QuestionCard({
     setBusy(false);
   };
   const blocked = disabled || busy;
+  const { recommendation } = question;
   return (
     <li
       data-question={question.id}
@@ -71,9 +73,19 @@ export function QuestionCard({
               onClick={() => void send(option)}
             >
               {option}
+              {option === recommendation?.option ? (
+                <Badge variant="info" className="h-5 px-1.5">
+                  Recommended
+                </Badge>
+              ) : null}
             </Button>
           ))}
         </div>
+      ) : null}
+      {recommendation?.reason ? (
+        <p data-recommendation-reason className="text-xs text-muted-foreground">
+          Why it is recommended: {recommendation.reason}
+        </p>
       ) : null}
       <form
         className="flex flex-wrap items-end gap-2"

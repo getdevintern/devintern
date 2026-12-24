@@ -72,3 +72,31 @@ test("plan and task titles cannot open a new section; the goal and caveats are f
   expect(prompt).not.toContain(FORGED);
   expect(prompt).toContain("[neutralized untrusted-content boundary marker]: x -->");
 });
+
+function promptWith(questions: unknown[]): string {
+  return buildSupervisorPrompt({
+    plan: { id: "p1", title: "T", goal: "G", contract: "C" },
+    tasks: [],
+    planTriggers: [],
+    instructions: [],
+    questions: questions as never,
+    turn: { used: 1, max: 5 },
+    focus: [],
+  });
+}
+
+test("the rules ask for a recommendation with options, kept out of the option text", () => {
+  const rules = promptWith([]).replace(/\s+/g, " ");
+  expect(rules).toContain("Whenever you give options, recommend one: set `recommendedOption`");
+  expect(rules).toContain("`recommendationReason` to one short sentence");
+  expect(rules).toContain("say in the question what information is missing");
+  expect(rules).toContain('Never write "(recommended)" into an option');
+});
+
+test("an answered question names what was recommended, so an answer can refer to it", () => {
+  const answered = { status: "answered", question: "Q?", answer: "as you recommend" };
+  expect(promptWith([{ ...answered, recommendation: { option: "Retry api" } }])).toContain(
+    "You recommended: Retry api",
+  );
+  expect(promptWith([answered])).not.toContain("You recommended");
+});

@@ -10,6 +10,7 @@
 import { redactText } from "@devintern/utils";
 
 import { resolveDashboardPort } from "../../observability/dashboard-port";
+import { recommendationLinesInBody } from "../../plans/question-recommendation";
 import type { WorkspaceConfig } from "../../workspace/config-types";
 import type { Notification, NotificationKind } from "../types";
 import type { DeliveryCandidate } from "./policy";
@@ -30,6 +31,8 @@ export interface NotificationMessage {
   notification: Notification;
   /** First line of the body: the short cause. */
   cause?: string;
+  /** Further body lines to show under the cause: the recommendation of a plan question. */
+  details?: string[];
   /** Dashboard page for this notification. */
   dashboardUrl: string;
 }
@@ -105,14 +108,17 @@ export function redactNotification(notification: Notification): Notification {
   };
 }
 
+function clipLine(line: string): string {
+  return line.length > MAX_CAUSE_CHARS ? `${line.slice(0, MAX_CAUSE_CHARS - 1)}…` : line;
+}
+
 /** First non-empty body line, clipped. */
 export function shortCause(body: string | undefined): string | undefined {
   const line = body
     ?.split("\n")
     .map((part) => part.trim())
     .find(Boolean);
-  if (!line) return undefined;
-  return line.length > MAX_CAUSE_CHARS ? `${line.slice(0, MAX_CAUSE_CHARS - 1)}…` : line;
+  return line ? clipLine(line) : undefined;
 }
 
 /** Build the message for one notification event. */
@@ -123,11 +129,14 @@ export function buildNotificationMessage(
 ): NotificationMessage {
   const redacted = redactNotification(notification);
   const cause = shortCause(redacted.body);
+  const details =
+    redacted.kind === "plan_question" ? recommendationLinesInBody(redacted.body).map(clipLine) : [];
   return {
     type: "notification",
     event,
     notification: redacted,
     ...(cause ? { cause } : {}),
+    ...(details.length > 0 ? { details } : {}),
     dashboardUrl: notificationDashboardUrl(dashboardBase, notification),
   };
 }

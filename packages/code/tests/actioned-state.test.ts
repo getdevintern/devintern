@@ -371,6 +371,32 @@ describe("recordTaskActioned + createTaskActionedGate", () => {
     expect(workerState.getTaskActioned(source, "42")).toBeNull();
   });
 
+  test("refreshing a marker for a different stamp keeps the recorded transition", async () => {
+    const source = "jira";
+    const reviewed = jiraTask({ status: "In Review", updated: "2026-01-02T00:00:00Z" });
+    const tracker = fakeTracker(() => reviewed, jiraDescribe);
+    await recordTaskActioned({
+      workerState,
+      source,
+      tracker,
+      taskKey: "DEV-1",
+      transitioned: true,
+      transitionStatus: "In Review",
+    });
+
+    // A search answered before the run's own transition still carries the
+    // older stamp when the gate evaluates it after the final marker.
+    const staleStamp = "2026-01-01T00:00:00Z";
+    const gate = createTaskActionedGate({ getTracker: () => tracker, workerState, source });
+    expect(await gate("DEV-1", staleStamp)).toBe(true);
+    expect(workerState.getTaskActioned(source, "DEV-1")).toMatchObject({
+      verified: true,
+      updatedStamp: staleStamp,
+      transitioned: true,
+      transitionStatus: "In Review",
+    });
+  });
+
   test("a human edit after an unverified no-transition marker re-arms on recovery", async () => {
     const broken = {
       getTask: async () => {
