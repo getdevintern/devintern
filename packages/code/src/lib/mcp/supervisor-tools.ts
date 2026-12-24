@@ -30,8 +30,8 @@ const DESCRIPTIONS: Record<SupervisorToolName, string> = {
     "need no change. Not for real contract deviations: ask about those. With `with`, record " +
     "that a person wants the interface mismatch between the two tasks left as it is.",
   ask_question:
-    "Ask the person a question about this plan (with optional answer options). Use it for " +
-    "anything you may not do yourself and whenever you are unsure.",
+    "Ask the person a question about this plan (with optional answer options and the one you " +
+    "recommend). Use it for anything you may not do yourself and whenever you are unsure.",
 };
 
 /** Off-limits tools: registered so a request for one becomes a question. */

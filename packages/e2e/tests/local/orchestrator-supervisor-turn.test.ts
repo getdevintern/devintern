@@ -211,6 +211,64 @@ cliTest(
 );
 
 cliTest(
+  "ask_question shows its recommendation in the CLI and the inbox; an invalid one keeps the question",
+  () =>
+    withSupervisorFixture(async (worker, client) => {
+      const { planId } = await enqueueChain(worker, client, "Asked plan", true);
+      const options = ["Retry a", "Drop b"];
+      const recommendation = { option: "Retry a", reason: "The failure looks like a one-off." };
+      const ask = (question: string, recommendedOption: string) => ({
+        tool: "ask_question",
+        arguments: {
+          planId,
+          question,
+          options,
+          recommendedOption,
+          recommendationReason: recommendation.reason,
+        },
+      });
+      installSupervisorAgent(worker, {
+        failOnceMarker: FAIL_MARKER,
+        turns: [
+          {
+            calls: [ask("How to go on?", "Retry a"), ask("And after that?", "Something else")],
+            reply: "I asked how to go on.",
+          },
+        ],
+      });
+      worker.start();
+      await worker.waitForReady();
+      const plan = await waitForPlanState(worker, planId, "the supervisor turn to end", (current) =>
+        current.events.some((event) => event.kind === "supervisor_turn_done"),
+      );
+
+      const calls = supervisorEntries(worker, "call");
+      expect(calls.map((call) => call.isError)).toEqual([false, false]);
+      expect(calls[1]!.text).toContain("recommendedOption must be one of the options");
+      const asked = plan.questions.filter((question) => question.askedBy !== "rules");
+      expect(asked).toMatchObject([
+        { question: "How to go on?", status: "open", options, recommendation },
+        { question: "And after that?", status: "open", options },
+      ]);
+      expect(asked[1]).not.toHaveProperty("recommendation");
+
+      const listed = await worker.runCli(["worker", "plans", "questions", planId]);
+      expect(listed.exitCode, listed.stderr).toBe(0);
+      expect(listed.stdout).toContain(
+        `      - Drop b\n      Recommended: Retry a\n      Why: ${recommendation.reason}\n`,
+      );
+      expect(listed.stdout.match(/Recommended:/g)).toHaveLength(1);
+      const inbox = notificationRows(worker.dbPath).find(
+        (row) => row.group_key === `plan_question:${asked[0]!.id}`,
+      );
+      expect(inbox?.body).toBe(
+        `How to go on?\nRecommended: Retry a\nWhy: ${recommendation.reason}`,
+      );
+    }),
+  180_000,
+);
+
+cliTest(
   "CLI instruct starts a turn with the message and stores the reply; refusals start none",
   () =>
     withSupervisorFixture(async (worker, client) => {
