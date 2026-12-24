@@ -1,6 +1,11 @@
 import { describe, expect, test } from "bun:test";
 
-import { createTaskSupervisor, JobNotStartedError } from "../src/lib/worker/supervisor";
+import {
+  createTaskSupervisor,
+  JobNotStartedError,
+  repoBudgetAdmits,
+  repoBudgetUse,
+} from "../src/lib/worker/supervisor";
 import type { HostCheckoutClass, JobKind, ScheduleRequest } from "../src/lib/worker/supervisor";
 
 function deferred<T = void>() {
@@ -313,4 +318,26 @@ describe("TaskSupervisor pr_worktree class", () => {
       }),
     ).rejects.toThrow("exclusiveKey");
   });
+});
+
+test("repoBudgetUse flags exactly the states no sequence of admissions reaches", () => {
+  const limit = 3;
+  const reachable = new Set<string>();
+  const visit = (tasks: number, prs: number): void => {
+    const key = `${tasks}+${prs}`;
+    if (tasks < 0 || prs < 0 || reachable.has(key)) return;
+    reachable.add(key);
+    if (repoBudgetAdmits("task_worktree", { tasks, prs }, limit)) visit(tasks + 1, prs);
+    if (repoBudgetAdmits("pr_worktree", { tasks, prs }, limit)) visit(tasks, prs + 1);
+    visit(tasks - 1, prs);
+    visit(tasks, prs - 1);
+  };
+  visit(0, 0);
+
+  for (let tasks = 0; tasks <= limit + 2; tasks++) {
+    for (let prs = 0; prs <= limit + 2; prs++) {
+      const { over } = repoBudgetUse({ tasks, prs }, limit);
+      expect({ tasks, prs, over }).toEqual({ tasks, prs, over: !reachable.has(`${tasks}+${prs}`) });
+    }
+  }
 });

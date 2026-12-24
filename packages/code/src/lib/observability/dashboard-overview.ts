@@ -23,6 +23,8 @@ import {
   toHarnessQuotaStatus,
 } from "../worker/harness-quota";
 import type { HarnessQuotaStatus } from "../worker/harness-quota";
+import { AUTO_MERGE_WAITING_STEP } from "../worker/daily-cap";
+import { repoBudgetUse, RUN_ORIGIN_CHECKOUT_CLASS } from "../worker/supervisor";
 import { isUnconfirmedWindow } from "../worker/usage-limit-state";
 import type { WorkspaceConfig } from "../workspace/config";
 import { workspaceConfigPath } from "../workspace/paths";
@@ -52,11 +54,22 @@ export interface OverviewRunningRun {
 export interface OverviewRepoCapacity {
   /** Workspace repo name, or the run's raw repo when it matched none. */
   repo: string;
+  /** Every unfinished run of the repo: the sum of the four counts below. */
   running: number;
   /** `[workspace.execution].max_concurrency_per_repo`; null without a config. */
   maxConcurrency: number | null;
   /** Whether the repo is declared in `workspace.toml`. */
   configured: boolean;
+  /** Task and PR jobs counted against `maxConcurrency`. */
+  budgetRuns: number;
+  /** 1 when the repo's only PR job runs on top of a full budget, which is allowed. */
+  exemptPrJobs: number;
+  /** Automations, which the per-repo limit does not cover. */
+  outOfBudget: number;
+  /** PR jobs with a run record that still wait for a slot. */
+  waiting: number;
+  /** `budgetRuns` exceeds the limit: more than the scheduler admits. */
+  overCapacity: boolean;
 }
 
 export interface OverviewCapacity {
@@ -64,6 +77,12 @@ export interface OverviewCapacity {
   running: number;
   /** `[workspace.execution].max_concurrency`; null without a valid config. */
   maxConcurrency: number | null;
+  /** Runs holding a global slot: `running` without the ones in `waiting`. */
+  slotRuns: number;
+  /** PR jobs with a run record that still wait for a slot. */
+  waiting: number;
+  /** `slotRuns` exceeds `maxConcurrency`: more than the scheduler admits. */
+  overCapacity: boolean;
   /** Configured repos first (in config order), then unmatched run repos. */
   perRepo: OverviewRepoCapacity[];
   /** Running runs that carry no repo at all. */
@@ -203,37 +222,94 @@ function matchWorkspaceRepo(
 }
 
 /**
+ * Whether a run's job still waits in the supervisor queue. The worker opens
+ * the records of auto-merge checks and conflict resolutions before it
+ * schedules them: a check carries an explicit waiting step, and a conflict run
+ * belongs to the worker process itself until its admitted job starts the
+ * resolver. Every other record is created by the admitted job.
+ */
+function isWaitingForSlot(run: RunRecord, worker?: WorkerStatusView): boolean {
+  if (run.origin === "auto_merge") {
+    return run.step === AUTO_MERGE_WAITING_STEP && run.stepActive !== false;
+  }
+  if (run.origin !== "conflict_resolution") return false;
+  if (!worker || worker.status === "stopped" || worker.pid === undefined) return false;
+  // A record older than the worker is an orphan whose pid was reused.
+  const workerStartedAt = worker.startedAt ? Date.parse(worker.startedAt) : 0;
+  return run.ownerPid === worker.pid && !(run.startedAt < workerStartedAt);
+}
+
+/** Unfinished runs of one repo, split by how the supervisor budgets them. */
+interface RepoRunCounts {
+  repo: string;
+  configured: boolean;
+  tasks: number;
+  prs: number;
+  outOfBudget: number;
+  waiting: number;
+}
+
+function toRepoCapacity(counts: RepoRunCounts, limit: number | null): OverviewRepoCapacity {
+  const { repo, configured, tasks, prs, outOfBudget, waiting } = counts;
+  const use = repoBudgetUse({ tasks, prs }, limit ?? Infinity);
+  return {
+    repo,
+    running: tasks + prs + outOfBudget + waiting,
+    maxConcurrency: limit,
+    configured,
+    budgetRuns: use.used,
+    exemptPrJobs: use.exemptPrJobs,
+    outOfBudget,
+    waiting,
+    overCapacity: use.over,
+  };
+}
+
+/**
  * Capacity from unfinished runs vs the configured concurrency limits.
  *
- * Approximation: every `in_progress` run counts, including review/CI/conflict
- * runs (the per-repo cap only governs disposable-worktree task jobs) and rows
- * a crashed worker left behind before orphan recovery — pair it with
- * `worker.status`.
+ * `running` counts every `in_progress` run. `overCapacity` applies the
+ * supervisor's own rules (`worker/supervisor.ts`): per repo, task and PR jobs
+ * share the limit, one PR job may run on top of it, and automations are
+ * outside it; globally, every admitted job takes a slot. Jobs still queued in
+ * the supervisor count against neither.
+ *
+ * What is left over a limit was not admitted under it: rows a crashed worker
+ * left behind before orphan recovery (pair it with `worker.status`), commands
+ * run by hand next to the worker, or jobs admitted before the limit was lowered.
+ *
+ * @param worker - Worker liveness, to recognize conflict runs still queued
  */
-export function buildCapacity(runs: RunRecord[], config: WorkspaceConfig | null): OverviewCapacity {
+export function buildCapacity(
+  runs: RunRecord[],
+  config: WorkspaceConfig | null,
+  worker?: WorkerStatusView,
+): OverviewCapacity {
+  const maxConcurrency = config?.workspace.execution.maxConcurrency ?? null;
   const perRepoMax = config?.workspace.execution.maxConcurrencyPerRepo ?? null;
-  const perRepo = new Map<string, OverviewRepoCapacity>();
-  for (const repo of config?.repos ?? []) {
-    perRepo.set(repo.name, {
-      repo: repo.name,
-      running: 0,
-      maxConcurrency: perRepoMax,
-      configured: true,
-    });
-  }
+  const perRepo = new Map<string, RepoRunCounts>();
+  const countsOf = (repo: string, configured: boolean): RepoRunCounts => {
+    const known = perRepo.get(repo);
+    if (known) return known;
+    const counts = { repo, configured, tasks: 0, prs: 0, outOfBudget: 0, waiting: 0 };
+    perRepo.set(repo, counts);
+    return counts;
+  };
+  for (const repo of config?.repos ?? []) countsOf(repo.name, true);
   let unattributed = 0;
+  let waiting = 0;
   const trimmed = runs.map((run): OverviewRunningRun => {
     const workspaceRepo = matchWorkspaceRepo(run.repo, config);
     const key = workspaceRepo ?? run.repo;
+    const queued = isWaitingForSlot(run, worker);
+    if (queued) waiting += 1;
     if (key) {
-      const entry = perRepo.get(key) ?? {
-        repo: key,
-        running: 0,
-        maxConcurrency: perRepoMax,
-        configured: false,
-      };
-      entry.running += 1;
-      perRepo.set(key, entry);
+      const counts = countsOf(key, false);
+      const checkoutClass = RUN_ORIGIN_CHECKOUT_CLASS[run.origin];
+      if (queued) counts.waiting += 1;
+      else if (checkoutClass === "task_worktree") counts.tasks += 1;
+      else if (checkoutClass === "pr_worktree") counts.prs += 1;
+      else counts.outOfBudget += 1;
     } else {
       unattributed += 1;
     }
@@ -249,10 +325,14 @@ export function buildCapacity(runs: RunRecord[], config: WorkspaceConfig | null)
       startedAt: run.startedAt,
     };
   });
+  const slotRuns = runs.length - waiting;
   return {
     running: runs.length,
-    maxConcurrency: config?.workspace.execution.maxConcurrency ?? null,
-    perRepo: [...perRepo.values()],
+    maxConcurrency,
+    slotRuns,
+    waiting,
+    overCapacity: maxConcurrency !== null && slotRuns > maxConcurrency,
+    perRepo: [...perRepo.values()].map((counts) => toRepoCapacity(counts, perRepoMax)),
     unattributed,
     runs: trimmed,
   };
@@ -468,9 +548,10 @@ export function buildOverview(
   // fleet mode; the same file as run history for an embedded dashboard).
   const failover = readDashboardFailoverState(data.queueDbPath);
   const activity = data.getTaskActivity().runs;
+  const worker = resolveWorkerStatus(data.workspaceDir);
   return {
     generatedAt: nowMs,
-    worker: resolveWorkerStatus(data.workspaceDir),
+    worker,
     config: {
       status: load.status,
       path: configPath,
@@ -479,6 +560,7 @@ export function buildOverview(
     capacity: buildCapacity(
       activity.filter((run) => run.status === "in_progress"),
       config,
+      worker,
     ),
     harnesses: buildHarnesses(
       parseHarnessList(chain.raw),

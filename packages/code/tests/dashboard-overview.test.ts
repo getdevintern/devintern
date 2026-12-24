@@ -5,6 +5,7 @@ import { join } from "path";
 
 import { DashboardData } from "../src/lib/observability/dashboard-api";
 import {
+  buildCapacity,
   buildHarnesses,
   buildOverview,
   lastSuccessByHarness,
@@ -12,9 +13,15 @@ import {
   UNCONFIRMED_LIMIT_LOOKBACK_MS,
 } from "../src/lib/observability/dashboard-overview";
 import { startDashboardServer } from "../src/dashboard-server";
+import {
+  AUTO_MERGE_CHECK_STEP,
+  AUTO_MERGE_WAITING_STEP,
+} from "../src/lib/acquirers/auto-merge-watcher";
 import { RunStore } from "../src/lib/state/run-recorder";
+import type { RunOrigin, RunRecord } from "../src/lib/state/run-recorder";
 import { WebhookQueue } from "../src/lib/state/webhook-queue";
 import { WorkerState } from "../src/lib/state/worker-state";
+import { parseWorkspaceConfig } from "../src/lib/workspace/config";
 
 const WORKSPACE_TOML = `
 [workspace.execution]
@@ -46,6 +53,118 @@ remote = "git@github.com:acme/api.git"
 name = "web"
 remote = "https://github.com/acme/web"
 `;
+
+describe("buildCapacity limits", () => {
+  const WORKER = { status: "running" as const, pid: 500, startedAt: new Date(1_000).toISOString() };
+  const config = parseWorkspaceConfig(
+    WORKSPACE_TOML.replace("max_concurrency = 4", "max_concurrency = 16").replace(
+      "max_concurrency_per_repo = 2",
+      "max_concurrency_per_repo = 8",
+    ),
+  );
+  let nextId = 1;
+  const runs = (count: number, origin: RunOrigin, extra: Partial<RunRecord> = {}): RunRecord[] =>
+    Array.from({ length: count }, () => ({
+      id: nextId++,
+      origin,
+      repo: "api",
+      status: "in_progress",
+      startedAt: 2_000,
+      ownerPid: 900,
+      ...extra,
+    }));
+  const api = (list: RunRecord[], from: typeof config | null = config) =>
+    buildCapacity(list, from, WORKER).perRepo.find((repo) => repo.repo === "api");
+
+  test("tasks at the limit plus the exempt PR job are not over", () => {
+    // The PR run is recorded under the slug, the tasks under the repo name.
+    const list = [...runs(8, "task"), ...runs(1, "conflict_resolution", { repo: "acme/api" })];
+    expect(api(list)).toMatchObject({
+      running: 9,
+      maxConcurrency: 8,
+      budgetRuns: 8,
+      exemptPrJobs: 1,
+      overCapacity: false,
+    });
+  });
+
+  test("a PR job within the budget is counted, not exempt", () => {
+    expect(api([...runs(3, "task"), ...runs(1, "ci_fix")])).toMatchObject({
+      budgetRuns: 4,
+      exemptPrJobs: 0,
+    });
+  });
+
+  test("tasks above the limit are over, with or without a PR job", () => {
+    const tasks = [...runs(7, "task"), ...runs(1, "local"), ...runs(1, "error_monitor")];
+    expect(api(tasks)).toMatchObject({ budgetRuns: 9, overCapacity: true });
+    expect(api([...tasks, ...runs(1, "pr_mention")])).toMatchObject({
+      budgetRuns: 9,
+      exemptPrJobs: 1,
+      overCapacity: true,
+    });
+  });
+
+  test("two PR jobs on top of a full budget are over", () => {
+    expect(api([...runs(8, "task"), ...runs(1, "ci_fix"), ...runs(1, "pr_mention")])).toMatchObject(
+      { running: 10, budgetRuns: 10, exemptPrJobs: 0, overCapacity: true },
+    );
+  });
+
+  test.each(["scheduled", "manual"] as const)("a %s automation is outside the budget", (origin) => {
+    expect(api([...runs(8, "task"), ...runs(1, origin)])).toMatchObject({
+      running: 9,
+      budgetRuns: 8,
+      outOfBudget: 1,
+      overCapacity: false,
+    });
+  });
+
+  test("a repo with no limit configured is never over", () => {
+    const capacity = buildCapacity(runs(20, "task"), null, WORKER);
+    expect(capacity).toMatchObject({ maxConcurrency: null, slotRuns: 20, overCapacity: false });
+    expect(capacity.perRepo).toMatchObject([
+      { running: 20, maxConcurrency: null, budgetRuns: 20, overCapacity: false },
+    ]);
+  });
+
+  test("PR jobs recorded before the supervisor admits them wait outside both limits", () => {
+    const list = [
+      ...runs(8, "task"),
+      ...runs(7, "task", { repo: "web" }),
+      ...runs(1, "auto_merge", { step: AUTO_MERGE_CHECK_STEP, stepActive: true }),
+      ...runs(1, "auto_merge", { step: AUTO_MERGE_WAITING_STEP, stepActive: true }),
+      // Still owned by the worker: the resolver has not started.
+      ...runs(1, "conflict_resolution", { ownerPid: WORKER.pid }),
+    ];
+    expect(api(list)).toMatchObject({
+      running: 11,
+      budgetRuns: 8,
+      exemptPrJobs: 1,
+      waiting: 2,
+      overCapacity: false,
+    });
+    expect(buildCapacity(list, config, WORKER)).toMatchObject({
+      running: 18,
+      slotRuns: 16,
+      waiting: 2,
+      overCapacity: false,
+    });
+  });
+
+  test("an orphaned conflict run is not mistaken for a waiting one", () => {
+    // Left by an earlier worker whose pid the current one reused.
+    const orphan = runs(1, "conflict_resolution", { ownerPid: WORKER.pid, startedAt: 500 });
+    expect(api(orphan)).toMatchObject({ waiting: 0, budgetRuns: 1 });
+  });
+
+  test("the global limit counts every admitted job, automations included", () => {
+    const full = [...runs(15, "task", { repo: "web" }), ...runs(1, "scheduled")];
+    expect(buildCapacity(full, config, WORKER).overCapacity).toBe(false);
+    const over = [...full, ...runs(1, "estimate", { repo: undefined })];
+    expect(buildCapacity(over, config, WORKER)).toMatchObject({ slotRuns: 17, overCapacity: true });
+  });
+});
 
 describe("GET /api/overview", () => {
   let workspaceDir: string;
@@ -94,10 +213,19 @@ describe("GET /api/overview", () => {
     expect(capacity.running).toBe(4);
     expect(capacity.maxConcurrency).toBe(4);
     expect(capacity.unattributed).toBe(1);
+    const oneRun = {
+      running: 1,
+      maxConcurrency: 2,
+      budgetRuns: 1,
+      exemptPrJobs: 0,
+      outOfBudget: 0,
+      waiting: 0,
+      overCapacity: false,
+    };
     expect(capacity.perRepo).toEqual([
-      { repo: "api", running: 1, maxConcurrency: 2, configured: true },
-      { repo: "web", running: 1, maxConcurrency: 2, configured: true },
-      { repo: "elsewhere", running: 1, maxConcurrency: 2, configured: false },
+      { repo: "api", configured: true, ...oneRun },
+      { repo: "web", configured: true, ...oneRun },
+      { repo: "elsewhere", configured: false, ...oneRun },
     ]);
     expect(capacity.runs.find((run) => run.repo === "acme/web")?.workspaceRepo).toBe("web");
   });

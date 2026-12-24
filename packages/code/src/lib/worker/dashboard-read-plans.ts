@@ -8,6 +8,7 @@
 import type { ApiResponse } from "../observability/dashboard-api";
 import { DashboardPlans } from "../observability/dashboard-plans";
 import type { PlanSummary, PlanTaskView, PlanView } from "../plans/plan-view";
+import { recommendationLines } from "../plans/question-recommendation";
 import type { PlanEvent } from "../state/plans";
 import type { CommandSpec } from "./dashboard-read-cli";
 import { formatTime, table } from "./dashboard-read-format";
@@ -70,6 +71,7 @@ function openQuestionLines(plan: PlanView): string[] {
     const about = question.localId ? ` [${question.localId}]` : "";
     lines.push(`  #${question.id}${about} ${question.question}`);
     for (const option of question.options) lines.push(`      - ${option}`);
+    for (const line of recommendationLines(question.recommendation)) lines.push(`      ${line}`);
   }
   lines.push(
     "  Answer in the dashboard (Orchestrator), with the answer_plan_question MCP tool, or with:",

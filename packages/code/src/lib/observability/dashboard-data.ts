@@ -15,6 +15,7 @@ import { resolve } from "path";
 import type { AutomationScheduleStatus, DashboardAutomationActions } from "../automation/acquirer";
 import { RunStore } from "../state/run-recorder";
 import type { RunOrigin, RunRecord, RunStageRecord, RunStatus } from "../state/run-recorder";
+import type { AgentUsageBreakdown } from "../state/run-agent-usage-breakdown";
 import type { RunOutcomeClass } from "../state/run-outcome";
 import { InjectedTaskStore } from "../state/injected-tasks";
 import type { InjectedTask } from "../state/injected-tasks";
@@ -333,6 +334,13 @@ export class DashboardData {
       }
       return { run, stages: stores.runs.listStages(id) };
     });
+  }
+
+  /** Agent time and tokens of one run; undefined when they cannot be read. */
+  getRunAgentUsage(runId: number): AgentUsageBreakdown | undefined {
+    return this.read<AgentUsageBreakdown | undefined>(undefined, (stores) =>
+      stores.runs.agentUsageBreakdown({ runId }),
+    );
   }
 
   /**

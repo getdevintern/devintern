@@ -387,6 +387,7 @@ async function runInteractiveSession(
       harnesses,
       currentHarnessName: config.agent.harness.name,
       supportsEpicLinking: engine.supportsEpicLinking,
+      notices: config.deprecations,
     });
   } catch (error) {
     if (isInteractiveCancelled(error)) {

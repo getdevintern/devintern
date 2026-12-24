@@ -86,6 +86,8 @@ export interface InteractiveModeOptions {
    * `false`, the epic linking step is skipped. Defaults to `true` when omitted.
    */
   supportsEpicLinking?: boolean;
+  /** Warnings shown in the wizard header, since the screen is cleared at startup. */
+  notices?: string[];
   stdin?: NodeJS.ReadStream;
 }
 
@@ -140,5 +142,6 @@ export interface WizardConfig {
   currentHarnessName?: string;
   backendName?: string;
   harnessDisplayName?: string;
+  notices?: string[];
   fetchIssueTypes?: (projectKey: string) => Promise<string[]>;
 }

@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+### Deprecated
+
+- `GITHUB_OWNER` for GitHub Issues projects. If `.devintern-pm/.env` sets a bare `GITHUB_REPO=my-app` plus `GITHUB_OWNER=acme`, replace both with `GITHUB_REPO=acme/my-app`. Support ends in DevIntern PM 0.13.0.
+
 ## [0.10.2] - 2026-12-22
 
 Steadier harness failover on usage limits and the latest devpm engine.

@@ -65,6 +65,7 @@ export interface PlanQuestionDoc {
   id: number;
   question: string;
   options: string[];
+  recommendation?: { option: string; reason?: string };
   status: string;
   askedBy: string;
   taskKey?: string;
