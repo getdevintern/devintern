@@ -75,7 +75,7 @@ export function resolveActiveHarness(): ResolvedHarness {
 }
 
 /**
- * Handle a usage-limit report from the active harness.
+ * Handle a usage-limit report from an in-process agent run.
  *
  * With a multi-harness `AGENT_HARNESS` chain, fail over to the highest-priority
  * harness whose limit window has elapsed and keep processing — the queue only
@@ -85,15 +85,20 @@ export function resolveActiveHarness(): ResolvedHarness {
  * harness as soon as its window ends.
  *
  * @param error - The limit, with how it was detected: a structured (`event`)
- *   one is trusted until its stated reset, a text one is first rechecked
+ *   one is trusted until its stated reset, a text one is first rechecked. It is
+ *   charged to `error.harness`: a window can end during the run, so the harness
+ *   active now may not be the limited one. Without it, the active one is charged
  */
 export function handleUsageLimit(error: UsageLimitError): void {
-  const { resetHint, period, source } = error;
-  ensureFailover().reportFromHint({
-    ...(resetHint ? { resetsAt: resetHint } : {}),
-    ...(period ? { period } : {}),
-    source,
-  });
+  const { resetHint, period, source, harness } = error;
+  ensureFailover().reportFromHint(
+    {
+      ...(resetHint ? { resetsAt: resetHint } : {}),
+      ...(period ? { period } : {}),
+      source,
+    },
+    harness,
+  );
 }
 
 /**

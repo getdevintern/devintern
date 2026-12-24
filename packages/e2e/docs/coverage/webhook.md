@@ -175,7 +175,7 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Status: `default`
 - Evidence: `tests/local/webhook-usage-limit.test.ts` (`bun run --filter @devintern/e2e test`)
 - Missing: An `issue_comment` run that hits the limit itself; a limit during a hook repair or auto-review turn; an agent that leaves edits before the limit; failback to the primary; a real agent CLI.
-- Limit windows: a limit reported as typed events (`event-limit` stub) holds claude-code until the stated reset an hour away; a text limit opens the 10-minute unconfirmed window (pinned in `packages/code/tests/webhook-usage-limit.test.ts`).
+- Limit windows: a limit reported as typed events (`event-limit` stub) holds claude-code until the stated reset an hour away; a text limit opens the 10-minute unconfirmed window (pinned in `packages/code/tests/webhook-usage-limit.test.ts`). When the primary's window ends mid-run, the limit is still charged to the fallback that ran (pinned in `packages/code/tests/review-push-lease.test.ts`).
 - Last reviewed: 2026-12-24
 
 ### `e2e-webhook-usage-limit-pause-drain`: with every harness limited the queue pauses, survives a restart, and drains once
