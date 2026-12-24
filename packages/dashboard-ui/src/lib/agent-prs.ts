@@ -15,6 +15,8 @@ export interface AgentPrRecord {
   repo: string;
   prNumber: number;
   prUrl: string;
+  /** What the PR is about, from the task that produced it; absent when unknown. */
+  title?: string;
   branch?: string;
   taskKey?: string;
   ticketUrl?: string;

@@ -576,7 +576,7 @@ export class DashboardData {
    */
   getOpenAgentPrs(): AgentPrView[] {
     return this.read([], (stores) =>
-      toAgentPrViews(stores.state.listOpenAgentChangeRequests(), stores.runs),
+      toAgentPrViews(stores.state.listOpenAgentChangeRequests(), stores.runs, this.workspaceDir),
     );
   }
 
@@ -589,7 +589,11 @@ export class DashboardData {
    */
   getMergedAgentPrs(limit: number = DEFAULT_MERGED_PR_LIMIT): AgentPrView[] {
     return this.read([], (stores) =>
-      toAgentPrViews(stores.state.listMergedAgentChangeRequests(limit), stores.runs),
+      toAgentPrViews(
+        stores.state.listMergedAgentChangeRequests(limit),
+        stores.runs,
+        this.workspaceDir,
+      ),
     );
   }
 

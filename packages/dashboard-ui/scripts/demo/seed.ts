@@ -19,10 +19,10 @@ import { AutomationStateStore } from "../../../code/src/lib/automation/state";
 import { RunStore } from "../../../code/src/lib/state/run-recorder";
 import { WebhookQueue } from "../../../code/src/lib/state/webhook-queue";
 import { WorkerState } from "../../../code/src/lib/state/worker-state";
+import { createRunDescriptions } from "./seed-descriptions";
 import { DELEGATED_RUN, DELEGATING_AUTOMATION, seedLineage } from "./seed-lineage";
 import {
   FEATURED,
-  FEATURED_DESCRIPTION,
   FEATURED_REVIEW_SUMMARY,
   FEATURED_VERIFIED_SHA,
   featuredDelivery,
@@ -704,16 +704,6 @@ RUNS.push({
   open: true,
 });
 
-const DESCRIPTIONS: Record<string, string> = {
-  [FEATURED]: FEATURED_DESCRIPTION,
-};
-
-function descriptionFor(run: DemoRun): string | undefined {
-  if (run.key && DESCRIPTIONS[run.key]) return DESCRIPTIONS[run.key];
-  if (!run.title) return undefined;
-  return `# ${run.title}\n\nSee the ticket for context and acceptance criteria.`;
-}
-
 const ticketUrl = (run: DemoRun): string | undefined => {
   if (!run.key || !run.tracker) return undefined;
   if (run.tracker === "jira") return `https://acme.atlassian.net/browse/${run.key}`;
@@ -730,6 +720,7 @@ new WebhookQueue({ dbPath }).close();
 new AutomationStateStore(dbPath).close();
 const db = new Database(dbPath);
 
+const descriptionFor = createRunDescriptions(WORKSPACE_TOML);
 const sorted = [...RUNS].sort((a, b) => b.start - a.start);
 const idByKey = new Map<string, number>();
 const idByAutomation = new Map<string, number>();
