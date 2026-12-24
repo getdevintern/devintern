@@ -109,6 +109,8 @@ export interface FinalizeContext {
     prompt: string,
     label: string,
     step: AgentUsageStep,
+    /** Model for this repair only; default: the implementation's. */
+    model?: string,
   ) => Promise<{ kind: "complete"; stdout: string } | { kind: "halted" }>;
   projectSettings: ReturnType<typeof loadProjectSettings>;
   resolve: () => void;

@@ -10,6 +10,7 @@ import {
 } from "../review/auto-review-loop";
 import { buildVerdictFollowUpPrompt, VERDICT_DELIVERY_NOTE } from "../review/verdict-delivery";
 import type { ReviewFeedback, ReviewFeedbackItem, ReviewPriority } from "../../types/auto-review";
+import type { StepAgentOptions } from "../../types/settings";
 import { isShuttingDown } from "../cli/shutdown-state";
 import { SCRATCH_DIR_NOTE } from "../prompts/scratch-dir";
 import { untrustedContentBlock } from "../prompts/untrusted-content";
@@ -19,6 +20,7 @@ import type { TaskStepResult } from "../task/step-runner";
 import type { DeliveryState } from "./run-harness-finalize";
 import { harnessRoundLabel } from "../observability/harness-logs";
 import { nextAgentRound } from "./agent-rounds";
+import { runJudgingPass } from "./step-agent";
 import { readHeadSha } from "../utils/git-head";
 import { runContext } from "../cli/context";
 import {
@@ -29,7 +31,7 @@ import {
 } from "./verify-scope";
 import type { RemainingWorkItem } from "./verify-scope";
 
-export interface VerifyConfig {
+export interface VerifyConfig extends StepAgentOptions {
   /** Inline instructions or a prompt file relative to the working directory. */
   prompt?: string;
   onFail?: "loopback" | "halt" | "warn";
@@ -275,8 +277,12 @@ export function describeVerificationFailure(
 export function verifyDependencies(state: DeliveryState): VerifyDependencies {
   return {
     getDiff: () => state.getDiff(),
-    runAgent: (prompt, _workingDir, _harness, _executablePath, options) =>
-      state.runAgentPrompt(prompt, options),
+    // The state's runner is bound to the run's harness and model, so a pass
+    // with the step's own agent goes around it.
+    runAgent: (prompt, workingDir, harness, executablePath, options) =>
+      options?.settings
+        ? runAgentPrompt(prompt, workingDir, harness, executablePath, options)
+        : state.runAgentPrompt(prompt, options),
     parseFeedback: (output) => state.parseReviewFeedback(output, { enforceApproval: false }),
     filterItems: (items, minPriority) => state.filterByPriority(items, minPriority),
     readHeadSha,
@@ -336,19 +342,22 @@ export async function verifyImplementation(
   // A transient-failure retry below reuses this round's label.
   const label = harnessRoundLabel("verify", nextAgentRound(state, "verify"));
 
+  const judge = (text: string, passLabel: string) =>
+    runJudgingPass(deps.runAgent, {
+      step: config,
+      own: { harness: state.context.harness, path: state.context.executablePath },
+      prompt: text,
+      workingDir,
+      options: { label: passLabel, verdict: true, usageStep: "verify" },
+    });
+
   // Transient diff, agent, and JSON failures get one retry. Usage limits are
   // account-wide and must propagate immediately to worker failover.
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
       const diff = deps.getDiff(state.context.prTargetBranch, workingDir);
       prompt = buildVerifyPrompt(config, state.context.taskContent, diff, workingDir);
-      output = await deps.runAgent(
-        prompt,
-        workingDir,
-        state.context.harness,
-        state.context.executablePath,
-        { label, verdict: true, usageStep: "verify" },
-      );
+      output = await judge(prompt, label);
       // Parse the verdict without the auto-review approval rule: this step owns
       // the policy (`minSeverity`), and resolving a contradiction below keeps a
       // deterministic rejection out of the transient-failure retry below.
@@ -357,13 +366,7 @@ export async function verifyImplementation(
       } catch {
         // The review may be fine but its verdict missing or in prose. Ask only
         // for the JSON instead of re-running the whole review.
-        output = await deps.runAgent(
-          buildVerdictFollowUpPrompt(output),
-          workingDir,
-          state.context.harness,
-          state.context.executablePath,
-          { label: `${label} verdict`, verdict: true, usageStep: "verify" },
-        );
+        output = await judge(buildVerdictFollowUpPrompt(output), `${label} verdict`);
         feedback = deps.parseFeedback(output, { enforceApproval: false });
       }
       break;
