@@ -120,6 +120,8 @@ export async function promptGitHubSteps(
     ),
   );
   if (!steps.some((step) => step.key === STATUS_LABELS_KEY)) {
-    io.log("   Status labels are optional: set them under [trackers] in workspace.toml.");
+    // Two settings: the names to apply, and the labels each transition removes.
+    io.log("   Status labels are optional: set their names under [trackers] in workspace.toml,");
+    io.log("   and list them all in GITHUB_STATUS_LABELS in the env file so old ones are removed.");
   }
 }

@@ -86,7 +86,8 @@ describe("GitHub tracker setup and the checkout's origin", () => {
     expect(asked).toEqual([]);
     expect(checked).toEqual([["acme/app", "ghp_test_token"]]);
     expect(logs).toContain("Repository: acme/app (from origin)");
-    expect(logs).toContain("Status labels are optional: set them under [trackers]");
+    expect(logs).toContain("Status labels are optional: set their names under [trackers]");
+    expect(logs).toContain("list them all in GITHUB_STATUS_LABELS in the env file");
     expect(written).toContain("\nGITHUB_REPO=acme/app\n");
   });
 

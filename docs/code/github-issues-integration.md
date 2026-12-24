@@ -5,7 +5,7 @@ description: "Fetch GitHub issues, track status labels, implement with your codi
 section: "Automation"
 order: 5
 sidebarHidden: true
-dateModified: 2026-12-23
+dateModified: 2026-12-24
 tags: ["github", "github-issues", "devintern/code", "integration"]
 ---
 
@@ -88,6 +88,12 @@ pr_status = "In Review"
 | `in_progress_status` | Implementation starts (after the feasibility check)  |
 | `pr_status`         | A pull request is created                            |
 | `todo_status`       | The run is incomplete, fails, or hits the turn limit |
+
+Also list all of these labels in `GITHUB_STATUS_LABELS` in the env file (see [Setup](#setup)). Without it, DevIntern adds the new label but never removes the old one, so an issue ends up with both "In Progress" and "In Review".
+
+```bash
+GITHUB_STATUS_LABELS=To Do,In Progress,In Review
+```
 
 ## Worker notes
 

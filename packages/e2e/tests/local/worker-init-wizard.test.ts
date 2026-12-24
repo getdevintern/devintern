@@ -584,7 +584,10 @@ ptyTest(
         const run = await runWizard(fixture, proxy, answers, { licensing: false, env });
         expect(run.output).toContain(`Repository: ${github.slug} (from origin)`);
         expect(run.output).toContain(
-          "Status labels are optional: set them under [trackers] in workspace.toml.",
+          "Status labels are optional: set their names under [trackers] in workspace.toml,",
+        );
+        expect(run.output).toContain(
+          "list them all in GITHUB_STATUS_LABELS in the env file so old ones are removed.",
         );
         expect(run.output).not.toContain("Repository [");
         expect(run.output).not.toContain("status label names");
