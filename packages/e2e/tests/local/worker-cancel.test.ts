@@ -10,6 +10,8 @@
 
 import { expect, test } from "bun:test";
 import { existsSync } from "node:fs";
+import { holdAgents } from "../../helpers/agent-gate";
+import type { AgentGate } from "../../helpers/agent-gate";
 import type { CleanupFailure } from "../../helpers/cleanup";
 import { throwCleanupFailures } from "../../helpers/cleanup";
 import { DashboardFixture, dashboardWriteHeaders } from "../../helpers/dashboard";
@@ -20,6 +22,7 @@ import {
   cliRuns,
   pollCli,
   singleJson,
+  waitForRunningRun,
   waitForSettledRun,
 } from "../../helpers/worker-cli-state";
 
@@ -50,6 +53,8 @@ function cancel(worker: WorkerFixture, args: string[]): Promise<WorkerAddResult>
   return worker.runCli(["worker", "cancel", ...args, "--json"]);
 }
 
+type BackgroundCli = ReturnType<WorkerFixture["spawnCli"]>;
+
 interface DashboardCancel {
   status: number;
   body: Partial<CancelJson> & { error?: string };
@@ -73,6 +78,22 @@ async function dashboardCancel(
   return { status: response.status, body: (await response.json()) as DashboardCancel["body"] };
 }
 
+/**
+ * Result of a `--wait` whose task was just cancelled. The held task still being
+ * in progress afterwards proves the cancel woke the waiter, not a freed slot.
+ * The limit only bounds a waiter that never wakes; it is not an expected time.
+ */
+async function wokenWaiter(
+  worker: WorkerFixture,
+  waiter: BackgroundCli,
+  heldKey: string,
+): Promise<WorkerAddResult> {
+  const waited = await Promise.race([waiter.result, Bun.sleep(60_000)]);
+  if (!waited) throw new Error(`The cancel did not wake the --wait process\n${worker.tail()}`);
+  expect((await cliRuns(worker, heldKey)).map((run) => run.status)).toEqual(["in_progress"]);
+  return waited;
+}
+
 async function pendingKeys(worker: WorkerFixture): Promise<string[]> {
   return (await cliQueue(worker)).items.flatMap((item) => (item.taskKey ? [item.taskKey] : []));
 }
@@ -81,7 +102,8 @@ cliTest(
   "worker cancel withdraws pending tasks, wakes --wait, and stops running ones",
   async () => {
     const worker = new WorkerFixture({ workerTaskArgs: "--skip-clarity-check --skip-comments" });
-    let waiter: ReturnType<WorkerFixture["spawnCli"]> | undefined;
+    let waiter: BackgroundCli | undefined;
+    let gate: AgentGate | undefined;
     try {
       await worker.prepare();
 
@@ -127,8 +149,8 @@ cliTest(
       expect(dependent.dependencyState).toBe("blocked");
       expect(dependent.dependencyReason).toContain(queued.taskKey);
 
-      // A slow task holds the only slot so the next one stays pending.
-      worker.env.E2E_AGENT_DELAY_MS = "15000";
+      // A held task keeps the only slot so the next one stays pending.
+      gate = holdAgents(worker);
       const slow = await add(worker, [
         "--title",
         "Slow running task",
@@ -137,11 +159,7 @@ cliTest(
       ]);
       worker.start();
       await worker.waitForReady();
-      await pollCli(worker, `${slow.taskKey} to start`, async () =>
-        (await cliRuns(worker, slow.taskKey)).some((run) => run.status === "in_progress")
-          ? true
-          : undefined,
-      );
+      await waitForRunningRun(worker, slow.taskKey);
       waiter = worker.spawnCli([
         "worker",
         "add",
@@ -156,13 +174,11 @@ cliTest(
         (await pendingKeys(worker)).find((key) => key.includes("cancelled-while-waiting")),
       );
 
-      const cancelledAt = Date.now();
       const waitedCancel = await cancel(worker, [waitedKey, "--reason", "duplicate"]);
       expect(waitedCancel.exitCode, waitedCancel.stderr).toBe(0);
       expect(singleJson<CancelJson>(waitedCancel).outcome).toBe("cancelled");
 
-      const waited = await waiter.result;
-      expect(Date.now() - cancelledAt).toBeLessThan(10_000);
+      const waited = await wokenWaiter(worker, waiter, slow.taskKey);
       expect(waited.exitCode, waited.stderr).toBe(3);
       expect(singleJson(waited)).toMatchObject({ taskKey: waitedKey, status: "cancelled" });
       const queueAfterWait = await cliQueue(worker);
@@ -189,6 +205,8 @@ cliTest(
         cancelReason: "operator stop",
       });
 
+      // The slow task was stopped while still held; let the sentinel finish.
+      gate.release();
       // A later task runs to completion, so the drain had every chance to
       // start the cancelled tasks or the blocked dependent.
       const sentinel = await add(worker, ["--title", "Sentinel after cancels"]);
@@ -205,6 +223,7 @@ cliTest(
       const failures: CleanupFailure[] = [];
       for (const [resource, step] of [
         ["background --wait process", () => waiter?.kill()],
+        ["agent gate", () => gate?.release()],
         ["worker fixture", () => worker.dispose()],
       ] as Array<[string, () => Promise<void> | void]>) {
         try {
@@ -226,7 +245,8 @@ cliTest(
     // remote, which makes "no branch for a cancelled task" meaningful.
     const worker = new WorkerFixture();
     let dashboard: DashboardFixture | undefined;
-    let waiter: ReturnType<WorkerFixture["spawnCli"]> | undefined;
+    let waiter: BackgroundCli | undefined;
+    let gate: AgentGate | undefined;
     try {
       await worker.prepare();
       dashboard = await DashboardFixture.start(worker, { args: ["--no-tailscale-autodetect"] });
@@ -253,8 +273,8 @@ cliTest(
       expect(viaId.status).toBe(200);
       expect(viaId.body).toMatchObject({ taskKey: byId.taskKey, outcome: "cancelled" });
 
-      // A slow task holds the only slot so later tasks stay pending.
-      worker.env.E2E_AGENT_DELAY_MS = "15000";
+      // A held task keeps the only slot so later tasks stay pending.
+      gate = holdAgents(worker);
       const slow = await add(worker, [
         "--title",
         "Slow dashboard task",
@@ -263,11 +283,7 @@ cliTest(
       ]);
       worker.start();
       await worker.waitForReady();
-      await pollCli(worker, `${slow.taskKey} to start`, async () =>
-        (await cliRuns(worker, slow.taskKey)).some((run) => run.status === "in_progress")
-          ? true
-          : undefined,
-      );
+      await waitForRunningRun(worker, slow.taskKey);
       // Cancel by task key wakes a `worker add --wait` waiter (which needs a
       // running worker).
       waiter = worker.spawnCli([
@@ -283,13 +299,11 @@ cliTest(
       const waitedKey = await pollCli(worker, "the --wait task to be queued", async () =>
         (await pendingKeys(worker)).find((key) => key.includes("cancelled-from-the-dashboard")),
       );
-      const cancelledAt = Date.now();
       const viaKey = await dashboardCancel(dashboard, waitedKey, { reason: "e2e" });
       expect(viaKey.status, JSON.stringify(viaKey.body)).toBe(200);
       expect(viaKey.body).toMatchObject({ taskKey: waitedKey, outcome: "cancelled" });
       expect(typeof viaKey.body.message).toBe("string");
-      const waited = await waiter.result;
-      expect(Date.now() - cancelledAt).toBeLessThan(10_000);
+      const waited = await wokenWaiter(worker, waiter, slow.taskKey);
       expect(waited.exitCode, waited.stderr).toBe(3);
       expect(singleJson(waited)).toMatchObject({ taskKey: waitedKey, status: "cancelled" });
 
@@ -355,6 +369,8 @@ cliTest(
       expect(finished.status).toBe(200);
       expect(finished.body).toMatchObject({ taskKey: slow.taskKey, outcome: "already_cancelled" });
 
+      // The slow task was stopped while still held; let the sentinel finish.
+      gate.release();
       // A later task completes, so the drain had every chance to start the
       // cancelled ones: the pending withdrawals have no run and no branch on
       // the bare remote. The running cancel keeps its branch locally for a
@@ -375,6 +391,7 @@ cliTest(
       const failures: CleanupFailure[] = [];
       for (const [resource, step] of [
         ["background --wait process", () => waiter?.kill()],
+        ["agent gate", () => gate?.release()],
         ["dashboard", () => dashboard?.stop()],
         ["worker fixture", () => worker.dispose()],
       ] as Array<[string, () => Promise<unknown> | void]>) {

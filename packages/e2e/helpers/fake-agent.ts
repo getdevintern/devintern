@@ -156,10 +156,11 @@ if (Number.isFinite(delayMs) && delayMs > 0) {
 }
 // Opt-in gate for tests that must observe the worker while it is busy: stay
 // running until the test creates this file, so no fixed delay has to outlast
-// the observation. The cap only stops an abandoned run from living forever.
+// the observation. The cap only stops an abandoned run from living forever; it
+// stays under the fixture's 3-minute agent timeout, so this error is the one shown.
 const gatePath = process.env.E2E_AGENT_GATE;
 if (gatePath) {
-  const deadline = Date.now() + 90_000;
+  const deadline = Date.now() + 170_000;
   while (!existsSync(gatePath)) {
     if (Date.now() >= deadline) throw new Error(`E2E_AGENT_GATE was never opened: ${gatePath}`);
     await Bun.sleep(50);
