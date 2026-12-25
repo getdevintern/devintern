@@ -183,6 +183,25 @@ describe("PR text", () => {
     expect(pr.body).toContain(`Task SEC-1: ${SECRET}`);
     expect(pr.body).toContain("The reset token was guessable.");
   });
+
+  test("a try task's PR leaves the key out of the title and Why", async () => {
+    const raw = { frontmatter: { sample: "devintern-try" } };
+    const { pr } = await createdPr(task({ raw }));
+    expect(pr.title).toBe(SECRET);
+    expect(pr.body).toStartWith(`## Why\n\n${SECRET}\n`);
+    expect(pr.body).toEndWith("from SEC-1");
+    const confidential = await createdPr(task({ raw, labels: ["Confidential"] }));
+    expect(confidential.pr.title).toBe("[SEC-1] Confidential change");
+    expect(JSON.stringify(confidential.requests)).not.toContain(SECRET);
+  });
+
+  test("a key that only looks like a try task's keeps the prefix", async () => {
+    for (const raw of [{ frontmatter: { sample: "devintern" } }, { frontmatter: {} }, null]) {
+      const { pr } = await createdPr(task({ key: "try-1-fix", raw }));
+      expect(pr.title).toBe(`[try-1-fix] ${SECRET}`);
+      expect(pr.body).toContain(`Task try-1-fix: ${SECRET}`);
+    }
+  });
 });
 
 describe("unfinished confidential delivery", () => {

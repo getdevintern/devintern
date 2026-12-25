@@ -96,7 +96,7 @@ const MAX_SPAWNED_PER_KIND = 100;
  * agent-writable, so an `injected_task` record is only trusted for keys of
  * this shape: a forged record cannot claim a tracker run (`PROJ-1`).
  */
-const AD_HOC_KEY_PREFIX = "local-";
+export const AD_HOC_KEY_PREFIX = "local-";
 
 /** Handles the lineage query reads; both may be the same connection. */
 export interface LineageDatabases {

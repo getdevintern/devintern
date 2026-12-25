@@ -4,6 +4,7 @@ import { join } from "path";
 import { tmpdir } from "os";
 import { Database } from "bun:sqlite";
 
+import { FEEDBACK_REPLY_MARKER } from "../src/lib/review/feedback-outcomes";
 import { listNotifications } from "../src/lib/notifications/store";
 import { baseSyncExhaustedGroupKey } from "../src/lib/notifications/base-sync";
 import { NotificationEmitter } from "../src/lib/notifications/emitter";
@@ -280,6 +281,25 @@ describe("ReviewPollingAcquirer", () => {
     await acquirer.tick();
     expect(addressed).toEqual([]);
     expect(workerState.getCursor("github:prcomments:acme/widgets#42")?.cursorValue).toBe(commentAt);
+  });
+
+  test("the worker's own thread reply does not trigger, even posted with a person's token", async () => {
+    workerState.recordAgentPr({ repo: "acme/widgets", prNumber: 42 });
+    const { acquirer, addressed } = makeAcquirer({
+      prState: "open",
+      reviews: [],
+      comments: [
+        {
+          id: 12,
+          user: human,
+          body: `No change made. Yes.\n\n${FEEDBACK_REPLY_MARKER}`,
+          created_at: new Date(Date.now() + 60_000).toISOString(),
+        },
+      ],
+    });
+
+    await acquirer.tick();
+    expect(addressed).toEqual([]);
   });
 
   test("a closed PR is unwatched and skips further polling", async () => {

@@ -107,8 +107,8 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Surface: External dependency: source control
 - Status: `default`
 - Evidence: `tests/local/github-auto-merge.test.ts` (`bun run --filter @devintern/e2e test`), against the loopback fake `providers/fake-github-pulls.ts`. Covers one-shot `devintern auto-merge <pr-url> --no-review`: a safe-path-only PR with green checks merges (`PUT .../merge` body carries the evaluated head `sha` and `--method`, default `squash`), with the merged label (default `auto-merged` or `--merged-label`) and a matching `--expected-head`; a built-in deny path (`.github/**`, `**/CODEOWNERS`) or a `--deny-path` hit sends no merge, names the path, and applies the review label (default `needs-human-review`, `--review-label`, or none with `--no-review-label`); a failing check run (`unstable`), a `failure` commit status (`clean`), and a pending check run send no merge (pending adds no label); a code PR outside the safe paths never merges with `--no-review`; `--dry-run` reports it would merge and writes nothing; a stale `--expected-head` refuses with no writes. Every scenario asserts the product called no route the fake does not serve.
-- Missing: The agent merge-safety review (code PRs without `--no-review`, `--review-path`, `--policy`, large-diff checkout review); `--require-checks` and `--require-approval` (GraphQL `reviewDecision`); the fine-grained-token fallback (403 on check runs, GraphQL `statusCheckRollup`); `/pulls/:n/files` pagination past 100 files and the `changed_files` truncation guard; GitHub merge errors (409/405, `merged: false`); outstanding change requests; draft, fork, and non-`clean` mergeable states other than `unstable`. GitHub's real responses are not exercised offline.
-- Last reviewed: 2026-12-04
+- Missing: The agent merge-safety review (code PRs without `--no-review`, `--review-path`, `--policy`, large-diff checkout review); `--require-checks` (needs the agent review path); GitHub merge errors on the one-shot command (409/405, `merged: false`); draft, fork, and non-`clean` mergeable states other than `unstable`. Unreadable check runs, `--require-approval` and long file lists have their own `e2e-code-host-github-auto-merge-*` rows below. GitHub's real responses are not exercised offline.
+- Last reviewed: 2026-12-25
 
 ### GitHub: worker auto-merge watcher merges the worker's own safe PR
 
@@ -233,6 +233,33 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Missing: The retry after 5 minutes and the comment posted after the last failed attempt; other malformed shapes (covered by unit tests); a review agent that exits non-zero.
 - Last reviewed: 2026-12-22
 
+### GitHub: devintern auto-merge reads the combined check state when check runs are unreadable
+
+- Gap: `e2e-code-host-github-auto-merge-checks-rollup`
+- Surface: External dependency: source control
+- Status: `default`
+- Evidence: `tests/local/github-auto-merge-gates.test.ts` (`bun run --filter @devintern/e2e test`). Check runs answer 403 as for a fine-grained token, commit statuses are readable, and GraphQL serves `statusCheckRollup`. A `SUCCESS` rollup merges once at the evaluated head `sha`. `FAILURE` (exit 0, `needs-human-review`) and `PENDING` (exit 0, comment but no label) send no merge and name the hidden check run. A GraphQL `errors` answer with a `null` rollup exits 1 with GitHub's reason, sends no merge and writes nothing to the PR.
+- Missing: A failing or pending commit status next to the rollup, a commit with no checks, HTTP errors from GraphQL, and the comment after the worker's last failed attempt. A fake cannot detect a change in GitHub's real REST or GraphQL answers.
+- Last reviewed: 2026-12-25
+
+### GitHub: devintern auto-merge --require-approval follows GitHub's review decision
+
+- Gap: `e2e-code-host-github-auto-merge-require-approval`
+- Surface: External dependency: source control
+- Status: `default`
+- Evidence: `tests/local/github-auto-merge-gates.test.ts` (`bun run --filter @devintern/e2e test`). `APPROVED` merges once at the evaluated head `sha`. `REVIEW_REQUIRED` and `CHANGES_REQUESTED` hold the PR with distinct reasons (exit 0, no writes), and a GraphQL `errors` answer exits 1 without a merge. `null` (the base branch requires no review) adds no hold: the PR merges when a reviewer's change request was dismissed, and stays open while a reviewer's latest decisive review requests changes, even after that reviewer comments or someone else approves.
+- Missing: An approval dismissed between the first check and the re-check before the merge, more than 100 reviews, and `auto_merge_team_prs` in a worker. A fake cannot detect a change in GitHub's real `reviewDecision` semantics.
+- Last reviewed: 2026-12-25
+
+### GitHub: devintern auto-merge with long and truncated file lists
+
+- Gap: `e2e-code-host-github-auto-merge-file-list-limits`
+- Surface: External dependency: source control
+- Status: `default`
+- Evidence: `tests/local/github-auto-merge-gates.test.ts` (`bun run --filter @devintern/e2e test`). The fake pages `/pulls/:n/files` by `per_page` and `page`. 120 safe files are read as two pages of up to 100 and merge once at the evaluated head `sha`. A `--deny-path` hit that is only on page 2 sends no merge and names the path. 120 listed files with `changed_files: 150` send no merge, and the output and PR comment say "GitHub listed only 120 of 150 changed files".
+- Missing: GitHub's real 3000-file limit (30 pages), which is simulated by a larger `changed_files`. A fake cannot detect a change in GitHub's real paging.
+- Last reviewed: 2026-12-25
+
 ## Backlog
 
 Priority numbers are the global ranking from the
@@ -326,3 +353,9 @@ Run: `bun run --filter @getdevintern/code build`, then `bun run --filter @devint
 Same wiring as the auto-merge file above, with the agent review on. `helpers/fake-agent.ts` answers the merge-safety prompt (`E2E_AGENT_MERGE_VERDICT` = `safe`, `unsafe` or none; `E2E_AGENT_MERGE_GATE` holds the answer back) and never edits files. The fake serves the PR diff from the bare remote. Four tests prove: a safe verdict merges only after one review; an unsafe verdict holds the PR, with and without recheck on push; output without a verdict never merges.
 
 Run: `bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test` (or `bun test tests/local/worker-github-auto-merge-review.test.ts` from `packages/e2e`). Prerequisites: none beyond the built CLI; the file skips when `packages/code/dist/index.js` is missing.
+
+### `tests/local/github-auto-merge-gates.test.ts` (default offline suite)
+
+Shares `helpers/github-auto-merge-scenario.ts` with `github-auto-merge.test.ts`: the same one-shot command, preload and per-test isolation, plus a refusing recording proxy for all other HTTP(S). Every PR changes only safe paths and is `clean`, so the gate under test alone decides. Each test asserts the merge `PUT` count and body, the exit code, no unexpected fake or proxy request, and no token in the output or in any file under the test directory. `providers/fake-github-pulls.ts` serves GraphQL only for scenarios that set `checkRunsForbidden` (`statusCheckRollup`, derived from the scenario's checks) or `reviewDecision`; otherwise `POST /graphql` counts as unexpected.
+
+Run: `bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test` (or `bun test tests/local/github-auto-merge-gates.test.ts` from `packages/e2e`). Prerequisites: none beyond the built CLI; the file skips when `packages/code/dist/index.js` is missing.

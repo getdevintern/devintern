@@ -100,7 +100,7 @@
   },
   "packages/code/src/lib/code-host/github/review-adapter.ts": {
     "max-lines-per-function": 1,
-    "max-params": 2
+    "max-params": 1
   },
   "packages/code/src/lib/code-host/github/reviews.ts": {
     "max-lines": 1
@@ -417,7 +417,7 @@
     "complexity": 1
   },
   "packages/dashboard-ui/src/views/RunDetailView.tsx": {
-    "complexity": 3
+    "complexity": 2
   },
   "packages/dashboard-ui/src/views/RunsView.tsx": {
     "max-lines-per-function": 1

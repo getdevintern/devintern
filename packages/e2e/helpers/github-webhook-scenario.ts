@@ -60,6 +60,7 @@ export class GitHubWebhookScenario {
   readonly webhookSecret = `e2e-gh-${randomBytes(24).toString("hex")}`;
   server!: WebhookServerFixture;
   gitLogPath = "";
+  private omitEnv: readonly string[] = [];
 
   get github() {
     return this.standalone.github;
@@ -68,11 +69,16 @@ export class GitHubWebhookScenario {
   /**
    * Seed everything, then start `webhook serve` with the review queue live.
    * `prBranch` serves PR #7 from a new branch at the agent branch's head
-   * instead; `env` is added to the server environment. `prepare` runs on the
-   * seeded checkout before the server starts.
+   * instead; `env` is added to the server environment and `omitEnv` removed
+   * from it. `prepare` runs on the seeded checkout before the server starts.
    */
   async open(
-    options: { prBranch?: string; env?: Record<string, string>; prepare?: () => void } = {},
+    options: {
+      prBranch?: string;
+      env?: Record<string, string>;
+      omitEnv?: readonly string[];
+      prepare?: () => void;
+    } = {},
   ): Promise<void> {
     const s = this.standalone;
     await s.open();
@@ -86,6 +92,7 @@ export class GitHubWebhookScenario {
       s.github.servePull(options.prBranch, BASE_BRANCH);
     }
     Object.assign(s.env, options.env);
+    this.omitEnv = options.omitEnv ?? [];
     this.installGitLog();
     options.prepare?.();
     this.server = await this.startServer();
@@ -102,6 +109,7 @@ export class GitHubWebhookScenario {
     return WebhookServerFixture.start({
       root: s.root,
       env: s.env,
+      omitEnv: this.omitEnv,
       cwd: s.seed,
       webhookSecret: this.webhookSecret,
     });
@@ -292,10 +300,15 @@ export class GitHubWebhookScenario {
     }
   }
 
-  /** Server output with the token and webhook secret redacted, plus the fake's request log. */
+  /** The token, the webhook secret, and the credentials of a configured GitHub App. */
+  private secrets(): string[] {
+    return [this.github.token, this.webhookSecret, ...(this.github.app?.secrets() ?? [])];
+  }
+
+  /** Server output with every secret redacted, plus the fake's request log. */
   diagnostics(): string {
     const redact = (text: string) =>
-      [this.github.token, this.webhookSecret].reduce(
+      this.secrets().reduce(
         (out, secret) =>
           out.split(secret).join("[redacted]").split(encodeURIComponent(secret)).join("[redacted]"),
         text,
@@ -317,23 +330,22 @@ export class GitHubWebhookScenario {
     throw new Error(`timed out waiting for ${label}\n${this.diagnostics()}`);
   }
 
-  /** Server output never contains the webhook secret or the token, raw or URL-encoded. */
+  /** Secrets the server output contains, raw or URL-encoded. */
   secretsInOutput(): string[] {
     const output = `${this.server.stdout}\n${this.server.stderr}`;
-    return [this.github.token, this.webhookSecret].filter(
+    return this.secrets().filter(
       (secret) => output.includes(secret) || output.includes(encodeURIComponent(secret)),
     );
   }
 
   /**
    * Files under the scenario root (git argv log, agent invocations, state DB,
-   * checkouts, bare remote) holding the token or webhook secret, raw or
-   * URL-encoded. Both reach the server through its environment only, so no
-   * file is exempt.
+   * checkouts, bare remote) holding a secret, raw or URL-encoded. No file is
+   * exempt; an App key file the test wrote is reported too.
    */
   secretsInFiles(): string[] {
     const { root } = this.standalone;
-    const secrets = [this.github.token, this.webhookSecret];
+    const secrets = this.secrets();
     return readdirSync(root, { recursive: true, withFileTypes: true })
       .filter((entry) => entry.isFile())
       .map((entry) => join(entry.parentPath, entry.name))

@@ -18,6 +18,7 @@ import type {
   WorkflowRunSummary,
   CreateReviewCommentOptions,
 } from "./reviews-types";
+import type { z } from "zod";
 import {
   actionJobsSchema,
   authenticatedUserSchema,
@@ -356,7 +357,8 @@ export class GitHubReviewsClient {
   }
 
   /**
-   * Fetch all submitted reviews on a pull request.
+   * Fetch all submitted reviews on a pull request, oldest first (paginated).
+   * Every thread reply adds a review, so the newest one can be on a late page.
    *
    * @param owner - Repository owner
    * @param repo - Repository name
@@ -375,8 +377,16 @@ export class GitHubReviewsClient {
       submitted_at: string;
     }>
   > {
-    const path = `/repos/${owner}/${repo}/pulls/${prNumber}/reviews`;
-    return bodyParser(listOf(reviewSchema), path)(await this.apiRequest("GET", path, owner, repo));
+    const reviews: Array<z.infer<typeof reviewSchema>> = [];
+    for (let page = 1; ; page++) {
+      const path = `/repos/${owner}/${repo}/pulls/${prNumber}/reviews?per_page=100&page=${page}`;
+      const batch = bodyParser(
+        pageOf(reviewSchema),
+        path,
+      )(await this.apiRequest("GET", path, owner, repo));
+      reviews.push(...batch.items);
+      if (batch.size < 100) return reviews;
+    }
   }
 
   /**

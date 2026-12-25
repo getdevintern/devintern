@@ -11,8 +11,8 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Surface: External dependency: relay, auth, licensing, and observability services
 - Status: `partial`
 - Evidence: `tests/local/services-license-gate.test.ts` (`bun run --filter @devintern/e2e test`). Offline only: with Supabase refused by a recording proxy, an expired (refresh-retry) or unexpired (`getUser`) fake session resolves to signed out, prints no token, and the CLI exits normally; `logout` still removes the local session file.
-- Missing: A successful refresh and signed-in `whoami` are covered offline (see the session refresh row at the end of this section): `helpers/supabase-redirect-preload.cjs` sends the hardcoded Supabase origin to `providers/fake-supabase-auth.ts`. Interactive `login` stays a `gap` (browser hand-off), and no real Supabase project is contacted. Finding: with Supabase unreachable, supabase-js logs each failed fetch with `console.error(e)` (`@supabase/auth-js/dist/main/lib/fetch.js`), so stderr shows raw `ERR_PROXY_TUNNEL` error dumps with bundle source snippets (no tokens); and an expired session waits about 25 s on refresh retries before giving up (the suite collapses those backoff sleeps with `helpers/fast-auth-backoff-preload.cjs`; every attempt still runs).
-- Last reviewed: 2026-11-18
+- Missing: A successful refresh and signed-in `whoami` are covered offline (see the session refresh row at the end of this section): `helpers/supabase-redirect-preload.cjs` sends the hardcoded Supabase origin to `providers/fake-supabase-auth.ts`. `login` is covered offline through the devintern.com hand-off (see the two `login` rows at the end of this section); the real browser, a real identity provider, and a real Supabase project are not. Finding: with Supabase unreachable, supabase-js logs each failed fetch with `console.error(e)` (`@supabase/auth-js/dist/main/lib/fetch.js`), so stderr shows raw `ERR_PROXY_TUNNEL` error dumps with bundle source snippets (no tokens); and an expired session waits about 25 s on refresh retries before giving up (the suite collapses those backoff sleeps with `helpers/fast-auth-backoff-preload.cjs`; every attempt still runs).
+- Last reviewed: 2026-12-25
 
 ### Automation license gate, Worker Pilot trial, offline/expired behavior
 
@@ -42,9 +42,9 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 
 - Surface: `devintern` command surface
 - Status: `partial`
-- Evidence: `tests/local/services-license-gate.test.ts` (`bun run --filter @devintern/e2e test`). With no session, `whoami` prints "Not signed in. Run `devintern login`." and `logout` prints `✅ Signed out`, both exit `0` with no egress; with an unverifiable session and Supabase unreachable, `whoami` reports signed out without tokens and `logout` removes the session file.
-- Missing: `login` stays `gap`: it is browser-interactive (OAuth or an email magic link) and needs a browser hand-off. Signed-in `whoami` is covered by `tests/local/services-signed-in-entitlement.test.ts` (see the session refresh row above).
-- Last reviewed: 2026-12-10
+- Evidence: `tests/local/services-license-gate.test.ts` (`bun run --filter @devintern/e2e test`). With no session, `whoami` prints "Not signed in. Run `devintern login`." and `logout` prints `✅ Signed out`, both exit `0` with no egress; with an unverifiable session and Supabase unreachable, `whoami` reports signed out without tokens and `logout` removes the session file. `login github --no-wait` and `--complete`, signed-in `whoami`, and `logout` of a live session are covered by `tests/local/services-login-hand-off.test.ts` (see the two `login` rows at the end of this section).
+- Missing: The real browser, a real identity provider, and the live devintern.com pages and pickup endpoint; the interactive `login` that waits in one process, and `login email`.
+- Last reviewed: 2026-12-25
 
 ### Sentry error monitors
 
@@ -278,13 +278,29 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Missing: an automation without `repo` in a multi-repository workspace; dashboard "Run now" on a held entry; the other held pollers (review, CI fix, conflict, auto-merge, stacked PRs).
 - Last reviewed: 2026-12-23
 
+### `devintern login`: start, finish, and use a sign-in through the hand-off (gap `e2e-services-login-hand-off`)
+
+- Surface: `devintern` command surface; external dependencies: Supabase Auth and the devintern.com pickup endpoint
+- Status: `default`
+- Evidence: `tests/local/services-login-hand-off.test.ts` (`bun run --filter @devintern/e2e test`): `login github --no-wait --json` prints one document whose address carries the hand-off id, the hash of the confirmation code, and an S256 challenge, saves a 0600 pending file, contacts nobody, and starts no browser. `login --complete --json` polls past one "pending" answer, exchanges the code with the verifier behind the challenge, saves a 0600 session, and removes the pending file. `whoami` shows the same account; `logout` revokes and removes the session, and `whoami` then reports signed out. The code, verifier, and tokens appear in no output and in no file but the session and pending files.
+- Missing: The real browser, a real identity provider, and the live site: the pickup endpoint's server code is in another repository, so a fake cannot detect drift there or in Supabase. The interactive `login` that waits in one process, `login email`, the Google and X methods, and the reuse of a waiting sign-in are not driven here.
+- Last reviewed: 2026-12-25
+
+### `devintern login --complete`: refused completions leave no session (gap `e2e-services-login-refused`)
+
+- Surface: `devintern` command surface
+- Status: `default`
+- Evidence: `tests/local/services-login-hand-off.test.ts` (`bun run --filter @devintern/e2e test`): a provider error from the site (`oauth-error`), a pasted address from another sign-in (`mismatch`), no pending sign-in (`missing`), and a pending file readable by others (`unsafe`) each exit `1` with the next step in the JSON `error`, before any code exchange. Each runs signed out, where no session is written, and signed in, where the session file is unchanged and `whoami` still works. The provider error and the unsafe file delete the pending sign-in; the mismatch keeps it.
+- Missing: Expired and corrupt pending files, a rejected code exchange, and the 10-minute wait running out (unit only, `packages/auth/tests/pending-login.test.ts`). Observed (unconfirmed intent): from reading `packages/auth/src/index.ts`, not driven here: a pasted address that carries a provider error is not checked against the pending sign-in, so one from another sign-in deletes the waiting one.
+- Last reviewed: 2026-12-25
+
 ## Backlog
 
 Priority numbers are the global ranking from the
 [index](../coverage-matrix.md#priority-backlog); lower runs first.
 
 - ~~Priority 15: Sentry auto-fix with a fake or opt-in project.~~
-- Priority 16: Auth/license (`login`, `logout`, `whoami`, trial, expired/offline) with a safe fake or explicit account suite. Offline signed-out, fail-closed, `LICENSE_KEY` (verdicts, fallback, grace), signed-in entitlement and grace, available/active/expired Worker Pilot, session refresh, and mid-run expiry paths are covered; `login` remains.
+- ~~Priority 16: Auth/license (`login`, `logout`, `whoami`, trial, expired/offline) with a safe fake or explicit account suite. Offline signed-out, fail-closed, `LICENSE_KEY` (verdicts, fallback, grace), signed-in entitlement and grace, available/active/expired Worker Pilot, session refresh, mid-run expiry, and `login` hand-off paths are covered.~~
 
 ## Test notes
 
@@ -427,3 +443,10 @@ Priority numbers are the global ranking from the
 - How: the same `helpers/public-repos-worker.ts` workspace. `github.repoPrivate` flips the visibility and appending a disabled automation makes the worker look it up again. For scheduled work, the cursors are moved with `setScheduleNextDue` while the worker is stopped, the estimation uses `providers/fake-jira.ts` with an old enough ticket, and `helpers/fast-access-check-tick-preload.cjs` shortens the hourly access check before the license fake starts answering with a paid entitlement.
 - Run: `bun run --filter @devintern/e2e test`, or `bun test tests/local/services-public-repos-worker.test.ts` from `packages/e2e`.
 - Prerequisites: as above. About 50 s, mostly the 30 s recheck of held schedules.
+
+### `tests/local/services-login-hand-off.test.ts`
+
+- Proves: the two `login` rows above: a two-step sign-in through the devintern.com hand-off, from the printed address to `logout`, and four refused completions, each signed out and signed in.
+- How: the built CLI in a temporary workspace, with the session in `<workspace>/state/code/`. The test plays the browser: it reads the hand-off id from the address and arms `providers/fake-cli-auth.ts`, which answers "pending" once, hands the result out once, and rejects any other id, method, content type, or body. `providers/fake-supabase-auth.ts` accepts the code only with the verifier of the address's challenge (`allowCodeExchange`) and revokes the session on `/auth/v1/logout`. `BUN_OPTIONS` preloads the two redirect helpers; `helpers/recording-proxy.ts` must see no request. `DISPLAY` is set and `PATH` starts with fake `xdg-open` and `open` launchers that only leave a mark, so an attempted browser launch is harmless and fails the test.
+- Run: `bun run --filter @devintern/e2e test`, or `bun test tests/local/services-login-hand-off.test.ts` from `packages/e2e`.
+- Prerequisites: the built CLI (`bun run --filter @getdevintern/code build`); otherwise the file skips. No network or account. About 10 s, partly the product's 2 s poll interval.

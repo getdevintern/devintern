@@ -127,6 +127,7 @@ export type GitLabUser = z.infer<typeof userSchema>;
 export const mergeRequestSchema = z.looseObject({
   iid: id,
   title: text,
+  description: nullishText,
   state: text,
   sha: text,
   source_branch: text,

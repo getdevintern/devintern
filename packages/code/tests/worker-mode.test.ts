@@ -321,12 +321,12 @@ describe("worker doctor checks", () => {
 
   test("work sources count only automations", () => {
     const config = parse(AUTOMATIONS_ONLY);
-    expect(workSourcesCheck(config)).toEqual({
+    expect(workSourcesCheck(config, tmpdir())).toEqual({
       id: "work-sources",
       label: "Work sources",
       status: "ok",
       detail: "1 automation, 2 repos (automations-only mode)",
     });
-    expect(workSourcesCheck({ ...config, automations: [] }).status).toBe("warn");
+    expect(workSourcesCheck({ ...config, automations: [] }, tmpdir()).status).toBe("warn");
   });
 });

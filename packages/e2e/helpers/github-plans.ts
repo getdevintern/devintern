@@ -5,8 +5,8 @@
  * The task's repository has its own token in `[repos.env]`, the only one the
  * fake GitHub accepts; the worker's own `GITHUB_TOKEN` is a different one. A
  * stub `gh` is first on `PATH`, so a real one is never started. It logs each
- * call and always fails, printing the token it was given the way a careless CLI
- * would.
+ * call and fails, printing the token it was given the way a careless CLI would,
+ * unless the test asked for a diff (`serveDiff`).
  */
 
 import { expect } from "bun:test";
@@ -35,6 +35,8 @@ export interface GitHubPlanFixture {
   client: McpStdioClient;
   /** Calls of the stub `gh`, oldest first. */
   ghCalls: () => GhCall[];
+  /** Let `gh pr diff <url>` print `diff` when it has the repository's token; all else still fails. */
+  serveDiff: (diff: string) => void;
   /** Wait for a task's run to succeed and return the PR it opened. */
   waitForPr: (taskKey: string) => Promise<StackedFakePr>;
   /** Fail when a token, plain or URL-encoded, is in `text` or in anything a process printed. */
@@ -43,7 +45,9 @@ export interface GitHubPlanFixture {
 
 const fakeToken = (label: string) => `ghp_e2e${label}${crypto.randomUUID().replaceAll("-", "")}`;
 
-function installFailingGh(worker: WorkerFixture, tokens: { repo: string; worker: string }) {
+const ghDiffPath = (worker: WorkerFixture) => join(worker.root, "gh-diff.patch");
+
+function installStubGh(worker: WorkerFixture, tokens: { repo: string; worker: string }) {
   const bin = join(worker.root, "gh-bin");
   const log = join(worker.root, "gh-calls.jsonl");
   mkdirSync(bin);
@@ -51,12 +55,18 @@ function installFailingGh(worker: WorkerFixture, tokens: { repo: string; worker:
     join(bin, "gh"),
     [
       "#!/usr/bin/env bun",
-      'import { appendFileSync } from "node:fs";',
+      'import { appendFileSync, existsSync } from "node:fs";',
       "const given = [process.env.GH_TOKEN, process.env.GITHUB_TOKEN];",
       `const repoToken = given.includes(${JSON.stringify(tokens.repo)});`,
       `const workerToken = given.includes(${JSON.stringify(tokens.worker)});`,
       "const call = { args: process.argv.slice(2), repoToken, workerToken };",
       `appendFileSync(${JSON.stringify(log)}, JSON.stringify(call) + "\\n");`,
+      `const diff = ${JSON.stringify(ghDiffPath(worker))};`,
+      'const isDiff = call.args.length === 3 && call.args.join(" ").startsWith("pr diff ");',
+      "if (isDiff && repoToken && existsSync(diff)) {",
+      "  await Bun.write(Bun.stdout, Bun.file(diff));",
+      "  process.exit(0);",
+      "}",
       'console.error(`HTTP 403: e2e refusal for token ${given.find(Boolean) ?? "(none)"}`);',
       "process.exit(1);",
       "",
@@ -116,7 +126,7 @@ export async function withGitHubPlanFixture(
         );
         // Supervisor and review turns must never reach an installed Claude Code.
         worker.env.CLAUDE_CLI_PATH = worker.env.AGENT_CLI_PATH!;
-        ghCalls = installFailingGh(worker, tokens);
+        ghCalls = installStubGh(worker, tokens);
       },
       dispose: () => offline.dispose(),
       redact: (text) => secrets.reduce((out, secret) => out.replaceAll(secret, "[redacted]"), text),
@@ -128,6 +138,7 @@ export async function withGitHubPlanFixture(
         github,
         client,
         ghCalls: () => ghCalls(),
+        serveDiff: (diff) => writeFileSync(ghDiffPath(worker), diff),
         waitForPr: async (taskKey) => {
           const [run] = await waitForSettledRun(worker, taskKey, 1, 120_000);
           expect(run!.status).toBe("succeeded");

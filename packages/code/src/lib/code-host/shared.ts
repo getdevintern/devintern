@@ -1,3 +1,4 @@
+import { breakClosingReferences } from "../utils/inert-text";
 import { normalizeCodeHostUrl } from "./provider";
 import type { ChangeRequestIdentity } from "./provider";
 
@@ -79,9 +80,12 @@ export function cancelledPrResult(): PRResult {
 /** Who can see a repository. `private` includes organization-internal ones. */
 export type RepositoryVisibility = "public" | "private";
 
-/** Title DevIntern gives the pull request of a task. */
+/**
+ * Title DevIntern gives the pull request of a task. A squash merge makes it a
+ * commit subject, so a ticket title like `Fixes #1` must not close issue 1.
+ */
 export function pullRequestTitle(taskKey: string, taskSummary: string): string {
-  return `[${taskKey}] ${taskSummary}`;
+  return `[${taskKey}] ${breakClosingReferences(taskSummary)}`;
 }
 
 export const VALIDATED_GITLAB_VERSION = "19.3";

@@ -12,11 +12,12 @@ import { GitHubAppAuth } from "./app-auth";
 import { botMentionCandidates, mentionsAnyBot, mentionsBot } from "../../acquirers/mention-sweep";
 import {
   dashboardConversationComment,
-  dashboardFeedbackReply,
   feedbackCallerLabel,
   feedbackOriginLabel,
 } from "../../review/dashboard-feedback";
-import type { DashboardFeedbackOutcome } from "../../review/dashboard-feedback";
+import { unreportedResolution } from "../../review/feedback-outcomes";
+import type { FeedbackResolution } from "../../review/feedback-outcomes";
+import { isWorkerComment } from "../../review/mention-trigger";
 import type {
   CommentMentionTrigger,
   DashboardFeedbackTrigger,
@@ -26,6 +27,9 @@ import { AuthorGate } from "../../review/author-gate";
 import { MENTION_KIND_LABEL, loadMention, mentionAuthorized } from "./mention-item";
 import type { FeedbackReview, MentionItem } from "./mention-item";
 import { hasGitHubCredential } from "./auth";
+import { postDashboardReply, settleGitHubFeedback } from "./feedback-settlement";
+import { attachThreads, isWorkerReplyReview, threadRootId } from "./review-threads";
+
 /** Hidden marker that lets a retried run recognize its own fork-refusal comment. */
 const REFUSAL_MARKER = "<!-- devintern:fork-refusal -->";
 
@@ -112,88 +116,6 @@ function getLatestFeedbackReview(
   };
 }
 
-async function markCommentsAddressed(
-  client: GitHubReviewsClient,
-  owner: string,
-  repo: string,
-  comments: ProcessedReviewComment[],
-  conversationComments: ProcessedConversationComment[],
-  reviewBodyIds: number[] = [],
-): Promise<void> {
-  if (comments.length === 0 && conversationComments.length === 0 && reviewBodyIds.length === 0) {
-    return;
-  }
-
-  const repoSlug = `${owner}/${repo}`;
-  const workerState = new WorkerState();
-  try {
-    // A review body has no reaction API; the local marker is its only dedupe.
-    workerState.markCommentsAddressed(repoSlug, "review_body", reviewBodyIds);
-    // Replies included: the local marker is per-comment, so reply threads
-    // dedupe too (reactions skip them — GitHub threads under the root).
-    workerState.markCommentsAddressed(
-      repoSlug,
-      "review",
-      comments.map((comment) => comment.id),
-    );
-    workerState.markCommentsAddressed(
-      repoSlug,
-      "conversation",
-      conversationComments.map((comment) => comment.id),
-    );
-  } finally {
-    workerState.close();
-  }
-
-  const reactionFailureHint = (message: string): string =>
-    message.includes("not accessible by integration")
-      ? `${message} (the App installation lacks reaction permissions; dedupe is local, so this is cosmetic only)`
-      : message;
-
-  // 🎉 reactions: visual feedback only. Skipped for replies so the thread
-  // root carries the single human-readable marker.
-  if (comments.length > 0) {
-    console.log(`   Marking ${comments.length} review comment(s) as addressed...`);
-
-    let successCount = 0;
-    for (const comment of comments) {
-      if (comment.isReply) continue;
-      try {
-        await client.addReactionToComment(owner, repo, comment.id, "hooray");
-        successCount++;
-      } catch (error) {
-        console.warn(
-          `   ⚠️  Could not add 🎉 to review comment ${comment.id}: ${reactionFailureHint((error as Error).message)}`,
-        );
-      }
-    }
-    if (successCount > 0) {
-      console.log(`   🎉 Reacted to ${successCount} review comment(s) (visual feedback)`);
-    }
-  }
-
-  if (conversationComments.length > 0) {
-    console.log(
-      `   Marking ${conversationComments.length} conversation comment(s) as addressed...`,
-    );
-
-    let successCount = 0;
-    for (const comment of conversationComments) {
-      try {
-        await client.addReactionToIssueComment(owner, repo, comment.id, "hooray");
-        successCount++;
-      } catch (error) {
-        console.warn(
-          `   ⚠️  Could not add 🎉 to conversation comment ${comment.id}: ${reactionFailureHint((error as Error).message)}`,
-        );
-      }
-    }
-    if (successCount > 0) {
-      console.log(`   🎉 Reacted to ${successCount} conversation comment(s) (visual feedback)`);
-    }
-  }
-}
-
 /**
  * Keep comments by trusted bots and by authors with write access (one lookup
  * per author). A failed lookup throws rather than dropping the comments.
@@ -227,21 +149,36 @@ async function resolveTriggers(
     mention: CommentMentionTrigger | undefined;
     dashboard: boolean;
     botNames: string[];
+    loadComments: () => Promise<RawReviewComment[]>;
   },
 ): Promise<{ mentionItem: MentionItem | null; review: FeedbackReview | null } | null> {
-  const { owner, repo, prNumber, mention, dashboard, botNames } = pr;
+  const { owner, repo, prNumber, mention, dashboard, botNames, loadComments } = pr;
   const mentionItem = mention
     ? await loadMention(client, { owner, repo, prNumber }, mention, botNames)
     : null;
   if (mention && !mentionItem) return null;
   if (mentionItem && !(await mentionAuthorized(gate, mentionItem))) return null;
-  const review =
-    mentionItem?.review ??
-    getLatestFeedbackReview(
-      await fetchAuthorizedReviews(client, owner, repo, prNumber, gate),
-      Boolean(mentionItem) || dashboard,
-    );
+  if (mentionItem?.review) return { mentionItem, review: mentionItem.review };
+  const reviews = await fetchAuthorizedReviews(client, owner, repo, prNumber, gate);
+  const changesRequestedOnly = Boolean(mentionItem) || dashboard;
+  const review = getLatestFeedbackReview(
+    changesRequestedOnly ? reviews : await withoutWorkerReplies(reviews, loadComments),
+    changesRequestedOnly,
+  );
   return { mentionItem, review };
+}
+
+/** Drop reviews that only wrap the worker's thread replies; they would hide a person's review. */
+async function withoutWorkerReplies(
+  reviews: RawReview[],
+  loadComments: () => Promise<RawReviewComment[]>,
+): Promise<RawReview[]> {
+  const mayWrapReply = (review: RawReview) => review.state === "COMMENTED" && !review.body?.trim();
+  if (!reviews.some(mayWrapReply)) return reviews;
+  const comments = await loadComments();
+  return reviews.filter(
+    (review) => !(mayWrapReply(review) && isWorkerReplyReview(review, comments)),
+  );
 }
 
 export interface GitHubReviewAdapterOptions {
@@ -267,21 +204,9 @@ function selectReviewComments(
   const reviewThreadRootIds = new Set(
     review ? all.filter((c) => c.pull_request_review_id === review.reviewId).map((c) => c.id) : [],
   );
-  const rootIdOf = (comment: RawReviewComment): number | undefined => {
-    let current: RawReviewComment | undefined = comment;
-    const visited = new Set<number>();
-    while (current?.in_reply_to_id !== undefined && !visited.has(current.id)) {
-      visited.add(current.id);
-      current = all.find((c) => c.id === current?.in_reply_to_id);
-    }
-    return current?.id;
-  };
   return unaddressed
     .filter((c) => {
-      const rootId = rootIdOf(c);
-      if (rootId !== undefined && reviewThreadRootIds.has(rootId)) {
-        return true;
-      }
+      if (reviewThreadRootIds.has(threadRootId(c, all))) return true;
       return c.id === mentionedCommentId || mentionsAnyBot(c.body, botNames);
     })
     .map((c) => ({
@@ -293,6 +218,7 @@ function selectReviewComments(
       body: c.body,
       reviewer: c.user.login,
       isReply: c.in_reply_to_id !== undefined,
+      threadRootId: threadRootId(c, all),
     }));
 }
 
@@ -369,7 +295,9 @@ async function collectConversationCandidates(
     candidates.push(
       ...rawIssueComments.filter(
         (c): c is typeof c & { user: { login: string } } =>
-          c.user?.login === review.reviewer && new Date(c.created_at) >= reviewSubmittedAt,
+          c.user?.login === review.reviewer &&
+          new Date(c.created_at) >= reviewSubmittedAt &&
+          !isWorkerComment(c.body),
       ),
     );
   }
@@ -387,46 +315,25 @@ async function collectConversationCandidates(
   return candidates;
 }
 
-/** The mentioning review's id while its non-empty body is still unaddressed. */
-function pendingReviewBodyIds(
+/** The review's id while its non-empty body is still unaddressed. */
+function pendingReviewBodyId(
   workerState: WorkerState,
   repoSlug: string,
-  mentionItem: MentionItem | null,
-): number[] {
-  const review = mentionItem?.review;
-  if (!review?.body?.trim()) return [];
+  review: FeedbackReview | null,
+): number | undefined {
+  if (!review?.body?.trim()) return undefined;
   return workerState.isCommentAddressed(repoSlug, "review_body", review.reviewId)
-    ? []
-    : [review.reviewId];
+    ? undefined
+    : review.reviewId;
 }
 
 /** Whether no review comment, conversation comment or review body remains to address. */
 function nothingLeftToAddress(
   comments: readonly unknown[],
   conversationComments: readonly unknown[],
-  reviewBodyIds: readonly number[],
+  mentionBodyPending: boolean,
 ): boolean {
-  return comments.length === 0 && conversationComments.length === 0 && reviewBodyIds.length === 0;
-}
-
-/** Leave the worker's reply on the PR for a request typed in the dashboard. */
-async function postDashboardReply(
-  client: GitHubReviewsClient,
-  pr: { owner: string; repo: string; prNumber: number },
-  request: DashboardFeedbackTrigger,
-  outcome: DashboardFeedbackOutcome,
-): Promise<void> {
-  try {
-    await client.createPullRequestComment(
-      pr.owner,
-      pr.repo,
-      pr.prNumber,
-      dashboardFeedbackReply(request, outcome),
-    );
-  } catch (error) {
-    // The change is already pushed; a missing reply must not fail the run.
-    console.warn(`   ⚠️  Could not post the dashboard feedback reply: ${(error as Error).message}`);
-  }
+  return comments.length === 0 && conversationComments.length === 0 && !mentionBodyPending;
 }
 
 /** Assemble the feedback a run addresses plus its run-record stage. */
@@ -439,6 +346,7 @@ function buildFeedbackSelection(input: {
   dashboard?: DashboardFeedbackTrigger;
   comments: ProcessedReviewComment[];
   conversationComments: ProcessedConversationComment[];
+  reviewBodyId: number | undefined;
 }): NonNullable<Awaited<ReturnType<ReviewAdapter["loadFeedback"]>>> {
   const { review, mentionItem, dashboard, comments } = input;
   // Not in `conversationComments`: that list is what gets reactions and
@@ -459,6 +367,7 @@ function buildFeedbackSelection(input: {
     reviewState: (review?.state.toLowerCase() ??
       "commented") as ProcessedReviewFeedback["reviewState"],
     reviewBody: review?.body ?? null,
+    ...(input.reviewBodyId !== undefined ? { reviewBodyId: input.reviewBodyId } : {}),
     comments,
     conversationComments: conversationComments.length > 0 ? conversationComments : undefined,
   };
@@ -542,7 +451,17 @@ export async function createGitHubReviewAdapter(
   );
   let processedComments: ProcessedReviewComment[] = [];
   let processedConversationComments: ProcessedConversationComment[] = [];
-  let processedReviewBodyIds: number[] = [];
+  let reviewBodyId: number | undefined;
+  const settle = async (resolution: FeedbackResolution): Promise<void> => {
+    const feedback = {
+      comments: processedComments,
+      conversationComments: processedConversationComments,
+      reviewBodyIds: reviewBodyId === undefined ? [] : [reviewBodyId],
+    };
+    const pullRequest = { owner, repo, prNumber };
+    await settleGitHubFeedback(githubClient, pullRequest, feedback, resolution);
+    if (dashboard) await postDashboardReply(githubClient, pullRequest, dashboard, resolution);
+  };
   // `repo` is null for a deleted fork and absent in minimal payloads.
   const headRepo = pr.head.repo;
   const forkHeadRepo = forkHeadRepoName(headRepo, repoSlug);
@@ -567,6 +486,9 @@ export async function createGitHubReviewAdapter(
       // A mention-triggered run addresses the mention itself, even on a PR
       // with no reviews. Both the mention and the review come only from
       // authors with write access.
+      let fetchedComments: Promise<RawReviewComment[]> | undefined;
+      const loadComments = () =>
+        (fetchedComments ??= githubClient.getPullRequestReviewComments(owner, repo, prNumber));
       const triggers = await resolveTriggers(githubClient, gate, {
         owner,
         repo,
@@ -574,6 +496,7 @@ export async function createGitHubReviewAdapter(
         mention,
         dashboard: Boolean(dashboard),
         botNames,
+        loadComments,
       });
       if (!triggers) return null;
       const { mentionItem, review } = triggers;
@@ -589,7 +512,7 @@ export async function createGitHubReviewAdapter(
 
       // Fetch ALL review comments for the PR (not just from this review)
       console.log("\n📥 Fetching review comments...");
-      const rawComments = await githubClient.getPullRequestReviewComments(owner, repo, prNumber);
+      const rawComments = await loadComments();
 
       // Local dedupe: which comments this worker already addressed. GitHub
       // reactions are visual feedback only and carry no gating meaning.
@@ -597,9 +520,11 @@ export async function createGitHubReviewAdapter(
 
       // Only authorized authors' comments are candidates: an outsider's
       // comment is excluded even when it mentions the bot.
+      // The worker's own replies are never feedback, whichever account wrote them.
+      const humanComments = rawComments.filter((comment) => !isWorkerComment(comment.body));
       const unaddressedComments = await keepAuthorized(
         gate,
-        rawComments.filter(
+        humanComments.filter(
           (comment) => !workerState.isCommentAddressed(repoSlug, "review", comment.id),
         ),
       );
@@ -615,7 +540,11 @@ export async function createGitHubReviewAdapter(
         botNames,
       );
 
-      const totalComments = rawComments.length;
+      processedComments = await attachThreads(processedComments, rawComments, (comments) =>
+        keepAuthorized(gate, comments),
+      );
+
+      const totalComments = humanComments.length;
       const alreadyAddressed = totalComments - unaddressedComments.length;
       const outOfScope = unaddressedComments.length - processedComments.length;
 
@@ -651,8 +580,8 @@ export async function createGitHubReviewAdapter(
           author: c.user.login,
           createdAt: c.created_at,
         }));
-      // A mentioning review's own body is feedback too, until it is addressed.
-      processedReviewBodyIds = pendingReviewBodyIds(workerState, repoSlug, mentionItem);
+      // The review's own body is feedback too, until it is addressed.
+      reviewBodyId = pendingReviewBodyId(workerState, repoSlug, review);
       workerState.close();
 
       const totalIssueComments = candidateIssueComments.length;
@@ -692,7 +621,8 @@ export async function createGitHubReviewAdapter(
         nothingLeftToAddress(
           processedComments,
           processedConversationComments,
-          processedReviewBodyIds,
+          // Without a mention, a review body alone never started a run.
+          Boolean(mentionItem?.review) && reviewBodyId !== undefined,
         )
       ) {
         console.log("\n✅ All review and conversation comments have been addressed already.");
@@ -709,34 +639,16 @@ export async function createGitHubReviewAdapter(
         dashboard,
         comments: processedComments,
         conversationComments: processedConversationComments,
+        reviewBodyId,
       });
     },
     async beforePush() {},
-    async acknowledge() {
+    async acknowledge(_agentOutput, resolution = unreportedResolution(true)) {
       console.log("\n💬 Marking comments as addressed...");
-
-      await markCommentsAddressed(
-        githubClient,
-        owner,
-        repo,
-        processedComments,
-        processedConversationComments,
-        processedReviewBodyIds,
-      );
-      if (dashboard)
-        await postDashboardReply(githubClient, { owner, repo, prNumber }, dashboard, "addressed");
+      await settle(resolution);
     },
-    ...(dashboard
-      ? {
-          async reportNoChanges() {
-            await postDashboardReply(
-              githubClient,
-              { owner, repo, prNumber },
-              dashboard,
-              "no_changes",
-            );
-          },
-        }
-      : {}),
+    async reportNoChanges(resolution = unreportedResolution(false)) {
+      await settle(resolution);
+    },
   };
 }

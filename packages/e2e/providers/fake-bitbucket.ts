@@ -7,11 +7,17 @@
  *
  * - `POST /2.0/repositories/:workspace/:repo/pullrequests`
  *
+ * A test that sets {@link FakeBitbucket.reads} also gets the pull request's
+ * description, diff and comments (`fake-bitbucket-pr-reads.ts`).
+ *
  * Any other route answers 404 and is kept in
  * {@link FakeBitbucket.unexpectedRequests}. Requests without the per-run token
- * answer 401. The request log keeps method, path, status, the parsed JSON body
+ * answer 401. The request log keeps method, path with query, status, the parsed JSON body
  * and whether the bearer matched, never a header value.
  */
+
+import { serveBitbucketPrRead } from "./fake-bitbucket-pr-reads";
+import type { FakeBitbucketPrReads } from "./fake-bitbucket-pr-reads";
 
 /** One request the fake answered. */
 export interface FakeBitbucketRequest {
@@ -28,11 +34,14 @@ export class FakeBitbucket {
   readonly workspace = "e2e-ws";
   readonly repo = "fixture";
   readonly pullRequestId = 7;
-  readonly token = `bb_e2e+/=${crypto.randomUUID().replace(/-/g, "")}`;
+  /** The only accepted token; assign another one to revoke it. */
+  token = `bb_e2e+/=${crypto.randomUUID().replace(/-/g, "")}`;
   readonly requests: FakeBitbucketRequest[] = [];
   readonly unexpectedRequests: FakeBitbucketRequest[] = [];
   /** When set, PR creation answers 400 with Bitbucket's error body carrying it. */
   rejectionMessage?: string;
+  /** Pull request reads to serve; unset, every read is an unexpected request. */
+  reads?: FakeBitbucketPrReads;
   private readonly server: ReturnType<typeof Bun.serve>;
 
   constructor() {
@@ -63,7 +72,8 @@ export class FakeBitbucket {
   }
 
   private async handle(request: Request): Promise<Response> {
-    const path = new URL(request.url).pathname;
+    const url = new URL(request.url);
+    const path = url.pathname + url.search;
     const text = await request.text();
     const entry: FakeBitbucketRequest = {
       method: request.method,
@@ -81,8 +91,16 @@ export class FakeBitbucket {
     const failure = (status: number, message: string) =>
       reply(status, { type: "error", error: { message } });
 
-    const route = `/2.0/repositories/${this.workspace}/${this.repo}/pullrequests`;
-    if (request.method !== "POST" || path !== route) {
+    const repoRoute = `/2.0/repositories/${this.workspace}/${this.repo}`;
+    if (this.reads && request.method === "GET") {
+      const read = serveBitbucketPrRead(this.reads, url, repoRoute, this.pullRequestId);
+      if (read && !entry.bearerMatched) return failure(401, "Access token is invalid");
+      if (read) {
+        entry.status = read.status;
+        return read;
+      }
+    }
+    if (request.method !== "POST" || path !== `${repoRoute}/pullrequests`) {
       this.unexpectedRequests.push(entry);
       return failure(404, "Resource not found");
     }

@@ -31,6 +31,7 @@ import {
   cliRunList,
   cliStats,
   cliStatus,
+  inSmallGroups,
   singleJson,
   waitForSettledRun,
 } from "../../helpers/worker-cli-state";
@@ -160,63 +161,90 @@ async function expectParity(
   throw new Error(`GET ${route} never held still across a \`worker ${args.join(" ")}\` call`);
 }
 
-test.skipIf(!builtCli)(
-  "read-only worker commands print their dashboard route's body, and still work once the worker stops",
-  async () => {
-    const port = await freePort();
-    const baseUrl = `http://127.0.0.1:${port}`;
-    let proxy: RecordingProxy | undefined;
-    const worker = new WorkerFixture({
-      rootPrefix: "devintern-e2e-worker-read-",
-      // Keeps the feasibility check on, so the run carries a size prediction.
-      workerTaskArgs: "--create-pr --skip-comments",
-      dashboard: { port, tailscaleAutodetect: false },
-      automations: [
-        { id: AUTOMATION_ID, cron: NEVER_CRON, prompt: "List the fixture files.", repo: "fixture" },
-      ],
-    });
+interface ReadScenario {
+  worker: WorkerFixture;
+  baseUrl: string;
+}
+
+/**
+ * Run `body` against a prepared, not yet started worker whose HTTP(S) traffic,
+ * like that of every CLI call, goes through a refusing recorder: the read
+ * commands are documented as network-free.
+ */
+async function withReadWorker(body: (scenario: ReadScenario) => Promise<void>): Promise<void> {
+  const port = await freePort();
+  let proxy: RecordingProxy | undefined;
+  const worker = new WorkerFixture({
+    rootPrefix: "devintern-e2e-worker-read-",
+    // Keeps the feasibility check on, so the run carries a size prediction.
+    workerTaskArgs: "--create-pr --skip-comments",
+    dashboard: { port, tailscaleAutodetect: false },
+    automations: [
+      { id: AUTOMATION_ID, cron: NEVER_CRON, prompt: "List the fixture files.", repo: "fixture" },
+    ],
+  });
+  try {
+    proxy = await startRecordingProxy();
+    Object.assign(worker.env, proxyEnvironment(proxy.url));
+    await worker.prepare();
+    await body({ worker, baseUrl: `http://127.0.0.1:${port}` });
+    expect(proxy.requests()).toEqual([]);
+  } finally {
     try {
-      proxy = await startRecordingProxy();
-      // Route the daemon's and every CLI call's HTTP(S) through a refusing
-      // recorder: the read commands are documented as network-free.
-      const proxyEnv = proxyEnvironment(proxy.url);
-      Object.assign(worker.env, proxyEnv);
-      await worker.prepare();
+      await worker.dispose();
+    } finally {
+      await proxy?.close();
+    }
+  }
+}
 
-      const done = await worker.addTask({
-        title: "Read command parity",
-        body: "Change the greeting to Hello, world! and run bun test.",
-      });
-      // A dependent of a cancelled task is `blocked` and stays queued forever,
-      // so `queue`/`status` have a pending item without a slow agent.
-      const cancelled = await worker.addTask({
-        title: "Cancelled dependency",
-        body: "Never runs.",
-      });
-      const cancel = await worker.runCli(["worker", "cancel", cancelled.task_key]);
-      expect(cancel.exitCode).toBe(0);
-      const blocked = await worker.runAdd([
-        "--repo",
-        worker.repoName,
-        "--title",
-        "Blocked dependent",
-        "--body",
-        "Never runs.",
-        "--after",
-        cancelled.task_key,
-        "--json",
-      ]);
-      expect(blocked.exitCode).toBe(0);
-      const blockedKey = (JSON.parse(blocked.stdout.trim()) as { taskKey: string }).taskKey;
+/** Start the worker with one succeeded run, one cancelled task, and one blocked dependent. */
+async function startWithHistory({ worker, baseUrl }: ReadScenario) {
+  const done = await worker.addTask({
+    title: "Read command parity",
+    body: "Change the greeting to Hello, world! and run bun test.",
+  });
+  // A dependent of a cancelled task is `blocked` and stays queued forever,
+  // so `queue`/`status` have a pending item without a slow agent.
+  const cancelled = await worker.addTask({
+    title: "Cancelled dependency",
+    body: "Never runs.",
+  });
+  const cancel = await worker.runCli(["worker", "cancel", cancelled.task_key]);
+  expect(cancel.exitCode).toBe(0);
+  const blocked = await worker.runAdd([
+    "--repo",
+    worker.repoName,
+    "--title",
+    "Blocked dependent",
+    "--body",
+    "Never runs.",
+    "--after",
+    cancelled.task_key,
+    "--json",
+  ]);
+  expect(blocked.exitCode).toBe(0);
+  const blockedKey = (JSON.parse(blocked.stdout.trim()) as { taskKey: string }).taskKey;
 
-      worker.start();
-      await worker.waitForReady();
-      await waitForDashboardHealth(baseUrl, { describe: () => worker.tail() });
-      const [run] = await waitForSettledRun(worker, done.task_key);
-      expect(run?.status).toBe("succeeded");
-      const runId = run!.id;
+  worker.start();
+  await worker.waitForReady();
+  await waitForDashboardHealth(baseUrl, { describe: () => worker.tail() });
+  const [run] = await waitForSettledRun(worker, done.task_key);
+  expect(run?.status).toBe("succeeded");
+  const runId = run!.id;
 
-      const detail = await cliRunDetail(worker, runId);
+  return { done, cancelled, blockedKey, runId, detail: await cliRunDetail(worker, runId) };
+}
+
+// The live and the stopped worker are separate tests, each on its own fixture:
+// together they started so many CLI processes that a busy machine ran into the
+// limit. Independent read-only calls run in small groups for the same reason.
+test.skipIf(!builtCli)(
+  "read-only worker commands print their dashboard route's body",
+  () =>
+    withReadWorker(async (scenario) => {
+      const { worker, baseUrl } = scenario;
+      const { done, runId, detail } = await startWithHistory(scenario);
       expect(detail.run.taskKey).toBe(done.task_key);
       expect(detail.harnessLogs.length).toBeGreaterThan(0);
       const harnessLog = detail.harnessLogs[0]!.name;
@@ -266,9 +294,7 @@ test.skipIf(!builtCli)(
         [["logs", "--lines", "20", "--level", "info"], "/api/logs?limit=20&level=info"],
         [["logs", "--lines", "5", "--level", "warn"], "/api/logs?limit=5&level=warn"],
       ];
-      for (const [args, route] of pairs) {
-        await expectParity(worker, baseUrl, args, route);
-      }
+      await inSmallGroups(pairs, ([args, route]) => expectParity(worker, baseUrl, args, route));
 
       // Content sanity on top of parity, so equal-but-empty bodies cannot pass.
       const live = await cliStatus(worker);
@@ -289,6 +315,7 @@ test.skipIf(!builtCli)(
       expect(stats.stats?.agentUsage).toEqual(detail.agentUsage);
       expect(stats.stats?.prOutcomes).toEqual({ prs: 0, groups: [], tokensPerMergedPr: [] });
       expect(stats.stats).not.toHaveProperty("splitComparisons");
+      expect(stats.stats).not.toHaveProperty("automations");
       // One local run and no merges or automation runs: nothing shipped yet.
       expect(stats.stats?.shipped).toMatchObject({
         total: 0,
@@ -316,7 +343,17 @@ test.skipIf(!builtCli)(
       expect(((await badWindowApi.json()) as { error: string }).error).toBe(
         "window must be one of: 7d, 30d, 90d, all",
       );
+    }),
+  180_000,
+);
 
+test.skipIf(!builtCli)(
+  "read-only worker commands still work once the worker stops",
+  () =>
+    withReadWorker(async (scenario) => {
+      const { worker, baseUrl } = scenario;
+      const { done, cancelled, blockedKey, runId, detail } = await startWithHistory(scenario);
+      const harnessLog = detail.harnessLogs[0]!.name;
       await worker.stop();
 
       // From the state database alone: no worker, no dashboard.
@@ -325,24 +362,31 @@ test.skipIf(!builtCli)(
         () => true,
       );
       expect(dashboardGone).toBe(true);
-      const stopped = await cliStatus(worker);
+      const [stopped, overview, history, stoppedDetail] = await Promise.all([
+        cliStatus(worker),
+        cliOverview(worker),
+        cliRunList(worker),
+        cliRunDetail(worker, runId),
+      ]);
       expect(stopped.worker.status).toBe("stopped");
       expect(stopped.dbMissing).toBe(false);
       expect(stopped.queue.injected).toEqual({ pending: 1, running: 0 });
-      expect((await cliOverview(worker)).worker.status).toBe("stopped");
-      const history = await cliRunList(worker);
+      expect(overview.worker.status).toBe("stopped");
       expect(history.total).toBe(1);
       expect(history.runs.map((entry) => [entry.id, entry.taskKey, entry.status])).toEqual([
         [runId, done.task_key, "succeeded"],
       ]);
-      const stoppedDetail = await cliRunDetail(worker, runId);
       expect(stoppedDetail.stages.map((stage) => stage.stage)).toContain("implementation");
-      expect((await cliStats(worker, "all")).stats?.totals.runs).toBe(1);
-      expect((await cliAutomations(worker)).map((automation) => automation.id)).toEqual([
-        AUTOMATION_ID,
+      const [stats, automations, prs, mergedPrs] = await Promise.all([
+        cliStats(worker, "all"),
+        cliAutomations(worker),
+        cliPrs(worker),
+        cliPrs(worker, "merged"),
       ]);
-      expect((await cliPrs(worker)).prs).toEqual([]);
-      expect((await cliPrs(worker, "merged")).prs).toEqual([]);
+      expect(stats.stats?.totals.runs).toBe(1);
+      expect(automations.map((automation) => automation.id)).toEqual([AUTOMATION_ID]);
+      expect(prs.prs).toEqual([]);
+      expect(mergedPrs.prs).toEqual([]);
       // The local bare remote opens no PR, so register one and point the run
       // at it: `prs` then reports that run as the PR's latest activity.
       const prUrl = "https://github.com/e2e/fixture/pull/1";
@@ -364,26 +408,26 @@ test.skipIf(!builtCli)(
       } finally {
         db.close();
       }
-      expect((await cliPrs(worker)).prs).toEqual([
+      const [prsWithRun, queue, stoppedLogs] = await Promise.all([
+        cliPrs(worker),
+        cliQueue(worker),
+        cliLogs(worker, 500),
+      ]);
+      expect(prsWithRun.prs).toEqual([
         expect.objectContaining({
           prUrl,
           latestRun: expect.objectContaining({ id: runId, status: "succeeded" }),
         }),
       ]);
-      const queue = await cliQueue(worker);
       expect(queue.items.map((item) => [item.taskKey, item.dependencyState])).toEqual([
         [blockedKey, "blocked"],
       ]);
       expect(queue.cancelled.map((item) => item.taskKey)).toEqual([cancelled.task_key]);
-      const stoppedLogs = await cliLogs(worker, 500);
       expect(stoppedLogs.available).toBe(true);
       expect(stoppedLogs.entries.length).toBeGreaterThan(0);
-      for (const args of [
-        ["runs", "logs", String(runId)],
-        ["runs", "artifacts", String(runId)],
-      ]) {
-        expect(await cliReadJson(worker, args)).toBeObject();
-      }
+      await inSmallGroups(["logs", "artifacts"], async (sub) => {
+        expect(await cliReadJson(worker, ["runs", sub, String(runId)])).toBeObject();
+      });
 
       // Human (non-JSON) output: exit 0 and something printed, for each command.
       const human: string[][] = [
@@ -401,7 +445,7 @@ test.skipIf(!builtCli)(
         ["overview"],
         ["logs", "--lines", "10"],
       ];
-      for (const args of human) {
+      await inSmallGroups(human, async (args) => {
         const result = await worker.runCli(["worker", ...args]);
         expect({ args, exitCode: result.exitCode, stderr: result.stderr }).toEqual({
           args,
@@ -409,8 +453,13 @@ test.skipIf(!builtCli)(
           stderr: "",
         });
         expect(result.stdout.trim().length).toBeGreaterThan(0);
-      }
-      const statsText = await worker.runCli(["worker", "stats", "--window", "all"]);
+      });
+      const [statsText, splitStats, showText, statusText] = await Promise.all([
+        worker.runCli(["worker", "stats", "--window", "all"]),
+        cliStats(worker, "all"),
+        worker.runCli(["worker", "runs", "show", String(runId)]),
+        worker.runCli(["worker", "status"]),
+      ]);
       expect(statsText.stdout).toContain("PRs merged:");
       expect(statsText.stdout).toContain(
         "Shipped:          0 (0 PRs merged, 0 teammate PRs auto-merged, 0 automation runs)",
@@ -422,7 +471,7 @@ test.skipIf(!builtCli)(
       expect(statsText.stdout).toContain("PR outcomes by implementation model: 1 PR opened");
       expect(statsText.stdout).toContain("Model split trial: 1 task assigned");
       expect(statsText.stdout).toContain("fewer than 30 finished tasks");
-      expect((await cliStats(worker, "all")).stats?.splitComparisons).toMatchObject({
+      expect(splitStats.stats?.splitComparisons).toMatchObject({
         minFinishedTasks: 30,
         rules: [
           {
@@ -436,12 +485,10 @@ test.skipIf(!builtCli)(
           },
         ],
       });
-      const showText = await worker.runCli(["worker", "runs", "show", String(runId)]);
       expect(showText.stdout).toContain(usageLine);
       expect(showText.stdout).toMatch(/CACHED INPUT +CACHE WRITE +OUTPUT/);
       // No worker stop interrupted a run, so the interrupted line stays hidden.
       expect(statsText.stdout).not.toContain("Interrupted:");
-      const statusText = await worker.runCli(["worker", "status"]);
       expect(statusText.stdout).toContain("Worker:     stopped");
       expect(statusText.stdout).not.toContain("Daily cap:");
       // A per-day cap adds today's usage, counted from the run history.
@@ -453,46 +500,21 @@ test.skipIf(!builtCli)(
           "max_concurrency_per_repo = 1\nmax_runs_per_day = 1",
         ),
       );
-      const cappedStatus = await worker.runCli(["worker", "status"]);
+      const [cappedStatus, cappedStatusJson, queueText] = await Promise.all([
+        worker.runCli(["worker", "status"]),
+        worker.runCli(["worker", "status", "--json"]),
+        worker.runCli(["worker", "queue"]),
+      ]);
       // `\d+`: the run may have started before midnight when the suite crosses it.
       expect(cappedStatus.stdout).toMatch(/Daily cap: {2}\d+\/1 runs today/);
-      const cappedJson = JSON.parse(
-        (await worker.runCli(["worker", "status", "--json"])).stdout,
-      ) as { dailyCap?: { maxRunsPerDay: number; runs: number } };
+      const cappedJson = JSON.parse(cappedStatusJson.stdout) as {
+        dailyCap?: { maxRunsPerDay: number; runs: number };
+      };
       expect(cappedJson.dailyCap?.maxRunsPerDay).toBe(1);
-      const queueText = await worker.runCli(["worker", "queue"]);
       expect(queueText.stdout).toContain(`blocked: ${cancelled.task_key} was cancelled`);
 
-      // Error paths: a bad --workspace on every command, an unknown run, bad flags.
-      const missingWorkspace = join(worker.root, "no-such-workspace");
-      for (const command of [
-        "runs",
-        "stats",
-        "automations",
-        "prs",
-        "queue",
-        "status",
-        "overview",
-        "logs",
-      ]) {
-        const result = await worker.runCli([
-          "worker",
-          command,
-          "--workspace",
-          missingWorkspace,
-          "--json",
-        ]);
-        expect({ command, exitCode: result.exitCode }).toEqual({ command, exitCode: 1 });
-        expect(JSON.parse(result.stdout)).toMatchObject({ errorCode: "no_workspace" });
-        expect(result.stderr).toContain(`No workspace.toml at ${missingWorkspace}`);
-      }
-      const stoppedBadWindow = await worker.runCli(["worker", "stats", "--window", "1y"]);
-      expect(stoppedBadWindow.exitCode).toBe(1);
-      expect(stoppedBadWindow.stderr).toContain("--window must be one of: 7d, 30d, 90d, all");
-      const badLevel = await worker.runCli(["worker", "logs", "--level", "debug", "--json"]);
-      expect(badLevel.exitCode).toBe(1);
-      expect(badLevel.stderr).toContain("--level must be one of: all, info, warn, error");
-      for (const sub of ["show", "logs", "artifacts"]) {
+      // An unknown run, with another run in the history.
+      await inSmallGroups(["show", "logs", "artifacts"], async (sub) => {
         const unknownRun = await worker.runCli(["worker", "runs", sub, "999999", "--json"]);
         expect({ sub, exitCode: unknownRun.exitCode }).toEqual({ sub, exitCode: 1 });
         expect(unknownRun.stderr).toContain("run 999999 not found");
@@ -507,18 +529,48 @@ test.skipIf(!builtCli)(
           exitCode: 1,
           stdout: "",
         });
-      }
-
-      expect(proxy.requests()).toEqual([]);
-    } finally {
-      try {
-        await worker.dispose();
-      } finally {
-        await proxy?.close();
-      }
-    }
-  },
+      });
+    }),
   180_000,
+);
+
+test.skipIf(!builtCli)(
+  "read-only worker commands reject a missing workspace and bad flags",
+  () =>
+    withReadWorker(async ({ worker }) => {
+      const missingWorkspace = join(worker.root, "no-such-workspace");
+      const commands = [
+        "runs",
+        "stats",
+        "automations",
+        "prs",
+        "queue",
+        "status",
+        "overview",
+        "logs",
+      ];
+      await inSmallGroups(commands, async (command) => {
+        const result = await worker.runCli([
+          "worker",
+          command,
+          "--workspace",
+          missingWorkspace,
+          "--json",
+        ]);
+        expect({ command, exitCode: result.exitCode }).toEqual({ command, exitCode: 1 });
+        expect(JSON.parse(result.stdout)).toMatchObject({ errorCode: "no_workspace" });
+        expect(result.stderr).toContain(`No workspace.toml at ${missingWorkspace}`);
+      });
+      // `stats` looks for the state database before it checks its flags.
+      await worker.addTask({ title: "Creates the database", body: "Never runs." });
+      const stoppedBadWindow = await worker.runCli(["worker", "stats", "--window", "1y"]);
+      expect(stoppedBadWindow.exitCode).toBe(1);
+      expect(stoppedBadWindow.stderr).toContain("--window must be one of: 7d, 30d, 90d, all");
+      const badLevel = await worker.runCli(["worker", "logs", "--level", "debug", "--json"]);
+      expect(badLevel.exitCode).toBe(1);
+      expect(badLevel.stderr).toContain("--level must be one of: all, info, warn, error");
+    }),
+  120_000,
 );
 
 test.skipIf(!builtCli)(

@@ -24,6 +24,8 @@ interface ReviewAgentResult {
   success: boolean;
   message: string;
   output?: string;
+  /** The agent's stdout alone; stderr can echo the prompt. */
+  stdout?: string;
   maxTurnsReached?: boolean;
   usageLimited?: boolean;
   usageResetHint?: string;
@@ -164,7 +166,7 @@ function toReviewResult(exit: AgentProcessExit, supportsMaxTurns: boolean): Revi
     };
   }
   if (exit.code === 0) {
-    return { success: true, message: "Agent completed successfully", output };
+    return { success: true, message: "Agent completed successfully", output, stdout };
   }
   return {
     success: false,

@@ -147,6 +147,16 @@ export function defaultTaskQuery(trackerType: string): string | undefined {
   return TRACKER_CAPABILITIES[trackerType]?.defaultQuery;
 }
 
+/**
+ * Query for a new workspace when none is given: the wizard's Enter default, so
+ * open tickets labeled devintern, or the wizard's Enter query where the tracker
+ * has no label default (markdown). Undefined for a tracker without either.
+ */
+export function newWorkspaceQuery(trackerType: string | undefined): string | undefined {
+  if (!trackerType) return undefined;
+  return defaultTaskQuery(trackerType) ?? TRACKER_CAPABILITIES[trackerType]?.enterQuery;
+}
+
 /** Whether `query` is the tracker's default ready-tasks query. */
 export function isDefaultTaskQuery(trackerType: string, query: string | undefined): boolean {
   const fallback = defaultTaskQuery(trackerType);

@@ -10,6 +10,8 @@
 import { expect, test } from "bun:test";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { holdAgents } from "../../helpers/agent-gate";
+import type { AgentGate } from "../../helpers/agent-gate";
 import type { CleanupFailure } from "../../helpers/cleanup";
 import { throwCleanupFailures } from "../../helpers/cleanup";
 import { cliPath, WorkerFixture } from "../../helpers/worker";
@@ -20,6 +22,7 @@ import {
   cliRuns,
   pollCli,
   singleJson,
+  waitForRunningRun,
   waitForSettledRun,
 } from "../../helpers/worker-cli-state";
 import type { CliQueuedItem } from "../../helpers/worker-cli-state";
@@ -73,11 +76,13 @@ async function cleanup(steps: Array<[string, () => Promise<void> | void]>): Prom
 cliTest(
   "worker add --after and Depends on: hold dependents until the dependency succeeds",
   async () => {
-    const worker = fixture();
+    // Free slots: only the dependency can hold B and C back.
+    const worker = fixture({ maxConcurrency: 4, maxConcurrencyPerRepo: 4 });
+    let gate: AgentGate | undefined;
     try {
       await worker.prepare();
-      // Slow enough that A is observably running while B and C wait.
-      worker.env.E2E_AGENT_DELAY_MS = "4000";
+      // A stays running until B and C have been seen waiting on it.
+      gate = holdAgents(worker);
       const a = await add(worker, [
         "--title",
         "Chain root",
@@ -105,14 +110,12 @@ cliTest(
       ]);
       expect(c.dependsOn).toEqual([a.taskKey]);
       expect(c.dependencyMode).toBe("merged");
+      const sentinel = await add(worker, ["--title", "Independent sentinel"]);
 
       worker.start();
       await worker.waitForReady();
 
-      await pollCli(worker, `${a.taskKey} to start`, async () => {
-        const runs = await cliRuns(worker, a.taskKey);
-        return runs.some((run) => run.status === "in_progress") ? true : undefined;
-      });
+      await waitForRunningRun(worker, a.taskKey);
       const waiting = await pollCli(worker, `${b.taskKey} waiting on a running A`, async () => {
         const item = await queuedItem(worker, b.taskKey);
         return item?.dependencyState === "waiting" && item.dependencyReason?.includes("running")
@@ -125,9 +128,12 @@ cliTest(
       const cWaiting = await queuedItem(worker, c.taskKey);
       expect(cWaiting?.dependencyState).toBe("waiting");
       expect(cWaiting?.dependencyReason).toContain(a.taskKey);
-      // Neither dependent has a run while A is still in progress.
+      // The queue is first come, first served: a started sentinel proves the
+      // drain passed over B and C while A was still in progress.
+      await waitForRunningRun(worker, sentinel.taskKey);
       expect(await cliRuns(worker, b.taskKey)).toHaveLength(0);
       expect(await cliRuns(worker, c.taskKey)).toHaveLength(0);
+      gate.release();
 
       const [aRun] = await waitForSettledRun(worker, a.taskKey);
       expect(aRun!.status).toBe("succeeded");
@@ -140,9 +146,14 @@ cliTest(
       expect(cRun!.status).toBe("succeeded");
       expect(bRun!.startedAt).toBeGreaterThanOrEqual(aDetail.finishedAt!);
       expect(cRun!.startedAt).toBeGreaterThanOrEqual(aDetail.finishedAt!);
+      const [sentinelRun] = await waitForSettledRun(worker, sentinel.taskKey);
+      expect(sentinelRun!.status).toBe("succeeded");
       expect((await cliQueue(worker)).items).toHaveLength(0);
     } finally {
-      await cleanup([["worker fixture", () => worker.dispose()]]);
+      await cleanup([
+        ["agent gate", () => gate?.release()],
+        ["worker fixture", () => worker.dispose()],
+      ]);
     }
   },
   240_000,
@@ -151,10 +162,16 @@ cliTest(
 cliTest(
   "worker add --after across two repos holds the dependent until the other repo's task succeeds",
   async () => {
-    const worker = fixture({ repos: ["fixture", "other"] });
+    // Free slots: only the dependency can hold the dependent back.
+    const worker = fixture({
+      repos: ["fixture", "other"],
+      maxConcurrency: 4,
+      maxConcurrencyPerRepo: 4,
+    });
+    let gate: AgentGate | undefined;
     try {
       await worker.prepare();
-      worker.env.E2E_AGENT_DELAY_MS = "4000";
+      gate = holdAgents(worker);
       const root = await add(worker, [
         "--repo",
         "other",
@@ -175,6 +192,7 @@ cliTest(
       ]);
       expect(dependent.repo).toBe("fixture");
       expect(dependent.dependsOn).toEqual([root.taskKey]);
+      const sentinel = await add(worker, ["--repo", "fixture", "--title", "Independent sentinel"]);
 
       worker.start();
       await worker.waitForReady();
@@ -189,7 +207,10 @@ cliTest(
         },
       );
       expect(waiting.dependencyReason).toBe(`other:${root.taskKey} running`);
+      // As above: the drain passed over the dependent to start the sentinel.
+      await waitForRunningRun(worker, sentinel.taskKey);
       expect(await cliRuns(worker, dependent.taskKey)).toHaveLength(0);
+      gate.release();
 
       const [rootRun] = await waitForSettledRun(worker, root.taskKey);
       expect(rootRun!.status).toBe("succeeded");
@@ -199,7 +220,10 @@ cliTest(
       expect(dependentRun!.status).toBe("succeeded");
       expect(dependentRun!.startedAt).toBeGreaterThanOrEqual(rootDetail.finishedAt!);
     } finally {
-      await cleanup([["worker fixture", () => worker.dispose()]]);
+      await cleanup([
+        ["agent gate", () => gate?.release()],
+        ["worker fixture", () => worker.dispose()],
+      ]);
     }
   },
   240_000,

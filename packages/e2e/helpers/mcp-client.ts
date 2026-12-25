@@ -16,6 +16,22 @@ export interface McpToolResult {
   structuredContent?: Record<string, unknown>;
 }
 
+/** A `tools/call` in flight, for tests that watch its progress or cancel it. */
+interface McpToolCall {
+  /** JSON-RPC request id, also sent as the progress token. */
+  id: number;
+  result: Promise<McpToolResult>;
+  /** Send `notifications/cancelled`; `result` then never settles. */
+  cancel: () => void;
+}
+
+/** One `notifications/progress` payload. */
+interface McpProgress {
+  progressToken: number;
+  progress: number;
+  total?: number;
+}
+
 interface Pending {
   resolve: (value: unknown) => void;
   reject: (error: Error) => void;
@@ -96,6 +112,44 @@ export class McpStdioClient {
   /** `tools/call`; a tool-level failure comes back with `isError: true`. */
   callTool(name: string, args: Record<string, unknown> = {}): Promise<McpToolResult> {
     return this.request<McpToolResult>("tools/call", { name, arguments: args });
+  }
+
+  /** Start a `tools/call` that asks for progress, without waiting for its result. */
+  startTool(name: string, args: Record<string, unknown>, timeoutMs: number): McpToolCall {
+    const id = this.nextId;
+    const params = { name, arguments: args, _meta: { progressToken: id } };
+    const result = this.request<McpToolResult>("tools/call", params, timeoutMs);
+    // A test that fails first closes the server; that is not a second failure.
+    result.catch(() => {});
+    const cancel = () => {
+      clearTimeout(this.pending.get(id)?.timer);
+      this.pending.delete(id);
+      this.send({
+        jsonrpc: "2.0",
+        method: "notifications/cancelled",
+        params: { requestId: id, reason: "e2e" },
+      });
+    };
+    return { id, result, cancel };
+  }
+
+  /** Progress notifications received so far for one call. */
+  progressOf(call: McpToolCall): McpProgress[] {
+    return this.messages()
+      .filter((message) => message.method === "notifications/progress")
+      .map((message) => message.params as McpProgress)
+      .filter((params) => params.progressToken === call.id);
+  }
+
+  /** Whether the server sent a response (result or error) for a call. */
+  answered(call: McpToolCall): boolean {
+    return this.messages().some((message) => message.id === call.id);
+  }
+
+  private messages(): Array<{ id?: unknown; method?: string; params?: unknown }> {
+    return this.stdoutLines
+      .filter((line) => nonJsonRpcLines([line]).length === 0)
+      .map((line) => JSON.parse(line));
   }
 
   /** One JSON-RPC request; rejects on a JSON-RPC error or timeout. */

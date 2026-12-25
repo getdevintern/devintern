@@ -18,9 +18,9 @@ import { basename } from "path";
 
 import { QUEUE_CLAIM_ENV } from "../workspace/queue-failure-reason";
 
-import type { RunRecord, RunStatus } from "./run-recorder";
+import type { RunOrigin, RunRecord, RunStatus } from "./run-recorder";
 import { prepareQueueDbDirectory } from "./webhook-queue";
-import { configureSqliteConnection } from "./sqlite";
+import { addColumn, configureSqliteConnection } from "./sqlite";
 
 /** Terminal, non-success statuses a support engineer can re-run. */
 export const RETRIABLE_RUN_STATUSES: readonly RunStatus[] = ["failed", "escalated", "abandoned"];
@@ -95,12 +95,28 @@ export function isRunRetriable(
     return notRetriableByStatus(run.status);
   }
   if (!run.taskKey) {
-    return { eligible: false, reason: "this run has no task key to re-run" };
+    return { eligible: false, reason: noTaskReason(run.origin) };
   }
   if (RETRIABLE_RUN_STATUSES.includes(run.status)) {
     return { eligible: true, kind: "task" };
   }
   return notRetriableByStatus(run.status);
+}
+
+/** Why a run that belongs to no task has nothing to re-run, by what started it. */
+function noTaskReason(origin: RunOrigin | undefined): string {
+  switch (origin) {
+    case "auto_merge":
+      return "auto-merge decisions cannot be re-run from the dashboard";
+    case "ci_fix":
+      return "CI fixes start from a failing check on the pull request and cannot be re-run from the dashboard";
+    case "conflict_resolution":
+      return "conflict resolution starts when a pull request conflicts with its base branch and cannot be re-run from the dashboard";
+    case "pr_mention":
+      return "this run answered feedback on a pull request and cannot be re-run from the dashboard";
+    default:
+      return "this run has no task key to re-run";
+  }
 }
 
 /** Status-specific refusal for a run that is terminal but not re-runnable. */
@@ -173,14 +189,6 @@ function rowToEntry(row: AuditRow): RunRetryAuditEntry {
   };
 }
 
-/** Add `column` to `table` when a database created by an older version lacks it. */
-function ensureColumn(db: Database, table: string, column: string): void {
-  const columns = db.query(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
-  if (!columns.some((existing) => existing.name === column)) {
-    db.run(`ALTER TABLE ${table} ADD COLUMN ${column} TEXT`);
-  }
-}
-
 const MAX_AUDIT_ROWS = 200;
 
 /**
@@ -214,7 +222,7 @@ export class RunRetryAuditStore {
         queue_claim TEXT
       )
     `);
-    ensureColumn(this.db, "run_retry_audit", "queue_claim");
+    addColumn(this.db, "run_retry_audit", "queue_claim TEXT");
     this.db.run("CREATE INDEX IF NOT EXISTS idx_run_retry_audit_run_id ON run_retry_audit(run_id)");
     return this.db;
   }
@@ -371,16 +379,9 @@ export class ScheduledRetryStore {
         finished_at INTEGER
       )
     `);
-    const columns = this.db.query("PRAGMA table_info(scheduled_retries)").all() as Array<{
-      name: string;
-    }>;
-    if (!columns.some((column) => column.name === "team")) {
-      this.db.run("ALTER TABLE scheduled_retries ADD COLUMN team TEXT");
-    }
-    if (!columns.some((column) => column.name === "repo")) {
-      this.db.run("ALTER TABLE scheduled_retries ADD COLUMN repo TEXT");
-    }
-    ensureColumn(this.db, "scheduled_retries", "queue_claim");
+    addColumn(this.db, "scheduled_retries", "team TEXT");
+    addColumn(this.db, "scheduled_retries", "repo TEXT");
+    addColumn(this.db, "scheduled_retries", "queue_claim TEXT");
     this.db.run(
       "CREATE INDEX IF NOT EXISTS idx_scheduled_retries_status ON scheduled_retries(status)",
     );

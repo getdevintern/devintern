@@ -30,7 +30,7 @@ function printAddressReviewHelp(): void {
   console.log("");
   console.log("Options:");
   console.log("  --no-push      Don't push changes after fixing");
-  console.log("  --no-reply     Don't post a reply comment on the PR");
+  console.log("  --no-reply     Don't react to or answer the comments on the PR");
   console.log("  -v, --verbose  Enable verbose logging");
   console.log("  -h, --help     Display this help message");
   console.log("");

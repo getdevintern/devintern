@@ -24,6 +24,7 @@ const cliTest = test.skipIf(!existsSync(cliPath));
 const BOT_MENTION = `@${FAKE_GITHUB_LOGIN}`;
 const HUMAN_BRANCH = "feature/human-change";
 const MENTION_TEXT = `${BOT_MENTION} E2E_REVIEW_GREETING: please greet the reviewer.`;
+const QUESTION_TEXT = `${BOT_MENTION} E2E_REVIEW_QUESTION: why is this a constant?`;
 const QUIET_MS = 4_000;
 
 const cleanups: Array<{ label: string; run: () => Promise<void> }> = [];
@@ -162,6 +163,45 @@ cliTest(
     await Bun.sleep(QUIET_MS);
     expect(reviewRuns(), detail()).toBe(1);
     expect(fixture.remoteSha(HUMAN_BRANCH)).toBe(headAfter);
+    expect(github.unexpectedRequests, detail()).toEqual([]);
+  },
+  180_000,
+);
+
+cliTest(
+  "a question gets its answer, in the thread or as one PR comment, and no commit",
+  async () => {
+    const { fixture, worker, github, headBefore, detail, reviewRuns } = await startSweepingWorker();
+    const inline = github.addReviewComment(QUESTION_TEXT, "src/greeting.ts");
+    await worker.waitFor(
+      "the answer in the thread",
+      () => (github.workerReplies().length > 0 ? true : undefined),
+      60_000,
+    );
+    expect(github.workerReplies()[0], detail()).toMatchObject({
+      in_reply_to_id: inline.id,
+      body: expect.stringContaining("No change made. E2E answer: see src/greeting.ts:1."),
+    });
+    expect(github.comments, detail()).toEqual([]);
+
+    github.addFeedIssueComment(QUESTION_TEXT);
+    await worker.waitFor(
+      "the answer on the PR",
+      () => (github.comments.length > 0 ? true : undefined),
+      60_000,
+    );
+    const answer = github.comments[0]!.body;
+    expect(answer).toContain("E2E_REVIEW_QUESTION: why is this a constant?");
+    expect(answer).toContain("No change made. E2E answer: see src/greeting.ts:1.");
+    // The same answer arrives in the feed, written by a person's account.
+    github.addFeedIssueComment(`${BOT_MENTION}\n${answer}`);
+
+    await Bun.sleep(QUIET_MS);
+    expect(reviewRuns(), detail()).toBe(2);
+    expect(github.workerReplies(), detail()).toHaveLength(1);
+    expect(github.comments, detail()).toHaveLength(1);
+    expect(github.reactions, detail()).toEqual([]);
+    expect(fixture.remoteSha(HUMAN_BRANCH)).toBe(headBefore);
     expect(github.unexpectedRequests, detail()).toEqual([]);
   },
   180_000,

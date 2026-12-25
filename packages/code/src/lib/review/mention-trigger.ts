@@ -95,6 +95,11 @@ export function mentionTriggerKey(trigger: MentionTrigger): string {
  */
 const WORKER_COMMENT_MARKER = "<!-- devintern";
 
+/** Whether `body` is a comment the worker posted, whichever account it used. */
+export function isWorkerComment(body: string | null | undefined): boolean {
+  return body?.includes(WORKER_COMMENT_MARKER) ?? false;
+}
+
 /**
  * Whether a comment or review was written by the bot or the worker itself.
  * Acting on one would let the agent trigger itself in a loop.
@@ -112,5 +117,5 @@ export function isBotAuthored(
     const bare = login.replace(/\[bot\]$/, "");
     if (botNames.some((name) => name.toLowerCase().replace(/\[bot\]$/, "") === bare)) return true;
   }
-  return item.body?.includes(WORKER_COMMENT_MARKER) ?? false;
+  return isWorkerComment(item.body);
 }

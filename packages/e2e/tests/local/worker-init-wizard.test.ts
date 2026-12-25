@@ -24,6 +24,7 @@ import {
   WorkerInitFixture,
   installSignedOutAgent,
   stripAnsi,
+  useHostedOrigin,
 } from "../../helpers/worker-init";
 import { FakeGitHubIssues } from "../../providers/fake-github-issues";
 
@@ -115,11 +116,18 @@ async function runWizard(
   fixture: WorkerInitFixture,
   proxy: RecordingProxy,
   answers: Answer[],
-  options: { licensing?: boolean; args?: string[]; env?: Record<string, string> } = {},
+  options: {
+    licensing?: boolean;
+    args?: string[];
+    env?: Record<string, string>;
+    /** The setup command (default: `worker init`). */
+    command?: string[];
+  } = {},
 ): Promise<WizardRun> {
   let raw = "";
   const decoder = new TextDecoder();
-  const child = Bun.spawn([process.execPath, cliPath, "worker", "init", ...(options.args ?? [])], {
+  const command = [...(options.command ?? ["worker", "init"]), ...(options.args ?? [])];
+  const child = Bun.spawn([process.execPath, cliPath, ...command], {
     cwd: fixture.repoDir,
     env: {
       ...fixture.env,
@@ -754,6 +762,77 @@ ptyTest(
       expect(run.output).not.toContain("🎉 Worker setup complete");
       expect(run.exitCode, run.output).toBe(2);
     });
+  },
+  180_000,
+);
+
+ptyTest(
+  "devintern init continues a GitHub Issues setup stopped at the sign-in wait, then says no worker is running",
+  async () => {
+    await withWizardFixture(
+      async (fixture, proxy) => {
+        const github = new FakeGitHubIssues(["devintern"]);
+        try {
+          // Git reaches the local bare remote; the API calls reach the fake.
+          await useHostedOrigin(fixture, `https://github.com/${github.slug}.git`);
+          const env = githubTokenEnvironment(github);
+          const stopped = await runWizard(
+            fixture,
+            proxy,
+            [
+              [TRACKER_PROMPT, "\r"],
+              USE_ENV_TOKEN,
+              [/Ready-tasks query[^\n]*: $/, "\r"],
+              [SIGN_IN_WAIT, CTRL_C],
+            ],
+            { env },
+          );
+          expect(stopped.exitCode, stopped.output).toBe(1);
+
+          const resumed = await runWizard(
+            fixture,
+            proxy,
+            [
+              [/Ready-tasks query[^\n]*: $/, "\r"],
+              [SIGN_IN_WAIT, "\r"],
+            ],
+            { env, command: ["init"] },
+          );
+          // Setup is saved and only signing in is left.
+          expect(resumed.exitCode, resumed.output).toBe(2);
+          for (const pattern of STACK_TRACE_PATTERNS) expect(resumed.output).not.toMatch(pattern);
+          expect(resumed.output).toMatch(
+            /▶️ {2}Continuing the worker setup for "\S+"\. Left: sign in to start your 14-day Worker Pilot\./,
+          );
+          expect(resumed.output).not.toContain("How do you want to run tickets?");
+          expect(resumed.output).toContain("Worker setup saved");
+          expect(fixture.config().defaults).toMatchObject({
+            tracker: "github",
+            task_query: "is:open label:devintern",
+          });
+
+          // With every answer saved, the same command asks nothing. No worker was
+          // started, so it says that instead of claiming the setup is done.
+          const finished = await runWizard(fixture, proxy, [], {
+            env,
+            licensing: false,
+            command: ["init"],
+          });
+          expect(finished.exitCode, finished.output).toBe(0);
+          expect(finished.output).toMatch(
+            /The worker settings for "\S+" are saved, but no worker is running/,
+          );
+          expect(finished.output).toContain("devintern worker service install");
+          expect(finished.output).not.toContain("This checkout is set up for the worker");
+          expect(finished.output).toContain("Check it:         devintern worker doctor");
+          expect(finished.output).not.toContain("Continuing the worker setup");
+          expect(finished.output).not.toMatch(/\]: /);
+        } finally {
+          github.stop();
+        }
+      },
+      { allowSignInHost: true },
+    );
   },
   180_000,
 );

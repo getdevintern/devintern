@@ -20,6 +20,7 @@ import { RunStore } from "../../../code/src/lib/state/run-recorder";
 import { WebhookQueue } from "../../../code/src/lib/state/webhook-queue";
 import { WorkerState } from "../../../code/src/lib/state/worker-state";
 import { ADVISOR_RUNS, QUIET_AUTOMATION, QUIET_CRON, seedAdvisor } from "./seed-advisor";
+import { seedOlderAutomationRuns } from "./seed-automation-runs";
 import { createRunDescriptions } from "./seed-descriptions";
 import { DELEGATED_RUN, DELEGATING_AUTOMATION, seedLineage } from "./seed-lineage";
 import {
@@ -840,6 +841,7 @@ for (const id of [
 
 seedUsage({ db, store });
 seedModelSplit({ db, store, ago });
+seedOlderAutomationRuns({ db, store, ago });
 seedAutoMergeHold({ db, store, startedAt: ago(35) });
 // Auto-merge merged some agent PRs, and a few teammates' PRs (Stats "shipped").
 seedAutoMerges({ db, store, runs: RUNS, ago });

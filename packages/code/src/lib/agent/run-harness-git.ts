@@ -4,6 +4,7 @@ import type { AgentHarness } from "@devintern/agent-harness";
 import { isWorkerTaskProcess, runContext } from "../cli/context";
 import type { PrDeliveryFailure } from "../cli/context";
 import { PRManager } from "../code-host";
+import { sourceIssue } from "../code-host/issue-reference";
 import { isFinalPrDeliveryAttempt, MAX_PR_DELIVERY_ATTEMPTS } from "../task/actioned-without-pr";
 import { loadProjectSettings } from "../config/project-settings";
 import { applyActionedTransition } from "../task/actioned-transition";
@@ -501,6 +502,7 @@ export function createGitHelpers(ctx: FinalizeContext) {
           requestedTargetBranch: requestedPrTargetBranch,
           artifactComment,
           openReviewFindings: autoReviewOutcome?.openFindings,
+          issue: sourceIssue(tracker, task),
           isCancelled: isShuttingDown,
         },
       );

@@ -4,7 +4,7 @@ sidebarLabel: "Worker Troubleshooting"
 description: "Use when the worker service keeps failing or stops at logout, or a worker task did not run, ran again, or failed: retrying tickets, actioned tickets, interrupted runs, pickup log messages, and reading worker logs."
 section: "Automation"
 order: 2.3
-dateModified: 2026-11-28
+dateModified: 2026-12-25
 ---
 
 # Worker Troubleshooting
@@ -13,7 +13,7 @@ Start with `devintern worker doctor` ([details](./worker.md#checking-readiness-w
 
 ## Setup stopped partway
 
-If `devintern worker init` was interrupted (Ctrl+C or Ctrl+D), run it again. It keeps what was already saved and finishes the setup, even if the workspace still names a different tracker from before the query step. A workspace that already has a ready-tasks query keeps its tracker; change it by hand in `workspace.toml`.
+If `devintern worker init` was interrupted (Ctrl+C, Ctrl+D, or a closed terminal), run `devintern init` or `devintern worker init` again in the checkout. In a terminal, `devintern worker init` always continues the setup; `devintern init` continues it while the ready-tasks query or the sign-in is missing, and otherwise prints a status that says whether a worker is running. Without a terminal, `devintern init` only names what is left. A resumed setup keeps what was already saved, even if the workspace still names a different tracker from before the query step. A workspace that already has a ready-tasks query keeps its tracker; change it by hand in `workspace.toml`.
 
 If `worker doctor` reports `Markdown tasks directory not found: ./tasks`, the folder was saved as a relative path by an older version. Set `MARKDOWN_TASKS_DIR` in `~/.devintern/.env` to the folder's absolute path.
 

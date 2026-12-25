@@ -23,6 +23,7 @@ import type { RetryActor } from "../state/run-retry";
 import type { WorkerLogLevel } from "./worker-logs";
 import { relayWorkerView } from "../relay/worker-identity";
 import { parseAgentPrsQuery } from "./dashboard-agent-prs";
+import { withOpenPrReason } from "./dashboard-run-pr";
 import { MAX_RUNS_LIMIT, parseRunFilter } from "./dashboard-run-filters";
 import { withAgentStartFailures } from "./agent-start-health";
 import { buildUsageStatus } from "./usage-status";
@@ -227,13 +228,15 @@ export function handleRunDetail(data: DashboardData, idParam: string): ApiRespon
     return { status: 404, body: { error: `run ${id} not found` } };
   }
   const retry = data.retryInfoFor(detail.run);
+  const pr = data.getRunPr(detail.run);
   const newerAttempt = readNewerAttempt(data.dbPath, detail.run, retryRunIds(data, retry));
   return {
     status: 200,
     body: {
       run: detail.run,
       stages: detail.stages,
-      retry,
+      retry: withOpenPrReason(retry, detail.run, pr),
+      ...(pr ? { pr } : {}),
       agentUsage: data.getRunAgentUsage(id),
       harnessLogs: data.listRunHarnessLogs(id),
       artifacts: data.listRunArtifacts(id),
