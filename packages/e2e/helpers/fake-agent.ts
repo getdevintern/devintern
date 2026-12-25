@@ -705,7 +705,9 @@ function feedbackBlock(): string | undefined {
     .slice(1)
     .flatMap((section) => {
       const id = /^`(F\d+)`/.exec(section)?.[1];
-      const marker = /E2E_REVIEW_(GREETING|QUESTION|DECLINE)/.exec(section)?.[1];
+      // A follow-up quotes its thread first; only its own marker counts.
+      const own = section.split("The comment to address:").at(-1) ?? section;
+      const marker = /E2E_REVIEW_(GREETING|QUESTION|DECLINE)/.exec(own)?.[1];
       if (!id || !marker) return [];
       if (marker === "GREETING") return [{ id, outcome: "changed" }];
       return marker === "QUESTION"

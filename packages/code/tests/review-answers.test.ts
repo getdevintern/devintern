@@ -384,6 +384,54 @@ describe.each([
     await run();
     expect(threadReplies).toEqual([{ rootId: 2, body: expect.stringContaining("Small.") }]);
   });
+
+  test.each([
+    {
+      reported: "as changed",
+      answer: block([
+        { id: "F1", outcome: "answered", reply: "Yes." },
+        { id: "F2", outcome: "changed" },
+      ]),
+    },
+    { reported: "without a block", answer: "Replaced the map." },
+  ])("a follow-up that changes the code gets its own 🎉 ($reported)", async ({ answer }) => {
+    // The root was answered by an earlier run, so nothing in the thread has a 🎉 yet.
+    comments = [
+      comment(2, "Why a map?", { pull_request_review_id: 9 }),
+      comment(4, "@devintern ok, please change it", { in_reply_to_id: 2 }),
+    ];
+    const state = new WorkerState();
+    state.markCommentsAddressed("acme/widgets", "review", [2]);
+    state.close();
+    agentAnswers(answer, { commits: true });
+    await run();
+    expect(git(remote, `log -1 --format=%s ${BRANCH}`)).toBe("fix");
+    expect(reactions).toEqual([4]);
+    expect(threadReplies).toEqual([]);
+    expect(isAddressed("review", 4)).toBe(true);
+  });
+
+  test("a reply shares its root's 🎉 only when the root is changed in the same run", async () => {
+    comments = [
+      comment(1, "Rename this"),
+      comment(2, "Why a map?"),
+      comment(3, "@devintern here too", { in_reply_to_id: 1 }),
+      comment(4, "@devintern use a list instead", { in_reply_to_id: 2 }),
+    ];
+    agentAnswers(
+      block([
+        { id: "F1", outcome: "answered", reply: "Yes." },
+        { id: "F2", outcome: "changed" },
+        { id: "F3", outcome: "answered", reply: "Lookups by id." },
+        { id: "F4", outcome: "changed" },
+        { id: "F5", outcome: "changed" },
+      ]),
+      { commits: true },
+    );
+    await run();
+    expect(reactions).toEqual([1, 4]);
+    expect(threadReplies.map((reply) => reply.rootId)).toEqual([2]);
+  });
 });
 
 describe("address-review opt-outs", () => {

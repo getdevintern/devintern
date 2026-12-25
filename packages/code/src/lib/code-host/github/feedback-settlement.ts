@@ -41,8 +41,7 @@ function markHandled(repoSlug: string, feedback: GitHubFeedback): void {
   try {
     // A review body has no reaction API; the local marker is its only dedupe.
     workerState.markCommentsAddressed(repoSlug, "review_body", feedback.reviewBodyIds);
-    // Replies included: the local marker is per-comment, so reply threads
-    // dedupe too (reactions skip them — GitHub threads under the root).
+    // Replies included: the local marker is per comment, not per thread.
     workerState.markCommentsAddressed(
       repoSlug,
       "review",
@@ -56,6 +55,26 @@ function markHandled(repoSlug: string, feedback: GitHubFeedback): void {
   } finally {
     workerState.close();
   }
+}
+
+/**
+ * The changed inline comments that carry a 🎉. A reply is left out only when
+ * its thread root gets one in the same run. The root of a follow-up was settled
+ * by an earlier run, often with an answer instead of a 🎉, so the follow-up
+ * needs its own.
+ */
+function changedThreadComments(
+  comments: ProcessedReviewComment[],
+  resolution: FeedbackResolution,
+): ProcessedReviewComment[] {
+  const changed = comments.filter((comment) => isChanged(resolution, "review", comment.id));
+  const changedRoots = new Set(
+    changed.filter((comment) => !comment.isReply).map((comment) => comment.id),
+  );
+  return changed.filter(
+    ({ isReply, threadRootId }) =>
+      !isReply || threadRootId === undefined || !changedRoots.has(threadRootId),
+  );
 }
 
 /** Add 🎉 to each comment. Visual feedback only: a failure is logged. */
@@ -143,10 +162,7 @@ export async function settleGitHubFeedback(
 ): Promise<void> {
   const { owner, repo } = pr;
   markHandled(`${owner}/${repo}`, feedback);
-  // Skipped for replies so the thread root carries the single 🎉.
-  const changedComments = feedback.comments.filter(
-    (comment) => !comment.isReply && isChanged(resolution, "review", comment.id),
-  );
+  const changedComments = changedThreadComments(feedback.comments, resolution);
   await react(
     "review comment",
     changedComments.map((comment) => comment.id),

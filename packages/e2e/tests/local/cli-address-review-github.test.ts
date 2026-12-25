@@ -175,6 +175,38 @@ cliTest(
 );
 
 cliTest(
+  "address-review (GitHub): a follow-up that asks for a change after an answer gets its own reaction",
+  async () => {
+    scenario = new GitHubStandaloneScenario();
+    const s = scenario;
+    await s.open();
+    const { github } = s;
+    const review = github.addReview("CHANGES_REQUESTED", "");
+    const add = (body: string) => github.addReviewComment(body, "src/greeting.ts", review);
+    const { id: question } = add("Why the world? E2E_REVIEW_QUESTION");
+    const run = () => s.run(["address-review", github.prUrl]);
+
+    const first = await run();
+    expect(first.exitCode, s.output(first)).toBe(0);
+    expect(github.reactions).toEqual([]);
+    expect(github.workerReplies().map((reply) => reply.in_reply_to_id)).toEqual([question]);
+
+    const followUp = add("Ok, please greet the reviewer. E2E_REVIEW_GREETING");
+    followUp.in_reply_to_id = question;
+    const second = await run();
+    expect(second.exitCode, s.output(second)).toBe(0);
+    expect(showFile(s.gitBin, s.remote, AGENT_BRANCH, "src/greeting.ts")).toBe(REVIEW_GREETING);
+    // The thread root was only answered, so the follow-up itself carries the 🎉.
+    expect(github.reactions).toEqual([
+      { kind: "pulls", commentId: followUp.id, content: "hooray" },
+    ]);
+    expect(github.workerReplies()).toHaveLength(1);
+    expectCleanFake(s);
+  },
+  300_000,
+);
+
+cliTest(
   "address-review (GitHub) --no-reply pushes the fix without reacting",
   async () => {
     const { s, promptMarker } = await openWithReview();
