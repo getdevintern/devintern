@@ -197,7 +197,9 @@ describe("NativeSandboxProvider", () => {
       expect(wrapped.env?.PATH).toBeUndefined();
       // The provider must not grant a cache it does not use.
       const settings = JSON.parse(readFileSync(wrapped.args[1] as string, "utf8"));
-      expect(settings.sandbox.filesystem.allowWrite).toEqual([root]);
+      const { allowWrite } = settings.sandbox.filesystem;
+      const sockets = wrapped.env?.AGENT_BROWSER_SOCKET_DIR;
+      expect(allowWrite).toEqual(sockets ? [root, sockets] : [root]);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

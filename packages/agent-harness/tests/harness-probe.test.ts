@@ -214,7 +214,10 @@ describe("probeHarnessUnderSandbox", () => {
     });
     // Providers decide BUN_INSTALL overrides against this env, so it must be
     // the env the probe actually spawns with, not process.env.
-    expect(seenEnv).toBe(env);
+    // Only the probe's own temp directory is added.
+    expect(seenEnv).toMatchObject(env);
+    expect(seenEnv).not.toHaveProperty("HOME");
+    expect(seenEnv?.TMPDIR).not.toBe(process.env.TMPDIR);
   });
 
   test("caches results per path and provider until reset", async () => {

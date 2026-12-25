@@ -20,6 +20,8 @@ import { mkdtempSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 
+import { createRunTempDir } from "../run-temp-dir.js";
+import type { RunTempDir } from "../run-temp-dir.js";
 import { buildDefaultSandboxPolicy } from "../spawn-agent.js";
 import { activeSandboxName } from "./resolver.js";
 import { resolveHarnessSandboxDecision } from "./selection.js";
@@ -301,17 +303,30 @@ async function runProbe(
   const ownsWorkingDir = options.workingDir === undefined;
   const workingDir = options.workingDir ?? mkdtempSync(join(tmpdir(), "devintern-harness-probe-"));
 
+  let temp: RunTempDir | undefined;
+  /** Best-effort: a leftover temp dir is harmless. */
+  const removeDirs = (): void => {
+    try {
+      temp?.remove();
+      if (ownsWorkingDir) rmSync(workingDir, { recursive: true, force: true });
+    } catch {
+      // The worker's stale temp sweep collects it.
+    }
+  };
+
   try {
+    // Same private temp directory as a real run, so the probe tests its grants.
+    temp = createRunTempDir();
+    const childEnv: NodeJS.ProcessEnv = { ...env, ...temp.env };
     const policy = {
-      ...buildDefaultSandboxPolicy(workingDir),
+      ...buildDefaultSandboxPolicy(workingDir, temp.path),
       harnessName: options.harnessName,
-      // The probe spawns with `env` below; providers must evaluate overrides
-      // against that env rather than the CLI's own process.env.
-      env,
+      // The probe spawns with `childEnv` below; providers must evaluate
+      // overrides against that env rather than the CLI's own process.env.
+      env: childEnv,
     };
     const wrapped = await options.provider.wrapCommand(options.path, ["--version"], policy);
-    const spawnEnv: NodeJS.ProcessEnv = { ...env };
-    Object.assign(spawnEnv, wrapped.env);
+    const spawnEnv: NodeJS.ProcessEnv = { ...childEnv, ...wrapped.env };
 
     return await new Promise<HarnessSandboxProbeResult>((resolve) => {
       let settled = false;
@@ -327,13 +342,7 @@ async function runProbe(
         // Best-effort and non-blocking: per-run provider state (settings or
         // profile dirs) must not leak, but must not delay the verdict either.
         wrapped.cleanup?.().catch(() => {});
-        if (ownsWorkingDir) {
-          try {
-            rmSync(workingDir, { recursive: true, force: true });
-          } catch {
-            // Best-effort cleanup: a leftover temp dir is harmless.
-          }
-        }
+        removeDirs();
         // oxlint-disable-next-line promise/no-multiple-resolved -- `settled` guards a single resolution.
         resolve(result);
       };
@@ -387,13 +396,7 @@ async function runProbe(
       });
     });
   } catch (error) {
-    if (ownsWorkingDir) {
-      try {
-        rmSync(workingDir, { recursive: true, force: true });
-      } catch {
-        // Best-effort cleanup.
-      }
-    }
+    removeDirs();
     const reason = error instanceof Error ? error.message : String(error);
     return { ok: false, reason };
   }

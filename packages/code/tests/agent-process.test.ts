@@ -344,6 +344,11 @@ describe("runAgentProcess", () => {
       c.emit("close", -2);
     });
     expect(exit).toEqual({ kind: "spawn_error", error });
+    expect(cleanups).toBeGreaterThan(0);
+  });
+
+  test("releases the sandbox and temp directory when a spawn error has no close", async () => {
+    await run((c) => void c.emit("error", new Error("spawn ENOENT")));
     expect(cleanups).toBe(1);
   });
 

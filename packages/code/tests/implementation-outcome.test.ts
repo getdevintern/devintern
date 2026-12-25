@@ -354,7 +354,7 @@ describe("prompt instruction", () => {
     ];
     for (const prompt of prompts) {
       expect(prompt.split(SCRATCH_DIR_NOTE)).toHaveLength(2);
-      expect(prompt.match(/share the temp directory|share \$TMPDIR/g)).toHaveLength(1);
+      expect(prompt.match(/run on this machine at the same time|share \$TMPDIR/g)).toHaveLength(1);
     }
   });
 
