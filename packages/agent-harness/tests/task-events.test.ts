@@ -408,6 +408,7 @@ describe("Codex task events", () => {
       inputTokens: 2000,
       outputTokens: 30,
       cachedInputTokens: 500,
+      cacheWriteTokens: 0,
       reasoningTokens: 10,
     });
   });
@@ -436,6 +437,38 @@ describe("Codex task events", () => {
     });
     // Repeating the old total reports nothing about this run.
     expect(readCodexRunUsage(earlier + started(1) + total(2, 1000, 100), 1e12)).toBeUndefined();
+  });
+
+  test("cache writes follow the running total; a log without them leaves them unknown", () => {
+    const at = (seconds: number, payload: object) =>
+      `${JSON.stringify({ timestamp: new Date(1e12 + seconds * 1000).toISOString(), type: "event_msg", payload })}\n`;
+    const started = (seconds: number) => at(seconds, { type: "task_started" });
+    const total = (seconds: number, input: number, cacheWrite?: number) =>
+      at(seconds, {
+        type: "token_count",
+        info: { total_token_usage: { input_tokens: input, cache_write_input_tokens: cacheWrite } },
+      });
+    const tokens = (log: string) => readCodexRunUsage(log, 1e12)?.tokens;
+    const earlier = started(-60) + total(-30, 1000, 300);
+
+    expect(tokens(earlier + started(1) + total(2, 1700, 450))).toEqual({
+      inputTokens: 700,
+      cacheWriteTokens: 150,
+    });
+    // A reported count that did not grow is a real zero.
+    expect(tokens(earlier + started(1) + total(2, 1700, 300))).toEqual({
+      inputTokens: 700,
+      cacheWriteTokens: 0,
+    });
+    // Only the cache writes fell: the count still started over.
+    expect(tokens(earlier + started(1) + total(2, 1200, 80))).toEqual({
+      inputTokens: 1200,
+      cacheWriteTokens: 80,
+    });
+    // Older Codex versions do not write the count.
+    const old = tokens(started(-60) + total(-30, 1000) + started(1) + total(2, 1700));
+    expect(old).toEqual({ inputTokens: 700 });
+    expect(old).not.toHaveProperty("cacheWriteTokens");
   });
 
   test("only trusts the session id the CLI prints first", async () => {

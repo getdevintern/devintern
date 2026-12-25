@@ -1,7 +1,7 @@
 /**
  * Agent-usage part of the demo seed (see `seed.ts`): one agent call per seeded
  * pipeline stage, so the Stats view and the run page show agent time and
- * tokens. Codex reports no cache writes, and some runs reported no tokens.
+ * tokens. Some runs reported no tokens.
  */
 
 import type { Database } from "bun:sqlite";
@@ -47,6 +47,7 @@ function tokensFor(harness: string, durationMs: number): RunAgentUsage["usage"] 
       inputTokens: perMinute(61_000),
       outputTokens: perMinute(900),
       cachedInputTokens: perMinute(54_000),
+      cacheWriteTokens: perMinute(5_000),
       reasoningTokens: perMinute(350),
     };
   }

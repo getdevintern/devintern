@@ -52,7 +52,7 @@ export interface AgentTokenCounts {
   inputTokens?: number;
   outputTokens?: number;
   cachedInputTokens?: number;
-  /** Input written to the prompt cache; Codex has no such count. */
+  /** Input written to the prompt cache; older Codex versions do not report it. */
   cacheWriteTokens?: number;
   reasoningTokens?: number;
 }
