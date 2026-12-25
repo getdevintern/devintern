@@ -35,6 +35,12 @@ function columnsOf(db: Database, table: string): string[] {
   return rows.map((row) => row.name).sort();
 }
 
+/** Every table's columns, by table name. */
+function schemaOf(db: Database): Record<string, string[]> {
+  const tables = db.query("SELECT name FROM sqlite_master WHERE type = 'table'").values();
+  return Object.fromEntries(tables.map(([name]) => [name, columnsOf(db, String(name))]));
+}
+
 function withDb<T>(dbPath: string, action: (db: Database) => T): T {
   const db = new Database(dbPath);
   try {
@@ -97,19 +103,27 @@ function beforeTransaction(db: Database, act: () => void): void {
 }
 
 describe("several processes opening one state database", () => {
-  test("a brand-new runs database", async () => {
-    const complete = withDb(join(root, "expected.db"), (db) => {
-      initRunsSchema(db);
-      return columnsOf(db, "runs");
-    });
-    const dirs = roundDirs(10);
+  // The real stores, so the switch of a new file to WAL is part of the race.
+  test.each([
+    { target: "runs", create: (dbPath: string) => new RunStore(dbPath).close() },
+    { target: "worker-state", create: (dbPath: string) => new WorkerState(dbPath).close() },
+    { target: "webhook-queue", create: (dbPath: string) => new WebhookQueue({ dbPath }).close() },
+  ])(
+    "a brand-new $target database",
+    async ({ target, create }) => {
+      const expected = join(root, "expected.db");
+      create(expected);
+      const complete = withDb(expected, schemaOf);
+      const dirs = roundDirs(10);
 
-    expect(await openTogether("runs-schema", dirs)).toEqual([]);
+      expect(await openTogether(target, dirs)).toEqual([]);
 
-    for (const dir of dirs) {
-      expect(withDb(join(dir, "queue.db"), (db) => columnsOf(db, "runs"))).toEqual(complete);
-    }
-  }, 60_000);
+      for (const dir of dirs) {
+        expect(withDb(join(dir, "queue.db"), schemaOf)).toEqual(complete);
+      }
+    },
+    60_000,
+  );
 
   test("an older runs database, with its outcome_class backfill", async () => {
     const dirs = roundDirs(4);
@@ -151,7 +165,6 @@ describe("several processes opening one state database", () => {
       dropped: {
         ci_fix_state: ["rerun_sha", "rerun_accepted"],
         actioned_tasks: ["verified", "pending", "transition_status"],
-        agent_prs: ["changed_lines"],
       },
     },
     {
@@ -267,6 +280,27 @@ describe("losing a migration race", () => {
 
     expect(raced).toBe(true);
     expect(columnsOf(db, "runs")).toEqual(complete);
+  });
+
+  test.each([
+    ["ci_fix_state", "rerun_accepted", "INTEGER NOT NULL DEFAULT 0"],
+    ["actioned_tasks", "pending", "INTEGER NOT NULL DEFAULT 0"],
+    ["agent_prs", "changed_lines", "INTEGER"],
+  ])("worker state: %s.%s added by another process counts as migrated", (table, column, type) => {
+    initWorkerStateSchema(db);
+    const complete = columnsOf(db, table);
+    db.run(`ALTER TABLE ${table} DROP COLUMN ${column}`);
+    let raced = false;
+    beforeStatement(db, `ADD COLUMN ${column}`, () => {
+      expect(columnsOf(other, table)).not.toContain(column);
+      other.run(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
+      raced = true;
+    });
+
+    initWorkerStateSchema(db);
+
+    expect(raced).toBe(true);
+    expect(columnsOf(db, table)).toEqual(complete);
   });
 
   test("the outcome_class backfill is not repeated by the process that lost", () => {

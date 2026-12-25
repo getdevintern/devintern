@@ -1,7 +1,11 @@
 import type { Database } from "bun:sqlite";
+import { SQLiteError } from "bun:sqlite";
 
 /** Default wait before a contended SQLite write fails with `SQLITE_BUSY`. */
 export const SQLITE_BUSY_TIMEOUT_MS = 5_000;
+
+/** Pause between attempts to switch a contended database to WAL. */
+const WAL_RETRY_DELAY_MS = 5;
 
 /**
  * Configure one connection to the shared worker state database.
@@ -23,8 +27,32 @@ export function configureSqliteConnection(
   if (options.readonly) {
     return;
   }
-  db.run("PRAGMA journal_mode = WAL");
+  enableWal(db);
   db.run("PRAGMA synchronous = NORMAL");
+}
+
+/**
+ * Switch the database to WAL, waiting for other processes that open the same
+ * new file. The switch upgrades a read lock to a write lock, and SQLite fails
+ * that at once with `SQLITE_BUSY`, without applying `busy_timeout`. Once the
+ * database is in WAL mode, the pragma no longer needs the lock.
+ */
+function enableWal(db: Database): void {
+  const deadline = Date.now() + SQLITE_BUSY_TIMEOUT_MS;
+  while (true) {
+    try {
+      db.run("PRAGMA journal_mode = WAL");
+      return;
+    } catch (error) {
+      if (!isBusyError(error) || Date.now() >= deadline) throw error;
+    }
+    Bun.sleepSync(WAL_RETRY_DELAY_MS);
+  }
+}
+
+/** Whether another connection's lock caused `error` (`SQLITE_BUSY` or an extended code of it). */
+function isBusyError(error: unknown): boolean {
+  return error instanceof SQLiteError && (error.code?.startsWith("SQLITE_BUSY") ?? false);
 }
 
 /**

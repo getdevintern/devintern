@@ -9,7 +9,7 @@
 import type { Database } from "bun:sqlite";
 
 import { parseRowObject, requireString } from "./row-parse";
-import { addColumn, hasColumn } from "./sqlite";
+import { addColumn, addColumns, hasColumn } from "./sqlite";
 
 /** Read the column names of a table from `PRAGMA table_info`. */
 export function readColumnNames(db: Database, table: string): string[] {
@@ -147,28 +147,16 @@ function initAgentPrSchema(db: Database): void {
   }).immediate();
 }
 
-/**
- * Add the merge-outcome and size columns to a registry created before they existed.
- * A concurrent opener racing the same `ALTER TABLE` sees SQLite's
- * duplicate-column error, which means the migration already applied.
- */
+/** Add the merge-outcome and size columns to a registry created before they existed. */
 function addAgentPrCloseColumns(db: Database): void {
-  const columns = readColumnNames(db, "agent_prs");
-  for (const [name, definition] of [
-    ["close_reason", "TEXT"],
-    ["merged_at", "INTEGER"],
-    ["host_merged_at", "INTEGER"],
-    ["merged_into", "TEXT"],
-    ["merged_into_default", "INTEGER"],
-    ["changed_lines", "INTEGER"],
-  ]) {
-    if (columns.includes(name)) continue;
-    try {
-      db.run(`ALTER TABLE agent_prs ADD COLUMN ${name} ${definition}`);
-    } catch (error) {
-      if (!/duplicate column name/i.test((error as Error).message)) throw error;
-    }
-  }
+  addColumns(db, "agent_prs", [
+    "close_reason TEXT",
+    "merged_at INTEGER",
+    "host_merged_at INTEGER",
+    "merged_into TEXT",
+    "merged_into_default INTEGER",
+    "changed_lines INTEGER",
+  ]);
 }
 
 /**
