@@ -4,6 +4,7 @@ import {
   outcomeRunDisposition,
   parseImplementationOutcome,
 } from "../agent/implementation-outcome";
+import { CONFIDENTIAL_BODY_NOTE } from "../task/confidential";
 import type { StackBase } from "../dependencies/gate";
 import {
   isStackBaseReleased,
@@ -453,7 +454,7 @@ function buildConfidentialPrBody(input: PrBodyInput): string {
     issue?.sameRepository
       ? renderIssueReference(issue, leavesTicketOpen(report, remainingWork, issue))
       : "",
-    `Task ${taskKey} is confidential, so its title, description, and implementation ` +
+    `Task ${taskKey} ${CONFIDENTIAL_BODY_NOTE} implementation ` +
       "summary are not included here. See the ticket for details.",
     attribution === false ? "" : `---\n\n${renderPrAttribution(taskKey, issue)}`,
   ]

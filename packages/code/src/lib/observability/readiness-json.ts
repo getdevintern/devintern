@@ -18,11 +18,13 @@ import {
 import {
   OTHER_LOGIN_METHODS,
   WORKER_PILOT_NOT_STARTED,
+  shellQuote,
   workerLoginCommandFor,
   workspaceEnvPrefixFor,
   workspaceFlagFor,
 } from "../account/worker-pilot";
 import { sampleTaskAddCommand } from "../init/worker-init-first-task";
+import { TRACKER_CAPABILITIES, newWorkspaceQuery } from "../trackers/capabilities";
 import { workspaceConfigPath, workspaceEnvPath } from "../workspace/paths";
 import { SIGN_IN_FOR_GITHUB_LEAD } from "./next-steps-text";
 import { connectTargetLabel, needsDevInternSession, personStepOf } from "./person-step";
@@ -406,6 +408,47 @@ function defaultFixCommands(workspaceDir: string, home?: string): Required<FixCo
   };
 }
 
+/**
+ * The step for a workspace with nothing to pick up: save the tracker's default
+ * query, as the wizard's Enter does. A tracker without a default (Asana) needs
+ * a query only the user can write, so the command then checks the edited file.
+ */
+export function missingQueryStep(workspaceDir: string, tracker: string, home?: string): NextStep {
+  const lead = "No ready-tasks query is set, so the worker would pick up nothing";
+  const query = newWorkspaceQuery(tracker);
+  if (!query) {
+    const example = TRACKER_CAPABILITIES[tracker]?.queryExample;
+    return {
+      id: "fix-query",
+      message:
+        `${lead}. Set [defaults].task_query in ${workspaceConfigPath(workspaceDir)}` +
+        `${example ? ` (for example \`${example}\`)` : ""}, then check again with this command`,
+      command: doctorCommand(workspaceDir, home),
+    };
+  }
+  return {
+    id: "fix-query",
+    message: `${lead}. This saves the default query for your tracker; change --task-query to select other tasks`,
+    command:
+      `${workspaceEnvPrefixFor(workspaceDir, home)}devintern worker init --non-interactive --yes ` +
+      `--task-query ${shellQuote(query)} --json`,
+  };
+}
+
+/** The {@link missingQueryStep} the `work-sources` row carries when there is nothing to acquire. */
+export function missingQueryStepOf(checks: readonly ReadinessCheck[]): NextStep | undefined {
+  return checks.find((check) => check.id === "work-sources")?.nextStep;
+}
+
+/** Add the query step after the fixes and before the steps that wait for a person to sign in. */
+function withMissingQueryStep(steps: NextStep[], checks: readonly ReadinessCheck[]): NextStep[] {
+  const step = missingQueryStepOf(checks);
+  if (!step) return steps;
+  const signIn = steps.findIndex((s) => s.id === "sign-in" || needsDevInternSession(s.id));
+  const at = signIn < 0 ? steps.length : signIn;
+  return [...steps.slice(0, at), step, ...steps.slice(at)];
+}
+
 function checkSummary(check: ReadinessCheck): string {
   return `${check.label}: ${check.detail ?? "not ready"}${check.hint ? `. ${check.hint}` : ""}`;
 }
@@ -556,12 +599,16 @@ export function setupStateFor(
   setup: SetupState;
   summary: string;
 } {
+  const missingQuery = missingQueryStepOf(checks) !== undefined;
+  const queryNote = missingQuery
+    ? " The ready-tasks query is missing, so the worker would pick up nothing."
+    : "";
   const failed = checks.filter((check) => check.status === "fail");
   if (failed.length > 0) {
     const labels = [...new Set(failed.map((check) => check.label))].join(", ");
     return {
       setup: "not_ready",
-      summary: `${failed.length} check${failed.length === 1 ? "" : "s"} failed (${labels}).`,
+      summary: `${failed.length} check${failed.length === 1 ? "" : "s"} failed (${labels}).${queryNote}`,
     };
   }
   const actions = checks.filter((check) => check.status === "action");
@@ -577,6 +624,7 @@ export function setupStateFor(
             : [],
         ),
       ),
+      ...(missingQuery ? ["setting the missing ready-tasks query"] : []),
     ];
     return {
       setup: "action_required",
@@ -589,7 +637,7 @@ export function setupStateFor(
   if (worker?.status === "ok") {
     return {
       setup: "complete",
-      summary: `every check passed${withWarnings} and the worker is ${worker.detail ?? "running"}.`,
+      summary: `every check passed${withWarnings} and the worker is ${worker.detail ?? "running"}.${queryNote}`,
     };
   }
   if (worker?.status === "warn") {
@@ -597,18 +645,19 @@ export function setupStateFor(
       setup: "ready",
       summary:
         `every check passed${withWarnings}, but the worker's state could not be verified here; ` +
-        "check with `devintern worker status` on the host and start the service only if no worker is running there.",
+        "check with `devintern worker status` on the host and start the service only if no worker is running there." +
+        queryNote,
     };
   }
   if (options.serviceUnavailable !== undefined) {
     return {
       setup: "ready",
-      summary: `every check passed${withWarnings}; no background service is available on this host, so run the worker in the foreground (\`devintern worker\`) to finish setup.`,
+      summary: `every check passed${withWarnings}; no background service is available on this host, so run the worker in the foreground (\`devintern worker\`) to finish setup.${queryNote}`,
     };
   }
   return {
     setup: "ready",
-    summary: `every check passed${withWarnings}; start the worker (background service) to finish setup.`,
+    summary: `every check passed${withWarnings}; start the worker (background service) to finish setup.${queryNote}`,
   };
 }
 
@@ -657,7 +706,7 @@ export function buildWorkerDoctorReport(
 ): WorkerDoctorReport {
   const reportChecks = checks.map(toReportCheck);
   const result = resultFor(reportChecks);
-  const nextSteps = blockerNextSteps(checks, options);
+  const nextSteps = withMissingQueryStep(blockerNextSteps(checks, options), checks);
   const worker = checks.find((check) => check.id === "worker");
   if (result === "success" && worker?.status === "warn") {
     nextSteps.push(checkWorkerStep(options.workspaceDir, options.home));

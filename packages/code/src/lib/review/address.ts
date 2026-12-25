@@ -29,10 +29,15 @@ import { parseChangeRequestUrl } from "../code-host/index";
 import { agentSandboxPolicy, getSandbox } from "../agent/sandbox";
 import { shouldEchoAgentOutput } from "../observability/child-output";
 import { createHarnessLogSink } from "../observability/harness-logs";
-import { redactSecrets, stripAnsi } from "../observability/worker-logs";
 import { beginRun, currentRunStep, endRun, recordRunStage } from "../state/run-recorder";
 import type { RunOrigin } from "../state/run-recorder";
 import { failureFromError, tagOutcomeClass } from "../state/run-outcome";
+import { isConfidentialChange } from "../task/confidential";
+import type { ProcessedReviewFeedback } from "../../types/github-webhooks";
+import { recordFeedbackOutcomes, resolveFeedback } from "./feedback-outcomes";
+import type { FeedbackResolution } from "./feedback-outcomes";
+import { assertAgentSucceeded } from "./agent-failure";
+import type { AgentRunResult } from "./agent-failure";
 import { formatCiFixPrompt, formatReviewPrompt } from "./formatter";
 import type { CiFailureFeedback } from "./formatter";
 import type { MentionTrigger } from "./mention-trigger";
@@ -74,28 +79,6 @@ function readCiFeedbackFile(filePath: string): CiFailureFeedback {
     throw new Error(`Invalid CI feedback file: ${filePath}`);
   }
   return parsed;
-}
-
-/**
- * Outcome of one review/CI-fix agent run.
- *
- * `failureReason` carries the harness outcome that explains `success: false`.
- * The generic "agent failed" exception used to drop this detail, so a spawn
- * error such as `E2BIG: argument list too long` reached error tracking with no
- * actionable cause.
- */
-export interface AgentRunResult {
-  success: boolean;
-  /** Combined stdout + stderr (stderr appended), for logs and failure reasons. */
-  output: string;
-  /**
-   * The agent's stdout alone. Callers that parse the agent's final answer
-   * must use this: stderr can carry a transcript echoing the prompt.
-   */
-  stdout?: string;
-  maxTurnsReached?: boolean;
-  /** Why the run failed; absent on success and on the max-turns path. */
-  failureReason?: string;
 }
 
 /**
@@ -336,7 +319,12 @@ async function prepareReviewPrompt(
   prUrl: string,
   prNumber: number,
   ciFeedback: CiFailureFeedback | undefined,
-): Promise<{ prompt: string; commitSummary: string } | null> {
+): Promise<{
+  prompt: string;
+  commitSummary: string;
+  /** The review feedback in the prompt; unset for a CI-fix run. */
+  feedback?: ProcessedReviewFeedback;
+} | null> {
   if (ciFeedback) {
     if (ciFeedback.failures.length === 0) {
       throw new Error("CI feedback contains no failing checks.");
@@ -398,6 +386,7 @@ async function prepareReviewPrompt(
   return {
     prompt: formatReviewPrompt(selection.feedback),
     commitSummary: `Address review feedback from ${selection.feedback.reviewer}`,
+    feedback: selection.feedback,
   };
 }
 
@@ -677,84 +666,21 @@ function assertExpectedHead(actualSha: string, expected: string | undefined, lab
   }
 }
 
-/** Longest output excerpt appended to a failure message (keeps events readable). */
-const AGENT_FAILURE_EXCERPT_MAX = 500;
-
-/** Return the last non-empty output line, stripped of ANSI and bounded in size. */
-function lastMeaningfulOutputLine(output: string): string | undefined {
-  // Split on raw line breaks first: `stripAnsi` deletes `\r`, so splitting after
-  // it would merge `\r`-based progress updates (and the real error at the end)
-  // into one line.
-  const lines = output
-    .split(/\r\n|\r|\n/)
-    .map((line) => stripAnsi(line).trim())
-    .filter(Boolean);
-  const last = lines.at(-1);
-  if (!last) return undefined;
-  // Keep the tail: the actionable error is the end of a long progress line.
-  return last.length > AGENT_FAILURE_EXCERPT_MAX
-    ? `...${last.slice(-AGENT_FAILURE_EXCERPT_MAX)}`
-    : last;
-}
-
-/**
- * Build the error message for a failed agent run.
- *
- * Always names the harness outcome (`exited with code 1`, a spawn failure, a
- * timeout) and appends the last meaningful output line, because a bare
- * "Agent failed to complete successfully" is not actionable in logs or error
- * tracking. The spawn-error output already contains the reason, so it is not
- * repeated.
- *
- * Both the reason and the excerpt are passed through `redactSecrets`, because
- * this message is thrown and reaches error tracking (see `captureError`),
- * where the generic Sentry `redactText` does not mask env-style credentials.
- *
- * @param result - A run result whose `success` is false.
- * @returns Human-readable, bounded, credential-free failure description.
- */
-export function describeAgentFailure(result: AgentRunResult): string {
-  const reason = redactSecrets(result.failureReason ?? "agent process did not report success");
-  const message = `Agent failed to complete successfully: ${reason}`;
-  const lastLine = lastMeaningfulOutputLine(redactSecrets(result.output));
-  if (!lastLine || reason.toLowerCase().includes(lastLine.toLowerCase())) {
-    return message;
-  }
-  return `${message}\nLast agent output: ${lastLine}`;
-}
-
-/** Validate the agent run outcome, throwing on max-turns or failure. */
-function assertAgentSucceeded(agentResult: AgentRunResult): void {
-  if (agentResult.maxTurnsReached) {
-    console.error("\n❌ Agent reached max turns limit without completing the task");
-    throw tagOutcomeClass(
-      new Error("Agent reached max turns limit. Increase CLAUDE_MAX_TURNS environment variable."),
-      "agent",
-    );
-  }
-  if (!agentResult.success) {
-    const message = describeAgentFailure(agentResult);
-    console.error(`\n❌ ${message}`);
-    throw tagOutcomeClass(new Error(message), "agent");
-  }
-  console.log("\n✅ Agent completed successfully");
-}
-
 /** Mark review comments addressed unless suppressed by CI-fix / no-reply / no-push. */
 async function acknowledgeIfRequested(
   adapter: ReviewAdapter,
-  ciFeedback: CiFailureFeedback | undefined,
+  resolution: FeedbackResolution | undefined,
   noReply: boolean,
   noPush: boolean,
   agentOutput: string,
 ): Promise<void> {
-  if (ciFeedback) return;
+  if (!resolution) return;
   if (noReply) {
     console.log("\n⏭️  Skipping marking comments (--no-reply flag)");
     return;
   }
   if (!noPush) {
-    await adapter.acknowledge(agentOutput);
+    await adapter.acknowledge(agentOutput, resolution);
   }
 }
 
@@ -843,7 +769,7 @@ export async function addressReview(
 
   const prepared = await prepareReviewPrompt(adapter, pr, repoSlug, prUrl, prNumber, ciFeedback);
   if (!prepared) return;
-  const { prompt, commitSummary } = prepared;
+  const { prompt, commitSummary, feedback } = prepared;
 
   // Fork PRs: the worktree below fetches and pushes `origin/<head ref>`, i.e. a
   // branch of the base repository. A fork branch that shares its name with an
@@ -910,11 +836,22 @@ export async function addressReview(
     const work = hasUncommittedWork(workDir);
     const hasUncommitted = work.success && work.dirty;
 
-    if (!hasUncommitted && !hasUnpushed) {
+    const codeChanged = hasUncommitted || hasUnpushed;
+    const resolution =
+      feedback &&
+      resolveFeedback({
+        feedback,
+        stdout: agentResult.stdout,
+        codeChanged,
+        confidential: isConfidentialChange(pr),
+      });
+
+    if (!codeChanged) {
       await finishWithoutChanges({
         adapter,
         ciFeedback,
-        noReply,
+        resolution,
+        mayReply: !noReply && !noPush,
         prUrl,
         headSha: pr.head.sha,
         answer: agentResult.stdout,
@@ -977,10 +914,9 @@ export async function addressReview(
     }
 
     // Mark comments as addressed if requested (only if push succeeded)
-    await acknowledgeIfRequested(adapter, ciFeedback, noReply, noPush, agentResult.output);
-
+    await acknowledgeIfRequested(adapter, resolution, noReply, noPush, agentResult.output);
     logReviewSuccess(identity, prNumber, prUrl, ciFeedback);
-    endRun("succeeded");
+    endRun("succeeded", recordFeedbackOutcomes(resolution));
     return;
   } catch (error) {
     endInterruptedRun(error);

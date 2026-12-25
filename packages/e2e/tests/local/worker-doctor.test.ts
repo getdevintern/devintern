@@ -349,15 +349,19 @@ test.skipIf(!builtCli)(
       expect(doctor.exitCode, doctor.stdout + doctor.stderr).toBe(0);
       const document = JSON.parse(doctor.stdout) as {
         setup: string;
+        summary: string;
         nextSteps: Array<{ id: string; command: string }>;
       };
       expect(document.setup).toBe("ready");
-      // The first step depends on the host: `service` with a systemd user bus,
-      // `run-foreground` without one (containers, sandboxes).
+      // The fixture has no tracker query, so setting one leads. The next step depends
+      // on the host: `service` with a systemd user bus, `run-foreground` without one
+      // (containers, sandboxes).
       const ids = document.nextSteps.map((step) => step.id);
-      expect(["service", "run-foreground"]).toContain(ids[0]);
-      expect(ids).toHaveLength(2);
-      expect(ids[1]).toBe("try-first-task");
+      expect(ids).toHaveLength(3);
+      expect(ids[0]).toBe("fix-query");
+      expect(["service", "run-foreground"]).toContain(ids[1]);
+      expect(ids[2]).toBe("try-first-task");
+      expect(document.summary).toContain("The ready-tasks query is missing");
       const command = document.nextSteps.find((step) => step.id === "try-first-task")!.command;
       expect(command).toContain("devintern worker add --title ");
 

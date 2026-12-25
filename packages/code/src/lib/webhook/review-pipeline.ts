@@ -10,23 +10,27 @@ import { beginRun, endRun } from "../state/run-recorder";
 import { failureFromError } from "../state/run-outcome";
 import type { RunFailure } from "../state/run-outcome";
 import type { RunOutcomeDetail } from "../state/run-recorder";
-import { WorkerState } from "../state/worker-state";
 import { formatReviewPrompt } from "../review/formatter";
 import { closedPrState, replyToClosedPrMention } from "../review/closed-pr-mention";
 import type { ClosedPrState } from "../review/closed-pr-mention";
-import { isBotAuthored } from "../review/mention-trigger";
+import { isBotAuthored, isWorkerComment } from "../review/mention-trigger";
+import { listFeedbackItems, resolveFeedback } from "../review/feedback-outcomes";
+import {
+  attachThreads,
+  isWorkerReplyReview,
+  threadRootId,
+} from "../code-host/github/review-threads";
+import { isConfidentialChange } from "../task/confidential";
 import { Utils } from "../utils";
 import { hasUncommittedWork } from "../utils/git-stage";
 import { WorktreeBusyError } from "../worker/usage-limit-protocol";
 import {
   processReviewComment,
-  processReviewEvent,
   reviewMentionsBot,
   shouldProcessReview,
 } from "../code-host/github/webhook";
 import type {
   IssueCommentEvent,
-  ProcessedReviewComment,
   PullRequestReviewEvent,
   WebhookServerConfig,
 } from "../../types/github-webhooks";
@@ -53,6 +57,8 @@ import { ensureWorkerFailover } from "../worker/failover";
 import { isHarnessDeferralError } from "../agent/provider-block";
 import { deferIfProviderBlocked, selectHarnessForEvent } from "./provider-block-defer";
 import { runAgentHarnessForReview } from "./agent-review";
+import { buildFeedback, settleFeedback } from "./review-feedback";
+import type { FeedbackSource } from "./review-feedback";
 
 /**
  * Trigger phrases that indicate the reviewer wants an auto-review loop
@@ -325,79 +331,7 @@ export async function processIssueCommentAsync(
     installation: event.installation,
   };
 
-  await processReviewAsync(syntheticEvent, config);
-}
-
-/**
- * Add hooray reactions to top-level review comments after a successful fix.
- *
- * @param client - GitHub reviews client
- * @param owner - Repository owner
- * @param repo - Repository name
- * @param comments - Comments to mark as addressed
- * @param verbose - Log reaction failures when true
- */
-async function markCommentsAsAddressed(
-  client: GitHubReviewsClient,
-  owner: string,
-  repo: string,
-  comments: ProcessedReviewComment[],
-  _verbose = false,
-): Promise<void> {
-  if (comments.length === 0) {
-    return;
-  }
-
-  // Local dedupe marker: record every in-scope comment (replies included) so
-  // the thread dedupes fully. Reactions skip replies — the thread root carries
-  // the single human-readable 🎉.
-  const workerState = new WorkerState();
-  try {
-    workerState.markCommentsAddressed(
-      `${owner}/${repo}`,
-      "review",
-      comments.map((c) => c.id),
-    );
-  } finally {
-    workerState.close();
-  }
-
-  const topLevelComments = comments.filter((c) => !c.isReply);
-  const replyCount = comments.length - topLevelComments.length;
-
-  if (replyCount > 0) {
-    console.log(`   Skipping ${replyCount} reply comment(s) (only marking top-level)`);
-  }
-
-  if (topLevelComments.length === 0) {
-    console.log(`   No top-level comments to mark`);
-    return;
-  }
-
-  console.log(`🎉 Marking ${topLevelComments.length} comment(s) as addressed...`);
-  let successCount = 0;
-  let failCount = 0;
-
-  for (const comment of topLevelComments) {
-    try {
-      await client.addReactionToComment(owner, repo, comment.id, "hooray");
-      successCount++;
-    } catch (error) {
-      failCount++;
-      // Cosmetic only — dedupe is local, so a reaction failure can never
-      // cause the comment to be re-processed.
-      console.warn(
-        `   ⚠️  Failed to add reaction to comment ${comment.id}: ${(error as Error).message}`,
-      );
-    }
-  }
-
-  if (successCount > 0) {
-    console.log(`🎉 Reacted to ${successCount} comment(s) (visual feedback)`);
-  }
-  if (failCount > 0) {
-    console.warn(`⚠️  Failed to mark ${failCount} comment(s) (cosmetic only)`);
-  }
+  await processReviewAsync(syntheticEvent, config, "issue_comment");
 }
 
 /**
@@ -463,13 +397,14 @@ async function handleClosedPrMention(
 async function processReviewAsync(
   event: PullRequestReviewEvent,
   config: WebhookServerConfig,
+  source: FeedbackSource = "review",
 ): Promise<void> {
   const closed = closedPrState(event.pull_request);
   if (closed) {
     await handleClosedPrMention(event, closed);
     return;
   }
-  await processOpenPrReviewAsync(event, config);
+  await processOpenPrReviewAsync(event, config, source);
 }
 
 /**
@@ -511,14 +446,57 @@ function throwIfAgentDeferred(
 }
 
 /**
- * Process a `changes_requested` review: worktree, agent, commit, push, reactions.
+ * Fetch ALL review comments for the PR (not just from this review), or
+ * undefined when the review is only the worker's own reply in a thread.
+ */
+async function fetchThreadComments(
+  client: GitHubReviewsClient,
+  event: PullRequestReviewEvent,
+): Promise<Awaited<ReturnType<GitHubReviewsClient["getPullRequestReviewComments"]>> | undefined> {
+  const [owner = "", repo = ""] = event.repository.full_name.split("/");
+  console.log("📥 Fetching review comments...");
+  const comments = await client.getPullRequestReviewComments(
+    owner,
+    repo,
+    event.pull_request.number,
+  );
+  if (isWorkerReplyReview(event.review, comments)) {
+    console.log("⏭️  Skipping review: it is the worker's own reply");
+    return undefined;
+  }
+  return comments;
+}
+
+/**
+ * Local dedupe: the comments this worker has not addressed yet. GitHub
+ * reactions are visual feedback only and carry no gating meaning.
+ */
+function commentsToAddress(
+  owner: string,
+  repo: string,
+  comments: Parameters<typeof filterAddressedReviewComments>[2],
+): ReturnType<typeof filterAddressedReviewComments>["rawComments"] {
+  console.log(`   Found ${comments.length} total comment(s)`);
+  const { rawComments, alreadyAddressed } = filterAddressedReviewComments(owner, repo, comments);
+  if (alreadyAddressed > 0) {
+    console.log(`   ${alreadyAddressed} already addressed (skipping)`);
+  }
+  console.log(`   ${rawComments.length} remaining to address`);
+  return rawComments;
+}
+
+/**
+ * Process a `changes_requested` review: worktree, agent, commit, push, reactions
+ * and answers.
  *
  * @param event - Pull request review webhook payload
  * @param config - Server configuration
+ * @param source - Whether the event is a review or a PR comment adapted into one
  */
 async function processOpenPrReviewAsync(
   event: PullRequestReviewEvent,
   config: WebhookServerConfig,
+  source: FeedbackSource,
 ): Promise<void> {
   const [owner, repo] = event.repository.full_name.split("/");
   const prNumber = event.pull_request.number;
@@ -546,24 +524,12 @@ async function processOpenPrReviewAsync(
     // a GITHUB_TOKEN is also set.
     const gitAuthor = await resolveReviewGitAuthor(config);
 
-    // Fetch ALL review comments for the PR (not just from this review)
-    console.log("📥 Fetching review comments...");
-    const allRawComments = await githubClient.getPullRequestReviewComments(owner, repo, prNumber);
+    const threadComments = await fetchThreadComments(githubClient, event);
+    if (!threadComments) return;
+    // The worker's own replies are never feedback, whichever account wrote them.
+    const allRawComments = threadComments.filter((comment) => !isWorkerComment(comment.body));
 
-    console.log(`   Found ${allRawComments.length} total comment(s)`);
-
-    // Local dedupe: filter out comments this worker already addressed. GitHub
-    // reactions are visual feedback only and carry no gating meaning.
-    const { rawComments, alreadyAddressed } = filterAddressedReviewComments(
-      owner,
-      repo,
-      allRawComments,
-    );
-
-    if (alreadyAddressed > 0) {
-      console.log(`   ${alreadyAddressed} already addressed (skipping)`);
-    }
-    console.log(`   ${rawComments.length} remaining to address`);
+    const rawComments = commentsToAddress(owner, repo, allRawComments);
 
     // Check bot mention requirement (deferred from handleWebhook to avoid blocking 200 response)
     // Use ALL comments (before filtering addressed) so we don't miss mentions in addressed comments
@@ -617,6 +583,22 @@ async function processOpenPrReviewAsync(
       botCandidates,
     );
 
+    // Process unaddressed comments for feedback
+    const processedComments = await attachThreads(
+      authorizedComments.map((comment) => ({
+        ...processReviewComment(comment),
+        threadRootId: threadRootId(comment, threadComments),
+      })),
+      threadComments,
+      (comments) =>
+        keepAuthorizedComments(githubClient, { owner, repo, prNumber }, comments, botCandidates),
+    );
+    const feedback = buildFeedback(event, processedComments, source);
+    if (listFeedbackItems(feedback).length === 0) {
+      console.log("✅ All feedback in this review has been addressed already.");
+      return;
+    }
+
     // Attribute every harness execution this review performs to a durable run so
     // its transcript surfaces on the dashboard. Without an active run the sink
     // writes an unattributable `norun__nokey` log that `listRunHarnessLogs`
@@ -629,12 +611,6 @@ async function processOpenPrReviewAsync(
       branch,
       harness: resolveActiveHarness().harness.name,
     });
-
-    // Process unaddressed comments for feedback
-    const processedComments = authorizedComments.map(processReviewComment);
-
-    // Build feedback object
-    const feedback = processReviewEvent(event, processedComments);
 
     // Prepare the single reusable worktree for this review
     console.log(`🌿 Preparing worktree for branch: ${branch}`);
@@ -736,7 +712,7 @@ async function processOpenPrReviewAsync(
 
     if (!hasUncommitted && commitsAhead === 0) {
       console.warn("⚠️  No changes were made by @devintern/code");
-      // Still continue to mark comments as addressed if Agent determined no changes needed
+      // Still continue, to post the agent's answers
     } else if (hasUncommitted) {
       // Agent left uncommitted changes - try to commit with hook retry logic
       console.log("\n📝 Agent left changes uncommitted, committing now...");
@@ -751,14 +727,18 @@ async function processOpenPrReviewAsync(
 
     if (finalCommitsAhead === 0) {
       console.warn("⚠️  No new commits to push - Agent may not have made any changes");
-      // Still continue to mark comments as addressed
     } else if (!(await publishReviewChanges(ctx, finalCommitsAhead))) {
       fail("Failed to publish review changes", { outcomeClass: "internal", stage: "publish" });
       return;
     }
 
-    // Mark comments as addressed with hooray reaction
-    await markCommentsAsAddressed(githubClient, owner, repo, processedComments, config.debug);
+    const resolution = resolveFeedback({
+      feedback,
+      stdout: agentResult.stdout,
+      codeChanged: finalCommitsAhead > 0,
+      confidential: isConfidentialChange(event.pull_request),
+    });
+    runReason = await settleFeedback(githubClient, event, feedback, resolution);
 
     // The quota works, so a remembered text limit was not confirmed.
     reportStepHarnessSuccess(agentHarness);

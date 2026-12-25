@@ -2,29 +2,34 @@
 import { endRun } from "../state/run-recorder";
 import { recordNoChangeExplanation } from "./ci-fix-explanation";
 import { CiFixNoChangesError } from "./ci-fix-no-changes-error";
+import { recordFeedbackOutcomes } from "./feedback-outcomes";
+import type { FeedbackResolution } from "./feedback-outcomes";
 import type { CiFailureFeedback } from "./formatter";
 
 /**
  * Finish a run that produced no commits or working changes.
  *
- * A review run succeeds, after telling whoever asked (a dashboard request).
+ * A review run succeeds, after the agent's answers are posted on the change.
  * A CI-fix run keeps the agent's explanation and fails.
  *
  * @throws {CiFixNoChangesError} For a CI-fix run.
  */
 export async function finishWithoutChanges(params: {
-  adapter: { reportNoChanges?: () => Promise<void> };
+  adapter: { reportNoChanges?: (resolution: FeedbackResolution) => Promise<void> };
   ciFeedback: CiFailureFeedback | undefined;
-  noReply: boolean;
+  /** What the agent did with each comment; unset for a CI-fix run. */
+  resolution: FeedbackResolution | undefined;
+  /** Whether replies may be posted (neither `--no-reply` nor `--no-push`). */
+  mayReply: boolean;
   prUrl: string;
   headSha: string;
   /** The agent's stdout. */
   answer: string | undefined;
 }): Promise<void> {
-  const { adapter, ciFeedback, noReply, prUrl } = params;
-  if (!ciFeedback && !noReply) {
+  const { adapter, ciFeedback, resolution, mayReply, prUrl } = params;
+  if (resolution && mayReply) {
     try {
-      await adapter.reportNoChanges?.();
+      await adapter.reportNoChanges?.(resolution);
     } catch (error) {
       console.warn(`⚠️  Could not post the no-change reply: ${(error as Error).message}`);
     }
@@ -39,5 +44,5 @@ export async function finishWithoutChanges(params: {
     );
     throw new CiFixNoChangesError();
   }
-  endRun("succeeded", "agent made no changes");
+  endRun("succeeded", recordFeedbackOutcomes(resolution) ?? "agent made no changes");
 }

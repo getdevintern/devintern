@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { FEEDBACK_REPLY_MARKER } from "../src/lib/review/feedback-outcomes";
 import { GitLabReviewsClient } from "../src/lib/code-host/gitlab/reviews";
 
 function json(value: unknown, init: ResponseInit = {}): Response {
@@ -356,6 +357,26 @@ describe("GitLabReviewsClient", () => {
     const result = await client.getPollingSnapshot(42, 17);
     expect(result.assignedReviewerIds).toEqual([8]);
     expect(result.feedback).toEqual([expect.objectContaining({ discussionId: "open", noteId: 1 })]);
+  });
+
+  test("the worker's own replies are never feedback, but give a follow-up its context", async () => {
+    const own = { body: `No change made. Yes.\n\n${FEEDBACK_REPLY_MARKER}` };
+    const bot = { id: 7, username: "devintern-bot", state: "active" };
+    const discussions = [
+      {
+        id: "mixed",
+        individual_note: false,
+        notes: [note(1), note(2, { ...own, author: bot }), note(3)],
+      },
+      // Posted with the token of a person who is a member.
+      { id: "own", individual_note: false, notes: [note(4, own)] },
+    ];
+    const { client } = clientFor(discussions);
+    const polled = await client.getPollingSnapshot(42, 17);
+    expect(polled.feedback.map((item) => item.noteId)).not.toContain(4);
+    const context = await clientFor(discussions).client.getReviewContext("acme/widgets", 17);
+    expect(context.noteIds).toEqual([1, 3]);
+    expect(context.feedback.comments[1]?.thread?.map((message) => message.id)).toEqual([1, 2]);
   });
 
   test("maps GitLab mergeability without using GitHub state strings", async () => {

@@ -20,7 +20,7 @@ import {
   mentionsAnyBot,
 } from "../acquirers/mention-sweep";
 import type { TaskExecutionResult } from "../acquirers/task-polling";
-import { isBotAuthored } from "../review/mention-trigger";
+import { isBotAuthored, isWorkerComment } from "../review/mention-trigger";
 import type { MentionKind } from "../review/mention-trigger";
 import type { WebhookQueue } from "../state/webhook-queue";
 
@@ -150,7 +150,7 @@ export function createRelayMentionHandlers(options: RelayMentionHandlerOptions):
           // A review whose line comments @mention the bot counts too; its
           // threads are in scope of a review-triggered run.
           mentioningComments = (await github.listReviewComments(prNumber, review.id)).filter(
-            (comment) => mentionsAnyBot(comment.body, botNames),
+            (comment) => !isWorkerComment(comment.body) && mentionsAnyBot(comment.body, botNames),
           );
           mentioned = mentioningComments.length > 0;
         }

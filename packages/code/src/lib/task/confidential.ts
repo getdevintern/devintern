@@ -18,6 +18,9 @@ const DEFAULT_TITLE_TAGS = "[Confidential],[Security]";
 /** What stands in for the ticket title in published text. */
 export const CONFIDENTIAL_SUMMARY = "Confidential change";
 
+/** Opens the body of a confidential task's change request, after its key. */
+export const CONFIDENTIAL_BODY_NOTE = "is confidential, so its title, description, and";
+
 function configuredList(value: string | undefined, fallback: string): string[] {
   return (value ?? fallback)
     .split(",")
@@ -54,6 +57,22 @@ export function isConfidentialTask(
   return (
     labels.some((label) => marked.includes(label.trim().toLowerCase())) ||
     isConfidentialTitle(task.summary ?? task.fields?.summary, env)
+  );
+}
+
+/**
+ * Whether a pull or merge request belongs to a confidential task. Only the
+ * published title and body are known here: DevIntern writes neutral ones for
+ * such a task, and either is enough.
+ */
+export function isConfidentialChange(
+  change: { title?: string; body?: string | null },
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  return (
+    (change.title?.trim().endsWith(CONFIDENTIAL_SUMMARY) ?? false) ||
+    (change.body?.includes(CONFIDENTIAL_BODY_NOTE) ?? false) ||
+    isConfidentialTitle(change.title, env)
   );
 }
 
