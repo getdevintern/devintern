@@ -45,6 +45,8 @@ export interface WebhookServerFixtureOptions {
    * agent stub, e.g. a fake code host or a deterministic `AGENT_CLI_PATH`.
    */
   env?: Record<string, string>;
+  /** Variables to remove from the final environment, isolated defaults included. */
+  omitEnv?: readonly string[];
   /**
    * Server working directory (default: the root). The review pipeline runs
    * `address-review` and friends in this directory, so it must be a checkout.
@@ -250,6 +252,7 @@ export class WebhookServerFixture {
     if (options.gitlabWebhookSigningToken !== undefined) {
       env.GITLAB_WEBHOOK_SIGNING_TOKEN = options.gitlabWebhookSigningToken;
     }
+    for (const name of options.omitEnv ?? []) delete env[name];
     // Always pre-create the queue DB, even when the review queue is not paused:
     // otherwise the child migrates the legacy /tmp queue into this root and
     // recovers (and processes) whatever pending events it finds.

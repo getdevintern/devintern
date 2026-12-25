@@ -17,9 +17,12 @@
  * Every list answers one page. Any other route answers 404 and is kept in
  * {@link FakeGitHubPulls.unexpectedRequests}; GraphQL is not served, so a
  * product change that starts calling it fails loudly. Requests without the
- * per-run token answer 401. The request log keeps method, path, query,
- * status and the JSON body of writes, never headers.
+ * per-run token answer 401; with {@link FakeGitHubPulls.app} set, the App
+ * decides which credential each endpoint accepts instead. The request log
+ * keeps method, path, query, status and the JSON body of writes, never headers.
  */
+
+import type { FakeGitHubApp } from "./fake-github-app";
 
 /** One Checks API run on the head commit. */
 export interface FakeCheckRun {
@@ -66,6 +69,8 @@ export class FakeGitHubPulls {
   readonly number = 7;
   /** The only accepted bearer token; a test may replace it. */
   token = `ghp_e2e_${crypto.randomUUID().replace(/-/g, "")}`;
+  /** Authenticate as this GitHub App's installation instead of with {@link token}. */
+  app: FakeGitHubApp | undefined;
   readonly requests: FakeGitHubPullsRequest[] = [];
   readonly unexpectedRequests: FakeGitHubPullsRequest[] = [];
   labels: string[] = [];
@@ -137,13 +142,19 @@ export class FakeGitHubPulls {
     return response;
   }
 
-  /** Removing a label the PR lacks is a 404 the client tolerates. */
+  /** Removing a label the PR lacks is a 404 the client tolerates; so is a missing installation. */
   protected isExpected404(entry: FakeGitHubPullsRequest): boolean {
+    if (this.app?.installed === false && entry.path === `/repos/${this.slug}/installation`) {
+      return true;
+    }
     return entry.method === "DELETE" && entry.path.includes("/labels/");
   }
 
   private route(request: Request, pathname: string, body: unknown): Response {
-    if (request.headers.get("authorization") !== `Bearer ${this.token}`) {
+    if (this.app) {
+      const answer = this.app.answer(request, this.slug);
+      if (answer) return answer;
+    } else if (request.headers.get("authorization") !== `Bearer ${this.token}`) {
       return Response.json({ message: "Bad credentials" }, { status: 401 });
     }
     const method = request.method;
