@@ -253,6 +253,17 @@ export interface CliStats {
         models: { model: string; tasks: number; withPr: number }[];
       }[];
     };
+    /** Absent when no automation ran in the window. */
+    automations?: {
+      id: string;
+      runs: number;
+      failed: number;
+      escalated: number;
+      prs: number;
+      mergedPrs: number;
+      tasks: number;
+      runMs: number;
+    }[];
   } | null;
 }
 

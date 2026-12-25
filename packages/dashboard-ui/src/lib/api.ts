@@ -9,6 +9,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { AutomationActivity, AutomationDeferral } from "@/lib/api-automations";
 import type {
   AgentUsageBreakdown,
+  AutomationStats,
   PrOutcomes,
   RunActivity,
   SplitComparisons,
@@ -564,6 +565,7 @@ export interface StatsResponse {
     agentUsage?: AgentUsageBreakdown; // Absent from older workers.
     prOutcomes?: PrOutcomes; // Absent from older workers.
     splitComparisons?: SplitComparisons; // Absent when no routing split assigned a task.
+    automations?: AutomationStats[]; // Absent from older workers, and when none ran.
     medianDurationMs: number | null;
     byHarness: {
       harness: string;

@@ -78,7 +78,7 @@ const TERMINAL_STATUSES = ["succeeded", "failed", "escalated", "abandoned"] as c
 type TerminalRunStatus = (typeof TERMINAL_STATUSES)[number];
 
 /** A run a clean worker stop interrupted and the next start marked failed. */
-function isInterruptedByStop(row: { status: RunStatus; clean_stop: number | null }): boolean {
+export function isInterruptedByStop(row: { status: string; clean_stop: number | null }): boolean {
   return row.status === "failed" && row.clean_stop === 1;
 }
 

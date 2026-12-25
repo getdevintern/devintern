@@ -209,6 +209,7 @@ const READ_TOOLS: ReadTool[] = [
       "How did runs go over a time window? Summarizes run counts and outcomes, as `devintern worker stats --json`.",
       "`prOutcomes` compares the PRs opened in the window by the harness and model that implemented them.",
       "`splitComparisons` compares the models of each routing split over the tasks it assigned, failed ones included; absent without any. When `tooFewTasks` is true, do not draw a conclusion from it.",
+      "`automations` lists what each automation did: runs, PRs opened and merged, tasks it delegated, and run time (`runMs`). One that opens no PRs may deliver tasks or reports instead.",
       "`agentUsage` breaks agent time and tokens down by step, harness, and model.",
       "Use it for throughput and trends; use list_runs for individual runs, get_overview for current",
       "health, and get_usage_status for agent rate limits.",
