@@ -29,7 +29,7 @@ const fixtures: Record<string, Fixture> = {
     client.jiraApiCall = async (method, _url, body) => {
       if (method === "POST") {
         posted.push((body as { body: unknown }).body);
-        return {};
+        return { created: AT };
       }
       return {
         comments: posted.map((content, id) => ({
@@ -48,7 +48,10 @@ const fixtures: Record<string, Fixture> = {
     key: "ENG-1",
     client: withApi(new LinearTaskTrackerClient({ apiKey: "k" }), "linearClient", {
       getIssueIdByIdentifier: async () => "uuid",
-      createComment: async (_id: string, body: string) => void posted.push(body),
+      createComment: async (_id: string, body: string) => {
+        posted.push(body);
+        return { id: "1", createdAt: AT };
+      },
       getIssueComments: async () =>
         posted.map((body, id) => ({ id: String(id), body, createdAt: AT, updatedAt: AT })),
     }),
@@ -57,7 +60,10 @@ const fixtures: Record<string, Fixture> = {
     key: "7",
     client: withApi(new GitHubTaskTrackerClient("t", "acme", "webapp"), "githubClient", {
       getRepositoryVisibility: async () => "private",
-      createIssueComment: async (_id: number, body: string) => void posted.push(body),
+      createIssueComment: async (_id: number, body: string) => {
+        posted.push(body);
+        return { created_at: AT };
+      },
       listIssueComments: async () =>
         posted.map((body, id) => ({ id, body, user: { login: "bot" }, created_at: AT })),
     }),
@@ -65,7 +71,10 @@ const fixtures: Record<string, Fixture> = {
   gitlab: (posted) => ({
     key: "7",
     client: withApi(new GitLabTaskTrackerClient("t", "acme/webapp"), "gitlabClient", {
-      createIssueComment: async (_id: number, body: string) => void posted.push(body),
+      createIssueComment: async (_id: number, body: string) => {
+        posted.push(body);
+        return { created_at: AT };
+      },
       listIssueComments: async () =>
         posted.map((body, id) => ({ id, body, author: { username: "bot" }, created_at: AT })),
     }),
@@ -73,7 +82,10 @@ const fixtures: Record<string, Fixture> = {
   trello: (posted) => ({
     key: "sL1",
     client: withApi(new TrelloTaskTrackerClient("k", "t"), "trelloClient", {
-      postCardComment: async (_id: string, body: string) => void posted.push(body),
+      postCardComment: async (_id: string, body: string) => {
+        posted.push(body);
+        return { date: AT };
+      },
       getCardComments: async () =>
         posted.map((text, id) => ({ id: String(id), date: AT, data: { text } })),
     }),
@@ -81,27 +93,72 @@ const fixtures: Record<string, Fixture> = {
   asana: (posted) => ({
     key: "1200000000000001",
     client: withApi(new AsanaTaskTrackerClient("pat"), "asanaClient", {
-      createStory: async (_id: string, body: string) => void posted.push(body),
-      getStories: async () => posted.map((text, id) => ({ gid: String(id), text, created_at: AT })),
+      createStory: async (_id: string, body: string) => {
+        posted.push(body);
+        return { created_at: AT };
+      },
+      getStories: async () =>
+        posted.map((story, id) => ({
+          gid: String(id),
+          created_at: AT,
+          ...(typeof story === "string" ? { text: story } : (story as object)),
+        })),
     }),
   }),
   "azure-devops": (posted) => ({
     key: "4211",
     client: withApi(new AzureDevOpsTaskTrackerClient("org", "pat", "Proj"), "azureClient", {
-      addComment: async (_id: number, html: string) => void posted.push(html),
+      addComment: async (_id: number, html: string) => {
+        posted.push(html);
+        return { id: 1, createdDate: AT };
+      },
       getComments: async () => posted.map((text, id) => ({ id, text, createdDate: AT })),
     }),
   }),
 };
 
-describe.each(Object.entries(fixtures))("%s", (_name, fixture) => {
+/** A reply below a quote of the plan, in the format each tracker stores. */
+function quotedReply(tracker: string): unknown {
+  const plan = formatPlanApprovalMarkdown(PLAN);
+  const html = `<blockquote><p>${plan}</p></blockquote><p>Use Postgres instead</p>`;
+  if (tracker === "azure-devops") return html;
+  // Asana's plain text does not mark the quote.
+  if (tracker === "asana") {
+    return { text: `${plan}\nUse Postgres instead`, html_text: `<body>${html}</body>` };
+  }
+  if (tracker === "jira") {
+    const paragraph = (text: string) => ({ type: "paragraph", content: [{ type: "text", text }] });
+    return {
+      type: "doc",
+      version: 1,
+      content: [
+        { type: "blockquote", content: [paragraph(plan)] },
+        paragraph("Use Postgres instead"),
+      ],
+    };
+  }
+  return `${plan.replace(/^/gm, "> ")}\n\nUse Postgres instead`;
+}
+
+describe.each(Object.entries(fixtures))("%s", (name, fixture) => {
   test("leaves the plan out of the human comments and finds it as the open marker", async () => {
     const posted: unknown[] = [];
     const { client, key } = fixture(posted);
     expect(await client.hasIncompleteImplementationMarker(key)).toBe(false);
-    await client.postComment(key, { format: "markdown", body: formatPlanApprovalMarkdown(PLAN) });
+    const body = formatPlanApprovalMarkdown(PLAN);
+    // Answers are compared with the tracker's own time.
+    expect(await client.postComment(key, { format: "markdown", body })).toBe(AT);
     expect(posted).toHaveLength(1);
     expect(await client.getComments(key)).toEqual([]);
     expect(await client.hasIncompleteImplementationMarker(key)).toBe(true);
+  });
+
+  test("keeps a person's reply that quotes the whole plan", async () => {
+    const posted: unknown[] = [quotedReply(name)];
+    const { client, key } = fixture(posted);
+    const comments = await client.getComments(key);
+    expect(comments).toHaveLength(1);
+    expect(JSON.stringify(comments[0])).toContain("Use Postgres instead");
+    expect(await client.hasIncompleteImplementationMarker(key)).toBe(false);
   });
 });

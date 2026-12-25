@@ -350,9 +350,13 @@ export class LinearTaskTrackerClient implements TaskTrackerClient {
   // Comments
   // ------------------------------------------------------------------
 
-  async postComment(taskKey: string, content: TaskTrackerCommentContent): Promise<void> {
+  async postComment(
+    taskKey: string,
+    content: TaskTrackerCommentContent,
+  ): Promise<string | undefined> {
     const issueId = await this.requireIssueId(taskKey);
-    await this.linearClient.createComment(issueId, content.body);
+    const posted = await this.linearClient.createComment(issueId, content.body);
+    return posted.createdAt;
   }
 
   async postImplementationComment(

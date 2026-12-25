@@ -272,7 +272,7 @@ describe("LinearClient comments and state", () => {
     });
 
     const client = new LinearClient({ apiKey: "key" });
-    const id = await client.createComment("uuid-1", "Hello **world**");
+    const { id } = await client.createComment("uuid-1", "Hello **world**");
 
     expect(id).toBe("comment-1");
     expect(calls[0]?.variables?.input).toEqual({ issueId: "uuid-1", body: "Hello **world**" });

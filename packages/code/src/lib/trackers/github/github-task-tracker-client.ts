@@ -354,8 +354,15 @@ export class GitHubTaskTrackerClient implements TaskTrackerClient {
     await this.githubClient.linkPullRequest(this.toIssueNumber(taskKey), link);
   }
 
-  async postComment(taskKey: string, content: TaskTrackerCommentContent): Promise<void> {
-    await this.githubClient.createIssueComment(this.toIssueNumber(taskKey), content.body);
+  async postComment(
+    taskKey: string,
+    content: TaskTrackerCommentContent,
+  ): Promise<string | undefined> {
+    const posted = await this.githubClient.createIssueComment(
+      this.toIssueNumber(taskKey),
+      content.body,
+    );
+    return posted.created_at;
   }
 
   async postImplementationComment(

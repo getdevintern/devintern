@@ -7,6 +7,7 @@
 import { expect, test } from "bun:test";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { DashboardFixture, dashboardWriteHeaders } from "../../helpers/dashboard";
 import { wireGitHubWorker } from "../../helpers/github-worker-wiring";
 import { proxyEnvironment, startRecordingProxy } from "../../helpers/recording-proxy";
 import type { RecordingProxy } from "../../helpers/recording-proxy";
@@ -236,6 +237,63 @@ test.skipIf(!existsSync(cliPath))(
       const prompt = s.implementationPrompt();
       expect(prompt, s.detail()).toContain("E2EPLANSECOND");
       expect(prompt, s.detail()).not.toContain("E2EPLANFIRST");
+    });
+  },
+  180_000,
+);
+
+test.skipIf(!existsSync(cliPath))(
+  "Retry in the standalone dashboard does not implement an unanswered plan",
+  async () => {
+    await withPlannedIssue(async (s) => {
+      // A checkout of the registered repository, as a person has one.
+      const origin = `https://github.com/${s.github.slug}.git`;
+      Bun.spawnSync(["git", "remote", "set-url", "origin", origin], { cwd: s.worker.seed });
+      const dashboard = await DashboardFixture.start(s.worker, {
+        cwd: s.worker.seed,
+        env: { TASK_TRACKER: "github" },
+      });
+      try {
+        const [planned] = s.worker.runRecords(s.key);
+        const response = await fetch(`${dashboard.baseUrl}/api/runs/${planned!.id}/retry`, {
+          method: "POST",
+          headers: dashboardWriteHeaders(dashboard.baseUrl),
+        });
+        expect([response.status, await response.json()], s.detail()).toEqual([
+          202,
+          expect.objectContaining({ status: "triggered", taskKey: s.key }),
+        ]);
+        await s.worker.waitFor(
+          "the retry's run to end",
+          () => {
+            const runs = s.worker.runRecords(s.key);
+            return runs.length === 2 && runs.every((run) => run.status !== "in_progress")
+              ? true
+              : undefined;
+          },
+          30_000,
+        );
+      } finally {
+        await dashboard.stop();
+      }
+      expect(
+        s.worker.runRecords(s.key).map((run) => [run.status, run.outcome_reason]),
+        s.detail(),
+      ).toEqual([
+        ["escalated", WAITING],
+        ["escalated", WAITING],
+      ]);
+      expect(s.plans(), s.detail()).toHaveLength(1);
+      expect(s.github.pulls, s.detail()).toEqual([]);
+      // The plan is still there to approve.
+      s.github.addComment(s.number, "ada", "approve");
+      await s.worker.waitForOutput(
+        new RegExp(`\\[poll:github\\] ${s.key} completed`),
+        90_000,
+        "the approved issue to complete",
+      );
+      expect(s.implementationPrompt(), s.detail()).toContain("E2EPLANFIRST");
+      expect(s.github.pulls, s.detail()).toHaveLength(1);
     });
   },
   180_000,

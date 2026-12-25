@@ -742,6 +742,7 @@ describe("runAgentHarness non-commit outcomes", () => {
       "TASK-1",
       expect.any(String),
       "description",
+      undefined,
     );
   });
 

@@ -480,11 +480,14 @@ export class TrelloClient {
    *
    * @param cardId - Card ID or short link.
    * @param text - Comment body (plain text).
+   * @returns The created action, with its time.
    * @throws When the Trello API request fails.
    */
-  async postCardComment(cardId: string, text: string): Promise<void> {
+  async postCardComment(cardId: string, text: string): Promise<{ date?: string }> {
     const normalizedCardId = this.normalizeCardId(cardId);
-    await this.request(`/cards/${normalizedCardId}/actions/comments`, "POST", { text });
+    return this.request<{ date?: string }>(`/cards/${normalizedCardId}/actions/comments`, "POST", {
+      text,
+    });
   }
 
   /**

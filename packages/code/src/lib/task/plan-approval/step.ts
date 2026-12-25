@@ -4,6 +4,7 @@
  */
 
 import { runContext } from "../../cli/context";
+import { isWorkerSubprocess } from "../../config/config-dir";
 import { recordAttemptForRetryGate } from "../../agent/session-halt";
 import type { TaskPrediction } from "../../agent/task-prediction";
 import { formatFailureCause } from "../../state/run-outcome";
@@ -60,6 +61,22 @@ function halt(reason: string): string {
 }
 
 /**
+ * Post the plan on the ticket.
+ *
+ * @returns When it was posted. Answers are compared with this, and the tracker
+ *   dates them, so its clock counts. Without one it is the time before the
+ *   comment was sent, so no answer can be older than the plan.
+ */
+async function postPlan(tracker: TaskTrackerClient, taskKey: string, plan: string) {
+  const sentAt = Date.now();
+  const createdAt = await tracker.postComment(taskKey, {
+    format: "markdown",
+    body: formatPlanApprovalMarkdown(plan),
+  });
+  return Date.parse(createdAt ?? "") || sentAt;
+}
+
+/**
  * Post a plan when the ticket needs one.
  *
  * @returns Why the run ends here, or undefined when it may implement the ticket
@@ -95,13 +112,9 @@ export async function runPlanStep(input: PlanStepInput): Promise<string | undefi
     throw error;
   }
 
-  // Taken before the comment is sent, so no answer can be older than the plan.
-  const postedAt = Date.now();
+  let postedAt: number;
   try {
-    await tracker.postComment(taskKey, {
-      format: "markdown",
-      body: formatPlanApprovalMarkdown(plan),
-    });
+    postedAt = await postPlan(tracker, taskKey, plan);
   } catch (error) {
     const failure = new Error(`the plan could not be posted: ${(error as Error).message}`);
     notePlanFailure(failure, startedAt, "environment");
@@ -123,14 +136,17 @@ export async function runPlanStep(input: PlanStepInput): Promise<string | undefi
       : {}),
   });
   // Keeps polls away until someone changes the ticket or comments.
-  recordAttemptForRetryGate({ taskKey, task, tracker });
+  recordAttemptForRetryGate({ taskKey, task, tracker }, postedAt);
   recordRunStage(PLAN_APPROVAL_STAGE, {
     startedAt,
     status: "succeeded",
     summary: gate.previous ? "revised plan posted on the ticket" : "plan posted on the ticket",
     detail: { plan },
   });
-  if (runContext.options.git && !input.resumeBranch) await dropUnusedBranch();
+  // A dashboard retry can run in a person's own checkout; leave that one alone.
+  if (runContext.options.git && !input.resumeBranch && isWorkerSubprocess()) {
+    await dropUnusedBranch();
+  }
   console.log(`\n📝 ${taskKey}: plan posted; waiting for "approve" on the ticket`);
   return halt(PLAN_WAIT_REASON);
 }

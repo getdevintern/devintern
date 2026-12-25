@@ -17,12 +17,17 @@ export interface SessionHaltTarget {
  * changes.
  *
  * @param target - Ticket the attempt ran for
+ * @param reportedAt - When the ticket was told, by the tracker's clock (default: now)
  */
-export function recordAttemptForRetryGate({ taskKey, task, tracker }: SessionHaltTarget): void {
+export function recordAttemptForRetryGate(
+  { taskKey, task, tracker }: SessionHaltTarget,
+  reportedAt?: number,
+): void {
   recordIncompleteAttempt(
     taskKey,
     process.env.TASK_TRACKER || "jira",
     tracker.extractDescriptionText(task),
+    reportedAt,
   );
 }
 

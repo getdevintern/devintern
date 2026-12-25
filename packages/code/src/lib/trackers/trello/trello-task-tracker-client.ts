@@ -255,8 +255,12 @@ export class TrelloTaskTrackerClient implements TaskTrackerClient {
     await this.trelloClient.linkPullRequest(taskKey, link);
   }
 
-  async postComment(taskKey: string, content: TaskTrackerCommentContent): Promise<void> {
-    await this.trelloClient.postCardComment(taskKey, content.body);
+  async postComment(
+    taskKey: string,
+    content: TaskTrackerCommentContent,
+  ): Promise<string | undefined> {
+    const posted = await this.trelloClient.postCardComment(taskKey, content.body);
+    return posted.date;
   }
 
   async postImplementationComment(

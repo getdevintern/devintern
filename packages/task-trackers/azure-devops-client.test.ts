@@ -316,14 +316,14 @@ describe("AzureDevOpsClient comments", () => {
   });
 
   test("addComment posts to the preview comments API and returns id", async () => {
-    const calls = mockFetch(() => ({ id: 7 }));
+    const calls = mockFetch(() => ({ id: 7, createdDate: "2026-05-01T10:00:00Z" }));
 
-    const id = await makeClient().addComment(42, "<p>done</p>");
+    const comment = await makeClient().addComment(42, "<p>done</p>");
 
     expect(calls[0].url).toContain("/MyProject/_apis/wit/workItems/42/comments");
     expect(calls[0].url).toContain("api-version=7.1-preview.3");
     expect(calls[0].body).toEqual({ text: "<p>done</p>" });
-    expect(id).toBe(7);
+    expect(comment).toEqual({ id: 7, createdDate: "2026-05-01T10:00:00Z" });
   });
 
   test("updateComment patches an existing comment", async () => {

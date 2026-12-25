@@ -24,6 +24,7 @@ import type { DashboardData } from "./dashboard-data";
 import { MAX_RUNS_LIMIT } from "./dashboard-run-filters";
 import { badRequest, conflict } from "./dashboard-responses";
 import type { ApiResponse } from "./dashboard-responses";
+import { taskRetryEnv } from "./task-retry-env";
 
 /**
  * Injectable collaborators for {@link handleRetryRun}, so tests can fake the
@@ -146,7 +147,7 @@ export async function handleRetryRun(
 
   return data.retryMode === "schedule"
     ? scheduleTaskRetry(data, run, taskKey, actorLabel)
-    : spawnTaskRetry(data, id, taskKey, actorLabel, deps.spawn);
+    : spawnTaskRetry(data, run, taskKey, actorLabel, deps.spawn);
 }
 
 /**
@@ -206,18 +207,19 @@ function scheduleTaskRetry(
  * detached subprocess, debounced by the in-flight retry claim.
  *
  * @param data - Dashboard data source (owns the in-flight guard and audit store)
- * @param id - The retried run's id (audit anchor)
+ * @param run - The retried task run
  * @param taskKey - Tracker key forced by the retry
  * @param actorLabel - Audit identity for the trail
  * @param spawnOverride - Test-only spawn override
  */
 function spawnTaskRetry(
   data: DashboardData,
-  id: number,
+  run: RunRecord,
   taskKey: string,
   actorLabel: string,
   spawnOverride?: (taskKey: string, workingDir: string) => SpawnedRetryProcess,
 ): ApiResponse {
+  const id = run.id;
   // Concurrent retries: another dashboard retry for this task.
   if (data.hasInflightRetry(taskKey)) {
     return conflict(`a retry of ${taskKey} was just triggered and is starting`);
@@ -230,7 +232,11 @@ function spawnTaskRetry(
   try {
     spawned = spawnOverride
       ? spawnOverride(taskKey, data.workingDir)
-      : spawnCliForceRetry({ taskKey, workingDir: data.workingDir });
+      : spawnCliForceRetry({
+          taskKey,
+          workingDir: data.workingDir,
+          env: taskRetryEnv(run, data.workspaceDir, data.dbPath),
+        });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     data.getRetryAuditStore().record({

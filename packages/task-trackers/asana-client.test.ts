@@ -292,7 +292,7 @@ describe("AsanaClient stories", () => {
       return new Response(JSON.stringify({ data: { gid: "story-1" } }), { status: 200 });
     }) as typeof fetch;
 
-    const gid = await makeClient().createStory("1", "**bold**");
+    const { gid } = await makeClient().createStory("1", "**bold**");
 
     expect(gid).toBe("story-1");
     const lastCall = calls[calls.length - 1];

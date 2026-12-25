@@ -76,7 +76,7 @@ Plan approval covers tracker tickets the worker picks up by polling or through t
 
 **No plan was posted with `plan_approval = "large"`.** The feasibility check did not predict the ticket to be large, or did not run because `worker_task_args` has `--skip-clarity-check`. Add the `devintern-plan` label to ask for a plan anyway.
 
-**I approved, but got another plan.** The first line had more than the approval on it, someone commented after the approval, or the description changed. Reply `approve` alone on the first line.
+**I approved, but got another plan.** The first line had more than the approval on it, the comment started with a quote of the plan, someone commented after the approval, or the description changed. Reply `approve` alone on the first line.
 
 **I approved, but nothing happens.** The worker sees the reply on its next poll, and only if the ticket still matches `task_query`. On a public GitHub repository, check that you have write access.
 

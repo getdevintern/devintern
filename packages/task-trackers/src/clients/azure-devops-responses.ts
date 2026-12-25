@@ -131,10 +131,10 @@ export function parseComments(value: unknown) {
   return commentsSchema.parse(value).comments;
 }
 
-const createdCommentSchema = z.object({ id: z.number().catch(0) });
+const createdCommentSchema = z.object({ id: z.number().catch(0), createdDate: optionalText });
 
-export function parseCreatedCommentId(value: unknown): number {
-  return createdCommentSchema.parse(value).id;
+export function parseCreatedComment(value: unknown) {
+  return createdCommentSchema.parse(value);
 }
 
 const tagsSchema = z.object({

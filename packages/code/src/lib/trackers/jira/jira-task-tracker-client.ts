@@ -197,17 +197,21 @@ export class JiraTaskTrackerClient implements TaskTrackerClient {
     await this.jiraClient.linkPullRequest(taskKey, link);
   }
 
-  async postComment(taskKey: string, content: TaskTrackerCommentContent): Promise<void> {
+  async postComment(
+    taskKey: string,
+    content: TaskTrackerCommentContent,
+  ): Promise<string | undefined> {
     if (content.format === "markdown") {
       // Jira renders comments as ADF, so raw markdown would appear as
       // literal `**bold**` / backtick text. Convert before posting.
-      await this.jiraClient.postCommentADF(
+      const posted = await this.jiraClient.postCommentADF(
         taskKey,
         markdownToADFContent(content.body, { includeTables: true }),
       );
-      return;
+      return posted.created;
     }
     await this.jiraClient.postComment(taskKey, content.body);
+    return undefined;
   }
 
   async postImplementationComment(

@@ -555,6 +555,8 @@ export class ScheduledRetryStore {
 export function spawnCliForceRetry(options: {
   taskKey: string;
   workingDir: string;
+  /** Added to the dashboard's own environment (see `taskRetryEnv`). */
+  env?: Record<string, string | undefined>;
 }): SpawnedRetryProcess {
   const script = process.argv[1];
   if (!script) {
@@ -565,7 +567,7 @@ export function spawnCliForceRetry(options: {
   const queueClaim = randomUUID();
   const child = Bun.spawn([process.execPath, ...args], {
     cwd: options.workingDir,
-    env: { ...process.env, [QUEUE_CLAIM_ENV]: queueClaim },
+    env: { ...process.env, ...options.env, [QUEUE_CLAIM_ENV]: queueClaim },
     // Outlive the dashboard request/process so long agent runs survive.
     detached: true,
   });

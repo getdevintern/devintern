@@ -364,9 +364,13 @@ export class AzureDevOpsTaskTrackerClient implements TaskTrackerClient {
     await this.azureClient.linkPullRequest(this.toWorkItemId(taskKey), link);
   }
 
-  async postComment(taskKey: string, content: TaskTrackerCommentContent): Promise<void> {
+  async postComment(
+    taskKey: string,
+    content: TaskTrackerCommentContent,
+  ): Promise<string | undefined> {
     const html = content.format === "html" ? content.body : markdownToHtmlDescription(content.body);
-    await this.azureClient.addComment(this.toWorkItemId(taskKey), html);
+    const posted = await this.azureClient.addComment(this.toWorkItemId(taskKey), html);
+    return posted.createdDate;
   }
 
   async postImplementationComment(

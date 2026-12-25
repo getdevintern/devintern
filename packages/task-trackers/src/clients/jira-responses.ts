@@ -208,6 +208,13 @@ export function parseJiraCreatedIssue(value: unknown) {
   return createdIssueSchema.parse(value);
 }
 
+const createdCommentSchema = z.object({ created: optionalText }).catch({ created: undefined });
+
+/** Never throws: the comment is posted, whatever the answer looks like. */
+export function parseJiraCreatedComment(value: unknown): { created?: string } {
+  return createdCommentSchema.parse(value);
+}
+
 const issueDetailsSchema = z.object({
   key: text,
   fields: z.object({

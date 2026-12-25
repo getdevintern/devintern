@@ -364,8 +364,11 @@ export class MarkdownTaskTrackerClient implements TaskTrackerClient {
     return existingMap ?? new Map();
   }
 
-  async postComment(_taskKey: string, _content: TaskTrackerCommentContent): Promise<void> {
-    /* local files do not receive tracker comments */
+  async postComment(
+    _taskKey: string,
+    _content: TaskTrackerCommentContent,
+  ): Promise<string | undefined> {
+    return undefined; // local files do not receive tracker comments
   }
 
   async postImplementationComment(

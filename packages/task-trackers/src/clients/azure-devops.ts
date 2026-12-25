@@ -19,7 +19,7 @@ import { markdownToHtmlDescription } from "@devintern/text-formatter";
 import { mimeTypeFromFilename } from "./mime.ts";
 import {
   parseComments,
-  parseCreatedCommentId,
+  parseCreatedComment,
   parseProjects,
   parseRepository,
   parseResourceId,
@@ -635,16 +635,16 @@ export class AzureDevOpsClient {
    *
    * @param id - Work item numeric ID.
    * @param htmlText - Comment body (HTML).
-   * @returns Created comment id.
+   * @returns The created comment's id and time.
    * @throws When the Azure DevOps API request fails.
    */
-  async addComment(id: number, htmlText: string): Promise<number> {
+  async addComment(id: number, htmlText: string): Promise<{ id: number; createdDate?: string }> {
     const result = await this.request(
       `${this.baseUrl}/${encodeURIComponent(this.defaultProject)}/_apis/wit/workItems/${id}/comments?api-version=${COMMENTS_API_VERSION}`,
       "POST",
       { text: htmlText },
     );
-    return parseCreatedCommentId(result);
+    return parseCreatedComment(result);
   }
 
   /**

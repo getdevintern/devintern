@@ -104,7 +104,7 @@ describe("AzureDevOpsTaskTrackerClient comments", () => {
     const adapter = makeAdapter({
       addComment: async (_id: number, text: string) => {
         html = text;
-        return 1;
+        return { id: 1 };
       },
     });
 
@@ -118,7 +118,7 @@ describe("AzureDevOpsTaskTrackerClient comments", () => {
     const adapter = makeAdapter({
       addComment: async (_id: number, text: string) => {
         html = text;
-        return 1;
+        return { id: 1 };
       },
     });
 

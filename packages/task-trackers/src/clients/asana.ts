@@ -632,23 +632,21 @@ export class AsanaClient {
    *
    * @param taskGid - Asana task GID.
    * @param markdown - Comment body (markdown).
-   * @returns Created story GID.
+   * @returns The created story.
    * @throws When both HTML and plain-text creation fail.
    */
-  async createStory(taskGid: string, markdown: string): Promise<string> {
+  async createStory(taskGid: string, markdown: string): Promise<AsanaStory> {
     try {
-      const story = await this.request<AsanaStory>(`/tasks/${taskGid}/stories`, "POST", {
+      return await this.request<AsanaStory>(`/tasks/${taskGid}/stories`, "POST", {
         data: { html_text: markdownToAsanaHtmlNotes(markdown) },
       });
-      return story.gid;
     } catch (error) {
       if (!this.isXmlParsingError(error)) {
         throw error;
       }
-      const story = await this.request<AsanaStory>(`/tasks/${taskGid}/stories`, "POST", {
+      return this.request<AsanaStory>(`/tasks/${taskGid}/stories`, "POST", {
         data: { text: markdown },
       });
-      return story.gid;
     }
   }
 

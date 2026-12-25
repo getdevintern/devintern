@@ -143,8 +143,13 @@ export interface TaskTrackerClient {
   // Comments
   // ------------------------------------------------------------------
 
-  /** Post a generic comment to a task. */
-  postComment(taskKey: string, content: TaskTrackerCommentContent): Promise<void>;
+  /**
+   * Post a generic comment to a task.
+   *
+   * @returns When the tracker says it created the comment, by its own clock;
+   *   undefined when it does not tell
+   */
+  postComment(taskKey: string, content: TaskTrackerCommentContent): Promise<string | undefined>;
 
   /** Post a rich implementation-success comment. */
   postImplementationComment(

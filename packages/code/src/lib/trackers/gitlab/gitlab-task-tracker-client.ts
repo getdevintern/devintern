@@ -322,8 +322,15 @@ export class GitLabTaskTrackerClient implements TaskTrackerClient {
     await this.gitlabClient.linkPullRequest(this.toIssueIid(taskKey), link);
   }
 
-  async postComment(taskKey: string, content: TaskTrackerCommentContent): Promise<void> {
-    await this.gitlabClient.createIssueComment(this.toIssueIid(taskKey), content.body);
+  async postComment(
+    taskKey: string,
+    content: TaskTrackerCommentContent,
+  ): Promise<string | undefined> {
+    const posted = await this.gitlabClient.createIssueComment(
+      this.toIssueIid(taskKey),
+      content.body,
+    );
+    return posted.created_at;
   }
 
   async postImplementationComment(

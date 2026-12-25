@@ -24,7 +24,7 @@ export const RUN_HELD_MARKER = "DevIntern held this task";
  */
 export const PLAN_REPLY_MARKER = "Any other reply is feedback, and DevIntern posts a revised plan.";
 
-/** Marker strings identifying comments posted by @devintern/code automation. */
+/** Marker strings identifying comments posted by @devintern/code automation, plans aside. */
 export const DEVINTERN_MARKERS = [
   "Implementation Completed by @devintern/code",
   "Automated Task Feasibility Assessment",
@@ -32,7 +32,6 @@ export const DEVINTERN_MARKERS = [
   "Automated Story Points Estimation",
   PROCESSING_FAILURE_MARKER,
   AGENT_INPUT_NEEDED_MARKER,
-  PLAN_REPLY_MARKER,
   PR_LINK_COMMENT_MARKER,
   RUN_HELD_MARKER,
 ];
@@ -40,9 +39,37 @@ export const DEVINTERN_MARKERS = [
 /** Marker identifying an automated estimation comment (find/update flows). */
 export const ESTIMATION_COMMENT_MARKER = "Automated Story Points Estimation";
 
+/** `text` without what it quotes, for Markdown, HTML, and serialized ADF comments. */
+function withoutQuotes(text: string): string {
+  if (text.startsWith("{")) {
+    try {
+      const unquoted: unknown = JSON.parse(text, (_key, node: { type?: unknown } | null) =>
+        node?.type === "blockquote" ? null : node,
+      );
+      return JSON.stringify(unquoted);
+    } catch {
+      // Not ADF; a person can start a comment with a brace.
+    }
+  }
+  return (
+    text
+      // Up to the last closing tag, because quotes nest.
+      .replace(/<blockquote[\s>][\s\S]*<\/blockquote>/gi, "")
+      .replace(/^[ \t]*>.*$/gm, "")
+  );
+}
+
+/**
+ * True when `text` is a plan posted by DevIntern. A person answers a plan in a
+ * comment, often below a quote of it, and that answer must not count as ours.
+ */
+function isPlanCommentText(text: string): boolean {
+  return text.includes(PLAN_REPLY_MARKER) && withoutQuotes(text).includes(PLAN_REPLY_MARKER);
+}
+
 /** True when `text` contains any @devintern/code automation marker. */
 export function isDevInternCommentText(text: string): boolean {
-  return DEVINTERN_MARKERS.some((marker) => text.includes(marker));
+  return DEVINTERN_MARKERS.some((marker) => text.includes(marker)) || isPlanCommentText(text);
 }
 
 /**
@@ -233,7 +260,7 @@ export function isAutomationFailureCommentText(text: string): boolean {
     isIncompleteImplementationCommentText(text) ||
     isProcessingFailureCommentText(text) ||
     text.includes(AGENT_INPUT_NEEDED_MARKER) ||
-    text.includes(PLAN_REPLY_MARKER)
+    isPlanCommentText(text)
   );
 }
 

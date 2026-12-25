@@ -10,7 +10,7 @@
  */
 
 import { fetchWithPinnedAuth, AsanaClient, parseAsanaTaskFilters } from "@devintern/task-trackers";
-import type { AsanaTaskDetail, PullRequestLink } from "@devintern/task-trackers";
+import type { AsanaStory, AsanaTaskDetail, PullRequestLink } from "@devintern/task-trackers";
 import type {
   Comment,
   DetailedRelatedIssue,
@@ -61,6 +61,11 @@ export function parseAsanaTaskReference(value: string): string | null {
   if (bareMatch) return bareMatch[1];
 
   return null;
+}
+
+/** A comment's text. The plain version does not show quotes, so those come from the rich one. */
+function storyText({ text, html_text }: AsanaStory): string {
+  return (html_text?.includes("<blockquote") ? html_text : text || html_text) || "";
 }
 
 export class AsanaTaskTrackerClient implements TaskTrackerClient {
@@ -121,7 +126,7 @@ export class AsanaTaskTrackerClient implements TaskTrackerClient {
 
   async getComments(taskKey: string): Promise<Comment[]> {
     const stories = await this.asanaClient.getStories(this.toTaskGid(taskKey));
-    const filtered = stories.filter((s) => !isDevInternCommentText(s.text || s.html_text || ""));
+    const filtered = stories.filter((s) => !isDevInternCommentText(storyText(s)));
 
     const filteredCount = stories.length - filtered.length;
     if (filteredCount > 0) {
@@ -278,8 +283,12 @@ export class AsanaTaskTrackerClient implements TaskTrackerClient {
     await this.asanaClient.linkPullRequest(this.toTaskGid(taskKey), link);
   }
 
-  async postComment(taskKey: string, content: TaskTrackerCommentContent): Promise<void> {
-    await this.asanaClient.createStory(this.toTaskGid(taskKey), content.body);
+  async postComment(
+    taskKey: string,
+    content: TaskTrackerCommentContent,
+  ): Promise<string | undefined> {
+    const posted = await this.asanaClient.createStory(this.toTaskGid(taskKey), content.body);
+    return posted.created_at;
   }
 
   async postImplementationComment(
@@ -311,7 +320,7 @@ export class AsanaTaskTrackerClient implements TaskTrackerClient {
   async hasIncompleteImplementationMarker(taskKey: string): Promise<boolean> {
     try {
       const stories = await this.asanaClient.getStories(this.toTaskGid(taskKey));
-      return stories.some((s) => isAutomationFailureCommentText(s.text || s.html_text || ""));
+      return stories.some((s) => isAutomationFailureCommentText(storyText(s)));
     } catch (error) {
       console.warn(`Failed to check for duplicate comments: ${error}`);
       return false;

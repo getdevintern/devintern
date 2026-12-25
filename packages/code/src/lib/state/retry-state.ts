@@ -85,8 +85,14 @@ export class RetryStateStore {
    * @param taskKey - Task key
    * @param tracker - Tracker type (informational)
    * @param description - Task description text at the time of the attempt
+   * @param reportedAt - When the comment was posted, by the tracker's clock if known
    */
-  recordIncompleteAttempt(taskKey: string, tracker: string, description: string): void {
+  recordIncompleteAttempt(
+    taskKey: string,
+    tracker: string,
+    description: string,
+    reportedAt: number = Date.now(),
+  ): void {
     this.db.run(
       `INSERT INTO task_retry_state (task_key, tracker, description_hash, reported_at, attempt_count)
        VALUES (?, ?, ?, ?, 1)
@@ -95,7 +101,7 @@ export class RetryStateStore {
          description_hash = excluded.description_hash,
          reported_at = excluded.reported_at,
          attempt_count = task_retry_state.attempt_count + 1`,
-      [taskKey, tracker, hashDescription(description), Date.now()],
+      [taskKey, tracker, hashDescription(description), reportedAt],
     );
   }
 
@@ -168,8 +174,9 @@ export function recordIncompleteAttempt(
   taskKey: string,
   tracker: string,
   description: string,
+  reportedAt?: number,
 ): void {
-  recordIncompleteAttemptForTeam(taskKey, currentTeam(), tracker, description);
+  recordIncompleteAttemptForTeam(taskKey, currentTeam(), tracker, description, reportedAt);
 }
 
 /**
@@ -182,9 +189,15 @@ export function recordIncompleteAttemptForTeam(
   team: string | undefined,
   tracker: string,
   description: string,
+  reportedAt?: number,
 ): void {
   try {
-    getStore().recordIncompleteAttempt(retryStateKey(taskKey, team), tracker, description);
+    getStore().recordIncompleteAttempt(
+      retryStateKey(taskKey, team),
+      tracker,
+      description,
+      reportedAt,
+    );
   } catch (error) {
     console.warn(`⚠️  Failed to record retry state: ${(error as Error).message}`);
   }

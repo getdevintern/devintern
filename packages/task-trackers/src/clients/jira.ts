@@ -26,6 +26,7 @@ import type { JiraAttachment } from "./jira-attachments.ts";
 import type { JiraIssue, JiraIssueAttachment } from "../jira/types.ts";
 import {
   parseJiraComments,
+  parseJiraCreatedComment,
   parseJiraCreatedIssue,
   parseJiraIssue,
   parseJiraIssueDetails,
@@ -510,15 +511,16 @@ export class JiraClient {
    *
    * @param issueKey - Issue key
    * @param content - ADF block nodes for the comment body
+   * @returns When Jira created the comment
    * @throws When the API request fails
    */
-  async postCommentADF(issueKey: string, content: unknown[]): Promise<void> {
+  async postCommentADF(issueKey: string, content: unknown[]): Promise<{ created?: string }> {
     try {
       if (this.verbose) {
         console.log(`💬 Posting ADF comment to issue ${issueKey}...`);
       }
 
-      await this.jiraApiCall("POST", `/rest/api/3/issue/${issueKey}/comment`, {
+      const response = await this.jiraApiCall("POST", `/rest/api/3/issue/${issueKey}/comment`, {
         body: {
           type: "doc",
           version: 1,
@@ -529,6 +531,7 @@ export class JiraClient {
       if (this.verbose) {
         console.log(`✅ Successfully posted ADF comment to ${issueKey}`);
       }
+      return parseJiraCreatedComment(response);
     } catch (error) {
       if (this.verbose) {
         console.warn(`Failed to post ADF comment to ${issueKey}: ${error}`);

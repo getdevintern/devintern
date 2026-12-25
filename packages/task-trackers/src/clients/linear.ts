@@ -615,18 +615,18 @@ export class LinearClient {
    *
    * @param issueId - Issue UUID.
    * @param body - Comment body (markdown).
-   * @returns Created comment id.
+   * @returns The created comment's id and time.
    * @throws When creation fails or GraphQL returns unsuccessful result.
    */
-  async createComment(issueId: string, body: string): Promise<string> {
+  async createComment(issueId: string, body: string): Promise<{ id: string; createdAt?: string }> {
     const data = await this.request<{
-      commentCreate: { success: boolean; comment: { id: string } };
+      commentCreate: { success: boolean; comment: { id: string; createdAt?: string } };
     }>(
       `
       mutation CommentCreate($input: CommentCreateInput!) {
         commentCreate(input: $input) {
           success
-          comment { id }
+          comment { id createdAt }
         }
       }
       `,
@@ -636,7 +636,7 @@ export class LinearClient {
     if (!data.commentCreate.success) {
       throw new Error("Failed to create Linear comment");
     }
-    return data.commentCreate.comment.id;
+    return data.commentCreate.comment;
   }
 
   /**

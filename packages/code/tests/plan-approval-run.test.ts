@@ -12,6 +12,9 @@ import { join } from "node:path";
 import { getHarness } from "@devintern/agent-harness";
 
 import { runContext } from "../src/lib/cli/context";
+import { DashboardData } from "../src/lib/observability/dashboard-data";
+import { handleRetryRun } from "../src/lib/observability/dashboard-run-retry";
+import { taskRetryEnv } from "../src/lib/observability/task-retry-env";
 import { queryRunStats } from "../src/lib/state/run-stats";
 import { shouldSkipRetry } from "../src/lib/state/retry-gate";
 import { getRetryState } from "../src/lib/state/retry-state";
@@ -86,10 +89,12 @@ async function respond(input: string | URL | Request, init?: RequestInit): Promi
 }
 
 let clock = 0;
+/** The tracker's clock, which need not agree with the worker's. */
+let trackerNow = () => Date.now();
 
 /** Add a comment, after everything said so far. */
 function say(login: string, body: string, delay = 60_000): void {
-  clock = Math.max(clock + 1000, Date.now()) + delay;
+  clock = Math.max(clock + 1000, trackerNow()) + delay;
   const created_at = new Date(clock).toISOString();
   github.comments.push({ id: github.comments.length + 1, body, user: { login }, created_at });
 }
@@ -188,6 +193,7 @@ beforeEach(() => {
   process.env[ACTIONED_SOURCE_ENV] = "github:acme/webapp";
   resetRunRecorder();
   clock = 0;
+  trackerNow = () => Date.now();
   github = {
     body: "Export the list",
     labels: [],
@@ -287,6 +293,74 @@ describe("while nobody answered", () => {
     expect(latestRun()).toMatchObject({ status: "escalated", failureStage: "plan_approval" });
   });
 
+  test("a retry spawned by the standalone dashboard does not implement it", async () => {
+    // The worker files the plan under a team; the plain CLI would not find it there.
+    process.env[ACTIONED_SOURCE_ENV] = "github:platform";
+    await pickup("always");
+    writeFileSync(
+      join(dir, "workspace.toml"),
+      `[[teams]]
+name = "platform"
+tracker = "github"
+task_query = "is:open"
+
+[[repos]]
+name = "webapp"
+remote = "git@github.com:acme/webapp.git"
+plan_approval = "always"
+`,
+    );
+    const dbPath = process.env.WEBHOOK_QUEUE_DB!;
+    const store = new RunStore();
+    const run = store.createRun({
+      origin: "task",
+      taskKey: KEY,
+      tracker: "github",
+      team: "platform",
+      repo: "webapp",
+    });
+    store.finishRun(run, "escalated", PLAN_WAIT_REASON);
+    store.close();
+
+    const out = join(dir, "child.json");
+    const cli = join(dir, "fake-devintern.ts");
+    writeFileSync(
+      cli,
+      `const out = ${JSON.stringify(out)};
+await Bun.write(out + ".tmp", JSON.stringify({ argv: process.argv.slice(2), env: process.env }));
+require("fs").renameSync(out + ".tmp", out);`,
+    );
+    const savedScript = process.argv[1]!;
+    process.argv[1] = cli;
+    delete process.env[ACTIONED_SOURCE_ENV];
+    delete process.env[PLAN_APPROVAL_ENV];
+    const data = new DashboardData({ dbPath, workingDir: dir, workspaceDir: dir });
+    try {
+      expect((await handleRetryRun(data, String(run))).status).toBe(202);
+      for (let tries = 0; !existsSync(out) && tries < 400; tries += 1) await Bun.sleep(25);
+    } finally {
+      process.argv[1] = savedScript;
+      data.close();
+    }
+    const child = JSON.parse(readFileSync(out, "utf8")) as {
+      argv: string[];
+      env: Record<string, string>;
+    };
+    expect(child.argv).toEqual([KEY, "--force"]);
+    expect(child.env).toMatchObject({
+      WEBHOOK_QUEUE_DB: dbPath,
+      DEVINTERN_WORKSPACE_TEAM: "platform",
+      DEVINTERN_WORKSPACE_REPO: "webapp",
+    });
+
+    // Go on as that process: same variables, same ticket.
+    process.env[ACTIONED_SOURCE_ENV] = child.env[ACTIONED_SOURCE_ENV];
+    const mode = child.env[PLAN_APPROVAL_ENV] as PlanApprovalMode | undefined;
+    expect(await pickup(mode)).toMatchObject({ gate: { kind: "stop" }, halted: PLAN_WAIT_REASON });
+    expect(loadPlanRecord(KEY)).not.toBeNull();
+    expect(planComments()).toHaveLength(1);
+  });
+
   test("the retry gate skips polls until a person comments", async () => {
     await pickup("always");
     const tracker = new GitHubTaskTrackerClient("tok", "acme", "webapp");
@@ -322,6 +396,40 @@ describe("while nobody answered", () => {
     } finally {
       db.close();
     }
+  });
+});
+
+describe("the environment of a spawned dashboard retry", () => {
+  const run = { origin: "task", tracker: "github", repo: "webapp" } as const;
+
+  test("adds nothing without a workspace", () => {
+    expect(taskRetryEnv(run, dir, "queue.db")).toEqual({});
+  });
+
+  test("follows workspace.toml, and refuses an invalid one", () => {
+    const write = (mode: string) =>
+      writeFileSync(
+        join(dir, "workspace.toml"),
+        `[defaults]
+tracker = "github"
+task_query = "is:open"
+plan_approval = "${mode}"
+
+[[repos]]
+name = "webapp"
+remote = "git@github.com:acme/webapp.git"
+`,
+      );
+    write("large");
+    expect(taskRetryEnv(run, dir, "queue.db")).toMatchObject({
+      [PLAN_APPROVAL_ENV]: "large",
+      [ACTIONED_SOURCE_ENV]: "github",
+    });
+    expect(taskRetryEnv({ ...run, origin: "error_monitor" }, dir, "queue.db")).toEqual({});
+    write("off");
+    expect(taskRetryEnv(run, dir, "queue.db")[PLAN_APPROVAL_ENV]).toBe("off");
+    write("sometimes");
+    expect(() => taskRetryEnv(run, dir, "queue.db")).toThrow("plan_approval");
   });
 });
 
@@ -365,6 +473,39 @@ describe("the answer", () => {
     say("ada", "lgtm");
     const { gate } = await pickup("always");
     expect(gate.kind === "approved" && gate.plan).toContain("Use Postgres");
+  });
+
+  test("a reply that quotes the plan is feedback", async () => {
+    await pickup("always");
+    const quote = planComments()[0]!.body.replace(/^/gm, "> ");
+    say("ada", `${quote}\n\nUse Postgres instead`);
+    script({ plan: plan("Use Postgres") });
+    expect((await pickup("always")).halted).toBe(PLAN_WAIT_REASON);
+    expect(planComments()).toHaveLength(2);
+    expect(lastPrompt()).toContain("Use Postgres instead");
+  });
+
+  test("a worker clock that runs ahead does not hide a quick approval", async () => {
+    const realNow = Date.now;
+    const hourAhead = () => realNow() + 3_600_000;
+    trackerNow = realNow;
+    Date.now = hourAhead;
+    try {
+      await pickup("always");
+      say("ada", "approve", 0);
+      const tracker = new GitHubTaskTrackerClient("tok", "acme", "webapp");
+      const decision = await shouldSkipRetry({
+        taskKey: KEY,
+        state: getRetryState(KEY),
+        description: github.body,
+        comments: await tracker.getComments(KEY),
+        tracker,
+      });
+      expect(decision.skip).toBe(false);
+      expect((await pickup("always")).gate.kind).toBe("approved");
+    } finally {
+      Date.now = realNow;
+    }
   });
 
   test("an edited description voids the approval", async () => {
