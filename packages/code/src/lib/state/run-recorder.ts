@@ -19,6 +19,7 @@ import { dirname } from "path";
 import { runOutputsPath } from "../workspace/paths";
 import { ingestRunOutputsFile, RUN_ID_ENV, RUN_OUTPUTS_ENV } from "./run-outputs";
 import type { FinishedAgentUsage, StartedAgentUsage } from "./run-agent-usage";
+import type { RunModelRouting } from "../agent/model-routing";
 import type { RunSuggestion } from "../agent/run-suggestions";
 import type { RunFailure } from "./run-outcome";
 import { RunStore, warnRunRecordingFailure } from "./run-store";
@@ -445,6 +446,24 @@ export function recordRunHarness(harness: string): void {
     }
   } catch (error) {
     warnRunRecordingFailure("harness", error);
+  }
+}
+
+/**
+ * Record which rule chose the current run's implementation model.
+ *
+ * @param decision - Rule, model, and split
+ * @returns Whether it was stored; a split that was not must not be applied
+ */
+export function recordRunModelRouting(decision: RunModelRouting): boolean {
+  if (currentStore === null || currentRunId === null) {
+    return false;
+  }
+  try {
+    return currentStore.modelRouting.set(currentRunId, decision);
+  } catch (error) {
+    warnRunRecordingFailure("model-routing", error);
+    return false;
   }
 }
 

@@ -49,6 +49,7 @@ export function applyWorkspaceConfig(target: WorkspaceConfig, next: WorkspaceCon
   target.teams = next.teams;
   target.repos = next.repos;
   target.routing = next.routing;
+  target.modelRouting = next.modelRouting;
   target.automations = next.automations;
   target.estimations = next.estimations;
   target.notifications = next.notifications;

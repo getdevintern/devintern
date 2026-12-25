@@ -21,6 +21,8 @@ import {
   loadWorkspaceAccessSettings,
   workspaceAccessSettingsSource,
 } from "../src/lib/observability/dashboard-access-settings";
+import { InjectedTaskStore } from "../src/lib/state/injected-tasks";
+import { RunStore } from "../src/lib/state/run-recorder";
 import type { AccessTokenVerification } from "../src/lib/state/access-tokens";
 import { parseWorkspaceConfig } from "../src/lib/workspace/config";
 import { validateReloadedWorkspaceConfig } from "../src/lib/workspace/worker-reload";
@@ -421,6 +423,57 @@ describe("permission matrix over the server", () => {
       ).toBe(401);
     } finally {
       instance.stop(true);
+    }
+  });
+
+  test("only act callers can send a reply with a re-queue, stored under their name", async () => {
+    const dbPath = join(dir, "queue.db");
+    const store = new InjectedTaskStore(dbPath);
+    const runs = new RunStore(dbPath);
+    store.enqueue({
+      taskKey: "local-x",
+      repo: "web",
+      title: "X",
+      body: "",
+      taskFile: join(dir, "x.md"),
+    });
+    const settle = () => {
+      const task = store.claimNext()!;
+      const runId = runs.createRun({ origin: "local", taskKey: "local-x", repo: "web" });
+      runs.finishRun(runId, "escalated", "blocked: lint fails");
+      store.finish(task.id, "done");
+      return runId;
+    };
+    const { instance } = server();
+    const send = (path: string, token: string) =>
+      fetch(`http://127.0.0.1:${instance.port}${path}`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ message: "ship it" }),
+      });
+    try {
+      for (const pathOf of [
+        (runId: number) => `/api/runs/${runId}/retry`,
+        () => "/api/tasks/local-x/resume",
+      ]) {
+        const path = pathOf(settle());
+        const before = store.listMessages("local-x").length;
+        expect((await send(path, "read-token")).status).toBe(403);
+        expect(store.listMessages("local-x")).toHaveLength(before);
+        expect(store.getByTaskKey("local-x")?.status).toBe("done");
+
+        expect((await send(path, "act-token")).status).toBe(202);
+        expect(store.listMessages("local-x").at(-1)).toMatchObject({
+          actor: "dashboard:token:act-token",
+          message: "ship it",
+          stopReason: "blocked: lint fails",
+        });
+      }
+      expect(store.listMessages("local-x")).toHaveLength(2);
+    } finally {
+      instance.stop(true);
+      runs.close();
+      store.close();
     }
   });
 

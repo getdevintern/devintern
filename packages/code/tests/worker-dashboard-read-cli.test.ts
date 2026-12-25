@@ -659,6 +659,29 @@ describe("devintern worker read-only dashboard commands", () => {
     expect(none.text).not.toContain("Traits:");
   });
 
+  test("runs show says which rule chose the model", () => {
+    const runs = new RunStore(dbPath);
+    const routed = runs.createRun({ origin: "task", taskKey: "PROJ-10", repo: "web" });
+    const plain = runs.createRun({ origin: "task", taskKey: "PROJ-11", repo: "web" });
+    const decision = {
+      rule: "sonnet-trial",
+      model: "sonnet",
+      harness: "claude-code",
+      split: true,
+      weights: { opus: 50, sonnet: 50 },
+    };
+    runs.modelRouting.set(routed, decision);
+    runs.close();
+    expect(run("runs", ["show", String(routed)]).stdout).toContain(
+      "Model:      sonnet (rule sonnet-trial, split)\n",
+    );
+    const document = (id: number) =>
+      JSON.parse(run("runs", ["show", String(id), "--json"]).stdout) as { run: object };
+    expect(document(routed).run).toMatchObject({ modelRouting: decision });
+    expect(run("runs", ["show", String(plain)]).stdout).not.toContain("Model:");
+    expect(document(plain).run).not.toHaveProperty("modelRouting");
+  });
+
   test("runs show|logs|artifacts of an unknown run fail with not_found, with and without --json", () => {
     for (const sub of ["show", "logs", "artifacts"]) {
       const text = run("runs", [sub, "99999"]);

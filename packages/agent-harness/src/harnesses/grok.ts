@@ -28,6 +28,7 @@
 
 import { classifyOwnMessages } from "../classify-limit.js";
 import { effectiveSkipPermissions, isConstrainedMode, assertModeSupported } from "../modes.js";
+import { grokTaskEvents } from "../task-events/grok.js";
 import type { AgentHarness, AgentRunOptions } from "../types.js";
 
 /** The limit messages Grok Build's headless mode prints. */
@@ -55,6 +56,8 @@ export class GrokHarness implements AgentHarness {
    * TUI and headless mode).
    */
   readonly supportsEffort = true;
+  /** Model and tokens come from the usage file the CLI writes for the run; its output stays as it is. */
+  readonly taskEvents = grokTaskEvents;
 
   /**
    * Build `grok` CLI flags for headless (`-p`) execution.

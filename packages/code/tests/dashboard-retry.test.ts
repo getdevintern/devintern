@@ -540,6 +540,40 @@ describe("handleRetryRun (ad-hoc injected runs)", () => {
     expect(detail.retry.audit[0].action).toBe("scheduled");
   });
 
+  test("validates the reply and stores it with the re-queue", async () => {
+    const id = seedInterrupted();
+    const { deps } = stubDeps();
+    const messages = () => {
+      const injected = new InjectedTaskStore(dbPath);
+      try {
+        return injected.listMessages(TASK_KEY);
+      } finally {
+        injected.close();
+      }
+    };
+    for (const message of ["  ", 7, "x".repeat(4_001)]) {
+      const refused = await handleRetryRun(data, String(id), deps, "dashboard:ana", { message });
+      expect(refused.status).toBe(400);
+    }
+    expect(messages()).toEqual([]);
+
+    const body = { message: " ship it " };
+    const accepted = await handleRetryRun(data, String(id), deps, "dashboard:ana", body);
+    expect(accepted.status).toBe(202);
+    expect(messages()).toMatchObject([{ actor: "dashboard:ana", message: "ship it" }]);
+  });
+
+  test("refuses a reply for a tracker task, which could not deliver it", async () => {
+    const runs = new RunStore(dbPath);
+    const id = runs.createRun({ origin: "task", taskKey: "PROJ-1", harness: "claude-code" });
+    runs.finishRun(id, "failed", "boom");
+    runs.close();
+    const { deps, spawned } = stubDeps();
+    const response = await handleRetryRun(data, String(id), deps, "a", { message: "ship it" });
+    expect(response.status).toBe(400);
+    expect(spawned).toEqual([]);
+  });
+
   test("does not offer re-queue for a succeeded run that never requested a PR", () => {
     // `worker_task_args` without `--create-pr`: no PR, but no PR failure either.
     const runs = new RunStore(dbPath);

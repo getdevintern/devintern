@@ -376,7 +376,8 @@ await runAgentProcess(
     );
     const parent = Bun.spawn([process.execPath, script], {
       cwd: dir,
-      env: { ...process.env, [HARNESS_LOG_RUN_ID_ENV]: String(runId) },
+      // A killed process cannot remove its agent's temp directory; `dir` is removed.
+      env: { ...process.env, [HARNESS_LOG_RUN_ID_ENV]: String(runId), TMPDIR: dir },
       stdout: "ignore",
       stderr: "inherit",
     });

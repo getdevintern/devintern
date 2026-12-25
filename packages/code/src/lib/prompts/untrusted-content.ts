@@ -33,7 +33,7 @@ const BOUNDARY_MARKER_PATTERN = /<!--\s*(?:BEGIN|END)\s+UNTRUSTED\s+EXTERNAL\s+C
  * framed block (delimiter injection). The markers only mean something to the
  * model, but they are the entire mechanism of the defense.
  */
-function neutralizeBoundaryMarkers(content: string): string {
+export function neutralizeBoundaryMarkers(content: string): string {
   return content.replace(BOUNDARY_MARKER_PATTERN, NEUTRALIZED_MARKER);
 }
 

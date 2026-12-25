@@ -1,14 +1,16 @@
 // Task pipeline: runs one task end to end. Prepares the task, resolves its
 // branch, execution preferences, and session pickup, then runs the ordered
 // steps (branch, prompt, feasibility, In Progress, implementation).
-import { unlinkSync } from "fs";
+import { readFileSync, unlinkSync, writeFileSync } from "fs";
 import { basename, join } from "path";
 import { resolveJiraSiteUrl } from "../trackers/jira/auth";
 import { UsageLimitError } from "@devintern/agent-harness";
 import { runAnalysisWithFallback } from "../agent/analysis-mode";
 import { postClarityComment, runClarityCheck } from "../agent/clarity";
+import type { TaskPrediction } from "../agent/task-prediction";
 import { resolveExecutionPreferences } from "../agent/execution-preferences";
 import type { EffectiveExecutionPreferences } from "../agent/execution-preferences";
+import { applyModelRouting } from "./apply-model-routing";
 import { recordImplementationStage } from "./implementation-stage";
 import { resolveAgentEffort, resolveAgentModel } from "../agent/model";
 import { getAgentRuntimeOverrides, setAgentRuntimeOverrides } from "../agent/runtime-overrides";
@@ -38,6 +40,7 @@ import { TaskFormatter } from "../task/formatter";
 import type { StackBase } from "../dependencies/gate";
 import { resetStackBaseRelease, stackBaseFromEnv } from "../dependencies/stacked-base";
 import { resolveDeliveryResume, resolveSessionResume } from "./deferred-resume";
+import { formatOperatorReplies, lastReplyAt, loadOperatorReplies } from "./operator-replies";
 import { finishUnfinishedRun } from "./preserve-work";
 import { dropUnusedStackBase, recordConfirmedStackBase, runStackBase } from "./stack-base-run";
 import { deferredChangeRequestPickupOption, reopenSucceededPickupOption } from "./reopen-pickup";
@@ -72,13 +75,19 @@ interface FeasibilityCheckInput {
   tracker: TaskTrackerClient;
   attachmentMap: Map<string, string> | undefined;
   totalTasks: number;
+  /** The operator's replies on a re-queued ad-hoc task, or `""`. */
+  operatorReply: string;
 }
 
 /**
  * Run the pre-implementation feasibility assessment, aborting single-task runs
  * that fail it. Usage limits propagate so the worker can fail over.
+ *
+ * @returns The assessment, for its size and traits; undefined when there is none
  */
-async function runFeasibilityCheck(input: FeasibilityCheckInput): Promise<void> {
+async function runFeasibilityCheck(
+  input: FeasibilityCheckInput,
+): Promise<TaskPrediction | undefined> {
   const { taskDetails, workflowKey, tracker, attachmentMap, totalTasks } = input;
   const options = runContext.options;
   const resolvedAgent = runContext.resolvedAgent;
@@ -101,6 +110,11 @@ async function runFeasibilityCheck(input: FeasibilityCheckInput): Promise<void> 
     resolveJiraSiteUrl(process.env),
     attachmentMap,
   );
+  if (input.operatorReply) {
+    // Ahead of the assessment, whose closing instructions fix the output format.
+    const assessment = readFileSync(clarityInputFile, "utf8");
+    writeFileSync(clarityInputFile, `${input.operatorReply}\n\n${assessment}`);
+  }
 
   const feasibilityStartedAt = Date.now();
   await reportAgentSessionChecking();
@@ -146,6 +160,7 @@ async function runFeasibilityCheck(input: FeasibilityCheckInput): Promise<void> 
     } catch {
       /* ignore */
     }
+    return assessment ?? undefined;
   } catch (clarityError) {
     // Account-global usage limits must abort the run so the worker can
     // fail over. Swallowing them here used to launch implementation on
@@ -174,6 +189,7 @@ async function runFeasibilityCheck(input: FeasibilityCheckInput): Promise<void> 
     } catch {
       /* ignore */
     }
+    return undefined;
   }
 }
 
@@ -191,6 +207,10 @@ interface ImplementationInput {
   stackBase?: StackBase;
   /** Session pickup decision, for resuming a deferred run's delivery. */
   pickup?: SessionPickupDecision;
+  /** The operator's replies on a re-queued ad-hoc task, or `""`. */
+  operatorReply: string;
+  /** When the latest of those replies was sent (epoch ms). */
+  repliedAt?: number;
 }
 
 /**
@@ -224,6 +244,7 @@ async function runImplementation(input: ImplementationInput): Promise<void> {
     taskDir,
     targetBranch: effectiveTargetBranch,
     comments: taskDetails.comments,
+    repliedAt: input.repliedAt,
   });
   const resumeSession = resumeDelivery
     ? undefined
@@ -231,6 +252,7 @@ async function runImplementation(input: ImplementationInput): Promise<void> {
         pickup: input.pickup,
         harness: resolvedAgent.harness,
         comments: taskDetails.comments,
+        operatorReply: input.operatorReply,
       });
 
   if (isMarkdownTaskTracker(tracker)) {
@@ -274,6 +296,7 @@ async function runImplementation(input: ImplementationInput): Promise<void> {
     stackBase: input.stackBase,
     resumeDelivery,
     resumeSession,
+    operatorReply: input.operatorReply,
   });
 
   // An incomplete-summary file written during this run means the agent
@@ -371,6 +394,8 @@ interface TaskExecutionContext extends ImplementationInput {
   taskKey: string;
   totalTasks: number;
   skipClarityCheck: boolean;
+  /** The task description names its own harness or model. */
+  agentRequested: boolean;
   attachmentMap: Map<string, string>;
   projectSettings: ReturnType<typeof loadProjectSettings>;
   projectKey: string;
@@ -413,14 +438,30 @@ export const taskSteps: readonly TaskStep<TaskExecutionContext>[] = [
       totalTasks,
       skipClarityCheck,
       pickup,
+      operatorReply,
+      agentRequested,
     }) => {
-      if (pickup?.kind === "resume" && pickup.session.deferred?.feasibilityDone) {
+      const deferred = pickup?.kind === "resume" ? pickup.session.deferred : undefined;
+      let prediction: TaskPrediction | undefined;
+      if (deferred?.feasibilityDone) {
         console.log("\n⏭️  Feasibility check passed before the run was deferred; skipping");
-        return;
+      } else if (!skipClarityCheck) {
+        prediction = await runFeasibilityCheck({
+          taskDetails,
+          workflowKey,
+          tracker,
+          attachmentMap,
+          totalTasks,
+          operatorReply,
+        });
       }
-      if (!skipClarityCheck) {
-        await runFeasibilityCheck({ taskDetails, workflowKey, tracker, attachmentMap, totalTasks });
-      }
+      applyModelRouting({
+        taskKey: workflowKey,
+        agent: runContext.resolvedAgent,
+        agentRequested,
+        prediction,
+        pickup,
+      });
     },
   },
   {
@@ -441,9 +482,13 @@ export const taskSteps: readonly TaskStep<TaskExecutionContext>[] = [
       resumeBranch,
       stackBase,
       pickup,
+      operatorReply,
+      repliedAt,
     }) =>
       runImplementation({
         pickup,
+        operatorReply,
+        repliedAt,
         outputFile,
         taskDir,
         workflowKey,
@@ -557,6 +602,8 @@ export async function processSingleTask(
     // run `prepareTask` just opened is excluded so the prior terminal attempt
     // (branch + report) is selected instead of the current in_progress run.
     const currentRunId = getActiveRunContext()?.id;
+    const replies = loadOperatorReplies(workflowKey);
+    const repliedAt = lastReplyAt(replies);
     const pickupStore = new RunStore();
     // Feature branches follow the checkout they were cut from: fleet task
     // worktrees branch off the fetched remote base, while a normal CLI checkout
@@ -592,6 +639,7 @@ export async function processSingleTask(
         ...reopenSucceededPickupOption({
           origin: scope.origin,
           gitEnabled: Boolean(runContext.options.git),
+          repliedAt,
         }),
         // A deferred run may have waited past the merge or close of its
         // branch's PR; that branch is finished.
@@ -628,6 +676,7 @@ export async function processSingleTask(
         taskKey,
         totalTasks,
         skipClarityCheck,
+        agentRequested: execution.agentRequested,
         outputFile: "",
         taskDir: "",
         workflowKey,
@@ -645,6 +694,8 @@ export async function processSingleTask(
         projectSettings,
         projectKey,
         resumeBranch: pickup.kind === "resume" ? pickup.session.branch : undefined,
+        operatorReply: formatOperatorReplies(replies),
+        repliedAt,
       });
     } finally {
       restoreExecution();

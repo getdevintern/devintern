@@ -217,6 +217,7 @@ export async function runWorkerAdd(
       dependenciesUnsupported: injectedDependenciesUnsupported(config),
       mergeUnobservable: mergeUnobservableRepos(config),
       noNotifyThread: add.noNotifyThread,
+      message: add.message,
       ...(options.actor ? { actor: options.actor } : {}),
     };
     if (add.resume) {
@@ -303,6 +304,8 @@ interface TaskContext {
   actor?: string;
   /** `--no-notify-thread` on a resume clears the row's captured thread. */
   noNotifyThread?: boolean;
+  /** `--message`: the person's reply stored with a `--resume`. */
+  message?: string;
   /** Set in automations-only mode: dependencies are rejected with this reason. */
   dependenciesUnsupported?: string;
   /** Repos whose PR merges cannot be observed; a cross-repo dependency on one is rejected. */
@@ -586,6 +589,31 @@ async function reportTask(task: InjectedTask, ctx: TaskContext): Promise<number>
   );
 }
 
+/** `--resume` of a task that has not settled: report it (or wait on it) instead of queueing it twice. */
+async function reportActiveTask(task: InjectedTask, ctx: TaskContext): Promise<number> {
+  const { taskKey } = task;
+  // The current attempt would never see the reply, so refuse it out loud.
+  if (ctx.message !== undefined) {
+    return ctx.fail({
+      code: "conflict",
+      message: `${taskKey} is already ${task.status}, so your message was not saved. Send it when you re-queue the task after it settles.`,
+      subject: { taskKey },
+      nextSteps: [showTaskStep(ctx.steps, taskKey)],
+    });
+  }
+  // `--no-notify-thread` also applies to a task that is still active: the
+  // captured target is forgotten so its later settlement is not reported.
+  applyResumeThreadOptOut(ctx.store, taskKey, ctx.noNotifyThread);
+  ctx.status(`ℹ️  ${taskKey} is already ${task.status} (task #${task.id}); not re-queued.`);
+  const paused =
+    task.status === "pending" ? warnHarnessPause(readHarnessPause(ctx.selectedDir), ctx) : {};
+  if (!ctx.wait) {
+    if (ctx.json) ctx.log(JSON.stringify({ ...serialize(task), deduplicated: true, ...paused }));
+    return 0;
+  }
+  return await waitForTask(task.id, { ...ctx, ...paused, deduplicated: true, taskKey }, task);
+}
+
 /**
  * Re-queue a settled ad-hoc task by key (`worker add --resume`).
  *
@@ -608,17 +636,7 @@ async function resumeTask(
     });
   }
   if (task.status === "pending" || task.status === "running") {
-    // `--no-notify-thread` also applies to a task that is still active: the
-    // captured target is forgotten so its later settlement is not reported.
-    applyResumeThreadOptOut(store, taskKey, ctx.noNotifyThread);
-    ctx.status(`ℹ️  ${taskKey} is already ${task.status} (task #${task.id}); not re-queued.`);
-    const paused =
-      task.status === "pending" ? warnHarnessPause(readHarnessPause(ctx.selectedDir), ctx) : {};
-    if (!ctx.wait) {
-      if (ctx.json) ctx.log(JSON.stringify({ ...serialize(task), deduplicated: true, ...paused }));
-      return 0;
-    }
-    return await waitForTask(task.id, { ...ctx, ...paused, deduplicated: true, taskKey }, task);
+    return await reportActiveTask(task, ctx);
   }
   // A cancelled row was withdrawn on purpose. A pending cancel produced no
   // work, so it cannot be resumed; a running cancel preserved the attempt's
@@ -646,7 +664,10 @@ async function resumeTask(
     });
   }
 
-  const revived = store.requeueSettled(taskKey, { includeCancelled: true });
+  const revived = store.requeueSettled(taskKey, {
+    includeCancelled: true,
+    ...(ctx.message !== undefined ? { reply: { actor: "cli", message: ctx.message } } : {}),
+  });
   if (!revived) {
     return ctx.fail({
       code: "conflict",
@@ -658,6 +679,9 @@ async function resumeTask(
   const pause = readHarnessPause(ctx.selectedDir);
   if (!ctx.json) {
     ctx.status(`♻️  Re-queued ${revived.taskKey} (task #${revived.id}, repo "${revived.repo}").`);
+    if (ctx.message !== undefined) {
+      ctx.status("💬 Saved your message; the agent reads it on the next run.");
+    }
     if (workerRunning === "unknown") {
       ctx.status(`ℹ️  ${UNVERIFIED_WORKER_NOTICE}`);
     } else if (!workerRunning) {

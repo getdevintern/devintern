@@ -231,6 +231,13 @@ export function localDay(epochMs: number): string {
 // escalated / retries_exhausted / automation_broke / pr_auto_merged
 // ---------------------------------------------------------------------------
 
+/** How to answer an ad-hoc task that was handed back. */
+function replyHint(run: RunFacts): string | undefined {
+  return run.origin === "local" && run.taskKey?.startsWith(AD_HOC_KEY_PREFIX)
+    ? `Reply when you re-queue it: use Re-queue task on the run, or \`devintern worker add --resume ${run.taskKey} --message "<your reply>"\`.`
+    : undefined;
+}
+
 function emitEscalated(emitter: NotificationEmitter, run: RunFacts): void {
   const reason = reasonText(run.outcomeReason);
   const base = {
@@ -265,7 +272,7 @@ function emitEscalated(emitter: NotificationEmitter, run: RunFacts): void {
     ...base,
     groupKey: `escalated:${run.origin}:${base.subject}`,
     title: `${runLabel(run)} escalated and needs a human`,
-    body: [reason, work].filter(Boolean).join("\n") || undefined,
+    body: [reason, work, replyHint(run)].filter(Boolean).join("\n") || undefined,
   });
 }
 

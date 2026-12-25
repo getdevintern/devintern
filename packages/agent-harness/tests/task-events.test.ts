@@ -13,12 +13,20 @@ import { join } from "path";
 import { detectMaxTurnsReached } from "../src/detect-max-turns.js";
 import { ClaudeCodeHarness } from "../src/harnesses/claude-code.js";
 import { CodexHarness } from "../src/harnesses/codex.js";
+import { GrokHarness } from "../src/harnesses/grok.js";
+import { OpencodeHarness } from "../src/harnesses/opencode.js";
 import { Readable } from "stream";
 import { holdOutput, spawnAgent } from "../src/spawn-agent.js";
 import type { AgentRunOutcome } from "../src/spawn-agent.js";
 import { readCodexRunUsage } from "../src/task-events/codex-usage.js";
+import { parseGrokUsage } from "../src/task-events/grok.js";
+import { opencodeDatabase, readOpencodeRunUsage } from "../src/task-events/opencode.js";
 import { PLAIN_OUTPUT_ENV } from "../src/task-events/decode-child.js";
 import type { AgentHarness } from "../src/types.js";
+
+// The package ships no types for `node:sqlite`; the reader loads it the same way.
+const SQLITE: string = "node:sqlite";
+const { DatabaseSync } = await import(SQLITE);
 
 const SESSION = "00000000-0000-4000-8000-000000000000";
 
@@ -35,41 +43,95 @@ interface FakeRun {
   env?: Record<string, string>;
 }
 
+/**
+ * Run the fake CLI in `dir` the way a task run spawns a real one, and collect
+ * what the caller, the output sink and the typed events see. The script
+ * records its arguments in `argv`, runs `before` and then prints `out` and
+ * `err` and exits with `exitCode`.
+ */
+async function runScript(
+  dir: string,
+  fake: Pick<FakeRun, "harness" | "args" | "env" | "exitCode">,
+  before: string,
+  cwd = dir,
+) {
+  writeFileSync(
+    join(dir, "cli"),
+    `#!/bin/sh\nprintf '%s\\n' "$@" > "${dir}/argv"\n${before}\n` +
+      `cat "${dir}/err" >&2\ncat "${dir}/out"\nexit ${fake.exitCode ?? 0}\n`,
+  );
+  chmodSync(join(dir, "cli"), 0o755);
+  const sink = { stdout: "", stderr: "", outcome: undefined as AgentRunOutcome | undefined };
+  const { child, run, cleanup } = await spawnAgent({
+    resolvedPath: join(dir, "cli"),
+    args: fake.args,
+    spawnOptions: {
+      cwd,
+      stdio: ["ignore", "pipe", "pipe"],
+      env: { PATH: process.env.PATH, ...fake.env },
+    },
+    taskEvents: fake.harness,
+    sink: {
+      stdout: (chunk) => void (sink.stdout += chunk),
+      stderr: (chunk) => void (sink.stderr += chunk),
+      close: (outcome) => void (sink.outcome = outcome),
+    },
+  });
+  let stdout = "";
+  let stderr = "";
+  child.stdout?.on("data", (chunk: Buffer) => (stdout += chunk.toString()));
+  child.stderr?.on("data", (chunk: Buffer) => (stderr += chunk.toString()));
+  const code = await new Promise<number | null>((resolve) => child.on("close", resolve));
+  await cleanup();
+  const argv = readFileSync(join(dir, "argv"), "utf8").trimEnd().split("\n");
+  return {
+    code,
+    stdout,
+    stderr,
+    argv,
+    sink,
+    events: run?.events(),
+    quota: run?.quota(),
+    usage: run?.usage(),
+  };
+}
+
 /** Run a fake CLI that prints the given output, the way a task run spawns a real one. */
 async function runFake(fake: FakeRun) {
   const dir = mkdtempSync(join(tmpdir(), "task-events-"));
   try {
     writeFileSync(join(dir, "out"), fake.stdout);
     writeFileSync(join(dir, "err"), fake.stderr ?? "");
-    const cli = join(dir, "cli");
-    writeFileSync(
-      cli,
-      `#!/bin/sh\nprintf '%s\\n' "$@" > "${dir}/argv"\ncat "${dir}/err" >&2\ncat "${dir}/out"\nexit ${fake.exitCode ?? 0}\n`,
-    );
-    chmodSync(cli, 0o755);
-    const sink = { stdout: "", stderr: "", outcome: undefined as AgentRunOutcome | undefined };
-    const { child, run } = await spawnAgent({
-      resolvedPath: cli,
-      args: fake.args,
-      spawnOptions: {
-        cwd: dir,
-        stdio: ["ignore", "pipe", "pipe"],
-        env: { PATH: process.env.PATH, ...fake.env },
-      },
-      taskEvents: fake.harness,
-      sink: {
-        stdout: (chunk) => void (sink.stdout += chunk),
-        stderr: (chunk) => void (sink.stderr += chunk),
-        close: (outcome) => void (sink.outcome = outcome),
-      },
-    });
-    let stdout = "";
-    let stderr = "";
-    child.stdout?.on("data", (chunk: Buffer) => (stdout += chunk.toString()));
-    child.stderr?.on("data", (chunk: Buffer) => (stderr += chunk.toString()));
-    const code = await new Promise<number | null>((resolve) => child.on("close", resolve));
-    const argv = readFileSync(join(dir, "argv"), "utf8").trimEnd().split("\n");
-    return { code, stdout, stderr, argv, sink, events: run?.events(), quota: run?.quota(), usage: run?.usage() };
+    return await runScript(dir, fake, "");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/**
+ * Run a fake CLI in a fresh directory that records its session the way the
+ * real one does. `record` is a module Bun runs in that directory before any
+ * output, with its working directory and then its own arguments; the CLI
+ * prints `ok`.
+ */
+async function runRecordingCli(fake: {
+  harness: AgentHarness;
+  args: string[];
+  record: string;
+  env?: Record<string, string>;
+  /** A directory inside the run's own; `<work>` in `args` and in the record module's argument names it. */
+  workingDir?: string;
+}) {
+  const dir = mkdtempSync(join(tmpdir(), "session-store-"));
+  try {
+    const work = fake.workingDir ? join(dir, fake.workingDir) : dir;
+    if (fake.workingDir) mkdirSync(work);
+    const args = fake.args.map((arg) => (arg === "<work>" ? work : arg));
+    writeFileSync(join(dir, "record.ts"), fake.record);
+    writeFileSync(join(dir, "out"), "ok\n");
+    writeFileSync(join(dir, "err"), "");
+    const record = `"${process.execPath}" "${dir}/record.ts" "${work}" "$@"`;
+    return await runScript(dir, { ...fake, args }, record);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -78,7 +140,8 @@ async function runFake(fake: FakeRun) {
 describe("Claude Code task events", () => {
   const harness = new ClaudeCodeHarness();
   const args = ["--dangerously-skip-permissions", "-p", "do it"];
-  const report = "All done.\n\n<!-- devintern:summary:start -->\nsummary here\n<!-- devintern:summary:end -->";
+  const report =
+    "All done.\n\n<!-- devintern:summary:start -->\nsummary here\n<!-- devintern:summary:end -->";
   const result = (text: string) => ({
     type: "result",
     subtype: "success",
@@ -95,7 +158,9 @@ describe("Claude Code task events", () => {
         { type: "system", subtype: "init", session_id: SESSION },
         {
           type: "assistant",
-          message: { content: [{ type: "text", text: "Let me check. You've hit your session limit" }] },
+          message: {
+            content: [{ type: "text", text: "Let me check. You've hit your session limit" }],
+          },
           session_id: SESSION,
         },
         result(report),
@@ -149,7 +214,13 @@ describe("Claude Code task events", () => {
       harness,
       args,
       exitCode: 143,
-      stdout: jsonl(init, reply("a"), reply("a"), reply("b"), reply("s", { parent_tool_use_id: "t" })),
+      stdout: jsonl(
+        init,
+        reply("a"),
+        reply("a"),
+        reply("b"),
+        reply("s", { parent_tool_use_id: "t" }),
+      ),
     });
     expect(stopped.usage).toEqual({
       model: "claude-x",
@@ -277,7 +348,8 @@ describe("Claude Code task events", () => {
   });
 
   test("passes through output that is not events", async () => {
-    const stdout = 'plain text from a CLI without event output\n{"approved":true}\nno newline at end';
+    const stdout =
+      'plain text from a CLI without event output\n{"approved":true}\nno newline at end';
     const run = await runFake({ harness, args, stdout });
     expect(run.stdout).toBe(stdout);
     expect(run.events).toBeUndefined();
@@ -310,7 +382,10 @@ describe("Codex task events", () => {
   const args = ["exec", "--skip-git-repo-check", "do the thing"];
   const fixture = (name: string) =>
     JSON.parse(
-      readFileSync(join(import.meta.dir, "fixtures", "usage-limits", "codex", `${name}.json`), "utf8"),
+      readFileSync(
+        join(import.meta.dir, "fixtures", "usage-limits", "codex", `${name}.json`),
+        "utf8",
+      ),
     ) as { exitCode: number; stdout: string; stderr: string; sessionLog: string };
 
   /** A captured session log, as if Codex had written it `offsetMs` from now. */
@@ -521,6 +596,367 @@ describe("Codex task events", () => {
       succeeded,
     );
     expect(run.events).toBeUndefined();
+  });
+});
+
+/** Usage of one Grok turn, as `usage.json` holds it (captured from grok 1.0.116). */
+const GROK_TURN = {
+  inputTokens: 22616,
+  outputTokens: 34,
+  cachedReadTokens: 7040,
+  cacheCreationTokens: 0,
+  reasoningTokens: 33,
+  totalTokens: 22650,
+  modelCalls: 1,
+  costUsdTicks: 348760000,
+  primaryModelId: "grok-4.7-build",
+};
+const GROK_TOKENS = {
+  inputTokens: 22616,
+  outputTokens: 34,
+  cachedInputTokens: 7040,
+  cacheWriteTokens: 0,
+  reasoningTokens: 33,
+};
+
+/**
+ * The start of a fake Grok's record module: `session(ageMs, counts)` creates
+ * a session `ageMs` before now in the directory the CLI was told to work in,
+ * with a `usage.json` when the turn ended (`counts`).
+ */
+const GROK_RECORD = [
+  'import { mkdirSync, writeFileSync } from "node:fs";',
+  "const [, , work, ...args] = process.argv;",
+  'const cwd = args.includes("--cwd") ? args[args.indexOf("--cwd") + 1] : work;',
+  "const session = (ageMs, counts) => {",
+  '  const hex = (Date.now() - ageMs).toString(16).padStart(12, "0");',
+  '  const id = hex.slice(0, 8) + "-" + hex.slice(8) + "-7aaa-8aaa-" + "a".repeat(12);',
+  "  const dir =",
+  '    process.env.GROK_HOME + "/sessions/" + encodeURIComponent(cwd) + "/" + id;',
+  "  mkdirSync(dir, { recursive: true });",
+  "  if (counts) {",
+  '    writeFileSync(dir + "/usage.json", JSON.stringify({ sessionId: hex, session: counts, turns: [] }));',
+  "  }",
+  "};",
+].join("\n");
+
+describe("Grok task events", () => {
+  const harness = new GrokHarness();
+  const args = ["--no-auto-update", "--always-approve", "-p", "say ok"];
+
+  /** Run a fake Grok that records `record` into a fresh `GROK_HOME`. */
+  async function runGrok(
+    record: string,
+    fake: { args?: string[]; env?: Record<string, string>; workingDir?: string } = {},
+  ) {
+    const home = mkdtempSync(join(tmpdir(), "grok-home-"));
+    try {
+      return await runRecordingCli({
+        harness,
+        args: fake.args ?? args,
+        record: GROK_RECORD + record,
+        env: { GROK_HOME: home, ...fake.env },
+        workingDir: fake.workingDir,
+      });
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  }
+
+  test("reports the model and tokens of the session the run wrote, and leaves its output alone", async () => {
+    const run = await runGrok(
+      "session(0, GROK_TURN);".replace("GROK_TURN", JSON.stringify(GROK_TURN)),
+    );
+    expect(run.usage).toEqual({ model: "grok-4.7-build", tokens: GROK_TOKENS });
+    expect(run.stdout).toBe("ok\n");
+    expect(run.sink.stdout).toBe("ok\n");
+    // Plain mode: no JSON flag, and no limit events to classify from.
+    expect(run.argv).toEqual(args);
+    expect(run.events).toBeUndefined();
+  });
+
+  test("finds the session under the directory the run was told to work in", async () => {
+    const told = ["--no-auto-update", "--cwd", "<work>", "-p", "say ok"];
+    const run = await runGrok(`session(0, ${JSON.stringify(GROK_TURN)});`, {
+      args: told,
+      // A space in the name checks that the URL-encoded folder is recognised.
+      workingDir: "work dir",
+    });
+    expect(run.argv).toEqual(told.map((arg) => (arg === "<work>" ? expect.any(String) : arg)));
+    expect(run.usage).toEqual({ model: "grok-4.7-build", tokens: GROK_TOKENS });
+  });
+
+  test("is the first session created since the run started, not an earlier one", async () => {
+    const earlier = { inputTokens: 1, outputTokens: 2, primaryModelId: "grok-4.7" };
+    const both = await runGrok(
+      `session(60000, ${JSON.stringify(earlier)}); session(0, ${JSON.stringify(GROK_TURN)});`,
+    );
+    expect(both.usage).toEqual({ model: "grok-4.7-build", tokens: GROK_TOKENS });
+    // A run that wrote no session of its own reports nothing.
+    const old = await runGrok(`session(60000, ${JSON.stringify(earlier)});`);
+    expect(old.usage).toBeUndefined();
+  });
+
+  test("a run stopped before its turn ended reports no tokens", async () => {
+    const run = await runGrok("session(0);");
+    expect(run.usage).toBeUndefined();
+  });
+
+  test("counts the usage file does not list stay unknown", () => {
+    expect(parseGrokUsage({ session: { inputTokens: 5, cacheCreationTokens: 0 } })).toEqual({
+      tokens: { inputTokens: 5, cacheWriteTokens: 0 },
+    });
+    expect(parseGrokUsage({ session: { primaryModelId: "grok-4.7" } })).toEqual({
+      model: "grok-4.7",
+    });
+    expect(parseGrokUsage({ sessionId: "none", session: { totalTokens: 9 } })).toBeUndefined();
+    expect(parseGrokUsage("usage")).toBeUndefined();
+  });
+
+  test(`${PLAIN_OUTPUT_ENV}=grok reads no usage`, async () => {
+    const run = await runGrok(`session(0, ${JSON.stringify(GROK_TURN)});`, {
+      env: { [PLAIN_OUTPUT_ENV]: "grok" },
+    });
+    expect(run.usage).toBeUndefined();
+  });
+});
+
+/** The tables OpenCode 2.x writes, with the columns the reader uses. */
+const STORE_V2 = [
+  "CREATE TABLE session_v2 (id TEXT PRIMARY KEY, parent_id TEXT, directory TEXT, time_created INTEGER);",
+  "CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, type TEXT, seq INTEGER, time_created INTEGER, data TEXT);",
+].join("\n");
+/** The tables OpenCode 1.x wrote. */
+const STORE_V1 = [
+  "CREATE TABLE session (id TEXT PRIMARY KEY, parent_id TEXT, directory TEXT, time_created INTEGER);",
+  "CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, data TEXT);",
+].join("\n");
+
+/** Messages of one OpenCode run (captured from opencode 2.1.2). */
+const REPLY = {
+  tokens: { input: 242, output: 16, reasoning: 17, cache: { read: 1792, write: 10752 } },
+  model: { providerID: "opencode-go", id: "kimi-k3.2-flash" },
+  finish: "stop",
+};
+const LAST_REPLY = {
+  tokens: { input: 36, output: 52, reasoning: 134, cache: { read: 12544, write: 256 } },
+  model: { providerID: "opencode-go", id: "glm-5.4" },
+  finish: "error",
+};
+const SUBAGENT_REPLY = {
+  tokens: { input: 900000, output: 900000, cache: { read: 900000, write: 900000 } },
+};
+const OPENCODE_USAGE = {
+  model: "opencode-go/glm-5.4",
+  tokens: {
+    inputTokens: 278,
+    outputTokens: 68,
+    reasoningTokens: 151,
+    cachedInputTokens: 14336,
+    cacheWriteTokens: 11008,
+  },
+};
+
+/** A store OpenCode 2.x wrote for a run whose subagent used far more tokens. */
+const OPENCODE_RECORD = [
+  'import { mkdirSync } from "node:fs";',
+  'import { DatabaseSync } from "node:sqlite";',
+  'mkdirSync(process.env.XDG_DATA_HOME + "/opencode", { recursive: true });',
+  'const db = new DatabaseSync(process.env.XDG_DATA_HOME + "/opencode/opencode.db");',
+  `db.exec(${JSON.stringify(STORE_V2)});`,
+  "const [, , , ...args] = process.argv;",
+  'const cwd = args[args.indexOf("--dir") + 1];',
+  "const now = Date.now();",
+  'db.prepare("INSERT INTO session_v2 VALUES (?, NULL, ?, ?)").run("ses_run", cwd, now);',
+  'db.prepare("INSERT INTO session_v2 VALUES (?, ?, ?, ?)").run("ses_subagent", "ses_run", cwd, now);',
+  "let seq = 0;",
+  "const message = (session, data) =>",
+  '  db.prepare("INSERT INTO session_message VALUES (?, ?, ?, ?, ?, ?)").run(',
+  "    session + seq, session, data.role, seq++, now, JSON.stringify(data));",
+  'message("ses_run", { role: "user", text: "say ok" });',
+  `message("ses_run", ${JSON.stringify({ ...REPLY, role: "assistant" })});`,
+  `message("ses_subagent", ${JSON.stringify({ ...SUBAGENT_REPLY, role: "assistant" })});`,
+  `message("ses_run", ${JSON.stringify({ ...LAST_REPLY, role: "assistant" })});`,
+].join("\n");
+
+describe("OpenCode task events", () => {
+  const harness = new OpencodeHarness();
+
+  /** A store with the given tables; `add` inserts a session and its messages. */
+  function store(schema: string, messages: string, sessions: string) {
+    const dir = mkdtempSync(join(tmpdir(), "opencode-store-"));
+    const path = join(dir, "opencode.db");
+    const db = new DatabaseSync(path);
+    db.exec(schema);
+    let seq = 0;
+    const add = (
+      session: string,
+      directory: string,
+      createdAt: number,
+      data: readonly unknown[],
+      parent: string | null = null,
+    ) => {
+      db.prepare(
+        `INSERT INTO ${sessions} (id, parent_id, directory, time_created) VALUES (?, ?, ?, ?)`,
+      ).run(session, parent, directory, createdAt);
+      for (const value of data) {
+        const row = value as { role?: string };
+        const id = `${session}-${seq++}`;
+        if (messages === "message") {
+          db.prepare("INSERT INTO message VALUES (?, ?, ?, ?)").run(
+            id,
+            session,
+            createdAt,
+            JSON.stringify(value),
+          );
+        } else {
+          db.prepare("INSERT INTO session_message VALUES (?, ?, ?, ?, ?, ?)").run(
+            id,
+            session,
+            row.role ?? "assistant",
+            seq,
+            createdAt,
+            JSON.stringify(value),
+          );
+        }
+      }
+    };
+    return {
+      path,
+      add,
+      close: () => {
+        db.close();
+        rmSync(dir, { recursive: true, force: true });
+      },
+    };
+  }
+
+  test("reports what the CLI stored for the run, and leaves its plain output alone", async () => {
+    const data = mkdtempSync(join(tmpdir(), "opencode-data-"));
+    const args = ["run", "--dir", "<work>", "--", "say ok"];
+    try {
+      const run = await runRecordingCli({
+        harness,
+        args,
+        record: OPENCODE_RECORD,
+        env: { XDG_DATA_HOME: data },
+      });
+      expect(run.usage).toEqual(OPENCODE_USAGE);
+      expect(run.stdout).toBe("ok\n");
+      expect(run.sink.stdout).toBe("ok\n");
+      expect(run.argv).toHaveLength(args.length);
+      expect(run.events).toBeUndefined();
+    } finally {
+      rmSync(data, { recursive: true, force: true });
+    }
+  });
+
+  test("sums the run's own assistant messages, not its subagent's or an earlier run's", () => {
+    const earlier = { ...REPLY, role: "assistant" };
+    const now = Date.now();
+    const own = store(STORE_V2, "session_message", "session_v2");
+    try {
+      own.add("ses_old", "/repo", now - 60_000, [earlier]);
+      own.add("ses_run", "/repo", now, [{ role: "user" }, REPLY, LAST_REPLY]);
+      own.add("ses_subagent", "/repo", now + 1, [SUBAGENT_REPLY], "ses_run");
+      own.add("ses_elsewhere", "/other", now, [earlier]);
+      expect(readOpencodeRunUsage(own.path, ["/repo"], now)).toEqual(OPENCODE_USAGE);
+      // A run that started no session of its own reports nothing.
+      expect(readOpencodeRunUsage(own.path, ["/missing"], now)).toBeUndefined();
+    } finally {
+      own.close();
+    }
+  });
+
+  test("reads the store OpenCode 1.x wrote", () => {
+    const old = store(STORE_V1, "message", "session");
+    const now = Date.now();
+    try {
+      // 1.x messages name the model at the top, with modelID and providerID.
+      old.add("ses_v1", "/repo", now, [
+        {
+          role: "assistant",
+          modelID: "kimi-k3.2-flash",
+          providerID: "opencode-go",
+          tokens: REPLY.tokens,
+        },
+      ]);
+      expect(readOpencodeRunUsage(old.path, ["/repo"], now)).toEqual({
+        model: "opencode-go/kimi-k3.2-flash",
+        tokens: {
+          inputTokens: 242,
+          outputTokens: 16,
+          reasoningTokens: 17,
+          cachedInputTokens: 1792,
+          cacheWriteTokens: 10752,
+        },
+      });
+    } finally {
+      old.close();
+    }
+  });
+
+  test("counts a message did not report stay unknown", () => {
+    const partial = store(STORE_V2, "session_message", "session_v2");
+    const now = Date.now();
+    try {
+      partial.add("ses_run", "/repo", now, [
+        { role: "assistant" },
+        { model: REPLY.model, tokens: { input: 3 } },
+      ]);
+      expect(readOpencodeRunUsage(partial.path, ["/repo"], now)).toEqual({
+        model: "opencode-go/kimi-k3.2-flash",
+        tokens: { inputTokens: 3 },
+      });
+    } finally {
+      partial.close();
+    }
+  });
+
+  test("locates the store the way the CLI does", () => {
+    const home = { HOME: "/home/agent" };
+    const share = join("/home/agent", ".local", "share", "opencode");
+    expect(opencodeDatabase({ cwd: "/repo", env: home })).toBe(join(share, "opencode.db"));
+    expect(opencodeDatabase({ cwd: "/repo", env: { ...home, XDG_DATA_HOME: "/data" } })).toBe(
+      join("/data", "opencode", "opencode.db"),
+    );
+    // A relative XDG_DATA_HOME is resolved against the working directory.
+    expect(opencodeDatabase({ cwd: "/repo", env: { ...home, XDG_DATA_HOME: "data" } })).toBe(
+      join("/repo", "data", "opencode", "opencode.db"),
+    );
+    expect(
+      opencodeDatabase({ cwd: "/repo", env: { ...home, OPENCODE_DB: "opencode-dev.db" } }),
+    ).toBe(join(share, "opencode-dev.db"));
+    expect(
+      opencodeDatabase({ cwd: "/repo", env: { ...home, OPENCODE_DB: ":memory:" } }),
+    ).toBeUndefined();
+  });
+
+  test("a missing or unreadable store reports nothing", () => {
+    const dir = mkdtempSync(join(tmpdir(), "opencode-empty-"));
+    try {
+      expect(readOpencodeRunUsage(join(dir, "none.db"), ["/repo"], 0)).toBeUndefined();
+      const file = join(dir, "not-a-db");
+      writeFileSync(file, "not a database");
+      expect(readOpencodeRunUsage(file, ["/repo"], 0)).toBeUndefined();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test(`${PLAIN_OUTPUT_ENV}=opencode reads no usage`, async () => {
+    const data = mkdtempSync(join(tmpdir(), "opencode-data-"));
+    try {
+      const run = await runRecordingCli({
+        harness,
+        args: ["run", "--dir", "<work>", "--", "say ok"],
+        record: OPENCODE_RECORD,
+        env: { XDG_DATA_HOME: data, [PLAIN_OUTPUT_ENV]: "opencode" },
+      });
+      expect(run.usage).toBeUndefined();
+    } finally {
+      rmSync(data, { recursive: true, force: true });
+    }
   });
 });
 

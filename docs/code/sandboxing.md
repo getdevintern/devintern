@@ -64,6 +64,10 @@ The rest of your home directory stays readable but not writable. Network access 
 
 Narrowing `AGENT_SANDBOX_ALLOWED_DOMAINS` to your model API, package registries, and git host is the biggest single hardening step. Expect the first few runs to fail until the list is complete.
 
+### Temp directory
+
+Each agent run gets its own temp directory, set as `TMPDIR`, and DevIntern removes it when the run ends. This keeps concurrent runs from overwriting or deleting each other's scratch files, with or without a sandbox. It doesn't block access: a command that names a path elsewhere in `/tmp` can still change it.
+
 ## Pinning the agent CLI
 
 Toolchain directories such as `~/.local/share/mise` aren't writable inside the sandbox. A CLI installed behind a mise shim therefore fails, even though the real binary works. Point `<HARNESS>_CLI_PATH` at the real binary instead:

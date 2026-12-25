@@ -254,9 +254,25 @@ export function showTaskStep(ctx: StepContext, taskKey: string): NextStep {
 export function resumeTaskStep(ctx: StepContext, taskKey: string): NextStep {
   return {
     id: "resume-task",
-    message: `Re-queue ${taskKey} on the same branch (the prior attempt's work is kept).`,
+    message: `Re-queue ${taskKey} on the same branch (the prior attempt's work is kept). Add \`--message "<your reply>"\` to answer why it stopped.`,
     command: workerCommand(ctx, `add --resume ${shellQuote(taskKey)} --json`),
   };
+}
+
+/** Answer a task whose run was handed back to a person. */
+export function replyTaskStep(ctx: StepContext, taskKey: string): NextStep {
+  return {
+    id: "reply-task",
+    message:
+      `Read why ${taskKey} stopped. To answer it, re-queue the task with your reply: ` +
+      `\`${replyCommand(ctx, taskKey)}\`.`,
+    command: workerCommand(ctx, `task show ${shellQuote(taskKey)} --json`),
+  };
+}
+
+/** The re-queue command with a placeholder for the person's reply. */
+function replyCommand(ctx: StepContext, taskKey: string): string {
+  return workerCommand(ctx, `add --resume ${shellQuote(taskKey)} --message "<your reply>"`);
 }
 
 /** Cancel a running task (its branch is kept for a resume). */

@@ -1,10 +1,10 @@
 /**
  * Activation steps of `devintern worker init`, after the workspace is saved:
- * license and sign-in, relay pairing, the GitHub App (one wizard step with at
- * most one question), and the background service (systemd on Linux, launchd
- * on macOS). The wizard asks and acts; `--non-interactive` starts a
- * `--sign-in` only when it is the missing step, installs the service with
- * `--start`, and reports the rest as next steps.
+ * license and sign-in, relay pairing, the GitHub App (one wizard step with no
+ * yes/no question: Enter skips a wait), and the background service (systemd
+ * on Linux, launchd on macOS). The wizard asks and acts; `--non-interactive`
+ * starts a `--sign-in` only when it is the missing step, installs the service
+ * with `--start`, and reports the rest as next steps.
  */
 
 import { existsSync, writeFileSync } from "fs";
@@ -18,11 +18,7 @@ import {
   requireAuthenticatedUser,
   extractLoginFromArgv,
 } from "@devintern/auth";
-import {
-  PromptAttemptsExceededError,
-  resolveJiraAuth,
-  resolveLinearAuth,
-} from "@devintern/task-trackers";
+import { resolveJiraAuth, resolveLinearAuth } from "@devintern/task-trackers";
 
 import {
   WORKER_PILOT_OFFER,
@@ -101,10 +97,10 @@ const FREE_TIER_SETUP_NOTE =
 /**
  * License and sign-in, reported but never aborting setup. The wizard shows
  * one step for the Worker Pilot sign-in, relay pairing, and the GitHub App:
- * this part checks the license and asks the one sign-in question (signed-in
- * and LICENSE_KEY users are not asked). Flags mode checks the entitlement
- * (the readiness step reports the verdict) and starts a `--sign-in` when
- * signing in is what is missing.
+ * this part checks the license and goes straight to the sign-in address, where
+ * Enter skips (signed-in and LICENSE_KEY users do not see it). Flags mode
+ * checks the entitlement (the readiness step reports the verdict) and starts a
+ * `--sign-in` when signing in is what is missing.
  */
 export async function licenseStep(run: SetupRun): Promise<boolean> {
   if (run.input === "flags") {
@@ -138,24 +134,22 @@ export async function licenseStep(run: SetupRun): Promise<boolean> {
         run.log(`   The worker needs the ${WORKER_PILOT_OFFER} (or a paid license).`);
       }
     }
-    // The one sign-in question: it starts the Pilot and lets the relay pair.
-    // Not asked when the license is already OK (nothing to start).
+    // The one sign-in: it starts the Pilot and lets the relay pair. No yes/no
+    // before it, because Enter at the address skips it (`signInOnce` records that).
+    // Left out when the license is already OK (nothing to start), or when a
+    // sign-in was already declined or skipped in this run.
     let pilotStarted = false;
     // Not asked again when an earlier sign-in in this run was declined or failed.
     if (failure !== null && !signedIn && !process.env.LICENSE_KEY && !run.signInDeclined) {
-      if (await askYesNo(run, "Sign in with GitHub now to start the Worker Pilot? [Y/n]: ", true)) {
-        const signIn = await signInOnce(run, workspaceDir);
-        if (
-          signIn === "signed_in" &&
-          failure !== undefined &&
-          failure !== null &&
-          run.deps.checkAutomationLicense
-        ) {
-          failure = await run.deps.checkAutomationLicense(workspaceDir, onFreeTier);
-          pilotStarted = failure === null && !freeTier;
-        }
-      } else {
-        run.signInDeclined = true;
+      const signIn = await signInOnce(run, workspaceDir);
+      if (
+        signIn === "signed_in" &&
+        failure !== undefined &&
+        failure !== null &&
+        run.deps.checkAutomationLicense
+      ) {
+        failure = await run.deps.checkAutomationLicense(workspaceDir, onFreeTier);
+        pilotStarted = failure === null && !freeTier;
       }
     }
     if (failure === undefined) return true;
@@ -176,10 +170,9 @@ export async function licenseStep(run: SetupRun): Promise<boolean> {
     }
     run.outcome.licenseFailure = failure;
   } catch (error) {
-    // Ctrl+D at the sign-in prompt stops setup; worker/cli.ts reports it.
-    // So does a prompt that keeps returning unusable input: the license
-    // step must not swallow either and report success without the answer.
-    if (isPromptAbort(error) || error instanceof PromptAttemptsExceededError) throw error;
+    // Ctrl+C or Ctrl+D during the sign-in stops setup; worker/cli.ts reports
+    // it. The license step must not swallow it and report success.
+    if (isPromptAbort(error)) throw error;
     run.log(
       `⚠️  License check errored (${(error as Error).message}); the worker re-checks at startup.`,
     );

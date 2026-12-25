@@ -72,6 +72,7 @@ function currentTaskDescription(): string | undefined {
  * @param input.taskDir - Per-task output directory holding the summary files
  * @param input.targetBranch - PR target the task branch is compared against
  * @param input.comments - Human ticket comments as fetched for this run
+ * @param input.repliedAt - When the operator last replied to the task, if ever
  * @returns The step and report to resume delivery with, or undefined when the
  *   implementation session must run
  */
@@ -80,6 +81,7 @@ export async function resolveDeliveryResume(input: {
   taskDir: string;
   targetBranch: string;
   comments: readonly Comment[];
+  repliedAt?: number;
 }): Promise<{ step: string; summary: string; checkpoint?: DeliveryCheckpoint } | undefined> {
   const { pickup } = input;
   if (pickup?.kind !== "resume") return undefined;
@@ -95,6 +97,11 @@ export async function resolveDeliveryResume(input: {
     implementation.taskDescription !== currentTaskDescription()
   ) {
     console.log("\nℹ️  The task changed since the run was deferred; running implementation again");
+    return undefined;
+  }
+  // Delivery alone, or skipped steps, would never show the reply to an agent.
+  if (input.repliedAt !== undefined && input.repliedAt >= implementation.runStartedAt) {
+    console.log("\nℹ️  You replied since the run was deferred; running implementation again");
     return undefined;
   }
   if (hasCommentsSince(input.comments, implementation.runStartedAt)) {
@@ -137,6 +144,7 @@ async function describeGitState(branch: string): Promise<string> {
  * @param input.pickup - Session pickup decision, after branch preparation
  * @param input.harness - The harness this retry runs on
  * @param input.comments - Human ticket comments as fetched for this run
+ * @param input.operatorReply - The operator's replies as a prompt section, or `""`
  * @returns The agent session to continue and its continuation prompt, or
  *   undefined when the retry must start a fresh session
  */
@@ -144,6 +152,7 @@ export async function resolveSessionResume(input: {
   pickup: SessionPickupDecision | undefined;
   harness: Pick<AgentHarness, "name" | "sessionResume">;
   comments: readonly Comment[];
+  operatorReply?: string;
 }): Promise<SessionResumeRequest | undefined> {
   const { pickup, harness } = input;
   if (pickup?.kind !== "resume" || !runContext.options?.git) return undefined;
@@ -172,6 +181,7 @@ export async function resolveSessionResume(input: {
       : []),
     "Current git state:",
     untrustedContentBlock(await describeGitState(branch), "git state"),
+    ...(input.operatorReply ? [input.operatorReply] : []),
   ].join("\n\n");
   return { id: session.id, prompt };
 }

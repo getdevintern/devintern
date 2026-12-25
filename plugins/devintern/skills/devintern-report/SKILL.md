@@ -25,16 +25,16 @@ Existing Sentry error tracking captures exceptions automatically. Use a manual r
 
 ## Collect evidence safely
 
-Capture the failing output to a unique temporary file instead of pasting it into chat:
+Capture the failing output to a unique temporary file instead of pasting it into chat. Keep temporary files under `$TMPDIR`, because other tasks may share `/tmp`. Replace `UNIQUE` with the same value in every command.
 
 ```bash
-devintern PROJ-123 --create-pr 2>&1 | tee /tmp/devintern-report-UNIQUE.log
+devintern PROJ-123 --create-pr 2>&1 | tee "${TMPDIR:-/tmp}/devintern-report-UNIQUE.log"
 ```
 
 Then attach the relevant run and log:
 
 ```bash
-devintern report --last --log /tmp/devintern-report-UNIQUE.log
+devintern report --last --log "${TMPDIR:-/tmp}/devintern-report-UNIQUE.log"
 ```
 
 Never place `.env` contents, session files, tokens, task descriptions, prompts, diffs, or customer data in the title, description, or a log file you attach. The command redacts common secrets, but it cannot recognize every proprietary value.
@@ -57,16 +57,16 @@ Keep task content out. Refer to a ticket by a redacted placeholder unless the us
 
 ## Preview and get consent
 
-Prepare the payload once, then review and send exactly that payload:
+Prepare the payload once, then review and send exactly that payload. The saved file must still exist when the user answers. In a DevIntern dashboard chat, `$TMPDIR` is deleted after every reply, so save the payload in the chat directory there (`--save ./devintern-report-payload-UNIQUE.json`) and use that path with `--from`:
 
 ```bash
 devintern report \
   --title "worker stops after second harness failover" \
-  --body-file /tmp/devintern-report-notes.md \
-  --last --log /tmp/devintern-report-UNIQUE.log \
-  --save /tmp/devintern-report-payload.json
+  --body-file "${TMPDIR:-/tmp}/devintern-report-notes-UNIQUE.md" \
+  --last --log "${TMPDIR:-/tmp}/devintern-report-UNIQUE.log" \
+  --save "${TMPDIR:-/tmp}/devintern-report-payload-UNIQUE.json"
 
-devintern report --from /tmp/devintern-report-payload.json --print
+devintern report --from "${TMPDIR:-/tmp}/devintern-report-payload-UNIQUE.json" --print
 ```
 
 Summarize for the user what will be attached (environment, run summary, log sizes) and what was deliberately omitted. Do not dump the full JSON into the conversation; show the title and description and describe the rest. Ask for approval before submitting.
@@ -74,7 +74,7 @@ Summarize for the user what will be attached (environment, run summary, log size
 Signed-in users get account follow-up. Anonymous reports need a contact address:
 
 ```bash
-devintern report --from /tmp/devintern-report-payload.json --email user@example.com --yes
+devintern report --from "${TMPDIR:-/tmp}/devintern-report-payload-UNIQUE.json" --email user@example.com --yes
 ```
 
 Only use `--yes` after the user approved the preview. For scripts, add `--json`; stdout is then a single result object.

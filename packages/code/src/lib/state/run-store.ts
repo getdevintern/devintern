@@ -17,6 +17,7 @@ import type { RunStats } from "./run-stats";
 import { configureSqliteConnection } from "./sqlite";
 import { cancelRunForTask } from "./run-cancel";
 import { recordPlanPrUpdate } from "./plan-task-events";
+import { RunModelRoutingTable } from "./run-model-routing";
 import { RunAgentUsageTable } from "./run-agent-usage";
 import { queryAgentUsageBreakdown } from "./run-agent-usage-breakdown";
 import type { AgentUsageBreakdown, AgentUsageScope } from "./run-agent-usage-breakdown";
@@ -120,6 +121,11 @@ export class RunStore {
   /** Model and token usage of each agent process of a run. */
   get agentUsage(): RunAgentUsageTable {
     return new RunAgentUsageTable(this.db);
+  }
+
+  /** Which rule chose each run's implementation model. */
+  get modelRouting(): RunModelRoutingTable {
+    return new RunModelRoutingTable(this.db);
   }
 
   /** Agent time and tokens by step, harness, and model. */

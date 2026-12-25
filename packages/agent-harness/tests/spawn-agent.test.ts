@@ -122,7 +122,7 @@ describe("buildDefaultSandboxPolicy", () => {
 });
 
 describe("spawnAgent", () => {
-  test("without a sandbox spawns the command directly (today's behavior)", async () => {
+  test("without a sandbox spawns the command directly", async () => {
     const { child, cleanup } = await spawnAgent({
       resolvedPath: "/bin/echo",
       args: ["direct"],
@@ -133,7 +133,7 @@ describe("spawnAgent", () => {
     const code = await waitForClose(child);
     expect(code).toBe(0);
     expect(out.trim()).toBe("direct");
-    await cleanup(); // no-op
+    await cleanup();
   });
 
   test("with a sandbox spawns the wrapped command and merges env", async () => {

@@ -71,6 +71,8 @@ export async function materializeTaskPrompt(input: {
   workflowKey: string;
   priorRetryState: ReturnType<typeof getRetryState>;
   pickup: SessionPickupDecision;
+  /** Replies section of a re-queued ad-hoc task (`formatOperatorReplies`), or `""`. */
+  operatorReply: string;
 }): Promise<{ taskDir: string; outputFile: string; attachmentMap: Map<string, string> }> {
   const { task, taskDetails, tracker, relatedIssues, workflowKey, priorRetryState, pickup } = input;
 
@@ -129,10 +131,11 @@ export async function materializeTaskPrompt(input: {
   if (isMarkdownTaskTracker(tracker)) {
     // Local task files (including `worker add` ad-hoc tasks) get the same
     // resume guidance, so a re-queued task continues its inherited branch.
+    const retrySection = retryContext ? TaskFormatter.formatRetrySection(retryContext) : "";
     tracker.writeAgentPrompt(
       outputFile,
       task,
-      retryContext ? TaskFormatter.formatRetrySection(retryContext) : undefined,
+      [retrySection.trim(), input.operatorReply].filter(Boolean).join("\n\n"),
     );
     console.log(`\n💾 Saved task details to: ${outputFile}`);
   } else {

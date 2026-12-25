@@ -134,6 +134,14 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Missing: Invalid JSON and a non-array `steps`; an invalid `[defaults].pipeline_file`; a plugin module that fails to import.
 - Last reviewed: 2026-11-27
 
+### `[[model_routing.rules]]` choose the implementation model
+
+- Surface: `devintern worker` surface
+- Status: `default`
+- Evidence: `tests/local/worker-model-routing.test.ts` (`bun run --filter @devintern/e2e test`). The fake feasibility answer (`size: "small"`) skips a rule for large tasks and matches a split rule; the implementation starts with the chosen `--model`. After a usage limit and a live change of the weights, the resumed run uses the same model and records the original weights. `worker runs show` (text and `--json`) names the rule on both runs. A `Model:` line and `worker task update --model` win, and those runs record no rule.
+- Missing: Failover to another harness (unit tests only); tracker-polled tasks; the run page in a browser.
+- Last reviewed: 2026-12-25
+
 ### `max_runs_per_day` holds new jobs and a raised cap releases them
 
 - Surface: `devintern worker` surface
