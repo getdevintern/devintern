@@ -11,7 +11,7 @@ const FIXTURE_TOKEN = "e2e-hook-retries-fixture-token";
 /** The hook's recognizable rejection line, printed to stderr. */
 const HOOK_REJECTION = "E2E pre-commit hook rejected src/greeting.ts";
 
-type HookFix = "fix" | "fix-commit" | "noop";
+type HookFix = "fix" | "fix-commit" | "noop" | "push";
 
 /**
  * Seed a local bare remote and install a real pre-commit hook that rejects any
@@ -210,6 +210,47 @@ test.skipIf(!existsSync(cliPath))(
         "fix: resolve pre-commit hook failures",
       );
       expect(await run.git("show", `${tip}:src/greeting.ts`)).not.toContain(marker);
+      expect(run.runRecords().map((record) => record.status)).toEqual(["succeeded"]);
+    } finally {
+      run.dispose();
+    }
+  },
+  AGENT_TEST_TIMEOUT_MS,
+);
+
+test.skipIf(!existsSync(cliPath))(
+  "a commit the hook-fix agent pushed is delivered without running the pre-push hook again",
+  async () => {
+    const run = new FixtureWorkspace();
+    try {
+      await prepareHookedRemote(run, "push");
+      // The implementation must pass the scenario's pre-commit hook.
+      delete run.env.E2E_HOOK_MARKER;
+      const hookRuns = join(run.root, "pre-push.log");
+      // Only the second run passes: the runner's validation fails, the agent's
+      // push goes through, and any further run would fail again.
+      writeFileSync(
+        join(run.root, "hooks", "pre-push"),
+        [
+          "#!/bin/sh",
+          `echo run >> '${hookRuns}'`,
+          `[ "$(wc -l < '${hookRuns}')" -eq 2 ] && exit 0`,
+          "echo 'E2E flaky pre-push failure' >&2",
+          "exit 1",
+          "",
+        ].join("\n"),
+        { mode: 0o755 },
+      );
+      const result = await run.runTask({ extraArgs: ["--hook-retries", "2"] });
+      const text = output(result);
+
+      expect(result.exitCode, text).toBe(0);
+      expect(text).toContain("Pre-push hook failed during initial validation (attempt 1/3)");
+      expect(text).toContain("Skipping the pre-push hook re-run");
+      expect(text).not.toContain("Retrying local hook validation");
+      expect(run.agentInvocations().map((entry) => entry.mode)).toEqual(["implement", "hook-fix"]);
+      expect(readFileSync(hookRuns, "utf8").trim().split("\n")).toHaveLength(2);
+      expect(await run.remoteSha(run.head)).toBe(await run.git("rev-parse", "HEAD"));
       expect(run.runRecords().map((record) => record.status)).toEqual(["succeeded"]);
     } finally {
       run.dispose();

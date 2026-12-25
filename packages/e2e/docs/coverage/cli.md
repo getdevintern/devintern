@@ -106,9 +106,9 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 
 - Surface: `devintern` command surface
 - Status: `default`
-- Evidence: `tests/local/cli-hook-retries.test.ts` (`bun run --filter @devintern/e2e test`): real failing pre-commit hook; repaired retry, `Commit already completed during hook fix`, cap of 1, and 0 retries
-- Missing: Push-side (pre-push) hook repair on a task run; webhook review loop. `address-review` hook repair is in the `e2e-cli-address-review-*` rows below (it takes its budget from `HOOK_RETRIES`, not this flag).
-- Last reviewed: 2026-12-22
+- Evidence: `tests/local/cli-hook-retries.test.ts` (`bun run --filter @devintern/e2e test`): real failing pre-commit hook; repaired retry, `Commit already completed during hook fix`, cap of 1, and 0 retries; a flaky pre-push hook whose repair agent pushes the commit is not run again
+- Missing: Push-side (pre-push) repair on a task run that changes code; webhook review loop. `address-review` hook repair is in the `e2e-cli-address-review-*` rows below (it takes its budget from `HOOK_RETRIES`, not this flag).
+- Last reviewed: 2026-12-24
 
 ### `--max-turns`
 
