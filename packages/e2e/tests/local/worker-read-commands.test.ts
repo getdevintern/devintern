@@ -408,9 +408,11 @@ test.skipIf(!builtCli)(
       const { calls, callsWithTokens } = detail.agentUsage!;
       const usageLine = `Agent usage: tokens reported for ${callsWithTokens} of ${calls} call`;
       expect(statsText.stdout).toContain(usageLine);
+      expect(statsText.stdout).toMatch(/CACHED INPUT +CACHE WRITE +OUTPUT/);
       expect(statsText.stdout).toContain("PR outcomes by implementation model: 1 PR opened");
       const showText = await worker.runCli(["worker", "runs", "show", String(runId)]);
       expect(showText.stdout).toContain(usageLine);
+      expect(showText.stdout).toMatch(/CACHED INPUT +CACHE WRITE +OUTPUT/);
       // No worker stop interrupted a run, so the interrupted line stays hidden.
       expect(statsText.stdout).not.toContain("Interrupted:");
       const statusText = await worker.runCli(["worker", "status"]);

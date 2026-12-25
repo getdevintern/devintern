@@ -45,6 +45,7 @@ describe("Claude Code stream-json parser", () => {
         inputTokens: 2,
         outputTokens: 94,
         cachedInputTokens: 649,
+        cacheWriteTokens: 3995,
         reasoningTokens: 90,
       },
       { type: "done", result: "ok" },

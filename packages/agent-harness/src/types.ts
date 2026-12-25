@@ -182,6 +182,8 @@ export interface AgentStreamUsage {
   inputTokens?: number;
   outputTokens?: number;
   cachedInputTokens?: number;
+  /** Input written to the prompt cache; absent when the harness has no such count (Codex). */
+  cacheWriteTokens?: number;
   reasoningTokens?: number;
 }
 

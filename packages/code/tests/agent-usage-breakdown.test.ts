@@ -95,7 +95,7 @@ describe("breakdown", () => {
     call(first, "implement", {
       model: "opus",
       durationMs: 60_000,
-      usage: { inputTokens: 10, outputTokens: 20, cachedInputTokens: 300 },
+      usage: { inputTokens: 10, outputTokens: 20, cachedInputTokens: 300, cacheWriteTokens: 40 },
     });
     call(second, "implement", {
       model: "opus",
@@ -117,7 +117,12 @@ describe("breakdown", () => {
           calls: 3,
           callsWithTokens: 2,
           durationMs: 95_000,
-          usage: { inputTokens: 11, outputTokens: 22, cachedInputTokens: 300 },
+          usage: {
+            inputTokens: 11,
+            outputTokens: 22,
+            cachedInputTokens: 300,
+            cacheWriteTokens: 40,
+          },
         },
         { step: "implement", harness: "opencode", calls: 1, callsWithTokens: 0, durationMs: 2_000 },
         {
@@ -205,7 +210,7 @@ describe("dashboard bodies", () => {
     const old = newRun(Date.now() - 20 * 86_400_000);
     const recent = newRun();
     call(old, "implement", { model: "opus" });
-    call(recent, "verify", { model: "sonnet", usage: { inputTokens: 5 } });
+    call(recent, "verify", { model: "sonnet", usage: { inputTokens: 5, cacheWriteTokens: 0 } });
     verifyStage(recent, T0, T0 + 1_000, { approved: true });
 
     const expected = {
@@ -219,7 +224,7 @@ describe("dashboard bodies", () => {
           calls: 1,
           callsWithTokens: 1,
           durationMs: 1_000,
-          usage: { inputTokens: 5 },
+          usage: { inputTokens: 5, cacheWriteTokens: 0 },
           verifyPasses: { total: 1, approved: 1 },
         },
       ],
@@ -267,7 +272,7 @@ describe("text output", () => {
           calls: 410,
           callsWithTokens: 410,
           durationMs: 7_260_000,
-          usage: { inputTokens: 1_200, outputTokens: 3_400 },
+          usage: { inputTokens: 1_200, outputTokens: 3_400, cacheWriteTokens: 21_000 },
           verifyPasses: { total: 4, approved: 3 },
         },
         { step: "verify", harness: "pi", calls: 7, callsWithTokens: 0, durationMs: 1_000 },
@@ -286,6 +291,7 @@ describe("text output", () => {
         "TIME",
         "INPUT",
         "CACHED INPUT",
+        "CACHE WRITE",
         "OUTPUT",
         "PASSES APPROVED",
       ],
@@ -298,11 +304,24 @@ describe("text output", () => {
         "2h01m",
         "1,200",
         "unknown",
+        "21,000",
         "3,400",
         "75% (3 of 4)",
       ],
-      ["verify", "pi", "unknown", "7", "0", "1s", "unknown", "unknown", "unknown", "unknown"],
-      ["implement", "pi", "unknown", "90", "0", "1s", "unknown", "unknown", "unknown"],
+      [
+        "verify",
+        "pi",
+        "unknown",
+        "7",
+        "0",
+        "1s",
+        "unknown",
+        "unknown",
+        "unknown",
+        "unknown",
+        "unknown",
+      ],
+      ["implement", "pi", "unknown", "90", "0", "1s", "unknown", "unknown", "unknown", "unknown"],
     ]);
   });
 

@@ -60,7 +60,7 @@ test("shows the PRs behind every rate, and unknown models apart", () => {
         harness: "claude-code",
         mergedPrs: 5,
         prsWithTokens: 4,
-        average: { inputTokens: 1_200, outputTokens: 3_400 },
+        average: { inputTokens: 1_200, outputTokens: 3_400, cacheWriteTokens: 21_000 },
       },
     ],
   });
@@ -70,6 +70,8 @@ test("shows the PRs behind every rate, and unknown models apart", () => {
   }
   expect(html).toContain("unknown model");
   expect(html).toContain("from 4 of 5 PRs");
+  expect(html).toContain("Cache write");
+  expect(html).toContain('<span title="21,000">21K</span>');
   expect(html).toContain("Week of 2026-11-23: 5 PRs");
   // Only the sizes that occur are offered.
   expect(html).toContain("Up to 150");

@@ -14,7 +14,7 @@ import {
   requireNumber,
   requireString,
 } from "./row-parse";
-import { AGENT_USAGE_STEPS } from "./run-agent-usage";
+import { AGENT_USAGE_STEPS, cacheWriteSql } from "./run-agent-usage";
 import type { AgentUsageStep } from "./run-agent-usage";
 
 /** Verification passes of one group that reached a verdict. */
@@ -70,6 +70,7 @@ function toGroup(value: unknown): AgentUsageGroup {
     inputTokens: optionalNumber(row, "input_tokens", CONTEXT),
     outputTokens: optionalNumber(row, "output_tokens", CONTEXT),
     cachedInputTokens: optionalNumber(row, "cached_input_tokens", CONTEXT),
+    cacheWriteTokens: optionalNumber(row, "cache_write_tokens", CONTEXT),
     reasoningTokens: optionalNumber(row, "reasoning_tokens", CONTEXT),
   };
   const reported = Object.entries(counts).filter(([, tokens]) => tokens !== undefined);
@@ -154,21 +155,20 @@ export function queryAgentUsageBreakdown(
   db: Database,
   scope: AgentUsageScope,
 ): AgentUsageBreakdown {
-  const table = db
-    .query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'run_agent_usage'")
-    .get();
-  if (!table) return { calls: 0, callsWithTokens: 0, groups: [] };
+  const cacheWrite = cacheWriteSql(db);
+  if (!cacheWrite) return { calls: 0, callsWithTokens: 0, groups: [] };
   const [where, value] =
     "runId" in scope ? ["r.id = ?", scope.runId] : ["r.started_at >= ?", scope.since];
   const groups = db
     .query(
       `SELECT u.step, u.harness, NULLIF(u.model, '') AS model, COUNT(*) AS calls,
          COUNT(COALESCE(u.input_tokens, u.output_tokens, u.cached_input_tokens,
-           u.reasoning_tokens)) AS calls_with_tokens,
+           u.reasoning_tokens, ${cacheWrite})) AS calls_with_tokens,
          SUM(COALESCE(u.duration_ms, MAX(0, r.finished_at - u.started_at))) AS duration_ms,
          SUM(u.input_tokens) AS input_tokens, SUM(u.output_tokens) AS output_tokens,
          SUM(u.cached_input_tokens) AS cached_input_tokens,
-         SUM(u.reasoning_tokens) AS reasoning_tokens
+         SUM(u.reasoning_tokens) AS reasoning_tokens,
+         SUM(${cacheWrite}) AS cache_write_tokens
        FROM run_agent_usage u JOIN runs r ON r.id = u.run_id
        WHERE ${where} AND (u.duration_ms IS NOT NULL OR r.finished_at IS NOT NULL)
        GROUP BY 1, 2, 3

@@ -30,6 +30,7 @@ import {
 } from "./seed-featured";
 import { SHIPPED_AUTOMATION_RUNS, seedAutoMergeHold, seedAutoMerges } from "./seed-pr-activity";
 import { seedRetries } from "./seed-retries";
+import { seedUsage } from "./seed-usage";
 
 const MIN = 60_000;
 const HOUR = 60 * MIN;
@@ -947,8 +948,6 @@ for (const source of ["jira:engineering", "linear:product", "github:developer-to
   db.run("UPDATE cursors SET updated_at = ? WHERE source = ?", [now - 25_000, source]);
 }
 
-const lastAutomationRun = (id: string): DemoRun | undefined =>
-  RUNS.find((r) => r.automation === id);
 const sixHours = 12 * HOUR;
 for (const id of [
   "log-triage",
@@ -958,7 +957,7 @@ for (const id of [
   "security-audit",
 ]) {
   const cron = CRONS[id];
-  const last = lastAutomationRun(id);
+  const last = RUNS.find((r) => r.automation === id);
   const lastAt = last ? ago(last.start) : cron ? occurrence(cron, -1) : now - HOUR;
   const nextAt = cron ? occurrence(cron, 1) : lastAt + sixHours;
   db.run(
@@ -968,6 +967,7 @@ for (const id of [
   );
 }
 
+seedUsage({ db, store });
 seedAutoMergeHold({ db, store, startedAt: ago(35) });
 // Auto-merge merged some agent PRs, and a few teammates' PRs (Stats "shipped").
 seedAutoMerges({ db, store, runs: RUNS, ago });
