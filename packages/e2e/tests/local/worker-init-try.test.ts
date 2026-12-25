@@ -157,8 +157,18 @@ ptyTest(
       const beforeRun = run.output.slice(0, run.output.indexOf("Running"));
       for (const pattern of STACK_TRACE_PATTERNS) expect(beforeRun).not.toMatch(pattern);
       expect(run.output).toContain("Try it on this repo first (no tracker needed)");
-      expect(run.output).toContain("1. E2E suggested task 1");
-      expect(run.output).toContain("3. E2E suggested task 3");
+      expect(run.output).toContain("Your agent found 3 tasks:");
+      const screen = run.output.replaceAll("\r\n", "\n");
+      for (const n of [1, 2, 3]) {
+        expect(screen).toContain(
+          `\n   ${n}. E2E suggested task ${n}\n` +
+            `      The greeting in src/greeting.ts is wrong (reason ${n}).\n` +
+            "      src/greeting.ts\n",
+        );
+      }
+      // `stripAnsi` drops the carriage returns that redraw the waiting line in place.
+      expect(screen).toMatch(/\n {3}Reading the repository for small tasks[^\n]*… {2}\d+s/);
+      expect(screen).toContain('Running "E2E suggested task 1"');
       expect(run.output).toContain("This is a normal interactive run: no sign-in needed");
       expect(run.output).toContain("Setup stops here");
       expect(run.output).toContain("devintern worker init");
@@ -555,6 +565,11 @@ ptyTest(
       ]);
       expect(run.output).toContain("using a small docs-only sample");
       expect(run.output).toContain("DevIntern sample task: add a short note to CONTRIBUTING.md");
+      expect(run.output).toContain(
+        "      This is a sample task created by `devintern worker init`",
+      );
+      expect(run.output).toContain("      CONTRIBUTING.md");
+      expect(run.output).not.toContain("Your agent found");
       expect(readdirSync(tryDir(fixture))).toEqual(["devintern-sample-first-task.md"]);
     }),
   240_000,
@@ -575,10 +590,15 @@ test.skipIf(!existsSync(cliPath))(
       ]);
       const report = parseReport(result.stdout);
       expect(report.tracker).toBe("markdown");
-      const trial = (report as unknown as { trial: { source: string; tasks: { path: string }[] } })
-        .trial;
+      const { trial } = report as unknown as {
+        trial: { source: string; tasks: { path: string; summary?: string; files?: string[] }[] };
+      };
       expect(trial.source).toBe("agent");
       expect(trial.tasks.length).toBe(3);
+      expect(trial.tasks[0]).toMatchObject({
+        summary: "The greeting in src/greeting.ts is wrong (reason 1). Change it.",
+        files: ["src/greeting.ts"],
+      });
       const step = report.nextSteps.find((next) => next.id === "run-first-task");
       expect(step?.command).toContain(trial.tasks[0]!.path);
       expect(step?.command).toContain("--create-pr");

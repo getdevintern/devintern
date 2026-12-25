@@ -26,6 +26,7 @@ import type { RunOutcomeHint } from "../worker/run-outcome-protocol";
 import { parseEnvFile } from "../workspace/env";
 import { resolveWorkspaceDir, workspaceEnvPath } from "../workspace/paths";
 import { SAMPLE_MARKDOWN_STEM } from "./worker-init-first-task";
+import { showScanWait, suggestionLines } from "./try-display";
 import {
   TRY_TASK_QUERY,
   foregroundRunBlocker,
@@ -300,6 +301,26 @@ function restoreTaskStatus(path: string, previous: string): boolean {
   return true;
 }
 
+/** Scan for tasks, write them to `tasksDir`, and list each with why it matters. */
+async function proposeTasks(run: PromptRun, deps: TryDeps, tasksDir: string): Promise<TryTask[]> {
+  const { log } = run;
+  log("\n🧪 Try it on this repo first");
+  const terminal = deps.terminal?.();
+  const endWait = showScanWait(log, terminal);
+  const found = await suggestTasks(run.cwd, deps).finally(endWait);
+  if (found.source === "fallback") {
+    log(`   ℹ️  No suggestions from the scan (${found.reason}); using a small docs-only sample.`);
+  }
+  const tasks = writeTryTasks(tasksDir, found.suggestions);
+  if (found.source === "agent") {
+    log(`\n   Your agent found ${tasks.length === 1 ? "1 task" : `${tasks.length} tasks`}:`);
+  }
+  tasks.forEach((task, index) => {
+    log(`\n${suggestionLines(task, index + 1, terminal?.columns).join("\n")}`);
+  });
+  return tasks;
+}
+
 /**
  * Propose, run one, ask about the rest. Does nothing unless the tracker step
  * recorded a try choice. Sets `run.finished` when the user keeps setup short.
@@ -314,16 +335,8 @@ export async function tryStep(run: PromptRun): Promise<boolean> {
   const tasksDir = process.env.MARKDOWN_TASKS_DIR || trial.tasksDir;
   process.env.MARKDOWN_TASKS_DIR = tasksDir;
 
-  log("\n🧪 Try it on this repo first");
-  log("   Looking for small tasks worth doing (read-only: nothing in your checkout changes)…");
-  const found = await suggestTasks(run.cwd, deps);
-  if (found.source === "fallback") {
-    log(`   ℹ️  No suggestions from the scan (${found.reason}); using a small docs-only sample.`);
-  }
-  const tasks = writeTryTasks(tasksDir, found.suggestions);
+  const tasks = await proposeTasks(run, deps, tasksDir);
   trial.tasks = tasks;
-  log(`\n   ${tasks.length === 1 ? "A task" : `${tasks.length} tasks`} written to ${tasksDir}:`);
-  tasks.forEach((task, index) => log(`   ${index + 1}. ${task.title}`));
 
   const first = await askFirstTask(run, tasks);
   let firstIsReadyAgain = false;
