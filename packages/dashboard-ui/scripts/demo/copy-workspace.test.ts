@@ -119,6 +119,22 @@ const SENSITIVE: FixtureRun[] = [
   },
 ];
 
+/** Conventional-commit titles and private bug reports, with runs related to them. */
+const COMMIT_AND_REPORT: FixtureRun[] = [
+  { id: 60, key: "local-60", description: "---\ntitle: 'fix(security): Bind relay nonce'\n---\n" },
+  { id: 61, key: "local-61", description: "# security: Reject unsigned manifests" },
+  { id: 62, key: "local-62" },
+  { id: 63, key: "local-63", stageSummary: "feat: implement local-63 - fix(api,security)!: Cap" },
+  { id: 64, key: "local-64", description: "Export crashed.\n\n- **Security report:** yes" },
+  { id: 65, key: "local-65", pr: 650 },
+  { id: 66, key: "local-66", description: "See https://devintern.com/admin/reports/3f2a-91" },
+  { id: 67, key: "local-67" },
+  // Related: same PR as run 65, and delegated by run 66.
+  { id: 68, origin: "ci_fix", pr: 650 },
+  { id: 69, key: "local-69" },
+];
+SENSITIVE.push(...COMMIT_AND_REPORT);
+
 /** No ticket title anywhere, so the tag cannot be checked. */
 const UNTITLED: FixtureRun[] = [
   { id: 50, key: "PROJ-50", pr: 500 },
@@ -142,6 +158,21 @@ const ORDINARY: FixtureRun[] = [
   { id: 28, key: "PROJ-28", description: "# Tidy the onboarding wizard" },
   // Reads another task's prompt, and quotes titles of excluded tracker tickets.
   { id: 29, key: "PROJ-29", description: "Plain body." },
+  // Look like the security commit and private report rules, but are neither.
+  { id: 30, key: "PROJ-70", description: "Export crashed.\n\nSecurity report: no" },
+  {
+    id: 31,
+    key: "PROJ-71",
+    description:
+      "# docs(report): Explain the `devintern report` command\n\n" +
+      "It files a bug report, listed at `/admin/reports/<id>`.",
+  },
+  {
+    id: 32,
+    key: "PROJ-72",
+    description: "# fix(ui): Align the security: label",
+    stageSummary: "Security: no findings\n  - security: ok",
+  },
 ];
 
 const NUMERIC_QUOTES = [
@@ -349,6 +380,16 @@ prompt = "SECRET-PROMPT"
     );
   inject("local-rotate-keys", "[Security] Rotate the leaked deploy key", null);
   inject("local-harden-parser", "Harden the upload parser", 1);
+  inject("local-62", "Security(relay): Pin the broker certificate", null);
+  inject("local-65", "Fix the crash on export", null);
+  db.run("UPDATE injected_tasks SET idempotency_key = 'bug-report-17' WHERE task_key = 'local-65'");
+  inject("local-67", "Fix the crash on import", null);
+  db.run(
+    "UPDATE injected_tasks SET body = '# Bug report\n\n[Report](/admin/reports/18)' WHERE task_key = 'local-67'",
+  );
+  inject("local-69", "Follow up on the crash", 66);
+  addArtifact(db, "commit-quote", 20, "Notes", "Shipped: Pin the broker certificate");
+  addArtifact(db, "bug-report-prose", 20, "Notes", "Filed a bug report about colours");
   // An excluded title that equals a stage name.
   inject("local-short", "Implementation", null);
   // Every other task has a recorded title, so only the rule under test applies to it.
@@ -453,6 +494,16 @@ describe("copy-workspace security exclusions", () => {
     ["`Security:` line", 44],
     ["severity with session and token wording", 45],
     ["severity with tenant and permission wording", 46],
+    ["`fix(security):` title", 60],
+    ["`security:` title", 61],
+    ["`security(scope):` title of a queued task", 62],
+    ["security among several scopes, in a stage summary", 63],
+    ["`Security report: yes` line", 64],
+    ["`bug-report-` idempotency key", 65],
+    ["private report link in the description", 66],
+    ["private report link in the queued task body", 67],
+    ["follow-up on the PR of a private report task", 68],
+    ["task delegated by a private report run", 69],
   ])("excludes: %s", (_rule, id) => {
     expect(result.code).toBe(0);
     expect(exportedRunIds(result.to)).not.toContain(id);
@@ -548,6 +599,12 @@ describe("copy-workspace security exclusions", () => {
     expect(stored.filter((name) => name.includes("run-only-"))).toEqual([]);
     const output = everything(result.to);
     for (const quote of RUN_ONLY_QUOTES) expect(output).not.toContain(quote);
+  });
+
+  test("drops quotes of a title without its commit prefix, not every `bug report`", () => {
+    const output = everything(result.to);
+    expect(output).not.toContain("Pin the broker certificate");
+    expect(output).toContain("Filed a bug report about colours");
   });
 
   test("drops artifacts quoting a numeric key or a shortened title", () => {
