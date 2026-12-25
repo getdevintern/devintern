@@ -9,6 +9,7 @@ import { shouldSkipLicenseCheck } from "@devintern/license-check";
 
 import { shellQuote } from "../account/worker-pilot";
 import { loadSupabaseConfig } from "../cli/bootstrap";
+import { resolveWorkerStatus } from "../observability/dashboard-worker-status";
 import { hasNothingToAcquire } from "../observability/work-sources-readiness";
 import type { WorkspaceConfig } from "../workspace/config";
 import { parseEnvFile } from "../workspace/env";
@@ -39,7 +40,9 @@ async function hasStoredSignIn(workspaceDir: string): Promise<boolean> {
 /**
  * What an interrupted `worker init` left undone, in setup order. An expired
  * Pilot or license is not a gap: that setup is finished and `worker doctor`
- * explains it. Empty when setup is finished, or when its state cannot be read.
+ * explains it. Neither is a stopped worker: running it in a terminal, or not at
+ * all, is a choice, so {@link savedSetupLines} reports it instead. Empty when
+ * nothing is left to answer, or when the state cannot be read.
  *
  * @param processEnv - Environment under the workspace `.env`, whose values win as in the worker
  */
@@ -68,10 +71,34 @@ export function describeSetupGaps(gaps: readonly WorkerSetupGap[]): string {
   return new Intl.ListFormat("en").format(gaps.map((gap) => GAP_TEXT[gap]));
 }
 
-/** The short status of a finished worker checkout. */
-export function finishedSetupLines(repoName: string, workspaceDir: string): string[] {
+/**
+ * The first lines of the status, from the worker's local lock file. Only a
+ * running worker counts as set up: setup can also have stopped after the
+ * sign-in, at the GitHub App or service step, so that nothing picks up tickets.
+ */
+function workerStateLines(repoName: string, workspaceDir: string): string[] {
+  const worker = resolveWorkerStatus(workspaceDir);
+  if (worker.status === "running") {
+    return [`✅ This checkout is set up for the worker as "${repoName}".`];
+  }
+  const saved = `ℹ️  The worker settings for "${repoName}" are saved, but`;
+  if (worker.reason === "pid-namespace") {
+    return [
+      `${saved} it cannot be checked from this sandbox whether a worker is running.`,
+      "   On the host:      devintern worker status",
+    ];
+  }
   return [
-    `✅ This checkout is set up for the worker as "${repoName}".`,
+    `${saved} no worker is running, so nothing picks up tickets.`,
+    "   Start it:         devintern worker service install   (or in a terminal: devintern worker)",
+    "   Repeat setup:     devintern worker init   (if it stopped before the GitHub App or service step)",
+  ];
+}
+
+/** The short status of a worker checkout with no {@link workerSetupGaps}. */
+export function savedSetupLines(repoName: string, workspaceDir: string): string[] {
+  return [
+    ...workerStateLines(repoName, workspaceDir),
     "   Check it:         devintern worker doctor",
     `   Hand it a task:   devintern worker add --repo ${shellQuote(repoName)} --title '…'`,
     `   Change settings:  devintern worker init   (config: ${workspaceConfigPath(workspaceDir)})`,

@@ -149,13 +149,55 @@ describe("runInit in a worker checkout", () => {
     expect(logs[2]).toContain("`devintern worker init`");
   });
 
-  test("finished: a short status, exit 0", async () => {
+  /** A worker lock as the daemon writes it, held by `pid`. */
+  const writeLock = (pid: number, extra: Record<string, string> = {}) =>
+    write(".worker.lock", JSON.stringify({ pid, timestamp: new Date().toISOString(), ...extra }));
+
+  /** A pid that has already exited. */
+  const deadPid = () => spawnSync("true").pid;
+
+  test.each([
+    ["never started", () => {}],
+    ["stopped", () => writeLock(deadPid())],
+  ])("query and sign-in saved but the worker %s: no set-up claim", async (_state, prepare) => {
+    write("workspace.toml", configText(QUERY));
+    write("state/code/.auth-session.json", SESSION);
+    prepare();
+    expect(await init(true)).toBe(0);
+    expect(workerRuns).toBe(0);
+    const output = logs.join("\n");
+    expect(output).not.toContain("✅");
+    expect(logs[0]).toContain('settings for "my-repo" are saved, but no worker is running');
+    expect(output).toContain("devintern worker service install");
+    expect(output).toContain("in a terminal: devintern worker)");
+    expect(output).toContain("Repeat setup:     devintern worker init");
+    expect(output).toContain("devintern worker doctor");
+  });
+
+  test.skipIf(process.platform !== "linux")(
+    "a worker in another PID namespace is neither running nor stopped",
+    async () => {
+      write("workspace.toml", configText(QUERY));
+      write("state/code/.auth-session.json", SESSION);
+      writeLock(1, { pidNamespace: "pid:[1]" });
+      expect(await init(true)).toBe(0);
+      const output = logs.join("\n");
+      expect(output).not.toContain("✅");
+      expect(output).toContain("cannot be checked from this sandbox");
+      expect(output).toContain("devintern worker status");
+      expect(output).not.toContain("service install");
+    },
+  );
+
+  test("finished, also without a service: a running worker gives a short status, exit 0", async () => {
     write("workspace.toml", configText(QUERY));
     write(".env", "LICENSE_KEY=key\n");
+    writeLock(process.pid);
     expect(await init(true)).toBe(0);
     expect(workerRuns).toBe(0);
     expect(logs[0]).toBe('✅ This checkout is set up for the worker as "my-repo".');
     expect(logs.join("\n")).toContain("devintern worker add --repo my-repo --title '…'");
+    expect(logs.join("\n")).not.toContain("service install");
     expect(await init(false)).toBe(0);
     expect(logs).toHaveLength(2);
   });

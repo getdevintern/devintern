@@ -767,7 +767,7 @@ ptyTest(
 );
 
 ptyTest(
-  "devintern init continues a GitHub Issues setup stopped at the sign-in wait, and reports a finished one",
+  "devintern init continues a GitHub Issues setup stopped at the sign-in wait, then says no worker is running",
   async () => {
     await withWizardFixture(
       async (fixture, proxy) => {
@@ -811,14 +811,19 @@ ptyTest(
             task_query: "is:open label:devintern",
           });
 
-          // With nothing left, the same command prints the short status and asks nothing.
+          // With every answer saved, the same command asks nothing. No worker was
+          // started, so it says that instead of claiming the setup is done.
           const finished = await runWizard(fixture, proxy, [], {
             env,
             licensing: false,
             command: ["init"],
           });
           expect(finished.exitCode, finished.output).toBe(0);
-          expect(finished.output).toMatch(/✅ This checkout is set up for the worker as "\S+"\./);
+          expect(finished.output).toMatch(
+            /The worker settings for "\S+" are saved, but no worker is running/,
+          );
+          expect(finished.output).toContain("devintern worker service install");
+          expect(finished.output).not.toContain("This checkout is set up for the worker");
           expect(finished.output).toContain("Check it:         devintern worker doctor");
           expect(finished.output).not.toContain("Continuing the worker setup");
           expect(finished.output).not.toMatch(/\]: /);

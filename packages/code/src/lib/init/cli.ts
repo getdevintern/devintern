@@ -23,7 +23,7 @@ import { registerManualCheckout } from "../workspace/register-checkout";
 import { resolveWizardPrompts } from "../cli/prompt-session";
 import type { PromptFn } from "../cli/prompt-session";
 import { buildEnvExample } from "./scaffold";
-import { describeSetupGaps, finishedSetupLines, workerSetupGaps } from "./worker-setup-state";
+import { describeSetupGaps, savedSetupLines, workerSetupGaps } from "./worker-setup-state";
 import { isInteractive, runInitUpgrade, runInitWizard } from "./wizard";
 import type { InitWizardDeps } from "./wizard";
 
@@ -42,7 +42,8 @@ const INIT_USAGE = [
   "or piped stdin writes the configuration templates without prompts.",
   "",
   "In a worker checkout, re-running init in a terminal continues a worker setup",
-  "that stopped partway, or prints a short status when setup is finished.",
+  "that stopped partway, or prints a short status when your answers are saved,",
+  "including how to start the worker if none is running.",
   "",
   "Options:",
   "  --yes, --no-interactive  Skip prompts and write the config templates",
@@ -216,8 +217,9 @@ export async function runInit(deps: InitCommandDeps = {}): Promise<number> {
 
 /**
  * Re-run init in a checkout the worker manages. In a terminal an interrupted
- * worker setup continues without another question, and a finished one prints
- * where to go next. Without a terminal it only says what is left.
+ * worker setup continues without another question, and one with every answer
+ * saved prints whether a worker is running and where to go next. Without a
+ * terminal it only says what is left.
  *
  * @returns Process exit code
  */
@@ -243,7 +245,7 @@ async function resumeWorkerCheckout(
     log(`▶️  Continuing the worker setup for "${name}". Left: ${describeSetupGaps(gaps)}.`);
     return (deps.runWorkerSetup ?? defaultRunWorkerSetup)();
   }
-  for (const line of finishedSetupLines(name, run.workspaceDir)) log(line);
+  for (const line of savedSetupLines(name, run.workspaceDir)) log(line);
   return 0;
 }
 

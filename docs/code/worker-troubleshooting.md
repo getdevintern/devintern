@@ -13,7 +13,7 @@ Start with `devintern worker doctor` ([details](./worker.md#checking-readiness-w
 
 ## Setup stopped partway
 
-If `devintern worker init` was interrupted (Ctrl+C, Ctrl+D, or a closed terminal), run `devintern init` or `devintern worker init` again in the checkout. Both continue the setup in a terminal. Without one, `devintern init` only names what is left. A resumed setup keeps what was already saved, even if the workspace still names a different tracker from before the query step. A workspace that already has a ready-tasks query keeps its tracker; change it by hand in `workspace.toml`.
+If `devintern worker init` was interrupted (Ctrl+C, Ctrl+D, or a closed terminal), run `devintern init` or `devintern worker init` again in the checkout. In a terminal, `devintern worker init` always continues the setup; `devintern init` continues it while the ready-tasks query or the sign-in is missing, and otherwise prints a status that says whether a worker is running. Without a terminal, `devintern init` only names what is left. A resumed setup keeps what was already saved, even if the workspace still names a different tracker from before the query step. A workspace that already has a ready-tasks query keeps its tracker; change it by hand in `workspace.toml`.
 
 If `worker doctor` reports `Markdown tasks directory not found: ./tasks`, the folder was saved as a relative path by an older version. Set `MARKDOWN_TASKS_DIR` in `~/.devintern/.env` to the folder's absolute path.
 
