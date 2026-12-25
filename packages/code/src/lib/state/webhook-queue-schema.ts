@@ -8,7 +8,7 @@
 import type { Database } from "bun:sqlite";
 import { copyFileSync, existsSync } from "fs";
 
-import { parseRowObject, requireString } from "./row-parse";
+import { addColumn } from "./sqlite";
 
 /**
  * One-time copy of a legacy queue database (e.g. the old /tmp location) to the
@@ -52,13 +52,8 @@ export function initWebhookQueueSchema(db: Database): void {
 
   // The provider delivery an event was queued for. Nullable: rows from older
   // versions, and deliveries without an id, carry none.
-  const eventColumns = columnNames(db, "webhook_events");
-  if (!eventColumns.has("delivery_source")) {
-    db.run("ALTER TABLE webhook_events ADD COLUMN delivery_source TEXT");
-  }
-  if (!eventColumns.has("delivery_id")) {
-    db.run("ALTER TABLE webhook_events ADD COLUMN delivery_id TEXT");
-  }
+  addColumn(db, "webhook_events", "delivery_source TEXT");
+  addColumn(db, "webhook_events", "delivery_id TEXT");
   db.run(`
       CREATE INDEX IF NOT EXISTS idx_webhook_events_delivery
       ON webhook_events(delivery_source, delivery_id)
@@ -127,21 +122,6 @@ function initBaseSyncEventsSchema(db: Database): void {
       )
     `);
   // Columns added after the table shipped (base-sync revival).
-  const baseSyncColumns = columnNames(db, "base_sync_events");
-  if (!baseSyncColumns.has("revivals")) {
-    db.run("ALTER TABLE base_sync_events ADD COLUMN revivals INTEGER NOT NULL DEFAULT 0");
-  }
-  if (!baseSyncColumns.has("revive_base_tip")) {
-    db.run("ALTER TABLE base_sync_events ADD COLUMN revive_base_tip TEXT");
-  }
-}
-
-function columnNames(db: Database, table: "webhook_events" | "base_sync_events"): Set<string> {
-  const context = `PRAGMA table_info(${table})`;
-  return new Set(
-    db
-      .query(context)
-      .all()
-      .map((column) => requireString(parseRowObject(column, context), "name", context)),
-  );
+  addColumn(db, "base_sync_events", "revivals INTEGER NOT NULL DEFAULT 0");
+  addColumn(db, "base_sync_events", "revive_base_tip TEXT");
 }

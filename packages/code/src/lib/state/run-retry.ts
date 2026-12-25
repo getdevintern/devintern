@@ -20,7 +20,7 @@ import { QUEUE_CLAIM_ENV } from "../workspace/queue-failure-reason";
 
 import type { RunRecord, RunStatus } from "./run-recorder";
 import { prepareQueueDbDirectory } from "./webhook-queue";
-import { configureSqliteConnection } from "./sqlite";
+import { addColumn, configureSqliteConnection } from "./sqlite";
 
 /** Terminal, non-success statuses a support engineer can re-run. */
 export const RETRIABLE_RUN_STATUSES: readonly RunStatus[] = ["failed", "escalated", "abandoned"];
@@ -173,14 +173,6 @@ function rowToEntry(row: AuditRow): RunRetryAuditEntry {
   };
 }
 
-/** Add `column` to `table` when a database created by an older version lacks it. */
-function ensureColumn(db: Database, table: string, column: string): void {
-  const columns = db.query(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
-  if (!columns.some((existing) => existing.name === column)) {
-    db.run(`ALTER TABLE ${table} ADD COLUMN ${column} TEXT`);
-  }
-}
-
 const MAX_AUDIT_ROWS = 200;
 
 /**
@@ -214,7 +206,7 @@ export class RunRetryAuditStore {
         queue_claim TEXT
       )
     `);
-    ensureColumn(this.db, "run_retry_audit", "queue_claim");
+    addColumn(this.db, "run_retry_audit", "queue_claim TEXT");
     this.db.run("CREATE INDEX IF NOT EXISTS idx_run_retry_audit_run_id ON run_retry_audit(run_id)");
     return this.db;
   }
@@ -371,16 +363,9 @@ export class ScheduledRetryStore {
         finished_at INTEGER
       )
     `);
-    const columns = this.db.query("PRAGMA table_info(scheduled_retries)").all() as Array<{
-      name: string;
-    }>;
-    if (!columns.some((column) => column.name === "team")) {
-      this.db.run("ALTER TABLE scheduled_retries ADD COLUMN team TEXT");
-    }
-    if (!columns.some((column) => column.name === "repo")) {
-      this.db.run("ALTER TABLE scheduled_retries ADD COLUMN repo TEXT");
-    }
-    ensureColumn(this.db, "scheduled_retries", "queue_claim");
+    addColumn(this.db, "scheduled_retries", "team TEXT");
+    addColumn(this.db, "scheduled_retries", "repo TEXT");
+    addColumn(this.db, "scheduled_retries", "queue_claim TEXT");
     this.db.run(
       "CREATE INDEX IF NOT EXISTS idx_scheduled_retries_status ON scheduled_retries(status)",
     );

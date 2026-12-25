@@ -26,3 +26,47 @@ export function configureSqliteConnection(
   db.run("PRAGMA journal_mode = WAL");
   db.run("PRAGMA synchronous = NORMAL");
 }
+
+/**
+ * Add a column a database created by an older version lacks.
+ *
+ * Several processes open the shared state database at once, so another one can
+ * add the column between the check and the `ALTER TABLE`. SQLite then reports a
+ * duplicate column, which means the migration already applied. Every other
+ * error surfaces. An up-to-date table is only read, never locked for writing.
+ * The check must stay: it also refreshes this connection's cached schema, and
+ * a stale one can make SQLite report a duplicate that is not there.
+ *
+ * A column that needs a backfill must be added together with it in one
+ * immediate transaction that checks for the column again.
+ *
+ * @param db - Writable connection
+ * @param table - Existing table
+ * @param definition - Column name followed by its type and constraints
+ */
+export function addColumn(db: Database, table: string, definition: string): void {
+  addColumns(db, table, [definition]);
+}
+
+/** {@link addColumn} for several columns, reading the table's column list once. */
+export function addColumns(db: Database, table: string, definitions: readonly string[]): void {
+  const existing = columnNames(db, table);
+  for (const definition of definitions) {
+    if (existing.has(definition.split(" ", 1)[0])) continue;
+    try {
+      db.run(`ALTER TABLE ${table} ADD COLUMN ${definition}`);
+    } catch (error) {
+      if (!/duplicate column name/i.test(String(error))) throw error;
+    }
+  }
+}
+
+/** Whether `table` currently has `column`, including one another process just added. */
+export function hasColumn(db: Database, table: string, column: string): boolean {
+  return columnNames(db, table).has(column);
+}
+
+function columnNames(db: Database, table: string): Set<string> {
+  const columns = db.query(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+  return new Set(columns.map((column) => column.name));
+}
