@@ -1,6 +1,10 @@
+import { useId, useState } from "react";
+
 import { StatusBadge } from "@/components/shared";
 import { Button } from "@/components/ui/button";
+import { Textarea } from "@/components/ui/textarea";
 import type { NewerAttempt, RetryAuditEntry, RetryResultRun } from "@/lib/api";
+import { MAX_TASK_MESSAGE_CHARS } from "@/lib/api-tasks";
 import { runHash } from "@/lib/routes";
 import { cn, formatTime } from "@/lib/utils";
 import { supersedesRetry } from "./NewerAttempt";
@@ -82,6 +86,39 @@ export function RetryFeedback({
   );
 }
 
+/** Optional reply to the agent, sent with the re-queue of an ad-hoc task. */
+function ReplyField({
+  value,
+  disabled,
+  onChange,
+}: {
+  value: string;
+  disabled: boolean;
+  onChange: (value: string) => void;
+}) {
+  const id = useId();
+  return (
+    <div className="mt-3 max-w-[72ch] space-y-1.5">
+      <label htmlFor={id} className="block text-[0.8125rem] font-medium">
+        Reply to the agent (optional)
+      </label>
+      <Textarea
+        id={id}
+        className="bg-background"
+        value={value}
+        maxLength={MAX_TASK_MESSAGE_CHARS}
+        disabled={disabled}
+        aria-describedby={`${id}-hint`}
+        onChange={(event) => onChange(event.target.value)}
+      />
+      <p id={`${id}-hint`} className="text-xs text-muted-foreground">
+        Answer why the run stopped. The agent follows it on the next run; configured checks still
+        apply.
+      </p>
+    </div>
+  );
+}
+
 /** Inline confirmation strip shown between the first click and the POST. */
 export function RetryConfirm({
   taskKey,
@@ -97,8 +134,10 @@ export function RetryConfirm({
   newerAttempt?: NewerAttempt;
   busy: boolean;
   onCancel: () => void;
-  onConfirm: () => void;
+  /** `message` is the reply typed for an ad-hoc task, when any. */
+  onConfirm: (message?: string) => void;
 }) {
+  const [reply, setReply] = useState("");
   const automation = kind === "automation";
   const injected = kind === "injected";
   return (
@@ -131,8 +170,14 @@ export function RetryConfirm({
           </>
         )}
       </p>
+      {injected ? <ReplyField value={reply} disabled={busy} onChange={setReply} /> : null}
       <div className="mt-2.5 flex gap-2">
-        <Button size="sm" variant="destructive" onClick={onConfirm} disabled={busy}>
+        <Button
+          size="sm"
+          variant="destructive"
+          onClick={() => onConfirm(reply.trim() || undefined)}
+          disabled={busy}
+        >
           {busy
             ? automation
               ? "Triggering…"

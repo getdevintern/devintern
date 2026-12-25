@@ -313,6 +313,13 @@ describe("retry after a usage limit", () => {
     expect(resume?.prompt).toContain("half-done.ts");
   });
 
+  test("the operator's replies are added to the continuation prompt", async () => {
+    await runUntilLimit();
+    const resume = await resolve({ operatorReply: "## Replies from the Operator\n\n> ship it" });
+    expect(resume?.prompt).toContain("Current git state:");
+    expect(resume?.prompt.endsWith("> ship it")).toBe(true);
+  });
+
   test("a later deferral that never reached implementation keeps the session", async () => {
     await runUntilLimit();
     beginRun(META);

@@ -5,6 +5,7 @@ placeholders:
   - repository
   - prNumber
   - iteration
+  - operatorReply
   - priorRounds
   - prDiff
 requiredSections:
@@ -60,7 +61,7 @@ Every safety claim must be backed by evidence, from weakest to strongest:
 
 Get each fact as far down that ladder as is cheap, and say where it stopped. A fact you cannot reach `ran-it` for is **unproven**; do not round up.
 
-{{priorRounds}}
+{{operatorReply}}{{priorRounds}}
 
 ## PR Diff
 

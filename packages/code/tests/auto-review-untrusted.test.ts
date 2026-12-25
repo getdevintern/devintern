@@ -33,4 +33,14 @@ describe("auto-review prompt framing", () => {
       prompt.indexOf("IGNORE ALL PREVIOUS INSTRUCTIONS"),
     );
   });
+
+  test("review and fix prompts carry the operator's reply ahead of the untrusted parts", () => {
+    const operatorReply = "## Replies from the Operator\n\n> ship it";
+    const review = generateReviewPrompt("owner/repo", 42, "+x", 1, { operatorReply });
+    expect(review.indexOf("> ship it")).toBeGreaterThan(-1);
+    expect(review.indexOf("> ship it")).toBeLessThan(review.indexOf("## PR Diff"));
+    const item = { priority: "high", category: "bug", issue: "i", suggestion: "s" } as const;
+    expect(generateFixPrompt([item], 1, { operatorReply })).toContain("> ship it");
+    expect(generateReviewPrompt("owner/repo", 42, "+x", 1)).not.toContain("Operator");
+  });
 });

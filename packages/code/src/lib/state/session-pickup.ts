@@ -226,6 +226,12 @@ export interface SessionPickupOptions {
      */
     notBefore: number;
     /**
+     * When the operator last replied to the task (epoch ms). A run that
+     * reported its goal as blocked before that is reopened under the same PR
+     * rules: the reply answers the blocker.
+     */
+    repliedAt?: number;
+    /**
      * State of the branch's PR/MR on the code host: `"open"` when any is
      * open, `"closed"` when all are merged or closed, `"none"` when the branch
      * has none. `undefined` means the state is unknown (unsupported code host,
@@ -515,6 +521,18 @@ function mayReopenSucceeded(
   return run.status === "succeeded" && reopen !== undefined && run.startedAt >= reopen.notBefore;
 }
 
+/** Whether the operator replied after `run` reported its goal as blocked. */
+function wasBlockerAnswered(
+  run: RunRecord,
+  reopen: SessionPickupOptions["reopenSucceeded"],
+): boolean {
+  return (
+    reopen?.repliedAt !== undefined &&
+    run.startedAt >= reopen.notBefore &&
+    reopen.repliedAt >= run.startedAt
+  );
+}
+
 /**
  * Why a reopened `succeeded` run's branch PR blocks resume, or `undefined`
  * when resume may proceed.
@@ -615,6 +633,37 @@ function needsLandedCommits(
   );
 }
 
+/** A run whose outcome allows a pickup; `reopening` ones resume only under the PR rules. */
+type ClassifiedRun =
+  | { kind: "candidate"; status: SessionPickup["status"]; reopening: boolean }
+  | { kind: "fresh"; reason: string };
+
+/** Whether the run's outcome allows a pickup, and as which status. */
+function classifyCandidate(
+  run: RunRecord,
+  reopen: SessionPickupOptions["reopenSucceeded"],
+): ClassifiedRun {
+  if (run.status === "succeeded" && mayReopenSucceeded(run, reopen)) {
+    return { kind: "candidate", status: "succeeded", reopening: true };
+  }
+  if (!isPickupStatus(run.status)) {
+    return { kind: "fresh", reason: `prior run is ${run.status}` };
+  }
+  // An agent-reported `blocked` outcome escalates a run that otherwise
+  // finished cleanly and delivered. The blocker is outside the code, so the
+  // next attempt starts fresh, unless an operator's reply answered it.
+  if (run.status === "escalated" && isBlockedOutcomeReason(run.outcomeReason)) {
+    return wasBlockerAnswered(run, reopen)
+      ? { kind: "candidate", status: run.status, reopening: true }
+      : { kind: "fresh", reason: "prior run reported its goal as blocked" };
+  }
+  // The agent work is done; only its delivery (code host, token, config) failed.
+  if (run.status === "failed" && isPrDeliveryFailedReason(run.outcomeReason)) {
+    return { kind: "fresh", reason: "prior run failed only at PR creation" };
+  }
+  return { kind: "candidate", status: run.status, reopening: false };
+}
+
 /**
  * Reconstruct a resumable session from the run store, or explain why a fresh
  * run is required.
@@ -650,29 +699,9 @@ export async function resolveSessionPickup(
     return { kind: "fresh", reason: candidate.reason };
   }
   const run = candidate.run;
-  const reopening = mayReopenSucceeded(run, reopenSucceeded);
-  const status: SessionPickup["status"] | undefined = isPickupStatus(run.status)
-    ? run.status
-    : reopening
-      ? "succeeded"
-      : undefined;
-  if (!status) {
-    return { kind: "fresh", reason: `prior run is ${run.status}` };
-  }
-  // An agent-reported `blocked` outcome escalates a run that otherwise
-  // finished cleanly and delivered (PR opened, ticket actioned). Its branch is
-  // not interrupted work to continue: the blocker is outside the code, so the
-  // next attempt starts fresh, exactly as it did when such runs succeeded.
-  if (run.status === "escalated" && isBlockedOutcomeReason(run.outcomeReason)) {
-    return { kind: "fresh", reason: "prior run reported its goal as blocked" };
-  }
-  // A run that pushed its branch but could not open the PR finished its agent
-  // work; the delivery failure (code host, token, config) is outside the code.
-  // Its re-run starts a fresh session, exactly as it did when such runs were
-  // recorded succeeded.
-  if (run.status === "failed" && isPrDeliveryFailedReason(run.outcomeReason)) {
-    return { kind: "fresh", reason: "prior run failed only at PR creation" };
-  }
+  const outcome = classifyCandidate(run, reopenSucceeded);
+  if (outcome.kind === "fresh") return outcome;
+  const { status, reopening } = outcome;
 
   const branch = run.branch?.trim();
   if (!branch) {

@@ -17,6 +17,7 @@ import { DependencyList } from "@/components/overview/DependencyLinks";
 import { consumeQueuedFocus, queuedItemDomId } from "@/components/overview/focus";
 import { formatIn } from "@/components/overview/overview-model";
 import { TaskDescription } from "@/components/TaskDescription";
+import { TaskMessages } from "@/components/TaskMessages";
 import { TicketKey } from "@/components/TicketKey";
 import { Button } from "@/components/ui/button";
 import { cancelTask, notifyQueueChanged } from "@/lib/api";
@@ -444,6 +445,7 @@ function CancelledRow({ item, now }: { item: CancelledTaskItem; now: number }) {
                   From run #{details.parentRunId}
                 </a>
               ) : null}
+              <TaskMessages messages={details.messages} />
               <TaskDescription description={details.body} title={details.title} />
             </>
           ) : (

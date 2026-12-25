@@ -76,6 +76,7 @@ instead of looking the PR up separately. Every field except `outcome` and
 | `prUrl`, `prNumber`                              | The PR the run opened or updated                                                                                              |
 | `prState`                                        | `open`, `merged`, or `closed`, as the worker last recorded it                                                                 |
 | `branch`, `baseBranch`                           | Task branch, and the branch it targets (the stacked-on task's branch or the repo's `default_branch`)                          |
+| `stopReason`, `nextSteps`                        | Why the run was handed back to a person, and how to reply (blocked or escalated runs only)                                    |
 | `summary`, `summaryTruncated`                    | The PR briefing's "Why" and "What changed", at most 2,000 characters; `summaryTruncated` is `true` when cut                   |
 | `remainingWork`                                  | Requirements left for another repository or a person, so the task is not fully resolved; omitted when none                    |
 | `verification`                                   | Checks the agent reported it could not run or bypassed (for example `--no-verify`); empty when none                           |
@@ -166,6 +167,20 @@ Under `--json`, a wait that did not succeed adds `errorCode` and `nextSteps`; se
   cancelled while still pending cannot be resumed; one cancelled while running
   keeps its branch and run, so `--resume` continues that work (see
   [Cancel a running task](./delegation-control.md#cancel-a-running-task)).
+- **Answer a blocked task.** When a run stopped because it needs a decision from
+  you, send it with `--message` (at most 4,000 characters):
+
+  ```bash
+  devintern worker add --resume local-fix-login --message "Those lint failures are already on main, ship it."
+  ```
+
+  The agent gets your reply as an instruction, next to the reason the previous
+  attempt stopped, and continues on the same branch when that is still possible.
+  Verification and auto-review see it too, so they do not reject what you
+  accepted. A reply grants no extra permissions, and Git hooks and configured
+  checks still run. Later replies are added to the earlier ones;
+  `devintern worker task show <taskKey>` lists them. A task that is still
+  pending or running refuses `--message`: wait for it to settle, or cancel it.
 - **Unfinished work is saved.** When a worker run fails for any reason
   (including failed verification or a crash mid-edit) or is handed back
   (`escalated`) after the agent started implementing, uncommitted changes are

@@ -171,7 +171,7 @@ async function pushBlocker(
 /** `; continue with …`, telling the reader how a re-run picks the work up. */
 function resumeHint(input: PreserveWorkInput): string {
   return input.resumable
-    ? `; continue with \`devintern worker add --resume ${input.taskKey}\``
+    ? `; continue with \`devintern worker add --resume ${input.taskKey}\` (add \`--message\` to reply)`
     : "; a re-run continues from it";
 }
 
