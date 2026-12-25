@@ -283,6 +283,16 @@ export class FakeGitHubWorkerPulls extends FakeGitHubPulls {
     });
   }
 
+  /**
+   * CI polls of `sha` so far. The combined status is the last thing the CI
+   * watcher reads per poll, and without auto-merge nothing else reads it.
+   * It carries no ETag unless the test failed a status, so a green head stays
+   * on the fast cadence instead of backing off.
+   */
+  ciPolls(sha: string): number {
+    return this.writes("GET", `/commits/${sha}/status`).length;
+  }
+
   /** Replies the worker posted (comments authored by the token's user). */
   workerReplies(): FakeReviewComment[] {
     return this.reviewComments.filter((c) => c.user.login === FAKE_GITHUB_LOGIN);

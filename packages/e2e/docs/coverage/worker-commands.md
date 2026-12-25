@@ -417,9 +417,10 @@ read only through `worker queue --json`, `worker runs --task-key … --json`, an
 `worker runs show <id> --json`.
 
 - A chain proves that `--after` and a `**Depends on**:` body line both hold a
-  dependent `waiting` while its dependency runs (`E2E_AGENT_DELAY_MS` slows the
-  agent), and that each dependent's run starts no earlier than the
-  dependency's `finishedAt`.
+  dependent `waiting` while its dependency runs (`E2E_AGENT_GATE` holds the
+  agent until both are observed). Slots are free and a later independent task
+  starts meanwhile, so only the dependency holds them back. Each dependent's run
+  then starts no earlier than the dependency's `finishedAt`.
 - Validation, with no daemon: an unknown `--after` key and a key from another
   `[[repos]]` entry exit non-zero and leave the queue unchanged; a
   `Depends on:` line naming no ad-hoc task prints the `Ignoring 'Depends on:'`
@@ -475,21 +476,21 @@ built CLI (`bun run --filter @getdevintern/code build`); run with
 
 `tests/local/worker-cancel.test.ts` cancels a pending task with no worker
 running, re-cancels it, cancels an unknown key, and checks that an `--after`
-dependent of the cancelled task is `blocked`. With the daemon running a slow
-task in the only slot, it cancels a second task that a background
-`worker add --wait --json` is waiting on (the waiter exits 3 with
-`status: "cancelled"`), cancels the running slow task (its row settles
-`cancelled` and its run `abandoned`, with the branch kept), and runs a later
-task to completion to show no pending-cancelled or blocked task ever started.
+dependent of the cancelled task is `blocked`. With the daemon running a task
+held by `E2E_AGENT_GATE` in the only slot, it cancels a second task that a
+background `worker add --wait --json` is waiting on (the waiter exits 3 with
+`status: "cancelled"` while the held task is still running), cancels the held
+task (its row settles `cancelled` and its run `abandoned`, with the branch
+kept), and runs a later task to completion to show no pending-cancelled or blocked task ever started.
 
 A second test in the same file drives the dashboard **Cancel task** API
 (`POST /api/tasks/:id/cancel`) on a standalone `devintern dashboard` bound to an
 ephemeral loopback port against the same workspace. With no worker running, it
 checks that a POST without the write-guard headers, a numeric reason, and a
 501-character reason are rejected without changing the row, then cancels that
-task by its numeric row id. With a slow task in the only slot, it cancels a task
+task by its numeric row id. With a held task in the only slot, it cancels a task
 a background `worker add --wait --json` is waiting on (exit 3,
-`status: "cancelled"`), stops the running slow task (200/202
+`status: "cancelled"`), stops the held task (200/202
 `cancelled`/`cancelling`), and checks `already_cancelled` and `not_found`.
 `worker add --resume` on each pending-cancelled task exits non-zero with
 "a cancelled task cannot be resumed" and enqueues nothing; a running-cancelled
@@ -521,10 +522,11 @@ comparison runs only when both reads agree, so a log line the idle worker writes
 in between cannot cause a false mismatch. Only `overview.generatedAt` (the
 handler's wall-clock time) is removed before comparing.
 
-The worker is then stopped and the commands run again from the state database
-alone: exit 0, valid JSON, the run still listed, `status` and `overview`
-reporting `stopped`. Each human form exits 0 with non-empty output, and bad
-`--workspace`, `--window`, `--level`, and run-id inputs exit 1 with their error.
+A second test, on its own fixture with the same history, stops the worker and
+runs the commands from the state database alone: exit 0, valid JSON, the run
+still listed, `status` and `overview` reporting `stopped`. Each human form exits
+0 with non-empty output, and an unknown run id exits 1. A third test, with no
+worker, covers bad `--workspace`, `--window`, and `--level` inputs.
 The daemon and every CLI call get `HTTP(S)_PROXY` pointing at a refusing
 recorder (loopback bypassed), which must see zero requests.
 
