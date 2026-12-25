@@ -283,7 +283,7 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Surface: `devintern mcp` (external dependency: `@modelcontextprotocol/sdk` and what MCP clients send)
 - Status: `default`
 - Evidence: `tests/local/mcp-delegation.test.ts` ("MCP-1 …") with the hand-framed stdio client in `helpers/mcp-client.ts`, no worker daemon. `initialize` reports server name `devintern`; `tools/list` includes `delegate_task`, `wait_for_tasks`, `list_my_tasks`, `get_task`, `update_task`, `cancel_task`, `propose_task`, `propose_workspace_change`, `get_queue`, and `list_runs`. `delegate_task` with a repo, title, body, and idempotency key returns a `local-…` task key with `deduplicated: false`; `worker queue --json` and `worker task show <key> --json` show it pending with that title and body; a second call with the same key returns the same key with `deduplicated: true` and no second row. `get_task` returns the full brief, `list_my_tasks` with the key prefix returns exactly that task, `cancel_task` returns `outcome: "cancelled"`, and `task show` then reports `cancelled`. An unknown repo and a 20,001-character body each return `isError` with a readable message, the server keeps answering `tools/list`, and nothing is enqueued. Every stdout line of the server across the session is a JSON-RPC 2.0 message (`bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test`)
-- Missing: `wait_for_tasks` against a running worker and its progress notifications; `update_task`; the read tools' payloads (only their presence in `tools/list`); `--connect` bridge relay; a real MCP client (Claude Code, Codex) and SDK version drift beyond the handshake.
+- Missing: the read tools' payloads (only their presence in `tools/list`); `--connect` bridge relay; a real MCP client (Claude Code, Codex) and SDK version drift beyond the handshake.
 - Last reviewed: 2026-12-03
 
 ### devintern mcp: allow_direct_delegation = false routes to propose_task, and worker proposals list/show/apply/discard
@@ -328,6 +328,31 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Evidence: `tests/local/worker-init-trackers-github.test.ts` ("… --create-label creates the devintern label exactly once"): with the default query and no repository label, a plain run exits 0 with the `label` check `warn` and sends no write. `--create-label` sends exactly one `POST /repos/:slug/labels` (201; name `devintern`, color `5319e7`, a description) and reports `labelCreated: true`. A re-run passes the check ("GitHub has the devintern label") and sends no second write (`bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test`)
 - Missing: a token without permission to create labels; a label lookup failure; the `query-labels` warning for a custom query on GitHub (covered on GitLab only); live GitHub drift.
 - Last reviewed: 2026-12-22
+
+### devintern mcp: wait_for_tasks on real runs (`all` and `any`)
+
+- Surface: `devintern mcp` with a running worker (external dependency: `@modelcontextprotocol/sdk` and what MCP clients send)
+- Status: `default`
+- Evidence: `tests/local/mcp-worker-wait.test.ts` ("MCP-W1 …"), gap `e2e-worker-commands-mcp-wait-for-tasks`. Two delegated tasks, one whose agent succeeds and one whose agent fails: `mode: "all"` returns `done` with `result.outcome: "branch_pushed"` and its branch for the first, `failed` with an error for the second, and `errorCode: "task_failed"`. With one task held in flight by a gated harness stub, `mode: "any"` returns once the other settles, lists the held one as `running` with no result, and has no `errorCode`. Both times `tasks` equals `worker wait --json` (`--any`), which exits 1 and 0. After release the held task is reported `done`. Every server stdout line is JSON-RPC and a refusing proxy records no request (`bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test`)
+- Missing: `pr_opened` and `pr_updated` results against a code host; a cancelled task in the awaited set; the 600-second cap; `delegate_task`'s own wait options; `--connect`; a real MCP client (Claude Code, Codex), so client or SDK drift is not detected.
+- Last reviewed: 2026-12-25
+
+### devintern mcp: wait_for_tasks that cannot finish (no worker, timeout, unknown key, cancelled call)
+
+- Surface: `devintern mcp`, without and with a running worker (external dependency: MCP progress and cancellation notifications)
+- Status: `default`
+- Evidence: `tests/local/mcp-worker-wait.test.ts` ("MCP-W2 …" and "MCP-W3 …"), gap `e2e-worker-commands-mcp-wait-without-worker`. With no worker, a 100-second wait on a pending task returns within 30 seconds with `errorCode: "no_worker"`, `timedOut: false`, and a next step that starts the worker service; the task stays `pending` in `worker queue` and `worker task show`. A known and an unknown key together give an `isError` result with `not_found` that names only the unknown key. With a worker and a held task, `timeoutSeconds: 2` returns `timedOut: true`, `wait_timeout`, and status `running`. A second wait with a progress token gets its first `notifications/progress` after about 15 seconds (`total` is the timeout) and is then cancelled with `notifications/cancelled`: the server never answers it, keeps serving `tools/list`, `get_task`, and another `wait_for_tasks`, and the released task finishes in one `succeeded` run (`bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test`)
+- Missing: that the server stops polling after a cancel (the SDK drops both the answer and progress of a cancelled call, so stdio cannot show it); a worker that dies during the wait and the restart grace; more than one progress notification.
+- Observed (unconfirmed intent): with no worker running, the wait lists the task as `status: "failed"` with "The worker stopped before the task finished." although the row is still `pending` and no worker had ever started. `worker wait --json` does the same. The test pins the error and `no_worker`, and only that the status is not `done`.
+- Last reviewed: 2026-12-25
+
+### devintern mcp: update_task before and after the worker claims the task
+
+- Surface: `devintern mcp` with a worker started after the edit
+- Status: `default`
+- Evidence: `tests/local/mcp-worker-wait.test.ts` ("MCP-W4 …"), gap `e2e-worker-commands-mcp-update-task`. Changing title, body, harness, and model of a queued task returns `outcome: "updated"` with `editCount: 1`, and `worker task show --json` shows all four. An update with a stale `expectedEditCount` is an `isError` result with `conflict` and leaves `task show` identical. Once the worker has claimed the task (the edited harness's stub holds it), an update is refused with `not_pending` and `task show` is again identical; the released task finishes in one `succeeded` run. The agent's recorded input holds the edited title, body, and `--model`, and none of the original, stale, or late text (`bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test`)
+- Missing: `after`, `removeAfter`, `clearAfter`, `dependencyMode`, and `effort` through MCP; updating a settled task; invalid fields.
+- Last reviewed: 2026-12-25
 
 ## Backlog
 
@@ -765,6 +790,24 @@ ending its stdin (killed after 5 s) and the fixture root is removed in
 ```sh
 bun run --filter @getdevintern/code build
 bun run --filter @devintern/e2e test
+```
+
+### `devintern mcp` waits and updates with a running worker
+
+`tests/local/mcp-worker-wait.test.ts` runs the same stdio client next to a real
+`WorkerFixture` daemon (two concurrent tasks). `configureFailover` supplies the
+harness stubs: tasks run the fixture agent at once, and tasks pinned to `codex`
+block in a gated stub until the test creates its gate file, which also happens
+in `finally`. `startTool` in `helpers/mcp-client.ts` starts a call with a
+progress token and can cancel it. MCP-W3 waits about 15 seconds for the first
+progress notification, so the file takes about 30 seconds. All HTTP(S) goes to
+the refusing recording proxy, which must see nothing. No credentials, network,
+or real agent CLI are needed.
+
+```sh
+bun run --filter @getdevintern/code build
+# from packages/e2e
+bun test tests/local/mcp-worker-wait.test.ts
 ```
 
 ### Worker doctor and init tracker checks: GitHub Issues
