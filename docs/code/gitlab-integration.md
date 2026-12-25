@@ -5,7 +5,7 @@ description: "Implement GitLab issues and experimentally create merge requests o
 section: "Automation"
 order: 6
 sidebarHidden: true
-dateModified: 2026-12-15
+dateModified: 2026-12-25
 tags: ["gitlab", "gitlab-self-hosted", "devintern/code", "integration"]
 ---
 
@@ -50,7 +50,7 @@ devintern --query "is:open label:bug assignee:@me" --create-pr
 
 Uploads linked by full URL on your GitLab instance (`https://.../uploads/...`) in the issue description or comments are downloaded for the agent. This needs GitLab 17.4 or later, and only uploads of the configured project are downloaded. Relative `/uploads/...` links are not downloaded. Use `--skip-clarity-check` to skip the feasibility check and `--skip-comments` to skip comments and label changes. `--estimate` posts a comment only; see [Story Points Estimation](./story-points-estimation.md).
 
-The merge or pull request shows up on the issue: GitLab links a merge request in the same project whose description references the issue (`#123`), otherwise DevIntern posts one comment with the link.
+A merge request in the issue's own project starts with `Closes #123`, so GitLab links it to the issue and closes the issue when it is merged into the default branch. If the run finished only part of the issue, it says `Part of #123` and the issue stays open. For a merge or pull request anywhere else, DevIntern comments on the issue with the link and the issue stays open.
 
 ## Status mapping
 

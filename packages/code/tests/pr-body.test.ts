@@ -4,6 +4,7 @@ import {
   parsePrBodySections,
   PR_BODY_SECTION_KEYS,
 } from "../src/lib/code-host/pr-body";
+import { issueInPullRequest } from "../src/lib/code-host/issue-reference";
 
 const headings = (body: string): string[] =>
   body
@@ -381,6 +382,120 @@ second pass`;
     });
 
     expect(body).toContain("## Why\n\nTask DEV-1: Handle OAuth2: tokens & refresh (v2) #42");
+  });
+});
+
+describe("issue references", () => {
+  const issue = { number: 262, projectPath: "acme/app", sameRepository: true };
+  const input = { taskKey: "262", taskSummary: "Add a line to SCOUT.md", issue };
+  const closing = /(?:clos|fix|resolv|implement)\w*:?\s+(?:[\w./-]+)?#\d+/gi;
+  const marker = (text: string) => `<!-- devintern:outcome status=${text} -->`;
+
+  test("closes the issue from a PR in its own repository", () => {
+    const body = buildPrBody(input);
+    expect(body).toStartWith("## Why\n\nCloses #262: Add a line to SCOUT.md\n");
+    expect(body).toEndWith("from #262");
+  });
+
+  test.each([
+    ["remaining work", "## Remaining work outside this repository\n- Deploy the API"],
+    ["a partial outcome", `## Why\nx\n${marker('partial reason="no docs"')}`],
+    ["a blocked outcome", `## Why\nx\n${marker("blocked")}`],
+  ])("keeps the issue open on %s", (_name, implementationSummary) => {
+    const body = buildPrBody({ ...input, implementationSummary });
+    expect(body).toContain("## Why\n\nPart of #262: Add a line");
+    expect(body.match(closing)).toBeNull();
+    // Rebuilding loses the outcome marker, but not what it said.
+    const rebuilt = buildPrBody({ ...input, implementationSummary: body });
+    expect(rebuilt.match(/Part of #262/g)).toHaveLength(1);
+    expect(rebuilt.match(closing)).toBeNull();
+  });
+
+  test("a gate failure that predates the change still closes the issue", () => {
+    const implementationSummary = marker('partial reason="pre-existing on base: lint"');
+    expect(buildPrBody({ ...input, implementationSummary })).toContain("Closes #262:");
+  });
+
+  test("names an issue of another repository in full, without closing it", () => {
+    const body = buildPrBody({ ...input, issue: { ...issue, sameRepository: false } });
+    expect(body).toContain("## Why\n\nTask acme/app#262: Add a line");
+    expect(body.match(closing)).toBeNull();
+    expect(body).toEndWith("from 262");
+  });
+
+  test("neither the title nor the agent's text can close another issue", () => {
+    const body = buildPrBody({
+      ...input,
+      taskSummary: "Fixes #1 in the parser",
+      implementationSummary:
+        "## Why\nFixes #2.\n## What changed\nresolves acme/app#3, closes: https://github.com/acme/app/issues/4",
+      openReviewFindings: "- fixed #5",
+    });
+    expect(body.match(closing)).toEqual(["Closes #262"]);
+    expect(body).not.toMatch(/closes: https/);
+    expect(body).toContain("ixes #2.");
+  });
+
+  test("rebuilding keeps one reference, one footer and one stacked note", () => {
+    const stacked = {
+      ...input,
+      taskSummary: "Fix the parser",
+      stackedOn: { taskKey: "261", branch: "feature/261", prNumber: 9 },
+      openReviewFindings: "- **high** Leaks a handle.",
+      implementationSummary: "## Why\nIt was wrong.",
+    };
+    const first = buildPrBody(stacked);
+    const { openReviewFindings: _, ...rest } = stacked;
+    expect(buildPrBody({ ...rest, implementationSummary: first })).toBe(first);
+    expect(first).toContain("Review and merge #9 first.\n\nCloses #262: ");
+  });
+
+  test("a confidential body gains only the reference", () => {
+    const body = buildPrBody({ ...input, confidential: true });
+    expect(body).toContain("Closes #262\n\nTask 262 is confidential");
+    expect(body).not.toContain("SCOUT");
+    const partial = buildPrBody({
+      ...input,
+      confidential: true,
+      implementationSummary: marker("partial"),
+    });
+    expect(partial).toContain("Part of #262\n\n");
+    expect(partial).not.toContain("Closes");
+  });
+
+  test("a numeric key without an issue stays plain text", () => {
+    const body = buildPrBody({ taskKey: "262", taskSummary: "Fixes #1" });
+    expect(body).toContain("Task 262: Fixes #1");
+    expect(body).toEndWith("from 262");
+    expect(body).not.toContain("#262");
+  });
+});
+
+describe("issueInPullRequest", () => {
+  const github = { provider: "github", instanceUrl: "https://github.com" } as const;
+  const gitlab = { provider: "gitlab", instanceUrl: "https://gitlab.example.com" } as const;
+
+  test("compares host and project, ignoring case", () => {
+    const issue = { ...github, projectPath: "Acme/App", number: 5 };
+    expect(issueInPullRequest(issue, { ...github, projectPath: "acme/app" })).toMatchObject({
+      sameRepository: true,
+    });
+    expect(issueInPullRequest(issue, { ...github, projectPath: "acme/api" })).toMatchObject({
+      sameRepository: false,
+    });
+  });
+
+  test("an issue on another host has no reference", () => {
+    const issue = { ...gitlab, projectPath: "acme/app", number: 5 };
+    expect(issueInPullRequest(issue, { ...github, projectPath: "acme/app" })).toBeUndefined();
+    expect(
+      issueInPullRequest(issue, {
+        provider: "gitlab",
+        instanceUrl: "https://gitlab.com",
+        projectPath: "acme/app",
+      }),
+    ).toBeUndefined();
+    expect(issueInPullRequest(undefined, { ...github, projectPath: "acme/app" })).toBeUndefined();
   });
 });
 
