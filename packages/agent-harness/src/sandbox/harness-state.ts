@@ -46,8 +46,9 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from "path";
  *   recipes, logs) and `~/.local/state/goose`.
  * - kilo-code: `~/.config/kilo`, `~/.local/share/kilo`, `~/.local/state/kilo`
  *   and `~/.cache/kilo` (XDG layout for app name "kilo").
- * - kimi: `~/.kimi` — the CLI's whole home (config, MCP servers, input history,
- *   sessions).
+ * - kimi: `~/.kimi` (legacy `kimi-cli`) and `~/.kimi-code` (Kimi Code: config,
+ *   sessions, logs, credentials). Both install a `kimi` command.
+ *   `KIMI_CODE_HOME` overrides the Kimi Code location.
  * - qwen: `~/.qwen` — `settings.json`, `installation_id`, memory
  *   (`QWEN_HOME` overrides the location).
  * - pi: `~/.pi` — `auth.json`, sessions, model store, skills and themes.
@@ -73,7 +74,7 @@ export const HARNESS_STATE_PATHS: Record<string, string[]> = {
   reasonix: [".reasonix"],
   goose: [".config/goose", ".local/share/goose", ".local/state/goose"],
   "kilo-code": [".config/kilo", ".local/share/kilo", ".local/state/kilo", ".cache/kilo"],
-  kimi: [".kimi"],
+  kimi: [".kimi", ".kimi-code"],
   qwen: [".qwen"],
   pi: [".pi"],
   muse: [".config/muse", ".local/share/muse", ".local/state/muse", ".cache/muse"],
