@@ -464,6 +464,8 @@ export interface WorkspaceConfig {
   /** Error-monitoring projects, each explicitly mapped to a repo. */
   errorMonitors: ErrorMonitorConfig[];
   routing: RoutingRule[];
+  /** Rules choosing a task's implementation model (`[[model_routing.rules]]`); absent without rules. */
+  modelRouting?: import("../agent/model-routing").ModelRoutingRule[];
   automations: AutomationConfig[];
   estimations: EstimationConfig[];
   /**

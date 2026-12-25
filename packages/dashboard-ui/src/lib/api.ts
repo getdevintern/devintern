@@ -72,6 +72,18 @@ export interface RunRecord {
   workStatus?: RunWorkStatus;
   /** Branch (`saved`) or worktree path (`kept`). */
   workRef?: string;
+  /** Model rule that chose the implementation model (absent when none did). */
+  modelRouting?: RunModelRouting;
+}
+
+/** The `[[model_routing.rules]]` entry that chose a run's implementation model. */
+export interface RunModelRouting {
+  rule: string;
+  model: string;
+  harness: string;
+  split: boolean;
+  /** Weights of the split when the model was chosen. */
+  weights?: Record<string, number>;
 }
 
 /**
