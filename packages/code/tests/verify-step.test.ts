@@ -148,7 +148,9 @@ describe("verifyImplementation", () => {
       },
     });
     expect(prompts[0]?.split(SCRATCH_DIR_NOTE)).toHaveLength(2);
-    expect(prompts[0]?.match(/share the temp directory|share \$TMPDIR/g)).toHaveLength(1);
+    expect(prompts[0]?.match(/run on this machine at the same time|share \$TMPDIR/g)).toHaveLength(
+      1,
+    );
   });
 
   test("the verification fix session gets the temp directory rule exactly once", () => {

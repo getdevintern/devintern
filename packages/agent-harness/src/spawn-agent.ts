@@ -3,9 +3,9 @@
  * process-group reaper.
  *
  * Callers resolve the harness and build args as before, then call
- * {@link spawnAgent} instead of `spawnReapable` directly. Without a sandbox
- * the behavior is byte-identical to today's direct spawn; with one, the
- * invocation is rewritten by the provider first.
+ * {@link spawnAgent} instead of `spawnReapable` directly. Every run gets a
+ * private temp directory (see `run-temp-dir.ts`); with a sandbox, the
+ * invocation is also rewritten by the provider first.
  */
 
 import { spawnSync } from "child_process";
@@ -18,6 +18,8 @@ import { spawnInAgentCgroup } from "./agent-cgroup.js";
 import type { AgentTaskEvents, TaskEventSupport } from "./limit-types.js";
 import { resolveOutputBaseDir } from "./private-dir.js";
 import { spawnReapable } from "./process-reaper.js";
+import { createRunTempDir } from "./run-temp-dir.js";
+import type { RunTempDir } from "./run-temp-dir.js";
 import { followTaskEvents, taskEventSupport } from "./task-events/decode-child.js";
 import type { DecodedRun } from "./task-events/decode-child.js";
 import type { AgentHarness } from "./types.js";
@@ -85,9 +87,11 @@ export interface AgentOutputSink {
 export interface SpawnedAgent {
   child: ChildProcess;
   /**
-   * Tear down sandbox resources that outlive the child (microVMs). Callers
-   * must await this after the child exits and on timeout/kill paths (after
-   * `reapTree`). No-op when unsandboxed.
+   * Remove the run's private temp directory and tear down sandbox resources
+   * that outlive the child (microVMs). Callers must call this after the child
+   * exits, when it fails to spawn, and on timeout/kill paths (after
+   * `reapTree`). The directory is removed synchronously, so it is gone even
+   * when the caller exits without awaiting the rest.
    */
   cleanup: () => Promise<void>;
   /** Present when the run uses {@link SpawnAgentOptions.taskEvents}. */
@@ -352,7 +356,7 @@ export function museCredentialGuard(
 }
 
 export async function spawnAgent(options: SpawnAgentOptions): Promise<SpawnedAgent> {
-  const { resolvedPath, spawnOptions = {}, sandbox, sink } = options;
+  const { resolvedPath, sandbox, sink } = options;
   const events = eventRun(options);
   const args = events?.args ?? options.args;
   /** Spawn, decode event output when requested, then attach the sink to the result. */
@@ -372,22 +376,33 @@ export async function spawnAgent(options: SpawnAgentOptions): Promise<SpawnedAge
     return { child, ...(run ? { run } : {}) };
   };
 
-  try {
-    if (!sandbox) {
-      return { ...start(resolvedPath, args, spawnOptions), cleanup: async () => {} };
+  let temp: RunTempDir | undefined;
+  let releaseSandbox: (() => Promise<void>) | undefined;
+  const cleanup = async (): Promise<void> => {
+    try {
+      temp?.remove();
+    } finally {
+      const release = releaseSandbox;
+      releaseSandbox = undefined;
+      await release?.();
     }
+  };
+
+  try {
+    temp = createRunTempDir();
+    const childEnv = { ...(options.spawnOptions?.env ?? process.env), ...temp.env };
+    const spawnOptions: SpawnOptions = { ...options.spawnOptions, env: childEnv };
+    if (!sandbox) return { ...start(resolvedPath, args, spawnOptions), cleanup };
 
     const workingDir =
       options.policy?.workingDir ?? (spawnOptions.cwd as string | undefined) ?? process.cwd();
     const defaults = buildDefaultSandboxPolicy(workingDir);
-    // The child env is exactly what gets spawned below (before the provider's
-    // overlay), so providers can decide overrides against it instead of the
-    // CLI's own process.env.
-    const childEnv = spawnOptions.env ?? process.env;
     const policy: SandboxPolicy = {
       ...defaults,
       harnessName: sandbox.harnessName,
       ...options.policy,
+      // Exactly what gets spawned below (before the provider's overlay), so
+      // providers decide overrides against it, not the CLI's own process.env.
       env: childEnv,
       writablePaths: [...defaults.writablePaths, ...(options.policy?.writablePaths ?? [])],
     };
@@ -397,7 +412,7 @@ export async function spawnAgent(options: SpawnAgentOptions): Promise<SpawnedAge
       policy.harnessName,
       args,
       process.platform,
-      spawnOptions.env ?? process.env,
+      childEnv,
     );
     if (credentialGuard && "error" in credentialGuard) {
       throw new Error(credentialGuard.error);
@@ -412,14 +427,10 @@ export async function spawnAgent(options: SpawnAgentOptions): Promise<SpawnedAge
     }
     const guardedArgs = applyNestingGuard(sandbox.provider.name, policy.harnessName, args);
     const wrapped = await sandbox.provider.wrapCommand(resolvedPath, guardedArgs, policy);
-    const env = wrapped.env
-      ? { ...(spawnOptions.env ?? process.env), ...wrapped.env }
-      : spawnOptions.env;
+    releaseSandbox = wrapped.cleanup;
+    const env = { ...childEnv, ...wrapped.env };
 
-    return {
-      ...start(wrapped.path, wrapped.args, { ...spawnOptions, env }),
-      cleanup: wrapped.cleanup ?? (async () => {}),
-    };
+    return { ...start(wrapped.path, wrapped.args, { ...spawnOptions, env }), cleanup };
   } catch (error) {
     // A sandbox that throws before the child exists must still close the sink
     // so the run leaves a usable (header-only) log instead of a dangling fd.
@@ -428,6 +439,7 @@ export async function spawnAgent(options: SpawnAgentOptions): Promise<SpawnedAge
       signal: null,
       error: error instanceof Error ? error.message : String(error),
     });
+    await cleanup().catch(() => {});
     throw error;
   }
 }

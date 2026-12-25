@@ -11,9 +11,6 @@
   "packages/agent-harness/src/sandbox/selection.ts": {
     "complexity": 1
   },
-  "packages/agent-harness/src/spawn-agent.ts": {
-    "complexity": 1
-  },
   "packages/agent-harness/src/structured-output.ts": {
     "complexity": 1
   },

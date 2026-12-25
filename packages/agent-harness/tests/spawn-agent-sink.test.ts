@@ -32,7 +32,7 @@ function recordingSink(): {
 describe("spawnAgent output sink", () => {
   test("forwards stdout, stderr, and the exit code", async () => {
     const recorder = recordingSink();
-    await spawnAgent({
+    const { cleanup } = await spawnAgent({
       resolvedPath: "/bin/sh",
       args: ["-c", "echo hello; echo oops >&2; exit 3"],
       spawnOptions: { stdio: ["ignore", "pipe", "pipe"] },
@@ -40,6 +40,7 @@ describe("spawnAgent output sink", () => {
     });
 
     const outcome = await recorder.done;
+    await cleanup();
     expect(recorder.stdout()).toContain("hello");
     expect(recorder.stderr()).toContain("oops");
     expect(outcome.exitCode).toBe(3);
@@ -50,26 +51,28 @@ describe("spawnAgent output sink", () => {
     const recorder = recordingSink();
     // The euro sign (E2 82 AC) is written as two separate chunks split after
     // its first two bytes, so a naive per-chunk decode would emit U+FFFD.
-    await spawnAgent({
+    const { cleanup } = await spawnAgent({
       resolvedPath: "/bin/sh",
       args: ["-c", "printf '\\342\\202'; sleep 0.3; printf '\\254'; printf '\\n'"],
       spawnOptions: { stdio: ["ignore", "pipe", "pipe"] },
       sink: recorder.sink,
     });
     await recorder.done;
+    await cleanup();
     expect(recorder.stdout()).toBe("€\n");
     expect(recorder.stdout()).not.toContain("\uFFFD");
   });
 
   test("reports spawn failures instead of leaving the sink open", async () => {
     const recorder = recordingSink();
-    await spawnAgent({
+    const { cleanup } = await spawnAgent({
       resolvedPath: "/nonexistent/devintern-agent-xyz",
       args: [],
       spawnOptions: { stdio: ["ignore", "pipe", "pipe"] },
       sink: recorder.sink,
     });
     const outcome = await recorder.done;
+    await cleanup();
     expect(outcome.exitCode).toBe(-1);
     expect(outcome.error ?? "").not.toBe("");
   });

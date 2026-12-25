@@ -62,7 +62,7 @@ async function runScript(
   );
   chmodSync(join(dir, "cli"), 0o755);
   const sink = { stdout: "", stderr: "", outcome: undefined as AgentRunOutcome | undefined };
-  const { child, run } = await spawnAgent({
+  const { child, run, cleanup } = await spawnAgent({
     resolvedPath: join(dir, "cli"),
     args: fake.args,
     spawnOptions: {
@@ -82,6 +82,7 @@ async function runScript(
   child.stdout?.on("data", (chunk: Buffer) => (stdout += chunk.toString()));
   child.stderr?.on("data", (chunk: Buffer) => (stderr += chunk.toString()));
   const code = await new Promise<number | null>((resolve) => child.on("close", resolve));
+  await cleanup();
   const argv = readFileSync(join(dir, "argv"), "utf8").trimEnd().split("\n");
   return {
     code,
