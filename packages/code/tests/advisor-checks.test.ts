@@ -8,6 +8,7 @@ import { recurringFailure } from "../src/lib/advisor/checks/recurring-failure";
 import { reviewHold } from "../src/lib/advisor/checks/review-hold";
 import { scheduleMissed } from "../src/lib/advisor/checks/schedule-missed";
 import { verifyLoops } from "../src/lib/advisor/checks/verify-loops";
+import { AdvisorData } from "../src/lib/advisor/data";
 import { CI_FIX_NO_CHANGES_REASON } from "../src/lib/review/ci-fix-no-changes-error";
 import { ADVISOR_TOML, AdvisorFixture, DAY, HOUR, NOW } from "./advisor-fixture";
 import type { SeedRun } from "./advisor-fixture";
@@ -19,7 +20,7 @@ beforeEach(() => {
 afterEach(() => fixture.dispose());
 
 /** Replace the fixture's workspace.toml. */
-function useConfig(toml: string): void {
+function loadConfig(toml: string): void {
   fixture.dispose();
   fixture = new AdvisorFixture(toml);
 }
@@ -130,7 +131,7 @@ describe("schedule-missed", () => {
   });
 
   test("measures a cron's own intervals", () => {
-    useConfig(ADVISOR_TOML.replace('interval = "6h"', 'cron = "0 0 * * 1"'));
+    loadConfig(ADVISOR_TOML.replace('interval = "6h"', 'cron = "0 0 * * 1"'));
     // Weekly: 9 days of silence is one missed Monday, 3 weeks is more than two.
     fixture.schedule({ schedule_spec: "cron:0 0 * * 1", last_started_at: NOW - 9 * DAY });
     expect(fixture.keys(scheduleMissed)).toEqual([]);
@@ -138,8 +139,31 @@ describe("schedule-missed", () => {
     expect(fixture.keys(scheduleMissed)).toEqual([KEY]);
   });
 
+  test("counts the real occurrences of an irregular cron, up to a limit", () => {
+    const at = (day: number, hour: number, minute = 0) =>
+      new Date(2026, 10, day, hour, minute).getTime();
+    const missed = (cron: string, now: number) => {
+      const id = "retro";
+      loadConfig(ADVISOR_TOML.replace('interval = "6h"', `cron = "${cron}"`));
+      fixture.schedule({
+        schedule_spec: `cron:${cron}`,
+        registered_at: at(1, 0),
+        last_started_at: at(10, 9, 1),
+      });
+      const data = new AdvisorData(fixture.db, now, [
+        { id, runKey: id, kind: "automation", schedule: { cron } },
+      ]);
+      const result = scheduleMissed.run(data);
+      return "findings" in result ? result.findings[0]?.metric.value : undefined;
+    };
+    // 10:00 on the 10th, then two a day.
+    expect(missed("0 9,10 * * *", at(14, 8, 59))).toBe(7);
+    expect(missed("0 9,10 * * *", at(14, 10, 30))).toBe(9);
+    expect(missed("* * * * *", at(20, 0))).toBe(1_000);
+  });
+
   test("an estimation sweep that finds nothing to estimate is not silent", () => {
-    useConfig(`
+    loadConfig(`
 [defaults]
 tracker = "linear"
 [[repos]]
@@ -161,6 +185,16 @@ query = "estimate is empty"
       [NOW - 2 * DAY],
     );
     expect(fixture.check(scheduleMissed)).toHaveProperty("skipped");
+  });
+
+  test("names a schedule it cannot judge beside one it can", () => {
+    loadConfig(ADVISOR_TOML.replace("enabled = false", "enabled = true"));
+    fixture.schedule({ last_started_at: NOW - HOUR });
+    fixture.schedule({ automation_id: "off", registered_at: NOW - HOUR });
+    expect(fixture.check(scheduleMissed)).toEqual({
+      findings: [],
+      unjudged: [{ key: "schedule-missed:off", reason: "not known for 2 of its intervals" }],
+    });
   });
 
   test("ignores disabled automations", () => {
@@ -261,6 +295,23 @@ describe("automation-no-result", () => {
       findings: [{ key: "automation-no-result:retro", metric: { value: 2, count: 8 } }],
     });
     expect(fixture.keys(automationFailing)).toEqual([]);
+  });
+
+  test("names an automation with too few runs or hours beside one it can judge", () => {
+    loadConfig(ADVISOR_TOML.replace("enabled = false", "enabled = true"));
+    quietRuns(8, 2);
+    const key = "automation-no-result:off";
+    fixture.runs(7, retro({ automation_id: "off" }));
+    const findings = [{ key: "automation-no-result:retro" }];
+    expect(fixture.check(automationNoResult)).toMatchObject({
+      findings,
+      unjudged: [{ key, reason: "7 of 8 runs needed" }],
+    });
+    fixture.run(retro({ automation_id: "off" }));
+    expect(fixture.check(automationNoResult)).toMatchObject({
+      findings,
+      unjudged: [{ key, reason: "0 of 2 agent hours needed" }],
+    });
   });
 
   test("a PR, a delegated task or a suggestion is a result", () => {

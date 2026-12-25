@@ -10,7 +10,7 @@ import type { StoredFinding } from "../src/lib/advisor/finding-state";
 import { readStoredFindings } from "../src/lib/advisor/finding-store";
 import { startAdvisor } from "../src/lib/advisor/scheduler";
 import type { FindingDraft } from "../src/lib/advisor/types";
-import { AdvisorFixture, HOUR, NOW } from "./advisor-fixture";
+import { ADVISOR_TOML, AdvisorFixture, HOUR, NOW } from "./advisor-fixture";
 
 const KEY = "demo:all";
 
@@ -30,8 +30,11 @@ const NONE: ReadonlySet<string> = new Set();
 const seen = (value: number, lowerIsBetter?: boolean) => ({
   drafts: [draft(value, lowerIsBetter)],
   unknownChecks: NONE,
+  skippedChecks: NONE,
+  unjudgedKeys: NONE,
 });
-const nothing = { drafts: [], unknownChecks: NONE };
+const nothing = { drafts: [], unknownChecks: NONE, skippedChecks: NONE, unjudgedKeys: NONE };
+const DEMO: ReadonlySet<string> = new Set(["demo"]);
 
 function dismissed(value: number, lowerIsBetter = true): StoredFinding {
   return {
@@ -57,7 +60,7 @@ describe("finding state", () => {
 
   test("an open finding keeps its state when its check could not be evaluated", () => {
     const opened = mergeFindings(seen(0.3), [], 10);
-    const unknown = { drafts: [], unknownChecks: new Set(["demo"]) };
+    const unknown = { ...nothing, unknownChecks: DEMO };
     expect(mergeFindings(unknown, opened, 20)).toEqual(opened);
   });
 
@@ -88,10 +91,34 @@ describe("finding state", () => {
     expect(mergeFindings(seen(1), [dismissed(0)], 20)[0].status).toBe("open");
   });
 
-  test("a dismissed finding that disappears stays dismissed for its return", () => {
+  test("a share dismissed near its maximum reopens at the maximum, and stays dismissed there", () => {
+    const status = (value: number, from: number) => {
+      const evaluated = seen(value);
+      evaluated.drafts[0].metric.max = 1;
+      return mergeFindings(evaluated, [dismissed(from)], 20)[0].status;
+    };
+    expect(status(0.999, 0.7)).toBe("dismissed");
+    expect(status(1, 0.7)).toBe("open");
+    expect(status(1, 1)).toBe("dismissed");
+    // Without a maximum, 1.5 times worse is the only threshold.
+    expect(mergeFindings(seen(1), [dismissed(0.7)], 20)[0].status).toBe("dismissed");
+  });
+
+  test("a dismissal ends when the problem clears, so its return opens it", () => {
     const gone = mergeFindings(nothing, [dismissed(0.2)], 20);
-    expect(gone).toMatchObject([{ status: "dismissed" }]);
-    expect(mergeFindings(seen(0.2), gone, 30)[0].status).toBe("dismissed");
+    expect(gone).toMatchObject([{ status: "resolved" }]);
+    expect(gone[0]).not.toHaveProperty("dismissedReason");
+    expect(gone[0]).not.toHaveProperty("dismissedValue");
+    expect(mergeFindings(seen(0.2), gone, 30)[0].status).toBe("open");
+  });
+
+  test("a dismissal survives a check that could not tell", () => {
+    const stored = [dismissed(0.2)];
+    expect(mergeFindings({ ...nothing, unknownChecks: DEMO }, stored, 20)).toEqual(stored);
+    expect(mergeFindings({ ...nothing, skippedChecks: DEMO }, stored, 20)).toEqual(stored);
+    expect(mergeFindings({ ...nothing, unjudgedKeys: new Set([KEY]) }, stored, 20)).toEqual(stored);
+    const other = { ...nothing, unjudgedKeys: new Set(["demo:other"]) };
+    expect(mergeFindings(other, stored, 20)).toMatchObject([{ status: "resolved" }]);
   });
 });
 
@@ -156,20 +183,96 @@ describe("advisor evaluation", () => {
     expect(readAdvisor(target()).findings[0]).not.toHaveProperty("dismissedReason");
   });
 
-  test("an unknown or resolved finding cannot be changed; reopening a gone one resolves it", () => {
+  test("an unknown or resolved finding cannot be changed", () => {
     expect(setFindingStatus(target(), "demo:x", { status: "dismissed" })).toEqual({
       ok: false,
       reason: "not_found",
     });
     setFindingStatus(target(), KEY, { status: "dismissed" });
     value = undefined;
-    expect(setFindingStatus(target(), KEY, { status: "open" })).toMatchObject({
+    for (const status of ["open", "dismissed"] as const) {
+      expect(setFindingStatus(target(), KEY, { status })).toEqual({
+        ok: false,
+        reason: "resolved",
+      });
+    }
+  });
+
+  test("reopening a dismissed finding its check has too little data for resolves it", () => {
+    setFindingStatus(target(), KEY, { status: "dismissed" });
+    const skipping: AdvisorCheck = { ...demo, run: () => ({ skipped: "too little data" }) };
+    expect(setFindingStatus(target(NOW, [skipping]), KEY, { status: "open" })).toMatchObject({
       finding: { status: "resolved" },
     });
-    expect(setFindingStatus(target(), KEY, { status: "dismissed" })).toEqual({
-      ok: false,
-      reason: "resolved",
+  });
+
+  test("an automation dismissed while always failing is reported again after a recovery", () => {
+    const key = "automation-failing:retro";
+    const retro = { origin: "scheduled", automation_id: "retro" };
+    const open = () => readAdvisor(fixture.target).findings.map((finding) => finding.key);
+    fixture.runs(3, { ...retro, status: "failed" });
+    expect(setFindingStatus(fixture.target, key, { status: "dismissed" })).toMatchObject({
+      finding: { status: "dismissed", metric: { value: 1, max: 1 } },
     });
+    fixture.runs(2, { ...retro, status: "failed" });
+    storeEvaluation(fixture.target);
+    expect(open()).toEqual([]);
+
+    fixture.runs(20, retro);
+    storeEvaluation(fixture.target);
+    expect(readStoredFindings(fixture.db)).toMatchObject([{ key, status: "resolved" }]);
+    fixture.runs(3, { ...retro, status: "failed" });
+    expect(open()).toEqual([key]);
+  });
+
+  test("a dismissal does not depend on whether another automation has enough runs", () => {
+    fixture.dispose();
+    fixture = new AdvisorFixture(ADVISOR_TOML.replace("enabled = false", "enabled = true"));
+    const key = "automation-failing:retro";
+    const failed = { origin: "scheduled", automation_id: "retro", status: "failed" };
+    const evaluateAt = (now: number) => {
+      const at = { ...fixture.target, now };
+      storeEvaluation(at);
+      const { findings, skipped } = readAdvisor(at, { all: true });
+      return {
+        status: findings.find((finding) => finding.key === key)?.status,
+        skipped: skipped.filter(({ check }) => check === "automation-failing"),
+      };
+    };
+    fixture.run({ ...failed, ago: 29 * 24 * HOUR });
+    fixture.runs(2, failed);
+    fixture.runs(5, { origin: "scheduled", automation_id: "off" });
+    expect(setFindingStatus(fixture.target, key, { status: "dismissed" }).ok).toBe(true);
+    expect(evaluateAt(NOW)).toEqual({ status: "dismissed", skipped: [] });
+    // The oldest failure leaves the window.
+    const later = NOW + 2 * 24 * HOUR;
+    expect(evaluateAt(later)).toEqual({
+      status: "dismissed",
+      skipped: [{ check: "automation-failing", key, reason: "2 of 3 runs needed" }],
+    });
+    fixture.run(failed);
+    expect(evaluateAt(later)).toEqual({ status: "dismissed", skipped: [] });
+  });
+
+  test("a dismissed silent cron stays dismissed across its next occurrence", () => {
+    const at = (day: number, hour: number, minute: number, second = 0) =>
+      new Date(2026, 10, day, hour, minute, second).getTime();
+    fixture.dispose();
+    fixture = new AdvisorFixture(ADVISOR_TOML.replace('interval = "6h"', 'cron = "0 9 * * *"'));
+    fixture.schedule({
+      schedule_spec: "cron:0 9 * * *",
+      registered_at: at(1, 0, 0),
+      last_started_at: at(10, 9, 0, 5),
+    });
+    const key = "schedule-missed:retro";
+    const read = (now: number) => readAdvisor({ ...fixture.target, now }, { all: true }).findings;
+    const before = { ...fixture.target, now: at(14, 8, 59) };
+    expect(setFindingStatus(before, key, { status: "dismissed" })).toMatchObject({
+      finding: { status: "dismissed", metric: { value: 3 } }, // the 11th, 12th and 13th
+    });
+    expect(read(at(14, 9, 1))).toMatchObject([{ status: "dismissed", metric: { value: 4 } }]);
+    expect(read(at(15, 8, 59))).toMatchObject([{ status: "dismissed", metric: { value: 4 } }]);
+    expect(read(at(15, 9, 1))).toMatchObject([{ status: "open", metric: { value: 5 } }]);
   });
 
   test("one broken check is reported as skipped and does not hide the others", () => {
@@ -211,41 +314,51 @@ describe("advisor evaluation", () => {
     expect(skipped.filter(({ reason }) => reason.includes("workspace.toml"))).toHaveLength(3);
   });
 
-  test("evaluates 100,000 runs in under two seconds", () => {
+  test("reads a large history with a fixed number of queries, without the large columns", () => {
     fixture.schedule();
     const origins = ["task", "ci_fix", "auto_merge", "scheduled", "local"];
-    const description = "x".repeat(2_000);
-    fixture.db.transaction(() => {
-      for (let i = 0; i < 100_000; i++) {
-        const origin = origins[i % origins.length];
-        const id = fixture.run({
-          origin,
-          status: i % 3 === 0 ? "failed" : "succeeded",
-          ago: (i % 28) * 24 * HOUR,
-          task_key: `T-${i % 5_000}`,
-          repo: "web",
-          pr_number: i % 4_000,
-          outcome_class: "environment",
-          failure_stage: "push",
-          outcome_reason: "push rejected",
-          ...(origin === "scheduled" ? { automation_id: "retro" } : {}),
-        });
-        fixture.insert("run_stages", {
-          run_id: id,
-          stage: "verify",
-          status: "succeeded",
-          detail: '{"approved":true}',
-          created_at: NOW,
-        });
+    const seed = (count: number) =>
+      fixture.db.transaction(() => {
+        for (let i = 0; i < count; i++) {
+          const origin = origins[i % origins.length];
+          const id = fixture.run({
+            origin,
+            status: i % 3 === 0 ? "failed" : "succeeded",
+            ago: (i % 28) * 24 * HOUR,
+            task_key: `T-${i}`,
+            repo: "web",
+            pr_number: i,
+            outcome_class: "environment",
+            failure_stage: "push",
+            outcome_reason: "push rejected",
+            ...(origin === "scheduled" ? { automation_id: "retro" } : {}),
+          });
+          fixture.insert("run_stages", {
+            run_id: id,
+            stage: "verify",
+            status: "succeeded",
+            detail: '{"approved":true}',
+            created_at: NOW,
+          });
+        }
+      })();
+    /** The SQL one evaluation runs. */
+    const queries = (): string[] => {
+      const spy = spyOn(Database.prototype, "query");
+      try {
+        expect(readAdvisor(fixture.target).findings.length).toBeGreaterThan(0);
+        return spy.mock.calls.map(([sql]) => String(sql));
+      } finally {
+        spy.mockRestore();
       }
-      fixture.db.run("UPDATE runs SET task_description = ?", [description]);
-    })();
-    const started = performance.now();
-    const { findings } = readAdvisor(fixture.target);
-    const elapsed = performance.now() - started;
-    expect(findings.length).toBeGreaterThan(0);
-    expect(elapsed).toBeLessThan(2_000);
-  }, 60_000);
+    };
+    seed(500);
+    const small = queries();
+    seed(4_500);
+    expect(small.some((sql) => sql.includes("FROM run_stages"))).toBe(true);
+    expect(queries()).toEqual(small);
+    expect(small.filter((sql) => /task_description|\*\s+FROM runs\b/.test(sql))).toEqual([]);
+  });
 });
 
 describe("the worker's advisor timer", () => {

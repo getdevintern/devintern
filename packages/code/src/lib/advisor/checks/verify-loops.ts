@@ -39,6 +39,7 @@ export const verifyLoops: AdvisorCheck = {
             value: share(looping.length, runs.length),
             count: looping.length,
             total: runs.length,
+            max: 1,
             lowerIsBetter: true,
           },
           evidence: runEvidence(looping),

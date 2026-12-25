@@ -27,7 +27,8 @@ const HELP: Record<AdviseAction, string> = {
   dismiss: [
     "Usage: devintern worker advise dismiss <key> [--reason <text>] [--json] [--workspace <path>]",
     "",
-    "Hide an advisor finding. It opens again only when it gets 1.5 times worse.",
+    "Hide an advisor finding. It opens again when it gets 1.5 times worse (a share: or reaches",
+    "100%), or when the problem goes away and comes back.",
     "`devintern worker advise` lists the keys.",
     "",
   ].join("\n"),

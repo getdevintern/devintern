@@ -6,7 +6,7 @@
  */
 
 import { findingSubject, runEvidence, sampleNeeded } from "../check";
-import type { AdvisorCheck } from "../check";
+import type { AdvisorCheck, UnjudgedSubject } from "../check";
 import { ADVISOR_WINDOW_DAYS, isSettled } from "../data";
 import type { FindingDraft } from "../types";
 
@@ -14,6 +14,9 @@ const CHECK = "automation-no-result";
 const MIN_RUNS = 8;
 const HOUR_MS = 60 * 60 * 1000;
 const MIN_AGENT_HOURS = 2;
+
+const hoursNeeded = (hours: number) =>
+  sampleNeeded(Math.floor(hours * 10) / 10, MIN_AGENT_HOURS, "agent hours");
 
 export const automationNoResult: AdvisorCheck = {
   id: CHECK,
@@ -24,21 +27,29 @@ export const automationNoResult: AdvisorCheck = {
     const byAutomation = data.automationRuns();
     if (byAutomation.size === 0) return { skipped: "no enabled automations" };
     const findings: FindingDraft[] = [];
+    const unjudged: UnjudgedSubject[] = [];
     let largestSample = 0;
     let mostHours = 0;
     for (const [id, all] of byAutomation) {
+      const key = `${CHECK}:${id}`;
       const runs = all.filter(isSettled);
       largestSample = Math.max(largestSample, runs.length);
-      if (runs.length < MIN_RUNS) continue;
+      if (runs.length < MIN_RUNS) {
+        unjudged.push({ key, reason: sampleNeeded(runs.length, MIN_RUNS) });
+        continue;
+      }
       const times = data.agentTimeMs(runs.map((run) => run.id));
       const agentMs = [...times.values()].reduce((sum, ms) => sum + ms, 0);
       mostHours = Math.max(mostHours, agentMs / HOUR_MS);
-      if (agentMs < MIN_AGENT_HOURS * HOUR_MS) continue;
+      if (agentMs < MIN_AGENT_HOURS * HOUR_MS) {
+        unjudged.push({ key, reason: hoursNeeded(agentMs / HOUR_MS) });
+        continue;
+      }
       const withResult = data.runsWithFollowUpWork(all.map((run) => run.id));
       if (withResult.size > 0 || all.some((run) => run.hasPr)) continue;
       const hours = Math.round((agentMs / HOUR_MS) * 10) / 10;
       findings.push({
-        key: `${CHECK}:${id}`,
+        key,
         check: CHECK,
         severity: "info",
         title: `Automation "${id}" has produced nothing to act on`,
@@ -59,10 +70,8 @@ export const automationNoResult: AdvisorCheck = {
       return { skipped: sampleNeeded(largestSample, MIN_RUNS) };
     }
     if (mostHours < MIN_AGENT_HOURS) {
-      return {
-        skipped: sampleNeeded(Math.floor(mostHours * 10) / 10, MIN_AGENT_HOURS, "agent hours"),
-      };
+      return { skipped: hoursNeeded(mostHours) };
     }
-    return { findings };
+    return { findings, unjudged };
   },
 };

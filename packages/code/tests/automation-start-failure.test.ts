@@ -1,8 +1,11 @@
+import { Database } from "bun:sqlite";
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { rmSync } from "fs";
 import { join } from "path";
 import { tmpdir } from "os";
 
+import { scheduleMissed } from "../src/lib/advisor/checks/schedule-missed";
+import { AdvisorData } from "../src/lib/advisor/data";
 import { AutomationAcquirer, spawnAutomationProcess } from "../src/lib/automation/acquirer";
 import type { AutomationConfig } from "../src/lib/automation/config";
 import { AutomationStateStore } from "../src/lib/automation/state";
@@ -110,6 +113,81 @@ describe("automation start failures", () => {
     } finally {
       await acquirer.stop();
       error.mockRestore();
+    }
+  });
+
+  /** What the advisor says about the schedule at `at`. */
+  function missed(path: string, at: number) {
+    const db = new Database(path, { readonly: true });
+    try {
+      const { id, interval, intervalMs } = daily();
+      const schedule = { id, runKey: id, kind: "automation" as const };
+      const data = new AdvisorData(db, at, [{ ...schedule, schedule: { interval, intervalMs } }]);
+      const result = scheduleMissed.run(data);
+      return "findings" in result ? result.findings[0] : undefined;
+    } finally {
+      db.close();
+    }
+  }
+
+  test("the advisor counts a failed occurrence and its failed catch-up once", async () => {
+    const path = dbPath();
+    // Runs are recorded at the real time, so the schedule starts in the past.
+    const now = { value: Date.now() - 4 * 24 * HOUR };
+    const acquirer = build(path, now, async () => {
+      throw new Error("cannot fetch");
+    });
+    const error = spyOn(console, "error").mockImplementation(() => {});
+    spyOn(console, "log").mockImplementation(() => {});
+    try {
+      await acquirer.start();
+      for (const occurrence of [1, 2]) {
+        for (const attempt of [1, 2]) {
+          now.value = readState(path)!.nextDueAt;
+          await acquirer.tick();
+          expect(readRuns(path)).toHaveLength((occurrence - 1) * 2 + attempt);
+        }
+        const finding = missed(path, Date.now());
+        expect(finding?.metric.value).toBe(occurrence);
+        expect(finding?.detail).toStartWith(`${occurrence} occurrence`);
+      }
+      expect(readRuns(path).map((run) => run.attempt)).toEqual([2, undefined, 2, undefined]);
+    } finally {
+      await acquirer.stop();
+      error.mockRestore();
+    }
+  });
+
+  test("a failed usage-limit catch-up is the first attempt at its occurrence", async () => {
+    const path = dbPath();
+    const now = { value: Date.now() - 4 * 24 * HOUR };
+    let blockedUntil: number | null = null;
+    const acquirer = new AutomationAcquirer({
+      automations: [daily()],
+      dbPath: path,
+      now: () => now.value,
+      setTimer: () => 1 as unknown as ReturnType<typeof setTimeout>,
+      clearTimer: () => {},
+      harnessBlockedUntil: () => blockedUntil,
+      resolveContext: async () => {
+        throw new Error("cannot fetch");
+      },
+    });
+    for (const method of ["error", "log", "warn"] as const) {
+      spyOn(console, method).mockImplementation(() => {});
+    }
+    try {
+      await acquirer.start();
+      now.value = readState(path)!.nextDueAt;
+      blockedUntil = now.value + HOUR;
+      await acquirer.tick();
+      expect(readState(path)).toMatchObject({ catchUpPending: true, deferredUntil: blockedUntil });
+      blockedUntil = null;
+      now.value = readState(path)!.nextDueAt;
+      await acquirer.tick();
+      expect(readRuns(path).map((run) => run.attempt)).toEqual([undefined]);
+    } finally {
+      await acquirer.stop();
     }
   });
 

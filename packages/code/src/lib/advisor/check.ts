@@ -4,8 +4,17 @@ import type { AdvisorData, AdvisorRun } from "./data";
 import { MAX_EVIDENCE } from "./types";
 import type { AdvisorEvidence, AdvisorFinding, FindingDraft } from "./types";
 
-/** Findings, or why there was too little data to judge. */
-export type CheckResult = { findings: FindingDraft[] } | { skipped: string };
+/** A subject with too little data to judge, while the check could judge others. */
+export interface UnjudgedSubject {
+  /** Key its finding would have. */
+  key: string;
+  reason: string;
+}
+
+/** Findings, or why there was too little data to judge anything. */
+export type CheckResult =
+  | { findings: FindingDraft[]; unjudged?: UnjudgedSubject[] }
+  | { skipped: string };
 
 export interface AdvisorCheck {
   id: string;

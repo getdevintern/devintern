@@ -9,7 +9,7 @@ import { CronExpressionParser } from "cron-parser";
 import type { CronOrIntervalSchedule } from "../../automation/config";
 import { findingSubject, runEvidence } from "../check";
 import type { AdvisorCheck } from "../check";
-import { isStartFailure } from "../data";
+import { isStartFailure, isStartRetry } from "../data";
 import type { AdvisorData, AdvisorRun, AdvisorSchedule, ScheduleState } from "../data";
 import { MAX_EVIDENCE } from "../types";
 import type { FindingDraft } from "../types";
@@ -17,6 +17,17 @@ import type { FindingDraft } from "../types";
 const CHECK = "schedule-missed";
 /** Intervals a schedule must be known for, and may stay silent for. */
 const INTERVALS = 2;
+/** Most cron occurrences counted: enough to rank a finding without walking months of minutes. */
+const MAX_COUNTED = 1_000;
+
+/** Occurrences of a silent schedule after `since`, up to `now`. */
+function occurrencesSince(schedule: CronOrIntervalSchedule, since: number, now: number): number {
+  if (schedule.intervalMs) return Math.floor((now - since) / schedule.intervalMs);
+  const cron = CronExpressionParser.parse(schedule.cron ?? "", { currentDate: new Date(now) });
+  let count = 0;
+  while (count < MAX_COUNTED && cron.prev().getTime() > since) count++;
+  return count;
+}
 
 /** Start of the last {@link INTERVALS} whole intervals before `now`. */
 function silenceLimit(schedule: CronOrIntervalSchedule, now: number): number {
@@ -26,6 +37,8 @@ function silenceLimit(schedule: CronOrIntervalSchedule, now: number): number {
   for (let i = 0; i < INTERVALS; i++) at = cron.prev().getTime();
   return at;
 }
+
+const findingKey = (schedule: AdvisorSchedule) => `${CHECK}:${schedule.id}`;
 
 const scheduleSpec = (schedule: CronOrIntervalSchedule) =>
   schedule.cron ? `cron:${schedule.cron}` : `interval:${schedule.interval}`;
@@ -84,19 +97,22 @@ function missedFinding(
   silence: { since: number; occurrences: number } | null,
 ): FindingDraft {
   const label = `${schedule.kind === "estimation" ? "Estimation" : "Automation"} "${schedule.runKey}"`;
-  const times = failures.length === 1 ? "1 occurrence" : `${failures.length} occurrences`;
+  // A failed retry belongs to the occurrence it retried; alone, it still stands for one.
+  const firstAttempts = failures.filter((run) => !isStartRetry(run)).length;
+  const failed = failures.length > 0 ? Math.max(1, firstAttempts) : 0;
+  const times = failed === 1 ? "1 occurrence" : `${failed} occurrences`;
   return {
-    key: `${CHECK}:${schedule.id}`,
+    key: findingKey(schedule),
     check: CHECK,
     severity: "warning",
     title: `${label} is not running on schedule`,
     detail:
-      failures.length > 0 || !silence
+      failed > 0 || !silence
         ? `${times} failed to start, with no successful run since.`
         : `Nothing has started since ${new Date(silence.since).toISOString()}, more than ${INTERVALS} intervals ago.`,
     metric: {
       name: "missedOccurrences",
-      value: Math.max(failures.length, silence?.occurrences ?? 0),
+      value: Math.max(failed, silence?.occurrences ?? 0),
       lowerIsBetter: true,
     },
     evidence: [{ automationId: schedule.id }, ...runEvidence(failures)].slice(0, MAX_EVIDENCE),
@@ -126,9 +142,10 @@ function judge(data: AdvisorData, schedule: AdvisorSchedule): FindingDraft | nul
   const silent = startsKnown && since < limit && !isActive(runs, state, now);
   if (failures.length === 0 && !silent) return startsKnown ? null : undefined;
 
-  const intervalMs = (now - limit) / INTERVALS;
-  const occurrences = Math.max(INTERVALS, Math.floor((now - since) / intervalMs));
-  return missedFinding(schedule, failures, silent ? { since, occurrences } : null);
+  const silence = silent
+    ? { since, occurrences: occurrencesSince(schedule.schedule, since, now) }
+    : null;
+  return missedFinding(schedule, failures, silence);
 }
 
 export const scheduleMissed: AdvisorCheck = {
@@ -143,6 +160,14 @@ export const scheduleMissed: AdvisorCheck = {
     if (results.every((result) => result === undefined)) {
       return { skipped: `no schedule has been known for ${INTERVALS} of its intervals` };
     }
-    return { findings: results.flatMap((result) => result ?? []) };
+    return {
+      findings: results.flatMap((result) => result ?? []),
+      unjudged: schedules
+        .filter((_, index) => results[index] === undefined)
+        .map((schedule) => ({
+          key: findingKey(schedule),
+          reason: `not known for ${INTERVALS} of its intervals`,
+        })),
+    };
   },
 };

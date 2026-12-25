@@ -1,7 +1,12 @@
 /** `devintern worker advise`: the read command's spec and its text output. */
 
 import { ADVISOR_CHECKS } from "../advisor/checks/index";
-import type { AdvisorEvidence, AdvisorFinding, AdvisorReport } from "../advisor/types";
+import type {
+  AdvisorEvidence,
+  AdvisorFinding,
+  AdvisorReport,
+  SkippedCheck,
+} from "../advisor/types";
 import { handleAdvisor } from "../observability/dashboard-advisor";
 import type { CommandSpec } from "./dashboard-read-cli";
 
@@ -33,6 +38,9 @@ function findingLines(finding: AdvisorFinding): string[] {
   ];
 }
 
+/** `automation-failing (2 of 3 runs needed)`, or `automation-failing:retro (...)` for one subject. */
+const skippedText = ({ check, key, reason }: SkippedCheck) => `${key ?? check} (${reason})`;
+
 export function renderAdvisor(report: AdvisorReport): string {
   const open = report.findings.filter((finding) => finding.status === "open").length;
   const counted = open === 1 ? "1 open finding" : `${open === 0 ? "No" : open} open findings`;
@@ -43,10 +51,7 @@ export function renderAdvisor(report: AdvisorReport): string {
       ? ["", "Hide a finding with: devintern worker advise dismiss <key> [--reason <text>]"]
       : []),
     ...(report.skipped.length > 0
-      ? [
-          "",
-          `Not enough data: ${report.skipped.map(({ check, reason }) => `${check} (${reason})`).join(", ")}`,
-        ]
+      ? ["", `Not enough data: ${report.skipped.map(skippedText).join(", ")}`]
       : []),
   ].join("\n");
 }
@@ -68,6 +73,6 @@ export const ADVISE_SPEC: CommandSpec = {
 export const ADVISE_SUBCOMMAND_HELP = [
   "",
   "Subcommands that change a finding's state:",
-  "  advise dismiss <key> [--reason <text>]  Hide a finding until it gets 1.5 times worse",
+  "  advise dismiss <key> [--reason <text>]  Hide a finding until it gets much worse or comes back",
   "  advise reopen <key>                     Show a dismissed finding again",
 ];

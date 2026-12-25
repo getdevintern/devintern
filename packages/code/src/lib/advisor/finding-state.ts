@@ -16,12 +16,17 @@ export interface EvaluatedChecks {
   drafts: readonly FindingDraft[];
   /** Checks whose data could not be read: their findings keep their state. */
   unknownChecks: ReadonlySet<string>;
+  /** Checks with too little data to judge: their dismissed findings stay dismissed. */
+  skippedChecks: ReadonlySet<string>;
+  /** The same for single findings, when their check could judge others. */
+  unjudgedKeys: ReadonlySet<string>;
 }
 
 function isMuchWorse(metric: AdvisorMetric, dismissedValue: number | undefined): boolean {
   if (dismissedValue === undefined || metric.value === dismissedValue) return false;
+  // A share cannot grow past 1, so its highest value counts as much worse too.
   return metric.lowerIsBetter
-    ? metric.value >= dismissedValue * REOPEN_FACTOR - EPSILON
+    ? metric.value >= Math.min(dismissedValue * REOPEN_FACTOR, metric.max ?? Infinity) - EPSILON
     : metric.value <= dismissedValue / REOPEN_FACTOR + EPSILON;
 }
 
@@ -39,9 +44,21 @@ function seenAgain(draft: FindingDraft, prior: StoredFinding, now: number): Stor
 }
 
 /**
+ * A finding its check did not report: resolved, unless the check could not tell.
+ * That ends a dismissal too, so the problem opens again if it comes back.
+ */
+function notSeen(prior: StoredFinding, evaluated: EvaluatedChecks): StoredFinding {
+  if (evaluated.unknownChecks.has(prior.check)) return prior;
+  const tooLittleData =
+    evaluated.skippedChecks.has(prior.check) || evaluated.unjudgedKeys.has(prior.key);
+  if (prior.status === "dismissed" && tooLittleData) return prior;
+  const { dismissedValue: _value, dismissedReason: _reason, ...finding } = prior;
+  return { ...finding, status: "resolved" };
+}
+
+/**
  * Merge an evaluation into the stored findings: a reported finding is open
- * unless it stays dismissed, and an open one its check no longer reports is
- * resolved.
+ * unless it stays dismissed, and one its check no longer reports is resolved.
  */
 export function mergeFindings(
   evaluated: EvaluatedChecks,
@@ -57,9 +74,7 @@ export function mergeFindings(
   });
   const reported = new Set(evaluated.drafts.map((draft) => draft.key));
   for (const finding of stored) {
-    if (reported.has(finding.key)) continue;
-    const resolves = finding.status === "open" && !evaluated.unknownChecks.has(finding.check);
-    merged.push(resolves ? { ...finding, status: "resolved" } : finding);
+    if (!reported.has(finding.key)) merged.push(notSeen(finding, evaluated));
   }
   return merged;
 }

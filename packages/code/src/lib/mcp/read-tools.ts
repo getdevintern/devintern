@@ -227,7 +227,7 @@ const READ_TOOLS: ReadTool[] = [
     description: [
       "What keeps going wrong in this workspace? Lists recurring problems found from recorded runs and",
       "schedules, each with its numbers and example runs, as `devintern worker advise --json`.",
-      "skipped names the checks that had too little data. It changes nothing: use get_run on the",
+      "skipped names the checks, or single automations (key), that had too little data. It changes nothing: use get_run on the",
       "evidence to find the cause, and get_stats for plain totals.",
     ].join(" "),
     input: {
@@ -248,7 +248,9 @@ const READ_TOOLS: ReadTool[] = [
           detail: z.string(),
         }),
       ),
-      skipped: z.array(z.looseObject({ check: z.string(), reason: z.string() })),
+      skipped: z.array(
+        z.looseObject({ check: z.string(), key: z.string().optional(), reason: z.string() }),
+      ),
     }),
     query: (args) => ({ key: "advise", values: { all: args.all } }),
   }),

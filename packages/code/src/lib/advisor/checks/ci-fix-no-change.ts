@@ -33,6 +33,7 @@ export const ciFixNoChange: AdvisorCheck = {
             value: share(unchanged.length, runs.length),
             count: unchanged.length,
             total: runs.length,
+            max: 1,
             lowerIsBetter: true,
           },
           evidence: runEvidence(unchanged),

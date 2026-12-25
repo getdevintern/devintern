@@ -18,7 +18,7 @@ import {
   defaultHarnessBlockedUntil,
   usageLimitNextDue,
 } from "./usage-limit-catch-up";
-import { queueStartRetry, recordStartFailureRun } from "./start-failure";
+import { isStartRetry, queueStartRetry, recordStartFailureRun } from "./start-failure";
 import { workerTaskArgs } from "../acquirers/run-task-cli";
 import { applyAgentSelectionEnv, pickAgentSelection } from "../agent/selection";
 import { resolveWorkspaceDir } from "../workspace/paths";
@@ -468,7 +468,13 @@ export class AutomationAcquirer implements Acquirer {
       await context?.release();
     } finally {
       const origin = this.options.runOrigin ?? "scheduled";
-      recordStartFailureRun(this.options.dbPath, automation, origin, error);
+      recordStartFailureRun(
+        this.options.dbPath,
+        automation,
+        origin,
+        error,
+        isStartRetry(unclaimed),
+      );
       const outcome =
         retryAt === null
           ? "not retried until the next scheduled occurrence"

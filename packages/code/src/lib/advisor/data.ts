@@ -88,6 +88,7 @@ export interface AdvisorRun {
   reason?: string;
   outcomeClass?: string;
   failureStage?: string;
+  attempt?: number;
   /** A clean worker stop interrupted the run; its work resumes in a new one. */
   cleanStop: boolean;
 }
@@ -130,6 +131,7 @@ const RUN_COLUMNS = [
   "outcome_reason",
   "outcome_class",
   "failure_stage",
+  "attempt",
   "clean_stop",
 ] as const;
 
@@ -160,6 +162,7 @@ function toRun(row: Row): AdvisorRun | null {
     reason: text(row.outcome_reason),
     outcomeClass: text(row.outcome_class),
     failureStage: text(row.failure_stage),
+    attempt: number(row.attempt),
     cleanStop: row.clean_stop === 1,
   };
 }
@@ -167,6 +170,11 @@ function toRun(row: Row): AdvisorRun | null {
 /** Whether a run stands for an occurrence that never started. */
 export function isStartFailure(run: AdvisorRun): boolean {
   return run.status === "failed" && run.failureStage === START_FAILURE_STAGE;
+}
+
+/** Whether a failed start was the retry of an occurrence whose first start failed too. */
+export function isStartRetry(run: AdvisorRun): boolean {
+  return isStartFailure(run) && (run.attempt ?? 1) > 1;
 }
 
 export class AdvisorData {

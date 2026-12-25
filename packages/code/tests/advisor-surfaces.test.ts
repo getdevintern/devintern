@@ -5,7 +5,7 @@ import { startDashboardServer } from "../src/dashboard-server";
 import { runWorkerAdviseAction } from "../src/lib/worker/advise-command";
 import type { AdviseAction } from "../src/lib/worker/advise-command";
 import { runWorkerReadCommand } from "../src/lib/worker/dashboard-read-cli";
-import { AdvisorFixture, NOW } from "./advisor-fixture";
+import { ADVISOR_TOML, AdvisorFixture, NOW } from "./advisor-fixture";
 
 const KEY = "automation-failing:retro";
 let fixture: AdvisorFixture;
@@ -49,7 +49,14 @@ test("--json prints the contract's document, the same as GET /api/advisor", asyn
       status: "open",
       title: 'Automation "retro" keeps failing',
       detail: "3 of 3 runs in 30 days failed, including the last 3.",
-      metric: { name: "automationFailedShare", value: 1, count: 3, total: 3, lowerIsBetter: true },
+      metric: {
+        name: "automationFailedShare",
+        value: 1,
+        count: 3,
+        total: 3,
+        max: 1,
+        lowerIsBetter: true,
+      },
       evidence: [{ runId: 3 }, { runId: 2 }, { runId: 1 }],
       docsPath: "/docs/code/automations#troubleshooting",
       firstSeenAt: NOW,
@@ -93,6 +100,20 @@ test("text output gives the numbers, next step, docs and key, then one line of s
   expect(stdout).toContain(`Key:  ${KEY}`);
   expect(stdout.match(/^Not enough data: .*$/gm)).toHaveLength(1);
   expect(stdout.trimEnd().split("\n").at(-1)).toStartWith("Not enough data: ");
+});
+
+test("an automation without enough runs is named beside the finding of another", () => {
+  fixture.dispose();
+  fixture = new AdvisorFixture(ADVISOR_TOML.replace("enabled = false", "enabled = true"));
+  fixture.runs(3, { origin: "scheduled", automation_id: "retro", status: "failed" });
+  const { stdout } = advise();
+  expect(stdout).toContain(`Key:  ${KEY}`);
+  expect(stdout).toContain("automation-failing:off (0 of 3 runs needed)");
+  expect(JSON.parse(advise("--json").stdout).skipped).toContainEqual({
+    check: "automation-failing",
+    key: "automation-failing:off",
+    reason: "0 of 3 runs needed",
+  });
 });
 
 test("dismiss hides a finding with its reason, reopen shows it again", () => {

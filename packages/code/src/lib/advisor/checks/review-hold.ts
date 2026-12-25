@@ -83,6 +83,7 @@ export const reviewHold: AdvisorCheck = {
           value: share(held.length, considered),
           count: held.length,
           total: considered,
+          max: 1,
           lowerIsBetter: true,
         },
         evidence: runEvidence(held),

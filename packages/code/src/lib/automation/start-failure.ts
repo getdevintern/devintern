@@ -66,9 +66,19 @@ export function queueStartRetry(
 }
 
 /**
+ * Whether a queued catch-up retries a failed start. A usage-limit catch-up
+ * records its deferral, which a claim clears and {@link queueStartRetry} leaves
+ * empty; it is the first attempt at its occurrence.
+ */
+export function isStartRetry(unclaimed: AutomationScheduleState): boolean {
+  return unclaimed.catchUpPending && unclaimed.deferredUntil === undefined;
+}
+
+/**
  * Record a failed run for an occurrence that never started, so run history and
  * the dashboard show it. Best-effort: never throws.
  *
+ * @param isRetry - The occurrence's first start failed too: recorded as attempt 2
  * @returns The run id, or null when it could not be recorded
  */
 export function recordStartFailureRun(
@@ -76,6 +86,7 @@ export function recordStartFailureRun(
   automation: Pick<AutomationConfig, "id" | "repo">,
   origin: RunOrigin,
   error: unknown,
+  isRetry = false,
 ): number | null {
   const message = error instanceof Error ? error.message : String(error);
   let store: RunStore | undefined;
@@ -85,6 +96,7 @@ export function recordStartFailureRun(
       origin,
       automationId: automation.id,
       ...(automation.repo ? { repo: automation.repo } : {}),
+      ...(isRetry ? { attempt: 2 } : {}),
     });
     store.finishRun(runId, "failed", `could not start: ${message}`, {
       failure: { outcomeClass: "environment", stage: START_FAILURE_STAGE, cause: message },

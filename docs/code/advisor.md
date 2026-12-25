@@ -19,7 +19,7 @@ The worker checks once a day and shortly after it starts. There is nothing to tu
 devintern worker advise
 ```
 
-The command checks again each time you run it, and works while the worker is stopped. Warnings come first. If some checks did not have enough data yet, the last line names them, so "no findings" is never mistaken for "not enough history".
+The command checks again each time you run it, and works while the worker is stopped. Warnings come first. If a check did not have enough data yet, for the workspace or for one automation, the last line names it, so "no findings" is never mistaken for "not enough history".
 
 | Option               | What it does                                                                 |
 | -------------------- | ---------------------------------------------------------------------------- |
@@ -57,7 +57,12 @@ Each finding ends with its key. Dismiss the ones you accept:
 devintern worker advise dismiss automation-no-result:weekly-audit --reason "Quiet by design"
 ```
 
-A dismissed finding stays hidden until its number gets 1.5 times worse than when you dismissed it. To show it again yourself:
+A dismissed finding stays hidden while the problem continues at about the same level. It opens again when:
+
+- its number gets 1.5 times worse than when you dismissed it, or a share of runs or PRs rises to 100%
+- the problem goes away, so the finding resolves, and later comes back
+
+To show it again yourself:
 
 ```bash
 devintern worker advise reopen automation-no-result:weekly-audit

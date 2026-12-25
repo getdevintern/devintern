@@ -38,6 +38,8 @@ export interface AdvisorTarget {
 interface Evaluation extends EvaluatedChecks {
   drafts: FindingDraft[];
   unknownChecks: Set<string>;
+  skippedChecks: Set<string>;
+  unjudgedKeys: Set<string>;
   skipped: SkippedCheck[];
 }
 
@@ -58,7 +60,13 @@ function runChecks(
   const data = new AdvisorData(db, now, schedules);
   // Outside the per-check guard: unreadable run history is a failed evaluation.
   if (data.hasRuns) data.runs();
-  const evaluation: Evaluation = { drafts: [], unknownChecks: new Set(), skipped: [] };
+  const evaluation: Evaluation = {
+    drafts: [],
+    unknownChecks: new Set(),
+    skippedChecks: new Set(),
+    unjudgedKeys: new Set(),
+    skipped: [],
+  };
   for (const check of checks) {
     let result: CheckResult;
     try {
@@ -72,8 +80,16 @@ function runChecks(
       evaluation.skipped.push({ check: check.id, reason });
       continue;
     }
-    if ("skipped" in result) evaluation.skipped.push({ check: check.id, reason: result.skipped });
-    else evaluation.drafts.push(...result.findings);
+    if ("skipped" in result) {
+      evaluation.skippedChecks.add(check.id);
+      evaluation.skipped.push({ check: check.id, reason: result.skipped });
+    } else {
+      evaluation.drafts.push(...result.findings);
+      for (const { key, reason } of result.unjudged ?? []) {
+        evaluation.unjudgedKeys.add(key);
+        evaluation.skipped.push({ check: check.id, key, reason });
+      }
+    }
   }
   return evaluation;
 }

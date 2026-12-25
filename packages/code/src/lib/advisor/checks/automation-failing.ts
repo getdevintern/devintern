@@ -1,7 +1,7 @@
 /** An automation whose latest runs all failed, or that fails half the time. */
 
 import { findingSubject, runEvidence, sampleNeeded, share } from "../check";
-import type { AdvisorCheck } from "../check";
+import type { AdvisorCheck, UnjudgedSubject } from "../check";
 import { ADVISOR_WINDOW_DAYS, isSettled } from "../data";
 import type { FindingDraft } from "../types";
 
@@ -19,18 +19,23 @@ export const automationFailing: AdvisorCheck = {
     const byAutomation = data.automationRuns();
     if (byAutomation.size === 0) return { skipped: "no enabled automations" };
     const findings: FindingDraft[] = [];
+    const unjudged: UnjudgedSubject[] = [];
     let largestSample = 0;
     for (const [id, all] of byAutomation) {
+      const key = `${CHECK}:${id}`;
       const runs = all.filter(isSettled);
       largestSample = Math.max(largestSample, runs.length);
-      if (runs.length < FAILED_IN_A_ROW) continue;
+      if (runs.length < FAILED_IN_A_ROW) {
+        unjudged.push({ key, reason: sampleNeeded(runs.length, FAILED_IN_A_ROW) });
+        continue;
+      }
       const failed = runs.filter((run) => run.status === "failed");
       const streak = runs.slice(0, FAILED_IN_A_ROW).every((run) => run.status === "failed");
       const often =
         runs.length >= MIN_RUNS_FOR_SHARE && failed.length / runs.length >= FAILED_SHARE;
       if (!streak && !often) continue;
       findings.push({
-        key: `${CHECK}:${id}`,
+        key,
         check: CHECK,
         severity: "warning",
         title: `Automation "${id}" keeps failing`,
@@ -42,6 +47,7 @@ export const automationFailing: AdvisorCheck = {
           value: share(failed.length, runs.length),
           count: failed.length,
           total: runs.length,
+          max: 1,
           lowerIsBetter: true,
         },
         evidence: runEvidence(failed),
@@ -50,6 +56,6 @@ export const automationFailing: AdvisorCheck = {
     }
     return largestSample < FAILED_IN_A_ROW
       ? { skipped: sampleNeeded(largestSample, FAILED_IN_A_ROW) }
-      : { findings };
+      : { findings, unjudged };
   },
 };

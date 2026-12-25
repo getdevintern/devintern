@@ -22,6 +22,7 @@ const FindingSchema = z.object({
     value: z.number(),
     count: z.number().optional(),
     total: z.number().optional(),
+    max: z.number().optional(),
     lowerIsBetter: z.boolean(),
   }),
   evidence: z.array(

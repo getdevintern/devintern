@@ -17,6 +17,8 @@ export interface AdvisorMetric {
   count?: number;
   /** Items considered. */
   total?: number;
+  /** Largest value possible, for a metric that has one (1 for a share). */
+  max?: number;
   lowerIsBetter: boolean;
 }
 
@@ -46,9 +48,11 @@ export interface AdvisorFinding extends FindingDraft {
   dismissedReason?: string;
 }
 
-/** A check that could not judge the workspace, and why. */
+/** A check that could not judge the workspace, or one subject of it, and why. */
 export interface SkippedCheck {
   check: string;
+  /** Key the finding would have, when the check judged others but not this one. */
+  key?: string;
   reason: string;
 }
 
