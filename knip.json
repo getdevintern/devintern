@@ -40,7 +40,8 @@
         "tests/setup/*.ts",
         "helpers/fake-agent.ts",
         "helpers/fake-supervisor-agent.ts",
-        "helpers/linear-attachment-download.ts"
+        "helpers/linear-attachment-download.ts",
+        "helpers/session-record-agent.ts"
       ],
       "project": ["**/*.ts"],
       "ignore": ["fixtures/**"],
