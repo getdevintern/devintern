@@ -5,6 +5,7 @@
 import type { WorkerStatusView } from "./dashboard-api";
 import { blockingSteps } from "./blocking-step-order";
 import type { ReadinessCheck } from "./readiness";
+import { missingQueryStepOf } from "./readiness-json";
 
 /**
  * `Worker` row for a running or unverifiable worker; `undefined` when the
@@ -54,7 +55,10 @@ export function workerDoctorClosingLine(
       steps.length === 1
         ? steps[0].text
         : steps.map((step, index) => `${index + 1}) ${step.text}`).join("  ");
-    return `👉 Setup is fine; ${left} left before the worker can start. ${list}`;
+    const query = missingQueryStepOf(checks)
+      ? " The ready-tasks query is missing too: `devintern worker init` sets it."
+      : "";
+    return `👉 Setup is fine; ${left} left before the worker can start. ${list}${query}`;
   }
   const worker = checks.find((check) => check.id === "worker");
   if (worker?.status === "ok") {

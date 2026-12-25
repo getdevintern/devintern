@@ -6,6 +6,9 @@ import {
   readinessExitCode,
   WORKER_DOCTOR_JSON_SCHEMA,
 } from "../src/lib/observability/readiness-json";
+import { workSourcesCheck } from "../src/lib/observability/work-sources-readiness";
+import { workerDoctorClosingLine } from "../src/lib/observability/worker-readiness";
+import { parseWorkspaceConfig } from "../src/lib/workspace/config";
 
 const options = { workspaceDir: "/home/u/.devintern", offline: false, env: {}, home: "/home/u" };
 const ok = (id: string, label = id): ReadinessCheck => ({
@@ -289,5 +292,80 @@ describe("buildWorkerDoctorReport", () => {
     expect(ready.nextSteps[0]?.command).toBe(
       "DEVINTERN_WORKSPACE_DIR=/srv/ws devintern worker service install --json",
     );
+  });
+});
+
+describe("nothing to pick up", () => {
+  const sources = (tracker: string, extra = "") =>
+    workSourcesCheck(
+      parseWorkspaceConfig(
+        `[defaults]\ntracker = "${tracker}"\n${extra}\n[[repos]]\nname = "app"\nremote = "git@github.com:acme/app.git"\n`,
+        "workspace.toml",
+      ),
+      "/srv/ws",
+    );
+  const signIn: ReadinessCheck = {
+    id: "entitlement",
+    label: "Automation entitlement",
+    status: "action",
+    detail: "Not started",
+  };
+  const github: ReadinessCheck = {
+    id: "repo",
+    label: "Repository access",
+    status: "action",
+    nextStep: { id: "github_authorize", message: "m", command: "c" },
+  };
+
+  test("the summary and next steps name the query next to the sign-in", () => {
+    const checks = [sources("markdown"), github, signIn];
+    const report = buildWorkerDoctorReport(checks, options);
+    expect(report.result).toBe("action_required");
+    expect(report.summary).toBe(
+      "only signing in, connecting GitHub, and setting the missing ready-tasks query are left; nothing is broken.",
+    );
+    expect(report.nextSteps.map((step) => step.id)).toEqual([
+      "fix-query",
+      "sign-in",
+      "github_authorize",
+    ]);
+    expect(report.nextSteps[0]?.command).toBe(
+      "DEVINTERN_WORKSPACE_DIR=/srv/ws devintern worker init --non-interactive --yes --task-query 'status=todo' --json",
+    );
+    // The check shape stays as it is: the step is only in `nextSteps`.
+    expect(report.checks[0]).not.toHaveProperty("nextStep");
+    expect(
+      workerDoctorClosingLine(checks, { hasFailures: false, hasWarnings: true, hasActions: true }),
+    ).toContain("The ready-tasks query is missing too");
+  });
+
+  test("a ready setup and a failed one say it too, after the fixes", () => {
+    const ready = buildWorkerDoctorReport([sources("github")], options);
+    expect(ready.result).toBe("success");
+    expect(ready.setup).toBe("ready");
+    expect(ready.summary).toContain("The ready-tasks query is missing");
+    expect(ready.nextSteps.map((step) => step.id)).toEqual(["fix-query", "service"]);
+    const failed = buildWorkerDoctorReport(
+      [sources("github"), { id: "harness", label: "Agent harness", status: "fail" }],
+      options,
+    );
+    expect(failed.summary).toContain("The ready-tasks query is missing");
+    expect(failed.nextSteps.map((step) => step.id)).toEqual(["install-agent", "fix-query"]);
+  });
+
+  test("a tracker without a default query gets a command without a placeholder", () => {
+    const step = buildWorkerDoctorReport([sources("asana")], options).nextSteps[0];
+    expect(step?.id).toBe("fix-query");
+    expect(step?.message).toContain("[defaults].task_query in /srv/ws/workspace.toml");
+    expect(step?.command).toBe("devintern worker doctor --json --workspace /srv/ws/workspace.toml");
+  });
+
+  test("a workspace with a query is unchanged", () => {
+    const report = buildWorkerDoctorReport(
+      [sources("markdown", 'task_query = "status=todo"'), signIn],
+      options,
+    );
+    expect(report.summary).toBe("only signing in is left; nothing is broken.");
+    expect(report.nextSteps.map((step) => step.id)).toEqual(["sign-in"]);
   });
 });

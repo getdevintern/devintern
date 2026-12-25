@@ -23,6 +23,7 @@ import { registerManualCheckout } from "../workspace/register-checkout";
 import { resolveWizardPrompts } from "../cli/prompt-session";
 import type { PromptFn } from "../cli/prompt-session";
 import { buildEnvExample } from "./scaffold";
+import { describeSetupGaps, finishedSetupLines, workerSetupGaps } from "./worker-setup-state";
 import { isInteractive, runInitUpgrade, runInitWizard } from "./wizard";
 import type { InitWizardDeps } from "./wizard";
 
@@ -39,6 +40,9 @@ const INIT_USAGE = [
   "Re-running init in a registered checkout updates that file.",
   "In a terminal this opens the interactive setup wizard; --yes, --no-interactive,",
   "or piped stdin writes the configuration templates without prompts.",
+  "",
+  "In a worker checkout, re-running init in a terminal continues a worker setup",
+  "that stopped partway, or prints a short status when setup is finished.",
   "",
   "Options:",
   "  --yes, --no-interactive  Skip prompts and write the config templates",
@@ -211,6 +215,49 @@ export async function runInit(deps: InitCommandDeps = {}): Promise<number> {
 }
 
 /**
+ * Re-run init in a checkout the worker manages. In a terminal an interrupted
+ * worker setup continues without another question, and a finished one prints
+ * where to go next. Without a terminal it only says what is left.
+ *
+ * @returns Process exit code
+ */
+async function resumeWorkerCheckout(
+  run: ManualWorkspaceRun,
+  interactive: boolean,
+  deps: InitCommandDeps,
+): Promise<number> {
+  const log = deps.log ?? console.log;
+  const { name } = run.repo;
+  const gaps = await workerSetupGaps(run);
+  if (!interactive) {
+    logWorkspaceSettings(run, log);
+    if (gaps.length > 0) {
+      log(
+        `   Worker setup is not finished. Left: ${describeSetupGaps(gaps)}. ` +
+          "Continue in a terminal with `devintern worker init`.",
+      );
+    }
+    return 0;
+  }
+  if (gaps.length > 0) {
+    log(`▶️  Continuing the worker setup for "${name}". Left: ${describeSetupGaps(gaps)}.`);
+    return (deps.runWorkerSetup ?? defaultRunWorkerSetup)();
+  }
+  for (const line of finishedSetupLines(name, run.workspaceDir)) log(line);
+  return 0;
+}
+
+/** Where a registered checkout without its own env file takes its settings from. */
+function logWorkspaceSettings(run: ManualWorkspaceRun, log: (message: string) => void): void {
+  log(
+    `ℹ️  This checkout is registered in ${workspaceConfigPath(run.workspaceDir)} as "${run.repo.name}".`,
+  );
+  log(
+    `   Its settings come from ${workspaceEnvPath(run.workspaceDir)} and [repos.env]; edit those directly.`,
+  );
+}
+
+/**
  * Re-run init in a checkout already registered in the workspace: update its
  * env file. Repos managed by the worker (no `env_file`) are left to the
  * workspace files, so init never edits the shared `.env` worker repos use.
@@ -225,10 +272,8 @@ async function updateRegisteredCheckout(
   const log = deps.log ?? console.log;
   const configPath = workspaceConfigPath(run.workspaceDir);
   if (!run.repo.envFile) {
-    log(`ℹ️  This checkout is registered in ${configPath} as "${run.repo.name}".`);
-    log(
-      `   Its settings come from ${workspaceEnvPath(run.workspaceDir)} and [repos.env]; edit those directly.`,
-    );
+    if (!run.repo.manualOnly) return resumeWorkerCheckout(run, interactive, deps);
+    logWorkspaceSettings(run, log);
     return 0;
   }
   const envPath = isAbsolute(run.repo.envFile)
