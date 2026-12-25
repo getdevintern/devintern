@@ -1,8 +1,9 @@
 /**
  * The "Approved plan" section of a PR body: who approved the plan on the
- * ticket, how the result differs from it, and the plan itself.
+ * ticket, how the result differs from it, and the plan itself with the
+ * approver's remarks.
  *
- * The plan, the name, and the deviations are ticket or agent text, so they are
+ * The plan, the remarks, the name, and the deviations are ticket or agent text, so they are
  * contained before they are placed in the body.
  */
 
@@ -26,6 +27,8 @@ export interface ApprovedPlan {
   approvedBy?: string;
   /** Epoch ms. */
   approvedAt: number;
+  /** Remarks the approver added; they win over the plan where the two differ. */
+  instructions?: string;
 }
 
 export interface ApprovedPlanSectionInput extends ApprovedPlan {
@@ -34,6 +37,8 @@ export interface ApprovedPlanSectionInput extends ApprovedPlan {
    * verification did not compare the result with the plan.
    */
   undeclaredDeviations?: readonly string[];
+  /** The approver added remarks whose text must not be published; the section only mentions them. */
+  remarksWithheld?: boolean;
 }
 
 /** The start of a section {@link renderApprovedPlanSection} wrote. */
@@ -49,9 +54,27 @@ export function isRenderedPlanSection(following: readonly string[]): boolean {
   return RENDERED_SECTION.test(following.find((line) => line.trim() !== "")?.trim() ?? "");
 }
 
-/** "None.", "No deviations", "N/A": the agent says that it has nothing to list. */
-const NOTHING_LISTED =
-  /^(?:none|n\/a|no (?:remaining |further |other )?deviations?)(?: remain(?:ing)?| left| from the (?:approved )?plan)?\s*(?:[.!].*)?$/i;
+/** "None", "There were no deviations", "N/A": there is nothing to list. */
+const NO_DEVIATIONS =
+  /^(?:n\/a|not applicable|(?:there (?:were|was|are|is) )?(?:none|no (?:known |remaining |further |other )?deviations?)(?: from the (?:approved )?plan| (?:(?:were|was|are|is) )?(?:needed|necessary|required|made|found|left|remaining)| remain| to (?:report|list))*)$/i;
+
+/** "All steps were followed", "The plan was followed as written": what often comes with it. */
+const PLAN_FOLLOWED =
+  /^(?:(?:all|every) (?:of )?(?:the )?(?:planned )?steps?|everything|(?:the )?(?:approved )?plan)(?: (?:were|was|are|is|have been|has been))? (?:done|followed|completed|implemented)(?: exactly)?(?: as (?:planned|written|approved|described))?$/i;
+
+/**
+ * Whether the whole item says that nothing deviates. One clause that says
+ * anything else ("None. Step 3 moved to …") makes it a deviation: a listed
+ * non-deviation is noise, a dropped deviation misleads the reviewer.
+ */
+function saysNoDeviations(item: string): boolean {
+  return item
+    .replace(/[*_`]/g, "")
+    .split(/[.,;:!()\u2013\u2014]|\s-+\s/)
+    .map((clause) => clause.trim().replace(/^and /i, ""))
+    .filter(Boolean)
+    .every((clause) => NO_DEVIATIONS.test(clause) || PLAN_FOLLOWED.test(clause));
+}
 
 /**
  * The items of a "Deviations from the approved plan" section, one line each.
@@ -79,8 +102,13 @@ export function parsePlanDeviations(markdown: string): string[] {
     else items[items.length - 1] += ` ${text}`;
     open = true;
   }
-  return items.filter((item) => !NOTHING_LISTED.test(item.replace(/^[*_]+|[*_]+$/g, "")));
+  return items.filter((item) => !saysNoDeviations(item));
 }
+
+/** Stands in for remarks that {@link withPublishableApproval} held back. */
+const REMARKS_WITHHELD =
+  "The approver added remarks on the ticket. They win over the plan where the two differ. " +
+  "Their text is not shown here because this repository is not confirmed to be private.";
 
 /** The approver's name as inline text; empty when the tracker gave none. */
 function approverName(name: string | undefined): string {
@@ -101,6 +129,7 @@ export function renderApprovedPlanSection(
   declared: readonly string[],
 ): string {
   const { undeclaredDeviations } = input;
+  const remarks = containAgentText(input.instructions?.trim() ?? "");
   const deviations = [...new Set([...declared, ...(undeclaredDeviations ?? [])])];
   const name = approverName(input.approvedBy);
   const date = new Date(input.approvedAt).toISOString().slice(0, 10);
@@ -112,9 +141,13 @@ export function renderApprovedPlanSection(
   return [
     `${approval} ${deviations.length > 0 ? count : none}`,
     deviations.map((item) => `- ${containAgentText(singleLineText(item))}`).join("\n"),
-    "<details>\n<summary>Show the plan</summary>",
+    `<details>\n<summary>Show the plan${remarks && " and the approver's remarks"}</summary>`,
     containAgentText(input.plan.trim()),
+    remarks && "**Remarks with the approval** (they win over the plan where the two differ):",
+    remarks,
     "</details>",
+    // Below the plan: text above it reads as deviations when a body is rebuilt.
+    input.remarksWithheld && REMARKS_WITHHELD,
   ]
     .filter(Boolean)
     .join("\n\n");
@@ -139,16 +172,19 @@ function isIssueOfRepository(
 }
 
 /**
- * The approved plan without the approver's name where the PR would publish it:
- * the ticket is in another tracker, and the repository is not confirmed private.
+ * The approved plan without the approver's name and the text of their comment
+ * where the PR would publish them: the ticket is in another tracker, and the
+ * repository is not confirmed private.
  */
-export async function withPublishableApprover<T extends ApprovedPlan>(
-  plan: T,
+export async function withPublishableApproval(
+  plan: ApprovedPlanSectionInput,
   repository: Parameters<typeof isIssueOfRepository>[0],
   visibility: () => Promise<RepositoryVisibility | undefined>,
   env: Record<string, string | undefined> = process.env,
-): Promise<T> {
-  if (!plan.approvedBy || isIssueOfRepository(repository, env)) return plan;
+): Promise<ApprovedPlanSectionInput> {
+  const hasRemarks = Boolean(plan.instructions?.trim());
+  if ((!plan.approvedBy && !hasRemarks) || isIssueOfRepository(repository, env)) return plan;
   const found = await visibility().catch(() => undefined);
-  return found === "private" ? plan : { ...plan, approvedBy: undefined };
+  if (found === "private") return plan;
+  return { ...plan, approvedBy: undefined, instructions: undefined, remarksWithheld: hasRemarks };
 }

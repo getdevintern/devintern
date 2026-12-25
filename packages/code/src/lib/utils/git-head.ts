@@ -27,3 +27,24 @@ export function readHeadSha(cwd: string = process.cwd()): string | undefined {
     return undefined;
   }
 }
+
+/**
+ * Hash of the file tree a revision holds. Commits with the same content share
+ * it, so rewording a commit does not change it.
+ *
+ * @param revision - A commit SHA or `HEAD`
+ * @param cwd - Repository working directory (defaults to the process cwd)
+ * @returns The tree hash, or `undefined` when git cannot report one
+ */
+export function readTreeSha(revision: string, cwd: string = process.cwd()): string | undefined {
+  try {
+    const tree = execFileSync(
+      "git",
+      ["rev-parse", "--verify", "--end-of-options", `${revision}^{tree}`],
+      { cwd, encoding: "utf-8", stdio: "pipe" },
+    ).trim();
+    return tree || undefined;
+  } catch {
+    return undefined;
+  }
+}

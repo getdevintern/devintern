@@ -4,7 +4,7 @@ import { GitHubAppAuth } from "./github/app-auth";
 import { BitbucketPRClient } from "./bitbucket/pr-client";
 import { GitHubPRClient } from "./github/pr-client";
 import { GitLabMRClient } from "./gitlab/mr-client";
-import { withPublishableApprover } from "./approved-plan-section";
+import { withPublishableApproval } from "./approved-plan-section";
 import type { ApprovedPlanSectionInput } from "./approved-plan-section";
 import { buildPrBody, stackedOnFromDescription } from "./pr-body";
 import type { PrBodyInput } from "./pr-body";
@@ -155,7 +155,7 @@ export class PRManager {
 
     const approvedPlan =
       options.approvedPlan && !confidential
-        ? await withPublishableApprover(
+        ? await withPublishableApproval(
             options.approvedPlan,
             repoInfo,
             () => this.getRepositoryVisibility(),

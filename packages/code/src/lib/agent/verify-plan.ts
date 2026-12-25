@@ -11,6 +11,7 @@ import { parsePlanDeviations, PLAN_DEVIATIONS_LABEL } from "../code-host/approve
 import type { ApprovedPlan, ApprovedPlanSectionInput } from "../code-host/approved-plan-section";
 import { parseSummary } from "../code-host/pr-body";
 import { singleLineText, untrustedContentBlock } from "../prompts/untrusted-content";
+import { readTreeSha } from "../utils/git-head";
 import type { DeliveryBriefing } from "./delivery-summary";
 
 const STATUSES = ["followed", "changed", "missing", "not-included"] as const;
@@ -124,14 +125,18 @@ export function readPlanCheck(
  * deviations that are left, so that its list can replace the earlier one.
  *
  * @param current - The deviations known so far
+ * @param hasRemarks - Whether the approver added remarks, which can overrule a step
  */
-function planDeviationsNote(current: readonly string[]): string {
+function planDeviationsNote(current: readonly string[], hasRemarks: boolean): string {
   const known =
     current.length > 0
       ? `Known deviations so far:\n${untrustedContentBlock(current.map((item) => `- ${item}`).join("\n"), "known deviations")}`
       : "No deviations are known so far.";
+  const remarks = hasRemarks
+    ? " The remarks that person added with the approval win over the plan where the two differ: follow them there, and do not list doing so as a deviation."
+    : "";
   return `## Deviations from the plan
-This task follows a plan a person approved. Keep to it. End your final summary, inside the markers, with a "## ${PLAN_DEVIATIONS_LABEL}" section that lists every deviation that exists after your changes, one bullet each, with the step and the reason: the known ones that still apply, and new ones. Leave out those you resolved. Write "None" when there are none.
+This task follows a plan a person approved. Keep to it.${remarks} End your final summary, inside the markers, with a "## ${PLAN_DEVIATIONS_LABEL}" section that lists every deviation that exists after your changes, one bullet each, with the step and the reason: the known ones that still apply, and new ones. Leave out those you resolved. Write "None" when there are none.
 
 ${known}`;
 }
@@ -145,7 +150,7 @@ interface PlanRun {
 /** Ask a repair session for the deviations it leaves; its task text already holds the plan. */
 export function withPlanNote({ context, briefing }: PlanRun, prompt: string): string {
   if (!context.approvedPlan) return prompt;
-  return `${prompt}\n\n${planDeviationsNote(briefing.planDeviations())}`;
+  return `${prompt}\n\n${planDeviationsNote(briefing.planDeviations(), Boolean(context.approvedPlan.instructions))}`;
 }
 
 /** The note for auto-review's fix prompts, which carry neither the task nor the plan. */
@@ -153,25 +158,44 @@ export function planFixNote({
   context,
   briefing,
 }: PlanRun): AutoReviewLoopOptions["fixNote"] | undefined {
-  const plan = context.approvedPlan?.plan;
-  if (!plan) return undefined;
+  if (!context.approvedPlan) return undefined;
+  const { plan, instructions } = context.approvedPlan;
   const before = briefing.planDeviations();
   return (history) => {
+    // The loop reports its passes only when it ends normally, so a pass before
+    // a crash or a usage limit has to count from here.
+    briefing.planCheck.expireClean();
     // The latest fix pass that reported a list knows best.
     const reported = history
       .map((entry) => parseSummary(entry.fixSummary).planDeviations)
       .filter(Boolean)
       .at(-1);
     const known = reported === undefined ? before : parsePlanDeviations(reported);
-    return `${planDeviationsNote(known)}\n\nThe approved plan:\n${untrustedContentBlock(plan, "approved plan")}`;
+    const parts = [
+      planDeviationsNote(known, Boolean(instructions)),
+      `The approved plan:\n${untrustedContentBlock(plan, "approved plan")}`,
+    ];
+    if (instructions) {
+      parts.push(
+        `The approver's remarks, which win over the plan:\n${untrustedContentBlock(instructions, "remarks with the approval")}`,
+      );
+    }
+    return parts.join("\n\n");
   };
 }
 
-/** The plan with what verification found, for the PR body. */
-export function approvedPlanForPr({
-  context,
-  briefing,
-}: PlanRun): ApprovedPlanSectionInput | undefined {
+/**
+ * The plan with what verification found, for the PR body.
+ *
+ * @param headTree - Tree hash of the commit the PR ships
+ */
+export function approvedPlanForPr(
+  { context, briefing }: PlanRun,
+  headTree: string | undefined = readTreeSha("HEAD"),
+): ApprovedPlanSectionInput | undefined {
   if (!context.approvedPlan) return undefined;
-  return { ...context.approvedPlan, undeclaredDeviations: briefing.undeclaredDeviations() };
+  return {
+    ...context.approvedPlan,
+    undeclaredDeviations: briefing.planCheck.undeclaredAt(headTree),
+  };
 }

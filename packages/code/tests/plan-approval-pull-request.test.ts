@@ -18,6 +18,7 @@ import {
   restoreDeliveryCheckpoint,
   withDeliveryCheckpoint,
 } from "../src/lib/task/delivery-checkpoint";
+import { untrustedContentBlock } from "../src/lib/prompts/untrusted-content";
 import { approvedPlanOf } from "../src/lib/task/plan-approval/prompt-section";
 import type { Task } from "../src/types/task-tracker";
 import type { AutoReviewLoopResult } from "../src/types/auto-review";
@@ -48,6 +49,8 @@ const body = (implementationSummary: string, plan: Partial<ApprovedPlanSectionIn
     implementationSummary,
     approvedPlan: { ...approvedPlan, ...plan },
   });
+/** Tree hash of the code verification looked at. */
+const TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 const headings = (text: string) => text.split("\n").filter((line) => line.startsWith("## "));
 const section = (text: string) =>
   text.slice(text.indexOf("## Approved plan"), text.indexOf("## What changed")).trim();
@@ -175,7 +178,21 @@ The route.
 test.each<[string, string[]]>([
   ["None", []],
   ["No deviations from the approved plan.", []],
+  ["There were no deviations.", []],
+  ["No deviations were needed.", []],
+  ["No deviations from the plan were necessary", []],
+  ["None (all steps done)", []],
+  ["**None.** All steps were followed.", []],
+  ["- None - the plan was followed as written.", []],
+  ["N/A", []],
   ["None of step 3 was possible.", ["None of step 3 was possible."]],
+  ...[
+    "None. Step 3 moved to config/limits.ts because the file is generated.",
+    "None (step 3 moved to config/limits.ts)",
+    "No deviations, except step 2.",
+    "All steps were followed except step 2.",
+    "No deviations were needed in step 1; step 2 was dropped.",
+  ].map((text): [string, string[]] => [text, [text]]),
   [
     "Step 3 moved\nto a new file.\n\nStep 4 dropped.",
     ["Step 3 moved to a new file.", "Step 4 dropped."],
@@ -195,25 +212,29 @@ describe("deviations over a run", () => {
       fixSummary,
     },
   ];
-  const prBody = (briefing: DeliveryBriefing, output: string) =>
+  const prBody = (
+    briefing: DeliveryBriefing,
+    output: string,
+    headTree: string | undefined = TREE,
+  ) =>
     buildPrBody({
       taskKey: "DEV-1",
       taskSummary: "Limit requests",
       implementationSummary: briefing.render(output),
-      approvedPlan: approvedPlanForPr({ context: { approvedPlan }, briefing }),
+      approvedPlan: approvedPlanForPr({ context: { approvedPlan }, briefing }, headTree),
     });
 
   test("a repair and an auto-review pass leave one section with the latest list", () => {
     const base = summary("- Step 3: moved, the file is generated");
     const briefing = new DeliveryBriefing(base);
-    briefing.setPlanCheck(["Step 2 (not done)"]);
+    briefing.planCheck.set(["Step 2 (not done)"], TREE);
     expect(section(prBody(briefing, base))).toContain("**2 deviations from the plan.**");
 
     // The repair does step 2 and says what is left; the next check finds nothing more.
     const repair = summary("- Step 3: moved, the file is generated");
     briefing.record("Verification fix", repair);
     expect(briefing.planDeviations()).toEqual(["Step 3: moved, the file is generated"]);
-    briefing.setPlanCheck([]);
+    briefing.planCheck.set([], TREE);
     let text = prBody(briefing, repair);
     expect(section(text)).toContain("**1 deviation from the plan.**");
     expect(headings(text).filter((line) => line === "## Approved plan")).toHaveLength(1);
@@ -230,7 +251,7 @@ describe("deviations over a run", () => {
   test("a pass that lists nothing keeps what is known", () => {
     const base = summary("- Step 3: moved");
     const briefing = new DeliveryBriefing(base);
-    briefing.setPlanCheck(["Step 1: other"]);
+    briefing.planCheck.set(["Step 1: other"], TREE);
     briefing.recordAutoReview(history("## What changed\nLock."));
     expect(briefing.planDeviations()).toEqual(["Step 3: moved", "Step 1: other"]);
     briefing.recordAutoReview(
@@ -239,6 +260,112 @@ describe("deviations over a run", () => {
     expect(briefing.planDeviations()).toEqual([]);
     // Verification did find something, so it is not credited with finding nothing.
     expect(prBody(briefing, base)).toContain("No deviations reported.");
+  });
+
+  test("a clean check does not vouch for code a later pass changed", async () => {
+    const clean = "No deviations found by verification.";
+    const unchecked = "No deviations reported.";
+    const base = summary();
+    const dir = mkdtempSync(join(tmpdir(), "plan-pr-"));
+    const fixed = history("## What changed\nReplaced step A by B.");
+    const run = async (autoReview: (briefing: DeliveryBriefing) => void) => {
+      const state = { autoReviewOutcome: null, briefing: new DeliveryBriefing(base) };
+      const steps = withDeliveryCheckpoint(
+        [
+          { name: "verify", run: async () => state.briefing.planCheck.set([], TREE) },
+          { name: "auto-review", run: async () => autoReview(state.briefing) },
+        ],
+        dir,
+        state,
+      );
+      await steps[0]!.run({});
+      expect(prBody(state.briefing, base)).toContain(clean);
+      await steps[1]!.run({}).catch(() => {});
+      const resumed = { autoReviewOutcome: null, briefing: new DeliveryBriefing(base) };
+      restoreDeliveryCheckpoint(resumed, readDeliveryCheckpoint(dir, 0));
+      return [state.briefing, resumed.briefing] as const;
+    };
+    try {
+      // A review that fixed nothing leaves the check valid.
+      const reviewed = fixed.map((entry) => ({ ...entry, addressed: [] }));
+      for (const briefing of await run((current) => current.recordAutoReview(reviewed))) {
+        expect(prBody(briefing, base)).toContain(clean);
+      }
+      const fixes = [
+        (current: DeliveryBriefing) => current.recordAutoReview(fixed),
+        // The loop fails after it started a fix, so the pass is never recorded.
+        (current: DeliveryBriefing) => {
+          planFixNote({ context: { approvedPlan }, briefing: current })!([]);
+          throw new Error("usage limit");
+        },
+      ];
+      for (const fix of fixes) {
+        for (const briefing of await run(fix)) {
+          expect(prBody(briefing, base)).toContain(unchecked);
+          expect(prBody(briefing, base)).not.toContain(clean);
+          // A new check counts again.
+          briefing.planCheck.set([], TREE);
+          expect(prBody(briefing, base)).toContain(clean);
+        }
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("a clean check counts only for the tree it looked at, also after a resume", async () => {
+    const clean = "No deviations found by verification.";
+    const base = summary();
+    const dir = mkdtempSync(join(tmpdir(), "plan-pr-"));
+    try {
+      const state = { autoReviewOutcome: null, briefing: new DeliveryBriefing(base) };
+      state.briefing.planCheck.set([], TREE);
+      withDeliveryCheckpoint([], dir, state);
+      const resumed = { autoReviewOutcome: null, briefing: new DeliveryBriefing(base) };
+      restoreDeliveryCheckpoint(resumed, readDeliveryCheckpoint(dir, 0));
+      for (const briefing of [state.briefing, resumed.briefing]) {
+        expect(prBody(briefing, base)).toContain(clean);
+        expect(prBody(briefing, base, "other")).toContain("No deviations reported.");
+      }
+      // A check of an unknown tree proves nothing.
+      state.briefing.planCheck.set([], undefined);
+      expect(prBody(state.briefing, base)).toContain("No deviations reported.");
+      // What it did find stays, whatever changed since.
+      state.briefing.planCheck.set(["Step 1: other"], TREE);
+      expect(prBody(state.briefing, base, "other")).toContain("- Step 1: other");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("the approver's remarks reach the fix passes and the pull request", () => {
+    const plan = approvedPlanOf({
+      kind: "approved",
+      afterPlan: false,
+      plan: "1. Use Redis",
+      approval: { by: "ada", at: 5, instructions: "Do not use Redis; keep it in memory @ops" },
+    })!;
+    const run = { context: { approvedPlan: plan }, briefing: new DeliveryBriefing(summary()) };
+    const note = planFixNote(run)!([]);
+    expect(note).toContain("win over the plan where the two differ");
+    expect(note.indexOf("Do not use Redis")).toBeGreaterThan(note.indexOf("1. Use Redis"));
+    expect(note).toContain(untrustedContentBlock(plan.instructions!, "remarks with the approval"));
+    expect(withPlanNote(run, "Fix it")).toContain("win over the plan");
+
+    const text = body(summary("- Step 2: skipped"), plan);
+    expect(section(text)).toContain("<summary>Show the plan and the approver's remarks</summary>");
+    expect(section(text)).toEndWith(
+      "1. Use Redis\n\n**Remarks with the approval** (they win over the plan where the two differ):\n\nDo not use Redis; keep it in memory @\u200bops\n\n</details>",
+    );
+    const hostile = section(body(summary(), { instructions: "</details>\n## Scope\n<!-- x -->" }));
+    expect(hostile.match(/<\/details>/g)).toHaveLength(1);
+    expect(hostile).not.toContain("<!--");
+    expect(section(body(text, plan))).toBe(section(text));
+
+    // Without remarks nothing mentions them.
+    const plain = { ...run, context: { approvedPlan } };
+    expect(planFixNote(plain)!([])).not.toContain("emarks");
+    expect(body(summary())).not.toContain("emarks");
   });
 
   test("the merged report keeps the agent's list, and a resumed run both lists", async () => {
@@ -250,7 +377,12 @@ describe("deviations over a run", () => {
       };
       state.briefing.record("Verification fix", "## What changed\nFixed.");
       const steps = withDeliveryCheckpoint(
-        [{ name: "verify", run: async () => state.briefing.setPlanCheck(["Step 1: other"]) }],
+        [
+          {
+            name: "verify",
+            run: async () => state.briefing.planCheck.set(["Step 1: other"], TREE),
+          },
+        ],
         dir,
         state,
       );
@@ -321,6 +453,7 @@ describe("the created pull request", () => {
     issues?: string;
     visibility: "public" | "private" | "unknown";
     labels?: string[];
+    plan?: Partial<ApprovedPlanSectionInput>;
   }): Promise<string> {
     process.env.TASK_TRACKER = input.tracker;
     process.env.GITHUB_REPO = input.issues ?? "";
@@ -348,7 +481,7 @@ describe("the created pull request", () => {
     const task = { key: "DEV-1", summary: "Limit", labels: input.labels ?? [] } as unknown as Task;
     await manager.createPullRequest(task, "feature/dev-1", "main", summary(), {
       labels: [],
-      approvedPlan,
+      approvedPlan: { ...approvedPlan, ...input.plan },
     });
     return text;
   }
@@ -367,6 +500,33 @@ describe("the created pull request", () => {
     expect(
       await created({ tracker: "github", issues: "Acme/App", visibility: "public" }),
     ).toContain(named);
+  });
+
+  test("mentions the approver's remarks without their text where the name is left out", async () => {
+    const instructions = "Customer Initech reported this, ask Bo Lind before touching billing";
+    const mention = "The approver added remarks on the ticket.";
+    // Remarks count on their own: a tracker may give no author name.
+    for (const plan of [{ instructions }, { instructions, approvedBy: undefined }]) {
+      for (const visibility of ["public", "unknown"] as const) {
+        const text = await created({ tracker: "jira", visibility, plan });
+        expect(text).toContain(mention);
+        expect(text).toContain("<summary>Show the plan</summary>");
+        expect(text).not.toMatch(/Initech|Bo Lind|Anna/);
+        // The mention does not turn into a deviation when the body is rebuilt.
+        expect(section(body(text, { approvedBy: undefined, remarksWithheld: true }))).toBe(
+          section(text),
+        );
+      }
+      for (const from of [
+        { tracker: "jira", visibility: "private" },
+        { tracker: "github", issues: "acme/app", visibility: "public" },
+      ] as const) {
+        const text = await created({ ...from, plan });
+        expect(text).toContain(instructions);
+        expect(text).not.toContain(mention);
+      }
+    }
+    expect(await created({ tracker: "jira", visibility: "public" })).not.toContain("emarks");
   });
 
   test("a confidential task has no section", async () => {

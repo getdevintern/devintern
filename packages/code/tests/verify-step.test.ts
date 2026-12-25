@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -772,7 +773,7 @@ describe("the approved plan", () => {
     );
     expect(result).toMatchObject({ kind: "repeat", from: "repair" });
     expect(current.pendingFeedback?.items[0]?.issue).toContain("Step 2 (not done): difference 2");
-    expect(current.briefing.undeclaredDeviations()).toEqual(["Step 2 (not done): difference 2"]);
+    expect(current.briefing.planCheck.undeclared()).toEqual(["Step 2 (not done): difference 2"]);
   });
 
   test("so is undeclared work the plan leaves out", async () => {
@@ -780,7 +781,7 @@ describe("the approved plan", () => {
     const current = planned("done", { onFail: "warn" });
     const result = await verifyImplementation(current, verdict([entry]));
     expect(result).toMatchObject({ kind: "warn" });
-    expect(current.briefing.undeclaredDeviations()).toEqual([
+    expect(current.briefing.planCheck.undeclared()).toEqual([
       "Outside the plan: Adds the admin page",
     ]);
   });
@@ -789,7 +790,7 @@ describe("the approved plan", () => {
     const answer = verdict([step(1, "followed"), step(2, "missing", true)]);
     const declared = planned(DECLARED);
     expect(await verifyImplementation(declared, answer)).toBeUndefined();
-    expect(declared.briefing.undeclaredDeviations()).toEqual([]);
+    expect(declared.briefing.planCheck.undeclared()).toEqual([]);
     expect(await verifyImplementation(planned("done"), answer)).toMatchObject({ kind: "repeat" });
   });
 
@@ -797,16 +798,67 @@ describe("the approved plan", () => {
     const current = planned("done");
     const answer = verdict([step(1, "changed"), step(2, "followed")]);
     expect(await verifyImplementation(current, answer)).toBeUndefined();
-    expect(current.briefing.undeclaredDeviations()).toEqual(["Step 1: difference 1"]);
+    expect(current.briefing.planCheck.undeclared()).toEqual(["Step 1: difference 1"]);
   });
 
   test("a verdict without a usable or complete comparison still parses and claims nothing", async () => {
     for (const plan of [undefined, "followed", [], [{ step: 1 }], [step(1, "followed")]]) {
       const current = planned("done");
       expect(await verifyImplementation(current, verdict(plan))).toBeUndefined();
-      expect(current.briefing.undeclaredDeviations()).toBeUndefined();
+      expect(current.briefing.planCheck.undeclared()).toBeUndefined();
     }
   });
+
+  // The hook fails until its condition holds; the fix agent makes it hold.
+  const REWORD = {
+    passes: "git log -1 --format=%s | grep -q ok",
+    fix: "git commit --amend --allow-empty -qm ok",
+  };
+  const EDIT = {
+    passes: "test -f fix.txt",
+    fix: "echo x > fix.txt && git add fix.txt && git commit -q --amend --no-edit",
+  };
+  test.each<[string, string, { passes: string; fix: string }, string[] | null]>([
+    ["a hook fix before the push that changes code", "validate", EDIT, null],
+    ["a hook fix during the push that changes code", "push", EDIT, null],
+    ["a hook fix that only rewords the commit", "validate", REWORD, []],
+  ])(
+    "a clean check after %s",
+    (_name, helper, { passes, fix }, after) => {
+      const git = (cwd: string, ...args: string[]) =>
+        execFileSync("git", args, { cwd, encoding: "utf8", stdio: "pipe" }).trim();
+      const script = (path: string, line: string) =>
+        writeFileSync(path, `#!/bin/sh\n${line}\n`, { mode: 0o755 });
+      const work = join(outputDir, "work");
+      const hooks = join(outputDir, "hooks");
+      const agent = join(outputDir, "agent");
+      git(outputDir, "init", "-q", "--bare", "-b", "main", "remote.git");
+      git(outputDir, "clone", "-q", "remote.git", work);
+      mkdirSync(hooks);
+      git(work, "config", "user.email", "test@test.com");
+      git(work, "config", "user.name", "Test");
+      git(work, "config", "commit.gpgsign", "false");
+      git(work, "config", "core.hooksPath", hooks);
+      git(work, "checkout", "-qb", "feature/dev-1");
+      git(work, "commit", "-q", "--allow-empty", "-m", "work");
+      script(join(hooks, "pre-push"), `${passes} || { echo 'check failed'; exit 1; }`);
+      script(agent, fix);
+
+      const output = execFileSync(
+        process.execPath,
+        [join(import.meta.dir, "helpers/plan-check-after-hook-fix.ts"), helper, agent, outputDir],
+        {
+          cwd: work,
+          encoding: "utf8",
+          env: { ...process.env, AGENT_SANDBOX: "none" },
+          timeout: 60_000,
+        },
+      );
+      const result: unknown = JSON.parse(/^RESULT (.*)$/m.exec(output)?.[1] ?? "null");
+      expect(result).toEqual({ before: [], success: true, amended: true, after });
+    },
+    60_000,
+  );
 
   test("a comparison in a run without a plan is ignored", async () => {
     const answer = verdict([step(2, "missing")]);

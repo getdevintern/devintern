@@ -38,6 +38,7 @@ import type { PrBodySectionKey } from "../code-host/pr-body";
 import { OUTCOME_REASON_MAX_LENGTH, parseImplementationOutcome } from "./implementation-outcome";
 import type { ImplementationOutcome } from "./implementation-outcome";
 import { extractImplementationSummary } from "./implementation-summary";
+import { PlanCheckResult } from "./plan-check-result";
 import { extractSuggestionsBlock } from "./run-suggestions";
 import { describeRemainingWork, renderRemainingWork } from "./verify-scope";
 import type { RemainingWorkItem } from "./verify-scope";
@@ -635,8 +636,8 @@ export class DeliveryBriefing {
   private readonly passes: DeliveryPass[] = [];
   /** Out-of-repository requirements, per verify step. */
   private readonly remaining = new Map<string, readonly RemainingWorkItem[]>();
-  /** Undeclared deviations the latest verification of the plan found, after this many passes. */
-  private planCheck?: { undeclared: readonly string[]; passes: number };
+  /** What the latest verification found about the approved plan. */
+  readonly planCheck = new PlanCheckResult();
   private base: string;
   private latestSessionOutput: string;
 
@@ -717,24 +718,6 @@ export class DeliveryBriefing {
     return [...unique.values()];
   }
 
-  /** Record what a verification found that the agent had not declared; the latest one wins. */
-  setPlanCheck(undeclared: readonly string[]): void {
-    this.planCheck = { undeclared, passes: this.passes.length };
-  }
-
-  /**
-   * Undeclared deviations of the latest verification that compared the plan;
-   * undefined without one, or once a later pass replaced them with a list of its own.
-   */
-  undeclaredDeviations(): readonly string[] | undefined {
-    if (!this.planCheck) return undefined;
-    const { undeclared, passes } = this.planCheck;
-    const replaced = this.passes
-      .slice(passes)
-      .some((pass) => parseSummary(pass.summary).planDeviations);
-    return replaced && undeclared.length > 0 ? undefined : undeclared;
-  }
-
   /** The deviations from the approved plan the implementing sessions declared. */
   declaredDeviations(): string[] {
     const base = parseSummary(extractImplementationSummary(this.base));
@@ -744,7 +727,7 @@ export class DeliveryBriefing {
 
   /** Every known deviation from the approved plan. */
   planDeviations(): string[] {
-    return [...this.declaredDeviations(), ...(this.undeclaredDeviations() ?? [])];
+    return [...this.declaredDeviations(), ...(this.planCheck.undeclared() ?? [])];
   }
 
   /**
@@ -769,6 +752,9 @@ export class DeliveryBriefing {
 
   private add(pass: DeliveryPass): void {
     this.passes.push(pass);
+    this.planCheck.expireClean();
+    // The pass's own list was written knowing what verification found.
+    if (parseSummary(pass.summary).planDeviations) this.planCheck.clear();
     this.persist();
   }
 

@@ -44,7 +44,7 @@ The comment lists the approach, the files likely to change, the tests, what is l
 | Your reply                                                                    | What happens                                                          |
 | ----------------------------------------------------------------------------- | --------------------------------------------------------------------- |
 | `approve`, `approved`, `lgtm`, or `go ahead`, alone on the first line         | The worker implements the plan and opens the PR as usual              |
-| The same, with more text on the lines below                                   | The text below goes to the agent as extra instructions                |
+| The same, with more text on the lines below                                   | The text below goes to the agent as extra instructions, and can appear [in the pull request](#in-the-pull-request) |
 | Anything else, including `approve, but use Postgres`                          | Feedback: the worker posts a new plan that says what changed          |
 | No reply                                                                      | Nothing. The worker does not start, post again, or send reminders     |
 
@@ -62,17 +62,17 @@ While a plan waits, the ticket keeps its status, and the run appears in the dash
 
 ## In the pull request
 
-The pull request shows the approved plan in an **Approved plan** section after "Why", so the reviewer sees what was agreed: who approved it and when, each deviation from the plan with its reason, and the plan itself, folded.
+The pull request shows the approved plan in an **Approved plan** section after "Why", so the reviewer sees what was agreed: who approved it and when, each deviation from the plan with its reason, and the plan itself with any instructions added to the approval, folded.
 
 | The section says                      | Meaning                                                                  |
 | ------------------------------------- | ------------------------------------------------------------------------ |
 | `2 deviations from the plan.`         | Reported by the agent, or found by [`verify`](./pipelines.md#built-in-verification-verify) |
-| `No deviations reported.`             | The agent's own word; nothing checked it                                 |
-| `No deviations found by verification.` | `verify` compared the changes with the plan                             |
+| `No deviations reported.`             | The agent's own word; nothing checked it, or the code changed after `verify` did |
+| `No deviations found by verification.` | `verify` compared the code in the pull request with the plan            |
 
 A deviation does not block the pull request. With `verify` in the [pipeline](./pipelines.md), a planned step that is missing, or work the plan lists as "Not included", counts as a finding unless the agent declared it with a reason.
 
-The approver's name is left out when the repository is public, or its visibility cannot be checked, and the ticket is not an issue of that repository. The pull request of a confidential task has no such section.
+The approver's name and the text of their instructions are left out when the repository is public, or its visibility cannot be checked, and the ticket is not an issue of that repository. The section then only says that the approver added remarks on the ticket. The agent still gets the full text. The pull request of a confidential task has no such section.
 
 ## Which runs it covers
 

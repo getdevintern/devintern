@@ -36,6 +36,11 @@ export function appendApprovedPlan(promptFile: string, gate: PlanGate | undefine
 /** The approved plan for delivery, which verifies against it and shows it in the pull request. */
 export function approvedPlanOf(gate: PlanGate | undefined): ApprovedPlan | undefined {
   if (gate?.kind !== "approved") return undefined;
-  const { by, at } = gate.approval;
-  return { plan: gate.plan, approvedBy: by, approvedAt: at };
+  const { by, at, instructions } = gate.approval;
+  return {
+    plan: gate.plan,
+    approvedBy: by,
+    approvedAt: at,
+    ...(instructions ? { instructions } : {}),
+  };
 }

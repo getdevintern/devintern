@@ -22,6 +22,8 @@ export interface DeliveryCheckpoint {
   remainingWork: [string, RemainingWorkItem[]][];
   /** Set when verify compared the result with the approved plan. */
   undeclaredDeviations?: string[];
+  /** Tree hash of the commit that comparison looked at. */
+  planCheckTree?: string;
 }
 
 interface CheckpointState {
@@ -48,9 +50,14 @@ function isStringList(value: unknown): value is string[] {
 
 function parseCheckpoint(raw: unknown): DeliveryCheckpoint | undefined {
   if (!isRecord(raw)) return undefined;
-  const { autoReviewOutcome: outcome, remainingWork, undeclaredDeviations } = raw;
+  const { autoReviewOutcome: outcome, remainingWork, undeclaredDeviations, planCheckTree } = raw;
   if (!Array.isArray(remainingWork) || !remainingWork.every(isRemainingEntry)) return undefined;
-  const planCheck = isStringList(undeclaredDeviations) ? { undeclaredDeviations } : {};
+  const planCheck = isStringList(undeclaredDeviations)
+    ? {
+        undeclaredDeviations,
+        ...(typeof planCheckTree === "string" ? { planCheckTree } : {}),
+      }
+    : {};
   if (outcome === null) return { autoReviewOutcome: null, remainingWork, ...planCheck };
   if (!isRecord(outcome) || typeof outcome.unresolvedFindings !== "number") return undefined;
   return {
@@ -84,7 +91,8 @@ function writeDeliveryCheckpoint(taskDir: string, state: CheckpointState): void 
   const checkpoint = {
     autoReviewOutcome: state.autoReviewOutcome,
     remainingWork: state.briefing.remainingWorkByStep(),
-    undeclaredDeviations: state.briefing.undeclaredDeviations(),
+    undeclaredDeviations: state.briefing.planCheck.undeclared(),
+    planCheckTree: state.briefing.planCheck.tree(),
   };
   try {
     writeFileSync(join(taskDir, FILE_NAME), JSON.stringify(checkpoint), "utf8");
@@ -104,7 +112,7 @@ export function restoreDeliveryCheckpoint(
   for (const [step, items] of checkpoint.remainingWork)
     state.briefing.setRemainingWork(step, items);
   if (checkpoint.undeclaredDeviations) {
-    state.briefing.setPlanCheck(checkpoint.undeclaredDeviations);
+    state.briefing.planCheck.set(checkpoint.undeclaredDeviations, checkpoint.planCheckTree);
   }
   if (runContext.activeTaskContext && state.briefing.remainingWork().length > 0) {
     runContext.activeTaskContext.hasRemainingWork = true;
@@ -112,7 +120,7 @@ export function restoreDeliveryCheckpoint(
 }
 
 /**
- * Save the state now and after every step that completes.
+ * Save the state now and after every step, also one that fails.
  *
  * @param taskDir - Task output directory; nothing is saved without one
  */
@@ -127,9 +135,13 @@ export function withDeliveryCheckpoint<Context>(
     return {
       name: step.name,
       run: async (context) => {
-        const result = await step.run(context);
-        writeDeliveryCheckpoint(taskDir, state);
-        return result;
+        try {
+          return await step.run(context);
+        } finally {
+          // Also after a failure: the step may have changed code that a
+          // completed verification had cleared.
+          writeDeliveryCheckpoint(taskDir, state);
+        }
       },
     };
   });

@@ -21,7 +21,7 @@ import type { DeliveryState } from "./run-harness-finalize";
 import { harnessRoundLabel } from "../observability/harness-logs";
 import { nextAgentRound } from "./agent-rounds";
 import { runJudgingPass } from "./step-agent";
-import { readHeadSha } from "../utils/git-head";
+import { readHeadSha, readTreeSha } from "../utils/git-head";
 import { runContext } from "../cli/context";
 import { planCheckSection, readPlanCheck } from "./verify-plan";
 import {
@@ -325,16 +325,20 @@ function planCheckInput(state: DeliveryState): { declared: string[]; section: st
 /**
  * Compare the verdict with the approved plan: remember what the PR body has to
  * list, and add undeclared gaps to the findings.
+ *
+ * @param commitSha - The commit that was `HEAD` when verification read the diff
  */
 function applyPlanCheck(
   state: DeliveryState,
   feedback: ReviewFeedback,
   declared: readonly string[],
+  commitSha: string | undefined,
 ): ReviewFeedback {
   const plan = state.context.approvedPlan?.plan;
   const check = plan ? readPlanCheck(feedback.plan, plan, declared) : undefined;
   if (!check) return feedback;
-  state.briefing.setPlanCheck(check.undeclared);
+  const tree = commitSha ? readTreeSha(commitSha) : undefined;
+  state.briefing.planCheck.set(check.undeclared, tree);
   if (check.findings.length === 0) return feedback;
   return { ...feedback, approved: false, items: [...feedback.items, ...check.findings] };
 }
@@ -460,7 +464,7 @@ export async function verifyImplementation(
     }
   }
   if (!feedback) return { kind: "halt", reason: "Verification returned no verdict" };
-  feedback = applyPlanCheck(state, feedback, declared);
+  feedback = applyPlanCheck(state, feedback, declared, commitSha);
   const { inRepo, remaining } = partitionByRepoScope(feedback.items, (path) =>
     deps.readBaseFile(state.context.prTargetBranch, path, workingDir),
   );
