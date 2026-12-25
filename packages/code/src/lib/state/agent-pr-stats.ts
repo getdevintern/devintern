@@ -100,3 +100,16 @@ export function listAgentPrStatsRows(db: Database, since: number): AgentPrStatsR
     ];
   });
 }
+
+/** Which of these PRs merged, by their web URL. A PR the registry does not hold is not in the result. */
+export function listMergedPrUrls(db: Database, urls: readonly string[]): Set<string> {
+  const rows = db
+    .query("SELECT * FROM agent_prs WHERE web_url IN (SELECT value FROM json_each(?))")
+    .all(JSON.stringify(urls)) as Record<string, unknown>[];
+  return new Set(
+    rows.flatMap((row) => {
+      const url = text(row.web_url);
+      return url && outcomeOf(row) === "merged" ? [url] : [];
+    }),
+  );
+}

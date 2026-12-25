@@ -40,7 +40,7 @@ import {
   parseAgentPrRows,
 } from "./agent-pr-row";
 import type { AgentPr, AgentPrCloseReason, AgentPrMergeDetails } from "./agent-pr-row";
-import { listAgentPrStatsRows, listMergedAgentPrMerges } from "./agent-pr-stats";
+import { listAgentPrStatsRows, listMergedAgentPrMerges, listMergedPrUrls } from "./agent-pr-stats";
 import type { AgentPrStatsRow, MergedAgentPr } from "./agent-pr-stats";
 import { parseCursorRow, perChangeCursorSources } from "./poll-cursors";
 import type { Cursor } from "./poll-cursors";
@@ -484,6 +484,11 @@ export class WorkerState {
   /** Agent PRs opened at or after `since`, for the outcomes by implementation model. */
   listAgentPrStatsRows(since: number): AgentPrStatsRow[] {
     return listAgentPrStatsRows(this.db, since);
+  }
+
+  /** Which of these agent PRs merged, by web URL. */
+  listMergedPrUrls(urls: readonly string[]): Set<string> {
+    return listMergedPrUrls(this.db, urls);
   }
 
   /**

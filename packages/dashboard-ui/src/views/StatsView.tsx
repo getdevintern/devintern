@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 
 import { AgentUsageSection } from "@/components/AgentUsage";
 import { ActivityHeatmap } from "@/components/ActivityHeatmap";
+import { AutomationStatsSection } from "@/components/AutomationStats";
 import { PrOutcomesSection } from "@/components/PrOutcomes";
 import { SplitComparisonSection } from "@/components/SplitComparison";
 import { ShareCardButton, ShareCardDialog } from "@/components/ShareCardDialog";
@@ -537,6 +538,8 @@ export function StatsContent({
                   <HarnessTable rows={stats.byHarness} />
                 </section>
               ) : null}
+
+              <AutomationStatsSection rows={stats.automations} />
 
               <AgentUsageSection
                 usage={stats.agentUsage}
