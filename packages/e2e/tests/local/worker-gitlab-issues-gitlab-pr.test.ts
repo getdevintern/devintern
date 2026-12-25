@@ -262,6 +262,8 @@ async function pickUp(s: Scenario) {
   expect(mr.sourceBranch, s.detail()).toBe(s.branch);
   expect(mr.targetBranch, s.detail()).toBe(w.baseBranch);
   expect(mr.title, s.detail()).toContain(s.key);
+  // The issue lives in another project, so merging must not close it.
+  expect(mr.description, s.detail()).not.toContain("Closes");
   expect(mergeRequestPosts(f), s.detail()).toBe(1);
   expect(w.logs, s.detail()).toContain(`Merge request created: ${webUrl}`);
   expect(await w.branchFile(s.branch, "src/greeting.ts"), s.detail()).toContain("Hello, world!");
@@ -331,6 +333,9 @@ test.skipIf(!existsSync(cliPath))(
 
       // 1. One MR, opened with the tracker token through the shared origin.
       const { mr } = await pickUp(s);
+      expect(mr.description, s.detail()).toContain(
+        `## Why\n\nTask ${tracker.projectPath}#${iid}: `,
+      );
       expect(
         front?.requests.some((r) => r.target === "forge" && r.path.endsWith("/merge_requests")),
         s.detail(),

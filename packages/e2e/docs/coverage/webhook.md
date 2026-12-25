@@ -91,9 +91,9 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Surface: External dependency: source control / webhook delivery
 - Status: `default`
 - Evidence: `tests/local/webhook-github-review.test.ts` (`bun run --filter @devintern/e2e test`)
-- Missing: A real GitHub instance or GitHub App (the token-mode bot identity is a `Bot`-typed fake user; App auth and installation tokens are not exercised); the auto-review trigger phrases; fork PRs; a failed run. Usage-limited runs are in `e2e-webhook-usage-limit-failover-github`; `issue_comment` mention runs and closed-PR mention replies have their own rows below. GitHub has no registered-PR table (unlike GitLab MRs), so "an agent PR the server knows about" is any open PR GitHub answers for.
+- Missing: A real GitHub instance (the token-mode bot identity is a `Bot`-typed fake user; GitHub App auth is in `e2e-webhook-github-app-auth-review`); the auto-review trigger phrases; fork PRs; a failed run. Usage-limited runs are in `e2e-webhook-usage-limit-failover-github`; `issue_comment` mention runs and closed-PR mention replies have their own rows below. GitHub has no registered-PR table (unlike GitLab MRs), so "an agent PR the server knows about" is any open PR GitHub answers for.
 - Observed (unconfirmed intent): redelivering the same review id under a new `X-GitHub-Delivery` runs the agent a second time (no inline comments left, only the review body); only the delivery id is deduplicated. GitHub redeliveries reuse the delivery id, so the test pins only that case.
-- Last reviewed: 2026-12-24
+- Last reviewed: 2026-12-25
 
 ### webhook serve: GitHub review deliveries that must not run
 
@@ -195,6 +195,15 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Missing: Every harness limited on this path (pause and requeue of a GitLab event); usage-limited CI repair and conflict runs; a real GitLab instance or agent CLI. That a deferred child adds no second limit is pinned in `packages/code/tests/gitlab-webhook-ci-dedupe.test.ts`.
 - Last reviewed: 2026-12-24
 
+### `e2e-webhook-github-app-auth-review`: a signed GitHub review handled with GitHub App credentials
+
+- Surface: External dependency: GitHub App JWTs, installation lookup, and installation tokens
+- Status: `default`
+- Evidence: `tests/local/webhook-github-app.test.ts` (`bun run --filter @devintern/e2e test`)
+- Missing: A real GitHub App: the endpoint shapes and JWT rules come from the product's schemas and GitHub's API docs, so a fake cannot detect provider drift. Also a token that expires mid-run, a suspended installation or missing App permissions, an unreadable or malformed key, `issue_comment` runs with an App, and Git push authentication (the push goes to a local bare remote; the docs require separate Git credentials).
+- Observed (unconfirmed intent): a review on a repository without the App is classified as transient, so its queue row stays `pending` after the error, unlike the 404 of an unknown PR, which settles. The tests do not pin this.
+- Last reviewed: 2026-12-25
+
 ## Backlog
 
 Priority numbers are the global ranking from the
@@ -208,7 +217,7 @@ Priority numbers are the global ranking from the
   redirects `https://api.github.com` to a loopback fake, so a signed
   `pull_request_review` runs address-review and the deliveries that must not run
   are pinned. Remaining GitHub webhook work is listed in the two GitHub rows
-  above (~~mention-triggered `issue_comment` runs~~, App auth).
+  above (~~mention-triggered `issue_comment` runs~~, ~~App auth~~).
 
 ## Test notes
 
@@ -545,3 +554,39 @@ polls observable state. Tokens and webhook secrets are checked absent from
 server output, raw and URL-encoded, and in the GitHub tests also from every file
 under the scenario root. `afterEach` stops the server and fakes and removes the
 temporary root, even after a failed assertion.
+
+### GitHub App authentication
+
+`tests/local/webhook-github-app.test.ts` uses the GitHub review scenario above
+with `providers/fake-github-app.ts` set as the fake's `app`. That provider makes
+an RSA key pair per run and serves `GET /app`, the installation lookup, and the
+token exchange. It verifies each JWT's signature, `iss`, `iat` and `exp`, accepts
+only JWTs on those endpoints, and only tokens it issued on every other one. It
+needs only the built CLI:
+
+```sh
+bun run --filter @getdevintern/code build
+cd packages/e2e && bun test tests/local/webhook-github-app.test.ts
+```
+
+- App alone (`GITHUB_APP_PRIVATE_KEY_PATH`, no `GITHUB_TOKEN`): the server
+  announces `@<slug>[bot]`, the review runs the agent once and pushes one commit
+  whose author and committer are `<slug>[bot]` with the App's noreply address.
+  The run looks up the installation and exchanges a token once, and its
+  repository calls share that token.
+- App beside a personal token (`GITHUB_APP_PRIVATE_KEY_BASE64`): the same
+  result, and no request carries the personal token.
+- App not installed (lookup 404), with and without a personal token: the error
+  names the repository, and no agent run, push, token exchange or GitHub write
+  happens. The personal token is never tried, because a token is only a fallback
+  when no App is configured.
+- Fake self-check: a JWT signed with another key, with a wrong `iss`, expired,
+  too long-lived or issued in the future is refused, and so is each credential
+  on the other kind of endpoint.
+
+The fixture's `GIT_AUTHOR_*` and `GIT_COMMITTER_*` variables are removed from the
+server, because they would hide the bot identity. The private key (each PEM line
+and the base64 form), every JWT, the installation tokens, the personal token and
+the webhook secret are checked absent from server output and from every file under
+the scenario root; the only match allowed is the key file the test wrote. All
+other HTTP(S) goes to a refusing proxy, which must record nothing.

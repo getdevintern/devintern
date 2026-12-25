@@ -17,13 +17,15 @@ const TITLE = "Expand the greeting";
 const BODY = "Change the greeting to Hello, world! and run bun test.\n";
 const TWO_DAYS_MS = 2 * 24 * 60 * 60 * 1000;
 
-/** The run's comments: the implementation summary, then one PR link. */
-function expectRunComments(comments: Array<{ body: string }>, slug: string): void {
-  expect(comments).toHaveLength(2);
+/** The run comments only its summary: the PR body references the issue. */
+function expectDelivered(github: GitHubIssuesScenario["github"], issue: number): void {
+  const comments = github.issueComments(issue);
+  expect(comments).toHaveLength(1);
   expect(comments[0]!.body).toContain(IMPLEMENTATION_COMMENT_MARKER);
   expect(comments[0]!.body).toContain("Updated src/greeting.ts");
-  expect(comments[1]!.body).toContain(`https://github.com/${slug}/pull/1`);
-  expect(comments[1]!.body).not.toContain(IMPLEMENTATION_COMMENT_MARKER);
+  const body = String(github.pulls[0]!.body);
+  expect(body).toContain(`## Why\n\nCloses #${issue}: ${TITLE}`);
+  expect(body).toEndWith(`from #${issue}`);
 }
 
 const output = (result: { stdout: string; stderr: string }) => `${result.stdout}\n${result.stderr}`;
@@ -55,7 +57,7 @@ for (const selector of ["key", "--query"] as const) {
           [...base, STATUS.inReview],
         ]);
         expect(github.issueState(issue)).toBe("open");
-        expectRunComments(github.issueComments(issue), github.slug);
+        expectDelivered(github, issue);
 
         expect(github.labelHistory(decoy)).toEqual([]);
         expect(github.issueComments(decoy)).toEqual([]);
@@ -193,7 +195,7 @@ test.skipIf(!existsSync(cliPath))(
       ).toEqual([expect.objectContaining({ method: "PATCH", status: 200 })]);
       // Observed (unconfirmed intent): closing leaves the In Progress label on.
       expect(github.labelHistory(issue).at(-1)).toEqual([KEEP, STATUS.inProgress]);
-      expectRunComments(github.issueComments(issue), github.slug);
+      expectDelivered(github, issue);
       scenario.assertContained();
     } finally {
       scenario.dispose();

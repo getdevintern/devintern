@@ -20,9 +20,12 @@
  * unless the scenario opts in, per field: `checkRunsForbidden` serves the head
  * commit's `statusCheckRollup`, and `reviewDecision` serves that field, so a
  * product change that starts calling either fails loudly. Requests without the
- * per-run token answer 401. The request log keeps method, path, query,
- * status and the JSON body of writes, never headers.
+ * per-run token answer 401; with {@link FakeGitHubPulls.app} set, the App
+ * decides which credential each endpoint accepts instead. The request log
+ * keeps method, path, query, status and the JSON body of writes, never headers.
  */
+
+import type { FakeGitHubApp } from "./fake-github-app";
 
 /** One Checks API run on the head commit. */
 export interface FakeCheckRun {
@@ -88,6 +91,8 @@ export class FakeGitHubPulls {
   readonly number = 7;
   /** The only accepted bearer token; a test may replace it. */
   token = `ghp_e2e_${crypto.randomUUID().replace(/-/g, "")}`;
+  /** Authenticate as this GitHub App's installation instead of with {@link token}. */
+  app: FakeGitHubApp | undefined;
   readonly requests: FakeGitHubPullsRequest[] = [];
   readonly unexpectedRequests: FakeGitHubPullsRequest[] = [];
   labels: string[] = [];
@@ -159,13 +164,19 @@ export class FakeGitHubPulls {
     return response;
   }
 
-  /** Removing a label the PR lacks is a 404 the client tolerates. */
+  /** Removing a label the PR lacks is a 404 the client tolerates; so is a missing installation. */
   protected isExpected404(entry: FakeGitHubPullsRequest): boolean {
+    if (this.app?.installed === false && entry.path === `/repos/${this.slug}/installation`) {
+      return true;
+    }
     return entry.method === "DELETE" && entry.path.includes("/labels/");
   }
 
   private route(request: Request, pathname: string, body: unknown): Response {
-    if (request.headers.get("authorization") !== `Bearer ${this.token}`) {
+    if (this.app) {
+      const answer = this.app.answer(request, this.slug);
+      if (answer) return answer;
+    } else if (request.headers.get("authorization") !== `Bearer ${this.token}`) {
       return Response.json({ message: "Bad credentials" }, { status: 401 });
     }
     const method = request.method;
@@ -202,17 +213,8 @@ export class FakeGitHubPulls {
     if (rest === `${issue}/comments` || rest.startsWith("/issues/comments/")) {
       return this.commentRoute(method, rest, body);
     }
-    if (rest === `${issue}/labels` && method === "POST") {
-      for (const name of (body as { labels: string[] }).labels) {
-        if (!this.labels.includes(name)) this.labels.push(name);
-      }
-      return Response.json(this.labels.map((name) => ({ name })));
-    }
-    if (rest.startsWith(`${issue}/labels/`) && method === "DELETE") {
-      const name = decodeURIComponent(rest.slice(`${issue}/labels/`.length));
-      if (!this.labels.includes(name)) return notFound();
-      this.labels = this.labels.filter((label) => label !== name);
-      return Response.json(this.labels.map((label) => ({ name: label })));
+    if (rest === `${issue}/labels` || rest.startsWith(`${issue}/labels/`)) {
+      return this.labelRoute(method, rest.slice(`${issue}/labels`.length), body);
     }
     return notFound();
   }
@@ -303,6 +305,23 @@ export class FakeGitHubPulls {
     if (method !== "PATCH" || !existing) return notFound();
     existing.body = text;
     return Response.json(commentJson(existing));
+  }
+
+  /** `rest` is the path after `/issues/:n/labels`: empty, or `/:name`. */
+  private labelRoute(method: string, rest: string, body: unknown): Response {
+    if (method === "POST" && rest === "") {
+      for (const name of (body as { labels: string[] }).labels) {
+        if (!this.labels.includes(name)) this.labels.push(name);
+      }
+      return Response.json(this.labels.map((name) => ({ name })));
+    }
+    if (method === "DELETE" && rest !== "") {
+      const name = decodeURIComponent(rest.slice(1));
+      if (!this.labels.includes(name)) return notFound();
+      this.labels = this.labels.filter((label) => label !== name);
+      return Response.json(this.labels.map((label) => ({ name: label })));
+    }
+    return notFound();
   }
 
   private pullJson(): Record<string, unknown> {

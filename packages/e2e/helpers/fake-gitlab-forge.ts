@@ -21,13 +21,16 @@
  * created MRs are then served from the same read routes. A test can move an
  * MR to `merged` or `closed` ({@link FakeGitlabForge.mergeMergeRequest},
  * {@link FakeGitlabForge.closeMergeRequest}); the MR read and list routes then
- * serve that state, and `merged_at` for a merge. Requests no route serves get
- * a 404 and are recorded in `unexpected`.
+ * serve that state, and `merged_at` for a merge. With `artifacts` set
+ * ({@link FakeGitlabArtifacts}) the project also accepts uploads and every held
+ * MR serves a readable, editable note list. Requests no route serves get a 404
+ * and are recorded in `unexpected`.
  */
 
 import { spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
+import type { FakeGitlabArtifacts } from "../providers/fake-gitlab-artifacts";
 import { serveMrRead } from "../providers/fake-gitlab-mr-reads";
 import type { FakeGitlabMrReads } from "../providers/fake-gitlab-mr-reads";
 
@@ -193,6 +196,8 @@ export class FakeGitlabForge {
   private failedLookupStatus?: number;
   /** Set to serve the dashboard's diff and discussion reads of a held MR. */
   reads?: FakeGitlabMrReads;
+  /** Set to serve project uploads and MR note reads and edits; it then holds the notes. */
+  artifacts?: FakeGitlabArtifacts;
 
   constructor(options: FakeGitlabForgeOptions) {
     this.options = { token: FAKE_GITLAB_TOKEN, ...options };
@@ -379,6 +384,12 @@ export class FakeGitlabForge {
       const read = serveMrRead(this.reads, new URL(request.url), rest);
       if (read) return read;
     }
+
+    const artifact = await this.artifacts?.serve(request, rest, {
+      userId: USER_ID,
+      holdsMergeRequest: (iid) => this.findMergeRequest(iid) !== undefined,
+    });
+    if (artifact) return artifact;
 
     const served = await this.routeMergeRequest(request, rest);
     if (served) return served;
@@ -630,6 +641,7 @@ export class FakeGitlabForge {
       default_branch: this.options.targetBranch,
       web_url: `${this.baseUrl}/${PROJECT_PATH}`,
       permissions: { project_access: { access_level: 40 }, group_access: null },
+      ...this.artifacts?.media,
     };
   }
 

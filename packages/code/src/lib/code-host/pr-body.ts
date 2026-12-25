@@ -1,4 +1,9 @@
 import { extractImplementationSummary } from "../agent/implementation-summary";
+import {
+  isPreExistingOnBaseReason,
+  outcomeRunDisposition,
+  parseImplementationOutcome,
+} from "../agent/implementation-outcome";
 import { CONFIDENTIAL_BODY_NOTE } from "../task/confidential";
 import type { StackBase } from "../dependencies/gate";
 import {
@@ -6,6 +11,14 @@ import {
   parseStackedOnMarker,
   stackBaseFromEnv,
 } from "../dependencies/stacked-base";
+import { breakClosingReferences } from "../utils/inert-text";
+import {
+  inertIssueTitle,
+  renderIssueReference,
+  saysPartOfIssue,
+  stripIssueReferences,
+} from "./issue-reference";
+import type { PullRequestIssue } from "./issue-reference";
 
 /**
  * Structured PR-body template.
@@ -82,9 +95,11 @@ const PR_ATTRIBUTION_LINE =
  * Render the one-line footer appended to PR/MR bodies DevIntern opens.
  *
  * @param taskKey - Source task key; omitted from the line when empty
+ * @param issue - Source issue; linked as `#12` from its own repository
  */
-function renderPrAttribution(taskKey: string | undefined): string {
-  const from = taskKey?.trim() ? ` from ${taskKey.trim()}` : "";
+function renderPrAttribution(taskKey: string | undefined, issue?: PullRequestIssue): string {
+  const source = issue?.sameRepository ? `#${issue.number}` : taskKey?.trim();
+  const from = source ? ` from ${source}` : "";
   return `🤖 Opened by [DevIntern](${PR_ATTRIBUTION_URL})${from}`;
 }
 
@@ -171,6 +186,11 @@ export interface PrBodyInput {
    * report, and review findings are all left out.
    */
   confidential?: boolean;
+  /**
+   * The GitHub or GitLab issue the task came from, when the pull request can
+   * link it. Leave it unset for every other tracker, whatever the key looks like.
+   */
+  issue?: PullRequestIssue;
 }
 
 /**
@@ -413,13 +433,30 @@ export function parseSummary(markdown: string | undefined): ParsedSummary {
   };
 }
 
+/**
+ * Whether the pull request leaves part of the ticket undone, so merging it must
+ * not close the issue: work remains elsewhere, the agent reported less than its
+ * goal, or the body being rebuilt already said so. A gate that already failed on
+ * the base commit does not make the ticket unfinished.
+ */
+function leavesTicketOpen(report: string, remainingWork: string, issue: PullRequestIssue): boolean {
+  if (remainingWork || saysPartOfIssue(report, issue)) return true;
+  const { reason } = outcomeRunDisposition(parseImplementationOutcome(report));
+  return reason !== undefined && !isPreExistingOnBaseReason(reason);
+}
+
 /** A body that says nothing about the task beyond its key. */
-function buildConfidentialPrBody({ taskKey, stackedOn, attribution }: PrBodyInput): string {
+function buildConfidentialPrBody(input: PrBodyInput): string {
+  const { taskKey, stackedOn, attribution, issue, implementationSummary: report = "" } = input;
+  const { remainingWork } = parsePrBody(extractImplementationSummary(report));
   return [
     stackedOn ? renderStackedOnNote(stackedOn) : "",
+    issue?.sameRepository
+      ? renderIssueReference(issue, leavesTicketOpen(report, remainingWork, issue))
+      : "",
     `Task ${taskKey} ${CONFIDENTIAL_BODY_NOTE} implementation ` +
       "summary are not included here. See the ticket for details.",
-    attribution === false ? "" : `---\n\n${renderPrAttribution(taskKey)}`,
+    attribution === false ? "" : `---\n\n${renderPrAttribution(taskKey, issue)}`,
   ]
     .filter(Boolean)
     .join("\n\n");
@@ -444,6 +481,7 @@ export function buildPrBody(input: PrBodyInput): string {
     stackedOn,
     openReviewFindings,
     attribution,
+    issue,
   } = input;
   const parsedBody = parsePrBody(
     implementationSummary === undefined
@@ -451,24 +489,31 @@ export function buildPrBody(input: PrBodyInput): string {
       : extractImplementationSummary(implementationSummary),
   );
   const parsed = renderParsedSections(parsedBody);
+  const stackedOnNote = stackedOn ? renderStackedOnNote(stackedOn) : "";
+  // Only the reference written here may close an issue, not the agent's prose.
+  const published = (text: string) => (issue ? breakClosingReferences(text) : text);
 
-  const taskReference = (
+  let taskReference = (
     input.omitKeyFromWhy ? taskSummary : `Task ${taskKey}: ${taskSummary}`
   ).trim();
+  let why = parsed.why ?? "";
+  if (issue) {
+    const partial = leavesTicketOpen(implementationSummary ?? "", parsedBody.remainingWork, issue);
+    taskReference = `${renderIssueReference(issue, partial)}: ${inertIssueTitle(taskSummary)}`;
+    why = stripIssueReferences(why.replace(stackedOnNote, ""), issue, taskSummary);
+  }
   const content: Record<PrBodySectionKey, string> = {
-    why: [stackedOn ? renderStackedOnNote(stackedOn) : "", taskReference, parsed.why ?? ""]
-      .filter(Boolean)
-      .join("\n\n"),
-    "what-changed": parsed["what-changed"] ?? "",
-    scope: parsed.scope ?? "",
-    tradeoffs: parsed.tradeoffs ?? "",
-    "blast-radius": parsed["blast-radius"] ?? "",
-    verification: parsed.verification ?? "",
+    why: [stackedOnNote, taskReference, published(why)].filter(Boolean).join("\n\n"),
+    "what-changed": published(parsed["what-changed"] ?? ""),
+    scope: published(parsed.scope ?? ""),
+    tradeoffs: published(parsed.tradeoffs ?? ""),
+    "blast-radius": published(parsed["blast-radius"] ?? ""),
+    verification: published(parsed.verification ?? ""),
   };
 
   const lines: string[] = [];
   if (parsedBody.remainingWork) {
-    lines.push(`## ${REMAINING_WORK_LABEL}`, "", parsedBody.remainingWork, "");
+    lines.push(`## ${REMAINING_WORK_LABEL}`, "", published(parsedBody.remainingWork), "");
   }
   for (const key of PR_BODY_SECTION_KEYS) {
     lines.push(`## ${PR_BODY_SECTION_LABELS[key]}`);
@@ -481,13 +526,13 @@ export function buildPrBody(input: PrBodyInput): string {
   if (findings) {
     lines.push(`## ${OPEN_REVIEW_FINDINGS_LABEL}`);
     lines.push("");
-    lines.push(findings);
+    lines.push(published(findings));
     lines.push("");
   }
   if (attribution !== false) {
     lines.push("---");
     lines.push("");
-    lines.push(renderPrAttribution(taskKey));
+    lines.push(renderPrAttribution(taskKey, issue));
   }
 
   return lines.join("\n").trimEnd();

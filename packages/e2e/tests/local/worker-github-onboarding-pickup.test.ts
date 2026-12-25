@@ -323,6 +323,15 @@ test("a worker set up by `worker init --tracker github` picks up a labelled issu
   expect(output.text, detail()).toContain(`ℹ️  Recorded ${issue} as actioned`);
   expect(output.text, detail()).not.toContain("No prStatus configured");
   expect(output.text, detail()).not.toContain("⚠️  No prStatus");
+  // The first entry is the PR permission probe of `worker init`.
+  // Merging the PR closes the issue, and the reference makes a link comment needless.
+  expect(String(github.pulls.at(-1)?.body), detail()).toContain(
+    `## Why\n\nCloses #${issue}: E2E golden offline Expand the greeting`,
+  );
+  expect(
+    github.issueComments(issue).filter(({ body }) => body.includes("linked by DevIntern")),
+    detail(),
+  ).toEqual([]);
   const pickups = () => output.text.split(`📌 [poll:github] picking up ${issue}`).length - 1;
   const pickupsAfterPr = pickups();
   const searchesAfterPr = github.searches(`label:${TRIGGER_LABEL}`).length;

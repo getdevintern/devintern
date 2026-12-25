@@ -8,6 +8,8 @@
  * Code and comments the agent writes are not redacted.
  */
 
+import { breakClosingReferences } from "../utils/inert-text";
+
 /** Labels that mark a task confidential when `CONFIDENTIAL_LABELS` is unset. */
 const DEFAULT_LABELS = "confidential";
 /** Title tags that mark a task confidential when `CONFIDENTIAL_TITLE_TAGS` is unset. */
@@ -74,7 +76,10 @@ export function isConfidentialChange(
   );
 }
 
-/** The implementation commit message; a confidential task's names only its key. */
+/**
+ * The implementation commit message; a confidential task's names only its key.
+ * A ticket title like `Fixes #1` must not close issue 1 when the commit merges.
+ */
 export function implementationCommitMessage(
   taskKey: string,
   taskSummary: string,
@@ -82,7 +87,7 @@ export function implementationCommitMessage(
 ): string {
   return confidential
     ? `feat: implement ${taskKey}`
-    : `feat: implement ${taskKey} - ${taskSummary}`;
+    : `feat: implement ${taskKey} - ${breakClosingReferences(taskSummary)}`;
 }
 
 /**

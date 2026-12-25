@@ -33,6 +33,16 @@ export interface TaskBlocker {
   status?: string;
 }
 
+/** An issue on a code host that turns `#12` into a link to it. */
+export interface TrackerIssueReference {
+  provider: "github" | "gitlab";
+  /** Browser root of the host, e.g. `https://github.com`. */
+  instanceUrl: string;
+  /** `owner/repo`, or the full GitLab namespace path. */
+  projectPath: string;
+  number: number;
+}
+
 export interface RunHoldOptions {
   /** Labels whose application endorses the task's current text. */
   triggerLabels: string[];
@@ -79,6 +89,13 @@ export interface TaskTrackerClient {
    * must not add a second link.
    */
   linkPullRequest?(taskKey: string, link: { url: string; title: string }): Promise<void>;
+
+  /**
+   * The issue behind a task this client fetched, for references in a pull
+   * request body. Only trackers hosted next to the code implement it, so a
+   * numeric key of another tracker is never read as an issue number.
+   */
+  issueReference?(task: Task): TrackerIssueReference | undefined;
 
   /** Status labels replaced by a GitHub/GitLab issue transition, when applicable. */
   actionedStatusLabels?(): string[];

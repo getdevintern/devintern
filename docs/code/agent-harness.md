@@ -36,7 +36,7 @@ Usually `AGENT_HARNESS` is all you need. DevIntern finds the harness's standard 
 | `cline`                        | `cline`        |                                                                                                                              |
 | `goose`                        | `goose`        |                                                                                                                              |
 | `kilo-code`                    | `kilo`         |                                                                                                                              |
-| `kimi`                         | `kimi`         |                                                                                                                              |
+| `kimi`                         | `kimi`         | Works with Kimi Code and the older `kimi-cli`                                                                                |
 | `qwen`                         | `qwen`         | Set the model with `AGENT_MODEL` (for example `qwen3-coder-plus`) or in `~/.qwen/settings.json`                              |
 | `pi`                           | `pi`           | `AGENT_EFFORT` takes effect only when a model is configured                                                                  |
 
