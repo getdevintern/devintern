@@ -36,6 +36,7 @@ import { hostDiskSupervisorOptions } from "../worker/host-disk";
 import { hostMemorySupervisorOptions } from "../worker/host-memory";
 import { startJobCgroups } from "../worker/job-cgroup";
 import type { PickupGate } from "../worker/schedule";
+import { OpenPrLimiter, setOpenPrLimiter } from "../worker/open-pr-limit";
 import { gateSupervisor } from "../worker/repo-access";
 import { createWorkerRestartHandoff } from "../worker/restart-handoff";
 import { startWorkerRestartWatcher } from "../worker/restart-watcher";
@@ -104,6 +105,7 @@ import {
 } from "./worker-sources";
 import type { InjectedTaskAcquirer } from "./injected-acquirer";
 import { buildScheduledAcquirers } from "./worker-scheduled-acquirers";
+import { createOpenPrRules } from "./open-pr-target";
 
 export interface RunWorkspaceWorkerOptions {
   /** Explicit workspace.toml path (defaults to the workspace home). */
@@ -156,6 +158,26 @@ function createWorkerSupervisor(
     }),
   );
   return supervisor;
+}
+
+/** `max_open_prs` accounting; a raised limit is noticed on the reload itself. */
+function createOpenPrLimiter(
+  runtime: WorkerRuntime,
+  config: WorkspaceConfig,
+  workspaceDir: string,
+  workerState: WorkspaceState["workerState"],
+): OpenPrLimiter {
+  const limiter = new OpenPrLimiter({
+    ruleFor: createOpenPrRules(config, workspaceDir),
+    workerState,
+  });
+  setOpenPrLimiter(limiter);
+  runtime.onConfigApplied(() => limiter.refresh());
+  runtime.onStop("open pull request limit", () => {
+    limiter.stop();
+    setOpenPrLimiter(null);
+  });
+  return limiter;
 }
 
 /**
@@ -436,6 +458,7 @@ export async function runWorkspaceWorker(options: RunWorkspaceWorkerOptions): Pr
   );
   const repoManager = new RepoManager(workspaceDir);
   const supervisor = gateSupervisor(createWorkerSupervisor(runtime, config, state.dbPath));
+  const openPrLimiter = createOpenPrLimiter(runtime, config, workspaceDir, state.workerState);
   // Before anything polls, so held repositories are never picked up.
   await startRepoAccess({ runtime, config, workspaceDir, dbPath: state.dbPath });
 
@@ -547,6 +570,7 @@ export async function runWorkspaceWorker(options: RunWorkspaceWorkerOptions): Pr
       // Lock-gated work: a worker that loses the lock race never gets here.
       onStarted: async (acquirerNames) => {
         reloader.markLockHeld();
+        openPrLimiter.start();
         notificationDelivery.start();
         taskThreadReporter.start();
         startPlanSupervisor(runtime, config, workspaceDir);

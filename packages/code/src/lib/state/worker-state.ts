@@ -559,7 +559,7 @@ export class WorkerState {
    * @param allowedRepos - Repo slugs (`owner/repo`) this worker manages
    */
   closeForeignAgentPrs(allowedRepos: Iterable<string>): Array<{ repo: string; prNumber: number }> {
-    const allowed = [...allowedRepos];
+    const allowed = [...allowedRepos].map((repo) => repo.toLowerCase());
     if (allowed.length === 0) {
       return [];
     }
@@ -567,7 +567,7 @@ export class WorkerState {
     const foreign = this.db
       .query(
         `SELECT repo, pr_number FROM agent_prs
-         WHERE state = 'open' AND provider = 'github' AND repo NOT IN (${placeholders})`,
+         WHERE state = 'open' AND provider = 'github' AND lower(repo) NOT IN (${placeholders})`,
       )
       .all(...allowed)
       .map((row) => {
@@ -582,7 +582,7 @@ export class WorkerState {
     }
     this.db.run(
       `UPDATE agent_prs SET state = 'closed', updated_at = ?
-       WHERE state = 'open' AND provider = 'github' AND repo NOT IN (${placeholders})`,
+       WHERE state = 'open' AND provider = 'github' AND lower(repo) NOT IN (${placeholders})`,
       [Date.now(), ...allowed],
     );
     // A closed PR resolves the escalations about it, same as markAgentPrClosed.

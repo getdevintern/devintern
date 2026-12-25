@@ -760,6 +760,7 @@ async function buildPrAndRelayAcquirers(options: FleetEventAcquirerOptions): Pro
               ? `relay:${source.tracker}:${source.team.name}`
               : `relay:${source.tracker}`,
             dependencyGate: source.dependencyGate,
+            holdAtOpenPrLimit: true,
           },
         );
         return {

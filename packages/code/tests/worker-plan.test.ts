@@ -296,6 +296,37 @@ timezone = "Europe/Berlin"
     );
   });
 
+  test("states max_open_prs for the repositories that enforce it", () => {
+    const toml = `
+[defaults]
+tracker = "jira"
+task_query = "project = ABC"
+max_open_prs = 2
+
+[[repos]]
+name = "backend"
+remote = "https://github.com/acme/backend.git"
+
+[[repos]]
+name = "frontend"
+remote = "https://github.com/acme/frontend.git"
+max_open_prs = 0
+
+[[repos]]
+name = "legacy"
+remote = "https://bitbucket.org/acme/legacy.git"
+`;
+    const plan = deriveWorkerPlan(input(toml));
+    expect(plan.limits.openPrs).toEqual({ backend: 2 });
+    expect(renderWorkerPlan(plan).join("\n")).toContain(
+      "no daily cap; open pull requests: at most 2 in backend (then new tickets wait); usage",
+    );
+
+    const unlimited = deriveWorkerPlan(input(BASE));
+    expect("openPrs" in unlimited.limits).toBe(false);
+    expect(renderWorkerPlan(unlimited).join("\n")).not.toContain("open pull requests");
+  });
+
   test("text output stays compact and never prints secret values", () => {
     const plan = deriveWorkerPlan(
       input(BASE, {

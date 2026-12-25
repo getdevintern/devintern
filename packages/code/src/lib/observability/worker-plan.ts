@@ -39,6 +39,8 @@ import { CREATE_PR_PATTERN } from "../automation/config";
 import { hasGitHubRelayRouting, loadRelayState } from "../relay/state";
 import { gitHubSlugFromRemote, parseWorkspaceConfig } from "../workspace/config";
 import type { RepoConfig, WorkspaceConfig } from "../workspace/config";
+import { repoMaxOpenPrs } from "../workspace/config-open-pr-limit";
+import { resolveOpenPrScope } from "../workspace/open-pr-target";
 import { buildFleetEventEnv } from "../workspace/env";
 import { workerWorkspaceView } from "../workspace/manual-only";
 import {
@@ -151,6 +153,8 @@ export interface WorkerPlan {
     quietHours: { active: string[]; blocked: string[]; timezone?: string } | null;
     /** Per-day caps (`max_runs_per_day`, `max_agent_minutes_per_day`); `null` when unset. */
     dailyCaps: { maxRunsPerDay: number | null; maxAgentMinutesPerDay: number | null };
+    /** `max_open_prs` per repository that enforces it; absent when none does. */
+    openPrs?: Record<string, number>;
     /** Usage limits are detected; the harness waits until reset or fails over. */
     usageLimits: "detected-and-waited-out";
   };
@@ -434,6 +438,19 @@ function agentTimeout(env: Env): number | null {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
 }
 
+/** `{ openPrs }` with each enforced `max_open_prs`, else `{}` (the field is additive). */
+function openPrLimits(input: WorkerPlanInput): { openPrs?: Record<string, number> } {
+  const { config, env, repoEnvs, relay } = input;
+  if (isAutomationsOnly(config)) return {};
+  const limits = config.repos.flatMap((repo): Array<[string, number]> => {
+    const limit = repoMaxOpenPrs(config, repo);
+    if (limit === undefined) return [];
+    const scope = resolveOpenPrScope(repo, repoEnvs[repo.name] ?? env, relay.usesHostedApp);
+    return "target" in scope ? [[repo.name, limit]] : [];
+  });
+  return limits.length > 0 ? { openPrs: Object.fromEntries(limits) } : {};
+}
+
 /**
  * Derive the "What this worker will do" summary from the workspace config and
  * environment. Pure: no I/O, no network, never reads secret values.
@@ -486,6 +503,7 @@ export function deriveWorkerPlan(input: WorkerPlanInput): WorkerPlan {
         maxRunsPerDay: execution.maxRunsPerDay ?? null,
         maxAgentMinutesPerDay: execution.maxAgentMinutesPerDay ?? null,
       },
+      ...openPrLimits(input),
       usageLimits: "detected-and-waited-out",
     },
   };
@@ -604,6 +622,13 @@ function describeDailyCaps(caps: WorkerPlan["limits"]["dailyCaps"]): string {
     : "no daily cap";
 }
 
+/** `; open pull requests: at most 2 in backend, ...`, or nothing without a limit. */
+function describeOpenPrLimits(limits: Record<string, number> | undefined): string {
+  if (!limits) return "";
+  const parts = Object.entries(limits).map(([repo, limit]) => `${limit} in ${repo}`);
+  return `; open pull requests: at most ${parts.join(", ")} (then new tickets wait)`;
+}
+
 /** Text lines of the "What this worker will do" section. Pure. */
 export function renderWorkerPlan(plan: WorkerPlan): string[] {
   const { work, limits, agent } = plan;
@@ -655,7 +680,8 @@ export function renderWorkerPlan(plan: WorkerPlan): string[] {
       `${limits.agentStartMaxAttempts} agent start attempts per task`,
   );
   lines.push(
-    `     ${describeQuietHours(limits.quietHours)}; ${describeDailyCaps(limits.dailyCaps)}; ` +
+    `     ${describeQuietHours(limits.quietHours)}; ${describeDailyCaps(limits.dailyCaps)}` +
+      `${describeOpenPrLimits(limits.openPrs)}; ` +
       "usage limits are detected and waited out " +
       "(the next harness in the chain takes over, if any)",
   );
