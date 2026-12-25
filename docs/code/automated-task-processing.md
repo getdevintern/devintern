@@ -4,7 +4,7 @@ description: "Choose when the worker picks up tasks and keep unattended runs hea
 section: "Automation"
 order: 5
 sidebarHidden: true
-dateModified: 2026-11-26
+dateModified: 2026-12-25
 ---
 
 # Running the Worker Unattended
@@ -21,6 +21,7 @@ Where to find the details:
 | Topic                                          | Page                                                                                       |
 | ---------------------------------------------- | ------------------------------------------------------------------------------------------ |
 | Polling, retries, and actioned tickets         | [Worker: Polling mode](./worker.md#polling-mode)                                            |
+| Approving a plan before the work starts        | [Plan Approval](./plan-approval.md)                                                         |
 | Installing as a systemd or launchd service     | [Worker: Running as a service](./worker-service.md)                            |
 | Licenses, Worker Pilot, free public repos      | [Worker: Worker Pilot and licenses](./worker.md#worker-pilot-and-licenses)                  |
 | Failure comments and crash recovery            | [Re-running a task](./worker-troubleshooting.md#re-running-a-task), [Interrupted runs](./worker-troubleshooting.md#interrupted-runs) |

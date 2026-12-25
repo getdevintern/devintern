@@ -4,7 +4,7 @@ sidebarLabel: "CLI Reference"
 description: "Use when looking up DevIntern Code CLI commands and flags for single tasks, markdown tasks, batch runs, git behavior, and outputs."
 section: "Automation Reference"
 order: 1
-dateModified: 2026-11-18
+dateModified: 2026-12-25
 ---
 
 # DevIntern Code Usage Guide
@@ -96,7 +96,7 @@ Each integration guide documents its query syntax, for example the [Linear `Issu
 
 1. Fetches the task (description, supported custom fields, comments, attachments) and formats it for the agent.
 2. Creates or switches to the branch `feature/<task-key>` in lowercase, for example `feature/proj-123`. The working tree must be clean.
-3. Runs a feasibility check, unless `--skip-clarity-check` is set.
+3. Runs a feasibility check, unless `--skip-clarity-check` is set. In a worker with [plan approval](./plan-approval.md) on, posts a plan and stops here until you approve it.
 4. Runs the agent and saves its implementation summary.
 5. Commits all changes as `feat: implement TASK-123 - Task Summary`.
 6. With `--create-pr`, pushes the branch and opens a GitHub or Bitbucket pull request titled `[TASK-123] Task Summary`.

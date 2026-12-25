@@ -4,6 +4,7 @@ import { parseStageDetail } from "@/lib/stage-detail";
 
 export const STAGE_LABELS: Record<RunStageRecord["stage"], string> = {
   feasibility: "Feasibility check",
+  plan_approval: "Plan approval",
   implementation: "Implementation",
   verify: "Verification",
   auto_review: "Self-review",

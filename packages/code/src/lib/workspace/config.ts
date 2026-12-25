@@ -23,6 +23,7 @@ import {
   parseDefaultsSection,
   parseReposSection,
   parseTeamsSection,
+  validatePlanApprovalComments,
   validateTeamRepos,
 } from "./config-teams-repos";
 import { parseErrorMonitorsSection } from "./config-error-monitors";
@@ -145,6 +146,7 @@ export function parseWorkspaceConfig(
     errors,
   );
   validateAutoMergeRules(workspace.autoMerge, repos, errors);
+  validatePlanApprovalComments(defaults, repos, errors);
 
   // Only the worker polls. A workspace whose repos are all manual-only (used for local CLI
   // runs) needs no pollable fleet tracker. Single-defaults mode requires one; with [[teams]]

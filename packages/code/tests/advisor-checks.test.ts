@@ -464,6 +464,19 @@ describe("recurring-failure", () => {
     expect(fixture.keys(recurringFailure)).toEqual([]);
   });
 
+  test("a plan that waits for approval is no failure, one that cannot be posted is", () => {
+    fixture.runs(5, (i) =>
+      failure(i, {
+        status: "escalated",
+        outcome_class: "review_hold",
+        failure_stage: "plan_approval",
+      }),
+    );
+    expect(fixture.keys(recurringFailure)).toEqual([]);
+    fixture.runs(5, (i) => failure(i, { failure_stage: "plan_approval" }));
+    expect(fixture.keys(recurringFailure)).toEqual(["recurring-failure:environment-plan_approval"]);
+  });
+
   test("leaves out a failure whose task succeeded later, not one that succeeded before", () => {
     fixture.run({ task_key: "T-0", repo: "web" });
     fixture.runs(5, (i) => failure(i));

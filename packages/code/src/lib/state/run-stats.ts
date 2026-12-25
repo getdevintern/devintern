@@ -5,6 +5,7 @@
  */
 
 import type { Database } from "bun:sqlite";
+import { endedAtPlanApproval } from "../task/plan-approval/outcome";
 import { computeRunActivity } from "./run-activity";
 import type { RunActivity } from "./run-activity";
 import type { RunOrigin, RunStatus } from "./run-recorder";
@@ -52,7 +53,8 @@ export interface RunStats {
   escalationRate: number | null;
   /**
    * Counts behind `successRate` and `escalationRate`: terminal, non-`auto_merge`
-   * runs, minus runs interrupted by a clean worker stop.
+   * runs, minus runs interrupted by a clean worker stop and runs that ended by
+   * asking for a plan's approval on the ticket.
    */
   rateBasis: { terminal: number; succeeded: number; escalated: number };
   /**
@@ -140,7 +142,8 @@ export function queryRunStats(db: Database, windowMs: number | null, timeZone: s
   const since = windowMs === null ? 0 : now - windowMs;
   const rows = db
     .query(
-      `SELECT origin, harness, status, pr_url, started_at, finished_at, clean_stop
+      `SELECT origin, harness, status, pr_url, started_at, finished_at, clean_stop,
+              outcome_class, failure_stage
        FROM runs WHERE started_at >= ? ORDER BY started_at ASC`,
     )
     .all(since) as {
@@ -151,6 +154,8 @@ export function queryRunStats(db: Database, windowMs: number | null, timeZone: s
     started_at: number;
     finished_at: number | null;
     clean_stop: number | null;
+    outcome_class: string | null;
+    failure_stage: string | null;
   }[];
 
   const byStatus: Record<RunStatus, number> = {
@@ -196,7 +201,13 @@ export function queryRunStats(db: Database, windowMs: number | null, timeZone: s
     // resumes in a new run, so it stays out of rates, durations, and harnesses.
     const interrupted = isInterruptedByStop(row);
     if (interrupted) interruptedByStop += 1;
-    const counted = row.origin !== STATS_EXCLUDED_ORIGIN && !interrupted;
+    // Neither is a plan posted for approval: the implementation is a later run.
+    const awaitedPlan = endedAtPlanApproval({
+      status: row.status,
+      outcomeClass: row.outcome_class,
+      failureStage: row.failure_stage,
+    });
+    const counted = row.origin !== STATS_EXCLUDED_ORIGIN && !interrupted && !awaitedPlan;
     if (isTerminalStatus(row.status)) {
       byOriginStatus[row.origin] ??= { succeeded: 0, failed: 0, escalated: 0, abandoned: 0 };
       byOriginStatus[row.origin][row.status] += 1;

@@ -4,7 +4,7 @@ sidebarLabel: "Advanced Settings"
 description: "Use when tuning DevIntern Code run limits, the auto-review loop, logging, telemetry, the output directory, prompt overrides, tracker status settings, or checking setup with devintern doctor."
 section: "Automation Reference"
 order: 0.3
-dateModified: 2026-11-18
+dateModified: 2026-12-25
 ---
 
 # Advanced Settings
@@ -101,10 +101,11 @@ The prompts DevIntern sends to the agent are Markdown files bundled with the CLI
 | --------------- | ------------------------------------------- |
 | `clarity.md`    | Feasibility / clarity check before implementing |
 | `estimation.md` | Story-point estimation                      |
+| `plan-approval.md` | The plan posted for [approval](./plan-approval.md) |
 | `review.md`     | Auto-review of the PR                       |
 | `fix.md`        | Addressing review feedback                  |
 
-To override `clarity.md` or `estimation.md`, put a file with the same name in `~/.devintern/prompts/`. To override it for one repository only, use `~/.devintern/prompts/<repo>/`, where `<repo>` is the `name` of its `[[repos]]` entry in `workspace.toml`. A directory named by `DEVINTERN_PROMPTS_DIR` takes precedence over both. Keep the frontmatter (`name`, `description`, `placeholders`, `requiredSections`) and the `{{placeholder}}` tokens from the bundled file; a placeholder with no value fails the run.
+To override `clarity.md`, `estimation.md`, or `plan-approval.md`, put a file with the same name in `~/.devintern/prompts/`. To override it for one repository only, use `~/.devintern/prompts/<repo>/`, where `<repo>` is the `name` of its `[[repos]]` entry in `workspace.toml`. A directory named by `DEVINTERN_PROMPTS_DIR` takes precedence over both. Keep the frontmatter (`name`, `description`, `placeholders`, `requiredSections`) and the `{{placeholder}}` tokens from the bundled file; a placeholder with no value fails the run.
 
 `review.md` and `fix.md` always come from the bundled copy, because their verdicts decide whether a PR is approved.
 

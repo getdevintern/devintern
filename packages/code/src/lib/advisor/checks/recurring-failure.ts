@@ -8,6 +8,7 @@ import { findingSubject, runEvidence, sampleNeeded } from "../check";
 import type { AdvisorCheck } from "../check";
 import { isSettled } from "../data";
 import type { AdvisorRun } from "../data";
+import { endedAtPlanApproval } from "../../task/plan-approval/outcome";
 import type { FindingDraft } from "../types";
 
 const CHECK = "recurring-failure";
@@ -46,6 +47,7 @@ function countsAsFailure(run: AdvisorRun): boolean {
     run.status !== "succeeded" &&
     run.outcomeClass !== undefined &&
     run.failureStage !== undefined &&
+    !endedAtPlanApproval(run) &&
     !(run.origin === "auto_merge" && run.outcomeClass === "review_hold") &&
     !USAGE_LIMIT.test(run.reason ?? "")
   );

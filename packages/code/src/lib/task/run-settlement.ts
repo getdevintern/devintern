@@ -19,6 +19,7 @@ import { isMarkdownTaskTracker } from "../trackers/markdown/markdown-task-tracke
 import type { MarkdownTaskRaw } from "../trackers/markdown/markdown-task-tracker-client";
 import { actionedSourceKeyFromEnv, recordTaskActioned } from "./actioned-state";
 import { recordActionedWithoutPr } from "./actioned-without-pr";
+import { clearPlanRecord } from "./plan-approval/record";
 import { finishUnfinishedRun } from "./preserve-work";
 
 type TrackerTask = Awaited<ReturnType<TaskTrackerClient["getTask"]>>;
@@ -207,6 +208,11 @@ async function settleDeliveredRun(
     disposition.reason,
     deliveryRunOutcome(disposition.status, runContext.activeTaskContext?.prDeliveryFailure),
   );
+  // A later edit of the ticket starts with a new plan. A failed or blocked run
+  // keeps the approval, so its retry does not ask again.
+  if (disposition.status === "succeeded" && !isMarkdownTaskTracker(tracker)) {
+    clearPlanRecord(workflowKey);
+  }
   // A later reopen of the ticket starts with a clean retry slate.
   clearRetryState(workflowKey);
 }

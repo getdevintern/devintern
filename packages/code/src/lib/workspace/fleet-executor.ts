@@ -30,6 +30,8 @@ import { effectiveRoutingRules, routeTask, routeTaskWithRules, toRoutableTask } 
 import type { RoutableTask } from "./router";
 import { modelRoutingEnvValue } from "./model-routing-env";
 import { MODEL_ROUTING_ENV } from "../agent/model-routing";
+import { resolvePlanApproval } from "./config-teams-repos";
+import { PLAN_APPROVAL_ENV } from "../task/plan-approval/mode";
 import { RUN_ORIGIN_ENV } from "../observability/analytics";
 import { AUTOMATION_ID_ENV } from "../automation/acquirer";
 import { withoutPrFlags } from "../automation/config";
@@ -629,6 +631,11 @@ function buildTaskChildEnv(
     // Always set (possibly to undefined) so a value never leaks from the
     // worker's own environment into an unrouted or unstacked run.
     [MODEL_ROUTING_ENV]: modelRoutingEnvValue(config, workspaceDir, options.agentSelection),
+    // Tracker tickets only: ad-hoc tasks and error fixes have no ticket thread to answer in.
+    [PLAN_APPROVAL_ENV]:
+      (options.runOrigin ?? "worker") === "worker"
+        ? resolvePlanApproval(config.defaults, repo)
+        : undefined,
     [STACKED_ON_ENV]: stackedOn ? encodeStackBaseEnv(stackedOn) : undefined,
     ...(options.pickupRunId !== undefined
       ? { [PICKUP_RUN_ID_ENV]: String(options.pickupRunId) }

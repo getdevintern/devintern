@@ -37,15 +37,17 @@ const promptMode = agentInput.includes("You are the last gate before a pull requ
   ? "merge-review"
   : agentInput.includes("# Suggest first tasks")
     ? "suggest"
-    : agentInput.includes("E2EVERIFYVERDICT")
-      ? "verify"
-      : agentInput.includes("You are reviewing a pull request")
-        ? "auto-review-feedback"
-        : agentInput.includes("## Feedback to Address")
-          ? "auto-review-fix"
-          : agentInput.includes("# Git Hook Error - Fix Required")
-            ? "hook-fix"
-            : undefined;
+    : agentInput.includes("# Plan for Approval")
+      ? "plan"
+      : agentInput.includes("E2EVERIFYVERDICT")
+        ? "verify"
+        : agentInput.includes("You are reviewing a pull request")
+          ? "auto-review-feedback"
+          : agentInput.includes("## Feedback to Address")
+            ? "auto-review-fix"
+            : agentInput.includes("# Git Hook Error - Fix Required")
+              ? "hook-fix"
+              : undefined;
 // Per-prompt `incomplete` mode for a long-lived worker that must succeed on one
 // ticket and report another incomplete. Like E2E_FAIL_PROMPT_MARKER below, the
 // marker must be alphanumeric so Markdown escaping cannot hide it.
@@ -261,6 +263,26 @@ if (mode === "suggest") {
         acceptance: ["The greeting reads Hello, world!."],
       }));
   console.log(JSON.stringify({ tasks }));
+  process.exit(0);
+}
+
+// A plan for approval. A revision (the prompt then holds the plan before it)
+// repeats every `E2EPLANFEEDBACK<TOKEN>` it was given, so a test can follow a
+// comment into the next plan.
+if (mode === "plan") {
+  const feedback = [...new Set(agentInput.match(/E2EPLANFEEDBACK[A-Z0-9]+/g))];
+  const revised = agentInput.includes("## Previous Plan");
+  console.log(
+    JSON.stringify({
+      change: revised ? `Follows ${feedback.join(" ")}.` : "",
+      summary: "Change the greeting.",
+      approach: [revised ? "E2EPLANSECOND edit the greeting" : "E2EPLANFIRST edit the greeting"],
+      files: [{ path: "src/greeting.ts", isNew: false }],
+      tests: "bun run test",
+      notIncluded: ["Translations"],
+      decisions: ["Keep the export name, because other files import it"],
+    }),
+  );
   process.exit(0);
 }
 

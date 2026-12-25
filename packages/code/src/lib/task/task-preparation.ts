@@ -18,6 +18,8 @@ import type { MarkdownTaskRaw } from "../trackers/markdown/markdown-task-tracker
 import { TASK_SKIP_EXIT_CODE, isWorkerChild } from "../worker/usage-limit-protocol";
 import { QUEUE_CLAIM_ENV } from "../workspace/queue-failure-reason";
 import { reportAgentSessionRunStarted } from "./agent-session-report";
+import { endStoppedPlanRun, openPlanGate, unansweredPlanReason } from "./plan-approval/gate";
+import type { PlanGate } from "./plan-approval/gate";
 import { isConfidentialTask } from "./confidential";
 import { writeRunOutcomeHint } from "../worker/run-outcome-protocol";
 import { resolveTriggerLabels } from "./trigger-labels";
@@ -38,6 +40,8 @@ interface PreparedTask {
   projectKey: string;
   descriptionText: ReturnType<TaskTrackerClient["extractDescriptionText"]>;
   priorRetryState: ReturnType<typeof getRetryState>;
+  /** Where the ticket's plan approval stands. */
+  planGate: PlanGate;
 }
 
 /**
@@ -127,6 +131,17 @@ export async function prepareTask(input: {
   recordRunTicket({
     description: TaskFormatter.buildTaskDescriptionMarkdown(taskDetails),
   });
+  const planGate = openPlanGate({
+    tracker,
+    task,
+    taskKey: workflowKey,
+    comments,
+    descriptionText,
+  });
+  if (planGate.kind === "stop") {
+    await endStoppedPlanRun(workflowKey, planGate.reason);
+    return null;
+  }
   return {
     taskPrefix,
     markdownInput,
@@ -140,7 +155,9 @@ export async function prepareTask(input: {
     projectSettings,
     projectKey,
     descriptionText,
-    priorRetryState,
+    // Posting a plan was not an incomplete attempt, so the prompt must not say so.
+    priorRetryState: planGate.afterPlan ? null : priorRetryState,
+    planGate,
   };
 }
 
@@ -281,8 +298,11 @@ async function applyRetryGate(input: {
     });
 
     if (decision.skip) {
-      console.log(`\n⏭️  Skipping ${workflowKey} - ${decision.reason}`);
+      const planReason = unansweredPlanReason(workflowKey);
+      console.log(`\n⏭️  Skipping ${workflowKey} - ${planReason ?? decision.reason}`);
       console.log();
+      // Lets the worker log the same reason for its skip.
+      if (planReason) writeRunOutcomeHint({ status: "escalated", reason: planReason });
 
       endSkippedRun(totalTasks);
       return null;

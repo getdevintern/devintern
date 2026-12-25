@@ -5,6 +5,7 @@ import { formatSpan } from "@/lib/utils";
 /** Pipeline steps that end by recording a stage row of their own. */
 const STEP_STAGES: Partial<Record<string, RunStageRecord["stage"]>> = {
   feasibility: "feasibility",
+  "plan-approval": "plan_approval",
   implement: "implementation",
   verify: "verify",
   "auto-review": "auto_review",

@@ -4,7 +4,7 @@ sidebarLabel: "Worker"
 description: "Use when running DevIntern as a long-running worker that picks up tracker tasks, handles PR reviews and CI failures, and runs as a service."
 section: "Automation"
 order: 2
-dateModified: 2026-12-08
+dateModified: 2026-12-25
 ---
 
 # Worker Daemon
@@ -86,6 +86,8 @@ Polling works with all trackers. Some need one extra setting:
 A folder of markdown tasks is the quickest way to try the worker without a tracker account. With several boards or tracker accounts, use [teams](./workspaces.md#multiple-teams-and-tracker-boards).
 
 Each task runs through the normal pipeline with `[defaults].worker_task_args` (default `--create-pr`). After a PR is created the ticket is recorded as actioned and is not re-implemented until it changes; see [Tickets already actioned after a PR](./worker-troubleshooting.md#tickets-already-actioned-after-a-pr).
+
+To agree on the approach before the worker writes any code, turn on [plan approval](./plan-approval.md).
 
 ### Ticket dependencies
 

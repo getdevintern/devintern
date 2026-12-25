@@ -1,27 +1,18 @@
 import { existsSync, readFileSync, writeFileSync } from "fs";
 import { join } from "path";
 import {
-  buildHarnessInvocation,
-  buildPromptArgs,
   detectMaxTurnsReached,
   findMaxTurnsReachedLine,
   isConstrainedMode,
   resolveExecutablePathWithRetry,
-  UsageLimitError,
 } from "@devintern/agent-harness";
 import type { AgentHarness, AgentRunOptions } from "@devintern/agent-harness";
-import { agentTimeoutMinutes, runAgentProcess } from "./agent-process";
-import { completedJsonBeforeLimit, hasCompleteJson } from "./completed-before-limit";
+import { runAnalysisAgent } from "./analysis-agent";
 import { ReadonlyAnalysisError } from "./analysis-mode";
-import { HarnessUnavailableError, detectHarnessStartupFailure } from "./harness-startup";
-import { throwIfProviderBlocked } from "./provider-block";
 import { parseAgentJsonObject } from "./json";
-import { agentSandboxPolicy, getSandbox } from "./sandbox";
-import { harnessSpawnEnv } from "./spawn";
 import { parseTaskPrediction } from "./task-prediction";
 import type { TaskPrediction } from "./task-prediction";
 import { taskOutputDir } from "../config/output-dir";
-import { createHarnessLogSink } from "../observability/harness-logs";
 import {
   reportAgentSessionAssessment,
   reportAgentSessionUnassessed,
@@ -84,78 +75,20 @@ export async function runClarityCheck(
   // Read the clarity assessment content
   const clarityContent = readFileSync(clarityFile, "utf8");
 
-  const { args: clarityArgs, env: clarityEnv } = await buildHarnessInvocation(
-    harness,
-    resolvedPath,
-    runOptions,
-  );
   console.log(`🔍 Running feasibility assessment with ${harness.displayName}...`);
-  console.log(`   Command: ${executablePath} ${clarityArgs.join(" ")}`);
-  console.log(`   Input: ${clarityFile}`);
-
-  // Spawn agent process for clarity check
-  const spawnArgs = [...clarityArgs, ...buildPromptArgs(harness, clarityContent)];
-  const runStartedAt = Date.now();
-  const exit = await runAgentProcess(
-    {
-      resolvedPath,
-      args: spawnArgs,
-      spawnOptions: { stdio: ["ignore", "pipe", "pipe"], env: harnessSpawnEnv(clarityEnv) },
-      sandbox: await getSandbox(harness.name),
-      policy: agentSandboxPolicy(),
-      sink: createHarnessLogSink({
-        harness,
-        label: "clarity",
-        taskKey,
-        cwd: process.cwd(),
-        command: [resolvedPath, ...spawnArgs],
-      }),
-    },
-    {
-      harness,
-      call: { step: "feasibility", model: runOptions.model, effort: runOptions.effort },
-      timeoutMinutes: agentTimeoutMinutes(),
-      completedOutput: completedJsonBeforeLimit(parseClarityResponse),
-      completeResult: hasCompleteJson(parseClarityResponse),
-    },
-  );
-
-  if (exit.kind === "spawn_error") {
-    if (exit.error.code === "ENOENT") {
-      throw new HarnessUnavailableError(
-        `${harness.displayName} CLI not found at: ${executablePath}\nPlease install ${harness.displayName} or specify the correct path with --agent-path`,
-        { harnessName: harness.name },
-      );
-    }
-    throw new Error(`Failed to run ${harness.displayName} clarity check: ${exit.error.message}`);
-  }
-  if (exit.kind === "timed_out") {
-    throw new Error(
-      `${harness.displayName} clarity check timed out after ${exit.timeoutMinutes} minutes`,
-    );
-  }
-  if (exit.kind === "usage_limited") {
-    throw new UsageLimitError(exit.usage.resetsAt, exit.usage.period, exit.usage.source);
-  }
-
-  const { code, stdout, stderr, events } = exit;
-  if (code !== 0) {
-    throwIfProviderBlocked(harness, { exitCode: code, stdout, stderr, events });
-    const startupFailure = detectHarnessStartupFailure({
-      exitCode: code,
-      stdout,
-      stderr,
-      durationMs: Date.now() - runStartedAt,
-      events,
-    });
-    if (startupFailure) {
-      throw new HarnessUnavailableError(
-        `${harness.displayName} (${executablePath}) could not start: ${startupFailure.reason}`,
-        { harnessName: harness.name },
-      );
-    }
-    throw new Error(`Agent clarity check exited with code ${code}`);
-  }
+  const { stdout, stderr } = await runAnalysisAgent({
+    harness,
+    executablePath,
+    resolvedPath,
+    prompt: clarityContent,
+    promptFile: clarityFile,
+    taskKey,
+    activity: "clarity check",
+    logLabel: "clarity",
+    step: "feasibility",
+    runOptions,
+    parse: parseClarityResponse,
+  });
 
   try {
     // Parse the JSON response from agent

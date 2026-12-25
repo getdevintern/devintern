@@ -7,10 +7,13 @@ import { resolveJiraSiteUrl } from "../trackers/jira/auth";
 import { UsageLimitError } from "@devintern/agent-harness";
 import { runAnalysisWithFallback } from "../agent/analysis-mode";
 import { postClarityComment, runClarityCheck } from "../agent/clarity";
+import type { ClarityAssessment } from "../agent/clarity";
 import type { TaskPrediction } from "../agent/task-prediction";
 import { resolveExecutionPreferences } from "../agent/execution-preferences";
 import type { EffectiveExecutionPreferences } from "../agent/execution-preferences";
-import { applyModelRouting } from "./apply-model-routing";
+import { applyModelRouting, deferredTaskPrediction } from "./apply-model-routing";
+import type { PlanGate } from "./plan-approval/gate";
+import { runPlanStep } from "./plan-approval/step";
 import { recordImplementationStage } from "./implementation-stage";
 import { resolveAgentEffort, resolveAgentModel } from "../agent/model";
 import { getAgentRuntimeOverrides, setAgentRuntimeOverrides } from "../agent/runtime-overrides";
@@ -87,7 +90,7 @@ interface FeasibilityCheckInput {
  */
 async function runFeasibilityCheck(
   input: FeasibilityCheckInput,
-): Promise<TaskPrediction | undefined> {
+): Promise<ClarityAssessment | undefined> {
   const { taskDetails, workflowKey, tracker, attachmentMap, totalTasks } = input;
   const options = runContext.options;
   const resolvedAgent = runContext.resolvedAgent;
@@ -404,6 +407,12 @@ interface TaskExecutionContext extends ImplementationInput {
   relatedIssues: Awaited<ReturnType<TaskTrackerClient["getRelatedWorkItems"]>>;
   priorRetryState: ReturnType<typeof getRetryState>;
   pickup: SessionPickupDecision;
+  /** Where the ticket's plan approval stands. */
+  planGate: PlanGate;
+  /** Size and traits of the task, once the feasibility step ran. */
+  prediction?: TaskPrediction;
+  /** The feasibility check passed, in this run or an earlier one. */
+  feasibilityPassed?: boolean;
 }
 
 export const taskSteps: readonly TaskStep<TaskExecutionContext>[] = [
@@ -430,31 +439,37 @@ export const taskSteps: readonly TaskStep<TaskExecutionContext>[] = [
   },
   {
     name: "feasibility",
-    run: async ({
-      taskDetails,
-      workflowKey,
-      tracker,
-      attachmentMap,
-      totalTasks,
-      skipClarityCheck,
-      pickup,
-      operatorReply,
-      agentRequested,
-    }) => {
+    run: async (context) => {
+      const { pickup, planGate, skipClarityCheck } = context;
       const deferred = pickup?.kind === "resume" ? pickup.session.deferred : undefined;
-      let prediction: TaskPrediction | undefined;
       if (deferred?.feasibilityDone) {
         console.log("\n⏭️  Feasibility check passed before the run was deferred; skipping");
+        context.prediction = planGate?.feasibility ?? deferredTaskPrediction(pickup);
+        context.feasibilityPassed = true;
+      } else if (planGate?.feasibility) {
+        console.log("\n⏭️  Feasibility check passed before the plan was posted; skipping");
+        context.prediction = planGate.feasibility;
+        context.feasibilityPassed = true;
       } else if (!skipClarityCheck) {
-        prediction = await runFeasibilityCheck({
-          taskDetails,
-          workflowKey,
-          tracker,
-          attachmentMap,
-          totalTasks,
-          operatorReply,
-        });
+        const assessment = await runFeasibilityCheck(context);
+        context.prediction = assessment;
+        context.feasibilityPassed = assessment?.isImplementable === true;
       }
+    },
+  },
+  {
+    name: "plan-approval",
+    run: async (context) => {
+      const { workflowKey, planGate, agentRequested, prediction, pickup } = context;
+      const waiting = await runPlanStep({
+        ...context,
+        gate: planGate,
+        taskKey: workflowKey,
+        prediction,
+        feasibilityPassed: context.feasibilityPassed === true,
+      });
+      if (waiting) return { kind: "halt", reason: waiting };
+      // A rule chooses the implementation model, so a run that stops at the plan has none.
       applyModelRouting({
         taskKey: workflowKey,
         agent: runContext.resolvedAgent,
@@ -462,6 +477,7 @@ export const taskSteps: readonly TaskStep<TaskExecutionContext>[] = [
         prediction,
         pickup,
       });
+      return undefined;
     },
   },
   {
@@ -556,6 +572,7 @@ export async function processSingleTask(
       projectKey,
       descriptionText,
       priorRetryState,
+      planGate,
     } = prepared;
 
     displayTaskSummary({ taskDetails, tracker, linkedResources, relatedIssues, comments });
@@ -691,6 +708,7 @@ export async function processSingleTask(
         relatedIssues,
         priorRetryState,
         pickup,
+        planGate,
         projectSettings,
         projectKey,
         resumeBranch: pickup.kind === "resume" ? pickup.session.branch : undefined,

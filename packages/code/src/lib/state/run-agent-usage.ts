@@ -22,6 +22,7 @@ import {
 
 export const AGENT_USAGE_STEPS = [
   "feasibility",
+  "plan-approval",
   "implement",
   "commit-fix",
   "verify",

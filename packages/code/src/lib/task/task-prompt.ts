@@ -15,6 +15,9 @@ import { confidentialPromptSection, isConfidentialTask } from "./confidential";
 import { TaskFormatter } from "./formatter";
 import type { RetryPromptContext } from "./formatter";
 import { appendLinearGuidance } from "./linear-guidance";
+import { appendApprovedPlan } from "./plan-approval/prompt-section";
+import type { PlanGate } from "./plan-approval/gate";
+import { PLAN_WAIT_REASON } from "./plan-approval/outcome";
 import { downloadTaskAttachments } from "./task-attachments";
 
 /**
@@ -52,7 +55,10 @@ export function buildRetryPromptContext(input: {
       retryContext.previousReport = pickup.session.report;
       retryContext.landedWork = pickup.session.landed;
     }
-    retryContext.previousFailureSummary = pickup.session.outcomeReason;
+    // A plan that waited for approval says nothing about the work on the branch.
+    if (pickup.session.outcomeReason !== PLAN_WAIT_REASON) {
+      retryContext.previousFailureSummary = pickup.session.outcomeReason;
+    }
   } else {
     retryContext.previousFailureSummary = lastFailureSummary;
   }
@@ -73,6 +79,8 @@ export async function materializeTaskPrompt(input: {
   pickup: SessionPickupDecision;
   /** Replies section of a re-queued ad-hoc task (`formatOperatorReplies`), or `""`. */
   operatorReply: string;
+  /** The approved plan goes into the prompt. */
+  planGate?: PlanGate;
 }): Promise<{ taskDir: string; outputFile: string; attachmentMap: Map<string, string> }> {
   const { task, taskDetails, tracker, relatedIssues, workflowKey, priorRetryState, pickup } = input;
 
@@ -149,6 +157,7 @@ export async function materializeTaskPrompt(input: {
       retryContext,
     );
   }
+  appendApprovedPlan(outputFile, input.planGate);
   appendLinearGuidance(outputFile, delegatedRunContext());
   if (isConfidentialTask(task)) {
     appendFileSync(outputFile, confidentialPromptSection(workflowKey), "utf8");

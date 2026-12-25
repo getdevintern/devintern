@@ -89,6 +89,13 @@ function readHistory(pickup: ModelRoutingInput["pickup"]): TaskHistory | null {
   }
 }
 
+/** What the feasibility check predicted in the deferred run this one resumes, if it is known. */
+export function deferredTaskPrediction(
+  pickup: SessionPickupDecision | undefined,
+): TaskPrediction | undefined {
+  return readHistory(pickup)?.prediction;
+}
+
 /** Whether a deferred run already implemented the task, or began to, on this harness. */
 function implementationBegan(pickup: ModelRoutingInput["pickup"], harness: string): boolean {
   const deferred = pickup?.kind === "resume" ? pickup.session.deferred : undefined;

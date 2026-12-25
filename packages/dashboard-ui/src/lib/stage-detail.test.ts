@@ -23,6 +23,13 @@ test("malformed JSON falls back gracefully", () => {
   expect(result.raw).toBe(detail);
 });
 
+test("a plan for approval renders as markdown", () => {
+  const plan = "**Approach**\n\n1. Add the endpoint";
+  expect(parseStageDetail("plan_approval", JSON.stringify({ plan }))).toMatchObject({
+    markdown: plan,
+  });
+});
+
 test("feasibility stage renders summary as markdown and structured fields", () => {
   const detail = JSON.stringify({
     isImplementable: true,

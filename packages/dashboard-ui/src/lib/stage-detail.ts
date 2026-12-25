@@ -16,6 +16,7 @@ import { shortSha } from "@/lib/sha";
 
 export type RunStage =
   | "feasibility"
+  | "plan_approval"
   | "implementation"
   | "verify"
   | "auto_review"
@@ -164,6 +165,8 @@ function parseKnownShape(
   switch (stage) {
     case "feasibility":
       return parseFeasibility(obj);
+    case "plan_approval":
+      return typeof obj.plan === "string" ? { markdown: obj.plan } : null;
     case "implementation":
       return parseImplementation(obj);
     case "verify":

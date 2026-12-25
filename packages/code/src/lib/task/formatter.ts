@@ -770,6 +770,51 @@ If you need clarification on any requirements or if the task description is uncl
   }
 
   /**
+   * The ticket fields a bundled analysis prompt interpolates, each framed as
+   * external content. Header fields (key, summary, labels/components) can carry
+   * injected instructions too, so they are framed like every other one.
+   *
+   * @param taskDetails - Normalized task details
+   * @param trackerBaseUrl - Optional tracker base URL
+   * @param attachmentMap - Optional attachment URL map
+   */
+  static ticketPromptFields(
+    taskDetails: FormattedTaskDetails,
+    trackerBaseUrl?: string,
+    attachmentMap?: Map<string, string>,
+    richContentConverter: RichContentConverter = convertADFToMarkdown,
+  ) {
+    const { labels, components, linkedResources, relatedIssues, comments } = taskDetails;
+    const descriptionMarkdown = this.renderDescription(
+      taskDetails.renderedDescription,
+      taskDetails.description,
+      trackerBaseUrl,
+      attachmentMap,
+      richContentConverter,
+    );
+    return {
+      key: this.frameExternal(taskDetails.key, "task key"),
+      summary: this.frameExternal(taskDetails.summary, "task summary"),
+      metadata: this.frameExternal(this.renderMetadata(labels, components), "task metadata"),
+      description: descriptionMarkdown.trim()
+        ? untrustedContentBlock(descriptionMarkdown.trimEnd(), "task description")
+        : "*No description provided*",
+      linkedResources: this.frameExternal(
+        this.renderLinkedResources(linkedResources, true),
+        "linked resources",
+      ),
+      relatedIssues: this.frameExternal(
+        this.renderRelatedIssuesSummary(relatedIssues),
+        "related work items",
+      ),
+      comments: this.commentsPromptSection(
+        this.renderRecentComments(comments, trackerBaseUrl, attachmentMap, richContentConverter),
+        taskDetails.omittedCommentCount,
+      ),
+    };
+  }
+
+  /**
    * Build an agent prompt asking for a JSON clarity/feasibility assessment.
    *
    * @param taskDetails - Normalized task details
@@ -783,49 +828,14 @@ If you need clarification on any requirements or if the task description is uncl
     richContentConverter: RichContentConverter = convertADFToMarkdown,
     promptOptions: LoadPromptOptions = {},
   ): string {
-    const {
-      key,
-      summary,
-      renderedDescription,
-      description,
-      labels,
-      components,
-      linkedResources,
-      relatedIssues,
-      comments,
-    } = taskDetails;
-
-    const descriptionMarkdown = this.renderDescription(
-      renderedDescription,
-      description,
-      trackerBaseUrl,
-      attachmentMap,
-      richContentConverter,
-    );
-
-    // Tracker-controlled header fields (key, summary, labels/components) can
-    // carry injected instructions too, so frame them like every other external
-    // field rather than passing them through verbatim.
     return loadPrompt(
       "clarity",
       {
-        key: this.frameExternal(key, "task key"),
-        summary: this.frameExternal(summary, "task summary"),
-        metadata: this.frameExternal(this.renderMetadata(labels, components), "task metadata"),
-        description: descriptionMarkdown.trim()
-          ? untrustedContentBlock(descriptionMarkdown.trimEnd(), "task description")
-          : "*No description provided*",
-        linkedResources: this.frameExternal(
-          this.renderLinkedResources(linkedResources, true),
-          "linked resources",
-        ),
-        relatedIssues: this.frameExternal(
-          this.renderRelatedIssuesSummary(relatedIssues),
-          "related work items",
-        ),
-        comments: this.commentsPromptSection(
-          this.renderRecentComments(comments, trackerBaseUrl, attachmentMap, richContentConverter),
-          taskDetails.omittedCommentCount,
+        ...this.ticketPromptFields(
+          taskDetails,
+          trackerBaseUrl,
+          attachmentMap,
+          richContentConverter,
         ),
         taskTraits: renderTraitDefinitions(),
       },

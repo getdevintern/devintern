@@ -4,6 +4,8 @@ import { isAbsolute } from "path";
 import { supportsPolling, trackersSupportingPolling } from "../trackers/capabilities";
 import { DEPENDENCY_MODES, isDependencyMode } from "../dependencies/gate";
 import type { DependencyMode } from "../dependencies/gate";
+import { isPlanApprovalMode, PLAN_APPROVAL_MODES } from "../task/plan-approval/mode";
+import type { PlanApprovalMode } from "../task/plan-approval/mode";
 import { readTeamPrFlags } from "./config-team-prs";
 import { repoAutoMergeReview } from "./config-auto-merge";
 import { readPrBodySettings } from "./config-pr";
@@ -101,6 +103,7 @@ export function parseDefaultsSection(
       }) ?? DEFAULT_POLL_INTERVAL_SECONDS,
     dependencyMode: readDependencyMode(defaultsTable, errors),
     ...optionalUsageLimitResume(defaultsTable, "[defaults]", errors),
+    ...optionalPlanApproval(defaultsTable, "[defaults]", errors),
     harnessQuotaReservePercent:
       readOptionalInteger(defaultsTable, "harness_quota_reserve_percent", "[defaults]", errors, {
         min: 0,
@@ -121,6 +124,50 @@ function optionalUsageLimitResume(
   if (raw === "failover" || raw === "wait") return { usageLimitResume: raw };
   errors.push(`${label}.usage_limit_resume must be one of: failover, wait.`);
   return {};
+}
+
+/** An optional `plan_approval` key (`[defaults]` or `[[repos]]`). */
+function optionalPlanApproval(
+  table: Record<string, unknown>,
+  label: string,
+  errors: string[],
+): { planApproval?: PlanApprovalMode } {
+  const raw = readString(table, "plan_approval", label, errors);
+  if (raw === undefined) return {};
+  if (isPlanApprovalMode(raw)) return { planApproval: raw };
+  errors.push(`${label}.plan_approval must be one of: ${PLAN_APPROVAL_MODES.join(", ")}.`);
+  return {};
+}
+
+/** Report `plan_approval` settings that need the ticket comments `--skip-comments` turns off. */
+export function validatePlanApprovalComments(
+  defaults: WorkspaceDefaults,
+  repos: RepoConfig[],
+  errors: string[],
+): void {
+  if (!defaults.workerTaskArgs?.trim().split(/\s+/).includes("--skip-comments")) return;
+  const settings = [
+    { key: "[defaults].plan_approval", mode: defaults.planApproval },
+    ...repos.map(({ name, planApproval }) => ({
+      key: `[[repos]] "${name}".plan_approval`,
+      mode: planApproval,
+    })),
+  ];
+  for (const { key, mode } of settings) {
+    if (mode === undefined || mode === "off") continue;
+    errors.push(
+      `${key} = "${mode}" posts plans as ticket comments, but [defaults].worker_task_args has ` +
+        `--skip-comments. Remove --skip-comments or set ${key} to "off".`,
+    );
+  }
+}
+
+/** A repo's `plan_approval`, falling back to `[defaults]`. */
+export function resolvePlanApproval(
+  defaults: Pick<WorkspaceDefaults, "planApproval">,
+  repo: Pick<RepoConfig, "planApproval">,
+): PlanApprovalMode {
+  return repo.planApproval ?? defaults.planApproval ?? "off";
 }
 
 /**
@@ -222,6 +269,7 @@ export function parseReposSection(
       ...(gitAuthor ? { gitAuthor } : {}),
       pipelineFile: readString(table, "pipeline_file", label, errors),
       ...optionalUsageLimitResume(table, label, errors),
+      ...optionalPlanApproval(table, label, errors),
       ...(table.auto_merge_safe_paths === undefined
         ? {}
         : { autoMergeSafePaths: readGlobList(table, "auto_merge_safe_paths", label, errors) }),

@@ -115,6 +115,7 @@ export interface RunStageRecord {
   runId: number;
   stage:
     | "feasibility"
+    | "plan_approval"
     | "implementation"
     | "verify"
     | "auto_review"

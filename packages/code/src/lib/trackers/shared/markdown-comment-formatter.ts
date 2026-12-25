@@ -18,6 +18,12 @@ export const AGENT_INPUT_NEEDED_MARKER = "The agent needs input";
 /** Heading of the comment explaining why a changed issue was not run. */
 export const RUN_HELD_MARKER = "DevIntern held this task";
 
+/**
+ * Closing line of a plan comment, and what identifies one. The whole sentence
+ * is matched, not the heading: a person may well write "the plan for approval".
+ */
+export const PLAN_REPLY_MARKER = "Any other reply is feedback, and DevIntern posts a revised plan.";
+
 /** Marker strings identifying comments posted by @devintern/code automation. */
 export const DEVINTERN_MARKERS = [
   "Implementation Completed by @devintern/code",
@@ -26,6 +32,7 @@ export const DEVINTERN_MARKERS = [
   "Automated Story Points Estimation",
   PROCESSING_FAILURE_MARKER,
   AGENT_INPUT_NEEDED_MARKER,
+  PLAN_REPLY_MARKER,
   PR_LINK_COMMENT_MARKER,
   RUN_HELD_MARKER,
 ];
@@ -205,6 +212,11 @@ export function formatAgentInputNeededMarkdown(questions: string[]): string {
   );
 }
 
+/** Format the comment that asks for approval of a plan. */
+export function formatPlanApprovalMarkdown(plan: string): string {
+  return `## Plan for approval\n\n${plan}\n\nReply \`approve\` to start. ${PLAN_REPLY_MARKER}`;
+}
+
 /** True when `text` looks like a previously posted processing-failure comment. */
 export function isProcessingFailureCommentText(text: string): boolean {
   return text.includes(PROCESSING_FAILURE_MARKER);
@@ -212,7 +224,7 @@ export function isProcessingFailureCommentText(text: string): boolean {
 
 /**
  * True when `text` is any automation failure comment (incomplete implementation,
- * processing failure, or questions awaiting an answer). These mark a ticket
+ * processing failure, questions awaiting an answer, or a plan awaiting approval). These mark a ticket
  * whose last attempt did not finish, so they are excluded from "user changed
  * the ticket" detection and unlock a retry when removed.
  */
@@ -220,7 +232,8 @@ export function isAutomationFailureCommentText(text: string): boolean {
   return (
     isIncompleteImplementationCommentText(text) ||
     isProcessingFailureCommentText(text) ||
-    text.includes(AGENT_INPUT_NEEDED_MARKER)
+    text.includes(AGENT_INPUT_NEEDED_MARKER) ||
+    text.includes(PLAN_REPLY_MARKER)
   );
 }
 

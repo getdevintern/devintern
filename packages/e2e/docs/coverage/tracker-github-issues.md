@@ -100,6 +100,15 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Missing: A label read or write that fails for another reason (403, 500), and any live run. The issue keeps the In Progress label.
 - Last reviewed: 2026-12-23
 
+### GitHub Issues: plan approval before the implementation
+
+- Gap id: `e2e-tracker-github-issues-plan-approval`
+- Surface: `devintern worker` surface
+- Status: `default`
+- Evidence: `tests/local/worker-plan-approval.test.ts` (`bun run --filter @devintern/e2e test`)
+- Missing: `plan_approval = "large"`, the `devintern-plan` label, a public repository, a dashboard retry, other trackers, and any live run (unit tests cover the first four).
+- Last reviewed: 2026-12-25
+
 ## Tracker plan status
 
 ### GitHub Issues
@@ -130,6 +139,13 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Proves: after a polled issue delivers its PR, the worker's own comments and label changes and a bare `updated_at` bump do not start another run; a description edit starts exactly one, and no two PRs share a source branch. With an undefined `pr_status` label, the PR is opened, the run succeeds with a warning naming the label, and the issue is not picked up again.
 - How: same fake and wiring as the dependency test, with a refusing proxy for non-loopback traffic.
 - Run: `bun run --filter @getdevintern/code build`, then `bun test tests/local/worker-github-issues-repickup.test.ts` from `packages/e2e`.
+- Prerequisites: the built CLI (the tests are skipped without it). No network or credentials.
+
+### `tests/local/worker-plan-approval.test.ts`
+
+- Proves: with `plan_approval = "always"`, the first pickup of an issue posts one plan and ends `escalated`, with no commit, branch, PR or status label change, and later polls do nothing. `approve` starts the implementation with the plan and the remarks below it in the prompt, and opens one PR. A feedback comment gets a second plan written from it, and `approve` then implements the second.
+- How: same fake and wiring as the dependency test, with a refusing proxy for non-loopback traffic.
+- Run: `bun run --filter @getdevintern/code build`, then `bun test tests/local/worker-plan-approval.test.ts` from `packages/e2e`.
 - Prerequisites: the built CLI (the tests are skipped without it). No network or credentials.
 
 ### `tests/code/github-tracker-worker.test.ts`

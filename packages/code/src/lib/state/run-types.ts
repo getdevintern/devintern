@@ -66,6 +66,8 @@ export type RunStatus =
 
 export type RunStage =
   | "feasibility"
+  // The plan posted on the ticket for approval, before any code is written.
+  | "plan_approval"
   | "implementation"
   | "verify"
   | "auto_review"

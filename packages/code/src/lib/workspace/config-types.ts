@@ -1,5 +1,6 @@
 /** Parsed `workspace.toml` shapes. Parsing lives in `config.ts`, which re-exports these. */
 
+import type { PlanApprovalMode } from "../task/plan-approval/mode";
 import type { AutomationConfig, CronOrIntervalSchedule } from "../automation/config";
 import type { WorkerScheduleConfig } from "../worker/schedule";
 import type { EstimationConfig } from "../automation/estimation-config";
@@ -205,6 +206,8 @@ export interface WorkspaceDefaults {
   dependencyMode?: DependencyMode;
   /** `usage_limit_resume` for tasks without a repo or team value. Unset: `failover`. */
   usageLimitResume?: UsageLimitResume;
+  /** `plan_approval` for tracker tickets of repos without their own value. Unset: `off`. */
+  planApproval?: PlanApprovalMode;
   /**
    * `harness_quota_reserve_percent`: stop starting new runs on a harness when
    * a reported quota window is within this percentage of its limit (default
@@ -279,6 +282,8 @@ export interface RepoConfig {
   pipelineFile?: string;
   /** Per-repo `usage_limit_resume`; wins over `[defaults]`. */
   usageLimitResume?: UsageLimitResume;
+  /** Per-repo `plan_approval`; wins over `[defaults]`. */
+  planApproval?: PlanApprovalMode;
   /** Per-repo `auto_merge_safe_paths`; replaces the workspace list when set. */
   autoMergeSafePaths?: string[];
   /** Per-repo `auto_merge_deny_paths`; replaces the workspace list when set. */
