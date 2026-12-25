@@ -17,6 +17,9 @@ import type { RunStats } from "./run-stats";
 import { configureSqliteConnection } from "./sqlite";
 import { cancelRunForTask } from "./run-cancel";
 import { recordPlanPrUpdate } from "./plan-task-events";
+import { RunModelRoutingTable } from "./run-model-routing";
+import { listSplitTasks } from "./run-model-splits";
+import type { SplitTask } from "./run-model-splits";
 import { RunAgentUsageTable } from "./run-agent-usage";
 import { queryAgentUsageBreakdown } from "./run-agent-usage-breakdown";
 import type { AgentUsageBreakdown, AgentUsageScope } from "./run-agent-usage-breakdown";
@@ -120,6 +123,11 @@ export class RunStore {
   /** Model and token usage of each agent process of a run. */
   get agentUsage(): RunAgentUsageTable {
     return new RunAgentUsageTable(this.db);
+  }
+
+  /** Which rule chose each run's implementation model. */
+  get modelRouting(): RunModelRoutingTable {
+    return new RunModelRoutingTable(this.db);
   }
 
   /** Agent time and tokens by step, harness, and model. */
@@ -766,6 +774,11 @@ export class RunStore {
   /** Runs and agent work behind the PR outcomes by implementation model. */
   get prWork(): RunPrWorkReader {
     return new RunPrWorkReader(this.db);
+  }
+
+  /** Tasks a split rule assigned a model to at or after `since` (epoch ms). */
+  listSplitTasks(since: number): SplitTask[] {
+    return listSplitTasks(this.db, since);
   }
 
   /**

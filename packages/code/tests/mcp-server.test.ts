@@ -97,6 +97,13 @@ function createFixtureWorkspace(): {
   runs.addStage(runId, "implementation", "succeeded", "agent ran", JSON.stringify({ turns: 3 }));
   runs.finishRun(runId, "succeeded");
   const failed = runs.createRun({ origin: "task", taskKey: "PROJ-1", repo: "web" });
+  runs.modelRouting.set(failed, {
+    rule: "trial",
+    model: "opus",
+    harness: "claude-code",
+    split: true,
+    weights: { opus: 1, sonnet: 1 },
+  });
   runs.finishRun(failed, "failed", "tests failed");
   runs.close();
 
@@ -342,6 +349,11 @@ describe("devintern mcp", () => {
         const result = await call(client, tool, args);
         expect(result.isError, tool).toBeFalsy();
         expect(JSON.parse(textOf(result)), tool).toEqual(JSON.parse(stdout));
+        if (tool === "get_stats") {
+          expect(JSON.parse(stdout).stats.splitComparisons.rules).toMatchObject([
+            { rule: "trial", tooFewTasks: true, models: [{ model: "opus", withoutPr: 1 }, {}] },
+          ]);
+        }
         expect(JSON.parse(JSON.stringify(result.structuredContent)), tool).toEqual(
           JSON.parse(stdout),
         );

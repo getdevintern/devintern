@@ -7,7 +7,13 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { AutomationActivity, AutomationDeferral } from "@/lib/api-automations";
-import type { AgentUsageBreakdown, PrOutcomes, RunActivity, StatsShipped } from "@/lib/api-stats";
+import type {
+  AgentUsageBreakdown,
+  PrOutcomes,
+  RunActivity,
+  SplitComparisons,
+  StatsShipped,
+} from "@/lib/api-stats";
 import { TASKS_URL } from "@/lib/api-create-task";
 import type { RunSuggestion } from "./api-suggestions";
 
@@ -72,6 +78,18 @@ export interface RunRecord {
   workStatus?: RunWorkStatus;
   /** Branch (`saved`) or worktree path (`kept`). */
   workRef?: string;
+  /** Model rule that chose the implementation model (absent when none did). */
+  modelRouting?: RunModelRouting;
+}
+
+/** The `[[model_routing.rules]]` entry that chose a run's implementation model. */
+export interface RunModelRouting {
+  rule: string;
+  model: string;
+  harness: string;
+  split: boolean;
+  /** Weights of the split when the model was chosen. */
+  weights?: Record<string, number>;
 }
 
 /**
@@ -545,6 +563,7 @@ export interface StatsResponse {
     shipped?: StatsShipped; // Absent from older workers.
     agentUsage?: AgentUsageBreakdown; // Absent from older workers.
     prOutcomes?: PrOutcomes; // Absent from older workers.
+    splitComparisons?: SplitComparisons; // Absent when no routing split assigned a task.
     medianDurationMs: number | null;
     byHarness: {
       harness: string;

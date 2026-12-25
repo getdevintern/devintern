@@ -19,7 +19,7 @@ The dashboard shows what the worker has been doing: current and past runs, agent
 | **Automations** | Recurring automations, estimations, and scheduled jobs, with **Run now**.                                      |
 | **Pull requests** | The agent's PRs, grouped by repository and switchable between **Open** (awaiting review, oldest first) and **Merged** (up to the 50 most recently merged, newest first), each linked to its ticket. The repository with the first PR in that order is listed first. Merges are recorded when the worker sees them, so PRs merged before this feature and PRs closed without merging are not listed. **Last activity** shows the worker's latest run on each PR (such as an auto-merge escalation or a CI fix), with its status and reason, and links to that run. **Diff** opens the changes, description, and comments in place; see [Read a PR diff](#read-a-pr-diff). |
 | **Workspace**   | A read-only view of `workspace.toml`: routing, repositories, automations, credentials (key names only), and policy. |
-| **Stats**       | Success rates, durations, **PRs merged** (agent PRs whose merge time falls in the window), and **When runs happen**, a weekday × hour heatmap. Use it to move automations into quiet hours, or [share your results](#share-your-results). Success and escalation rates and the median duration exclude auto-merge decisions and runs interrupted by a worker stop or restart (the work resumes in a new run); each is shown on its own line. Also breaks down [agent time and tokens](#agent-time-and-tokens) and [PR outcomes by model](#pr-outcomes-by-model). |
+| **Stats**       | Success rates, durations, **PRs merged** (agent PRs whose merge time falls in the window), and **When runs happen**, a weekday × hour heatmap. Use it to move automations into quiet hours, or [share your results](#share-your-results). Success and escalation rates and the median duration exclude auto-merge decisions and runs interrupted by a worker stop or restart (the work resumes in a new run); each is shown on its own line. Also breaks down [agent time and tokens](#agent-time-and-tokens), [PR outcomes by model](#pr-outcomes-by-model), and the [models of a routing split](#compare-the-models-of-a-split). |
 
 ## Check worker health
 
@@ -117,6 +117,15 @@ A run of an [automation](./automations.md#suggestions-from-automation-runs) can 
 - Models get different work, so pick a size (changed lines) and compare PRs of a similar size. The size is recorded when a PR is opened, and again when a GitHub PR merges. PRs from older versions have an unknown size.
 - PRs whose model was not recorded are listed under **unknown model**, never under another model.
 - **Average tokens per merged PR** covers every run on a PR, including runs a usage limit interrupted before it was opened, but not earlier failed attempts. It leaves out PRs where a call did not report its tokens. Compare it within one harness only.
+
+## Compare the models of a split
+
+PR outcomes also cover tasks you sent to a model on purpose, so a model that gets the hard work looks worse than it is. To compare models fairly, divide tasks between them with a [`split` rule](./agent-harness.md#choose-the-model-by-predicted-size-and-traits). **Stats** then shows a **Model split comparison** per rule, with only the tasks the split assigned in the window. It appears once a split has assigned a task, and a rule you removed keeps its recorded data.
+
+- A task counts once, for the model it was first assigned, however many runs it had. **Switched** is the number of tasks that another model or agent implemented in the end, for example after a failover.
+- Tasks that failed or opened no PR are counted under **No PR**.
+- **First verify approved**, **Verify rounds**, and **Implementation** (median agent time spent implementing a task) cover finished tasks. The PR figures and token averages mean the same as in [PR outcomes by model](#pr-outcomes-by-model).
+- With fewer than 30 finished tasks for any model of the rule, a note says there is too little data to compare. Another note says when the weights changed between the tasks.
 
 ## Retry a failed run
 
@@ -241,7 +250,7 @@ Every read-only dashboard view is also a `devintern worker` subcommand. These co
 | `devintern worker runs artifacts <id> [artifact-id]` | A run's artifacts, or one artifact's content               |
 | `devintern worker runs suggestions <id>`  | Follow-up suggestions an automation run reported, and what was done with each |
 | `devintern worker suggestions`            | Open follow-up suggestions of all runs (newest 50, with the total)    |
-| `devintern worker stats`                  | Success rates, durations, agent PRs merged in the window, the shipped total, activity by hour, [PR outcomes by model](#pr-outcomes-by-model), and [agent time and tokens](#agent-time-and-tokens) (`--window 7d\|30d\|90d\|all`, default `30d`; `--tz <zone>`). Rates and the median duration exclude auto-merge decisions and runs interrupted by a worker stop or restart, each shown on its own line |
+| `devintern worker stats`                  | Success rates, durations, agent PRs merged in the window, the shipped total, activity by hour, [PR outcomes by model](#pr-outcomes-by-model), the [models of a routing split](#compare-the-models-of-a-split), and [agent time and tokens](#agent-time-and-tokens) (`--window 7d\|30d\|90d\|all`, default `30d`; `--tz <zone>`). Rates and the median duration exclude auto-merge decisions and runs interrupted by a worker stop or restart, each shown on its own line |
 | `devintern worker advise`                 | Recurring problems the [advisor](./advisor.md) found, with numbers and next steps (`--all` adds dismissed and resolved ones) |
 | `devintern worker automations`            | Automations and estimation sweeps with next and last run. Read from `workspace.toml`, so it omits the **Conflicts** and **Auto-merge** entries a running worker's dashboard adds |
 | `devintern worker prs`                    | PRs and MRs opened by the agent: open (default) or recently merged (`--state open\|merged`; `--limit N`, 1..500, default 50) |

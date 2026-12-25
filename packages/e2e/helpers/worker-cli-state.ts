@@ -212,6 +212,15 @@ export interface CliStats {
       groups: { harness: string; model?: string; prs: number }[];
       tokensPerMergedPr: { harness: string; mergedPrs: number }[];
     };
+    splitComparisons?: {
+      minFinishedTasks: number;
+      rules: {
+        rule: string;
+        weights: Record<string, number>[];
+        tooFewTasks: boolean;
+        models: { model: string; tasks: number; withPr: number }[];
+      }[];
+    };
   } | null;
 }
 

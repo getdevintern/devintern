@@ -98,12 +98,16 @@ export interface PrOutcomeCounts {
   timeToMerge: { prs: number; medianMs: number | null };
 }
 
+/** Outcomes of a set of PRs, and of those of each size. */
+export interface SizedPrOutcomes extends PrOutcomeCounts {
+  bySize: ({ size: PrSize } & PrOutcomeCounts)[];
+}
+
 /** PRs implemented by one harness and model. */
-export interface PrOutcomeGroup extends PrOutcomeCounts {
+export interface PrOutcomeGroup extends SizedPrOutcomes {
   harness: string;
   /** Absent when unknown. */
   model?: string;
-  bySize: ({ size: PrSize } & PrOutcomeCounts)[];
   /** PRs opened per week, without empty weeks. */
   perWeek: { weekStart: string; count: number }[];
 }
@@ -122,4 +126,40 @@ export interface PrOutcomes {
   prs: number;
   groups: PrOutcomeGroup[];
   tokensPerMergedPr: HarnessMergedPrTokens[];
+}
+
+/** The tasks a routing split assigned to one model, whatever ran in the end. */
+export interface SplitModelOutcomes {
+  harness: string;
+  /** The assigned model. */
+  model: string;
+  /** Tasks assigned in the window: running, without a PR, and with one together. */
+  tasks: number;
+  running: number;
+  /** Finished without a PR, failed tasks included. */
+  withoutPr: number;
+  withPr: number;
+  /** Tasks another model or harness implemented in the end, of those where that is known. */
+  switched: { tasks: number; known: number };
+  /** Over the finished tasks with a verification verdict. */
+  verify: { tasks: number; firstApproved: number; rounds: number };
+  implementation: { tasks: number; medianMs: number | null };
+  prs: SizedPrOutcomes;
+  tokensPerMergedPr: HarnessMergedPrTokens[];
+}
+
+/** One split rule, by its recorded decisions. */
+export interface SplitComparison {
+  rule: string;
+  /** Each set of weights that assigned these tasks, in order of first use. */
+  weights: Record<string, number>[];
+  /** Some model has fewer than `minFinishedTasks` finished tasks. */
+  tooFewTasks: boolean;
+  models: SplitModelOutcomes[];
+}
+
+/** The splits that assigned a task in a stats window. */
+export interface SplitComparisons {
+  minFinishedTasks: number;
+  rules: SplitComparison[];
 }

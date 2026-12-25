@@ -4,7 +4,7 @@ sidebarLabel: "Agent Harness"
 description: "Use when choosing which AI agent CLI DevIntern Code runs, setting its model or reasoning effort, configuring failover across agents, or overriding the agent per task."
 section: "Automation Reference"
 order: 0.1
-dateModified: 2026-12-24
+dateModified: 2026-12-25
 ---
 
 # Agent Harness Configuration
@@ -80,6 +80,45 @@ DevIntern picks the model for each run in this order:
 1. `<HARNESS>_MODEL` (`CLAUDE_CODE_MODEL`, `CODEX_MODEL`, `OPENCODE_MODEL`, `GROK_MODEL`, …), if set.
 2. `AGENT_MODEL`, which applies to a single harness or to the first entry of a chain.
 3. Otherwise, the harness's own default.
+
+A [model rule](#choose-the-model-by-predicted-size-and-traits) or a [per-task choice](#per-task-overrides) replaces this for a task.
+
+### Choose the model by predicted size and traits
+
+A worker can choose the model that implements a task from the size and traits its feasibility check predicted. Add rules to `workspace.toml`:
+
+```toml
+[[model_routing.rules]]
+id = "sensitive"
+traits = ["security"]
+model = "opus"
+
+[[model_routing.rules]]
+id = "sonnet-trial"
+size = ["small", "medium"]
+split = { opus = 50, sonnet = 50 }
+```
+
+The first rule that matches decides. A rule matches when all of the matchers it sets match, and each matcher accepts any value in its list.
+
+| Key       | Meaning                                                                                                                        |
+| --------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `id`      | Required, unique name. Shown with the run                                                                                      |
+| `size`    | Predicted size: `small` (up to 150 changed lines), `medium` (up to 900), `large`                                               |
+| `traits`  | Predicted traits: `ux`, `security`, `docs`, `tests`                                                                            |
+| `repos`   | Names of `[[repos]]` entries                                                                                                   |
+| `model`   | The model to use. Set either this or `split`                                                                                   |
+| `split`   | Models with weights, to divide tasks between them at random. Weights are whole numbers. Quote names with dots or slashes: `"provider/model" = 50` |
+| `harness` | Agent the model names belong to. Default: the first entry of the workspace's `AGENT_HARNESS`                                   |
+
+- A rule replaces `AGENT_MODEL` and `<HARNESS>_MODEL`. It does not apply to a task that names its own model or harness, in its [description](#per-task-overrides) or with [`worker task update`](./delegation-control.md).
+- A rule never changes the agent. When a run is on another agent, for example after a failover, the rule is not applied and the log says so. Set `harness` on rules for a repository with [its own agent](#per-repository-harness).
+- A task keeps its first choice in retries and later runs, even if you change the weights. It is chosen again only when the rule is gone or no longer lists that model.
+- Without a prediction no rule matches. That covers tasks run with `--skip-clarity-check`, automations, and Sentry fixes. Follow-up runs on a PR (CI fixes, review feedback, conflicts) and `devintern TASK-123` runs you start yourself don't use rules either.
+
+The task log, `devintern worker runs show <id>`, and the run page name the rule that chose the model, for example `Model: sonnet (rule sonnet-trial, split)`.
+
+**Comparing models.** Verification and auto-review use the implementation's model unless their step sets one, so in a split each model would judge its own work. Give both steps a fixed `model` in your [pipeline](./pipelines.md#choosing-the-agent-for-a-step), so that all tasks are judged alike. **Stats** shows [how the models of a split compare](./dashboard.md#compare-the-models-of-a-split).
 
 ## Reasoning effort
 

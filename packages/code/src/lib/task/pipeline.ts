@@ -7,8 +7,10 @@ import { resolveJiraSiteUrl } from "../trackers/jira/auth";
 import { UsageLimitError } from "@devintern/agent-harness";
 import { runAnalysisWithFallback } from "../agent/analysis-mode";
 import { postClarityComment, runClarityCheck } from "../agent/clarity";
+import type { TaskPrediction } from "../agent/task-prediction";
 import { resolveExecutionPreferences } from "../agent/execution-preferences";
 import type { EffectiveExecutionPreferences } from "../agent/execution-preferences";
+import { applyModelRouting } from "./apply-model-routing";
 import { recordImplementationStage } from "./implementation-stage";
 import { resolveAgentEffort, resolveAgentModel } from "../agent/model";
 import { getAgentRuntimeOverrides, setAgentRuntimeOverrides } from "../agent/runtime-overrides";
@@ -80,8 +82,12 @@ interface FeasibilityCheckInput {
 /**
  * Run the pre-implementation feasibility assessment, aborting single-task runs
  * that fail it. Usage limits propagate so the worker can fail over.
+ *
+ * @returns The assessment, for its size and traits; undefined when there is none
  */
-async function runFeasibilityCheck(input: FeasibilityCheckInput): Promise<void> {
+async function runFeasibilityCheck(
+  input: FeasibilityCheckInput,
+): Promise<TaskPrediction | undefined> {
   const { taskDetails, workflowKey, tracker, attachmentMap, totalTasks } = input;
   const options = runContext.options;
   const resolvedAgent = runContext.resolvedAgent;
@@ -154,6 +160,7 @@ async function runFeasibilityCheck(input: FeasibilityCheckInput): Promise<void> 
     } catch {
       /* ignore */
     }
+    return assessment ?? undefined;
   } catch (clarityError) {
     // Account-global usage limits must abort the run so the worker can
     // fail over. Swallowing them here used to launch implementation on
@@ -182,6 +189,7 @@ async function runFeasibilityCheck(input: FeasibilityCheckInput): Promise<void> 
     } catch {
       /* ignore */
     }
+    return undefined;
   }
 }
 
@@ -386,6 +394,8 @@ interface TaskExecutionContext extends ImplementationInput {
   taskKey: string;
   totalTasks: number;
   skipClarityCheck: boolean;
+  /** The task description names its own harness or model. */
+  agentRequested: boolean;
   attachmentMap: Map<string, string>;
   projectSettings: ReturnType<typeof loadProjectSettings>;
   projectKey: string;
@@ -429,13 +439,14 @@ export const taskSteps: readonly TaskStep<TaskExecutionContext>[] = [
       skipClarityCheck,
       pickup,
       operatorReply,
+      agentRequested,
     }) => {
-      if (pickup?.kind === "resume" && pickup.session.deferred?.feasibilityDone) {
+      const deferred = pickup?.kind === "resume" ? pickup.session.deferred : undefined;
+      let prediction: TaskPrediction | undefined;
+      if (deferred?.feasibilityDone) {
         console.log("\n⏭️  Feasibility check passed before the run was deferred; skipping");
-        return;
-      }
-      if (!skipClarityCheck) {
-        await runFeasibilityCheck({
+      } else if (!skipClarityCheck) {
+        prediction = await runFeasibilityCheck({
           taskDetails,
           workflowKey,
           tracker,
@@ -444,6 +455,13 @@ export const taskSteps: readonly TaskStep<TaskExecutionContext>[] = [
           operatorReply,
         });
       }
+      applyModelRouting({
+        taskKey: workflowKey,
+        agent: runContext.resolvedAgent,
+        agentRequested,
+        prediction,
+        pickup,
+      });
     },
   },
   {
@@ -658,6 +676,7 @@ export async function processSingleTask(
         taskKey,
         totalTasks,
         skipClarityCheck,
+        agentRequested: execution.agentRequested,
         outputFile: "",
         taskDir: "",
         workflowKey,

@@ -1,7 +1,9 @@
 /**
  * What the feasibility check predicts about a task before it runs: how large
- * the change will be and what kind of judgment it needs. The prediction is only
- * recorded and shown; no verdict, model, or queue decision reads it.
+ * the change will be and what kind of judgment it needs. The prediction is
+ * recorded and shown, and `[[model_routing.rules]]` may choose the
+ * implementation model from it (`model-routing.ts`); no verdict or queue
+ * decision reads it.
  */
 
 import { z } from "zod";
@@ -28,8 +30,13 @@ export const TASK_TRAITS: readonly TaskTrait[] = [
   { id: "tests", description: "mainly tests" },
 ];
 
+/** Every size the feasibility check may predict, smallest first. */
+export const TASK_SIZES = ["small", "medium", "large"] as const;
+
+export type TaskSize = (typeof TASK_SIZES)[number];
+
 const predictionSchema = z.object({
-  size: z.enum(["small", "medium", "large"]).optional().catch(undefined),
+  size: z.enum(TASK_SIZES).optional().catch(undefined),
   sizeConfidence: z.enum(["low", "high"]).optional().catch(undefined),
   sizeReason: z.string().trim().min(1).optional().catch(undefined),
   traits: z.array(z.unknown()).optional().catch(undefined),
@@ -38,7 +45,7 @@ const predictionSchema = z.object({
 /** Predicted size and traits. An absent field means there is no prediction. */
 export interface TaskPrediction {
   /** Changed lines in the whole PR: up to 150, 151-900, or over 900. */
-  size?: "small" | "medium" | "large";
+  size?: TaskSize;
   /** Only set together with `size`. */
   sizeConfidence?: "low" | "high";
   /** Only set together with `size`. */

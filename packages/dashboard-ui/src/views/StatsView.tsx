@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { AgentUsageSection } from "@/components/AgentUsage";
 import { ActivityHeatmap } from "@/components/ActivityHeatmap";
 import { PrOutcomesSection } from "@/components/PrOutcomes";
+import { SplitComparisonSection } from "@/components/SplitComparison";
 import { ShareCardButton, ShareCardDialog } from "@/components/ShareCardDialog";
 import { EmptyState, FilterGroup } from "@/components/shared";
 import {
@@ -545,6 +546,7 @@ export function StatsContent({
           ) : null}
 
           <PrOutcomesSection outcomes={stats.prOutcomes} />
+          <SplitComparisonSection comparisons={stats.splitComparisons} />
         </>
       ) : null}
     </div>

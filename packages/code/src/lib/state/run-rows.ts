@@ -5,6 +5,7 @@
  * {@link RunStageRecord} values (NULL columns become absent fields), and turns
  * a {@link RunFilter}'s exact-match fields into a WHERE clause and bind params.
  */
+import { modelRoutingFromRow } from "./run-model-routing";
 import { isRunOutcomeClass, isRunWorkStatus } from "./run-outcome";
 import type {
   RunFilter,
@@ -84,6 +85,7 @@ export function runFromRow(row: Record<string, unknown>): RunRecord {
     failureCause: stringColumn(row.failure_cause),
     workStatus: isRunWorkStatus(row.work_status) ? row.work_status : undefined,
     workRef: stringColumn(row.work_ref),
+    ...modelRoutingFromRow(row),
     ...(numberColumn(row.owner_pid) !== undefined ? { ownerPid: numberColumn(row.owner_pid) } : {}),
     ...(numberColumn(row.owner_started_at) !== undefined
       ? { ownerStartedAt: numberColumn(row.owner_started_at) }

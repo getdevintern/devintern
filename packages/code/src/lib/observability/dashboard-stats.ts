@@ -10,6 +10,8 @@
 import { NOOP_OUTCOME_REASON_PREFIX } from "../agent/implementation-outcome";
 import { computePrOutcomes } from "./dashboard-pr-outcomes";
 import type { PrOutcomes } from "./dashboard-pr-outcomes";
+import { computeSplitComparisons } from "./dashboard-split-comparison";
+import type { SplitComparisons } from "./dashboard-split-comparison";
 import type { MergedAgentPr } from "../state/agent-pr-stats";
 import { weekStartIso } from "../state/run-stats-math";
 import type { AgentUsageBreakdown } from "../state/run-agent-usage-breakdown";
@@ -68,6 +70,8 @@ export type DashboardStats = RunStats &
     agentUsage?: AgentUsageBreakdown;
     /** Outcomes of the PRs opened in the window, by implementation model; absent when unreadable. */
     prOutcomes?: PrOutcomes;
+    /** The models of each routing split; absent when no split assigned a task in the window. */
+    splitComparisons?: SplitComparisons;
   };
 
 /** Largest value `Date` accepts (`±8.64e15` ms); beyond it `toISOString` throws. */
@@ -75,7 +79,8 @@ const MAX_EPOCH_MS = 8.64e15;
 
 /**
  * Read run statistics and add merged-PR counts, agent usage, PR outcomes by
- * implementation model, and the shipped metric for the same window.
+ * implementation model, routing split comparisons, and the shipped metric for
+ * the same window.
  *
  * Merge times come from the `agent_prs` registry: the host-reported merge
  * time when known, else the worker's first-seen time (the `mergedAt` the
@@ -91,7 +96,10 @@ const MAX_EPOCH_MS = 8.64e15;
  * @param timeZone - IANA zone for the run-activity buckets
  */
 export function readStats(
-  runs: Pick<RunStore, "getStats" | "listShippedRunCandidates" | "agentUsageBreakdown" | "prWork">,
+  runs: Pick<
+    RunStore,
+    "getStats" | "listShippedRunCandidates" | "agentUsageBreakdown" | "prWork" | "listSplitTasks"
+  >,
   state: Pick<
     WorkerState,
     "listMergedAgentPrMerges" | "listAgentChangeRequestRefs" | "listAgentPrStatsRows"
@@ -119,6 +127,12 @@ export function readStats(
   try {
     const opened = state.listAgentPrStatsRows(sinceFor(windowMs));
     withMerged.prOutcomes = computePrOutcomes(opened, runs.prWork);
+    const splits = computeSplitComparisons(
+      runs.listSplitTasks(sinceFor(windowMs)),
+      opened,
+      runs.prWork,
+    );
+    if (splits) withMerged.splitComparisons = splits;
   } catch {
     // Same: an older or damaged database costs only this field.
   }
