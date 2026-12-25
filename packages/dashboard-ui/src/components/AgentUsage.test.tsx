@@ -3,7 +3,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
 import { AgentUsageSection, stepLabel } from "@/components/AgentUsage";
-import type { AgentUsageBreakdown } from "@/lib/api-stats";
+import type { AgentTokenCounts, AgentUsageBreakdown } from "@/lib/api-stats";
 
 function render(usage: AgentUsageBreakdown | undefined): string {
   return renderToStaticMarkup(
@@ -55,8 +55,8 @@ test("shows coverage, unknown tokens, and the approved share", () => {
   expect(html).not.toContain("tokens from 0");
 });
 
-test("a Codex row shows its cache writes as unknown", () => {
-  const html = render({
+function renderCodex(usage: AgentTokenCounts): string {
+  return render({
     calls: 1,
     callsWithTokens: 1,
     groups: [
@@ -67,10 +67,26 @@ test("a Codex row shows its cache writes as unknown", () => {
         calls: 1,
         callsWithTokens: 1,
         durationMs: 1,
-        usage: { inputTokens: 5, cachedInputTokens: 4, outputTokens: 3 },
+        usage,
       },
     ],
   });
+}
+
+test("a Codex row shows its cache writes", () => {
+  const html = renderCodex({
+    inputTokens: 5,
+    cachedInputTokens: 4,
+    cacheWriteTokens: 21_000,
+    outputTokens: 3,
+  });
+  // Once in the table and once in the list for narrow widths.
+  expect(html.match(/<span title="21,000">21K</g)).toHaveLength(2);
+  expect(html).not.toContain(">unknown<");
+});
+
+test("a row without a cache-write count, such as an older Codex one, shows it as unknown", () => {
+  const html = renderCodex({ inputTokens: 5, cachedInputTokens: 4, outputTokens: 3 });
   // Once in the table and once in the list for narrow widths.
   expect(html.match(/>unknown</g)).toHaveLength(2);
 });

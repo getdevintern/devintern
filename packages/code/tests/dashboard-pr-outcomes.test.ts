@@ -345,7 +345,7 @@ describe("tokens per merged PR", () => {
     call(run({ origin: "ci_fix", prNumber: 1 }, { at: NOW }), "ci-fix", { usage });
     call(run({ origin: "pr_mention", prNumber: 1 }, { at: NOW }), "review-feedback", {
       harness: "codex",
-      usage: { inputTokens: 7, outputTokens: 1 },
+      usage: { inputTokens: 7, outputTokens: 1, cacheWriteTokens: 2 },
     });
     // One call without an output count makes the PR's total unknown.
     const second = run({ prNumber: 2 });
@@ -372,7 +372,7 @@ describe("tokens per merged PR", () => {
         harness: "codex",
         mergedPrs: 1,
         prsWithTokens: 1,
-        average: { inputTokens: 7, outputTokens: 1 },
+        average: { inputTokens: 7, outputTokens: 1, cacheWriteTokens: 2 },
       },
     ]);
     const cells = renderPrOutcomes(outcomes())
@@ -380,7 +380,7 @@ describe("tokens per merged PR", () => {
       .split("\n")
       .map((line) => line.split(/ {2,}/));
     expect(cells).toContainEqual(["claude-code", "2", "1", "700", "2,000", "600", "70"]);
-    expect(cells).toContainEqual(["codex", "1", "1", "7", "unknown", "unknown", "1"]);
+    expect(cells).toContainEqual(["codex", "1", "1", "7", "unknown", "2", "1"]);
 
     // One call recorded before cache writes were: the PR's count is unknown.
     db.run("UPDATE run_agent_usage SET cache_write_tokens = NULL WHERE step = 'ci-fix'");

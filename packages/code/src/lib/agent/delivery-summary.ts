@@ -129,6 +129,20 @@ function usesNoVerify(clause: string): boolean {
   return false;
 }
 
+/** Settings that turn git hooks off without `--no-verify`. */
+const HOOKS_DISABLED_PATTERN = /\b(?:HUSKY|LEFTHOOK)=(?:0|false)\b|core\.hooksPath/i;
+
+/**
+ * Whether an agent's output mentions getting past git hooks: `--no-verify`
+ * that is not clearly negated, or a setting that disables hooks.
+ *
+ * @param output - Agent output, over any number of lines
+ */
+export function mentionsHookBypass(output: string): boolean {
+  if (HOOKS_DISABLED_PATTERN.test(output)) return true;
+  return output.split(/\n|[;,]|\.\s/).some(usesNoVerify);
+}
+
 /**
  * Whether a report line says a check did not run or was bypassed. Each clause
  * is judged on its own, so "lint passes; typecheck skipped" is a caveat but

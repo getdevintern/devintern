@@ -21,11 +21,12 @@ import { openAssistant } from "@/lib/assistant-bus";
 import { RunResult } from "@/components/RunResult";
 import { EmptyState, StatusBadge, StatusPill } from "@/components/shared";
 import type { StatusTone } from "@/components/shared";
+import { TaskMessages } from "@/components/TaskMessages";
 import { TicketKey } from "@/components/TicketKey";
 import { Button } from "@/components/ui/button";
 import { triggerRunRetry, usePoll } from "@/lib/api";
 import { runAskContext } from "@/lib/assistant-context";
-import { fetchTaskDetails, resumeTask } from "@/lib/api-tasks";
+import { resumeTask } from "@/lib/api-tasks";
 import { isDemoMode } from "@/lib/demo";
 import { CodeAndLinks, Markdown } from "@/lib/markdown";
 import { automationHash } from "@/lib/routes";
@@ -57,6 +58,7 @@ import {
   RetryFeedback,
 } from "./run-detail/RetryParts";
 import { Timeline } from "./run-detail/Timeline";
+import { useRunTask } from "./run-detail/useRunTask";
 // oxlint-disable-next-line import/no-unassigned-import -- view styles
 import "./run-detail.css";
 
@@ -185,7 +187,7 @@ function OutcomePanel({
           newerAttempt={newer}
           busy={posting}
           onCancel={() => setConfirming(false)}
-          onConfirm={() => void handleRetry()}
+          onConfirm={(message) => void handleRetry(message)}
         />
       ) : null}
       {feedback ? (
@@ -486,14 +488,14 @@ function useRetry(data: RunDetailResponse | null | undefined, refresh: () => voi
     baselineAuditId?: number;
   } | null>(null);
 
-  async function handleRetry() {
+  async function handleRetry(message?: string) {
     if (!data) {
       return;
     }
     setPosting(true);
     try {
       const baselineAuditId = data.retry.audit[0]?.id ?? -1;
-      const { ok, body } = await triggerRunRetry(data.run.id);
+      const { ok, body } = await triggerRunRetry(data.run.id, message);
       if (ok) {
         const scheduled = body.status === "scheduled";
         const pidSuffix = body.pid !== undefined ? ` (pid ${body.pid})` : "";
@@ -510,7 +512,7 @@ function useRetry(data: RunDetailResponse | null | undefined, refresh: () => voi
           setFeedback({
             baselineAuditId,
             kind: "success",
-            message: `Re-queued. The worker will resume ${data.run.taskKey} on its next poll.`,
+            message: `Re-queued${message ? " with your reply" : ""}. The worker will resume ${data.run.taskKey} on its next poll.`,
           });
         } else {
           setFeedback({
@@ -689,32 +691,11 @@ export function RunHeader({
   );
 }
 
-/** Fetch a local ad-hoc task's resumable flag for this run (best-effort). */
-function useTaskResumable(data: RunDetailResponse | null): { reason: string } | null {
-  const [resumable, setResumable] = useState<{ reason: string } | null>(null);
-  const key = data?.run.origin === "local" ? data.run.taskKey : undefined;
-  const runId = data?.run.id;
-  useEffect(() => {
-    if (!key) {
-      setResumable(null);
-      return;
-    }
-    let active = true;
-    void fetchTaskDetails(key).then((details) => {
-      if (active) setResumable(details?.resumable ? { reason: details.resumableReason } : null);
-    });
-    return () => {
-      active = false;
-    };
-  }, [key, runId]);
-  return resumable;
-}
-
 /** One run: answer-first header, stage timeline, and reference tabs. */
 export function RunDetailView({ runId }: { runId: number; onBack?: () => void }) {
   const { data, error, loading, refresh } = usePoll<RunDetailResponse>(`/api/runs/${runId}`);
   const retry = useRetry(data, refresh);
-  const resumable = useTaskResumable(data);
+  const { resumable, messages } = useRunTask(data);
 
   const run = data?.run;
   const logs = data?.harnessLogs ?? [];
@@ -755,7 +736,7 @@ export function RunDetailView({ runId }: { runId: number; onBack?: () => void })
             data={data}
             retry={retry}
             report={report}
-            resumable={resumable ?? undefined}
+            resumable={resumable}
             onResumed={refresh}
           />
 
@@ -785,6 +766,7 @@ export function RunDetailView({ runId }: { runId: number; onBack?: () => void })
             <aside aria-label="Run facts" className="rd-rail space-y-6">
               <Facts run={run} attempt={attempt} total={total} parent={data.lineage?.parent} />
               <BlocksSection blocks={data.blocks} />
+              <TaskMessages messages={messages} />
               <RetryAuditList entries={data.retry.audit} />
             </aside>
             <div className="rd-reference-area min-w-0">

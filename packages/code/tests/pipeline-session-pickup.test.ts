@@ -197,12 +197,15 @@ describe("pipeline session pickup wiring", () => {
       outputFile: "",
       taskDir: "",
       attachmentMap: new Map(),
+      operatorReply: "## Replies from the Operator\n\n> ship it",
     };
     const steps = taskSteps.filter((step) =>
       ["prepare-branch", "prepare-prompt"].includes(step.name),
     );
     await runTaskSteps(steps, context as never);
     const prompt = readFileSync(context.outputFile, "utf8");
+    // The reply follows the reason and report of the attempt it answers.
+    expect(prompt.indexOf("> ship it")).toBeGreaterThan(prompt.indexOf("## Previous Attempt"));
     expect(prompt).toContain("Add truncate() to lib/utils.");
     expect(prompt).toContain("`feature/local-add-helper`, which has been\nchecked out for you");
     expect(prompt).toContain("added truncate() and pushed");
@@ -487,7 +490,12 @@ describe("ad-hoc re-queue pickup wiring", () => {
     ).toEqual({});
   });
 
-  async function pickupFor(origin: string, lookup: () => Promise<PrState>, env = rowEnv()) {
+  async function pickupFor(
+    origin: string,
+    lookup: () => Promise<PrState>,
+    env = rowEnv(),
+    repliedAt?: number,
+  ) {
     const current = store.createRun({ origin: origin as "local", taskKey: KEY });
     const pickup = await resolveSessionPickup({
       runStore: store,
@@ -495,7 +503,7 @@ describe("ad-hoc re-queue pickup wiring", () => {
       // The pipeline scopes pickup by the current run's own record.
       scope: store.getRun(current) ?? {},
       ...pickupSelection(current, {} as NodeJS.ProcessEnv),
-      ...reopenSucceededPickupOption({ origin, gitEnabled: true, lookup, env }),
+      ...reopenSucceededPickupOption({ origin, gitEnabled: true, lookup, env, repliedAt }),
       branchExists: () => true,
       hasLandedCommits: () => true,
     });
@@ -551,6 +559,27 @@ describe("ad-hoc re-queue pickup wiring", () => {
     const pickup = await pickupFor("local", lookup);
     expect(pickup.kind).toBe(kind);
     if (pickup.kind === "fresh") expect(pickup.reason).toContain(reason!);
+  });
+
+  test.each<[string, number | undefined, PrState, "resume" | "fresh", string | undefined]>([
+    ["no reply", undefined, "open", "fresh", "reported its goal as blocked"],
+    ["a reply an earlier attempt already read", -1, "open", "fresh", "goal as blocked"],
+    ["a later reply", 1, "open", "resume", undefined],
+    ["a later reply after its PR merged", 1, "closed", "fresh", "no longer open"],
+  ])("a blocked run with %s", async (_label, offset, state, kind, reason) => {
+    const prior = store.createRun({ origin: "local", taskKey: KEY, branch: BRANCH });
+    store.setRunPr(prior, { url: PR, prNumber: 12 });
+    store.finishRun(prior, "escalated", "blocked: lint fails on main");
+    const startedAt = store.getRun(prior)!.startedAt;
+    const pickup = await pickupFor(
+      "local",
+      async () => state,
+      rowEnv(),
+      offset === undefined ? undefined : startedAt + offset,
+    );
+    expect(pickup.kind).toBe(kind);
+    if (pickup.kind === "fresh") expect(pickup.reason).toContain(reason!);
+    else expect(pickup.session).toMatchObject({ runId: prior, branch: BRANCH });
   });
 
   test("a first run of a new row never continues an older task's branch under a reused key", async () => {

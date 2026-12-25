@@ -4,7 +4,7 @@
  */
 
 import { resolveWorkspaceDir } from "../workspace/paths";
-import type { AutoMergePolicy } from "./auto-merge";
+import type { AutoMergePolicy } from "./auto-merge-types";
 import { resolveRulesFilePath } from "./merge-safety-rules";
 
 /** Passed in by the caller, so importing this module does not load the merge gate. */

@@ -139,7 +139,7 @@ async function commitWithHookRetry(ctx: FinalizeContext, taskKey: string, taskSu
         ctx.maxTurns,
         { hookError: result.hookError },
       );
-      logHookErrorToFile(taskKey, "commit", attempt, result.hookError, fixed);
+      logHookErrorToFile(taskKey, "commit", attempt, result.hookError, fixed !== false);
       if (fixed) {
         if (await isCommitAlreadyComplete()) {
           console.log("✅ Commit already completed during hook fix");
@@ -504,6 +504,7 @@ export async function reviewImplementation(
         await state.artifacts.addFile(artifact);
       },
       skipPush: true,
+      ...(ctx.operatorReply ? { operatorReply: ctx.operatorReply } : {}),
     });
     const summaryPath = join(taskDir, "auto-review-summary.json");
     writeFileSync(summaryPath, JSON.stringify(result, null, 2));

@@ -324,14 +324,19 @@ export interface RetryInfo {
  * pipeline (`schedule` mode) or the dashboard spawns `devintern <TASK>
  * --force` (`triggered`, standalone dashboard). Resolves with the parsed JSON
  * body regardless of status; callers should branch on `response.ok`.
+ * `message` is a reply for the agent (ad-hoc runs only).
  */
-export async function triggerRunRetry(runId: number): Promise<{
+export async function triggerRunRetry(
+  runId: number,
+  message?: string,
+): Promise<{
   ok: boolean;
   body: { error?: string; status?: string; command?: string; pid?: number };
 }> {
   const response = await fetch(`/api/runs/${runId}/retry`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
+    ...(message ? { body: JSON.stringify({ message }) } : {}),
   });
   const body = (await response.json().catch(() => ({}))) as {
     error?: string;

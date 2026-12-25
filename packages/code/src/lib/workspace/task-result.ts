@@ -18,7 +18,10 @@ import { deliveredVerificationCaveats } from "../agent/delivery-summary";
 import { IMPLEMENTATION_REPORT_EXCERPT_LENGTH } from "../agent/implementation-report";
 import { extractImplementationSummary } from "../agent/implementation-summary";
 import { remainingRequirements } from "../agent/verify-scope";
+import { replyTaskStep } from "../cli/error-codes";
+import type { StepContext } from "../cli/error-codes";
 import { parseSummary } from "../code-host/pr-body";
+import type { NextStep } from "../observability/readiness-json";
 import type { InjectedTask } from "../state/injected-tasks";
 import { RunStore } from "../state/run-recorder";
 import type { RunRecord, RunStageRecord } from "../state/run-recorder";
@@ -72,6 +75,10 @@ export interface DelegatedTaskResult {
   dashboardUrl?: string;
   /** Why the task failed (the same text `--wait --json` reports as `error`). */
   error?: string;
+  /** Why the run was handed back to a person (blocked or escalated). */
+  stopReason?: string;
+  /** How to answer a run that was handed back; set with {@link stopReason}. */
+  nextSteps?: NextStep[];
 }
 
 /** The settled task facts the result is built from. */
@@ -91,6 +98,8 @@ export interface DelegatedTaskResultInput {
   baseBranch?: string;
   /** Dashboard base URL (`http://localhost:<port>`), or null/undefined when off. */
   dashboardBaseUrl?: string | null;
+  /** Workspace the next steps name; without it none are given. */
+  steps?: StepContext;
 }
 
 interface ImplementationDetail {
@@ -207,6 +216,19 @@ function runFields(run: RunRecord, dashboardBaseUrl: string | null | undefined) 
   };
 }
 
+/** Why a run was handed back, and how a person answers it. */
+function handedBackFields(
+  input: DelegatedTaskResultInput,
+): Pick<DelegatedTaskResult, "stopReason" | "nextSteps"> {
+  const { run, task, steps } = input;
+  // A failed or cancelled row reports its own error and next steps.
+  if (task.status !== "done" || run?.status !== "escalated") return {};
+  return {
+    stopReason: run.outcomeReason ?? "handed back to a human",
+    ...(steps && run.taskKey ? { nextSteps: [replyTaskStep(steps, run.taskKey)] } : {}),
+  };
+}
+
 /**
  * Build the result of a settled task from recorded facts. Pure: no I/O.
  *
@@ -231,6 +253,7 @@ export function buildDelegatedTaskResult(input: DelegatedTaskResultInput): Deleg
     verification,
     ...(detail.model ? { model: detail.model } : {}),
     ...(error ? { error } : {}),
+    ...handedBackFields(input),
   };
 }
 
@@ -266,6 +289,8 @@ export interface ReadTaskResultOptions {
   dashboardBaseUrl?: string | null;
   /** The repo's configured default branch (the PR base unless stacked). */
   defaultBranch?: string;
+  /** Workspace the next steps name. */
+  steps?: StepContext;
 }
 
 /**
@@ -286,6 +311,7 @@ export function taskResultOptions(workspaceDir: string, repo: string): ReadTaskR
   }
   return {
     dashboardBaseUrl: dashboardUrlFor(workspaceDir),
+    steps: { workspaceDir, configPath: workspaceConfigPath(workspaceDir) },
     ...(defaultBranch ? { defaultBranch } : {}),
   };
 }
@@ -355,6 +381,7 @@ export function readDelegatedTaskResult(
   const input: DelegatedTaskResultInput = {
     task,
     dashboardBaseUrl: options.dashboardBaseUrl,
+    steps: options.steps,
   };
   try {
     store = new RunStore(dbPath, { readonly: true });
@@ -419,6 +446,8 @@ export function formatTaskResultLines(result: DelegatedTaskResult): string[] {
       ? ` — branch ${result.branch}`
       : "";
   const lines = [`   Outcome: ${OUTCOME_LABELS[result.outcome]}${pr}`];
+  if (result.stopReason) lines.push(`   Handed back: ${result.stopReason}`);
+  for (const step of result.nextSteps ?? []) lines.push(`   Next: ${step.message}`);
   if (result.remainingWork) {
     lines.push("   Not fully resolved, remaining work outside this repository:");
     for (const item of result.remainingWork) lines.push(`     - ${item}`);

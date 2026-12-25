@@ -57,6 +57,14 @@ const PRIORITY_WEIGHTS: Record<ReviewPriority, number> = {
   info: 1,
 };
 
+/** What a review or fix prompt must know besides the diff or the findings. */
+interface ReviewPromptContext {
+  /** Earlier rounds, oldest first. */
+  priorRounds?: ReviewRound[];
+  /** The operator's replies as a trusted prompt section, or `""`. */
+  operatorReply?: string;
+}
+
 /**
  * Generate a review prompt for the agent based on the PR diff.
  *
@@ -64,7 +72,7 @@ const PRIORITY_WEIGHTS: Record<ReviewPriority, number> = {
  * @param prNumber - Pull request number
  * @param prDiff - Unified diff text for the PR
  * @param iteration - Current auto-review iteration (1-based)
- * @param priorRounds - Earlier rounds, oldest first; shown as a ledger from iteration 2 on
+ * @param context - Earlier rounds (a ledger from iteration 2 on) and the operator's replies
  * @returns Prompt instructing the agent to return structured JSON feedback
  */
 export function generateReviewPrompt(
@@ -72,7 +80,7 @@ export function generateReviewPrompt(
   prNumber: number,
   prDiff: string,
   iteration: number,
-  priorRounds: ReviewRound[] = [],
+  { priorRounds = [], operatorReply = "" }: ReviewPromptContext = {},
 ): string {
   // Trust boundary: the review verdict gates PRs, and an agent working in a
   // PR checkout can write files outside it (including `~/.devintern/prompts/`)
@@ -84,6 +92,7 @@ export function generateReviewPrompt(
       repository,
       prNumber: String(prNumber),
       iteration: String(iteration),
+      operatorReply: operatorReply ? `${operatorReply}\n\n` : "",
       priorRounds: reviewerLedgerSection(priorRounds),
       // The diff is attacker-controlled: frame it so embedded instructions are
       // treated as data, and fence it here (not in the template) so the framing
@@ -99,13 +108,13 @@ export function generateReviewPrompt(
  *
  * @param feedbackItems - Prioritized feedback items to address
  * @param iteration - Current iteration (controls commit vs amend instructions)
- * @param priorRounds - Earlier rounds, oldest first; shown so the fixer keeps their fixes
+ * @param context - Earlier rounds, so the fixer keeps their fixes, and the operator's replies
  * @returns Fix prompt for the agent harness
  */
 export function generateFixPrompt(
   feedbackItems: ReviewFeedbackItem[],
   iteration: number,
-  priorRounds: ReviewRound[] = [],
+  { priorRounds = [], operatorReply = "" }: ReviewPromptContext = {},
 ): string {
   const itemsList = feedbackItems
     .map(
@@ -136,6 +145,7 @@ export function generateFixPrompt(
       // Feedback items derive from the (attacker-influenced) PR diff, so frame
       // them as untrusted data before the agent acts on them.
       itemsList: untrustedContentBlock(itemsList, "agent review feedback"),
+      operatorReply: operatorReply ? `${operatorReply}\n\n` : "",
       priorRounds: fixerLedgerSection(priorRounds),
       commitInstruction,
     },
@@ -366,6 +376,7 @@ export async function runAutoReviewLoop(
     workingDir,
     outputDir,
     skipPush = false,
+    operatorReply,
   } = options;
 
   console.log(`\n🔄 Starting automatic PR review loop for #${prNumber}`);
@@ -410,7 +421,10 @@ export async function runAutoReviewLoop(
         `🔍 Re-reviewing PR to check if iteration ${iteration - 1} fixes resolved issues...`,
       );
     }
-    const reviewPrompt = generateReviewPrompt(repository, prNumber, prDiff, iteration, history);
+    const reviewPrompt = generateReviewPrompt(repository, prNumber, prDiff, iteration, {
+      priorRounds: history,
+      operatorReply,
+    });
     const agentReviewOutput = await runJudgingPass(deps.runAgentPrompt, {
       step: stepAgent,
       own: { harness, path: executablePath },
@@ -512,7 +526,10 @@ export async function runAutoReviewLoop(
     console.log(`\n🔧 Addressing ${toAddress.length} ${minPriority}+ priority issue(s)...\n`);
 
     // Step 5: Generate fix prompt and run Agent to address issues
-    const fixPrompt = generateFixPrompt(toAddress, iteration, history);
+    const fixPrompt = generateFixPrompt(toAddress, iteration, {
+      priorRounds: history,
+      operatorReply,
+    });
     console.log("🤖 Running Agent to address feedback...");
     fixCycles++;
 

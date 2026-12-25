@@ -105,9 +105,9 @@ A run of an [automation](./automations.md#suggestions-from-automation-runs) can 
 
 **Stats** and each run page break agent work down by step, harness, and model: number of calls, total time, and input, cached input, cache write, and output tokens, with the most agent time first. Use it to find the steps worth moving to another model.
 
-- Tokens are what the harness reported. Claude Code and Codex report them; calls to other harnesses show as unknown, not zero. A line such as "Tokens reported for 410 of 507 calls" says how much the numbers cover. Runs recorded by older versions have no calls to show.
-- **Cache write** is input written to the prompt cache, which can be a large part of a short session. Only Claude Code reports it; Codex calls and calls recorded by older versions show as unknown.
-- Harnesses count cached input differently, so compare tokens within one harness.
+- Tokens are what the harness reported. Claude Code, Codex, Grok Build and OpenCode report them; calls to other harnesses show as unknown, not zero. A Grok Build run that was stopped before its turn ended reports no tokens. A line such as "Tokens reported for 410 of 507 calls" says how much the numbers cover. Runs recorded by older versions have no calls to show.
+- **Cache write** is input written to the prompt cache, which can be a large part of a short session. Claude Code, Codex, Grok Build and OpenCode report it; Codex shows 0 when its model provider sends no count, and calls without the count show as unknown.
+- Harnesses count cached input differently, so compare tokens within one harness. Codex's and Grok Build's input counts include cached input; Claude Code's and OpenCode's leave it out.
 - **Approved**, on **Verify** rows, is the share of verification passes that approved the work, so you can judge a model change. Passes without a verdict, or that cannot be matched to one model, are left out.
 
 ## PR outcomes by model
@@ -124,7 +124,7 @@ Fix the cause first (missing credentials, unclear task details, a temporary agen
 
 If the same task or PR was attempted again since, the older run links to the newest attempt and its PR. An automation run links only to re-runs started from its page, not to other runs of the automation. When that attempt succeeded or is still running, you can still retry, but the confirmation names it first.
 
-Ad-hoc tasks from `devintern worker add` show **Re-queue task** instead. It resumes the prior attempt on its existing branch rather than opening a second PR. It is also offered on a successful run that pushed its branch but failed to open the PR (for example on bad credentials); the re-queued run opens the PR from that branch. A fresh branch is used only when the old branch is gone or its PR was merged or closed. The worker also resumes an interrupted ad-hoc task once on its own at startup when there is work to resume. If a task cannot be re-queued, for example because its queue entry expired after 30 days, the run explains why; use `devintern worker add` to submit it again.
+Ad-hoc tasks from `devintern worker add` show **Re-queue task** instead. To answer a run that was blocked or handed back, type your decision in **Reply to the agent** before you confirm; the run page lists the replies sent so far under **Messages**. **Re-queue task** resumes the prior attempt on its existing branch rather than opening a second PR. It is also offered on a successful run that pushed its branch but failed to open the PR (for example on bad credentials); the re-queued run opens the PR from that branch. A fresh branch is used only when the old branch is gone or its PR was merged or closed. The worker also resumes an interrupted ad-hoc task once on its own at startup when there is work to resume. If a task cannot be re-queued, for example because its queue entry expired after 30 days, the run explains why; use `devintern worker add` to submit it again.
 
 ## Report a problem with a run
 

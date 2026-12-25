@@ -12,6 +12,9 @@ import { buildHeadlessAgentInvocation, harnessSpawnEnv, HEADLESS_AGENT_STDIO } f
 import { isHarnessDeferralError, throwIfProviderBlocked } from "./provider-block";
 import { resolveAgentEffort, resolveAgentModel } from "./model";
 import { agentSandboxPolicy, getSandbox } from "./sandbox";
+import { mentionsHookBypass } from "./delivery-summary";
+import { startPushHookTrace } from "./push-hook-trace";
+import type { PushHookTrace } from "./push-hook-trace";
 import { createHarnessLogSink } from "../observability/harness-logs";
 import { Utils } from "../utils";
 import { headOnlyRemovesPublishedCommit } from "../utils/git-remote-branch";
@@ -41,6 +44,85 @@ export type PushHookFixVerification = {
 
 /** A published branch and the commit a resumed run started from. */
 export type PushFixLease = { branch: string; sha: string };
+
+/**
+ * How a hook-fix run ended: `false` when the hook was not fixed, `true` when it
+ * was. `"published"` (push fixes only) also means the agent's own `git push`
+ * put the current HEAD on origin, so the pre-push hook passed for this commit.
+ */
+export type HookFixOutcome = boolean | "published";
+
+/**
+ * Whether the push-fix agent is told to verify with a leased dry run, because
+ * the runner publishes the rewritten branch itself.
+ */
+function verifiesUnderLease(lease: PushFixLease | undefined): lease is PushFixLease {
+  return lease?.branch.startsWith("feature/") ?? false;
+}
+
+/** Commit the remote-tracking ref of `branch` points at, if it exists. */
+async function readTrackingTip(branch: string, cwd: string): Promise<string | undefined> {
+  const tip = await Utils.executeGitCommand(
+    ["rev-parse", "--verify", "--quiet", `refs/remotes/origin/${branch}`],
+    { cwd },
+  );
+  return tip.success ? tip.output.trim() || undefined : undefined;
+}
+
+/**
+ * A branch, the commit origin had for it when the push-fix agent started, and
+ * the trace of the agent's git commands (absent when it could not be set up).
+ */
+type BranchBeforePush = {
+  branch: string;
+  tip: string | undefined;
+  trace: PushHookTrace | undefined;
+};
+
+/**
+ * Record what origin has before a push-fix agent runs. `undefined` when the
+ * agent is told not to publish (a leased dry run, a confidential task), so
+ * nothing it does counts as publishing through the hook.
+ */
+async function readBranchBeforePush(
+  options: HookFixOptions,
+  cwd: string,
+): Promise<BranchBeforePush | undefined> {
+  if (verifiesUnderLease(options.lease) || runContext.activeTaskContext?.confidential) {
+    return undefined;
+  }
+  const branch = options.expectedBranch ?? (await Utils.getCurrentBranch(cwd));
+  if (!branch) return undefined;
+  return { branch, tip: await readTrackingTip(branch, cwd), trace: startPushHookTrace() };
+}
+
+/**
+ * Whether the push-fix agent itself published the current HEAD, through the
+ * hook. A commit that was on origin before the agent started does not count:
+ * the hook has just failed for it and nothing shows it passed since. Nor does a
+ * moved branch alone: git's trace must show that the hook ran and passed.
+ *
+ * @param before - Result of {@link readBranchBeforePush}
+ * @param agentOutput - Everything the agent printed, searched for a hook bypass
+ * @param cwd - Git working directory
+ */
+async function agentPublishedHead(
+  before: BranchBeforePush | undefined,
+  agentOutput: string,
+  cwd: string,
+): Promise<boolean> {
+  if (!before || !(await isCommitAlreadyComplete(cwd))) return false;
+  if (!(await Utils.remoteTrackingRefMatchesHead(before.branch, { cwd }))) return false;
+  if ((await readTrackingTip(before.branch, cwd)) === before.tip) return false;
+  if (mentionsHookBypass(agentOutput)) {
+    console.log("⚠️  The agent's output mentions bypassing git hooks; its push does not count");
+    return false;
+  }
+  const topLevel = await Utils.executeGitCommand(["rev-parse", "--show-toplevel"], { cwd });
+  if (topLevel.success && before.trace?.passed(topLevel.output.trim())) return true;
+  console.log("⚠️  Nothing shows that the agent's push passed the pre-push hook; running it again");
+  return false;
+}
 
 /**
  * The lease whose publish would only delete published commits, if any.
@@ -226,7 +308,7 @@ export function buildGitHookFixPrompt(
   // lease publish uses instead. The dry run runs the pre-push hooks without
   // updating origin, and the runner publishes after the fix.
   const leasedPush =
-    hookType === "push" && lease?.branch.startsWith("feature/")
+    hookType === "push" && verifiesUnderLease(lease)
       ? `git push --force-with-lease=refs/heads/${lease.branch}:${lease.sha} origin HEAD:refs/heads/${lease.branch} --dry-run`
       : undefined;
 
@@ -320,7 +402,8 @@ interface HookFixOptions {
  * @param executablePath - Path to the agent CLI executable
  * @param maxTurns - Maximum number of turns for agent conversation
  * @param options - Hook output, and optional working directory, expected branch, and lease
- * @returns `true` when hook errors were fixed and verified
+ * @returns Whether hook errors were fixed and verified, or `"published"` when
+ *   the agent also pushed the resulting commit through the hook
  */
 export async function runAgentHarnessToFixGitHook(
   hookType: "commit" | "push",
@@ -328,7 +411,7 @@ export async function runAgentHarnessToFixGitHook(
   executablePath: string,
   maxTurns: number,
   options: HookFixOptions,
-): Promise<boolean> {
+): Promise<HookFixOutcome> {
   const { hookError, cwd, expectedBranch, lease } = options;
   const workingDir = cwd || process.cwd();
 
@@ -374,7 +457,10 @@ export async function runAgentHarnessToFixGitHook(
     displayName: harness.displayName,
   });
 
+  let before: BranchBeforePush | undefined;
   try {
+    if (hookType === "push") before = await readBranchBeforePush(options, workingDir);
+
     console.log(`\n🔧 Attempting to fix git hook errors with ${harness.displayName}...`);
 
     // The saved output lives only as long as the agent run that reads it.
@@ -412,7 +498,7 @@ export async function runAgentHarnessToFixGitHook(
           spawnOptions: {
             stdio: HEADLESS_AGENT_STDIO,
             cwd: workingDir,
-            env: harnessSpawnEnv(agentEnv),
+            env: harnessSpawnEnv(before?.trace ? { ...agentEnv, ...before.trace.env } : agentEnv),
           },
           sandbox: await getSandbox(harness.name),
           policy: agentSandboxPolicy(),
@@ -457,13 +543,17 @@ export async function runAgentHarnessToFixGitHook(
     }
 
     console.log(`\n🔍 ${harness.displayName} completed - verifying the fix actually worked...`);
-    return await verifyHookFix(hookType, harness, workingDir, options);
+    const fixed = await verifyHookFix(hookType, harness, workingDir, options);
+    const output = `${exit.stdout}\n${exit.stderr}`;
+    return fixed && (await agentPublishedHead(before, output, workingDir)) ? "published" : fixed;
   } catch (error) {
     if (isHarnessDeferralError(error)) throw error;
     console.error(
       `❌ Failed to run ${harness.displayName} for git hook fix: ${error instanceof Error ? error.message : String(error)}`,
     );
     return false;
+  } finally {
+    before?.trace?.dispose();
   }
 }
 

@@ -187,6 +187,33 @@ describe("buildDelegatedTaskResult", () => {
     });
   });
 
+  test("a handed-back run says why and how to reply; other outcomes do not", () => {
+    const steps = { workspaceDir: "/w", configPath: "/w/workspace.toml", home: "/home/x" };
+    const blocked = run({ status: "escalated", outcomeReason: "blocked: lint fails on main" });
+    const result = buildDelegatedTaskResult({ task: { status: "done" }, run: blocked, steps });
+    expect(result.stopReason).toBe("blocked: lint fails on main");
+    expect(result.nextSteps).toEqual([
+      {
+        id: "reply-task",
+        message: expect.stringContaining(
+          'devintern worker add --resume local-fix-sso --message "<your reply>" --workspace /w/workspace.toml',
+        ),
+        command: "devintern worker task show local-fix-sso --json --workspace /w/workspace.toml",
+      },
+    ]);
+    const lines = formatTaskResultLines(result).join("\n");
+    expect(lines).toContain("Handed back: blocked: lint fails on main");
+    expect(lines).toContain('--message "<your reply>"');
+
+    for (const other of [
+      buildDelegatedTaskResult({ task: { status: "done" }, run: run(), steps }),
+      buildDelegatedTaskResult({ task: { status: "failed" }, run: blocked, steps }),
+    ]) {
+      expect(other.stopReason).toBeUndefined();
+      expect(other.nextSteps).toBeUndefined();
+    }
+  });
+
   test("a cancelled task is cancelled, without an error", () => {
     const result = buildDelegatedTaskResult({ task: { status: "cancelled" } });
     expect(result).toEqual({ outcome: "cancelled", verification: [] });
@@ -410,6 +437,7 @@ describe("readDelegatedTaskResult", () => {
     expect(taskResultOptions(dir, "backend")).toEqual({
       dashboardBaseUrl: "http://localhost:4999",
       defaultBranch: "develop",
+      steps: { workspaceDir: dir, configPath: join(dir, "workspace.toml") },
     });
   });
 });

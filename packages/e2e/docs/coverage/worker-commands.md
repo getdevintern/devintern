@@ -656,12 +656,13 @@ pseudo-terminal (`Bun.spawn({ terminal })`) with no extra system packages.
 Ctrl+D and Ctrl+C are sent as the raw bytes `\x04` and `\x03` through the PTY:
 closing stdin, or `script` with `</dev/null`, never delivers EOF to the
 wizard's raw-mode readline. Most cases skip the license check (`DEVINTERN_SKIP_LICENSE_CHECK=1`);
-the one sign-in step ("Sign in with GitHub to start your 14-day Worker Pilot
-(also connects instant events)") still asks because signing in is what pairs
-the relay, and the cases decline it, so relay pairing is skipped without a
-second sign-in question. The sign-in case turns licensing on with no key or
-session instead. The PATH has no `systemctl`, so no service step is offered. HTTP(S) goes through a
-refusing loopback proxy that must see zero requests. The PTY cases skip only
+the check passes, so the sign-in step starts nothing and relay pairing is
+skipped. The sign-in cases turn licensing on with no key or session instead:
+the step prints the address and confirmation code with no yes/no before them,
+Enter skips the wait without a second sign-in, and Ctrl+D or Ctrl+C there
+pauses setup. The PATH has no `systemctl`, so no service step is offered.
+HTTP(S) goes through a refusing loopback proxy that must see zero requests,
+except the sign-in wait's own polling of devintern.com. The PTY cases skip only
 where Bun has no PTY support (Windows). GitHub Issues cases run against
 `FakeGitHubIssues` with an exported `GITHUB_TOKEN` and stop at the query prompt:
 a GitHub `origin` is used without a repository or status-label question, the

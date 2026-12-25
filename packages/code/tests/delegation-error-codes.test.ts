@@ -434,6 +434,8 @@ describe("error-code registry", () => {
     }
     // A zod issue code in the MCP output schema, not an error code.
     emitted.delete("custom");
+    // A PR state in the task result, not an error code.
+    emitted.delete("open");
     expect(emitted.size).toBeGreaterThan(15);
     expect([...emitted].filter((code) => !registry.has(code))).toEqual([]);
   });

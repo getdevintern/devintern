@@ -123,6 +123,7 @@ All accept `--json`. See [Adjust and Inspect Delegated Tasks](./delegation-contr
 | `--suggestion <id>`        | Mark this open `task` [suggestion](./automations.md#suggestions-from-automation-runs) delegated to the new task (ids: `devintern worker suggestions`). The suggestion's run is the parent run unless one is set |
 | `--no-notify-thread`       | Do not report the result back to the T3 Code thread that delegated this task; see [T3 Code](agent-handoff.md#t3-code) |
 | `--resume <taskKey>`       | Re-queue a settled or running-cancelled ad-hoc task under its existing key; it continues the prior branch unless that branch is gone or its PR was merged or closed |
+| `--message <text>`         | With `--resume`: your reply to the agent. See [Answer a blocked task](./delegation-runs.md#resuming-and-interrupted-tasks---resume) |
 | `--wait`                   | Block until the run finishes; exit `0` on success, `1` on failure, `3` if the task was [cancelled](#cancel-a-pending-task) first |
 | `--wait-timeout <seconds>` | Give up waiting after this long (default 21600 = 6h; `0` waits without a limit)                                                 |
 | `--json`                   | Emit a single `{ id, taskKey, repo, status, deduplicated }` object on stdout (failed `--wait` runs add an `error` field; see [JSON output](#json-output) for `harnessPausedUntil` and the dependency fields) |
