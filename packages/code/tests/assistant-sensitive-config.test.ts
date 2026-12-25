@@ -30,6 +30,17 @@ describe("sensitiveConfigChanges", () => {
     ).toEqual([]);
   });
 
+  test("model routing rules are sensitive", () => {
+    const rules = `${BASE}\n[[model_routing.rules]]\nid = "r"\nsplit = { opus = 50 }\n`;
+    expect(sensitiveConfigChanges(BASE, rules)).toEqual([
+      "model_routing.rules[r].id",
+      "model_routing.rules[r].split.opus",
+    ]);
+    expect(sensitiveConfigChanges(rules, rules.replace("50", "60"))).toEqual([
+      "model_routing.rules[r].split.opus",
+    ]);
+  });
+
   test("[assistant] keys are sensitive", () => {
     expect(
       sensitiveConfigChanges(BASE, `${BASE}\n[assistant]\nallow_unsandboxed = true\n`),

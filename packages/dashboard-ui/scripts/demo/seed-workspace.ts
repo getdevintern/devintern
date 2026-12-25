@@ -1,6 +1,7 @@
 /** The demo workspace's `workspace.toml` and `.env` (see `seed.ts`). */
 
 import { QUIET_AUTOMATION, QUIET_CRON } from "./seed-advisor";
+import { MODEL_SPLIT_TOML } from "./seed-model-split";
 
 export const WORKSPACE_TOML = `[workspace]
 worktrees_ttl_days = 7
@@ -136,7 +137,7 @@ query = "environment:production level:error"
 min_occurrences = 5
 max_per_tick = 3
 comment_on_action = true
-`;
+${MODEL_SPLIT_TOML}`;
 
 // Dummy values only: the dashboard shows variable names, never values.
 export const WORKSPACE_ENV = `AGENT_HARNESS=claude-code,codex

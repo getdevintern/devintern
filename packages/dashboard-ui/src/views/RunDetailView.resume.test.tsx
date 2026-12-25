@@ -194,6 +194,25 @@ describe("RunDetailView resume", () => {
     expect(resumeButton()).toBeDefined();
   });
 
+  test("shows which rule chose the model, and nothing without one", async () => {
+    const modelRouting = {
+      rule: "sonnet-trial",
+      model: "sonnet",
+      harness: "claude-code",
+      split: true,
+    };
+    stubFetch(detail(run({ modelRouting })), TASK);
+    await renderView();
+    expect(container.textContent).toContain("Modelsonnet (rule sonnet-trial, split)");
+
+    stubFetch(detail(run({ id: 813 })), TASK);
+    await act(async () => {
+      root.render(createElement(RunDetailView, { runId: 813 }));
+      await flush();
+    });
+    expect(container.textContent).not.toContain("sonnet-trial");
+  });
+
   test("a task that is not resumable gets no Resume", async () => {
     stubFetch(detail(run()), { ...TASK, resumable: false, resumableReason: "no commits" });
     await renderView();

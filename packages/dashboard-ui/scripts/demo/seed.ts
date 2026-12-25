@@ -29,6 +29,7 @@ import {
   featuredDelivery,
   featuredReviewDetail,
 } from "./seed-featured";
+import { seedModelSplit } from "./seed-model-split";
 import { SHIPPED_AUTOMATION_RUNS, seedAutoMergeHold, seedAutoMerges } from "./seed-pr-activity";
 import { seedRetries } from "./seed-retries";
 import { seedUsage } from "./seed-usage";
@@ -838,6 +839,7 @@ for (const id of [
 }
 
 seedUsage({ db, store });
+seedModelSplit({ db, store, ago });
 seedAutoMergeHold({ db, store, startedAt: ago(35) });
 // Auto-merge merged some agent PRs, and a few teammates' PRs (Stats "shipped").
 seedAutoMerges({ db, store, runs: RUNS, ago });

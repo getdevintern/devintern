@@ -121,6 +121,10 @@ export function initRunsSchema(db: Database): void {
     "push_sha TEXT",
     "push_before TEXT",
     "push_confirmed INTEGER",
+    "model_rule TEXT",
+    "model_choice TEXT",
+    "model_harness TEXT",
+    "model_split TEXT",
   ]) {
     if (!columns.some((c) => c.name === column.split(" ")[0])) {
       db.run(`ALTER TABLE runs ADD COLUMN ${column}`);
