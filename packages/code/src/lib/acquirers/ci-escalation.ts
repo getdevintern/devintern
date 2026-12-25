@@ -1,5 +1,5 @@
 /** The comment the CI watcher posts when it stops retrying a PR's repairs. */
-import { quoteExplanation } from "../review/ci-fix-explanation";
+import { quoteExplanation } from "../review/agent-text";
 
 interface CiEscalation {
   /** Watcher name, for log lines. */

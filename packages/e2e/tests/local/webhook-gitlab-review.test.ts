@@ -123,6 +123,42 @@ cliTest(
 );
 
 cliTest(
+  "a question on a registered agent MR is answered in its discussion, without a commit",
+  async () => {
+    const scenario = await openScenario(owned, {
+      review: { body: "Why a constant? E2E_REVIEW_QUESTION" },
+    });
+    await expectUnregisteredNoteIgnored(scenario);
+    registerMergeRequest(scenario, 1, AGENT_BRANCH);
+    const headBefore = revParse(scenario.gitBin, scenario.remote, AGENT_BRANCH);
+    const deliverNote = async (text: string) => {
+      const payload = noteHook(scenario.forge.baseUrl, 1, text);
+      const accepted = await deliver(scenario, "Note Hook", payload);
+      expect(accepted.status, diagnostics(scenario)).toBe(200);
+      await waitFor(scenario, "the delivery to settle", () =>
+        deliverySettled(scenario.server.queueDbPath, accepted.webhookId),
+      );
+    };
+
+    await deliverNote("Why a constant?");
+    expect(scenario.forge.discussionReplies, diagnostics(scenario)).toHaveLength(1);
+    const answer = scenario.forge.discussionReplies[0]!.body;
+    expect(answer).toContain("No change made. E2E answer: see src/greeting.ts:1.");
+    expect(answer).not.toContain("Addressed this feedback");
+    expect(scenario.forge.notes).toEqual([]);
+
+    // GitLab delivers the worker's own reply too: it starts nothing.
+    await deliverNote(answer);
+    expect(agentInvocations(scenario.invocationsPath)).toHaveLength(1);
+    expect(scenario.forge.discussionReplies).toHaveLength(1);
+    expect(revParse(scenario.gitBin, scenario.remote, AGENT_BRANCH)).toBe(headBefore);
+    expect(scenario.forge.unexpected).toEqual([]);
+    expectNoSecretsInOutput(scenario);
+  },
+  180_000,
+);
+
+cliTest(
   "signed GitLab merge/close hooks settle registered MRs; unregistered MRs are ignored",
   async () => {
     const scenario = await openScenario(owned);

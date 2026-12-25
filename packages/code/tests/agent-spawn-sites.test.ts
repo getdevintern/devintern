@@ -244,6 +244,7 @@ describe("webhook review", () => {
       success: true,
       message: "Agent completed successfully",
       output: "outerr",
+      stdout: "out",
     });
   });
 

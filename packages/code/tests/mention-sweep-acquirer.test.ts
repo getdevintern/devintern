@@ -10,6 +10,7 @@ import {
   extractPrNumber,
   mentionsBot,
 } from "../src/lib/acquirers/mention-sweep";
+import { FEEDBACK_REPLY_MARKER } from "../src/lib/review/feedback-outcomes";
 import type { SweptComment, SweptPrInfo } from "../src/lib/acquirers/mention-sweep";
 import type { TaskExecutionResult } from "../src/lib/acquirers/task-polling";
 import { WebhookQueue } from "../src/lib/state/webhook-queue";
@@ -293,6 +294,17 @@ describe("MentionSweepAcquirer", () => {
         comment({ id: 1, body: "no mention here" }),
         comment({ id: 2, user: { login: "devintern[bot]", type: "Bot" } }),
       ],
+    });
+
+    await acquirer.tick();
+    expect(handled).toEqual([]);
+  });
+
+  test("the worker's own replies are ignored, even when they mention the bot", async () => {
+    const body = `> @devintern why?\n\nNo change made. Yes.\n\n${FEEDBACK_REPLY_MARKER}`;
+    const { acquirer, handled } = makeAcquirer({
+      issueComments: [comment({ id: 1, body })],
+      reviewComments: [comment({ id: 2, body })],
     });
 
     await acquirer.tick();

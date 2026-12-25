@@ -5,7 +5,7 @@
  * seeded checkout against the loopback GitHub PR fake (reached through the
  * fetch preload) and a local bare repository, with the deterministic agent.
  * Covers `--no-push`, `--no-reply`, `--ci-feedback`, a stale and a current
- * `--expected-head`.
+ * `--expected-head`, and one outcome per comment of a review.
  */
 
 import { AGENT_TEST_TIMEOUT_MS } from "../../helpers/process";
@@ -116,6 +116,92 @@ cliTest(
     for (const result of [noPush, stale, current]) {
       expect(s.leaksToken(result)).toBe(false);
     }
+  },
+  300_000,
+);
+
+cliTest(
+  "address-review (GitHub): one changed, one answered and one declined comment, handled once",
+  async () => {
+    scenario = new GitHubStandaloneScenario();
+    const s = scenario;
+    await s.open();
+    const { github } = s;
+    const review = github.addReview("CHANGES_REQUESTED", "");
+    const add = (body: string) => github.addReviewComment(body, "src/greeting.ts", review).id;
+    const changed = add("Greet the reviewer. E2E_REVIEW_GREETING");
+    const question = add("Why a constant? E2E_REVIEW_QUESTION");
+    const declined = add("Use a class. E2E_REVIEW_DECLINE");
+    const run = () => s.run(["address-review", github.prUrl]);
+
+    const first = await run();
+    expect(first.exitCode, s.output(first)).toBe(0);
+    expect(showFile(s.gitBin, s.remote, AGENT_BRANCH, "src/greeting.ts")).toBe(REVIEW_GREETING);
+    expect(github.reactions).toEqual([{ kind: "pulls", commentId: changed, content: "hooray" }]);
+    expect(github.workerReplies().map((reply) => [reply.in_reply_to_id, reply.body])).toEqual([
+      [question, expect.stringContaining("No change made. E2E answer: see src/greeting.ts:1.")],
+      [declined, expect.stringContaining("E2E reason: one constant is enough.")],
+    ]);
+    expect(github.comments).toEqual([]);
+
+    // A later run finds nothing new: the worker's replies are not feedback.
+    const writes = () => github.requests.filter((r) => r.method !== "GET").length;
+    const writesBefore = writes();
+    const head = remoteHead(s);
+    const second = await run();
+    expect(second.exitCode, s.output(second)).toBe(0);
+    expect(agentInvocations(s.invocationsPath)).toHaveLength(1);
+    expect(writes()).toBe(writesBefore);
+    expect(remoteHead(s)).toBe(head);
+
+    // A person's follow-up in the thread is answered there again.
+    const followUp = github.addReviewComment(
+      "And why exported? E2E_REVIEW_QUESTION",
+      "src/greeting.ts",
+      review,
+    );
+    followUp.in_reply_to_id = question;
+    const third = await run();
+    expect(third.exitCode, s.output(third)).toBe(0);
+    expect(agentInvocations(s.invocationsPath)).toHaveLength(2);
+    expect(github.workerReplies().map((reply) => reply.in_reply_to_id)).toEqual([
+      question,
+      declined,
+      question,
+    ]);
+    expectCleanFake(s);
+  },
+  300_000,
+);
+
+cliTest(
+  "address-review (GitHub): a follow-up that asks for a change after an answer gets its own reaction",
+  async () => {
+    scenario = new GitHubStandaloneScenario();
+    const s = scenario;
+    await s.open();
+    const { github } = s;
+    const review = github.addReview("CHANGES_REQUESTED", "");
+    const add = (body: string) => github.addReviewComment(body, "src/greeting.ts", review);
+    const { id: question } = add("Why the world? E2E_REVIEW_QUESTION");
+    const run = () => s.run(["address-review", github.prUrl]);
+
+    const first = await run();
+    expect(first.exitCode, s.output(first)).toBe(0);
+    expect(github.reactions).toEqual([]);
+    expect(github.workerReplies().map((reply) => reply.in_reply_to_id)).toEqual([question]);
+
+    const followUp = add("Ok, please greet the reviewer. E2E_REVIEW_GREETING");
+    followUp.in_reply_to_id = question;
+    const second = await run();
+    expect(second.exitCode, s.output(second)).toBe(0);
+    expect(showFile(s.gitBin, s.remote, AGENT_BRANCH, "src/greeting.ts")).toBe(REVIEW_GREETING);
+    // The thread root was only answered, so the follow-up itself carries the 🎉.
+    expect(github.reactions).toEqual([
+      { kind: "pulls", commentId: followUp.id, content: "hooray" },
+    ]);
+    expect(github.workerReplies()).toHaveLength(1);
+    expectCleanFake(s);
   },
   300_000,
 );

@@ -64,6 +64,7 @@ import type { ResolveConflicts } from "./base-sync";
 import { ConflictWindowController } from "./conflict-window-controller";
 import type { ConflictWindowStatus, ConflictWindowTriggerOutcome } from "./conflict-window";
 import { AuthorGate, isBotLogin } from "../review/author-gate";
+import { isBotAuthored } from "../review/mention-trigger";
 
 // The PR-state protocol types live with the reconciler, which shares them;
 // re-exported so poller consumers keep their existing import paths.
@@ -99,6 +100,7 @@ export interface PolledReview {
 
 export interface PolledComment {
   id: number;
+  body?: string | null;
   user: { login: string; type: string };
   created_at: string;
 }
@@ -889,7 +891,8 @@ export class ReviewPollingAcquirer implements Acquirer {
       if (comment.created_at > maxCreatedAt) {
         maxCreatedAt = comment.created_at;
       }
-      if (comment.user.type === "Bot" || isBotLogin(comment.user.login)) {
+      // Covers the worker's own replies, which a user token posts as a person.
+      if (isBotAuthored(comment)) {
         continue;
       }
       const externalId = `comment:${repo}#${prNumber}:${comment.id}`;

@@ -199,6 +199,11 @@ export interface ProcessedReviewFeedback {
   reviewer: string;
   reviewState: GitHubReview["state"];
   reviewBody: string | null;
+  /**
+   * Set while the review body still awaits an outcome: the id it is marked
+   * handled under. Without it the body is only context for the agent.
+   */
+  reviewBodyId?: number;
   comments: ProcessedReviewComment[];
   conversationComments?: ProcessedConversationComment[];
   installationId?: number;
@@ -213,6 +218,17 @@ export interface ProcessedReviewComment {
   body: string;
   reviewer: string;
   isReply: boolean;
+  /** Id of the thread's first comment; GitHub accepts replies only there. */
+  threadRootId?: number;
+  /** Earlier messages of the thread that this run does not address itself. */
+  thread?: ThreadMessage[];
+}
+
+/** One earlier message in a review thread, shown to the agent as context. */
+export interface ThreadMessage {
+  id: number;
+  author: string;
+  body: string;
 }
 
 export interface ProcessedConversationComment {
@@ -220,6 +236,8 @@ export interface ProcessedConversationComment {
   body: string;
   author: string;
   createdAt: string;
+  /** Earlier messages of a GitLab discussion that this run does not address itself. */
+  thread?: ThreadMessage[];
 }
 
 /**

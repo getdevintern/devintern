@@ -100,7 +100,7 @@
   },
   "packages/code/src/lib/code-host/github/review-adapter.ts": {
     "max-lines-per-function": 1,
-    "max-params": 2
+    "max-params": 1
   },
   "packages/code/src/lib/code-host/github/reviews.ts": {
     "max-lines": 1

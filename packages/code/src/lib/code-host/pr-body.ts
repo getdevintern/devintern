@@ -1,4 +1,5 @@
 import { extractImplementationSummary } from "../agent/implementation-summary";
+import { CONFIDENTIAL_BODY_NOTE } from "../task/confidential";
 import type { StackBase } from "../dependencies/gate";
 import {
   isStackBaseReleased,
@@ -416,7 +417,7 @@ export function parseSummary(markdown: string | undefined): ParsedSummary {
 function buildConfidentialPrBody({ taskKey, stackedOn, attribution }: PrBodyInput): string {
   return [
     stackedOn ? renderStackedOnNote(stackedOn) : "",
-    `Task ${taskKey} is confidential, so its title, description, and implementation ` +
+    `Task ${taskKey} ${CONFIDENTIAL_BODY_NOTE} implementation ` +
       "summary are not included here. See the ticket for details.",
     attribution === false ? "" : `---\n\n${renderPrAttribution(taskKey)}`,
   ]

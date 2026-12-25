@@ -8,7 +8,8 @@
 
 import { describe, expect, test } from "bun:test";
 
-import { describeAgentFailure, classifyAgentFailure } from "../src/lib/review/address";
+import { classifyAgentFailure } from "../src/lib/review/address";
+import { describeAgentFailure } from "../src/lib/review/agent-failure";
 
 describe("describeAgentFailure", () => {
   test("names the harness outcome and keeps the spawn error", () => {

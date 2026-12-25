@@ -681,15 +681,17 @@ export class FakeGitHubWorkerPulls extends FakeGitHubPulls {
     const parent = this.reviewComments.find((c) => c.id === parentId);
     if (!parent) return Response.json({ message: "Not Found" }, { status: 404 });
     const text = (body as { body?: string } | undefined)?.body ?? "";
+    const user: FakeAuthor = { login: FAKE_GITHUB_LOGIN, type: "User" };
     const comment: FakeReviewComment = {
       ...parent,
       id: this.nextId++,
       body: text,
-      user: { login: FAKE_GITHUB_LOGIN, type: "User" },
+      user,
       created_at: new Date().toISOString(),
       in_reply_to_id: parentId,
+      // GitHub files every thread reply as a review of its own, without a body.
+      pull_request_review_id: this.addReview("COMMENTED", "", user).id,
     };
-    delete comment.pull_request_review_id;
     this.reviewComments.push(comment);
     return Response.json(comment, { status: 201 });
   }
