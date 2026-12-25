@@ -68,6 +68,28 @@ describe("isRunRetriable", () => {
     expect(isRunRetriable({ status: "succeeded" }).reason).toContain("no task key");
   });
 
+  test("PR follow-up runs explain why they cannot be re-run without naming a task key", () => {
+    const expected = {
+      auto_merge: "auto-merge decisions",
+      ci_fix: "failing check on the pull request",
+      conflict_resolution: "conflicts with its base branch",
+      pr_mention: "answered feedback on a pull request",
+    } as const;
+    for (const [origin, text] of Object.entries(expected)) {
+      for (const status of ["failed", "escalated", "deferred"] as RunStatus[]) {
+        const result = isRunRetriable({ status, origin: origin as keyof typeof expected });
+        expect(result.eligible).toBe(false);
+        expect(result.reason).toContain(text);
+        expect(result.reason).not.toContain("task key");
+      }
+    }
+    // Eligibility itself is unchanged: a follow-up run with a task key can be re-run.
+    expect(isRunRetriable({ status: "failed", origin: "ci_fix", taskKey: "PROJ-1" })).toEqual({
+      eligible: true,
+      kind: "task",
+    });
+  });
+
   test("failed automation runs retry as automation re-runs despite a markdown-stem key", () => {
     for (const status of ["failed", "escalated", "abandoned"] as RunStatus[]) {
       expect(

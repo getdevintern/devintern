@@ -435,6 +435,14 @@ export class WorkerState {
     return parseAgentPrRows(rows);
   }
 
+  /** The change request registered under a web URL, in any state, or undefined. */
+  findAgentChangeRequestByUrl(webUrl: string): AgentPr | undefined {
+    const rows = this.db
+      .query(`SELECT * FROM agent_prs WHERE web_url = ? ORDER BY updated_at DESC`)
+      .all(webUrl);
+    return parseAgentPrRows(rows)[0];
+  }
+
   /**
    * List agent-created change requests the worker saw merged, most recently
    * merged first (dashboard history view). A readonly database that predates
