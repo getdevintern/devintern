@@ -23,7 +23,7 @@ import type {
   TaskTrackerCommentContent,
 } from "../../../types/task-tracker";
 import { TaskTrackerError } from "../../../types/task-tracker";
-import type { TaskBlocker, TaskTrackerClient } from "../client";
+import type { TaskBlocker, TaskTrackerClient, TrackerIssueReference } from "../client";
 import {
   ESTIMATION_COMMENT_MARKER,
   formatAssessmentFailureMarkdown,
@@ -191,6 +191,17 @@ export class GitLabTaskTrackerClient implements TaskTrackerClient {
         await client.removeLabel(number, name);
       },
     });
+  }
+
+  /** Undefined when only a numeric project id is known, which no reference can use. */
+  issueReference(task: Task): TrackerIssueReference | undefined {
+    const issue = task.raw as GitLabIssue;
+    const projectUrl = issue.web_url?.match(/^(.+?)\/(?:-\/)?(?:issues|work_items)\/\d+$/)?.[1];
+    const projectPath = projectUrl?.startsWith(`${this.baseUrl}/`)
+      ? projectUrl.slice(this.baseUrl.length + 1)
+      : this.projectPath;
+    if (/^\d+$/.test(projectPath)) return undefined;
+    return { provider: "gitlab", instanceUrl: this.baseUrl, projectPath, number: issue.iid };
   }
 
   actionedStatusLabels(): string[] {

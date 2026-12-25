@@ -5,6 +5,8 @@ import { BitbucketPRClient } from "./bitbucket/pr-client";
 import { GitHubPRClient } from "./github/pr-client";
 import { GitLabMRClient } from "./gitlab/mr-client";
 import { buildPrBody, stackedOnFromDescription } from "./pr-body";
+import { issueInPullRequest } from "./issue-reference";
+import type { PrBodyInput } from "./pr-body";
 import { parseGitLabHostAliases, parseGitRemoteUrl } from "./provider";
 import type { ChangeRequestIdentity, CodeHostRepository } from "./provider";
 import {
@@ -18,6 +20,7 @@ import type { PRInfo, PRResult, RepositoryVisibility } from "./shared";
 import { CONFIDENTIAL_SUMMARY, isConfidentialTask } from "../task/confidential";
 import type { ConfidentialSignals } from "../task/confidential";
 import { isTryTask } from "../task/try-task";
+import type { TrackerIssueReference } from "../trackers/client";
 import type { StackPrSnapshot } from "../dependencies/stack-maintainer";
 import { GitHubReauthRequiredError, explicitGitHubToken } from "@devintern/task-trackers";
 import type { GitHubAuth } from "@devintern/task-trackers";
@@ -112,6 +115,7 @@ export class PRManager {
    *   explicit target before Git fallback resolution), `artifactComment`
    *   (explicitly selected run artifacts published separately from the PR body),
    *   `openReviewFindings` (auto-review findings left open, shown in the body),
+   *   `issue` (the GitHub or GitLab issue the task was fetched from),
    *   and `isCancelled` (asked right before each create request)
    */
   async createPullRequest(
@@ -125,6 +129,7 @@ export class PRManager {
       requestedTargetBranch?: string;
       artifactComment?: string;
       openReviewFindings?: string;
+      issue?: TrackerIssueReference;
       isCancelled?: () => boolean;
     } = {},
   ): Promise<PRResult> {
@@ -150,7 +155,10 @@ export class PRManager {
 
     const prInfo: PRInfo = {
       title: this.createPRTitle(task, taskKey, taskSummary),
-      body: this.createPRBody(task, implementationSummary, options.openReviewFindings),
+      body: this.createPRBody(task, implementationSummary, {
+        openReviewFindings: options.openReviewFindings,
+        issue: issueInPullRequest(options.issue, repoInfo),
+      }),
       sourceBranch,
       artifactComment,
       targetBranch:
@@ -490,8 +498,8 @@ export class PRManager {
   /** Build the structured PR body template from task metadata and the summary. */
   private createPRBody(
     task: Task | JiraIssue,
-    implementationSummary?: string,
-    openReviewFindings?: string,
+    implementationSummary: string | undefined,
+    extras: Pick<PrBodyInput, "openReviewFindings" | "issue">,
   ): string {
     const key = (task as Task).key || (task as JiraIssue).key;
     const summary = (task as Task).summary || (task as JiraIssue).fields?.summary || "Unknown";
@@ -502,7 +510,7 @@ export class PRManager {
       omitKeyFromWhy: isTryTask(task as Task),
       implementationSummary,
       stackedOn: stackedOnFromDescription((task as Task).description),
-      openReviewFindings,
+      ...extras,
       attribution: resolvePrAttribution(),
       confidential: isConfidentialTask(task as ConfidentialSignals),
     });

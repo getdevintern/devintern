@@ -28,7 +28,12 @@ import type {
   TaskTrackerCommentContent,
 } from "../../../types/task-tracker";
 import { TaskTrackerError } from "../../../types/task-tracker";
-import type { RunHoldOptions, TaskBlocker, TaskTrackerClient } from "../client";
+import type {
+  RunHoldOptions,
+  TaskBlocker,
+  TaskTrackerClient,
+  TrackerIssueReference,
+} from "../client";
 import { PublicRepoTrust } from "./public-repo-trust";
 import {
   ESTIMATION_COMMENT_MARKER,
@@ -205,6 +210,23 @@ export class GitHubTaskTrackerClient implements TaskTrackerClient {
         await client.removeLabel(number, name);
       },
     });
+  }
+
+  /**
+   * The issue's own URL names its repository: GitHub answers a request for a
+   * transferred issue with the issue in its new repository.
+   */
+  issueReference(task: Task): TrackerIssueReference {
+    const issue = task.raw as GitHubIssue;
+    const repository = issue.html_url?.match(
+      /^https:\/\/github\.com\/([^/]+\/[^/]+)\/issues\/\d+$/i,
+    )?.[1];
+    return {
+      provider: "github",
+      instanceUrl: "https://github.com",
+      projectPath: repository ?? this.repoSlug,
+      number: issue.number,
+    };
   }
 
   actionedStatusLabels(): string[] {
