@@ -16,6 +16,8 @@ export interface HarnessRoute {
   usageLimit(harness: string, hint: UsageLimitHint | undefined): boolean;
   /** Record a start failure; true when no entry is left to take over. */
   startFailure(harness: string): boolean;
+  /** Record a provider network block; true when no entry is left to take over. */
+  providerBlocked(harness: string): boolean;
 }
 
 /** The route a run composed as `env` takes through `failover`'s shared state. */
@@ -37,6 +39,7 @@ export function harnessRoute(
       },
       usageLimit: (harness, hint) => failover.reportFromHint(hint, harness).kind === "exhausted",
       startFailure: (harness) => failover.reportStartFailure(harness).kind === "exhausted",
+      providerBlocked: (harness) => failover.reportProviderBlocked(harness).kind === "exhausted",
     };
   }
   const next = () => {
@@ -52,6 +55,10 @@ export function harnessRoute(
     },
     startFailure: (harness) => {
       failover.reportStartFailure(harness);
+      return next() === undefined;
+    },
+    providerBlocked: (harness) => {
+      failover.reportProviderBlocked(harness);
       return next() === undefined;
     },
   };
@@ -119,6 +126,11 @@ export function waitingRoute(
         wait.onWaitEnded?.();
         return true;
       },
+      providerBlocked: (name) => {
+        failover.reportProviderBlocked(name);
+        wait.onWaitEnded?.();
+        return true;
+      },
       next: () => {
         failover.refreshQuotas();
         if (failover.manager.quotaBlockedUntil(preferred) !== null) {
@@ -147,6 +159,11 @@ export function waitingRoute(
     },
     startFailure: (name) => {
       failover.reportStartFailure(name);
+      wait.onWaitEnded?.();
+      return true;
+    },
+    providerBlocked: (name) => {
+      failover.reportProviderBlocked(name);
       wait.onWaitEnded?.();
       return true;
     },

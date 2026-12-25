@@ -4,6 +4,7 @@ import { setManualWorkspaceStateDir } from "../config/config-dir";
 import { endRun } from "../state/run-recorder";
 import { failureFromError } from "../state/run-outcome";
 import {
+  exitIfWorkerProviderBlocked,
   exitIfWorkerUsageLimit,
   PR_HEAD_MOVED_EXIT_CODE,
   PrHeadMovedError,
@@ -105,7 +106,7 @@ export async function runAddressReviewCommand(args: string[]): Promise<void> {
       mention,
     });
   } catch (error) {
-    if (exitIfWorkerUsageLimit(error)) {
+    if (exitIfWorkerUsageLimit(error) || exitIfWorkerProviderBlocked(error)) {
       return;
     }
     const message = error instanceof Error ? error.message : String(error);
@@ -184,7 +185,7 @@ export async function runResolveConflictsCommand(args: string[]): Promise<void> 
     }
     process.exitCode = result.outcome === "failed" ? 1 : result.outcome === "deferred" ? 2 : 0;
   } catch (error) {
-    if (exitIfWorkerUsageLimit(error)) {
+    if (exitIfWorkerUsageLimit(error) || exitIfWorkerProviderBlocked(error)) {
       return;
     }
     console.error(`❌ Error: ${(error as Error).message}`);
@@ -267,7 +268,7 @@ export async function runAutoMergeCommand(args: string[]): Promise<void> {
     else console.log(line);
     process.exitCode = result.outcome === "failed" ? 1 : result.outcome === "deferred" ? 2 : 0;
   } catch (error) {
-    if (exitIfWorkerUsageLimit(error)) {
+    if (exitIfWorkerUsageLimit(error) || exitIfWorkerProviderBlocked(error)) {
       return;
     }
     console.error(`❌ Error: ${(error as Error).message}`);

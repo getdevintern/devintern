@@ -49,6 +49,9 @@ import {
   restoreReviewBranch,
   runTriggeredAutoReview,
 } from "./review-git";
+import { ensureWorkerFailover } from "../worker/failover";
+import { isHarnessDeferralError } from "../agent/provider-block";
+import { deferIfProviderBlocked, selectHarnessForEvent } from "./provider-block-defer";
 import { runAgentHarnessForReview } from "./agent-review";
 
 /**
@@ -110,6 +113,16 @@ async function unlessHeld(fullName: string, work: () => Promise<void>): Promise<
   if (await listenerMayAct({ provider: "github", projectPath: fullName })) await work();
 }
 
+/** Release a failed event's delivery claim: handled when permanent, else retryable. */
+function settleFailedDelivery(delivery: WebhookDeliveryRef | undefined, permanent: boolean): void {
+  if (!delivery || !runtime.queue) return;
+  if (permanent) {
+    runtime.queue.completeDelivery(delivery.source, delivery.externalId);
+  } else {
+    runtime.queue.abandonDelivery(delivery.source, delivery.externalId);
+  }
+}
+
 /**
  * Run {@link processReviewAsync} with SQLite queue status updates.
  *
@@ -130,7 +143,11 @@ export async function processReviewWithPersistence(
   }
 
   try {
-    await unlessHeld(event.repository.full_name, () => processReviewAsync(event, config));
+    await unlessHeld(event.repository.full_name, () => {
+      // Return to a recovered agent, or hold the event while the network is refused.
+      selectHarnessForEvent();
+      return processReviewAsync(event, config);
+    });
 
     // Record the delivery as handled first, so a crash before the row is
     // removed cannot make a later redelivery run it again.
@@ -142,6 +159,8 @@ export async function processReviewWithPersistence(
       runtime.queue.markCompleted(eventId);
     }
   } catch (error) {
+    const rerun = () => processReviewWithPersistence(eventId, event, config, delivery);
+    if (deferIfProviderBlocked(error, eventId, rerun)) return;
     if (error instanceof UsageLimitError) {
       // Deferred by an account-global usage limit — fail over to the next
       // harness (or pause and re-queue for after reset) instead of counting
@@ -179,13 +198,7 @@ export async function processReviewWithPersistence(
         runtime.queue.markFailed(eventId, (error as Error).message);
       }
     }
-    if (delivery && runtime.queue) {
-      if (permanent) {
-        runtime.queue.completeDelivery(delivery.source, delivery.externalId);
-      } else {
-        runtime.queue.abandonDelivery(delivery.source, delivery.externalId);
-      }
-    }
+    settleFailedDelivery(delivery, permanent);
     captureError(error, {
       stage: "webhook-review",
       pr: `${event.repository.full_name}#${event.pull_request.number}`,
@@ -213,7 +226,11 @@ export async function processIssueCommentWithPersistence(
   }
 
   try {
-    await unlessHeld(event.repository.full_name, () => processIssueCommentAsync(event, config));
+    await unlessHeld(event.repository.full_name, () => {
+      // Return to a recovered agent, or hold the event while the network is refused.
+      selectHarnessForEvent();
+      return processIssueCommentAsync(event, config);
+    });
 
     if (delivery && runtime.queue) {
       runtime.queue.completeDelivery(delivery.source, delivery.externalId);
@@ -222,6 +239,8 @@ export async function processIssueCommentWithPersistence(
       runtime.queue.markCompleted(eventId);
     }
   } catch (error) {
+    const rerun = () => processIssueCommentWithPersistence(eventId, event, config, delivery);
+    if (deferIfProviderBlocked(error, eventId, rerun)) return;
     if (error instanceof UsageLimitError) {
       handleUsageLimit(error);
       if (eventId && runtime.queue) {
@@ -240,13 +259,7 @@ export async function processIssueCommentWithPersistence(
         runtime.queue.markFailed(eventId, (error as Error).message);
       }
     }
-    if (delivery && runtime.queue) {
-      if (permanent) {
-        runtime.queue.completeDelivery(delivery.source, delivery.externalId);
-      } else {
-        runtime.queue.abandonDelivery(delivery.source, delivery.externalId);
-      }
-    }
+    settleFailedDelivery(delivery, permanent);
     // Usage-limit deferrals are re-queued, not failures; everything else is a
     // PR-comment processing the user expected to happen.
     captureError(error, {
@@ -480,6 +493,24 @@ async function runAgentWithPromptFile(
 }
 
 /**
+ * A usage limit or network block is not this event's failure: signal the
+ * wrapper to fail over to the next harness, or to hold the event until one is
+ * usable again.
+ *
+ * @param result - Outcome of the agent run
+ * @param harness - Harness the run used, charged with a usage limit
+ */
+function throwIfAgentDeferred(
+  result: Awaited<ReturnType<typeof runAgentWithPromptFile>>,
+  harness: string,
+): void {
+  if (result.providerBlocked) throw result.providerBlocked;
+  if (result.usageLimited) {
+    throw new UsageLimitError(result.usageResetHint, undefined, result.usageSource, harness);
+  }
+}
+
+/**
  * Process a `changes_requested` review: worktree, agent, commit, push, reactions.
  *
  * @param event - Pull request review webhook payload
@@ -654,19 +685,16 @@ async function processOpenPrReviewAsync(
 
     const hitMaxTurns = agentResult.maxTurnsReached === true;
 
-    // A usage limit is account-global: don't burn this event as a failure —
-    // signal the wrapper to fail over to the next harness (or pause the queue
-    // and re-queue the event for after reset).
-    if (agentResult.usageLimited) {
-      const { usageResetHint, usageSource } = agentResult;
-      throw new UsageLimitError(usageResetHint, undefined, usageSource, agentHarness);
-    }
+    throwIfAgentDeferred(agentResult, agentHarness);
 
     if (!agentResult.success) {
       console.error(`❌ Agent failed: ${agentResult.message}`);
       fail(agentResult.message, { outcomeClass: "agent", stage: "address_review" });
       return;
     }
+
+    // The agent got through, so a later network block starts from the short wait.
+    ensureWorkerFailover().recordSuccess(agentHarness);
 
     if (hitMaxTurns) {
       console.warn("⚠️  Agent hit max turns limit");
@@ -742,10 +770,9 @@ async function processOpenPrReviewAsync(
       runReason = error.message;
       throw error;
     }
-    if (error instanceof UsageLimitError) {
-      // Account-global usage limit: propagate to the persistence wrapper so
-      // it can fail over to the next harness (or pause + re-queue until the
-      // window resets) without burning the event as a failure.
+    if (isHarnessDeferralError(error)) {
+      // Usage limit or network block: propagate to the persistence wrapper so
+      // it can fail over to the next harness (or re-queue for later) without burning the event as a failure.
       runStatus = "deferred";
       runReason = (error as Error).message;
       throw error;

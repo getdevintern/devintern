@@ -81,6 +81,7 @@ const PROGRAMMING_ERRORS = new Set([
 const TASK_ERROR_NAMES = new Set([
   "UsageLimitError",
   "HarnessUnavailableError",
+  "ProviderBlockedError",
   "AbortError",
   "TimeoutError",
 ]);

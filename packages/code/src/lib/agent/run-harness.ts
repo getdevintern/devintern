@@ -49,6 +49,7 @@ import {
   describeAgentExitFailure,
   detectHarnessStartupFailure,
 } from "./harness-startup";
+import { defersTaskRun, throwIfProviderBlocked } from "./provider-block";
 import { resolveAgentEffort, resolveAgentModel } from "./model";
 import { agentSandboxPolicy, getSandbox } from "./sandbox";
 import { harnessSpawnEnv } from "./spawn";
@@ -318,7 +319,7 @@ async function resumedSession(
 ): Promise<AgentSessionResult> {
   const options = withSessionDefaults(input);
   console.log(
-    `\n♻️  Implementation completed before the usage limit; resuming delivery at '${resume.step}'`,
+    `\n♻️  Implementation completed before the run was deferred; resuming delivery at '${resume.step}'`,
   );
   if (options.enableGit && !options.gitAuthor) await primeAgentCommitIdentity(process.cwd());
   if (options.taskKey) {
@@ -400,6 +401,13 @@ function throwOnAgentFailure(
   }
 
   if (exit.code === 0) return exit;
+
+  throwIfProviderBlocked(harness, {
+    exitCode: exit.code,
+    stdout: exit.stdout,
+    stderr: exit.stderr,
+    events: exit.events,
+  });
 
   // The agent (or a test it started) was killed at the job memory cap:
   // the most actionable reason. A zero exit means the agent handled it.
@@ -640,8 +648,9 @@ function recordedImplementation(): { report?: string; briefing?: string; duratio
  * with a failure keeps the dashboard honest, and pickup additionally requires
  * commits ahead before resuming a failed implementation.
  *
- * Usage limits are not corrected: the agent did complete its implementation and
- * the branch remains genuinely resumable after the harness resumes.
+ * Deferred runs (usage limit, provider network block) are not corrected: the
+ * agent did complete its implementation and the branch remains genuinely
+ * resumable after the harness resumes.
  *
  * @param input - The implementation run inputs
  * @param startedAt - Epoch ms when the agent session started
@@ -755,7 +764,7 @@ export async function runAgentHarness(input: RunAgentHarnessOptions): Promise<st
       });
     });
   } catch (error) {
-    if (!(error instanceof UsageLimitError)) {
+    if (!defersTaskRun(error)) {
       recordHaltedImplementation(input, implementationStartedAt, error);
     }
     throw error;

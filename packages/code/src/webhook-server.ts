@@ -16,6 +16,7 @@ import { captureError, flushErrorTracking } from "@devintern/utils";
 import { claimStateWrites } from "./lib/state/state-write-guard";
 import { GitHubReviewsClient } from "./lib/code-host/github/reviews";
 import { LEGACY_DB_PATH, WebhookQueue, resolveQueueDbPath } from "./lib/state/webhook-queue";
+import { providerBlockedMessage } from "./lib/worker/harness-block";
 import { startWorkerFailover } from "./lib/worker/failover";
 import { resolveAutoReviewIterationsIfEnabled } from "./lib/review/auto-review-config";
 import {
@@ -560,7 +561,10 @@ export async function startWebhookServer(
         reviewQueue.pause();
       }
       const waitMs = Math.max(0, untilMs - Date.now());
-      const detail = reason === "quota" ? "is close to its usage limit" : "hit a usage limit";
+      const limit = reason === "quota" ? "is close to its usage limit" : "hit a usage limit";
+      // A cooldown after a network refusal pauses too; say so.
+      const blocked = resetHint ? undefined : providerBlockedMessage();
+      const detail = blocked ? `cannot run (${blocked})` : limit;
       console.warn(
         `⏳ ${harness} ${detail}${resetHint ? ` (resets ${resetHint})` : ""} and no fallback harness is available. ` +
           `Pausing webhook queue until ${new Date(untilMs).toISOString()} (~${Math.round(waitMs / 60000)} min). ` +

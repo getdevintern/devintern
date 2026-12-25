@@ -1,8 +1,8 @@
 /**
  * Decide how much of a deferred run a retry can take over: skip the
  * implementation session and resume delivery (commit, verify, auto-review,
- * publish) at the step the usage limit interrupted, or, when the limit
- * interrupted the implementation session itself, continue that agent session.
+ * publish) at the step a usage limit or provider network block interrupted, or,
+ * when it interrupted the implementation session itself, continue that agent session.
  */
 
 import { readFileSync, statSync } from "fs";
@@ -163,7 +163,7 @@ export async function resolveSessionResume(input: {
   if (hasCommentsSince(input.comments, session.runStartedAt)) return undefined;
 
   const prompt = [
-    "You were interrupted by a usage limit while working on this task. Continue where you left off and finish it.",
+    "You were interrupted while working on this task because the AI provider became unavailable (a usage limit or a network block). Continue where you left off and finish it.",
     "Changes that were uncommitted when you were interrupted may since have been committed on this branch as a `wip(...)` commit; they are your work. Check the files before repeating a step.",
     ...(laterHarnesses.length > 0
       ? [

@@ -3,7 +3,7 @@ import type { HarnessSandboxProbeResult, ResolvedHarnessChain } from "@devintern
 import type { WebhookQueue } from "../state/webhook-queue";
 
 /** Why no harness in the chain can run ({@link WorkerFailover.exhaustionCause}). */
-export type HarnessExhaustionCause = "usage_limit" | "start_failure" | "mixed";
+export type HarnessExhaustionCause = "usage_limit" | "start_failure" | "network_block" | "mixed";
 
 export interface WorkerFailoverOptions {
   /** Queue used to persist windows and the active harness across restarts. */
@@ -39,3 +39,17 @@ export interface WorkerFailoverOptions {
   /** Stop new runs within this percent of a quota limit (`0` disables). */
   quotaReservePercent?: number | (() => number);
 }
+
+/**
+ * How long a harness is first skipped after the provider refused the network.
+ * Doubles per consecutive refusal up to {@link PROVIDER_BLOCK_MAX_COOLDOWN_MS};
+ * a block can clear in minutes, so it is never long.
+ */
+export const PROVIDER_BLOCK_COOLDOWN_MS = 5 * 60 * 1000;
+
+/** Longest wait between tries while the provider keeps refusing the network. */
+export const PROVIDER_BLOCK_MAX_COOLDOWN_MS = 30 * 60 * 1000;
+
+/** Operator-facing cause of a run deferred by a provider network block. */
+export const PROVIDER_BLOCKED_REASON =
+  "the AI provider refused this network (HTTP 403); check your VPN, proxy or region";

@@ -8,13 +8,12 @@ import { UsageLimitError } from "@devintern/agent-harness";
 import { WebhookQueue } from "../src/lib/state/webhook-queue";
 import {
   getWorkerFailover,
-  harnessBlockedReason,
-  harnessChainBlockedUntil,
   WorkerFailover,
   resetWorkerFailover,
   runHarnessForRecording,
   startWorkerFailover,
 } from "../src/lib/worker/failover";
+import { harnessBlockedReason, harnessChainBlockedUntil } from "../src/lib/worker/harness-block";
 import { cliResultToTaskResult, runWithFailover } from "../src/lib/worker/failover-run";
 import {
   AUTOMATION_ACCESS_EXIT_CODE,

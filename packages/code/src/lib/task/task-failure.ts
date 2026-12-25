@@ -2,7 +2,7 @@
  * Failure handling for a single task attempt, split out of `pipeline.ts`.
  */
 
-import { UsageLimitError } from "@devintern/agent-harness";
+import { ProviderBlockedError, UsageLimitError } from "@devintern/agent-harness";
 import { captureError, flushErrorTracking } from "@devintern/utils";
 import { adoptAgentCreatedChangeRequest } from "../agent/adopt-change-request";
 import {
@@ -22,6 +22,7 @@ import { failureFromError, formatFailureCause } from "../state/run-outcome";
 import { currentRunStep, getActiveRunContext } from "../state/run-recorder";
 import { resolveQueueDbPath } from "../state/webhook-queue";
 import {
+  exitIfWorkerProviderBlocked,
   HARNESS_UNAVAILABLE_EXIT_CODE,
   USAGE_LIMIT_EXIT_CODE,
   isWorkerChild,
@@ -37,6 +38,31 @@ export interface TaskAttempt {
   taskKey: string;
   taskIndex: number;
   totalTasks: number;
+}
+
+/** Record and flush the analytics of a failed run a person started. */
+async function flushInteractiveFailure(): Promise<void> {
+  if (isWorkerTaskProcess()) return;
+  await trackInteractiveTaskRun({
+    tracker: getActiveTrackerType(),
+    outcome: "failed",
+    taskCount: 1,
+    runMode: runContext.options.query ? "query" : "tasks",
+  });
+  await flushAnalytics();
+}
+
+/**
+ * The provider refused this host's network: not the task's failure and not an
+ * attempt. A worker child hands the ticket back, exits, and lets the parent
+ * retry later. Interactive runs keep the normal failure path.
+ */
+async function handleProviderBlock(error: unknown): Promise<void> {
+  if (!(error instanceof ProviderBlockedError) || !isWorkerChild()) return;
+  await finishDeferredRun(error.message);
+  await returnDeferredTaskToReady();
+  runContext.lockManager?.release();
+  exitIfWorkerProviderBlocked(error);
 }
 
 /**
@@ -78,6 +104,8 @@ export async function handleTaskFailure(error: unknown, attempt: TaskAttempt): P
     }
     await flushAnalyticsAndExit(0);
   }
+
+  await handleProviderBlock(error);
 
   // A harness that could not start is a configuration problem, not a task
   // attempt. In a worker child, signal the parent to fail over/defer without
@@ -179,15 +207,7 @@ export async function handleTaskFailure(error: unknown, attempt: TaskAttempt): P
   if (totalTasks > 1) {
     throw error;
   }
-  if (!isWorkerTaskProcess()) {
-    await trackInteractiveTaskRun({
-      tracker: getActiveTrackerType(),
-      outcome: "failed",
-      taskCount: 1,
-      runMode: options.query ? "query" : "tasks",
-    });
-    await flushAnalytics();
-  }
+  await flushInteractiveFailure();
   await flushErrorTracking();
   process.exit(1);
 }

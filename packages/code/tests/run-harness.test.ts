@@ -818,6 +818,31 @@ describe("runAgentHarness git delivery", () => {
     expect(data.detail?.report).toContain("Implemented the parser");
   });
 
+  test.each([
+    ["1", "succeeded"],
+    [undefined, "failed"],
+  ])(
+    "a network block during auto-review (worker child: %s) leaves the implementation %s",
+    async (workerChild, status) => {
+      const saved = process.env.DEVINTERN_WORKER_CHILD;
+      if (workerChild) process.env.DEVINTERN_WORKER_CHILD = workerChild;
+      else delete process.env.DEVINTERN_WORKER_CHILD;
+      scenario.stdout = "Implemented the parser and its tests.";
+      autoReviewError = new realHarness.ProviderBlockedError("API Error: blocked");
+      try {
+        await expect(
+          runAgentHarness({ ...baseInput(), createPr: true, autoReview: true }),
+        ).rejects.toThrow(realHarness.ProviderBlockedError);
+      } finally {
+        if (saved === undefined) delete process.env.DEVINTERN_WORKER_CHILD;
+        else process.env.DEVINTERN_WORKER_CHILD = saved;
+      }
+
+      const stages = recordedStages.filter((entry) => entry.stage === "implementation");
+      expect(stages.map((entry) => (entry.data as { status: string }).status)).toEqual([status]);
+    },
+  );
+
   test("verifies and publishes inherited commits when pickup needs no new edits", async () => {
     scenario.stdout = "The inherited implementation is complete and validated.";
     commitResult = { success: false, message: "No changes to commit" };

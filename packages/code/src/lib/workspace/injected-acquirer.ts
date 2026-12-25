@@ -136,6 +136,8 @@ export interface InjectedTaskAcquirerOptions {
    * run, else when it can. Gated like a pin.
    */
   ownChainWait?: (task: InjectedTask) => number | null | undefined;
+  /** Composed env of a row's run, naming its repo/team harness chain when it has one. */
+  runEnv?: (task: InjectedTask) => Record<string, string | undefined> | undefined;
   /** Consecutive-deferral budget (defaults to `MAX_INJECTED_DEFERRALS`). */
   maxDeferrals?: number;
   /** Backoff after a deferral (defaults to `injectedDeferBackoffMs`). */
@@ -235,6 +237,7 @@ export class InjectedTaskAcquirer implements Acquirer {
       store: options.store,
       waitingHarness: options.waitingHarness,
       ownChainWait: options.ownChainWait,
+      runEnv: options.runEnv,
       harnessLimitedUntil: (harness) => this.harnessLimitedUntil(harness),
     });
   }
@@ -627,7 +630,7 @@ export class InjectedTaskAcquirer implements Acquirer {
   /** Window end for a pinned harness's usage limit, or `null` when it can run. */
   private harnessLimitedUntil(harness: string): number | null {
     const gate = this.options.harnessLimitedUntil;
-    return gate ? gate(harness) : (getWorkerFailover()?.limitedUntil(harness) ?? null);
+    return gate ? gate(harness) : (getWorkerFailover()?.heldUntil(harness) ?? null);
   }
 
   /** Whether another injected task may start globally right now. */

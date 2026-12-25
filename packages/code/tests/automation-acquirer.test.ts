@@ -32,11 +32,8 @@ import { ADMISSION_HOLD_RECHECK_MS } from "../src/lib/automation/admission-hold"
 import { createTaskSupervisor } from "../src/lib/worker/supervisor";
 import type { TaskSupervisor } from "../src/lib/worker/supervisor";
 import { withSupervisorSlot } from "../src/lib/workspace/worker-scheduled-acquirers";
-import {
-  harnessBlockedReason,
-  resetWorkerFailover,
-  startWorkerFailover,
-} from "../src/lib/worker/failover";
+import { resetWorkerFailover, startWorkerFailover } from "../src/lib/worker/failover";
+import { harnessBlockedReason } from "../src/lib/worker/harness-block";
 import { RUN_OUTCOME_FILE_ENV, runCompletionMessage } from "../src/lib/worker/run-outcome-protocol";
 import {
   HARNESS_UNAVAILABLE_EXIT_CODE,

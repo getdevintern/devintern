@@ -33,6 +33,8 @@ export interface AutomationScheduleState {
 export interface AutomationDeferral {
   untilMs: number;
   harness?: string;
+  /** Set when the provider refused the network, not a usage limit. Not persisted. */
+  networkBlock?: boolean;
 }
 
 /** Durable schedule cursors and overlap leases stored beside the worker queue. */

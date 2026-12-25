@@ -16,6 +16,7 @@ import { recordStepHarnessResults } from "./step-usage-limits";
 import {
   AUTOMATION_ACCESS_EXIT_CODE,
   HARNESS_UNAVAILABLE_EXIT_CODE,
+  PROVIDER_BLOCKED_EXIT_CODE,
   readReportedUsageLimit,
   readUsageLimitHint,
   TASK_SKIP_EXIT_CODE,
@@ -33,6 +34,7 @@ function resultFromExit(code: number): CliFailoverResult {
       return "ok";
     case AUTOMATION_ACCESS_EXIT_CODE:
     case HARNESS_UNAVAILABLE_EXIT_CODE:
+    case PROVIDER_BLOCKED_EXIT_CODE:
     case WORKTREE_BUSY_EXIT_CODE:
       return "deferred";
     case TASK_SKIP_EXIT_CODE:
@@ -43,8 +45,8 @@ function resultFromExit(code: number): CliFailoverResult {
 }
 
 /**
- * Run a CLI child, retrying on usage-limit exit 75 or harness-startup exit 78
- * until the chain is exhausted. A retry-gate skip
+ * Run a CLI child, retrying on usage-limit exit 75, harness-startup exit 78 or
+ * provider-block exit 79 until the chain is exhausted. A retry-gate skip
  * ({@link TASK_SKIP_EXIT_CODE}) is reported as `"skipped"` immediately:
  * another harness would make the same decision. When failover has not been
  * started, the spawn runs once with the caller's env (one-shot / tests).
@@ -105,6 +107,10 @@ export async function runWithFailover(
         }
         continue;
       }
+      if (code === PROVIDER_BLOCKED_EXIT_CODE) {
+        if (route.providerBlocked(harness)) return "deferred";
+        continue;
+      }
       if (code !== USAGE_LIMIT_EXIT_CODE) {
         if (code === 0 && !reported) failover.recordSuccess(harness);
         return resultFromExit(code);
@@ -137,6 +143,7 @@ async function runPinned(
 ): Promise<CliFailoverResult> {
   failover?.refreshQuotas();
   if (failover?.manager.quotaBlockedUntil(harnessPin) != null) return "deferred";
+  if (failover?.manager.isNetworkBlocked(harnessPin)) return "deferred";
   const hintDir = mkdtempSync(join(tmpdir(), "devintern-usage-limit-"));
   const hintPath = join(hintDir, "hint.json");
   try {
@@ -148,6 +155,7 @@ async function runPinned(
       failover?.recordLimit(harnessPin, readUsageLimitHint(hintPath));
       return "deferred";
     }
+    if (code === PROVIDER_BLOCKED_EXIT_CODE) failover?.reportProviderBlocked(harnessPin);
     // A limit hit after the agent finished: the run went on without exiting 75.
     const reported = readReportedUsageLimit(hintPath);
     if (reported) failover?.recordLimit(harnessPin, reported);
