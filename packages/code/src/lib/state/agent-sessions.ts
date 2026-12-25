@@ -10,7 +10,7 @@
 import { Database } from "bun:sqlite";
 import type { LinearAgentPlanStep } from "@devintern/task-trackers";
 
-import { configureSqliteConnection } from "./sqlite";
+import { addColumn, configureSqliteConnection } from "./sqlite";
 import { prepareQueueDbDirectory, resolveQueueDbPath } from "./webhook-queue";
 
 /**
@@ -122,14 +122,8 @@ export class AgentSessionStore {
       )
     `);
     // Additive migration for databases created before these columns.
-    const columns = this.db.query("PRAGMA table_info(agent_sessions)").all() as Array<{
-      name: string;
-    }>;
-    for (const added of ["context", "plan"]) {
-      if (!columns.some((column) => column.name === added)) {
-        this.db.run(`ALTER TABLE agent_sessions ADD COLUMN ${added} TEXT`);
-      }
-    }
+    addColumn(this.db, "agent_sessions", "context TEXT");
+    addColumn(this.db, "agent_sessions", "plan TEXT");
     // `body` is cleared once the reply is handled; the row stays for dedupe.
     this.db.run(`
       CREATE TABLE IF NOT EXISTS agent_session_prompts (

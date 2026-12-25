@@ -9,6 +9,7 @@ import type { Database } from "bun:sqlite";
 import { initRunAgentUsageSchema } from "./run-agent-usage";
 import { initRunOutputsSchema } from "./run-outputs";
 import { initRunSuggestionsSchema } from "./run-suggestions";
+import { addColumn, addColumns, hasColumn } from "./sqlite";
 
 /**
  * Create the run-record tables, indexes, and missing columns.
@@ -54,65 +55,32 @@ export function initRunsSchema(db: Database): void {
     )
   `);
 
-  // Additive migration for databases created before the attempt column.
-  const columns = db.query("PRAGMA table_info(runs)").all() as Array<{ name: string }>;
-  if (!columns.some((c) => c.name === "attempt")) {
-    db.run("ALTER TABLE runs ADD COLUMN attempt INTEGER");
-  }
-  if (!columns.some((c) => c.name === "team")) {
-    db.run("ALTER TABLE runs ADD COLUMN team TEXT");
-  }
-  if (!columns.some((c) => c.name === "automation_id")) {
-    db.run("ALTER TABLE runs ADD COLUMN automation_id TEXT");
-  }
-  if (!columns.some((c) => c.name === "ticket_key")) {
-    db.run("ALTER TABLE runs ADD COLUMN ticket_key TEXT");
-  }
-  if (!columns.some((c) => c.name === "ticket_url")) {
-    db.run("ALTER TABLE runs ADD COLUMN ticket_url TEXT");
-  }
-  if (!columns.some((c) => c.name === "task_description")) {
-    db.run("ALTER TABLE runs ADD COLUMN task_description TEXT");
-  }
-  if (!columns.some((c) => c.name === "clean_stop")) {
-    db.run("ALTER TABLE runs ADD COLUMN clean_stop INTEGER NOT NULL DEFAULT 0");
-  }
-  if (!columns.some((c) => c.name === "step")) {
-    db.run("ALTER TABLE runs ADD COLUMN step TEXT");
-  }
-  if (!columns.some((c) => c.name === "step_started_at")) {
-    db.run("ALTER TABLE runs ADD COLUMN step_started_at INTEGER");
-  }
-  if (!columns.some((c) => c.name === "step_active")) {
-    db.run("ALTER TABLE runs ADD COLUMN step_active INTEGER NOT NULL DEFAULT 0");
-  }
-  if (!columns.some((c) => c.name === "queue_claim")) {
-    db.run("ALTER TABLE runs ADD COLUMN queue_claim TEXT");
-  }
-  if (!columns.some((c) => c.name === "pr_failure")) {
-    db.run("ALTER TABLE runs ADD COLUMN pr_failure TEXT");
-  }
-  if (!columns.some((c) => c.name === "outcome_class")) {
-    db.transaction(() => {
-      db.run("ALTER TABLE runs ADD COLUMN outcome_class TEXT");
-      // One-time best-effort backfill: an escalated auto-merge run is the
-      // merge gate holding a PR for a human, never a breakage. Everything
-      // else recorded before classification stays unclassified.
-      db.run(
-        `UPDATE runs SET outcome_class = 'review_hold'
-         WHERE status = 'escalated' AND origin = 'auto_merge'`,
-      );
-    })();
-  }
-  for (const column of ["dashboard_chat_id", "dashboard_proposal_id", "dashboard_actor"]) {
-    if (!columns.some((c) => c.name === column)) {
-      db.run(`ALTER TABLE runs ADD COLUMN ${column} TEXT`);
-    }
-  }
+  // Columns added after the first release. Another process may be running the
+  // same migration right now (see `addColumn`).
+  addColumns(db, "runs", [
+    "attempt INTEGER",
+    "team TEXT",
+    "automation_id TEXT",
+    "ticket_key TEXT",
+    "ticket_url TEXT",
+    "task_description TEXT",
+    "clean_stop INTEGER NOT NULL DEFAULT 0",
+    "step TEXT",
+    "step_started_at INTEGER",
+    "step_active INTEGER NOT NULL DEFAULT 0",
+    "queue_claim TEXT",
+    "pr_failure TEXT",
+  ]);
+  addOutcomeClassColumn(db);
+  addColumns(db, "runs", [
+    "dashboard_chat_id TEXT",
+    "dashboard_proposal_id TEXT",
+    "dashboard_actor TEXT",
+  ]);
   db.run(
     "CREATE INDEX IF NOT EXISTS idx_runs_dashboard_proposal ON runs(dashboard_proposal_id) WHERE dashboard_proposal_id IS NOT NULL",
   );
-  for (const column of [
+  addColumns(db, "runs", [
     "failure_stage TEXT",
     "failure_cause TEXT",
     "work_status TEXT",
@@ -125,12 +93,9 @@ export function initRunsSchema(db: Database): void {
     "model_choice TEXT",
     "model_harness TEXT",
     "model_split TEXT",
-  ]) {
-    if (!columns.some((c) => c.name === column.split(" ")[0])) {
-      db.run(`ALTER TABLE runs ADD COLUMN ${column}`);
-    }
-  }
-  ensureRunOwnerColumns(db, columns);
+    "owner_pid INTEGER",
+    "owner_started_at INTEGER",
+  ]);
   // Not unique: one queue claim can produce several runs when the worker changes harnesses.
   db.run("CREATE INDEX IF NOT EXISTS idx_runs_queue_claim ON runs(queue_claim)");
   db.run("CREATE INDEX IF NOT EXISTS idx_runs_automation_id ON runs(automation_id)");
@@ -153,10 +118,7 @@ export function initRunsSchema(db: Database): void {
   `);
   // When the stage's work began; null on rows written before it was recorded
   // (readers fall back to created_at).
-  const stageColumns = db.query("PRAGMA table_info(run_stages)").all() as Array<{ name: string }>;
-  if (!stageColumns.some((c) => c.name === "started_at")) {
-    db.run("ALTER TABLE run_stages ADD COLUMN started_at INTEGER");
-  }
+  addColumn(db, "run_stages", "started_at INTEGER");
 
   db.run(`
     CREATE INDEX IF NOT EXISTS idx_run_stages_run_id ON run_stages(run_id)
@@ -167,13 +129,27 @@ export function initRunsSchema(db: Database): void {
   initRunAgentUsageSchema(db);
 }
 
-/** Add the owning-process columns to databases created before them. */
-function ensureRunOwnerColumns(db: Database, columns: Array<{ name: string }>): void {
-  for (const column of ["owner_pid", "owner_started_at"]) {
-    if (!columns.some((c) => c.name === column)) {
-      db.run(`ALTER TABLE runs ADD COLUMN ${column} INTEGER`);
-    }
-  }
+/**
+ * Add `runs.outcome_class` and classify the rows recorded before it, once.
+ *
+ * The column and its backfill commit together, so a process that sees the
+ * column can rely on the backfill. The write lock is taken before the second
+ * check: a process that loses the race finds the column there and leaves, and
+ * one that waited on a failed attempt does the whole migration itself.
+ */
+function addOutcomeClassColumn(db: Database): void {
+  if (hasColumn(db, "runs", "outcome_class")) return;
+  db.transaction(() => {
+    if (hasColumn(db, "runs", "outcome_class")) return;
+    db.run("ALTER TABLE runs ADD COLUMN outcome_class TEXT");
+    // Best effort: an escalated auto-merge run is the merge gate holding a PR
+    // for a human, never a breakage. Everything else recorded before
+    // classification stays unclassified.
+    db.run(
+      `UPDATE runs SET outcome_class = 'review_hold'
+       WHERE status = 'escalated' AND origin = 'auto_merge'`,
+    );
+  }).immediate();
 }
 
 /**

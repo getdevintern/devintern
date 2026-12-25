@@ -7,7 +7,7 @@ import type {
   SourceStatusRecord,
 } from "../acquirers/source-fetch";
 import { notifySourceHealth } from "../notifications/event-rules";
-import { configureSqliteConnection } from "../state/sqlite";
+import { addColumn, configureSqliteConnection } from "../state/sqlite";
 import { prepareQueueDbDirectory } from "../state/webhook-queue";
 
 export interface AutomationScheduleState {
@@ -71,39 +71,18 @@ export class AutomationStateStore {
       )
     `);
     // Additive migration: existing databases predate usage-limit deferrals.
-    const scheduleColumns = this.db
-      .query("PRAGMA table_info(automation_schedules)")
-      .all() as Array<{ name: string }>;
-    if (!scheduleColumns.some((column) => column.name === "deferred_until")) {
-      this.db.run("ALTER TABLE automation_schedules ADD COLUMN deferred_until INTEGER");
-    }
-    if (!scheduleColumns.some((column) => column.name === "deferred_harness")) {
-      this.db.run("ALTER TABLE automation_schedules ADD COLUMN deferred_harness TEXT");
-    }
+    addColumn(this.db, "automation_schedules", "deferred_until INTEGER");
+    addColumn(this.db, "automation_schedules", "deferred_harness TEXT");
     // Set only while next_due_at points at a queued usage-limit catch-up
     // (moved earlier than the scheduled occurrence), not on every deferral.
-    if (!scheduleColumns.some((column) => column.name === "catch_up_pending")) {
-      this.db.run(
-        "ALTER TABLE automation_schedules ADD COLUMN catch_up_pending INTEGER NOT NULL DEFAULT 0",
-      );
-    }
+    addColumn(this.db, "automation_schedules", "catch_up_pending INTEGER NOT NULL DEFAULT 0");
     // Read by the workspace advisor (`lib/advisor/`): how long this schedule has
     // been known, and when an occurrence last started (a sweep with nothing to
     // estimate records no run).
-    for (const column of ["registered_at", "last_started_at"]) {
-      if (!scheduleColumns.some((existing) => existing.name === column)) {
-        this.db.run(`ALTER TABLE automation_schedules ADD COLUMN ${column} INTEGER`);
-      }
-    }
+    addColumn(this.db, "automation_schedules", "registered_at INTEGER");
+    addColumn(this.db, "automation_schedules", "last_started_at INTEGER");
     // Additive migration: existing databases predate the unreadable-only streak.
-    const columns = this.db.query("PRAGMA table_info(source_status)").all() as Array<{
-      name: string;
-    }>;
-    if (!columns.some((column) => column.name === "unreadable_streak")) {
-      this.db.run(
-        "ALTER TABLE source_status ADD COLUMN unreadable_streak INTEGER NOT NULL DEFAULT 0",
-      );
-    }
+    addColumn(this.db, "source_status", "unreadable_streak INTEGER NOT NULL DEFAULT 0");
   }
 
   /** Create schedule state once; restarts retain the prior interval anchor. */

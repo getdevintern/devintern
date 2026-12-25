@@ -24,7 +24,8 @@
         "scripts/*.ts",
         "tests/run-tests.ts",
         "tests/**/*.test.ts",
-        "tests/setup/*.ts"
+        "tests/setup/*.ts",
+        "tests/helpers/open-state-schema.ts"
       ],
       "project": ["src/**/*.ts", "tests/**/*.ts", "scripts/**/*.ts", "build.ts"],
       "ignoreDependencies": ["@devintern/dashboard-ui"]
