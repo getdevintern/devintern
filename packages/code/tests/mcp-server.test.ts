@@ -285,6 +285,7 @@ describe("devintern mcp", () => {
     }
   });
 
+  // list_automations is the exception: mcp-prompt-preview.test.ts covers it.
   test("each read tool returns exactly the matching `worker ... --json` document", async () => {
     // Freeze the clock so time-derived fields agree between the two reads.
     setSystemTime(new Date());
@@ -320,7 +321,6 @@ describe("devintern mcp", () => {
           "runs",
           ["artifacts", String(runId), artifactId],
         ],
-        ["list_automations", {}, "automations", []],
         ["get_stats", { window: "7d" }, "stats", ["--window", "7d"]],
         ["get_advisor_findings", {}, "advise", []],
         ["get_advisor_findings", { all: true }, "advise", ["--all"]],

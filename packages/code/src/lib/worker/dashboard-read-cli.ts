@@ -640,7 +640,7 @@ export type WorkerReadOutcome =
 /**
  * Run one read command against a workspace and return what `--json` prints.
  * The single code path behind `devintern worker <command> --json` and the
- * `devintern mcp` read tools, so both always return the same document.
+ * `devintern mcp` read tools, so both read the same document.
  *
  * @param workspaceDir - Workspace home
  * @param key - Command key (`runs`, `runs show`, `stats`, ...)
