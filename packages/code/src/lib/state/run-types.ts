@@ -174,7 +174,12 @@ export interface RunRecord extends RunMeta {
   workStatus?: RunWorkStatus;
   /** Branch (`saved`) or worktree path (`kept`). */
   workRef?: string;
-  /** Rule that chose the implementation model; absent when none did. */
+  /**
+   * Rule that chose the implementation model; absent when none did. This is the
+   * choice, not proof of who wrote the code: a run resumed after a failover
+   * keeps it although another harness may have implemented the task. Attribute
+   * results by the task's last `implement` row in `run_agent_usage`.
+   */
   modelRouting?: RunModelRouting;
   /** Process that owns (or owned) this in-progress run; null on legacy rows. */
   ownerPid?: number;

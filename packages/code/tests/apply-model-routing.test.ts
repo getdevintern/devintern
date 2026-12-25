@@ -1,5 +1,5 @@
 import { Database } from "bun:sqlite";
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -25,6 +25,7 @@ import {
   RunStore,
 } from "../src/lib/state/run-recorder";
 import type { RunMeta, RunRecord } from "../src/lib/state/run-recorder";
+import { MAX_DETAIL_LENGTH } from "../src/lib/state/run-stage-rows";
 import { INJECTED_CREATED_AT_ENV } from "../src/lib/state/session-pickup";
 import type { DeferredProgress, SessionPickupDecision } from "../src/lib/state/session-pickup";
 import { applyModelRouting } from "../src/lib/task/apply-model-routing";
@@ -302,7 +303,8 @@ describe("applyModelRouting", () => {
     expect(route({ prediction: undefined, pickup: resuming() })).toBe("routed");
   });
 
-  test("no new model is chosen for an implementation that already began", () => {
+  test("no first choice is made for an implementation that already began, and the log says so", () => {
+    const log = spyOn(console, "log");
     useRules({});
     beginRun(TASK);
     recordRunBranch("feature/proj-1");
@@ -315,8 +317,53 @@ describe("applyModelRouting", () => {
     ]) {
       expect(route({ prediction: undefined, pickup: resuming(deferred) })).toBe("env-claude");
     }
+    const skipped = log.mock.calls.filter(([line]) => String(line).includes("already began"));
+    log.mockRestore();
+    expect(skipped).toHaveLength(2);
     const elsewhere = { interruptedSessions: [{ ...session, harness: "codex" }] };
     expect(route({ prediction: undefined, pickup: resuming(elsewhere) })).toBe("routed");
+  });
+
+  test("an interrupted implementation is routed again when its rule stopped offering the model", () => {
+    const session = { id: "s", harness: "claude-code", cwd: "/x", runStartedAt: 1 };
+    const model = (name: string) => ({ models: [{ model: name, weight: 1 }] });
+    for (const [index, deferred] of [
+      { interruptedSessions: [session] },
+      { implementation: { runStartedAt: 1, step: "verify" } },
+    ].entries()) {
+      const taskKey = `PROJ-${index}`;
+      const resumed = { taskKey, prediction: undefined, pickup: resuming(deferred) };
+      useRules({ id: "old", ...model("a") });
+      nextRun({ taskKey });
+      expect(route({ taskKey })).toBe("a");
+      recordRunBranch("feature/proj-1");
+      recordRunStage("feasibility", { status: "succeeded", detail: SMALL });
+
+      nextRun({ taskKey }, "deferred");
+      expect(route(resumed)).toBe("a");
+      useRules({ id: "old", ...model("b") });
+      nextRun({ taskKey }, "deferred");
+      expect(route(resumed)).toBe("b");
+      useRules({ id: "new", ...model("c") });
+      nextRun({ taskKey }, "deferred");
+      expect(route(resumed)).toBe("c");
+      expect(activeRun().modelRouting).toMatchObject({ rule: "new", model: "c" });
+    }
+  });
+
+  test("a truncated prediction does not lose the earlier decision", () => {
+    const huge = { ...SMALL, reasoning: "x".repeat(MAX_DETAIL_LENGTH) };
+    useRules({});
+    beginRun(TASK);
+    expect(route()).toBe("routed");
+    recordRunBranch("feature/proj-1");
+    recordRunStage("feasibility", { status: "succeeded", detail: huge });
+    nextRun({}, "deferred");
+    expect(route({ prediction: undefined, pickup: resuming() })).toBe("routed");
+    // Without a decision to reuse, there is no prediction to choose from.
+    useRules({ id: "new" });
+    nextRun({}, "deferred");
+    expect(route({ prediction: undefined, pickup: resuming() })).toBe("env-claude");
   });
 
   test("when recording fails a fixed model still applies and a split does not", () => {

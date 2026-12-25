@@ -43,13 +43,22 @@ interface TaskHistory {
   prediction?: TaskPrediction;
 }
 
+/** The prediction a deferred run recorded; undefined when there is none or it was cut off. */
 function deferredPrediction(
   store: RunStore,
   runId: number,
   session: SessionPickup,
 ): TaskPrediction | undefined {
   const detail = store.modelRouting.deferredFeasibility(runId, session.branch);
-  return detail ? parseTaskPrediction(JSON.parse(detail)) : undefined;
+  if (!detail) return undefined;
+  try {
+    return parseTaskPrediction(JSON.parse(detail));
+  } catch {
+    // An oversized stage detail is stored truncated. Only the prediction is
+    // lost then: an earlier decision must still be reused.
+    console.warn("⚠️  The deferred run's size and traits could not be read");
+    return undefined;
+  }
 }
 
 /**
@@ -97,9 +106,17 @@ function decide(
 ): RunModelRouting | undefined {
   const history = readHistory(input.pickup);
   if (!history) return undefined;
-  if (history.decision && stillOffered(history.decision, rules)) return history.decision;
-  // A model chosen now would be credited with work another model did.
-  if (implementationBegan(input.pickup, harness)) return undefined;
+  if (history.decision) {
+    if (stillOffered(history.decision, rules)) return history.decision;
+    console.log(
+      `\nℹ️  Earlier model ${describeModelRouting(history.decision)} is no longer offered; choosing again`,
+    );
+  } else if (implementationBegan(input.pickup, harness)) {
+    // The work so far was done on the default model, so a first choice made now
+    // would be credited with it.
+    console.log("\nℹ️  Model routing skipped: the implementation already began without a rule");
+    return undefined;
+  }
   const prediction = input.prediction ?? history.prediction;
   const rule = matchModelRoutingRule(rules, prediction, process.env[WORKSPACE_REPO_ENV]);
   return rule && decideModel(rule, input.taskKey);
