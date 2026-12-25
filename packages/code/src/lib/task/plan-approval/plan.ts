@@ -16,7 +16,7 @@ import { loadPrompt } from "../../prompts/loader";
 import type { LoadPromptOptions } from "../../prompts/loader";
 import { singleLineText, untrustedContentBlock } from "../../prompts/untrusted-content";
 import { TaskFormatter } from "../formatter";
-import { commentText } from "./answer";
+import { commentText } from "./comment-text";
 
 /** Enough to read a repository; a plan is not an implementation. */
 const PLAN_MAX_TURNS = 60;

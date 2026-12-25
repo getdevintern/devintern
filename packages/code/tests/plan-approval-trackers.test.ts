@@ -1,7 +1,11 @@
-/** Each tracker client recognizes the plan it posted as DevIntern's own comment. */
+/**
+ * Each tracker client recognizes the plan it posted as DevIntern's own comment,
+ * and a person's answer to it is read the same way from every stored format.
+ */
 
 import { describe, expect, test } from "bun:test";
 
+import { readPlanAnswer } from "../src/lib/task/plan-approval/answer";
 import { AsanaTaskTrackerClient } from "../src/lib/trackers/asana/asana-task-tracker-client";
 import { AzureDevOpsTaskTrackerClient } from "../src/lib/trackers/azure-devops/azure-devops-task-tracker-client";
 import type { TaskTrackerClient } from "../src/lib/trackers/client";
@@ -140,6 +144,60 @@ function quotedReply(tracker: string): unknown {
   return `${plan.replace(/^/gm, "> ")}\n\nUse Postgres instead`;
 }
 
+const POSTED = Date.parse(AT) - 1;
+const OBJECTION = "No, please do not start yet";
+
+const adf = (...content: object[]) => ({ type: "doc", version: 1, content });
+const adfText = (text: string, ...marks: string[]) => ({
+  type: "paragraph",
+  content: [{ type: "text", text, marks: marks.map((type) => ({ type })) }],
+});
+const asana = (text: string, html: string) => ({ text, html_text: `<body>${html}</body>` });
+
+const markdownAnswers = {
+  quoted: [`> approve\n\n${OBJECTION}`],
+  struck: ["~~approve~~", `~~approve~~\n${OBJECTION}`],
+  approved: ["approve\n\nKeep ~~the~~ flag"],
+};
+
+/** Stored comments that quote an approval, strike one out, or really approve. */
+const answers: Record<string, { quoted: unknown[]; struck: unknown[]; approved: unknown[] }> = {
+  linear: markdownAnswers,
+  github: markdownAnswers,
+  gitlab: markdownAnswers,
+  trello: markdownAnswers,
+  jira: {
+    quoted: [adf({ type: "blockquote", content: [adfText("approve")] }, adfText(OBJECTION))],
+    struck: [adf(adfText("approve", "strike")), adf(adfText("approve", "strike", "strong"))],
+    approved: [adf(adfText("approve", "strong"), adfText("Keep ~~the~~ flag"))],
+  },
+  asana: {
+    quoted: [
+      asana(`approve\n${OBJECTION}`, `<blockquote>approve</blockquote>${OBJECTION}`),
+      asana(`approve\n${OBJECTION}`, `<blockquote>approve\n</blockquote>\n${OBJECTION}`),
+    ],
+    struck: [
+      asana("approve", "<s>approve</s>"),
+      asana(`approve\n${OBJECTION}`, `<strong><s>approve</s></strong>\n${OBJECTION}`),
+    ],
+    // Asana breaks lines with newlines, not tags.
+    approved: [asana("approve\n\nKeep the flag", "approve\n\nKeep <s>the</s> flag")],
+  },
+  "azure-devops": {
+    quoted: [
+      `<blockquote>approve</blockquote>${OBJECTION}`,
+      `<blockquote><div>approve</div></blockquote><div>${OBJECTION}</div>`,
+    ],
+    struck: [
+      "<div><s>approve</s></div>",
+      "<div><strike>approve</strike></div>",
+      "<del><p>approve</p></del>",
+      '<div><span style="text-decoration:line-through">approve</span></div>',
+    ],
+    approved: ["<div>approve</div><div><br></div><div>Keep <s>the</s> flag</div>"],
+  },
+};
+
 describe.each(Object.entries(fixtures))("%s", (name, fixture) => {
   test("leaves the plan out of the human comments and finds it as the open marker", async () => {
     const posted: unknown[] = [];
@@ -160,5 +218,25 @@ describe.each(Object.entries(fixtures))("%s", (name, fixture) => {
     expect(comments).toHaveLength(1);
     expect(JSON.stringify(comments[0])).toContain("Use Postgres instead");
     expect(await client.hasIncompleteImplementationMarker(key)).toBe(false);
+  });
+
+  const readAnswer = async (stored: unknown) => {
+    const { client, key } = fixture([stored]);
+    return readPlanAnswer(await client.getComments(key), POSTED);
+  };
+
+  test.each(answers[name]!.quoted)("a quoted approval is feedback: %j", async (stored) => {
+    expect((await readAnswer(stored)).kind).toBe("feedback");
+  });
+
+  test.each(answers[name]!.struck)("a struck-out approval is feedback: %j", async (stored) => {
+    expect((await readAnswer(stored)).kind).toBe("feedback");
+  });
+
+  test.each(answers[name]!.approved)("an approval keeps its instructions: %j", async (stored) => {
+    expect(await readAnswer(stored)).toMatchObject({
+      kind: "approved",
+      instructions: "Keep ~~the~~ flag",
+    });
   });
 });

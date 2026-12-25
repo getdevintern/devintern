@@ -516,6 +516,9 @@ function processADFInlineContent(content: unknown[]): string {
               case "code":
                 nodeText = `\`${nodeText}\``;
                 break;
+              case "strike":
+                nodeText = `~~${nodeText}~~`;
+                break;
               case "link": {
                 const url = mark.attrs?.href || "";
                 nodeText = `[${nodeText}](${url})`;

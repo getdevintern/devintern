@@ -5,10 +5,9 @@
  * implementation, a misread feedback comment costs one more plan.
  */
 
-import { convertADFToMarkdown } from "@devintern/task-trackers";
-
 import type { Comment } from "../../../types/task-tracker";
 import { botMentionAliases } from "../../acquirers/mention-sweep";
+import { commentText } from "./comment-text";
 
 const APPROVALS = new Set(["approve", "approved", "lgtm", "go ahead"]);
 
@@ -22,11 +21,6 @@ export type PlanAnswer =
       instructions?: string;
     }
   | { kind: "feedback"; comments: Comment[] };
-
-/** A comment as plain text or Markdown, whatever format the tracker stores. */
-export function commentText(comment: Pick<Comment, "body">): string {
-  return convertADFToMarkdown(comment.body).trim();
-}
 
 /** Drop a mention of the bot from the start of a line; other people's mentions stay. */
 function withoutBotMention(line: string, aliases: readonly string[]): string {
