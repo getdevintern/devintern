@@ -77,7 +77,7 @@ it. Keep the title in single quotes inside the remote command:
 ssh devintern-worker "devintern worker add --repo backend \
   --title 'Fix checkout retry handling' \
   --idempotency-key checkout-retry-followup \
-  --body-file - --json" < /tmp/devintern-task-UNIQUE.md
+  --body-file - --json" < "${TMPDIR:-/tmp}/devintern-task-UNIQUE.md"
 ```
 
 The `--json` result and exit code come back over SSH unchanged. Read the

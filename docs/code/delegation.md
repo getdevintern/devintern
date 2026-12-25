@@ -73,7 +73,7 @@ A typical agent handoff writes the brief to a file first:
 ```bash
 devintern worker add --repo backend \
   --title 'Fix checkout retry handling' \
-  --body-file /tmp/devintern-task-UNIQUE.md \
+  --body-file "${TMPDIR:-/tmp}/devintern-task-UNIQUE.md" \
   --idempotency-key checkout-retry-followup --json
 ```
 

@@ -79,16 +79,16 @@ Before reporting a blocker, read the failure's `errorCode` and `nextSteps`. With
 
 Write a self-contained Markdown brief with the desired behavior, relevant files or symbols, acceptance criteria, scope boundaries, and useful verification commands. Include the necessary conversation context: the worker does not inherit this chat, uncommitted edits, or local-only files. Reference committed paths, accessible issue/PR URLs, and revisions when they matter. Include needed local findings in the brief itself; do not include credentials.
 
-The body is limited to 20,000 characters. Prefer a file passed through `--body-file` over interpolating a long prompt into a shell command. Use a unique temporary file for each handoff and remove it after enqueueing has returned.
+The body is limited to 20,000 characters. Prefer a file passed through `--body-file` over interpolating a long prompt into a shell command. Use a unique temporary file under `$TMPDIR` for each handoff (a sandboxed agent may not be allowed to write anywhere else in `/tmp`) and remove it after enqueueing has returned.
 
 ## Dispatch
 
-For example, after writing the brief to `/tmp/devintern-task-UNIQUE.md`:
+For example, after writing the brief to `${TMPDIR:-/tmp}/devintern-task-UNIQUE.md`:
 
 ```bash
 devintern worker add --repo backend \
   --title 'Fix checkout retry handling' \
-  --body-file /tmp/devintern-task-UNIQUE.md \
+  --body-file "${TMPDIR:-/tmp}/devintern-task-UNIQUE.md" \
   --idempotency-key checkout-retry-followup --json
 ```
 
@@ -115,7 +115,7 @@ A **pending** task is edited in place; do not cancel and re-queue it under a new
 
 ```bash
 devintern worker task update <taskKey> --after <dependencyKey> --json
-devintern worker task update <taskKey> --body-file /tmp/revised-brief.md --json
+devintern worker task update <taskKey> --body-file "${TMPDIR:-/tmp}/devintern-revised-brief-UNIQUE.md" --json
 ```
 
 `task update` accepts `--title`, `--body`/`--body-file`, `--after` (add), `--remove-after`, `--clear-after`, `--stack`/`--wait-merge`, `--harness`, `--model`, and `--effort`. It applies the same dependency, body-size, and agent validation as `worker add`, re-evaluates the dependency verdict immediately, and fails with a clear state message if the worker claimed the row meanwhile.
