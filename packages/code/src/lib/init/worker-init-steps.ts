@@ -89,7 +89,7 @@ import type { FlagsRun, PromptRun, ReadinessBlocker, SetupRun } from "./worker-i
 import { runWizardSentrySetup } from "./worker-init-sentry";
 import { tryRepoName, tryTasksDir, TRY_TASK_QUERY } from "./try-mode";
 import { planTracker } from "./worker-init-noninteractive-tracker";
-import { tryStep, writeFlagsTryTasks } from "./worker-init-try";
+import { applyTryQuery, tryStep, writeFlagsTryTasks } from "./worker-init-try";
 import {
   askBackToTracker,
   defaultEnsureTracker,
@@ -434,30 +434,6 @@ async function queryStep(run: SetupRun): Promise<StepResult> {
   writeWorkspaceDefaults(workspaceDir, { tracker: run.trackerType, taskQuery: query });
   run.log(`💾 Wrote [defaults].task_query to ${join(workspaceDir, "workspace.toml")}`);
   return back ? { back: "tracker" } : true;
-}
-
-/**
- * Try mode picks the one sensible query without asking: DevIntern wrote the
- * tasks itself with `status: todo`. Skipped with `--customize`, and when the
- * dry run fails (a broken folder gets the interactive recovery prompt).
- */
-async function applyTryQuery(run: PromptRun): Promise<boolean> {
-  if (!run.trial || run.deps.customize) return false;
-  let count: number | undefined;
-  if (run.deps.dryRunQuery) {
-    try {
-      count = await run.deps.dryRunQuery(TRY_TASK_QUERY);
-    } catch {
-      return false;
-    }
-    void trackFunnelStep("query_checked", { result: "passed", tracker: run.trackerType });
-  }
-  run.log(
-    `\n3️⃣  Tasks: the worker picks up the try tasks (${TRY_TASK_QUERY}); ` +
-      "change [defaults].task_query in workspace.toml later.",
-  );
-  if (count !== undefined) run.log(`✅ Query works: ${count} task(s) match right now.`);
-  return true;
 }
 
 /**

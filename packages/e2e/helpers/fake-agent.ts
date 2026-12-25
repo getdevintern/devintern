@@ -63,7 +63,7 @@ let mode =
     ? "conflict"
     : agentInput.includes("E2E_CI_FIX_MARKER")
       ? "ci"
-      : agentInput.includes("E2E_REVIEW_GREETING")
+      : /E2E_REVIEW_(?:GREETING|QUESTION|DECLINE)/.test(agentInput)
         ? "review"
         : agentInput.includes("# Story Points Estimation") ||
             agentInput.includes("## Task to Estimate")
@@ -156,10 +156,11 @@ if (Number.isFinite(delayMs) && delayMs > 0) {
 }
 // Opt-in gate for tests that must observe the worker while it is busy: stay
 // running until the test creates this file, so no fixed delay has to outlast
-// the observation. The cap only stops an abandoned run from living forever.
+// the observation. The cap only stops an abandoned run from living forever; it
+// stays under the fixture's 3-minute agent timeout, so this error is the one shown.
 const gatePath = process.env.E2E_AGENT_GATE;
 if (gatePath) {
-  const deadline = Date.now() + 90_000;
+  const deadline = Date.now() + 170_000;
   while (!existsSync(gatePath)) {
     if (Date.now() >= deadline) throw new Error(`E2E_AGENT_GATE was never opened: ${gatePath}`);
     await Bun.sleep(50);
@@ -256,7 +257,7 @@ if (mode === "suggest") {
     ? []
     : [1, 2, 3].map((n) => ({
         title: `E2E suggested task ${n}`,
-        summary: `Change the greeting (suggestion ${n}).`,
+        summary: `The greeting in src/greeting.ts is wrong (reason ${n}). Change it.`,
         files: ["src/greeting.ts"],
         acceptance: ["The greeting reads Hello, world!."],
       }));
@@ -692,6 +693,35 @@ if (mode === "no-change") {
   );
   process.exit(0);
 }
+/**
+ * The outcome block of a review run. Each comment decides its own outcome by
+ * the marker it carries: `E2E_REVIEW_GREETING` is changed, `E2E_REVIEW_QUESTION`
+ * answered and `E2E_REVIEW_DECLINE` declined. A prompt without the last two
+ * gets no block, as from an agent that ignores the instruction.
+ */
+function feedbackBlock(): string | undefined {
+  if (!/E2E_REVIEW_(?:QUESTION|DECLINE)/.test(agentInput)) return undefined;
+  const items = agentInput
+    .split(/^Feedback id: /m)
+    .slice(1)
+    .flatMap((section) => {
+      const id = /^`(F\d+)`/.exec(section)?.[1];
+      // A follow-up quotes its thread first; only its own marker counts.
+      const own = section.split("The comment to address:").at(-1) ?? section;
+      const marker = /E2E_REVIEW_(GREETING|QUESTION|DECLINE)/.exec(own)?.[1];
+      if (!id || !marker) return [];
+      if (marker === "GREETING") return [{ id, outcome: "changed" }];
+      return marker === "QUESTION"
+        ? [{ id, outcome: "answered", reply: "E2E answer: see src/greeting.ts:1." }]
+        : [{ id, outcome: "declined", reply: "E2E reason: one constant is enough." }];
+    });
+  return `<!-- devintern:feedback:start -->\n${JSON.stringify({ items })}\n<!-- devintern:feedback:end -->`;
+}
+const feedbackOutcomes = mode === "review" ? feedbackBlock() : undefined;
+if (feedbackOutcomes && !agentInput.includes("E2E_REVIEW_GREETING")) {
+  console.log(`No code change is needed.\n${feedbackOutcomes}`);
+  process.exit(0);
+}
 const expected =
   mode === "implement"
     ? 'export const greeting = "Hello";\n'
@@ -780,6 +810,7 @@ if (
 ) {
   console.log('<!-- devintern:outcome status=blocked reason="E2E fixture gate failed" -->');
 }
+if (feedbackOutcomes) console.log(feedbackOutcomes);
 // Opt-in extra report text, e.g. a long summary followed by a suggestions block.
 // A missing file appends nothing, so a test can remove it before a later run.
 const reportAppendFile = process.env.E2E_AGENT_REPORT_APPEND_FILE;

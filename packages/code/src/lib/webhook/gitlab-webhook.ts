@@ -20,6 +20,7 @@ import {
   runAddressReviewUrlViaCli,
   runResolveConflictsUrlViaCli,
 } from "../acquirers/review-polling";
+import { isWorkerComment } from "../review/mention-trigger";
 import type { WebhookServerConfig } from "../../types/github-webhooks";
 
 import { jsonResponse, rateLimiter, reviewQueue, runtime } from "./runtime";
@@ -294,6 +295,11 @@ export async function noteAuthorMayTrigger(
   const user = (payload.user ?? {}) as { id?: unknown; username?: unknown };
   const label = `${target.projectPath}!${target.changeNumber}`;
   const username = typeof user.username === "string" ? user.username : "unknown";
+  const { note } = (payload.object_attributes ?? {}) as { note?: unknown };
+  if (typeof note === "string" && isWorkerComment(note)) {
+    console.log(`⏭️  Ignoring note on ${label}: written by the worker itself`);
+    return false;
+  }
   if (typeof user.id !== "number") {
     console.log(`⛔ Ignoring note on ${label}: the payload names no author`);
     return false;

@@ -7,15 +7,9 @@
 import { useState } from "react";
 
 import { Count, Tokens } from "@/components/AgentUsage";
+import { countOf, modelName, OutcomeRows } from "@/components/OutcomeRows";
+import type { Measure } from "@/components/OutcomeRows";
 import { FilterGroup } from "@/components/shared";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
 import type {
   HarnessMergedPrTokens,
   PrOutcomeCounts,
@@ -23,7 +17,7 @@ import type {
   PrOutcomes,
   PrSize,
 } from "@/lib/api-stats";
-import { cn, formatRate, formatSpan } from "@/lib/utils";
+import { formatRate, formatSpan } from "@/lib/utils";
 
 type SizeFilter = "all" | PrSize;
 
@@ -41,26 +35,21 @@ const SIZES = Object.keys(SIZE_LABELS) as SizeFilter[];
 const MAX_WEEKS = 26;
 const WEEK_MS = 7 * 86_400_000;
 
-interface Row {
-  group: PrOutcomeGroup;
-  counts: PrOutcomeCounts;
-}
+/** The outcomes of one model's PRs. */
+type SizedGroup = Pick<PrOutcomeGroup, "harness" | "model" | "bySize"> & PrOutcomeCounts;
 
-function prCount(count: number): string {
-  return `${count} ${count === 1 ? "PR" : "PRs"}`;
+interface Row {
+  group: SizedGroup;
+  counts: PrOutcomeCounts;
 }
 
 function groupId(group: PrOutcomeGroup): string {
   return JSON.stringify([group.harness, group.model]);
 }
 
-function modelName(group: PrOutcomeGroup): string {
-  return group.model ?? "unknown model";
-}
-
-/** Each measure of a row: its value, and the PRs behind it. */
-function measures({ counts }: Row): { label: string; value: string; basis?: string }[] {
+function measures(counts: PrOutcomeCounts): Measure[] {
   const { prs, verify, timeToMerge } = counts;
+  const rate = (count: number) => formatRate(prs > 0 ? count / prs : null);
   return [
     { label: "Merged", value: String(counts.merged) },
     {
@@ -71,95 +60,25 @@ function measures({ counts }: Row): { label: string; value: string; basis?: stri
     { label: "Open", value: String(counts.open) },
     {
       label: "CI fix",
-      value: formatRate(counts.ciFixPrs / prs),
+      value: rate(counts.ciFixPrs),
       basis: `${counts.ciFixPrs} of ${prs}`,
     },
     {
       label: "Feedback",
-      value: formatRate(counts.feedbackPrs / prs),
+      value: rate(counts.feedbackPrs),
       basis: `${counts.feedbackPrs} of ${prs}`,
     },
     {
       label: "Verify rounds",
       value: verify.prs > 0 ? (verify.rounds / verify.prs).toFixed(1) : "–",
-      ...(verify.prs > 0 ? { basis: prCount(verify.prs) } : {}),
+      ...(verify.prs > 0 ? { basis: countOf(verify.prs, "PR") } : {}),
     },
     {
       label: "Start to merge",
       value: timeToMerge.medianMs === null ? "–" : formatSpan(timeToMerge.medianMs),
-      ...(timeToMerge.medianMs === null ? {} : { basis: prCount(timeToMerge.prs) }),
+      ...(timeToMerge.medianMs === null ? {} : { basis: countOf(timeToMerge.prs, "PR") }),
     },
   ];
-}
-
-function Basis({ children }: { children: string | undefined }) {
-  return children ? <div className="text-xs text-subtle-foreground">{children}</div> : null;
-}
-
-function OutcomeTable({ rows }: { rows: Row[] }) {
-  const num = "px-3 text-right tabular-nums";
-  const cell = `${num} align-top`;
-  const [first] = rows;
-  if (!first) return null;
-  return (
-    <Table>
-      <TableHeader>
-        <TableRow>
-          <TableHead>Model</TableHead>
-          <TableHead className={num}>PRs</TableHead>
-          {measures(first).map(({ label }) => (
-            <TableHead key={label} className={num}>
-              {label}
-            </TableHead>
-          ))}
-        </TableRow>
-      </TableHeader>
-      <TableBody>
-        {rows.map((row) => (
-          <TableRow key={groupId(row.group)}>
-            <TableCell className="align-top whitespace-normal [overflow-wrap:anywhere]">
-              <div className="font-medium">{modelName(row.group)}</div>
-              <Basis>{row.group.harness}</Basis>
-            </TableCell>
-            <TableCell className={cell}>{row.counts.prs}</TableCell>
-            {measures(row).map(({ label, value, basis }) => (
-              <TableCell key={label} className={cell}>
-                <div>{value}</div>
-                <Basis>{basis}</Basis>
-              </TableCell>
-            ))}
-          </TableRow>
-        ))}
-      </TableBody>
-    </Table>
-  );
-}
-
-/** One block per model, for widths where the table would scroll sideways. */
-function OutcomeList({ rows, className }: { rows: Row[]; className?: string }) {
-  return (
-    <ul className={cn("divide-y divide-border text-[0.8125rem]", className)}>
-      {rows.map((row) => (
-        <li key={groupId(row.group)} className="space-y-2 px-4 py-3">
-          <div className="flex items-baseline justify-between gap-3">
-            <div className="min-w-0 [overflow-wrap:anywhere]">
-              <span className="font-medium">{modelName(row.group)}</span>{" "}
-              <span className="text-xs text-subtle-foreground">{row.group.harness}</span>
-            </div>
-            <span className="shrink-0 font-medium tabular-nums">{prCount(row.counts.prs)}</span>
-          </div>
-          <dl className="grid grid-cols-3 gap-x-3 gap-y-2">
-            {measures(row).map(({ label, value, basis }) => (
-              <Count key={label} label={label}>
-                {value}
-                <Basis>{basis}</Basis>
-              </Count>
-            ))}
-          </dl>
-        </li>
-      ))}
-    </ul>
-  );
 }
 
 /** Every week from the first to the last one with a PR, the most recent `MAX_WEEKS` of them. */
@@ -213,11 +132,11 @@ function OpenedPerWeek({ groups }: { groups: PrOutcomeGroup[] }) {
               {counts.map(({ week, count }) => (
                 <li
                   key={week}
-                  title={`Week of ${week}: ${prCount(count)}`}
+                  title={`Week of ${week}: ${countOf(count, "PR")}`}
                   className="group flex min-w-0 flex-1 flex-col items-center justify-end hover:bg-raised"
                 >
                   <span className="sr-only">
-                    Week of {week}: {prCount(count)}
+                    Week of {week}: {countOf(count, "PR")}
                   </span>
                   {count > 0 ? (
                     <>
@@ -251,24 +170,34 @@ function OpenedPerWeek({ groups }: { groups: PrOutcomeGroup[] }) {
   );
 }
 
-function TokensPerMergedPr({ harnesses }: { harnesses: HarnessMergedPrTokens[] }) {
-  if (harnesses.length === 0) return null;
+/** Average tokens per merged PR, by the harness that spent them and, when given, assigned model. */
+export function TokensPerMergedPr({
+  rows,
+  heading: Heading = "h3",
+}: {
+  rows: (HarnessMergedPrTokens & { model?: string })[];
+  heading?: "h3" | "h4";
+}) {
+  if (rows.length === 0) return null;
   return (
     <div className="rounded-lg border border-border bg-card">
       <div className="px-4 pt-4">
-        <h3 className="text-[0.8125rem] font-medium">Average tokens per merged PR</h3>
+        <Heading className="text-[0.8125rem] font-medium">Average tokens per merged PR</Heading>
         <p className="subtle-text mt-1 text-xs">
           All runs on a PR, counted only when every call reported its tokens. Compare within one
           harness.
         </p>
       </div>
       <ul className="divide-y divide-border text-[0.8125rem]">
-        {harnesses.map(({ harness, mergedPrs, prsWithTokens, average }) => (
-          <li key={harness} className="space-y-2 px-4 py-3">
+        {rows.map(({ harness, model, mergedPrs, prsWithTokens, average }) => (
+          <li key={JSON.stringify([model, harness])} className="space-y-2 px-4 py-3">
             <div className="flex items-baseline justify-between gap-3">
-              <span className="font-medium">{harness}</span>
+              <div className="min-w-0 [overflow-wrap:anywhere]">
+                <span className="font-medium">{model ?? harness}</span>{" "}
+                {model ? <span className="text-xs text-subtle-foreground">{harness}</span> : null}
+              </div>
               <span className="text-xs text-subtle-foreground tabular-nums">
-                from {prsWithTokens} of {prCount(mergedPrs)}
+                from {prsWithTokens} of {countOf(mergedPrs, "PR")}
               </span>
             </div>
             <dl className="grid grid-cols-2 gap-x-3 gap-y-2 @md:grid-cols-4">
@@ -293,7 +222,7 @@ function TokensPerMergedPr({ harnesses }: { harnesses: HarnessMergedPrTokens[] }
 }
 
 /** The rows for one size, most PRs first. */
-export function rowsForSize(groups: readonly PrOutcomeGroup[], size: SizeFilter): Row[] {
+export function rowsForSize(groups: readonly SizedGroup[], size: SizeFilter): Row[] {
   if (size === "all") return groups.map((group) => ({ group, counts: group }));
   return groups
     .flatMap((group) => {
@@ -303,39 +232,48 @@ export function rowsForSize(groups: readonly PrOutcomeGroup[], size: SizeFilter)
     .sort((a, b) => b.counts.prs - a.counts.prs);
 }
 
-/** The section. Renders nothing for a worker that does not send the data. */
-export function PrOutcomesSection({ outcomes }: { outcomes: PrOutcomes | undefined }) {
+/** The outcomes of each model's PRs, for all sizes or a picked one. */
+export function OutcomesBySize({ groups }: { groups: readonly SizedGroup[] }) {
   const [picked, setPicked] = useState<SizeFilter>("all");
-  if (!outcomes) return null;
-  const { groups } = outcomes;
   const sizes = SIZES.filter((size) => rowsForSize(groups, size).length > 0);
   // The picked size can be missing from another window.
   const size = sizes.includes(picked) ? picked : "all";
-  const rows = rowsForSize(groups, size);
+  const rows = rowsForSize(groups, size).map(({ group, counts }) => ({
+    harness: group.harness,
+    model: group.model,
+    total: counts.prs,
+    measures: measures(counts),
+  }));
+  return (
+    <div className="space-y-4">
+      <FilterGroup
+        options={sizes}
+        value={size}
+        onChange={setPicked}
+        formatLabel={(option) => SIZE_LABELS[option]}
+      />
+      <OutcomeRows rows={rows} unit="PR" />
+    </div>
+  );
+}
+
+/** The section. Renders nothing for a worker that does not send the data. */
+export function PrOutcomesSection({ outcomes }: { outcomes: PrOutcomes | undefined }) {
+  if (!outcomes) return null;
+  const { groups } = outcomes;
   return (
     <section data-slot="pr-outcomes" className="@container min-w-0">
       <h2 className="section-title">PR outcomes by implementation model</h2>
       <p className="subtle-text mt-1 text-xs">
         {outcomes.prs === 0
           ? "No agent PRs opened in this window."
-          : `${prCount(outcomes.prs)} opened in this window. Models get different work, so compare PRs with a similar number of changed lines.`}
+          : `${countOf(outcomes.prs, "PR")} opened in this window. Models get different work, so compare PRs with a similar number of changed lines.`}
       </p>
       {outcomes.prs > 0 ? (
         <div className="mt-2 space-y-4">
-          <FilterGroup
-            options={sizes}
-            value={size}
-            onChange={setPicked}
-            formatLabel={(option) => SIZE_LABELS[option]}
-          />
-          <div className="overflow-hidden rounded-lg border border-border bg-card">
-            <div className="hidden @4xl:block">
-              <OutcomeTable rows={rows} />
-            </div>
-            <OutcomeList rows={rows} className="@4xl:hidden" />
-          </div>
+          <OutcomesBySize groups={groups} />
           <OpenedPerWeek groups={groups} />
-          <TokensPerMergedPr harnesses={outcomes.tokensPerMergedPr} />
+          <TokensPerMergedPr rows={outcomes.tokensPerMergedPr} />
         </div>
       ) : null}
     </section>

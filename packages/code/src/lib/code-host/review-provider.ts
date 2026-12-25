@@ -1,8 +1,14 @@
 import type { DashboardFeedbackTrigger } from "../review/mention-trigger";
+import type { FeedbackResolution } from "../review/feedback-outcomes";
 import type { ProcessedReviewFeedback } from "../../types/github-webhooks";
 
 export interface ReviewAdapter {
-  change: { title: string; state: string; head: { ref: string; sha: string } };
+  change: {
+    title: string;
+    body?: string | null;
+    state: string;
+    head: { ref: string; sha: string };
+  };
   gitAuthor?: { name: string; email: string };
   /**
    * Set when the change's head branch lives in another repository (fork PR).
@@ -20,7 +26,15 @@ export interface ReviewAdapter {
     dashboardRequest?: DashboardFeedbackTrigger;
   } | null>;
   beforePush(): Promise<void>;
-  acknowledge(agentOutput: string): Promise<void>;
-  /** The agent changed nothing; tell whoever asked (dashboard requests only). */
-  reportNoChanges?(): Promise<void>;
+  /**
+   * The change is pushed: mark the feedback handled and show each outcome.
+   * Without a resolution every item counts as changed. A reply that cannot be
+   * posted is logged, never thrown.
+   */
+  acknowledge(agentOutput: string, resolution?: FeedbackResolution): Promise<void>;
+  /**
+   * The agent changed nothing: mark the feedback handled and post its answers.
+   * Without a resolution only a dashboard request gets its reply.
+   */
+  reportNoChanges(resolution?: FeedbackResolution): Promise<void>;
 }

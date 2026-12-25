@@ -59,11 +59,18 @@ async function failRun(canRerunJobs: boolean) {
       () => (github.rerunRequests().length > 0 ? true : undefined),
       90_000,
     );
-  /** Several more polls that must start nothing. */
+  /**
+   * Several more CI polls that must start nothing. Polls never overlap, so once
+   * the fourth arrives at least two have started and ended in here. Counting
+   * them, not seconds, also covers a daemon that is still restarting.
+   */
   const quiet = async () => {
-    const before = github.requests.length;
-    await Bun.sleep(5_000);
-    expect(github.requests.length, detail()).toBeGreaterThan(before);
+    const target = github.ciPolls(head) + 4;
+    await worker.waitFor(
+      "4 more CI polls",
+      () => (github.ciPolls(head) >= target ? true : undefined),
+      90_000,
+    );
   };
   const expectNothingPushed = () => {
     expect(fixture.remoteSha(branch), detail()).toBe(head);

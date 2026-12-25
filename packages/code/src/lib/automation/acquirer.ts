@@ -18,7 +18,7 @@ import {
   defaultHarnessBlockedUntil,
   usageLimitNextDue,
 } from "./usage-limit-catch-up";
-import { queueStartRetry, recordStartFailureRun } from "./start-failure";
+import { isStartRetry, queueStartRetry, recordStartFailureRun } from "./start-failure";
 import { workerTaskArgs } from "../acquirers/run-task-cli";
 import { applyAgentSelectionEnv, pickAgentSelection } from "../agent/selection";
 import { resolveWorkspaceDir } from "../workspace/paths";
@@ -209,7 +209,12 @@ export class AutomationAcquirer implements Acquirer {
     this.stopped = false;
     const now = this.now();
     for (const automation of this.options.automations.filter((item) => item.enabled)) {
-      this.store.register(automation, nextAutomationDue(automation, now), this.stateId(automation));
+      this.store.register(
+        automation,
+        nextAutomationDue(automation, now),
+        this.stateId(automation),
+        now,
+      );
     }
     console.log(
       `⏰ Scheduling ${this.options.automations.filter((item) => item.enabled).length} enabled ${this.jobKind()}(s)`,
@@ -275,6 +280,7 @@ export class AutomationAcquirer implements Acquirer {
           automation,
           nextAutomationDue(automation, now),
           this.stateId(automation),
+          now,
         );
       } catch (error) {
         console.error(
@@ -462,7 +468,13 @@ export class AutomationAcquirer implements Acquirer {
       await context?.release();
     } finally {
       const origin = this.options.runOrigin ?? "scheduled";
-      recordStartFailureRun(this.options.dbPath, automation, origin, error);
+      recordStartFailureRun(
+        this.options.dbPath,
+        automation,
+        origin,
+        error,
+        isStartRetry(unclaimed),
+      );
       const outcome =
         retryAt === null
           ? "not retried until the next scheduled occurrence"
@@ -521,6 +533,7 @@ export class AutomationAcquirer implements Acquirer {
         }
       });
     this.active.set(automation.id, active);
+    this.store.markStarted(stateId, active.startedAt);
   }
 
   /**

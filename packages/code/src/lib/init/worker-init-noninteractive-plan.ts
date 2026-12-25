@@ -14,12 +14,7 @@ import {
   withTimeout,
 } from "@devintern/task-trackers";
 
-import {
-  DEVINTERN_LABEL,
-  TRACKER_CAPABILITIES,
-  defaultTaskQuery,
-  isDefaultTaskQuery,
-} from "../trackers/capabilities";
+import { DEVINTERN_LABEL, isDefaultTaskQuery, newWorkspaceQuery } from "../trackers/capabilities";
 import { githubOAuthSupport } from "../relay/github-oauth";
 import { linearOAuthAvailability } from "../relay/linear-oauth-availability";
 import { resolveRelayUrl } from "../relay/state";
@@ -565,16 +560,6 @@ function githubCliPlanFields({
     ...(failure.rejected ? { githubTokenAuthRejected: true } : {}),
     githubTokenFailure: failure.message,
   };
-}
-
-/**
- * Query for a new workspace (or one an interrupted run left without a query):
- * open tickets labeled devintern, or the wizard's Enter query where the tracker
- * has no label default (markdown).
- */
-function newWorkspaceQuery(tracker: string | undefined): string | undefined {
-  if (!tracker) return undefined;
-  return defaultTaskQuery(tracker) ?? TRACKER_CAPABILITIES[tracker]?.enterQuery;
 }
 
 /** Text-output note naming the query used in place of `--task-query`. */

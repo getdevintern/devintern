@@ -36,7 +36,7 @@ Usually `AGENT_HARNESS` is all you need. DevIntern finds the harness's standard 
 | `cline`                        | `cline`        |                                                                                                                              |
 | `goose`                        | `goose`        |                                                                                                                              |
 | `kilo-code`                    | `kilo`         |                                                                                                                              |
-| `kimi`                         | `kimi`         |                                                                                                                              |
+| `kimi`                         | `kimi`         | Works with Kimi Code and the older `kimi-cli`                                                                                |
 | `qwen`                         | `qwen`         | Set the model with `AGENT_MODEL` (for example `qwen3-coder-plus`) or in `~/.qwen/settings.json`                              |
 | `pi`                           | `pi`           | `AGENT_EFFORT` takes effect only when a model is configured                                                                  |
 
@@ -118,7 +118,7 @@ The first rule that matches decides. A rule matches when all of the matchers it 
 
 The task log, `devintern worker runs show <id>`, and the run page name the rule that chose the model, for example `Model: sonnet (rule sonnet-trial, split)`.
 
-**Comparing models.** Verification and auto-review use the implementation's model unless their step sets one, so in a split each model would judge its own work. Give both steps a fixed `model` in your [pipeline](./pipelines.md#choosing-the-agent-for-a-step), so that all tasks are judged alike.
+**Comparing models.** Verification and auto-review use the implementation's model unless their step sets one, so in a split each model would judge its own work. Give both steps a fixed `model` in your [pipeline](./pipelines.md#choosing-the-agent-for-a-step), so that all tasks are judged alike. **Stats** shows [how the models of a split compare](./dashboard.md#compare-the-models-of-a-split).
 
 ## Reasoning effort
 

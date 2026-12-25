@@ -155,7 +155,7 @@ test.skipIf(!existsSync(cliPath))(
       expect(github.issueLabels(number).sort(), s.detail()).toEqual(
         [KEEP, TRIGGER, STATUS.review].sort(),
       );
-      expect(github.issueComments(number), s.detail()).toHaveLength(2);
+      expect(github.issueComments(number), s.detail()).toHaveLength(1);
       // The worker's comments and label swaps moved `updated_at`.
       await assertStaysSkipped(s, 1);
       // A newer `updated_at` with unchanged fields is not an edit either.

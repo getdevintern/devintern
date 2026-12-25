@@ -143,5 +143,7 @@ export function defaultTryDeps(): TryDeps {
     runForeground: runForegroundTask,
     isAutomated: () => isAutomatedEnvironment(),
     isTty: () => Boolean(process.stdin.isTTY && process.stdout.isTTY),
+    terminal: () =>
+      process.stdout.isTTY && process.env.TERM !== "dumb" ? process.stdout : undefined,
   };
 }

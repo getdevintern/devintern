@@ -1,5 +1,5 @@
 /**
- * Read-only `devintern worker <runs|stats|automations|prs|queue|status|overview|logs|plans|suggestions>`
+ * Read-only `devintern worker <runs|stats|automations|prs|queue|status|overview|logs|plans|suggestions|advise>`
  * commands: the dashboard's GET API without HTTP.
  *
  * Sandboxed agents cannot reach the worker dashboard on `localhost:4400` (a
@@ -65,6 +65,7 @@ import {
   renderStats,
   renderStatus,
 } from "./dashboard-read-render";
+import { ADVISE_SPEC, ADVISE_SUBCOMMAND_HELP } from "./dashboard-read-advisor";
 import { PLANS_SHOW_SPEC, PLANS_SPEC } from "./dashboard-read-plans";
 import { PLAN_ACTION_HELP_LINES } from "./plans-command";
 
@@ -80,6 +81,7 @@ export const WORKER_READ_COMMANDS = [
   "logs",
   "plans",
   "suggestions",
+  "advise",
 ] as const;
 
 export type WorkerReadCommand = (typeof WORKER_READ_COMMANDS)[number];
@@ -341,6 +343,7 @@ const SPECS: Record<string, CommandSpec> = {
     positionals: { min: 0, max: 0 },
     run: (data) => ({ response: handleOpenSuggestions(data), render: renderOpenSuggestions }),
   },
+  advise: ADVISE_SPEC,
   logs: {
     usage: "logs [--lines N] [--level all|info|warn|error]",
     route: "GET /api/logs",
@@ -397,6 +400,7 @@ function commandHelp(spec: CommandSpec): string {
           ...PLAN_ACTION_HELP_LINES,
         ]
       : []),
+    ...(spec === ADVISE_SPEC ? ADVISE_SUBCOMMAND_HELP : []),
     "",
   ].join("\n");
 }
@@ -413,6 +417,8 @@ export const WORKER_READ_HELP_LINES = [
   "  logs                Recent worker log entries (--lines N, --level)",
   "  plans               Orchestrator plans (`plans show <id>` for one plan)",
   "  suggestions         Open follow-up suggestions of all runs",
+  "  advise              Recurring problems in how the workspace runs",
+  "                      (`advise dismiss|reopen <key>` changes a finding's state)",
 ];
 
 /**

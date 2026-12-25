@@ -9,13 +9,14 @@ import type { TaskExecutionResult } from "../acquirers/task-polling";
 import type {
   ConflictWindowStatus,
   ConflictWindowTriggerOutcome,
+  PolledComment,
 } from "../acquirers/review-polling";
 import type { ChangeDetector } from "../acquirers/change-detector";
 import type { TeamConfig, WorkspaceConfig } from "./config";
 import { buildFleetEventEnv, gitHubSlugFromRemote } from "./env";
 import { buildFleetDelegation } from "./fleet-delegation";
 import { createGatedFleetTaskExecutor, resolveActionedSource } from "./fleet-executor";
-import { branchHeadShaFetcher, relayMentionGitHub } from "./fleet-mention-github";
+import { branchHeadShaFetcher, fetchPrReviews, relayMentionGitHub } from "./fleet-mention-github";
 import { mentionSweepOptions } from "./fleet-mention-sweep";
 import type { TrackerDependencyGate } from "./tracker-dependency-gate";
 import { assertTeamPrSyncSandbox, teamPrSyncSlugs } from "./team-pr-sync";
@@ -555,17 +556,9 @@ async function buildPrAndRelayAcquirers(options: FleetEventAcquirerOptions): Pro
             throw error;
           }
         },
-        fetchReviews: (repo, n, etag) =>
-          gh(repo).conditionalGet(
-            `/repos/${repo}/pulls/${n}/reviews?per_page=100`,
-            ownerOf(repo),
-            nameOf(repo),
-            etag,
-          ),
+        fetchReviews: (repo, n, etag) => fetchPrReviews(gh(repo), repo, n, etag),
         fetchReviewCommentsSince: async (repo, n, sinceIso) => {
-          const result = await gh(repo).conditionalGet<
-            Array<{ id: number; user: { login: string; type: string }; created_at: string }>
-          >(
+          const result = await gh(repo).conditionalGet<PolledComment[]>(
             `/repos/${repo}/pulls/${n}/comments?since=${encodeURIComponent(sinceIso)}&per_page=100`,
             ownerOf(repo),
             nameOf(repo),

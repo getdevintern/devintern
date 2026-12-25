@@ -34,9 +34,20 @@ export interface PipelineStepMarker {
 /** One entry of a pipeline definition's `steps` array. */
 export type PipelineStepEntry = { use: string } & Record<string, unknown>;
 
-/** A workspace pipeline definition (`plugins` and `steps`). */
+/** A workspace pipeline definition (`plugins`, `steps`, and artifact publication). */
 export interface PipelineDefinition {
   plugins?: string[];
+  artifacts?: {
+    publish: {
+      destination: "pr-comment";
+      uploader?: string;
+      select: Array<{
+        key: string;
+        presentation: "inline" | "collapsed" | "embed" | "link";
+        optional?: boolean;
+      }>;
+    };
+  };
   steps: PipelineStepEntry[];
 }
 

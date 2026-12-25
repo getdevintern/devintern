@@ -283,6 +283,16 @@ export class FakeGitHubWorkerPulls extends FakeGitHubPulls {
     });
   }
 
+  /**
+   * CI polls of `sha` so far. The combined status is the last thing the CI
+   * watcher reads per poll, and without auto-merge nothing else reads it.
+   * It carries no ETag unless the test failed a status, so a green head stays
+   * on the fast cadence instead of backing off.
+   */
+  ciPolls(sha: string): number {
+    return this.writes("GET", `/commits/${sha}/status`).length;
+  }
+
   /** Replies the worker posted (comments authored by the token's user). */
   workerReplies(): FakeReviewComment[] {
     return this.reviewComments.filter((c) => c.user.login === FAKE_GITHUB_LOGIN);
@@ -681,15 +691,17 @@ export class FakeGitHubWorkerPulls extends FakeGitHubPulls {
     const parent = this.reviewComments.find((c) => c.id === parentId);
     if (!parent) return Response.json({ message: "Not Found" }, { status: 404 });
     const text = (body as { body?: string } | undefined)?.body ?? "";
+    const user: FakeAuthor = { login: FAKE_GITHUB_LOGIN, type: "User" };
     const comment: FakeReviewComment = {
       ...parent,
       id: this.nextId++,
       body: text,
-      user: { login: FAKE_GITHUB_LOGIN, type: "User" },
+      user,
       created_at: new Date().toISOString(),
       in_reply_to_id: parentId,
+      // GitHub files every thread reply as a review of its own, without a body.
+      pull_request_review_id: this.addReview("COMMENTED", "", user).id,
     };
-    delete comment.pull_request_review_id;
     this.reviewComments.push(comment);
     return Response.json(comment, { status: 201 });
   }

@@ -56,10 +56,15 @@ export function dashboardReplyMarker(proposalId: string): string {
   return `<!-- devintern:dashboard-feedback:${proposalId} -->`;
 }
 
-/** The PR comment that closes the loop on a dashboard request. */
+/**
+ * The PR comment that closes the loop on a dashboard request.
+ *
+ * @param answer - The agent's cleaned answer, when it changed nothing for the request
+ */
 export function dashboardFeedbackReply(
   request: DashboardFeedbackTrigger,
   outcome: DashboardFeedbackOutcome,
+  answer?: string,
 ): string {
   const caller = `\`${feedbackCallerLabel(request.actor).replace(/`/g, "'")}\``;
   const origin = feedbackOriginLabel(request.actor);
@@ -68,16 +73,21 @@ export function dashboardFeedbackReply(
       ? `Addressed feedback requested from ${origin} by ${caller}`
       : `The agent made no changes for feedback requested from ${origin} by ${caller}`;
   const marker = dashboardReplyMarker(request.proposalId);
-  if (request.actor?.startsWith(LINEAR_ACTOR_PREFIX)) return [`${head}.`, "", marker].join("\n");
-  return [`${head}:`, "", quoteRequest(request.body), "", marker].join("\n");
+  const closing = [...(answer ? [answer, ""] : []), marker];
+  if (request.actor?.startsWith(LINEAR_ACTOR_PREFIX))
+    return [`${head}.`, "", ...closing].join("\n");
+  return [`${head}:`, "", quoteRequest(request.body), "", ...closing].join("\n");
 }
 
-/** The request as the conversation comment the agent reads. It has no comment id on the host. */
+/** Stands in for the comment id of a dashboard request, which has none on the host. */
+export const DASHBOARD_COMMENT_ID = 0;
+
+/** The request as the conversation comment the agent reads. */
 export function dashboardConversationComment(
   request: DashboardFeedbackTrigger,
 ): ProcessedConversationComment {
   return {
-    id: 0,
+    id: DASHBOARD_COMMENT_ID,
     body: request.body,
     author: feedbackCallerLabel(request.actor),
     createdAt: new Date().toISOString(),

@@ -85,7 +85,7 @@ Stdout is `schema` `devintern.worker-init`, `version` 1. Read:
 | `signIn` | `url`, `confirmationCode`, `method`, `expiresAt`, `complete`, `reused`; present when `--sign-in` started a sign-in (step 4) |
 | `start` | With `--start`: `result` `installed` (read `service.result`, as in step 5.3), `after_sign_in` (step 4 starts it), `not_ready` (a check failed; nothing installed), or `failed` (`code` `service_start_failed`) |
 | `repo` | `name`, `remote`, `added`, `defaultBranch`, `branch` |
-| `trial` | With `--tracker try`: `tasksDir`, `source` (`agent`, `fallback`, or `existing`), `tasks[]` (`key`, `title`, `path`). Show the user the titles |
+| `trial` | With `--tracker try`: `tasksDir`, `source` (`agent`, `fallback`, or `existing`), `tasks[]` (`key`, `title`, `path`, and for new tasks `summary` and `files`). Show the user the titles and why each task matters |
 | `warnings[]` | Not failures; relay each one to the user |
 | `nextSteps[]` | `{id, message, command, url?}`; run `command` as given (table below) |
 

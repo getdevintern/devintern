@@ -9,6 +9,7 @@ export const WORKER_ONLY_SUBCOMMANDS: ReadonlySet<string> = new Set([
   "access",
   "add",
   "add-repo",
+  "advise",
   "cancel",
   "connect",
   "harness",

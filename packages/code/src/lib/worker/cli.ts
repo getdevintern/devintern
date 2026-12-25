@@ -47,6 +47,7 @@ const WORKER_READ_SUBCOMMANDS = new Set([
   "logs",
   "plans",
   "suggestions",
+  "advise",
 ]);
 
 /** Sign in to the selected worker workspace without changing project login. */
@@ -604,7 +605,7 @@ async function runWorkerDaemon(args: string[]): Promise<void> {
         "       devintern worker service <install|start|stop|restart|status|uninstall|logs>",
       );
       console.log(
-        "       devintern worker <runs|stats|automations|prs|queue|status|overview|logs|plans> [--json]",
+        "       devintern worker <runs|stats|automations|prs|queue|status|overview|logs|plans|suggestions|advise> [--json]",
       );
       console.log("");
       console.log("Run the devintern worker daemon. The worker acquires events (reviews on");
@@ -860,10 +861,17 @@ async function runWorkerRestartSubcommand(args: string[]): Promise<never> {
 }
 
 /**
- * The read-only dashboard commands, and the `plans` subcommands that change or
- * wait on a plan.
+ * The read-only dashboard commands, and the `plans` and `advise` subcommands
+ * that change state or wait on a plan.
  */
 async function runWorkerDashboardSubcommand(subcommand: string, args: string[]): Promise<never> {
+  if (subcommand === "advise") {
+    const advise = await import("./advise-command");
+    const [action, ...actionArgs] = args;
+    if (advise.isAdviseAction(action)) {
+      return exitAfterFlush(advise.runWorkerAdviseAction(action, actionArgs));
+    }
+  }
   let readArgs = args;
   if (subcommand === "plans") {
     const plans = await import("./plans-command");

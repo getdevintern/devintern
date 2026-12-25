@@ -40,6 +40,7 @@ import {
 } from "../src/lib/observability/dashboard-api";
 import type { ApiResponse } from "../src/lib/observability/dashboard-api";
 import { handleOverview } from "../src/lib/observability/dashboard-overview";
+import { handleAdvisor } from "../src/lib/observability/dashboard-advisor";
 import { DashboardPlans } from "../src/lib/observability/dashboard-plans";
 import { harnessLogFileName, harnessLogsDir } from "../src/lib/observability/harness-logs";
 import { handleQueuedWork } from "../src/lib/observability/queued-work";
@@ -283,6 +284,7 @@ describe("devintern worker read-only dashboard commands", () => {
           ["--window", "7d"],
           () => handleStats(data, new URLSearchParams({ window: "7d" })),
         ],
+        ["advise", [], () => handleAdvisor(data, new URLSearchParams())],
         ["automations", [], () => handleAutomations(data)],
         ["prs", [], () => handleAgentPrs(data)],
         ["queue", [], () => handleQueuedWork(data)],

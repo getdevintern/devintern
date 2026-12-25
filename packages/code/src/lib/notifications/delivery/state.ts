@@ -23,6 +23,7 @@ import {
   parseRowObject,
   requireNumber,
 } from "../../state/row-parse";
+import { addColumn } from "../../state/sqlite";
 import { hasTable } from "../store";
 
 /** How a notification's latest count was handled on a channel. */
@@ -55,13 +56,7 @@ export function initDeliverySchema(db: Database): void {
     )
   `);
   // Tables created before the weekly recap lack its column.
-  const columns = db
-    .query("PRAGMA table_info(notification_delivery_channels)")
-    .all()
-    .map((raw) => parseRowObject(raw, "table_info row").name);
-  if (!columns.includes("last_recap_day")) {
-    db.run("ALTER TABLE notification_delivery_channels ADD COLUMN last_recap_day TEXT");
-  }
+  addColumn(db, "notification_delivery_channels", "last_recap_day TEXT");
   db.run(`
     CREATE TABLE IF NOT EXISTS notification_delivery_ticks (
       id INTEGER PRIMARY KEY CHECK (id = 1),

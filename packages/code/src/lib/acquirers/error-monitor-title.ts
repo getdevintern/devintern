@@ -4,47 +4,10 @@
  * the commit message, and the PR body.
  */
 
+import { breakClosingKeywords, inertLine } from "../utils/inert-text";
+
 /** Longest heading, in characters, before the issue title is cut. */
 const MAX_HEADING_LENGTH = 140;
-
-/**
- * Flatten provider-supplied text to one inert line. Issue titles are untrusted
- * (anyone who can trigger an error picks them), and commit messages and PR text
- * give some text a meaning: `@name` notifies, `fixes #12`, `fixes GH-12` and
- * `fixes <issue URL>` close an issue, `[skip ci]` and `***NO_CI***` skip
- * checks, `<…>` and `[…](…)` render as markup.
- */
-function inertLine(text: string): string {
-  return text
-    .replace(/[\p{Cc}\p{Cf}\s]+/gu, " ")
-    .replace(/@/g, "＠")
-    .replace(/#/g, "＃")
-    .replace(/\b(GH)-(?=\d)/gi, "$1\u2011")
-    .replace(/:\/\//g, "\u2236//")
-    .replace(/\*\*\*(NO_CI)\*\*\*/gi, "＊＊＊$1＊＊＊")
-    .replace(/\[/g, "(")
-    .replace(/\]/g, ")")
-    .replace(/</g, "‹")
-    .replace(/>/g, "›")
-    .trim();
-}
-
-/**
- * Words that GitHub, GitLab, Linear, Sentry, and Jira commit parsers read as "this
- * commit closes the issue that follows". Reference formats vary per tracker
- * (`ENG-123`, `PAY-9, AUTH-2`, ...), so the keyword is broken instead.
- */
-const CLOSING_KEYWORD =
-  /(?<![\p{L}\p{N}])(?:clos(?:e[sd]?|ing)|fix(?:e[sd]|ing)?|resolv(?:e[sd]?|ing)|complet(?:e[sd]?|ing)|implement(?:s|ed|ing)?)(?![\p{L}\p{N}])/giu;
-
-/**
- * Put a zero-width space after the first letter of every closing keyword, so
- * the text reads the same and no parser sees the keyword. Run after
- * {@link inertLine}, which turns format characters such as U+200B into spaces.
- */
-function breakClosingKeywords(text: string): string {
-  return text.replace(CLOSING_KEYWORD, (word) => `${word.charAt(0)}\u200B${word.slice(1)}`);
-}
 
 /** Cut at a word boundary when one is reasonably close, without splitting a code point. */
 function truncate(text: string, maxLength: number): string {

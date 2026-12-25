@@ -7,6 +7,7 @@ import type {
   ProcessedReviewFeedback,
 } from "../../../types/github-webhooks";
 import { normalizeCodeHostUrl } from "../index";
+import { isWorkerComment } from "../../review/mention-trigger";
 import { Utils } from "../../utils";
 import {
   bodyParser,
@@ -134,6 +135,17 @@ function ciSnapshotState(
   return hasSuccess ? "success" : "unknown";
 }
 
+/** The earlier notes of a discussion as thread context for `note`, if there are any. */
+function threadBefore(
+  note: GitLabNote,
+  context: readonly GitLabNote[],
+): Pick<ProcessedReviewComment, "thread"> {
+  const thread = context
+    .slice(0, context.indexOf(note))
+    .map(({ id, author, body }) => ({ id, author: author.username, body }));
+  return thread.length > 0 ? { thread } : {};
+}
+
 /** REST API v4 client for manual GitLab merge-request review addressing. */
 export class GitLabReviewsClient {
   readonly instanceUrl: string;
@@ -242,7 +254,13 @@ export class GitLabReviewsClient {
         continue;
       }
 
+      // What came before in the discussion, the worker's own answers included.
+      const context = discussion.notes.filter(
+        (note) => !note.system && (humanNotes.includes(note) || note.author.id === currentUser.id),
+      );
+
       for (const note of humanNotes) {
+        const thread = threadBefore(note, context);
         noteIds.push(note.id);
         discussionIds.add(discussion.id);
         discussionByNoteId[note.id] = discussion.id;
@@ -258,6 +276,7 @@ export class GitLabReviewsClient {
             body: note.body,
             reviewer: note.author.username,
             isReply: note !== discussion.notes[0],
+            ...thread,
           });
         } else {
           conversationComments.push({
@@ -265,6 +284,7 @@ export class GitLabReviewsClient {
             body: note.body,
             author: note.author.username,
             createdAt: note.created_at,
+            ...thread,
           });
         }
       }
@@ -561,6 +581,7 @@ export class GitLabReviewsClient {
     const userType = note.author.user_type?.toLowerCase();
     return (
       !note.system &&
+      !isWorkerComment(note.body) &&
       note.author.id !== currentUserId &&
       note.author.state !== "blocked" &&
       note.author.bot !== true &&

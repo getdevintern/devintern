@@ -28,6 +28,7 @@ import { readStoredSession, withSessionLock, writeStoredSession } from "./sessio
 import { createSupabaseClient } from "./supabase-client";
 import type { AuthenticatedUser, SupabaseAuthConfig } from "./types";
 
+export { readStoredSession } from "./session-store";
 export type { AuthenticatedUser, LoginMethod, OAuthProvider, SupabaseAuthConfig } from "./types";
 export { getAuthenticatedUser, getAuthStatus, type AuthStatus } from "./auth-status";
 export {

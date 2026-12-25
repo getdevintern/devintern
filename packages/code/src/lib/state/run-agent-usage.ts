@@ -10,7 +10,7 @@
 import type { AgentStreamUsage } from "@devintern/agent-harness";
 import type { Database } from "bun:sqlite";
 
-import { addColumn } from "./plan-supervision";
+import { addColumn } from "./sqlite";
 import {
   optionalNumber,
   optionalString,
