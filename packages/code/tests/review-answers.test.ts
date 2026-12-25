@@ -286,6 +286,22 @@ describe.each([
     }
   });
 
+  test("a change claimed without a commit does not cost the other comments their answer", async () => {
+    comments = [comment(1, "Rename this"), comment(2, "Why a map?")];
+    agentAnswers(
+      block([
+        { id: "F2", outcome: "changed" },
+        { id: "F3", outcome: "answered", reply: "Lookups by id." },
+      ]),
+    );
+    await run();
+    expect(reactions).toEqual([]);
+    expect(threadReplies).toEqual([
+      { rootId: 1, body: expect.stringContaining("reported a change, but this run has no commit") },
+      { rootId: 2, body: expect.stringContaining("No change made. Lookups by id.") },
+    ]);
+  });
+
   test("a question without a change is answered and the run succeeds", async () => {
     comments = [comment(2, "Why a map?")];
     agentAnswers(

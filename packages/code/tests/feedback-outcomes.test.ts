@@ -197,14 +197,43 @@ describe("resolveFeedback", () => {
     );
   });
 
-  test("a change claimed without a commit is not believed", () => {
+  test("a change claimed without a commit is not believed; the other outcomes stand", () => {
     const resolution = resolve(
-      `Could not commit.\n${block([
+      block([
         { id: "F1", outcome: "changed" },
-        { id: "F2", outcome: "answered", reply: "yes" },
-      ])}`,
+        { id: "F2", outcome: "answered", reply: "Lookups by id." },
+        { id: "F3", outcome: "declined", reply: "A function is enough" },
+      ]),
     );
-    expect(resolution).toMatchObject({ kind: "unstructured", answer: "Could not commit." });
+    expect(outcomes(resolution)).toEqual({
+      F1: "uncommitted",
+      F2: "answered",
+      F3: "declined",
+      F4: "unreported",
+    });
+    expect(isChanged(resolution, "review_body", 90)).toBe(false);
+    const [claimed, answered] = resultsToAnswer(resolution);
+    expect(renderReplies([claimed!, answered!], false)).toBe(
+      [
+        "> Why is this off by default?",
+        "No change made: the agent reported a change, but this run has no commit for it.",
+        "> Rename this",
+        "No change made. Lookups by id.",
+        FEEDBACK_REPLY_MARKER,
+      ].join("\n\n"),
+    );
+    expect(outcomeReason(resolution)).toBe(
+      "made no commit for 1 comment, answered 1, declined 1, did not explain 1, no code change",
+    );
+  });
+
+  test("a block of false claims only falls back to the final answer, when there is one", () => {
+    const claims = block([{ id: "F1", outcome: "changed" }]);
+    expect(resolve(`Could not commit.\n${claims}`)).toMatchObject({
+      kind: "unstructured",
+      answer: "Could not commit.",
+    });
+    expect(outcomes(resolve(claims))).toMatchObject({ F1: "uncommitted", F2: "unreported" });
   });
 
   test("no output at all still gives the reviewer an answer", () => {

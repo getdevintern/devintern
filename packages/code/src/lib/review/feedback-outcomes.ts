@@ -48,8 +48,11 @@ export interface FeedbackItem {
 }
 
 const outcomeSchema = z.enum(["changed", "answered", "declined", "needs_input"]);
-/** `unreported`: the agent changed nothing and its block skipped the item. */
-type FeedbackOutcome = z.infer<typeof outcomeSchema> | "unreported";
+/**
+ * Without a commit, `unreported` is an item the agent's block skipped and
+ * `uncommitted` one it reported as changed.
+ */
+type FeedbackOutcome = z.infer<typeof outcomeSchema> | "unreported" | "uncommitted";
 
 const entrySchema = z.object({
   id: z.string().trim(),
@@ -168,8 +171,10 @@ export function withoutOutcomeBlock(output: string): string {
 /**
  * Decide what the run did with each item.
  *
- * A block that claims a change in a run without a commit is not believed. An
- * item the block skipped counts as changed when code changed (as for a run
+ * A change claimed in a run without a commit is not believed: that item becomes
+ * `uncommitted` and the others keep their outcome. When the block holds nothing
+ * but such claims, the agent's final answer explains more and is used instead.
+ * An item the block skipped counts as changed when code changed (as for a run
  * without a block), else as `unreported`.
  *
  * @param run - `stdout` is the agent's stdout alone; the combined output can echo the prompt
@@ -183,10 +188,10 @@ export function resolveFeedback(run: {
   const { codeChanged, confidential } = run;
   const items = listFeedbackItems(run.feedback);
   const { reported, prose } = readAnswer(run.stdout ?? "", items);
-  const falseClaim =
-    !codeChanged && [...reported.values()].some((result) => result.outcome === "changed");
-  if (reported.size === 0 || falseClaim) {
-    const answer = cleanAgentExplanation(prose);
+  const answer = cleanAgentExplanation(prose);
+  const onlyFalseClaims =
+    !codeChanged && [...reported.values()].every((result) => result.outcome === "changed");
+  if (reported.size === 0 || (onlyFalseClaims && answer)) {
     return {
       kind: "unstructured",
       codeChanged,
@@ -199,9 +204,12 @@ export function resolveFeedback(run: {
     kind: "itemized",
     codeChanged,
     confidential,
-    results: items.map(
-      (item) => reported.get(item.id) ?? { item, outcome: codeChanged ? "changed" : "unreported" },
-    ),
+    results: items.map((item) => {
+      const result = reported.get(item.id);
+      if (!result) return { item, outcome: codeChanged ? "changed" : "unreported" };
+      if (result.outcome === "changed" && !codeChanged) return { item, outcome: "uncommitted" };
+      return result;
+    }),
   };
 }
 
@@ -242,6 +250,7 @@ const REPLY_LEAD: Record<Exclude<FeedbackOutcome, "changed">, string> = {
   declined: "No change made: the agent decided against this suggestion.",
   needs_input: "No change made yet: the agent needs more information.",
   unreported: "No change made. The agent gave no explanation for this comment.",
+  uncommitted: "No change made: the agent reported a change, but this run has no commit for it.",
 };
 
 /**
@@ -270,6 +279,7 @@ function withLead(lead: string, text: string): string {
 function replyText(result: FeedbackResult, confidential: boolean): string {
   if (confidential) return CONFIDENTIAL_REPLY;
   const { outcome, reply } = result;
+  if (outcome === "uncommitted") return REPLY_LEAD.uncommitted;
   if (outcome === "changed" || outcome === "unreported") return REPLY_LEAD.unreported;
   if (reply) return withLead(REPLY_LEAD[outcome], reply);
   return outcome === "answered"
@@ -346,6 +356,7 @@ const OUTCOME_VERB: Record<FeedbackOutcome, string> = {
   declined: "declined",
   needs_input: "asked about",
   unreported: "did not explain",
+  uncommitted: "made no commit for",
 };
 
 /**
