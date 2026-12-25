@@ -82,7 +82,7 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Surface: External dependency: GitHub pull request reads
 - Status: `default`
 - Evidence: `tests/local/dashboard-agent-pr-diff-github.test.ts` (first case: a PR opened by a real worker run; two and three pages of files, patches and omission reasons, the 300-file cap, description, paginated conversation comments, review and line comments, the repo's own token; also the task title on `GET /api/agent-prs`) (`bun run --filter @devintern/e2e test`)
-- Missing: Bitbucket PRs; GitHub App credentials; the 2 MiB total patch budget and the description/comment size limits; the Diff view in the UI (only the HTTP API is driven); the worker-embedded dashboard (the worker is stopped so it does not act on the seeded reviews).
+- Missing: GitHub App credentials; the 2 MiB total patch budget and the description/comment size limits; the Diff view in the UI (only the HTTP API is driven); the worker-embedded dashboard (the worker is stopped so it does not act on the seeded reviews).
 - Last reviewed: 2026-12-12
 
 ### GET /api/agent-prs/diff and /discussion: bad queries, unknown PRs, missing credentials, and host errors
@@ -98,7 +98,7 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Surface: External dependency: GitLab merge request reads
 - Status: `default`
 - Evidence: `tests/local/dashboard-agent-pr-diff-gitlab.test.ts` (an MR opened by a real worker run; paginated diffs and discussions, system and internal notes left out, the repo's own token, `instance` choosing between two hosts, host 500/403, no token) (`bun run --filter @devintern/e2e test`)
-- Missing: A self-managed instance under a relative path, custom CA or proxy settings, the 300-file cap, and Bitbucket PRs.
+- Missing: A self-managed instance under a relative path, custom CA or proxy settings, and the 300-file cap.
 - Last reviewed: 2026-12-12
 
 ### e2e-dashboard-port-retry-recovers: worker retries a busy dashboard port
@@ -172,6 +172,30 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Evidence: `tests/local/dashboard-proposals.test.ts` (`bun run --filter @devintern/e2e test`)
 - Missing: A disabled automation, one removed between propose and Apply, and `worker proposals apply` for this kind.
 - Last reviewed: 2026-12-24
+
+### e2e-dashboard-agent-pr-diff-bitbucket: the diff of a Bitbucket agent PR
+
+- Surface: External dependency: Bitbucket Cloud pull request reads
+- Status: `default`
+- Evidence: `tests/local/dashboard-agent-pr-diff-bitbucket.test.ts` (first case: a PR opened by a real worker run; two diffstat pages and the raw diff, both behind Bitbucket's 302; modified, added, deleted, renamed and binary files with counts and patches; the repo's own token; a `next` URL on another host is never requested and the files read so far are returned with Bitbucket's total) (`bun run --filter @devintern/e2e test`)
+- Missing: Live Bitbucket: a fake cannot detect provider drift, and its redirects are relative where the real ones may be absolute. The 300-file cap, a raw diff over the read limit, a file absent from the raw diff, and quoted (non-ASCII) paths. Observed (unconfirmed intent): when paging stops at a foreign `next` URL, the answer has `moreFiles: false` although `totalFiles` is larger than the list; not asserted.
+- Last reviewed: 2026-12-25
+
+### e2e-dashboard-agent-pr-discussion-bitbucket: the description and comments of a Bitbucket agent PR
+
+- Surface: External dependency: Bitbucket Cloud pull request reads
+- Status: `default`
+- Evidence: `tests/local/dashboard-agent-pr-diff-bitbucket.test.ts` (second case: the description the worker's run wrote, conversation comments, inline comments on a new and on a removed line, two pages in order, deleted and pending comments left out, a foreign `next` URL never requested) (`bun run --filter @devintern/e2e test`)
+- Missing: Live Bitbucket: a fake cannot detect provider drift. The three-page and size limits, and replies (`parent`). Observed (unconfirmed intent): when paging stops at a foreign `next` URL, the answer has `commentsTruncated: false` and no error; not asserted.
+- Last reviewed: 2026-12-25
+
+### e2e-dashboard-agent-pr-bitbucket-errors: missing Bitbucket credentials and host errors
+
+- Surface: External dependency: Bitbucket Cloud pull request reads
+- Status: `default`
+- Evidence: `tests/local/dashboard-agent-pr-diff-bitbucket.test.ts` (third case: 401 and 404 on both endpoints in the dashboard's own words, a failing raw diff, failing comments that keep the description, and no `BITBUCKET_TOKEN`: `available: false` with the reason and no request to the host) (`bun run --filter @devintern/e2e test`)
+- Missing: Live Bitbucket: a fake cannot detect provider drift. 403, 429, malformed JSON, an unreachable host, and the 45 s read deadline.
+- Last reviewed: 2026-12-25
 
 ## Backlog
 
@@ -490,17 +514,25 @@ Proves: the dashboard reads a registered PR/MR from its code host with the
 credentials of that repository, and answers failures without credentials or
 upstream text.
 
-How: both files let a real worker run open the PR (GitHub:
-`GitHubOfflineWorker`; GitLab: `startForgeRemote`), so the `agent_prs` row is
-the product's own. The worker is then stopped and the built CLI's standalone
-`devintern dashboard` reads over the same database. Stopping it first matters:
-its pollers would treat the seeded reviews and notes as feedback to address.
-`providers/fake-github-pr-diff.ts` and `providers/fake-gitlab-mr-reads.ts`
-serve the diff and discussion once a test sets them. For the token check, the
-fake is switched to a new random token that only the repo's `[repos.env]`
-holds, while the process keeps the old one. The one hand-inserted row is the
-second GitLab host used for `instance`. Each test ends by scanning response
-bodies, dashboard and worker output, and the fixture's files for the tokens.
+How: all three files let a real worker run open the PR (GitHub:
+`GitHubOfflineWorker`; GitLab: `startForgeRemote`; Bitbucket: `FakeBitbucket`
+behind a fetch preload), so the `agent_prs` row is the product's own. The
+worker is then stopped and the built CLI's standalone `devintern dashboard`
+reads over the same database. Stopping it first matters: its pollers would
+treat the seeded reviews and notes as feedback to address.
+`providers/fake-github-pr-diff.ts`, `providers/fake-gitlab-mr-reads.ts` and
+`providers/fake-bitbucket-pr-reads.ts` serve the diff and discussion once a
+test sets them. For the token check, the fake is switched to a new random token
+that only the repo's `[repos.env]` holds, while the process keeps the old one.
+The one hand-inserted row is the second GitLab host used for `instance`. Each
+test ends by scanning response bodies, dashboard and worker output, and the
+fixture's files for the tokens.
+
+The Bitbucket file has one case per row, each with its own worker run. Its fake
+returns `next` URLs on the real `https://api.bitbucket.org` origin, which the
+preload sends back to the fake. The foreign `next` host starts with that same
+name (`api.bitbucket.org.e2e-foreign.invalid`), and a refusing recording proxy
+takes every request that is not for the fake, so a followed URL would show there.
 
 Run:
 
@@ -510,7 +542,7 @@ cd packages/e2e && bun test tests/local/dashboard-agent-pr-diff
 ```
 
 Prerequisites: the built CLI only (the `dist/` skip guard is the only skip).
-The two files take about 10 s.
+The three files take about 20 s.
 
 ### Worker dashboard port retry
 
