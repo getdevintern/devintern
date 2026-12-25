@@ -4,6 +4,7 @@ import type { AgentHarness } from "@devintern/agent-harness";
 import { isWorkerTaskProcess, runContext } from "../cli/context";
 import type { PrDeliveryFailure } from "../cli/context";
 import { PRManager } from "../code-host";
+import type { ApprovedPlan, ApprovedPlanSectionInput } from "../code-host/approved-plan-section";
 import { isFinalPrDeliveryAttempt, MAX_PR_DELIVERY_ATTEMPTS } from "../task/actioned-without-pr";
 import { loadProjectSettings } from "../config/project-settings";
 import { applyActionedTransition } from "../task/actioned-transition";
@@ -69,6 +70,8 @@ export interface FinalizeContext {
   stackBase?: StackBase;
   /** The operator's replies on a re-queued ad-hoc task, for auto-review prompts. */
   operatorReply?: string;
+  /** The plan a person approved on the ticket, when the run implements one. */
+  approvedPlan?: ApprovedPlan;
   tracker?: TaskTrackerClient;
   skipComments: boolean;
   hookRetries: number;
@@ -451,6 +454,7 @@ export function createGitHelpers(ctx: FinalizeContext) {
     implementationOutput: string,
     autoReviewOutcome: AutoReviewOutcome | null = null,
     artifactComment?: string,
+    approvedPlan?: ApprovedPlanSectionInput,
   ) => {
     console.log("\n🔀 Creating pull request...");
     try {
@@ -501,6 +505,7 @@ export function createGitHelpers(ctx: FinalizeContext) {
           requestedTargetBranch: requestedPrTargetBranch,
           artifactComment,
           openReviewFindings: autoReviewOutcome?.openFindings,
+          approvedPlan,
           isCancelled: isShuttingDown,
         },
       );

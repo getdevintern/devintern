@@ -32,6 +32,7 @@ import { agentTimeoutMinutes, runAgentProcess } from "./agent-process";
 import { completedSummaryBeforeLimit, hasCompleteSummary } from "./completed-before-limit";
 import type { AgentProcessExit } from "./agent-process";
 import { postIncompleteAttempt, recordAttemptForRetryGate, returnTaskToTodo } from "./session-halt";
+import type { ApprovedPlan } from "../code-host/approved-plan-section";
 import { finalizeAgentRun } from "./run-harness-finalize";
 import { readHeadCommit, readPublishedBranch } from "./run-harness-git";
 import type { FinalizeContext } from "./run-harness-git";
@@ -109,6 +110,8 @@ interface RunAgentHarnessOptions {
   resumeSession?: SessionResumeRequest;
   /** The operator's replies for auto-review prompts; the task file already holds them. */
   operatorReply?: string;
+  /** The approved plan the task file asks for; delivery checks and publishes it. */
+  approvedPlan?: ApprovedPlan;
 }
 
 /** Outcome reason of each way a session halts before delivery. */

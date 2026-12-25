@@ -5,6 +5,14 @@ import {
   parseStackedOnMarker,
   stackBaseFromEnv,
 } from "../dependencies/stacked-base";
+import {
+  APPROVED_PLAN_LABEL,
+  isRenderedPlanSection,
+  parsePlanDeviations,
+  PLAN_DEVIATIONS_LABEL,
+  renderApprovedPlanSection,
+} from "./approved-plan-section";
+import type { ApprovedPlanSectionInput } from "./approved-plan-section";
 
 /**
  * Structured PR-body template.
@@ -161,6 +169,11 @@ export interface PrBodyInput {
    */
   openReviewFindings?: string;
   /**
+   * The approved plan the run implemented; adds an "Approved plan" section
+   * after Why, with the deviations the summary declares.
+   */
+  approvedPlan?: ApprovedPlanSectionInput;
+  /**
    * Append the DevIntern attribution footer (default true). Opt out with
    * `[defaults].pr_attribution = false` or `PR_ATTRIBUTION=false`.
    */
@@ -235,20 +248,39 @@ interface ParsedPrBody {
   openReviewFindings: string;
   /** Content of the remaining-work section (empty when absent). */
   remainingWork: string;
+  /** A rendered "Approved plan" section (empty when absent). */
+  approvedPlan: string;
+  /** The agent's own list of deviations from the plan (empty when absent). */
+  planDeviations: string;
 }
 
 /** A parser target: a canonical section or one of the sections around them. */
 const OPEN_REVIEW_FINDINGS_SECTION = "open-review-findings" as const;
 const REMAINING_WORK_SECTION = "remaining-work" as const;
+const APPROVED_PLAN_SECTION = "approved-plan" as const;
+const PLAN_DEVIATIONS_SECTION = "plan-deviations" as const;
 type ParsedSectionKey =
   | PrBodySectionKey
   | typeof OPEN_REVIEW_FINDINGS_SECTION
-  | typeof REMAINING_WORK_SECTION;
+  | typeof REMAINING_WORK_SECTION
+  | typeof APPROVED_PLAN_SECTION
+  | typeof PLAN_DEVIATIONS_SECTION;
 
-/** The section a heading starts, or `undefined` for one kept as content. */
-function sectionForHeading(normalized: string): ParsedSectionKey | undefined {
+/**
+ * The section a heading starts, or `undefined` for one kept as content.
+ *
+ * @param following - The lines after the heading
+ */
+function sectionForHeading(
+  normalized: string,
+  following: readonly string[],
+): ParsedSectionKey | undefined {
   if (normalized === OPEN_REVIEW_FINDINGS_ALIAS) return OPEN_REVIEW_FINDINGS_SECTION;
   if (normalized === REMAINING_WORK_ALIAS) return REMAINING_WORK_SECTION;
+  if (normalized === normalizeHeading(PLAN_DEVIATIONS_LABEL)) return PLAN_DEVIATIONS_SECTION;
+  if (normalized === normalizeHeading(APPROVED_PLAN_LABEL)) {
+    return isRenderedPlanSection(following) ? APPROVED_PLAN_SECTION : undefined;
+  }
   return HEADING_ALIASES[normalized];
 }
 
@@ -257,15 +289,28 @@ const FENCE_CLOSE = /^\s{0,3}([`~]{3,})\s*$/;
 const HEADING = /^\s{0,3}#{1,6}\s+(.*\S)\s*$/;
 
 function parsePrBody(markdown: string | undefined): ParsedPrBody {
-  const empty = { sections: {}, preamble: "", openReviewFindings: "", remainingWork: "" };
+  // The sections around the template; the first occurrence of each is kept.
+  const extra = {
+    [OPEN_REVIEW_FINDINGS_SECTION]: "",
+    [REMAINING_WORK_SECTION]: "",
+    [APPROVED_PLAN_SECTION]: "",
+    [PLAN_DEVIATIONS_SECTION]: "",
+  };
+  const parsed = (sections: ParsedPrBody["sections"], preamble: string): ParsedPrBody => ({
+    sections,
+    preamble,
+    openReviewFindings: extra[OPEN_REVIEW_FINDINGS_SECTION],
+    remainingWork: extra[REMAINING_WORK_SECTION],
+    approvedPlan: extra[APPROVED_PLAN_SECTION],
+    planDeviations: extra[PLAN_DEVIATIONS_SECTION],
+  });
+  const empty = parsed({}, "");
   if (!markdown) return empty;
   const source = stripPrAttribution(markdown);
   if (!source.trim()) return empty;
 
   const sections: Partial<Record<PrBodySectionKey, SectionChunk[]>> = {};
   const preamble: string[] = [];
-  let openReviewFindings = "";
-  let remainingWork = "";
   let current: ParsedSectionKey | undefined;
   let currentHeading: string | undefined;
   let buffer: string[] = [];
@@ -276,13 +321,13 @@ function parsePrBody(markdown: string | undefined): ParsedPrBody {
     const text = buffer.join("\n").trim();
     buffer = [];
     if (!text) return;
-    if (current === OPEN_REVIEW_FINDINGS_SECTION) {
-      // Keep the first occurrence, mirroring duplicate template sections.
-      openReviewFindings ||= text;
-      return;
-    }
-    if (current === REMAINING_WORK_SECTION) {
-      remainingWork ||= text;
+    if (
+      current === OPEN_REVIEW_FINDINGS_SECTION ||
+      current === REMAINING_WORK_SECTION ||
+      current === APPROVED_PLAN_SECTION ||
+      current === PLAN_DEVIATIONS_SECTION
+    ) {
+      extra[current] ||= text;
       return;
     }
     const chunks = (sections[current] ??= []);
@@ -296,7 +341,8 @@ function parsePrBody(markdown: string | undefined): ParsedPrBody {
     else preamble.push(line);
   };
 
-  for (const line of source.split("\n")) {
+  const lines = source.split("\n");
+  for (const [index, line] of lines.entries()) {
     const opening = line.match(FENCE_OPEN);
 
     if (fence) {
@@ -317,7 +363,7 @@ function parsePrBody(markdown: string | undefined): ParsedPrBody {
     const heading = line.match(HEADING);
     if (heading) {
       const rawHeading = heading[1].trim();
-      const section = sectionForHeading(normalizeHeading(rawHeading));
+      const section = sectionForHeading(normalizeHeading(rawHeading), lines.slice(index + 1));
       if (section) {
         flush();
         current = section;
@@ -331,7 +377,7 @@ function parsePrBody(markdown: string | undefined): ParsedPrBody {
   }
   flush();
 
-  return { sections, preamble: preamble.join("\n").trim(), openReviewFindings, remainingWork };
+  return parsed(sections, preamble.join("\n").trim());
 }
 
 /**
@@ -383,10 +429,7 @@ export function parsePrBodySections(
   return result;
 }
 
-/**
- * A summary split into canonical sections plus its "Open review findings" and
- * remaining-work sections.
- */
+/** A summary split into canonical sections plus the sections around them. */
 export interface ParsedSummary {
   /** Canonical section text, with the preamble folded into "What changed". */
   sections: Partial<Record<PrBodySectionKey, string>>;
@@ -394,6 +437,8 @@ export interface ParsedSummary {
   openReviewFindings: string;
   /** Content of the remaining-work section (empty when absent). */
   remainingWork: string;
+  /** The agent's own list of deviations from the approved plan (empty when absent). */
+  planDeviations: string;
 }
 
 /**
@@ -409,6 +454,7 @@ export function parseSummary(markdown: string | undefined): ParsedSummary {
     sections: renderParsedSections(parsed),
     openReviewFindings: parsed.openReviewFindings,
     remainingWork: parsed.remainingWork,
+    planDeviations: parsed.planDeviations,
   };
 }
 
@@ -424,6 +470,32 @@ function buildConfidentialPrBody({ taskKey, stackedOn, attribution }: PrBodyInpu
     .join("\n\n");
 }
 
+/** The "Approved plan" section: current when the plan is known, else as a rebuilt body has it. */
+function approvedPlanLines(
+  input: ApprovedPlanSectionInput | undefined,
+  { approvedPlan, planDeviations }: ParsedPrBody,
+): string[] {
+  // A rebuilt body carries its deviations between the approval line and the plan.
+  const listed = approvedPlan.split("<details>")[0].split("\n").slice(1).join("\n");
+  const section = input
+    ? renderApprovedPlanSection(input, parsePlanDeviations(planDeviations || listed))
+    : approvedPlan;
+  return section ? [`## ${APPROVED_PLAN_LABEL}`, "", section, ""] : [];
+}
+
+/** The sections after the template: a deviations list without its plan, and open findings. */
+function trailingSectionLines(input: PrBodyInput, parsedBody: ParsedPrBody): string[] {
+  const lines: string[] = [];
+  // Without the plan there is no section to fold the list into; keep it readable.
+  if (!input.approvedPlan && !parsedBody.approvedPlan && parsedBody.planDeviations) {
+    lines.push(`## ${PLAN_DEVIATIONS_LABEL}`, "", parsedBody.planDeviations, "");
+  }
+  // New findings win; otherwise a rebuilt body's own findings are preserved.
+  const findings = input.openReviewFindings?.trim() || parsedBody.openReviewFindings;
+  if (findings) lines.push(`## ${OPEN_REVIEW_FINDINGS_LABEL}`, "", findings, "");
+  return lines;
+}
+
 /**
  * Build the PR body from task metadata and the agent's implementation summary.
  *
@@ -436,14 +508,7 @@ function buildConfidentialPrBody({ taskKey, stackedOn, attribution }: PrBodyInpu
  */
 export function buildPrBody(input: PrBodyInput): string {
   if (input.confidential) return buildConfidentialPrBody(input);
-  const {
-    taskKey,
-    taskSummary,
-    implementationSummary,
-    stackedOn,
-    openReviewFindings,
-    attribution,
-  } = input;
+  const { taskKey, taskSummary, implementationSummary, stackedOn, attribution } = input;
   const parsedBody = parsePrBody(
     implementationSummary === undefined
       ? undefined
@@ -474,15 +539,9 @@ export function buildPrBody(input: PrBodyInput): string {
     lines.push("");
     lines.push(content[key] || NOT_APPLICABLE);
     lines.push("");
+    if (key === "why") lines.push(...approvedPlanLines(input.approvedPlan, parsedBody));
   }
-  // New findings win; otherwise a rebuilt body's own findings are preserved.
-  const findings = openReviewFindings?.trim() || parsedBody.openReviewFindings;
-  if (findings) {
-    lines.push(`## ${OPEN_REVIEW_FINDINGS_LABEL}`);
-    lines.push("");
-    lines.push(findings);
-    lines.push("");
-  }
+  lines.push(...trailingSectionLines(input, parsedBody));
   if (attribution !== false) {
     lines.push("---");
     lines.push("");

@@ -1,6 +1,7 @@
 /**
  * Results of completed delivery steps that publish reads: auto-review's open
- * findings and verify's out-of-repository remaining work. Saved next to the
+ * findings, verify's out-of-repository remaining work, and the undeclared
+ * deviations it found from an approved plan. Saved next to the
  * task's summary files after every step, so a delivery resumed after a usage
  * limit can skip those steps without dropping what they reported.
  */
@@ -19,6 +20,8 @@ export interface DeliveryCheckpoint {
   autoReviewOutcome: AutoReviewOutcome | null;
   /** Remaining work per verify step. */
   remainingWork: [string, RemainingWorkItem[]][];
+  /** Set when verify compared the result with the approved plan. */
+  undeclaredDeviations?: string[];
 }
 
 interface CheckpointState {
@@ -39,11 +42,16 @@ function isRemainingEntry(value: unknown): value is [string, RemainingWorkItem[]
   );
 }
 
+function isStringList(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((item) => typeof item === "string");
+}
+
 function parseCheckpoint(raw: unknown): DeliveryCheckpoint | undefined {
   if (!isRecord(raw)) return undefined;
-  const { autoReviewOutcome: outcome, remainingWork } = raw;
+  const { autoReviewOutcome: outcome, remainingWork, undeclaredDeviations } = raw;
   if (!Array.isArray(remainingWork) || !remainingWork.every(isRemainingEntry)) return undefined;
-  if (outcome === null) return { autoReviewOutcome: null, remainingWork };
+  const planCheck = isStringList(undeclaredDeviations) ? { undeclaredDeviations } : {};
+  if (outcome === null) return { autoReviewOutcome: null, remainingWork, ...planCheck };
   if (!isRecord(outcome) || typeof outcome.unresolvedFindings !== "number") return undefined;
   return {
     autoReviewOutcome: {
@@ -51,6 +59,7 @@ function parseCheckpoint(raw: unknown): DeliveryCheckpoint | undefined {
       ...(typeof outcome.openFindings === "string" ? { openFindings: outcome.openFindings } : {}),
     },
     remainingWork,
+    ...planCheck,
   };
 }
 
@@ -75,6 +84,7 @@ function writeDeliveryCheckpoint(taskDir: string, state: CheckpointState): void 
   const checkpoint = {
     autoReviewOutcome: state.autoReviewOutcome,
     remainingWork: state.briefing.remainingWorkByStep(),
+    undeclaredDeviations: state.briefing.undeclaredDeviations(),
   };
   try {
     writeFileSync(join(taskDir, FILE_NAME), JSON.stringify(checkpoint), "utf8");
@@ -93,6 +103,9 @@ export function restoreDeliveryCheckpoint(
   state.autoReviewOutcome = checkpoint.autoReviewOutcome;
   for (const [step, items] of checkpoint.remainingWork)
     state.briefing.setRemainingWork(step, items);
+  if (checkpoint.undeclaredDeviations) {
+    state.briefing.setPlanCheck(checkpoint.undeclaredDeviations);
+  }
   if (runContext.activeTaskContext && state.briefing.remainingWork().length > 0) {
     runContext.activeTaskContext.hasRemainingWork = true;
   }

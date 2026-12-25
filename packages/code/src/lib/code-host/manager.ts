@@ -4,7 +4,10 @@ import { GitHubAppAuth } from "./github/app-auth";
 import { BitbucketPRClient } from "./bitbucket/pr-client";
 import { GitHubPRClient } from "./github/pr-client";
 import { GitLabMRClient } from "./gitlab/mr-client";
+import { withPublishableApprover } from "./approved-plan-section";
+import type { ApprovedPlanSectionInput } from "./approved-plan-section";
 import { buildPrBody, stackedOnFromDescription } from "./pr-body";
+import type { PrBodyInput } from "./pr-body";
 import { parseGitLabHostAliases, parseGitRemoteUrl } from "./provider";
 import type { ChangeRequestIdentity, CodeHostRepository } from "./provider";
 import {
@@ -112,6 +115,7 @@ export class PRManager {
    *   explicit target before Git fallback resolution), `artifactComment`
    *   (explicitly selected run artifacts published separately from the PR body),
    *   `openReviewFindings` (auto-review findings left open, shown in the body),
+   *   `approvedPlan` (the plan a person approved on the ticket, shown in the body),
    *   and `isCancelled` (asked right before each create request)
    */
   async createPullRequest(
@@ -125,6 +129,7 @@ export class PRManager {
       requestedTargetBranch?: string;
       artifactComment?: string;
       openReviewFindings?: string;
+      approvedPlan?: ApprovedPlanSectionInput;
       isCancelled?: () => boolean;
     } = {},
   ): Promise<PRResult> {
@@ -148,9 +153,22 @@ export class PRManager {
     // Artifacts quote the ticket, so a confidential task publishes none.
     const artifactComment = confidential ? undefined : options.artifactComment;
 
+    const approvedPlan =
+      options.approvedPlan && !confidential
+        ? await withPublishableApprover(
+            options.approvedPlan,
+            repoInfo,
+            () => this.getRepositoryVisibility(),
+            this.env,
+          )
+        : undefined;
+
     const prInfo: PRInfo = {
       title: this.createPRTitle(task, taskKey, taskSummary),
-      body: this.createPRBody(task, implementationSummary, options.openReviewFindings),
+      body: this.createPRBody(task, implementationSummary, {
+        openReviewFindings: options.openReviewFindings,
+        approvedPlan,
+      }),
       sourceBranch,
       artifactComment,
       targetBranch:
@@ -491,7 +509,7 @@ export class PRManager {
   private createPRBody(
     task: Task | JiraIssue,
     implementationSummary?: string,
-    openReviewFindings?: string,
+    extra: Pick<PrBodyInput, "openReviewFindings" | "approvedPlan"> = {},
   ): string {
     const key = (task as Task).key || (task as JiraIssue).key;
     const summary = (task as Task).summary || (task as JiraIssue).fields?.summary || "Unknown";
@@ -502,7 +520,7 @@ export class PRManager {
       omitKeyFromWhy: isTryTask(task as Task),
       implementationSummary,
       stackedOn: stackedOnFromDescription((task as Task).description),
-      openReviewFindings,
+      ...extra,
       attribution: resolvePrAttribution(),
       confidential: isConfidentialTask(task as ConfidentialSignals),
     });

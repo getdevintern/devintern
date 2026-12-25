@@ -717,3 +717,99 @@ describe("requirements outside this repository", () => {
     expect(readBaseBranchFile("main", "../outside", repo)).toBeUndefined();
   });
 });
+
+describe("the approved plan", () => {
+  const PLAN = "Add it.\n\n**Approach**\n\n1. One\n2. Two\n\n**Not included:** The admin page";
+  const planned = (output: string, verify: FinalizeContext["verify"] = {}): DeliveryState => {
+    const current = state(verify);
+    current.context.approvedPlan = { plan: PLAN, approvedAt: 0 };
+    current.briefing = new DeliveryBriefing(output);
+    return current;
+  };
+  const DECLARED = "## Deviations from the approved plan\n- Step 2: skipped, the API is gone";
+  const step = (number: number, status: string, declared = false) => ({
+    step: String(number),
+    status,
+    declared,
+    difference: status === "followed" ? "" : `difference ${number}`,
+  });
+  const verdict = (plan?: unknown): VerifyDependencies => ({
+    ...deps(),
+    parseFeedback: (output) => parseReviewFeedback(output, { enforceApproval: false }),
+    runAgent: async () =>
+      JSON.stringify({ summary: "ok", approved: true, items: [], ...(plan ? { plan } : {}) }),
+  });
+
+  test("only a run with a plan gets the comparison in its prompt", async () => {
+    const prompts: string[] = [];
+    const capture = {
+      ...verdict(),
+      runAgent: async (prompt: string) => {
+        prompts.push(prompt);
+        return JSON.stringify({ summary: "ok", approved: true, items: [] });
+      },
+    };
+    await verifyImplementation(state({}), capture);
+    await verifyImplementation(planned(DECLARED), capture);
+    const [without, withPlan] = prompts as [string, string];
+    expect(without).toEndWith(
+      `## Task\nImplement the feature\n\n## Implementation diff\n${untrustedContentBlock("```diff\ndiff --git a/file b/file\n```", "implementation diff")}`,
+    );
+    expect(without.toLowerCase()).not.toContain("approved plan");
+    const start = withPlan.indexOf("## Approved plan check");
+    const end = withPlan.indexOf("## Implementation diff");
+    expect(withPlan.slice(0, start) + withPlan.slice(end)).toBe(without);
+    const added = withPlan.slice(start, end);
+    expect(added).toContain("- Step 2: skipped, the API is gone");
+    expect(added).toContain('"Files likely to change" is a guess');
+  });
+
+  test("an undeclared missing step is a finding; the repair gets it", async () => {
+    const current = planned("done");
+    const result = await verifyImplementation(
+      current,
+      verdict([step(1, "followed"), step(2, "missing")]),
+    );
+    expect(result).toMatchObject({ kind: "repeat", from: "repair" });
+    expect(current.pendingFeedback?.items[0]?.issue).toContain("Step 2 (not done): difference 2");
+    expect(current.briefing.undeclaredDeviations()).toEqual(["Step 2 (not done): difference 2"]);
+  });
+
+  test("so is undeclared work the plan leaves out", async () => {
+    const entry = { status: "not included", difference: "Adds the admin page" };
+    const current = planned("done", { onFail: "warn" });
+    const result = await verifyImplementation(current, verdict([entry]));
+    expect(result).toMatchObject({ kind: "warn" });
+    expect(current.briefing.undeclaredDeviations()).toEqual([
+      "Outside the plan: Adds the admin page",
+    ]);
+  });
+
+  test("a declared deviation passes, but the claim needs a declaration", async () => {
+    const answer = verdict([step(1, "followed"), step(2, "missing", true)]);
+    const declared = planned(DECLARED);
+    expect(await verifyImplementation(declared, answer)).toBeUndefined();
+    expect(declared.briefing.undeclaredDeviations()).toEqual([]);
+    expect(await verifyImplementation(planned("done"), answer)).toMatchObject({ kind: "repeat" });
+  });
+
+  test("an undeclared changed step is listed without a finding", async () => {
+    const current = planned("done");
+    const answer = verdict([step(1, "changed"), step(2, "followed")]);
+    expect(await verifyImplementation(current, answer)).toBeUndefined();
+    expect(current.briefing.undeclaredDeviations()).toEqual(["Step 1: difference 1"]);
+  });
+
+  test("a verdict without a usable or complete comparison still parses and claims nothing", async () => {
+    for (const plan of [undefined, "followed", [], [{ step: 1 }], [step(1, "followed")]]) {
+      const current = planned("done");
+      expect(await verifyImplementation(current, verdict(plan))).toBeUndefined();
+      expect(current.briefing.undeclaredDeviations()).toBeUndefined();
+    }
+  });
+
+  test("a comparison in a run without a plan is ignored", async () => {
+    const answer = verdict([step(2, "missing")]);
+    expect(await verifyImplementation(state({}), answer)).toBeUndefined();
+  });
+});

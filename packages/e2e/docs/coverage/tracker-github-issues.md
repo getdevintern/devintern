@@ -106,7 +106,7 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Surface: `devintern worker` surface
 - Status: `default`
 - Evidence: `tests/local/worker-plan-approval.test.ts` (`bun run --filter @devintern/e2e test`)
-- Missing: `plan_approval = "large"`, the `devintern-plan` label, a public repository, a dashboard retry, other trackers, and any live run (unit tests cover the first four).
+- Missing: `plan_approval = "large"`, `verify` against the plan, the `devintern-plan` label, a public repository, a dashboard retry, other trackers, and any live run (unit tests cover the first five).
 - Last reviewed: 2026-12-25
 
 ## Tracker plan status
@@ -143,7 +143,7 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 
 ### `tests/local/worker-plan-approval.test.ts`
 
-- Proves: with `plan_approval = "always"`, the first pickup of an issue posts one plan and ends `escalated`, with no commit, branch, PR or status label change, and later polls do nothing. `approve` starts the implementation with the plan and the remarks below it in the prompt, and opens one PR. A feedback comment gets a second plan written from it, and `approve` then implements the second.
+- Proves: with `plan_approval = "always"`, the first pickup of an issue posts one plan and ends `escalated`, with no commit, branch, PR or status label change, and later polls do nothing. `approve` starts the implementation with the plan and the remarks below it in the prompt, and opens one PR whose body shows the approved plan, its approver and the declared deviation, without text that closes the block early. A feedback comment gets a second plan written from it, and `approve` then implements the second.
 - How: same fake and wiring as the dependency test, with a refusing proxy for non-loopback traffic.
 - Run: `bun run --filter @getdevintern/code build`, then `bun test tests/local/worker-plan-approval.test.ts` from `packages/e2e`.
 - Prerequisites: the built CLI (the tests are skipped without it). No network or credentials.

@@ -63,6 +63,8 @@ interface ReviewPromptContext {
   priorRounds?: ReviewRound[];
   /** The operator's replies as a trusted prompt section, or `""`. */
   operatorReply?: string;
+  /** Extra instructions at the end of a fix prompt. */
+  note?: string;
 }
 
 /**
@@ -114,7 +116,7 @@ export function generateReviewPrompt(
 export function generateFixPrompt(
   feedbackItems: ReviewFeedbackItem[],
   iteration: number,
-  { priorRounds = [], operatorReply = "" }: ReviewPromptContext = {},
+  { priorRounds = [], operatorReply = "", note }: ReviewPromptContext = {},
 ): string {
   const itemsList = feedbackItems
     .map(
@@ -153,7 +155,7 @@ export function generateFixPrompt(
   );
   // The summary lets the run's PR body and implementation stage describe what
   // this pass changed and what it verified (see `delivery-summary.ts`).
-  return `${prompt}\n\n${SCRATCH_DIR_NOTE}\n\n${FIX_PASS_SUMMARY_INSTRUCTIONS}`;
+  return `${prompt}\n\n${SCRATCH_DIR_NOTE}\n\n${FIX_PASS_SUMMARY_INSTRUCTIONS}${note ? `\n\n${note}` : ""}`;
 }
 
 /**
@@ -377,6 +379,7 @@ export async function runAutoReviewLoop(
     outputDir,
     skipPush = false,
     operatorReply,
+    fixNote,
   } = options;
 
   console.log(`\n🔄 Starting automatic PR review loop for #${prNumber}`);
@@ -529,6 +532,7 @@ export async function runAutoReviewLoop(
     const fixPrompt = generateFixPrompt(toAddress, iteration, {
       priorRounds: history,
       operatorReply,
+      note: fixNote?.(history),
     });
     console.log("🤖 Running Agent to address feedback...");
     fixCycles++;

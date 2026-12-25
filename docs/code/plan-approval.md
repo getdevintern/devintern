@@ -60,7 +60,19 @@ Everyone whose comments DevIntern reads on a ticket can approve. On a public Git
 
 While a plan waits, the ticket keeps its status, and the run appears in the dashboard's Inbox as escalated with the reason `plan waits for approval on the ticket`. **Retry** in the dashboard does not skip the approval.
 
-If the agent has to depart from the approved plan, its summary lists the differences under "Deviations from the approved plan".
+## In the pull request
+
+The pull request shows the approved plan in an **Approved plan** section after "Why", so the reviewer sees what was agreed: who approved it and when, each deviation from the plan with its reason, and the plan itself, folded.
+
+| The section says                      | Meaning                                                                  |
+| ------------------------------------- | ------------------------------------------------------------------------ |
+| `2 deviations from the plan.`         | Reported by the agent, or found by [`verify`](./pipelines.md#built-in-verification-verify) |
+| `No deviations reported.`             | The agent's own word; nothing checked it                                 |
+| `No deviations found by verification.` | `verify` compared the changes with the plan                             |
+
+A deviation does not block the pull request. With `verify` in the [pipeline](./pipelines.md), a planned step that is missing, or work the plan lists as "Not included", counts as a finding unless the agent declared it with a reason.
+
+The approver's name is left out when the repository is public, or its visibility cannot be checked, and the ticket is not an issue of that repository. The pull request of a confidential task has no such section.
 
 ## Which runs it covers
 

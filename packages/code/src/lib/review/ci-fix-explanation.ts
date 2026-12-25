@@ -7,9 +7,10 @@
  * read it, so it is cleaned before it is stored.
  */
 import { extractImplementationSummary } from "../agent/implementation-summary";
-import { redactSecrets, stripAnsi } from "../observability/worker-logs";
+import { redactSecrets } from "../observability/worker-logs";
 import { recordRunStage } from "../state/run-recorder";
 import type { RunStore } from "../state/run-recorder";
+import { neutralizeAgentText, plainAgentText } from "../utils/agent-text";
 
 const MAX_EXPLANATION_CHARS = 1_500;
 
@@ -33,13 +34,11 @@ interface NoChangeDetail {
  * @returns The cleaned text, or undefined when nothing is left
  */
 export function cleanAgentExplanation(answer: string): string | undefined {
-  const plain = stripAnsi(answer.replace(/\r\n?/g, "\n"))
-    // oxlint-disable-next-line no-control-regex -- removing control characters is the point
-    .replace(/[\x00-\x08\x0B-\x1F\x7F]/g, "");
+  const plain = plainAgentText(answer);
   const text = keepEnd(redactSecrets(extractImplementationSummary(plain)).trim());
   if (!text) return undefined;
   // After the cut, so it can never separate a neutralizer from what it guards.
-  return text.replace(/@/g, "@\u200b").replace(/<!--/g, "<\u200b!--");
+  return neutralizeAgentText(text);
 }
 
 /** The last {@link MAX_EXPLANATION_CHARS}, starting on a whole line where one is near. */

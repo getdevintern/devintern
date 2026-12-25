@@ -13,7 +13,9 @@ import { resolveExecutionPreferences } from "../agent/execution-preferences";
 import type { EffectiveExecutionPreferences } from "../agent/execution-preferences";
 import { applyModelRouting, deferredTaskPrediction } from "./apply-model-routing";
 import type { PlanGate } from "./plan-approval/gate";
+import { approvedPlanOf } from "./plan-approval/prompt-section";
 import { runPlanStep } from "./plan-approval/step";
+import type { ApprovedPlan } from "../code-host/approved-plan-section";
 import { recordImplementationStage } from "./implementation-stage";
 import { resolveAgentEffort, resolveAgentModel } from "../agent/model";
 import { getAgentRuntimeOverrides, setAgentRuntimeOverrides } from "../agent/runtime-overrides";
@@ -214,6 +216,8 @@ interface ImplementationInput {
   operatorReply: string;
   /** When the latest of those replies was sent (epoch ms). */
   repliedAt?: number;
+  /** The plan a person approved for this task, when there is one. */
+  approvedPlan?: ApprovedPlan;
 }
 
 /**
@@ -300,6 +304,7 @@ async function runImplementation(input: ImplementationInput): Promise<void> {
     resumeDelivery,
     resumeSession,
     operatorReply: input.operatorReply,
+    approvedPlan: input.approvedPlan,
   });
 
   // An incomplete-summary file written during this run means the agent
@@ -500,8 +505,10 @@ export const taskSteps: readonly TaskStep<TaskExecutionContext>[] = [
       pickup,
       operatorReply,
       repliedAt,
+      planGate,
     }) =>
       runImplementation({
+        approvedPlan: approvedPlanOf(planGate),
         pickup,
         operatorReply,
         repliedAt,

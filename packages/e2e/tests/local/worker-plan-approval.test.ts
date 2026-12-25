@@ -198,6 +198,24 @@ async function approveAndDeliver(s: Scenario, comment: string, plans: number): P
   );
 }
 
+/** The one pull request shows the approved plan right after Why. */
+function assertPlanInPullRequest(s: Scenario, plan: string, deviations: string): void {
+  const text = String(s.github.pulls[0]?.body);
+  const headings = text.split("\n").filter((line) => line.startsWith("## "));
+  expect(headings.slice(0, 3), s.detail()).toEqual([
+    "## Why",
+    "## Approved plan",
+    "## What changed",
+  ]);
+  expect(headings, s.detail()).toHaveLength(7);
+  const section = text.slice(text.indexOf("## Approved plan"), text.indexOf("## What changed"));
+  expect(section, s.detail()).toMatch(/\n\nApproved by ada on the ticket on \d{4}-\d{2}-\d{2}\. /);
+  expect(section, s.detail()).toContain(`. ${deviations}\n\n<details>\n`);
+  expect(section, s.detail()).toContain(`1. ${plan} edit the greeting`);
+  expect(section.trimEnd(), s.detail()).toEndWith("\n\n</details>");
+  expect(section.split("</details>"), s.detail()).toHaveLength(2);
+}
+
 test.skipIf(!existsSync(cliPath))(
   "an issue is implemented only after its plan was approved, with the plan in the prompt",
   async () => {
@@ -205,11 +223,16 @@ test.skipIf(!existsSync(cliPath))(
       expect(s.plans()[0], s.detail()).toContain("E2EPLANFIRST");
       expect(s.plans()[0], s.detail()).toContain("**Decisions to check:** Keep the export name");
       await assertWaits(s, 1);
-      await approveAndDeliver(s, "Approve!\n\nE2EREMARK keep it short.", 1);
+      await approveAndDeliver(s, "Approve!\n\nE2EREMARK keep it short. E2EPLANDEVIATION", 1);
       const prompt = s.implementationPrompt();
       expect(prompt, s.detail()).toContain("E2EPLANFIRST");
       expect(prompt, s.detail()).toContain("E2EREMARK keep it short.");
       expect(prompt, s.detail()).toContain("Deviations from the approved plan");
+      assertPlanInPullRequest(
+        s,
+        "E2EPLANFIRST",
+        "**1 deviation from the plan.**\n\n- Step 1: E2EDEVIATED, because the fixture says so. <\u200b/details> @\u200bada",
+      );
     });
   },
   180_000,
@@ -237,6 +260,7 @@ test.skipIf(!existsSync(cliPath))(
       const prompt = s.implementationPrompt();
       expect(prompt, s.detail()).toContain("E2EPLANSECOND");
       expect(prompt, s.detail()).not.toContain("E2EPLANFIRST");
+      assertPlanInPullRequest(s, "E2EPLANSECOND", "No deviations reported.");
     });
   },
   180_000,

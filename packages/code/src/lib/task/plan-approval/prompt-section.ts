@@ -2,11 +2,10 @@
 
 import { appendFileSync } from "fs";
 
+import { PLAN_DEVIATIONS_LABEL } from "../../code-host/approved-plan-section";
+import type { ApprovedPlan } from "../../code-host/approved-plan-section";
 import { untrustedContentBlock } from "../../prompts/untrusted-content";
 import type { PlanGate } from "./gate";
-
-/** Heading for changes to the plan, in the agent's final summary. */
-export const DEVIATIONS_HEADING = "Deviations from the approved plan";
 
 /**
  * The plan and the approver's remarks. Both derive from ticket text, so they
@@ -16,7 +15,7 @@ export function formatApprovedPlanSection(gate: Extract<PlanGate, { kind: "appro
   const { plan, approval } = gate;
   const parts = [
     "## Approved Plan",
-    `A person approved the plan below on the ticket. It is the agreed way to do this task: follow it, including its limits on scope. If a step turns out to be wrong or impossible, choose the closest alternative and list it, with the reason, under an extra "## ${DEVIATIONS_HEADING}" heading at the end of your final summary. Leave that heading out when you followed the plan.`,
+    `A person approved the plan below on the ticket. It is the agreed way to do this task: follow it, including its limits on scope. If a step turns out to be wrong or impossible, choose the closest alternative and list it, with the reason, under an extra "## ${PLAN_DEVIATIONS_LABEL}" heading at the end of your final summary. Leave that heading out when you followed the plan.`,
     untrustedContentBlock(plan, "approved plan"),
   ];
   if (approval.instructions) {
@@ -32,4 +31,11 @@ export function formatApprovedPlanSection(gate: Extract<PlanGate, { kind: "appro
 export function appendApprovedPlan(promptFile: string, gate: PlanGate | undefined): void {
   if (gate?.kind !== "approved") return;
   appendFileSync(promptFile, formatApprovedPlanSection(gate), "utf8");
+}
+
+/** The approved plan for delivery, which verifies against it and shows it in the pull request. */
+export function approvedPlanOf(gate: PlanGate | undefined): ApprovedPlan | undefined {
+  if (gate?.kind !== "approved") return undefined;
+  const { by, at } = gate.approval;
+  return { plan: gate.plan, approvedBy: by, approvedAt: at };
 }

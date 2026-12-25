@@ -73,6 +73,12 @@ export interface ReviewFeedback {
 
   /** Whether the PR is approved (all issues are info/low priority) */
   approved: boolean;
+
+  /**
+   * The verifier's comparison with the approved plan, when it was asked for one.
+   * `lib/agent/verify-plan.ts` validates it; auto-review ignores it.
+   */
+  plan?: unknown;
 }
 
 export interface AutoReviewLoopOptions {
@@ -116,6 +122,9 @@ export interface AutoReviewLoopOptions {
 
   /** Replies from the operator (a trusted prompt section) reviews and fixes must respect. */
   operatorReply?: string;
+
+  /** Extra instructions for the next fix, given the reviews and fixes so far. */
+  fixNote?: (history: AutoReviewLoopResult["history"]) => string;
 
   /** Capture freshly written outputs before a later iteration can overwrite them. */
   onArtifact?: (artifact: import("../lib/artifacts/types").ArtifactInput) => Promise<void>;

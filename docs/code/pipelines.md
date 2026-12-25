@@ -79,7 +79,7 @@ With `--auto-review` and `--create-pr`, `auto-review` runs the [review–fix loo
 
 ## Built-in verification (`verify`)
 
-`verify` asks the configured agent whether the committed diff meets the task's requirements. It is a model-driven check; for a reproducible gate, use a [deterministic step](#deterministic-checks-vs-agent-verification). It runs before the pull request exists, so requirements about the pull request itself (such as attaching screenshots to it) don't block, including with a custom `prompt`.
+`verify` asks the configured agent whether the committed diff meets the task's requirements. It is a model-driven check; for a reproducible gate, use a [deterministic step](#deterministic-checks-vs-agent-verification). It runs before the pull request exists, so requirements about the pull request itself (such as attaching screenshots to it) don't block, including with a custom `prompt`. When the run implements an [approved plan](./plan-approval.md#in-the-pull-request), `verify` also checks the diff against that plan.
 
 ```json
 {

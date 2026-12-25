@@ -23,6 +23,7 @@ import { nextAgentRound } from "./agent-rounds";
 import { runJudgingPass } from "./step-agent";
 import { readHeadSha } from "../utils/git-head";
 import { runContext } from "../cli/context";
+import { planCheckSection, readPlanCheck } from "./verify-plan";
 import {
   describeRemainingWork,
   OUT_OF_REPO_NOTE,
@@ -76,13 +77,19 @@ function instructionsFor(config: VerifyConfig, workingDir: string): string {
   return existsSync(path) ? readFileSync(path, "utf8") : config.prompt;
 }
 
-function buildVerifyPrompt(config: VerifyConfig, taskContent: string, diff: string, cwd: string) {
+function buildVerifyPrompt(
+  config: VerifyConfig,
+  taskContent: string,
+  diff: string,
+  cwd: string,
+  planSection = "",
+) {
   // `taskContent` is the already-formatted task prompt assembled by our own
   // formatter: its untrusted sections are framed at the leaf. Wrap only the raw
   // external diff here; re-framing the task would nest frames and neutralize the
   // authentic inner boundary markers.
   const framedDiff = untrustedContentBlock(`\`\`\`diff\n${diff}\n\`\`\``, "implementation diff");
-  return `${instructionsFor(config, cwd)}\n\n${PRE_DELIVERY_NOTE}\n\n${SCRATCH_DIR_NOTE}\n\n${OUT_OF_REPO_NOTE}\n\n${VERDICT_DELIVERY_NOTE}\n\n## Task\n${taskContent.trimEnd()}\n\n## Implementation diff\n${framedDiff}`;
+  return `${instructionsFor(config, cwd)}\n\n${PRE_DELIVERY_NOTE}\n\n${SCRATCH_DIR_NOTE}\n\n${OUT_OF_REPO_NOTE}\n\n${VERDICT_DELIVERY_NOTE}\n\n## Task\n${taskContent.trimEnd()}${planSection && `\n\n${planSection}`}\n\n## Implementation diff\n${framedDiff}`;
 }
 
 /**
@@ -308,6 +315,53 @@ function reportRemainingWork(
   for (const item of remaining) console.log(`   - ${describeRemainingWork(item)}`);
 }
 
+/** What the verify prompt adds in a run with an approved plan; nothing in any other run. */
+function planCheckInput(state: DeliveryState): { declared: string[]; section: string } {
+  if (!state.context.approvedPlan) return { declared: [], section: "" };
+  const declared = state.briefing.declaredDeviations();
+  return { declared, section: planCheckSection(declared) };
+}
+
+/**
+ * Compare the verdict with the approved plan: remember what the PR body has to
+ * list, and add undeclared gaps to the findings.
+ */
+function applyPlanCheck(
+  state: DeliveryState,
+  feedback: ReviewFeedback,
+  declared: readonly string[],
+): ReviewFeedback {
+  const plan = state.context.approvedPlan?.plan;
+  const check = plan ? readPlanCheck(feedback.plan, plan, declared) : undefined;
+  if (!check) return feedback;
+  state.briefing.setPlanCheck(check.undeclared);
+  if (check.findings.length === 0) return feedback;
+  return { ...feedback, approved: false, items: [...feedback.items, ...check.findings] };
+}
+
+/**
+ * The step's limits with their defaults.
+ *
+ * @throws When the configuration holds an unknown value
+ */
+function verifyLimits(config: VerifyConfig): {
+  maxIterations: number;
+  minSeverity: ReviewPriority;
+} {
+  const maxIterations = config.maxIterations ?? 3;
+  if (!Number.isSafeInteger(maxIterations) || maxIterations < 1) {
+    throw new Error("verify.maxIterations must be a positive integer");
+  }
+  const minSeverity = config.minSeverity ?? "high";
+  if (!PRIORITIES.includes(minSeverity)) {
+    throw new Error(`Unknown verify.minSeverity: ${minSeverity}`);
+  }
+  if (config.onFail && !["loopback", "halt", "warn"].includes(config.onFail)) {
+    throw new Error(`Unknown verify.onFail: ${config.onFail}`);
+  }
+  return { maxIterations, minSeverity };
+}
+
 /** Verify the committed diff before auto-review and publishing. */
 export async function verifyImplementation(
   state: DeliveryState,
@@ -320,17 +374,7 @@ export async function verifyImplementation(
     return { kind: "warn", reason: "verify skipped: git workflow disabled" };
   }
   if (!state.committed) return { kind: "halt", reason: "No committed implementation to verify" };
-  const maxIterations = config.maxIterations ?? 3;
-  if (!Number.isSafeInteger(maxIterations) || maxIterations < 1) {
-    throw new Error("verify.maxIterations must be a positive integer");
-  }
-  const minSeverity = config.minSeverity ?? "high";
-  if (!PRIORITIES.includes(minSeverity)) {
-    throw new Error(`Unknown verify.minSeverity: ${minSeverity}`);
-  }
-  if (config.onFail && !["loopback", "halt", "warn"].includes(config.onFail)) {
-    throw new Error(`Unknown verify.onFail: ${config.onFail}`);
-  }
+  const { maxIterations, minSeverity } = verifyLimits(config);
   const workingDir = process.cwd();
   // The verdict describes HEAD as it is now. Record it so the dashboard can
   // tell whether later commits (auto-review fixes) changed what was verified.
@@ -339,6 +383,7 @@ export async function verifyImplementation(
   let prompt = "";
   let output = "";
   let feedback: ReviewFeedback | undefined;
+  const { declared, section: planSection } = planCheckInput(state);
   // A transient-failure retry below reuses this round's label.
   const label = harnessRoundLabel("verify", nextAgentRound(state, "verify"));
 
@@ -356,7 +401,7 @@ export async function verifyImplementation(
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
       const diff = deps.getDiff(state.context.prTargetBranch, workingDir);
-      prompt = buildVerifyPrompt(config, state.context.taskContent, diff, workingDir);
+      prompt = buildVerifyPrompt(config, state.context.taskContent, diff, workingDir, planSection);
       output = await judge(prompt, label);
       // Parse the verdict without the auto-review approval rule: this step owns
       // the policy (`minSeverity`), and resolving a contradiction below keeps a
@@ -415,6 +460,7 @@ export async function verifyImplementation(
     }
   }
   if (!feedback) return { kind: "halt", reason: "Verification returned no verdict" };
+  feedback = applyPlanCheck(state, feedback, declared);
   const { inRepo, remaining } = partitionByRepoScope(feedback.items, (path) =>
     deps.readBaseFile(state.context.prTargetBranch, path, workingDir),
   );

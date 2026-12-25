@@ -16,6 +16,9 @@
  * Verification, unless a pass after it reports that check again, so an earlier
  * "passes" is never the last word and a later rerun is not hidden either.
  *
+ * In a run with an approved plan, the latest pass that lists the deviations from
+ * the plan replaces the list before it.
+ *
  * Requirements verification found to belong outside this repository open the
  * briefing, and turn a plain success outcome into `partial`.
  */
@@ -25,6 +28,7 @@ import {
   IMPLEMENTATION_SUMMARY_END as SUMMARY_END,
   IMPLEMENTATION_SUMMARY_START as SUMMARY_START,
 } from "@devintern/agent-harness";
+import { parsePlanDeviations, PLAN_DEVIATIONS_LABEL } from "../code-host/approved-plan-section";
 import {
   OPEN_REVIEW_FINDINGS_LABEL,
   parseSummary,
@@ -353,6 +357,8 @@ interface ParsedPass {
   sections: Partial<Record<PrBodySectionKey, string>>;
   /** The pass's own "Open review findings" section, when it reported one. */
   openReviewFindings: string;
+  /** The deviations from the approved plan the pass left, when it listed them. */
+  planDeviations: string;
   addressed: string[];
   /** Caveat lines with the label they are shown under. */
   caveats: Array<{ label: string; line: string }>;
@@ -361,9 +367,7 @@ interface ParsedPass {
 }
 
 function parsePass(pass: DeliveryPass): ParsedPass {
-  const { sections, openReviewFindings } = pass.summary
-    ? parseSummary(pass.summary)
-    : { sections: {}, openReviewFindings: "" };
+  const { sections, openReviewFindings, planDeviations } = parseSummary(pass.summary);
   const verificationText = sections.verification ?? pass.unparsedTail ?? "";
   const caveats = sections.verification
     ? caveatLines(sections.verification).map((line) => ({ label: pass.label, line }))
@@ -375,6 +379,7 @@ function parsePass(pass: DeliveryPass): ParsedPass {
     label: pass.label,
     sections,
     openReviewFindings,
+    planDeviations,
     addressed: pass.addressed ?? [],
     caveats,
     verificationText,
@@ -466,6 +471,15 @@ function collectDeliveredCaveats(verification: string | undefined): string[] {
   return [...lifted, ...baseCaveats];
 }
 
+/** The deviations from the approved plan as the last session that listed them left them. */
+function latestPlanDeviations(
+  base: Pick<ParsedPass, "planDeviations">,
+  passes: readonly Pick<ParsedPass, "planDeviations">[],
+): string {
+  const listed = [base, ...passes].map((session) => session.planDeviations).filter(Boolean);
+  return listed.at(-1) ?? "";
+}
+
 /**
  * Merge the original implementation summary with every later pass.
  *
@@ -473,8 +487,8 @@ function collectDeliveredCaveats(verification: string | undefined): string[] {
  * @param passes - Later code-changing passes, in order
  * @param remaining - Requirements that belong outside this repository
  * @returns Summary markdown with the six briefing headings, preceded by the
- *   remaining work and followed by the "Open review findings" section when
- *   there are any (no markers); the base summary unchanged when there were no
+ *   remaining work and followed by the "Open review findings" and plan
+ *   deviations sections when there are any (no markers); the base summary unchanged when there were no
  *   later passes and no remaining work
  */
 export function composeDeliverySummary(
@@ -548,6 +562,10 @@ export function composeDeliverySummary(
   if (openReviewFindings) {
     rendered.push(`## ${OPEN_REVIEW_FINDINGS_LABEL}\n${openReviewFindings}`);
   }
+  const planDeviations = latestPlanDeviations(parsedBase, parsedPasses);
+  if (parsePlanDeviations(planDeviations).length > 0) {
+    rendered.push(`## ${PLAN_DEVIATIONS_LABEL}\n${planDeviations}`);
+  }
   return rendered.join("\n\n");
 }
 
@@ -617,6 +635,8 @@ export class DeliveryBriefing {
   private readonly passes: DeliveryPass[] = [];
   /** Out-of-repository requirements, per verify step. */
   private readonly remaining = new Map<string, readonly RemainingWorkItem[]>();
+  /** Undeclared deviations the latest verification of the plan found, after this many passes. */
+  private planCheck?: { undeclared: readonly string[]; passes: number };
   private base: string;
   private latestSessionOutput: string;
 
@@ -695,6 +715,36 @@ export class DeliveryBriefing {
     const unique = new Map<string, RemainingWorkItem>();
     for (const item of [...this.remaining.values()].flat()) unique.set(item.requirement, item);
     return [...unique.values()];
+  }
+
+  /** Record what a verification found that the agent had not declared; the latest one wins. */
+  setPlanCheck(undeclared: readonly string[]): void {
+    this.planCheck = { undeclared, passes: this.passes.length };
+  }
+
+  /**
+   * Undeclared deviations of the latest verification that compared the plan;
+   * undefined without one, or once a later pass replaced them with a list of its own.
+   */
+  undeclaredDeviations(): readonly string[] | undefined {
+    if (!this.planCheck) return undefined;
+    const { undeclared, passes } = this.planCheck;
+    const replaced = this.passes
+      .slice(passes)
+      .some((pass) => parseSummary(pass.summary).planDeviations);
+    return replaced && undeclared.length > 0 ? undefined : undeclared;
+  }
+
+  /** The deviations from the approved plan the implementing sessions declared. */
+  declaredDeviations(): string[] {
+    const base = parseSummary(extractImplementationSummary(this.base));
+    const passes = this.passes.map((pass) => parseSummary(pass.summary));
+    return parsePlanDeviations(latestPlanDeviations(base, passes));
+  }
+
+  /** Every known deviation from the approved plan. */
+  planDeviations(): string[] {
+    return [...this.declaredDeviations(), ...(this.undeclaredDeviations() ?? [])];
   }
 
   /**

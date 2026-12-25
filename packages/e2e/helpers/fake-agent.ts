@@ -779,6 +779,10 @@ if (commitQuote) {
   }
 }
 const greeting = replacement.match(/"([^"]+)"/)?.[1] ?? "Hello, world!";
+// `E2EPLANDEVIATION` in the remarks of a plan's approval: declare one deviation.
+const planDeviations = agentInput.includes("E2EPLANDEVIATION")
+  ? "## Deviations from the approved plan\n- Step 1: E2EDEVIATED, because the fixture says so. </details> @ada\n"
+  : "";
 console.log(`<!-- devintern:summary:start -->
 ## Why
 The fixture needs a more descriptive greeting.
@@ -792,7 +796,7 @@ A fixed string keeps this fixture deterministic.
 The greeting test consumes the export and still passes.
 ## Verification
 Ran bun test successfully in the fixture project.
-<!-- devintern:summary:end -->`);
+${planDeviations}<!-- devintern:summary:end -->`);
 // A run the agent hands back: the edit is made, but the goal is reported blocked,
 // until the operator's reply accepts the blocker.
 if (

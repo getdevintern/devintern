@@ -57,6 +57,7 @@ import { repairModel } from "./step-agent";
 import type { PipelineContext } from "../task/pipeline-registry";
 import { isHarnessDeferralError, throwIfProviderBlocked } from "./provider-block";
 import { buildRepairPrompt, verifyDependencies, verifyImplementation } from "./verify";
+import { approvedPlanForPr, planFixNote, withPlanNote } from "./verify-plan";
 import { withImplementationSummary } from "./implementation-summary";
 import {
   noopOutcomeReason,
@@ -505,6 +506,7 @@ export async function reviewImplementation(
       },
       skipPush: true,
       ...(ctx.operatorReply ? { operatorReply: ctx.operatorReply } : {}),
+      fixNote: planFixNote(state),
     });
     const summaryPath = join(taskDir, "auto-review-summary.json");
     writeFileSync(summaryPath, JSON.stringify(result, null, 2));
@@ -620,6 +622,7 @@ async function openPullRequest(state: DeliveryState): Promise<TaskStepResult | v
     state.briefing.render(state.output),
     state.autoReviewOutcome,
     comment?.body,
+    approvedPlanForPr(state),
   );
   recordArtifactPublication(state, comment, result?.artifactPublication);
   if (!result && isShuttingDown()) return INTERRUPTED_BEFORE_PUBLISH;
@@ -633,7 +636,10 @@ async function repairImplementation(state: DeliveryState, step: StepAgentOptions
     return { kind: "halt" as const, reason: "Implementation repair is unavailable" };
   }
   const result = await state.context.runRepair(
-    buildRepairPrompt(state.context.taskContent, feedback, state.briefing.remainingWork()),
+    withPlanNote(
+      state,
+      buildRepairPrompt(state.context.taskContent, feedback, state.briefing.remainingWork()),
+    ),
     harnessRoundLabel("verify fix", currentAgentRound(state, "verify")),
     "verify-fix",
     repairModel(step, state.context.harness.name),
@@ -689,7 +695,7 @@ const implementStep: TaskStep<DeliveryState> = {
     state.loopbackFeedback = undefined;
     state.loopbackReason = undefined;
     const result = await state.context.runRepair(
-      prompt,
+      withPlanNote(state, prompt),
       harnessRoundLabel("implementation retry", nextAgentRound(state, "implementation retry")),
       "implement",
     );
