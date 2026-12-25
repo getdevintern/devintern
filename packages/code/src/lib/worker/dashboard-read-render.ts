@@ -4,6 +4,7 @@
  * stable contract.
  */
 
+import { describeModelRouting } from "../agent/model-routing";
 import { parseTaskPrediction } from "../agent/task-prediction";
 import type { RelayWorkerView } from "../relay/worker-identity";
 import type {
@@ -128,6 +129,7 @@ export function renderRunDetail(body: {
     ["Repo", run.repo],
     ["Team", run.team],
     ["Harness", run.harness],
+    ["Model", run.modelRouting && describeModelRouting(run.modelRouting)],
     ["Branch", run.branch],
     ["PR", run.prUrl],
     ["Ticket", run.ticketUrl],

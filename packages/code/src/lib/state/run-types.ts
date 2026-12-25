@@ -6,6 +6,7 @@
  * run starts with, and the list filter. Shared by `RunStore` (`run-store.ts`)
  * and the ambient recorder (`run-recorder.ts`), which re-exports them.
  */
+import type { RunModelRouting } from "../agent/model-routing";
 import type { RunFailure, RunOutcomeClass, RunWork, RunWorkStatus } from "./run-outcome";
 
 /** How to find the one run created by a job subprocess that just closed. */
@@ -173,6 +174,8 @@ export interface RunRecord extends RunMeta {
   workStatus?: RunWorkStatus;
   /** Branch (`saved`) or worktree path (`kept`). */
   workRef?: string;
+  /** Rule that chose the implementation model; absent when none did. */
+  modelRouting?: RunModelRouting;
   /** Process that owns (or owned) this in-progress run; null on legacy rows. */
   ownerPid?: number;
   /** That process's start time, to detect a recycled pid. */

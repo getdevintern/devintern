@@ -26,6 +26,7 @@ import {
   validateTeamRepos,
 } from "./config-teams-repos";
 import { parseErrorMonitorsSection } from "./config-error-monitors";
+import { parseModelRoutingSection } from "./config-model-routing";
 import { parseRoutingSection, validateTeamRouting } from "./config-routing";
 import { parseEstimationsSection } from "./config-estimations";
 
@@ -173,6 +174,7 @@ export function parseWorkspaceConfig(
   const routing = parseRoutingSection(document, { repoNames, teamNames }, errors);
 
   validateTeamRouting(teams, repos, routing, errors);
+  const modelRouting = parseModelRoutingSection(document, repoNames, errors);
 
   const automationResult = parseAutomationEntries(document.automations, {
     sourceLabel,
@@ -226,6 +228,7 @@ export function parseWorkspaceConfig(
     repos,
     errorMonitors,
     routing,
+    ...(modelRouting.length > 0 ? { modelRouting } : {}),
     automations: automationResult.automations,
     estimations,
     trackerSettings,

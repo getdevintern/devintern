@@ -587,6 +587,7 @@ describe("applyExecutionSelection", () => {
         agent: agent("opencode"),
         modelOverride: "opencode-special",
         effortIgnored: false,
+        agentRequested: true,
         notes: [],
       } satisfies EffectiveExecutionPreferences;
 

@@ -436,6 +436,14 @@ function Facts({
       ) : null}
       {run.tracker ? <Fact label="Tracker">{run.tracker}</Fact> : null}
       {run.harness ? <Fact label="Harness">{run.harness}</Fact> : null}
+      {run.modelRouting ? (
+        <Fact label="Model">
+          {run.modelRouting.model}
+          <span className="text-muted-foreground">
+            {` (rule ${run.modelRouting.rule}${run.modelRouting.split ? ", split" : ""})`}
+          </span>
+        </Fact>
+      ) : null}
       {attempt !== undefined ? (
         <Fact label="Attempt">
           <span className="tabular">
