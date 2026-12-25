@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from "fs";
 import { join } from "path";
 import { tmpdir } from "os";
 
+import { FEEDBACK_REPLY_MARKER } from "../src/lib/review/feedback-outcomes";
 import type { TaskExecutionResult } from "../src/lib/acquirers/task-polling";
 import { createRelayMentionHandlers } from "../src/lib/relay/mention-handlers";
 import type { RelayMentionGitHub, RelayMentionItem } from "../src/lib/relay/mention-handlers";
@@ -119,6 +120,19 @@ describe("relay mention handlers", () => {
     expect(await handlePrComment("acme/e2e", 47, 1)).toBe("skipped");
     expect(await handlePrComment("acme/e2e", 47, 2)).toBe("skipped");
     expect(await handlePrComment("acme/e2e", 47, 3)).toBe("skipped");
+    expect(handled).toEqual([]);
+  });
+
+  test("the worker's own replies are skipped, even when they mention the bot", async () => {
+    const body = `> @devintern-ai why?\n\nNo change made. Yes.\n\n${FEEDBACK_REPLY_MARKER}`;
+    comments[4] = { id: 4, body, user: { login: "danii1", type: "User" } };
+    // GitHub files a thread reply as a review of its own, with an empty body.
+    reviews = [
+      { id: 90, body: "", user: { login: "danii1" }, submitted_at: "2026-11-26T10:00:00Z" },
+    ];
+    reviewComments[90] = [{ id: 5, body, user: { login: "danii1" } }];
+    expect(await handlers().handlePrComment("acme/e2e", 47, 4)).toBe("skipped");
+    expect(await handlers().handlePrReview("acme/e2e", 47, "2026-11-26T10:00:00Z")).toBe("skipped");
     expect(handled).toEqual([]);
   });
 

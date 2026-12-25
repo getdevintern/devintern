@@ -7,11 +7,8 @@ import { execSync } from "child_process";
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
-import {
-  cleanAgentExplanation,
-  latestNoChangeExplanation,
-  quoteExplanation,
-} from "../src/lib/review/ci-fix-explanation";
+import { cleanAgentExplanation, quoteExplanation } from "../src/lib/review/agent-text";
+import { latestNoChangeExplanation } from "../src/lib/review/ci-fix-explanation";
 import { resetRunRecorder, RunStore } from "../src/lib/state/run-recorder";
 import { Utils } from "../src/lib/utils";
 import { renderRunDetail } from "../src/lib/worker/dashboard-read-render";

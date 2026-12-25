@@ -5,7 +5,13 @@
  */
 
 import { IMPLEMENTATION_SUMMARY_END, IMPLEMENTATION_SUMMARY_START } from "@devintern/agent-harness";
-import type { ProcessedReviewComment, ProcessedReviewFeedback } from "../../types/github-webhooks";
+import type {
+  ProcessedReviewComment,
+  ProcessedReviewFeedback,
+  ThreadMessage,
+} from "../../types/github-webhooks";
+import type { AddressedCommentType } from "../state/worker-state";
+import { feedbackOutcomeInstructions, listFeedbackItems } from "./feedback-outcomes";
 import { SCRATCH_DIR_NOTE } from "../prompts/scratch-dir";
 import { untrustedContentBlock } from "../prompts/untrusted-content";
 
@@ -35,6 +41,12 @@ function frameField(value: string | undefined, source: string): string {
  */
 export function formatReviewPrompt(feedback: ProcessedReviewFeedback): string {
   const lines: string[] = [];
+  const items = listFeedbackItems(feedback);
+  /** The line naming a comment's id, outside the untrusted block that holds its text. */
+  const idLine = (kind: AddressedCommentType, sourceId?: number): string => {
+    const item = items.find((entry) => entry.kind === kind && entry.sourceId === sourceId);
+    return item ? `Feedback id: \`${item.id}\`` : "Already handled earlier; for context only.";
+  };
 
   // Header
   lines.push("# PR Review Feedback - Address Required Changes");
@@ -54,6 +66,7 @@ export function formatReviewPrompt(feedback: ProcessedReviewFeedback): string {
   if (feedback.reviewBody && feedback.reviewBody.trim()) {
     lines.push("## Overall Review Comment");
     lines.push("");
+    if (items.length > 0) lines.push(idLine("review_body", feedback.reviewBodyId), "");
     lines.push(untrustedContentBlock(feedback.reviewBody.trim(), "overall review comment"));
     lines.push("");
   }
@@ -71,7 +84,7 @@ export function formatReviewPrompt(feedback: ProcessedReviewFeedback): string {
       lines.push("");
 
       for (const comment of fileComments) {
-        lines.push(formatSingleComment(comment));
+        lines.push(formatSingleComment(comment, idLine("review", comment.id)));
         lines.push("");
       }
     }
@@ -85,7 +98,8 @@ export function formatReviewPrompt(feedback: ProcessedReviewFeedback): string {
     lines.push("");
 
     for (const comment of feedback.conversationComments) {
-      lines.push(untrustedContentBlock(quoteBody(comment.body), "review conversation comment"));
+      lines.push(idLine("conversation", comment.id), "");
+      lines.push(untrustedContentBlock(quoteWithThread(comment), "review conversation comment"));
       lines.push("");
     }
   }
@@ -93,22 +107,27 @@ export function formatReviewPrompt(feedback: ProcessedReviewFeedback): string {
   // Instructions
   lines.push("## Instructions");
   lines.push("");
-  lines.push("Please address each piece of feedback above by making the necessary code changes.");
+  lines.push(
+    "Please address each piece of feedback above. Make the code changes it asks for. A question may be answered without changing code: never invent a change just to have something to commit.",
+  );
   lines.push("");
   lines.push("**Guidelines:**");
   lines.push("1. Address each comment systematically, starting from the first file");
   lines.push("2. Make minimal, focused changes that directly address the feedback");
-  lines.push("3. If a suggestion is unclear or you disagree, explain your reasoning");
+  lines.push(
+    "3. If you disagree with a suggestion, or cannot decide without more information, leave the code as it is and explain your reasoning",
+  );
   lines.push("4. Ensure your changes don't break existing functionality");
   lines.push("5. Run any relevant tests to verify your changes");
   lines.push("");
   lines.push("**IMPORTANT:**");
-  lines.push("- After making your changes, commit them with a descriptive message");
+  lines.push("- If you made changes, commit them with a descriptive message");
   lines.push(
     "- Your commit message should summarize what changes you made to address the feedback",
   );
   lines.push("- Do NOT push to the remote - that will be done automatically");
   lines.push("", SCRATCH_DIR_NOTE);
+  if (items.length > 0) lines.push("", feedbackOutcomeInstructions(items));
 
   return lines.join("\n");
 }
@@ -163,14 +182,15 @@ function groupCommentsByFile(
  * Render a single review comment with diff context and quoted body.
  *
  * @param comment - Processed review comment
+ * @param idLine - Line that names the comment's feedback id
  */
-function formatSingleComment(comment: ProcessedReviewComment): string {
+function formatSingleComment(comment: ProcessedReviewComment, idLine: string): string {
   const lines: string[] = [];
 
   // Line reference
   const lineRef = comment.line ? `Line ${comment.line}` : "General";
   lines.push(`**${lineRef}** (by ${frameField(`@${comment.reviewer}`, "reviewer")}):`);
-  lines.push("");
+  lines.push("", idLine, "");
 
   const external: string[] = [];
 
@@ -184,11 +204,22 @@ function formatSingleComment(comment: ProcessedReviewComment): string {
   }
 
   // The actual feedback
-  external.push(quoteBody(comment.body));
+  external.push(quoteWithThread(comment));
 
   lines.push(untrustedContentBlock(external.join("\n"), "review comment"));
 
   return lines.join("\n");
+}
+
+/** A quoted comment, after the earlier messages of its thread when there are any. */
+function quoteWithThread(comment: { body: string; thread?: ThreadMessage[] }): string {
+  if (!comment.thread?.length) return quoteBody(comment.body);
+  return [
+    "Earlier in this thread:",
+    ...comment.thread.map((message) => quoteBody(`@${message.author}: ${message.body}`)),
+    "The comment to address:",
+    quoteBody(comment.body),
+  ].join("\n\n");
 }
 
 /**

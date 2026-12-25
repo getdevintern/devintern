@@ -13,6 +13,7 @@ import { join } from "path";
 
 import { GitHubReviewsClient } from "../src/lib/code-host/github/reviews";
 import { GitLabReviewsClient } from "../src/lib/code-host/gitlab/reviews";
+import { FEEDBACK_REPLY_MARKER } from "../src/lib/review/feedback-outcomes";
 import { WebhookQueue } from "../src/lib/state/webhook-queue";
 import { WorkerState } from "../src/lib/state/worker-state";
 import { reviewQueue, runtime } from "../src/lib/webhook/runtime";
@@ -233,6 +234,17 @@ describe("webhook delivery recovery across restarts", () => {
     }
     state.close();
   }
+
+  test("a comment the worker posted itself is not processed", async () => {
+    await start();
+    const body = `> @devintern please fix\n\nNo change made. Yes.\n\n${FEEDBACK_REPLY_MARKER}`;
+    const message = await github("issue_comment", {
+      ...commentPayload,
+      comment: { ...commentPayload.comment, body },
+    });
+    expect(message).toBe("Comment does not require processing");
+    expect(githubAttempts).toBe(0);
+  });
 
   for (const [eventType, payload] of [
     ["pull_request_review", reviewPayload],

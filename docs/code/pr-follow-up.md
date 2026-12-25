@@ -25,7 +25,20 @@ All of these settings apply without a restart. A review-feedback run or resumed 
 
 ## Review feedback on the agent's PRs
 
-When someone requests changes or leaves new inline comments on a PR the worker created, the worker addresses the feedback automatically. No mention is needed. Review feedback runs before new task pickup. Merged and closed PRs drop off the watch list within one poll. If a run fails after the agent opened a PR itself, the worker still labels and watches that PR. Only repositories listed in `workspace.toml` are watched: after you rename or transfer a repository, update its `[[repos]]` entry, or its open PRs are dropped from the watch list at the next startup.
+When someone requests changes or leaves new inline comments on a PR the worker created, the worker addresses the feedback automatically, before new task pickup. No mention is needed. Merged and closed PRs drop off the watch list within one poll. If a run fails after the agent opened a PR itself, the worker still labels and watches that PR. Only repositories listed in `workspace.toml` are watched: after you rename or transfer a repository, update its `[[repos]]` entry, or its open PRs are dropped from the watch list at the next startup.
+
+### What the agent answers
+
+Reviewers can ask questions as well as request changes. Every comment the agent handles gets a visible outcome:
+
+| Outcome                    | What you see on the PR                                                  |
+| -------------------------- | ----------------------------------------------------------------------- |
+| Code changed               | 🎉 reaction on the comment (GitLab: an "Addressed this feedback" reply) |
+| Question answered          | Reply with the answer                                                   |
+| Suggestion declined        | Reply with the reason                                                   |
+| More information is needed | Reply with the agent's question                                         |
+
+Inline comments are answered in their thread; on GitHub, everything else is answered in one PR comment that quotes what it replies to. To follow up, reply in the thread and, on GitHub, mention the bot. Threads are never resolved for you. Bot reviewers get no text replies, and on [confidential tasks](./configuration.md#confidential-tasks) the reply only points to the worker's dashboard. For a run without reactions and replies, use `devintern address-review <pr-url> --no-reply`.
 
 ### Who can trigger and steer a follow-up
 
@@ -260,7 +273,7 @@ A fine-grained token (or a customer-owned App) needs **Actions: Read** and **Com
 
 Teammates can direct the agent on any PR, including PRs a person opened, by mentioning the bot, for example `@devintern-ai add a test for the empty case`. In the standard setup the worker recognizes `@devintern-ai` through the relay and the central App; without the relay, configure a [customer-owned App](./configuration.md#advanced-customer-owned-github-app).
 
-The mention itself is the instruction: the agent works on what the comment asks, together with any open `changes_requested` review on the PR, then pushes to the PR branch and adds a 🎉 reaction to the comments it handled. A mention works in a PR conversation comment, an inline review comment, or the body of a submitted review (for example `gh pr review --comment`). A review that does not mention the bot is not acted on unless the PR is the agent's own.
+The mention itself is the instruction: the agent works on what the comment asks, together with any open `changes_requested` review on the PR, then pushes to the PR branch and adds a 🎉 reaction to the comments it changed code for. You can also just ask, for example `@devintern-ai why is this cached?`: the agent [replies with the answer](#what-the-agent-answers) and pushes nothing. A mention works in a PR conversation comment, an inline review comment, or the body of a submitted review (for example `gh pr review --comment`). A review that does not mention the bot is not acted on unless the PR is the agent's own.
 
 - Only users with write, maintain, or admin access can direct the agent.
 - Comments posted by the bot or by the worker itself are never acted on.

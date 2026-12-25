@@ -9,6 +9,7 @@ import type { TaskExecutionResult } from "../acquirers/task-polling";
 import type {
   ConflictWindowStatus,
   ConflictWindowTriggerOutcome,
+  PolledComment,
 } from "../acquirers/review-polling";
 import type { ChangeDetector } from "../acquirers/change-detector";
 import type { TeamConfig, WorkspaceConfig } from "./config";
@@ -563,9 +564,7 @@ async function buildPrAndRelayAcquirers(options: FleetEventAcquirerOptions): Pro
             etag,
           ),
         fetchReviewCommentsSince: async (repo, n, sinceIso) => {
-          const result = await gh(repo).conditionalGet<
-            Array<{ id: number; user: { login: string; type: string }; created_at: string }>
-          >(
+          const result = await gh(repo).conditionalGet<PolledComment[]>(
             `/repos/${repo}/pulls/${n}/comments?since=${encodeURIComponent(sinceIso)}&per_page=100`,
             ownerOf(repo),
             nameOf(repo),
