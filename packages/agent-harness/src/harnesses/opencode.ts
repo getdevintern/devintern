@@ -41,6 +41,7 @@
 import { classifyOpencodeLimit } from "../classify-limit.js";
 import { effectiveSkipPermissions, isConstrainedMode, assertModeSupported } from "../modes.js";
 import { parseMajorVersion, probeCliVersion } from "../probe.js";
+import { opencodeTaskEvents } from "../task-events/opencode.js";
 import type { AgentHarness, AgentRunOptions, HarnessProbe, HarnessProbeOptions } from "../types.js";
 
 export class OpencodeHarness implements AgentHarness {
@@ -65,6 +66,8 @@ export class OpencodeHarness implements AgentHarness {
    * `provider/model#variant` model reference on v2.
    */
   readonly supportsEffort = true;
+  /** Model and tokens come from the session store the CLI writes for the run; its output stays as it is. */
+  readonly taskEvents = opencodeTaskEvents;
 
   /**
    * Detect the installed OpenCode major version from `opencode --version`.
