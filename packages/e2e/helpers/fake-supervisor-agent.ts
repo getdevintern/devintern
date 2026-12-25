@@ -2,16 +2,21 @@
  * Scriptable plan supervisor agent. It stands in for the `claude` CLI: a
  * supervisor turn (recognized by `--mcp-config` and the supervisor prompt) is
  * answered from `E2E_SUPERVISOR_SCRIPT`, calling the turn's real MCP tools and
- * printing the stream-json events the claude-code harness parses. Every other
- * invocation is `fake-agent.ts`. Install it with `installSupervisorAgent`.
+ * printing the stream-json events the claude-code harness parses. A conformance
+ * review is answered the same way from the script's `reviews`, after reading the
+ * diff file its prompt names. Every other invocation is `fake-agent.ts`. Install
+ * it with `installSupervisorAgent`.
  */
 
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { McpStdioClient, toolText } from "./mcp-client";
-import type { SupervisorLogEntry, SupervisorScript } from "./supervisor-script";
+import { turnLogPath } from "./supervisor-script";
+import type { ScriptedKind, SupervisorLogEntry, SupervisorScript } from "./supervisor-script";
 
 /** The opening of `supervisor-prompt.ts`; a task brief never contains it. */
 const SUPERVISOR_PROMPT = "You are the DevIntern plan supervisor.";
+/** The opening of the reviewer's prompt (`conformance.ts`). */
+const REVIEWER_PROMPT = "You are the DevIntern conformance reviewer.";
 
 interface McpConfigFile {
   mcpServers: Record<string, { command: string; args: string[]; env?: Record<string, string> }>;
@@ -23,7 +28,9 @@ const configPath = argv.includes("--mcp-config") ? argv[argv.indexOf("--mcp-conf
 const scriptPath = process.env.E2E_SUPERVISOR_SCRIPT;
 
 if (scriptPath && configPath && prompt.includes(SUPERVISOR_PROMPT)) {
-  await supervisorTurn(scriptPath, configPath);
+  await scriptedTurn(scriptPath, configPath, "turns");
+} else if (scriptPath && configPath && prompt.includes(REVIEWER_PROMPT)) {
+  await scriptedTurn(scriptPath, configPath, "reviews");
 } else {
   if (scriptPath) failOnce(scriptPath);
   await import("./fake-agent");
@@ -43,15 +50,20 @@ function failOnce(path: string): void {
   process.exit(1);
 }
 
-async function supervisorTurn(path: string, config: string): Promise<void> {
-  const logPath = `${path}.log`;
+async function scriptedTurn(path: string, config: string, kind: ScriptedKind): Promise<void> {
+  const logPath = turnLogPath(path, kind);
   const log = (entry: SupervisorLogEntry) => appendFileSync(logPath, `${JSON.stringify(entry)}\n`);
   const previous = existsSync(logPath) ? readFileSync(logPath, "utf8") : "";
   const index = previous.split("\n").filter((line) => line.includes('"kind":"turn"')).length;
   // The prompt is left out of `flags`; the config file (with its token) is never logged.
   log({ kind: "turn", prompt, flags: argv.filter((arg) => arg !== prompt) });
-  const turn = readScript(path).turns[index];
-  if (!turn) throw new Error(`no scripted supervisor turn #${index + 1}`);
+  const turn = readScript(path)[kind]?.[index];
+  if (!turn) throw new Error(`no scripted entry #${index + 1} in ${kind}`);
+  if (kind === "reviews") {
+    const diff = /^The whole diff \(\d+ lines\) is in this file:\n(.+)$/m.exec(prompt)?.[1];
+    if (!diff) throw new Error("the reviewer's prompt names no diff file");
+    log({ kind: "diff", path: diff, content: readFileSync(diff, "utf8") });
+  }
 
   const servers = (JSON.parse(readFileSync(config, "utf8")) as McpConfigFile).mcpServers;
   const server = Object.values(servers)[0]!;

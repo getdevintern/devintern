@@ -115,7 +115,7 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Surface: `devintern worker` surface
 - Status: `default`
 - Evidence: `tests/local/orchestrator-plan-prs.test.ts` (`bun run --filter @devintern/e2e test`; single file: `bun test tests/local/orchestrator-plan-prs.test.ts` from `packages/e2e`): `conformance_review` is not set, so its default applies. In a stacked two-task plan (`b`'s PR is based on `a`'s branch) the worker runs `gh pr diff <PR url>` once per PR with the `[repos.env]` token and not the worker's own. Each task gets one `conformance_skipped` event whose reason says the diff could not be read, names `GITHUB_TOKEN from repo fixture [repos.env]`, and shows the token `gh` printed as `***`. No verdict, no question, no reviewer or supervisor turn, and the plan completes with both tasks `not reviewed`. Neither token appears in the worker log, MCP output, plan document, or notifications
-- Missing: A readable diff and its verdict (Priority 22, needs an agent turn), team, `env_file`, worker-token and `gh` login credentials (unit tests only), and paired interface reviews
+- Missing: Team, `env_file`, worker-token and `gh` login credentials (unit tests only), and paired interface reviews
 - Last reviewed: 2026-12-24
 
 ### e2e-orchestrator-dashboard-enqueue: a plan the agent may not enqueue is enqueued, paused, and resumed from the dashboard API
@@ -126,13 +126,37 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Missing: The Enqueue button itself (browser), the worker-embedded dashboard for these routes, `act` access refusals, and the dashboard's cancel, instruct, answer and dismiss routes
 - Last reviewed: 2026-12-24
 
+### e2e-orchestrator-conformance-gaps-turn: a `gaps` verdict starts one supervisor turn that settles it
+
+- Surface: `devintern worker` surface
+- Status: `default`
+- Evidence: `tests/local/orchestrator-conformance-review.test.ts` (`bun run --filter @devintern/e2e test`; single file: `bun test tests/local/orchestrator-conformance-review.test.ts` from `packages/e2e`): `conformance_review` is not set, so its default applies. A one-task plan opens a PR and the scripted reviewer answers `gaps` with one `met` and one `missing` item. One `conformance_verdict` event holds the verdict and items; exactly one supervisor turn follows (trigger `conformance_gaps`), its prompt names the PR and the unmet requirement, and it calls `accept_verdict` with a reason. The plan completes; the timeline, the task in `plans show --json` (verdict and `accepted` decision), and the report agree, and the report lists no unresolved finding. Still one review and one turn 12 s later
+- Missing: `violates_contract`, settling gaps with `add_plan_task`, `amend_contract` or a question (and `--answer` acceptance), turn caps, re-reviews, paired interface reviews, other harnesses, and turns under a real sandbox. The reviewer's judgment is scripted, and a fake `gh` cannot detect changes in the real CLI or GitHub
+- Last reviewed: 2026-12-25
+
+### e2e-orchestrator-conformance-conforms: a `conforms` verdict is recorded and starts no turn
+
+- Surface: `devintern worker` surface
+- Status: `default`
+- Evidence: `tests/local/orchestrator-conformance-review.test.ts` (`bun run --filter @devintern/e2e test`; single file: `bun test tests/local/orchestrator-conformance-review.test.ts` from `packages/e2e`): the stub `gh` serves a diff of about 300 KB for `gh pr diff <PR url>`, called once with the `[repos.env]` token and not the worker's own. The reviewer's `pr.diff` equals it byte for byte, including a marker near the end, and is gone after the turn. The reviewer's only tool is `get_plan`; its `amend_contract` and `ask_question` calls fail and change nothing. The verdict is on the timeline, the task, and the report, with no supervisor turn and no question. Neither token appears in the reviewer's prompt, worker log, plan document, report, or notifications, and the refusing proxy saw no request
+- Missing: A report too long for the prompt (handed over as `report.md`), and real `gh` output (a fake cannot detect provider drift). Observed (unconfirmed intent): only `pr.diff` is removed after a review; the empty turn directory `<workspace>/orchestrator/<planId>/` stays
+- Last reviewed: 2026-12-25
+
+### e2e-orchestrator-conformance-unusable-answer: an invalid reviewer answer is recorded and the task stays not reviewed
+
+- Surface: `devintern worker` surface
+- Status: `default`
+- Evidence: `tests/local/orchestrator-conformance-review.test.ts` (`bun run --filter @devintern/e2e test`; single file: `bun test tests/local/orchestrator-conformance-review.test.ts` from `packages/e2e`): two plans on one worker, one answered with prose and one with well-formed JSON whose verdict is unknown. Each gets one `conformance_failed` event with the PR and the reason, no verdict, no question, no supervisor turn, and no second review; both complete with the task `not reviewed` in the report
+- Missing: A review turn that fails or hits a usage limit, and the other schema refusals (unknown keys, a verdict that contradicts its items; unit tests only)
+- Last reviewed: 2026-12-25
+
 ## Backlog
 
 Priority numbers are the global ranking from the
 [index](../coverage-matrix.md#priority-backlog); lower runs first.
 
 - Priority 21: Supervisor turns (`gap`): added dependency or fix-up task, contract amendment, a brief rewrite after a failure, turn caps, and answering a question. Retry and a refused call are covered; the scriptable supervisor harness is `helpers/fake-supervisor-agent.ts`.
-- Priority 22: Conformance review (`gap`): verdicts and the follow-up turn need the scriptable supervisor harness plus a fake `gh pr diff`. The path where the diff cannot be read is covered by `e2e-orchestrator-conformance-diff-unreadable`; verdicts still need an agent turn.
+- ~~Priority 22: Conformance review (`gap`): verdicts and the follow-up turn need the scriptable supervisor harness plus a fake `gh pr diff`. The path where the diff cannot be read is covered by `e2e-orchestrator-conformance-diff-unreadable`; verdicts still need an agent turn.~~
 - Priority 23: Temporary-failure auto-retry (`gap`): backoff starts at one minute, so it needs a slow test or a clock control.
 - Priority 24: Usage-limit waits (`gap`) for plan tasks and the supervisor.
 - ~~Priority 25: `pause_plan` and `resume_plan` (`gap`), including events handled after resume.~~
@@ -181,6 +205,15 @@ bun run --filter @devintern/e2e test
 ### Orchestrator plan pull requests
 
 `tests/local/orchestrator-plan-prs.test.ts` holds two scenarios: a `merged` dependency that waits for a real merge, and the default conformance review when the PR diff cannot be read. `helpers/github-plans.ts` runs the plan fixture on `GitHubOfflineWorker` with the multi-PR fake (`providers/fake-github-stacked-pulls.ts`) and a local bare remote. The repository's `[repos.env]` token is the only one the fake accepts; the worker's own `GITHUB_TOKEN` differs. A stub `gh` is first on `PATH`, logs its arguments and which token it had (never the value), prints that token to stderr, and exits 1, so a real `gh` never runs. The review stops at the unreadable diff, before its agent turn, so the file needs neither a Unix socket nor `[assistant] allow_unsandboxed`. The file takes about a minute, 36 s of it quiet periods. It needs no credentials or network and skips only when the CLI build is missing:
+
+```sh
+bun run --filter @getdevintern/code build
+bun run --filter @devintern/e2e test
+```
+
+### Orchestrator conformance review
+
+`tests/local/orchestrator-conformance-review.test.ts` holds three scenarios: a `gaps` verdict and its supervisor turn, a `conforms` verdict on a large diff, and two unusable answers. It uses the pull request fixture (`helpers/github-plans.ts`), whose stub `gh` serves the diff given to `serveDiff` and otherwise keeps failing with HTTP 403, and the scripted agent (`helpers/fake-supervisor-agent.ts`), which answers reviews from the script's `reviews` and logs them apart from supervisor turns. Plans have one task, so no paired review runs. Each scenario ends with a 12 s quiet period. It needs no credentials or network, but it must be able to listen on a Unix socket: where an agent sandbox refuses that, all three scenarios skip and say so (in CI they fail instead). They also skip when the CLI build is missing:
 
 ```sh
 bun run --filter @getdevintern/code build
