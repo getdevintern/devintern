@@ -165,11 +165,12 @@ function toPublic({ dismissedValue: _dismissedValue, ...finding }: StoredFinding
  */
 export function readAdvisor(target: AdvisorTarget, options: { all?: boolean } = {}): AdvisorReport {
   const now = target.now ?? Date.now();
-  const report = { evaluatedAt: now, windowDays: ADVISOR_WINDOW_DAYS };
+  const checkCount = (target.checks ?? ADVISOR_CHECKS).length;
+  const report = { evaluatedAt: now, windowDays: ADVISOR_WINDOW_DAYS, checkCount };
   if (!existsSync(target.dbPath)) {
     const reason = "no worker database yet";
     const skipped = ADVISOR_CHECKS.map((check) => ({ check: check.id, reason }));
-    return { ...report, findings: [], skipped };
+    return { ...report, findings: [], skipped, notEvaluated: true };
   }
   const { evaluation, stored } = evaluate(target, now);
   const findings = sortFindings(mergeFindings(evaluation, stored, now))

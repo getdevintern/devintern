@@ -53,6 +53,23 @@ export function consumeSourceHealthFocus(): void {
   revealElement(SOURCE_HEALTH_SECTION_ID);
 }
 
+/** DOM id of the Overview's Advisor section. */
+export const ADVISOR_SECTION_ID = "ov-advisor";
+
+let pendingAdvisorFocus = false;
+
+/** Reveal the Advisor section now, or as soon as the Overview has its findings. */
+export function requestAdvisorFocus(): void {
+  if (!revealElement(ADVISOR_SECTION_ID)) pendingAdvisorFocus = true;
+}
+
+/** Called by the Advisor section once it has content; reveals it when a request is pending. */
+export function consumeAdvisorFocus(): void {
+  if (!pendingAdvisorFocus) return;
+  pendingAdvisorFocus = false;
+  revealElement(ADVISOR_SECTION_ID);
+}
+
 /** DOM id of one row in the Overview's Queued list. */
 export function queuedItemDomId(itemId: string): string {
   return `aq-item-${itemId}`;

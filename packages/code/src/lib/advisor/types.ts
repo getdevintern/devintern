@@ -62,6 +62,10 @@ export interface AdvisorReport {
   windowDays: number;
   findings: AdvisorFinding[];
   skipped: SkippedCheck[];
+  /** Checks there are, so "every check was skipped" differs from "nothing found". */
+  checkCount?: number;
+  /** Set when there is no worker database yet, so nothing was evaluated. */
+  notEvaluated?: true;
 }
 
 export const MAX_EVIDENCE = 5;

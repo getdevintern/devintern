@@ -1,7 +1,7 @@
 ---
 title: "Workspace Advisor"
 sidebarLabel: "Advisor"
-description: "Use when you want to know what keeps going wrong in a worker workspace (missed schedules, failing automations, repeated failures, wasted repair runs) or to dismiss an advisor finding with `devintern worker advise`."
+description: "Use when you want to know what keeps going wrong in a worker workspace (missed schedules, failing automations, repeated failures, wasted repair runs) or to dismiss an advisor finding in the dashboard or with `devintern worker advise`."
 section: "Automation"
 order: 4.2
 dateModified: 2026-12-25
@@ -14,6 +14,21 @@ The advisor looks through your workspace's recorded runs and schedules for probl
 The worker checks once a day and shortly after it starts. There is nothing to turn on.
 
 ## See the findings
+
+Open **Overview** in the [dashboard](./dashboard.md): the **Advisor** section lists the open findings with their numbers, how long they have been open, and links to the runs or the automation behind them. **Dismissed** and **Resolved** findings are behind the filter. Open warnings also share one row in the [Inbox](./dashboard.md#inbox); the advisor sends no desktop, Slack, or webhook notification.
+
+When nothing is open, the section says which of these it is:
+
+| Message                                    | Meaning                                                                      |
+| ------------------------------------------ | ---------------------------------------------------------------------------- |
+| **No open problems in the last 30 days**   | The checks ran and nothing is open                                           |
+| **Not enough data yet**                    | No check has enough history; each one names what it still needs              |
+| **Not evaluated yet**                      | The worker has not recorded anything. Start it with `devintern worker`       |
+| **Could not load the advisor's findings**  | The workspace database could not be read; the reason is shown below          |
+
+**Skipped for now** lists single checks and scheduled jobs that need more data.
+
+From a terminal:
 
 ```bash
 devintern worker advise
@@ -51,7 +66,9 @@ For problems with the setup itself, such as missing credentials, run [`devintern
 
 ## Dismiss a finding
 
-Each finding ends with its key. Dismiss the ones you accept:
+In the dashboard, choose **Dismiss** on a finding you accept, with a reason if you like, and **Reopen** under **Dismissed** to show it again. Both need [`act` access](./dashboard.md#access-the-dashboard-from-another-device). **Discuss** opens the [assistant](./dashboard.md#dashboard-assistant) with the finding quoted.
+
+In the terminal, each finding ends with its key:
 
 ```bash
 devintern worker advise dismiss automation-no-result:weekly-audit --reason "Quiet by design"

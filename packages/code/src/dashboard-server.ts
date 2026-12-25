@@ -30,7 +30,7 @@ import {
   handleStats,
   handleWorkerStatus,
 } from "./lib/observability/dashboard-api";
-import { handleAdvisor } from "./lib/observability/dashboard-advisor";
+import { handleAdvisor, routeAdvisorWrite } from "./lib/observability/dashboard-advisor";
 import { handleOverview } from "./lib/observability/dashboard-overview";
 import {
   DIFF_ROUTE_IDLE_TIMEOUT_SECONDS,
@@ -397,7 +397,7 @@ export function startDashboardServer(
         : explicitOrigins,
     );
 
-  /** Suggestion, assistant and plan POST routes, tried in that order. */
+  /** Suggestion, advisor, assistant and plan POST routes, tried in that order. */
   const routeFeatureWrite = async (
     request: Request,
     pathname: string,
@@ -405,6 +405,7 @@ export function startDashboardServer(
     actor: string,
   ): Promise<ApiResponse | Response | null> =>
     routeRunSuggestions(data, "POST", pathname, actor) ??
+    (await routeAdvisorWrite(data, pathname, () => readJsonBody(request))) ??
     (await assistantRoutes.route(request, pathname, access)) ??
     (await plans.routeWrite(pathname, actor, () => readJsonBody(request)));
 
