@@ -5,6 +5,7 @@ import { createElement } from "react";
 
 import { NotificationHarness } from "@/components/notifications/notification-fixtures.test-helpers";
 import {
+  DAY,
   DISMISSED_FINDING,
   finding,
   INFO_FINDING,
@@ -61,6 +62,17 @@ test("one warning reads in the singular, and a long list is counted", async () =
   await renderInbox(Array.from({ length: 5 }, (_, i) => finding({ key: `verify-loops:${i}` })));
   expect(rows()).toHaveLength(1);
   expect(rows()[0]?.textContent).toContain("· 2 more");
+});
+
+test("the row's time is the newest opening, or New while one is not stored", async () => {
+  const openedAt = Date.now() - 2 * DAY;
+  const older = finding({ openedAt: openedAt - 3 * DAY });
+  await renderInbox([older, { ...SCHEDULE_FINDING, openedAt }]);
+  expect(rows()[0]?.querySelector("time")?.textContent).toBe("2d ago");
+  await page.close();
+  await renderInbox([older, { ...SCHEDULE_FINDING, openedAt: undefined }]);
+  expect(rows()[0]?.querySelector("time")).toBeNull();
+  expect(rows()[0]?.textContent).toEndWith("New");
 });
 
 test("info, dismissed and resolved findings, or a failed read, add no row", async () => {

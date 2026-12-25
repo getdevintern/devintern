@@ -30,6 +30,7 @@ const FindingSchema = z.object({
   ),
   docsPath: z.string().optional(),
   firstSeenAt: z.number(),
+  openedAt: z.number().optional(),
   lastSeenAt: z.number(),
   dismissedReason: z.string().optional(),
   dismissedValue: z.number().optional(),
@@ -46,6 +47,12 @@ export function initAdvisorSchema(db: Database): void {
   `);
 }
 
+/** Rows stored before `openedAt` existed: the first sighting is the best estimate. */
+function withOpenedAt(finding: StoredFinding): StoredFinding {
+  if (finding.status === "resolved" || finding.openedAt !== undefined) return finding;
+  return { ...finding, openedAt: finding.firstSeenAt };
+}
+
 /** Every stored finding; an unreadable row is skipped, so it is judged afresh. */
 export function readStoredFindings(db: Database): StoredFinding[] {
   const table = db
@@ -58,7 +65,7 @@ export function readStoredFindings(db: Database): StoredFinding[] {
   return rows.flatMap((row) => {
     try {
       const parsed = FindingSchema.safeParse(JSON.parse(String(row.finding)));
-      return parsed.success ? [parsed.data] : [];
+      return parsed.success ? [withOpenedAt(parsed.data)] : [];
     } catch {
       return [];
     }

@@ -3,7 +3,7 @@
 import type { AdvisorFinding, AdvisorResponse } from "@/lib/api-advisor";
 
 export const NOW = 1_800_000_000_000;
-const DAY = 86_400_000;
+export const DAY = 86_400_000;
 
 export function finding(overrides: Partial<AdvisorFinding> = {}): AdvisorFinding {
   return {
@@ -15,7 +15,8 @@ export function finding(overrides: Partial<AdvisorFinding> = {}): AdvisorFinding
     detail: "19 of 75 CI repair runs in 30 days made no changes.",
     evidence: [{ runId: 3194 }, { runId: 3101 }],
     docsPath: "/docs/code/pr-follow-up",
-    firstSeenAt: NOW - 6 * DAY,
+    firstSeenAt: NOW - 60 * DAY,
+    openedAt: NOW - 6 * DAY,
     lastSeenAt: NOW,
     ...overrides,
   };

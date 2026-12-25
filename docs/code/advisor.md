@@ -15,7 +15,7 @@ The worker checks once a day and shortly after it starts. There is nothing to tu
 
 ## See the findings
 
-Open **Overview** in the [dashboard](./dashboard.md): the **Advisor** section lists the open findings with their numbers, how long they have been open, and links to the runs or the automation behind them. **Dismissed** and **Resolved** findings are behind the filter. Open warnings also share one row in the [Inbox](./dashboard.md#inbox); the advisor sends no desktop, Slack, or webhook notification.
+Open **Overview** in the [dashboard](./dashboard.md): the **Advisor** section lists the open findings with their numbers, how long they have been open, and links to the runs or the automation behind them. A finding reads **New** until the worker's next daily check records it, and a problem that went away and came back counts from its return. **Dismissed** and **Resolved** findings are behind the filter. Open warnings also share one row in the [Inbox](./dashboard.md#inbox); the advisor sends no desktop, Slack, or webhook notification.
 
 When nothing is open, the section says which of these it is:
 

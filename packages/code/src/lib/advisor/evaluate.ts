@@ -20,7 +20,7 @@ import {
   readAdvisorSchedules,
 } from "./data";
 import type { AdvisorSchedule } from "./data";
-import { mergeFindings } from "./finding-state";
+import { markOpened, mergeFindings } from "./finding-state";
 import type { EvaluatedChecks, StoredFinding } from "./finding-state";
 import { initAdvisorSchema, readStoredFindings, writeFindings } from "./finding-store";
 import type { AdvisorFinding, AdvisorReport, FindingDraft, SkippedCheck } from "./types";
@@ -119,7 +119,8 @@ function updateFindings(
     initAdvisorSchema(db);
     return db
       .transaction(() => {
-        const findings = change(mergeFindings(evaluation, readStoredFindings(db), now));
+        const merged = mergeFindings(evaluation, readStoredFindings(db), now);
+        const findings = change(markOpened(merged, now));
         writeFindings(db, findings, now);
         return findings;
       })
@@ -218,7 +219,9 @@ export function setFindingStatus(
       };
     }
     const resolved = !reported && !evaluation.unknownChecks.has(finding.check);
-    return { ...rest, status: resolved ? "resolved" : "open" };
+    if (!resolved) return { ...rest, status: "open" };
+    const { openedAt: _openedAt, ...closed } = rest;
+    return { ...closed, status: "resolved" };
   };
   const updated = updateFindings(target.dbPath, evaluation, now, (findings) =>
     findings.map(decide),

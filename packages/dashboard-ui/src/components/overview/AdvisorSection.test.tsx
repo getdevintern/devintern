@@ -94,13 +94,23 @@ describe("states", () => {
     );
   });
 
+  test("an opening the worker has not stored reads New, however often it is read", async () => {
+    // As `GET /api/advisor` answers then: the first sighting is the time of the read.
+    const unstored = finding({ openedAt: undefined, firstSeenAt: NOW });
+    const h = await mount(report({ findings: [unstored] }));
+    const text = row(h, unstored.key)?.textContent;
+    expect(text).toContain("New");
+    expect(text).not.toMatch(/Just found|Open for/);
+    expect(row(h, unstored.key)?.querySelector("time")).toBeNull();
+  });
+
   test("dismissed and resolved findings are behind the filter", async () => {
     const h = await mount(report({ findings: FINDINGS }));
     expect(h.body.textContent).not.toContain("weekly-audit");
     await h.click(filterOption(h, "Dismissed (1)"));
     expect(keys(h)).toEqual([DISMISSED_FINDING.key]);
     expect(h.body.textContent).toContain("Dismissed: Quiet by design");
-    expect(h.body.textContent).toContain("First seen 6d ago");
+    expect(h.body.textContent).toContain("First seen 60d ago");
     await h.click(filterOption(h, "Resolved (1)"));
     expect(keys(h)).toEqual([RESOLVED_FINDING.key]);
     expect(h.button(/^(Dismiss|Reopen):/)).toBeNull();
@@ -260,6 +270,30 @@ describe("actions", () => {
     await h.settle();
     expect(h.body.querySelector('[role="alert"]')?.textContent).toBe("already resolved");
   });
+
+  for (const { status, notice } of [
+    { status: "open", notice: `Reopened “${DISMISSED_FINDING.title}”.` },
+    {
+      status: "resolved",
+      notice: `“${DISMISSED_FINDING.title}” is no longer reported, so it is now resolved.`,
+    },
+  ] as const) {
+    test(`Reopen says what the finding became: ${status}`, async () => {
+      let current = DISMISSED_FINDING;
+      const h = await mount(() => Response.json(report({ findings: [current] })), {
+        write: () => {
+          current = { ...DISMISSED_FINDING, status };
+          return Response.json({ finding: current });
+        },
+      });
+      await h.click(filterOption(h, "Dismissed (1)"));
+      await h.click(h.button(/^Reopen/));
+      await h.settle();
+      expect(h.body.querySelector('[role="status"]')?.textContent).toBe(notice);
+      expect(filterOption(h, "Dismissed (0)")).toBeDefined();
+      expect(filterOption(h, status === "open" ? "Open (1)" : "Resolved (1)")).toBeDefined();
+    });
+  }
 
   test("Discuss opens a chat about the evidence with the finding quoted", async () => {
     const h = await mount(report({ findings: FINDINGS }));

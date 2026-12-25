@@ -42,7 +42,15 @@ export interface FindingDraft {
 /** A finding with its state. Times are epoch milliseconds. */
 export interface AdvisorFinding extends FindingDraft {
   status: AdvisorStatus;
+  /** First sighting ever, kept when a resolved finding returns. */
   firstSeenAt: number;
+  /**
+   * Start of the current occurrence: when it was stored as new, or as returned
+   * after being resolved. Kept through a dismissal, since the problem continues.
+   * Absent while resolved, and until a new opening is stored: a read-only
+   * evaluation cannot tell how long that has lasted.
+   */
+  openedAt?: number;
   lastSeenAt: number;
   /** Why it was dismissed, when the person gave a reason. */
   dismissedReason?: string;

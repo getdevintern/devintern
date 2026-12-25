@@ -19,6 +19,8 @@ export interface AdvisorFinding {
   /** Path on devintern.com. */
   docsPath?: string;
   firstSeenAt: number;
+  /** When it last opened; absent while resolved, and until the worker stored a new opening. */
+  openedAt?: number;
   lastSeenAt: number;
   dismissedReason?: string;
 }
@@ -55,12 +57,25 @@ export const ADVISOR_CHANGED_EVENT = "devintern:advisor-changed";
 /** Longest dismissal reason the server accepts. */
 export const MAX_DISMISS_REASON_CHARS = 500;
 
-/** Dismiss or reopen a finding (`POST /api/advisor/findings/:key/dismiss|reopen`). */
+/** The finding's status in a `{ finding }` answer, or undefined when it has none. */
+function answeredStatus(body: unknown): AdvisorStatus | undefined {
+  if (typeof body !== "object" || body === null || !("finding" in body)) return undefined;
+  const { finding } = body;
+  if (typeof finding !== "object" || finding === null || !("status" in finding)) return undefined;
+  const { status } = finding;
+  return status === "open" || status === "dismissed" || status === "resolved" ? status : undefined;
+}
+
+/**
+ * Dismiss or reopen a finding (`POST /api/advisor/findings/:key/dismiss|reopen`).
+ * `status` is what the finding became: a reopened one is `resolved` when its
+ * check no longer reports it.
+ */
 export async function setFindingStatus(
   key: string,
   action: "dismiss" | "reopen",
   reason = "",
-): Promise<{ ok: true } | { ok: false; error: string }> {
+): Promise<{ ok: true; status?: AdvisorStatus } | { ok: false; error: string }> {
   try {
     const response = await fetch(`/api/advisor/findings/${encodeURIComponent(key)}/${action}`, {
       method: "POST",
@@ -68,11 +83,9 @@ export async function setFindingStatus(
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(reason.trim() ? { reason: reason.trim() } : {}),
     });
-    if (response.ok) {
-      window.dispatchEvent(new CustomEvent(ADVISOR_CHANGED_EVENT));
-      return { ok: true };
-    }
+    if (response.ok) window.dispatchEvent(new CustomEvent(ADVISOR_CHANGED_EVENT));
     const body: unknown = await response.json().catch(() => null);
+    if (response.ok) return { ok: true, status: answeredStatus(body) };
     const error =
       typeof body === "object" && body !== null && "error" in body && typeof body.error === "string"
         ? body.error

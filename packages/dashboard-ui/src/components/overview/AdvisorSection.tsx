@@ -84,22 +84,28 @@ function EvidenceLink({ evidence }: { evidence: AdvisorEvidence }) {
   );
 }
 
-/** "Open for 6d", or when a finding that is no longer open was first seen. */
+/**
+ * "Open for 6d", "New" while the worker has not stored the opening, or when a
+ * finding that is no longer open was first seen.
+ */
 function FindingAge({ finding, now }: { finding: AdvisorFinding; now: number }) {
-  const { firstSeenAt, status } = finding;
-  const text =
-    status !== "open"
-      ? `First seen ${formatAgo(firstSeenAt, now)}`
-      : now - firstSeenAt < 60_000
-        ? "Just found"
-        : `Open for ${formatAge(firstSeenAt, now)}`;
+  const { firstSeenAt, openedAt, status } = finding;
+  const firstSeen = `First seen ${formatTime(firstSeenAt)}`;
+  if (status !== "open") {
+    return (
+      <time dateTime={new Date(firstSeenAt).toISOString()} title={firstSeen} className="tabular">
+        First seen {formatAgo(firstSeenAt, now)}
+      </time>
+    );
+  }
+  if (openedAt === undefined) return <span>New</span>;
   return (
     <time
-      dateTime={new Date(firstSeenAt).toISOString()}
-      title={`First seen ${formatTime(firstSeenAt)}`}
+      dateTime={new Date(openedAt).toISOString()}
+      title={`Open since ${formatTime(openedAt)}. ${firstSeen}`}
       className="tabular"
     >
-      {text}
+      {now - openedAt < 60_000 ? "Just found" : `Open for ${formatAge(openedAt, now)}`}
     </time>
   );
 }
@@ -399,7 +405,11 @@ export function AdvisorSection({ report, now }: { report: AdvisorResponse; now: 
       setError(result.error);
       return;
     }
-    setNotice(`Reopened “${finding.title}”.`);
+    setNotice(
+      result.status === "resolved"
+        ? `“${finding.title}” is no longer reported, so it is now resolved.`
+        : `Reopened “${finding.title}”.`,
+    );
     document.getElementById(ADVISOR_SECTION_ID)?.focus();
   };
 

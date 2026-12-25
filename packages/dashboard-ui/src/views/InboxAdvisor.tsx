@@ -26,6 +26,23 @@ export function useAdvisorWarnings(): AdvisorFinding[] {
   );
 }
 
+/** When the newest warning opened; "New" while the worker has not stored one's opening. */
+function NewestOpening({ findings, now }: { findings: readonly AdvisorFinding[]; now: number }) {
+  const className = "tabular text-xs text-subtle-foreground";
+  const opened = findings.flatMap(({ openedAt }) => (openedAt === undefined ? [] : [openedAt]));
+  if (opened.length < findings.length) return <span className={className}>New</span>;
+  const newest = Math.max(...opened);
+  return (
+    <time
+      dateTime={new Date(newest).toISOString()}
+      title={formatTime(newest)}
+      className={className}
+    >
+      {formatAgo(newest, now)}
+    </time>
+  );
+}
+
 export function InboxAdvisorRow({
   findings,
   now,
@@ -34,7 +51,6 @@ export function InboxAdvisorRow({
   findings: readonly AdvisorFinding[];
   now: number;
 }) {
-  const newest = Math.max(...findings.map((finding) => finding.firstSeenAt));
   const hidden = findings.length - MAX_TITLES;
   return (
     <section aria-label="Advisor">
@@ -63,13 +79,7 @@ export function InboxAdvisorRow({
               .join(" · ")}
             {hidden > 0 ? ` · ${hidden} more` : ""}
           </span>
-          <time
-            dateTime={new Date(newest).toISOString()}
-            title={formatTime(newest)}
-            className="tabular text-xs text-subtle-foreground"
-          >
-            {formatAgo(newest, now)}
-          </time>
+          <NewestOpening findings={findings} now={now} />
         </span>
       </a>
     </section>
