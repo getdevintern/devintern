@@ -43,7 +43,7 @@
  * `AGENT_SANDBOX=native` fails with the reason instead of every command failing.
  */
 
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "fs";
+import { mkdtempSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import { applyCodexNetworkArgs } from "../../harnesses/codex.js";
@@ -204,16 +204,6 @@ export class NativeSandboxProvider implements SandboxProvider {
     if (overlay?.usesCache && !isPathWithin(overlay.writablePath, allowWrite)) {
       allowWrite.push(overlay.writablePath);
     }
-    const settingsDir = mkdtempSync(join(tmpdir(), "devintern-native-sandbox-"));
-    // Chromium cannot build its own sandbox inside this one on Linux and
-    // aborts at launch; point browser tools at a --no-sandbox launch.
-    const browserEnv = chromiumSandboxEnv(settingsDir, policy.env ?? process.env);
-    const browserSockets = browserEnv?.AGENT_BROWSER_SOCKET_DIR;
-    if (browserSockets && !isPathWithin(browserSockets, allowWrite)) {
-      // The sandbox can only grant a directory that exists.
-      mkdirSync(browserSockets, { recursive: true, mode: 0o700 });
-      allowWrite.push(browserSockets);
-    }
     const fileRules = claudeFileToolPermissions(policy);
     const denyRead = policy.denyReadPaths ?? [];
     const settings = {
@@ -237,9 +227,13 @@ export class NativeSandboxProvider implements SandboxProvider {
         },
       },
     };
+    const settingsDir = mkdtempSync(join(tmpdir(), "devintern-native-sandbox-"));
     const settingsFile = join(settingsDir, "sandbox-settings.json");
     writeFileSync(settingsFile, JSON.stringify(settings, null, 2));
 
+    // Chromium cannot build its own sandbox inside this one on Linux and
+    // aborts at launch; point browser tools at a --no-sandbox launch.
+    const browserEnv = chromiumSandboxEnv(settingsDir, policy.env ?? process.env);
     const env = overlay?.env || browserEnv ? { ...overlay?.env, ...browserEnv } : undefined;
 
     return {
@@ -276,10 +270,6 @@ export class NativeSandboxProvider implements SandboxProvider {
         "-c",
         `sandbox_workspace_write.writable_roots=${JSON.stringify(extraRoots)}`,
       );
-    }
-    if (policy.tempDir) {
-      // workspace-write also grants /tmp by default; $TMPDIR is the run's own.
-      configuredArgs.push("-c", "sandbox_workspace_write.exclude_slash_tmp=true");
     }
     return { path, args: configuredArgs, env: overlay?.env };
   }

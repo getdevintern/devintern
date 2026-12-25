@@ -25,7 +25,7 @@ Existing Sentry error tracking captures exceptions automatically. Use a manual r
 
 ## Collect evidence safely
 
-Capture the failing output to a unique temporary file instead of pasting it into chat. Keep temporary files under `$TMPDIR`: a sandboxed agent may not be allowed to write anywhere else in `/tmp`. Replace `UNIQUE` with the same value in every command.
+Capture the failing output to a unique temporary file instead of pasting it into chat. Keep temporary files under `$TMPDIR`, because other tasks may share `/tmp`. Replace `UNIQUE` with the same value in every command.
 
 ```bash
 devintern PROJ-123 --create-pr 2>&1 | tee "${TMPDIR:-/tmp}/devintern-report-UNIQUE.log"

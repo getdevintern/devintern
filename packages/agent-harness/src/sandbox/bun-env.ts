@@ -66,8 +66,8 @@ export interface BunSandboxOverlay {
 /**
  * Per-user cache root.
  *
- * Lives under `~/.cache` rather than the OS tmpdir: some sandbox setups (macOS,
- * custom nono profiles) let every run write to the whole tmpdir, so a cache there
+ * Lives under `~/.cache` rather than the OS tmpdir: `buildDefaultSandboxPolicy`
+ * grants every sandboxed run write access to the whole tmpdir, so a cache there
  * is reachable (and poisonable) by any repository's agent. `~/.cache` itself is
  * only readable in the default policy, and providers grant just the current
  * workspace's subdirectory (see {@link sandboxBunEnv}).

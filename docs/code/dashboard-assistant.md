@@ -39,7 +39,7 @@ The workers that implement a task do not see the chat. The assistant names the f
 The assistant is one of your installed agent CLIs, running on the worker machine inside an [agent sandbox](./sandboxing.md). It runs without permission prompts. In the sandbox it can:
 
 - read your workspace and the registered repository checkouts, and run commands such as `git`, `gh`, and `devintern worker runs`;
-- write its own chat directory. Like worker runs, it can also write the agent's own state (such as `~/.claude`), its own temp directory, browser caches, and any `AGENT_SANDBOX_WRITABLE_PATHS`.
+- write its own chat directory. Like worker runs, it can also write the agent's own state (such as `~/.claude`), the temp directory, browser caches, and any `AGENT_SANDBOX_WRITABLE_PATHS`.
 
 It cannot read `~/.devintern/.env` or `~/.devintern/env/`, and it cannot edit `~/.devintern/workspace.toml` or the worker's state database (the `devintern mcp` server it talks to runs in the dashboard, outside the sandbox). It reads your configuration and which credentials are set through the [`devintern mcp`](./agent-skills.md#use-devintern-from-your-coding-agent-mcp) tools, which never return secret values, and it follows the DevIntern workspace, delegate, and report guides. For credentials it points you to `devintern worker connect` instead of asking for them.
 

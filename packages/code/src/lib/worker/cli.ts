@@ -1,7 +1,5 @@
 import { existsSync } from "fs";
-import { tmpdir } from "os";
 import { dirname, resolve } from "path";
-import { runTempParent } from "@devintern/agent-harness";
 import { activateWorkerTrial, checkLicense, requireLicense } from "@devintern/license-check";
 import { PromptAttemptsExceededError } from "@devintern/task-trackers";
 import {
@@ -770,12 +768,7 @@ function licenseFixHint(result: { signInRequired?: boolean }, loginCommand: stri
  * up until tmpfs runs out of inodes. Silent on a clean host.
  */
 function pruneStaleTempDirs(): void {
-  // Agent runs keep their temp directories outside tmpdir() on macOS.
-  const swept = [...new Set([tmpdir(), runTempParent()])].map((root) =>
-    sweepStaleDevinternTempDirs({ root }),
-  );
-  const removed = swept.flatMap((result) => result.removed);
-  const failed = swept.flatMap((result) => result.failed);
+  const { removed, failed } = sweepStaleDevinternTempDirs();
   const dirs = (count: number) =>
     `${count} stale DevIntern temp ${count === 1 ? "directory" : "directories"}`;
   if (removed.length > 0) console.log(`🧹 Removed ${dirs(removed.length)}.`);

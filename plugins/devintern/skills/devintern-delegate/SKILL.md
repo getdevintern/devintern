@@ -79,7 +79,7 @@ Before reporting a blocker, read the failure's `errorCode` and `nextSteps`. With
 
 Write a self-contained Markdown brief with the desired behavior, relevant files or symbols, acceptance criteria, scope boundaries, and useful verification commands. Include the necessary conversation context: the worker does not inherit this chat, uncommitted edits, or local-only files. Reference committed paths, accessible issue/PR URLs, and revisions when they matter. Include needed local findings in the brief itself; do not include credentials.
 
-The body is limited to 20,000 characters. Prefer a file passed through `--body-file` over interpolating a long prompt into a shell command. Use a unique temporary file under `$TMPDIR` for each handoff (a sandboxed agent may not be allowed to write anywhere else in `/tmp`) and remove it after enqueueing has returned.
+The body is limited to 20,000 characters. Prefer a file passed through `--body-file` over interpolating a long prompt into a shell command. Use a unique temporary file under `$TMPDIR` for each handoff and remove it after enqueueing has returned.
 
 ## Dispatch
 

@@ -49,8 +49,7 @@ If DevIntern is already running inside a kernel sandbox (a `nono` shell, or laun
 
 By default the agent can **write** to:
 
-- the project working directory and the task output directory
-- its own temp directory (see [Temp directory](#temp-directory))
+- the project working directory, the task output directory, and the system temp directory
 - the Playwright and Puppeteer browser caches
 - the harness's own state directories (`~/.claude`, `~/.codex`, `~/.config/opencode`, `~/.grok`, …)
 - in workspace runs, the workspace `injected/`, `state/`, and `automations/` directories, which `devintern worker add` and automation cursors need
@@ -67,17 +66,7 @@ Narrowing `AGENT_SANDBOX_ALLOWED_DOMAINS` to your model API, package registries,
 
 ### Temp directory
 
-Each agent run gets a private temp directory, set as `TMPDIR`, and DevIntern removes it when the run ends. The sandbox lets the run write there but not in the rest of the system temp directory, so an agent can't delete another task's scratch files. The shared temp directory stays readable.
-
-The separation is not enforced in every setup:
-
-| Setup                                                 | What happens                                                                           |
-| ----------------------------------------------------- | -------------------------------------------------------------------------------------- |
-| `AGENT_SANDBOX=none` or `container`                   | The run gets its own `TMPDIR`, but nothing stops it from writing elsewhere in `/tmp`   |
-| `nono` on macOS, or with `AGENT_SANDBOX_NONO_PROFILE` | The same, because the nono profile itself allows writes to the shared temp directories |
-| `native` on macOS                                     | Other runs are protected; the rest of your per-user temp directory stays writable      |
-
-Some tools ignore `TMPDIR` and write straight to `/tmp` (Xvfb's lock files, for example) and fail with a read-only or permission error. Add the path they need, or `/tmp` itself, to `AGENT_SANDBOX_WRITABLE_PATHS`. Allowing all of `/tmp` turns this protection off.
+Each agent run gets its own temp directory, set as `TMPDIR`, and DevIntern removes it when the run ends. This keeps concurrent runs from overwriting or deleting each other's scratch files, with or without a sandbox. It doesn't block access: a command that names a path elsewhere in `/tmp` can still change it.
 
 ## Pinning the agent CLI
 
@@ -117,7 +106,7 @@ DevIntern's write permissions (working directory, output directory, state direct
 
 **native.** On Ubuntu 23.10 and later, see [below](#native-sandbox-on-ubuntu-2310-and-later). For Claude Code, this is the sandboxed Bash tool: it confines shell commands and their child processes, but not the agent's built-in file tools. For Codex, it is `--sandbox workspace-write`. The agent understands its own sandbox errors and adapts. If you want a boundary around the whole process, use `nono`. Antigravity isn't supported in native mode; use `nono` with it.
 
-**nono.** Wraps the whole agent process, so it works with every harness and with worktree-based flows such as `address-review`. On Linux it works without extra profile setup, and PTY tools such as lefthook work. Codex's own sandbox can't start inside nono, so DevIntern turns it off under nono on macOS and Linux (and Muse's on macOS); nono is the boundary there. Codex's read-only runs (plans, clarity checks, estimates) stay read-only: nono grants their working directory read-only, unless it is under the temp directory on macOS or with your own nono profile, where nono keeps that writable.
+**nono.** Wraps the whole agent process, so it works with every harness and with worktree-based flows such as `address-review`. On Linux it works without extra profile setup, and PTY tools such as lefthook work. Codex's own sandbox can't start inside nono, so DevIntern turns it off under nono on macOS and Linux (and Muse's on macOS); nono is the boundary there. Codex's read-only runs (plans, clarity checks, estimates) stay read-only: nono grants their working directory read-only, unless it is under the temp directory, which nono keeps writable.
 
 **docker.** The agent runs in a Linux microVM with your project directory mounted. Paths under `/tmp` aren't mounted, so if you set `DEVINTERN_REVIEW_WORKTREE_PATH` (the base path for review worktrees), keep it outside the temp directory. DevIntern adds network rules for each run (open, or your `AGENT_SANDBOX_ALLOWED_DOMAINS`) and removes them afterwards, leaving your global `sbx` policy as it was.
 

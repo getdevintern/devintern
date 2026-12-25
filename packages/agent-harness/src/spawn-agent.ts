@@ -156,8 +156,8 @@ export function gitAdminPaths(workingDir: string): string[] {
 /**
  * Build the default sandbox policy for an agent run.
  *
- * Write access covers the working directory, the task output dir, the run's
- * private temp directory (the whole OS tmpdir when no `tempDir` is given),
+ * Write access covers the working directory, the task output dir, the OS
+ * tmpdir (review worktrees, Chromium profile scratch, ssh-agent sockets),
  * and the Playwright/Puppeteer browser caches so agents that launch a
  * browser for testing or research keep working under filesystem confinement.
  * The working dir's git administrative directories are included so `git
@@ -170,12 +170,9 @@ export function gitAdminPaths(workingDir: string): string[] {
  * Docker's per-sandbox rules).
  *
  * @param workingDir - The directory the agent operates in.
- * @param tempDir - The run's private temp directory. The shared temp directory
- *   is then read-only (prompt files and hook output are handed over there),
- *   except for the per-user tree on macOS.
  * @returns The default policy; callers may extend it via `SpawnAgentOptions.policy`.
  */
-export function buildDefaultSandboxPolicy(workingDir: string, tempDir?: string): SandboxPolicy {
+export function buildDefaultSandboxPolicy(workingDir: string): SandboxPolicy {
   const home = resolveHomeDir();
   const browserCaches =
     process.platform === "darwin"
@@ -195,22 +192,18 @@ export function buildDefaultSandboxPolicy(workingDir: string, tempDir?: string):
   // /var/folders/<xx>/<hash>/ (T and C). tmpdir() alone (…/T) is too narrow:
   // agents also write the sibling cache dir — claude-code's auth check fails
   // as "not logged in" without it (verified under a kernel sandbox) — so grant
-  // the parent user dir, which is still scoped to this user. Run temp
-  // directories are created outside it (see `runTempParent`).
-  const darwin = process.platform === "darwin";
-  const tempScope = darwin ? dirname(tmpdir()) : tmpdir();
+  // the parent user dir, which is still scoped to this user.
+  const tempScope = process.platform === "darwin" ? dirname(tmpdir()) : tmpdir();
 
   return {
     writablePaths: [
       workingDir,
       resolveOutputBaseDir(),
-      ...(tempDir ? [tempDir] : []),
-      ...(!tempDir || darwin ? [tempScope] : []),
+      tempScope,
       ...browserCaches,
       ...extraWritable,
       ...gitAdminPaths(workingDir),
     ],
-    ...(tempDir ? { tempDir, readablePaths: [tempScope] } : {}),
     network: allowedDomains.length > 0 ? { allowedDomains } : "open",
     workingDir,
   };
@@ -403,7 +396,7 @@ export async function spawnAgent(options: SpawnAgentOptions): Promise<SpawnedAge
 
     const workingDir =
       options.policy?.workingDir ?? (spawnOptions.cwd as string | undefined) ?? process.cwd();
-    const defaults = buildDefaultSandboxPolicy(workingDir, temp.path);
+    const defaults = buildDefaultSandboxPolicy(workingDir);
     const policy: SandboxPolicy = {
       ...defaults,
       harnessName: sandbox.harnessName,
@@ -412,7 +405,6 @@ export async function spawnAgent(options: SpawnAgentOptions): Promise<SpawnedAge
       // providers decide overrides against it, not the CLI's own process.env.
       env: childEnv,
       writablePaths: [...defaults.writablePaths, ...(options.policy?.writablePaths ?? [])],
-      readablePaths: [...(defaults.readablePaths ?? []), ...(options.policy?.readablePaths ?? [])],
     };
 
     const credentialGuard = museCredentialGuard(

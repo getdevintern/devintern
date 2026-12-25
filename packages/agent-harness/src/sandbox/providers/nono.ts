@@ -395,12 +395,6 @@ function mergeEnv(
   return Object.keys(merged).length > 0 ? merged : undefined;
 }
 
-/** What nono's `system_write_linux` group grants besides `/tmp` and `$TMPDIR`. */
-const LINUX_DEVICE_WRITES = {
-  write: ["/dev/fd", "/dev/pts", "/proc/self/fd"],
-  write_file: ["/dev/null", "/dev/zero", "/dev/full", "/dev/tty", "/dev/stdout", "/dev/stderr"],
-};
-
 /**
  * Linux: nono's default profile blocks system reads (/etc, /sys, /run),
  * which breaks the v1 "reads stay open" policy in practice — ssh cannot
@@ -412,15 +406,8 @@ const LINUX_DEVICE_WRITES = {
  * reads) plus the harness pack profile when installed — last, so its
  * harness-specific settings win. /etc is granted here too: no built-in
  * group covers it (system_read_linux is libraries and locale data only).
- *
- * With `privateTemp`, the built-in group that makes all of /tmp writable is
- * replaced by its device entries: Landlock cannot deny inside a granted
- * directory, so the shared temp directory must not be granted at all.
  */
-function linuxCompositeProfile(
-  packProfile: string | undefined,
-  privateTemp: boolean,
-): { file: string; dir: string } {
+function linuxCompositeProfile(packProfile: string | undefined): { file: string; dir: string } {
   const dir = mkdtempSync(join(tmpdir(), "devintern-nono-"));
   const file = join(dir, "profile.jsonc");
   const profile = {
@@ -429,8 +416,7 @@ function linuxCompositeProfile(
       name: "devintern-linux",
       description: "DevIntern: Linux host compatibility plus the harness pack profile",
     },
-    ...(privateTemp ? { groups: { exclude: ["system_write_linux"] } } : {}),
-    filesystem: { read: ["/etc"], ...(privateTemp ? LINUX_DEVICE_WRITES : {}) },
+    filesystem: { read: ["/etc"] },
   };
   writeFileSync(file, JSON.stringify(profile, null, 2));
   return { file, dir };
@@ -445,10 +431,7 @@ function linuxCompositeProfile(
  * composes the host-compat and pack profiles into a per-run temp dir that the
  * returned `cleanup` removes, and macOS uses the pack profile directly.
  */
-function selectNonoProfile(
-  harnessName: string,
-  privateTemp: boolean,
-): {
+function selectNonoProfile(harnessName: string): {
   profile: string | undefined;
   cleanup?: () => Promise<void>;
 } {
@@ -460,7 +443,7 @@ function selectNonoProfile(
   // pick the profile itself.
   if (!packProfile) warnMissingPackOnce(harnessName);
   if (process.platform !== "linux") return { profile: packProfile };
-  const composite = linuxCompositeProfile(packProfile, privateTemp);
+  const composite = linuxCompositeProfile(packProfile);
   return {
     profile: composite.file,
     cleanup: async () => {
@@ -517,7 +500,7 @@ function preflightLandlockGrants(
  */
 function workingGrants(policy: SandboxPolicy, bunCache: string | undefined): NonoGrant[] {
   const writable = policy.readOnlyWorkingDir
-    ? readOnlyRunWritable(policy)
+    ? readOnlyRunWritable(policy.workingDir)
     : new Set([policy.workingDir, ...policy.writablePaths, ...(bunCache ? [bunCache] : [])]);
   const grants: NonoGrant[] = [...writable].flatMap((path) => {
     const grant = grantForPath(path, "--allow");
@@ -531,18 +514,15 @@ function workingGrants(policy: SandboxPolicy, bunCache: string | undefined): Non
 
 /**
  * Writable paths for a read-only run: the temp directory only, and not even
- * the shared one when the working directory lives inside it.
+ * that when the working directory lives inside it.
  *
- * @param policy - The run's sandbox policy.
+ * @param workingDir - The run's working directory.
  */
-function readOnlyRunWritable({ workingDir, tempDir }: SandboxPolicy): Set<string> {
+function readOnlyRunWritable(workingDir: string): Set<string> {
   const temp = process.platform === "darwin" ? dirname(tmpdir()) : tmpdir();
   const rel = relative(temp, workingDir);
   const insideTemp = rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
-  // Only the generated Linux profile takes the shared temp directory away.
-  const sharedTempWritable =
-    !tempDir || process.platform !== "linux" || Boolean(process.env.AGENT_SANDBOX_NONO_PROFILE);
-  if (insideTemp && sharedTempWritable) {
+  if (insideTemp) {
     // The base profiles keep the temp directory writable, and nono cannot deny
     // inside an allowed path, so this run is not read-only.
     console.warn(
@@ -550,7 +530,6 @@ function readOnlyRunWritable({ workingDir, tempDir }: SandboxPolicy): Set<string
         "this read-only run can still write to it.",
     );
   }
-  if (tempDir) return new Set([tempDir]);
   return new Set(insideTemp ? [] : [temp]);
 }
 
@@ -599,7 +578,7 @@ export class NonoSandboxProvider implements SandboxProvider {
 
   wrapCommand(path: string, args: readonly string[], policy: SandboxPolicy): WrappedCommand {
     const harnessName = policy.harnessName ?? "claude-code";
-    const { profile, cleanup } = selectNonoProfile(harnessName, policy.tempDir !== undefined);
+    const { profile, cleanup } = selectNonoProfile(harnessName);
     const nonoArgs = profile ? ["run", "--profile", profile] : ["run"];
 
     const home = resolveHomeDir();

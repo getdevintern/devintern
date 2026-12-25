@@ -17,17 +17,11 @@
 export interface SandboxPolicy {
   /**
    * Directories the agent may write. Callers always include the working
-   * directory; the default policy adds the task output dir, the run's temp
-   * directory (Chromium profile scratch), and browser cache dirs so agents
+   * directory; the default policy adds the task output dir, the OS tmpdir
+   * (worktrees, Chromium profile scratch), and browser cache dirs so agents
    * that launch Playwright/Puppeteer keep working under the sandbox.
    */
   writablePaths: string[];
-  /**
-   * The run's private temp directory, also listed in {@link writablePaths}.
-   * When set, providers must drop their own write grant on the shared temp
-   * directory, so one run cannot delete another's files.
-   */
-  tempDir?: string;
   /** Extra readable roots beyond the provider's defaults. */
   readablePaths?: string[];
   /**

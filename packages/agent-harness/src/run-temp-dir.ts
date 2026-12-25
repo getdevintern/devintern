@@ -3,11 +3,14 @@
  *
  * Agents clean up with `rm -rf`. When every run shares the OS temp directory,
  * a wrong path or glob there deletes the scratch files of another task. Each
- * run therefore gets its own directory as `TMPDIR`, the sandbox grants that
- * one instead of the shared parent, and it is removed when the run ends.
+ * run therefore gets its own directory as `TMPDIR`, removed when the run ends.
+ *
+ * This separates runs that use `TMPDIR`; it is not a write boundary. The sandbox
+ * still grants the shared temp directory, because many tools and test suites
+ * write to a literal `/tmp`.
  */
 
-import { mkdtempSync, realpathSync, rmSync } from "fs";
+import { mkdtempSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 
@@ -19,25 +22,12 @@ import { join } from "path";
 const RUN_TEMP_DIR_PREFIX = "devintern-run-tmp-";
 
 export interface RunTempDir {
-  /** Real path of the directory (mode 0700). */
+  /** Absolute path of the directory (mode 0700). */
   path: string;
   /** Variables that point the agent and its tools at {@link path}. */
   env: Record<string, string>;
   /** Remove the directory. Safe to call more than once. */
   remove: () => void;
-}
-
-/**
- * Where per-run directories are created.
- *
- * On macOS the per-user temp tree must stay writable as a whole: Foundation
- * programs take it from `confstr`, not `TMPDIR`. The run directories go in
- * `/tmp` there, outside that grant, so one run still cannot delete another's.
- *
- * @param platform - Defaults to `process.platform`.
- */
-export function runTempParent(platform: NodeJS.Platform = process.platform): string {
-  return platform === "darwin" ? "/tmp" : tmpdir();
 }
 
 /** Directories not removed yet, for a process that exits while an agent works. */
@@ -68,8 +58,7 @@ function installExitHandler(): void {
 /** Create the private temp directory of one run. */
 export function createRunTempDir(): RunTempDir {
   installExitHandler();
-  // Sandboxes match canonical paths, and macOS's /tmp is a symlink.
-  const path = realpathSync(mkdtempSync(join(runTempParent(), RUN_TEMP_DIR_PREFIX)));
+  const path = mkdtempSync(join(tmpdir(), RUN_TEMP_DIR_PREFIX));
   live.add(path);
   return {
     path,

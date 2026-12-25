@@ -234,8 +234,6 @@ export {
   type AgentRunOutcome,
 } from "./spawn-agent.js";
 
-export { runTempParent } from "./run-temp-dir.js";
-
 // Per-job memory limits
 export { AGENT_CGROUP_PROCS_ENV, spawnInAgentCgroup } from "./agent-cgroup.js";
 
