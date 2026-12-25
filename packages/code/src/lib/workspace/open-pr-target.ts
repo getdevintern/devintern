@@ -8,19 +8,20 @@
  * had some at startup; nothing polls Bitbucket.
  */
 
-import { resolveGitHubAuth } from "@devintern/task-trackers";
-
 import {
   parseGitLabHostAliases,
   parseGitRemoteUrl,
   resolveGitLabCodeHostConfig,
 } from "../code-host";
 import type { CodeHostProvider } from "../code-host";
+import { followUpsUseCustomGitHubApp } from "../code-host/github/app-setup";
+import { hasGitHubCredential } from "../code-host/github/auth";
 import { hasGitHubRelayRouting, loadRelayState } from "../relay/state";
 import type { AgentPr } from "../state/worker-state";
 import { repoMaxOpenPrs } from "./config-open-pr-limit";
 import type { RepoConfig, WorkspaceConfig } from "./config-types";
-import { buildFleetEventEnv, repoGitHubSlug } from "./env";
+import { buildFleetEventEnv, parseEnvFile, repoGitHubSlug } from "./env";
+import { workspaceEnvPath } from "./paths";
 import { AUTOMATIONS_ONLY_REASON, isAutomationsOnly } from "./worker-mode";
 
 type Env = Record<string, string | undefined>;
@@ -35,24 +36,18 @@ export interface OpenPrTarget {
 /** A repository's target, or why its limit is not enforced. */
 export type OpenPrScope = { target: OpenPrTarget } | { ignored: string };
 
-function hasGitHubFollowUpCredentials(env: Env, usesHostedApp: boolean): boolean {
-  const customApp = Boolean(
-    env.GITHUB_APP_ID && (env.GITHUB_APP_PRIVATE_KEY_PATH || env.GITHUB_APP_PRIVATE_KEY_BASE64),
-  );
-  return resolveGitHubAuth(env) !== null || (!usesHostedApp && customApp);
-}
-
 /**
  * Resolve a repository's scope from its follow-up environment. Pure.
  *
  * @param env - The repository's `buildFleetEventEnv`
- * @param usesHostedApp - Whether the relay delivers GitHub events (the custom
- *   GitHub App is then not used for follow-ups)
+ * @param followUps.customApp - Whether follow-ups use a customer-owned GitHub App
+ *   ({@link followUpsUseCustomGitHubApp}); App credentials in `env` do not count.
+ *   Named, so it cannot be swapped with the near-opposite `usesHostedApp`
  */
 export function resolveOpenPrScope(
   repo: Pick<RepoConfig, "env" | "remote">,
   env: Env,
-  usesHostedApp: boolean,
+  followUps: { customApp: boolean },
 ): OpenPrScope {
   const remote = parseGitRemoteUrl(repo.remote, {
     gitlabBaseUrl: env.GITLAB_CODE_HOST_URL,
@@ -70,7 +65,7 @@ export function resolveOpenPrScope(
   }
   const slug = repoGitHubSlug(repo);
   if (!slug) return { ignored: "unrecognized code host" };
-  if (!hasGitHubFollowUpCredentials(env, usesHostedApp)) {
+  if (!followUps.customApp && !hasGitHubCredential(env)) {
     return { ignored: "no GitHub credentials to see pull requests close" };
   }
   return {
@@ -84,18 +79,22 @@ function workspaceUsesHostedApp(workspaceDir: string): boolean {
   return Boolean((process.env.WORKER_RELAY_URL || state?.relayUrl) && hasGitHubRelayRouting(state));
 }
 
-/** {@link resolveOpenPrScope} with the environment read from the workspace. */
+/**
+ * {@link resolveOpenPrScope} with the environment read from the workspace.
+ *
+ * @param workerEnv - Environment of the worker process. The default is what a
+ *   worker started now would have, for commands that run outside of it.
+ */
 export function openPrScope(
   config: WorkspaceConfig,
   repo: RepoConfig,
   workspaceDir: string,
+  workerEnv: Env = { ...process.env, ...parseEnvFile(workspaceEnvPath(workspaceDir)) },
 ): OpenPrScope {
   if (isAutomationsOnly(config)) return { ignored: AUTOMATIONS_ONLY_REASON };
-  return resolveOpenPrScope(
-    repo,
-    buildFleetEventEnv(config, repo, workspaceDir),
-    workspaceUsesHostedApp(workspaceDir),
-  );
+  return resolveOpenPrScope(repo, buildFleetEventEnv(config, repo, workspaceDir), {
+    customApp: followUpsUseCustomGitHubApp(workerEnv, workspaceUsesHostedApp(workspaceDir)),
+  });
 }
 
 /** Whether a registered PR belongs to the target project (case-insensitive). */
@@ -125,18 +124,21 @@ export function createOpenPrRules(
 ): (repoName: string) => OpenPrRule | null {
   const watched = new Set<CodeHostProvider>();
   for (const repo of config.repos) {
-    const scope = openPrScope(config, repo, workspaceDir);
+    const scope = openPrScope(config, repo, workspaceDir, process.env);
     if ("target" in scope) watched.add(scope.target.provider);
   }
   const workspaceEnv = { ...process.env, DEVINTERN_WORKSPACE_DIR: workspaceDir };
-  if (hasGitHubFollowUpCredentials(workspaceEnv, workspaceUsesHostedApp(workspaceDir))) {
+  if (
+    hasGitHubCredential(workspaceEnv) ||
+    followUpsUseCustomGitHubApp(process.env, workspaceUsesHostedApp(workspaceDir))
+  ) {
     watched.add("github");
   }
   return (repoName) => {
     const repo = config.repos.find((candidate) => candidate.name === repoName);
     const limit = repo && repoMaxOpenPrs(config, repo);
     if (!repo || !limit) return null;
-    const scope = openPrScope(config, repo, workspaceDir);
+    const scope = openPrScope(config, repo, workspaceDir, process.env);
     if (!("target" in scope) || !watched.has(scope.target.provider)) return null;
     return { limit, target: scope.target };
   };

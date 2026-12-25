@@ -34,6 +34,7 @@ import {
   parseGitRemoteUrl,
   resolveGitLabCodeHostConfig,
 } from "../code-host";
+import { followUpsUseCustomGitHubApp } from "../code-host/github/app-setup";
 import { agentStartMaxAttempts } from "../agent/agent-start-failure";
 import { CREATE_PR_PATTERN } from "../automation/config";
 import { hasGitHubRelayRouting, loadRelayState } from "../relay/state";
@@ -442,10 +443,11 @@ function agentTimeout(env: Env): number | null {
 function openPrLimits(input: WorkerPlanInput): { openPrs?: Record<string, number> } {
   const { config, env, repoEnvs, relay } = input;
   if (isAutomationsOnly(config)) return {};
+  const customApp = followUpsUseCustomGitHubApp(env, relay.usesHostedApp);
   const limits = config.repos.flatMap((repo): Array<[string, number]> => {
     const limit = repoMaxOpenPrs(config, repo);
     if (limit === undefined) return [];
-    const scope = resolveOpenPrScope(repo, repoEnvs[repo.name] ?? env, relay.usesHostedApp);
+    const scope = resolveOpenPrScope(repo, repoEnvs[repo.name] ?? env, { customApp });
     return "target" in scope ? [[repo.name, limit]] : [];
   });
   return limits.length > 0 ? { openPrs: Object.fromEntries(limits) } : {};

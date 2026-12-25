@@ -29,6 +29,7 @@ import type { TaskTrackerClient } from "../trackers/client";
 import type { WorkerReloadRegistry } from "./worker-runtime";
 import { manageMentionSweeps } from "./mention-sweep-manager";
 import { explicitGitHubToken, resolveGitHubAuth } from "@devintern/task-trackers";
+import { followUpsUseCustomGitHubApp } from "../code-host/github/app-setup";
 import { hasGitHubCredential } from "../code-host/github/auth";
 import { explainedCiFailureIds, latestNoChangeExplanation } from "../review/ci-fix-explanation";
 
@@ -208,13 +209,9 @@ function hasFleetGitHubCredentials(
   slugs: string[],
   usesHostedApp: boolean,
 ): boolean {
-  const hasCustomAppCredentials = Boolean(
-    process.env.GITHUB_APP_ID &&
-    (process.env.GITHUB_APP_PRIVATE_KEY_PATH || process.env.GITHUB_APP_PRIVATE_KEY_BASE64),
-  );
   return (
     hasGitHubCredential({ ...process.env, DEVINTERN_WORKSPACE_DIR: workspaceDir }) ||
-    (!usesHostedApp && hasCustomAppCredentials) ||
+    followUpsUseCustomGitHubApp(process.env, usesHostedApp) ||
     slugs.some((slug) => hasGitHubCredential(fleetGitHubEnvForRepo(config, workspaceDir, slug)))
   );
 }

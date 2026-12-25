@@ -9,7 +9,7 @@
  *
  * Callers decide what is held: tracker tickets, Sentry fixes, and scheduled
  * `open_pr = true` automations ask first, everything else only reserves. A
- * registry that cannot be read never holds work.
+ * registry or environment file that cannot be read never holds work.
  */
 
 import { basename } from "path";
@@ -97,7 +97,8 @@ export class OpenPrLimiter {
   /** Repositories whose hold was logged, with the reservations counted then. */
   private readonly holding = new Map<string, { pending: number }>();
   private readonly tickets = new Map<string, HeldTicket>();
-  private registryFailed = false;
+  /** Repositories that could not be counted last time; warned once until they can. */
+  private readonly uncounted = new Set<string>();
   private persisted: string | undefined;
   private timer: ReturnType<typeof setInterval> | undefined;
 
@@ -187,29 +188,39 @@ export class OpenPrLimiter {
     this.persist();
   }
 
-  /** `undefined` when the registry cannot be read; no limit counts as room. */
+  /**
+   * `undefined` when the rule or the registry cannot be read; no limit counts
+   * as room. Never throws: it runs from a bare timer and outside its callers'
+   * error handling.
+   */
   private usageOf(repo: string): { usage: OpenPrUsage; prs: AgentPr[] } | undefined {
-    const rule = this.options.ruleFor(repo);
-    if (!rule) return { usage: { limit: Infinity, open: 0, pending: 0 }, prs: [] };
-    let prs: AgentPr[];
+    let rule: OpenPrRule | null;
+    let prs: AgentPr[] = [];
     try {
-      prs = this.options.workerState
-        .listOpenAgentChangeRequests()
-        .filter((pr) => isPrOfTarget(pr, rule.target));
-      this.registryFailed = false;
+      // Reads the workspace's and the repository's environment files.
+      rule = this.options.ruleFor(repo);
+      if (rule) prs = this.openPrsOf(rule);
+      this.uncounted.delete(repo);
     } catch (error) {
-      if (!this.registryFailed) {
-        this.registryFailed = true;
+      if (!this.uncounted.has(repo)) {
+        this.uncounted.add(repo);
         console.warn(
-          `⚠️  [worker] could not count open pull requests, so max_open_prs holds nothing: ${(error as Error).message}`,
+          `⚠️  [worker] ${repo}: could not read its settings or count its open pull requests, so max_open_prs holds nothing: ${(error as Error).message}`,
         );
       }
       return undefined;
     }
+    if (!rule) return { usage: { limit: Infinity, open: 0, pending: 0 }, prs };
     return {
       usage: { limit: rule.limit, open: prs.length, pending: this.pending(repo, prs) },
       prs,
     };
+  }
+
+  private openPrsOf({ target }: OpenPrRule): AgentPr[] {
+    return this.options.workerState
+      .listOpenAgentChangeRequests()
+      .filter((pr) => isPrOfTarget(pr, target));
   }
 
   /** Reservations of `repo` with no registered PR yet; each PR settles one of them. */

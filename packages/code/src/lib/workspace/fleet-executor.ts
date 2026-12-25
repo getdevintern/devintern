@@ -990,8 +990,9 @@ export function createGatedFleetTaskExecutor(
     try {
       return await execute(taskKey, routable, held.claim, openPrs, onOutcome);
     } finally {
-      openPrs.settle();
+      // First: a claim that leaks defers every later run of the ticket.
       held.release();
+      openPrs.settle();
     }
   };
 }

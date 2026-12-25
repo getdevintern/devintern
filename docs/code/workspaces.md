@@ -244,7 +244,7 @@ max_open_prs = 1    # replaces the default; 0 means no limit
 
 `devintern worker queue` and the dashboard's **Queued** list show the waiting tickets with the reason, and `devintern worker status` shows each repository's count. A change applies as soon as the worker reloads `workspace.toml`.
 
-The limit works only where the worker can see pull requests close: GitHub repositories, and GitLab repositories with [GitLab code-host support](./gitlab-integration.md) set up. It is ignored for Bitbucket repositories, and for repositories without credentials for PR follow-up; `devintern worker doctor` lists them. If you add the first credentials for a code host while the worker is running, restart it.
+The limit works only where the worker can see pull requests close: GitHub repositories, and GitLab repositories with [GitLab code-host support](./gitlab-integration.md) set up. It is ignored for Bitbucket repositories, and for repositories without credentials for PR follow-up (a customer-owned GitHub App counts only when its credentials are in the workspace `.env`); `devintern worker doctor` lists them. If you add the first credentials for a code host while the worker is running, restart it.
 
 ## Environment
 

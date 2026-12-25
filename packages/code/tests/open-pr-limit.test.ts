@@ -9,6 +9,7 @@ import { join } from "path";
 import type { ChangeDetector } from "../src/lib/acquirers/change-detector";
 import type { AutomationAcquirerOptions } from "../src/lib/automation/acquirer-options";
 import { AutomationStateStore } from "../src/lib/automation/state";
+import { GitHubReviewsClient } from "../src/lib/code-host/github/reviews";
 import { DashboardData } from "../src/lib/observability/dashboard-api";
 import {
   openPrHoldLines,
@@ -34,10 +35,15 @@ import {
   createWorkspaceTaskAcquirer,
 } from "../src/lib/workspace/fleet-executor";
 import type { FleetTask, RepoManagerLike } from "../src/lib/workspace/fleet-executor";
+import {
+  buildFleetEventAcquirers,
+  createFleetGitHubClientResolver,
+} from "../src/lib/workspace/fleet-event-acquirers";
 import { createOpenPrRules, resolveOpenPrScope } from "../src/lib/workspace/open-pr-target";
 import type { OpenPrRule } from "../src/lib/workspace/open-pr-target";
 import { openWorkspaceState } from "../src/lib/workspace/state";
 import type { WorkspaceState } from "../src/lib/workspace/state";
+import { findTaskClaim } from "../src/lib/workspace/task-claims";
 import { createWorkerRuntime } from "../src/lib/workspace/worker-runtime";
 import { buildScheduledAcquirers } from "../src/lib/workspace/worker-scheduled-acquirers";
 import {
@@ -151,7 +157,7 @@ describe("max_open_prs in workspace.toml", () => {
 
 describe("where the limit applies", () => {
   const scope = (remote: string, env: Record<string, string>) =>
-    resolveOpenPrScope({ env: {}, remote }, env, false);
+    resolveOpenPrScope({ env: {}, remote }, env, { customApp: false });
 
   test("only where the worker can see pull requests close", () => {
     expect(scope("git@github.com:acme/api.git", { GITHUB_TOKEN: "x" })).toEqual({
@@ -199,6 +205,98 @@ remote = "git@bitbucket.org:acme/legacy.git"
     expect(check?.items?.join()).toContain("legacy: the worker cannot see Bitbucket");
   });
 
+  describe("with a custom GitHub App", () => {
+    const APP = { GITHUB_APP_ID: "1", GITHUB_APP_PRIVATE_KEY_BASE64: "a2V5" };
+    const KEYS = [
+      ...Object.keys(APP),
+      "GITHUB_APP_PRIVATE_KEY_PATH",
+      "GITHUB_TOKEN",
+      "DEVINTERN_GITHUB_AUTH_MODE",
+      "WORKER_RELAY_URL",
+    ];
+    const APP_TOML = 'GITHUB_APP_ID = "1", GITHUB_APP_PRIVATE_KEY_BASE64 = "a2V5"';
+    let saved: Array<[string, string | undefined]>;
+
+    beforeEach(() => {
+      saved = KEYS.map((key) => [key, process.env[key]]);
+      for (const key of KEYS) delete process.env[key];
+    });
+    afterEach(() => {
+      for (const [key, value] of saved) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    });
+
+    const configWith = (backendEnv: string, frontendEnv = "") =>
+      parseWorkspaceConfig(
+        TWO_REPOS("max_open_prs = 1")
+          .replace('{ GITHUB_TOKEN = "test-token" }', `{ ${backendEnv} }`)
+          .replace('{ GITHUB_TOKEN = "test-token" }', `{ ${frontendEnv} }`),
+      );
+
+    /** Whether the worker polls PRs, holds backend, and what the doctor lists. */
+    async function outcome(config: WorkspaceConfig) {
+      openPr(1, "T-1");
+      const acquirers = await buildFleetEventAcquirers({
+        config,
+        workspaceDir,
+        state,
+        repoManager: {} as RepoManagerLike,
+        intervalSeconds: 60,
+      });
+      const limiter = new OpenPrLimiter({
+        ruleFor: createOpenPrRules(config, workspaceDir),
+        workerState: state.workerState,
+      });
+      return {
+        polled: acquirers.some((acquirer) => acquirer.name === "poll:reviews"),
+        held: limiter.holdReason("backend") !== null,
+        ignored: (openPrLimitChecks(config, workspaceDir)[0]?.items ?? []).map(
+          (item) => item.split(":")[0],
+        ),
+      };
+    }
+
+    test("credentials only in a repository's env do not enforce the limit", async () => {
+      expect(await outcome(configWith(APP_TOML))).toEqual({
+        polled: false,
+        held: false,
+        ignored: ["backend", "frontend"],
+      });
+    });
+
+    test("nor when another repository's token starts the poller", async () => {
+      const config = configWith(APP_TOML, 'GITHUB_TOKEN = "test-token"');
+      expect(await outcome(config)).toEqual({ polled: true, held: false, ignored: ["backend"] });
+      // Why: the poller's client for backend has nothing to authenticate with.
+      const clientFor = createFleetGitHubClientResolver(
+        config,
+        workspaceDir,
+        false,
+        GitHubReviewsClient,
+      );
+      await expect(clientFor("acme/backend").getToken("acme", "backend")).rejects.toThrow(
+        "No GitHub authentication configured",
+      );
+    });
+
+    test("credentials in the worker's environment enforce it", async () => {
+      Object.assign(process.env, APP);
+      expect(await outcome(configWith(""))).toEqual({ polled: true, held: true, ignored: [] });
+    });
+
+    test("the doctor reads them from the workspace .env", () => {
+      writeFileSync(
+        join(workspaceDir, ".env"),
+        Object.entries(APP)
+          .map(([key, value]) => `${key}=${value}\n`)
+          .join(""),
+      );
+      expect(openPrLimitChecks(configWith(""), workspaceDir)).toEqual([]);
+    });
+  });
+
   test("the doctor check is absent when every limit is enforced or none is set", () => {
     for (const toml of [TWO_REPOS(), TWO_REPOS("max_open_prs = 1")]) {
       expect(openPrLimitChecks(parseWorkspaceConfig(toml), workspaceDir)).toEqual([]);
@@ -211,19 +309,21 @@ describe("OpenPrLimiter", () => {
   let now: number;
   let limit: number;
 
+  const ruleOf = (repo: string): OpenPrRule | null =>
+    limit === 0
+      ? null
+      : {
+          limit,
+          target: {
+            provider: "github",
+            instanceUrl: "https://github.com",
+            projectPath: `acme/${repo}`,
+          },
+        };
+
   const limiterWith = (overrides: Partial<OpenPrLimiterOptions> = {}) =>
     new OpenPrLimiter({
-      ruleFor: (repo): OpenPrRule | null =>
-        limit === 0
-          ? null
-          : {
-              limit,
-              target: {
-                provider: "github",
-                instanceUrl: "https://github.com",
-                projectPath: `acme/${repo}`,
-              },
-            },
+      ruleFor: ruleOf,
       workerState: state.workerState,
       now: () => now,
       ...overrides,
@@ -343,6 +443,33 @@ describe("OpenPrLimiter", () => {
     expect(limiter.holdReason("backend", task("T-3"))).toBeNull();
     expect(limiter.holdReason("backend", task("T-3"))).toBeNull();
     expect(lines(warn, "max_open_prs holds nothing: database is locked")).toHaveLength(1);
+  });
+
+  test("a repository whose rule cannot be read is not held, and warns once", () => {
+    limit = 1;
+    openPr(1, "T-1");
+    openPr(2, "T-2", "acme/frontend");
+    let unreadable = false;
+    const limiter = limiterWith({
+      ruleFor: (repo) => {
+        if (unreadable && repo === "backend") throw new Error("EACCES: permission denied");
+        return ruleOf(repo);
+      },
+    });
+    expect(limiter.holdReason("backend")).not.toBeNull();
+    limiter.holdTicket({ taskKey: "T-3", source: "poll:jira", repo: "backend" }, "x");
+    expect(limiter.holdReason("frontend")).not.toBeNull();
+
+    unreadable = true;
+    // The other repository is still counted, which must not repeat the warning.
+    expect(() => limiter.refresh()).not.toThrow();
+    expect(() => limiter.refresh()).not.toThrow();
+    expect(limiter.holdReason("backend")).toBeNull();
+    expect(limiter.holdReason("frontend")).not.toBeNull();
+    expect(lines(warn, "max_open_prs holds nothing: EACCES")).toHaveLength(1);
+
+    unreadable = false;
+    expect(limiter.holdReason("backend")).not.toBeNull();
   });
 
   test("records nothing in the database until something is held", () => {
@@ -528,6 +655,43 @@ describe("tracker tickets", () => {
     await poller(config).tick();
     expect(ran).toEqual(["T-1"]);
     expect(limiter.holdReason("backend", { kind: "task", taskKey: "T-2" })).toBeNull();
+  });
+
+  /** Run T-1 to success with `duringRun` called while it works. */
+  const execute = (config: WorkspaceConfig, duringRun: () => void) =>
+    createFleetTaskExecutor({
+      config,
+      workspaceDir,
+      skips: state.skips,
+      repoManager: new FakeRepoManager(),
+      runTask: async () => {
+        duringRun();
+        return true;
+      },
+    })("T-1", { key: "T-1", labels: ["backend"], components: [] });
+
+  test("an environment file that becomes unreadable does not fail the finished run", async () => {
+    const config = parseWorkspaceConfig(TWO_REPOS("max_open_prs = 1"));
+    const limiter = useLimiter(config);
+    openPr(1, "OLD-1");
+    expect(limiter.holdReason("backend")).not.toBeNull();
+    // A directory cannot be read as a file, not even by root.
+    const result = await execute(config, () => mkdirSync(join(workspaceDir, ".env")));
+    expect(result).toBe(true);
+    expect(lines(warn, "max_open_prs holds nothing: EISDIR")).toHaveLength(1);
+    expect(findTaskClaim(workspaceDir, undefined, "T-1")).toBeUndefined();
+  });
+
+  test("a run releases its ticket even when the limit's accounting throws", async () => {
+    const config = parseWorkspaceConfig(TWO_REPOS("max_open_prs = 1"));
+    const limiter = useLimiter(config);
+    const refresh = spyOn(limiter, "refresh").mockImplementation(() => {
+      throw new Error("accounting failed");
+    });
+    await expect(execute(config, () => {})).rejects.toThrow("accounting failed");
+    expect(findTaskClaim(workspaceDir, undefined, "T-1")).toBeUndefined();
+    refresh.mockRestore();
+    expect(await execute(config, () => {})).toBe(true);
   });
 
   test("a ticket with its own open PR runs again after an edit at the limit", async () => {
