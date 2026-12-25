@@ -12,7 +12,7 @@
  */
 
 import { existsSync, mkdirSync, writeFileSync } from "fs";
-import { basename, join } from "path";
+import { basename, dirname, join, resolve } from "path";
 
 import type { RunOutcomeHint } from "../worker/run-outcome-protocol";
 import { TRY_SAMPLE_MARKER } from "../task/try-task";
@@ -106,6 +106,13 @@ export function tryRepoName(cwd: string): string {
 /** `<workspace>/try/<repo>/tasks`, the Markdown tasks folder of try mode. */
 export function tryTasksDir(workspaceDir: string, repoName: string): string {
   return join(workspaceDir, "try", repoName, "tasks");
+}
+
+/** Whether `dir` is a {@link tryTasksDir} of this workspace, for any of its repositories. */
+export function isTryTasksDir(workspaceDir: string, dir: string): boolean {
+  const path = resolve(dir);
+  const repoDir = dirname(path);
+  return basename(path) === "tasks" && dirname(repoDir) === resolve(workspaceDir, "try");
 }
 
 /** The prompt of the read-only scan. It asks for JSON only and forbids changes. */

@@ -272,3 +272,21 @@ export function stripAnsi(value: string): string {
   // oxlint-disable-next-line no-control-regex -- terminal escape sequences are the input here
   return value.replace(/\u001b\[[0-9;?]*[A-Za-z]|\u001b\][^\u0007]*\u0007/g, "").replace(/\r/g, "");
 }
+
+/**
+ * Make the checkout's `origin` read as `url` while fetch and push still reach
+ * the local bare remote: every git call but `remote get-url` rewrites it.
+ */
+export async function useHostedOrigin(fixture: WorkerInitFixture, url: string): Promise<void> {
+  await checkedCommand(["git", "remote", "set-url", "origin", url], fixture.repoDir, fixture.env);
+  const wrapper = join(fixture.root, "tools", "git");
+  rmSync(wrapper);
+  writeFileSync(
+    wrapper,
+    `#!/bin/sh
+case "$1 $2" in "remote get-url") exec '${Bun.which("git")}' "$@" ;; esac
+exec '${Bun.which("git")}' -c 'url.${fixture.remoteDir}.insteadOf=${url}' "$@"
+`,
+  );
+  chmodSync(wrapper, 0o755);
+}
