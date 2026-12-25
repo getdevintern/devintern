@@ -180,6 +180,24 @@ export interface RunDetailResponse {
   suggestions?: RunSuggestion[];
   /** Newest later run at the same work (absent when there is none or from older servers). */
   newerAttempt?: NewerAttempt;
+  /** The agent PR this run is about (absent when unregistered or from older servers). */
+  pr?: RunPullRequest;
+}
+
+/** What became of a run's PR, from the server's local registry. */
+export interface RunPullRequest {
+  provider: string;
+  instanceUrl: string;
+  /** Project path on the code host. */
+  repo: string;
+  prNumber: number;
+  /** `closed` also covers PRs that left the open state for an unknown reason. */
+  state: "open" | "merged" | "closed";
+  /** Merge time (epoch ms), when recorded. */
+  mergedAt?: number;
+  title?: string;
+  /** Whether the dashboard's diff view can show this PR. */
+  diffAvailable: boolean;
 }
 
 /** The newest later run at the same work as the run being viewed. */
