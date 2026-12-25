@@ -8,7 +8,7 @@ import {
 import { pullRequestReviewDecision } from "../code-host/github/review-decision";
 import { GitHubReviewsClient } from "../code-host/github/reviews";
 import { AUTO_MERGE_COMMENT_MARKER } from "./auto-merge-comment";
-import type { AutoMergeGitHub } from "./auto-merge";
+import type { AutoMergeGitHub } from "./auto-merge-types";
 import { ciChecksFromRollup, normalizeCiChecks } from "./ci-checks";
 
 /** A GitHub API 403: the credential lacks a permission. */
