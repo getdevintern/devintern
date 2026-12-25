@@ -44,6 +44,21 @@ function unrecoveredStartFailures(
     : failures;
 }
 
+/**
+ * The run a queued catch-up stands in for: the latest one, if it belongs to the
+ * last occurrence. An occurrence skipped for a usage limit records no run, so an
+ * older failed start is not what its catch-up retries.
+ */
+function retriedRun(
+  runs: readonly AdvisorRun[],
+  state: ScheduleState,
+  now: number,
+): AdvisorRun | undefined {
+  if (!state.catchUpPending || (state.nextDueAt ?? 0) <= now) return undefined;
+  const latest = runs[0];
+  return latest && latest.startedAt >= (state.lastScheduledAt ?? 0) ? latest : undefined;
+}
+
 /** When the schedule last showed life, or was legitimately held back. */
 function lastActivity(
   runs: readonly AdvisorRun[],
@@ -101,8 +116,10 @@ function judge(data: AdvisorData, schedule: AdvisorSchedule): FindingDraft | nul
   const limit = silenceLimit(schedule.schedule, now);
   if (knownSince > limit) return undefined;
 
-  const retryQueued = state.catchUpPending && (state.nextDueAt ?? 0) > now;
-  const failures = retryQueued ? [] : unrecoveredStartFailures(schedule, runs, state);
+  const retrying = retriedRun(runs, state, now);
+  const failures = unrecoveredStartFailures(schedule, runs, state).filter(
+    (run) => run !== retrying,
+  );
   // Before starts were recorded, a sweep that found nothing to estimate looks like a miss.
   const startsKnown = schedule.kind === "automation" || state.registeredAt !== undefined;
   const since = lastActivity(runs, state, knownSince);

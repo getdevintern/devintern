@@ -39,14 +39,14 @@ export function renderAdvisor(report: AdvisorReport): string {
   return [
     `${counted} in the last ${report.windowDays} days.`,
     ...report.findings.flatMap(findingLines),
+    ...(open > 0
+      ? ["", "Hide a finding with: devintern worker advise dismiss <key> [--reason <text>]"]
+      : []),
     ...(report.skipped.length > 0
       ? [
           "",
           `Not enough data: ${report.skipped.map(({ check, reason }) => `${check} (${reason})`).join(", ")}`,
         ]
-      : []),
-    ...(open > 0
-      ? ["", "Hide a finding with: devintern worker advise dismiss <key> [--reason <text>]"]
       : []),
   ].join("\n");
 }

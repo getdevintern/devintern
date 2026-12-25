@@ -92,6 +92,7 @@ test("text output gives the numbers, next step, docs and key, then one line of s
   expect(stdout).toContain("Docs: https://devintern.com/docs/code/automations#troubleshooting");
   expect(stdout).toContain(`Key:  ${KEY}`);
   expect(stdout.match(/^Not enough data: .*$/gm)).toHaveLength(1);
+  expect(stdout.trimEnd().split("\n").at(-1)).toStartWith("Not enough data: ");
 });
 
 test("dismiss hides a finding with its reason, reopen shows it again", () => {

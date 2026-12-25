@@ -92,6 +92,34 @@ describe("schedule-missed", () => {
     expect(fixture.keys(scheduleMissed)).toEqual([]);
   });
 
+  test("a queued catch-up hides only the failed start it retries", () => {
+    fixture.schedule({
+      last_started_at: NOW - HOUR,
+      catch_up_pending: 1,
+      next_due_at: NOW + HOUR,
+    });
+    const older = fixture.run({ ...failedStart, ago: 3 * DAY });
+    const newer = fixture.run({ ...failedStart, ago: 2 * DAY });
+    expect(fixture.check(scheduleMissed)).toMatchObject({
+      findings: [{ metric: { value: 1 }, evidence: [{ automationId: "retro" }, { runId: older }] }],
+    });
+    const both = {
+      findings: [
+        {
+          metric: { value: 2 },
+          evidence: [{ automationId: "retro" }, { runId: newer }, { runId: older }],
+        },
+      ],
+    };
+    // The catch-up is for a later occurrence, skipped for a usage limit without a run.
+    fixture.db.run("UPDATE automation_schedules SET last_scheduled_at = ?", [NOW - HOUR]);
+    expect(fixture.check(scheduleMissed)).toMatchObject(both);
+    // Or for a later run that was deferred.
+    fixture.db.run("UPDATE automation_schedules SET last_scheduled_at = NULL");
+    fixture.run(retro({ status: "deferred" }));
+    expect(fixture.check(scheduleMissed)).toMatchObject(both);
+  });
+
   test("a usage-limit deferral and a run still going are not misses", () => {
     fixture.schedule({ last_started_at: NOW - 3 * DAY, deferred_until: NOW - HOUR });
     expect(fixture.keys(scheduleMissed)).toEqual([]);
@@ -179,9 +207,9 @@ describe("automation-failing", () => {
 });
 
 describe("automation-no-result", () => {
-  /** `count` successful runs that share `hours` of agent time. */
-  function quietRuns(count: number, hours: number): number[] {
-    return fixture.runs(count, retro()).map((id) => {
+  /** `count` runs, successful by default, that share `hours` of agent time. */
+  function quietRuns(count: number, hours: number, seed: SeedRun = {}): number[] {
+    return fixture.runs(count, retro(seed)).map((id) => {
       fixture.insert("run_agent_usage", {
         run_id: id,
         step: "implement",
@@ -207,11 +235,32 @@ describe("automation-no-result", () => {
   test("too few runs or too little agent time is too little data", () => {
     quietRuns(7, 7);
     expect(fixture.check(automationNoResult)).toEqual({
-      skipped: "7 of 8 successful runs needed",
+      skipped: "7 of 8 runs needed",
     });
     fixture.run(retro());
     fixture.db.run("UPDATE run_agent_usage SET duration_ms = 60000");
     expect(fixture.check(automationNoResult)).toEqual({ skipped: "0.1 of 2 agent hours needed" });
+  });
+
+  test("runs that did not succeed count toward both minimums", () => {
+    quietRuns(4, 1);
+    quietRuns(1, 0.25, { status: "failed" });
+    quietRuns(1, 0.25, { status: "escalated" });
+    quietRuns(1, 0.25, { status: "abandoned" });
+    // Neither an interrupted run nor one still going has an outcome.
+    quietRuns(1, 1, { status: "failed", clean_stop: 1 });
+    quietRuns(1, 1, { status: "in_progress" });
+    expect(fixture.check(automationNoResult)).toEqual({ skipped: "7 of 8 runs needed" });
+    const [last] = quietRuns(1, 0.2, { status: "failed" });
+    expect(fixture.check(automationNoResult)).toEqual({ skipped: "1.9 of 2 agent hours needed" });
+    fixture.db.run("UPDATE run_agent_usage SET duration_ms = ? WHERE run_id = ?", [
+      0.25 * HOUR,
+      last ?? null,
+    ]);
+    expect(fixture.check(automationNoResult)).toMatchObject({
+      findings: [{ key: "automation-no-result:retro", metric: { value: 2, count: 8 } }],
+    });
+    expect(fixture.keys(automationFailing)).toEqual([]);
   });
 
   test("a PR, a delegated task or a suggestion is a result", () => {

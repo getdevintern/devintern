@@ -1,13 +1,13 @@
 /**
  * An automation that spends agent time without leaving anything behind: no PR,
  * no delegated task or filed ticket, no suggestion. Only information, because a
- * maintenance job that finds nothing to do is healthy. Failed runs are left to
- * `automation-failing`.
+ * maintenance job that finds nothing to do is healthy. Every settled run counts,
+ * whatever its outcome: a failed or handed-back run spent its agent time too.
  */
 
 import { findingSubject, runEvidence, sampleNeeded } from "../check";
 import type { AdvisorCheck } from "../check";
-import { ADVISOR_WINDOW_DAYS } from "../data";
+import { ADVISOR_WINDOW_DAYS, isSettled } from "../data";
 import type { FindingDraft } from "../types";
 
 const CHECK = "automation-no-result";
@@ -27,7 +27,7 @@ export const automationNoResult: AdvisorCheck = {
     let largestSample = 0;
     let mostHours = 0;
     for (const [id, all] of byAutomation) {
-      const runs = all.filter((run) => run.status === "succeeded");
+      const runs = all.filter(isSettled);
       largestSample = Math.max(largestSample, runs.length);
       if (runs.length < MIN_RUNS) continue;
       const times = data.agentTimeMs(runs.map((run) => run.id));
@@ -56,7 +56,7 @@ export const automationNoResult: AdvisorCheck = {
       });
     }
     if (largestSample < MIN_RUNS) {
-      return { skipped: sampleNeeded(largestSample, MIN_RUNS, "successful runs") };
+      return { skipped: sampleNeeded(largestSample, MIN_RUNS) };
     }
     if (mostHours < MIN_AGENT_HOURS) {
       return {
