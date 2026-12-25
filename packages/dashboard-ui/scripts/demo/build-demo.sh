@@ -20,9 +20,10 @@
 #       output before publishing. Exits non-zero if scrubbing left a leak.
 #
 #       Security-sensitive runs are left out by default: security automations,
-#       tasks tagged [Security] or described as a security issue, and runs
-#       related to them (same task or PR, delegated work). --keep-run does not
-#       bring them back. Name any the rules miss with --exclude-run or
+#       tasks tagged [Security], titled fix(security): or security:, or
+#       described as a security issue, tasks created from a private bug
+#       report, and runs related to them (same task or PR, delegated work).
+#       --keep-run does not bring them back. Name any the rules miss with --exclude-run or
 #       --exclude-task. Other transcripts and artifacts that mention them are
 #       dropped. Runs whose ticket title could not be recovered are left out
 #       too and listed by id; after reviewing one, add it back with

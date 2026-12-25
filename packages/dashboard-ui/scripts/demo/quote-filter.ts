@@ -18,6 +18,7 @@ const GAP = `(?:\\\\[nrt]|[^${WORD}]){1,12}`;
 const GENERIC_TITLES = new Set([
   "acceptance criteria",
   "background",
+  "bug report",
   "context",
   "description",
   "details",
