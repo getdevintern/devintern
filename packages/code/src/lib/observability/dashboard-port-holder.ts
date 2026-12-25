@@ -22,6 +22,7 @@ export async function runLookupCommand(
 ): Promise<string | null> {
   try {
     const child = Bun.spawn([command, ...args], {
+      env: process.env,
       stdin: "ignore",
       stdout: "pipe",
       stderr: "ignore",

@@ -36,6 +36,7 @@ import { AGENT_CGROUP_PROCS_ENV } from "@devintern/agent-harness";
 import { existsSync, mkdirSync, readFileSync, rmdirSync, writeFileSync } from "fs";
 import { basename, dirname, join } from "path";
 
+import { WORKER_SUBPROCESS_ENV } from "../config/config-dir";
 import type { WorkspaceExecutionSettings } from "../workspace/config-types";
 // The daemon's leaf: cgroup v2 forbids processes in an inner node.
 import { DAEMON_CGROUP_LEAF, hostTotalMemoryBytes } from "./host-memory";
@@ -257,8 +258,11 @@ function addAgentCgroup(dir: string, limitBytes: number): boolean {
 /**
  * Wrap a job subprocess so it runs in its own memory-limited cgroup.
  *
- * Unchanged command/args/env when per-job cgroups are not enabled, so every
- * caller works the same on hosts without them.
+ * Unwrapped when per-job cgroups are not enabled, so every caller works the
+ * same on hosts without them.
+ *
+ * Worker tasks run in the checkout with a composed environment, so Bun must not
+ * fill missing keys from the `.env` files there.
  *
  * @param command - Executable.
  * @param args - Its arguments.
@@ -271,9 +275,11 @@ export function jobMemorySpawn(
 ): JobMemorySpawn {
   // A job never owns the service cgroup, even if an agent starts a worker in it.
   const { [DELEGATED_CGROUP_ENV]: _delegated, [AGENT_CGROUP_PROCS_ENV]: _agents, ...jobEnv } = env;
+  const isWorkerTask = command === process.execPath && jobEnv[WORKER_SUBPROCESS_ENV] === "1";
+  const commandArgs = isWorkerTask ? ["--no-env-file", ...args] : [...args];
   const passthrough: JobMemorySpawn = {
     command,
-    args: [...args],
+    args: commandArgs,
     env: jobEnv,
     onClose: () => ({ exceeded: false }),
   };
@@ -311,7 +317,7 @@ export function jobMemorySpawn(
       `echo $$ > "$0" 2>/dev/null || unset ${JOB_MEMORY_LIMIT_ENV} ${AGENT_CGROUP_PROCS_ENV}; exec "$@"`,
       join(dir, split ? CLI_LEAF : "", "cgroup.procs"),
       command,
-      ...args,
+      ...commandArgs,
     ],
     env: {
       ...jobEnv,

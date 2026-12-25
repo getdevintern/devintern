@@ -61,7 +61,12 @@ export async function runCommand(
   argv: string[],
   timeoutMs: number,
 ): Promise<{ exitCode: number; stderr: string }> {
-  const proc = Bun.spawn(argv, { stdout: "ignore", stderr: "pipe", stdin: "ignore" });
+  const proc = Bun.spawn(argv, {
+    env: process.env,
+    stdout: "ignore",
+    stderr: "pipe",
+    stdin: "ignore",
+  });
   const done = Promise.all([proc.exited, new Response(proc.stderr).text()]);
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<"timeout">((resolve) => {

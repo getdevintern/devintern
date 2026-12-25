@@ -1,4 +1,5 @@
 import { captureError, flushErrorTracking } from "@devintern/utils";
+import { withoutAutoloadedEnv } from "../cli/autoloaded-env";
 import { loadEnvironment } from "../cli/bootstrap";
 import { setManualWorkspaceStateDir } from "../config/config-dir";
 import { endRun } from "../state/run-recorder";
@@ -23,7 +24,7 @@ export { parseAutoMergeArgs } from "./auto-merge-args";
 
 /** Use a registered repo's workspace layers for manual PR commands. */
 async function loadReviewEnvironment(changeUrl: string): Promise<void> {
-  const credentials = await workspaceCredentialsForChange(changeUrl);
+  const credentials = await withoutAutoloadedEnv(() => workspaceCredentialsForChange(changeUrl));
   if (credentials) {
     const workspaceDir = resolveWorkspaceDir();
     ensureWorkspaceCodeState(workspaceDir);
