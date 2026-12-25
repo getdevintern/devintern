@@ -128,7 +128,13 @@ function harnessRows(harnesses: HarnessTally): RunStatsHarness[] {
     }));
 }
 
-/** Aggregate run statistics; see `RunStore.getStats`. */
+/**
+ * Aggregate run statistics; see `RunStore.getStats`.
+ *
+ * Rates are computed over terminal runs only (in-progress and deferred runs
+ * have no outcome yet). Durations use `finished_at - started_at` of succeeded
+ * runs, a proxy for ticket-to-PR time.
+ */
 export function queryRunStats(db: Database, windowMs: number | null, timeZone: string): RunStats {
   const now = Date.now();
   const since = windowMs === null ? 0 : now - windowMs;

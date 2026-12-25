@@ -21,6 +21,7 @@ import { RunAgentUsageTable } from "./run-agent-usage";
 import { queryAgentUsageBreakdown } from "./run-agent-usage-breakdown";
 import type { AgentUsageBreakdown, AgentUsageScope } from "./run-agent-usage-breakdown";
 import { ownerProcessColumns } from "./run-owner";
+import { RunPrWorkReader } from "./run-pr-work";
 import { initRunsSchema } from "./run-schema";
 import { listShippedRunCandidates } from "./run-shipped";
 import type { ShippedRunCandidates } from "./run-shipped";
@@ -747,12 +748,7 @@ export class RunStore {
   }
 
   /**
-   * Aggregate run statistics over a time window.
-   *
-   * Rates are computed over terminal runs only (in-progress and deferred runs
-   * have no outcome yet). Durations use `finished_at - started_at` of
-   * succeeded runs — a proxy for ticket-to-PR time, since the schema has no
-   * PR-created timestamp.
+   * Aggregate run statistics over a time window; see {@link queryRunStats}.
    *
    * @param windowMs - Include runs started within the last `windowMs`
    *                   milliseconds; `null` for all time
@@ -765,6 +761,11 @@ export class RunStore {
   /** Succeeded auto-merge and automation runs for the stats "shipped" metric. */
   listShippedRunCandidates(since: number): ShippedRunCandidates {
     return listShippedRunCandidates(this.db, since);
+  }
+
+  /** Runs and agent work behind the PR outcomes by implementation model. */
+  get prWork(): RunPrWorkReader {
+    return new RunPrWorkReader(this.db);
   }
 
   /**

@@ -161,7 +161,7 @@ function initAgentPrSchema(db: Database): void {
 }
 
 /**
- * Add the merge-outcome columns to a registry created before they existed.
+ * Add the merge-outcome and size columns to a registry created before they existed.
  * A concurrent opener racing the same `ALTER TABLE` sees SQLite's
  * duplicate-column error, which means the migration already applied.
  */
@@ -173,6 +173,7 @@ function addAgentPrCloseColumns(db: Database): void {
     ["host_merged_at", "INTEGER"],
     ["merged_into", "TEXT"],
     ["merged_into_default", "INTEGER"],
+    ["changed_lines", "INTEGER"],
   ]) {
     if (columns.includes(name)) continue;
     try {
@@ -208,6 +209,7 @@ function createAgentPrTable(db: Database): void {
       host_merged_at INTEGER,
       merged_into TEXT,
       merged_into_default INTEGER,
+      changed_lines INTEGER,
       created_at INTEGER NOT NULL,
       updated_at INTEGER NOT NULL,
       PRIMARY KEY (provider, instance_url, project_path, change_number)

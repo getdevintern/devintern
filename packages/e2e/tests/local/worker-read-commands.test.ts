@@ -283,6 +283,7 @@ test.skipIf(!builtCli)(
       expect(stats.stats?.interruptedByStop).toBe(0);
       // The only run of the window: its agent calls are the window's.
       expect(stats.stats?.agentUsage).toEqual(detail.agentUsage);
+      expect(stats.stats?.prOutcomes).toEqual({ prs: 0, groups: [], tokensPerMergedPr: [] });
       // One local run and no merges or automation runs: nothing shipped yet.
       expect(stats.stats?.shipped).toMatchObject({
         total: 0,
@@ -407,6 +408,7 @@ test.skipIf(!builtCli)(
       const { calls, callsWithTokens } = detail.agentUsage!;
       const usageLine = `Agent usage: tokens reported for ${callsWithTokens} of ${calls} call`;
       expect(statsText.stdout).toContain(usageLine);
+      expect(statsText.stdout).toContain("PR outcomes by implementation model: 1 PR opened");
       const showText = await worker.runCli(["worker", "runs", "show", String(runId)]);
       expect(showText.stdout).toContain(usageLine);
       // No worker stop interrupted a run, so the interrupted line stays hidden.

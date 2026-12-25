@@ -7,7 +7,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { AutomationActivity, AutomationDeferral } from "@/lib/api-automations";
-import type { AgentUsageBreakdown, RunActivity, StatsShipped } from "@/lib/api-stats";
+import type { AgentUsageBreakdown, PrOutcomes, RunActivity, StatsShipped } from "@/lib/api-stats";
 import { TASKS_URL } from "@/lib/api-create-task";
 import type { RunSuggestion } from "./api-suggestions";
 
@@ -539,6 +539,7 @@ export interface StatsResponse {
     mergedPrsPerWeek?: { weekStart: string; count: number }[];
     shipped?: StatsShipped; // Absent from older workers.
     agentUsage?: AgentUsageBreakdown; // Absent from older workers.
+    prOutcomes?: PrOutcomes; // Absent from older workers.
     medianDurationMs: number | null;
     byHarness: {
       harness: string;

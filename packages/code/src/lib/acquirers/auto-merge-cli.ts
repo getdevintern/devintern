@@ -142,6 +142,7 @@ export function parseAutoMergeResultLine(output: string): AutoMergeResult | null
         ...(isCiChecksProblem(record.ciWaitProblem) ? { ciWaitProblem: record.ciWaitProblem } : {}),
         ...(record.ciChecksUnread === true ? { ciChecksUnread: true } : {}),
         ...(record.approvalWait === true ? { approvalWait: true } : {}),
+        ...(typeof record.changedLines === "number" ? { changedLines: record.changedLines } : {}),
       };
     }
   }

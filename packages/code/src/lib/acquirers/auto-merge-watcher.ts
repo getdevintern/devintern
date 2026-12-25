@@ -571,6 +571,7 @@ export class AutoMergeWatcherAcquirer implements Acquirer {
         if (!team) {
           this.options.workerState.markAgentPrClosed(repo, prNumber, "merged", {
             mergedAt: finishedAt,
+            changedLines: result.changedLines,
           });
         }
         markDecided();

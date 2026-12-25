@@ -16,6 +16,8 @@ export interface CiChange {
   merged?: unknown;
   /** Host merge timestamp (ISO string), when the provider reports one. */
   mergedAt?: unknown;
+  /** Lines the change adds plus removes, when the host reports it. */
+  changedLines?: number;
   headSha?: string;
   headRepository?: string;
 }

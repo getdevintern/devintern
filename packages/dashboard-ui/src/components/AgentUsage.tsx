@@ -27,7 +27,7 @@ function Unknown() {
   return <span className="text-subtle-foreground">unknown</span>;
 }
 
-function Tokens({ count }: { count: number | undefined }) {
+export function Tokens({ count }: { count: number | undefined }) {
   if (count === undefined) return <Unknown />;
   return <span title={count.toLocaleString("en-US")}>{compact.format(count)}</span>;
 }
@@ -109,7 +109,7 @@ function UsageTable({ groups }: { groups: AgentUsageGroup[] }) {
   );
 }
 
-function Count({ label, children }: { label: string; children: React.ReactNode }) {
+export function Count({ label, children }: { label: string; children: React.ReactNode }) {
   return (
     <div className="min-w-0">
       <dt className="text-xs text-subtle-foreground">{label}</dt>

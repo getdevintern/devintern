@@ -94,6 +94,10 @@ for (const { name, startBranch, flags, base } of [
         expect(db.query("SELECT task_key, status, pr_url FROM runs").all()).toEqual([
           { task_key: TASK_KEY, status: "succeeded", pr_url: s.github.prUrl },
         ]);
+        // The size `worker stats` groups by: one line changed.
+        expect(db.query("SELECT changed_lines FROM agent_prs").all()).toEqual([
+          { changed_lines: 2 },
+        ]);
       } finally {
         db.close();
       }

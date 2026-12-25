@@ -94,6 +94,17 @@ export function countPatchLines(patch: string): { additions: number; deletions: 
   return { additions, deletions };
 }
 
+/** Added plus removed lines of a PR payload, or `undefined` unless it reports both. */
+export function changedLinesFromPr(pr: {
+  additions?: unknown;
+  deletions?: unknown;
+}): number | undefined {
+  const { additions, deletions } = pr;
+  if (typeof additions !== "number" || typeof deletions !== "number") return undefined;
+  const lines = additions + deletions;
+  return Number.isSafeInteger(lines) && lines >= 0 ? lines : undefined;
+}
+
 /** Add git headers to the bare hunks GitHub and GitLab send for one file. */
 export function buildFilePatch(
   file: Pick<ChangeDiffFile, "path" | "oldPath" | "status">,
