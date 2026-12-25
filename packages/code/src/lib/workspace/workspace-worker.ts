@@ -19,6 +19,7 @@
 import { dirname, resolve } from "path";
 
 import type { Acquirer } from "../../worker";
+import { startAdvisor } from "../advisor/scheduler";
 import { startNotificationMaintenance } from "../notifications/maintenance";
 import { TaskThreadReporter } from "../notifications/task-thread-delivery";
 import { stripTaskThreadEnv } from "../notifications/task-thread-target";
@@ -549,6 +550,7 @@ export async function runWorkspaceWorker(options: RunWorkspaceWorkerOptions): Pr
         notificationDelivery.start();
         taskThreadReporter.start();
         startPlanSupervisor(runtime, config, workspaceDir);
+        runtime.onStop("advisor", startAdvisor({ workspaceDir, dbPath: state.dbPath }));
         if (!isAutomationsOnly(config)) startJiraWebhookRefresh(runtime, workspaceDir);
         // Re-read the file now that the lock is held: records which version
         // is live (or why the on-disk version was rejected) for the dashboard.

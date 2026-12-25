@@ -10,6 +10,9 @@ import { catchUpJitterMs } from "./usage-limit-catch-up";
 import { RunStore } from "../state/run-recorder";
 import type { RunOrigin } from "../state/run-recorder";
 
+/** `failure_stage` of a run recorded for an occurrence that never started. */
+export const START_FAILURE_STAGE = "start";
+
 /** A start failure is retried this long after it happened, plus the per-job jitter. */
 export const START_RETRY_DELAY_MS = 5 * 60_000;
 
@@ -84,7 +87,7 @@ export function recordStartFailureRun(
       ...(automation.repo ? { repo: automation.repo } : {}),
     });
     store.finishRun(runId, "failed", `could not start: ${message}`, {
-      failure: { outcomeClass: "environment", stage: "start", cause: message },
+      failure: { outcomeClass: "environment", stage: START_FAILURE_STAGE, cause: message },
     });
     return runId;
   } catch (recordError) {

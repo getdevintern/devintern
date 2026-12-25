@@ -1,6 +1,6 @@
 /**
  * Read-only worker commands (`devintern worker runs|stats|automations|prs|
- * queue|status|overview|logs|plans`) against the worker-embedded dashboard.
+ * queue|status|overview|logs|plans|advise`) against the worker-embedded dashboard.
  *
  * `worker --help` documents these as "no dashboard, worker, or network
  * needed; --json prints the matching /api response body". Production code:
@@ -50,6 +50,7 @@ const AUTOMATION_ID = "e2e-read-parity";
  *   differs between two calls by construction.
  * - `/api/worker` `usage.checkedAt`: the wall-clock time the usage-limit state
  *   was read, for the same reason.
+ * - `/api/advisor` `evaluatedAt`: the checks run live on every call.
  *
  * Every other route is compared byte-for-byte (after JSON parsing). Values
  * that change while the idle worker keeps logging (log entries, log source
@@ -59,6 +60,7 @@ const AUTOMATION_ID = "e2e-read-parity";
 const TIME_VARYING_FIELDS: Record<string, string[]> = {
   "/api/overview": ["generatedAt"],
   "/api/worker": ["usage.checkedAt"],
+  "/api/advisor": ["evaluatedAt"],
 };
 
 /**
@@ -253,6 +255,8 @@ test.skipIf(!builtCli)(
         [["runs", "artifacts", String(runId)], `/api/runs/${runId}/artifacts`],
         [["stats", "--window", "all"], "/api/stats?window=all"],
         [["stats", "--window", "7d"], "/api/stats?window=7d"],
+        [["advise"], "/api/advisor"],
+        [["advise", "--all"], "/api/advisor?all=true"],
         [["automations"], "/api/automations"],
         [["prs"], "/api/agent-prs"],
         [["prs", "--state", "merged"], "/api/agent-prs?state=merged"],

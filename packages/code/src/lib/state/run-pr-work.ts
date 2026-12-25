@@ -130,7 +130,17 @@ export class RunPrWorkReader {
       const row = parseRowObject(value, CONTEXT);
       workOf(row).calls.push(toCall(row));
     }
-    const rounds = this.db
+    for (const [runId, rounds] of this.verifyRounds(runIds)) {
+      const work = byRun.get(runId) ?? { calls: [], verifyRounds: 0 };
+      work.verifyRounds = rounds;
+      byRun.set(runId, work);
+    }
+    return byRun;
+  }
+
+  /** Verification passes that reached a verdict, by run id; a run without one has no entry. */
+  verifyRounds(runIds: readonly number[]): Map<number, number> {
+    const rows = this.db
       .query(
         `SELECT run_id, COUNT(*) AS rounds FROM run_stages
          WHERE stage = 'verify' AND run_id IN (SELECT value FROM json_each(?))
@@ -138,11 +148,12 @@ export class RunPrWorkReader {
              IN ('true', 'false')
          GROUP BY run_id`,
       )
-      .all(ids);
-    for (const value of rounds) {
-      const row = parseRowObject(value, CONTEXT);
-      workOf(row).verifyRounds = requireNumber(row, "rounds", CONTEXT);
-    }
-    return byRun;
+      .all(JSON.stringify(runIds));
+    return new Map(
+      rows.map((value) => {
+        const row = parseRowObject(value, CONTEXT);
+        return [requireNumber(row, "run_id", CONTEXT), requireNumber(row, "rounds", CONTEXT)];
+      }),
+    );
   }
 }

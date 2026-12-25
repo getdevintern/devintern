@@ -30,6 +30,7 @@ import {
   handleStats,
   handleWorkerStatus,
 } from "./lib/observability/dashboard-api";
+import { handleAdvisor } from "./lib/observability/dashboard-advisor";
 import { handleOverview } from "./lib/observability/dashboard-overview";
 import {
   DIFF_ROUTE_IDLE_TIMEOUT_SECONDS,
@@ -295,6 +296,7 @@ async function readLeafRoute(
       ? handleAgentPrDiff(data, params)
       : handleAgentPrDiscussion(data, params);
   }
+  if (pathname === "/api/advisor") return handleAdvisor(data, params);
   if (pathname === "/api/tasks/options") return handleTaskOptions();
   const detail = /^\/api\/tasks\/([^/]+)$/.exec(pathname);
   if (detail) return handleGetTask(data, detail[1]!);

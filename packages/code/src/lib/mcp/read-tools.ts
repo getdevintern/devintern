@@ -222,6 +222,37 @@ const READ_TOOLS: ReadTool[] = [
     query: (args) => ({ key: "stats", values: flags({ window: args.window }) }),
   }),
   readTool({
+    name: "get_advisor_findings",
+    title: "Get advisor findings",
+    description: [
+      "What keeps going wrong in this workspace? Lists recurring problems found from recorded runs and",
+      "schedules, each with its numbers and example runs, as `devintern worker advise --json`.",
+      "skipped names the checks that had too little data. It changes nothing: use get_run on the",
+      "evidence to find the cause, and get_stats for plain totals.",
+    ].join(" "),
+    input: {
+      all: z
+        .boolean()
+        .optional()
+        .describe("Also return dismissed and resolved findings (default: open ones only)"),
+    },
+    output: z.looseObject({
+      evaluatedAt: z.number(),
+      windowDays: z.number(),
+      findings: z.array(
+        z.looseObject({
+          key: z.string(),
+          severity: z.enum(["info", "warning"]),
+          status: z.enum(["open", "dismissed", "resolved"]),
+          title: z.string(),
+          detail: z.string(),
+        }),
+      ),
+      skipped: z.array(z.looseObject({ check: z.string(), reason: z.string() })),
+    }),
+    query: (args) => ({ key: "advise", values: { all: args.all } }),
+  }),
+  readTool({
     name: "list_agent_prs",
     title: "List agent PRs",
     description: [

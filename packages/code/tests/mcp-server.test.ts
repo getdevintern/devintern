@@ -232,6 +232,7 @@ describe("devintern mcp", () => {
         "clear_harness_limit",
         "delegate_task",
         "enqueue_plan",
+        "get_advisor_findings",
         "get_automation_prompt",
         "get_env_status",
         "get_overview",
@@ -314,6 +315,8 @@ describe("devintern mcp", () => {
         ],
         ["list_automations", {}, "automations", []],
         ["get_stats", { window: "7d" }, "stats", ["--window", "7d"]],
+        ["get_advisor_findings", {}, "advise", []],
+        ["get_advisor_findings", { all: true }, "advise", ["--all"]],
         ["list_agent_prs", {}, "prs", []],
         ["get_queue", {}, "queue", []],
         ["get_worker_status", {}, "status", []],
@@ -667,7 +670,7 @@ describe("devintern mcp over stdio", () => {
     const init = messages.find((message) => message.id === 1);
     expect(init?.result.serverInfo).toMatchObject({ name: "devintern" });
     const list = messages.find((message) => message.id === 2);
-    expect(list?.result.tools).toHaveLength(42);
+    expect(list?.result.tools).toHaveLength(43);
   });
 });
 

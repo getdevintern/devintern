@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { Database } from "bun:sqlite";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { rmSync } from "fs";
 import { join } from "path";
 import { tmpdir } from "os";
@@ -36,6 +37,52 @@ describe("AutomationStateStore", () => {
     expect(state?.nextDueAt).toBe(901_000);
     expect(state?.leaseOwner).toBe("worker-a");
     reopened.close();
+  });
+
+  test("records how long a schedule is known and when it last started", () => {
+    const path = join(tmpdir(), `automation-${Date.now()}-${Math.random()}.db`);
+    paths.push(path);
+    const store = new AutomationStateStore(path);
+    const row = () => {
+      const db = new Database(path, { readonly: true });
+      try {
+        return db.query("SELECT registered_at, last_started_at FROM automation_schedules").get();
+      } finally {
+        db.close();
+      }
+    };
+    store.register(AUTOMATION, 1_000, AUTOMATION.id, 10);
+    store.register(AUTOMATION, 1_000, AUTOMATION.id, 20);
+    store.markStarted(AUTOMATION.id, 30);
+    expect(row()).toEqual({ registered_at: 10, last_started_at: 30 });
+    // A changed schedule is known from the change on.
+    store.register({ ...AUTOMATION, interval: "30m" }, 2_000, AUTOMATION.id, 40);
+    expect(row()).toEqual({ registered_at: 40, last_started_at: 30 });
+    store.close();
+    // Best-effort: a closed store must not break the run it reports on.
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    expect(() => store.markStarted(AUTOMATION.id, 50)).not.toThrow();
+    warn.mockRestore();
+  });
+
+  test("dates a schedule from before the columns by its last occurrence", () => {
+    const path = join(tmpdir(), `automation-${Date.now()}-${Math.random()}.db`);
+    paths.push(path);
+    const old = new Database(path);
+    old.run(`CREATE TABLE automation_schedules (automation_id TEXT PRIMARY KEY,
+      schedule_spec TEXT NOT NULL, next_due_at INTEGER NOT NULL, last_scheduled_at INTEGER,
+      lease_owner TEXT, lease_expires_at INTEGER, heartbeat_at INTEGER)`);
+    old.run(`INSERT INTO automation_schedules (automation_id, schedule_spec, next_due_at,
+      last_scheduled_at) VALUES ('cleanup', 'interval:15m', 9000, 500)`);
+    old.close();
+    const store = new AutomationStateStore(path);
+    store.register(AUTOMATION, 9_000, AUTOMATION.id, 700);
+    store.close();
+    const db = new Database(path, { readonly: true });
+    expect(db.query("SELECT registered_at FROM automation_schedules").get()).toEqual({
+      registered_at: 500,
+    });
+    db.close();
   });
 
   test("prevents overlap, advances skipped occurrence, and recovers stale leases", () => {

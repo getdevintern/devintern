@@ -1,3 +1,4 @@
+import { Database } from "bun:sqlite";
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import {
   existsSync,
@@ -180,11 +181,16 @@ describe("AutomationAcquirer", () => {
 
     test("runs normally when a harness is available", async () => {
       const now = { value: 0 };
-      const { acquirer, counts } = build(null, now);
+      const { acquirer, dbPath, counts } = build(null, now);
       await acquirer.start();
       now.value = 3_600_000;
       await acquirer.tick();
       expect(counts()).toEqual({ spawned: 1, resolved: 1 });
+      const db = new Database(dbPath, { readonly: true });
+      expect(
+        db.query("SELECT registered_at, last_started_at FROM automation_schedules").get(),
+      ).toEqual({ registered_at: 0, last_started_at: 3_600_000 });
+      db.close();
       await acquirer.stop();
     });
 

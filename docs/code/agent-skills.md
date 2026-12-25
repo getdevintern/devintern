@@ -4,7 +4,7 @@ sidebarLabel: "Agent Skills"
 description: "Use when you want Codex or Claude Code to set up a DevIntern worker, configure a workspace, delegate tasks, file a bug report, or inspect the worker through MCP."
 section: "Automation"
 order: 1
-dateModified: 2026-12-11
+dateModified: 2026-12-25
 tags: ["skills", "codex", "claude-code", "worker", "mcp"]
 ---
 
@@ -130,6 +130,7 @@ The dashboard assistant always uses `full`.
 | ------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
 | `list_runs`, `get_run`, `read_run_log`, `read_run_artifact`                                                                                       | Run history, one run's stages and retry eligibility, its agent transcripts and artifacts                                          |
 | `list_automations`, `get_stats`, `list_agent_prs`, `get_queue`, `get_worker_status`, `get_overview`, `read_worker_logs`                           | Same data as `devintern worker <automations\|stats\|prs\|queue\|status\|overview\|logs> --json`                                     |
+| `get_advisor_findings` | Recurring problems in the workspace, as `devintern worker advise --json` (see [Advisor](./advisor.md)) |
 | `get_workspace_config`                                                                                                                            | `workspace.toml` (inline secrets replaced by placeholders), its validated summary, and whether the worker applied the last edit |
 | `get_automation_prompt` | The text of an automation's prompt file in `~/.devintern/prompts/`, and which automations share it |
 | `get_env_status`                                                                                                                                  | Which env keys each scope sets and which tracker, code host, and Sentry credentials are missing. Never returns values            |
