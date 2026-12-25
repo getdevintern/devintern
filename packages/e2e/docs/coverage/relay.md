@@ -18,10 +18,10 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 
 - Surface: External dependency: relay, auth, licensing, and observability services
 - Status: `partial`
-- Evidence: `status` offline by default (gap `e2e-relay-worker-connect-status`): `tests/local/worker-connect-status.test.ts` (built CLI, fake Supabase auth, loopback relay; `bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test`). `trello`, `asana`, and `azure-devops` offline by default: `tests/local/worker-connect-trackers.test.ts` (next three rows). `linear --api-key` and `jira --api-token` offline by default, in the same file: see the rows "`worker connect linear --api-key` registers the relay source and a Linear webhook" and "`worker connect jira --api-token` registers the relay source and prints the ingest-URL admin steps". Linear and Jira OAuth sign-in offline by default: `tests/local/worker-linear-oauth.test.ts` ([tracker-linear](tracker-linear.md)) and `tests/local/worker-jira-oauth.test.ts` ([tracker-jira](tracker-jira.md)). `gitlab` live only: `tests/code/gitlab-relay.test.ts`
-- Missing: the `github` connect flow; offline `gitlab`. For `status`: refreshing an expired session, the "Unverified workspace repositories" and GitLab project footer lines (the fixture workspace has no repositories), and an unreachable relay.
+- Evidence: `status` offline by default (gap `e2e-relay-worker-connect-status`): `tests/local/worker-connect-status.test.ts` (built CLI, fake Supabase auth, loopback relay; `bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test`). `trello`, `asana`, and `azure-devops` offline by default: `tests/local/worker-connect-trackers.test.ts` (next three rows). `linear --api-key` and `jira --api-token` offline by default, in the same file: see the rows "`worker connect linear --api-key` registers the relay source and a Linear webhook" and "`worker connect jira --api-token` registers the relay source and prints the ingest-URL admin steps". Linear and Jira OAuth sign-in offline by default: `tests/local/worker-linear-oauth.test.ts` ([tracker-linear](tracker-linear.md)) and `tests/local/worker-jira-oauth.test.ts` ([tracker-jira](tracker-jira.md)). `gitlab` offline by default: `tests/local/worker-connect-gitlab.test.ts` (see the three `worker connect gitlab` rows at the end of this section), and live: `tests/code/gitlab-relay.test.ts`
+- Missing: the `github` connect flow. For `status`: refreshing an expired session, the "Unverified workspace repositories" and GitLab project footer lines (the fixture workspace has no repositories), and an unreachable relay.
 - Observed (unconfirmed intent), not asserted beyond the error text and exit code: when the relay rejects the stored relay token, `status` reuses it and prints only `Relay status failed: <relay error>`. No product caller passes `force` to `ensureRelayToken`, so a new token is not requested and no recovery step is named.
-- Last reviewed: 2026-12-15
+- Last reviewed: 2026-12-25
 
 ### `worker connect trello` (offline): relay source, then the board webhook
 
@@ -223,6 +223,36 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Observed (unconfirmed intent): git is still offered the expired stored access token, the agent runs and the branch is pushed, then the run fails with `pushed but PR creation failed`. The push works here because the remote is a local bare repository; real GitHub is expected to refuse an expired token, which was not tested. The test does not pin the push.
 - Missing: an HTTPS remote that rejects the expired token; recovery after the outage.
 - Last reviewed: 2026-12-23
+
+### `worker connect gitlab` (offline): one managed hook, rotated by a second run
+
+- Gap id: `e2e-relay-connect-gitlab`
+- Surface: External dependency: relay GitLab registration, GitLab project hooks
+- Status: `default`
+- Evidence: `tests/local/worker-connect-gitlab.test.ts`; `bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test`. GitLab 19: access check, begin registration, hook create, hook test, and complete registration in that order; the hook has the relay's ingest URL, signing token, and note, merge request, and pipeline events; `relay.json` holds the route. A second run updates the same hook with the new registration's URL and secrets. GitLab 18: legacy secret token only, and the output says so
+- Missing: the live contracts (a fake cannot detect real GitLab or relay drift; `tests/code/gitlab-relay.test.ts` is the live check); a hook test that really delivers to the ingest URL; the 400/422 fallback from a rejected signing token (unit-tested in `packages/code/tests/gitlab-webhook-admin.test.ts`); a remembered hook the user deleted or repurposed; several projects; gitlab.com; `--json`; `--takeover`; a relay that refuses the registration.
+- Last reviewed: 2026-12-25
+
+### `worker connect gitlab` refused (offline): low access or a failed hook test leaves no completed route
+
+- Gap id: `e2e-relay-connect-gitlab-refused`
+- Surface: External dependency: relay GitLab registration, GitLab project hooks
+- Status: `default`
+- Evidence: `tests/local/worker-connect-gitlab.test.ts`; `bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test`. A Developer token (the code-host token, used when `GITLAB_WEBHOOK_ADMIN_TOKEN` is unset) exits 1 naming Maintainer or Owner access, before any hook write or relay registration. A hook test answered with 422 exits 1, says polling stays enabled, sends no `complete-gitlab-registration`, and stores no route
+- Missing: the live contracts, including GitLab's real error text for an untestable hook; no token at all; a relay failure while completing the registration.
+- Observed (unconfirmed intent), not asserted: the code has no cleanup after a failed hook test. The hook just created stays in the project, its id is neither printed nor stored, and the next successful run creates a second hook beside it.
+- Observed (unconfirmed intent), not asserted: when the hook test fails on a second run, the hook already points at the new registration that was never completed, while `relay.json` still lists the previous one as connected. Running connect again repairs it.
+- Last reviewed: 2026-12-25
+
+### `worker connect gitlab --disconnect` (offline): removes only the managed hook and its route
+
+- Gap id: `e2e-relay-disconnect-gitlab`
+- Surface: External dependency: relay GitLab registration, GitLab project hooks
+- Status: `default`
+- Evidence: `tests/local/worker-connect-gitlab.test.ts`; `bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test`. Deletes the remembered hook, then sends `remove-gitlab-registration` for its registration and clears the route from `relay.json`; the user's own hook is unchanged. With the managed hook already deleted in GitLab (404), the command still removes the route and exits 0
+- Missing: the live contracts; `--disconnect` with nothing connected; a GitLab error other than 404 on delete; a relay that refuses the removal after the hook is gone; several projects.
+- Observed (unconfirmed intent), not asserted: after a successful `--disconnect` the last line still reads `All workspace GitLab projects are connected for relay delivery.`
+- Last reviewed: 2026-12-25
 
 ## Test notes
 
@@ -469,6 +499,31 @@ assertion does not print them.
 
 Prerequisite: the built CLI only. No account, Linear workspace, Jira site, or
 network access.
+
+```sh
+bun run --filter @getdevintern/code build
+bun run --filter @devintern/e2e test
+```
+
+### `worker connect gitlab` (offline)
+
+`tests/local/worker-connect-gitlab.test.ts` runs the built CLI in
+`helpers/connect-fixture.ts`, the workspace, session, relay, and refusing proxy
+it shares with `worker-connect-trackers.test.ts`.
+`providers/fake-gitlab-hooks.ts` serves GitLab's version, project access, and
+project hooks routes for one project. It checks `PRIVATE-TOKEN` and the access
+level behind it, records hook writes in order, and starts with a hook the user
+made. Every test checks that this hook is unchanged and was never written to.
+
+The test file scripts the relay's three GitLab registration actions through
+`FakeRelay`'s `connectActions`. GitLab requests and relay actions go to one
+timeline, which is how the order across the two services is asserted. The admin
+token, code-host token, signing token, and legacy secret are generated per run,
+compared as booleans, and must not appear (raw or URL-encoded) in output or in
+any fixture file, `relay.json` included. The session and relay tokens may appear
+only in their own stores.
+
+Prerequisite: the built CLI only. No account, GitLab project, or network access.
 
 ```sh
 bun run --filter @getdevintern/code build
