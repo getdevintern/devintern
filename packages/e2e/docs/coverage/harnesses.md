@@ -139,10 +139,10 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 
 - Gap: `e2e-harnesses-per-task-pin-no-failover`
 - Surface: External dependency: agent harness CLIs (per-task pin)
-- Status: `partial`
-- Evidence: `tests/local/worker-task-harness-pin.test.ts`. `bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test worker-task-harness-pin`.
-- Missing: Release of the held task (after `clear-limit` or when the window ends) is not asserted. Observed (unconfirmed intent, likely a bug): after `worker harness clear-limit codex --json` answers `cleared: true` and removes the window, the held row keeps its `not_before` (the old window end) and was still `pending` 45 s later, so it does not start until the cleared window would have ended (checked by hand). The wait line also appears only after the first one-minute deferral backoff, which spends one of the task's 24 deferrals.
-- Last reviewed: 2026-12-22
+- Status: `default`
+- Evidence: `tests/local/worker-task-harness-pin.test.ts` (including release of the held task by `worker harness clear-limit codex` without a restart). `bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test worker-task-harness-pin`.
+- Missing: Release of the held task when its window ends on its own. Observed (unconfirmed intent): the wait line appears only after the first one-minute deferral backoff, which spends one of the task's 24 deferrals.
+- Last reviewed: 2026-12-25
 
 ### Worker: a review run that hits a usage limit continues on the next harness (offline)
 
@@ -170,6 +170,33 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Evidence: `tests/local/worker-step-harness-limit.test.ts`. `bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test worker-step-harness-limit`.
 - Missing: Only `verify` with a step harness outside the worker's `AGENT_HARNESS` chain; `auto-review`, a step harness that is also a chain entry, `usage_limit_resume = "wait"`, and the step harness being used again after its window ends are not driven.
 - Last reviewed: 2026-12-24
+
+### Worker: model and tokens of a Codex run come from its session log (offline)
+
+- Gap: `e2e-harnesses-usage-codex-session-log`
+- Surface: External dependency: agent harness CLIs (session files) / `worker runs show`, `worker stats`
+- Status: `default`
+- Evidence: `tests/local/worker-harness-session-usage.test.ts`. `bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test worker-harness-session-usage`.
+- Missing: The stub writes the format the reader expects, so real format drift in the CLI is not detected. The share of a resumed session's running total, a malformed (not missing) log, the default `~/.codex`, and a failed turn are not driven.
+- Last reviewed: 2026-12-25
+
+### Worker: model and tokens of an OpenCode run come from its session store (offline)
+
+- Gap: `e2e-harnesses-usage-opencode-store`
+- Surface: External dependency: agent harness CLIs (session files) / `worker runs show`, `worker stats`
+- Status: `default`
+- Evidence: `tests/local/worker-harness-session-usage.test.ts`. `bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test worker-harness-session-usage`.
+- Missing: The stub writes the format the reader expects, so real format drift in the CLI is not detected. Only the OpenCode 2.x tables; the 1.x tables, `OPENCODE_DB`, and the default `~/.local/share` are unit-tested only. A store that does not exist is not driven (the unusable record is a message that is not JSON).
+- Last reviewed: 2026-12-25
+
+### Worker: model and tokens of a Grok Build run come from its usage file (offline)
+
+- Gap: `e2e-harnesses-usage-grok-session`
+- Surface: External dependency: agent harness CLIs (session files) / `worker runs show`, `worker stats`
+- Status: `default`
+- Evidence: `tests/local/worker-harness-session-usage.test.ts`. `bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test worker-harness-session-usage`.
+- Missing: The stub writes the format the reader expects, so real format drift in the CLI is not detected. The default `~/.grok` and a run stopped before its turn ended (no `usage.json`) are not driven; the unusable record is a cut-off file.
+- Last reviewed: 2026-12-25
 
 ## Backlog
 
@@ -494,8 +521,9 @@ only when their argv carries the task's prompt.
 - **No failover.** The pinned codex stub reports a usage limit. The task stays
   `pending` until the recorded window ends, logs that it waits for codex,
   never spawns claude-code, and pushes no branch. A task queued afterwards
-  completes on claude-code. The test takes about a minute because of the first
-  deferral backoff.
+  completes on claude-code. After codex works again and `worker harness
+clear-limit codex` runs, the held task completes. The test takes about a
+  minute because of the first deferral backoff.
 
 ```sh
 bun run --filter @getdevintern/code build
@@ -541,4 +569,31 @@ succeeds without starting codex.
 ```sh
 bun run --filter @getdevintern/code build
 bun run --filter @devintern/e2e test worker-step-harness-limit
+```
+
+### Model and token usage from agent session files
+
+`tests/local/worker-harness-session-usage.test.ts` runs the built worker once per
+harness (`codex`, `opencode`, `grok`) with `helpers/session-record-agent.ts` as
+its CLI. The stub writes the session record that CLI keeps for itself, plus
+decoys with very different counts, then hands the task to the deterministic
+agent. `CODEX_HOME`, `GROK_HOME`, `XDG_DATA_HOME`, and `HOME` point into the
+fixture, and the test checks that the stub received those paths. A refusing proxy
+records HTTP(S) requests and must see none. No agent CLI, account, or model call
+is needed.
+
+- **Recorded task.** `worker runs show --json` has one implementation call with the
+  literal model and counts of the run's own session, and `worker stats --json`
+  agrees. Codex and Grok Build count cached input as input; OpenCode does not.
+- **Decoys.** Codex: two logs of other sessions in the same date folder. OpenCode:
+  a session an hour earlier in the same directory, one in another directory, and
+  a subagent's session. Grok Build: a session an hour earlier and one in another
+  directory.
+- **Unusable record.** A second task finds only decoys and a missing (Codex) or
+  malformed (OpenCode, Grok Build) record. It still ends `done`, and its call is
+  counted with no model and no tokens.
+
+```sh
+bun run --filter @getdevintern/code build
+bun run --filter @devintern/e2e test worker-harness-session-usage
 ```

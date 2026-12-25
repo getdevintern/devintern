@@ -187,7 +187,16 @@ export interface CliOverview {
 export interface CliAgentUsage {
   calls: number;
   callsWithTokens: number;
-  groups: { step: string; harness: string; model?: string; calls: number; durationMs: number }[];
+  groups: {
+    step: string;
+    harness: string;
+    model?: string;
+    calls: number;
+    callsWithTokens: number;
+    durationMs: number;
+    /** Absent when no call reported tokens. */
+    usage?: Record<string, number>;
+  }[];
 }
 
 /** `worker stats --json` (`GET /api/stats`). */
