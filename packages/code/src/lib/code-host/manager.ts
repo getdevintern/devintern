@@ -19,6 +19,7 @@ import {
 import type { PRInfo, PRResult, RepositoryVisibility } from "./shared";
 import { CONFIDENTIAL_SUMMARY, isConfidentialTask } from "../task/confidential";
 import type { ConfidentialSignals } from "../task/confidential";
+import { isTryTask } from "../task/try-task";
 import type { TrackerIssueReference } from "../trackers/client";
 import type { StackPrSnapshot } from "../dependencies/stack-maintainer";
 import { GitHubReauthRequiredError, explicitGitHubToken } from "@devintern/task-trackers";
@@ -153,7 +154,7 @@ export class PRManager {
     const artifactComment = confidential ? undefined : options.artifactComment;
 
     const prInfo: PRInfo = {
-      title: pullRequestTitle(taskKey, confidential ? CONFIDENTIAL_SUMMARY : taskSummary),
+      title: this.createPRTitle(task, taskKey, taskSummary),
       body: this.createPRBody(task, implementationSummary, {
         openReviewFindings: options.openReviewFindings,
         issue: issueInPullRequest(options.issue, repoInfo),
@@ -486,6 +487,14 @@ export class PRManager {
     };
   }
 
+  /** `[KEY] title`, or the title alone for a try task, whose key is internal. */
+  private createPRTitle(task: Task | JiraIssue, taskKey: string, taskSummary: string): string {
+    if (isConfidentialTask(task as ConfidentialSignals)) {
+      return pullRequestTitle(taskKey, CONFIDENTIAL_SUMMARY);
+    }
+    return isTryTask(task as Task) ? taskSummary : pullRequestTitle(taskKey, taskSummary);
+  }
+
   /** Build the structured PR body template from task metadata and the summary. */
   private createPRBody(
     task: Task | JiraIssue,
@@ -498,6 +507,7 @@ export class PRManager {
     return buildPrBody({
       taskKey: key,
       taskSummary: summary,
+      omitKeyFromWhy: isTryTask(task as Task),
       implementationSummary,
       stackedOn: stackedOnFromDescription((task as Task).description),
       ...extras,

@@ -164,6 +164,8 @@ const HEADING_ALIASES: Record<string, PrBodySectionKey> = {
 export interface PrBodyInput {
   taskKey: string;
   taskSummary: string;
+  /** Open Why with the task title alone; the footer still names the key. */
+  omitKeyFromWhy?: boolean;
   /** Agent implementation summary; parsed for template sections when present. */
   implementationSummary?: string;
   /** The unmerged PR this one is stacked on (it targets that PR's branch). */
@@ -490,7 +492,9 @@ export function buildPrBody(input: PrBodyInput): string {
   // Only the reference written here may close an issue, not the agent's prose.
   const published = (text: string) => (issue ? breakClosingReferences(text) : text);
 
-  let taskReference = `Task ${taskKey}: ${taskSummary}`.trim();
+  let taskReference = (
+    input.omitKeyFromWhy ? taskSummary : `Task ${taskKey}: ${taskSummary}`
+  ).trim();
   let why = parsed.why ?? "";
   if (issue) {
     const partial = leavesTicketOpen(implementationSummary ?? "", parsedBody.remainingWork, issue);

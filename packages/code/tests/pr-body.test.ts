@@ -58,6 +58,17 @@ describe("buildPrBody", () => {
     expect(body).toContain("## Why\n\nTask DEV-1: Add a widget");
   });
 
+  test("can leave the key out of Why; the footer keeps it", () => {
+    const body = buildPrBody({
+      taskKey: "try-1-add-a-widget",
+      taskSummary: "Add a widget",
+      omitKeyFromWhy: true,
+      implementationSummary: "## Why\nThere was none.",
+    });
+    expect(body).toStartWith("## Why\n\nAdd a widget\n\nThere was none.");
+    expect(body).toEndWith(" from try-1-add-a-widget");
+  });
+
   test("reuses structured sections from the implementation summary", () => {
     const summary = `## Why
 Users cannot undo.

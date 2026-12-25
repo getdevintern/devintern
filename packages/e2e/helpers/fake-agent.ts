@@ -256,7 +256,7 @@ if (mode === "suggest") {
     ? []
     : [1, 2, 3].map((n) => ({
         title: `E2E suggested task ${n}`,
-        summary: `Change the greeting (suggestion ${n}).`,
+        summary: `The greeting in src/greeting.ts is wrong (reason ${n}). Change it.`,
         files: ["src/greeting.ts"],
         acceptance: ["The greeting reads Hello, world!."],
       }));
