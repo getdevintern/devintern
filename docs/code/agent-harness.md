@@ -118,7 +118,7 @@ The first rule that matches decides. A rule matches when all of the matchers it 
 
 The task log, `devintern worker runs show <id>`, and the run page name the rule that chose the model, for example `Model: sonnet (rule sonnet-trial, split)`.
 
-**Comparing models.** Verification and auto-review use the implementation's model unless their step sets one, so in a split each model would judge its own work. Give both steps a fixed `model` in your [pipeline](./pipelines.md#choosing-the-agent-for-a-step), so that all tasks are judged alike.
+**Comparing models.** Verification and auto-review use the implementation's model unless their step sets one, so in a split each model would judge its own work. Give both steps a fixed `model` in your [pipeline](./pipelines.md#choosing-the-agent-for-a-step), so that all tasks are judged alike. **Stats** shows [how the models of a split compare](./dashboard.md#compare-the-models-of-a-split).
 
 ## Reasoning effort
 

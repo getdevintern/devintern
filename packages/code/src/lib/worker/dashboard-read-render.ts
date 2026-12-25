@@ -35,7 +35,9 @@ import type { AgentUsageBreakdown } from "../state/run-agent-usage-breakdown";
 import { summarizeStartupFailure } from "./lifecycle";
 import { renderAgentUsage } from "./dashboard-read-usage";
 import { renderPrOutcomes } from "./dashboard-read-pr-outcomes";
+import { renderSplitComparisons } from "./dashboard-read-split-comparison";
 import type { PrOutcomes } from "../observability/dashboard-pr-outcomes";
+import type { SplitComparisons } from "../observability/dashboard-split-comparison";
 import {
   formatBytes,
   formatDuration,
@@ -263,6 +265,7 @@ export function renderStats(body: {
           shipped?: StatsShipped;
           agentUsage?: AgentUsageBreakdown;
           prOutcomes?: PrOutcomes;
+          splitComparisons?: SplitComparisons;
         })
     | null;
 }): string {
@@ -316,6 +319,7 @@ export function renderStats(body: {
     );
   }
   lines.push(...renderPrOutcomes(stats.prOutcomes));
+  lines.push(...renderSplitComparisons(stats.splitComparisons));
   lines.push(...renderAgentUsage(stats.agentUsage));
   return lines.join("\n");
 }
