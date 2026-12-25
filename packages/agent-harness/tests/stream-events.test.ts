@@ -261,6 +261,25 @@ describe("Codex --json parser", () => {
     ]);
   });
 
+  test("reports cache writes when the turn's usage has them", () => {
+    const usage = { input_tokens: 100, cached_input_tokens: 40, output_tokens: 10 };
+    const usageOf = (extra: object) =>
+      run(
+        codex,
+        JSON.stringify({ type: "turn.completed", usage: { ...usage, ...extra } }),
+      ).find((event) => event.type === "usage");
+    expect(usageOf({ cache_write_input_tokens: 60 })).toEqual({
+      type: "usage",
+      inputTokens: 100,
+      outputTokens: 10,
+      cachedInputTokens: 40,
+      cacheWriteTokens: 60,
+    });
+    expect(usageOf({ cache_write_input_tokens: 0 })).toHaveProperty("cacheWriteTokens", 0);
+    // Older Codex versions do not write the count.
+    expect(usageOf({})).toHaveProperty("cacheWriteTokens", undefined);
+  });
+
   test("an error line is reported when the output ends without a turn result", () => {
     const lines = [
       { type: "thread.started", thread_id: "t1" },
