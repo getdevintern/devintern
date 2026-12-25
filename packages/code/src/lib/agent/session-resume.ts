@@ -1,15 +1,16 @@
 /**
  * Tracks the agent CLI's own session across an implementation session: which
- * id it ran under (recorded so a retry after a usage limit can continue it),
+ * id it ran under (recorded so a retry of a deferred run can continue it),
  * and the fallback to a fresh session when a recorded one is gone.
  */
 
-import { UsageLimitError } from "@devintern/agent-harness";
+import { ProviderBlockedError } from "@devintern/agent-harness";
 import type { AgentHarness, AgentRunOptions } from "@devintern/agent-harness";
 import { recordRunStage } from "../state/run-recorder";
 import { sessionDirectory } from "../state/agent-session-record";
 import type { RecordedAgentSession } from "../state/agent-session-record";
 import type { AgentProcessExit } from "./agent-process";
+import { defersTaskRun } from "./provider-block";
 
 /** A recorded session to continue, and the prompt to continue it with. */
 export interface SessionResumeRequest {
@@ -72,8 +73,9 @@ export class AgentSessionTracker {
 /**
  * Run an implementation session, continuing `resume` when the harness can.
  * A session the CLI no longer has is replaced by a fresh one with the normal
- * task prompt. A usage limit is recorded as a deferred `implementation` stage
- * carrying the session, for the retry to pick up.
+ * task prompt. A usage limit or provider network block that defers the run is
+ * recorded as a deferred `implementation` stage carrying the session, for the
+ * retry to pick up.
  *
  * @param input.run - Runs one agent session; `promptOverride` is set only for a resume
  * @param input.startedAt - Epoch ms when the implementation started
@@ -92,12 +94,14 @@ export async function runResumableSession<Result>(input: {
       const result = await input.run(tracker, resume?.prompt);
       return { result, session: tracker.session() };
     } catch (error) {
-      const session = error instanceof UsageLimitError ? tracker.session() : undefined;
+      const session = defersTaskRun(error) ? tracker.session() : undefined;
       if (session) {
+        const cause =
+          error instanceof ProviderBlockedError ? "a provider network block" : "a usage limit";
         recordRunStage("implementation", {
           startedAt: input.startedAt,
           status: "deferred",
-          summary: `interrupted by a usage limit with ${harness.displayName}`,
+          summary: `interrupted by ${cause} with ${harness.displayName}`,
           detail: {
             harness: harness.displayName,
             durationMs: Date.now() - input.startedAt,

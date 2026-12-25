@@ -418,8 +418,7 @@
     "complexity": 1
   },
   "packages/dashboard-ui/src/views/LogsView.tsx": {
-    "complexity": 1,
-    "max-lines-per-function": 1
+    "complexity": 1
   },
   "packages/dashboard-ui/src/views/RunDetailView.tsx": {
     "complexity": 3

@@ -88,7 +88,7 @@ For interactive CLI use and the standard workspace path. When creating a GitHub 
 - **Pull requests**: Read and write
 - **Contents**: Read and write (needed for HTTPS branch pushes; SSH remotes may use your SSH key instead)
 - **Issues**: Read and write (only when `TASK_TRACKER=github`)
-- **Actions**: Read (when `[workspace].ci_failure_fix = true`)
+- **Actions**: Read (when `[workspace].ci_failure_fix = true`); Write is optional and lets the worker re-run failed jobs
 - **Commit statuses**: Read (when `[workspace].ci_failure_fix = true`)
 
 To create a GitHub token:
@@ -107,7 +107,7 @@ Only create a GitHub App when the hosted relay cannot be used—for example an a
 
 - **Contents**: Read (to check branches)
 - **Pull requests**: Read and write (to create PRs)
-- **Actions**: Read (when automatic CI failure fixes are enabled)
+- **Actions**: Read (when automatic CI failure fixes are enabled); Write is optional and lets the worker re-run failed jobs
 - **Commit statuses**: Read (when automatic CI failure fixes are enabled)
 
 Mention matching and the webhook server also need **Pull request review comments** and **Issue comments**. See [GitHub Integration](https://devintern.com/docs/code/github-integration).

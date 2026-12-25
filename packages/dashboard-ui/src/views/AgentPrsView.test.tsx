@@ -175,3 +175,32 @@ test("a PR without a run has no run link", () => {
   expect(html).not.toContain("#/runs/");
   expect(html).toContain("prs-run-empty");
 });
+
+test("a titled PR leads with its title as the PR link and keeps the details", () => {
+  const prs = [pr({ title: "Fix the login redirect", mergedAt: NOW - HOUR })];
+  for (const table of [AgentPrsTable, MergedAgentPrsTable]) {
+    const html = renderToStaticMarkup(createElement(table, { prs, now: NOW }));
+    expect(html).toContain("prs-item-titled");
+    expect(html.indexOf("Fix the login redirect")).toBeLessThan(html.indexOf("#42"));
+    expect(html.match(/href="https:\/\/github\.com\/acme\/widgets\/pull\/42"/g)).toHaveLength(1);
+    expect(html).toContain('aria-label="View diff of acme/widgets #42"');
+    expect(html).toContain('href="https://acme.atlassian.net/browse/DEV-1"');
+    expect(html).toContain('aria-label="Copy branch feature/dev-1"');
+  }
+});
+
+test("a PR without a title keeps the number as its link, with no placeholder", () => {
+  const html = renderToStaticMarkup(createElement(AgentPrsTable, { prs: [pr()], now: NOW }));
+  expect(html).not.toContain("prs-item-titled");
+  expect(html).not.toContain("prs-title-link");
+  expect(html).toContain('class="prs-pr-link"');
+});
+
+test("a very long title stays complete in the link's text", () => {
+  const title = `Explain ${"unbroken".repeat(18)} end`;
+  const html = renderToStaticMarkup(
+    createElement(AgentPrsTable, { prs: [pr({ title })], now: NOW }),
+  );
+  expect(html).toContain(`title="${title}"`);
+  expect(html).toContain(`>${title}<span class="sr-only"> (acme/widgets #42)</span></a>`);
+});

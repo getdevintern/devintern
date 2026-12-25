@@ -5,18 +5,19 @@ import { join } from "path";
 
 import {
   getWorkerFailover,
-  harnessRunBlockedUntil,
   resetWorkerFailover,
   WorkerFailover,
   runHarnessForRecording,
   startWorkerFailover,
 } from "../src/lib/worker/failover";
+import { harnessRunBlockedUntil } from "../src/lib/worker/harness-block";
 import { runWithFailover } from "../src/lib/worker/failover-run";
 import { HARNESS_CHAIN_ENV, resolveAgentModel } from "../src/lib/agent/model";
 import { automationRunEnv } from "../src/lib/automation/acquirer";
 import { spawnAutomationProcess } from "../src/lib/automation/automation-process";
 import {
   HARNESS_UNAVAILABLE_EXIT_CODE,
+  PROVIDER_BLOCKED_EXIT_CODE,
   USAGE_LIMIT_EXIT_CODE,
 } from "../src/lib/worker/usage-limit-protocol";
 import { findRepo, parseWorkspaceConfig } from "../src/lib/workspace/config";
@@ -25,6 +26,10 @@ import {
   automationHarnessBlockedUntil,
   sourceHarnessBlockedUntil,
 } from "../src/lib/workspace/repo-harness";
+import { InjectedTaskStore } from "../src/lib/state/injected-tasks";
+import { MAX_INJECTED_DEFERRALS } from "../src/lib/workspace/injected-deferral";
+import { workspaceDbPath } from "../src/lib/workspace/paths";
+import { buildInjectedTaskAcquirer } from "../src/lib/workspace/worker-sources";
 import { createWorkspaceTaskAcquirer } from "../src/lib/workspace/fleet-executor";
 import { openWorkspaceState } from "../src/lib/workspace/state";
 
@@ -282,6 +287,101 @@ describe("polling a source that mixes harness chains", () => {
       logs.mockRestore();
       state.close();
     }
+  });
+});
+
+describe("an ad-hoc task whose run the provider's network block deferred", () => {
+  let clock: number;
+  let store: InjectedTaskStore;
+  let state: ReturnType<typeof openWorkspaceState>;
+
+  beforeEach(async () => {
+    clock = Date.now();
+    resetWorkerFailover();
+    await startWorkerFailover({
+      checkInstalled: false,
+      sandboxName: "none",
+      raw: "claude-code",
+      now: () => clock,
+      log: () => {},
+    });
+    state = openWorkspaceState(workspaceDir);
+    store = new InjectedTaskStore(workspaceDbPath(workspaceDir));
+  });
+
+  afterEach(() => {
+    store.close();
+    state.close();
+  });
+
+  /** The worker's own acquirer wiring, with each child replaced by `exitCode`. */
+  function acquirer(repoName: string, exitCode: () => number) {
+    store.enqueue({
+      taskKey: "local-a",
+      repo: repoName,
+      title: "a",
+      body: "",
+      taskFile: join(workspaceDir, "a.md"),
+    });
+    const harnesses: Array<string | undefined> = [];
+    const built = buildInjectedTaskAcquirer(
+      {
+        config: CONFIG,
+        workspaceDir,
+        skips: state.skips,
+        repoManager: {
+          ensureBareClone: async () => workspaceDir,
+          fetch: async () => {},
+          createTaskWorktree: async () => workspaceDir,
+          ensureBaseWorktree: async () => workspaceDir,
+          ensurePrJobWorktree: async () => workspaceDir,
+          removeTaskWorktree: async () => {},
+          sweepStaleWorktrees: async () => [],
+        },
+        runTask: async (_key, _args, options) => {
+          const result = await runWithFailover(async (env) => {
+            harnesses.push(env.AGENT_HARNESS);
+            return exitCode();
+          }, options!.env!);
+          return result === "ok" ? true : result === "deferred" ? "deferred" : false;
+        },
+      },
+      store,
+    );
+    return { acquirer: built, harnesses, row: () => store.getByTaskKey("local-a")! };
+  }
+
+  test.each([
+    ["the worker's chain", "plain", "claude-code"],
+    ["the repo's own chain", "own", "opencode"],
+  ])("keeps its deferral budget on %s", async (_name, repoName, harness) => {
+    let exitCode: number = PROVIDER_BLOCKED_EXIT_CODE;
+    const { acquirer: drain, harnesses, row } = acquirer(repoName, () => exitCode);
+
+    for (let i = 0; i <= MAX_INJECTED_DEFERRALS; i++) {
+      await drain.tick();
+      expect(row()).toMatchObject({ status: "pending", deferCount: 0 });
+      clock += HOUR;
+    }
+    expect(harnesses).toEqual(Array(MAX_INJECTED_DEFERRALS + 1).fill(harness));
+
+    exitCode = 0;
+    await drain.tick();
+    expect(row().status).toBe("done");
+  });
+
+  test("a block on the worker's chain does not excuse a repo's own chain", async () => {
+    getWorkerFailover()!.reportProviderBlocked("claude-code");
+    const {
+      acquirer: drain,
+      harnesses,
+      row,
+    } = acquirer("own", () => HARNESS_UNAVAILABLE_EXIT_CODE);
+
+    await drain.tick();
+
+    expect(harnesses).toEqual(["opencode"]);
+    expect(row()).toMatchObject({ status: "pending", deferCount: 1 });
   });
 });
 

@@ -82,6 +82,8 @@ export class HarnessFailover {
    * a config reload should get a fresh probe.
    */
   private readonly unavailable = new Map<string, number>();
+  /** Unavailable entries whose cooldown is a provider network block. */
+  private readonly networkBlocked = new Set<string>();
   /**
    * Source and confirmation of each harness's last usage limit. Outlives the
    * limit window, until a run succeeds on the harness or the limit is cleared.
@@ -397,6 +399,16 @@ export class HarnessFailover {
     return { kind: "stayed", entry: target.name, untilMs: resetUntilMs };
   }
 
+  /** Whether the named harness is skipped because the provider refused the network. */
+  isNetworkBlocked(harness: string): boolean {
+    return this.isUnavailable(harness) && this.networkBlocked.has(harness);
+  }
+
+  /** Epoch ms when a network-blocked harness is tried again, else null. */
+  networkBlockedUntil(harness: string): number | null {
+    return this.isNetworkBlocked(harness) ? (this.unavailable.get(harness) ?? null) : null;
+  }
+
   /**
    * Mark the active harness as unable to start under the sandbox and switch to
    * the next usable entry.
@@ -408,9 +420,16 @@ export class HarnessFailover {
    *
    * @param untilMs - Epoch ms when the process may retry this entry.
    * @param harness - Harness the child tried to start (defaults to active).
+   * @param cause - `network` when the provider refused the host's network.
    * @returns What the failover decided.
    */
-  reportHarnessUnavailable(untilMs: number, harness: string = this.activeName): FailoverOutcome {
+  reportHarnessUnavailable(
+    untilMs: number,
+    harness: string = this.activeName,
+    cause: "start" | "network" = "start",
+  ): FailoverOutcome {
+    if (cause === "network") this.networkBlocked.add(harness);
+    else this.networkBlocked.delete(harness);
     const from = this.entries.find((entry) => entry.name === harness);
     const previous = this.active;
     const existing = this.unavailable.get(harness) ?? 0;
@@ -432,8 +451,12 @@ export class HarnessFailover {
     if (target.name !== previous.name) {
       const fallbackPosition =
         toIndex === 0 ? "primary" : `fallback ${toIndex + 1}/${this.entries.length}`;
+      const why =
+        cause === "network"
+          ? "was refused by the provider for this network"
+          : "could not start under the sandbox";
       this.log(
-        `🛠️  ${from.name} could not start under the sandbox — trying ${target.name} ` +
+        `🛠️  ${from.name} ${why} — trying ${target.name} ` +
           `(${fallbackPosition} in the AGENT_HARNESS chain).`,
       );
       return { kind: "switched", from: from.name, to: target.name, untilMs };
@@ -580,6 +603,12 @@ export class HarnessFailover {
   /** Log line for a chain with no usable entry, worded for what blocks it. */
   private describeExhausted(untilMs: number): string {
     const at = new Date(untilMs).toISOString();
+    if (this.entries.every((entry) => this.isNetworkBlocked(entry.name))) {
+      return (
+        `⛔ The AI provider refused this network for every harness in the chain ` +
+        `(${this.describeChain()}); check your VPN, proxy or region. Deferring tasks until ${at}.`
+      );
+    }
     if (this.allLimited()) {
       return (
         `⛔ All harnesses in the chain are usage-limited (${this.describeChain()}); ` +

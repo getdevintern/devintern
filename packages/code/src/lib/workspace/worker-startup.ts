@@ -12,6 +12,7 @@ import { resolveGitHubAuth } from "@devintern/task-trackers";
 import { probePushAccess } from "../code-host/github/push-probe";
 import { warnUninstalledHarnessPins } from "../agent/selection";
 import { stripTaskThreadEnv } from "../notifications/task-thread-target";
+import { providerBlockedMessage } from "../worker/harness-block";
 import { startWorkerFailover } from "../worker/failover";
 import { harnessPinnedJobs } from "./config";
 import type { WorkspaceConfig } from "./config";
@@ -149,7 +150,10 @@ export async function startLoggedWorkerFailover(
     queue,
     ...(quotaReservePercent === undefined ? {} : { quotaReservePercent }),
     onPause: ({ untilMs, harness, resetHint, reason }) => {
-      const detail = reason === "quota" ? "is close to its usage limit" : "hit a usage limit";
+      const limit = reason === "quota" ? "is close to its usage limit" : "hit a usage limit";
+      // A cooldown after a network refusal pauses too; say so.
+      const blocked = resetHint ? undefined : providerBlockedMessage();
+      const detail = blocked ? `cannot run (${blocked})` : limit;
       console.warn(
         `⏳ ${harness} ${detail}${resetHint ? ` (resets ${resetHint})` : ""} and no fallback harness is available. ` +
           `Deferring new agent work until ${new Date(untilMs).toISOString()}.`,

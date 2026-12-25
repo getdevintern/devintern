@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "fs";
+import { isHarnessDeferralError } from "./provider-block";
 import { dirname, isAbsolute, join, resolve } from "path";
-import { UsageLimitError } from "@devintern/agent-harness";
 import { ensureOutputDir, taskOutputDir } from "../config/output-dir";
 import {
   filterByPriority,
@@ -351,8 +351,8 @@ export async function verifyImplementation(
       options: { label: passLabel, verdict: true, usageStep: "verify" },
     });
 
-  // Transient diff, agent, and JSON failures get one retry. Usage limits are
-  // account-wide and must propagate immediately to worker failover.
+  // Transient diff, agent, and JSON failures get one retry. Usage limits and
+  // network blocks must propagate immediately to worker failover.
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
       const diff = deps.getDiff(state.context.prTargetBranch, workingDir);
@@ -371,7 +371,7 @@ export async function verifyImplementation(
       }
       break;
     } catch (error) {
-      if (error instanceof UsageLimitError) throw error;
+      if (isHarnessDeferralError(error)) throw error;
       // A termination signal kills the agent child (exit 130/143). Retrying
       // would spawn another child into a process that is already exiting, and
       // reporting it would add an "incomplete implementation" comment on top of

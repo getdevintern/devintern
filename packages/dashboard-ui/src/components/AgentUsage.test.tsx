@@ -3,7 +3,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
 import { AgentUsageSection, stepLabel } from "@/components/AgentUsage";
-import type { AgentUsageBreakdown } from "@/lib/api-stats";
+import type { AgentTokenCounts, AgentUsageBreakdown } from "@/lib/api-stats";
 
 function render(usage: AgentUsageBreakdown | undefined): string {
   return renderToStaticMarkup(
@@ -31,7 +31,12 @@ test("shows coverage, unknown tokens, and the approved share", () => {
         calls: 10,
         callsWithTokens: 9,
         durationMs: 184_000,
-        usage: { inputTokens: 1_200, cachedInputTokens: 0, outputTokens: 3_400_000 },
+        usage: {
+          inputTokens: 1_200,
+          cachedInputTokens: 0,
+          cacheWriteTokens: 21_000,
+          outputTokens: 3_400_000,
+        },
         verifyPasses: { total: 8, approved: 6 },
       },
       { step: "implement", harness: "pi", calls: 2, callsWithTokens: 0, durationMs: 1_000 },
@@ -43,9 +48,47 @@ test("shows coverage, unknown tokens, and the approved share", () => {
   // A reported zero is a number; only an unreported count is unknown.
   expect(html).toContain('<span title="0">0</span>');
   expect(html).toContain('<span title="3,400,000">3.4M</span>');
+  expect(html).toContain("Cache write");
+  expect(html).toContain('<span title="21,000">21K</span>');
   expect(html).toContain("6 of 8");
   expect(html).toContain("unknown model · pi");
   expect(html).not.toContain("tokens from 0");
+});
+
+function renderCodex(usage: AgentTokenCounts): string {
+  return render({
+    calls: 1,
+    callsWithTokens: 1,
+    groups: [
+      {
+        step: "implement",
+        harness: "codex",
+        model: "gpt",
+        calls: 1,
+        callsWithTokens: 1,
+        durationMs: 1,
+        usage,
+      },
+    ],
+  });
+}
+
+test("a Codex row shows its cache writes", () => {
+  const html = renderCodex({
+    inputTokens: 5,
+    cachedInputTokens: 4,
+    cacheWriteTokens: 21_000,
+    outputTokens: 3,
+  });
+  // Once in the table and once in the list for narrow widths.
+  expect(html.match(/<span title="21,000">21K</g)).toHaveLength(2);
+  expect(html).not.toContain(">unknown<");
+});
+
+test("a row without a cache-write count, such as an older Codex one, shows it as unknown", () => {
+  const html = renderCodex({ inputTokens: 5, cachedInputTokens: 4, outputTokens: 3 });
+  // Once in the table and once in the list for narrow widths.
+  expect(html.match(/>unknown</g)).toHaveLength(2);
 });
 
 test("no Approved column without verify rows", () => {

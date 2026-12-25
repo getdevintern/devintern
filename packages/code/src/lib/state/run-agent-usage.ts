@@ -10,6 +10,7 @@
 import type { AgentStreamUsage } from "@devintern/agent-harness";
 import type { Database } from "bun:sqlite";
 
+import { addColumn } from "./plan-supervision";
 import {
   optionalNumber,
   optionalString,
@@ -75,10 +76,26 @@ export function initRunAgentUsageSchema(db: Database): void {
       input_tokens INTEGER,
       output_tokens INTEGER,
       cached_input_tokens INTEGER,
-      reasoning_tokens INTEGER
+      reasoning_tokens INTEGER,
+      cache_write_tokens INTEGER
     )
   `);
+  // Null on rows written before it was recorded: unknown, not zero.
+  addColumn(db, "run_agent_usage", "cache_write_tokens INTEGER");
   db.run("CREATE INDEX IF NOT EXISTS idx_run_agent_usage_run_id ON run_agent_usage(run_id)");
+}
+
+/**
+ * SQL for the cache-write count of a row aliased `u`, or undefined when the
+ * database has no usage table. A database opened read-only may predate either.
+ */
+export function cacheWriteSql(db: Database): string | undefined {
+  const columns = db
+    .query("PRAGMA table_info(run_agent_usage)")
+    .all()
+    .map((column) => requireString(parseRowObject(column, "table_info"), "name", "table_info"));
+  if (columns.length === 0) return undefined;
+  return columns.includes("cache_write_tokens") ? "u.cache_write_tokens" : "NULL";
 }
 
 function toUsage(value: unknown): RunAgentUsage {
@@ -92,6 +109,7 @@ function toUsage(value: unknown): RunAgentUsage {
     inputTokens: count("input_tokens"),
     outputTokens: count("output_tokens"),
     cachedInputTokens: count("cached_input_tokens"),
+    cacheWriteTokens: count("cache_write_tokens"),
     reasoningTokens: count("reasoning_tokens"),
   };
   const reported = Object.entries(counts).filter(([, tokens]) => tokens !== undefined);
@@ -132,7 +150,8 @@ export class RunAgentUsageTable {
     this.db
       .query(
         `UPDATE run_agent_usage SET model = COALESCE(model, ?), duration_ms = ?,
-           input_tokens = ?, output_tokens = ?, cached_input_tokens = ?, reasoning_tokens = ?
+           input_tokens = ?, output_tokens = ?, cached_input_tokens = ?, reasoning_tokens = ?,
+           cache_write_tokens = ?
          WHERE id = ?`,
       )
       .run(
@@ -142,6 +161,7 @@ export class RunAgentUsageTable {
         end.usage?.outputTokens ?? null,
         end.usage?.cachedInputTokens ?? null,
         end.usage?.reasoningTokens ?? null,
+        end.usage?.cacheWriteTokens ?? null,
         id,
       );
   }
@@ -154,14 +174,12 @@ export class RunAgentUsageTable {
    * (opened read-only) has no rows.
    */
   list(runId: number): RunAgentUsage[] {
-    const table = this.db
-      .query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'run_agent_usage'")
-      .get();
-    if (!table) return [];
+    const cacheWrite = cacheWriteSql(this.db);
+    if (!cacheWrite) return [];
     return this.db
       .query(
         `SELECT u.run_id, u.step, u.harness, u.model, u.effort, u.input_tokens, u.output_tokens,
-           u.cached_input_tokens, u.reasoning_tokens,
+           u.cached_input_tokens, u.reasoning_tokens, ${cacheWrite} AS cache_write_tokens,
            COALESCE(u.duration_ms, MAX(0, r.finished_at - u.started_at)) AS duration_ms
          FROM run_agent_usage u JOIN runs r ON r.id = u.run_id
          WHERE u.run_id = ? AND (u.duration_ms IS NOT NULL OR r.finished_at IS NOT NULL)

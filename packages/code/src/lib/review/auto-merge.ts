@@ -29,6 +29,7 @@
  */
 
 import { runAgent } from "./address";
+import { changedLinesFromPr } from "../code-host/change-diff";
 import { parseChangeRequestUrl } from "../code-host/index";
 import type {
   PullRequestFile,
@@ -146,6 +147,8 @@ export interface AutoMergeResult {
   ciChecksUnread?: boolean;
   /** `waiting` on reviewers (changes requested, or required approval missing): the worker backs off. */
   approvalWait?: boolean;
+  /** `merged`: lines the PR added plus removed, when GitHub reported them. */
+  changedLines?: number;
 }
 
 /** GitHub operations on one PR (injected for tests). */
@@ -644,7 +647,7 @@ async function decideMerge(ctx: GateContext): Promise<MergeDecision> {
 async function mergeAtHead(
   ctx: GateContext,
   decision: Extract<MergeDecision, { kind: "merge" }>,
-): Promise<Pick<AutoMergeResult, "outcome" | "message" | "approvalWait">> {
+): Promise<Pick<AutoMergeResult, "outcome" | "message" | "approvalWait" | "changedLines">> {
   const { options, github, baseRepo, pr } = ctx;
   const { policy, dryRun = false, verbose = false } = options;
   const message = decision.viaReview ? `agent review: ${decision.reason}` : decision.reason;
@@ -684,7 +687,7 @@ async function mergeAtHead(
   });
   await syncLabel(ctx, policy.mergedLabel, true);
   if (verbose) console.log(`   merge commit ${merge.sha ?? "(unknown)"}`);
-  return { outcome: "merged", message };
+  return { outcome: "merged", message, changedLines: changedLinesFromPr(pr) };
 }
 
 /**

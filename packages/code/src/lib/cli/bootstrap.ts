@@ -114,7 +114,11 @@ function loadEnvironmentInner(envFile: string | undefined, skipProjectEnv: boole
   const envPath = findEnvFile();
 
   if (envPath) {
+    const { DEVINTERN_WORKSPACE_DIR: workspaceDir } = process.env;
     config({ path: envPath });
+    // A project must not choose the workspace that later lookups take
+    // registrations and credentials from (see `restoreAutoloadedEnv`).
+    if (workspaceDir === undefined) delete process.env.DEVINTERN_WORKSPACE_DIR;
     return envPath;
   }
 

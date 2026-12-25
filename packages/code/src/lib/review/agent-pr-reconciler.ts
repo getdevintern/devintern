@@ -14,6 +14,7 @@
  * shares its fetch results with the caller's per-PR poll loop via `fresh`.
  */
 
+import { changedLinesFromPr } from "../code-host/change-diff";
 import type {
   AgentPr,
   AgentPrCloseReason,
@@ -43,6 +44,9 @@ export interface PolledPr {
   merged?: unknown;
   /** ISO timestamp of the merge, `null` when not merged. */
   merged_at?: unknown;
+  /** Line counts, only in single-PR payloads. Untrusted like `state`. */
+  additions?: unknown;
+  deletions?: unknown;
   /** GitHub's computed merge state; `"dirty"` means merge conflicts. */
   mergeable_state?: string;
   /** Work-in-progress PR (team-PR base sync skips drafts). */
@@ -103,11 +107,13 @@ export function closeReasonFromPr(
 }
 
 /**
- * The host-reported merge facts in a single-PR payload: GitHub's `merged_at`
- * the base ref the PR targeted, and whether that ref is the repo's default
- * branch (`base.repo.default_branch`). Absent fields stay `undefined`.
+ * The host-reported merge facts in a single-PR payload: GitHub's `merged_at`,
+ * the base ref the PR targeted, whether that ref is the repo's default branch
+ * (`base.repo.default_branch`), and the PR's size. Absent fields stay `undefined`.
  */
-export function mergeDetailsFromPr(pr: Pick<PolledPr, "merged_at" | "base">): AgentPrMergeDetails {
+export function mergeDetailsFromPr(
+  pr: Pick<PolledPr, "merged_at" | "base" | "additions" | "deletions">,
+): AgentPrMergeDetails {
   const mergedAt = typeof pr.merged_at === "string" ? Date.parse(pr.merged_at) : Number.NaN;
   const ref = pr.base?.ref;
   const mergedInto = typeof ref === "string" && ref !== "" ? ref : undefined;
@@ -119,6 +125,7 @@ export function mergeDetailsFromPr(pr: Pick<PolledPr, "merged_at" | "base">): Ag
       mergedInto !== undefined && typeof defaultBranch === "string" && defaultBranch !== ""
         ? mergedInto === defaultBranch
         : undefined,
+    changedLines: changedLinesFromPr(pr),
   };
 }
 
@@ -141,11 +148,11 @@ export interface AgentPrClose {
  * explicit `merged: false` proves "closed without merging".
  *
  * @param state - Terminal lifecycle from {@link classifyAgentPrState}
- * @param payload - Host-reported merge flag and timestamp (untrusted)
+ * @param payload - Host-reported merge flag and timestamp (untrusted), and the size when known
  */
 export function resolveAgentPrMerge(
   state: TerminalAgentPrState,
-  payload: { merged?: unknown; mergedAt?: unknown },
+  payload: { merged?: unknown; mergedAt?: unknown; changedLines?: number },
 ): AgentPrClose {
   const mergedAtMs =
     typeof payload.mergedAt === "string" && payload.mergedAt !== ""
@@ -153,7 +160,13 @@ export function resolveAgentPrMerge(
       : Number.NaN;
   const hasMergedAt = Number.isFinite(mergedAtMs);
   if (state === "merged" || payload.merged === true || hasMergedAt) {
-    return { reason: "merged", merge: hasMergedAt ? { mergedAt: mergedAtMs } : {} };
+    return {
+      reason: "merged",
+      merge: {
+        ...(hasMergedAt ? { mergedAt: mergedAtMs } : {}),
+        ...(payload.changedLines === undefined ? {} : { changedLines: payload.changedLines }),
+      },
+    };
   }
   return payload.merged === false ? { reason: "closed" } : {};
 }

@@ -13,6 +13,7 @@ import {
 } from "../agent/completed-before-limit";
 import { detectHarnessStartupFailure, HarnessUnavailableError } from "../agent/harness-startup";
 import { resolveAgentEffort, resolveAgentModel } from "../agent/model";
+import { throwIfProviderBlocked } from "../agent/provider-block";
 import { agentSandboxPolicy, getSandbox } from "../agent/sandbox";
 import {
   buildHeadlessAgentInvocation,
@@ -168,6 +169,7 @@ export async function runAgentPrompt(
     case "usage_limited":
       throw new UsageLimitError(exit.usage.resetsAt, exit.usage.period, exit.usage.source);
     case "exited":
+      throwIfProviderBlocked(harness, { ...exit, exitCode: exit.code });
       if (exit.code !== 0) {
         const failure = options.reportStartFailure
           ? detectHarnessStartupFailure({

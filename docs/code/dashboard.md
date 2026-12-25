@@ -15,11 +15,11 @@ The dashboard shows what the worker has been doing: current and past runs, agent
 | --------------- | -------------------------------------------------------------------------------------------------------------- |
 | **Overview**    | Worker health, active and queued work, recently finished tasks. The landing page.                              |
 | **Inbox**       | Notifications: what needs you, and what DevIntern changed outside itself. See [Inbox](#inbox).                 |
-| **Runs**        | Full run history, filterable by status, origin, and [outcome class](#why-a-run-did-not-succeed). Filters and the page are part of the URL, so Back, reload, and bookmarks keep them. Open a run to follow its stages, read each agent transcript, open the task or PR, retry, or report a problem. The feasibility check also shows the predicted size of the change (small: up to 150 changed lines, medium: up to 900, large: more) with its reason, and traits such as `ux` or `security`; both are only recorded and do not affect the run. |
+| **Runs**        | Full run history, filterable by status, origin, and [outcome class](#why-a-run-did-not-succeed). Search finds runs by part of a ticket key, title, repository, automation id, or branch, or by PR number (`1222` or `#1222`). The search, filters, and page are part of the URL, so Back, reload, and bookmarks keep them. Open a run to follow its stages, read each agent transcript, open the task or PR, retry, or report a problem. The feasibility check also shows the predicted size of the change (small: up to 150 changed lines, medium: up to 900, large: more) with its reason, and traits such as `ux` or `security`; both are only recorded and do not affect the run. |
 | **Automations** | Recurring automations, estimations, and scheduled jobs, with **Run now**.                                      |
 | **Pull requests** | The agent's PRs, grouped by repository and switchable between **Open** (awaiting review, oldest first) and **Merged** (up to the 50 most recently merged, newest first), each linked to its ticket. The repository with the first PR in that order is listed first. Merges are recorded when the worker sees them, so PRs merged before this feature and PRs closed without merging are not listed. **Last activity** shows the worker's latest run on each PR (such as an auto-merge escalation or a CI fix), with its status and reason, and links to that run. **Diff** opens the changes, description, and comments in place; see [Read a PR diff](#read-a-pr-diff). |
 | **Workspace**   | A read-only view of `workspace.toml`: routing, repositories, automations, credentials (key names only), and policy. |
-| **Stats**       | Success rates, durations, **PRs merged** (agent PRs whose merge time falls in the window), and **When runs happen**, a weekday × hour heatmap. Use it to move automations into quiet hours, or [share your results](#share-your-results). Success and escalation rates and the median duration exclude auto-merge decisions and runs interrupted by a worker stop or restart (the work resumes in a new run); each is shown on its own line. Also breaks down [agent time and tokens](#agent-time-and-tokens). |
+| **Stats**       | Success rates, durations, **PRs merged** (agent PRs whose merge time falls in the window), and **When runs happen**, a weekday × hour heatmap. Use it to move automations into quiet hours, or [share your results](#share-your-results). Success and escalation rates and the median duration exclude auto-merge decisions and runs interrupted by a worker stop or restart (the work resumes in a new run); each is shown on its own line. Also breaks down [agent time and tokens](#agent-time-and-tokens) and [PR outcomes by model](#pr-outcomes-by-model). |
 
 ## Check worker health
 
@@ -76,7 +76,7 @@ The bell in the header shows how many notifications are unread; a `!` on the cou
 | **Activity**           | PRs DevIntern opened or auto-merged, and work a run delegated or tickets it filed.                |
 | **All**                | Everything.                                                                                       |
 
-Repeats of the same event share one row with a count such as **×88**, and the row comes back as unread when it happens again. Each row links to its run, PR, or ticket. On a delegated-work row, **Show spawned work** lists the child tasks and tickets with their current status.
+Repeats of the same event share one row with a count such as **×88**, and the row comes back as unread when it happens again. Each row links to its run, PR, or ticket. On a delegated-work row, **Show spawned work** lists the child tasks and tickets with their current status. Its summary follows the PRs those tasks opened, for example **4/4 finished: 3 PRs merged, 1 PR open**, without marking the row unread again. A row with many links shows the first few; **Show all** lists the rest.
 
 - **Mark read** clears the unread state. **Mark all read** does it for every row.
 - **Resolve** closes a row you have dealt with. Rows also resolve on their own when the problem goes away, for example when a later run of the same task succeeds. Turn on **Show resolved** to see them again.
@@ -103,11 +103,20 @@ A run of an [automation](./automations.md#suggestions-from-automation-runs) can 
 
 ## Agent time and tokens
 
-**Stats** and each run page break agent work down by step, harness, and model: number of calls, total time, and input, cached input, and output tokens, with the most agent time first. Use it to find the steps worth moving to another model.
+**Stats** and each run page break agent work down by step, harness, and model: number of calls, total time, and input, cached input, cache write, and output tokens, with the most agent time first. Use it to find the steps worth moving to another model.
 
 - Tokens are what the harness reported. Claude Code and Codex report them; calls to other harnesses show as unknown, not zero. A line such as "Tokens reported for 410 of 507 calls" says how much the numbers cover. Runs recorded by older versions have no calls to show.
-- Harnesses count cached input differently, so compare tokens within one harness.
+- **Cache write** is input written to the prompt cache, which can be a large part of a short session; Claude Code and recent Codex versions report it (Codex shows 0 when its model provider sends no count), and calls without the count show as unknown.
+- Harnesses count cached input differently, so compare tokens within one harness. Codex's input count includes cached input and cache writes; Claude Code's leaves both out.
 - **Approved**, on **Verify** rows, is the share of verification passes that approved the work, so you can judge a model change. Passes without a verdict, or that cannot be matched to one model, are left out.
+
+## PR outcomes by model
+
+**Stats** compares the agent PRs opened in the window by the harness and model that implemented them: how many merged, closed, or are still open, the share that needed a CI fix or got review or mention feedback, verification rounds, and the median time from run start to merge. Every rate shows the number of PRs behind it. **PRs opened per week** shows when your default model changed.
+
+- Models get different work, so pick a size (changed lines) and compare PRs of a similar size. The size is recorded when a PR is opened, and again when a GitHub PR merges. PRs from older versions have an unknown size.
+- PRs whose model was not recorded are listed under **unknown model**, never under another model.
+- **Average tokens per merged PR** covers every run on a PR, including runs a usage limit interrupted before it was opened, but not earlier failed attempts. It leaves out PRs where a call did not report its tokens. Compare it within one harness only.
 
 ## Retry a failed run
 
@@ -226,13 +235,13 @@ Every read-only dashboard view is also a `devintern worker` subcommand. These co
 
 | Command                                   | Shows                                                                 |
 | ----------------------------------------- | --------------------------------------------------------------------- |
-| `devintern worker runs`                   | Recorded runs, newest first. Filter with `--automation`, `--origin`, `--status`, `--task-key`, `--limit`, `--offset`. |
+| `devintern worker runs`                   | Recorded runs, newest first. Filter with `--automation`, `--origin`, `--status`, `--task-key`, `--search`, `--limit`, `--offset`. |
 | `devintern worker runs show <id>`         | One run with its stages, [agent time and tokens](#agent-time-and-tokens), retry status, harness logs, and artifacts |
 | `devintern worker runs logs <id> [name]`  | A run's agent transcripts, or the redacted tail of one                |
 | `devintern worker runs artifacts <id> [artifact-id]` | A run's artifacts, or one artifact's content               |
 | `devintern worker runs suggestions <id>`  | Follow-up suggestions an automation run reported, and what was done with each |
 | `devintern worker suggestions`            | Open follow-up suggestions of all runs (newest 50, with the total)    |
-| `devintern worker stats`                  | Success rates, durations, agent PRs merged in the window, the shipped total, activity by hour, and [agent time and tokens](#agent-time-and-tokens) (`--window 7d\|30d\|90d\|all`, default `30d`; `--tz <zone>`). Rates and the median duration exclude auto-merge decisions and runs interrupted by a worker stop or restart, each shown on its own line |
+| `devintern worker stats`                  | Success rates, durations, agent PRs merged in the window, the shipped total, activity by hour, [PR outcomes by model](#pr-outcomes-by-model), and [agent time and tokens](#agent-time-and-tokens) (`--window 7d\|30d\|90d\|all`, default `30d`; `--tz <zone>`). Rates and the median duration exclude auto-merge decisions and runs interrupted by a worker stop or restart, each shown on its own line |
 | `devintern worker automations`            | Automations and estimation sweeps with next and last run. Read from `workspace.toml`, so it omits the **Conflicts** and **Auto-merge** entries a running worker's dashboard adds |
 | `devintern worker prs`                    | PRs and MRs opened by the agent: open (default) or recently merged (`--state open\|merged`; `--limit N`, 1..500, default 50) |
 | `devintern worker queue`                  | Queued work that has not started                                      |

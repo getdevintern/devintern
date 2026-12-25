@@ -24,6 +24,7 @@ import type { WebhookServerConfig } from "../../types/github-webhooks";
 
 import { jsonResponse, rateLimiter, reviewQueue, runtime } from "./runtime";
 import type { WebhookDeliveryRef } from "./runtime";
+import { deferIfProviderBlocked, throwIfChainNetworkBlocked } from "./provider-block-defer";
 import { classifyWebhookError } from "./webhook-errors";
 import { listenerMayAct } from "./public-access";
 
@@ -31,9 +32,10 @@ import { listenerMayAct } from "./public-access";
 const DEFERRED_RETRY_MS = 60_000;
 
 /**
- * The CLI child could not run now: every harness is blocked, or another job
+ * The CLI child could not run now: every harness is limited, or another job
  * holds the MR's worktree. `runWithFailover` already recorded any usage limit
- * on the harness that hit it, so this must not be reported as another one.
+ * on the harness that hit it, so this must not be reported as another one. A
+ * network block is a `ProviderBlockedError` instead.
  */
 class ChildRunDeferredError extends Error {
   constructor() {
@@ -232,14 +234,14 @@ export async function processGitLabWithPersistence(
     if (eventId && runtime.queue) runtime.queue.markCompleted(eventId);
     settle?.("handled");
   } catch (error) {
+    const rerun = () => processGitLabWithPersistence(eventId, queued, settle);
+    if (deferIfProviderBlocked(error, eventId, rerun)) return;
     if (error instanceof ChildRunDeferredError) {
       if (eventId && runtime.queue) runtime.queue.requeuePending(eventId);
       const retry = (): void => {
-        reviewQueue
-          .add(() => processGitLabWithPersistence(eventId, queued, settle))
-          .catch((cause) => {
-            console.error("❌ Error reprocessing deferred GitLab webhook:", cause);
-          });
+        reviewQueue.add(rerun).catch((cause) => {
+          console.error("❌ Error reprocessing deferred GitLab webhook:", cause);
+        });
       };
       // An exhausted chain pauses the queue, which then holds the retry until a
       // harness is back. Otherwise (busy worktree) wait instead of spinning.
@@ -322,6 +324,21 @@ export async function noteAuthorMayTrigger(
   return true;
 }
 
+/** A failed conflict run fails the event; one the network blocked is held. */
+function throwIfResolveUnfinished(result: { outcome: string; message: string }): void {
+  if (result.outcome === "deferred") throwIfChainNetworkBlocked();
+  if (result.outcome === "failed") throw new Error(result.message);
+}
+
+/**
+ * A deferred CLI child is a network block (already recorded; hold the event)
+ * or else a {@link ChildRunDeferredError}.
+ */
+function throwDeferredRun(): never {
+  throwIfChainNetworkBlocked();
+  throw new ChildRunDeferredError();
+}
+
 async function processGitLabEvent({ event, target }: QueuedGitLabWebhook): Promise<void> {
   const serializationKey = `${target.instanceUrl}:${target.projectPath}!${target.changeNumber}`;
   if (event.kind === "lifecycle") {
@@ -351,7 +368,7 @@ async function processGitLabEvent({ event, target }: QueuedGitLabWebhook): Promi
       cwd: process.cwd(),
       env: process.env,
     });
-    if (result === "deferred") throw new ChildRunDeferredError();
+    if (result === "deferred") throwDeferredRun();
     if (!result) throw new Error("GitLab feedback run failed");
     return;
   }
@@ -373,7 +390,7 @@ async function processGitLabEvent({ event, target }: QueuedGitLabWebhook): Promi
       expectedHeadSha: current.head.sha,
       expectedBaseSha: current.base.sha || undefined,
     });
-    if (result.outcome === "failed") throw new Error(result.message);
+    throwIfResolveUnfinished(result);
     return;
   }
 
@@ -519,7 +536,7 @@ async function runGitLabCiRepair(
       serializationKey,
       expectedHeadSha: head.sha,
     });
-    if (ok === "deferred") throw new ChildRunDeferredError();
+    if (ok === "deferred") throwDeferredRun();
     if (ok === "superseded") {
       console.log(
         `⏭️  GitLab CI repair for ${target.projectPath}!${target.changeNumber}: head moved; skipping the stale repair`,

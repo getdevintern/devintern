@@ -13,7 +13,7 @@
 
 import { readFileSync, writeFileSync } from "fs";
 
-import { resetHintToMs, UsageLimitError } from "@devintern/agent-harness";
+import { ProviderBlockedError, resetHintToMs, UsageLimitError } from "@devintern/agent-harness";
 import type { UsageLimitPeriod, UsageLimitSource } from "@devintern/agent-harness";
 
 /** sysexits EX_TEMPFAIL — the worker retries on the next harness. */
@@ -32,6 +32,13 @@ export const AUTOMATION_ACCESS_EXIT_CODE = 77;
  * (automation access denied).
  */
 export const HARNESS_UNAVAILABLE_EXIT_CODE = 78;
+
+/**
+ * App-specific exit code: the AI provider refused the network the agent's
+ * request came from. The parent skips that harness for a few minutes, tries
+ * the next one, and defers the job when none remain. No attempt is used.
+ */
+export const PROVIDER_BLOCKED_EXIT_CODE = 79;
 
 /**
  * App-specific exit code (not sysexits) emitted only by worker children when
@@ -72,8 +79,8 @@ export class WorktreeBusyError extends Error {
  * PR's retry budget; the next poll evaluates the new head.
  *
  * Distinct from 0 (success), 1 (failure), 2 (deferred), 3 (task skip),
- * 4 (worktree busy), 75 (usage limit), 77 (automation access), and 78
- * (harness unavailable).
+ * 4 (worktree busy), 75 (usage limit), 77 (automation access), 78
+ * (harness unavailable), and 79 (provider refused the network).
  */
 export const PR_HEAD_MOVED_EXIT_CODE = 5;
 
@@ -88,6 +95,7 @@ const PROTOCOL_EXIT_CODES: ReadonlySet<number> = new Set([
   USAGE_LIMIT_EXIT_CODE,
   AUTOMATION_ACCESS_EXIT_CODE,
   HARNESS_UNAVAILABLE_EXIT_CODE,
+  PROVIDER_BLOCKED_EXIT_CODE,
 ]);
 
 /**
@@ -350,4 +358,17 @@ export function exitIfWorkerUsageLimit(error: unknown): boolean {
   console.warn(`\n⏳ ${error.message}. Signaling worker to fail over.`);
   writeUsageLimitHint(error);
   process.exit(USAGE_LIMIT_EXIT_CODE);
+}
+
+/**
+ * If this is a worker child and `error` is a provider network block, exit 79.
+ * Returns false so callers can continue with one-shot handling.
+ *
+ * @param error - Caught error from an agent run
+ * @returns Always false when it does not exit
+ */
+export function exitIfWorkerProviderBlocked(error: unknown): boolean {
+  if (!(error instanceof ProviderBlockedError) || !isWorkerChild()) return false;
+  console.warn(`\n🚧 ${error.message}. Signaling worker to fail over or retry later.`);
+  process.exit(PROVIDER_BLOCKED_EXIT_CODE);
 }

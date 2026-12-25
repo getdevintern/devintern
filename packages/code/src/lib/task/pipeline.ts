@@ -155,7 +155,10 @@ async function runFeasibilityCheck(input: FeasibilityCheckInput): Promise<void> 
     }
     // A harness that could not start will fail implementation too. Let the
     // worker fail over/defer instead of continuing on the same broken binary.
-    if (clarityError instanceof Error && clarityError.name === "HarnessUnavailableError") {
+    if (
+      clarityError instanceof Error &&
+      ["HarnessUnavailableError", "ProviderBlockedError"].includes(clarityError.name)
+    ) {
       throw clarityError;
     }
     recordRunStage("feasibility", {

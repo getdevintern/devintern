@@ -25,6 +25,7 @@ import {
   getActiveRunContext,
   resetRunRecorder,
 } from "../src/lib/state/run-recorder";
+import type { RunAgentUsage } from "../src/lib/state/run-agent-usage";
 import { RunStore } from "../src/lib/state/run-store";
 
 const SESSION = "00000000-0000-4000-8000-000000000000";
@@ -93,7 +94,12 @@ const REPLY = {
     id: "msg_1",
     model: "claude-sonnet-5-6",
     content: [{ type: "text", text: "working" }],
-    usage: { input_tokens: 7, output_tokens: 1, cache_read_input_tokens: 70 },
+    usage: {
+      input_tokens: 7,
+      output_tokens: 1,
+      cache_read_input_tokens: 70,
+      cache_creation_input_tokens: 700,
+    },
   },
 };
 const RESULT = {
@@ -105,6 +111,7 @@ const RESULT = {
     input_tokens: 1200,
     output_tokens: 3400,
     cache_read_input_tokens: 88000,
+    cache_creation_input_tokens: 21000,
     output_tokens_details: { thinking_tokens: 900 },
   },
 };
@@ -112,6 +119,7 @@ const RESULT_USAGE = {
   inputTokens: 1200,
   outputTokens: 3400,
   cachedInputTokens: 88000,
+  cacheWriteTokens: 21000,
   reasoningTokens: 900,
 };
 
@@ -245,7 +253,7 @@ describe("agent usage rows", () => {
     // The output count of an unfinished reply is a placeholder, so it is unknown.
     expect(rows(runId).map((row) => row.usage)).toEqual([
       RESULT_USAGE,
-      { inputTokens: 7, cachedInputTokens: 70 },
+      { inputTokens: 7, cachedInputTokens: 70, cacheWriteTokens: 700 },
     ]);
   });
 
@@ -396,7 +404,7 @@ await runAgentProcess(
         harness: "claude-code",
         model: "claude-sonnet-5-6",
         durationMs: expect.any(Number),
-        usage: { inputTokens: 7, cachedInputTokens: 70 },
+        usage: { inputTokens: 7, cachedInputTokens: 70, cacheWriteTokens: 700 },
       },
     ]);
     store.close();
@@ -434,6 +442,39 @@ describe("run_agent_usage storage", () => {
     // A reported zero is a count; what was not reported stays absent.
     expect(migrated.agentUsage.list(old)).toEqual([
       { runId: old, step: "implement", harness: "codex", durationMs: 5, usage: { inputTokens: 0 } },
+    ]);
+    migrated.close();
+  });
+
+  test("adds the cache-write column to an existing table; its rows stay unknown", () => {
+    const created = new RunStore(dbPath);
+    const runId = created.createRun({ origin: "task", taskKey: "OLD-1" });
+    const add = (store: RunStore, usage: RunAgentUsage["usage"]) => {
+      const id = store.agentUsage.start({ runId, step: "implement", harness: "claude-code" }, 1);
+      store.agentUsage.finish(id!, { durationMs: 5, usage });
+    };
+    add(created, { inputTokens: 1, cachedInputTokens: 2 });
+    created.close();
+    const db = new Database(dbPath);
+    db.run("ALTER TABLE run_agent_usage DROP COLUMN cache_write_tokens");
+    db.close();
+
+    // Read before a writer migrated it.
+    const old = { inputTokens: 1, cachedInputTokens: 2 };
+    const reader = new RunStore(dbPath, { readonly: true });
+    expect(reader.agentUsage.list(runId).map(({ usage }) => usage)).toEqual([old]);
+    expect(reader.agentUsageBreakdown({ runId }).groups[0]?.usage).toEqual(old);
+    expect(reader.prWork.work([runId]).get(runId)?.calls[0]?.usage).toEqual(old);
+    reader.close();
+
+    new RunStore(dbPath).close();
+    const migrated = new RunStore(dbPath);
+    add(migrated, { cacheWriteTokens: 0 });
+    add(migrated, { cacheWriteTokens: 21_000 });
+    expect(migrated.agentUsage.list(runId).map(({ usage }) => usage)).toEqual([
+      old,
+      { cacheWriteTokens: 0 },
+      { cacheWriteTokens: 21_000 },
     ]);
     migrated.close();
   });

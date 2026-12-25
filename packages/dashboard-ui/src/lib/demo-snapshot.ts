@@ -16,6 +16,7 @@ import type {
   NotificationRecord,
   NotificationUnreadResponse,
 } from "./api-notifications";
+import { runMatchesSearch } from "./run-search";
 
 /** Directory, next to `index.html`, that holds the recorded responses. */
 export const SNAPSHOT_DATA_DIR = "data";
@@ -92,7 +93,7 @@ function nonNegativeInt(value: string | null, fallback: number): number {
 /**
  * Answer a `/api/runs` query from the full recorded run list, with the same
  * filters and paging the server applies (`taskKey`, `status`, `origin`,
- * `automationId`, `limit`, `offset`). The recording is already newest first.
+ * `automationId`, `outcomeClass`, `search`, `limit`, `offset`). The recording is already newest first.
  *
  * @param all - Every recorded run, newest first
  * @param apiUrl - The requested run-list URL
@@ -104,13 +105,15 @@ export function filterRecordedRuns(all: readonly RunRecord[], apiUrl: string): R
   const origin = params.get("origin");
   const automationId = params.get("automationId");
   const outcomeClass = params.get("outcomeClass");
+  const search = params.get("search") ?? "";
   const matching = all.filter(
     (run) =>
       (taskKey === null || run.taskKey === taskKey) &&
       (status === null || run.status === status) &&
       (origin === null || run.origin === origin) &&
       (automationId === null || run.automationId === automationId) &&
-      (outcomeClass === null || run.outcomeClass === outcomeClass),
+      (outcomeClass === null || run.outcomeClass === outcomeClass) &&
+      runMatchesSearch(run, search),
   );
   const limit = Math.max(1, nonNegativeInt(params.get("limit"), DEFAULT_RUN_LIMIT));
   const offset = nonNegativeInt(params.get("offset"), 0);

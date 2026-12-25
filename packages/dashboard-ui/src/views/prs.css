@@ -215,6 +215,78 @@
   font-variant-numeric: tabular-nums;
 }
 
+/*
+ * Titled rows: the title spans the first three columns, with the number,
+ * ticket, and branch under it in their own columns. The cell's box is dropped
+ * so the title and the number line are placed on the row's grid.
+ */
+.prs-item-titled {
+  grid-template-areas:
+    "title title title run age"
+    "pr ticket branch run age";
+  row-gap: 2px;
+  padding-block: 8px;
+}
+
+.prs-pr-titled {
+  display: contents;
+}
+
+.prs-title-link {
+  display: -webkit-box;
+  min-width: 0;
+  grid-area: title;
+  justify-self: start;
+  overflow: hidden;
+  border-radius: 4px;
+  color: var(--foreground);
+  font-size: 0.875rem;
+  font-weight: 500;
+  line-height: 1.25rem;
+  overflow-wrap: anywhere;
+  text-decoration: none;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
+
+.prs-title-link:hover {
+  color: var(--primary);
+  text-decoration: underline;
+}
+
+.prs-item-titled .prs-pr {
+  grid-area: pr;
+  padding: 0;
+}
+
+.prs-item-titled .prs-num {
+  color: var(--muted-foreground);
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+
+.prs-item-titled .prs-ticket,
+.prs-item-titled .prs-ticket .ref-link:not(:hover) {
+  color: var(--muted-foreground);
+}
+
+.prs-item-titled .prs-ticket {
+  grid-area: ticket;
+}
+
+.prs-item-titled .prs-branch {
+  grid-area: branch;
+}
+
+.prs-item-titled .prs-run {
+  grid-area: run;
+}
+
+.prs-item-titled .prs-age {
+  grid-area: age;
+}
+
 @media (max-width: 639px) {
   .prs-head {
     display: none;
@@ -229,6 +301,25 @@
       "branch branch";
     gap: 4px 12px;
     padding: 12px 16px;
+  }
+
+  .prs-item-titled {
+    grid-template-areas:
+      "title age"
+      "pr pr"
+      "run run"
+      "ticket ticket"
+      "branch branch";
+  }
+
+  .prs-item-titled .prs-age {
+    align-self: start;
+    line-height: 1.25rem;
+  }
+
+  .prs-title-link {
+    -webkit-line-clamp: 3;
+    line-clamp: 3;
   }
 
   .prs-pr {
@@ -263,6 +354,12 @@
   .prs-copy {
     opacity: 1;
   }
+}
+
+/* Keyboard users get the whole title without a tooltip. */
+.prs-title-link:focus-visible {
+  -webkit-line-clamp: unset;
+  line-clamp: unset;
 }
 
 @media (prefers-reduced-motion: reduce) {

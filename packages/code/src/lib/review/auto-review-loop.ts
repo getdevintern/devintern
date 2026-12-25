@@ -12,7 +12,7 @@
 
 import { execFileSync } from "child_process";
 import { join } from "path";
-import { UsageLimitError } from "@devintern/agent-harness";
+import { isHarnessDeferralError } from "../agent/provider-block";
 import { repairSettings, runJudgingPass } from "../agent/step-agent";
 import { FIX_PASS_SUMMARY_INSTRUCTIONS, fixPassHistoryFields } from "../agent/delivery-summary";
 import { SCRATCH_DIR_NOTE } from "../prompts/scratch-dir";
@@ -525,7 +525,7 @@ export async function runAutoReviewLoop(
       });
       fixReport = fixPassHistoryFields(fixOutput);
     } catch (error) {
-      if (error instanceof UsageLimitError) {
+      if (isHarnessDeferralError(error)) {
         throw error;
       }
       console.error(`⚠️  Error running Agent for fixes: ${error}`);

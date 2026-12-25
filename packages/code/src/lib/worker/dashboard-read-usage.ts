@@ -30,6 +30,7 @@ export function renderAgentUsage(usage: AgentUsageBreakdown | undefined): string
         "TIME",
         "INPUT",
         "CACHED INPUT",
+        "CACHE WRITE",
         "OUTPUT",
         "PASSES APPROVED",
       ],
@@ -42,6 +43,7 @@ export function renderAgentUsage(usage: AgentUsageBreakdown | undefined): string
         formatDuration(group.durationMs),
         formatTokens(group.usage?.inputTokens),
         formatTokens(group.usage?.cachedInputTokens),
+        formatTokens(group.usage?.cacheWriteTokens),
         formatTokens(group.usage?.outputTokens),
         group.verifyPasses
           ? `${formatPercent(group.verifyPasses.approved / group.verifyPasses.total)} (${group.verifyPasses.approved} of ${group.verifyPasses.total})`

@@ -14,8 +14,14 @@ import type { SpawnedAutomationRun } from "../src/lib/automation/acquirer";
 import { parseAutomationEntries } from "../src/lib/automation/config";
 import type { AutomationConfig } from "../src/lib/automation/config";
 import { AutomationStateStore } from "../src/lib/automation/state";
+import { defaultHarnessBlockedUntil } from "../src/lib/automation/usage-limit-catch-up";
 import { resetWorkerFailover, startWorkerFailover } from "../src/lib/worker/failover";
-import { USAGE_LIMIT_FILE_ENV, WORKER_CHILD_ENV } from "../src/lib/worker/usage-limit-protocol";
+import { PROVIDER_BLOCK_COOLDOWN_MS } from "../src/lib/worker/failover-types";
+import {
+  PROVIDER_BLOCKED_EXIT_CODE,
+  USAGE_LIMIT_FILE_ENV,
+  WORKER_CHILD_ENV,
+} from "../src/lib/worker/usage-limit-protocol";
 
 const HOUR = 3_600_000;
 
@@ -536,6 +542,31 @@ process.exit(75);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  test.each([
+    ["a pinned run", "claude-code", "claude-code"],
+    ["an unpinned run", undefined, "codex"],
+  ])("spawnAutomationProcess defers %s the network blocked", async (_name, harnessPin, harness) => {
+    const now = Date.now();
+    const failover = await startWorkerFailover({
+      raw: "codex",
+      checkInstalled: false,
+      now: () => now,
+      log: () => {},
+    });
+    const run = spawnAutomationProcess(
+      process.execPath,
+      ["-e", `process.exit(${PROVIDER_BLOCKED_EXIT_CODE})`],
+      { cwd: tmpdir(), env: { ...process.env }, ...(harnessPin ? { harnessPin } : {}) },
+    );
+
+    expect(await run.completion).toBe(false);
+    const untilMs = now + PROVIDER_BLOCK_COOLDOWN_MS;
+    expect(run.deferral?.()).toEqual({ untilMs, networkBlock: true, harness });
+    // The scheduler holds the job on this window; no usage limit is recorded.
+    expect(defaultHarnessBlockedUntil({ harness: harnessPin })).toBe(untilMs);
+    expect(failover.windows()).toEqual({});
   });
 
   test("a plain failure is not a deferral", async () => {

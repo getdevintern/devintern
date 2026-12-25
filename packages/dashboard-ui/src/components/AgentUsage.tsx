@@ -27,7 +27,7 @@ function Unknown() {
   return <span className="text-subtle-foreground">unknown</span>;
 }
 
-function Tokens({ count }: { count: number | undefined }) {
+export function Tokens({ count }: { count: number | undefined }) {
   if (count === undefined) return <Unknown />;
   return <span title={count.toLocaleString("en-US")}>{compact.format(count)}</span>;
 }
@@ -57,7 +57,7 @@ function groupId(group: AgentUsageGroup): string {
 }
 
 function UsageTable({ groups }: { groups: AgentUsageGroup[] }) {
-  const num = "px-3 text-right tabular-nums";
+  const num = "px-2 text-right tabular-nums";
   const hasVerify = groups.some((group) => group.step === "verify");
   return (
     <Table>
@@ -69,6 +69,7 @@ function UsageTable({ groups }: { groups: AgentUsageGroup[] }) {
           <TableHead className={num}>Time</TableHead>
           <TableHead className={num}>Input</TableHead>
           <TableHead className={num}>Cached input</TableHead>
+          <TableHead className={num}>Cache write</TableHead>
           <TableHead className={num}>Output</TableHead>
           {hasVerify ? <TableHead className={num}>Approved</TableHead> : null}
         </TableRow>
@@ -77,14 +78,16 @@ function UsageTable({ groups }: { groups: AgentUsageGroup[] }) {
         {groups.map((group) => (
           <TableRow key={groupId(group)}>
             <TableCell className="font-medium">{stepLabel(group.step)}</TableCell>
-            <TableCell className="whitespace-normal [overflow-wrap:anywhere]">
+            <TableCell className="min-w-24 whitespace-normal [overflow-wrap:anywhere]">
               <div>{group.model ?? <Unknown />}</div>
               <div className="text-xs text-subtle-foreground">{group.harness}</div>
             </TableCell>
             <TableCell className={num}>
               <div>{group.calls}</div>
               {partialTokens(group) ? (
-                <div className="text-xs text-subtle-foreground">{partialTokens(group)}</div>
+                <div className="text-xs whitespace-normal text-subtle-foreground">
+                  {partialTokens(group)}
+                </div>
               ) : null}
             </TableCell>
             <TableCell className={num}>{formatDuration(group.durationMs)}</TableCell>
@@ -93,6 +96,9 @@ function UsageTable({ groups }: { groups: AgentUsageGroup[] }) {
             </TableCell>
             <TableCell className={num}>
               <Tokens count={group.usage?.cachedInputTokens} />
+            </TableCell>
+            <TableCell className={num}>
+              <Tokens count={group.usage?.cacheWriteTokens} />
             </TableCell>
             <TableCell className={num}>
               <Tokens count={group.usage?.outputTokens} />
@@ -109,7 +115,7 @@ function UsageTable({ groups }: { groups: AgentUsageGroup[] }) {
   );
 }
 
-function Count({ label, children }: { label: string; children: React.ReactNode }) {
+export function Count({ label, children }: { label: string; children: React.ReactNode }) {
   return (
     <div className="min-w-0">
       <dt className="text-xs text-subtle-foreground">{label}</dt>
@@ -141,12 +147,15 @@ function UsageList({ groups, className }: { groups: AgentUsageGroup[]; className
                 </span>
               </div>
             </div>
-            <dl className="grid grid-cols-3 gap-x-3 gap-y-2">
+            <dl className="grid grid-cols-3 gap-x-3 gap-y-2 @lg:grid-cols-5">
               <Count label="Input">
                 <Tokens count={group.usage?.inputTokens} />
               </Count>
               <Count label="Cached input">
                 <Tokens count={group.usage?.cachedInputTokens} />
+              </Count>
+              <Count label="Cache write">
+                <Tokens count={group.usage?.cacheWriteTokens} />
               </Count>
               <Count label="Output">
                 <Tokens count={group.usage?.outputTokens} />
@@ -191,10 +200,10 @@ export function AgentUsageSection({
       </p>
       {usage.calls > 0 ? (
         <div className="mt-2 overflow-hidden rounded-lg border border-border bg-card">
-          <div className="hidden @2xl:block">
+          <div className="hidden @min-[50rem]:block">
             <UsageTable groups={usage.groups} />
           </div>
-          <UsageList groups={usage.groups} className="@2xl:hidden" />
+          <UsageList groups={usage.groups} className="@min-[50rem]:hidden" />
         </div>
       ) : null}
     </section>

@@ -10,6 +10,9 @@
  */
 
 import type { InjectedTask, InjectedTaskStore } from "../state/injected-tasks";
+import { getWorkerFailover } from "../worker/failover";
+import { harnessRunBlockedUntil, providerBlockedMessage } from "../worker/harness-block";
+import { PROVIDER_BLOCKED_REASON } from "../worker/failover-types";
 
 /** Log that a row waits for a pinned harness's limit, or for its repo's own chain. */
 function logHarnessWait(
@@ -20,7 +23,11 @@ function logHarnessWait(
 ): void {
   console.log(
     `⏳ [${source}] ${task.taskKey} waits ` +
-      (harness ? `for ${harness}'s usage limit to reset ` : "for its repo's agent harness ") +
+      (harness
+        ? providerBlockedMessage(undefined, harness)
+          ? `for ${harness}: ${PROVIDER_BLOCKED_REASON} `
+          : `for ${harness}'s usage limit to reset `
+        : "for its repo's agent harness ") +
       `(${new Date(until).toISOString()})`,
   );
 }
@@ -31,6 +38,8 @@ interface HarnessHoldOptions {
   waitingHarness?: (task: InjectedTask) => string | undefined;
   /** State of an unpinned row's own repo/team chain; see the acquirer option. */
   ownChainWait?: (task: InjectedTask) => number | null | undefined;
+  /** Composed env of an unpinned row's run; see the acquirer option. */
+  runEnv?: (task: InjectedTask) => Record<string, string | undefined> | undefined;
   /** Window end for a harness's usage limit, or `null` when it can run. */
   harnessLimitedUntil: (harness: string) => number | null;
 }
@@ -91,11 +100,32 @@ export class HarnessHold {
    * limit, outside its deferral budget. False when the row is not waiting.
    */
   settleDeferred(task: InjectedTask): boolean {
+    if (this.settleNetworkBlocked(task)) return true;
     const wait = this.waitFor(task);
     if (!wait) return false;
     this.options.store.harnessHolds().requeueForUsageLimit(task.id, wait.until);
     // Log after the row is back to pending: readers of the log may inspect it.
     this.logWaitOnce(task, wait.harness, wait.until);
+    return true;
+  }
+
+  /**
+   * A provider network block is not the task's fault: requeue the row outside
+   * its deferral budget until the harness is tried again. Judged on the chain
+   * the row runs on: its pin, its repo/team's own chain, or the worker's.
+   */
+  private settleNetworkBlocked(task: InjectedTask): boolean {
+    const failover = getWorkerFailover();
+    const pinned = task.agent?.harness;
+    const env = pinned ? undefined : this.options.runEnv?.(task);
+    if (!failover || !providerBlockedMessage(env, pinned)) return false;
+    const until = pinned ? failover.heldUntil(pinned) : harnessRunBlockedUntil(env, failover);
+    if (!until) return false;
+    this.options.store.harnessHolds().requeueForUsageLimit(task.id, until);
+    console.log(
+      `⏳ ${task.taskKey} requeued: ${PROVIDER_BLOCKED_REASON} ` +
+        `(next try after ${new Date(until).toISOString()})`,
+    );
     return true;
   }
 

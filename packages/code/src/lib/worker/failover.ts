@@ -47,6 +47,7 @@ import type { UsageLimitHint } from "./usage-limit-protocol";
 import { describeQuotaSnapshot } from "./harness-quota";
 import type { PersistedQuotaSnapshot, QuotaSnapshotInput } from "./harness-quota";
 import { decideLimitWindow, isUnconfirmedWindow } from "./usage-limit-state";
+import { PROVIDER_BLOCK_COOLDOWN_MS, PROVIDER_BLOCK_MAX_COOLDOWN_MS } from "./failover-types";
 import type { HarnessExhaustionCause, WorkerFailoverOptions } from "./failover-types";
 
 export type { HarnessExhaustionCause, WorkerFailoverOptions } from "./failover-types";
@@ -79,6 +80,8 @@ export class WorkerFailover {
   private readonly unknownResetStreak = new Map<string, number>();
   /** Consecutive start failures per harness (in memory; see {@link reportStartFailure}). */
   private readonly startFailureStreak = new Map<string, number>();
+  /** Consecutive network refusals per harness (in memory). */
+  private readonly providerBlockStreak = new Map<string, number>();
   private readonly now: () => number;
   /** Shared queue used to pick up quota snapshots written by worker children. */
   private readonly queue: WebhookQueue | null;
@@ -323,6 +326,9 @@ export class WorkerFailover {
     this.refreshQuotas();
     if (!this.manager.noneAvailable()) return null;
     if (this.manager.allLimited()) return "usage_limit";
+    if (this.chain.entries.every((entry) => this.manager.isNetworkBlocked(entry.name))) {
+      return "network_block";
+    }
     if (this.manager.allUnavailable()) return "start_failure";
     return "mixed";
   }
@@ -424,6 +430,18 @@ export class WorkerFailover {
   }
 
   /**
+   * Epoch ms until which a run pinned to `harness` must not start (usage limit
+   * or provider network block), or `null` when it can.
+   */
+  heldUntil(harness: string): number | null {
+    const until = Math.max(
+      this.limitedUntil(harness) ?? 0,
+      this.manager.networkBlockedUntil(harness) ?? 0,
+    );
+    return until > 0 ? until : null;
+  }
+
+  /**
    * Earliest open window end among chain entries (`undefined` when none).
    * Windows recorded for harnesses outside the chain are ignored: they say
    * nothing about when the chain can run again.
@@ -481,6 +499,7 @@ export class WorkerFailover {
   recordSuccess(harness: string = this.manager.activeName): void {
     this.unknownResetStreak.delete(harness);
     this.startFailureStreak.delete(harness);
+    this.providerBlockStreak.delete(harness);
     this.manager.setLimitState(harness, null);
   }
 
@@ -504,6 +523,31 @@ export class WorkerFailover {
       );
     }
     return this.manager.reportHarnessUnavailable(this.now() + delayMs, harness);
+  }
+
+  /**
+   * Record that the provider refused the network of a run on `harness`, and
+   * skip the harness for a while. Nothing is persisted: it is tried again
+   * when the cooldown ends, or at once after a restart.
+   *
+   * @param harness - Harness the refused child ran on
+   * @returns What the failover decided
+   */
+  reportProviderBlocked(harness: string = this.manager.activeName): FailoverOutcome {
+    // Runs that were already going when the block was recorded add nothing.
+    const open = this.manager.networkBlockedUntil(harness);
+    const streak = (this.providerBlockStreak.get(harness) ?? 0) + (open === null ? 1 : 0);
+    this.providerBlockStreak.set(harness, streak);
+    const delayMs = Math.min(
+      PROVIDER_BLOCK_COOLDOWN_MS * 2 ** Math.min(Math.max(streak, 1) - 1, 10),
+      PROVIDER_BLOCK_MAX_COOLDOWN_MS,
+    );
+    const until = open ?? this.now() + delayMs;
+    this.log(
+      `🚧 The AI provider refused the network for ${harness} (HTTP 403); check your VPN, proxy ` +
+        `or region. Not trying it again before ${new Date(until).toISOString()}.`,
+    );
+    return this.manager.reportHarnessUnavailable(until, harness, "network");
   }
 
   /**
@@ -719,62 +763,6 @@ export function runHarnessForRecording(
   const own = runHarnessChain(env);
   if (own) return failover?.manager.selectFrom(own) ?? own[0]!;
   return failover?.activeName ?? parseHarnessList(process.env.AGENT_HARNESS)[0];
-}
-
-/**
- * {@link harnessChainBlockedUntil} for one run: judged on the run's own chain
- * when its env names one.
- */
-export function harnessRunBlockedUntil(
-  env: Record<string, string | undefined> | undefined,
-  failover: WorkerFailover | null = getWorkerFailover(),
-  now: number = Date.now(),
-): number | undefined {
-  const own = env && runHarnessChain(env);
-  if (!own) return harnessChainBlockedUntil(failover, now);
-  return failover?.manager.usableAtMs(own) ?? undefined;
-}
-
-/**
- * When no harness in the chain can start a run, the earliest time one of them
- * becomes usable again; `undefined` while any entry can start a run. Each
- * entry is blocked by a usage-limit window, a startup-failure cooldown, or
- * both (then the later of the two counts for it).
- *
- * Pickup loops use this to pause once with a reason instead of claiming and
- * deferring every ready task on each tick.
- */
-export function harnessChainBlockedUntil(
-  failover: WorkerFailover | null = getWorkerFailover(),
-  now: number = Date.now(),
-): number | undefined {
-  if (!failover) return undefined;
-  if (failover.allLimited()) return failover.earliestChainResetMs(now);
-  if (!failover.allExhausted()) return undefined;
-  return failover.chainUsableAtMs();
-}
-
-const EXHAUSTION_CAUSE_LABELS: Record<HarnessExhaustionCause, string> = {
-  usage_limit: "usage limit",
-  start_failure: "agent start failures",
-  mixed: "usage limits and agent start failures",
-};
-
-/**
- * Human-readable reason for a harness-chain pause, shared by pickup loops.
- *
- * @param untilMs - When the chain becomes usable again
- * @param failover - Controller to word the cause from (usage limit when unknown)
- */
-export function harnessBlockedReason(
-  untilMs: number,
-  failover: WorkerFailover | null = getWorkerFailover(),
-): string {
-  const cause = failover?.exhaustionCause() ?? "usage_limit";
-  return (
-    `no agent harness is available until ${new Date(untilMs).toISOString()} ` +
-    `(${EXHAUSTION_CAUSE_LABELS[cause]})`
-  );
 }
 
 /**

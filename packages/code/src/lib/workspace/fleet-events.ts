@@ -33,7 +33,7 @@ import { buildFleetEventEnv, gitHubSlugFromRemote } from "./env";
 import { toRoutableTask } from "./router";
 import type { createGatedFleetTaskExecutor, FleetTask, RepoManagerLike } from "./fleet-executor";
 import { JobNotStartedError } from "../worker/supervisor";
-import { harnessChainBlockedUntil } from "../worker/failover";
+import { harnessChainBlockedUntil } from "../worker/harness-block";
 import type {
   DashboardFeedbackDispatchRequest,
   DashboardFeedbackDispatcher,

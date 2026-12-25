@@ -23,6 +23,8 @@ More settings:
 
 In a repository registered in `~/.devintern/workspace.toml`, settings come from the workspace: the shared `~/.devintern/.env`, then the repo's `env_file` and `[repos.env]` (see [Workspaces](./workspaces.md)); `--env-file` still applies on top. Otherwise DevIntern looks for `.env` in this order and uses the first match: `--env-file <path>`, then `.env` in the current directory and each parent up to the git root, then `~/.env`, then the tool's install directory. This means you can run `devintern` from any subdirectory of the project. With `--env-file`, only that file is loaded. Values in the file override variables already set in your shell.
 
+With `--env-file`, nothing is read from the project's `.env`, `.env.local`, or similar files, even when you run `devintern` from their directory. The same applies in a registered repository to task runs, `address-review`, `resolve-conflicts`, `auto-merge`, `doctor`, and `sandbox`. Other commands, such as `worker` and `dashboard`, still read the `.env` files of the directory you start them in. Variables exported in your shell still apply. `DEVINTERN_WORKSPACE_DIR` is never read from a project `.env`, in any repository; export it in your shell to use another workspace. On macOS and Windows, an exported variable with the same value as one in the project file counts as coming from the file and is ignored, so set it in your `--env-file` or workspace env instead.
+
 ## Choosing a task tracker
 
 Set `TASK_TRACKER` to pick the tracker. The default is `jira`.
@@ -120,7 +122,7 @@ GITHUB_APP_PRIVATE_KEY_PATH=/secure/path/to/your-app.private-key.pem
 # or, for CI: GITHUB_APP_PRIVATE_KEY_BASE64=$(base64 -w 0 your-app.private-key.pem)
 ```
 
-You need both the ID and a private key. An ID on its own does nothing. Create the App under **Settings → Developer settings → GitHub Apps** with repository permissions **Contents**, **Pull requests**, and **Issues** set to Read and write, plus **Commit statuses** and **Checks** set to Read if auto-merge or automatic CI fixes are on, and **Actions** set to Read for CI fixes. Generate a private key and install the App on your repositories. The webhook server needs more permissions; see [GitHub Webhooks and PR Automation](./github-integration.md#update-app-permissions).
+You need both the ID and a private key. An ID on its own does nothing. Create the App under **Settings → Developer settings → GitHub Apps** with repository permissions **Contents**, **Pull requests**, and **Issues** set to Read and write, plus **Commit statuses** and **Checks** set to Read if auto-merge or automatic CI fixes are on, and **Actions** set to Read for CI fixes (Write also lets the worker [re-run failed jobs](./pr-follow-up.md#ci-failures-on-the-agents-prs)). Generate a private key and install the App on your repositories. The webhook server needs more permissions; see [GitHub Webhooks and PR Automation](./github-integration.md#update-app-permissions).
 
 When both a token and an App are configured, relay workspaces use only `GITHUB_TOKEN`, no-relay workspaces and `devintern webhook serve` prefer the App, and the CLI prefers `GITHUB_TOKEN` when it creates PRs.
 

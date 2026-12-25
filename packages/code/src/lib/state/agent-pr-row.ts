@@ -85,14 +85,17 @@ export interface AgentPrMergeDetails {
    * payload names the default branch (GitHub does; GitLab MR payloads do not).
    */
   mergedIntoDefault?: boolean;
+  /** Lines the PR added plus removed. */
+  changedLines?: number;
 }
 
-/** SQL parameters for `host_merged_at`, `merged_into`, `merged_into_default`. */
+/** SQL parameters for `host_merged_at`, `merged_into`, `merged_into_default`, `changed_lines`. */
 export function mergeDetailParams(merge: AgentPrMergeDetails): Array<number | string | null> {
   return [
     merge.mergedAt ?? null,
     merge.mergedInto ?? null,
     merge.mergedIntoDefault === undefined ? null : merge.mergedIntoDefault ? 1 : 0,
+    merge.changedLines ?? null,
   ];
 }
 
@@ -106,7 +109,8 @@ export const AGENT_PR_CLOSE_ASSIGNMENTS = `state = 'closed', updated_at = ?,
          merged_at = CASE WHEN ? = 'merged' THEN COALESCE(merged_at, ?) ELSE merged_at END,
          host_merged_at = COALESCE(?, host_merged_at),
          merged_into = COALESCE(?, merged_into),
-         merged_into_default = COALESCE(?, merged_into_default)`;
+         merged_into_default = COALESCE(?, merged_into_default),
+         changed_lines = COALESCE(?, changed_lines)`;
 
 /** SQL parameters for {@link AGENT_PR_CLOSE_ASSIGNMENTS}. */
 export function agentPrCloseParams(

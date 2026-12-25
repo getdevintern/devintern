@@ -8,6 +8,9 @@
  */
 
 import { NOOP_OUTCOME_REASON_PREFIX } from "../agent/implementation-outcome";
+import { computePrOutcomes } from "./dashboard-pr-outcomes";
+import type { PrOutcomes } from "./dashboard-pr-outcomes";
+import type { MergedAgentPr } from "../state/agent-pr-stats";
 import { weekStartIso } from "../state/run-stats-math";
 import type { AgentUsageBreakdown } from "../state/run-agent-usage-breakdown";
 import type { RunStore } from "../state/run-recorder";
@@ -63,17 +66,16 @@ export type DashboardStats = RunStats &
     shipped?: StatsShipped;
     /** Agent time and tokens of the runs in the window; absent when it cannot be read. */
     agentUsage?: AgentUsageBreakdown;
+    /** Outcomes of the PRs opened in the window, by implementation model; absent when unreadable. */
+    prOutcomes?: PrOutcomes;
   };
 
 /** Largest value `Date` accepts (`±8.64e15` ms); beyond it `toISOString` throws. */
 const MAX_EPOCH_MS = 8.64e15;
 
-/** A merged agent PR: repository, number, and merge time (null when unrecorded). */
-type MergedPr = { repo: string; prNumber: number; mergedAt: number | null };
-
 /**
- * Read run statistics and add merged-PR counts, agent usage, and the shipped
- * metric for the same window.
+ * Read run statistics and add merged-PR counts, agent usage, PR outcomes by
+ * implementation model, and the shipped metric for the same window.
  *
  * Merge times come from the `agent_prs` registry: the host-reported merge
  * time when known, else the worker's first-seen time (the `mergedAt` the
@@ -89,13 +91,16 @@ type MergedPr = { repo: string; prNumber: number; mergedAt: number | null };
  * @param timeZone - IANA zone for the run-activity buckets
  */
 export function readStats(
-  runs: Pick<RunStore, "getStats" | "listShippedRunCandidates" | "agentUsageBreakdown">,
-  state: Pick<WorkerState, "listMergedAgentPrMerges" | "listAgentChangeRequestRefs">,
+  runs: Pick<RunStore, "getStats" | "listShippedRunCandidates" | "agentUsageBreakdown" | "prWork">,
+  state: Pick<
+    WorkerState,
+    "listMergedAgentPrMerges" | "listAgentChangeRequestRefs" | "listAgentPrStatsRows"
+  >,
   windowMs: number | null,
   timeZone?: string,
 ): DashboardStats {
   const stats = runs.getStats(windowMs, timeZone);
-  let merged: MergedPr[];
+  let merged: MergedAgentPr[];
   let agentRefs: { repo: string; prNumber: number }[];
   try {
     merged = state.listMergedAgentPrMerges();
@@ -110,6 +115,12 @@ export function readStats(
     withMerged.agentUsage = runs.agentUsageBreakdown({ since: sinceFor(windowMs) });
   } catch {
     // Recorded best effort: an unexpected row must not cost the stats body.
+  }
+  try {
+    const opened = state.listAgentPrStatsRows(sinceFor(windowMs));
+    withMerged.prOutcomes = computePrOutcomes(opened, runs.prWork);
+  } catch {
+    // Same: an older or damaged database costs only this field.
   }
   let shipped: StatsShipped;
   try {
@@ -167,7 +178,7 @@ function prKey(repo: string, prNumber: number): string {
  */
 function withMergedPrStats(
   stats: RunStats,
-  merged: MergedPr[],
+  merged: MergedAgentPr[],
   windowMs: number | null,
 ): RunStats & StatsMergedPrs {
   const since = sinceFor(windowMs);
@@ -222,7 +233,7 @@ function withMergedPrStats(
  */
 function shippedStats(
   stats: RunStats & StatsMergedPrs,
-  merged: MergedPr[],
+  merged: MergedAgentPr[],
   agentRefs: { repo: string; prNumber: number }[],
   candidates: ShippedRunCandidates,
   windowMs: number | null,

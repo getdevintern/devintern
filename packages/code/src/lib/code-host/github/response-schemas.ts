@@ -135,6 +135,8 @@ export const pullRequestInfoSchema: z.ZodType<PullRequestInfo> = z.looseObject({
     .nullish()
     .catch(Number.POSITIVE_INFINITY)
     .transform((count) => count ?? undefined),
+  additions: z.number().optional().catch(undefined),
+  deletions: z.number().optional().catch(undefined),
 });
 
 export const collaboratorPermissionSchema = z.object({
@@ -272,6 +274,7 @@ const workflowRunSchema: z.ZodType<WorkflowRunSummary> = z.looseObject({
   status: text,
   conclusion: nullableText,
   html_url: optionalText,
+  run_attempt: z.number().optional().catch(undefined),
 });
 
 export const workflowRunsSchema = z.object({ workflow_runs: listOf(workflowRunSchema) });

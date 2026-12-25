@@ -9,6 +9,7 @@ import { resolveExecutablePathWithRetry, UsageLimitError } from "@devintern/agen
 import type { AgentHarness } from "@devintern/agent-harness";
 import { agentTimeoutMinutes, runAgentProcess } from "./agent-process";
 import { buildHeadlessAgentInvocation, harnessSpawnEnv, HEADLESS_AGENT_STDIO } from "./spawn";
+import { isHarnessDeferralError, throwIfProviderBlocked } from "./provider-block";
 import { resolveAgentEffort, resolveAgentModel } from "./model";
 import { agentSandboxPolicy, getSandbox } from "./sandbox";
 import { createHarnessLogSink } from "../observability/harness-logs";
@@ -447,6 +448,7 @@ export async function runAgentHarnessToFixGitHook(
       const { resetsAt, period, source } = exit.usage;
       throw new UsageLimitError(resetsAt, period, source, harness.name);
     }
+    throwIfProviderBlocked(harness, { ...exit, exitCode: exit.code });
     if (exit.code !== 0) {
       console.log(
         `\n❌ ${harness.displayName} exited with code ${exit.code} while fixing git hook errors`,
@@ -457,7 +459,7 @@ export async function runAgentHarnessToFixGitHook(
     console.log(`\n🔍 ${harness.displayName} completed - verifying the fix actually worked...`);
     return await verifyHookFix(hookType, harness, workingDir, options);
   } catch (error) {
-    if (error instanceof UsageLimitError) throw error;
+    if (isHarnessDeferralError(error)) throw error;
     console.error(
       `❌ Failed to run ${harness.displayName} for git hook fix: ${error instanceof Error ? error.message : String(error)}`,
     );

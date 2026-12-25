@@ -52,6 +52,8 @@ export interface AgentTokenCounts {
   inputTokens?: number;
   outputTokens?: number;
   cachedInputTokens?: number;
+  /** Input written to the prompt cache; older Codex versions do not report it. */
+  cacheWriteTokens?: number;
   reasoningTokens?: number;
 }
 
@@ -75,4 +77,49 @@ export interface AgentUsageBreakdown {
   calls: number;
   callsWithTokens: number;
   groups: AgentUsageGroup[];
+}
+
+/** Changed lines (added plus removed) of a PR; `unknown` when no size was recorded. */
+export type PrSize = "up-to-150" | "151-400" | "401-900" | "over-900" | "unknown";
+
+/** Outcomes of a set of PRs. */
+export interface PrOutcomeCounts {
+  /** PRs opened: merged, closed, open, and unknown together. */
+  prs: number;
+  merged: number;
+  closed: number;
+  open: number;
+  /** Closed, but nothing recorded whether they merged. */
+  unknownOutcome: number;
+  ciFixPrs: number;
+  feedbackPrs: number;
+  /** Verification rounds over the task's own runs on a PR, for the PRs with any. */
+  verify: { prs: number; rounds: number };
+  timeToMerge: { prs: number; medianMs: number | null };
+}
+
+/** PRs implemented by one harness and model. */
+export interface PrOutcomeGroup extends PrOutcomeCounts {
+  harness: string;
+  /** Absent when unknown. */
+  model?: string;
+  bySize: ({ size: PrSize } & PrOutcomeCounts)[];
+  /** PRs opened per week, without empty weeks. */
+  perWeek: { weekStart: string; count: number }[];
+}
+
+/** Tokens one harness spent per merged PR it worked on. */
+export interface HarnessMergedPrTokens {
+  harness: string;
+  mergedPrs: number;
+  /** Merged PRs where every call reported its tokens; `average` covers only these. */
+  prsWithTokens: number;
+  average?: AgentTokenCounts;
+}
+
+/** Outcomes of the agent PRs opened in a stats window, most PRs first. */
+export interface PrOutcomes {
+  prs: number;
+  groups: PrOutcomeGroup[];
+  tokensPerMergedPr: HarnessMergedPrTokens[];
 }

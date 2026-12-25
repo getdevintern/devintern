@@ -151,6 +151,7 @@ const RUNS_FLAG_PARAMS = {
   origin: "origin",
   status: "status",
   "task-key": "taskKey",
+  search: "search",
   limit: "limit",
   offset: "offset",
 };
@@ -161,7 +162,7 @@ const LOGS_FLAG_PARAMS = { lines: "limit", level: "level" };
 
 const RUNS_SPEC: CommandSpec = {
   usage:
-    "runs [--automation <id>] [--origin <origin>] [--status <status>] [--task-key <key>] [--limit N] [--offset N]",
+    "runs [--automation <id>] [--origin <origin>] [--status <status>] [--task-key <key>] [--search <text>] [--limit N] [--offset N]",
   route: "GET /api/runs",
   description: "List recorded runs, newest first, with optional filters.",
   options: {
@@ -169,6 +170,7 @@ const RUNS_SPEC: CommandSpec = {
     origin: { type: "string" },
     status: { type: "string" },
     "task-key": { type: "string" },
+    search: { type: "string" },
     limit: { type: "string" },
     offset: { type: "string" },
   },
@@ -178,6 +180,8 @@ const RUNS_SPEC: CommandSpec = {
     "                      auto_merge | scheduled | estimate | manual | local",
     "  --status <status>   in_progress | succeeded | failed | deferred | escalated | abandoned",
     "  --task-key <key>    Only runs of this task key",
+    "  --search <text>     Only runs whose task or ticket key, title, repository, automation id,",
+    "                      or branch contains the text, or whose PR number is 1222 or #1222",
     "  --limit N           Page size, 1..200 (default 50)",
     "  --offset N          Rows to skip (default 0)",
   ],
@@ -263,7 +267,7 @@ const SPECS: Record<string, CommandSpec> = {
     usage: "stats [--window 7d|30d|90d|all] [--tz <zone>]",
     route: "GET /api/stats",
     description:
-      "Aggregate run statistics over a time window, with agent time and tokens by step and model.",
+      "Aggregate run statistics over a time window, with PR outcomes by implementation model and agent time and tokens by step and model.",
     options: { window: { type: "string" }, tz: { type: "string" } },
     optionHelp: [
       "  --window <window>   7d | 30d | 90d | all (default 30d)",
