@@ -87,6 +87,14 @@ export class AutomationStateStore {
         "ALTER TABLE automation_schedules ADD COLUMN catch_up_pending INTEGER NOT NULL DEFAULT 0",
       );
     }
+    // Read by the workspace advisor (`lib/advisor/`): how long this schedule has
+    // been known, and when an occurrence last started (a sweep with nothing to
+    // estimate records no run).
+    for (const column of ["registered_at", "last_started_at"]) {
+      if (!scheduleColumns.some((existing) => existing.name === column)) {
+        this.db.run(`ALTER TABLE automation_schedules ADD COLUMN ${column} INTEGER`);
+      }
+    }
     // Additive migration: existing databases predate the unreadable-only streak.
     const columns = this.db.query("PRAGMA table_info(source_status)").all() as Array<{
       name: string;
@@ -99,23 +107,48 @@ export class AutomationStateStore {
   }
 
   /** Create schedule state once; restarts retain the prior interval anchor. */
-  register(automation: AutomationConfig, nextDueAt: number, stateId = automation.id): void {
+  register(
+    automation: AutomationConfig,
+    nextDueAt: number,
+    stateId = automation.id,
+    now = Date.now(),
+  ): void {
     const spec = automation.cron ? `cron:${automation.cron}` : `interval:${automation.interval}`;
     const existing = this.db
       .query("SELECT schedule_spec FROM automation_schedules WHERE automation_id = ?")
       .get(stateId) as { schedule_spec: string } | null;
     if (!existing) {
       this.db.run(
-        `INSERT INTO automation_schedules (automation_id, schedule_spec, next_due_at)
-         VALUES (?, ?, ?)`,
-        [stateId, spec, nextDueAt],
+        `INSERT INTO automation_schedules (automation_id, schedule_spec, next_due_at, registered_at)
+         VALUES (?, ?, ?, ?)`,
+        [stateId, spec, nextDueAt, now],
       );
     } else if (existing.schedule_spec !== spec) {
       this.db.run(
         `UPDATE automation_schedules SET schedule_spec = ?, next_due_at = ?,
-         last_scheduled_at = NULL, catch_up_pending = 0 WHERE automation_id = ?`,
-        [spec, nextDueAt, stateId],
+         last_scheduled_at = NULL, catch_up_pending = 0, registered_at = ?
+         WHERE automation_id = ?`,
+        [spec, nextDueAt, now, stateId],
       );
+    } else {
+      // A row from before the column: its last occurrence proves it existed then.
+      this.db.run(
+        `UPDATE automation_schedules SET registered_at = COALESCE(last_scheduled_at, ?)
+         WHERE automation_id = ? AND registered_at IS NULL`,
+        [now, stateId],
+      );
+    }
+  }
+
+  /** Note that an occurrence (scheduled or manual) started. Best-effort: never throws. */
+  markStarted(automationId: string, now: number): void {
+    try {
+      this.db.run("UPDATE automation_schedules SET last_started_at = ? WHERE automation_id = ?", [
+        now,
+        automationId,
+      ]);
+    } catch (error) {
+      console.warn(`⚠️  Could not record a schedule start: ${(error as Error).message}`);
     }
   }
 

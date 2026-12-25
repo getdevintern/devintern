@@ -137,7 +137,27 @@ export class RunPrWorkReader {
       const row = parseRowObject(value, CONTEXT);
       workOf(row).calls.push(toCall(row));
     }
-    const rounds = this.db
+    for (const [runId, verdicts] of this.verifyVerdicts(runIds)) {
+      const work = byRun.get(runId) ?? { calls: [], verifyRounds: 0 };
+      work.verifyRounds = verdicts.rounds;
+      work.firstVerifyApproved = verdicts.firstApproved;
+      byRun.set(runId, work);
+    }
+    return byRun;
+  }
+
+  /** Verification passes that reached a verdict, by run id; a run without one has no entry. */
+  verifyRounds(runIds: readonly number[]): Map<number, number> {
+    return new Map(
+      [...this.verifyVerdicts(runIds)].map(([runId, verdicts]) => [runId, verdicts.rounds]),
+    );
+  }
+
+  /** Passes that reached a verdict and the verdict of the first, by run id. */
+  private verifyVerdicts(
+    runIds: readonly number[],
+  ): Map<number, { rounds: number; firstApproved: boolean }> {
+    const rows = this.db
       .query(
         // With a bare MIN(), SQLite reads the other columns from the row that has it.
         `SELECT run_id, COUNT(*) AS rounds, MIN(id),
@@ -148,13 +168,18 @@ export class RunPrWorkReader {
              IN ('true', 'false')
          GROUP BY run_id`,
       )
-      .all(ids);
-    for (const value of rounds) {
-      const row = parseRowObject(value, CONTEXT);
-      const work = workOf(row);
-      work.verifyRounds = requireNumber(row, "rounds", CONTEXT);
-      work.firstVerifyApproved = requireNumber(row, "first_approved", CONTEXT) === 1;
-    }
-    return byRun;
+      .all(JSON.stringify(runIds));
+    return new Map(
+      rows.map((value) => {
+        const row = parseRowObject(value, CONTEXT);
+        return [
+          requireNumber(row, "run_id", CONTEXT),
+          {
+            rounds: requireNumber(row, "rounds", CONTEXT),
+            firstApproved: requireNumber(row, "first_approved", CONTEXT) === 1,
+          },
+        ];
+      }),
+    );
   }
 }

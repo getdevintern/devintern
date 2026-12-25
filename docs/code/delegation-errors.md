@@ -4,7 +4,7 @@ sidebarLabel: "Errors and Exit Codes"
 description: "Stable error codes, next steps, and exit codes of `worker add`, `worker wait`, `worker task`, `worker cancel`, `worker harness clear-limit`, `worker runs`, and the `devintern mcp` tools, so a script or coding agent can recover from a failure on its own."
 section: "Automation"
 order: 1.9
-dateModified: 2026-12-23
+dateModified: 2026-12-25
 tags: ["worker", "delegation", "errors", "exit-codes", "json", "mcp"]
 ---
 
@@ -55,7 +55,7 @@ The [`devintern mcp`](./agent-skills.md#use-devintern-from-your-coding-agent-mcp
 | `unknown_dependency`   | `--after` names no ad-hoc task in this workspace.                                              | Check the key with `devintern worker queue --json`.                                            |
 | `dependency_cycle`     | The dependency would make the task (transitively) depend on itself.                            | Drop the `--after` that closes the cycle.                                                      |
 | `dependency_rejected`  | This workspace cannot honor the dependency (automations-only mode, unobservable merges).       | Enqueue without `--after`, or fix the workspace setting the message names.                     |
-| `not_found`            | No ad-hoc task, run, log, artifact, suggestion, plan, or plan question with that key or id.                | List what exists with `devintern worker queue --json`, `devintern worker runs --json`, or `devintern worker plans --json`; for a question, `devintern worker plans questions <id> --status all --json`. |
+| `not_found`            | No ad-hoc task, run, log, artifact, suggestion, plan, plan question, or advisor finding with that key or id.                | List what exists with `devintern worker queue --json`, `devintern worker runs --json`, or `devintern worker plans --json`; for a question, `devintern worker plans questions <id> --status all --json`. |
 | `not_pending`          | The task is no longer pending (running or settled), so it cannot be edited.                    | Cancel it with `devintern worker cancel`, or re-queue it with `devintern worker add --resume`. |
 | `not_resumable`        | `--resume` cannot re-queue this task (cancelled before it ran, or its agent is still running). | Enqueue it again with `devintern worker add`, or wait for the old agent to exit.               |
 | `already_finished`     | The task already finished, so there is nothing to cancel.                                      | Read its result with `devintern worker task show <key> --json`.                                |
