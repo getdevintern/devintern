@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, jest, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -15,6 +15,7 @@ import {
   tryTasksDir,
   writeTryTasks,
 } from "../src/lib/init/try-mode";
+import { showScanWait, suggestionLines } from "../src/lib/init/try-display";
 import { SAMPLE_TASK_TITLE } from "../src/lib/init/worker-init-first-task";
 import type { PromptRun } from "../src/lib/init/worker-init-run";
 import { tryStep } from "../src/lib/init/worker-init-try";
@@ -57,6 +58,30 @@ describe("suggestion scan", () => {
     const prompt = buildSuggestionPrompt();
     expect(prompt).toContain("read-only");
     expect(prompt).toContain('"tasks"');
+    // The e2e agent stub recognizes the scan by this heading.
+    expect(prompt).toStartWith("# Suggest first tasks\n");
+    expect(prompt).toContain("most useful to the maintainers first");
+  });
+
+  test("agent text is stripped of escapes; only the summary keeps its line breaks", () => {
+    const [task] = parseSuggestions(
+      JSON.stringify({
+        tasks: [
+          {
+            title: "Fix\n\u001b[31mit\u001b[0m",
+            summary: "One.\r\n\u001b]0;owned\u0007Two.",
+            files: ["src/\u202ea.ts", "\u001b[2J"],
+            acceptance: ["ok\nthen"],
+          },
+        ],
+      }),
+    );
+    expect(task).toEqual({
+      title: "Fix it",
+      summary: "One.\nTwo.",
+      files: ["src/a.ts"],
+      acceptance: ["ok then"],
+    });
   });
 
   test("parses fenced JSON after narration and keeps at most three", () => {
@@ -95,6 +120,96 @@ describe("suggestion scan", () => {
   test("falls back when no scan is available", async () => {
     expect((await suggestTasks("/repo", {})).source).toBe("fallback");
   });
+});
+
+describe("printed suggestions", () => {
+  test("a title, the first sentence of the summary, and the files", () => {
+    expect(
+      suggestionLines(
+        {
+          title: "Handle an empty cart in orderTotal()",
+          summary: "`total()` in src/order.ts throws, e.g. on []. orderTotal() has no test.",
+          files: ["src/order.ts", "tests/order.test.ts"],
+        },
+        1,
+        200,
+      ),
+    ).toEqual([
+      "   1. Handle an empty cart in orderTotal()",
+      "      `total()` in src/order.ts throws, e.g. on [].",
+      "      src/order.ts, tests/order.test.ts",
+    ]);
+  });
+
+  test("at most three files, then a count that survives a narrow terminal", () => {
+    const files = ["a.ts", "b.ts", "c.ts", "d.ts", "e.ts"];
+    expect(suggestionLines({ title: "T", files }, 2)).toEqual([
+      "   2. T",
+      "      a.ts, b.ts, c.ts, +2 more",
+    ]);
+    const long = files.map((file) => `packages/some/deep/folder/${file}`);
+    const line = suggestionLines({ title: "T", files: long }, 2, 60)[1]!;
+    expect(line).toEndWith("…, +2 more");
+    expect(line.length).toBeLessThan(60);
+  });
+
+  test("empty lines are left out", () => {
+    expect(suggestionLines({ title: "T", summary: " \n", files: [] }, 1)).toEqual(["   1. T"]);
+  });
+
+  test.each([undefined, 50, 80, 200])(
+    "newlines, escapes, and long or wide text stay one clean line (%p columns)",
+    (columns) => {
+      const noisy = `\u001b[31mA\nb\r\tc\u0007 ${"word ".repeat(100)}${"漢字".repeat(100)}`;
+      const lines = suggestionLines({ title: noisy, summary: noisy, files: [noisy] }, 1, columns);
+      expect(lines).toHaveLength(3);
+      for (const line of lines) {
+        expect(line).not.toMatch(/\p{Cc}/u);
+        expect(line).toContain("A b c word");
+        expect(line).toEndWith("…");
+        expect(Bun.stringWidth(line)).toBeLessThan(Math.min(columns ?? 107, 107));
+      }
+    },
+  );
+});
+
+describe("waiting for the scan", () => {
+  test("without a terminal: one plain line", () => {
+    const lines: string[] = [];
+    showScanWait((line) => lines.push(line), undefined)();
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain("read-only; usually under 3 minutes");
+    expect(lines[0]).not.toMatch(/\p{Cc}/u);
+  });
+
+  test.each([40, 80, 200])(
+    "on a terminal: updated in place, then cleared (%p columns)",
+    (columns) => {
+      jest.useFakeTimers();
+      try {
+        const writes: string[] = [];
+        const log: string[] = [];
+        const end = showScanWait((line) => log.push(line), {
+          columns,
+          write: (text) => writes.push(text),
+        });
+        jest.advanceTimersByTime(2000);
+        end();
+        jest.advanceTimersByTime(5000);
+        expect(log).toEqual([]);
+        expect(writes).toHaveLength(4);
+        expect(writes[2]).toEndWith("…  2s");
+        expect(writes.at(-1)).toBe("\r\x1b[K");
+        for (const text of writes) {
+          expect(text).toStartWith("\r\x1b[K");
+          expect(text).not.toContain("\n");
+          expect(Bun.stringWidth(text)).toBeLessThan(columns);
+        }
+      } finally {
+        jest.useRealTimers();
+      }
+    },
+  );
 });
 
 describe("task files", () => {
@@ -216,6 +331,9 @@ describe("closing message of the first run", () => {
     expect(run.output).not.toContain("GITHUB_TOKEN");
     expect(run.status).toBe("In Progress");
     expect(run.question).toContain("Let the worker do the other 2");
+    expect(run.output).toContain(
+      "Your agent found 3 tasks:\n\n   1. Task 1\n      Do 1\n      src/a.ts",
+    );
   });
 
   test("pushed without a pull request: the GitHub client text only", async () => {

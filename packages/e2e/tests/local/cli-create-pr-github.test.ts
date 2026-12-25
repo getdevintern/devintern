@@ -81,7 +81,12 @@ for (const { name, startBranch, flags, base } of [
       expect(result.stdout).toContain(`Pull request created: ${s.github.prUrl}`);
 
       expect(s.github.writes("POST", `/repos/${s.github.slug}/pulls`)).toHaveLength(1);
-      expect(s.github.created).toMatchObject({ head: FEATURE_BRANCH, base });
+      expect(s.github.created).toMatchObject({
+        title: `[${TASK_KEY}] Expand the greeting`,
+        head: FEATURE_BRANCH,
+        base,
+      });
+      expect(s.github.created?.body).toStartWith(`## Why\n\nTask ${TASK_KEY}: Expand the greeting`);
       // The task branch was cut from the target and pushed with the agent's edit.
       const pushed = revParse(s.gitBin, s.remote, FEATURE_BRANCH);
       expect(commitParents(s.gitBin, s.remote, pushed)).toEqual([baseHead]);
@@ -108,3 +113,32 @@ for (const { name, startBranch, flags, base } of [
     AGENT_TEST_TIMEOUT_MS,
   );
 }
+
+cliTest(
+  "--create-pr (GitHub) titles the PR of a try task without its key",
+  async () => {
+    const s = (scenario = new GitHubStandaloneScenario());
+    await s.open(undefined, { servePull: false });
+    const key = "try-1-expand-the-greeting";
+    const task = join(s.root, `${key}.md`);
+    writeFileSync(
+      task,
+      "---\nstatus: todo\nsample: devintern-try\n---\n\n# Expand the greeting\n\nChange the greeting to Hello, world!\n",
+    );
+    const result = await s.run(
+      [task, "--create-pr", "--skip-clarity-check", "--hook-retries", "0", "--no-update"],
+      { E2E_AGENT_MODE: "implement" },
+    );
+    expect(result.exitCode, s.output(result)).toBe(0);
+    // The branch and the footer still name the key.
+    expect(s.github.created).toMatchObject({
+      title: "Expand the greeting",
+      head: `feature/${key}`,
+    });
+    const body = s.github.created?.body ?? "";
+    expect(body).toStartWith("## Why\n\nExpand the greeting\n");
+    expect(body).not.toContain(`Task ${key}`);
+    expect(body.trimEnd()).toEndWith(`from ${key}`);
+  },
+  AGENT_TEST_TIMEOUT_MS,
+);
