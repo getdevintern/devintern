@@ -15,6 +15,7 @@ import { resolve } from "path";
 import type { AutomationScheduleStatus, DashboardAutomationActions } from "../automation/acquirer";
 import { RunStore } from "../state/run-recorder";
 import type { RunOrigin, RunRecord, RunStageRecord, RunStatus } from "../state/run-recorder";
+import type { AgentUsageBreakdown } from "../state/run-agent-usage-breakdown";
 import type { RunOutcomeClass } from "../state/run-outcome";
 import { InjectedTaskStore } from "../state/injected-tasks";
 import type { InjectedTask } from "../state/injected-tasks";
@@ -108,6 +109,13 @@ export interface DashboardDataOptions {
   configuredSources?: () => ConfiguredSource[];
   /** Jobs waiting in the worker's supervisor (embedded dashboard only), shown under Queued. */
   supervisorQueuedJobs?: () => QueuedJobSnapshot[];
+}
+
+/** A run in a polled list: a short title stands in for the full task description. */
+type RunListItem = RunRecord & { taskTitle?: string };
+
+function toRunListItem(run: RunRecord): RunListItem {
+  return { ...run, taskTitle: deriveTaskTitle(run.taskDescription), taskDescription: undefined };
 }
 
 interface Stores {
@@ -291,6 +299,7 @@ export class DashboardData {
    *
    * Task descriptions are stripped here: they are polled every few seconds
    * and would multiply the payload dozens of times; run detail serves them.
+   * A short title derived from the description takes their place.
    */
   listRuns(filter: {
     taskKey?: string;
@@ -299,27 +308,24 @@ export class DashboardData {
     automationId?: string;
     outcomeClass?: RunOutcomeClass;
     proposalId?: string;
+    search?: string;
     limit: number;
     offset: number;
-  }): { runs: RunRecord[]; total: number } {
+  }): { runs: RunListItem[]; total: number } {
     return this.read({ runs: [], total: 0 }, (stores) => ({
-      runs: stores.runs.listRuns(filter).map((run) => ({ ...run, taskDescription: undefined })),
+      runs: stores.runs.listRuns(filter).map(toRunListItem),
       total: stores.runs.countFilteredRuns(filter),
     }));
   }
 
   /** All unfinished runs plus a bounded recent history, without per-run queries. */
-  getTaskActivity(): { runs: RunRecord[]; recentLimit: number } {
+  getTaskActivity(): { runs: RunListItem[]; recentLimit: number } {
     return this.read({ runs: [], recentLimit: 100 }, (stores) => {
       const active = stores.runs.listRuns({ status: "in_progress", limit: -1 });
       const recent = stores.runs.listRuns({ limit: 100 });
       const runs = [...new Map([...active, ...recent].map((run) => [run.id, run])).values()];
       return {
-        runs: runs.map((run) => ({
-          ...run,
-          taskTitle: deriveTaskTitle(run.taskDescription),
-          taskDescription: undefined,
-        })),
+        runs: runs.map(toRunListItem),
         recentLimit: 100,
       };
     });
@@ -333,6 +339,13 @@ export class DashboardData {
       }
       return { run, stages: stores.runs.listStages(id) };
     });
+  }
+
+  /** Agent time and tokens of one run; undefined when they cannot be read. */
+  getRunAgentUsage(runId: number): AgentUsageBreakdown | undefined {
+    return this.read<AgentUsageBreakdown | undefined>(undefined, (stores) =>
+      stores.runs.agentUsageBreakdown({ runId }),
+    );
   }
 
   /**
@@ -568,7 +581,7 @@ export class DashboardData {
    */
   getOpenAgentPrs(): AgentPrView[] {
     return this.read([], (stores) =>
-      toAgentPrViews(stores.state.listOpenAgentChangeRequests(), stores.runs),
+      toAgentPrViews(stores.state.listOpenAgentChangeRequests(), stores.runs, this.workspaceDir),
     );
   }
 
@@ -581,7 +594,11 @@ export class DashboardData {
    */
   getMergedAgentPrs(limit: number = DEFAULT_MERGED_PR_LIMIT): AgentPrView[] {
     return this.read([], (stores) =>
-      toAgentPrViews(stores.state.listMergedAgentChangeRequests(limit), stores.runs),
+      toAgentPrViews(
+        stores.state.listMergedAgentChangeRequests(limit),
+        stores.runs,
+        this.workspaceDir,
+      ),
     );
   }
 

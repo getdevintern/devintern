@@ -19,7 +19,7 @@ import {
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 
-import { UsageLimitError, getHarness } from "@devintern/agent-harness";
+import { ProviderBlockedError, UsageLimitError, getHarness } from "@devintern/agent-harness";
 import type { AgentHarness } from "@devintern/agent-harness";
 import { runAgentSession } from "../src/lib/agent/run-harness";
 import { runResumableSession } from "../src/lib/agent/session-resume";
@@ -62,6 +62,7 @@ const DONE =
 
 const ENV_KEYS = [
   "WEBHOOK_QUEUE_DB",
+  "DEVINTERN_WORKER_CHILD",
   "AGENT_SANDBOX",
   "AGENT_MODEL",
   "AGENT_EFFORT",
@@ -275,6 +276,31 @@ describe("retry after a usage limit", () => {
     expect(deferredSession(join(dir, "queue.db"), "PROJ-1", "claude-code")?.cwd).toBe(repo);
   });
 
+  test.each([
+    ["a worker child", "1", ["interrupted by a provider network block with Claude Code"]],
+    ["an interactive run, which fails instead of deferring", undefined, []],
+  ])("a provider network block in %s", async (_name, workerChild, summaries) => {
+    if (workerChild) process.env.DEVINTERN_WORKER_CHILD = workerChild;
+    beginRun(META);
+    const id = getActiveRunContext()!.id;
+    recordRunBranch(BRANCH);
+    const agent = stubAgent(
+      `echo "API Error: Request blocked before it reached Anthropic's API (HTTP 403) · retry"\nexit 1`,
+    );
+    const error = await implement(claude, agent, undefined).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(ProviderBlockedError);
+    endRun("deferred", "blocked");
+    resetRunRecorder();
+
+    const store = new RunStore();
+    const stages = store.listStages(id).filter((stage) => stage.stage === "implementation");
+    store.close();
+    expect(stages.map((stage) => stage.summary)).toEqual(summaries);
+    if (workerChild) {
+      expect((await resolve())?.id).toBe(/--session-id (\S+)/.exec(calls()[0]!)![1]);
+    }
+  });
+
   test("the same harness gets the session and a prompt with the git state", async () => {
     await runUntilLimit();
     writeFileSync(join(repo, "half-done.ts"), "export {};\n");
@@ -282,9 +308,16 @@ describe("retry after a usage limit", () => {
     const resume = await resolve();
 
     expect(resume?.id).toBe(/--session-id (\S+)/.exec(calls()[0]!)![1]);
-    expect(resume?.prompt).toContain("interrupted by a usage limit");
+    expect(resume?.prompt).toContain("You were interrupted while working on this task");
     expect(resume?.prompt).toContain(`Branch: ${BRANCH}`);
     expect(resume?.prompt).toContain("half-done.ts");
+  });
+
+  test("the operator's replies are added to the continuation prompt", async () => {
+    await runUntilLimit();
+    const resume = await resolve({ operatorReply: "## Replies from the Operator\n\n> ship it" });
+    expect(resume?.prompt).toContain("Current git state:");
+    expect(resume?.prompt.endsWith("> ship it")).toBe(true);
   });
 
   test("a later deferral that never reached implementation keeps the session", async () => {

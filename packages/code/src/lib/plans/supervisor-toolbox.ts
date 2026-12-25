@@ -2,7 +2,7 @@
  * What a supervisor turn may do to its plan, applied directly and recorded as
  * plan events with the reason: retry a failed task, amend a pending task's
  * brief, add a dependency, append a small fix-up task, amend the contract, or
- * accept a conformance verdict as needing no change.
+ * accept a conformance verdict or a delivered partial result as needing no change.
  *
  * Everything else is refused and becomes an open question for a person: a
  * tool outside this set (cancelling a running task, changing config, closing
@@ -28,7 +28,7 @@ import { planTaskIdempotencyKey } from "./enqueue-plan";
 import { CONFORMANCE_VERDICT_EVENT, parseStoredVerdict } from "./conformance";
 import { queueRechecks } from "./conformance-recheck";
 import { composeTaskBody } from "./plan-brief";
-import { namesPullRequest, readTaskRunFacts } from "./supervisor-facts";
+import { deliveredPartial, namesPullRequest, readTaskRunFacts } from "./supervisor-facts";
 import { loadPlanPolicy } from "./plan-policy";
 import type { PlanPolicy } from "./plan-policy";
 import { checkRecommendation } from "./question-recommendation";
@@ -67,6 +67,13 @@ export interface ToolboxOptions {
     /** The turn is about nothing else, so a question naming no task is about them too. */
     only: boolean;
   };
+  /** Keys of the tasks whose `partial` result this turn is about. */
+  partials?: ReadonlySet<string>;
+}
+
+/** What {@link SupervisorToolbox.accepted} holds for an accepted partial result. */
+export function partialKey(taskKey: string): string {
+  return `partial:${taskKey}`;
 }
 
 /** Why a tool outside the safe set is not applied. */
@@ -103,8 +110,9 @@ export class SupervisorToolbox {
   /** Calls it refused. */
   refused = 0;
   /**
-   * Task keys whose conformance gaps it accepted, and pair keys whose interface
-   * mismatch it did: a decision, but not a change.
+   * Task keys whose conformance gaps it accepted, pair keys whose interface
+   * mismatch it did, and {@link partialKey}s of accepted partial results: a
+   * decision, but not a change.
    */
   readonly accepted = new Set<string>();
   private readonly actor: string;
@@ -646,18 +654,48 @@ export class SupervisorToolbox {
         .filter((event) => event.detail.taskKey === task.taskKey)
         .at(-1);
       const verdict = latest ? parseStoredVerdict(latest)?.verdict : undefined;
-      if (!verdict || verdict === "conforms") {
-        throw new ToolError(`${task.localId} has no conformance gaps to accept`);
+      const hasGaps = verdict !== undefined && verdict !== "conforms";
+      const { partials, gaps } = this.options;
+      const { taskKey, localId } = task;
+      // With both on record, accept what this turn was called for.
+      const caveat = !hasGaps || partials?.has(taskKey) ? this.partialCaveat(taskKey) : undefined;
+      const acceptsGaps = hasGaps && (caveat === undefined || gaps?.taskKeys.has(taskKey) === true);
+      if (!acceptsGaps && caveat === undefined) {
+        throw new ToolError(
+          `${localId} has no conformance gaps to accept, and no partial result with an open or ` +
+            "merged pull request",
+        );
       }
-      this.event(plans, "supervisor_accept_verdict", {
-        taskKey: task.taskKey,
-        localId: task.localId,
-        verdict,
-        reason: input.reason,
-      });
-      this.accepted.add(task.taskKey);
-      return { ok: true as const, message: `${task.localId}'s review gaps were accepted` };
+      const base = { taskKey, localId, reason: input.reason };
+      if (acceptsGaps) {
+        this.event(plans, "supervisor_accept_verdict", { ...base, verdict });
+        this.accepted.add(taskKey);
+      }
+      if (caveat !== undefined) {
+        this.event(plans, "supervisor_accept_partial", { ...base, caveat });
+        this.accepted.add(partialKey(taskKey));
+      }
+      const what = [
+        ...(acceptsGaps ? ["review gaps"] : []),
+        ...(caveat !== undefined ? ["partial result"] : []),
+      ].join(" and ");
+      return {
+        ok: true as const,
+        message: `${localId}'s ${what} ${acceptsGaps ? "were" : "was"} accepted`,
+      };
     });
+  }
+
+  /** The caveat of a task that delivered a partial result, or undefined. */
+  private partialCaveat(taskKey: string): string | undefined {
+    const dbPath = workspaceDbPath(this.options.workspaceDir);
+    const queue = new InjectedTaskStore(dbPath);
+    try {
+      const row = queue.getByTaskKey(taskKey);
+      return row ? deliveredPartial(queue, dbPath, row) : undefined;
+    } finally {
+      queue.close();
+    }
   }
 
   private askQuestion(

@@ -16,6 +16,8 @@ export interface CiChange {
   merged?: unknown;
   /** Host merge timestamp (ISO string), when the provider reports one. */
   mergedAt?: unknown;
+  /** Lines the change adds plus removes, when the host reports it. */
+  changedLines?: number;
   headSha?: string;
   headRepository?: string;
 }
@@ -24,6 +26,10 @@ export interface CiFailure {
   name: string;
   conclusion: string | null;
   detailsUrl?: string;
+  /** Workflow run that failed, when its failed jobs can be re-run. */
+  workflowRunId?: number;
+  /** Which attempt of the workflow run failed; above 1 after a re-run. */
+  runAttempt?: number;
 }
 export type CiAggregateState = "unknown" | "empty" | "pending" | "success" | "failure";
 export interface CiObservation {
@@ -42,5 +48,7 @@ export interface CiProvider {
     ): Promise<CiConditionalResult<CiObservation>>;
   }>;
   fetchFailingJobLogs(repo: string, sha: string): Promise<string | null>;
+  /** Re-run a workflow run's failed jobs; absent when the provider has no such call. */
+  rerunFailedJobs?(repo: string, workflowRunId: number): Promise<void>;
   postComment(repo: string, number: number, body: string): Promise<void>;
 }

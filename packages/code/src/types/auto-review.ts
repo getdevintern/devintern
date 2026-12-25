@@ -92,6 +92,8 @@ export interface AutoReviewLoopOptions {
   harness: import("@devintern/agent-harness").AgentHarness;
   /** Path to the agent CLI executable */
   executablePath: string;
+  /** The pipeline step's own agent for the review, and model for the fixes */
+  stepAgent?: import("./settings").StepAgentOptions;
 
   /** Maximum number of fix cycles; each fix is followed by a confirming review */
   maxIterations?: number;
@@ -111,6 +113,10 @@ export interface AutoReviewLoopOptions {
    * Useful when running local hook validation before a single final push.
    */
   skipPush?: boolean;
+
+  /** Replies from the operator (a trusted prompt section) reviews and fixes must respect. */
+  operatorReply?: string;
+
   /** Capture freshly written outputs before a later iteration can overwrite them. */
   onArtifact?: (artifact: import("../lib/artifacts/types").ArtifactInput) => Promise<void>;
 }

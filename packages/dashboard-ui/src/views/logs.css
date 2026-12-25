@@ -88,66 +88,6 @@
   color: var(--foreground);
 }
 
-.logs-search {
-  position: relative;
-  width: 16rem;
-  max-width: 100%;
-}
-
-.logs-search input {
-  width: 100%;
-  height: 32px;
-  border: 1px solid var(--border-strong, var(--border));
-  border-radius: 6px;
-  background: var(--background);
-  padding: 0 32px 0 32px;
-  color: var(--foreground);
-  font-size: 0.8125rem;
-  transition: border-color 150ms ease-out;
-}
-
-.logs-search input::placeholder {
-  color: var(--subtle-foreground);
-}
-
-.logs-search input::-webkit-search-cancel-button {
-  display: none;
-}
-
-.logs-search input:focus-visible {
-  border-color: var(--ring);
-  outline: 2px solid var(--ring);
-  outline-offset: 1px;
-}
-
-.logs-search-icon {
-  position: absolute;
-  top: 50%;
-  left: 10px;
-  translate: 0 -50%;
-  color: var(--subtle-foreground);
-  pointer-events: none;
-}
-
-.logs-search-clear {
-  position: absolute;
-  top: 50%;
-  right: 4px;
-  display: inline-flex;
-  width: 24px;
-  height: 24px;
-  translate: 0 -50%;
-  align-items: center;
-  justify-content: center;
-  border-radius: 4px;
-  color: var(--muted-foreground);
-}
-
-.logs-search-clear:hover {
-  color: var(--foreground);
-  background: var(--hover);
-}
-
 @media (max-width: 639px) {
   .logs-scroll {
     max-height: calc(100vh - 16rem);
@@ -186,21 +126,6 @@
     margin-top: 2px;
   }
 
-  .logs-search {
-    width: 100%;
-  }
-
-  .logs-search input {
-    height: 40px;
-    /* 16px keeps iOS from zooming the page on focus. */
-    font-size: 1rem;
-  }
-
-  .logs-search-clear {
-    width: 32px;
-    height: 32px;
-  }
-
   .logs-more {
     min-height: 40px;
   }
@@ -211,8 +136,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .logs-more,
-  .logs-search input {
+  .logs-more {
     transition: none;
   }
 }

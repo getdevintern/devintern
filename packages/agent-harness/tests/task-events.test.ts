@@ -110,7 +110,12 @@ describe("Claude Code task events", () => {
   });
 
   test("reports the model and adds up the usage of every result", async () => {
-    const usage = { input_tokens: 10, output_tokens: 20, cache_read_input_tokens: 30 };
+    const usage = {
+      input_tokens: 10,
+      output_tokens: 20,
+      cache_read_input_tokens: 30,
+      cache_creation_input_tokens: 40,
+    };
     const reply = (id: string, extra: object = {}) => ({
       type: "assistant",
       message: { id, model: "claude-x", content: [], usage: { ...usage, output_tokens: 1 } },
@@ -130,7 +135,13 @@ describe("Claude Code task events", () => {
     });
     expect(finished.usage).toEqual({
       model: "claude-x",
-      tokens: { inputTokens: 20, outputTokens: 40, cachedInputTokens: 60, reasoningTokens: 5 },
+      tokens: {
+        inputTokens: 20,
+        outputTokens: 40,
+        cachedInputTokens: 60,
+        cacheWriteTokens: 80,
+        reasoningTokens: 5,
+      },
     });
 
     // Stopped before a result: each reply once, without its placeholder output count.
@@ -142,8 +153,38 @@ describe("Claude Code task events", () => {
     });
     expect(stopped.usage).toEqual({
       model: "claude-x",
-      tokens: { inputTokens: 20, cachedInputTokens: 60 },
+      tokens: { inputTokens: 20, cachedInputTokens: 60, cacheWriteTokens: 80 },
     });
+
+    // Stopped in a later turn: its known counts join the first turn's result.
+    const stoppedLater = await runFake({
+      harness,
+      args,
+      exitCode: 143,
+      stdout: jsonl(init, reply("a"), { ...result("one"), usage }, reply("b"), reply("b")),
+    });
+    expect(stoppedLater.usage?.tokens).toEqual({
+      inputTokens: 20,
+      outputTokens: 20,
+      cachedInputTokens: 60,
+      cacheWriteTokens: 80,
+    });
+
+    // A reported zero is a count; a missing one stays unknown.
+    const zero = { ...usage, cache_creation_input_tokens: 0 };
+    const noWrites = await runFake({
+      harness,
+      args,
+      stdout: jsonl({ ...result("one"), usage: zero }),
+    });
+    expect(noWrites.usage?.tokens?.cacheWriteTokens).toBe(0);
+    const unreported = { input_tokens: 10, output_tokens: 20 };
+    const older = await runFake({
+      harness,
+      args,
+      stdout: jsonl({ ...result("one"), usage: unreported }),
+    });
+    expect(older.usage?.tokens).toEqual({ inputTokens: 10, outputTokens: 20 });
 
     const silent = await runFake({ harness, args, stdout: jsonl(result("no usage")) });
     expect(silent.usage).toBeUndefined();
@@ -367,6 +408,7 @@ describe("Codex task events", () => {
       inputTokens: 2000,
       outputTokens: 30,
       cachedInputTokens: 500,
+      cacheWriteTokens: 0,
       reasoningTokens: 10,
     });
   });
@@ -395,6 +437,38 @@ describe("Codex task events", () => {
     });
     // Repeating the old total reports nothing about this run.
     expect(readCodexRunUsage(earlier + started(1) + total(2, 1000, 100), 1e12)).toBeUndefined();
+  });
+
+  test("cache writes follow the running total; a log without them leaves them unknown", () => {
+    const at = (seconds: number, payload: object) =>
+      `${JSON.stringify({ timestamp: new Date(1e12 + seconds * 1000).toISOString(), type: "event_msg", payload })}\n`;
+    const started = (seconds: number) => at(seconds, { type: "task_started" });
+    const total = (seconds: number, input: number, cacheWrite?: number) =>
+      at(seconds, {
+        type: "token_count",
+        info: { total_token_usage: { input_tokens: input, cache_write_input_tokens: cacheWrite } },
+      });
+    const tokens = (log: string) => readCodexRunUsage(log, 1e12)?.tokens;
+    const earlier = started(-60) + total(-30, 1000, 300);
+
+    expect(tokens(earlier + started(1) + total(2, 1700, 450))).toEqual({
+      inputTokens: 700,
+      cacheWriteTokens: 150,
+    });
+    // A reported count that did not grow is a real zero.
+    expect(tokens(earlier + started(1) + total(2, 1700, 300))).toEqual({
+      inputTokens: 700,
+      cacheWriteTokens: 0,
+    });
+    // Only the cache writes fell: the count still started over.
+    expect(tokens(earlier + started(1) + total(2, 1200, 80))).toEqual({
+      inputTokens: 1200,
+      cacheWriteTokens: 80,
+    });
+    // Older Codex versions do not write the count.
+    const old = tokens(started(-60) + total(-30, 1000) + started(1) + total(2, 1700));
+    expect(old).toEqual({ inputTokens: 700 });
+    expect(old).not.toHaveProperty("cacheWriteTokens");
   });
 
   test("only trusts the session id the CLI prints first", async () => {

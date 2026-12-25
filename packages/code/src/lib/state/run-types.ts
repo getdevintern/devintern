@@ -205,4 +205,9 @@ export interface RunFilter {
   outcomeClass?: RunOutcomeClass;
   /** Runs started from this dashboard proposal. */
   proposalId?: string;
+  /**
+   * Case-insensitive substring of the task key, ticket key, title, repository,
+   * automation id, or branch; or an exact PR number (`1222` or `#1222`).
+   */
+  search?: string;
 }

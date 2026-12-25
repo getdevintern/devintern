@@ -18,12 +18,16 @@ import {
 import { tmpdir } from "os";
 import { join } from "path";
 
+import { LoginSkippedError } from "@devintern/auth";
 import {
   githubOAuthCredentialPath,
   loadGitHubOAuthCredential,
+  PromptAttemptsExceededError,
   saveGitHubOAuthCredential,
 } from "@devintern/task-trackers";
 
+import { isPromptAbort, promptInterruptedError } from "../src/lib/cli/prompt-abort";
+import { licenseStep, relayStep } from "../src/lib/init/worker-init-activation";
 import { runWorkerConnectCommand } from "../src/lib/init/worker-connect";
 import type { WorkerConnectCommandDeps } from "../src/lib/init/worker-connect";
 import { defaultSampleTicketOps, offerFirstTask } from "../src/lib/init/worker-init-first-task";
@@ -1050,6 +1054,105 @@ describe("worker init with Sign in with GitHub", () => {
     expect(relay.actions).toEqual([]);
   });
 
+  describe("a DevIntern sign-in that fails", () => {
+    const choices = (logged: string[]) =>
+      logged.filter((line) => line.includes("How should DevIntern connect"));
+
+    /** A signed-out wizard whose first `failures` sign-ins throw; later ones succeed. */
+    function failingRun(
+      answers: string[],
+      questions: string[],
+      logged: string[],
+      failures: number,
+    ) {
+      const run = wizardRun(answers, questions, logged);
+      const user = { id: "user-1", email: "dev@example.test" };
+      const signIns = { count: 0 };
+      run.deps.getUser = async () => null;
+      run.deps.signIn = async () => {
+        signIns.count++;
+        if (signIns.count <= failures) throw new Error("callback timed out");
+        return user;
+      };
+      return { run, signIns };
+    }
+
+    test("asks again, and a retry that succeeds connects GitHub", async () => {
+      startServer("supported");
+      const questions: string[] = [];
+      const logged: string[] = [];
+      const { run, signIns } = failingRun(["1", "1"], questions, logged, 1);
+
+      expect(await githubTokenStep(run)).toBe(true);
+
+      expect(signIns.count).toBe(2);
+      expect(questions).toEqual(["Enter 1 or 2 [1]: ", "Enter 1 or 2 [1]: "]);
+      expect(logged.join("\n")).toContain("Sign-in failed: callback timed out");
+      expect(stored()?.login).toBe("octocat");
+      expect(run.user?.id).toBe("user-1");
+    });
+
+    test("offers the token, and later steps do not ask to sign in again", async () => {
+      startServer("supported");
+      const questions: string[] = [];
+      const logged: string[] = [];
+      const { run, signIns } = failingRun(["1", "2", "ghp_pasted"], questions, logged, Infinity);
+      run.deps.checkAutomationLicense = async () => "No automation license found.";
+
+      expect(await githubTokenStep(run)).toBe(true);
+      expect(readFileSync(join(workspaceDir, ".env"), "utf8")).toContain("ghp_pasted");
+      expect(choices(logged)).toHaveLength(2);
+
+      const asked = questions.length;
+      expect(await licenseStep(run)).toBe(true);
+      expect(await relayStep(run)).toBe(true);
+      expect(questions).toHaveLength(asked);
+      expect(signIns.count).toBe(1);
+    });
+
+    test("stops after three failures", async () => {
+      startServer("supported");
+      const logged: string[] = [];
+      const { run, signIns } = failingRun([], [], logged, Infinity);
+
+      const error = await githubTokenStep(run).catch((caught: unknown) => caught);
+
+      expect(error).toBeInstanceOf(PromptAttemptsExceededError);
+      expect(signIns.count).toBe(3);
+      expect(choices(logged)).toHaveLength(3);
+    });
+
+    test("a skip after a failure still leaves GitHub for later", async () => {
+      startServer("supported");
+      const logged: string[] = [];
+      const { run, signIns } = failingRun([], [], logged, 1);
+      const signIn = run.deps.signIn!;
+      run.deps.signIn = async (...args) => {
+        await signIn(...args);
+        throw new LoginSkippedError();
+      };
+
+      expect(await githubTokenStep(run)).toBe(true);
+
+      expect(signIns.count).toBe(2);
+      expect(choices(logged)).toHaveLength(2);
+      expect(logged.join("\n")).toContain("connect it later to open pull requests");
+    });
+
+    test("Ctrl+C during the sign-in stops setup", async () => {
+      startServer("supported");
+      const questions: string[] = [];
+      const run = wizardRun(["1"], questions, []);
+      run.deps.getUser = async () => null;
+      run.deps.signIn = () => Promise.reject(promptInterruptedError());
+
+      const error = await githubTokenStep(run).catch((caught: unknown) => caught);
+
+      expect(isPromptAbort(error)).toBe(true);
+      expect(questions).toHaveLength(1);
+    });
+  });
+
   test("choosing a token asks for one as before", async () => {
     startServer("supported");
     const questions: string[] = [];
@@ -1129,8 +1232,7 @@ describe("worker init with Sign in with GitHub", () => {
         else process.env.GITHUB_REPO = before;
       }
 
-      expect(questions).toHaveLength(2);
-      expect(questions.join("\n")).not.toContain("token");
+      expect(questions).toEqual(["Repository [acme/api]: "]);
       expect(ghReads).toBe(0);
       const env = readFileSync(join(workspaceDir, ".env"), "utf8");
       expect(env).toContain("GITHUB_REPO=acme/issues");
@@ -1148,8 +1250,7 @@ describe("worker init with Sign in with GitHub", () => {
         else process.env.GITHUB_REPO = before;
       }
 
-      expect(questions[0]).toBe("Enter 1 or 2 [1]: ");
-      expect(questions).toHaveLength(3);
+      expect(questions).toEqual(["Enter 1 or 2 [1]: ", "Repository [acme/api]: "]);
       expect(stored()?.login).toBe("octocat");
       expect(readFileSync(join(workspaceDir, ".env"), "utf8")).not.toContain("GITHUB_TOKEN");
     });

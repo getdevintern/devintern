@@ -27,8 +27,8 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Surface: External dependency: GitLab webhook payloads and MR discussions/notes REST API
 - Status: `default`
 - Evidence: `tests/local/webhook-gitlab-review.test.ts` (`bun run --filter @devintern/e2e test`)
-- Missing: A real GitLab instance (payload and API drift are pinned only by the loopback fake); positioned diff notes, multi-discussion and fork MRs; failed or usage-limited review runs.
-- Last reviewed: 2026-11-24
+- Missing: A real GitLab instance (payload and API drift are pinned only by the loopback fake); positioned diff notes, multi-discussion and fork MRs; failed review runs. Usage-limited runs are in `e2e-webhook-usage-limit-failover-gitlab`.
+- Last reviewed: 2026-12-24
 
 ### webhook serve: GitLab MR merge/close lifecycle and unregistered-MR deliveries
 
@@ -91,9 +91,9 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Surface: External dependency: source control / webhook delivery
 - Status: `default`
 - Evidence: `tests/local/webhook-github-review.test.ts` (`bun run --filter @devintern/e2e test`)
-- Missing: A real GitHub instance or GitHub App (the token-mode bot identity is a `Bot`-typed fake user; App auth and installation tokens are not exercised); the auto-review trigger phrases; fork PRs; a failed or usage-limited run. `issue_comment` mention runs and closed-PR mention replies have their own rows below. GitHub has no registered-PR table (unlike GitLab MRs), so "an agent PR the server knows about" is any open PR GitHub answers for.
+- Missing: A real GitHub instance or GitHub App (the token-mode bot identity is a `Bot`-typed fake user; App auth and installation tokens are not exercised); the auto-review trigger phrases; fork PRs; a failed run. Usage-limited runs are in `e2e-webhook-usage-limit-failover-github`; `issue_comment` mention runs and closed-PR mention replies have their own rows below. GitHub has no registered-PR table (unlike GitLab MRs), so "an agent PR the server knows about" is any open PR GitHub answers for.
 - Observed (unconfirmed intent): redelivering the same review id under a new `X-GitHub-Delivery` runs the agent a second time (no inline comments left, only the review body); only the delivery id is deduplicated. GitHub redeliveries reuse the delivery id, so the test pins only that case.
-- Last reviewed: 2026-12-22
+- Last reviewed: 2026-12-24
 
 ### webhook serve: GitHub review deliveries that must not run
 
@@ -168,6 +168,32 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Missing: A rejecting `pre-push` hook (local validation and the real push); a repair turn that commits itself; auto-review combined with hooks; a real GitHub instance.
 - Observed (unconfirmed intent): when the retry budget runs out, the run is recorded `failed` (stage `commit`) but the delivery is marked processed and the queue row removed, so redelivering it does not retry and nothing is posted to the PR.
 - Last reviewed: 2026-12-23
+
+### `e2e-webhook-usage-limit-failover-github`: a usage-limited GitHub review is finished once by the next harness
+
+- Surface: External dependency: agent CLI usage limits / GitHub webhook delivery
+- Status: `default`
+- Evidence: `tests/local/webhook-usage-limit.test.ts` (`bun run --filter @devintern/e2e test`)
+- Missing: An `issue_comment` run that hits the limit itself; a limit during a hook repair or auto-review turn; an agent that leaves edits before the limit; failback to the primary; a real agent CLI.
+- Limit windows: a limit reported as typed events (`event-limit` stub) holds claude-code until the stated reset an hour away; a text limit opens the 10-minute unconfirmed window (pinned in `packages/code/tests/webhook-usage-limit.test.ts`). When the primary's window ends mid-run, the limit is still charged to the fallback that ran (pinned in `packages/code/tests/review-push-lease.test.ts`).
+- Last reviewed: 2026-12-24
+
+### `e2e-webhook-usage-limit-pause-drain`: with every harness limited the queue pauses, survives a restart, and drains once
+
+- Surface: External dependency: agent CLI usage limits / GitHub webhook delivery
+- Status: `default`
+- Evidence: `tests/local/webhook-usage-limit.test.ts` (`bun run --filter @devintern/e2e test`)
+- Missing: A window that ends while the server is down, and a restarted server that drains (the restart and the drain are separate tests); GitLab events in a paused queue; a second limit after the window (the confirmed-limit path); `worker harness clear-limit` against this server.
+- Remembered limit: a completed review clears the harness's remembered text limit, so a later one is unconfirmed again (pinned in `packages/code/tests/review-push-lease.test.ts`, not here).
+- Last reviewed: 2026-12-24
+
+### `e2e-webhook-usage-limit-failover-gitlab`: a usage-limited GitLab MR note is finished once by the next harness
+
+- Surface: External dependency: agent CLI usage limits / GitLab webhook delivery
+- Status: `default`
+- Evidence: `tests/local/webhook-usage-limit.test.ts` (`bun run --filter @devintern/e2e test`)
+- Missing: Every harness limited on this path (pause and requeue of a GitLab event); usage-limited CI repair and conflict runs; a real GitLab instance or agent CLI. That a deferred child adds no second limit is pinned in `packages/code/tests/gitlab-webhook-ci-dedupe.test.ts`.
+- Last reviewed: 2026-12-24
 
 ## Backlog
 
@@ -484,3 +510,38 @@ With a repairing agent, the hook rejects once, then passes, and one commit is
 pushed without `--no-verify`. With `HOOK_RETRIES=1` and a repair that changes
 nothing, the hook runs twice, nothing is pushed or written to GitHub, and the
 run is recorded `failed`.
+
+### Usage limits in webhook review runs
+
+`tests/local/webhook-usage-limit.test.ts` runs the GitHub and GitLab scenarios
+above with `AGENT_HARNESS=claude-code,codex`, where both CLIs are shell stubs
+from `helpers/harness-stubs.ts` that report a usage limit or hand over to the
+fixture agent. It needs only the built CLI:
+
+```sh
+bun run --filter @getdevintern/code build
+cd packages/e2e && bun test tests/local/webhook-usage-limit.test.ts
+```
+
+- GitHub failover: claude-code hits a limit and codex finishes the review. Each
+  is started once, the PR branch gets one fast-forward push, the comment one
+  `hooray` reaction, and the run history a `deferred` and a `succeeded` run.
+  `GET /health` shows codex active and claude-code's window. A redelivery runs
+  nothing.
+- Structured limit: the same failover with a limit reported as typed events.
+  `GET /health` shows claude-code held until the reset an hour away.
+- Pause and restart: both harnesses are limited. The review stays `pending`, a
+  signed PR comment is accepted and also waits, and nothing is pushed or written
+  to GitHub. A restarted server recovers both events, keeps the same windows,
+  starts no agent, and answers a redelivery of the review with 409.
+- Drain: only codex's window is short (10 seconds), so the pause does not depend
+  on timing between the two stubs. When it ends, the review and the comment each
+  run exactly once on codex and settle.
+- GitLab failover: the same chain through the `address-review` child process,
+  with one commit, one discussion reply and one settled delivery.
+
+The "runs nothing" checks watch a short fixed quiet period; every other wait
+polls observable state. Tokens and webhook secrets are checked absent from
+server output, raw and URL-encoded, and in the GitHub tests also from every file
+under the scenario root. `afterEach` stops the server and fakes and removes the
+temporary root, even after a failed assertion.

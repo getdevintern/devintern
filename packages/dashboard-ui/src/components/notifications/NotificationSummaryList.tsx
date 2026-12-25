@@ -3,10 +3,12 @@ import type { NotificationRecord } from "@/lib/api-notifications";
 import { INBOX_HASH, runHash } from "@/lib/routes";
 import { cn } from "@/lib/utils";
 import { GroupCount, KindIcon, NotificationAge, UnreadMarker } from "./NotificationParts";
+import { notificationPlanHash } from "./plan-link";
 
-/** Where a compact row leads: its run when it has one, otherwise the inbox. */
+/** Where a compact row leads: its run or plan when it has one, otherwise the inbox. */
 export function summaryHref(notification: NotificationRecord): string {
-  return notification.runId !== undefined ? runHash(notification.runId) : INBOX_HASH;
+  if (notification.runId !== undefined) return runHash(notification.runId);
+  return notificationPlanHash(notification) ?? INBOX_HASH;
 }
 
 /**

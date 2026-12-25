@@ -37,7 +37,7 @@ export async function commitWithHookRetry(
         ctx.maxTurns,
         { hookError: result.hookError },
       );
-      logHookErrorToFile(taskKey, "commit", attempt, result.hookError, fixed);
+      logHookErrorToFile(taskKey, "commit", attempt, result.hookError, fixed !== false);
       if (fixed) {
         if (await isCommitAlreadyComplete()) {
           console.log("✅ Commit already completed during hook fix");

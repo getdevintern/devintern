@@ -9,6 +9,7 @@ import type { ResolvedLogin, StartedPendingLogin } from "@devintern/auth";
 
 import { pendingSignInSummary } from "../account/cli";
 import { signInCommand, workerLoginCommandFor } from "../account/worker-pilot";
+import { needsDevInternSession } from "../observability/person-step";
 import { workspaceCodeStateDir, workspaceConfigPath } from "../workspace/paths";
 import { workspaceSignedIn } from "./worker-init-activation";
 import { errorMessage } from "./worker-init-fs";
@@ -16,7 +17,7 @@ import type { FlagsRun } from "./worker-init-run";
 
 /** Whether a check's next step is an `_authorize` step that needs a DevIntern session. */
 function needsDevInternSessionForAuthorize(run: FlagsRun): boolean {
-  return [...(run.checkSteps?.values() ?? [])].some((step) => step.id.endsWith("_authorize"));
+  return [...(run.checkSteps?.values() ?? [])].some((step) => needsDevInternSession(step.id));
 }
 
 /**

@@ -13,7 +13,7 @@
 
 import { readFileSync, writeFileSync } from "fs";
 
-import { resetHintToMs, UsageLimitError } from "@devintern/agent-harness";
+import { ProviderBlockedError, resetHintToMs, UsageLimitError } from "@devintern/agent-harness";
 import type { UsageLimitPeriod, UsageLimitSource } from "@devintern/agent-harness";
 
 /** sysexits EX_TEMPFAIL — the worker retries on the next harness. */
@@ -32,6 +32,13 @@ export const AUTOMATION_ACCESS_EXIT_CODE = 77;
  * (automation access denied).
  */
 export const HARNESS_UNAVAILABLE_EXIT_CODE = 78;
+
+/**
+ * App-specific exit code: the AI provider refused the network the agent's
+ * request came from. The parent skips that harness for a few minutes, tries
+ * the next one, and defers the job when none remain. No attempt is used.
+ */
+export const PROVIDER_BLOCKED_EXIT_CODE = 79;
 
 /**
  * App-specific exit code (not sysexits) emitted only by worker children when
@@ -72,8 +79,8 @@ export class WorktreeBusyError extends Error {
  * PR's retry budget; the next poll evaluates the new head.
  *
  * Distinct from 0 (success), 1 (failure), 2 (deferred), 3 (task skip),
- * 4 (worktree busy), 75 (usage limit), 77 (automation access), and 78
- * (harness unavailable).
+ * 4 (worktree busy), 75 (usage limit), 77 (automation access), 78
+ * (harness unavailable), and 79 (provider refused the network).
  */
 export const PR_HEAD_MOVED_EXIT_CODE = 5;
 
@@ -88,6 +95,7 @@ const PROTOCOL_EXIT_CODES: ReadonlySet<number> = new Set([
   USAGE_LIMIT_EXIT_CODE,
   AUTOMATION_ACCESS_EXIT_CODE,
   HARNESS_UNAVAILABLE_EXIT_CODE,
+  PROVIDER_BLOCKED_EXIT_CODE,
 ]);
 
 /**
@@ -174,8 +182,11 @@ export function isWorkerChild(): boolean {
  * re-scanning the child's inherited stdio.
  *
  * @param error - Usage-limit error raised by the agent spawn
+ * @param stepHarness - Harness a pipeline step chose for itself, when that one
+ *   is limited. Kept apart from the limit of the harness the child is pinned
+ *   to, which the parent would otherwise charge ({@link readStepUsageLimits}).
  */
-export function writeUsageLimitHint(error: UsageLimitError): void {
+export function writeUsageLimitHint(error: UsageLimitError, stepHarness?: string): void {
   const path = process.env[USAGE_LIMIT_FILE_ENV];
   if (!path) {
     return;
@@ -183,15 +194,99 @@ export function writeUsageLimitHint(error: UsageLimitError): void {
   // Leave `untilMs` null when the output had no parsable reset time: the
   // parent owns the fallback so it can escalate across repeated limits.
   const untilMs = resetHintToMs(error.resetHint, Date.now());
+  const hint = {
+    resetsAt: error.resetHint ?? null,
+    untilMs,
+    period: error.period ?? null,
+    source: error.source,
+  };
+  const written = readHintFile(path);
+  const steps = asRecord(written?.steps);
+  const stepsOk = written?.stepsOk;
   writeFileSync(
     path,
-    JSON.stringify({
-      resetsAt: error.resetHint ?? null,
-      untilMs,
-      period: error.period ?? null,
-      source: error.source,
-    }),
+    JSON.stringify(
+      stepHarness
+        ? { ...written, steps: { ...steps, [stepHarness]: hint } }
+        : { ...hint, ...(steps ? { steps } : {}), ...(stepsOk ? { stepsOk } : {}) },
+    ),
   );
+}
+
+/**
+ * Tell the parent that a pipeline step completed on `stepHarness`, a harness
+ * other than the one the child is pinned to. A limit the step reported earlier
+ * is dropped: the harness works again.
+ */
+export function writeStepHarnessSuccess(stepHarness: string): void {
+  const path = process.env[USAGE_LIMIT_FILE_ENV];
+  if (!path) return;
+  const written = readHintFile(path);
+  const { [stepHarness]: _recovered, ...steps } = asRecord(written?.steps) ?? {};
+  const stepsOk = [...new Set([...parseNames(written?.stepsOk), stepHarness])];
+  writeFileSync(path, JSON.stringify({ ...written, steps, stepsOk }));
+}
+
+function parseNames(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((name) => typeof name === "string") : [];
+}
+
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
+}
+
+/** The hint file's JSON object, or undefined when it is missing or malformed. */
+function readHintFile(path: string): Record<string, unknown> | undefined {
+  try {
+    return asRecord(JSON.parse(readFileSync(path, "utf8")));
+  } catch {
+    return undefined;
+  }
+}
+
+function parseHint(record: Record<string, unknown>): UsageLimitHint {
+  const source = parseSource(record.source);
+  const resetsAt = typeof record.resetsAt === "string" ? record.resetsAt : undefined;
+  const period = parsePeriod(record.period);
+  const parsedUntil = typeof record.untilMs === "number" ? record.untilMs : NaN;
+  const untilMs =
+    Number.isFinite(parsedUntil) && parsedUntil > Date.now()
+      ? parsedUntil
+      : (resetHintToMs(resetsAt, Date.now()) ?? undefined);
+  return {
+    ...(untilMs !== undefined ? { untilMs } : {}),
+    ...(resetsAt ? { resetsAt } : {}),
+    ...(period ? { period } : {}),
+    ...(source ? { source } : {}),
+  };
+}
+
+/**
+ * Limits of harnesses that only a pipeline step of the child ran on, by
+ * harness name. The run itself went on without them.
+ *
+ * @param path - Hint file path (from {@link USAGE_LIMIT_FILE_ENV})
+ */
+export function readStepUsageLimits(path: string | undefined): Record<string, UsageLimitHint> {
+  const steps = path ? asRecord(readHintFile(path)?.steps) : undefined;
+  return Object.fromEntries(
+    Object.entries(steps ?? {}).map(([harness, hint]) => [
+      harness,
+      parseHint(asRecord(hint) ?? {}),
+    ]),
+  );
+}
+
+/**
+ * Harnesses other than the child's own that completed a pipeline step. One that
+ * is also in {@link readStepUsageLimits} hit its limit after that.
+ *
+ * @param path - Hint file path (from {@link USAGE_LIMIT_FILE_ENV})
+ */
+export function readStepHarnessSuccesses(path: string | undefined): string[] {
+  return path ? parseNames(readHintFile(path)?.stepsOk) : [];
 }
 
 /**
@@ -204,37 +299,8 @@ export function writeUsageLimitHint(error: UsageLimitError): void {
  * @param path - Hint file path (from {@link USAGE_LIMIT_FILE_ENV})
  */
 export function readUsageLimitHint(path: string | undefined): UsageLimitHint {
-  if (!path) {
-    return {};
-  }
-  try {
-    const raw = readFileSync(path, "utf8").trim();
-    if (!raw) {
-      return {};
-    }
-    const parsed = JSON.parse(raw) as {
-      untilMs?: unknown;
-      resetsAt?: unknown;
-      period?: unknown;
-      source?: unknown;
-    };
-    const source = parseSource(parsed.source);
-    const resetsAt = typeof parsed.resetsAt === "string" ? parsed.resetsAt : undefined;
-    const period = parsePeriod(parsed.period);
-    const parsedUntil = typeof parsed.untilMs === "number" ? parsed.untilMs : NaN;
-    const untilMs =
-      Number.isFinite(parsedUntil) && parsedUntil > Date.now()
-        ? parsedUntil
-        : (resetHintToMs(resetsAt, Date.now()) ?? undefined);
-    return {
-      ...(untilMs !== undefined ? { untilMs } : {}),
-      ...(resetsAt ? { resetsAt } : {}),
-      ...(period ? { period } : {}),
-      ...(source ? { source } : {}),
-    };
-  } catch {
-    return {};
-  }
+  const record = path ? readHintFile(path) : undefined;
+  return record ? parseHint(record) : {};
 }
 
 /**
@@ -247,10 +313,15 @@ export function readUsageLimitHint(path: string | undefined): UsageLimitHint {
 export function readReportedUsageLimit(path: string | undefined): UsageLimitHint | undefined {
   if (!path) return undefined;
   try {
-    return readFileSync(path, "utf8").trim() ? readUsageLimitHint(path) : undefined;
+    if (!readFileSync(path, "utf8").trim()) return undefined;
   } catch {
     return undefined;
   }
+  // Only about step harnesses, not the one the child ran on. Every write that
+  // leaves a step entry behind also writes `steps`.
+  const record = readHintFile(path);
+  if (record?.steps !== undefined && record.untilMs === undefined) return undefined;
+  return readUsageLimitHint(path);
 }
 
 /**
@@ -287,4 +358,17 @@ export function exitIfWorkerUsageLimit(error: unknown): boolean {
   console.warn(`\n⏳ ${error.message}. Signaling worker to fail over.`);
   writeUsageLimitHint(error);
   process.exit(USAGE_LIMIT_EXIT_CODE);
+}
+
+/**
+ * If this is a worker child and `error` is a provider network block, exit 79.
+ * Returns false so callers can continue with one-shot handling.
+ *
+ * @param error - Caught error from an agent run
+ * @returns Always false when it does not exit
+ */
+export function exitIfWorkerProviderBlocked(error: unknown): boolean {
+  if (!(error instanceof ProviderBlockedError) || !isWorkerChild()) return false;
+  console.warn(`\n🚧 ${error.message}. Signaling worker to fail over or retry later.`);
+  process.exit(PROVIDER_BLOCKED_EXIT_CODE);
 }

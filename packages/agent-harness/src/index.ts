@@ -31,7 +31,7 @@ export type {
 } from "./types.js";
 
 // Shared errors
-export { HarnessUnavailableError } from "./errors.js";
+export { HarnessUnavailableError, ProviderBlockedError } from "./errors.js";
 
 // Run modes (plan / readonly) and capability checks
 export {
@@ -234,6 +234,9 @@ export {
   type AgentRunOutcome,
 } from "./spawn-agent.js";
 
+// Per-job memory limits
+export { AGENT_CGROUP_PROCS_ENV, spawnInAgentCgroup } from "./agent-cgroup.js";
+
 // Max-turns detection
 export { detectMaxTurnsReached, findMaxTurnsReachedLine } from "./detect-max-turns.js";
 
@@ -248,6 +251,7 @@ export {
 } from "./detect-usage-limit.js";
 
 export { classifyHarnessLimit } from "./classify-limit.js";
+export { classifyClaudeProviderBlock } from "./provider-block.js";
 export type {
   AgentLimitEvent,
   AgentQuotaSnapshot,

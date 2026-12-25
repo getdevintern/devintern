@@ -112,6 +112,13 @@ describe.skipIf(!existsSync(cliPath))("dashboard agent PR diff: GitHub", () => {
       appendFileSync(toml, `\n[repos.env]\nGITHUB_TOKEN = "${github.token}"\n`);
 
       dashboard = await DashboardFixture.start(worker);
+      // The list says what the PR is about, from the task and not the code host.
+      const listed = await fetch(`${dashboard.baseUrl}/api/agent-prs`);
+      expect(await listed.json()).toMatchObject({
+        prs: [{ prUrl: PR_URL, title: "Expand the greeting" }],
+      });
+      expect(github.requests).toEqual([]);
+
       const reader = new AgentPrReader(dashboard.baseUrl);
       const diff = await reader.get("diff", QUERY);
       expect(diff.status, dashboard.stderr).toBe(200);

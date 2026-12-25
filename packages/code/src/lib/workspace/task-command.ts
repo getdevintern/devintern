@@ -419,6 +419,19 @@ function formatAgent(agent: AgentSelection | undefined): string {
   return [agent.harness, agent.model, agent.effort].filter(Boolean).join(" / ");
 }
 
+/** The replies sent when the task was re-queued, oldest first. */
+function formatMessages(messages: InjectedTaskDetails["messages"]): string[] {
+  if (messages.length === 0) return [];
+  return [
+    "Messages:",
+    ...messages.flatMap((reply) => [
+      `  ${new Date(reply.createdAt).toISOString()} by ${reply.actor}`,
+      ...(reply.stopReason ? [`    In reply to: ${reply.stopReason.replace(/\s+/g, " ")}`] : []),
+      ...reply.message.split(/\r?\n/).map((line) => `    ${line}`),
+    ]),
+  ];
+}
+
 /** Human detail view; `--json` is the machine-readable contract. */
 export function formatTaskDetails(details: InjectedTaskDetails): string {
   const lines: string[] = [
@@ -458,6 +471,7 @@ export function formatTaskDetails(details: InjectedTaskDetails): string {
       lines.push(`  ${new Date(edit.editedAt).toISOString()} by ${edit.actor}`);
     }
   }
+  lines.push(...formatMessages(details.messages));
   if (details.runs.length > 0) {
     lines.push("Runs:");
     for (const run of details.runs.slice(0, 10)) {

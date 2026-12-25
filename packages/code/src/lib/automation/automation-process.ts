@@ -10,20 +10,26 @@ import type { ChildProcess } from "child_process";
 import { tmpdir } from "os";
 import { join } from "path";
 
+import { runHarnessChain } from "../agent/run-harness-chain";
 import type { AutomationDeferral } from "./state";
 import { RUN_ORIGIN_ENV } from "../observability/analytics";
 import type { RunOrigin } from "../state/run-recorder";
 import { pinnedHarnessChildEnv } from "../agent/selection";
 import { readRunOutcomeHint, RUN_OUTCOME_FILE_ENV } from "../worker/run-outcome-protocol";
 import type { RunOutcomeHint } from "../worker/run-outcome-protocol";
-import { getWorkerFailover, harnessRunBlockedUntil } from "../worker/failover";
+import { getWorkerFailover } from "../worker/failover";
+import { harnessRunBlockedUntil } from "../worker/harness-block";
+import { PROVIDER_BLOCK_COOLDOWN_MS } from "../worker/failover-types";
 import { pinnedChildEnvWithHint } from "../worker/failover-run";
 import { harnessRoute } from "../worker/harness-route";
+import type { HarnessRoute } from "../worker/harness-route";
 import { settleJobChildClose } from "../worker/dead-run";
 import { jobMemoryLimitReason, jobMemorySpawn } from "../worker/job-cgroup";
 import type { WorkerFailover } from "../worker/failover";
+import { recordStepHarnessResults } from "../worker/step-usage-limits";
 import {
   HARNESS_UNAVAILABLE_EXIT_CODE,
+  PROVIDER_BLOCKED_EXIT_CODE,
   readReportedUsageLimit,
   readUsageLimitHint,
   USAGE_LIMIT_EXIT_CODE,
@@ -194,26 +200,20 @@ export function spawnAutomationProcess(
         }
         return;
       }
-      if (code === USAGE_LIMIT_EXIT_CODE || code === HARNESS_UNAVAILABLE_EXIT_CODE) {
+      recordStepHarnessResults(env[USAGE_LIMIT_FILE_ENV]);
+      if (
+        code === USAGE_LIMIT_EXIT_CODE ||
+        code === HARNESS_UNAVAILABLE_EXIT_CODE ||
+        code === PROVIDER_BLOCKED_EXIT_CODE
+      ) {
         const failover = getWorkerFailover();
-        let pinnedUntil: number | undefined;
-        if (options.harnessPin && failover && code === USAGE_LIMIT_EXIT_CODE) {
-          // Record the pinned harness's window so the scheduler and "Run
-          // now" stop launching runs into the same limit.
-          pinnedUntil = failover.recordLimit(
-            options.harnessPin,
-            readUsageLimitHint(env[USAGE_LIMIT_FILE_ENV]),
-          );
-        }
+        const pinnedUntil = recordPinnedExit(code, env, options.harnessPin, failover);
         // A harness pinned by the entry opts out of workspace failover, so an
         // explicit selection never silently runs a different agent.
         if (!options.harnessPin && failover) {
           const route = harnessRoute(failover, options.env);
           const harness = env.AGENT_HARNESS ?? failover.activeName;
-          const exhausted =
-            code === USAGE_LIMIT_EXIT_CODE
-              ? route.usageLimit(harness, readUsageLimitHint(env[USAGE_LIMIT_FILE_ENV]))
-              : route.startFailure(harness);
+          const exhausted = recordRouteExit(code, env, route, harness);
           if (!exhausted) {
             cleanupHint();
             const nextEnv = pinAutomationEnv(options.env, options.harnessPin);
@@ -222,9 +222,7 @@ export function spawnAutomationProcess(
             return;
           }
         }
-        if (code === USAGE_LIMIT_EXIT_CODE) {
-          deferral = usageLimitDeferral(env, options.harnessPin, failover, pinnedUntil);
-        }
+        deferral = exitDeferral(code, env, options, failover, pinnedUntil);
         exitResult = false;
         cleanupHint();
         settle(false);
@@ -299,6 +297,71 @@ function usageLimitDeferral(
     (harnessPin ? undefined : harnessRunBlockedUntil(env, failover, now)) ??
     usageLimitRetryAt(readUsageLimitHint(env[USAGE_LIMIT_FILE_ENV]), now);
   return { untilMs, ...(harness ? { harness } : {}) };
+}
+
+/**
+ * Record what a pinned harness's exit says about it, so the scheduler and "Run
+ * now" stop launching runs into the same usage limit or network block.
+ *
+ * @returns The usage-limit window's end, when one was recorded
+ */
+function recordPinnedExit(
+  code: number,
+  env: Record<string, string | undefined>,
+  harnessPin: string | undefined,
+  failover: WorkerFailover | null,
+): number | undefined {
+  if (!harnessPin || !failover) return undefined;
+  if (code === PROVIDER_BLOCKED_EXIT_CODE) failover.reportProviderBlocked(harnessPin);
+  if (code !== USAGE_LIMIT_EXIT_CODE) return undefined;
+  return failover.recordLimit(harnessPin, readUsageLimitHint(env[USAGE_LIMIT_FILE_ENV]));
+}
+
+/** Record a failover exit on the run's chain; true when no entry can take over. */
+function recordRouteExit(
+  code: number,
+  env: Record<string, string | undefined>,
+  route: HarnessRoute,
+  harness: string,
+): boolean {
+  if (code === USAGE_LIMIT_EXIT_CODE) {
+    return route.usageLimit(harness, readUsageLimitHint(env[USAGE_LIMIT_FILE_ENV]));
+  }
+  if (code === PROVIDER_BLOCKED_EXIT_CODE) return route.providerBlocked(harness);
+  return route.startFailure(harness);
+}
+
+/** The deferral of a run no harness could take over; a start failure has none. */
+function exitDeferral(
+  code: number,
+  env: Record<string, string | undefined>,
+  options: { env: Record<string, string | undefined>; harnessPin?: string },
+  failover: WorkerFailover | null,
+  pinnedUntil: number | undefined,
+): AutomationDeferral | undefined {
+  if (code === USAGE_LIMIT_EXIT_CODE) {
+    return usageLimitDeferral(env, options.harnessPin, failover, pinnedUntil);
+  }
+  return code === PROVIDER_BLOCKED_EXIT_CODE
+    ? networkBlockDeferral(env, options, failover)
+    : undefined;
+}
+
+/** Deferral of a run whose harness, and every fallback, the provider refused. */
+function networkBlockDeferral(
+  env: Record<string, string | undefined>,
+  options: { env: Record<string, string | undefined>; harnessPin?: string },
+  failover: WorkerFailover | null,
+): AutomationDeferral {
+  const harness = options.harnessPin ?? env.AGENT_HARNESS ?? failover?.activeName;
+  const chain = runHarnessChain(options.env);
+  const untilMs =
+    (options.harnessPin
+      ? failover?.heldUntil(options.harnessPin)
+      : chain
+        ? failover?.manager.usableAtMs(chain)
+        : failover?.chainUsableAtMs()) ?? Date.now() + PROVIDER_BLOCK_COOLDOWN_MS;
+  return { untilMs, networkBlock: true, ...(harness ? { harness } : {}) };
 }
 
 function pinAutomationEnv(

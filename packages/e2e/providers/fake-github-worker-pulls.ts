@@ -27,7 +27,9 @@
  * {@link failCommitStatus} and {@link failWorkflowRun}; it serves the combined
  * status, `actions/runs?head_sha=`, `actions/runs/:id/jobs` and
  * `actions/jobs/:id/logs` for a SHA the test marked, with an ETag the client
- * can revalidate (`If-None-Match` answers 304). Every other SHA falls through
+ * can revalidate (`If-None-Match` answers 304). With {@link canRerunJobs}, `POST
+ * .../actions/runs/:id/rerun-failed-jobs` starts the next attempt of the same
+ * run id, which {@link finishRerun} ends; otherwise it answers 403. Every other SHA falls through
  * to the base fake (no statuses, green check run). With
  * {@link deriveMergeability} the PR's `mergeable` / `mergeable_state` follow
  * the bare remote: `dirty` when the head cannot merge cleanly into the base,
@@ -76,6 +78,10 @@ export interface FakeWorkflowRun {
   jobId: number;
   jobName: string;
   log: string;
+  /** Attempt served for the run; a re-run keeps the id and raises it. */
+  attempt: number;
+  /** `null` while a re-run is in progress. */
+  conclusion: "failure" | "success" | null;
 }
 
 /** A failing legacy commit status on a head SHA. */
@@ -126,6 +132,8 @@ export class FakeGitHubWorkerPulls extends FakeGitHubPulls {
   permissionStatus = new Map<string, number>();
   /** Logins whose collaborator permission was probed, in request order. */
   permissionProbes: string[] = [];
+  /** The token has `Actions: Write`; without it a re-run request answers 403. */
+  canRerunJobs = false;
   /** `private` in the repository metadata; `undefined` omits the field. */
   repoPrivate: boolean | undefined;
   /** Fail the repository metadata read with this HTTP status (403, 404, …). */
@@ -254,9 +262,25 @@ export class FakeGitHubWorkerPulls extends FakeGitHubPulls {
       jobId: this.nextId++,
       jobName: `${name}-job`,
       log,
+      attempt: 1,
+      conclusion: "failure",
     };
     this.failedRuns.set(sha, [...(this.failedRuns.get(sha) ?? []), run]);
     return run;
+  }
+
+  /** Finish the re-run the worker requested for `run`. */
+  finishRerun(run: FakeWorkflowRun, conclusion: "failure" | "success"): void {
+    if (run.conclusion !== null) throw new Error(`Run ${run.id} is not being re-run`);
+    run.conclusion = conclusion;
+  }
+
+  /** Run ids of the `rerun-failed-jobs` requests, in request order. */
+  rerunRequests(): number[] {
+    return this.requests.flatMap((r) => {
+      const id = /\/actions\/runs\/(\d+)\/rerun-failed-jobs$/.exec(r.path)?.[1];
+      return r.method === "POST" && id ? [Number(id)] : [];
+    });
   }
 
   /** Replies the worker posted (comments authored by the token's user). */
@@ -497,6 +521,8 @@ export class FakeGitHubWorkerPulls extends FakeGitHubPulls {
 
   /** Status, workflow-run, job and log routes for SHAs the test marked failing. */
   private ciRoute(request: Request, rest: string, url: URL): Response | undefined {
+    const rerun = /^\/actions\/runs\/(\d+)\/rerun-failed-jobs$/.exec(rest);
+    if (request.method === "POST" && rerun) return this.rerunFailedJobs(Number(rerun[1]));
     if (request.method !== "GET") return undefined;
     const status = /^\/commits\/([^/]+)\/status$/.exec(rest);
     if (status && this.failedStatuses.has(status[1]!)) {
@@ -522,8 +548,9 @@ export class FakeGitHubWorkerPulls extends FakeGitHubPulls {
         workflow_runs: runs.map((run) => ({
           id: run.id,
           name: run.name,
-          status: "completed",
-          conclusion: "failure",
+          status: run.conclusion === null ? "in_progress" : "completed",
+          conclusion: run.conclusion,
+          run_attempt: run.attempt,
           head_sha: sha,
           html_url: `https://github.com/${this.slug}/actions/runs/${run.id}`,
         })),
@@ -547,6 +574,20 @@ export class FakeGitHubWorkerPulls extends FakeGitHubPulls {
       return new Response(run.log, { headers: { "content-type": "text/plain" } });
     }
     return undefined;
+  }
+
+  private rerunFailedJobs(id: number): Response {
+    const run = [...this.failedRuns.values()].flat().find((r) => r.id === id);
+    if (!run) return Response.json({ message: "Not Found" }, { status: 404 });
+    if (!this.canRerunJobs) {
+      return Response.json(
+        { message: "Resource not accessible by personal access token" },
+        { status: 403 },
+      );
+    }
+    run.attempt += 1;
+    run.conclusion = null;
+    return Response.json({}, { status: 201 });
   }
 
   /**

@@ -4,7 +4,7 @@ sidebarLabel: "Agent Harness"
 description: "Use when choosing which AI agent CLI DevIntern Code runs, setting its model or reasoning effort, configuring failover across agents, or overriding the agent per task."
 section: "Automation Reference"
 order: 0.1
-dateModified: 2026-11-18
+dateModified: 2026-12-24
 ---
 
 # Agent Harness Configuration
@@ -102,6 +102,7 @@ GROK_MODEL=grok-4.7
 - If every agent is limited, new work waits until the first limit resets. Failover state survives worker restarts.
 - A task run that hits a limit keeps its work. See [When a task hits a usage limit](#when-a-task-hits-a-usage-limit).
 - An agent that fails to start is skipped for 1 minute, doubling up to 30 minutes on repeated failures. While every agent is either limited or skipped, new work stays queued without using up its start attempts, until the first agent becomes usable again. The skip resets when the worker restarts.
+- When Anthropic refuses the worker's network (Claude Code's `Request blocked before it reached Anthropic's API (HTTP 403)`), the job does not use up a retry. The work moves to the next agent in the chain, or waits, and a task run keeps its work as it does after a [usage limit](#when-a-task-hits-a-usage-limit). The blocked agent is tried again after 5 minutes, doubling up to 30, without a restart. Check the worker host's VPN, proxy or region; the run's failure reason and the worker log name this cause.
 - If a limit is wrong (the quota came back early, or detection was mistaken), clear it without a restart with `devintern worker harness clear-limit <harness>`. Selection follows this priority again; a real limit is simply recorded again on the next run. See [Clear a harness usage limit](./delegation-control.md#clear-a-harness-usage-limit).
 - Failover applies to every worker job: tracker tasks, PR reviews, `@mentions`, conflict resolution, automations, estimations, retries, and `devintern webhook serve`. Interactive `devintern TASK-123` runs always use the first entry.
 - Run records show which harness ran each job. The webhook server's `/health` endpoint shows the active harness and any open limits.
@@ -215,6 +216,8 @@ Effort: high
 ```
 
 Each line is optional. `Model:` is passed to the harness exactly as written. Setting only `Harness:` doesn't carry `AGENT_MODEL` over; that harness uses its `<HARNESS>_MODEL` or its default model. Invalid or conflicting values fail the task with an error message. For the full syntax, including the hidden-comment form and trackers that flatten headings, see [Per-task execution preferences](./usage.md#per-task-execution-preferences).
+
+To verify or review with a different agent or model than the one that implements, set it on the pipeline step: see [Choosing the agent for a step](./pipelines.md#choosing-the-agent-for-a-step).
 
 ## Read-only analysis runs
 

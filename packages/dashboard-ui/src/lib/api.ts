@@ -7,7 +7,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { AutomationActivity, AutomationDeferral } from "@/lib/api-automations";
-import type { RunActivity, StatsShipped } from "@/lib/api-stats";
+import type { AgentUsageBreakdown, PrOutcomes, RunActivity, StatsShipped } from "@/lib/api-stats";
 import { TASKS_URL } from "@/lib/api-create-task";
 import type { RunSuggestion } from "./api-suggestions";
 
@@ -44,7 +44,7 @@ export interface RunRecord {
   ticketKey?: string;
   ticketUrl?: string;
   taskDescription?: string;
-  /** Short plain-text preview on the activity board. */
+  /** Short plain-text title in run lists (derived from the description). */
   taskTitle?: string;
   taskKey?: string;
   tracker?: string;
@@ -148,6 +148,8 @@ export interface RunDetailResponse {
   stages: RunStageRecord[];
   /** Retry action metadata for this run (eligibility + audit trail). */
   retry: RetryInfo;
+  /** Agent time and tokens of this run (absent from older servers). */
+  agentUsage?: AgentUsageBreakdown;
   /** Per-execution harness transcripts attributed to this run, newest first. */
   harnessLogs: HarnessLogFile[];
   /** Task artifacts under the run's output directory, sorted by path. */
@@ -322,14 +324,19 @@ export interface RetryInfo {
  * pipeline (`schedule` mode) or the dashboard spawns `devintern <TASK>
  * --force` (`triggered`, standalone dashboard). Resolves with the parsed JSON
  * body regardless of status; callers should branch on `response.ok`.
+ * `message` is a reply for the agent (ad-hoc runs only).
  */
-export async function triggerRunRetry(runId: number): Promise<{
+export async function triggerRunRetry(
+  runId: number,
+  message?: string,
+): Promise<{
   ok: boolean;
   body: { error?: string; status?: string; command?: string; pid?: number };
 }> {
   const response = await fetch(`/api/runs/${runId}/retry`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
+    ...(message ? { body: JSON.stringify({ message }) } : {}),
   });
   const body = (await response.json().catch(() => ({}))) as {
     error?: string;
@@ -536,6 +543,8 @@ export interface StatsResponse {
     /** Merged PRs per week: `runsPerWeek` buckets plus merge-only weeks. Absent from older workers. */
     mergedPrsPerWeek?: { weekStart: string; count: number }[];
     shipped?: StatsShipped; // Absent from older workers.
+    agentUsage?: AgentUsageBreakdown; // Absent from older workers.
+    prOutcomes?: PrOutcomes; // Absent from older workers.
     medianDurationMs: number | null;
     byHarness: {
       harness: string;

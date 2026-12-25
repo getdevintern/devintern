@@ -195,7 +195,10 @@ export async function pushWithHookFixLoop(params: {
         ),
       );
     } catch (error) {
-      if (error instanceof Error && error.name === "UsageLimitError") {
+      if (
+        error instanceof Error &&
+        ["UsageLimitError", "ProviderBlockedError"].includes(error.name)
+      ) {
         throw error;
       }
       fixResult = { success: false, output: (error as Error).message };

@@ -1,5 +1,7 @@
 // Settings types for .devintern-code/settings.json
 
+import type { AgentSelection } from "../lib/agent/selection";
+
 /**
  * Common project configuration fields shared across all task trackers.
  *
@@ -76,6 +78,15 @@ export interface TrackerSection<T = BaseProjectConfig> {
 export interface AnalyticsSettings {
   /** Set to false to disable anonymous usage analytics for this project. */
   enabled?: boolean;
+}
+
+/**
+ * Agent options of the `verify` and `auto-review` steps. `harness`, `model` and
+ * `effort` apply to the judging pass only; see `lib/agent/step-agent.ts`.
+ */
+export interface StepAgentOptions extends AgentSelection {
+  /** Model for repairing the findings, on the implementation's harness. */
+  fixModel?: string;
 }
 
 /** A built-in or registered task step with step-specific options. */

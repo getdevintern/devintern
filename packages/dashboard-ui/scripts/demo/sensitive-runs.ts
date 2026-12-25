@@ -3,11 +3,18 @@
  * of the public demo (used by `copy-workspace.ts`).
  *
  * A run is sensitive when its automation id contains `security`, one of its
- * titles is tagged `[Security]`, its description is marked as a security
- * issue (a classifying line, a `Vulnerability` heading, a `Security:` line, or
- * a `Severity:` line with security wording), or the operator names it
- * (`--exclude-run`, `--exclude-task`). The tag also counts in a stage summary, a title in stage detail, the outcome
- * reason, and the opening headings of the run's artifacts.
+ * titles is tagged `[Security]` or is a conventional commit with a security type
+ * or scope (`fix(security):`, `security:`, `security(scope):`), its description
+ * is marked as a security issue (a classifying line, a `Vulnerability` heading,
+ * a `Security:` or `Security report: yes` line, or a `Severity:` line with
+ * security wording), or the operator names it (`--exclude-run`,
+ * `--exclude-task`). The tag and the commit prefix also count in a stage
+ * summary, a title in stage detail, the outcome reason, and the opening headings
+ * of the run's artifacts.
+ *
+ * A task created from a private bug report is sensitive too, whatever it is
+ * about: its idempotency key starts with `bug-report-`, or its description links
+ * to `/admin/reports/<id>`.
  *
  * `runs` has no title column, so titles come from the description (frontmatter
  * `title:`, headings, first line), `injected_tasks.title`, the tickets recorded
@@ -28,6 +35,19 @@ export function isSecurityAutomation(id: unknown): boolean {
 }
 
 export const SECURITY_TAG = /\[\s*security\b[^\]\n]{0,40}\]/i;
+/**
+ * A conventional-commit prefix with a security scope, or type and scope. Counts
+ * anywhere, as the tag does: pull request titles put a task key before it.
+ */
+const SECURITY_SCOPE =
+  /\b[a-z]+\((?:[^()\n]*[,/\s])?security(?:[,/\s][^()\n]*)?\)!?:|\bsecurity\([^()\n]*\)!?:/i;
+/**
+ * A bare `security:` type. It has to open the text, or follow a `[KEY]` or ` - `,
+ * and be lowercase: `Security: no findings` is ordinary prose in a stage summary.
+ */
+const SECURITY_TYPE = /(?<=^[\s#>_`]*|\][ \t]*|\S[ \t]+-[ \t]+)security!?:/;
+/** `Security: ...` in any case, for text recorded as a title. */
+const SECURITY_TITLE = /^[\s#>*_`-]*security!?:/i;
 /** `Severity: High`, `Severity - High`, `Severity High`, a table cell, or a bare heading. */
 const SEVERITY_LINE =
   /^[\s>*_#|-]*severity(?:[\s*_]*(?:[:|=\u2013\u2014]|-(?=[\s*_])|$)|[\s*_]+(?:is[\s*_]+)?(?:critical|high|medium|moderate|low|[PS][0-4])\b)/im;
@@ -44,10 +64,27 @@ const SECURITY_MARKER =
 const EMPHASISED_MARKER =
   /^[ \t>-]*(\*{1,3}|_{1,3})[ \t]*security (?:issue|vulnerability|bug|finding|advisory)[ \t.!]*\1[ \t.!]*\r?$/im;
 
-function isMarkedSecurityIssue(description: string): boolean {
+/** The bug report brief's classification: `Security report: yes`, but not `no`. */
+const SECURITY_REPORT_LINE = /^[\s>*_#|-]*security report[\s*_]*[:|][\s*_`]*(?:yes|true)\b/im;
+/** A link to one private bug report. The literal placeholder `<id>` is not one. */
+const PRIVATE_REPORT_LINK = /\/admin\/reports\/[a-z0-9]/i;
+/** Idempotency key prefix of tasks created from a private bug report. */
+const PRIVATE_REPORT_KEY = "bug-report-";
+
+/** The `[Security]` tag or commit prefix in a line of any text. */
+const securityTag = (line: string): RegExpExecArray | null =>
+  SECURITY_TAG.exec(line) ?? SECURITY_SCOPE.exec(line) ?? SECURITY_TYPE.exec(line);
+
+/** {@link securityTag} for text known to be a title. */
+const securityTitleTag = (title: string): RegExpExecArray | null =>
+  securityTag(title) ?? SECURITY_TITLE.exec(title);
+
+function isSensitiveDescription(description: string): boolean {
   return (
     SECURITY_MARKER.test(description) ||
     EMPHASISED_MARKER.test(description) ||
+    SECURITY_REPORT_LINE.test(description) ||
+    PRIVATE_REPORT_LINK.test(description) ||
     (SEVERITY_LINE.test(description) && SECURITY_WORDING.test(description))
   );
 }
@@ -60,12 +97,12 @@ export interface Title {
 }
 
 /**
- * What each `[Security]`-tagged line names: the text after the tag, or before
- * it when the tag ends the line. A bare tag names nothing.
+ * What each line with a `[Security]` tag or commit prefix names: the text after
+ * the tag, or before it when the tag ends the line. A bare tag names nothing.
  */
 function taggedTitles(value: string): Title[] {
   return value.split("\n").flatMap((line) => {
-    const tag = SECURITY_TAG.exec(line);
+    const tag = securityTitleTag(line);
     if (!tag) return [];
     const after = line.slice(tag.index + tag[0].length).trim();
     const named = /[\p{L}\p{N}]/u.test(after) ? after : line.slice(0, tag.index);
@@ -80,7 +117,7 @@ function taggedTitles(value: string): Title[] {
  * is a heading that ends with it. A tag mid-sentence is prose about the tag.
  */
 function isTaggedTitleLine(line: string): boolean {
-  const tag = SECURITY_TAG.exec(line);
+  const tag = securityTag(line);
   if (!tag) return false;
   const before = line.slice(0, tag.index);
   const after = line.slice(tag.index + tag[0].length);
@@ -89,7 +126,7 @@ function isTaggedTitleLine(line: string): boolean {
 
 interface DescriptionTitles {
   titles: Title[];
-  /** Every line that reads as a title, for the `[Security]` tag. */
+  /** Every line that reads as a title, for the `[Security]` tag or commit prefix. */
   headings: string[];
 }
 
@@ -162,6 +199,7 @@ interface Ticket {
   key: string;
   title: string;
   body: string;
+  idempotencyKey: string;
   /** Run that delegated or filed it. */
   parentRunId?: number;
 }
@@ -171,6 +209,7 @@ function readTickets(db: Database): Ticket[] {
     key: text(row.task_key),
     title: text(row.title),
     body: text(row.body),
+    idempotencyKey: text(row.idempotency_key),
     ...(typeof row.parent_run_id === "number" ? { parentRunId: row.parent_run_id } : {}),
   }));
   const outputs = rows(db, "run_outputs").map((row) => {
@@ -179,6 +218,7 @@ function readTickets(db: Database): Ticket[] {
       key: text(row.ref_key) || text(record.key) || text(record.taskKey),
       title: text(row.title) || text(record.title),
       body: "",
+      idempotencyKey: "",
       ...(typeof row.run_id === "number" ? { parentRunId: row.run_id } : {}),
     };
   });
@@ -250,9 +290,16 @@ function readRuns(
 }
 
 const isSensitiveTicket = (ticket: Ticket): boolean =>
-  SECURITY_TAG.test(ticket.title) ||
-  descriptionTitles(ticket.body).headings.some((line) => SECURITY_TAG.test(line)) ||
-  isMarkedSecurityIssue(ticket.body);
+  ticket.idempotencyKey.startsWith(PRIVATE_REPORT_KEY) ||
+  [ticket.title, ...descriptionTitles(ticket.body).headings].some(securityTitleTag) ||
+  isSensitiveDescription(ticket.body);
+
+/** Text of a run recorded as, or read as, a title of its task or pull request. */
+const titleLines = (run: Run): string[] => [
+  ...descriptionTitles(run.description).headings,
+  ...run.promptTitles,
+  ...run.prTitles,
+];
 
 /** Every line of a run that may carry the tag. */
 const taggableLines = (run: Run): string[] => [
@@ -265,8 +312,9 @@ const taggableLines = (run: Run): string[] => [
 function isSensitiveRun(run: Run): boolean {
   return (
     isSecurityAutomation(run.automationId) ||
-    taggableLines(run).some((line) => SECURITY_TAG.test(line)) ||
-    isMarkedSecurityIssue(run.description)
+    titleLines(run).some(securityTitleTag) ||
+    taggableLines(run).some(securityTag) ||
+    isSensitiveDescription(run.description)
   );
 }
 

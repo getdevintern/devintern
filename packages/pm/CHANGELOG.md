@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+### Deprecated
+
+- `GITHUB_OWNER` for GitHub Issues projects. If `.devintern-pm/.env` sets a bare `GITHUB_REPO=my-app` plus `GITHUB_OWNER=acme`, replace both with `GITHUB_REPO=acme/my-app`. devpm prints a warning with the exact replacement while your config still uses it. Support ends in devpm 2.11.0.
+
 ## [2.8.0] - 2026-12-22
 
 Label new tickets from the command line, and steadier harness failover on usage limits.

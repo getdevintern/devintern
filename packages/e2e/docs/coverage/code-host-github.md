@@ -46,6 +46,14 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Missing: Real GitHub is not exercised. Not covered: an explanation from an earlier attempt when the last one crashes, a stale explanation for an older head, an answer with no summary block, and an empty answer.
 - Last reviewed: 2026-12-23
 
+### GitHub: a no-change CI repair re-runs the failed job once
+
+- Surface: External dependency: source control
+- Status: `default`
+- Evidence: `tests/local/worker-github-ci-rerun.test.ts`, a real `devintern worker` with the default attempt budget against `providers/fake-github-worker-pulls.ts`, which serves a re-run as the next attempt of the same run id. A CI-fix turn that edits nothing sends one `rerun-failed-jobs` request and no comment. A worker restart does not repeat it, and a passing re-run ends the matter. A failing re-run gets one more repair and then one comment that says the re-run failed too. A token without `Actions: Write` (403) gets one repair, one comment, and one log line.
+- Missing: Real GitHub is not exercised. A restart during the request itself, a new head, and a crashed attempt are unit tests (`packages/code/tests/ci-no-change-rerun.test.ts`).
+- Last reviewed: 2026-12-24
+
 ### GitHub: CI repair explanation is sanitized before it is stored and posted
 
 - Surface: External dependency: source control

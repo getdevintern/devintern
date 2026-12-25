@@ -189,6 +189,29 @@ interface ClarityAssessment {
   recommendations?: unknown;
 }
 
+/**
+ * Size and traits the feasibility check predicted. `@getdevintern/code` drops
+ * invalid values before storing them, so trait ids are shown as recorded.
+ */
+function predictionFields(obj: Record<string, unknown>): DetailField[] {
+  const fields: DetailField[] = [];
+  const size = optionalString(obj.size);
+  if (size) {
+    const confidence = optionalString(obj.sizeConfidence);
+    fields.push({
+      label: "Predicted size",
+      value: { kind: "text", text: confidence ? `${size} (${confidence} confidence)` : size },
+    });
+    const reason = optionalString(obj.sizeReason);
+    if (reason) fields.push({ label: "Size reason", value: { kind: "text", text: reason } });
+  }
+  if (Array.isArray(obj.traits)) {
+    const traits = obj.traits.filter((id): id is string => typeof id === "string");
+    fields.push({ label: "Traits", value: { kind: "text", text: traits.join(", ") || "none" } });
+  }
+  return fields;
+}
+
 type KnownShape = { markdown?: string; fields?: DetailField[] };
 
 /** Return null when a key-presence match produced nothing useful. */
@@ -225,6 +248,7 @@ function parseFeasibility(obj: Record<string, unknown>): KnownShape | null {
       value: { kind: "score", value: a.clarityScore, max: 10 },
     });
   }
+  fields.push(...predictionFields(obj));
   if (Array.isArray(a.issues) && a.issues.length > 0) {
     const issues: Issue[] = a.issues.filter(isObject).map((item) => ({
       category: String((item as { category?: unknown }).category ?? "—"),

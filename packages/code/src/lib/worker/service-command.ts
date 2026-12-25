@@ -18,6 +18,7 @@ import {
   renderAgentStartFailures,
 } from "../observability/agent-start-health";
 import type { AgentStartFailureView } from "../observability/agent-start-health";
+import { personStepOf } from "../observability/person-step";
 import type { ReadinessCheck } from "../observability/readiness";
 import {
   blockerNextSteps,
@@ -329,7 +330,7 @@ async function runInstall(
       ...(code ? { code } : {}),
       error: onlyActions
         ? `Not installed: the worker would not start until you ${
-            blockers.every((check) => check.id === "entitlement")
+            blockers.every((check) => personStepOf(check)?.kind === "sign-in")
               ? "sign in"
               : "finish the steps below"
           }.`

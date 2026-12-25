@@ -1,5 +1,6 @@
 import { AUTOMATIONS_ONLY_REASON, isAutomationsOnly } from "./worker-mode";
 import { createGitHubCiProvider } from "../code-host/github/ci-provider";
+import { rerunFailedWorkflowJobs } from "../code-host/github/rerun-jobs";
 import { parseEnvInteger } from "../config/env-integer";
 import { RunStore } from "../state/run-recorder";
 import { settleInProgressCiFixRun } from "../state/orphaned-follow-ups";
@@ -29,7 +30,7 @@ import type { WorkerReloadRegistry } from "./worker-runtime";
 import { manageMentionSweeps } from "./mention-sweep-manager";
 import { explicitGitHubToken, resolveGitHubAuth } from "@devintern/task-trackers";
 import { hasGitHubCredential } from "../code-host/github/auth";
-import { latestNoChangeExplanation } from "../review/ci-fix-explanation";
+import { explainedCiFailureIds, latestNoChangeExplanation } from "../review/ci-fix-explanation";
 
 type FleetGitHubClient = import("../code-host/github/reviews").GitHubReviewsClient;
 type AutoMergeWatcherStatus = import("../acquirers/auto-merge-watcher").AutoMergeWatcherStatus;
@@ -283,6 +284,8 @@ function buildFleetCiProvider(
       }
       return chunks.length > 0 ? chunks.join("\n\n") : null;
     },
+    rerunFailedJobs: (repo, runId) =>
+      rerunFailedWorkflowJobs(gh(repo), ownerOf(repo), nameOf(repo), runId),
     postComment: (repo, n, body) =>
       gh(repo).postPullRequestComment(ownerOf(repo), nameOf(repo), n, body),
   });
@@ -622,11 +625,14 @@ async function buildPrAndRelayAcquirers(options: FleetEventAcquirerOptions): Pro
       queue: state.queue,
       provider: buildFleetCiProvider(gh, ownerOf, nameOf, isGitHubNotFound),
       fixPr,
+      admissionsBlocked: () => options.supervisor?.admissionsBlocked() ?? false,
       settleCiFixRun: (repo, prNumber) => {
         settleInProgressCiFixRun(runStore, repo, prNumber, CI_FIX_INCOMPLETE_REASON);
       },
       readNoChangeExplanation: (repo, prNumber, headSha) =>
         latestNoChangeExplanation(runStore, repo, prNumber, headSha),
+      readExplainedFailureIds: (repo, prNumber, headSha) =>
+        explainedCiFailureIds(runStore, repo, prNumber, headSha),
       verbose,
     });
     acquirers.push(ciWatcher);
@@ -639,6 +645,7 @@ async function buildPrAndRelayAcquirers(options: FleetEventAcquirerOptions): Pro
       queue: state.queue,
       gh,
       mergePr: createFleetAutoMerge(eventDeps),
+      admissionsBlocked: () => options.supervisor?.admissionsBlocked() ?? false,
       runStore,
       intervalSeconds,
       verbose,

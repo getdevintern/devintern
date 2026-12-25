@@ -18,7 +18,10 @@ import { configureSqliteConnection } from "./sqlite";
 import { cancelRunForTask } from "./run-cancel";
 import { recordPlanPrUpdate } from "./plan-task-events";
 import { RunAgentUsageTable } from "./run-agent-usage";
+import { queryAgentUsageBreakdown } from "./run-agent-usage-breakdown";
+import type { AgentUsageBreakdown, AgentUsageScope } from "./run-agent-usage-breakdown";
 import { ownerProcessColumns } from "./run-owner";
+import { RunPrWorkReader } from "./run-pr-work";
 import { initRunsSchema } from "./run-schema";
 import { listShippedRunCandidates } from "./run-shipped";
 import type { ShippedRunCandidates } from "./run-shipped";
@@ -27,6 +30,8 @@ import { prepareQueueDbDirectory, resolveQueueDbPath } from "./webhook-queue";
 import { runOutputsDir } from "../workspace/paths";
 import { ingestRunOutputsFile, insertRunOutputs, listRunOutputs } from "./run-outputs";
 import type { RunOutputRecord, StoredRunOutput } from "./run-outputs";
+import { latestRunBy, listDescribedRuns } from "./run-lookups";
+import type { DescribedRun } from "./run-lookups";
 import { listRunSuggestions, saveRunSuggestions } from "./run-suggestions";
 import type { StoredRunSuggestion } from "./run-suggestions";
 import type { RunSuggestion } from "../agent/run-suggestions";
@@ -40,7 +45,8 @@ import {
   ORPHANED_FOLLOW_UP_REASON,
   settleOrphanedFollowUps,
 } from "./orphaned-follow-ups";
-import { runFilterClause, runFromRow, stageFromRow } from "./run-rows";
+import { runFromRow, stageFromRow } from "./run-rows";
+import { runWhereClause } from "./run-search";
 import type {
   DeadRunSelector,
   ReapOrphanedRunsOptions,
@@ -114,6 +120,11 @@ export class RunStore {
   /** Model and token usage of each agent process of a run. */
   get agentUsage(): RunAgentUsageTable {
     return new RunAgentUsageTable(this.db);
+  }
+
+  /** Agent time and tokens by step, harness, and model. */
+  agentUsageBreakdown(scope: AgentUsageScope): AgentUsageBreakdown {
+    return queryAgentUsageBreakdown(this.db, scope);
   }
 
   /** Outputs records stored for a run, oldest first. */
@@ -691,7 +702,7 @@ export class RunStore {
   listRuns(options: RunFilter & { limit?: number; offset?: number } = {}): RunRecord[] {
     const limit = options.limit ?? 100;
     const offset = options.offset ?? 0;
-    const { where, params } = runFilterClause(options);
+    const { where, params } = runWhereClause(this.db, options);
     const rows = this.db
       .query(`SELECT * FROM runs ${where} ORDER BY started_at DESC, id DESC LIMIT ? OFFSET ?`)
       .all(...params, limit, offset) as Record<string, unknown>[];
@@ -715,35 +726,21 @@ export class RunStore {
    * @param values - Values to look up; duplicates are ignored
    */
   latestRunBy(column: "task_key" | "pr_url", values: string[]): Map<string, RunRecord> {
-    const map = new Map<string, RunRecord>();
-    const keys = [...new Set(values)];
-    if (keys.length === 0) {
-      return map;
-    }
-    const placeholders = keys.map(() => "?").join(", ");
-    const rows = this.db
-      .query(
-        `SELECT * FROM (
-           SELECT *, ROW_NUMBER() OVER (
-             PARTITION BY ${column} ORDER BY started_at DESC, id DESC
-           ) AS rn
-           FROM runs WHERE ${column} IN (${placeholders})
-         ) WHERE rn = 1`,
-      )
-      .all(...keys) as Record<string, unknown>[];
-    for (const row of rows) {
-      map.set(row[column] as string, runFromRow(row));
-    }
-    return map;
+    return latestRunBy(this.db, column, values);
+  }
+
+  /** Runs with a task description on any of these PR URLs or task keys, latest first. */
+  describedRuns(wanted: { prUrls: string[]; taskKeys: string[] }): DescribedRun[] {
+    return listDescribedRuns(this.db, wanted);
   }
 
   /**
    * Count runs matching a filter (pagination totals).
    *
-   * @param filter - Optional task-key/status/origin filter
+   * @param filter - Optional run filter
    */
   countFilteredRuns(filter: RunFilter = {}): number {
-    const { where, params } = runFilterClause(filter);
+    const { where, params } = runWhereClause(this.db, filter);
     const row = this.db.query(`SELECT COUNT(*) AS count FROM runs ${where}`).get(...params) as {
       count: number;
     };
@@ -751,12 +748,7 @@ export class RunStore {
   }
 
   /**
-   * Aggregate run statistics over a time window.
-   *
-   * Rates are computed over terminal runs only (in-progress and deferred runs
-   * have no outcome yet). Durations use `finished_at - started_at` of
-   * succeeded runs — a proxy for ticket-to-PR time, since the schema has no
-   * PR-created timestamp.
+   * Aggregate run statistics over a time window; see {@link queryRunStats}.
    *
    * @param windowMs - Include runs started within the last `windowMs`
    *                   milliseconds; `null` for all time
@@ -769,6 +761,11 @@ export class RunStore {
   /** Succeeded auto-merge and automation runs for the stats "shipped" metric. */
   listShippedRunCandidates(since: number): ShippedRunCandidates {
     return listShippedRunCandidates(this.db, since);
+  }
+
+  /** Runs and agent work behind the PR outcomes by implementation model. */
+  get prWork(): RunPrWorkReader {
+    return new RunPrWorkReader(this.db);
   }
 
   /**

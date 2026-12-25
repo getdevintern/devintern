@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 
+import { AgentUsageSection } from "@/components/AgentUsage";
 import { ActivityHeatmap } from "@/components/ActivityHeatmap";
+import { PrOutcomesSection } from "@/components/PrOutcomes";
 import { ShareCardButton, ShareCardDialog } from "@/components/ShareCardDialog";
 import { EmptyState, FilterGroup } from "@/components/shared";
 import {
@@ -534,8 +536,15 @@ export function StatsContent({
                   <HarnessTable rows={stats.byHarness} />
                 </section>
               ) : null}
+
+              <AgentUsageSection
+                usage={stats.agentUsage}
+                empty="No finished agent calls recorded for the runs in this window."
+              />
             </>
           ) : null}
+
+          <PrOutcomesSection outcomes={stats.prOutcomes} />
         </>
       ) : null}
     </div>

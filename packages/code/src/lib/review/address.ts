@@ -42,6 +42,7 @@ import {
   realWorkHiddenFromGit,
   switchBackKeepingWork,
 } from "../utils/git-stage";
+import { defersTaskRun, providerBlockedError } from "../agent/provider-block";
 import { PrHeadMovedError, WorktreeBusyError } from "../worker/usage-limit-protocol";
 import { restoreWorktreeGitIdentity, setWorktreeGitIdentity } from "../utils/worktree-setup";
 import type { GitIdentityRestore } from "../utils/worktree-setup";
@@ -278,6 +279,9 @@ export async function runAgent(
           reject(new UsageLimitError(usage.resetsAt, usage.period, usage.source));
           return;
         }
+        const exit = { exitCode: code, stdout: stdoutOutput, stderr: stderrOutput };
+        const blocked = !timedOut && providerBlockedError(harness, { ...exit, events });
+        if (blocked) return reject(blocked);
         const maxTurnsReached = detectMaxTurnsReached(
           stdoutOutput,
           stderrOutput,
@@ -791,6 +795,17 @@ export function requirePreparedWorktree(result: {
   throw new Error(`Failed to prepare worktree: ${result.error ?? "no worktree path"}`);
 }
 
+/** Close a thrown review run: deferred when a later pass retries it, else failed. */
+function endInterruptedRun(error: unknown): void {
+  if (defersTaskRun(error)) {
+    endRun("deferred", error.message);
+    return;
+  }
+  endRun("failed", (error as Error).message, {
+    failure: failureFromError(error, currentRunStep() ?? "address_review"),
+  });
+}
+
 /**
  * Fetch PR review feedback and run an agent to address unaddressed comments.
  *
@@ -968,13 +983,7 @@ export async function addressReview(
     endRun("succeeded");
     return;
   } catch (error) {
-    if (error instanceof UsageLimitError) {
-      endRun("deferred", error.message);
-    } else {
-      endRun("failed", (error as Error).message, {
-        failure: failureFromError(error, currentRunStep() ?? "address_review"),
-      });
-    }
+    endInterruptedRun(error);
     throw error;
   } finally {
     // Clean up any untracked files left by linters/tools/agent

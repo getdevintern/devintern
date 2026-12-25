@@ -31,11 +31,14 @@ import { pinnedRetryAt, reportedPinnedRetryAt } from "../worker/pinned-usage-lim
 import { stopProcessTree } from "../worker/process-group";
 import { trackResultPipe } from "./result-pipe";
 import type { TaskExecutionResult } from "./task-polling";
-import { getWorkerFailover, harnessRunBlockedUntil } from "../worker/failover";
+import { getWorkerFailover } from "../worker/failover";
+import { harnessRunBlockedUntil, providerBlockedMessage } from "../worker/harness-block";
+import { PROVIDER_BLOCKED_REASON } from "../worker/failover-types";
 import { cliResultToTaskResult, runWithFailover } from "../worker/failover-run";
 import {
   AUTOMATION_ACCESS_EXIT_CODE,
   HARNESS_UNAVAILABLE_EXIT_CODE,
+  PROVIDER_BLOCKED_EXIT_CODE,
   readUsageLimitHint,
   USAGE_LIMIT_EXIT_CODE,
   USAGE_LIMIT_FILE_ENV,
@@ -304,7 +307,9 @@ async function runResolveWithFailover(
     const retryAt = harnessRunBlockedUntil(opts.env);
     return {
       outcome: "deferred",
-      message: "agent usage limit; waiting for a harness to become available",
+      message:
+        providerBlockedMessage(opts.env) ??
+        "agent usage limit; waiting for a harness to become available",
       capacity: true,
       ...(retryAt !== undefined ? { retryAt } : {}),
     };
@@ -349,15 +354,8 @@ async function runPinnedResolve(
   },
   harnessPin: string,
 ): Promise<AutomaticResolveResult> {
-  const blockedUntil = getWorkerFailover()?.limitedUntil(harnessPin) ?? null;
-  if (blockedUntil !== null) {
-    return {
-      outcome: "deferred",
-      message: `agent usage limit on pinned harness ${harnessPin}; waiting for it to reset`,
-      capacity: true,
-      retryAt: blockedUntil,
-    };
-  }
+  const held = heldPinnedResolve(harnessPin);
+  if (held) return held;
   const hintDir = mkdtempSync(join(tmpdir(), "devintern-resolve-limit-"));
   const hintPath = join(hintDir, "hint.json");
   try {
@@ -374,6 +372,7 @@ async function runPinnedResolve(
         retryAt: pinnedRetryAt(readUsageLimitHint(hintPath), harnessPin),
       };
     }
+    if (spawned.code === PROVIDER_BLOCKED_EXIT_CODE) return refusedPinnedResolve(harnessPin);
     const retryAt = reportedPinnedRetryAt(hintPath, harnessPin);
     if (
       spawned.code === AUTOMATION_ACCESS_EXIT_CODE ||
@@ -400,6 +399,39 @@ async function runPinnedResolve(
   } finally {
     rmSync(hintDir, { recursive: true, force: true });
   }
+}
+
+/** The deferral of a pinned run that must not start yet, else undefined. */
+function heldPinnedResolve(harnessPin: string): AutomaticResolveResult | undefined {
+  const failover = getWorkerFailover();
+  const limitedUntil = failover?.limitedUntil(harnessPin) ?? null;
+  if (limitedUntil !== null) {
+    return {
+      outcome: "deferred",
+      message: `agent usage limit on pinned harness ${harnessPin}; waiting for it to reset`,
+      capacity: true,
+      retryAt: limitedUntil,
+    };
+  }
+  const blockedUntil = failover?.manager.networkBlockedUntil(harnessPin) ?? null;
+  return blockedUntil === null ? undefined : pinnedNetworkDeferral(blockedUntil);
+}
+
+/** Record that the provider refused a pinned resolver run, and defer it. */
+function refusedPinnedResolve(harnessPin: string): AutomaticResolveResult {
+  const failover = getWorkerFailover();
+  failover?.reportProviderBlocked(harnessPin);
+  return pinnedNetworkDeferral(failover?.manager.networkBlockedUntil(harnessPin));
+}
+
+/** A pinned resolver run that waits out a provider network block. */
+function pinnedNetworkDeferral(retryAt: number | null | undefined): AutomaticResolveResult {
+  return {
+    outcome: "deferred",
+    message: PROVIDER_BLOCKED_REASON,
+    capacity: true,
+    ...(retryAt ? { retryAt } : {}),
+  };
 }
 
 /** Outcome of a stopped or finished resolver child. */

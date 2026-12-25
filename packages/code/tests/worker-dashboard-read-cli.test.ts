@@ -253,6 +253,11 @@ describe("devintern worker read-only dashboard commands", () => {
         ],
         [
           "runs",
+          ["--search", "proj", "--status", "failed"],
+          () => handleRuns(data, new URLSearchParams({ search: "proj", status: "failed" })),
+        ],
+        [
+          "runs",
           ["show", String(runIds.failed)],
           () => handleRunDetail(data, String(runIds.failed)),
         ],
@@ -616,6 +621,42 @@ describe("devintern worker read-only dashboard commands", () => {
       "run id must be an integer",
     );
     expect(flagNamedMessage("limit must be x")).toBe("limit must be x");
+  });
+
+  test("runs show prints the predicted size and traits", () => {
+    const show = (detail: object) => {
+      const runs = new RunStore(dbPath);
+      const id = runs.createRun({ origin: "task", taskKey: "PROJ-9", repo: "web" });
+      runs.addStage(id, "feasibility", "succeeded", "clear", JSON.stringify(detail));
+      runs.finishRun(id, "succeeded");
+      runs.close();
+      const args = ["show", String(id)];
+      return {
+        text: run("runs", args).stdout,
+        stage: JSON.parse(run("runs", [...args, "--json"]).stdout).stages[0],
+      };
+    };
+    const verdict = { isImplementable: true, clarityScore: 8, summary: "clear" };
+    const prediction = {
+      size: "medium",
+      sizeConfidence: "low",
+      sizeReason: "Two packages change.",
+      traits: ["ux", "docs"],
+    };
+    const full = show({ ...verdict, ...prediction });
+    expect(full.text).toContain(
+      "Size:       medium (predicted, low confidence): Two packages change.",
+    );
+    expect(full.text).toContain("Traits:     ux, docs");
+    expect(JSON.parse(full.stage.detail)).toMatchObject(prediction);
+
+    const bare = show({ ...verdict, size: "small", traits: [] });
+    expect(bare.text).toContain("Size:       small (predicted)\n");
+    expect(bare.text).toContain("Traits:     none");
+
+    const none = show(verdict);
+    expect(none.text).not.toContain("Size:");
+    expect(none.text).not.toContain("Traits:");
   });
 
   test("runs show|logs|artifacts of an unknown run fail with not_found, with and without --json", () => {

@@ -16,10 +16,12 @@ import { join } from "node:path";
 
 import { ArtifactStore } from "../../../code/src/lib/artifacts/store";
 import { AutomationStateStore } from "../../../code/src/lib/automation/state";
+import { DashboardData, handleAgentPrs } from "../../../code/src/lib/observability/dashboard-api";
 import { initInjectedTaskSchema } from "../../../code/src/lib/state/injected-tasks-schema";
 import { RunStore } from "../../../code/src/lib/state/run-recorder";
 import { TaskFormatter } from "../../../code/src/lib/task/formatter";
 import { WorkerState } from "../../../code/src/lib/state/worker-state";
+import { createScrubber, scrubJson } from "./scrub";
 
 // Tests here spawn the export script; a loaded CI runner can take over 5s for one.
 setDefaultTimeout(30_000);
@@ -117,6 +119,22 @@ const SENSITIVE: FixtureRun[] = [
   },
 ];
 
+/** Conventional-commit titles and private bug reports, with runs related to them. */
+const COMMIT_AND_REPORT: FixtureRun[] = [
+  { id: 60, key: "local-60", description: "---\ntitle: 'fix(security): Bind relay nonce'\n---\n" },
+  { id: 61, key: "local-61", description: "# security: Reject unsigned manifests" },
+  { id: 62, key: "local-62" },
+  { id: 63, key: "local-63", stageSummary: "feat: implement local-63 - fix(api,security)!: Cap" },
+  { id: 64, key: "local-64", description: "Export crashed.\n\n- **Security report:** yes" },
+  { id: 65, key: "local-65", pr: 650 },
+  { id: 66, key: "local-66", description: "See https://devintern.com/admin/reports/3f2a-91" },
+  { id: 67, key: "local-67" },
+  // Related: same PR as run 65, and delegated by run 66.
+  { id: 68, origin: "ci_fix", pr: 650 },
+  { id: 69, key: "local-69" },
+];
+SENSITIVE.push(...COMMIT_AND_REPORT);
+
 /** No ticket title anywhere, so the tag cannot be checked. */
 const UNTITLED: FixtureRun[] = [
   { id: 50, key: "PROJ-50", pr: 500 },
@@ -140,6 +158,21 @@ const ORDINARY: FixtureRun[] = [
   { id: 28, key: "PROJ-28", description: "# Tidy the onboarding wizard" },
   // Reads another task's prompt, and quotes titles of excluded tracker tickets.
   { id: 29, key: "PROJ-29", description: "Plain body." },
+  // Look like the security commit and private report rules, but are neither.
+  { id: 30, key: "PROJ-70", description: "Export crashed.\n\nSecurity report: no" },
+  {
+    id: 31,
+    key: "PROJ-71",
+    description:
+      "# docs(report): Explain the `devintern report` command\n\n" +
+      "It files a bug report, listed at `/admin/reports/<id>`.",
+  },
+  {
+    id: 32,
+    key: "PROJ-72",
+    description: "# fix(ui): Align the security: label",
+    stageSummary: "Security: no findings\n  - security: ok",
+  },
 ];
 
 const NUMERIC_QUOTES = [
@@ -347,6 +380,16 @@ prompt = "SECRET-PROMPT"
     );
   inject("local-rotate-keys", "[Security] Rotate the leaked deploy key", null);
   inject("local-harden-parser", "Harden the upload parser", 1);
+  inject("local-62", "Security(relay): Pin the broker certificate", null);
+  inject("local-65", "Fix the crash on export", null);
+  db.run("UPDATE injected_tasks SET idempotency_key = 'bug-report-17' WHERE task_key = 'local-65'");
+  inject("local-67", "Fix the crash on import", null);
+  db.run(
+    "UPDATE injected_tasks SET body = '# Bug report\n\n[Report](/admin/reports/18)' WHERE task_key = 'local-67'",
+  );
+  inject("local-69", "Follow up on the crash", 66);
+  addArtifact(db, "commit-quote", 20, "Notes", "Shipped: Pin the broker certificate");
+  addArtifact(db, "bug-report-prose", 20, "Notes", "Filed a bug report about colours");
   // An excluded title that equals a stage name.
   inject("local-short", "Implementation", null);
   // Every other task has a recorded title, so only the rule under test applies to it.
@@ -451,6 +494,16 @@ describe("copy-workspace security exclusions", () => {
     ["`Security:` line", 44],
     ["severity with session and token wording", 45],
     ["severity with tenant and permission wording", 46],
+    ["`fix(security):` title", 60],
+    ["`security:` title", 61],
+    ["`security(scope):` title of a queued task", 62],
+    ["security among several scopes, in a stage summary", 63],
+    ["`Security report: yes` line", 64],
+    ["`bug-report-` idempotency key", 65],
+    ["private report link in the description", 66],
+    ["private report link in the queued task body", 67],
+    ["follow-up on the PR of a private report task", 68],
+    ["task delegated by a private report run", 69],
   ])("excludes: %s", (_rule, id) => {
     expect(result.code).toBe(0);
     expect(exportedRunIds(result.to)).not.toContain(id);
@@ -468,6 +521,28 @@ describe("copy-workspace security exclusions", () => {
       { pr_number: 260 },
     ]);
     db.close();
+  });
+
+  test("/api/agent-prs of the copy has titles for exported pull requests only, scrubbed", () => {
+    const data = new DashboardData({
+      dbPath: join(result.to, "state", "queue.db"),
+      workspaceDir: result.to,
+      workingDir: result.to,
+      logDirs: [],
+    });
+    const { body } = handleAgentPrs(data);
+    data.close();
+    const titles = (value: unknown) =>
+      (value as { prs: { prNumber: number; title?: string }[] }).prs
+        .map((pr) => [pr.prNumber, pr.title])
+        .sort();
+    expect(titles(body)).toEqual([
+      [200, "Add dark mode toggle"],
+      [260, "Rename the billing export"],
+    ]);
+    // What `snapshot.ts --scrub` does to every response.
+    const { scrub } = createScrubber({ secretValues: [], deny: ["billing"] });
+    expect(JSON.stringify(titles(scrubJson(body, scrub)))).not.toContain("billing");
   });
 
   test("leaves nothing of an excluded run anywhere in the output", () => {
@@ -524,6 +599,12 @@ describe("copy-workspace security exclusions", () => {
     expect(stored.filter((name) => name.includes("run-only-"))).toEqual([]);
     const output = everything(result.to);
     for (const quote of RUN_ONLY_QUOTES) expect(output).not.toContain(quote);
+  });
+
+  test("drops quotes of a title without its commit prefix, not every `bug report`", () => {
+    const output = everything(result.to);
+    expect(output).not.toContain("Pin the broker certificate");
+    expect(output).toContain("Filed a bug report about colours");
   });
 
   test("drops artifacts quoting a numeric key or a shortened title", () => {

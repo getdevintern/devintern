@@ -8,6 +8,7 @@ import {
 } from "@devintern/agent-harness";
 import type { AgentHarness, AgentRunOptions } from "@devintern/agent-harness";
 import { agentTimeoutMinutes, runAgentProcess } from "../agent/agent-process";
+import { throwIfProviderBlocked } from "../agent/provider-block";
 import type { AgentProcessExit } from "../agent/agent-process";
 import { ReadonlyAnalysisError } from "../agent/analysis-mode";
 import { parseAgentJsonObject } from "../agent/json";
@@ -189,6 +190,7 @@ function successfulEstimationOutput(
   if (exit.kind === "timed_out") {
     throw new Error(`Agent estimation timed out after ${exit.timeoutMinutes} minutes`);
   }
+  if (exit.kind === "exited") throwIfProviderBlocked(harness, { ...exit, exitCode: exit.code });
   if (exit.kind === "usage_limited") {
     if (exit.usage.matchedLine) {
       console.log(`   Matched output: ${exit.usage.matchedLine}`);

@@ -101,3 +101,25 @@ test("unknown or invalid runs values are ignored", () => {
     query: { origin: "task" },
   });
 });
+
+test("a runs search term round-trips through the hash", () => {
+  for (const search of ["fix login & signup #1222", "50%_off", "a+b=c?d", "überprüfen"]) {
+    const query = { search, status: "failed", page: 2 } as const;
+    expect(parseHash(runsHash(query))).toEqual({ view: "runs", query });
+  }
+  expect(runsHash({ search: "DEV-228" })).toBe("#/runs?q=DEV-228");
+  expect(parseHash("#/runs?q=%20DEV-228%20")).toEqual({
+    view: "runs",
+    query: { search: "DEV-228" },
+  });
+});
+
+test("blank and over-long runs search terms are ignored", () => {
+  expect(runsHash({ search: "" })).toBe(RUNS_HASH);
+  expect(parseHash("#/runs?q=%20")).toEqual({ view: "runs" });
+  expect(parseHash(`#/runs?q=${"x".repeat(200)}`)).toEqual({
+    view: "runs",
+    query: { search: "x".repeat(200) },
+  });
+  expect(parseHash(`#/runs?q=${"x".repeat(201)}`)).toEqual({ view: "runs" });
+});

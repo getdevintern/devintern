@@ -213,7 +213,7 @@ function diffNotInlinedSection(
 
 /**
  * What the agent may rely on in its checkout. The default review worktree
- * skips the package install (see `reviewWithAgent` in `auto-merge.ts`), so
+ * skips the package install (see `reviewWithAgent` in `merge-safety-review.ts`), so
  * the agent is told not to run tests or installs and to read the tests
  * instead. Green CI stands in for "the tests pass" only when a check on the
  * head actually passed: without `requireChecks`, a head with no checks also

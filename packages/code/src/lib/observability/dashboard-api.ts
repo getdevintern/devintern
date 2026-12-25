@@ -14,9 +14,7 @@
 
 import type { ManualTriggerOutcome } from "../automation/acquirer";
 import { listOpenUsageLimitWaits } from "../state/usage-limit-waits";
-import { RUN_OUTCOME_CLASSES, isRunOutcomeClass } from "../state/run-outcome";
 import { hostTimeZone, isValidTimeZone } from "../state/run-activity";
-import type { RunOrigin, RunStatus } from "../state/run-recorder";
 import { readRunLineage } from "../state/run-lineage";
 import { readNewerAttempt } from "../state/run-newer-attempt";
 import { readRunSuggestions } from "../state/run-suggestions";
@@ -25,7 +23,7 @@ import type { RetryActor } from "../state/run-retry";
 import type { WorkerLogLevel } from "./worker-logs";
 import { relayWorkerView } from "../relay/worker-identity";
 import { parseAgentPrsQuery } from "./dashboard-agent-prs";
-import { MAX_RUNS_LIMIT, RUN_ORIGINS, RUN_STATUSES } from "./dashboard-run-filters";
+import { MAX_RUNS_LIMIT, parseRunFilter } from "./dashboard-run-filters";
 import { withAgentStartFailures } from "./agent-start-health";
 import { buildUsageStatus } from "./usage-status";
 import { readConfiguredHarnessQuotaReservePercent } from "../worker/harness-quota-config";
@@ -172,21 +170,12 @@ export async function handleRunAutomation(
   };
 }
 
-/** `{ [name]: value }` when the query parameter is present and non-empty, else `{}`. */
-function optionalParam<K extends string>(
-  params: URLSearchParams,
-  name: K,
-): Partial<Record<K, string>> {
-  const value = params.get(name);
-  return value ? ({ [name]: value } as Record<K, string>) : {};
-}
-
 /**
  * `GET /api/runs` — paginated run list with optional filters.
  *
  * @param data - Dashboard data source
  * @param params - Query params: `limit`, `offset`, `status`, `origin`, `taskKey`,
- *   `automationId`, `outcomeClass`, `proposalId`
+ *   `automationId`, `outcomeClass`, `proposalId`, `search`
  */
 export function handleRuns(data: DashboardData, params: URLSearchParams): ApiResponse {
   const rawLimit = params.get("limit");
@@ -199,31 +188,9 @@ export function handleRuns(data: DashboardData, params: URLSearchParams): ApiRes
   if (!Number.isFinite(offset) || offset < 0) {
     return badRequest("offset must be a non-negative integer");
   }
-  const status = params.get("status") ?? undefined;
-  if (status !== undefined && !RUN_STATUSES.includes(status as RunStatus)) {
-    return badRequest(`status must be one of: ${RUN_STATUSES.join(", ")}`);
-  }
-  const origin = params.get("origin") ?? undefined;
-  if (origin !== undefined && !RUN_ORIGINS.includes(origin as RunOrigin)) {
-    return badRequest(`origin must be one of: ${RUN_ORIGINS.join(", ")}`);
-  }
-
-  const outcomeClass = params.get("outcomeClass") ?? undefined;
-  if (outcomeClass !== undefined && !isRunOutcomeClass(outcomeClass)) {
-    return badRequest(`outcomeClass must be one of: ${RUN_OUTCOME_CLASSES.join(", ")}`);
-  }
-
-  const result = data.listRuns({
-    taskKey: params.get("taskKey") ?? undefined,
-    status: status as RunStatus | undefined,
-    origin: origin as RunOrigin | undefined,
-    ...(outcomeClass ? { outcomeClass } : {}),
-    automationId: params.get("automationId") ?? undefined,
-    ...optionalParam(params, "proposalId"),
-    limit,
-    offset,
-  });
-  return { status: 200, body: result };
+  const filter = parseRunFilter(params);
+  if ("error" in filter) return badRequest(filter.error);
+  return { status: 200, body: data.listRuns({ ...filter, limit, offset }) };
 }
 
 /** Retry result runs followed from a run, so a re-run of a re-run still counts. */
@@ -267,6 +234,7 @@ export function handleRunDetail(data: DashboardData, idParam: string): ApiRespon
       run: detail.run,
       stages: detail.stages,
       retry,
+      agentUsage: data.getRunAgentUsage(id),
       harnessLogs: data.listRunHarnessLogs(id),
       artifacts: data.listRunArtifacts(id),
       lineage: readRunLineage(data.dbPath, data.queueDbPath, detail.run),

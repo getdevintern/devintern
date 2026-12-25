@@ -433,7 +433,7 @@ export function startDashboardServer(
     }
     const retry = pathname.match(runRetryPattern);
     if (retry) {
-      return handleRetryRun(data, retry[1], options.retryDeps, actor);
+      return handleRetryRun(data, retry[1], options.retryDeps, actor, await readJsonBody(request));
     }
     const automationRun = pathname.match(automationRunPattern);
     if (automationRun) {
@@ -452,7 +452,7 @@ export function startDashboardServer(
     }
     const taskResume = pathname.match(taskResumePattern);
     if (taskResume) {
-      return handleResumeTask(data, taskResume[1]!);
+      return handleResumeTask(data, taskResume[1]!, actor, await readJsonBody(request));
     }
     const reportPreview = pathname.match(runReportPreviewPattern);
     if (reportPreview) {

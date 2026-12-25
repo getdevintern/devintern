@@ -45,6 +45,7 @@
  * go through exactly the same gates and policy as the agent's own PRs.
  */
 
+import { AdmissionHoldNotice } from "./admission-hold-notice";
 import { startFirstTickInBackground } from "./background-tick";
 import {
   deferredUntil,
@@ -128,6 +129,8 @@ export interface AutoMergeWatcherOptions extends AutoMergeRunRecording, TeamPrSo
   isStackedBase?: (repo: string, baseRef: string) => boolean;
   /** Seconds a head SHA must stay unchanged before evaluation (default 300). */
   quietSeconds?: number;
+  /** Whether the worker is rejecting new jobs; no PR is checked meanwhile. */
+  admissionsBlocked?: () => boolean;
   /** Repositories to leave unchecked for now (they need a paid license). */
   isRepoHeld?: (repo: string) => boolean;
   /** Failed evaluations per head SHA before giving up (default 3). */
@@ -241,6 +244,7 @@ export class AutoMergeWatcherAcquirer implements Acquirer {
   private readonly stackSkipsLogged = new Set<string>();
   private readonly teamPrs: TeamPrDiscovery;
   private readonly runs: AutoMergeRunRecorder;
+  private readonly admissionHold: AdmissionHoldNotice;
 
   constructor(options: AutoMergeWatcherOptions) {
     this.options = options;
@@ -248,6 +252,11 @@ export class AutoMergeWatcherAcquirer implements Acquirer {
       this.warnAuthFailure(repo, error),
     );
     this.runs = new AutoMergeRunRecorder(options);
+    this.admissionHold = new AdmissionHoldNotice(options.admissionsBlocked, {
+      held:
+        `⏸️  [${this.name}] auto-merge checks held: the worker is not starting new work ` +
+        "(waiting to restart or shutting down); open PRs are checked afterwards",
+    });
   }
 
   async start(): Promise<void> {
@@ -286,7 +295,8 @@ export class AutoMergeWatcherAcquirer implements Acquirer {
   /**
    * Dashboard "Run now": check every watched PR immediately, skipping the
    * quiet period and retry backoff. GitHub's readiness checks and per-head
-   * decisions still apply, so a decided PR is not re-evaluated.
+   * decisions still apply, so a decided PR is not re-evaluated. Requested
+   * while the worker admits no new jobs, it applies to the first pass after.
    */
   runNow(): AutoMergeRunNowOutcome {
     if (!this.options.enabled()) {
@@ -320,9 +330,12 @@ export class AutoMergeWatcherAcquirer implements Acquirer {
     return this.options.now?.() ?? Date.now();
   }
 
-  /** One pass over all watched PRs; skipped while a pass is running. */
+  /**
+   * One pass over all watched PRs; skipped while a pass is running or the
+   * worker admits no new jobs (a pending "Run now" is kept for the next pass).
+   */
   async tick(): Promise<void> {
-    if (this.busy || !this.options.enabled()) return;
+    if (this.busy || !this.options.enabled() || this.admissionHold.holds()) return;
     this.busy = true;
     const force = this.forceNextPass;
     this.forceNextPass = false;
@@ -340,6 +353,11 @@ export class AutoMergeWatcherAcquirer implements Acquirer {
       for (const pr of watched) {
         // A live disable takes effect between PRs, not only between ticks.
         if (!this.options.enabled()) break;
+        if (this.admissionHold.holds()) {
+          // The hold began mid-pass: the unchecked PRs keep their "Run now".
+          this.forceNextPass ||= force;
+          break;
+        }
         if (this.options.isRepoHeld?.(pr.repo)) continue;
         try {
           await this.pollPr(pr, force);
@@ -553,6 +571,7 @@ export class AutoMergeWatcherAcquirer implements Acquirer {
         if (!team) {
           this.options.workerState.markAgentPrClosed(repo, prNumber, "merged", {
             mergedAt: finishedAt,
+            changedLines: result.changedLines,
           });
         }
         markDecided();

@@ -29,6 +29,7 @@ export async function buildAutoMergeWatcher(params: {
   intervalSeconds: number;
   verbose: boolean | undefined;
   isStackedBase?: AutoMergeWatcherOptions["isStackedBase"];
+  admissionsBlocked?: AutoMergeWatcherOptions["admissionsBlocked"];
 }): Promise<AutoMergeWatcherAcquirer> {
   const { config, gh, workspaceDir } = params;
   const { AutoMergeWatcherAcquirer: Watcher, DEFAULT_AUTO_MERGE_QUIET_SECONDS } =
@@ -73,6 +74,7 @@ export async function buildAutoMergeWatcher(params: {
     policyFingerprint: (slug) => fleetAutoMergePolicyFingerprint(config, slug, workspaceDir),
     recheckOnPush: () => config.workspace.autoMerge.recheckOnPush,
     isStackedBase: params.isStackedBase,
+    admissionsBlocked: params.admissionsBlocked,
     isRepoHeld: (slug) => isSlugHeld(config, slug),
     // Factory form: reloads toggling `auto_merge_team_prs` apply next tick.
     teamPrRepos: () => teamAutoMergeSlugs(config).filter((slug) => !isSlugHeld(config, slug)),

@@ -10,6 +10,7 @@ import { applyActionedTransition } from "../task/actioned-transition";
 import { linkPullRequestToTask } from "../task/link-pull-request";
 import { recordRunPr, recordRunPrFailure, recordRunPush } from "../state/run-recorder";
 import { isShuttingDown } from "../cli/shutdown-state";
+import { countChangedLines } from "../utils/git-diff-size";
 import { readHeadSha } from "../utils/git-head";
 import { reportAgentSessionPullRequest } from "../task/agent-session-report";
 import { markPullRequestOpened } from "../observability/setup-funnel";
@@ -66,6 +67,8 @@ export interface FinalizeContext {
   prTargetBranch: string;
   /** The PR this run is stacked on, when its target is that PR's branch. */
   stackBase?: StackBase;
+  /** The operator's replies on a re-queued ad-hoc task, for auto-review prompts. */
+  operatorReply?: string;
   tracker?: TaskTrackerClient;
   skipComments: boolean;
   hookRetries: number;
@@ -109,6 +112,8 @@ export interface FinalizeContext {
     prompt: string,
     label: string,
     step: AgentUsageStep,
+    /** Model for this repair only; default: the implementation's. */
+    model?: string,
   ) => Promise<{ kind: "complete"; stdout: string } | { kind: "halted" }>;
   projectSettings: ReturnType<typeof loadProjectSettings>;
   resolve: () => void;
@@ -296,8 +301,14 @@ export function createGitHelpers(ctx: FinalizeContext) {
           "push-local-validation",
           attempt,
           hookResult.hookError,
-          fixed,
+          fixed !== false,
         );
+        if (fixed === "published") {
+          console.log(
+            `✅ Skipping the pre-push hook re-run: ${harness.displayName} pushed this commit and the hook passed`,
+          );
+          return { success: true, result: hookResult };
+        }
         if (fixed) {
           console.log(
             `\n🔄 Retrying local hook validation after ${harness.displayName} fixed the issues...`,
@@ -352,7 +363,13 @@ export function createGitHelpers(ctx: FinalizeContext) {
           expectedBranch: target.expectedBranch,
           lease: target.lease,
         });
-        logHookErrorToFile(taskKey ?? "unknown", "push", attempt, pushResult.hookError, fixed);
+        logHookErrorToFile(
+          taskKey ?? "unknown",
+          "push",
+          attempt,
+          pushResult.hookError,
+          fixed !== false,
+        );
         if (fixed) {
           console.log(
             `\n🔄 Retrying push after ${harness.displayName} fixed and amended the commit...`,
@@ -504,7 +521,13 @@ export function createGitHelpers(ctx: FinalizeContext) {
         // Register the PR so worker review-polling watches it automatically.
         if (prResult.url) {
           markPullRequestOpened();
-          recordAgentPrFromUrl(prResult.url, branchForPr, taskKey, prResult.changeRequest);
+          recordAgentPrFromUrl(
+            prResult.url,
+            branchForPr,
+            taskKey,
+            prResult.changeRequest,
+            countChangedLines(effectivePrTargetBranch),
+          );
           const runChange = prResult.changeRequest
             ? {
                 repo: prResult.changeRequest.projectPath,

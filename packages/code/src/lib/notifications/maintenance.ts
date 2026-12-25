@@ -1,11 +1,15 @@
 /**
- * Notification retention maintenance for the worker daemon.
+ * Notification maintenance for the worker daemon: retention and stale rollups.
  *
  * Notifications are kept for a bounded window; without a sweep the
  * `notifications` table would grow for the workspace's lifetime and the
  * unread-count endpoint would keep scanning it. Besides resolved rows, the
  * never-resolved informational per-day groups (PRs opened or auto-merged,
  * delegated work) age out too, so they cannot accumulate forever.
+ *
+ * The same sweep brings open delegated-work rollups in line with the PR
+ * registry: rows written before rollups followed their PRs, and rows whose
+ * refresh was missed or whose PR only later got a recorded close reason.
  */
 
 import { Database } from "bun:sqlite";
@@ -15,6 +19,7 @@ import { configureSqliteConnection } from "../state/sqlite";
 import { workerNotificationDelivery } from "./delivery/dispatcher";
 import type { DispatcherOptions } from "./delivery/dispatcher";
 import { pruneNotifications } from "./store";
+import { refreshOpenWorkSpawned } from "./work-spawned-refresh";
 import { assertStateDbWritable } from "../state/state-write-guard";
 
 /** Interval between periodic notification prunes (1 hour). */
@@ -32,12 +37,13 @@ export function notificationRetentionMs(): number {
 }
 
 /**
- * Drop aged-out notifications (best-effort).
+ * Drop aged-out notifications, then correct the open delegated-work rollups
+ * that remain (best-effort).
  *
  * Opens its own connection, so an unavailable database (gone workspace,
  * missing directory) logs a warning instead of failing worker startup.
  */
-export function pruneResolvedNotifications(
+export function sweepNotifications(
   dbPath: string,
   retentionMs: number = notificationRetentionMs(),
 ): void {
@@ -50,15 +56,16 @@ export function pruneResolvedNotifications(
     if (pruned > 0) {
       console.log(`🧹 [fleet] pruned ${pruned} notification row(s)`);
     }
+    refreshOpenWorkSpawned(db);
   } catch (error) {
-    console.warn(`⚠️  [fleet] could not prune notifications: ${(error as Error).message}`);
+    console.warn(`⚠️  [fleet] could not sweep notifications: ${(error as Error).message}`);
   } finally {
     db?.close();
   }
 }
 
 /**
- * Keep pruning resolved notifications while the worker runs. The startup sweep
+ * Keep sweeping notifications while the worker runs. The startup sweep
  * alone misses rows resolved by a long-lived daemon, so the table would keep
  * growing until the next restart.
  */
@@ -69,21 +76,21 @@ export function startNotificationSweeper(
 ): ReturnType<typeof setInterval> {
   const timer = setInterval(() => {
     const activeRetention = typeof retentionMs === "function" ? retentionMs() : retentionMs;
-    pruneResolvedNotifications(dbPath, activeRetention);
+    sweepNotifications(dbPath, activeRetention);
   }, intervalMs);
   timer.unref?.();
   return timer;
 }
 
 /**
- * Worker startup: prune now, keep sweeping, and return the delivery loop for
+ * Worker startup: sweep now, keep sweeping, and return the delivery loop for
  * the caller to start once it holds the worker lock.
  */
 export function startNotificationMaintenance(
   dbPath: string,
   config: DispatcherOptions["config"],
 ): { start(): void; stop(): void } {
-  pruneResolvedNotifications(dbPath);
+  sweepNotifications(dbPath);
   startNotificationSweeper(dbPath);
   return workerNotificationDelivery(dbPath, config);
 }

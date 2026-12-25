@@ -3,8 +3,7 @@
  *
  * Turns raw `runs` / `run_stages` rows into {@link RunRecord} and
  * {@link RunStageRecord} values (NULL columns become absent fields), and turns
- * a {@link RunFilter} into the WHERE clause and bind params the list and count
- * queries share.
+ * a {@link RunFilter}'s exact-match fields into a WHERE clause and bind params.
  */
 import { isRunOutcomeClass, isRunWorkStatus } from "./run-outcome";
 import type {
@@ -116,7 +115,7 @@ const FILTER_COLUMNS: ReadonlyArray<readonly [keyof RunFilter, string]> = [
   ["outcomeClass", "outcome_class"],
 ];
 
-/** Build the WHERE clause and bind params for a {@link RunFilter}. */
+/** WHERE clause and bind params for a {@link RunFilter}, except `search` (see `run-search.ts`). */
 export function runFilterClause(filter: RunFilter): {
   where: string;
   params: (string | number)[];

@@ -6,6 +6,7 @@
 import type { CodeHostProvider } from "../code-host/index";
 import type { RunRecord, RunStore } from "../state/run-recorder";
 import type { AgentPr } from "../state/worker-state";
+import { agentPrTitles } from "./agent-pr-titles";
 
 /** The most recent run that touched a PR (matched on `runs.pr_url`). */
 export interface AgentPrLatestRun {
@@ -26,6 +27,8 @@ export interface AgentPrView {
   repo: string;
   prNumber: number;
   prUrl: string;
+  /** What the PR is about, from the task that produced it; omitted when unknown. */
+  title?: string;
   branch?: string;
   taskKey?: string;
   ticketUrl?: string;
@@ -79,8 +82,9 @@ function toLatestRun(run: RunRecord): AgentPrLatestRun {
  *
  * @param pr - Registry row
  * @param latestRun - Most recent run on the PR's URL, if any
+ * @param title - Title of the task that produced the PR, if known
  */
-function toAgentPrView(pr: AgentPr, latestRun?: RunRecord): AgentPrView {
+function toAgentPrView(pr: AgentPr, latestRun?: RunRecord, title?: string): AgentPrView {
   return {
     provider: pr.provider,
     instanceUrl: pr.instanceUrl,
@@ -89,6 +93,7 @@ function toAgentPrView(pr: AgentPr, latestRun?: RunRecord): AgentPrView {
     repo: pr.repo,
     prNumber: pr.prNumber,
     prUrl: pr.webUrl,
+    ...(title !== undefined ? { title } : {}),
     branch: pr.branch,
     taskKey: pr.taskKey,
     ticketUrl: pr.ticketUrl,
@@ -100,23 +105,30 @@ function toAgentPrView(pr: AgentPr, latestRun?: RunRecord): AgentPrView {
 }
 
 /**
- * Map registry rows to wire shape, attaching each PR's latest run with one
- * batched lookup. A DB without a `runs` table (only the PR registry written
- * so far) yields PRs without runs instead of failing the list.
+ * Map registry rows to wire shape, attaching each PR's latest run and title
+ * with one batched lookup each. A DB without a `runs` table (only the PR
+ * registry written so far) yields PRs without them instead of failing the list.
  *
  * @param prs - Registry rows
- * @param runs - Run store to look the PR URLs up in
+ * @param runs - Run store to look the PRs up in
+ * @param workspaceDir - Workspace whose config names the runs' repositories
  */
-export function toAgentPrViews(prs: AgentPr[], runs: Pick<RunStore, "latestRunBy">): AgentPrView[] {
+export function toAgentPrViews(
+  prs: AgentPr[],
+  runs: Pick<RunStore, "latestRunBy" | "describedRuns">,
+  workspaceDir: string,
+): AgentPrView[] {
   let latest = new Map<string, RunRecord>();
+  let titles = new Map<string, string>();
   try {
     if (prs.length > 0)
       latest = runs.latestRunBy(
         "pr_url",
         prs.map((pr) => pr.webUrl),
       );
+    titles = agentPrTitles(prs, runs, workspaceDir);
   } catch {
-    // Missing runs table: list the PRs without activity.
+    // Missing runs table: list the PRs without activity or titles.
   }
-  return prs.map((pr) => toAgentPrView(pr, latest.get(pr.webUrl)));
+  return prs.map((pr) => toAgentPrView(pr, latest.get(pr.webUrl), titles.get(pr.webUrl)));
 }

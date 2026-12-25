@@ -46,6 +46,42 @@ export function SpawnedWorkLive({ runId, idPrefix }: { runId: number; idPrefix: 
   );
 }
 
+/** Rows with more links than this start collapsed. */
+const COLLAPSED_LINKS = 5;
+/** Links a `work_spawned` row shows; its live section lists the rest with their status. */
+const SPAWNED_LINKS = 3;
+
+/** A row's links: all of them when there are few, else the first few and a toggle. */
+function RowLinks({ notification }: { notification: NotificationRecord }) {
+  const [showAll, setShowAll] = useState(false);
+  const total = notification.links.length;
+  const max = notification.kind === "work_spawned" ? SPAWNED_LINKS : COLLAPSED_LINKS;
+  if (total <= COLLAPSED_LINKS) return <NotificationLinks notification={notification} max={max} />;
+  const label = showAll ? "Show fewer" : `Show all ${total}`;
+  const linksId = `notification-${notification.id}-links`;
+  return (
+    <div className="grid justify-items-start gap-1">
+      <div id={linksId}>
+        <NotificationLinks notification={notification} max={showAll ? undefined : max} />
+      </div>
+      <Button
+        variant="ghost"
+        size="xs"
+        aria-expanded={showAll}
+        aria-controls={linksId}
+        aria-label={`${label} links: ${notification.title}`}
+        onClick={() => setShowAll((open) => !open)}
+      >
+        <ChevronDown
+          className={cn("transition-transform", showAll && "rotate-180")}
+          aria-hidden="true"
+        />
+        {label}
+      </Button>
+    </div>
+  );
+}
+
 /** One inbox row: what happened, where, when, and what to do about it. */
 export function NotificationItem({
   notification,
@@ -121,7 +157,7 @@ export function NotificationItem({
             <CodeAndLinks>{notification.body}</CodeAndLinks>
           </p>
         ) : null}
-        <NotificationLinks notification={notification} max={canExpand ? 3 : undefined} />
+        <RowLinks notification={notification} />
 
         <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
           {canExpand ? (

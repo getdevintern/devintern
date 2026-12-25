@@ -25,6 +25,7 @@ interface RunsResponse {
     startedAt: number;
     finishedAt?: number;
     taskDescription?: string;
+    taskTitle?: string;
   }>;
   total: number;
 }
@@ -192,6 +193,21 @@ test.skipIf(!builtCli)(
       const limited = await readJson<RunsResponse>(await fetch(`${baseUrl}/api/runs?limit=1`));
       expect(limited.runs).toHaveLength(1);
       expect(limited.total).toBe(runs.length);
+
+      // Search matches part of the key or the row's title, and nothing else.
+      const search = async (term: string) =>
+        readJson<RunsResponse>(
+          await fetch(`${baseUrl}/api/runs?${new URLSearchParams({ search: term })}`),
+        );
+      expect((await search(taskKey.slice(1).toUpperCase())).runs.map(({ id }) => id)).toContain(
+        run.id,
+      );
+      const title = list.runs[0]?.taskTitle;
+      expect(title).toBeTypeOf("string");
+      expect((await search(title!)).runs.map(({ id }) => id)).toContain(run.id);
+      expect(await search("no-such-run%")).toEqual({ runs: [], total: 0 });
+      const longSearch = await fetch(`${baseUrl}/api/runs?search=${"x".repeat(201)}`);
+      expect(longSearch.status).toBe(400);
 
       const invalidLimit = await fetch(`${baseUrl}/api/runs?limit=0`);
       expect(invalidLimit.status).toBe(400);

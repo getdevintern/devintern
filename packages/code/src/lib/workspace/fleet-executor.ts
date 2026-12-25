@@ -331,6 +331,7 @@ export function createWorkspaceTaskAcquirer(deps: WorkspaceTaskAcquirerDeps): Ta
     },
     executeTask,
     capacity,
+    admissionsBlocked: () => supervisor?.admissionsBlocked() ?? false,
     verbose,
     harnessBlockedUntil:
       deps.harnessBlockedUntil ??
@@ -557,7 +558,7 @@ function isAgentBlocked(
   if (pinnedHarness) {
     const until = deps.harnessLimitedUntil
       ? deps.harnessLimitedUntil(pinnedHarness)
-      : (getWorkerFailover()?.limitedUntil(pinnedHarness) ?? null);
+      : (getWorkerFailover()?.heldUntil(pinnedHarness) ?? null);
     return until !== null;
   }
   const ownWait = run ? repoHarnessWait(run.repo, run.team, deps.workspaceDir) : undefined;

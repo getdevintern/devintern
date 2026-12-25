@@ -12,6 +12,7 @@ import { runHash } from "@/lib/routes";
 import { cn, formatAge, formatTime } from "@/lib/utils";
 import { safeHref } from "@/views/run-detail/lineage-labels";
 import { KIND_META, TONE_ICON_CLASS } from "./kind-meta";
+import { planLinkHash } from "./plan-link";
 
 /** Kind icon in a tinted square; the kind name is its accessible label. */
 export function KindIcon({ kind, size = "md" }: { kind: NotificationKind; size?: "sm" | "md" }) {
@@ -78,7 +79,15 @@ export function NotificationAge({ at, now }: { at: number; now: number }) {
   );
 }
 
-function LinkItem({ link }: { link: NotificationLink }) {
+function LinkItem({ kind, link }: { kind: NotificationKind; link: NotificationLink }) {
+  const planPage = planLinkHash(kind, link.url);
+  if (planPage) {
+    return (
+      <a href={planPage} className="ref-link">
+        {link.label}
+      </a>
+    );
+  }
   const href = safeHref(link.url);
   if (href) {
     return (
@@ -119,7 +128,7 @@ export function NotificationLinks({
     >
       {shown.map((link, index) => (
         <li key={`${link.label}-${link.url ?? link.runId ?? link.taskKey ?? index}`}>
-          <LinkItem link={link} />
+          <LinkItem kind={notification.kind} link={link} />
         </li>
       ))}
       {hidden > 0 ? <li className="text-subtle-foreground">+{hidden} more</li> : null}

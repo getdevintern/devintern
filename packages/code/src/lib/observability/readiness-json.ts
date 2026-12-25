@@ -25,6 +25,7 @@ import {
 import { sampleTaskAddCommand } from "../init/worker-init-first-task";
 import { workspaceConfigPath, workspaceEnvPath } from "../workspace/paths";
 import { SIGN_IN_FOR_GITHUB_LEAD } from "./next-steps-text";
+import { connectTargetLabel, needsDevInternSession, personStepOf } from "./person-step";
 import type { RepoCoverage } from "./plan-coverage";
 import type { ReadinessCheck } from "./readiness";
 import type { WorkerPlan } from "./worker-plan";
@@ -519,11 +520,12 @@ export function blockerNextSteps(
   };
   for (const check of checks) {
     if (check.status !== "action" && check.status !== "fail") continue;
-    if (check.id === "entitlement" && check.status === "action") {
+    const person = personStepOf(check)?.kind;
+    if (person === "sign-in") {
       add(signInStep(options.workspaceDir, options.home, { noRelay: options.noRelay }));
     } else if (check.id === "harness" && check.status === "fail") {
       add(installAgentStep(options.env, { which: options.which, thenCommand: fixes.recheck }));
-    } else if (check.id === "harness" && check.status === "action") {
+    } else if (person === "sign-in-agent") {
       add(signInAgentStep(check, fixes.recheck));
     } else {
       add(check.nextStep ?? fixStep(check, options, fixes));
@@ -531,10 +533,7 @@ export function blockerNextSteps(
   }
   // Connecting Linear, Jira, or Sentry goes through the relay, so signing in comes first.
   if (steps.some((step) => step.id === "sign-in")) {
-    const needsSignIn = (step: NextStep) =>
-      ["github_authorize", "linear_authorize", "jira_authorize", "sentry_authorize"].includes(
-        step.id,
-      );
+    const needsSignIn = (step: NextStep) => needsDevInternSession(step.id);
     return [...steps.filter((step) => !needsSignIn(step)), ...steps.filter(needsSignIn)];
   }
   return steps;
@@ -567,16 +566,16 @@ export function setupStateFor(
   }
   const actions = checks.filter((check) => check.status === "action");
   if (actions.length > 0) {
+    const people = actions.flatMap((check) => personStepOf(check) ?? []);
     const left = [
-      ...(actions.some((check) => check.id === "entitlement") ? ["signing in"] : []),
-      ...(actions.some((check) => check.id === "harness") ? ["signing in the agent"] : []),
+      ...(people.some((step) => step.kind === "sign-in") ? ["signing in"] : []),
+      ...(people.some((step) => step.kind === "sign-in-agent") ? ["signing in the agent"] : []),
       ...new Set(
-        actions
-          .filter(
-            (check) =>
-              check.id === "credentials" || check.id === "github-credential" || check.id === "repo",
-          )
-          .map((check) => connectingLabel(check)),
+        people.flatMap((step) =>
+          step.kind === "connect"
+            ? [`connecting ${connectTargetLabel(step.target ?? "linear")}`]
+            : [],
+        ),
       ),
     ];
     return {
@@ -611,15 +610,6 @@ export function setupStateFor(
     setup: "ready",
     summary: `every check passed${withWarnings}; start the worker (background service) to finish setup.`,
   };
-}
-
-/** What an open authorize step is called in the summary line. */
-function connectingLabel(check: Pick<ReadinessCheck, "id" | "nextStep">): string {
-  const stepId = check.nextStep?.id;
-  if (stepId === "github_authorize" || check.id === "repo" || check.id === "github-credential") {
-    return "connecting GitHub";
-  }
-  return stepId === "jira_authorize" ? "connecting Jira" : "connecting Linear";
 }
 
 /** `schema` value of the `worker doctor --json` document. Bump `version` on breaking changes. */

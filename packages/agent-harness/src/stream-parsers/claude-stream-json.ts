@@ -85,6 +85,7 @@ export function parseClaudeUsage(value: unknown): AgentStreamUsage | undefined {
     inputTokens: asNumber(usage.input_tokens),
     outputTokens: asNumber(usage.output_tokens),
     cachedInputTokens: asNumber(usage.cache_read_input_tokens),
+    cacheWriteTokens: asNumber(usage.cache_creation_input_tokens),
     reasoningTokens: asNumber(asObject(usage.output_tokens_details)?.thinking_tokens),
   };
 }

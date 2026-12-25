@@ -13,6 +13,7 @@ import { resolveDashboardPort } from "../../observability/dashboard-port";
 import { recommendationLinesInBody } from "../../plans/question-recommendation";
 import type { WorkspaceConfig } from "../../workspace/config-types";
 import type { Notification, NotificationKind } from "../types";
+import { notificationPlanId } from "./plan-link";
 import type { DeliveryCandidate } from "./policy";
 import type { WeeklyRecapMessage } from "./recap";
 
@@ -80,11 +81,13 @@ export function resolveDashboardBaseUrl(
   return `http://localhost:${resolveDashboardPort(config.workspace.dashboardPort, env)}`;
 }
 
-/** Dashboard page for a notification: its run, else the inbox. */
+/** Dashboard page for a notification: its run or plan, else the inbox. */
 export function notificationDashboardUrl(base: string, notification: Notification): string {
-  return notification.runId !== undefined
-    ? `${base}/#/runs/${notification.runId}`
-    : `${base}/#/inbox`;
+  if (notification.runId !== undefined) return `${base}/#/runs/${notification.runId}`;
+  const planId = notificationPlanId(notification);
+  // The id comes from stored text, so it is scrubbed like every other link.
+  const planHash = planId ? redactUrl(`#/plans/${encodeURIComponent(planId)}`) : undefined;
+  return `${base}/${planHash ?? "#/inbox"}`;
 }
 
 function redactUrl(url: string | undefined): string | undefined {

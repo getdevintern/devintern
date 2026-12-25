@@ -205,7 +205,7 @@ describe("POST /api/tasks/:key/resume", () => {
     } finally {
       store.close();
     }
-    const response = handleResumeTask(data, "local-a");
+    const response = handleResumeTask(data, "local-a", "dashboard:local");
     expect(response.status).toBe(202);
     expect(response.body).toMatchObject({ taskKey: "local-a", status: "pending" });
     const check = new InjectedTaskStore(dbPath);
@@ -214,7 +214,7 @@ describe("POST /api/tasks/:key/resume", () => {
     } finally {
       check.close();
     }
-    expect(handleResumeTask(data, "local-missing").status).toBe(404);
+    expect(handleResumeTask(data, "local-missing", "dashboard:local").status).toBe(404);
   });
 
   test("refuses a task cancelled before it ran, like `worker add --resume`", () => {
@@ -225,7 +225,7 @@ describe("POST /api/tasks/:key/resume", () => {
     } finally {
       store.close();
     }
-    const response = handleResumeTask(data, "local-a");
+    const response = handleResumeTask(data, "local-a", "dashboard:local");
     expect(response.status).toBe(409);
     expect((response.body as { error: string }).error).toContain("cancelled before it ran");
     const check = new InjectedTaskStore(dbPath);

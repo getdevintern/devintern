@@ -23,7 +23,7 @@ import type {
   MergeStateAnswer,
   StackBase,
 } from "../dependencies/gate";
-import { evaluateDependencyGate } from "../dependencies/gate";
+import { evaluateInjectedTaskGate } from "../dependencies/injected-gate";
 import { overlayObservedPrState, prLookupKey } from "../dependencies/observed-pr-state";
 import { applyStackBase } from "../dependencies/stacked-base";
 import { getWorkerFailover } from "../worker/failover";
@@ -136,6 +136,8 @@ export interface InjectedTaskAcquirerOptions {
    * run, else when it can. Gated like a pin.
    */
   ownChainWait?: (task: InjectedTask) => number | null | undefined;
+  /** Composed env of a row's run, naming its repo/team harness chain when it has one. */
+  runEnv?: (task: InjectedTask) => Record<string, string | undefined> | undefined;
   /** Consecutive-deferral budget (defaults to `MAX_INJECTED_DEFERRALS`). */
   maxDeferrals?: number;
   /** Backoff after a deferral (defaults to `injectedDeferBackoffMs`). */
@@ -235,6 +237,7 @@ export class InjectedTaskAcquirer implements Acquirer {
       store: options.store,
       waitingHarness: options.waitingHarness,
       ownChainWait: options.ownChainWait,
+      runEnv: options.runEnv,
       harnessLimitedUntil: (harness) => this.harnessLimitedUntil(harness),
     });
   }
@@ -441,27 +444,16 @@ export class InjectedTaskAcquirer implements Acquirer {
 
   /** Evaluate one row's dependency gate from local facts. */
   private evaluateGate(task: InjectedTask): DependencyGateDecision {
-    const unsupported = this.options.dependenciesUnsupported;
-    if (unsupported && task.dependsOn.length > 0) {
-      return {
-        kind: "blocked",
-        reason: `depends on ${task.dependsOn.join(", ")}, but ${unsupported}`,
-        statuses: [],
-      };
-    }
-    const registered = this.options.isRepoRegistered;
-    return evaluateDependencyGate(
-      task.dependencyMode ?? "merged",
-      this.options.store.dependencyFacts(task.dependsOn, task.repo).map((facts) => {
-        const observed = overlayObservedPrState(task.repo, facts, this.observedPrStates, (key) => {
+    const { store, dependenciesUnsupported, isRepoRegistered } = this.options;
+    return evaluateInjectedTaskGate(store, task, {
+      ...(dependenciesUnsupported ? { dependenciesUnsupported } : {}),
+      ...(isRepoRegistered ? { isRepoRegistered } : {}),
+      overlay: (facts) =>
+        overlayObservedPrState(task.repo, facts, this.observedPrStates, (key) => {
           this.observedPrStates.delete(key);
           this.mergeLookups.delete(key);
-        });
-        return facts.crossRepo && facts.repo && registered && !registered(facts.repo)
-          ? { ...observed, repoUnavailable: true }
-          : observed;
-      }),
-    );
+        }),
+    });
   }
 
   /**
@@ -638,7 +630,7 @@ export class InjectedTaskAcquirer implements Acquirer {
   /** Window end for a pinned harness's usage limit, or `null` when it can run. */
   private harnessLimitedUntil(harness: string): number | null {
     const gate = this.options.harnessLimitedUntil;
-    return gate ? gate(harness) : (getWorkerFailover()?.limitedUntil(harness) ?? null);
+    return gate ? gate(harness) : (getWorkerFailover()?.heldUntil(harness) ?? null);
   }
 
   /** Whether another injected task may start globally right now. */

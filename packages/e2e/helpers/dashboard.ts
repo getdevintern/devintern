@@ -343,6 +343,8 @@ export interface DashboardNotification {
   subject?: string;
   title: string;
   body?: string;
+  /** Runs the row links to (the Inbox renders each as a run-page link). */
+  linkedRunIds: number[];
   createdAt: number;
   updatedAt: number;
   readAt?: number;
@@ -402,6 +404,16 @@ function optional<T>(
   return row[key] === undefined || row[key] === null ? undefined : read(row, key, context);
 }
 
+function linkedRunIds(value: unknown): number[] {
+  if (!Array.isArray(value)) {
+    throw new Error(`notification: links must be an array, got ${JSON.stringify(value)}`);
+  }
+  return value.flatMap((entry: unknown) => {
+    const runId = optional(record(entry, "notification link"), "runId", numberField, "link");
+    return runId === undefined ? [] : [runId];
+  });
+}
+
 /** Parse one served notification; throws with the offending field on a shape change. */
 export function parseDashboardNotification(raw: unknown): DashboardNotification {
   const context = "notification";
@@ -430,6 +442,7 @@ export function parseDashboardNotification(raw: unknown): DashboardNotification 
     ...(subject !== undefined ? { subject } : {}),
     title: stringField(row, "title", context),
     ...(body !== undefined ? { body } : {}),
+    linkedRunIds: linkedRunIds(row.links),
     createdAt: numberField(row, "createdAt", context),
     updatedAt: numberField(row, "updatedAt", context),
     ...(readAt !== undefined ? { readAt } : {}),

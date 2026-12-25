@@ -49,6 +49,7 @@ import {
   describeAgentExitFailure,
   detectHarnessStartupFailure,
 } from "./harness-startup";
+import { defersTaskRun, throwIfProviderBlocked } from "./provider-block";
 import { resolveAgentEffort, resolveAgentModel } from "./model";
 import { agentSandboxPolicy, getSandbox } from "./sandbox";
 import { harnessSpawnEnv } from "./spawn";
@@ -102,8 +103,12 @@ interface RunAgentHarnessOptions {
    * it (`summary` is its report) and was deferred during `step`.
    */
   resumeDelivery?: { step: string; summary: string; checkpoint?: DeliveryCheckpoint };
+  /** Model of this one session, instead of the task's (a repair's `fixModel`). */
+  sessionModel?: string;
   /** Agent session of a run a usage limit interrupted, for the implementation session to continue. */
   resumeSession?: SessionResumeRequest;
+  /** The operator's replies for auto-review prompts; the task file already holds them. */
+  operatorReply?: string;
 }
 
 /** Outcome reason of each way a session halts before delivery. */
@@ -189,7 +194,7 @@ export async function runAgentSession(
 
   const timeoutMinutes = agentTimeoutMinutes();
 
-  const model = resolveAgentModel(harness.name);
+  const model = options.sessionModel ?? resolveAgentModel(harness.name);
   const effort = resolveAgentEffort();
   const {
     args: agentArgs,
@@ -320,7 +325,7 @@ async function resumedSession(
 ): Promise<AgentSessionResult> {
   const options = withSessionDefaults(input);
   console.log(
-    `\n♻️  Implementation completed before the usage limit; resuming delivery at '${resume.step}'`,
+    `\n♻️  Implementation completed before the run was deferred; resuming delivery at '${resume.step}'`,
   );
   if (options.enableGit && !options.gitAuthor) await primeAgentCommitIdentity(process.cwd());
   if (options.taskKey) {
@@ -402,6 +407,13 @@ function throwOnAgentFailure(
   }
 
   if (exit.code === 0) return exit;
+
+  throwIfProviderBlocked(harness, {
+    exitCode: exit.code,
+    stdout: exit.stdout,
+    stderr: exit.stderr,
+    events: exit.events,
+  });
 
   // The agent (or a test it started) was killed at the job memory cap:
   // the most actionable reason. A zero exit means the agent handled it.
@@ -642,8 +654,9 @@ function recordedImplementation(): { report?: string; briefing?: string; duratio
  * with a failure keeps the dashboard honest, and pickup additionally requires
  * commits ahead before resuming a failed implementation.
  *
- * Usage limits are not corrected: the agent did complete its implementation and
- * the branch remains genuinely resumable after the harness resumes.
+ * Deferred runs (usage limit, provider network block) are not corrected: the
+ * agent did complete its implementation and the branch remains genuinely
+ * resumable after the harness resumes.
  *
  * @param input - The implementation run inputs
  * @param startedAt - Epoch ms when the agent session started
@@ -745,8 +758,9 @@ export async function runAgentHarness(input: RunAgentHarnessOptions): Promise<st
         pipelineDir: pipelineDirFor(selection),
         artifactPolicy: configuredPipeline?.artifacts,
         artifactUploader,
-        runRepair: async (prompt, label, step) => {
-          const repair = await runAgentSession(input, prompt, label, undefined, step);
+        runRepair: async (prompt, label, step, model) => {
+          const repairInput = model ? { ...input, sessionModel: model } : input;
+          const repair = await runAgentSession(repairInput, prompt, label, undefined, step);
           return repair.kind === "complete"
             ? { kind: "complete", stdout: repair.context.stdoutOutput }
             : { kind: "halted" };
@@ -756,7 +770,7 @@ export async function runAgentHarness(input: RunAgentHarnessOptions): Promise<st
       });
     });
   } catch (error) {
-    if (!(error instanceof UsageLimitError)) {
+    if (!defersTaskRun(error)) {
       recordHaltedImplementation(input, implementationStartedAt, error);
     }
     throw error;

@@ -26,7 +26,7 @@ import { automationPromptView, loadAutomationPrompt } from "./prompt";
 import { RUN_ORIGIN_ENV } from "../observability/analytics";
 import type { RunOrigin } from "../state/run-recorder";
 import { runCompletionMessage } from "../worker/run-outcome-protocol";
-import { harnessBlockedReason } from "../worker/failover";
+import { harnessBlockedReason } from "../worker/harness-block";
 
 export type { AutomationAcquirerOptions };
 
