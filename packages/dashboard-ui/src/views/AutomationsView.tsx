@@ -150,7 +150,7 @@ function AutomationRow({
   const title = jobTitle(automation);
   return (
     <TableRow onClick={() => onOpenAutomation(automation.id)} className="auto-row cursor-pointer">
-      <TableCell className="auto-cell-name max-w-xs px-4 py-2.5 font-medium md:max-w-md">
+      <TableCell className="auto-cell-name px-4 py-2.5 font-medium">
         <span className="flex items-center gap-1.5">
           <a
             href={automationHash(automation.id)}
@@ -205,7 +205,7 @@ function AutomationRow({
         title={automation.nextDueAt ? formatTime(automation.nextDueAt) : undefined}
       >
         {automation.nextDueAt ? (
-          <span className="inline-flex items-center gap-2">
+          <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-1">
             <span className="text-muted-foreground">{formatNextRun(automation.nextDueAt)}</span>
             {isNext ? <StatusPill tone="info">Next</StatusPill> : null}
           </span>
@@ -330,10 +330,12 @@ export function AutomationsTable({
           <TableHeader>
             <TableRow>
               <TableHead className="px-4">Automation</TableHead>
-              <TableHead className="px-4">Schedule</TableHead>
-              <TableHead className="px-4">Next run</TableHead>
-              <TableHead className="px-4">Last run</TableHead>
-              {isDemoMode() ? null : <TableHead className="px-4 text-right">Actions</TableHead>}
+              <TableHead className="auto-col-schedule px-4">Schedule</TableHead>
+              <TableHead className="auto-col-next px-4">Next run</TableHead>
+              <TableHead className="auto-col-last px-4">Last run</TableHead>
+              {isDemoMode() ? null : (
+                <TableHead className="auto-col-action px-4 text-right">Actions</TableHead>
+              )}
             </TableRow>
           </TableHeader>
           {groups.map((group) => (
