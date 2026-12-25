@@ -11,6 +11,8 @@
 
 import { Writable } from "node:stream";
 
+import { stdinClosedError } from "@devintern/auth";
+
 import { promptInterruptedError } from "./prompt-abort";
 
 export type PromptFn = (question: string) => Promise<string>;
@@ -22,9 +24,9 @@ export interface PromptSession {
   promptSecret: PromptFn;
   /**
    * Run work that reads the terminal outside this session (a browser sign-in
-   * wait): Ctrl+C while it runs rejects with the same abort error as Ctrl+C
-   * at a prompt, instead of killing the process before the wizard can say
-   * what was saved. The work itself is not cancelled.
+   * wait): Ctrl+C or Ctrl+D while it runs rejects with the same abort error as
+   * at a prompt, instead of killing the process (Ctrl+C) or waiting for input
+   * that can no longer arrive (Ctrl+D). The work itself is not cancelled.
    */
   guard<T>(work: Promise<T>): Promise<T>;
   close(): void;
@@ -87,10 +89,13 @@ export async function createPromptSession(io: PromptSessionIo = {}): Promise<Pro
   // `question()` on every runtime (Bun leaves it pending), so Ctrl+C settles
   // it here instead of relying on the close.
   let rejectOpen: ((error: Error) => void) | undefined;
-  // Guarded work in flight (see `guard`): Ctrl+C rejects it like a prompt.
+  // Guarded work in flight (see `guard`): Ctrl+C and Ctrl+D reject it like a prompt.
   const rejectGuarded = new Set<(error: Error) => void>();
   rl.on("close", () => {
     closed = true;
+    // Ctrl+D at a terminal. Ctrl+C closes too, and rejects in its own handler.
+    if (!terminal || interrupted) return;
+    for (const rejectWork of rejectGuarded) rejectWork(stdinClosedError());
   });
   rl.on("SIGINT", () => {
     interrupted = true;

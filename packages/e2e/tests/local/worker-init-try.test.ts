@@ -46,7 +46,9 @@ const SINGLE_WORKER_PROMPT =
 const TOKEN_PROMPT = /GitHub token for creating pull requests[^\n]*: $/;
 const GITLAB_TOKEN_PROMPT = /GitLab token for creating merge requests[^\n]*: $/;
 const QUERY_PROMPT = /Ready-tasks query( \[status=todo\])?: $/;
-const SIGN_IN_PROMPT = /Sign in with GitHub now to start the Worker Pilot\? \[Y\/n\]: $/;
+/** The sign-in wait: the address and code are on screen, and Enter skips. */
+const SIGN_IN_WAIT =
+  /Confirmation code: \S+[\s\S]*Press Enter to skip and sign in later with `devintern worker login[^`]*`\.\s+Waiting for authentication callback[^\n]*\n$/;
 
 /** Run `worker init` on a PTY, answering prompts in order. */
 async function runWizard(
@@ -209,25 +211,29 @@ ptyTest(
 ptyTest(
   "try mode: a first run that ends incomplete keeps its task available",
   () =>
-    withFixture({ E2E_AGENT_MODE: "incomplete" }, async ({ fixture, proxy }) => {
-      const run = await runWizard(fixture, proxy, [
-        [TRACKER_PROMPT, "\r"],
-        [FIRST_PROMPT, "\r"],
-        [/Let the worker do the 3 tasks in the background\? \[Y\/n\]: $/, "\r"],
-        [TOKEN_PROMPT, "\r"],
-        [SIGN_IN_PROMPT, "n\r"],
-      ]);
-      expect(run.output).not.toContain("✅ The run finished");
-      expect(run.output).toContain("The run did not complete: implementation incomplete");
-      expect(run.output).not.toContain("set GITHUB_TOKEN and run again");
-      const statuses = readdirSync(tryDir(fixture)).map(
-        (name) => /status:.*/.exec(readFileSync(join(tryDir(fixture), name), "utf8"))?.[0],
-      );
-      expect(statuses).toEqual(["status: todo", "status: todo", "status: todo"]);
-      // The readiness query the wizard saved matches all three.
-      expect(fixture.config().defaults?.task_query).toBe("status=todo");
-      expect(run.output).toMatch(/3 tasks match/);
-    }),
+    withFixture(
+      { E2E_AGENT_MODE: "incomplete" },
+      async ({ fixture, proxy }) => {
+        const run = await runWizard(fixture, proxy, [
+          [TRACKER_PROMPT, "\r"],
+          [FIRST_PROMPT, "\r"],
+          [/Let the worker do the 3 tasks in the background\? \[Y\/n\]: $/, "\r"],
+          [TOKEN_PROMPT, "\r"],
+          [SIGN_IN_WAIT, "\r"],
+        ]);
+        expect(run.output).not.toContain("✅ The run finished");
+        expect(run.output).toContain("The run did not complete: implementation incomplete");
+        expect(run.output).not.toContain("set GITHUB_TOKEN and run again");
+        const statuses = readdirSync(tryDir(fixture)).map(
+          (name) => /status:.*/.exec(readFileSync(join(tryDir(fixture), name), "utf8"))?.[0],
+        );
+        expect(statuses).toEqual(["status: todo", "status: todo", "status: todo"]);
+        // The readiness query the wizard saved matches all three.
+        expect(fixture.config().defaults?.task_query).toBe("status=todo");
+        expect(run.output).toMatch(/3 tasks match/);
+      },
+      true,
+    ),
   240_000,
 );
 
@@ -250,78 +256,87 @@ ptyTest(
 ptyTest(
   "try mode: accepting the worker reaches the one sign-in step",
   () =>
-    withFixture({}, async ({ fixture, proxy }) => {
-      const run = await runWizard(fixture, proxy, [
-        [TRACKER_PROMPT, "\r"],
-        [FIRST_PROMPT, "2\r"],
-        [WORKER_PROMPT, "\r"],
-        [TOKEN_PROMPT, "\r"],
-        [SIGN_IN_PROMPT, "n\r"],
-      ]);
-      // The query is set for the person: no prompt, the try tasks' own query is saved.
-      expect(run.output).not.toMatch(QUERY_PROMPT);
-      expect(run.output).not.toContain("Which tasks should the worker pick up?");
-      expect(run.output).toContain("the worker picks up the try tasks (status=todo)");
-      expect(run.output).toContain('Running "E2E suggested task 2"');
-      expect(run.output).toContain("Setting up the worker");
-      expect(run.output).toContain("Moving to a real tracker later");
-      expect(run.output).not.toContain("Setup stops here");
-      const config = fixture.config();
-      expect(config.defaults?.tracker).toBe("markdown");
-      expect(config.defaults?.task_query).toBe("status=todo");
-      // The task that ran is no longer ready; the other two still are.
-      const ready = readdirSync(tryDir(fixture)).filter((name) =>
-        /status:\s*todo/.test(readFileSync(join(tryDir(fixture), name), "utf8")),
-      );
-      expect(ready.length).toBe(2);
-    }),
+    withFixture(
+      {},
+      async ({ fixture, proxy }) => {
+        const run = await runWizard(fixture, proxy, [
+          [TRACKER_PROMPT, "\r"],
+          [FIRST_PROMPT, "2\r"],
+          [WORKER_PROMPT, "\r"],
+          [TOKEN_PROMPT, "\r"],
+          [SIGN_IN_WAIT, "\r"],
+        ]);
+        // The query is set for the person: no prompt, the try tasks' own query is saved.
+        expect(run.output).not.toMatch(QUERY_PROMPT);
+        expect(run.output).not.toContain("Which tasks should the worker pick up?");
+        expect(run.output).toContain("the worker picks up the try tasks (status=todo)");
+        expect(run.output).toContain('Running "E2E suggested task 2"');
+        expect(run.output).toContain("Setting up the worker");
+        expect(run.output).toContain("Moving to a real tracker later");
+        expect(run.output).not.toContain("Setup stops here");
+        const config = fixture.config();
+        expect(config.defaults?.tracker).toBe("markdown");
+        expect(config.defaults?.task_query).toBe("status=todo");
+        // The task that ran is no longer ready; the other two still are.
+        const ready = readdirSync(tryDir(fixture)).filter((name) =>
+          /status:\s*todo/.test(readFileSync(join(tryDir(fixture), name), "utf8")),
+        );
+        expect(ready.length).toBe(2);
+      },
+      true,
+    ),
   240_000,
 );
 
 ptyTest(
   "try mode: a first run that pushes its branch does not cause a base-branch prompt",
   () =>
-    withFixture({}, async ({ fixture, proxy }) => {
-      // A GitHub origin that fetch and push reach, so the run really pushes its branch.
-      await useHostedOrigin(fixture, "https://github.com/example-group/demo.git");
-      // What `git clone` records; without it the wizard never compares against the default.
-      await checkedCommand(
-        ["git", "remote", "set-head", "origin", "main"],
-        fixture.repoDir,
-        fixture.env,
-      );
-      // `runWizard` answers exactly these prompts: an extra one stalls the wizard and fails.
-      const answers: Answer[] = [
-        [TRACKER_PROMPT, "\r"],
-        [FIRST_PROMPT, "\r"],
-        [WORKER_PROMPT, "\r"],
-        [TOKEN_PROMPT, "\r"],
-        [SIGN_IN_PROMPT, "n\r"],
-      ];
-      const run = await runWizard(fixture, proxy, answers);
-      expect(run.output).not.toContain("Base tasks and PRs on");
-      // Every question ends in "]: " or a hidden-input colon; only the expected ones appeared.
-      expect(run.output.match(/\[[^\]\n]*\]: /g) ?? []).toHaveLength(answers.length - 1);
-      const git = (...args: string[]) =>
-        checkedCommand(["git", ...args], fixture.repoDir, fixture.env);
-      const pushed = await git(
-        "for-each-ref",
-        "--format=%(refname:strip=3)",
-        "refs/remotes/origin/feature/",
-      );
-      expect(pushed, run.output).toContain("feature/try-1-");
-      expect(run.output).toContain(`Back on main; the run's branch is ${pushed.trim()}`);
-      expect((await git("branch", "--show-current")).trim()).toBe("main");
-      expect(fixture.config().repos?.[0]?.default_branch).toBe("main");
-      // Pushed without a GitHub client: the exit is 0, but the guidance and a
-      // browser compare link are printed so a person can open the PR.
-      expect(run.output).toContain("no GitHub token");
-      expect(run.output).toContain("set GITHUB_TOKEN and run again");
-      expect(run.output).toContain("Open the pull request in your browser:");
-      expect(run.output).toContain(
-        `https://github.com/example-group/demo/compare/main...${pushed.trim()}?expand=1`,
-      );
-    }),
+    withFixture(
+      {},
+      async ({ fixture, proxy }) => {
+        // A GitHub origin that fetch and push reach, so the run really pushes its branch.
+        await useHostedOrigin(fixture, "https://github.com/example-group/demo.git");
+        // What `git clone` records; without it the wizard never compares against the default.
+        await checkedCommand(
+          ["git", "remote", "set-head", "origin", "main"],
+          fixture.repoDir,
+          fixture.env,
+        );
+        // `runWizard` answers exactly these prompts: an extra one stalls the wizard and fails.
+        const answers: Answer[] = [
+          [TRACKER_PROMPT, "\r"],
+          [FIRST_PROMPT, "\r"],
+          [WORKER_PROMPT, "\r"],
+          [TOKEN_PROMPT, "\r"],
+          [SIGN_IN_WAIT, "\r"],
+        ];
+        const run = await runWizard(fixture, proxy, answers);
+        expect(run.output).not.toContain("Base tasks and PRs on");
+        // Every question ends in "]: " or a hidden-input colon; only the expected ones appeared.
+        // The hidden token prompt and the sign-in wait are not such questions.
+        expect(run.output.match(/\[[^\]\n]*\]: /g) ?? []).toHaveLength(answers.length - 2);
+        const git = (...args: string[]) =>
+          checkedCommand(["git", ...args], fixture.repoDir, fixture.env);
+        const pushed = await git(
+          "for-each-ref",
+          "--format=%(refname:strip=3)",
+          "refs/remotes/origin/feature/",
+        );
+        expect(pushed, run.output).toContain("feature/try-1-");
+        expect(run.output).toContain(`Back on main; the run's branch is ${pushed.trim()}`);
+        expect((await git("branch", "--show-current")).trim()).toBe("main");
+        expect(fixture.config().repos?.[0]?.default_branch).toBe("main");
+        // Pushed without a GitHub client: the exit is 0, but the guidance and a
+        // browser compare link are printed so a person can open the PR.
+        expect(run.output).toContain("no GitHub token");
+        expect(run.output).toContain("set GITHUB_TOKEN and run again");
+        expect(run.output).toContain("Open the pull request in your browser:");
+        expect(run.output).toContain(
+          `https://github.com/example-group/demo/compare/main...${pushed.trim()}?expand=1`,
+        );
+      },
+      true,
+    ),
   240_000,
 );
 
@@ -348,8 +363,10 @@ ptyTest(
           );
           expect(run.output).not.toContain("Bitbucket");
           expect(run.output.match(/How should DevIntern connect to GitHub\?/g)).toHaveLength(1);
-          // Choosing the sign-in is the consent: no second question before the address.
+          // Choosing the sign-in is the consent: no second question before the
+          // address, and the Pilot step does not start the sign-in again.
           expect(run.output).not.toContain("Sign in with GitHub now");
+          expect(run.output.match(/Waiting for authentication callback/g)).toHaveLength(1);
           expect(run.output).toContain("Sign-in skipped");
           expect(run.output).toContain("Worker setup saved");
           // Both steps are left: connecting GitHub, and the DevIntern sign-in.
@@ -364,7 +381,6 @@ ptyTest(
             left.match(/devintern worker connect github[^`]*` to connect GitHub/g),
           ).toHaveLength(1);
           expect(left).not.toContain("to sign in with GitHub");
-          expect(run.output).not.toContain("Sign in with GitHub now to start the Worker Pilot");
           expect(run.output).not.toContain("setup stopped");
           expect(fixture.config().defaults?.task_query).toBe("status=todo");
           // Text doctor closes with the same steps, in the same order, numbered.
@@ -405,23 +421,27 @@ ptyTest(
 ptyTest(
   "try mode: a GitLab checkout is asked for a GitLab token, not a GitHub one",
   () =>
-    withFixture({}, async ({ fixture, proxy }) => {
-      await useHostedOrigin(fixture, "https://gitlab.com/example-group/demo.git");
-      const token = "glpat-e2e-placeholder";
-      const run = await runWizard(fixture, proxy, [
-        [TRACKER_PROMPT, "\r"],
-        [FIRST_PROMPT, "\r"],
-        [WORKER_PROMPT, "\r"],
-        [GITLAB_TOKEN_PROMPT, `${token}\r`],
-        [SIGN_IN_PROMPT, "n\r"],
-      ]);
-      expect(run.output).not.toContain("GitHub token");
-      expect(run.output).not.toContain("DevIntern needs GitHub access");
-      expect(run.output).not.toContain(token);
-      expect(run.output).toContain("DEVINTERN_EXPERIMENTAL_GITLAB_CODE_HOST=true");
-      expect(readFileSync(fixture.envPath, "utf8")).toContain(`GITLAB_CODE_HOST_TOKEN=${token}`);
-      expect(statSync(fixture.envPath).mode & 0o777).toBe(0o600);
-    }),
+    withFixture(
+      {},
+      async ({ fixture, proxy }) => {
+        await useHostedOrigin(fixture, "https://gitlab.com/example-group/demo.git");
+        const token = "glpat-e2e-placeholder";
+        const run = await runWizard(fixture, proxy, [
+          [TRACKER_PROMPT, "\r"],
+          [FIRST_PROMPT, "\r"],
+          [WORKER_PROMPT, "\r"],
+          [GITLAB_TOKEN_PROMPT, `${token}\r`],
+          [SIGN_IN_WAIT, "\r"],
+        ]);
+        expect(run.output).not.toContain("GitHub token");
+        expect(run.output).not.toContain("DevIntern needs GitHub access");
+        expect(run.output).not.toContain(token);
+        expect(run.output).toContain("DEVINTERN_EXPERIMENTAL_GITLAB_CODE_HOST=true");
+        expect(readFileSync(fixture.envPath, "utf8")).toContain(`GITLAB_CODE_HOST_TOKEN=${token}`);
+        expect(statSync(fixture.envPath).mode & 0o777).toBe(0o600);
+      },
+      true,
+    ),
   240_000,
 );
 
