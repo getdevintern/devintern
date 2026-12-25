@@ -149,6 +149,8 @@ const HEADING_ALIASES: Record<string, PrBodySectionKey> = {
 export interface PrBodyInput {
   taskKey: string;
   taskSummary: string;
+  /** Open Why with the task title alone; the footer still names the key. */
+  omitKeyFromWhy?: boolean;
   /** Agent implementation summary; parsed for template sections when present. */
   implementationSummary?: string;
   /** The unmerged PR this one is stacked on (it targets that PR's branch). */
@@ -449,7 +451,9 @@ export function buildPrBody(input: PrBodyInput): string {
   );
   const parsed = renderParsedSections(parsedBody);
 
-  const taskReference = `Task ${taskKey}: ${taskSummary}`.trim();
+  const taskReference = (
+    input.omitKeyFromWhy ? taskSummary : `Task ${taskKey}: ${taskSummary}`
+  ).trim();
   const content: Record<PrBodySectionKey, string> = {
     why: [stackedOn ? renderStackedOnNote(stackedOn) : "", taskReference, parsed.why ?? ""]
       .filter(Boolean)
