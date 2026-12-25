@@ -18,6 +18,8 @@ import { configureSqliteConnection } from "./sqlite";
 import { cancelRunForTask } from "./run-cancel";
 import { recordPlanPrUpdate } from "./plan-task-events";
 import { RunModelRoutingTable } from "./run-model-routing";
+import { listSplitTasks } from "./run-model-splits";
+import type { SplitTask } from "./run-model-splits";
 import { RunAgentUsageTable } from "./run-agent-usage";
 import { queryAgentUsageBreakdown } from "./run-agent-usage-breakdown";
 import type { AgentUsageBreakdown, AgentUsageScope } from "./run-agent-usage-breakdown";
@@ -772,6 +774,11 @@ export class RunStore {
   /** Runs and agent work behind the PR outcomes by implementation model. */
   get prWork(): RunPrWorkReader {
     return new RunPrWorkReader(this.db);
+  }
+
+  /** Tasks a split rule assigned a model to at or after `since` (epoch ms). */
+  listSplitTasks(since: number): SplitTask[] {
+    return listSplitTasks(this.db, since);
   }
 
   /**
