@@ -75,7 +75,7 @@ interface InstallationCache {
  *   - Contents: Read and write (to check and push branches)
  *   - Pull requests: Read and write (to create PRs)
  *   - Commit statuses, Checks: Read (when auto-merge or automatic CI fixes are enabled)
- *   - Actions: Read (when automatic CI fixes are enabled)
+ *   - Actions: Read (when automatic CI fixes are enabled; optional Write re-runs failed jobs)
  */
 export class GitHubAppAuth {
   private appId: string;

@@ -27,13 +27,9 @@ import { notifyPrOpened } from "../notifications/event-rules";
 import { isPrRef } from "./pr-ref";
 import { parseRunId, RUN_ID_ENV } from "./run-outputs";
 import { abandonDeferredPrRuns, abandonDeferredRunsOnClosedPrs } from "./deferred-pr-runs";
-import {
-  optionalString,
-  parseRowObject,
-  requireNonNegativeInteger,
-  requireNumber,
-  requireString,
-} from "./row-parse";
+import { parseRowObject, requireNumber, requireString } from "./row-parse";
+import { readCiFixState, writeCiFixState } from "./ci-fix-state";
+import type { CiFixState } from "./ci-fix-state";
 import { parseActionedTaskRow } from "./actioned-task-row";
 import type { ActionedTask } from "./actioned-task-row";
 import { settleClosedAgentPr } from "./agent-pr-close-effects";
@@ -67,13 +63,6 @@ export const TASK_POLL_LAST_DRAIN_KEY = "task-poll:last-drain-at";
  * the bot).
  */
 export type AddressedCommentType = "review" | "conversation" | "review_body";
-
-/** Consecutive CI-fix bookkeeping for one agent-created PR. */
-export interface CiFixState {
-  consecutiveFailures: number;
-  /** Head SHA where the worker exhausted its budget and escalated. */
-  escalatedSha?: string;
-}
 
 /**
  * Parse an `owner/repo` slug and PR number from a GitHub PR URL.
@@ -727,44 +716,14 @@ export class WorkerState {
     ).changes;
   }
 
-  /**
-   * Read CI autofix retry state, defaulting to a fresh budget only when no row
-   * exists. A malformed row throws so corruption cannot reset the retry cap.
-   * The periodic watcher catches the error per PR and continues polling other
-   * PRs; a fully green CI result can repair the row safely.
-   */
+  /** Read CI autofix retry state; throws on a malformed row (see {@link readCiFixState}). */
   getCiFixState(repo: string, prNumber: number): CiFixState {
-    const row = this.db
-      .query(
-        `SELECT consecutive_failures, escalated_sha FROM ci_fix_state
-         WHERE repo = ? AND pr_number = ?`,
-      )
-      .get(repo, prNumber);
-    if (!row) {
-      return { consecutiveFailures: 0 };
-    }
-    const record = parseRowObject(row, "ci_fix_state row");
-    return {
-      consecutiveFailures: requireNonNegativeInteger(
-        record,
-        "consecutive_failures",
-        "ci_fix_state row",
-      ),
-      escalatedSha: optionalString(record, "escalated_sha", "ci_fix_state row"),
-    };
+    return readCiFixState(this.db, repo, prNumber);
   }
 
   /** Persist CI autofix retry state. */
   setCiFixState(repo: string, prNumber: number, state: CiFixState): void {
-    this.db.run(
-      `INSERT INTO ci_fix_state (repo, pr_number, consecutive_failures, escalated_sha, updated_at)
-       VALUES (?, ?, ?, ?, ?)
-       ON CONFLICT(repo, pr_number) DO UPDATE SET
-         consecutive_failures = excluded.consecutive_failures,
-         escalated_sha = excluded.escalated_sha,
-         updated_at = excluded.updated_at`,
-      [repo, prNumber, state.consecutiveFailures, state.escalatedSha ?? null, Date.now()],
-    );
+    writeCiFixState(this.db, repo, prNumber, state);
   }
 
   /**

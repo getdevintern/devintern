@@ -89,6 +89,7 @@ export interface WorkflowRunSummary {
   status: string;
   conclusion: string | null;
   html_url?: string;
+  run_attempt?: number;
 }
 
 /** Target and content for a new inline review comment. */

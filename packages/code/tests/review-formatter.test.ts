@@ -418,6 +418,16 @@ describe("Review Formatter", () => {
       expect(prompt).toContain("<!-- BEGIN UNTRUSTED EXTERNAL CONTENT: ci logs -->");
     });
 
+    test("formatCiFixPrompt says which checks failed again on a re-run", () => {
+      const failure = { name: "tests", conclusion: "failure" };
+      const base = { repository: "acme/widgets", prNumber: 1, logs: null };
+      const again = formatCiFixPrompt({ ...base, failures: [{ ...failure, failedOnRerun: true }] });
+      expect(again).toContain("failed again when it was re-run on the same commit");
+      expect(again).toContain("evidence of a real failure");
+      const first = formatCiFixPrompt({ ...base, failures: [failure] });
+      expect(first).not.toContain("re-run");
+    });
+
     test("formatCiFixPrompt frames check names and links", () => {
       const prompt = formatCiFixPrompt({
         repository: "acme/widgets",

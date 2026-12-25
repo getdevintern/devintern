@@ -22,6 +22,10 @@
  * - Successfully handled failures dedupe per `headSha + checkRunId` via
  *   `processed_events`, while failed/no-op agent invocations remain eligible
  *   for retry across worker restarts.
+ * - A repair that made no change and explained why is not repeated for the same
+ *   CI result. The failed Actions jobs are re-run once per head commit
+ *   instead; a failed re-run is a new result and may be repaired. Without a
+ *   re-run (no permission, no Actions run) the PR goes to a person at once.
  * - Consecutive failed autofix attempts per PR are capped (`CI_FIX_MAX_
  *   ATTEMPTS`, default 3). On exhaustion the watcher posts an escalation
  *   comment and stops retrying until the head moves again (a human push) —
@@ -35,21 +39,17 @@ import { tmpdir } from "os";
 import { join } from "path";
 
 import type { WebhookQueue } from "../state/webhook-queue";
-import type {
-  AgentPrCloseReason,
-  AgentPrMergeDetails,
-  CiFixState,
-  WorkerState,
-} from "../state/worker-state";
-import { RowParseError } from "../state/row-parse";
+import type { CiFixState } from "../state/ci-fix-state";
+import type { AgentPrCloseReason, AgentPrMergeDetails, WorkerState } from "../state/worker-state";
 import type { Acquirer } from "../../worker";
-import type { CiFailureFeedback } from "../review/formatter";
 import { classifyAgentPrState, resolveAgentPrMerge } from "../review/agent-pr-reconciler";
 import { parseMaxAttemptsFromEnv } from "./ci-fix-attempts";
 import { isGitHubAuthError } from "../code-host/github/github-errors";
 import { CiAuthFailureThrottle } from "./ci-auth-failure-throttle";
 import { GreenPollBackoff } from "./ci-green-backoff";
-import { truncateCiLogs } from "./ci-log-excerpt";
+import { CiRerun, failedOnRerun } from "./ci-rerun";
+import { CiRetryBudget } from "./ci-retry-budget";
+import { buildCiFeedback } from "./ci-feedback";
 import type { CiFixResult } from "./ci-fix-cli";
 import { postCiEscalation } from "./ci-escalation";
 import { parseSnapshot } from "./ci-snapshot";
@@ -91,6 +91,11 @@ export interface CiFailureWatcherAcquirerOptions {
    * head, for the exhausted-attempt comment.
    */
   readNoChangeExplanation?: (repo: string, prNumber: number, headSha: string) => string | undefined;
+  /**
+   * Ids of the CI results on this head for which a repair made no change and
+   * explained why. They never start another repair.
+   */
+  readExplainedFailureIds?: (repo: string, prNumber: number, headSha: string) => Set<string>;
   /** Max consecutive failed autofix attempts per PR (default 3). */
   maxAttempts?: number;
   /** Live workspace switch; false suppresses all GitHub polling and fixes. */
@@ -172,6 +177,8 @@ export class CiFailureWatcherAcquirer implements Acquirer {
   private busy = false;
   private greenBackoff = new GreenPollBackoff(() => this.now());
   private authFailures = new CiAuthFailureThrottle(this.name, () => this.now());
+  private budget: CiRetryBudget;
+  private rerun: CiRerun;
   private readonly admissionHold: AdmissionHoldNotice;
 
   constructor(options: CiFailureWatcherAcquirerOptions) {
@@ -179,6 +186,10 @@ export class CiFailureWatcherAcquirer implements Acquirer {
       ...options,
       maxAttempts: options.maxAttempts ?? parseMaxAttemptsFromEnv(DEFAULT_CI_FIX_MAX_ATTEMPTS),
     };
+    this.budget = new CiRetryBudget(this.name, options.workerState, (repo, prNumber) =>
+      this.describe(repo, prNumber),
+    );
+    this.rerun = new CiRerun(this.name, options.provider);
     this.admissionHold = new AdmissionHoldNotice(options.admissionsBlocked, {
       held:
         `⏸️  [${this.name}] CI fixes held: the worker is not starting new work ` +
@@ -361,7 +372,7 @@ export class CiFailureWatcherAcquirer implements Acquirer {
       states.every((state) => state === "success" || state === "empty") &&
       states.some((state) => state === "success");
     if (fullyGreen) {
-      this.resetRetryBudget(repo, prNumber, "CI passed");
+      this.budget.resetOnGreen(repo, prNumber);
       this.settleDeferredFixes(repo, prNumber);
     }
     return { pending, ciChanged, fullyGreen };
@@ -374,25 +385,42 @@ export class CiFailureWatcherAcquirer implements Acquirer {
    */
   private async handleFreshCiFailures(params: FreshCiFailures): Promise<PollOutcome> {
     const { workerState, verbose } = this.options;
-    const { repo, prNumber, headSha, fresh, pending } = params;
+    const { repo, prNumber, headSha, fresh } = params;
     const state = workerState.getCiFixState(repo, prNumber);
-    this.renewBudgetIfHeadMoved(repo, prNumber, headSha, state);
+    this.budget.renewIfHeadMoved(repo, prNumber, headSha, state);
 
-    if (state.consecutiveFailures >= this.maxAttempts) {
-      if (!state.escalatedSha && fresh.length > 0) {
-        state.escalatedSha = headSha;
-        workerState.setCiFixState(repo, prNumber, state);
-        await this.escalateToHuman(repo, prNumber, headSha, pending);
-      } else if (verbose) {
+    if (state.escalatedSha) {
+      if (verbose) {
         console.log(
-          `   [${this.name}] ${this.describe(repo, prNumber)}: retry budget exhausted; waiting for human`,
+          `   [${this.name}] ${this.describe(repo, prNumber)}: handed to a person; waiting for a new commit`,
         );
       }
       return "active";
     }
+    if (fresh.length === 0) {
+      // A restart cut the re-run request off, so nobody knows whether it
+      // reached the provider. It must not be repeated; hand the PR over.
+      if (state.rerunSha && !state.rerunAccepted) {
+        await this.escalateToHuman(params, state);
+      }
+      return "active";
+    }
+
+    // Normally marked handled right after the repair; still fresh only when
+    // the worker died in between.
+    const explained = this.explainedFailures(params);
+    if (explained.length > 0) {
+      await this.settleNoChange(params, state, explained);
+      return "active";
+    }
+
+    if (state.consecutiveFailures >= this.maxAttempts) {
+      await this.escalateToHuman(params, state);
+      return "active";
+    }
 
     // Held failures stay unprocessed, so the first poll after the hold repairs them.
-    if (fresh.length === 0 || this.admissionHold.holds()) {
+    if (this.admissionHold.holds()) {
       return "active";
     }
 
@@ -401,7 +429,22 @@ export class CiFailureWatcherAcquirer implements Acquirer {
         fresh.map((f) => f.name).join(", "),
     );
 
-    const feedback = await this.buildFeedback(params);
+    const feedback = await buildCiFeedback(
+      {
+        label: this.name,
+        provider: this.options.provider,
+        logsLabel: this.options.ciProviderLabel ?? "Actions",
+        verbose,
+      },
+      {
+        repo,
+        repository: this.options.feedbackRepository?.(repo) ?? repo,
+        prNumber,
+        headSha,
+        failures: fresh,
+        state,
+      },
+    );
     const feedbackDir = mkdtempSync(join(tmpdir(), "devintern-ci-fix-"));
     const feedbackPath = join(feedbackDir, "ci-feedback.json");
     writeFileSync(feedbackPath, JSON.stringify(feedback));
@@ -431,48 +474,6 @@ export class CiFailureWatcherAcquirer implements Acquirer {
     return "active";
   }
 
-  /**
-   * Grant a fresh retry budget when the head moved past the escalation point:
-   * someone (presumably a human) pushed.
-   */
-  private renewBudgetIfHeadMoved(
-    repo: string,
-    prNumber: number,
-    headSha: string,
-    state: CiFixState,
-  ): void {
-    if (
-      !state.escalatedSha ||
-      state.escalatedSha === headSha ||
-      state.consecutiveFailures < this.maxAttempts
-    ) {
-      return;
-    }
-    console.log(
-      `♻️  [${this.name}] ${this.describe(repo, prNumber)}: head moved past escalation point; retrying CI fixes`,
-    );
-    state.consecutiveFailures = 0;
-    state.escalatedSha = undefined;
-    this.options.workerState.setCiFixState(repo, prNumber, state);
-  }
-
-  /** CI feedback for the repair run: the fresh failures plus a log excerpt. */
-  private async buildFeedback(params: FreshCiFailures): Promise<CiFailureFeedback> {
-    const { repo, prNumber, headSha, fresh } = params;
-    const logs = await this.collectLogs(repo, headSha);
-    return {
-      repository: this.options.feedbackRepository?.(repo) ?? repo,
-      prNumber,
-      headSha,
-      failures: fresh.map((f) => ({
-        name: f.name,
-        conclusion: f.conclusion,
-        detailsUrl: f.detailsUrl,
-      })),
-      logs,
-    };
-  }
-
   /** Run the injected repair; a thrown invocation counts as an incomplete attempt. */
   private async invokeFix(
     repo: string,
@@ -490,34 +491,90 @@ export class CiFailureWatcherAcquirer implements Acquirer {
 
   /**
    * Count a repair that ran against the retry budget: mark its failures handled
-   * when it pushed, otherwise settle its run and escalate once the budget is
-   * spent.
+   * when it pushed, otherwise settle its run and either follow up on its
+   * no-change explanation or escalate once the budget is spent.
    */
   private async recordFixAttempt(
     params: FreshCiFailures,
     state: CiFixState,
     ok: boolean,
   ): Promise<void> {
-    const { repo, prNumber, headSha, fresh, pending } = params;
+    const { repo, prNumber, fresh } = params;
+    if (!ok) {
+      this.settleFailedFixRun(repo, prNumber);
+      const explained = this.explainedFailures(params);
+      if (explained.length > 0) {
+        await this.settleNoChange(params, state, explained);
+        return;
+      }
+    }
     state.consecutiveFailures += 1;
     if (ok) {
-      for (const failure of fresh) {
-        this.options.queue.markProcessed(this.source, failure.externalId);
-      }
-    } else {
-      this.settleFailedFixRun(repo, prNumber);
-    }
-    if (!ok && state.consecutiveFailures >= this.maxAttempts && !state.escalatedSha) {
-      state.escalatedSha = headSha;
-      await this.escalateToHuman(repo, prNumber, headSha, pending);
+      this.markHandled(fresh);
+      // The push replaces this head, and must not renew the budget.
+      state.rerunSha = undefined;
+      state.rerunAccepted = undefined;
     }
     this.options.workerState.setCiFixState(repo, prNumber, state);
+    if (!ok && state.consecutiveFailures >= this.maxAttempts) {
+      await this.escalateToHuman(params, state);
+    }
     console.log(
       ok
         ? `✅ [${this.name}] ${this.describe(repo, prNumber)} CI fix pushed (attempt ` +
             `${state.consecutiveFailures}/${this.maxAttempts})`
         : `⚠️  [${this.name}] ${this.describe(repo, prNumber)} CI fix attempt did not complete`,
     );
+  }
+
+  /** Fresh failures a repair already explained without changing anything. */
+  private explainedFailures({ repo, prNumber, headSha, fresh }: FreshCiFailures): PendingFailure[] {
+    try {
+      const ids = this.options.readExplainedFailureIds?.(repo, prNumber, headSha);
+      return ids ? fresh.filter((failure) => ids.has(failure.externalId)) : [];
+    } catch (error) {
+      console.warn(
+        `⚠️  [${this.name}] could not read CI fix explanations for ` +
+          `${this.describe(repo, prNumber)}: ${(error as Error).message}`,
+      );
+      return [];
+    }
+  }
+
+  /** Never start another repair for these CI results. */
+  private markHandled(failures: PendingFailure[]): void {
+    for (const failure of failures) {
+      this.options.queue.markProcessed(this.source, failure.externalId);
+    }
+  }
+
+  /**
+   * The agent concluded that no code change is right: never ask again about
+   * the same CI result. Re-run the failed jobs once per head commit, or hand
+   * the PR to a person when that is not possible or was already done.
+   */
+  private async settleNoChange(
+    params: FreshCiFailures,
+    state: CiFixState,
+    explained: PendingFailure[],
+  ): Promise<void> {
+    const { repo, prNumber, headSha } = params;
+    const { workerState } = this.options;
+    state.consecutiveFailures += 1;
+    if (this.rerun.isPossible(explained, headSha, state)) {
+      // Claimed before the request, so a restart cannot send it twice.
+      state.rerunSha = headSha;
+      state.rerunAccepted = false;
+      workerState.setCiFixState(repo, prNumber, state);
+      this.markHandled(explained);
+      if (await this.rerun.request(repo, this.describe(repo, prNumber), explained)) {
+        state.rerunAccepted = true;
+        workerState.setCiFixState(repo, prNumber, state);
+        return;
+      }
+    }
+    await this.escalateToHuman(params, state);
+    this.markHandled(explained);
   }
 
   /**
@@ -693,68 +750,17 @@ export class CiFailureWatcherAcquirer implements Acquirer {
     return this.options.now?.() ?? Date.now();
   }
 
-  /** Collect an error-focused excerpt from failing provider job logs. */
-  private async collectLogs(repo: string, headSha: string): Promise<string | null> {
-    const { provider, verbose } = this.options;
-
-    let rawLogs: string | null = null;
-    try {
-      rawLogs = await provider.fetchFailingJobLogs(repo, headSha);
-    } catch (error) {
-      if (verbose) {
-        console.warn(`   ⚠️  [${this.name}] job log fetch failed: ${(error as Error).message}`);
-      }
-    }
-
-    const excerpt = truncateCiLogs(rawLogs);
-    if (excerpt) {
-      return excerpt;
-    }
-
-    console.warn(
-      `⚠️  [${this.name}] ${this.options.feedbackRepository?.(repo) ?? repo}: could not fetch ${this.options.ciProviderLabel ?? "Actions"} logs; proceeding without them`,
-    );
-    return null;
-  }
-
-  /** Zero the attempt counter because CI went green. */
-  private resetRetryBudget(repo: string, prNumber: number, reason: string): void {
-    let state: CiFixState;
-    try {
-      state = this.options.workerState.getCiFixState(repo, prNumber);
-    } catch (error) {
-      if (!(error instanceof RowParseError)) throw error;
-      // A fully green result is an explicit reset point, even if the previous
-      // retry count was corrupt. Failed CI must never take this path.
-      console.warn(
-        `⚠️  [${this.name}] ${this.describe(repo, prNumber)}: repairing malformed CI retry state after CI passed: ${error.message}`,
-      );
-      this.options.workerState.setCiFixState(repo, prNumber, { consecutiveFailures: 0 });
-      return;
-    }
-    if (state.consecutiveFailures > 0 || state.escalatedSha) {
-      console.log(
-        `💚 [${this.name}] ${this.describe(repo, prNumber)}: ${reason}; resetting CI fix counter`,
-      );
-      this.options.workerState.setCiFixState(repo, prNumber, {
-        consecutiveFailures: 0,
-        escalatedSha: undefined,
-      });
-    }
-  }
-
-  /** Post the give-up comment and freeze further attempts until head moves. */
-  private async escalateToHuman(
-    repo: string,
-    prNumber: number,
-    headSha: string,
-    failures: PendingFailure[],
-  ): Promise<void> {
+  /** Post the give-up comment and freeze further attempts until the head moves. */
+  private async escalateToHuman(params: FreshCiFailures, state: CiFixState): Promise<void> {
+    const { repo, prNumber, headSha, pending } = params;
+    state.escalatedSha = headSha;
+    this.options.workerState.setCiFixState(repo, prNumber, state);
     await postCiEscalation({
       source: this.name,
       change: this.describe(repo, prNumber),
-      failureNames: failures.map((f) => f.name),
-      maxAttempts: this.maxAttempts,
+      failureNames: pending.map((f) => f.name),
+      attempts: Math.min(state.consecutiveFailures, this.maxAttempts),
+      failedOnRerun: pending.some((f) => failedOnRerun(f, headSha, state)),
       recoveryText: this.options.escalationRecoveryText,
       readExplanation: () => this.options.readNoChangeExplanation?.(repo, prNumber, headSha),
       postComment: (body) => this.options.provider.postComment(repo, prNumber, body),

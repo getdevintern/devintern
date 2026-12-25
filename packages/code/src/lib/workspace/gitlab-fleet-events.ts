@@ -8,7 +8,7 @@ import { JobNotStartedError } from "../worker/supervisor";
 import type { JobKind, TaskSupervisor } from "../worker/supervisor";
 import { RunStore } from "../state/run-recorder";
 import { settleInProgressCiFixRun } from "../state/orphaned-follow-ups";
-import { latestNoChangeExplanation } from "../review/ci-fix-explanation";
+import { explainedCiFailureIds, latestNoChangeExplanation } from "../review/ci-fix-explanation";
 import type {
   AgentPr,
   AgentPrCloseReason,
@@ -317,6 +317,13 @@ export async function buildGitLabFleetAcquirers(options: {
         );
       },
       readNoChangeExplanation: gitLabCiExplanationReader(gitlabRunStore, ciRow),
+      readExplainedFailureIds: (key, prNumber, headSha) =>
+        explainedCiFailureIds(
+          gitlabRunStore,
+          ciRow(key, prNumber)?.projectPath ?? key,
+          prNumber,
+          headSha,
+        ),
       provider: createGitLabCiProvider(resolveCi),
       fixPr: async (key, n, feedbackPath, expectedHeadSha) => {
         const { mr, client } = resolveCi(key, n);

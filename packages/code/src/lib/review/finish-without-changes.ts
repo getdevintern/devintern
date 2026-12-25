@@ -32,7 +32,11 @@ export async function finishWithoutChanges(params: {
   console.log("\n⚠️  No changes were made by @devintern/code");
   console.log(`   View PR: ${prUrl}`);
   if (ciFeedback) {
-    recordNoChangeExplanation(ciFeedback.headSha ?? params.headSha, params.answer);
+    recordNoChangeExplanation(
+      ciFeedback.headSha ?? params.headSha,
+      params.answer,
+      ciFeedback.failureIds,
+    );
     throw new CiFixNoChangesError();
   }
   endRun("succeeded", "agent made no changes");

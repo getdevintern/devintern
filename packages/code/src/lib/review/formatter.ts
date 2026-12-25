@@ -363,7 +363,11 @@ export interface CiFailureFeedback {
     name: string;
     conclusion: string | null;
     detailsUrl?: string;
+    /** The check failed again when its jobs were re-run on the same commit. */
+    failedOnRerun?: boolean;
   }>;
+  /** Watcher ids of the failures, kept with an explanation for making no change. */
+  failureIds?: string[];
   /** Failure-relevant excerpt, or null when GitHub did not expose logs. */
   logs: string | null;
 }
@@ -398,6 +402,16 @@ export function formatCiFixPrompt(feedback: CiFailureFeedback): string {
         `- **${failure.name}** — \`${failure.conclusion ?? "unknown"}\`${details}`,
         "ci check metadata",
       ),
+    );
+    if (failure.failedOnRerun) {
+      lines.push("  This check failed again when it was re-run on the same commit.");
+    }
+  }
+  const failedOnRerun = feedback.failures.some((failure) => failure.failedOnRerun);
+  if (failedOnRerun) {
+    lines.push(
+      "",
+      "An earlier attempt made no change, so the failed jobs were re-run once on the same commit, without any code change, and failed again. Treat this as evidence of a real failure: do not call it flaky or unrelated without proof from the logs or a reproduction.",
     );
   }
   lines.push("");
