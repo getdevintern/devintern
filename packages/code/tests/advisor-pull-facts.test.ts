@@ -1,9 +1,13 @@
 /** What the daily lookup reads about DevIntern's own pull requests on GitHub, and how reverts are found. */
 
 import { afterEach, beforeEach, describe, expect, setSystemTime, spyOn, test } from "bun:test";
+import { readFileSync, writeFileSync } from "fs";
+import { join } from "path";
 
 import { MAX_LOOKED_UP_PULLS } from "../src/lib/advisor/agent-pulls";
+import { readAdvisor, storeEvaluation } from "../src/lib/advisor/evaluate";
 import { refreshHostActivity } from "../src/lib/advisor/host-refresh";
+import { openOpportunity } from "../src/lib/advisor/opportunities";
 import { readGitHubPullFacts } from "../src/lib/code-host/github/pull-facts";
 import { findReverted, isDocsOrTestPath } from "../src/lib/code-host/pull-facts";
 import type { BranchCommit } from "../src/lib/code-host/pull-facts";
@@ -284,10 +288,104 @@ describe("the daily pass", () => {
     expect(pullRequests?.complete).toBe(false);
   });
 
-  test("a refused lookup stores nothing about them", async () => {
+  test("a refused first lookup stores nothing about them", async () => {
     register(1);
     failure = new Response("", { status: 403 });
     expect((await stored()).pullRequests).toBeUndefined();
+  });
+
+  describe("after a good lookup", () => {
+    const AUTO_MERGE = "feature:auto-merge";
+    const CI_REPAIR = "feature:ci-repair";
+    const at = (day: number) => ({ ...fixture.target, now: NOW + day * DAY });
+    const refresh = (day: number, signal = new AbortController().signal) =>
+      refreshHostActivity(at(day), signal);
+    const statuses = (day: number) =>
+      Object.fromEntries(
+        (readAdvisor(at(day), { all: true }).opportunities ?? []).map(({ key, status }) => [
+          key,
+          status,
+        ]),
+      );
+    const OPEN = { [AUTO_MERGE]: "open", [CI_REPAIR]: "open" } as const;
+    const RESOLVED = { [AUTO_MERGE]: "resolved", [CI_REPAIR]: "resolved" } as const;
+    const fail = () => (failure = new Response("", { status: 502 }));
+
+    /** 60 pull requests people merged; in 5 a person's commit got CI to pass. */
+    beforeEach(async () => {
+      for (let number = 1; number <= 60; number++) {
+        const repaired = [
+          commitNode(number, { statusCheckRollup: { state: "FAILURE" } }),
+          commitNode(number + 500, { authoredDate: iso(3), committedDate: iso(3) }),
+        ];
+        const commits = number <= 5 ? repaired : [commitNode(number)];
+        pulls.set(
+          number,
+          pullNode(number, {
+            createdAt: iso(4),
+            commits: { totalCount: commits.length, nodes: commits },
+          }),
+        );
+        register(number, "closed");
+        fixture.insert("runs", {
+          origin: "task",
+          status: "succeeded",
+          started_at: NOW - 4 * DAY - 60_000,
+          finished_at: NOW - 4 * DAY + 60_000,
+          repo: "acme/web",
+          pr_number: number,
+          pr_url: `https://github.com/acme/web/pull/${number}`,
+        });
+      }
+      await refresh(0);
+      storeEvaluation(at(0));
+      expect(statuses(0)).toEqual(OPEN);
+    });
+
+    test("failed ones keep the worker features until the history is 3 days old", async () => {
+      fail();
+      for (const day of [1, 2, 3]) {
+        queries = [];
+        await refresh(day);
+        expect(queries.length).toBeGreaterThan(0);
+        storeEvaluation(at(day));
+        expect(statuses(day)).toEqual(OPEN);
+        expect(openOpportunity(at(day), AUTO_MERGE)?.status).toBe("open");
+      }
+      // The failed lookups did not make the history any younger.
+      expect(statuses(3 + 1 / DAY)).toEqual(RESOLVED);
+      await refresh(4);
+      expect(statuses(4)).toEqual(RESOLVED);
+      failure = undefined;
+      await refresh(5);
+      expect(statuses(5)).toEqual(OPEN);
+    });
+
+    test("the worker features stay while the next one runs, and when it is aborted", async () => {
+      const asked = Promise.withResolvers<void>();
+      fetchSpy.mockImplementation((() => {
+        asked.resolve();
+        return new Promise(() => {});
+      }) as unknown as typeof fetch);
+      const stop = new AbortController();
+      const running = refresh(1, stop.signal);
+      await asked.promise;
+      expect(statuses(1)).toEqual(OPEN);
+      stop.abort();
+      expect(await running).toBe(false);
+      expect(statuses(1)).toEqual(OPEN);
+      expect(statuses(3)).toEqual(OPEN);
+      expect(statuses(3 + 1 / DAY)).toEqual(RESOLVED);
+    });
+
+    test("a changed remote loses the history, also when its first lookup fails", async () => {
+      const path = join(fixture.workspaceDir, "workspace.toml");
+      // The same repository to the checks, so only the stored history can differ.
+      writeFileSync(path, readFileSync(path, "utf8").replace("web.git", "web"));
+      fail();
+      await refresh(0);
+      expect(statuses(0)).toEqual(RESOLVED);
+    });
   });
 });
 

@@ -298,12 +298,14 @@ describe("unknown", () => {
     routes = redRoutes(3);
     await pass(0);
     fail();
+    // The last numbers count for 3 days; after that nothing can be told.
     await pass(1);
-    expect(read(NOW + DAY, true)).toMatchObject([
-      { key: RED, status: "open", firstSeenAt: NOW, lastSeenAt: NOW },
+    await pass(4);
+    expect(read(NOW + 4 * DAY, true)).toMatchObject([
+      { key: RED, status: "open", firstSeenAt: NOW, lastSeenAt: NOW + DAY },
     ]);
     // Dismissing and reopening it works as well.
-    const target = { ...fixture.target, now: NOW + DAY };
+    const target = { ...fixture.target, now: NOW + 4 * DAY };
     expect(setOpportunityStatus(target, RED, { status: "dismissed" })).toMatchObject({ ok: true });
     expect(setOpportunityStatus(target, RED, { status: "open" })).toMatchObject({
       opportunity: { status: "open" },
@@ -312,8 +314,8 @@ describe("unknown", () => {
     routes = redRoutes(0);
     fetchSpy.mockImplementation((async (input: string) =>
       answer(String(input))) as unknown as typeof fetch);
-    await pass(2);
-    expect(read(NOW + 2 * DAY, true)).toMatchObject([{ key: RED, status: "resolved" }]);
+    await pass(5);
+    expect(read(NOW + 5 * DAY, true)).toMatchObject([{ key: RED, status: "resolved" }]);
   });
 
   test("without credentials or on an unsupported host nothing is asked", async () => {
@@ -328,6 +330,38 @@ describe("unknown", () => {
     await refresh();
     expect(keys(NOW + 2 * DAY)).toEqual([RED]);
     expect(keys(NOW + 4 * DAY)).toEqual([]);
+  });
+
+  test("a failed lookup does not make numbers younger, stored with or without their own time", async () => {
+    for (const update of ["", "SET activity = json_remove(activity, '$.readAt')"]) {
+      useRepos(github());
+      routes = redRoutes(3);
+      await refresh();
+      if (update) fixture.db.run(`UPDATE advisor_host_activity ${update}`);
+      routes = [[/./, Response.json({ message: "x" }, { status: 502 })]];
+      await refresh(NOW + 2 * DAY);
+      expect(keys(NOW + 3 * DAY)).toEqual([RED]);
+      expect(keys(NOW + 3 * DAY + 1)).toEqual([]);
+    }
+  });
+
+  test("a signed-in CLI stays known while the next lookup runs", async () => {
+    putCli("gh", 0);
+    routes = redRoutes(3);
+    await refresh();
+    const asked = Promise.withResolvers<void>();
+    fetchSpy.mockImplementation((() => {
+      asked.resolve();
+      return new Promise(() => {});
+    }) as unknown as typeof fetch);
+    const stop = new AbortController();
+    const running = refresh(NOW + DAY, stop.signal);
+    await asked.promise;
+    expect(read(NOW + DAY)).toMatchObject([{ key: RED }]);
+    expect(read(NOW + DAY)[0]?.requires).toBeUndefined();
+    stop.abort();
+    await running;
+    expect(read(NOW + DAY)[0]?.requires).toBeUndefined();
   });
 
   test("one unreadable signal does not cost the others", async () => {
