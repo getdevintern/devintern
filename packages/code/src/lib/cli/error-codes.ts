@@ -18,6 +18,7 @@
 import { existsSync } from "fs";
 import { homedir } from "os";
 
+import { TRIAL_DELEGATION_REFUSAL } from "../automation/trial-env";
 import { shellQuote, workspaceEnvPrefixFor, workspaceFlagFor } from "../account/worker-pilot";
 import type { NextStep } from "../observability/readiness-json";
 import { doctorCommand, serviceStep, signInStep } from "../observability/readiness-json";
@@ -176,7 +177,9 @@ export const ERROR_CODES = {
     nextStep: "Retry with a listed harness name.",
   },
   delegation_disabled: {
-    meaning: "Direct delegation over MCP is off (`[mcp] allow_direct_delegation = false`).",
+    meaning:
+      "Direct delegation over MCP is off (`[mcp] allow_direct_delegation = false`), or an " +
+      "automation trial tried to queue work.",
     nextStep: "Use the `propose_task` tool; a person applies the proposal.",
   },
   unexpected_error: {
@@ -499,6 +502,7 @@ export function commandWithFlag(
  * `injected-enqueue.ts` and `task-update.ts`.
  */
 export function dependencyErrorCode(message: string): ErrorCode {
+  if (message === TRIAL_DELEGATION_REFUSAL) return "delegation_disabled";
   if (message.startsWith("dependency cycle")) return "dependency_cycle";
   if (message.startsWith("unknown dependency")) return "unknown_dependency";
   if (message.startsWith("cannot depend on")) return "dependency_rejected";

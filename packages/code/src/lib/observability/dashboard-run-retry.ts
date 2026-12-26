@@ -19,6 +19,7 @@ import {
   injectedChildStillRunningMessage,
   interruptedChildStillRunning,
 } from "../workspace/injected-recovery";
+import { startTrial } from "./dashboard-automation-trial";
 import { resolveRetryEligibility } from "./dashboard-data";
 import type { DashboardData } from "./dashboard-data";
 import { MAX_RUNS_LIMIT } from "./dashboard-run-filters";
@@ -330,7 +331,8 @@ function retryInjectedRun(
 /**
  * Re-run the automation behind a retriable automation run — the same
  * safeguards as the dashboard's "Run now" trigger (configured, no run in
- * progress, spawn-mode debounce), with the retry audit trail recording it.
+ * progress, spawn-mode debounce), with the retry audit trail recording it. A
+ * trial is retried as a trial.
  *
  * @param data - Dashboard data source (owns the in-flight automation guard)
  * @param run - The terminal automation run being retried
@@ -346,7 +348,8 @@ async function retryAutomationRun(
   triggerOverride?: (automationId: string) => Promise<ManualTriggerOutcome>,
 ): Promise<ApiResponse> {
   const automationId = run.automationId as string;
-  if (!data.getAutomations().some((item) => item.id === automationId)) {
+  // A trial may be of a pack that is not installed; what it runs is decided when it starts.
+  if (!run.trial && !data.getAutomations().some((item) => item.id === automationId)) {
     return {
       status: 404,
       body: { error: `automation "${automationId}" not found; re-enable it in the config first` },
@@ -365,9 +368,10 @@ async function retryAutomationRun(
     return conflict(`a manual run of "${automationId}" was just triggered and is starting`);
   }
 
-  const trigger =
-    triggerOverride ??
-    ((id: string) => data.getAutomationActions().trigger(id, { actor: actorLabel }));
+  const trigger = run.trial
+    ? (id: string) => startTrial(data, { id, ...(run.repo ? { repo: run.repo } : {}) }, actorLabel)
+    : (triggerOverride ??
+      ((id: string) => data.getAutomationActions().trigger(id, { actor: actorLabel })));
   let outcome: ManualTriggerOutcome;
   try {
     outcome = await trigger(automationId);
@@ -393,7 +397,7 @@ async function retryAutomationRun(
     taskKey: run.taskKey,
     actor: actorLabel,
     action: "triggered",
-    message: `re-ran automation "${automationId}"`,
+    message: run.trial ? `tried "${automationId}" again` : `re-ran automation "${automationId}"`,
   });
 
   return {

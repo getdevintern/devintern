@@ -67,7 +67,7 @@ The [`devintern mcp`](./agent-skills.md#use-devintern-from-your-coding-agent-mcp
 | `wait_timeout`         | The wait deadline passed before the task settled; the task keeps going.                        | Wait again with `devintern worker wait <key> --json`.                                          |
 | `harness_paused`       | Every harness in the worker's chain is usage-limited. A task [pinned](./delegation-control.md) to another harness, or whose repo or team sets [its own `AGENT_HARNESS`](./agent-harness.md#per-repository-harness), may still start.          | Wait until the reset, or clear a false limit with `devintern worker harness clear-limit`.      |
 | `unknown_harness`      | The harness name is not a registered agent harness.                                            | Retry with a listed harness name.                                                              |
-| `delegation_disabled`  | Direct delegation over MCP is off (`[mcp] allow_direct_delegation = false`).                   | Use the `propose_task` tool; a person applies the proposal.                                    |
+| `delegation_disabled`  | Direct delegation over MCP is off (`[mcp] allow_direct_delegation = false`), or an automation trial tried to queue work.                   | Use the `propose_task` tool; a person applies the proposal.                                    |
 | `unexpected_error`     | Anything else; the message says what failed.                                                   | Run `devintern worker doctor --json`.                                                          |
 
 ## Exit codes

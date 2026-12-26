@@ -21,6 +21,7 @@ import type {
   ManualTriggerOutcome,
 } from "./acquirer";
 import type { CronOrIntervalSchedule } from "./config";
+import type { TrialRequest } from "./trial";
 import type {
   ConflictWindowStatus,
   ConflictWindowTriggerOutcome,
@@ -48,6 +49,14 @@ interface ScheduleSource {
   triggerManual(id: string, options?: ManualTriggerOptions): Promise<ManualTriggerOutcome>;
 }
 
+/** The prompt automations, the only jobs that can be tried. */
+interface AutomationSource extends ScheduleSource {
+  triggerTrial?(
+    request: TrialRequest,
+    options?: ManualTriggerOptions,
+  ): Promise<ManualTriggerOutcome>;
+}
+
 /** The review poller's scheduled conflict window, when GitHub reviews are wired. */
 export interface ConflictWindowSource {
   conflictWindowStatus(): ConflictWindowStatus | null;
@@ -61,7 +70,7 @@ export interface AutoMergeJobSource {
 }
 
 export interface ScheduledJobSources {
-  automations: ScheduleSource;
+  automations: AutomationSource;
   estimations?: ScheduleSource;
   /** Resolved per call: reload hooks attach after the dashboard actions are built. */
   conflicts?: () => ConflictWindowSource | undefined;
@@ -202,5 +211,16 @@ export function composeScheduledJobActions(
     return sources.automations.triggerManual(id, options);
   };
 
-  return { list, trigger };
+  const tryOut = async (
+    request: TrialRequest,
+    options?: ManualTriggerOptions,
+  ): Promise<ManualTriggerOutcome> => {
+    // Namespaced ids are the other job types.
+    if (request.id.includes(":") || !sources.automations.triggerTrial) {
+      return { ok: false, reason: "only prompt automations and bundled packs can be tried" };
+    }
+    return sources.automations.triggerTrial(request, options);
+  };
+
+  return { list, trigger, tryOut };
 }

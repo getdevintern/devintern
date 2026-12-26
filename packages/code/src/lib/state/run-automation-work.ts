@@ -15,6 +15,7 @@ import {
 import { AD_HOC_KEY_PREFIX } from "./run-lineage";
 import { parseRunOutputLine } from "./run-outputs";
 import { isInterruptedByStop } from "./run-stats";
+import { notTrialSql } from "./run-trial";
 
 const CONTEXT = "automation work";
 
@@ -118,13 +119,14 @@ function delegatedTasks(db: Database, runs: readonly AutomationRun[]): Delegated
 /**
  * Read the scheduled and manual runs of automations started at or after
  * `since`, oldest first. Runs a clean worker stop interrupted are left out, as
- * in the other rows of the stats: their work resumed in a new run.
+ * in the other rows of the stats: their work resumed in a new run. So are trials.
  */
 export function readAutomationWork(db: Database, since: number): AutomationWork {
   const runs = db
     .query(
       `SELECT id, automation_id, status, started_at, finished_at, pr_url, clean_stop FROM runs
        WHERE origin IN ('scheduled', 'manual') AND automation_id <> '' AND started_at >= ?
+         AND ${notTrialSql(db)}
        ORDER BY started_at, id`,
     )
     .all(since)

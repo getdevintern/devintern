@@ -63,7 +63,7 @@ export function renderRuns(body: { runs: RunRecord[]; total: number }): string {
   const rows = body.runs.map((run) => [
     String(run.id),
     run.status,
-    run.origin,
+    run.trial ? `${run.origin} (trial)` : run.origin,
     runSubject(run),
     run.repo ?? "-",
     formatTime(run.startedAt),
@@ -127,6 +127,7 @@ export function renderRunDetail(body: {
   const fields: [string, string | number | undefined][] = [
     ["Status", run.status],
     ["Origin", run.origin],
+    ["Trial", run.trial ? "yes (nothing was published)" : undefined],
     ["Task", run.taskKey],
     ["Automation", run.automationId],
     ["Attempt", run.attempt],

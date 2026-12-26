@@ -12,6 +12,7 @@ import type { Database } from "bun:sqlite";
 import { deriveTaskTitle } from "../observability/task-title";
 import { runFilterClause } from "./run-rows";
 import type { RunFilter } from "./run-types";
+import { notTrialSql } from "./run-trial";
 
 interface WhereClause {
   where: string;
@@ -51,9 +52,17 @@ function runIdsByTitle(db: Database, base: WhereClause, term: string): number[] 
     .map(({ id }) => id);
 }
 
+/** `base` narrowed to trials or to every other run; unchanged when neither was asked for. */
+function withTrialFilter(db: Database, base: WhereClause, trial: boolean | undefined): WhereClause {
+  if (trial === undefined) return base;
+  const others = notTrialSql(db);
+  const condition = trial ? `NOT (${others})` : others;
+  return { ...base, where: `${base.where ? `${base.where} AND` : "WHERE"} ${condition}` };
+}
+
 /** WHERE clause and bind params for a {@link RunFilter}, including its search term. */
 export function runWhereClause(db: Database, filter: RunFilter): WhereClause {
-  const base = runFilterClause(filter);
+  const base = withTrialFilter(db, runFilterClause(filter), filter.trial);
   const term = filter.search?.trim();
   if (!term) return base;
 

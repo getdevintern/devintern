@@ -4,7 +4,7 @@ sidebarLabel: "Automation Packs"
 description: "Install ready-made recurring automations for your repositories, such as dependency security, CI fixes, flaky tests, docs drift, and review lessons, with 'devintern automations add'."
 section: "Automation"
 order: 2.15
-dateModified: 2026-12-03
+dateModified: 2026-12-26
 ---
 
 # Automation Packs
@@ -14,8 +14,11 @@ An automation pack is a ready-made [recurring automation](./automations.md) for 
 ```bash
 devintern automations list
 devintern automations show dependency-security
+devintern automations try dependency-security --repo web-app
 devintern automations add dependency-security --repo web-app
 ```
+
+`try` runs the pack once and shows you the diff and report without pushing or installing anything. See [Trying an automation first](./automations.md#trying-an-automation-first).
 
 `add` writes the pack prompt to `~/.devintern/prompts/<id>.md` and appends one `[[automations]]` entry that points at it with `prompt_file`. A running worker picks it up without a restart.
 
