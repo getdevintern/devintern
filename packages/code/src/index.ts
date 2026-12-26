@@ -391,6 +391,7 @@ async function main(): Promise<void> {
       console.log("\n📥 Pulling latest changes from remote...");
       const pullResult = await Utils.pullLatestChanges(options.prTargetBranch, {
         verbose: options.verbose,
+        startFromRemote: isWorkerTaskProcess(),
       });
 
       if (pullResult.success) {

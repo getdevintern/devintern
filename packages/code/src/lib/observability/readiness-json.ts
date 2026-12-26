@@ -324,6 +324,24 @@ export function tryFirstTaskStep(workspaceDir: string, repo?: string, home?: str
   };
 }
 
+/** An optional automation that fits the repository. Never installed automatically. */
+export function addAutomationStep(suggestion: {
+  title: string;
+  /** The evidence in the repository. */
+  detail: string;
+  schedule: string;
+  requires?: readonly string[];
+  command: string;
+}): NextStep {
+  const { title, detail, schedule, requires = [], command } = suggestion;
+  const needs = requires.length > 0 ? `; needs ${requires.join(", ")}` : "";
+  return {
+    id: "add-automation",
+    message: `Optional: ${title}. ${detail} Runs ${schedule}${needs}`,
+    command,
+  };
+}
+
 /**
  * Tasks waiting according to the `query` checks, summed over the sources that
  * ran. Undefined when none did (skipped, failed, or nothing is polled).

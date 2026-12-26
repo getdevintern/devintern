@@ -30,6 +30,7 @@ import {
   installSignedOutAgent,
   outputLines,
   parseReport,
+  useHostedOrigin,
 } from "../../helpers/worker-init";
 import { FakeGitHubIssues } from "../../providers/fake-github-issues";
 import { FakeSupabaseAuth, fakeAccessToken } from "../../providers/fake-supabase-auth";
@@ -93,6 +94,95 @@ cliTest(
       );
     });
   },
+);
+
+cliTest(
+  "worker init --non-interactive: automations that fit are optional next steps, never installed",
+  async () => {
+    await withFixture(async (fixture) => {
+      const plain = parseReport((await fixture.init(["--json"])).stdout);
+      expect(plain.nextSteps.map((step) => step.id)).not.toContain("add-automation");
+
+      writeFileSync(join(fixture.repoDir, "bun.lock"), "{}\n");
+      const result = await fixture.init(["--json"]);
+      expect(result.exitCode, result.stderr).toBe(0);
+      const report = parseReport(result.stdout);
+      expect(report.nextSteps.slice(0, -1)).toEqual(plain.nextSteps);
+      const step = report.nextSteps.at(-1);
+      expect(step).toMatchObject({
+        id: "add-automation",
+        message: expect.stringContaining("acme-app has a bun.lock and no Dependabot"),
+        command: expect.stringMatching(
+          /^devintern automations add dependency-security --repo acme-app/,
+        ),
+      });
+      expect(readFileSync(fixture.configPath, "utf8")).not.toContain("dependency-security");
+
+      const added = await fixture.run(step!.command.split(" ").slice(1));
+      expect(added.exitCode, added.stderr).toBe(0);
+      const after = parseReport((await fixture.init(["--json"])).stdout);
+      expect(after.nextSteps).toEqual(plain.nextSteps);
+    });
+  },
+  120_000,
+);
+
+cliTest(
+  "worker init --non-interactive: a code host that never answers adds at most the time limit and no text",
+  async () => {
+    await withFixture(async (fixture) => {
+      let stalled = false;
+      let stalledRequests = 0;
+      // Setup's own checks are answered; the CI history is what never arrives.
+      const host = Bun.serve({
+        hostname: "127.0.0.1",
+        port: 0,
+        idleTimeout: 0,
+        fetch: (request) => {
+          const { pathname } = new URL(request.url);
+          if (pathname === "/repos/e2e-org/fixture") {
+            return Response.json({
+              id: 1,
+              name: "fixture",
+              default_branch: "main",
+              private: true,
+              permissions: { push: true },
+            });
+          }
+          if (stalled && pathname.endsWith("/actions/runs")) {
+            stalledRequests++;
+            return new Promise<Response>(() => {});
+          }
+          return Response.json({ message: "Not Found" }, { status: 404 });
+        },
+      });
+      try {
+        await useHostedOrigin(fixture, "https://github.com/e2e-org/fixture.git");
+        const env = {
+          GITHUB_TOKEN: "ghp_e2e_not_a_token",
+          BUN_OPTIONS: `--preload ${GITHUB_PRELOAD}`,
+          E2E_GITHUB_API_URL: host.url.origin,
+        };
+        const timed = async () => {
+          const startedAt = Date.now();
+          const result = await fixture.init(["--json"], { env });
+          expect(result.exitCode, result.stdout).toBe(0);
+          return { result, ms: Date.now() - startedAt };
+        };
+        await timed();
+        const answered = await timed();
+        stalled = true;
+        const waited = await timed();
+        expect(stalledRequests).toBe(1);
+        expect(waited.ms - answered.ms).toBeLessThan(13_000);
+        expect(waited.result.stdout).toBe(answered.result.stdout);
+        expect(waited.result.stderr).toBe(answered.result.stderr);
+      } finally {
+        await host.stop(true);
+      }
+    });
+  },
+  180_000,
 );
 
 cliTest(

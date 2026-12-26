@@ -31,6 +31,7 @@ import {
   REMAINING_WORK_LABEL,
 } from "../code-host/pr-body";
 import type { PrBodySectionKey } from "../code-host/pr-body";
+import { reviewedOutcome } from "./blocked-outcome-review";
 import { OUTCOME_REASON_MAX_LENGTH, parseImplementationOutcome } from "./implementation-outcome";
 import type { ImplementationOutcome } from "./implementation-outcome";
 import { extractImplementationSummary } from "./implementation-summary";
@@ -563,14 +564,16 @@ export function composeDeliverySummary(
  * @param passes - Later code-changing passes, in order
  * @param latestSessionOutput - Output whose outcome marker stays authoritative
  * @param remaining - Requirements that belong outside this repository
+ * @param reported - The outcome to report instead of the latest session's
  */
 export function renderDeliveryOutput(
   base: string,
   passes: readonly DeliveryPass[],
   latestSessionOutput: string,
   remaining: readonly RemainingWorkItem[] = [],
+  reported: ImplementationOutcome | undefined = parseImplementationOutcome(latestSessionOutput),
 ): string {
-  const outcome = deliveryOutcome(parseImplementationOutcome(latestSessionOutput), remaining);
+  const outcome = deliveryOutcome(reported, remaining);
   const marker = outcome
     ? `\n<!-- devintern:outcome status=${outcome.status}${outcome.reason ? ` reason="${outcome.reason.replace(/"/g, "'")}"` : ""} -->`
     : "";
@@ -619,6 +622,8 @@ export class DeliveryBriefing {
   private readonly remaining = new Map<string, readonly RemainingWorkItem[]>();
   private base: string;
   private latestSessionOutput: string;
+  /** Replaces the latest session's `blocked` outcome once auto-review resolved it. */
+  private correctedOutcome: ImplementationOutcome | undefined;
 
   /**
    * @param implementationOutput - Output of the original implementation session
@@ -644,6 +649,7 @@ export class DeliveryBriefing {
     if (this.passes.length > 0) return this.record("Plan implementation", output);
     this.base = output;
     this.latestSessionOutput = output;
+    this.correctedOutcome = undefined;
     return output;
   }
 
@@ -656,13 +662,36 @@ export class DeliveryBriefing {
    */
   record(prefix: string, output: string): string {
     this.latestSessionOutput = output;
+    this.correctedOutcome = undefined;
     this.add({ label: this.nextLabel(prefix), ...splitPassOutput(output) });
     return output;
   }
 
-  /** Record the auto-review loop's fix passes (reviews without a fix are skipped). */
-  recordAutoReview(history: AutoReviewLoopResult["history"]): void {
-    for (const entry of history) {
+  /**
+   * The blocker the delivery still reports, when its current outcome is
+   * `blocked`.
+   */
+  reportedBlocker(): { reason?: string } | undefined {
+    const outcome = this.correctedOutcome ?? parseImplementationOutcome(this.latestSessionOutput);
+    if (outcome?.status !== "blocked") return undefined;
+    return outcome.reason === undefined ? {} : { reason: outcome.reason };
+  }
+
+  /**
+   * Record the auto-review loop's fix passes (reviews without a fix are
+   * skipped). A `blocked` outcome is replaced when a fix pass resolved or
+   * re-stated the blocker (see `blocked-outcome-review.ts`).
+   */
+  recordAutoReview(result: Pick<AutoReviewLoopResult, "history" | "stopReason">): void {
+    if (this.reportedBlocker()) {
+      this.correctedOutcome = reviewedOutcome(result) ?? this.correctedOutcome;
+      console.log(
+        this.reportedBlocker()
+          ? "🛑 The implementation still counts as blocked after auto-review"
+          : "✅ Auto-review resolved the blocker the implementation reported",
+      );
+    }
+    for (const entry of result.history) {
       if (entry.addressed.length === 0) continue;
       this.add({
         label: this.nextLabel("Auto-review fix"),
@@ -706,10 +735,20 @@ export class DeliveryBriefing {
   render(latestOutput: string): string {
     const remaining = this.remainingWork();
     if (this.passes.length > 0) {
-      return renderDeliveryOutput(this.base, this.passes, this.latestSessionOutput, remaining);
+      return this.renderMerged();
     }
     if (remaining.length === 0) return latestOutput;
     return renderDeliveryOutput(latestOutput, [], latestOutput, remaining);
+  }
+
+  private renderMerged(): string {
+    return renderDeliveryOutput(
+      this.base,
+      this.passes,
+      this.latestSessionOutput,
+      this.remainingWork(),
+      this.correctedOutcome,
+    );
   }
 
   private nextLabel(prefix: string): string {
@@ -727,12 +766,7 @@ export class DeliveryBriefing {
     try {
       writeFileSync(
         join(this.summaryDir, "implementation-summary.md"),
-        renderDeliveryOutput(
-          this.base,
-          this.passes,
-          this.latestSessionOutput,
-          this.remainingWork(),
-        ),
+        this.renderMerged(),
         "utf8",
       );
     } catch (error) {

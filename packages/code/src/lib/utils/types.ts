@@ -91,11 +91,20 @@ export interface UtilsSurface {
     branch: string,
     options?: { verbose?: boolean; cwd?: string },
   ): Promise<{ success: boolean; error?: string }>;
+  fetchRemoteTip(
+    branch: string,
+    options?: { verbose?: boolean; cwd?: string },
+  ): Promise<{ success: true; commit: string } | { success: false; error?: string }>;
+  pullWithoutLeftovers(
+    branch: string,
+    options?: { verbose?: boolean; cwd?: string },
+  ): Promise<{ success: boolean; output: string; error?: string }>;
   pullLatestChanges(
     branch: string,
     options?: {
       verbose?: boolean;
       cwd?: string;
+      startFromRemote?: boolean;
     },
   ): Promise<{ success: boolean; message: string }>;
   gitRefExists(ref: string, options?: { cwd?: string }): Promise<boolean>;
@@ -139,7 +148,7 @@ export interface UtilsSurface {
   createFeatureBranch(
     taskKey: string,
     baseBranch?: string,
-    options?: { cwd?: string },
+    options?: { cwd?: string; startFromRemote?: boolean },
   ): Promise<{ success: boolean; branchName: string; message: string }>;
   continueFeatureBranch(
     branch: string,

@@ -35,6 +35,7 @@ import type {
   NonInteractiveInitDeps,
   NonInteractiveInitReport,
 } from "./worker-init-noninteractive-types";
+import type { SetupOpportunityDeps } from "../advisor/setup-opportunities";
 import type { AgentReuseOffer } from "./agent-reuse";
 import type { TryDeps, TryTask } from "./try-mode";
 import type { LogFn, PromptFn } from "./worker-init-policy";
@@ -78,6 +79,11 @@ export interface WorkerInitDeps {
    * never offers one.
    */
   firstTask?: FirstTaskDeps;
+  /**
+   * The closing suggestions of automations that fit the repository. Without it
+   * the wizard makes none and does not contact the code host for them.
+   */
+  suggestions?: SetupOpportunityDeps;
   /**
    * "Try it on this repo first": the read-only suggestion scan and the
    * foreground run. Without it the try option falls back to the sample task

@@ -16,6 +16,8 @@ import { dirname, join } from "path";
 import { startDashboardServer } from "../src/dashboard-server";
 import { readAdvisor, storeEvaluation } from "../src/lib/advisor/evaluate";
 import type { AdvisorTarget } from "../src/lib/advisor/evaluate";
+import { CheckoutFiles } from "../src/lib/advisor/checkout-files";
+import { packOpportunities, readPackWorkspace } from "../src/lib/advisor/pack-opportunities";
 import { packInstallsFromComments } from "../src/lib/automation/pack-comment";
 import { loadCatalogPack } from "../src/lib/automation/catalog";
 import { installCatalogPack } from "../src/lib/automation/install";
@@ -453,6 +455,38 @@ test("without a worker database opportunities are listed, and it is not created"
     await server.stop(true);
   }
   expect(existsSync(dbPath)).toBe(false);
+});
+
+test("packOpportunities reads the given files, for every repository or only the named one", () => {
+  useWorkspace(toml("api", "web"));
+  put("bun.lock", "x\n", checkout("api"));
+  put("bun.lock");
+  const own = mkdtempSync(join(tmpdir(), "advisor-own-"));
+  try {
+    putDocs(own);
+    const workspace = readPackWorkspace(fixture.workspaceDir);
+    if (!workspace) throw new Error("the workspace cannot be read");
+    const filesOf = (repo: string) => new CheckoutFiles(repo === "web" ? own : checkout(repo));
+    const judge = (only?: string) => {
+      const asked: string[] = [];
+      const hostActivity = ({ name }: { name: string }) => void asked.push(name);
+      const { drafts, unknownKeys } = packOpportunities(workspace, filesOf, hostActivity, only);
+      return {
+        asked,
+        drafts: drafts.map(({ key }) => key),
+        unknownRepos: [...new Set([...unknownKeys].map((key) => key.split(":")[2]))],
+      };
+    };
+    expect(judge()).toEqual({
+      asked: ["api", "web"],
+      drafts: ["pack:dependency-security:api", DOCS],
+      unknownRepos: ["api", "web"],
+    });
+    expect(judge("web")).toEqual({ asked: ["web"], drafts: [DOCS], unknownRepos: ["web"] });
+    expect(judge("gone")).toEqual({ asked: [], drafts: [], unknownRepos: [] });
+  } finally {
+    rmSync(own, { recursive: true, force: true });
+  }
 });
 
 test("the dashboard dismisses and reopens an opportunity", async () => {

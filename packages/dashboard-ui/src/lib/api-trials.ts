@@ -5,7 +5,7 @@ import { useEffect, useState } from "react";
 import { automationRunsUrl } from "./api";
 import type { RunsResponse } from "./api";
 import { ADVISOR_CHANGED_EVENT } from "./api-advisor";
-import { apiRequest } from "./api-automation-packs";
+import { request } from "./api-automation-packs";
 
 export interface TrialRequest {
   /** Configured automation id, or bundled pack id. */
@@ -29,7 +29,7 @@ const RUNS_READ = 20;
 const announce = () => window.dispatchEvent(new CustomEvent(ADVISOR_CHANGED_EVENT));
 
 async function recentTrials({ id, repo }: TrialRequest): Promise<number[] | null> {
-  const result = await apiRequest<RunsResponse>(automationRunsUrl(id, RUNS_READ));
+  const result = await request<RunsResponse>(automationRunsUrl(id, RUNS_READ));
   if (!result.ok) return null;
   return result.body.runs
     .filter((run) => run.trial && (repo === undefined || run.repo === repo))
@@ -41,12 +41,12 @@ export function useTrial(): { trial: TrialState; start: (request: TrialRequest) 
   const [trial, setTrial] = useState<TrialState>({ step: "idle" });
   const [search, setSearch] = useState<{ request: TrialRequest; after: number } | null>(null);
 
-  const start = async (request: TrialRequest) => {
+  const start = async (wanted: TrialRequest) => {
     setTrial({ step: "starting" });
     // The answer names no run: it is the first trial newer than the ones there now.
-    const before = await recentTrials(request);
-    const { id, ...body } = request;
-    const result = await apiRequest<unknown>(`/api/automations/${encodeURIComponent(id)}/trial`, {
+    const before = await recentTrials(wanted);
+    const { id, ...body } = wanted;
+    const result = await request<unknown>(`/api/automations/${encodeURIComponent(id)}/trial`, {
       method: "POST",
       credentials: "same-origin",
       headers: { "Content-Type": "application/json" },
@@ -61,7 +61,7 @@ export function useTrial(): { trial: TrialState; start: (request: TrialRequest) 
     }
     setTrial({ step: "started" });
     announce();
-    if (before) setSearch({ request, after: Math.max(0, ...before) });
+    if (before) setSearch({ request: wanted, after: Math.max(0, ...before) });
   };
 
   useEffect(() => {

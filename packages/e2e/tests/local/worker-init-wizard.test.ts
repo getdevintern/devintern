@@ -266,6 +266,7 @@ ptyTest(
       expect(run.output).toContain("📋 Readiness (the same checks as `devintern worker doctor`):");
       expect(run.output).not.toContain("❌");
       expect(run.output).toContain("🎉 Worker setup complete — the worker is ready.");
+      expect(run.output).not.toContain("💡");
 
       const config = fixture.config();
       expect(config.defaults).toMatchObject({ tracker: "markdown", task_query: "status=todo" });
@@ -278,6 +279,67 @@ ptyTest(
       );
       // The PATH has no systemctl, so no service is offered and no unit file is written.
       expect(fixture.workspaceFiles()).toEqual([".env", "workspace.toml"]);
+    });
+  },
+  180_000,
+);
+
+const SUGGESTION_PROMPT = /Add it\? Enter 1 to add it, or press Enter for none: $/;
+
+ptyTest(
+  "worker init wizard: a repository with a lockfile is offered dependency-security, added only when chosen",
+  async () => {
+    await withWizardFixture(async (fixture, proxy) => {
+      writeFileSync(join(fixture.repoDir, "bun.lock"), "{}\n");
+      const promptFile = join(fixture.workspaceDir, "prompts", "dependency-security.md");
+      const first = markdownAnswers(fixture, { licensing: false });
+      const enter = await runWizard(fixture, proxy, [...first, [SUGGESTION_PROMPT, "\r"]], {
+        licensing: false,
+      });
+      expect(enter.exitCode, enter.output).toBe(0);
+      const block = enter.output.slice(enter.output.indexOf("🎉 Worker setup complete"));
+      expect(block).toContain("💡 Automations that fit acme-app (optional):");
+      expect(block).toContain(
+        "acme-app has a bun.lock and no Dependabot or Renovate configuration.",
+      );
+      expect(block).toContain("Runs Mondays at 08:00.");
+      expect(block).toContain("devintern automations add dependency-security --repo acme-app");
+      expect(readFileSync(fixture.configPath, "utf8")).not.toContain("dependency-security");
+      expect(existsSync(promptFile)).toBe(false);
+
+      // Enter dismissed nothing: the next run offers it again. The tracker is saved by now.
+      const rerun = [first[2]!, first[3]!];
+      const add = await runWizard(fixture, proxy, [...rerun, [SUGGESTION_PROMPT, "1\r"]], {
+        licensing: false,
+      });
+      expect(add.exitCode, add.output).toBe(0);
+      expect(add.output).toContain("✅ Added dependency-security to");
+      const config = readFileSync(fixture.configPath, "utf8");
+      expect(config).toContain('# Installed from automation pack "dependency-security"');
+      expect(config).toContain('repo = "acme-app"');
+      expect(existsSync(promptFile)).toBe(true);
+
+      const after = await runWizard(fixture, proxy, rerun, { licensing: false });
+      expect(after.exitCode, after.output).toBe(0);
+      expect(after.output).not.toContain("💡");
+    });
+  },
+  240_000,
+);
+
+ptyTest(
+  "worker init wizard: Ctrl+C at the suggestions still finishes setup",
+  async () => {
+    await withWizardFixture(async (fixture, proxy) => {
+      writeFileSync(join(fixture.repoDir, "bun.lock"), "{}\n");
+      const answers = markdownAnswers(fixture, { licensing: false });
+      const run = await runWizard(fixture, proxy, [...answers, [SUGGESTION_PROMPT, CTRL_C]], {
+        licensing: false,
+      });
+      expect(run.exitCode, run.output).toBe(0);
+      expect(run.output).toContain("No automation added.");
+      expect(run.output).not.toContain("Setup paused");
+      for (const pattern of STACK_TRACE_PATTERNS) expect(run.output).not.toMatch(pattern);
     });
   },
   180_000,

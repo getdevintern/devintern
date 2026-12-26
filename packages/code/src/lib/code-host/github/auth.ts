@@ -77,17 +77,18 @@ export async function refreshGitHubToken(
  * when no token can be obtained. The token stays in memory.
  *
  * @param options.minValidityMs - Required remaining lifetime (default 15 minutes)
+ * @param options.quiet - Do not warn when no token can be obtained
  */
 export async function githubTokenEnv<T extends Env>(
   env: T,
-  options: { minValidityMs?: number } = {},
+  { quiet, ...options }: { minValidityMs?: number; quiet?: boolean } = {},
 ): Promise<T> {
   const auth = resolveGitHubAuthForApi(env);
   if (auth?.kind !== "oauth") return env;
   try {
     return { ...env, ...injectedGitHubTokenEnv(await auth.getToken(options)) };
   } catch (error) {
-    warnOnce(error);
+    if (!quiet) warnOnce(error);
     return env;
   }
 }

@@ -5,6 +5,7 @@ import { createHash } from "crypto";
 import { DAY_MS } from "../data";
 import { dayOf, HISTORY_DAYS, readHandTasks } from "../history-store";
 import type { HandTask } from "../history-store";
+import type { OpportunityDraft } from "../types";
 import type { OpportunityCheck } from "./check";
 
 const ID = "repeated-task";
@@ -64,7 +65,7 @@ function shownTitle(title: string): string {
 export const repeatedTask: OpportunityCheck = {
   id: ID,
   run: ({ workspace: { config }, history, now }) => {
-    if (!history) return [];
+    if (!history) return { drafts: [] };
     history.data.requireColumns("injected_tasks", ["parent_run_id", "depends_on"]);
     const repos = new Set(config.repos.map((repo) => repo.name));
     const groups = new Map<string, { repo: string; normalized: string; tasks: HandTask[] }>();
@@ -80,11 +81,11 @@ export const repeatedTask: OpportunityCheck = {
       group.tasks.push(task);
       groups.set(id, group);
     }
-    return [...groups.values()]
+    const drafts = [...groups.values()]
       .map((group) => ({ ...group, times: timesQueued(group.tasks) }))
       .filter(({ times }) => times >= MIN_TIMES)
       .sort((a, b) => b.times - a.times)
-      .map(({ repo, normalized, tasks, times }) => {
+      .map(({ repo, normalized, tasks, times }): OpportunityDraft => {
         const subject = createHash("sha256").update(normalized).digest("hex").slice(0, 10);
         const title = shownTitle(tasks.at(-1)?.title ?? normalized);
         return {
@@ -96,5 +97,6 @@ export const repeatedTask: OpportunityCheck = {
           docsPath: "/docs/code/automations",
         };
       });
+    return { drafts };
   },
 };

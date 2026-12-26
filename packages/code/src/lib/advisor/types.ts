@@ -86,12 +86,23 @@ export type OpportunityAction =
       /** Id to install the pack under, when its own is taken in this workspace. */
       automationId?: string;
     }
-  | { kind: "open_docs" };
+  | { kind: "open_docs" }
+  | {
+      /** A change of `workspace.toml`; see `config-change.ts`. */
+      kind: "config_change";
+      /** Where the lines go: `[workspace]`, or `[[repos]] "<name>"`. */
+      section: string;
+      /** `key = value`, as they stand in the file afterwards. */
+      lines: string[];
+      /** Every repository the change affects. */
+      repos: string[];
+    };
 
 /** Something a repository could gain from, before the stored state is merged in. */
 export interface OpportunityDraft {
-  /** `pack:<packId>:<repo>` for a pack, else `<check>:<subject>`; stable between evaluations. */
+  /** `pack:<packId>:<repo>` for a pack, `feature:<name>` for a worker feature, else `<check>:<subject>`; stable between evaluations. */
   key: string;
+  /** The first one, when `action.repos` names more. */
   repo: string;
   title: string;
   /** Names the evidence: files of the repository, or recorded runs and tasks. */

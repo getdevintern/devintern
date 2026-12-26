@@ -34,6 +34,7 @@ import { useTrial } from "@/lib/api-trials";
 import { automationHash } from "@/lib/routes";
 import { formToSchedule, FREQUENCIES, scheduleToForm } from "@/lib/schedule-form";
 import type { Frequency, ScheduleForm } from "@/lib/schedule-form";
+import { useReturnFocus } from "@/lib/use-return-focus";
 import { cn, formatTime } from "@/lib/utils";
 import { formatNextRun, humanizeSchedule } from "@/views/automation-schedule";
 
@@ -508,21 +509,13 @@ export function AddPackDialog({
   returnFocusId: string;
   onClose: () => void;
 }) {
-  const opener = useRef<HTMLElement | null>(null);
+  const focus = useReturnFocus(returnFocusId);
   return (
     <Dialog open={target !== null} onOpenChange={(open) => (open ? undefined : onClose())}>
       <DialogContent
         data-slot="add-pack-dialog"
         className="flex max-h-[calc(100dvh-2rem)] flex-col gap-4 overflow-y-auto p-5 sm:max-w-xl"
-        onOpenAutoFocus={() => {
-          opener.current = document.activeElement as HTMLElement | null;
-        }}
-        onCloseAutoFocus={(event) => {
-          event.preventDefault();
-          // Some browsers do not focus a clicked button: the opener is the body then.
-          const usable = opener.current?.isConnected && opener.current !== document.body;
-          (usable ? opener.current : document.getElementById(returnFocusId))?.focus();
-        }}
+        {...focus}
       >
         {target ? <DialogBody target={target} onClose={onClose} /> : null}
       </DialogContent>

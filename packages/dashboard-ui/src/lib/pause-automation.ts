@@ -2,7 +2,7 @@
 
 import { ADVISOR_CHANGED_EVENT } from "./api-advisor";
 import type { AdvisorFinding } from "./api-advisor";
-import { apiRequest } from "./api-automation-packs";
+import { request } from "./api-automation-packs";
 import type { ApiResult } from "./api-automation-packs";
 
 /** `POST /api/automations/:id/pause` body on success. */
@@ -22,7 +22,7 @@ export function pausableAutomation({ key, check, status }: AdvisorFinding): stri
 
 /** Set `enabled = false` for the automation (`admin`); the advisor's lists reload at once. */
 export async function pauseAutomation(automationId: string): Promise<ApiResult<PausedAutomation>> {
-  const result = await apiRequest<PausedAutomation>(
+  const result = await request<PausedAutomation>(
     `/api/automations/${encodeURIComponent(automationId)}/pause`,
     {
       method: "POST",

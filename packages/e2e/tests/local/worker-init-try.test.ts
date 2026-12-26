@@ -50,6 +50,7 @@ async function runWizard(
   answers: Answer[],
   relayUrl: string = proxy.url,
   command: string[] = ["worker", "init"],
+  env: Record<string, string> = {},
 ): Promise<{ exitCode: number; output: string }> {
   let raw = "";
   const decoder = new TextDecoder();
@@ -67,6 +68,7 @@ async function runWizard(
         DEVINTERN_SKIP_LICENSE_CHECK: "0",
         WORKER_RELAY_URL: relayUrl,
         DEVINTERN_API_BASE: proxy.url,
+        ...env,
       },
       terminal: {
         cols: 200,
@@ -193,6 +195,40 @@ ptyTest(
     }),
   240_000,
 );
+
+for (const continues of [true, false]) {
+  ptyTest(
+    `try mode: ${continues ? "continuing to the worker ends with" : "stopping after the first task shows no"} automations that fit`,
+    () =>
+      withFixture({}, async ({ fixture, proxy }) => {
+        writeFileSync(join(fixture.repoDir, "bun.lock"), "{}\n");
+        await checkedCommand(["git", "add", "bun.lock"], fixture.repoDir, fixture.env);
+        await checkedCommand(["git", "commit", "-m", "Lock"], fixture.repoDir, fixture.env);
+        const answers: Answer[] = [
+          [TRACKER_PROMPT, "\r"],
+          [FIRST_PROMPT, "\r"],
+          [WORKER_PROMPT, continues ? "\r" : "n\r"],
+          ...(continues
+            ? ([
+                [TOKEN_PROMPT, "\r"],
+                [/Add it\? Enter 1 to add it, or press Enter for none: $/, "1\r"],
+              ] as Answer[])
+            : []),
+        ];
+        const run = await runWizard(fixture, proxy, answers, proxy.url, ["worker", "init"], {
+          DEVINTERN_SKIP_LICENSE_CHECK: "1",
+        });
+        expect(run.exitCode, run.output).toBe(0);
+        if (continues) {
+          expect(run.output).toContain("✅ Added dependency-security to");
+        } else {
+          expect(run.output).toContain("Setup stops here");
+          expect(run.output).not.toContain("💡");
+        }
+      }),
+    240_000,
+  );
+}
 
 ptyTest(
   "try mode: a first run that ends incomplete keeps its task available",

@@ -8,6 +8,7 @@ import { existsSync } from "fs";
 
 import { configureSqliteConnection } from "../state/sqlite";
 import { assertStateDbWritable } from "../state/state-write-guard";
+import type { HostActivity } from "./host-activity";
 import type { RepoConfig } from "../workspace/config-types";
 import { readHostActivity } from "./host-store";
 import { withLatestTrials } from "./latest-trials";
@@ -16,7 +17,7 @@ import { CheckoutFiles } from "./checkout-files";
 import { AdvisorData } from "./data";
 import type { OpportunityContext } from "./opportunity-checks/check";
 import { OPPORTUNITY_CHECKS } from "./opportunity-checks/index";
-import { mergeOpportunities, opportunityCheckId, selectShown } from "./opportunity-state";
+import { isKeyOf, matchesUnknown, mergeOpportunities, selectShown } from "./opportunity-state";
 import {
   initOpportunitySchema,
   readStoredOpportunities,
@@ -29,6 +30,7 @@ import {
   readPackWorkspace,
   withAutomationIds,
 } from "./pack-opportunities";
+import type { PackWorkspace } from "./pack-opportunities";
 import type { AdvisorOpportunity, AdvisorReport, OpportunityDraft } from "./types";
 
 export interface OpportunityTarget {
@@ -41,6 +43,22 @@ export interface OpportunityTarget {
    * setup, which runs before the worker has cloned anything.
    */
   checkouts?: ReadonlyMap<string, string>;
+}
+
+/** One repository to judge alone, for packs only: setup offers nothing else. */
+export interface OpportunityFocus {
+  repo: string;
+  /** Numbers just looked up; what they leave unknown is taken from the stored ones. */
+  hostActivity?: HostActivity;
+}
+
+function withStored(live: HostActivity, stored: HostActivity | undefined): HostActivity {
+  return {
+    ci: live.ci ?? stored?.ci ?? null,
+    passedOnRerun: live.passedOnRerun ?? stored?.passedOnRerun ?? null,
+    reviews: live.reviews ?? stored?.reviews ?? null,
+    cliReady: live.cliReady ?? stored?.cliReady ?? null,
+  };
 }
 
 /**
@@ -72,13 +90,42 @@ export function packRepositories({
 interface Evaluation {
   /** Packs first, then the checks in their own order. */
   drafts: OpportunityDraft[];
-  /** Whether a pack, or the check of another opportunity, could not be judged. */
+  /** Whether it could not be told for an opportunity: a stored one keeps its state. */
   isUnknown: (key: string) => boolean;
   stored: AdvisorOpportunity[];
 }
 
-/** Evaluate now, read-only; null when the workspace configuration cannot be read. */
-function evaluateOpportunities(target: OpportunityTarget): Evaluation | null {
+/** Evaluate the packs of one repository; stored opportunities of anything else are left out. */
+function evaluateFocus(
+  workspace: PackWorkspace,
+  filesOf: OpportunityContext["filesOf"],
+  { repo: only, hostActivity: live }: OpportunityFocus,
+  now: number,
+  db?: Database,
+): Evaluation {
+  const activityOf = (repo: RepoConfig) => {
+    const stored = db ? readHostActivity(db, repo, now) : undefined;
+    return live ? withStored(live, stored) : stored;
+  };
+  const { drafts, unknownKeys } = packOpportunities(workspace, filesOf, activityOf, only);
+  return {
+    drafts,
+    isUnknown: (key) => unknownKeys.has(key),
+    stored: (db ? readStoredOpportunities(db) : []).filter(
+      ({ key, repo }) => repo === only && isKeyOf(key, "pack"),
+    ),
+  };
+}
+
+/**
+ * Evaluate now, read-only: the packs by the checkouts and the stored code host
+ * numbers, then the checks. With a focus, only the packs of its repository. Null
+ * when the workspace configuration cannot be read.
+ */
+function evaluateOpportunities(
+  target: OpportunityTarget,
+  focus?: OpportunityFocus,
+): Evaluation | null {
   const workspace = readPackWorkspace(target.workspaceDir);
   if (!workspace) return null;
   const now = target.now ?? Date.now();
@@ -87,36 +134,36 @@ function evaluateOpportunities(target: OpportunityTarget): Evaluation | null {
     return checkout === undefined ? undefined : new CheckoutFiles(checkout);
   };
   const evaluate = (db?: Database): Evaluation => {
+    if (focus) return evaluateFocus(workspace, filesOf, focus, now, db);
     const stored = db ? readStoredOpportunities(db) : [];
-    const dismissed = new Set(
-      stored.filter(({ status }) => status === "dismissed").map(({ key }) => key),
-    );
-    const { drafts: packs, unknownKeys } = packOpportunities(workspace, filesOf, (repo) =>
-      db ? readHostActivity(db, repo, now) : undefined,
-    );
+    const hostOf = (repo: RepoConfig) => (db ? readHostActivity(db, repo, now) : undefined);
+    const packs = packOpportunities(workspace, filesOf, hostOf);
     // A pack that could not be judged is still suggested when it was before.
-    const keptPacks = stored.filter(({ key, status }) => status === "open" && unknownKeys.has(key));
+    const keptPacks = stored.filter(
+      ({ key, status }) => status === "open" && packs.unknownKeys.has(key),
+    );
     const context: OpportunityContext = {
       workspace,
       filesOf,
+      hostOf,
       ...(db ? { history: { db, data: new AdvisorData(db, now, null) } } : {}),
       now,
-      reposWithPack: new Set(
-        [...packs, ...keptPacks].filter(({ key }) => !dismissed.has(key)).map(({ repo }) => repo),
-      ),
+      reposWithPack: new Set([...packs.drafts, ...keptPacks].map(({ repo }) => repo)),
     };
-    const unknownChecks = new Set<string>();
+    const unknown = { keys: new Set(packs.unknownKeys), checks: new Set<string>() };
     const others = OPPORTUNITY_CHECKS.flatMap((check) => {
       try {
-        return check.run(context);
+        const { drafts, unknownKeys = [] } = check.run(context);
+        for (const key of unknownKeys) unknown.keys.add(key);
+        return drafts;
       } catch {
-        unknownChecks.add(check.id);
+        unknown.checks.add(check.id);
         return [];
       }
     });
     return {
-      drafts: [...packs, ...others],
-      isUnknown: (key) => unknownKeys.has(key) || unknownChecks.has(opportunityCheckId(key)),
+      drafts: [...packs.drafts, ...others],
+      isUnknown: (key) => matchesUnknown(key, unknown),
       stored,
     };
   };
@@ -128,13 +175,14 @@ function evaluateOpportunities(target: OpportunityTarget): Evaluation | null {
  * never creates one. A failure leaves the fields out: it must not cost the findings.
  *
  * @param options.all - Include dismissed and resolved ones
+ * @param options.focus - Judge and list the packs of one repository only
  */
 export function readOpportunities(
   target: OpportunityTarget,
-  options: { all?: boolean } = {},
+  options: { all?: boolean; focus?: OpportunityFocus } = {},
 ): Pick<AdvisorReport, "opportunities" | "moreOpportunities"> {
   try {
-    const evaluation = evaluateOpportunities(target);
+    const evaluation = evaluateOpportunities(target, options.focus);
     if (!evaluation) return {};
     const { drafts, stored, isUnknown } = evaluation;
     const merged = mergeOpportunities(drafts, stored, target.now ?? Date.now(), isUnknown);
@@ -153,6 +201,24 @@ export function readOpportunities(
   } catch {
     return {};
   }
+}
+
+/**
+ * What an opportunity suggests right now, judged again from the stored data.
+ * Null when it is not open: dismissed, or its conditions do not hold any more.
+ *
+ * @throws When the workspace configuration or the database cannot be read
+ */
+export function openOpportunity(target: OpportunityTarget, key: string): AdvisorOpportunity | null {
+  const evaluation = evaluateOpportunities(target);
+  if (!evaluation) throw new Error("workspace.toml cannot be read");
+  const { drafts, stored } = evaluation;
+  // From the drafts alone: one it cannot tell about now is not open enough to act on.
+  if (!drafts.some((draft) => draft.key === key)) return null;
+  const found = mergeOpportunities(drafts, stored, target.now ?? Date.now()).find(
+    (opportunity) => opportunity.key === key,
+  );
+  return found?.status === "open" ? found : null;
 }
 
 /** Merge an evaluation into the stored state in one write transaction and return the result. */
