@@ -419,6 +419,14 @@ describe("verify-loops", () => {
       findings: [{ key: "verify-loops:all", metric: { value: 0.273, count: 6, total: 22 } }],
     });
   });
+
+  test("reports exactly a quarter of exactly twenty runs", () => {
+    verifiedRuns(5, 3);
+    verifiedRuns(15, 1);
+    expect(fixture.check(verifyLoops)).toMatchObject({
+      findings: [{ key: "verify-loops:all", metric: { value: 0.25, count: 5, total: 20 } }],
+    });
+  });
 });
 
 describe("recurring-failure", () => {
@@ -442,7 +450,17 @@ describe("recurring-failure", () => {
     expect(fixture.check(recurringFailure)).toMatchObject({
       findings: [{ key: KEY, metric: { value: 5, count: 5, total: 6 } }],
     });
-    fixture.db.run("UPDATE runs SET task_key = 'T-0' WHERE task_key IN ('T-2', 'T-3')");
+    fixture.db.run("UPDATE runs SET task_key = 'T-0' WHERE task_key = 'T-3'");
+    expect(fixture.check(recurringFailure)).toMatchObject({
+      findings: [
+        {
+          key: KEY,
+          detail: expect.stringContaining("5 runs of 3 tasks"),
+          metric: { value: 5, count: 5, total: 6 },
+        },
+      ],
+    });
+    fixture.db.run("UPDATE runs SET task_key = 'T-0' WHERE task_key = 'T-2'");
     expect(fixture.keys(recurringFailure)).toEqual([]);
   });
 
