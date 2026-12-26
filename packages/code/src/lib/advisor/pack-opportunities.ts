@@ -10,11 +10,11 @@ import { join } from "path";
 import { validateCatalog } from "../automation/catalog";
 import type { CatalogPack } from "../automation/catalog";
 import {
+  freePackAutomationId,
   INSTALLED_PACK_COMMENT,
   installedPromptMatches,
   packPromptText,
 } from "../automation/install";
-import { AUTOMATION_PROMPTS_DIR } from "../automation/prompt";
 import { gitLabProjectFromRemote, gitHubSlugFromRemote } from "../workspace/env";
 import { parseWorkspaceConfig } from "../workspace/config";
 import type { RepoConfig, WorkspaceConfig } from "../workspace/config-types";
@@ -37,7 +37,7 @@ const TITLES: Record<string, (repo: string) => string> = {
  */
 const CHECKOUT_NAMES = [BASE_WORKTREE_NAME, PR_JOB_WORKTREE_NAME];
 
-interface PackWorkspace {
+export interface PackWorkspace {
   config: WorkspaceConfig;
   workspaceDir: string;
   /** Automation id → pack id, from the comments `automations add` writes. */
@@ -73,7 +73,7 @@ export function packIdsFromComments(toml: string): Map<string, string> {
 }
 
 /** The workspace as configured now; null when `workspace.toml` is missing or invalid. */
-function readPackWorkspace(workspaceDir: string): PackWorkspace | null {
+export function readPackWorkspace(workspaceDir: string): PackWorkspace | null {
   try {
     const path = workspaceConfigPath(workspaceDir);
     const text = readFileSync(path, "utf8");
@@ -87,18 +87,29 @@ function readPackWorkspace(workspaceDir: string): PackWorkspace | null {
   }
 }
 
-/**
- * Whether `repo` already has the pack, enabled or not, under any id. An entry
- * without a `repo` counts for every repository.
- */
-function hasPack(workspace: PackWorkspace, pack: CatalogPack, repo: string): boolean {
+/** Entries that run in `repo`; one without a `repo` counts for every repository. */
+const entriesFor = ({ config }: PackWorkspace, repo: string) =>
+  config.automations.filter((entry) => entry.repo === undefined || entry.repo === repo);
+
+/** Id of the automation the pack was installed as for `repo`, enabled or not. */
+export function installedPackId(
+  workspace: PackWorkspace,
+  pack: CatalogPack,
+  repo: string,
+): string | undefined {
   const prompt = packPromptText(pack);
-  return workspace.config.automations.some(
+  return entriesFor(workspace, repo).find(
     (entry) =>
-      (entry.repo === undefined || entry.repo === repo) &&
-      (entry.id === pack.id ||
-        workspace.installedFrom.get(entry.id) === pack.id ||
-        installedPromptMatches(entry, prompt, workspace.workspaceDir)),
+      workspace.installedFrom.get(entry.id) === pack.id ||
+      installedPromptMatches(entry, prompt, workspace.workspaceDir),
+  )?.id;
+}
+
+/** Whether `repo` already has the pack under any id, or a hand-written automation with its id. */
+function hasPack(workspace: PackWorkspace, pack: CatalogPack, repo: string): boolean {
+  return (
+    entriesFor(workspace, repo).some((entry) => entry.id === pack.id) ||
+    installedPackId(workspace, pack, repo) !== undefined
   );
 }
 
@@ -109,7 +120,7 @@ function checkoutOf(workspaceDir: string, repo: string): string | undefined {
 }
 
 /** The packs read pull requests with the code host's CLI. */
-function requirements(repo: RepoConfig): string[] | undefined {
+export function packRequirements(repo: RepoConfig): string[] | undefined {
   if (gitHubSlugFromRemote(repo.remote)) return ["gh signed in on the worker host"];
   const gitLabUrl = repo.env.GITLAB_CODE_HOST_URL ?? repo.env.GITLAB_BASE_URL;
   if (gitLabProjectFromRemote(repo.remote, gitLabUrl)) return ["glab signed in on the worker host"];
@@ -133,7 +144,7 @@ export function packOpportunities(
     const checkout = checkouts.get(repo.name) ?? checkoutOf(workspaceDir, repo.name);
     if (checkout === undefined) return [];
     const files = new CheckoutFiles(checkout);
-    const requires = requirements(repo);
+    const requires = packRequirements(repo);
     return packs.flatMap((pack): OpportunityDraft[] => {
       if (hasPack(workspace, pack, repo.name)) return [];
       const evidence = (pack.usefulWhen ?? []).map((signal) => signalEvidence(signal, files));
@@ -163,15 +174,10 @@ export function withAutomationIds(
 ): AdvisorOpportunity[] {
   const automations = readPackWorkspace(workspaceDir)?.config.automations ?? [];
   const taken = new Set(automations.map((entry) => entry.id));
-  const isFree = (id: string) =>
-    !taken.has(id) && !existsSync(join(workspaceDir, AUTOMATION_PROMPTS_DIR, `${id}.md`));
   return opportunities.map((opportunity) => {
     const { action } = opportunity;
     if (opportunity.status !== "open" || action.kind !== "add_pack") return opportunity;
-    let id = action.packId;
-    for (let n = 1; !isFree(id); n++) {
-      id = `${action.packId}-${opportunity.repo}${n === 1 ? "" : `-${n}`}`;
-    }
+    const id = freePackAutomationId(action.packId, opportunity.repo, taken, workspaceDir);
     taken.add(id);
     return id === action.packId
       ? opportunity

@@ -4,7 +4,7 @@ sidebarLabel: "Automations"
 description: "Use when the worker should run a prompt on a schedule: [[automations]] entries, prompt writing, opt-in PRs, no-op and blocked runs, and per-schedule agents."
 section: "Automation"
 order: 2.1
-dateModified: 2026-12-11
+dateModified: 2026-12-26
 ---
 
 # Recurring Automations
@@ -13,7 +13,7 @@ An automation is a prompt the [worker](./worker.md) runs on a schedule. The prom
 
 To configure automations through a coding agent, use the [devintern-workspace skill](https://github.com/getdevintern/devintern/tree/main/plugins/devintern/skills/devintern-workspace). For example: "Add a weekly dependency-health automation for web-app, Mondays at 09:00, opening a PR for at most one verified upgrade."
 
-To start from a ready-made recipe instead of writing a prompt, install a bundled [automation pack](./automation-packs.md): `devintern automations add dependency-security --repo web-app`.
+To start from a ready-made recipe instead of writing a prompt, install a bundled [automation pack](./automation-packs.md): `devintern automations add dependency-security --repo web-app`, or **Add automation** [in the dashboard](./automation-packs.md#add-from-the-dashboard).
 
 ## Defining an automation
 

@@ -7,13 +7,14 @@
  * the user edits the prompt as a Markdown file afterwards.
  */
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "fs";
-import { dirname } from "path";
+import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "fs";
+import { dirname, join } from "path";
 
 import { parseWorkspaceConfig } from "../workspace/config";
+import type { WorkspaceConfig } from "../workspace/config-types";
 import { workerWorkspaceView } from "../workspace/manual-only";
 import { workspaceConfigPath } from "../workspace/paths";
-import type { CatalogPack } from "./catalog";
+import type { CatalogPack, CatalogSchedule } from "./catalog";
 import type { AutomationConfig } from "./config";
 import {
   AUTOMATION_PROMPTS_DIR,
@@ -41,6 +42,8 @@ export interface InstallCatalogPackOptions {
   repo?: string;
   /** Override the installed automation id (defaults to the pack id). */
   id?: string;
+  /** Override the pack's schedule. */
+  schedule?: CatalogSchedule;
   /** Install disabled (`enabled = false`) so the schedule stays off. */
   disabled?: boolean;
 }
@@ -85,10 +88,12 @@ export function installedPromptMatches(
  * Write the pack prompt to `prompts/<id>.md`. An existing file is kept when it
  * already holds this prompt and refused otherwise, so a hand-written prompt is
  * never overwritten.
+ *
+ * @returns Whether the file was created
  */
-function writePromptFile(path: string, prompt: string): void {
+function writePromptFile(path: string, prompt: string): boolean {
   if (existsSync(path)) {
-    if (readFileSync(path, "utf8").replace(/\r\n/g, "\n").trimEnd() === prompt) return;
+    if (readFileSync(path, "utf8").replace(/\r\n/g, "\n").trimEnd() === prompt) return false;
     throw new Error(
       `Prompt file ${path} already exists with different content. ` +
         `Choose another id with --id, or move the file away first.`,
@@ -96,10 +101,85 @@ function writePromptFile(path: string, prompt: string): void {
   }
   mkdirSync(dirname(path), { recursive: true });
   writeFileSync(path, `${prompt}\n`);
+  return true;
+}
+
+/** Write the config; when that fails, take back a prompt file created for it. */
+function writeInstall(
+  config: { path: string; text: string },
+  prompt: { path: string; text: string },
+): void {
+  const created = writePromptFile(prompt.path, prompt.text);
+  try {
+    writeFileSync(config.path, config.text);
+  } catch (error) {
+    if (created) unlinkSync(prompt.path);
+    throw error;
+  }
+}
+
+/**
+ * The id to install a pack under: its own, or one naming the repository
+ * (`docs-drift-web-app`) when an automation or a prompt file has that already.
+ */
+export function freePackAutomationId(
+  packId: string,
+  repo: string,
+  taken: ReadonlySet<string>,
+  workspaceDir: string,
+): string {
+  const isFree = (id: string) =>
+    !taken.has(id) && !existsSync(join(workspaceDir, AUTOMATION_PROMPTS_DIR, `${id}.md`));
+  let id = packId;
+  for (let n = 1; !isFree(id); n++) id = `${packId}-${repo}${n === 1 ? "" : `-${n}`}`;
+  return id;
 }
 
 function schedulesEqual(a: CatalogPack["schedule"], b: CatalogPack["schedule"]): boolean {
   return (a.cron ?? "") === (b.cron ?? "") && (a.interval ?? "") === (b.interval ?? "");
+}
+
+/**
+ * The repository a pack is installed for, or undefined when the entry needs
+ * none because the workspace has at most one.
+ */
+function installTargetRepo(
+  config: WorkspaceConfig,
+  repo: string | undefined,
+  configPath: string,
+): string | undefined {
+  // The worker never runs automations on manual_only repos (validation
+  // rejects them), so only worker repos are install targets, like `worker add`.
+  const workerRepos = workerWorkspaceView(config).repos.map((entry) => entry.name);
+  const manualRepos = config.repos.filter((entry) => entry.manualOnly).map((entry) => entry.name);
+  if (manualRepos.length > 0 && workerRepos.length === 0) {
+    throw new Error(
+      `No repos configured for the worker in ${configPath} (manual_only repos are skipped). ` +
+        "Run `devintern worker add-repo` inside a checkout first.",
+    );
+  }
+  if (repo) {
+    if (manualRepos.includes(repo)) {
+      throw new Error(
+        `Repo "${repo}" is manual_only; the worker does not run automations there. ` +
+          `Worker repos: ${workerRepos.join(", ")}.`,
+      );
+    }
+    if (!workerRepos.includes(repo)) {
+      throw new Error(
+        `Repo "${repo}" does not match any [[repos]] name (${workerRepos.join(", ") || "none"}).`,
+      );
+    }
+  } else if (workerRepos.length > 1) {
+    throw new Error(
+      `This workspace has multiple repositories; pass --repo <name> (${workerRepos.join(", ")}).`,
+    );
+  } else if (manualRepos.length > 0) {
+    // Pin the single worker repo so the entry cannot be read as aimed at a
+    // manual-only checkout.
+    return workerRepos[0];
+  }
+  return repo;
 }
 
 /**
@@ -112,6 +192,7 @@ function schedulesEqual(a: CatalogPack["schedule"], b: CatalogPack["schedule"]):
  */
 export function installCatalogPack(options: InstallCatalogPackOptions): InstallCatalogPackResult {
   const { workspaceDir, pack } = options;
+  const schedule = options.schedule ?? pack.schedule;
   const configPath = options.configPath ?? workspaceConfigPath(workspaceDir);
   if (!existsSync(configPath)) {
     throw new Error(`No workspace.toml at ${configPath}. Run \`devintern worker scaffold\` first.`);
@@ -136,7 +217,7 @@ export function installCatalogPack(options: InstallCatalogPackOptions): InstallC
     const repoMatches = options.repo === undefined || existing.repo === options.repo;
     if (
       installedPromptMatches(existing, prompt, workspaceDir) &&
-      schedulesEqual(existing, pack.schedule) &&
+      schedulesEqual(existing, schedule) &&
       existing.enabled === !options.disabled &&
       (existing.openPr ?? false) === pack.openPr &&
       (existing.allowNoChanges ?? false) === pack.allowNoChanges &&
@@ -150,38 +231,7 @@ export function installCatalogPack(options: InstallCatalogPackOptions): InstallC
     );
   }
 
-  // The worker never runs automations on manual_only repos (validation
-  // rejects them), so only worker repos are install targets, like `worker add`.
-  const workerRepos = workerWorkspaceView(config).repos.map((entry) => entry.name);
-  const manualRepos = config.repos.filter((entry) => entry.manualOnly).map((entry) => entry.name);
-  if (manualRepos.length > 0 && workerRepos.length === 0) {
-    throw new Error(
-      `No repos configured for the worker in ${configPath} (manual_only repos are skipped). ` +
-        "Run `devintern worker add-repo` inside a checkout first.",
-    );
-  }
-  let repo = options.repo;
-  if (repo) {
-    if (manualRepos.includes(repo)) {
-      throw new Error(
-        `Repo "${repo}" is manual_only; the worker does not run automations there. ` +
-          `Worker repos: ${workerRepos.join(", ")}.`,
-      );
-    }
-    if (!workerRepos.includes(repo)) {
-      throw new Error(
-        `Repo "${repo}" does not match any [[repos]] name (${workerRepos.join(", ") || "none"}).`,
-      );
-    }
-  } else if (workerRepos.length > 1) {
-    throw new Error(
-      `This workspace has multiple repositories; pass --repo <name> (${workerRepos.join(", ")}).`,
-    );
-  } else if (manualRepos.length > 0) {
-    // Pin the single worker repo so the entry cannot be read as aimed at a
-    // manual-only checkout.
-    repo = workerRepos[0];
-  }
+  const repo = installTargetRepo(config, options.repo, configPath);
 
   const lines = [
     "",
@@ -190,8 +240,8 @@ export function installCatalogPack(options: InstallCatalogPackOptions): InstallC
     `id = ${tomlBasicString(id)}`,
     `enabled = ${options.disabled ? "false" : "true"}`,
   ];
-  if (pack.schedule.cron) lines.push(`cron = ${tomlBasicString(pack.schedule.cron)}`);
-  if (pack.schedule.interval) lines.push(`interval = ${tomlBasicString(pack.schedule.interval)}`);
+  if (schedule.cron) lines.push(`cron = ${tomlBasicString(schedule.cron)}`);
+  if (schedule.interval) lines.push(`interval = ${tomlBasicString(schedule.interval)}`);
   if (repo) lines.push(`repo = ${tomlBasicString(repo)}`);
   lines.push(`open_pr = ${pack.openPr ? "true" : "false"}`);
   lines.push(`allow_no_changes = ${pack.allowNoChanges ? "true" : "false"}`);
@@ -205,8 +255,7 @@ export function installCatalogPack(options: InstallCatalogPackOptions): InstallC
   // Validate the whole document before persisting anything.
   parseWorkspaceConfig(updated, configPath);
   const promptPath = resolveAutomationPromptPath(promptFile, workspaceDir);
-  writePromptFile(promptPath, prompt);
-  writeFileSync(configPath, updated);
+  writeInstall({ path: configPath, text: updated }, { path: promptPath, text: prompt });
 
   return { id, configPath, added: true, repo, promptPath };
 }
