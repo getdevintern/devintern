@@ -257,6 +257,8 @@ export interface HarnessProbeOptions {
    * is read-only).
    */
   env?: NodeJS.ProcessEnv | Record<string, string>;
+  /** Longest the probe process may run, in milliseconds. Defaults to `PROBE_TIMEOUT_MS`. */
+  timeoutMs?: number;
 }
 
 /**
@@ -437,10 +439,11 @@ export interface AgentHarness {
    */
   createStreamParser?(sink: AgentStreamParserSink): AgentStreamLineParser;
   /**
-   * Best-effort probe of the installed CLI (typically its version), run once
-   * per executable before {@link buildArgs} so version-dependent flags can be
-   * chosen. Implementations must not throw; return `{}` when the version is
-   * unknown so callers fall back to baseline behavior.
+   * Best-effort probe of the installed CLI (typically its version), run
+   * before {@link buildArgs} so version-dependent flags can be chosen. A result
+   * with any field besides `version` is reused for the executable; otherwise the
+   * next invocation probes again. Implementations must not throw; return `{}`
+   * when the version is unknown so callers fall back to baseline behavior.
    *
    * @param executablePath - Resolved path/command of the CLI to probe.
    * @param options - Optional environment for the probe process (defaults to
