@@ -1,4 +1,5 @@
 import { StatusBadge, StatusPill } from "@/components/shared";
+import { TrialBadge } from "@/components/TrialBadge";
 import { TicketKey } from "@/components/TicketKey";
 import type { RunDetailResponse } from "@/lib/api";
 import { automationHash } from "@/lib/routes";
@@ -49,6 +50,7 @@ export function RunHeading({
         ) : (
           <StatusBadge status={run.status} />
         )}
+        <TrialBadge run={run} />
         {pr && !headedByPr ? <PrStateLabel pr={pr} named /> : null}
         {resumable ? (
           <span title={resumable.reason}>

@@ -10,6 +10,7 @@ import { optionalNumber, optionalString, parseRowObject, requireNumber } from ".
 import type { RowRecord } from "./row-parse";
 import { modelRoutingFromRow } from "./run-model-routing";
 import { readColumnNames } from "./worker-state-schema";
+import { notTrialSql } from "./run-trial";
 
 const CONTEXT = "model split tasks";
 
@@ -78,6 +79,7 @@ export function listSplitTasks(db: Database, since: number): SplitTask[] {
          ${queued ? "r.origin = 'local' AND r.started_at < q.created_at" : "NULL"} AS before_queued
        FROM runs r ${queued ? "LEFT JOIN injected_tasks q ON q.task_key = r.task_key" : ""}
        WHERE r.task_key IN (SELECT task_key FROM runs WHERE model_split IS NOT NULL)
+         AND ${notTrialSql(db, "r")}
        ORDER BY r.id`,
     )
     .all();

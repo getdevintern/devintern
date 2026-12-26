@@ -4,7 +4,7 @@ sidebarLabel: "Dashboard access"
 description: "Reach the worker dashboard from another device, control what people there can do, and create access tokens for scripts that call the dashboard API."
 section: "Automation"
 order: 4.05
-dateModified: 2026-12-03
+dateModified: 2026-12-26
 ---
 
 # Dashboard Access Levels and Tokens
@@ -66,8 +66,8 @@ Allowed origins do not authenticate anyone. Who can reach the address is still u
 | Level   | Allows                                                                                                                                                                                                                                                            |
 | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `read`  | Every page (including PR diffs, which show source code), plus marking Inbox notifications read                                                                                                                                                                                                                 |
-| `act`   | Also: new tasks, retries, editing, cancelling, and resuming queued tasks, clearing a harness usage limit, **Run now**, delegating or dismissing a run's [suggestions](./automations.md#suggestions-from-automation-runs), dismissing or reopening an [advisor](./advisor.md) finding, resolving and muting notifications (muting also stops their delivery to your notification channels), and bug reports                                     |
-| `admin` | Also: the workspace assistant, [assistant chats about a run, PR or automation](./dashboard-assistant.md#discuss-a-run-or-pr) (unless `page_chat_level` lowers them to `act`), and changes to the worker's configuration (for example, assistant config proposals) |
+| `act`   | Also: new tasks, retries, editing, cancelling, and resuming queued tasks, clearing a harness usage limit, **Run now**, delegating or dismissing a run's [suggestions](./automations.md#suggestions-from-automation-runs), dismissing, marking as fixed, or reopening an [advisor](./advisor.md) finding or opportunity, resolving and muting notifications (muting also stops their delivery to your notification channels), and bug reports                                     |
+| `admin` | Also: the workspace assistant, [assistant chats about a run, PR or automation](./dashboard-assistant.md#discuss-a-run-or-pr) (unless `page_chat_level` lowers them to `act`), and changes to the worker's configuration (for example, assistant config proposals and [adding an automation pack](./automation-packs.md#add-from-the-dashboard)) |
 
 ### Who gets which level
 

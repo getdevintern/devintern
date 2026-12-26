@@ -11,6 +11,7 @@ import { existsSync } from "fs";
 
 import { configureSqliteConnection } from "../state/sqlite";
 import { assertStateDbWritable } from "../state/state-write-guard";
+import { findingSubject } from "./check";
 import type { AdvisorCheck, CheckResult } from "./check";
 import { ADVISOR_CHECKS } from "./checks/index";
 import {
@@ -20,17 +21,16 @@ import {
   readAdvisorSchedules,
 } from "./data";
 import type { AdvisorSchedule } from "./data";
-import { markOpened, mergeFindings } from "./finding-state";
-import type { EvaluatedChecks, StoredFinding } from "./finding-state";
+import { markFixed, markOpened, mergeFindings, withoutFix } from "./finding-state";
+import type { EvaluatedChecks, LaterRuns, StoredFinding } from "./finding-state";
 import { initAdvisorSchema, readStoredFindings, writeFindings } from "./finding-store";
+import { readOpportunities, storeOpportunities } from "./opportunities";
+import type { OpportunityTarget } from "./opportunities";
+import { withReadDb } from "./read-db";
 import type { AdvisorFinding, AdvisorReport, FindingDraft, SkippedCheck } from "./types";
 
 /** The workspace an evaluation reads. */
-export interface AdvisorTarget {
-  dbPath: string;
-  workspaceDir: string;
-  /** Evaluation time (tests). */
-  now?: number;
+export interface AdvisorTarget extends OpportunityTarget {
   /** Checks to run (tests). */
   checks?: readonly AdvisorCheck[];
 }
@@ -40,11 +40,52 @@ interface Evaluation extends EvaluatedChecks {
   unknownChecks: Set<string>;
   skippedChecks: Set<string>;
   unjudgedKeys: Set<string>;
+  judgedAfter: Map<string, LaterRuns>;
   skipped: SkippedCheck[];
 }
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+/** One check's result, with its findings marked as fixed judged by later runs only. */
+interface CheckOutcome {
+  result: CheckResult;
+  /** Fixed findings the later runs still report. */
+  returned: FindingDraft[];
+  /** Fixed findings with too few later runs. */
+  tooFewLater: string[];
+  judgedAfter: Map<string, LaterRuns>;
+}
+
+function runCheck(
+  check: AdvisorCheck,
+  data: AdvisorData,
+  stored: readonly StoredFinding[],
+): CheckOutcome {
+  const outcome: CheckOutcome = {
+    result: check.run(data),
+    returned: [],
+    tooFewLater: [],
+    judgedAfter: new Map(),
+  };
+  for (const finding of stored) {
+    const { key, fixedAt } = finding;
+    if (finding.check !== check.id || fixedAt === undefined) continue;
+    const later = data.startedAfter(fixedAt);
+    outcome.judgedAfter.set(key, {
+      fixedAt,
+      laterRuns: check.countRuns(later, findingSubject(finding)),
+    });
+    const result = check.run(later);
+    if ("skipped" in result) {
+      outcome.tooFewLater.push(key);
+      continue;
+    }
+    outcome.returned.push(...result.findings.filter((draft) => draft.key === key));
+    if (result.unjudged?.some((subject) => subject.key === key)) outcome.tooFewLater.push(key);
+  }
+  return outcome;
 }
 
 /**
@@ -56,6 +97,7 @@ function runChecks(
   schedules: AdvisorSchedule[] | null,
   now: number,
   checks: readonly AdvisorCheck[],
+  stored: readonly StoredFinding[],
 ): Evaluation {
   const data = new AdvisorData(db, now, schedules);
   // Outside the per-check guard: unreadable run history is a failed evaluation.
@@ -65,12 +107,17 @@ function runChecks(
     unknownChecks: new Set(),
     skippedChecks: new Set(),
     unjudgedKeys: new Set(),
+    judgedAfter: new Map(
+      stored.flatMap(({ key, fixedAt }) =>
+        fixedAt === undefined ? [] : [[key, { fixedAt, laterRuns: 0 }]],
+      ),
+    ),
     skipped: [],
   };
   for (const check of checks) {
-    let result: CheckResult;
+    let outcome: CheckOutcome;
     try {
-      result = check.run(data);
+      outcome = runCheck(check, data, stored);
     } catch (error) {
       evaluation.unknownChecks.add(check.id);
       const reason =
@@ -80,11 +127,15 @@ function runChecks(
       evaluation.skipped.push({ check: check.id, reason });
       continue;
     }
+    const { result, judgedAfter } = outcome;
+    for (const [key, later] of judgedAfter) evaluation.judgedAfter.set(key, later);
+    for (const key of outcome.tooFewLater) evaluation.unjudgedKeys.add(key);
+    evaluation.drafts.push(...outcome.returned);
     if ("skipped" in result) {
       evaluation.skippedChecks.add(check.id);
       evaluation.skipped.push({ check: check.id, reason: result.skipped });
     } else {
-      evaluation.drafts.push(...result.findings);
+      evaluation.drafts.push(...result.findings.filter(({ key }) => !judgedAfter.has(key)));
       for (const { key, reason } of result.unjudged ?? []) {
         evaluation.unjudgedKeys.add(key);
         evaluation.skipped.push({ check: check.id, key, reason });
@@ -94,23 +145,21 @@ function runChecks(
   return evaluation;
 }
 
-/** Run `read` on a read-only connection. */
-function withReadDb<T>(dbPath: string, read: (db: Database) => T): T {
-  const db = new Database(dbPath, { readonly: true });
-  try {
-    configureSqliteConnection(db, { readonly: true });
-    return read(db);
-  } finally {
-    db.close();
-  }
+interface FindingChange {
+  /** Applied to the stored findings, before the evaluation is merged in. */
+  before?: (finding: StoredFinding) => StoredFinding;
+  /** Applied to the merged findings. */
+  after?: (finding: StoredFinding) => StoredFinding;
 }
+
+const unchanged = (finding: StoredFinding) => finding;
 
 /** Merge `evaluation` into the stored state in one write transaction and return the result. */
 function updateFindings(
   dbPath: string,
   evaluation: Evaluation,
   now: number,
-  change: (findings: StoredFinding[]) => StoredFinding[] = (findings) => findings,
+  { before = unchanged, after = unchanged }: FindingChange = {},
 ): StoredFinding[] {
   assertStateDbWritable(dbPath);
   const db = new Database(dbPath);
@@ -119,8 +168,8 @@ function updateFindings(
     initAdvisorSchema(db);
     return db
       .transaction(() => {
-        const merged = mergeFindings(evaluation, readStoredFindings(db), now);
-        const findings = change(markOpened(merged, now));
+        const merged = mergeFindings(evaluation, readStoredFindings(db).map(before), now);
+        const findings = markOpened(merged, now).map(after);
         writeFindings(db, findings, now);
         return findings;
       })
@@ -130,15 +179,17 @@ function updateFindings(
   }
 }
 
-function evaluate(target: AdvisorTarget, now: number) {
+/** @param before - Change to the stored findings to evaluate them with */
+function evaluate(target: AdvisorTarget, now: number, before = unchanged) {
   const schedules = readAdvisorSchedules(target.workspaceDir);
-  return withReadDb(target.dbPath, (db) => ({
-    evaluation: runChecks(db, schedules, now, target.checks ?? ADVISOR_CHECKS),
-    stored: readStoredFindings(db),
-  }));
+  return withReadDb(target.dbPath, (db) => {
+    const stored = readStoredFindings(db).map(before);
+    const checks = target.checks ?? ADVISOR_CHECKS;
+    return { evaluation: runChecks(db, schedules, now, checks, stored), stored };
+  });
 }
 
-const STATUS_ORDER = { open: 0, dismissed: 1, resolved: 2 };
+const STATUS_ORDER = { open: 0, dismissed: 1, fixed: 2, resolved: 3 };
 const SEVERITY_ORDER = { warning: 0, info: 1 };
 
 /** Open findings first, warnings before information, then registry order. */
@@ -155,13 +206,19 @@ function sortFindings(findings: readonly StoredFinding[]): StoredFinding[] {
 }
 
 function toPublic({ dismissedValue: _dismissedValue, ...finding }: StoredFinding): AdvisorFinding {
-  return finding;
+  if (finding.status !== "open" || finding.fixedAt === undefined) return finding;
+  const date = new Date(finding.fixedAt).toISOString().slice(0, 10);
+  return {
+    ...finding,
+    detail: `${finding.detail} It came back after being marked as fixed on ${date}; only later runs count.`,
+  };
 }
 
 /**
- * Evaluate now, read-only, with the stored state merged in.
+ * Evaluate now, read-only, with the stored state merged in. Without a worker
+ * database only the opportunities are evaluated: they need no run history.
  *
- * @param options.all - Include dismissed and resolved findings
+ * @param options.all - Include dismissed, fixed and resolved findings and opportunities
  * @throws When the database exists but cannot be read
  */
 export function readAdvisor(target: AdvisorTarget, options: { all?: boolean } = {}): AdvisorReport {
@@ -171,19 +228,22 @@ export function readAdvisor(target: AdvisorTarget, options: { all?: boolean } = 
   if (!existsSync(target.dbPath)) {
     const reason = "no worker database yet";
     const skipped = ADVISOR_CHECKS.map((check) => ({ check: check.id, reason }));
-    return { ...report, findings: [], skipped, notEvaluated: true };
+    const opportunities = readOpportunities({ ...target, now }, options);
+    return { ...report, findings: [], skipped, notEvaluated: true, ...opportunities };
   }
   const { evaluation, stored } = evaluate(target, now);
   const findings = sortFindings(mergeFindings(evaluation, stored, now))
     .filter((finding) => options.all || finding.status === "open")
     .map(toPublic);
-  return { ...report, findings, skipped: evaluation.skipped };
+  const opportunities = readOpportunities({ ...target, now }, options);
+  return { ...report, findings, skipped: evaluation.skipped, ...opportunities };
 }
 
-/** Evaluate and store the findings with their state (the worker's daily pass). */
+/** Evaluate and store findings and opportunities with their state (the worker's daily pass). */
 export function storeEvaluation(target: AdvisorTarget): void {
   const now = target.now ?? Date.now();
   updateFindings(target.dbPath, evaluate(target, now).evaluation, now);
+  storeOpportunities({ ...target, now });
 }
 
 /** Outcome of {@link setFindingStatus}. */
@@ -191,25 +251,43 @@ export type FindingStatusChange =
   | { ok: true; finding: AdvisorFinding }
   | { ok: false; reason: "not_found" | "resolved" };
 
+export type FindingAction =
+  | { status: "dismissed"; reason?: string }
+  | { status: "fixed" }
+  | { status: "open" };
+
 /**
- * Dismiss or reopen one finding. Evaluates first, so a finding the worker has
- * not stored yet can be dismissed, and a reopened one is `resolved` at once when
- * its check no longer reports it.
+ * Dismiss, mark as fixed, or reopen one finding. Evaluates first, so a finding
+ * the worker has not stored yet can be changed. Reopening forgets that it was
+ * marked as fixed, also when it is resolved by now, and leaves it `resolved`
+ * when its check does not report it from all runs either.
  */
 export function setFindingStatus(
   target: AdvisorTarget,
   key: string,
-  action: { status: "dismissed"; reason?: string } | { status: "open" },
+  action: FindingAction,
 ): FindingStatusChange {
   const now = target.now ?? Date.now();
-  const { evaluation, stored } = evaluate(target, now);
-  const current = mergeFindings(evaluation, stored, now).find((finding) => finding.key === key);
+  const first = evaluate(target, now);
+  const current = mergeFindings(first.evaluation, first.stored, now).find(
+    (finding) => finding.key === key,
+  );
   if (!current) return { ok: false, reason: "not_found" };
-  if (current.status === "resolved") return { ok: false, reason: "resolved" };
+  const forgetsFix = action.status === "open" && current.fixedAt !== undefined;
+  if (current.status === "resolved" && !forgetsFix) return { ok: false, reason: "resolved" };
+  const before = (finding: StoredFinding) =>
+    forgetsFix && finding.key === key ? withoutFix(finding) : finding;
+  const evaluation = forgetsFix ? evaluate(target, now, before).evaluation : first.evaluation;
   const reported = evaluation.drafts.some((draft) => draft.key === key);
-  const decide = (finding: StoredFinding): StoredFinding => {
+  const after = (finding: StoredFinding): StoredFinding => {
     if (finding.key !== key) return finding;
-    const { dismissedValue: _value, dismissedReason: _reason, ...rest } = finding;
+    if (action.status === "fixed") return markFixed(finding, now);
+    const {
+      dismissedValue: _value,
+      dismissedReason: _reason,
+      laterRuns: _later,
+      ...rest
+    } = finding;
     if (action.status === "dismissed") {
       return {
         ...rest,
@@ -218,13 +296,13 @@ export function setFindingStatus(
         ...(action.reason ? { dismissedReason: action.reason } : {}),
       };
     }
-    const resolved = !reported && !evaluation.unknownChecks.has(finding.check);
-    if (!resolved) return { ...rest, status: "open" };
+    const unknown = evaluation.unknownChecks.has(finding.check) && finding.status !== "resolved";
+    if (reported || unknown) return { ...rest, status: "open", openedAt: rest.openedAt ?? now };
     const { openedAt: _openedAt, ...closed } = rest;
     return { ...closed, status: "resolved" };
   };
-  const updated = updateFindings(target.dbPath, evaluation, now, (findings) =>
-    findings.map(decide),
-  ).find((finding) => finding.key === key);
+  const updated = updateFindings(target.dbPath, evaluation, now, { before, after }).find(
+    (finding) => finding.key === key,
+  );
   return updated ? { ok: true, finding: toPublic(updated) } : { ok: false, reason: "not_found" };
 }

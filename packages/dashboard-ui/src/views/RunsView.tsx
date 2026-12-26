@@ -2,6 +2,7 @@ import { Fragment, useEffect, useMemo, useState } from "react";
 import { ChevronDown, ChevronLeft, ChevronRight, CornerDownRight, SearchX } from "lucide-react";
 
 import { OutcomeClassBadge } from "@/components/OutcomeClassBadge";
+import { TrialBadge } from "@/components/TrialBadge";
 import { RunSearchField } from "@/components/RunSearchField";
 import { RunResult } from "@/components/RunResult";
 import { EmptyState, FilterSelect, StatusBadge } from "@/components/shared";
@@ -527,7 +528,10 @@ export function RunsTable({
                       </div>
                     </TableCell>
                     <TableCell className="px-4 py-2.5">
-                      <StatusBadge status={run.status} />
+                      <div className="flex items-center gap-1.5">
+                        <StatusBadge status={run.status} />
+                        <TrialBadge run={run} />
+                      </div>
                     </TableCell>
                     <TableCell className="px-4 py-2.5">
                       <RunOutcome run={run} />
@@ -563,7 +567,10 @@ export function RunsTable({
                             </div>
                           </TableCell>
                           <TableCell className="px-4 py-2">
-                            <StatusBadge status={attempt.status} />
+                            <div className="flex items-center gap-1.5">
+                              <StatusBadge status={attempt.status} />
+                              <TrialBadge run={attempt} />
+                            </div>
                           </TableCell>
                           <TableCell className="px-4 py-2">
                             <RunOutcome run={attempt} />
@@ -622,6 +629,7 @@ export function RunsTable({
                   <RunTitle run={run} search={search} />
                   <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
                     <StatusBadge status={run.status} />
+                    <TrialBadge run={run} />
                     <span className="tabular-nums" title={formatFullTime(run.startedAt)}>
                       {formatStarted(run.startedAt, now)}
                     </span>
@@ -662,6 +670,7 @@ export function RunsTable({
                         <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
                           <span className="text-[0.8125rem]">{attemptLabel(attempt)}</span>
                           <StatusBadge status={attempt.status} />
+                          <TrialBadge run={attempt} />
                           <span className="tabular-nums">
                             {formatStarted(attempt.startedAt, now)}
                           </span>

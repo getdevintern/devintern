@@ -1,4 +1,5 @@
 import type { DeliveryCheckpoint } from "../task/delivery-checkpoint";
+import { isTrialRun } from "../automation/trial-env";
 import { captureError, redactText } from "@devintern/utils";
 import type { AgentHarness } from "@devintern/agent-harness";
 import { isWorkerTaskProcess, runContext } from "../cli/context";
@@ -262,6 +263,7 @@ export function createGitHelpers(ctx: FinalizeContext) {
   // Recorded before anything that may push: a stop can kill this process after
   // the remote took the commits and before it gets to say so.
   const recordPushIntent = async () => {
+    if (isTrialRun()) return undefined;
     const branch = await Utils.getCurrentBranch();
     const sha = readHeadSha();
     if (!branch || !sha) return undefined;

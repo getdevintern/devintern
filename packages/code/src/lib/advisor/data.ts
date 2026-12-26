@@ -13,6 +13,7 @@ import type { CronOrIntervalSchedule } from "../automation/config";
 import { ESTIMATION_JOB_PREFIX } from "../automation/scheduled-jobs";
 import { START_FAILURE_STAGE } from "../automation/start-failure";
 import { RunPrWorkReader } from "../state/run-pr-work";
+import { notTrialSql } from "../state/run-trial";
 import { loadWorkspaceConfig } from "../workspace/config";
 import { workspaceConfigPath } from "../workspace/paths";
 import { scheduledEstimations } from "../workspace/worker-mode";
@@ -185,12 +186,26 @@ export class AdvisorData {
    * @param db - Read-only connection to the workspace database
    * @param now - Evaluation time (epoch ms)
    * @param configured - Enabled schedules; null when the config is unreadable
+   * @param after - Only runs that started later count (a finding marked as fixed)
    */
   constructor(
     private readonly db: Database,
     readonly now: number,
     private readonly configured: AdvisorSchedule[] | null,
+    readonly after?: number,
   ) {}
+
+  /** The same view, counting only runs that started after `at`. */
+  startedAfter(at: number): AdvisorData {
+    const later = new AdvisorData(this.db, this.now, this.configured, at);
+    later.windowRuns = this.runs().filter((run) => later.counts(run));
+    return later;
+  }
+
+  /** Whether a run may be judged; {@link runs} has only these. */
+  counts(run: AdvisorRun): boolean {
+    return this.after === undefined || run.startedAt > this.after;
+  }
 
   private columns(table: string): ReadonlySet<string> {
     let names = this.columnCache.get(table);
@@ -221,13 +236,18 @@ export class AdvisorData {
     return this.columns("runs").size > 0;
   }
 
-  /** Runs started within the last `days` (at most the advisor window), newest first. */
+  /** Runs started within the last `days` (at most the advisor window), newest first; no trials. */
   runs(days: number = ADVISOR_WINDOW_DAYS): readonly AdvisorRun[] {
     this.windowRuns ??= (
       this.db
-        .query(`SELECT ${this.runSelect()} FROM runs WHERE started_at >= ? ORDER BY id DESC`)
+        .query(
+          `SELECT ${this.runSelect()} FROM runs
+           WHERE started_at >= ? AND ${notTrialSql(this.db)} ORDER BY id DESC`,
+        )
         .all(this.now - ADVISOR_WINDOW_DAYS * DAY_MS) as Row[]
-    ).flatMap((row) => toRun(row) ?? []);
+    )
+      .flatMap((row) => toRun(row) ?? [])
+      .filter((run) => this.counts(run));
     if (days >= ADVISOR_WINDOW_DAYS) return this.windowRuns;
     const since = this.now - days * DAY_MS;
     return this.windowRuns.filter((run) => run.startedAt >= since);
@@ -269,10 +289,15 @@ export class AdvisorData {
     };
   }
 
-  /** Newest runs of one schedule (any age, newest first) and the start of its first one. */
+  /**
+   * Newest runs of one schedule (any age, newest first) and the start of its
+   * first one. Not limited to {@link counts}: older runs still show that the
+   * schedule was alive.
+   */
   scheduleHistory(schedule: AdvisorSchedule): { runs: AdvisorRun[]; firstStartedAt?: number } {
     this.requireColumns("runs", ["automation_id"]);
-    const where = `automation_id = ? AND origin ${schedule.kind === "estimation" ? "=" : "<>"} 'estimate'`;
+    const where = `automation_id = ? AND origin ${schedule.kind === "estimation" ? "=" : "<>"} 'estimate'
+      AND ${notTrialSql(this.db)}`;
     const runs = this.db
       .query(`SELECT ${this.runSelect()} FROM runs WHERE ${where} ORDER BY id DESC LIMIT ?`)
       .all(schedule.runKey, SCHEDULE_HISTORY_LIMIT) as Row[];

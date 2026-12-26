@@ -127,14 +127,16 @@ function judge(data: AdvisorData, schedule: AdvisorSchedule): FindingDraft | nul
   // No row, or a row for the previous schedule: the worker has not taken it up yet.
   if (!state || state.scheduleSpec !== scheduleSpec(schedule.schedule)) return undefined;
   const { runs, firstStartedAt } = data.scheduleHistory(schedule);
-  const knownSince =
-    state.registeredAt ?? Math.min(firstStartedAt ?? Infinity, state.lastScheduledAt ?? Infinity);
+  const knownSince = Math.max(
+    state.registeredAt ?? Math.min(firstStartedAt ?? Infinity, state.lastScheduledAt ?? Infinity),
+    data.after ?? -Infinity,
+  );
   const limit = silenceLimit(schedule.schedule, now);
   if (knownSince > limit) return undefined;
 
   const retrying = retriedRun(runs, state, now);
   const failures = unrecoveredStartFailures(schedule, runs, state).filter(
-    (run) => run !== retrying,
+    (run) => run !== retrying && data.counts(run),
   );
   // Before starts were recorded, a sweep that found nothing to estimate looks like a miss.
   const startsKnown = schedule.kind === "automation" || state.registeredAt !== undefined;
@@ -153,6 +155,12 @@ export const scheduleMissed: AdvisorCheck = {
   nextStep: (finding) =>
     `Check that the worker is running (\`devintern worker status\`) and why "${findingSubject(finding)}" ` +
     "did not start (`devintern worker logs --level warn`).",
+  countRuns(data, subject) {
+    const schedule = data.schedules().find(({ id }) => id === subject);
+    return schedule
+      ? data.scheduleHistory(schedule).runs.filter((run) => data.counts(run)).length
+      : 0;
+  },
   run(data) {
     const schedules = data.schedules();
     if (schedules.length === 0) return { skipped: "no enabled automations or estimations" };

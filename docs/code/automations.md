@@ -4,7 +4,7 @@ sidebarLabel: "Automations"
 description: "Use when the worker should run a prompt on a schedule: [[automations]] entries, prompt writing, opt-in PRs, no-op and blocked runs, and per-schedule agents."
 section: "Automation"
 order: 2.1
-dateModified: 2026-12-11
+dateModified: 2026-12-26
 ---
 
 # Recurring Automations
@@ -13,7 +13,7 @@ An automation is a prompt the [worker](./worker.md) runs on a schedule. The prom
 
 To configure automations through a coding agent, use the [devintern-workspace skill](https://github.com/getdevintern/devintern/tree/main/plugins/devintern/skills/devintern-workspace). For example: "Add a weekly dependency-health automation for web-app, Mondays at 09:00, opening a PR for at most one verified upgrade."
 
-To start from a ready-made recipe instead of writing a prompt, install a bundled [automation pack](./automation-packs.md): `devintern automations add dependency-security --repo web-app`.
+To start from a ready-made recipe instead of writing a prompt, install a bundled [automation pack](./automation-packs.md): `devintern automations add dependency-security --repo web-app`, or **Add automation** [in the dashboard](./automation-packs.md#add-from-the-dashboard).
 
 ## Defining an automation
 
@@ -60,7 +60,32 @@ Prompt files keep `workspace.toml` short enough to read once you have more than 
 
 A worker with at least one automation runs even without a task query. Edits to `workspace.toml` apply without a restart; an invalid entry is logged and the last valid config keeps running. A prompt file is read when each occurrence starts, so prompt edits apply to the next run without a reload. `devintern worker doctor` reports a `prompt_file` that is missing or empty. You can also ask the [dashboard assistant](./dashboard-assistant.md#proposals-and-apply) to edit a prompt file in `~/.devintern/prompts/`.
 
-To try an entry without waiting for its schedule, use **Run now** in the [dashboard](./dashboard.md#run-an-automation-now). It runs the same pipeline with the same `open_pr` setting.
+To run an entry for real without waiting for its schedule, use **Run now** in the [dashboard](./dashboard.md#run-an-automation-now). It runs the same pipeline with the same `open_pr` setting.
+
+## Trying an automation first
+
+A trial runs an automation once and shows you the result without opening a pull request. It works for a bundled [pack](./automation-packs.md) you have not installed and for any configured automation, including a disabled one:
+
+```bash
+devintern automations try dependency-security --repo web-app
+devintern worker runs --automation dependency-security
+devintern worker runs artifacts <run id>
+```
+
+The run page in the dashboard marks the run as a **Trial** and lists its **Trial report** and **Trial diff** under the run's artifacts. Both stay after the worktree is removed.
+
+- The worker must be running with its dashboard enabled, as for **Run now**. The same license, usage-limit and overlap rules apply: a scheduled occurrence that comes due during a trial is skipped.
+- The agent gets the same prompt, sandbox and checks as in a real run, plus a note that this is a trial. DevIntern commits only in the run's worktree. It does not push, open or merge a pull request, write to your tracker, queue delegated tasks, or send notifications.
+- `workspace.toml`, `prompts/`, and the automation's schedule and last run are not changed.
+- Retrying a failed trial starts another trial.
+- Trials are left out of delivery and automation statistics and the [advisor](./advisor.md)'s problem checks. Their agent usage still counts in usage totals.
+- Secrets are redacted from the diff and report. Files that usually hold credentials, such as `.env`, are listed by name only. A diff over about 480 KB is cut, and its title says so.
+
+`--repo` is required for a pack when the workspace has several repositories. A configured automation is tried in its own `repo`.
+
+> **What a trial cannot prevent.** DevIntern skips its own publishing steps and tells the agent not to change anything outside the worktree, but it does not take away the agent's credentials. An agent with a signed-in `gh` or `glab`, or other tokens in its environment, can still write to the code host or another service itself. Review the prompt first if that matters, or try it with an account that has read access only.
+>
+> Your own [pipeline plugins](./pipeline-plugins.md) also run in a trial. A plugin that writes somewhere else should skip that when `DEVINTERN_AUTOMATION_TRIAL` is `1`.
 
 ## Writing good prompts
 
@@ -190,6 +215,7 @@ These files are only run inputs and are safe to delete.
 
 | Symptom                                      | Fix                                                                                                    |
 | -------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| `automations try` cannot reach the worker    | Start `devintern worker` with its dashboard enabled. After an upgrade, restart an older worker first.  |
 | No occurrences fire after editing the TOML   | Check the worker log for validation errors naming the entry. A changed schedule waits for its next time. |
 | `cannot start: prompt_file … does not exist` (or `is empty`) | Create the file, or fix the path. Relative paths start at `~/.devintern`, not the repository. |
 | `occurrence skipped: previous run is active` | The previous occurrence is still running. Use a longer schedule for long prompts.                      |

@@ -18,6 +18,8 @@ import { existsSync, readFileSync, readdirSync } from "fs";
 import { dirname, isAbsolute, join, relative, resolve } from "path";
 import { fileURLToPath } from "url";
 
+import { isSignalId, SIGNAL_IDS } from "../advisor/signals";
+import type { SignalId } from "../advisor/signals";
 import { parseCronOrIntervalSchedule } from "./config";
 
 export const CATALOG_INDEX_FILE = "catalog.json";
@@ -42,6 +44,11 @@ export interface CatalogPack {
   version: number;
   /** Whether a run that changes nothing is a success (`allow_no_changes`). */
   allowNoChanges: boolean;
+  /**
+   * Advisor signals that must all hold for the pack to be suggested for a
+   * repository. Without it the pack is installable but never suggested.
+   */
+  usefulWhen?: SignalId[];
   /** Resolved prompt body (the contents of `prompt.md`). */
   prompt: string;
   /** Pack-relative prompt file name. */
@@ -198,6 +205,28 @@ function parsePackVersion(
   return value;
 }
 
+/** Parse the optional `usefulWhen`: at least one signal id, all known to the advisor. */
+function parsePackUsefulWhen(
+  manifest: Record<string, unknown>,
+  id: string,
+  issues: CatalogIssue[],
+): SignalId[] | undefined {
+  const value = manifest.usefulWhen;
+  if (value === undefined) return undefined;
+  if (Array.isArray(value) && value.length > 0 && value.every(isSignalId)) return value;
+  const unknown = Array.isArray(value) ? value.filter((signal) => !isSignalId(signal)) : [];
+  const problem =
+    unknown.length > 0
+      ? `usefulWhen has unknown signal ${unknown.map((signal) => JSON.stringify(signal)).join(", ")}`
+      : "usefulWhen must be a non-empty array of signal ids";
+  issues.push({
+    level: "error",
+    packId: id,
+    message: `Pack "${id}": ${problem} (known: ${SIGNAL_IDS.join(", ")}).`,
+  });
+  return undefined;
+}
+
 /** Resolve a pack's prompt file and read its body. */
 function parsePackPrompt(
   packDir: string,
@@ -274,6 +303,7 @@ function parsePackManifest(
     );
   }
 
+  const usefulWhen = parsePackUsefulWhen(manifest, id, issues);
   const pack: CatalogPack = {
     id,
     name: requiredPackString(manifest, "name", id, issues),
@@ -282,6 +312,7 @@ function parsePackManifest(
     version: parsePackVersion(manifest, id, issues),
     openPr: parsePackBoolean(manifest, "openPr", id, issues),
     allowNoChanges: parsePackBoolean(manifest, "allowNoChanges", id, issues),
+    ...(usefulWhen ? { usefulWhen } : {}),
     ...parsePackPrompt(packDir, manifest, id, issues),
     dir: packDir,
   };
