@@ -1,10 +1,19 @@
 /**
  * The signals a pack can name in `usefulWhen`: facts about a repository that
- * make the pack worth suggesting. Each is read from the files of its checkout
- * and prefers missing a case over a wrong suggestion.
+ * make the pack worth suggesting. Each is read from the files of its checkout or
+ * from the stored numbers of its code host, and prefers missing a case over a
+ * wrong suggestion.
  */
 
 import type { CheckoutFiles } from "./checkout-files";
+import {
+  CI_WINDOW_DAYS,
+  MIN_FAILED_COMMITS,
+  MIN_PASSED_ON_RERUN,
+  MIN_REVIEWS,
+  REVIEW_WINDOW_DAYS,
+} from "./host-activity";
+import type { HostActivity } from "./host-activity";
 
 /**
  * Lockfiles at the repository root that an audit tool of their ecosystem reads.
@@ -103,15 +112,54 @@ function documentationSet(files: CheckoutFiles): string | null {
   return folder ? `at least ${MIN_DOCS_PAGES} Markdown pages under ${folder}/` : null;
 }
 
+/** What is known about a repository; a part that could not be read is absent. */
+export interface SignalSources {
+  files?: CheckoutFiles;
+  host?: HostActivity;
+}
+
+function fromFiles(evidence: (files: CheckoutFiles) => string | null) {
+  return ({ files }: SignalSources) => {
+    if (!files) throw new Error("no checkout");
+    return evidence(files);
+  };
+}
+
+function fromHost<K extends keyof HostActivity>(
+  key: K,
+  evidence: (value: NonNullable<HostActivity[K]>) => string | null,
+) {
+  return ({ host }: SignalSources) => {
+    const value = host?.[key];
+    if (value === undefined || value === null) throw new Error(`${key} is unknown`);
+    return evidence(value);
+  };
+}
+
 /**
  * Signal id → its evidence, worded to follow "<repo> has"; null when it does
- * not hold. The text names files from the lists above, never repository content.
- * One that cannot tell throws.
+ * not hold. The text names files from the lists above and counts, never
+ * repository content. One that cannot tell throws.
  */
 const SIGNALS = {
-  "lockfile-without-update-tool": unwatchedLockfile,
-  "documentation-set": documentationSet,
-} satisfies Record<string, (files: CheckoutFiles) => string | null>;
+  "lockfile-without-update-tool": fromFiles(unwatchedLockfile),
+  "documentation-set": fromFiles(documentationSet),
+  "default-branch-often-red": fromHost("ci", ({ failedCommits, commits }) =>
+    failedCommits >= MIN_FAILED_COMMITS
+      ? `CI failures on ${failedCommits} of the ${commits} most recent commits tested on its default branch`
+      : null,
+  ),
+  "runs-pass-on-rerun": fromHost("passedOnRerun", (runs) =>
+    runs >= MIN_PASSED_ON_RERUN
+      ? `at least ${runs} CI runs from the last ${CI_WINDOW_DAYS} days that failed and then passed when re-run on the same commit`
+      : null,
+  ),
+  "frequent-review-comments": fromHost("reviews", ({ comments, changes }) =>
+    comments >= MIN_REVIEWS.comments && changes >= MIN_REVIEWS.changes
+      ? `at least ${comments} review comments from people on ${changes} pull requests merged in the last ${REVIEW_WINDOW_DAYS} days`
+      : null,
+  ),
+} satisfies Record<string, (sources: SignalSources) => string | null>;
 
 export type SignalId = keyof typeof SIGNALS;
 
@@ -121,11 +169,11 @@ export function isSignalId(value: unknown): value is SignalId {
   return typeof value === "string" && Object.hasOwn(SIGNALS, value);
 }
 
-/** The evidence of a signal in a checkout; null when it does not hold or cannot be told. */
-export function signalEvidence(id: SignalId, files: CheckoutFiles): string | null {
+/** The evidence of a signal; null when it does not hold, undefined when that cannot be told. */
+export function signalEvidence(id: SignalId, sources: SignalSources): string | null | undefined {
   try {
-    return SIGNALS[id](files);
+    return SIGNALS[id](sources);
   } catch {
-    return null;
+    return undefined;
   }
 }

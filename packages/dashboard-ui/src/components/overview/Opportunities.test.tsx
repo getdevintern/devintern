@@ -36,6 +36,22 @@ const ADDED = {
   message: "workspace.toml written; the running worker applied it.",
 };
 
+const FEATURE = opportunity({
+  key: "feature:auto-merge",
+  title: "Let the worker merge its safe pull requests",
+  requires: undefined,
+  action: { kind: "config_change", repos: ["web", "api"] },
+});
+const CHANGE = {
+  key: FEATURE.key,
+  title: FEATURE.title,
+  effect: "An agent reviews the changes, which uses tokens.",
+  repos: ["web", "api"],
+  diff: "--- workspace.toml\n+++ workspace.toml\n@@ -1,1 +1,2 @@\n [workspace]\n+auto_merge = true\n",
+  baseHash: "a".repeat(64),
+  docsPath: "/docs/code/pr-follow-up#auto-merging-safe-prs",
+};
+
 let page: AssistantHarness;
 let stopListening: (() => void) | undefined;
 const demo = import.meta.env.VITE_DASHBOARD_DEMO;
@@ -52,12 +68,19 @@ async function mount(
     me = ADMIN,
     write = () => Response.json(ADDED, { status: 201 }),
     packs = () => Response.json(PACKS),
-  }: { me?: AccessMe; write?: () => Response; packs?: () => Response } = {},
+    change = () => Response.json(CHANGE),
+  }: {
+    me?: AccessMe;
+    write?: () => Response;
+    packs?: () => Response;
+    change?: () => Response;
+  } = {},
 ): Promise<AssistantHarness> {
   page = new AssistantHarness((url, init) => {
     if (init?.method === "POST") return write();
     if (url === ADVISOR_URL) return Response.json(typeof answer === "function" ? answer() : answer);
     if (url === AUTOMATION_PACKS_URL) return packs();
+    if (url === "/api/advisor/opportunities/feature%3Aauto-merge/change") return change();
     if (!url.startsWith(`${AUTOMATION_PACKS_URL}/next-run`))
       return new Response("{}", { status: 404 });
     return url.includes("bad")
@@ -294,5 +317,72 @@ describe("the dialog", () => {
     await h.settle();
     expect(dialog(h)?.querySelector('[role="alert"]')?.textContent).toContain(text);
     expect(h.button("Add automation", dialog(h)!)).toBeNull();
+  });
+});
+
+describe("enabling a feature", () => {
+  const openChange = async (h: AssistantHarness) => {
+    await h.click(h.button(/^Enable:/));
+    await h.settle();
+  };
+
+  test("needs admin, and names every repository", async () => {
+    const answer = report({ opportunities: [FEATURE] });
+    const h = await mount(answer);
+    const texts = (from: AssistantHarness) =>
+      [...row(from, FEATURE.key)!.querySelectorAll("button")].map((el) => el.textContent?.trim());
+    expect(texts(h)).toEqual(["Enable", "Discuss", "Dismiss"]);
+    expect(row(h, FEATURE.key)?.textContent).toContain("web, api");
+    expect(opportunityQuote(FEATURE)).toContain("Repositories: web, api");
+    await page.close();
+    expect(texts(await mount(answer, { me: remote("act") }))).toEqual(["Dismiss"]);
+    await page.close();
+    import.meta.env.VITE_DASHBOARD_DEMO = "1";
+    expect(texts(await mount(answer))).toEqual(["Discuss"]);
+  });
+
+  test("shows the exact change first, and sends only the version it was made for", async () => {
+    let opportunities = [FEATURE];
+    const h = await mount(() => report({ opportunities }), {
+      write: () => {
+        opportunities = [];
+        return Response.json({ key: FEATURE.key, reload: "applied", message: "It is on." });
+      },
+    });
+    await openChange(h);
+    for (const text of [CHANGE.title, CHANGE.effect, "web, api", "+auto_merge = true"]) {
+      expect(dialog(h)?.textContent).toContain(text);
+    }
+    expect(dialog(h)?.querySelector("a")?.getAttribute("href")).toBe(
+      `https://devintern.com${CHANGE.docsPath}`,
+    );
+    expect(h.writes()).toEqual([]);
+    await h.click(h.button("Enable", dialog(h)!));
+    await h.settle();
+    expect(h.writes()).toEqual([
+      {
+        url: "/api/advisor/opportunities/feature%3Aauto-merge/enable",
+        method: "POST",
+        body: { baseHash: CHANGE.baseHash },
+      },
+    ]);
+    expect(row(h, FEATURE.key)).toBeNull();
+    expect(dialog(h)?.querySelector('[role="status"]')?.textContent).toBe("It is on.");
+  });
+
+  test("a change that cannot be made says why, before and after confirming", async () => {
+    const refused = (error: string) => () => Response.json({ error }, { status: 409 });
+    const answer = report({ opportunities: [FEATURE] });
+    let h = await mount(answer, { change: refused("not suggested any more") });
+    await openChange(h);
+    expect(dialog(h)?.querySelector('[role="alert"]')?.textContent).toBe("not suggested any more");
+    expect(h.button("Enable", dialog(h)!)).toBeFalsy();
+    await page.close();
+    h = await mount(answer, { write: refused("workspace.toml changed") });
+    await openChange(h);
+    await h.click(h.button("Enable", dialog(h)!));
+    await h.settle();
+    expect(dialog(h)?.querySelector('[role="alert"]')?.textContent).toBe("workspace.toml changed");
+    expect(h.button("Enable", dialog(h)!)?.disabled).toBe(false);
   });
 });

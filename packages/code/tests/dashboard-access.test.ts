@@ -51,6 +51,7 @@ const WRITE_ROUTES: Array<{ path: string; level: DashboardAccessLevel }> = [
   { path: "/api/advisor/findings/verify-loops%3Aall/dismiss", level: "act" },
   { path: "/api/advisor/findings/verify-loops%3Aall/fixed", level: "act" },
   { path: "/api/advisor/findings/verify-loops%3Aall/reopen", level: "act" },
+  { path: "/api/advisor/opportunities/feature%3Aauto-merge/enable", level: "admin" },
   { path: "/api/automations/nightly/run", level: "act" },
   { path: "/api/automations", level: "admin" },
   { path: "/api/runs/1/report/preview", level: "act" },
@@ -73,6 +74,10 @@ describe("required levels", () => {
     expect(requiredDashboardLevel("GET", "/api/runs")).toBe("read");
     expect(requiredDashboardLevel("HEAD", "/api/runs")).toBe("read");
     expect(requiredDashboardLevel("GET", "/api/access/me")).toBe("public");
+    // Shows lines of workspace.toml.
+    expect(
+      requiredDashboardLevel("GET", "/api/advisor/opportunities/feature%3Aci-repair/change"),
+    ).toBe("admin");
   });
 
   test("assistant chat routes need act (the chat kind's level is checked in the handler)", () => {

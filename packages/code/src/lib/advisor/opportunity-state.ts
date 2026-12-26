@@ -3,9 +3,14 @@
 import { MAX_SHOWN_OPPORTUNITIES } from "./types";
 import type { AdvisorOpportunity, OpportunityDraft } from "./types";
 
-/** The check part of an opportunity's key; `pack` for a pack. */
-export function opportunityCheckId(key: string): string {
-  return key.slice(0, Math.max(0, key.indexOf(":")));
+/** Whether `key` is `id` itself, or the key of a subject of the check with that id. */
+export function isKeyOf(key: string, id: string): boolean {
+  return key === id || key.startsWith(`${id}:`);
+}
+
+/** Whether an evaluation could not tell about `key`: it names the key, or its check. */
+export function isUnknown(key: string, unknown: ReadonlySet<string>): boolean {
+  return [...unknown].some((id) => isKeyOf(key, id));
 }
 
 /**
@@ -13,13 +18,13 @@ export function opportunityCheckId(key: string): string {
  * dismissed for good, also while its evidence is gone; any other that is no
  * longer reported is resolved, and opens again when it returns.
  *
- * @param unknownChecks - Checks that could not tell: theirs keep their state
+ * @param unknown - Keys it cannot be told for, and ids of checks that could not tell: these keep their state
  */
 export function mergeOpportunities(
   drafts: readonly OpportunityDraft[],
   stored: readonly AdvisorOpportunity[],
   now: number,
-  unknownChecks: ReadonlySet<string> = new Set(),
+  unknown: ReadonlySet<string> = new Set(),
 ): AdvisorOpportunity[] {
   const priorByKey = new Map(stored.map((opportunity) => [opportunity.key, opportunity]));
   const reported = new Set(drafts.map((draft) => draft.key));
@@ -37,7 +42,7 @@ export function mergeOpportunities(
     ...stored
       .filter(({ key }) => !reported.has(key))
       .map((prior): AdvisorOpportunity =>
-        prior.status === "dismissed" || unknownChecks.has(opportunityCheckId(prior.key))
+        prior.status === "dismissed" || isUnknown(prior.key, unknown)
           ? prior
           : { ...prior, status: "resolved" },
       ),

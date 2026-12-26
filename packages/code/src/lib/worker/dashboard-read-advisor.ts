@@ -64,6 +64,16 @@ function addPackCommand(
   return `devintern automations add ${shellQuote(action.packId)} --repo ${shellQuote(repo)}${id}${workspaceFlag}`;
 }
 
+/** The lines a person can add to `workspace.toml`; nothing here applies them. */
+function configLines({ action }: AdvisorOpportunity): string[] {
+  if (action.kind !== "config_change") return [];
+  return [
+    `   Affects: ${action.repos.join(", ")}`,
+    `   Set in workspace.toml, under ${action.section}:`,
+    ...action.lines.map((line) => `     ${line}`),
+  ];
+}
+
 function opportunityLines(opportunity: AdvisorOpportunity, workspaceFlag: string): string[] {
   const { status, title, detail, requires = [], dismissedReason, docsPath, key } = opportunity;
   const open = status === "open";
@@ -74,6 +84,7 @@ function opportunityLines(opportunity: AdvisorOpportunity, workspaceFlag: string
     `   ${detail}`,
     ...(dismissedReason ? [`   Dismissed: ${dismissedReason}`] : []),
     ...(open && requires.length > 0 ? [`   Needs: ${requires.join(", ")}`] : []),
+    ...(open ? configLines(opportunity) : []),
     ...(command ? [`   Add:  ${command}`] : []),
     ...(docsPath ? [`   Docs: ${DOCS_ORIGIN}${docsPath}`] : []),
     `   Key:  ${key}`,
@@ -121,7 +132,7 @@ export const ADVISE_SPEC: CommandSpec = {
   usage: "advise [--all]",
   route: "GET /api/advisor",
   description:
-    "Recurring problems in how this workspace runs, found from its recorded history, and automations and connections worth trying.",
+    "Recurring problems in how this workspace runs, found from its recorded history, and automations, connections and worker features worth trying.",
   options: { all: { type: "boolean" } },
   optionHelp: ["  --all               Also list dismissed, fixed and resolved ones"],
   positionals: { min: 0, max: 0 },

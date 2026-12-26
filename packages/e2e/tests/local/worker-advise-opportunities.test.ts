@@ -3,15 +3,19 @@
  * no update tool gets one suggestion from the CLI and `GET /api/advisor`, a
  * dismissal survives a worker restart, and running the printed command installs
  * the pack and ends the suggestion. A Sentry SDK without a monitor, and a task
- * queued by hand again and again, are suggested with a guide instead.
+ * queued by hand again and again, are suggested with a guide instead. The stored
+ * code host numbers suggest a pack too, and reading them makes no network request.
  *
  * Production code: `packages/code/src/lib/advisor/opportunities.ts`.
  */
 
+import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { listNotifications, waitForDashboardHealth } from "../../helpers/dashboard";
+import { proxyEnvironment, startRecordingProxy } from "../../helpers/recording-proxy";
 import { freePort } from "../../helpers/webhook-server";
 import { cliPath, WorkerFixture } from "../../helpers/worker";
 import { singleJson } from "../../helpers/worker-cli-state";
@@ -154,4 +158,84 @@ test.skipIf(!builtCli)(
     }
   },
   180_000,
+);
+
+test.skipIf(!builtCli)(
+  "worker advise suggests packs from the stored code host numbers without a request",
+  async () => {
+    const worker = new WorkerFixture({
+      rootPrefix: "devintern-e2e-worker-host-signals-",
+      automations: [
+        { id: "e2e-audit", cron: "0 0 1 1 *", prompt: "Audit the fixture.", repo: "fixture" },
+      ],
+    });
+    const proxy = await startRecordingProxy();
+    try {
+      await worker.prepare();
+      worker.start();
+      await worker.waitForReady();
+      await worker.stop();
+      // What the worker's daily lookup leaves behind.
+      const store = (failedCommits: number | null, remote = worker.remote, cliReady = true) => {
+        const db = new Database(worker.dbPath);
+        db.run(
+          `CREATE TABLE IF NOT EXISTS advisor_host_activity (
+            repo TEXT PRIMARY KEY, remote_hash TEXT NOT NULL, attempted_at INTEGER NOT NULL, activity TEXT)`,
+        );
+        db.query("INSERT OR REPLACE INTO advisor_host_activity VALUES (?, ?, ?, ?)").run(
+          "fixture",
+          createHash("sha256").update(remote).digest("hex"),
+          Date.now(),
+          JSON.stringify({
+            ci: failedCommits === null ? null : { failedCommits, commits: 12 },
+            passedOnRerun: null,
+            reviews: null,
+            cliReady,
+          }),
+        );
+        db.close();
+      };
+      const advise = async (...args: string[]) => {
+        const env = { ...proxyEnvironment(proxy.url), GITHUB_TOKEN: "e2e-not-a-token" };
+        const result = await worker.runCli(["worker", "advise", ...args], { env });
+        expect(result.exitCode, result.stderr).toBe(0);
+        return result;
+      };
+      store(2);
+      expect(singleJson<AdvisorBody>(await advise("--json")).opportunities).toEqual([]);
+      store(3);
+      const { opportunities } = singleJson<AdvisorBody>(await advise("--json"));
+      expect(opportunities).toMatchObject([
+        {
+          key: "pack:ci-red-fixer:fixture",
+          status: "open",
+          detail:
+            "fixture has CI failures on 3 of the 12 most recent commits tested on its default branch.",
+          action: { kind: "add_pack", packId: "ci-red-fixer" },
+        },
+      ]);
+      expect(opportunities[0]).not.toHaveProperty("requires");
+      expect((await advise()).stdout).toContain(
+        "Add:  devintern automations add ci-red-fixer --repo fixture",
+      );
+      store(null);
+      expect(singleJson<AdvisorBody>(await advise("--json")).opportunities).toEqual([]);
+      // Self-managed GitLab, named only in the workspace's .env.
+      const remote = "https://git.example.com/acme/fixture.git";
+      const config = join(worker.workspaceDir, "workspace.toml");
+      const toml = readFileSync(config, "utf8");
+      writeFileSync(config, toml.replace(`remote = "${worker.remote}"`, `remote = "${remote}"`));
+      const settings = "\nGITLAB_CODE_HOST_URL=https://git.example.com\n";
+      appendFileSync(join(worker.workspaceDir, ".env"), settings);
+      store(3, remote, false);
+      expect(singleJson<AdvisorBody>(await advise("--json")).opportunities).toMatchObject([
+        { key: "pack:ci-red-fixer:fixture", requires: ["glab signed in on the worker host"] },
+      ]);
+      expect(proxy.requests()).toEqual([]);
+    } finally {
+      await proxy.close();
+      await worker.dispose();
+    }
+  },
+  120_000,
 );

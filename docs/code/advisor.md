@@ -68,17 +68,18 @@ For problems with the setup itself, such as missing credentials, run [`devintern
 
 ## Opportunities
 
-An opportunity is something one of your repositories could gain from: a bundled [automation pack](./automation-packs.md), or a connection or schedule you have not set up. Each names what it is based on: files in the repository, or recorded runs and tasks. It is not a problem, so it is listed apart from the findings and never appears in the Inbox.
+An opportunity is something one of your repositories could gain from: a bundled [automation pack](./automation-packs.md), a connection or schedule you have not set up, or a worker feature that is off. Each names what it is based on: files in the repository, recorded runs and tasks, or its recent CI runs, reviews, and pull requests on the code host. It is not a problem, so it is listed apart from the findings and never appears in the Inbox.
 
 In the dashboard, opportunities are under **Worth trying** on **Overview**, below the findings:
 
 | Button             | What it does                                                                                                                                          | [Access](./dashboard-access.md) |
 | ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------- |
 | **Add automation** | For a pack. Shows the prompt, schedule, and next run, and adds the automation when you confirm. See [Add from the dashboard](./automation-packs.md#add-from-the-dashboard) | `admin`                         |
+| **Enable** | For a [worker feature](#worker-features). Shows the exact change to `workspace.toml`, the repositories it affects, and what the feature will do, and makes the change when you confirm | `admin` |
 | **Discuss**        | Opens the [assistant](./dashboard.md#dashboard-assistant) with the opportunity quoted                                                                  | `admin`                         |
 | **Dismiss**        | Hides it for good, with a reason if you like. **Reopen** under **Dismissed** shows it again                                                           | `act`                           |
 
-In the terminal, `devintern worker advise` lists them, with the command that adds a pack or a link to the guide for anything else:
+In the terminal, `devintern worker advise` lists them, with the command that adds a pack the lines to set for a worker feature, or a link to the guide for anything else:
 
 ```text
 💡 Keep web-app's dependencies free of known vulnerabilities
@@ -89,16 +90,19 @@ In the terminal, `devintern worker advise` lists them, with the command that add
    Key:  pack:dependency-security:web-app
 ```
 
-Nothing is installed until you confirm it in the dashboard or run the `Add` command.
+Nothing is installed or turned on until you confirm it in the dashboard, run the `Add` command, or edit `workspace.toml` yourself. `[assistant] auto_apply` does not change that.
 
 ### Automation packs
 
-| Pack                  | Suggested when                                                                                                                                                                                                                                                              |
-| --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `dependency-security` | The repository root has a lockfile, and there is no Dependabot, Renovate, or similar configuration. Lockfiles of npm, pnpm, Yarn, Bun, uv, Poetry, Pipenv, PDM, Cargo, Go, Bundler, Composer, NuGet, Gradle, Mix, and Dart count                                             |
-| `docs-drift`          | `docs/`, `doc/`, or `documentation/` has at least 5 Markdown pages. READMEs, changelogs, and similar project files do not count, nor do folders of decision records, RFCs, or archives                                                                                       |
+| Pack | Suggested when | Read from |
+| --- | --- | --- |
+| `dependency-security` | The repository root has a lockfile, and there is no Dependabot, Renovate, or similar configuration. Lockfiles of npm, pnpm, Yarn, Bun, uv, Poetry, Pipenv, PDM, Cargo, Go, Bundler, Composer, NuGet, Gradle, Mix, and Dart count | Files |
+| `docs-drift` | `docs/`, `doc/`, or `documentation/` has at least 5 Markdown pages. READMEs, changelogs, and similar project files do not count, nor do folders of decision records, RFCs, or archives | Files |
+| `ci-red-fixer` | CI failed on at least 3 of the last 20 commits pushed to the default branch within 14 days. Cancelled and skipped runs do not count | GitHub, GitLab |
+| `flaky-test-finder` | At least 3 of the last 100 successful workflow runs within 14 days failed at first and passed when re-run on the same commit | GitHub only |
+| `review-lessons` | People left at least 20 comments on the code of 2 or more pull requests merged in the last 28 days. Bots and DevIntern's own comments do not count | GitHub, GitLab |
 
-A pack's suggestion goes away once the pack is installed for that repository, enabled or not and under any id, or once the files no longer call for it.
+A pack's suggestion goes away once the pack is installed for that repository, enabled or not and under any id, or once its evidence is gone.
 
 ### Connections and schedules
 
@@ -116,12 +120,47 @@ A pack's suggestion goes away once the pack is installed for that repository, en
 
 The worker notes the days it runs and the tasks you queue from the version that added these checks on, so `quiet-repo` needs at least 14 days after an update.
 
+### Worker features
+
+These suggest a setting that is off, once the last 30 days of DevIntern's own pull requests support it. All conditions must hold. When something is unknown, there is no suggestion.
+
+| Check | Suggested when | What it sets |
+| --- | --- | --- |
+| `feature:auto-merge` | [Auto-merge](./pr-follow-up.md#auto-merging-safe-prs) is off, and in **every** repository the worker serves: people merged at least 15 of DevIntern's pull requests; at least 90% of those had no changes requested and no commits by a person; none was reverted; CI reported checks on each; and the median wait from ready for review to merged was at least 1 day. GitHub only | In `[workspace]`: `auto_merge = true`, `auto_merge_policy = "strict"`, `auto_merge_require_checks = true` |
+| `feature:ci-repair` | [CI repair](./pr-follow-up.md#ci-failures-on-the-agents-prs) is off, and at least 5 of DevIntern's pull requests, over all repositories, failed CI and passed after a person pushed a commit. GitHub only. Each repair uses tokens and may push commits | In `[workspace]`: `ci_failure_fix = true` |
+| `feature:pr-limit` | A repository has no [open pull request limit](./workspaces.md#open-pull-request-limit), of its own or from `[defaults]`; at least 10 of DevIntern's pull requests are open there; and more were opened than merged or closed. New work there pauses while the limit is reached | In that `[[repos]]` entry: `max_open_prs = 10` |
+
+`feature:auto-merge` also says how many of those pull requests changed only docs or tests, and how long they waited: under the strict policy those are the ones that would mostly merge by themselves. It is never suggested when:
+
+- one repository is not on GitHub, has no CI, or falls short of a condition
+- the workspace or a repository already sets an `auto_merge_*` option looser than the suggestion, such as another policy, safe paths, or teammates' pull requests, or turns `auto_merge_review` off
+- the worker has more than 200 open or recent pull requests in one repository, which is more than it looks up
+- a revert may have happened but cannot be tied to a pull request, or a pull request was merged into another branch than the default one
+
+Once auto-merge is on, the advisor never suggests a looser policy or more paths.
+
+DevIntern commits with the git identity of the worker's host, which may be yours. A commit counts as DevIntern's only when it was made during one of its recorded runs on that pull request. Pull requests whose commits cannot be told apart, for example after a force push, count against auto-merge and are left out for CI repair.
+
+**Enable** checks the conditions again and refuses if `workspace.toml` changed since you opened it. Comments and formatting are kept, and the running worker picks the change up. A feature that is on is no longer suggested.
+
 ### What is shown
 
 - At most 3 are shown at a time, one per repository before a second for any of them, and packs before the others. The rest are counted, and follow when you add or dismiss one.
 - Files listed in the root `.gitignore` do not count, and symlinks are not followed.
 - `manual_only` repositories get no suggestions.
-- The advisor reads the worker's own checkout of a repository. A repository has none until the worker has run an automation or a pull request job there, so a new one gets no suggestions at first.
+- Files are read from the worker's own checkout of a repository. A repository has none until the worker has run an automation or a pull request job there, so a new one gets no suggestions from its files at first.
+- `Needs` is left out once the worker has found `gh` or `glab` installed and signed in.
+
+### CI, review, and pull request history
+
+The running worker looks each repository up on its code host at most once a day, starting a few minutes after it starts, with the [credentials](./configuration.md#github-authentication) its runs in that repository use. It stores counts, and times and results for DevIntern's own pull requests, never names or text. `devintern worker advise`, the dashboard, and MCP show the stored counts and do not contact the code host.
+
+- On GitHub, only GitHub Actions runs count, and the token or App needs **Actions** (read) and **Pull requests** (read). `feature:auto-merge` and `feature:ci-repair` also need **Contents** (read), **Commit statuses** (read), and for a GitHub App **Checks** (read).
+- GitLab needs [code host support](./gitlab-integration.md) turned on. `flaky-test-finder` is never suggested there, because GitLab lists retried jobs only one pipeline at a time.
+- Bitbucket has no suggestions from CI, reviews, or pull requests.
+- When the code host cannot be read, because of missing credentials, a rate limit, or an outage, nothing new is suggested, and what was already suggested stays. Worker features are the exception: they go away once the stored history is more than 3 days old. Check credentials with [`devintern worker doctor`](./worker-troubleshooting.md).
+
+### Dismiss an opportunity
 
 Dependabot security updates that are only switched on in the GitHub settings leave no file behind. If you use them, dismiss the suggestion:
 

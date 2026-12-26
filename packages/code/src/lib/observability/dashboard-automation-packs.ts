@@ -12,12 +12,8 @@
 import { existsSync, readFileSync } from "fs";
 import { z } from "zod";
 
-import { storeOpportunities } from "../advisor/opportunities";
-import {
-  installedPackId,
-  packRequirements,
-  readPackWorkspace,
-} from "../advisor/pack-opportunities";
+import { packRepositories, storeOpportunities } from "../advisor/opportunities";
+import { installedPackId, readPackWorkspace } from "../advisor/pack-opportunities";
 import { validateCatalog } from "../automation/catalog";
 import type { CatalogPack, CatalogSchedule } from "../automation/catalog";
 import { nextScheduleOccurrence, parseCronOrIntervalSchedule } from "../automation/config";
@@ -106,14 +102,9 @@ function packView(pack: CatalogPack): AutomationPackView {
 }
 
 function listPacks(data: DashboardData): AutomationPacksResponse {
-  const repos = readPackWorkspace(data.workspaceDir)?.config.repos;
   return {
     packs: validateCatalog().packs.map(packView),
-    repos:
-      repos?.map((repo) => {
-        const requires = packRequirements(repo);
-        return { name: repo.name, ...(requires ? { requires } : {}) };
-      }) ?? null,
+    repos: packRepositories({ dbPath: data.queueDbPath, workspaceDir: data.workspaceDir }),
   };
 }
 

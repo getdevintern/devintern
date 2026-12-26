@@ -1,17 +1,18 @@
 /**
- * "Worth trying" in the Overview's Advisor section: automations and
- * connections a repository could gain from. They are not problems, so they have no severity and no warning
- * color. Dismiss and Reopen need `act`, Add automation needs `admin`, and
- * Discuss opens a workspace chat, which needs `admin` too.
+ * "Worth trying" in the Overview's Advisor section: automations, connections
+ * and worker features a repository could gain from. They are not problems, so
+ * they have no severity and no warning color. Dismiss and Reopen need `act`,
+ * Add automation and Enable need `admin`, and Discuss opens a workspace chat,
+ * which needs `admin` too.
  */
 
-import { MessageSquare, Plus } from "lucide-react";
+import { MessageSquare, Plus, Power } from "lucide-react";
 
 import { PANEL } from "@/components/overview/OverviewPanel";
 import { Button } from "@/components/ui/button";
 import { opportunityQuote } from "@/lib/advisor-discuss";
 import { useAccessGate } from "@/lib/access";
-import { addPackAction } from "@/lib/api-advisor";
+import { addPackAction, opportunityRepos } from "@/lib/api-advisor";
 import type { AdvisorOpportunity } from "@/lib/api-advisor";
 import { openAssistant } from "@/lib/assistant-bus";
 import { isDemoMode } from "@/lib/demo";
@@ -27,6 +28,7 @@ const HEADINGS = {
 interface OpportunityActions {
   busy: boolean;
   onAdd: (opportunity: AdvisorOpportunity) => void;
+  onEnable: (opportunity: AdvisorOpportunity) => void;
   onDismiss: (opportunity: AdvisorOpportunity) => void;
   onReopen: (opportunity: AdvisorOpportunity) => void;
 }
@@ -35,6 +37,7 @@ function OpportunityButtons({
   opportunity,
   busy,
   onAdd,
+  onEnable,
   onDismiss,
   onReopen,
 }: OpportunityActions & { opportunity: AdvisorOpportunity }) {
@@ -42,7 +45,9 @@ function OpportunityButtons({
   const canChange = useAccessGate("act").allowed && !isDemoMode();
   const { title, status } = opportunity;
   const open = status === "open";
-  const canAdd = open && admin && !isDemoMode() && addPackAction(opportunity) !== null;
+  const canChangeConfig = open && admin && !isDemoMode();
+  const canAdd = canChangeConfig && addPackAction(opportunity) !== null;
+  const canEnable = canChangeConfig && opportunity.action.kind === "config_change";
   return (
     <div className="flex flex-wrap items-center gap-1.5 pt-0.5 empty:hidden">
       {canAdd ? (
@@ -54,6 +59,17 @@ function OpportunityButtons({
         >
           <Plus aria-hidden="true" />
           Add automation
+        </Button>
+      ) : null}
+      {canEnable ? (
+        <Button
+          type="button"
+          size="sm"
+          aria-label={`Enable: ${title}`}
+          onClick={() => onEnable(opportunity)}
+        >
+          <Power aria-hidden="true" />
+          Enable
         </Button>
       ) : null}
       {admin ? (
@@ -88,16 +104,7 @@ function OpportunityRow({
   opportunity,
   ...actions
 }: OpportunityActions & { opportunity: AdvisorOpportunity }) {
-  const {
-    key,
-    title,
-    detail,
-    repo,
-    status,
-    requires = [],
-    docsPath,
-    dismissedReason,
-  } = opportunity;
+  const { key, title, detail, status, requires = [], docsPath, dismissedReason } = opportunity;
   return (
     <li className="grid min-w-0 gap-1.5 px-4 py-3" data-opportunity-key={key}>
       <h4 className="min-w-0 text-[0.8125rem] font-medium [overflow-wrap:anywhere]">{title}</h4>
@@ -115,7 +122,7 @@ function OpportunityRow({
         </p>
       ) : null}
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs [overflow-wrap:anywhere] text-subtle-foreground">
-        <span>{repo}</span>
+        <span>{opportunityRepos(opportunity).join(", ")}</span>
         {docsPath ? (
           <a
             className="ref-link"

@@ -41,7 +41,7 @@ export interface AdvisorSkippedCheck {
 
 /** Something a repository could gain from. Not a problem: it has no severity. */
 export interface AdvisorOpportunity {
-  /** `pack:<packId>:<repo>` for a pack, else `<check>:<subject>`. */
+  /** `pack:<packId>:<repo>` for a pack, `feature:<name>` for a worker feature, else `<check>:<subject>`. */
   key: string;
   status: "open" | "dismissed" | "resolved";
   repo: string;
@@ -49,7 +49,7 @@ export interface AdvisorOpportunity {
   /** Names the evidence in the repository or in the recorded history. */
   detail: string;
   /** Newer servers may send other kinds; those get no button. */
-  action: { kind: string; packId?: string };
+  action: { kind: string; packId?: string; repos?: string[] };
   /** What the worker host needs for it. */
   requires?: string[];
   /** Path on devintern.com. */
@@ -65,6 +65,11 @@ export function addPackAction({
   repo,
 }: AdvisorOpportunity): { packId: string; repo: string } | null {
   return action.kind === "add_pack" && action.packId ? { packId: action.packId, repo } : null;
+}
+
+/** Every repository an opportunity is about. */
+export function opportunityRepos({ action, repo }: AdvisorOpportunity): string[] {
+  return action.kind === "config_change" && action.repos?.length ? action.repos : [repo];
 }
 
 /** `GET /api/advisor?all=true`. */

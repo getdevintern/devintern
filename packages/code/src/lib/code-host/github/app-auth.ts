@@ -7,6 +7,8 @@ import { Utils } from "../../utils";
 export interface GitHubAppConfig {
   appId: string;
   privateKey: string;
+  /** Repeats of a failed request (default: those of `fetchWithRetry`). */
+  maxRetries?: number;
 }
 
 interface InstallationToken {
@@ -81,6 +83,7 @@ export class GitHubAppAuth {
   private appId: string;
   private privateKey: string;
   private baseUrl: string;
+  private maxRetries?: number;
   private cache: InstallationCache = {};
   private appInfoCache?: GitHubAppInfo;
 
@@ -93,6 +96,7 @@ export class GitHubAppAuth {
   constructor(config: GitHubAppConfig, baseUrl = "https://api.github.com") {
     this.appId = config.appId;
     this.privateKey = config.privateKey;
+    this.maxRetries = config.maxRetries;
     this.baseUrl = baseUrl;
   }
 
@@ -100,10 +104,12 @@ export class GitHubAppAuth {
    * Load GitHub App configuration from environment variables.
    *
    * @param env - Environment to read (defaults to `process.env`)
+   * @param options - Settings that do not come from the environment
    * @returns Configured auth instance, or `null` when env vars are missing
    */
   static fromEnvironment(
     env: Record<string, string | undefined> = process.env,
+    options: Pick<GitHubAppConfig, "maxRetries"> = {},
   ): GitHubAppAuth | null {
     const appId = env.GITHUB_APP_ID;
     if (!appId) {
@@ -115,7 +121,7 @@ export class GitHubAppAuth {
       return null;
     }
 
-    return new GitHubAppAuth({ appId, privateKey });
+    return new GitHubAppAuth({ appId, privateKey, ...options });
   }
 
   /**
@@ -193,14 +199,16 @@ export class GitHubAppAuth {
    * @param path - API path below the base URL, starting with `/`
    */
   private requestAsApp(method: "GET" | "POST", path: string): Promise<Response> {
-    return Utils.fetchWithRetry(`${this.baseUrl}${path}`, {
-      method,
-      headers: {
-        Authorization: `Bearer ${this.generateJWT()}`,
-        Accept: "application/vnd.github.v3+json",
-        "User-Agent": "devintern",
-      },
-    });
+    const headers = {
+      Authorization: `Bearer ${this.generateJWT()}`,
+      Accept: "application/vnd.github.v3+json",
+      "User-Agent": "devintern",
+    };
+    return Utils.fetchWithRetry(
+      `${this.baseUrl}${path}`,
+      { method, headers },
+      { maxRetries: this.maxRetries },
+    );
   }
 
   /**
