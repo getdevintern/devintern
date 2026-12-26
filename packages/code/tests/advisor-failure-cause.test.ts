@@ -44,6 +44,31 @@ test("paths, URLs, ids and numbers are masked, and kept when every run has the s
   );
 });
 
+test("apostrophes inside words do not quote the text between them", () => {
+  expect(
+    commonCause(
+      runs(
+        "couldn't lock /tmp/a so the build didn't start",
+        "couldn't clone acme/web so the build didn't start",
+        "couldn't read /tmp/c so the build didn't start",
+      ),
+    ),
+  ).toBeUndefined();
+  expect(
+    commonCause(
+      runs(
+        "Agent's worktree /tmp/a1 can't be created",
+        "Agent's worktree /tmp/b2 can't be created",
+      ),
+    ),
+  ).toBe("2 of 2: Agent's worktree … can't be created");
+  expect(
+    commonCause(
+      runs("couldn't open '/tmp/my dir/a', didn't retry", "couldn't open '/tmp/b', didn't retry"),
+    ),
+  ).toBe("2 of 2: couldn't open …, didn't retry");
+});
+
 test("no cause without half of the runs, counting those that recorded none", () => {
   expect(commonCause(runs("push rejected", "agent timed out", "tests failed"))).toBeUndefined();
   expect(commonCause(runs("push rejected", undefined, undefined))).toBeUndefined();

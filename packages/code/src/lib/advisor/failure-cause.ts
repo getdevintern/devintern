@@ -15,6 +15,9 @@ const MASK = "…";
 /** `ENOSPC: no space left on device, mkdir '/tmp/x'`: only the description is the cause. */
 const SYSTEM_ERROR = /\bE[A-Z][A-Z0-9]+: ([a-z][^,'"]*), [a-z]\w*/;
 
+/** A quoted path, which may hold spaces. An apostrophe inside a word (`couldn't`) is no quote. */
+const QUOTED_PATH = /(?<!\w)(['"`])[^'"`]*[/\\][^'"`]*\1(?!\w)/g;
+
 /** The cause a run recorded on one redacted line, without its stage prefix. */
 function causeOf(run: AdvisorRun): string {
   let reason = stripAnsi(run.reason ?? "").trim();
@@ -31,7 +34,7 @@ function causeOf(run: AdvisorRun): string {
 function maskVariableParts(cause: string): string {
   return cause
     .replace(/\b[a-z][a-z0-9+.-]*:\/\/\S+/gi, MASK)
-    .replace(/(['"`])[^'"`]*[/\\][^'"`]*\1/g, MASK)
+    .replace(QUOTED_PATH, MASK)
     .replace(/\S*[/\\]\S*/g, MASK)
     .replace(/[\w.:-]*\d[\w.:-]*\b/g, MASK)
     .replace(/…(?:\s*…)+/g, MASK);
