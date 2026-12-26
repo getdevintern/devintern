@@ -6,16 +6,42 @@
   overflow: hidden;
 }
 
-/*
- * Stack rows into cards when the table's own width cannot fit every column
- * (about 760px with the schedule wrapping): a phone, a tablet, or a laptop
- * with the sidebar open.
- */
 .auto-table-wrap {
   container-type: inline-size;
 }
 
-@container (max-width: 48rem) {
+/*
+ * Fixed layout, so content never widens the table past its card: every column
+ * but the name has a width that fits its widest unbreakable content (the
+ * deferral pill, the touch-sized button), and the name takes what is left and
+ * truncates. The columns grow with the card, up to a cap.
+ */
+.auto-table {
+  table-layout: fixed;
+}
+.auto-col-schedule {
+  width: clamp(8.5rem, 13cqi, 12rem);
+}
+.auto-col-next {
+  width: clamp(10.5rem, 15cqi, 13rem);
+}
+.auto-col-last {
+  width: clamp(16rem, 26cqi, 26rem);
+}
+.auto-col-action {
+  width: 8.5rem;
+}
+/* A raw cron list ("0,10,20,30,40,50") has no space to wrap at. */
+.auto-cell-schedule {
+  overflow-wrap: anywhere;
+}
+
+/*
+ * Stack rows into cards when the other columns (43.5rem at their narrowest)
+ * would leave the name too little room to read: a phone, a tablet, or a small
+ * laptop with the sidebar open.
+ */
+@container (max-width: 56rem) {
   .auto-table thead {
     display: none;
   }
@@ -43,7 +69,6 @@
     display: block;
     padding: 0 !important;
     min-width: 0;
-    max-width: none !important;
     border: 0 !important;
     position: static !important;
     background: transparent !important;

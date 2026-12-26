@@ -20,7 +20,7 @@ import { join } from "node:path";
 import { isolatedEnvironment } from "../../helpers/environment";
 import { FixtureWorkspace, cliPath } from "../../helpers/fixture-workspace";
 import type { CommandResult } from "../../helpers/process";
-import { checkedCommand, command } from "../../helpers/process";
+import { checkedCommand, command, AGENT_TEST_TIMEOUT_MS } from "../../helpers/process";
 import type { RecordingProxy } from "../../helpers/recording-proxy";
 import { proxyEnvironment, startRecordingProxy } from "../../helpers/recording-proxy";
 import { WorkerFixture } from "../../helpers/worker";
@@ -172,7 +172,7 @@ test.skipIf(skip)(
       expect(existsSync(run.env.WEBHOOK_QUEUE_DB) ? run.runRecords() : []).toEqual([]);
     });
   },
-  60_000,
+  AGENT_TEST_TIMEOUT_MS,
 );
 
 test.skipIf(skip)(
@@ -189,7 +189,7 @@ test.skipIf(skip)(
       await expectNoWork(run);
     });
   },
-  60_000,
+  AGENT_TEST_TIMEOUT_MS,
 );
 
 test.skipIf(skip)(
@@ -211,11 +211,11 @@ test.skipIf(skip)(
       await expectNoWork(run);
     });
   },
-  60_000,
+  AGENT_TEST_TIMEOUT_MS,
 );
 
 test.skipIf(skip)(
-  "an unrefreshable session with Supabase unreachable resolves to signed out and fails closed",
+  "an unrefreshable session with Supabase unreachable fails closed without claiming signed out",
   async () => {
     await withGatedTaskRun(async (run, proxy) => {
       // Expired token: supabase-js retries the refresh with backoff before
@@ -225,11 +225,13 @@ test.skipIf(skip)(
       });
       const result = await run.runTask({ bunArgs: FAST_AUTH_BACKOFF });
       expect(result.exitCode).toBe(AUTOMATION_ACCESS_EXIT_CODE);
-      expect(result.stderr).toContain(AUTOMATION_DENIAL);
-      // The user resolved to null: the signed-out hint is shown and the
-      // devintern.com entitlement check was never attempted.
-      expect(result.stderr).toContain(SIGN_IN_ALTERNATIVE);
-      expect(result.stderr).not.toContain("License entitlement check failed");
+      expect(result.stderr).toContain("Could not reach the sign-in server");
+      expect(result.stderr).toContain("The check will be retried.");
+      // No signed-out hint, and with no user the devintern.com entitlement
+      // check is never attempted.
+      expect(result.stderr).not.toContain(AUTOMATION_DENIAL);
+      expect(result.stderr).not.toContain(SIGN_IN_ALTERNATIVE);
+      expect(result.stderr).not.toContain("Worker Pilot");
       expectNoSecrets(result, accessToken);
       // More than one attempt: the refresh really retried before giving up.
       expect(proxy.requestsTo(SUPABASE_HOST).length).toBeGreaterThan(1);
@@ -237,7 +239,7 @@ test.skipIf(skip)(
       await expectNoWork(run);
     });
   },
-  60_000,
+  AGENT_TEST_TIMEOUT_MS,
 );
 
 test.skipIf(skip)(
@@ -256,7 +258,7 @@ test.skipIf(skip)(
       expect(proxy.requestsTo(SUPABASE_HOST)).toEqual([]);
     });
   },
-  60_000,
+  AGENT_TEST_TIMEOUT_MS,
 );
 
 test.skipIf(skip)(
@@ -272,7 +274,7 @@ test.skipIf(skip)(
       await expectNoWork(run);
     });
   },
-  60_000,
+  AGENT_TEST_TIMEOUT_MS,
 );
 
 test.skipIf(skip)(

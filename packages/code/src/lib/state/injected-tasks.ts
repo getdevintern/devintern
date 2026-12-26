@@ -27,9 +27,18 @@ import { markCrossRepoFacts } from "../dependencies/gate";
 import { orderStackLinks } from "../dependencies/stack-maintainer";
 import type { StackLink } from "../dependencies/stack-maintainer";
 import { initInjectedTaskSchema } from "./injected-tasks-schema";
+import { clearAdHocUsageLimitWait } from "./usage-limit-waits";
 import { injectedAttachmentsDir } from "./injected-task-files";
+import { InjectedHarnessHolds } from "./injected-harness-holds";
 import { InjectedTaskControls } from "./injected-task-controls";
-import { parseDependsOn, rowToInjectedTask } from "./injected-task-row";
+import {
+  deleteTaskHistory,
+  insertTaskMessage,
+  lastStopReason,
+  listTaskMessages,
+} from "./injected-task-messages";
+import type { InjectedTaskMessage, InjectedTaskReply } from "./injected-task-messages";
+import { parseDependsOn, rowToInjectedTask, threadTargetColumnValues } from "./injected-task-row";
 import type {
   InjectedCancelActor,
   InjectedDependencyState,
@@ -41,6 +50,7 @@ import { configureSqliteConnection } from "./sqlite";
 import { completeSettledPlans } from "./plans";
 import { recordPlanTaskEvent } from "./plan-task-events";
 import { notifyDelegatedTaskAdded } from "../notifications/run-rules";
+import type { TaskThreadTarget } from "../notifications/task-thread-target";
 import type { RunRecord } from "./run-recorder";
 import type { AgentSelection } from "../agent/selection";
 import type {
@@ -139,6 +149,8 @@ export interface EnqueueInjectedTaskInput {
   parentRunId?: number;
   /** Validated harness/model/effort for this task's runs. */
   agent?: AgentSelection;
+  /** Host thread to report the settled result back to (T3 Code). */
+  threadTarget?: TaskThreadTarget;
 }
 
 export interface EnqueueInjectedTaskResult {
@@ -215,6 +227,7 @@ export class InjectedTaskStore {
    */
   enqueue(input: EnqueueInjectedTaskInput): EnqueueInjectedTaskResult {
     const db = this.ensureDb();
+    const threadColumns = threadTargetColumnValues(input.threadTarget);
     if (input.idempotencyKey) {
       const existing = this.findActiveByIdempotencyKey(input.idempotencyKey);
       if (existing) {
@@ -236,8 +249,9 @@ export class InjectedTaskStore {
         `INSERT INTO injected_tasks
            (task_key, repo, team, title, body, task_file, idempotency_key, actor, status, created_at,
             depends_on, dependency_mode, dependency_state, dependency_reason, parent_run_id,
-            agent_harness, agent_model, agent_effort)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            agent_harness, agent_model, agent_effort,
+            thread_host, thread_id, thread_cli_path, thread_home)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       ).run(
         input.taskKey,
         input.repo,
@@ -256,6 +270,7 @@ export class InjectedTaskStore {
         input.agent?.harness ?? null,
         input.agent?.model ?? null,
         input.agent?.effort ?? null,
+        ...threadColumns,
       );
     } catch (error) {
       // A concurrent caller claimed the same idempotency key between the read
@@ -348,7 +363,7 @@ export class InjectedTaskStore {
     const row = this.ensureDb()
       .query(
         `UPDATE injected_tasks
-         SET status = 'running', started_at = ?
+         SET status = 'running', started_at = ?, harness_hold = 0
          WHERE id = (
            SELECT id FROM injected_tasks
            WHERE status = 'pending' AND (not_before IS NULL OR not_before <= ?)${exclusion}
@@ -381,6 +396,10 @@ export class InjectedTaskStore {
     return completeSettledPlans(this.ensureDb());
   }
 
+  harnessHolds(): InjectedHarnessHolds {
+    return new InjectedHarnessHolds(this.ensureDb());
+  }
+
   private controls(): InjectedTaskControls {
     return new InjectedTaskControls(this.ensureDb(), rowToInjectedTask as never);
   }
@@ -392,6 +411,7 @@ export class InjectedTaskStore {
   cancel(taskKey: string, options: InjectedCancelOptions): InjectedCancelResult {
     const result = this.controls().cancel(taskKey, options);
     if (result.outcome === "cancelled") {
+      clearAdHocUsageLimitWait(this.ensureDb(), taskKey);
       recordPlanTaskEvent(
         this.ensureDb(),
         taskKey,
@@ -422,6 +442,7 @@ export class InjectedTaskStore {
   finishCancelled(id: number, options: InjectedCancelOptions): InjectedTask | null {
     const task = this.controls().finishCancelled(id, options);
     if (task) {
+      clearAdHocUsageLimitWait(this.ensureDb(), task.taskKey);
       recordPlanTaskEvent(
         this.ensureDb(),
         task.taskKey,
@@ -435,6 +456,7 @@ export class InjectedTaskStore {
   cancelRunning(taskKey: string, options: InjectedCancelOptions): InjectedRunningCancelResult {
     const result = this.controls().cancelRunning(taskKey, options);
     if (result.outcome === "cancelled") {
+      clearAdHocUsageLimitWait(this.ensureDb(), taskKey);
       recordPlanTaskEvent(
         this.ensureDb(),
         taskKey,
@@ -482,8 +504,9 @@ export class InjectedTaskStore {
   }
 
   /**
-   * Return a claimed task to the queue (busy repo: next tick). `notBefore` (a pinned
-   * harness's limit reset) holds it until then without using its deferral budget.
+   * Return a claimed task to the queue (busy repo: next tick). `notBefore` (when the
+   * row's harness can run again) holds it until then without using its deferral
+   * budget; such a hold follows the live window through {@link InjectedHarnessHolds.move}.
    */
   requeue(id: number, notBefore?: number): void {
     const db = this.ensureDb();
@@ -491,11 +514,11 @@ export class InjectedTaskStore {
       .query(
         `UPDATE injected_tasks
          SET status = 'pending', started_at = NULL, child_pid = NULL, child_started_at = NULL,
-             not_before = COALESCE(?, not_before)
+             not_before = COALESCE(?, not_before), harness_hold = ?
          WHERE id = ? AND status = 'running'
          RETURNING task_key`,
       )
-      .get(notBefore ?? null, id) as { task_key: string } | null;
+      .get(notBefore ?? null, notBefore === undefined ? 0 : 1, id) as { task_key: string } | null;
     if (row && notBefore !== undefined) {
       recordPlanTaskEvent(db, row.task_key, "task_usage_limited", { until: notBefore });
     }
@@ -553,27 +576,37 @@ export class InjectedTaskStore {
    * must refuse the re-queue while that process is alive, because the retried
    * run would force-remove the worktree the surviving agent is working in. A
    * re-queue that passes the liveness check overwrites both fields when the next
-   * child spawns.
+   * child spawns. `reply` is saved only when the row was re-queued.
    */
   requeueSettled(
     taskKey: string,
-    options: { includeCancelled?: boolean; notBefore?: number } = {},
+    options: { includeCancelled?: boolean; notBefore?: number; reply?: InjectedTaskReply } = {},
   ): InjectedTask | null {
-    const statuses = options.includeCancelled
-      ? "'done', 'failed', 'cancelled'"
-      : "'done', 'failed'";
-    const row = this.ensureDb()
-      .query(
-        `UPDATE injected_tasks
-         SET status = 'pending', started_at = NULL, finished_at = NULL, message = NULL,
-             auto_resume_count = 0, defer_count = 0, not_before = ?,
-             cancelled_by = NULL, cancel_reason = NULL, cancel_requested_at = NULL,
-             cancel_requested_by = NULL
-         WHERE task_key = ? AND status IN (${statuses})
-         RETURNING *`,
-      )
-      .get(options.notBefore ?? null, taskKey) as InjectedTaskRow | null;
-    return row ? rowToInjectedTask(row) : null;
+    const statuses = options.includeCancelled ? "'done','failed','cancelled'" : "'done','failed'";
+    const db = this.ensureDb();
+    const tx = db.transaction(() => {
+      const stopReason = options.reply && lastStopReason(db, taskKey);
+      const row = db
+        .query(
+          `UPDATE injected_tasks
+           SET status = 'pending', started_at = NULL, finished_at = NULL, message = NULL,
+               auto_resume_count = 0, defer_count = 0, not_before = ?, harness_hold = 0,
+               cancelled_by = NULL, cancel_reason = NULL, cancel_requested_at = NULL,
+               cancel_requested_by = NULL
+           WHERE task_key = ? AND status IN (${statuses})
+           RETURNING *`,
+        )
+        .get(options.notBefore ?? null, taskKey) as InjectedTaskRow | null;
+      if (row) db.run("DELETE FROM injected_task_thread_reports WHERE task_id = ?", [row.id]);
+      if (row && options.reply) insertTaskMessage(db, taskKey, options.reply, stopReason);
+      return row ? rowToInjectedTask(row) : null;
+    });
+    return tx.immediate();
+  }
+
+  /** Replies people sent when re-queueing this task, oldest first. */
+  listMessages(taskKey: string): InjectedTaskMessage[] {
+    return listTaskMessages(this.ensureDb(), taskKey);
   }
 
   /**
@@ -661,6 +694,20 @@ export class InjectedTaskStore {
       stackedOnTaskKey,
       id,
     ]);
+  }
+
+  /** Forget the delegating thread (a resume with `--no-notify-thread`). */
+  clearThreadTarget(taskKey: string): void {
+    const db = this.ensureDb();
+    db.transaction(() => {
+      db.run(
+        `UPDATE injected_tasks
+         SET thread_host = NULL, thread_id = NULL, thread_cli_path = NULL, thread_home = NULL
+         WHERE task_key = ?`,
+        [taskKey],
+      );
+      db.run("DELETE FROM injected_task_thread_reports WHERE task_key = ?", [taskKey]);
+    }).immediate();
   }
 
   /**
@@ -889,7 +936,7 @@ export class InjectedTaskStore {
       );
       for (const row of settled) {
         save.run(row.id, row.repo, row.status, row.message, now);
-        db.run("DELETE FROM injected_task_edits WHERE task_key = ?", [row.task_key]);
+        deleteTaskHistory(db, row.task_key);
       }
       const result = db.run(
         `DELETE FROM injected_tasks

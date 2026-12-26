@@ -1,5 +1,4 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { spawn } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -22,6 +21,7 @@ import { clearHarnessLimitAction } from "../src/lib/worker/harness-limit";
 import { runWorkerHarnessCommand } from "../src/lib/workspace/harness-command";
 import { readProcessStartTime } from "../src/lib/workspace/injected-recovery";
 import { workspaceConfigPath, workspaceDbPath } from "../src/lib/workspace/paths";
+import { spawnHeldGroup } from "./helpers/ready-process-group";
 
 const WORKSPACE_TOML = `[defaults]
 tracker = "markdown"
@@ -74,6 +74,23 @@ function capture() {
     },
   };
 }
+
+test("setting an earlier limit shortens the running worker's window", () => {
+  withQueue((queue) => {
+    const failover = new WorkerFailover({
+      chain: chain([["codex", "/bin/true"]]),
+      queue,
+      log: () => {},
+    });
+    const later = Date.now() + 7_200_000;
+    const earlier = later - 3_600_000;
+    failover.setLimit("codex", later);
+    failover.setLimit("codex", earlier);
+    expect(failover.limitedUntil("codex")).toBe(earlier);
+    expect(queue.getAllRateLimits().codex).toBe(earlier);
+    failover.stop();
+  });
+});
 
 describe("harness clear-limit without a worker", () => {
   test("clears only the persisted window and reports the next-start behavior", async () => {
@@ -299,17 +316,14 @@ describe("harness clear-limit through the worker", () => {
   test("a slow stale-child cancel does not hold a clear-limit request behind it", async () => {
     const taskFile = join(dir, "local-a.md");
     writeFileSync(taskFile, "prompt");
-    // A previous worker's child that ignores SIGTERM: stopping it waits out
-    // the whole grace period.
-    const stubborn = spawn("sh", ["-c", 'trap "" TERM; sleep 60 & wait'], {
-      detached: true,
-      stdio: "ignore",
-    });
+    // A previous worker's child that ignores SIGTERM: its cancel stays pending
+    // until this test releases it (or the 15 s grace period ends).
+    const stubborn = await spawnHeldGroup();
     const store = new InjectedTaskStore(dbPath);
     const queue = new WebhookQueue({ dbPath });
     store.enqueue({ taskKey: "local-a", repo: "backend", title: "A", body: "B", taskFile });
     const claimed = store.claimNext()!;
-    store.setChildPid(claimed.id, stubborn.pid!, readProcessStartTime(stubborn.pid!) ?? Date.now());
+    store.setChildPid(claimed.id, stubborn.pid, readProcessStartTime(stubborn.pid) ?? Date.now());
     const watcher = startWorkerControlWatcher({
       workspaceDir: dir,
       intervalMs: 3_600_000,
@@ -324,6 +338,7 @@ describe("harness clear-limit through the worker", () => {
         log: () => undefined,
       },
     });
+    let checking: Promise<void> | undefined;
     try {
       queue.setRateLimit("claude-code", Date.now() + 60_000);
       writeWorkerControlRequest(dir, {
@@ -333,7 +348,7 @@ describe("harness clear-limit through the worker", () => {
         kind: "cancel-task",
         taskKey: "local-a",
         actor: "cli",
-        graceMs: 1_500,
+        graceMs: 15_000,
       });
       writeWorkerControlRequest(dir, {
         id: "req-clear",
@@ -343,27 +358,35 @@ describe("harness clear-limit through the worker", () => {
         harness: "claude-code",
         actor: "cli",
       });
-      const started = Date.now();
-      const checking = watcher.check();
-      let cleared = readWorkerControlStatus(dir, "req-clear");
-      while (!cleared && Date.now() - started < 1_000) {
+      checking = watcher.check();
+      // Wait for whichever request is answered first. Handled one by one, the
+      // cancel is answered before (or together with) the clear-limit.
+      const deadline = Date.now() + 25_000;
+      while (
+        !readWorkerControlStatus(dir, "req-clear") &&
+        !readWorkerControlStatus(dir, "req-cancel") &&
+        Date.now() < deadline
+      ) {
         await new Promise((resolve) => setTimeout(resolve, 10));
-        cleared = readWorkerControlStatus(dir, "req-clear");
       }
-      expect(cleared?.state).toBe("done");
-      expect(Date.now() - started).toBeLessThan(1_000);
       // The cancel is still waiting for the stubborn child.
       expect(readWorkerControlStatus(dir, "req-cancel")).toBeNull();
+      expect(store.getByTaskKey("local-a")!.status).toBe("running");
+      expect(readWorkerControlStatus(dir, "req-clear")?.state).toBe("done");
+      stubborn.release();
       await checking;
       expect(readWorkerControlStatus(dir, "req-cancel")?.outcome).toBe("cancelled");
       expect(store.getByTaskKey("local-a")!.status).toBe("cancelled");
     } finally {
       watcher.stop();
       try {
-        process.kill(-stubborn.pid!, "SIGKILL");
+        process.kill(-stubborn.pid, "SIGKILL");
       } catch {
         // Already gone.
       }
+      // The pending cancel writes to the store and `dir`; let it finish before
+      // they are closed and removed, also when an assertion above failed.
+      await checking;
       store.close();
       queue.close();
     }

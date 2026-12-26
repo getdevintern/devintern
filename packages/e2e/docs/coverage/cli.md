@@ -34,9 +34,9 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 
 - Surface: `devintern` command surface
 - Status: `default` / `live`
-- Evidence: local + provider suites
-- Missing: Implicit target is live-only on GitLab; add GitHub coverage.
-- Last reviewed: 2026-11-17
+- Evidence: local + provider suites. GitHub one-shot: `tests/local/cli-create-pr-github.test.ts` (offline GitHub PR fake, local bare remote via `insteadOf`, Markdown task): without `--pr-target-branch` exactly one PR whose base is the remote's default branch (`e2e-base`) although the checkout starts on another branch; with the flag the base follows it. Both push the task branch cut from that base and record the PR URL on the run.
+- Missing: Implicit target on GitLab is live-only. GitHub coverage does not include a remote whose HEAD cannot be read (the cached `origin/HEAD` and `main`/`master` fallbacks).
+- Last reviewed: 2026-12-15
 
 ### `--skip-clarity-check`, `--skip-comments`, `--no-update`, `--agent-path`
 
@@ -81,10 +81,10 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 ### `--estimate`
 
 - Surface: `devintern` command surface
-- Status: `gap`
-- Evidence: —
-- Missing: Per-tracker story-point write/comment.
-- Last reviewed: 2026-11-17
+- Status: `partial`
+- Evidence: offline fakes in `tests/local/tracker-jira-estimation.test.ts`, `tracker-linear-estimation.test.ts`, `tracker-asana-estimation.test.ts`, `tracker-azure-devops-estimation.test.ts`, and `tracker-gitlab-issues-estimation.test.ts`.
+- Missing: GitHub Issues (comment-only) estimation. Trello has no estimation concept.
+- Last reviewed: 2026-12-15
 
 ### `--auto-review`, `--auto-review-iterations`
 
@@ -106,9 +106,9 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 
 - Surface: `devintern` command surface
 - Status: `default`
-- Evidence: `tests/local/cli-hook-retries.test.ts` (`bun run --filter @devintern/e2e test`): real failing pre-commit hook; repaired retry, `Commit already completed during hook fix`, cap of 1, and 0 retries
-- Missing: Push-side (pre-push) hook repair; `address-review` and webhook review loops.
-- Last reviewed: 2026-11-17
+- Evidence: `tests/local/cli-hook-retries.test.ts` (`bun run --filter @devintern/e2e test`): real failing pre-commit hook; repaired retry, `Commit already completed during hook fix`, cap of 1, and 0 retries; a flaky pre-push hook whose repair agent pushes the commit is not run again
+- Missing: Push-side (pre-push) repair on a task run that changes code; webhook review loop. `address-review` hook repair is in the `e2e-cli-address-review-*` rows below (it takes its budget from `HOOK_RETRIES`, not this flag).
+- Last reviewed: 2026-12-24
 
 ### `--max-turns`
 
@@ -162,9 +162,9 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 
 - Surface: `devintern` command surface
 - Status: `partial`
-- Evidence: GitLab live lifecycle. `tests/local/cli-address-review.test.ts` runs it standalone against the fake GitLab forge: default push and reply, `--no-push`, `--no-reply`, `--ci-feedback`, stale and current `--expected-head`, and the missing-value errors (`bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test`). GitHub: `tests/local/cli-address-review-github.test.ts` runs it standalone against the offline GitHub PR fake (api.github.com redirected by the fetch preload, local bare remote via `insteadOf`): `--no-push`, stale and current `--expected-head`, a fast-forward push plus a `hooray` reaction on the review comment, and `--no-reply` (push, no reaction).
-- Missing: GitHub `--ci-feedback` (only the GitLab path covers it). Observed (unconfirmed intent): a stale `--expected-head` in plain review mode fails with "MR head changed before CI repair started; refusing stale feedback.", which names CI repair.
-- Last reviewed: 2026-12-04
+- Evidence: GitLab live lifecycle. `tests/local/cli-address-review.test.ts` runs it standalone against the fake GitLab forge: default push and reply, `--no-push`, `--no-reply`, `--ci-feedback`, stale and current `--expected-head`, and the missing-value errors (`bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test`). GitHub: `tests/local/cli-address-review-github.test.ts` runs it standalone against the offline GitHub PR fake (api.github.com redirected by the fetch preload, local bare remote via `insteadOf`): `--no-push`, stale and current `--expected-head`, a fast-forward push plus a `hooray` reaction on the review comment, and `--no-reply` (push, no reaction). GitHub `--ci-feedback`: the prompt carries the failing check name and log excerpt, `--no-push` leaves the remote unchanged, a stale `--expected-head` refuses with no agent run or push, a current one pushes a fast-forward fix, and none of these writes a comment, reply, or reaction on the PR.
+- Missing: Live GitHub parity for `--ci-feedback`. Observed (unconfirmed intent): a stale `--expected-head` in plain review mode fails with "MR head changed before CI repair started; refusing stale feedback.", which names CI repair.
+- Last reviewed: 2026-12-15
 
 ### `resolve-conflicts`
 
@@ -189,6 +189,30 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Evidence: `tests/local/cli-report.test.ts`
 - Missing: Additional platform permission scenarios.
 - Last reviewed: 2026-11-17
+
+### `e2e-cli-address-review-pre-push-hook-repair`
+
+- Surface: `devintern address-review` (GitHub), real `pre-push` hook
+- Status: `default`
+- Evidence: `tests/local/cli-address-review-hooks.test.ts` (`bun run --filter @devintern/e2e test`): the hook rejects once, one `hook-fix` turn repairs, later verdicts pass, the PR branch gains one marker-free commit, and the comment gets its `hooray` reaction
+- Missing: GitLab; a rebased branch published under a lease.
+- Last reviewed: 2026-12-22
+
+### `e2e-cli-address-review-pre-commit-hook-repair`
+
+- Surface: `devintern address-review` (GitHub), real `pre-commit` hook
+- Status: `default`
+- Evidence: `tests/local/cli-address-review-hooks.test.ts` (`bun run --filter @devintern/e2e test`): one rejection, one `hook-fix` turn, one passing retry; no remote commit ever carried the marker; `hooray` reaction
+- Missing: GitLab; hook managers such as lefthook or husky.
+- Last reviewed: 2026-12-22
+
+### `e2e-cli-address-review-hook-budget-exhausted`
+
+- Surface: `devintern address-review` (GitHub), `HOOK_RETRIES`
+- Status: `default`
+- Evidence: `tests/local/cli-address-review-hooks.test.ts` (`bun run --filter @devintern/e2e test`): with `HOOK_RETRIES=2` and a `pre-commit` hook the agent never satisfies, two `hook-fix` turns, `Max retries (2) exceeded`, non-zero exit, remote head unchanged, no reaction or reply
+- Missing: Budget exhaustion through repeated `pre-push` rejections. Observed (unconfirmed intent): a `pre-push` fix turn that changes nothing fails its `git push --dry-run` verification and stops after that one turn, leaving the rest of the budget unused (also asserted, with nothing delivered).
+- Last reviewed: 2026-12-22
 
 ## Backlog
 
@@ -262,6 +286,24 @@ bun run --filter @getdevintern/code build
 bun run --filter @devintern/e2e test
 ```
 
+### `address-review` git-hook repair and retry budget
+
+`tests/local/cli-address-review-hooks.test.ts` uses the standalone GitHub
+fixture with one inline review comment. After seeding, it installs a
+`pre-commit` or `pre-push` hook in the checkout's `.git/hooks` (the review
+worktree copies it) and neutralizes the fixture's `core.hooksPath=/dev/null`
+override. The hook rejects `src/greeting.ts` while it carries a per-test marker
+and logs `reject` or `pass`. `E2E_HOOK_MARKER_MODE=review` makes the fake agent
+plant the marker in its review edit, and `E2E_HOOK_FIX_GREETING` makes a fix
+restore the reviewer's greeting. It proves repair on both hooks, the
+`HOOK_RETRIES` cap on the commit side, and that an unrepaired push delivers
+nothing. Prerequisites: `git` and the built CLI.
+
+```sh
+bun run --filter @getdevintern/code build
+cd packages/e2e && bun test tests/local/cli-address-review-hooks.test.ts
+```
+
 ### Incomplete task retry gate
 
 `tests/local/tracker-force-retry-gate.test.ts` verifies that an unchanged incomplete Jira task is skipped until `--force` requests a retry.
@@ -311,7 +353,11 @@ Every run asserts the forge token is absent from stdout and stderr, raw and URL-
 
 `tests/local/cli-address-review-github.test.ts` and `tests/local/cli-resolve-conflicts-github.test.ts` mirror the GitLab pair against `FakeGitHubWorkerPulls` (`servePull` serves an existing PR #7 from the bare remote). `helpers/github-standalone-scenario.ts` seeds the same repository, sets `origin` to `https://github.com/e2e-org/fixture.git`, maps it to the bare remote with a Git `insteadOf` rule, and redirects `https://api.github.com` through `helpers/github-api-redirect-preload.cjs` (`BUN_OPTIONS`). Run `bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test`; the tests skip when the built CLI is missing. Prerequisites: `git` and the built CLI only.
 
-- `address-review`: the fake serves a `CHANGES_REQUESTED` review with one inline comment. Observed: GitHub acknowledges an addressed comment with a `hooray` reaction (`POST /pulls/comments/:id/reactions`), not a reply, and that is the only write; `--no-push` and a stale `--expected-head` (exit 5) write nothing.
+- `address-review`: the fake serves a `CHANGES_REQUESTED` review with one inline comment. Observed: GitHub acknowledges an addressed comment with a `hooray` reaction (`POST /pulls/comments/:id/reactions`), not a reply, and that is the only write; `--no-push` and a stale `--expected-head` (exit 5) write nothing. `--ci-feedback` (the `CiFailureFeedback` JSON the worker writes) puts the check name and log excerpt in the prompt and writes nothing to GitHub, with or without `--no-push`.
 - `resolve-conflicts`: `--expected-base` is compared with the PR's `base.sha` (the base tip). The only GitHub write on success is one issue comment on the PR.
 
-Both assert the fake saw no unexpected route and that the token is absent from output.
+Both assert the fake saw no unexpected route and that the token is absent from output. The `--ci-feedback` case also scans every file under the fixture root for it.
+
+### One-shot `--create-pr` (GitHub)
+
+`tests/local/cli-create-pr-github.test.ts` uses the same fixture with `servePull: false`, so the CLI creates the PR itself from a Markdown task. The remote's HEAD is `e2e-base`: without `--pr-target-branch` the run starts on another branch and the PR still targets `e2e-base`; with the flag it targets that branch. Both assert one `POST /pulls`, a pushed task branch whose parent is the base head, the PR URL on the run record, no unexpected route, and no token in output or fixture files. Run `bun run --filter @getdevintern/code build`, then `bun test tests/local/cli-create-pr-github.test.ts` from `packages/e2e`.

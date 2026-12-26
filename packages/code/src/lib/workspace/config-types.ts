@@ -168,6 +168,12 @@ export interface AutoMergeSettings {
   agent?: AgentSelection;
 }
 
+/**
+ * What a task interrupted by a usage limit does (`usage_limit_resume`):
+ * `failover` to the next agent harness, or `wait` for the one it ran on.
+ */
+export type UsageLimitResume = "failover" | "wait";
+
 /** Fleet-wide defaults from the `[defaults]` table. */
 export interface WorkspaceDefaults {
   /** Tracker driving the fleet query (must support polling). */
@@ -197,6 +203,14 @@ export interface WorkspaceDefaults {
    * repos, `merged` elsewhere).
    */
   dependencyMode?: DependencyMode;
+  /** `usage_limit_resume` for tasks without a repo or team value. Unset: `failover`. */
+  usageLimitResume?: UsageLimitResume;
+  /**
+   * `harness_quota_reserve_percent`: stop starting new runs on a harness when
+   * a reported quota window is within this percentage of its limit (default
+   * `10`; `0` disables). Only harnesses that report quota are affected.
+   */
+  harnessQuotaReservePercent?: number;
 }
 
 /**
@@ -224,6 +238,8 @@ export interface TeamConfig {
    * blockers; falls back to `[defaults].dependency_mode`.
    */
   dependencyMode?: DependencyMode;
+  /** `usage_limit_resume` for this team's tasks; wins over the repo's. */
+  usageLimitResume?: UsageLimitResume;
 }
 
 /** One managed repository from a `[[repos]]` entry. */
@@ -261,6 +277,8 @@ export interface RepoConfig {
    * over `[defaults].pipeline_file`.
    */
   pipelineFile?: string;
+  /** Per-repo `usage_limit_resume`; wins over `[defaults]`. */
+  usageLimitResume?: UsageLimitResume;
   /** Per-repo `auto_merge_safe_paths`; replaces the workspace list when set. */
   autoMergeSafePaths?: string[];
   /** Per-repo `auto_merge_deny_paths`; replaces the workspace list when set. */
@@ -446,6 +464,8 @@ export interface WorkspaceConfig {
   /** Error-monitoring projects, each explicitly mapped to a repo. */
   errorMonitors: ErrorMonitorConfig[];
   routing: RoutingRule[];
+  /** Rules choosing a task's implementation model (`[[model_routing.rules]]`); absent without rules. */
+  modelRouting?: import("../agent/model-routing").ModelRoutingRule[];
   automations: AutomationConfig[];
   estimations: EstimationConfig[];
   /**

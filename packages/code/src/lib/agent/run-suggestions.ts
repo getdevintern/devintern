@@ -71,6 +71,13 @@ export function suggestionId(runId: number, index: number): string {
   return `${runId}-${index}`;
 }
 
+/** The run that reported a suggestion id, or undefined when `id` is not one. */
+export function parseSuggestionId(id: string): number | undefined {
+  const match = id.match(/^([1-9]\d*)-(?:0|[1-9]\d*)$/);
+  const runId = Number(match?.[1]);
+  return Number.isSafeInteger(runId) ? runId : undefined;
+}
+
 /** Mark each line as inside or outside a fenced code block. */
 function classifyLines(lines: string[]): boolean[] {
   let fence: { marker: string; length: number } | undefined;
@@ -112,7 +119,7 @@ function finalReportStart(lines: string[], fenced: boolean[]): number {
 }
 
 /** A `start`..`end` pair of line indexes, both outside code fences. */
-interface BlockRange {
+export interface BlockRange {
   start: number;
   end: number;
 }
@@ -140,6 +147,32 @@ function unwrapJson(text: string): string {
 }
 
 /**
+ * The last complete block inside the final report, which is the one that counts.
+ *
+ * @param lines - The output split into lines
+ * @returns Line indexes of the block's markers
+ */
+export function finalReportBlock(lines: string[]): BlockRange | undefined {
+  const fenced = classifyLines(lines);
+  const reportStart = finalReportStart(lines, fenced);
+  return findBlocks(lines, fenced)
+    .filter((candidate) => candidate.start >= reportStart)
+    .pop();
+}
+
+/**
+ * The raw suggestions block of an output's final report, markers included, for
+ * carrying it into a rewritten report.
+ *
+ * @param output - Agent stdout or the saved implementation summary file
+ */
+export function extractSuggestionsBlock(output: string): string | undefined {
+  const lines = output.split(/\r?\n/);
+  const block = finalReportBlock(lines);
+  return block ? lines.slice(block.start, block.end + 1).join("\n") : undefined;
+}
+
+/**
  * Read the agent's suggestions block from its final report.
  *
  * The last complete block inside the final report (the last complete summary
@@ -157,11 +190,7 @@ export function parseRunSuggestions(
   const notes: string[] = [];
   const none: ParsedSuggestions = { suggestions: [], notes };
   const lines = output.split(/\r?\n/);
-  const fenced = classifyLines(lines);
-  const reportStart = finalReportStart(lines, fenced);
-  const block = findBlocks(lines, fenced)
-    .filter((candidate) => candidate.start >= reportStart)
-    .pop();
+  const block = finalReportBlock(lines);
   if (!block) return none;
 
   const json = unwrapJson(lines.slice(block.start + 1, block.end).join("\n"));
@@ -255,4 +284,6 @@ The block is one JSON array. Each item has:
 - repo: optional repository name; it defaults to this run's repository.
 Use the block only for follow-ups you did not already delegate (for example with devintern worker add).
 Keep each body under ${SUGGESTION_BODY_MAX_LENGTH} characters and list at most ${SUGGESTIONS_MAX_ITEMS} items. Never put secrets in it.
-Leave the block out when there is nothing to suggest.`;
+Leave the block out when there is nothing to suggest.
+Before delegating a follow-up with devintern worker add, check devintern worker suggestions --json and
+pass --suggestion <id> when an open task suggestion describes the same work. Do not list a follow-up that is already open there.`;

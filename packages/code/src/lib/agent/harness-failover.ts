@@ -17,6 +17,13 @@
  */
 
 import type { HarnessChainEntry } from "@devintern/agent-harness";
+import {
+  normalizeQuotaReservePercent,
+  quotaBlockedUntilMs,
+  toPersistedQuotaSnapshot,
+} from "../worker/harness-quota";
+import type { PersistedQuotaSnapshot, QuotaSnapshotInput } from "../worker/harness-quota";
+import type { UsageLimitState } from "../worker/usage-limit-state";
 
 /** What happened after a harness reported a usage limit. */
 export type FailoverOutcome =
@@ -53,6 +60,12 @@ export interface HarnessFailoverOptions {
   clearPersistedLimit?: (harness: string) => void;
   /** Persist the current active harness name. */
   persistActive?: (harness: string) => void;
+  /** Persist, or with `null` forget, what is known about a harness's last limit. */
+  persistLimitState?: (harness: string, state: UsageLimitState | null) => void;
+  /** Persist, or with `null` forget, a harness's latest reported quota snapshot. */
+  persistQuota?: (harness: string, snapshot: PersistedQuotaSnapshot | null) => void;
+  /** Stop new runs within this percent of a quota limit (`0` disables). */
+  quotaReservePercent?: number | (() => number);
   /** Log line override (tests). Defaults to `console.log`. */
   log?: (message: string) => void;
 }
@@ -69,11 +82,26 @@ export class HarnessFailover {
    * a config reload should get a fresh probe.
    */
   private readonly unavailable = new Map<string, number>();
+  /** Unavailable entries whose cooldown is a provider network block. */
+  private readonly networkBlocked = new Set<string>();
+  /**
+   * Source and confirmation of each harness's last usage limit. Outlives the
+   * limit window, until a run succeeds on the harness or the limit is cleared.
+   */
+  private readonly limitStates = new Map<string, UsageLimitState>();
+  /** Latest reported quota snapshot per harness (persisted alongside limit windows). */
+  private readonly quotaSnapshots = new Map<string, PersistedQuotaSnapshot>();
   private activeIndex = 0;
   private readonly now: () => number;
   private readonly persistLimit?: (harness: string, untilMs: number) => void;
   private readonly clearPersistedLimit?: (harness: string) => void;
   private readonly persistActive?: (harness: string) => void;
+  private readonly persistLimitState?: (harness: string, state: UsageLimitState | null) => void;
+  private readonly persistQuota?: (
+    harness: string,
+    snapshot: PersistedQuotaSnapshot | null,
+  ) => void;
+  private readonly quotaReservePercent?: number | (() => number);
   private readonly log: (message: string) => void;
 
   constructor(options: HarnessFailoverOptions) {
@@ -85,7 +113,103 @@ export class HarnessFailover {
     this.persistLimit = options.persistLimit;
     this.clearPersistedLimit = options.clearPersistedLimit;
     this.persistActive = options.persistActive;
+    this.persistLimitState = options.persistLimitState;
+    this.persistQuota = options.persistQuota;
+    this.quotaReservePercent = options.quotaReservePercent;
     this.log = options.log ?? ((message: string) => console.log(message));
+  }
+
+  /** What is remembered about `harness`'s last usage limit. */
+  limitState(harness: string): UsageLimitState | undefined {
+    return this.limitStates.get(harness);
+  }
+
+  /** Remember (or with `null` forget) `harness`'s last usage limit. */
+  setLimitState(harness: string, state: UsageLimitState | null): void {
+    if (state) this.limitStates.set(harness, state);
+    else if (!this.limitStates.delete(harness)) return;
+    this.persistLimitState?.(harness, state);
+  }
+
+  /** Seed the remembered limit states from persistence after a restart. */
+  restoreLimitStates(states: Record<string, UsageLimitState>): void {
+    for (const [harness, state] of Object.entries(states)) this.limitStates.set(harness, state);
+  }
+
+  /** Configured quota reserve percentage (`0` disables quota-aware routing). */
+  quotaReserve(): number {
+    const configured =
+      typeof this.quotaReservePercent === "function"
+        ? this.quotaReservePercent()
+        : this.quotaReservePercent;
+    return normalizeQuotaReservePercent(configured);
+  }
+
+  /** Latest reported quota snapshot of `harness`, when one is known. */
+  quotaSnapshot(harness: string): PersistedQuotaSnapshot | undefined {
+    return this.quotaSnapshots.get(harness);
+  }
+
+  /** Latest reported quota snapshots, keyed by harness. */
+  quotas(): Record<string, PersistedQuotaSnapshot> {
+    return Object.fromEntries(this.quotaSnapshots);
+  }
+
+  /**
+   * Record a harness's latest quota snapshot, keeping only a snapshot newer
+   * than the one already known. The caller (the worker) may persist synchronously.
+   */
+  recordQuota(
+    harness: string,
+    snapshot: QuotaSnapshotInput,
+    observedAtMs: number = this.now(),
+    options: { persist?: boolean } = {},
+  ): PersistedQuotaSnapshot {
+    const record = toPersistedQuotaSnapshot(snapshot, observedAtMs);
+    const existing = this.quotaSnapshots.get(harness);
+    if (existing && existing.observedAtMs > record.observedAtMs) return existing;
+    this.quotaSnapshots.set(harness, record);
+    if (options.persist !== false) this.persistQuota?.(harness, record);
+    return record;
+  }
+
+  /** Seed quota snapshots from persistence after a restart (no write-back). */
+  restoreQuotas(snapshots: Record<string, PersistedQuotaSnapshot>): boolean {
+    let changed = false;
+    for (const [harness, snapshot] of Object.entries(snapshots)) {
+      const existing = this.quotaSnapshots.get(harness);
+      if (!existing || snapshot.observedAtMs >= existing.observedAtMs) {
+        if (
+          !existing ||
+          existing.observedAtMs !== snapshot.observedAtMs ||
+          JSON.stringify(existing.windows) !== JSON.stringify(snapshot.windows)
+        ) {
+          changed = true;
+        }
+        this.quotaSnapshots.set(harness, snapshot);
+      }
+    }
+    return changed;
+  }
+
+  /** Forget a harness's quota snapshot (manual clear-limit override). */
+  clearQuota(harness: string): void {
+    if (!this.quotaSnapshots.delete(harness)) return;
+    this.persistQuota?.(harness, null);
+  }
+
+  /** Epoch ms until which `harness` is held by its quota reserve, or null. */
+  quotaBlockedUntil(harness: string, nowMs: number = this.now()): number | null {
+    return quotaBlockedUntilMs(this.quotaSnapshots.get(harness), this.quotaReserve(), nowMs);
+  }
+
+  /** Epoch ms until which `harness` is blocked by a limit window or quota reserve, or null. */
+  blockedUntil(harness: string, nowMs: number = this.now()): number | null {
+    const until = this.limited.get(harness);
+    const rate = until !== undefined && until > nowMs ? until : 0;
+    const quota = this.quotaBlockedUntil(harness, nowMs) ?? 0;
+    const blocked = Math.max(rate, quota);
+    return blocked > nowMs ? blocked : null;
   }
 
   /** The currently active chain entry. */
@@ -183,10 +307,18 @@ export class HarnessFailover {
     return warnings;
   }
 
-  /** Whether the named harness currently has an open limit window. */
-  isLimited(harness: string): boolean {
+  /** Whether the named harness has an open usage-limit window (not quota hold). */
+  isRateLimited(harness: string): boolean {
     const until = this.limited.get(harness);
     return until !== undefined && until > this.now();
+  }
+
+  /** Whether the named harness is blocked by a limit window or quota reserve. */
+  isLimited(harness: string): boolean {
+    const nowMs = this.now();
+    const until = this.limited.get(harness);
+    if (until !== undefined && until > nowMs) return true;
+    return this.quotaBlockedUntil(harness, nowMs) !== null;
   }
 
   /** Whether the named harness is in a startup-failure cooldown. */
@@ -267,6 +399,16 @@ export class HarnessFailover {
     return { kind: "stayed", entry: target.name, untilMs: resetUntilMs };
   }
 
+  /** Whether the named harness is skipped because the provider refused the network. */
+  isNetworkBlocked(harness: string): boolean {
+    return this.isUnavailable(harness) && this.networkBlocked.has(harness);
+  }
+
+  /** Epoch ms when a network-blocked harness is tried again, else null. */
+  networkBlockedUntil(harness: string): number | null {
+    return this.isNetworkBlocked(harness) ? (this.unavailable.get(harness) ?? null) : null;
+  }
+
   /**
    * Mark the active harness as unable to start under the sandbox and switch to
    * the next usable entry.
@@ -278,9 +420,16 @@ export class HarnessFailover {
    *
    * @param untilMs - Epoch ms when the process may retry this entry.
    * @param harness - Harness the child tried to start (defaults to active).
+   * @param cause - `network` when the provider refused the host's network.
    * @returns What the failover decided.
    */
-  reportHarnessUnavailable(untilMs: number, harness: string = this.activeName): FailoverOutcome {
+  reportHarnessUnavailable(
+    untilMs: number,
+    harness: string = this.activeName,
+    cause: "start" | "network" = "start",
+  ): FailoverOutcome {
+    if (cause === "network") this.networkBlocked.add(harness);
+    else this.networkBlocked.delete(harness);
     const from = this.entries.find((entry) => entry.name === harness);
     const previous = this.active;
     const existing = this.unavailable.get(harness) ?? 0;
@@ -302,8 +451,12 @@ export class HarnessFailover {
     if (target.name !== previous.name) {
       const fallbackPosition =
         toIndex === 0 ? "primary" : `fallback ${toIndex + 1}/${this.entries.length}`;
+      const why =
+        cause === "network"
+          ? "was refused by the provider for this network"
+          : "could not start under the sandbox";
       this.log(
-        `🛠️  ${from.name} could not start under the sandbox — trying ${target.name} ` +
+        `🛠️  ${from.name} ${why} — trying ${target.name} ` +
           `(${fallbackPosition} in the AGENT_HARNESS chain).`,
       );
       return { kind: "switched", from: from.name, to: target.name, untilMs };
@@ -357,8 +510,8 @@ export class HarnessFailover {
   earliestResetMs(): number | null {
     const nowMs = this.now();
     const open = this.entries
-      .map((entry) => this.limited.get(entry.name))
-      .filter((until): until is number => until !== undefined && until > nowMs);
+      .map((entry) => this.blockedUntil(entry.name, nowMs))
+      .filter((until): until is number => until !== null);
     return open.length > 0 ? Math.min(...open) : null;
   }
 
@@ -370,6 +523,15 @@ export class HarnessFailover {
   earliestWindowEndMs(): number | null {
     const nowMs = this.now();
     const open = [...this.limited.values()].filter((until) => until > nowMs);
+    return open.length > 0 ? Math.min(...open) : null;
+  }
+
+  /** Epoch ms when the earliest quota-reserve hold ends (null when none). */
+  earliestQuotaEndMs(): number | null {
+    const nowMs = this.now();
+    const open = [...this.quotaSnapshots.keys()]
+      .map((harness) => this.quotaBlockedUntil(harness, nowMs))
+      .filter((until): until is number => until !== null);
     return open.length > 0 ? Math.min(...open) : null;
   }
 
@@ -412,8 +574,9 @@ export class HarnessFailover {
     const nowMs = this.now();
     const usableAt = names.map((name) => {
       const limit = this.limited.get(name) ?? 0;
+      const quota = this.quotaBlockedUntil(name, nowMs) ?? 0;
       const cooldown = this.unavailable.get(name) ?? 0;
-      return Math.max(limit, cooldown, nowMs);
+      return Math.max(limit, quota, cooldown, nowMs);
     });
     return Math.min(...usableAt);
   }
@@ -440,6 +603,12 @@ export class HarnessFailover {
   /** Log line for a chain with no usable entry, worded for what blocks it. */
   private describeExhausted(untilMs: number): string {
     const at = new Date(untilMs).toISOString();
+    if (this.entries.every((entry) => this.isNetworkBlocked(entry.name))) {
+      return (
+        `⛔ The AI provider refused this network for every harness in the chain ` +
+        `(${this.describeChain()}); check your VPN, proxy or region. Deferring tasks until ${at}.`
+      );
+    }
     if (this.allLimited()) {
       return (
         `⛔ All harnesses in the chain are usage-limited (${this.describeChain()}); ` +
@@ -479,6 +648,12 @@ export class HarnessFailover {
   recordWindow(harness: string, untilMs: number): number {
     this.setWindow(harness, untilMs);
     return this.limited.get(harness) as number;
+  }
+
+  /** Set a window that replaces any open one, so an operator can also shorten it. */
+  replaceWindow(harness: string, untilMs: number): void {
+    this.limited.delete(harness);
+    this.setWindow(harness, untilMs);
   }
 
   /** Store a window, keeping the furthest reset when one is already open. */

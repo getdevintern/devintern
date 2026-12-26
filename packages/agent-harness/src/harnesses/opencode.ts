@@ -21,6 +21,10 @@
  * When the version cannot be determined the harness assumes v1 (the baseline),
  * so a probe failure degrades to today's behavior instead of breaking a run.
  *
+ * No `sessionResume`: `opencode run --session <id>` can continue a session, but
+ * a plain-text `run` does not print its session id (only `--format json` events
+ * carry it), so an unattended run has no id to resume with.
+ *
  * Modes:
  * - plan / readonly → `--agent plan` (built-in plan agent; edits denied)
  * - Never pass `--dangerously-skip-permissions` in constrained modes.
@@ -34,8 +38,10 @@
  * @see https://opencode.ai/v2/docs/migrate-v1
  */
 
+import { classifyOpencodeLimit } from "../classify-limit.js";
 import { effectiveSkipPermissions, isConstrainedMode, assertModeSupported } from "../modes.js";
 import { parseMajorVersion, probeCliVersion } from "../probe.js";
+import { opencodeTaskEvents } from "../task-events/opencode.js";
 import type { AgentHarness, AgentRunOptions, HarnessProbe, HarnessProbeOptions } from "../types.js";
 
 export class OpencodeHarness implements AgentHarness {
@@ -45,6 +51,9 @@ export class OpencodeHarness implements AgentHarness {
   readonly supportedModes = ["plan", "readonly"] as const;
   /** `--format json` streams raw JSON events (one object per line) to stdout. */
   readonly supportsStructuredOutput = true;
+  /** `opencode run` can keep running after a provider error. */
+  readonly hangsAfterUsageLimit = true;
+  readonly classifyLimit = classifyOpencodeLimit;
   /**
    * The prompt is a positional argument parsed by yargs; without this marker a
    * prompt starting with `-` (e.g. markdown frontmatter) fails with a usage
@@ -57,6 +66,8 @@ export class OpencodeHarness implements AgentHarness {
    * `provider/model#variant` model reference on v2.
    */
   readonly supportsEffort = true;
+  /** Model and tokens come from the session store the CLI writes for the run; its output stays as it is. */
+  readonly taskEvents = opencodeTaskEvents;
 
   /**
    * Detect the installed OpenCode major version from `opencode --version`.

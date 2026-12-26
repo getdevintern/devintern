@@ -117,6 +117,7 @@ export function defaultTailscaleStatusProbe(timeoutMs = 2000): TailscaleStatusPr
   return async () => {
     try {
       const child = Bun.spawn(["tailscale", "serve", "status", "--json"], {
+        env: process.env,
         stdin: "ignore",
         stdout: "pipe",
         stderr: "ignore",

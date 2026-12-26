@@ -2,7 +2,7 @@ import { unlinkSync } from "fs";
 import { join } from "path";
 import { tmpdir } from "os";
 import { resolveJiraSiteUrl } from "../trackers/jira/auth";
-import { UsageLimitError } from "@devintern/agent-harness";
+import { ProviderBlockedError, UsageLimitError } from "@devintern/agent-harness";
 import { isMarkdownFilePath } from "@devintern/task-trackers";
 import { captureError, flushErrorTracking } from "@devintern/utils";
 import { runAnalysisWithFallback } from "../agent/analysis-mode";
@@ -19,12 +19,15 @@ import { failureFromError } from "../state/run-outcome";
 import { finishTaskRun } from "../state/task-run";
 import { TaskFormatter } from "../task/formatter";
 import { normalizeTaskKeys } from "../task/normalize-task-keys";
+import { resolveTriggerLabels } from "../task/trigger-labels";
+import type { TaskTrackerClient } from "../trackers/client";
 import { TaskTrackerManager } from "../trackers/manager";
 import { WORKSPACE_TEAM_ENV } from "../workspace/env";
 import {
   isWorkerChild,
   USAGE_LIMIT_EXIT_CODE,
   writeUsageLimitHint,
+  exitIfWorkerProviderBlocked,
 } from "../worker/usage-limit-protocol";
 import { flushAnalyticsAndExit } from "./bootstrap";
 import { isWorkerTaskProcess, runContext } from "./context";
@@ -117,6 +120,37 @@ export function accountEstimationAttempt(
 }
 
 /**
+ * Whether the tracker holds a task back from estimation. Estimation queries
+ * need not select the trigger label, so an outsider's task must have been
+ * endorsed by it; their labels (`--query`) do not count. Nothing is posted on
+ * the task, as a sweep would comment on every unlabelled one.
+ */
+async function isHeldFromEstimation(
+  tracker: TaskTrackerClient,
+  task: Awaited<ReturnType<TaskTrackerClient["getTask"]>>,
+): Promise<boolean> {
+  const reason = await tracker.checkRunHold?.(task, {
+    triggerLabels: resolveTriggerLabels(undefined),
+    notify: false,
+    requireEndorsement: true,
+  });
+  if (!reason) return false;
+  console.log(`⏸️  Holding ${task.key} - ${reason}`);
+  return true;
+}
+
+/**
+ * A provider network block fails every estimate in the batch: a worker child
+ * defers the run and exits so the parent retries the batch later.
+ */
+async function exitIfBlockedEstimation(error: unknown): Promise<void> {
+  if (!(error instanceof ProviderBlockedError) || !isWorkerChild()) return;
+  await finishTaskRun("deferred", error.message);
+  runContext.lockManager?.release();
+  exitIfWorkerProviderBlocked(error);
+}
+
+/**
  * `devintern --estimate`: estimate story points for each resolved task, then
  * release the lock and exit non-zero when any estimation failed.
  */
@@ -181,6 +215,11 @@ export async function runEstimationBatch(input: EstimationBatchInput): Promise<v
         })
       ) {
         console.log(`⏭️  Skipping ${taskKey} — already estimated and not updated since`);
+        estimationResults.skipped++;
+        continue;
+      }
+
+      if (await isHeldFromEstimation(tracker, task)) {
         estimationResults.skipped++;
         continue;
       }
@@ -270,6 +309,7 @@ export async function runEstimationBatch(input: EstimationBatchInput): Promise<v
     } catch (error) {
       // Usage limit is account-global — abort the rest of the estimation batch
       // and exit 0 so the scheduler retries next window.
+      await exitIfBlockedEstimation(error);
       if (error instanceof UsageLimitError) {
         await finishTaskRun("deferred", error.message);
         if (isWorkerChild()) {
@@ -307,7 +347,7 @@ export async function runEstimationBatch(input: EstimationBatchInput): Promise<v
   console.log(`\n${"=".repeat(60)}`);
   console.log("📊 Estimation Summary:");
   console.log(`   Estimated: ${estimationResults.estimated}`);
-  console.log(`   Skipped (< 24h old): ${estimationResults.skipped}`);
+  console.log(`   Skipped: ${estimationResults.skipped}`);
   console.log(`   Failed: ${estimationResults.failed}`);
 
   if (estimationResults.errors.length > 0) {

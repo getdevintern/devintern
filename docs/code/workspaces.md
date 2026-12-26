@@ -4,7 +4,7 @@ sidebarLabel: "Multiple Repositories"
 description: "Use when one worker should serve several repositories or tracker teams: workspace.toml, routing rules, and isolated per-task worktrees."
 section: "Automation"
 order: 3
-dateModified: 2026-11-28
+dateModified: 2026-12-25
 ---
 
 # Workspaces (Multi-Repo Fleet)
@@ -72,27 +72,30 @@ Running `devintern <TASK>` inside a checkout whose `origin` matches a `[[repos]]
 
 Keys not shown here are documented on the page for their feature:
 
-| Keys                                                                                                     | Page                                                                               |
-| -------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
-| `[[automations]]`                                                                                        | [Recurring Automations](./automations.md)                                          |
-| `[[estimations]]`                                                                                        | [Story Points Estimation](./story-points-estimation.md#scheduled-estimation-with-the-worker) |
-| `[[error_monitors]]`                                                                                     | [Sentry Auto-fixes](./sentry-integration.md)                                       |
-| `[workspace].conflict_resolution*`, `auto_merge*`, `ci_failure_fix`; `[[repos]].sync_team_prs`, `auto_merge_team_prs`, `auto_merge_safe_paths`, `auto_merge_deny_paths`, `auto_merge_review_paths` | [PR Follow-up](./pr-follow-up.md) |
-| `[worker.schedule]`, `[worker].auto_update`, `[workspace].dashboard_port`                                | [Worker Daemon](./worker.md)                                                       |
-| `[dashboard].allowed_origins`, `tailscale_autodetect`                                                    | [Dashboard](./dashboard-access.md#allowed-origins)                                        |
-| `[dashboard.access]`                                                                                     | [Dashboard access levels](./dashboard-access.md)                                   |
-| `[reporting].auto_report`, `contact_email`                                                               | [Reporting Bugs](./reporting-bugs.md#automatic-defect-reports)                     |
-| `[mcp].allow_direct_delegation`                                                                          | [Agent Skills: Delegate tasks through MCP](./agent-skills.md#delegate-tasks-through-mcp) |
-| `[workspace].git_author_name`, `git_author_email` (also per `[[repos]]`)                                 | [Configuration: Commit identity](./configuration.md#commit-identity)               |
-| `[defaults].dependency_mode`                                                                             | [Delegation: Dependent tasks](./delegation.md#dependent-tasks---after)             |
-| `[[teams]].dependency_mode`                                                                              | [Worker Daemon: Ticket dependencies](./worker.md#ticket-dependencies)              |
-| `pipeline_file`                                                                                          | [below](#pipelines-for-the-fleet-and-per-repository)                               |
+| Keys                                                                                                                                                                                               | Page                                                                                                 |
+| -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| `[[automations]]`                                                                                                                                                                                  | [Recurring Automations](./automations.md)                                                            |
+| `[[estimations]]`                                                                                                                                                                                  | [Story Points Estimation](./story-points-estimation.md#scheduled-estimation-with-the-worker)         |
+| `[[error_monitors]]`                                                                                                                                                                               | [Sentry Auto-fixes](./sentry-integration.md)                                                         |
+| `[workspace].conflict_resolution*`, `auto_merge*`, `ci_failure_fix`; `[[repos]].sync_team_prs`, `auto_merge_team_prs`, `auto_merge_safe_paths`, `auto_merge_deny_paths`, `auto_merge_review_paths` | [PR Follow-up](./pr-follow-up.md)                                                                    |
+| `[worker.schedule]`, `[worker].auto_update`, `[workspace].dashboard_port`                                                                                                                          | [Worker Daemon](./worker.md)                                                                         |
+| `[dashboard].allowed_origins`, `tailscale_autodetect`                                                                                                                                              | [Dashboard](./dashboard-access.md#allowed-origins)                                                   |
+| `[dashboard.access]`                                                                                                                                                                               | [Dashboard access levels](./dashboard-access.md)                                                     |
+| `[reporting].auto_report`, `contact_email`                                                                                                                                                         | [Reporting Bugs](./reporting-bugs.md#automatic-defect-reports)                                       |
+| `[mcp].allow_direct_delegation`                                                                                                                                                                    | [Agent Skills: Delegate tasks through MCP](./agent-skills.md#delegate-tasks-through-mcp)             |
+| `[workspace].git_author_name`, `git_author_email` (also per `[[repos]]`)                                                                                                                           | [Configuration: Commit identity](./configuration.md#commit-identity)                                 |
+| `[defaults].dependency_mode`                                                                                                                                                                       | [Delegation: Dependent tasks](./delegation.md#dependent-tasks---after)                               |
+| `[[teams]].dependency_mode`                                                                                                                                                                        | [Worker Daemon: Ticket dependencies](./worker.md#ticket-dependencies)                                |
+| `usage_limit_resume` (in `[defaults]`, `[[repos]]`, `[[teams]]`)                                                                                                                                   | [Agent Harness: Wait for the same agent instead](./agent-harness.md#wait-for-the-same-agent-instead) |
+| `harness_quota_reserve_percent` (in `[defaults]`)                                                                                                                                                  | [Agent Harness: Stop starting runs near a quota limit](./agent-harness.md#stop-starting-runs-near-a-quota-limit) |
+| `[[model_routing.rules]]` | [Agent Harness: Choose the model by predicted size and traits](./agent-harness.md#choose-the-model-by-predicted-size-and-traits) |
+| `pipeline_file`                                                                                                                                                                                    | [below](#pipelines-for-the-fleet-and-per-repository)                                                 |
 
 Notes on the keys above:
 
 - `[defaults].tracker` can be any tracker with polling support.
 - A repo's `pr_labels` replaces `[defaults].pr_labels`. For a manual-only repo, set `PR_LABELS` (comma-separated) in its env file.
-- `pr_attribution` is on by default and adds the one-line DevIntern footer to PR and MR bodies; set it to `false` in `[defaults]` or a `[[repos]]` entry, or set `PR_ATTRIBUTION=false` in a repo's env file. A repo's value replaces the default.
+- `pr_attribution` is on by default and adds the one-line DevIntern footer to PR and MR bodies; set it to `false` in `[defaults]` or a `[[repos]]` entry, or set `PR_ATTRIBUTION=false` in a repo's env file. A repo's value replaces the default. The footer cannot be turned off on [Free for public repositories](./worker.md#free-for-public-repositories).
 - Repo names must be unique and filesystem-safe; they become directory names.
 
 ## Automations-only mode
@@ -117,12 +120,12 @@ In this mode, whatever credentials are set (including `GITHUB_TOKEN` and a relay
 
 A one-repo workspace needs no routing rules. With several repositories, each task must match rules that agree on exactly one repo. Tasks that match none, or match rules naming different repos, are recorded as skipped and not run; fix the rules or the task's labels, then edit the task.
 
-| Rule key     | Matches                                                         |
-| ------------ | --------------------------------------------------------------- |
-| `repo`       | Target repository (required)                                    |
-| `project`    | Key prefix for `PROJ-123` style keys (Jira, Linear)            |
-| `labels`     | Any of the listed labels                                        |
-| `components` | Any of the listed components                                    |
+| Rule key     | Matches                                                           |
+| ------------ | ----------------------------------------------------------------- |
+| `repo`       | Target repository (required)                                      |
+| `project`    | Key prefix for `PROJ-123` style keys (Jira, Linear)               |
+| `labels`     | Any of the listed labels                                          |
+| `components` | Any of the listed components                                      |
 | `team`       | Limits the rule to one [team](#multiple-teams-and-tracker-boards) |
 
 Criteria in one rule are ANDed, and comparisons are case-insensitive. Trackers with numeric ids route by labels or components.
@@ -189,7 +192,7 @@ max_concurrency_per_repo = 1     # task and PR jobs per repository
 
 Raising either limit above 1 requires `isolation = "best_effort_host"`. This is **not an isolation boundary**: parallel jobs share the host's ports, processes, Docker daemon, caches, and agent quota, which can cause `EADDRINUSE`, port conflicts, and lock errors. Every parallel PR worktree also installs its own dependencies, which uses more disk and install time. Use it only for repositories whose tasks tolerate that.
 
-The worker keeps idle PR worktrees for reuse, at most `max_concurrency_per_repo` (minimum 2) per repository, and removes any that have been unused for 24 hours. Worktrees of running jobs are never removed. Each repository gets its own worktree per branch, so repositories that use the same branch name never share one. Two open PRs from the same head branch in one repository do share a worktree. If both need work at the same moment, the second job is deferred without a PR comment and runs on a later pass.
+The worker keeps idle PR worktrees for reuse under `~/.devintern/review-worktrees/`, at most `max_concurrency_per_repo` (minimum 2) per repository, and removes any that have been unused for 24 hours. Worktrees of running jobs are never removed. Each repository gets its own worktree per branch, so repositories that use the same branch name never share one. Set `DEVINTERN_REVIEW_WORKTREE_PATH` to keep them elsewhere, but not on a small or memory-backed filesystem such as `/tmp`: each one holds a full install of the repository's dependencies. Two open PRs from the same head branch in one repository do share a worktree. If both need work at the same moment, the second job is deferred without a PR comment and runs on a later pass.
 
 ### Memory budget
 
@@ -214,10 +217,10 @@ max_runs_per_day = 20             # agent jobs started per day
 max_agent_minutes_per_day = 480   # total run time per day, in minutes
 ```
 
-| Setting                     | What counts                                                                                                                                                                                                                                                   |
-| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Setting                     | What counts                                                                                                                                                                                                                                                                                                                        |
+| --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `max_runs_per_day`          | Every run the worker starts: task runs, ad-hoc tasks, PR jobs (review replies, mentions, conflict resolution, CI fixes, auto-merge checks), automations, and estimations. A task's verification and auto-review rounds are part of its run and count once. A run deferred by an agent usage limit counts once, when it runs again. |
-| `max_agent_minutes_per_day` | The wall-clock time of those runs, from start to finish, including running ones.                                                                                                                                                                              |
+| `max_agent_minutes_per_day` | The wall-clock time of those runs, from start to finish, including running ones.                                                                                                                                                                                                                                                   |
 
 The day is the worker host's local calendar day, and the counts come from the run history, so a restart keeps them. Runs you start by hand with `devintern <TASK>` on this machine count too. When a cap is reached, new jobs wait until local midnight; running jobs are never stopped, so the minutes cap can be exceeded by the jobs already running when it is reached. Raising or removing a cap applies as soon as the worker reloads `workspace.toml`. `devintern worker status` and the dashboard header show today's usage, and the dashboard Overview shows a banner while a cap holds new work.
 
@@ -244,7 +247,7 @@ Other trackers have no repo-to-project mapping, so set per-repo keys such as `JI
 
 The worker reloads `workspace.toml` a moment after you save it. Work already running finishes with the old config. Send `SIGHUP` to force a reload. A broken edit is logged and the last valid config keeps running.
 
-Most settings apply on reload, including repos, routing rules, queries, team `repo`, automations, estimations, pipelines, concurrency, daily caps, PR follow-up settings, and [`[notifications]`](notifications.md). These need a restart:
+Most settings apply on reload, including repos, routing rules, model rules, queries, team `repo`, automations, estimations, pipelines, concurrency, daily caps, PR follow-up settings, and [`[notifications]`](notifications.md). These need a restart:
 
 - team `name`, `tracker`, `env_file`, and `[teams.env]`
 - `[[error_monitors]]`

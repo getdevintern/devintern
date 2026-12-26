@@ -1,10 +1,24 @@
 import { extractImplementationSummary } from "../agent/implementation-summary";
+import {
+  isPreExistingOnBaseReason,
+  outcomeRunDisposition,
+  parseImplementationOutcome,
+} from "../agent/implementation-outcome";
+import { CONFIDENTIAL_BODY_NOTE } from "../task/confidential";
 import type { StackBase } from "../dependencies/gate";
 import {
   isStackBaseReleased,
   parseStackedOnMarker,
   stackBaseFromEnv,
 } from "../dependencies/stacked-base";
+import { breakClosingReferences } from "../utils/inert-text";
+import {
+  inertIssueTitle,
+  renderIssueReference,
+  saysPartOfIssue,
+  stripIssueReferences,
+} from "./issue-reference";
+import type { PullRequestIssue } from "./issue-reference";
 
 /**
  * Structured PR-body template.
@@ -58,6 +72,15 @@ export const OPEN_REVIEW_FINDINGS_LABEL = "Open review findings";
 /** Normalized form of {@link OPEN_REVIEW_FINDINGS_LABEL}. */
 const OPEN_REVIEW_FINDINGS_ALIAS = "open review findings";
 
+/**
+ * Heading for requirements this repository cannot satisfy. It opens the body so
+ * a reviewer does not read the PR as resolving the whole task.
+ */
+export const REMAINING_WORK_LABEL = "Remaining work outside this repository";
+
+/** Normalized form of {@link REMAINING_WORK_LABEL}. */
+const REMAINING_WORK_ALIAS = "remaining work outside this repository";
+
 /** Landing page (with attribution) linked from the footer of DevIntern PRs. */
 const PR_ATTRIBUTION_URL = "https://devintern.com/?ref=pr-footer";
 
@@ -72,9 +95,11 @@ const PR_ATTRIBUTION_LINE =
  * Render the one-line footer appended to PR/MR bodies DevIntern opens.
  *
  * @param taskKey - Source task key; omitted from the line when empty
+ * @param issue - Source issue; linked as `#12` from its own repository
  */
-function renderPrAttribution(taskKey: string | undefined): string {
-  const from = taskKey?.trim() ? ` from ${taskKey.trim()}` : "";
+function renderPrAttribution(taskKey: string | undefined, issue?: PullRequestIssue): string {
+  const source = issue?.sameRepository ? `#${issue.number}` : taskKey?.trim();
+  const from = source ? ` from ${source}` : "";
   return `🤖 Opened by [DevIntern](${PR_ATTRIBUTION_URL})${from}`;
 }
 
@@ -140,6 +165,8 @@ const HEADING_ALIASES: Record<string, PrBodySectionKey> = {
 export interface PrBodyInput {
   taskKey: string;
   taskSummary: string;
+  /** Open Why with the task title alone; the footer still names the key. */
+  omitKeyFromWhy?: boolean;
   /** Agent implementation summary; parsed for template sections when present. */
   implementationSummary?: string;
   /** The unmerged PR this one is stacked on (it targets that PR's branch). */
@@ -154,6 +181,16 @@ export interface PrBodyInput {
    * `[defaults].pr_attribution = false` or `PR_ATTRIBUTION=false`.
    */
   attribution?: boolean;
+  /**
+   * Confidential task: the body names only the task key. The summary, agent
+   * report, and review findings are all left out.
+   */
+  confidential?: boolean;
+  /**
+   * The GitHub or GitLab issue the task came from, when the pull request can
+   * link it. Leave it unset for every other tracker, whatever the key looks like.
+   */
+  issue?: PullRequestIssue;
 }
 
 /**
@@ -217,24 +254,39 @@ interface ParsedPrBody {
   preamble: string;
   /** Content of the "Open review findings" section (empty when absent). */
   openReviewFindings: string;
+  /** Content of the remaining-work section (empty when absent). */
+  remainingWork: string;
 }
 
-/** A parser target: a canonical section or the trailing findings section. */
+/** A parser target: a canonical section or one of the sections around them. */
 const OPEN_REVIEW_FINDINGS_SECTION = "open-review-findings" as const;
-type ParsedSectionKey = PrBodySectionKey | typeof OPEN_REVIEW_FINDINGS_SECTION;
+const REMAINING_WORK_SECTION = "remaining-work" as const;
+type ParsedSectionKey =
+  | PrBodySectionKey
+  | typeof OPEN_REVIEW_FINDINGS_SECTION
+  | typeof REMAINING_WORK_SECTION;
+
+/** The section a heading starts, or `undefined` for one kept as content. */
+function sectionForHeading(normalized: string): ParsedSectionKey | undefined {
+  if (normalized === OPEN_REVIEW_FINDINGS_ALIAS) return OPEN_REVIEW_FINDINGS_SECTION;
+  if (normalized === REMAINING_WORK_ALIAS) return REMAINING_WORK_SECTION;
+  return HEADING_ALIASES[normalized];
+}
 
 const FENCE_OPEN = /^\s{0,3}(`{3,}|~{3,})/;
 const FENCE_CLOSE = /^\s{0,3}([`~]{3,})\s*$/;
 const HEADING = /^\s{0,3}#{1,6}\s+(.*\S)\s*$/;
 
 function parsePrBody(markdown: string | undefined): ParsedPrBody {
-  if (!markdown) return { sections: {}, preamble: "", openReviewFindings: "" };
+  const empty = { sections: {}, preamble: "", openReviewFindings: "", remainingWork: "" };
+  if (!markdown) return empty;
   const source = stripPrAttribution(markdown);
-  if (!source.trim()) return { sections: {}, preamble: "", openReviewFindings: "" };
+  if (!source.trim()) return empty;
 
   const sections: Partial<Record<PrBodySectionKey, SectionChunk[]>> = {};
   const preamble: string[] = [];
   let openReviewFindings = "";
+  let remainingWork = "";
   let current: ParsedSectionKey | undefined;
   let currentHeading: string | undefined;
   let buffer: string[] = [];
@@ -248,6 +300,10 @@ function parsePrBody(markdown: string | undefined): ParsedPrBody {
     if (current === OPEN_REVIEW_FINDINGS_SECTION) {
       // Keep the first occurrence, mirroring duplicate template sections.
       openReviewFindings ||= text;
+      return;
+    }
+    if (current === REMAINING_WORK_SECTION) {
+      remainingWork ||= text;
       return;
     }
     const chunks = (sections[current] ??= []);
@@ -282,17 +338,10 @@ function parsePrBody(markdown: string | undefined): ParsedPrBody {
     const heading = line.match(HEADING);
     if (heading) {
       const rawHeading = heading[1].trim();
-      const normalized = normalizeHeading(rawHeading);
-      if (normalized === OPEN_REVIEW_FINDINGS_ALIAS) {
+      const section = sectionForHeading(normalizeHeading(rawHeading));
+      if (section) {
         flush();
-        current = OPEN_REVIEW_FINDINGS_SECTION;
-        currentHeading = rawHeading;
-        continue;
-      }
-      const mapped = HEADING_ALIASES[normalized];
-      if (mapped) {
-        flush();
-        current = mapped;
+        current = section;
         currentHeading = rawHeading;
         continue;
       }
@@ -303,7 +352,7 @@ function parsePrBody(markdown: string | undefined): ParsedPrBody {
   }
   flush();
 
-  return { sections, preamble: preamble.join("\n").trim(), openReviewFindings };
+  return { sections, preamble: preamble.join("\n").trim(), openReviewFindings, remainingWork };
 }
 
 /**
@@ -356,14 +405,16 @@ export function parsePrBodySections(
 }
 
 /**
- * A summary split into canonical sections plus its trailing "Open review
- * findings" section.
+ * A summary split into canonical sections plus its "Open review findings" and
+ * remaining-work sections.
  */
 export interface ParsedSummary {
   /** Canonical section text, with the preamble folded into "What changed". */
   sections: Partial<Record<PrBodySectionKey, string>>;
   /** Content of the "Open review findings" section (empty when absent). */
   openReviewFindings: string;
+  /** Content of the remaining-work section (empty when absent). */
+  remainingWork: string;
 }
 
 /**
@@ -378,7 +429,37 @@ export function parseSummary(markdown: string | undefined): ParsedSummary {
   return {
     sections: renderParsedSections(parsed),
     openReviewFindings: parsed.openReviewFindings,
+    remainingWork: parsed.remainingWork,
   };
+}
+
+/**
+ * Whether the pull request leaves part of the ticket undone, so merging it must
+ * not close the issue: work remains elsewhere, the agent reported less than its
+ * goal, or the body being rebuilt already said so. A gate that already failed on
+ * the base commit does not make the ticket unfinished.
+ */
+function leavesTicketOpen(report: string, remainingWork: string, issue: PullRequestIssue): boolean {
+  if (remainingWork || saysPartOfIssue(report, issue)) return true;
+  const { reason } = outcomeRunDisposition(parseImplementationOutcome(report));
+  return reason !== undefined && !isPreExistingOnBaseReason(reason);
+}
+
+/** A body that says nothing about the task beyond its key. */
+function buildConfidentialPrBody(input: PrBodyInput): string {
+  const { taskKey, stackedOn, attribution, issue, implementationSummary: report = "" } = input;
+  const { remainingWork } = parsePrBody(extractImplementationSummary(report));
+  return [
+    stackedOn ? renderStackedOnNote(stackedOn) : "",
+    issue?.sameRepository
+      ? renderIssueReference(issue, leavesTicketOpen(report, remainingWork, issue))
+      : "",
+    `Task ${taskKey} ${CONFIDENTIAL_BODY_NOTE} implementation ` +
+      "summary are not included here. See the ticket for details.",
+    attribution === false ? "" : `---\n\n${renderPrAttribution(taskKey, issue)}`,
+  ]
+    .filter(Boolean)
+    .join("\n\n");
 }
 
 /**
@@ -392,6 +473,7 @@ export function parseSummary(markdown: string | undefined): ParsedSummary {
  * @param input - Task identity plus the optional agent summary
  */
 export function buildPrBody(input: PrBodyInput): string {
+  if (input.confidential) return buildConfidentialPrBody(input);
   const {
     taskKey,
     taskSummary,
@@ -399,6 +481,7 @@ export function buildPrBody(input: PrBodyInput): string {
     stackedOn,
     openReviewFindings,
     attribution,
+    issue,
   } = input;
   const parsedBody = parsePrBody(
     implementationSummary === undefined
@@ -406,20 +489,32 @@ export function buildPrBody(input: PrBodyInput): string {
       : extractImplementationSummary(implementationSummary),
   );
   const parsed = renderParsedSections(parsedBody);
+  const stackedOnNote = stackedOn ? renderStackedOnNote(stackedOn) : "";
+  // Only the reference written here may close an issue, not the agent's prose.
+  const published = (text: string) => (issue ? breakClosingReferences(text) : text);
 
-  const taskReference = `Task ${taskKey}: ${taskSummary}`.trim();
+  let taskReference = (
+    input.omitKeyFromWhy ? taskSummary : `Task ${taskKey}: ${taskSummary}`
+  ).trim();
+  let why = parsed.why ?? "";
+  if (issue) {
+    const partial = leavesTicketOpen(implementationSummary ?? "", parsedBody.remainingWork, issue);
+    taskReference = `${renderIssueReference(issue, partial)}: ${inertIssueTitle(taskSummary)}`;
+    why = stripIssueReferences(why.replace(stackedOnNote, ""), issue, taskSummary);
+  }
   const content: Record<PrBodySectionKey, string> = {
-    why: [stackedOn ? renderStackedOnNote(stackedOn) : "", taskReference, parsed.why ?? ""]
-      .filter(Boolean)
-      .join("\n\n"),
-    "what-changed": parsed["what-changed"] ?? "",
-    scope: parsed.scope ?? "",
-    tradeoffs: parsed.tradeoffs ?? "",
-    "blast-radius": parsed["blast-radius"] ?? "",
-    verification: parsed.verification ?? "",
+    why: [stackedOnNote, taskReference, published(why)].filter(Boolean).join("\n\n"),
+    "what-changed": published(parsed["what-changed"] ?? ""),
+    scope: published(parsed.scope ?? ""),
+    tradeoffs: published(parsed.tradeoffs ?? ""),
+    "blast-radius": published(parsed["blast-radius"] ?? ""),
+    verification: published(parsed.verification ?? ""),
   };
 
   const lines: string[] = [];
+  if (parsedBody.remainingWork) {
+    lines.push(`## ${REMAINING_WORK_LABEL}`, "", published(parsedBody.remainingWork), "");
+  }
   for (const key of PR_BODY_SECTION_KEYS) {
     lines.push(`## ${PR_BODY_SECTION_LABELS[key]}`);
     lines.push("");
@@ -431,13 +526,13 @@ export function buildPrBody(input: PrBodyInput): string {
   if (findings) {
     lines.push(`## ${OPEN_REVIEW_FINDINGS_LABEL}`);
     lines.push("");
-    lines.push(findings);
+    lines.push(published(findings));
     lines.push("");
   }
   if (attribution !== false) {
     lines.push("---");
     lines.push("");
-    lines.push(renderPrAttribution(taskKey));
+    lines.push(renderPrAttribution(taskKey, issue));
   }
 
   return lines.join("\n").trimEnd();

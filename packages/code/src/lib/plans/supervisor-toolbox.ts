@@ -2,7 +2,7 @@
  * What a supervisor turn may do to its plan, applied directly and recorded as
  * plan events with the reason: retry a failed task, amend a pending task's
  * brief, add a dependency, append a small fix-up task, amend the contract, or
- * accept a conformance verdict as needing no change.
+ * accept a conformance verdict or a delivered partial result as needing no change.
  *
  * Everything else is refused and becomes an open question for a person: a
  * tool outside this set (cancelling a running task, changing config, closing
@@ -10,6 +10,7 @@
  * tool that always works, and the answer to "whenever unsure".
  */
 
+import { latestInterfaceVerdicts, pairKey } from "./interface-check";
 import { unlinkSync } from "fs";
 
 import { resolveDependencyMode } from "../dependencies/gate";
@@ -25,10 +26,13 @@ import { workspaceDbPath } from "../workspace/paths";
 import { InjectedTaskEditError, updateInjectedTask } from "../workspace/task-update";
 import { planTaskIdempotencyKey } from "./enqueue-plan";
 import { CONFORMANCE_VERDICT_EVENT, parseStoredVerdict } from "./conformance";
+import { queueRechecks } from "./conformance-recheck";
 import { composeTaskBody } from "./plan-brief";
-import { namesPullRequest, readTaskRunFacts } from "./supervisor-facts";
+import { deliveredPartial, namesPullRequest, readTaskRunFacts } from "./supervisor-facts";
 import { loadPlanPolicy } from "./plan-policy";
 import type { PlanPolicy } from "./plan-policy";
+import { checkRecommendation } from "./question-recommendation";
+import type { RecommendationInput } from "./question-recommendation";
 import { findPlanCycle, planTaskAgent } from "./plan-validation";
 import { isSupervisorTool, SUPERVISOR_TOOL_SCHEMAS } from "./supervisor-tool-schemas";
 import type { SupervisorToolName } from "./supervisor-tool-schemas";
@@ -50,8 +54,11 @@ export interface ToolboxOptions {
   now?: () => number;
   /** A review turn: it only reads the plan, every tool call is declined (no question is raised). */
   readOnly?: boolean;
-  /** Settings holding the added-task cap; unset means the plan-sized default. */
-  settings?: Pick<OrchestratorSettings, "maxAddedTasks">;
+  /**
+   * The added-task cap (unset means the plan-sized default) and whether a
+   * contract change queues re-reviews (unset means it does).
+   */
+  settings?: Partial<Pick<OrchestratorSettings, "maxAddedTasks" | "conformanceReview">>;
   /** The turn is for a person's instructions alone: tasks it adds are theirs, not capped. */
   personRequested?: boolean;
   /** Review gaps this turn is about: a question on one of them can simply be accepted. */
@@ -60,6 +67,13 @@ export interface ToolboxOptions {
     /** The turn is about nothing else, so a question naming no task is about them too. */
     only: boolean;
   };
+  /** Keys of the tasks whose `partial` result this turn is about. */
+  partials?: ReadonlySet<string>;
+}
+
+/** What {@link SupervisorToolbox.accepted} holds for an accepted partial result. */
+export function partialKey(taskKey: string): string {
+  return `partial:${taskKey}`;
 }
 
 /** Why a tool outside the safe set is not applied. */
@@ -95,7 +109,11 @@ export class SupervisorToolbox {
   asked = 0;
   /** Calls it refused. */
   refused = 0;
-  /** Task keys whose conformance gaps it accepted: a decision, but not a change. */
+  /**
+   * Task keys whose conformance gaps it accepted, pair keys whose interface
+   * mismatch it did, and {@link partialKey}s of accepted partial results: a
+   * decision, but not a change.
+   */
   readonly accepted = new Set<string>();
   private readonly actor: string;
 
@@ -203,6 +221,7 @@ export class SupervisorToolbox {
     options?: readonly string[];
     taskKey?: string;
     acceptance?: PlanQuestion["acceptance"];
+    recommendation?: PlanQuestion["recommendation"];
   }): { question: PlanQuestion; created: boolean } {
     const result = this.withPlans((plans) => {
       const added = plans
@@ -410,6 +429,22 @@ export class SupervisorToolbox {
       .map((task) => task.localId);
   }
 
+  /**
+   * localIds of the reviewed tasks a change addresses: those the call names,
+   * else the ones the turn's review gaps tie it to.
+   */
+  private fixedTasks(
+    tasks: readonly PlanTask[],
+    named: readonly string[] | undefined,
+    implied: readonly PlanTask[],
+  ): { fixes?: string[] } {
+    const fixed = named
+      ? named.map((ref) => this.resolveTask(tasks, ref))
+      : implied.filter((task) => task.taskKey && this.options.gaps?.taskKeys.has(task.taskKey));
+    const fixes = [...new Set(fixed.map((task) => task.localId))];
+    return fixes.length > 0 ? { fixes } : {};
+  }
+
   /** Refuse an addition past the cap; a cap of 0 asks even for a person's instruction. */
   private checkAddedTaskCap(
     plans: PlanStore,
@@ -439,6 +474,7 @@ export class SupervisorToolbox {
     brief: string;
     repo?: string;
     dependsOn?: string[];
+    fixes?: string[];
     reason: string;
   }): ToolOutcome {
     const policy = this.policy();
@@ -454,11 +490,13 @@ export class SupervisorToolbox {
         if (tasks.some((task) => task.localId === localId)) {
           throw new ToolError(`the plan already has a task "${localId}"`);
         }
-        const explicit = (input.dependsOn ?? []).map((ref) => this.resolveTask(tasks, ref).localId);
+        const named = (input.dependsOn ?? []).map((ref) => this.resolveTask(tasks, ref));
+        const explicit = named.map((task) => task.localId);
         const reviewed = this.tasksWhosePrIsNamed(queue, tasks, input.brief);
         const dependsOn = [...new Set([...explicit, ...reviewed])].map((ref) =>
           this.resolveTask(tasks, ref),
         );
+        const fixes = this.fixedTasks(tasks, input.fixes, dependsOn);
         const repo = input.repo ?? dependsOn[0]?.repo ?? tasks.at(-1)?.repo;
         if (!repo || !policy.repos.includes(repo)) {
           throw new ToolError(`repo "${repo ?? ""}" is not registered; pass a registered repo`);
@@ -502,6 +540,7 @@ export class SupervisorToolbox {
           localId,
           title: draft.title,
           dependsOn: draft.dependsOn,
+          ...fixes,
           reason: input.reason,
           personRequested,
         });
@@ -519,11 +558,19 @@ export class SupervisorToolbox {
     }
   }
 
-  private amendContract(input: { contract: string; reason: string }): ToolOutcome {
+  private amendContract(input: {
+    contract: string;
+    fixes?: string[];
+    reason: string;
+  }): ToolOutcome {
     const queue = new InjectedTaskStore(workspaceDbPath(this.options.workspaceDir));
     try {
       return this.withPlans((plans) => {
         const { plan, tasks } = this.loadPlan(plans);
+        // Unnamed, it is only tied to a review when the turn is about that one review alone.
+        const { gaps } = this.options;
+        const sole = gaps?.only && gaps.taskKeys.size === 1 ? tasks : [];
+        const fixes = this.fixedTasks(tasks, input.fixes, sole);
         const updated: string[] = [];
         const skipped: string[] = [];
         for (const task of tasks) {
@@ -543,16 +590,27 @@ export class SupervisorToolbox {
         }
         plans.setContract(plan.id, input.contract, this.now());
         this.event(plans, "supervisor_amend_contract", {
+          ...fixes,
           reason: input.reason,
           updated,
           skipped,
         });
+        const rechecked =
+          this.options.settings?.conformanceReview === false
+            ? []
+            : queueRechecks(
+                { plans, queue, dbPath: workspaceDbPath(this.options.workspaceDir) },
+                { planId: plan.id, recheck: { cause: "contract_amended" }, now: this.now() },
+              );
         return {
           ok: true as const,
           message:
             `the contract was amended; ${updated.length} pending brief(s) were updated` +
-            (skipped.length > 0 ? `, ${skipped.join(", ")} started before the change` : ""),
-          data: { updated, skipped },
+            (skipped.length > 0 ? `, ${skipped.join(", ")} started before the change` : "") +
+            (rechecked.length > 0
+              ? `; the pull request(s) of ${rechecked.join(", ")} will be reviewed again`
+              : ""),
+          data: { updated, skipped, rechecked },
         };
       });
     } finally {
@@ -560,7 +618,34 @@ export class SupervisorToolbox {
     }
   }
 
-  private acceptVerdict(input: { task: string; reason: string }): ToolOutcome {
+  /** Leave an interface mismatch between two tasks as it is. */
+  private acceptMismatch(input: { task: string; with: string; reason: string }): ToolOutcome {
+    return this.withPlans((plans) => {
+      const { tasks } = this.loadPlan(plans);
+      const named = [input.task, input.with].map((ref) => this.resolveTask(tasks, ref).localId);
+      const found = latestInterfaceVerdicts(plans, this.options.planId).find(
+        ({ verdict, accepted, pair }) =>
+          verdict === "mismatch" && !accepted && named.every((id) => pair.includes(id)),
+      );
+      if (!found || named[0] === named[1]) {
+        throw new ToolError(`${named.join(" and ")} have no interface mismatch to accept`);
+      }
+      this.event(plans, "supervisor_accept_verdict", {
+        pair: found.pair,
+        verdict: found.verdict,
+        reason: input.reason,
+      });
+      this.accepted.add(pairKey(found.pair));
+      return {
+        ok: true as const,
+        message: `the interface mismatch of ${found.pair.join(" and ")} was accepted`,
+      };
+    });
+  }
+
+  private acceptVerdict(input: { task: string; with?: string; reason: string }): ToolOutcome {
+    const { with: other } = input;
+    if (other !== undefined) return this.acceptMismatch({ ...input, with: other });
     return this.withPlans((plans) => {
       const { tasks } = this.loadPlan(plans);
       const task = this.resolveTask(tasks, input.task);
@@ -569,27 +654,58 @@ export class SupervisorToolbox {
         .filter((event) => event.detail.taskKey === task.taskKey)
         .at(-1);
       const verdict = latest ? parseStoredVerdict(latest)?.verdict : undefined;
-      if (!verdict || verdict === "conforms") {
-        throw new ToolError(`${task.localId} has no conformance gaps to accept`);
+      const hasGaps = verdict !== undefined && verdict !== "conforms";
+      const { partials, gaps } = this.options;
+      const { taskKey, localId } = task;
+      // With both on record, accept what this turn was called for.
+      const caveat = !hasGaps || partials?.has(taskKey) ? this.partialCaveat(taskKey) : undefined;
+      const acceptsGaps = hasGaps && (caveat === undefined || gaps?.taskKeys.has(taskKey) === true);
+      if (!acceptsGaps && caveat === undefined) {
+        throw new ToolError(
+          `${localId} has no conformance gaps to accept, and no partial result with an open or ` +
+            "merged pull request",
+        );
       }
-      this.event(plans, "supervisor_accept_verdict", {
-        taskKey: task.taskKey,
-        localId: task.localId,
-        verdict,
-        reason: input.reason,
-      });
-      this.accepted.add(task.taskKey);
-      return { ok: true as const, message: `${task.localId}'s review gaps were accepted` };
+      const base = { taskKey, localId, reason: input.reason };
+      if (acceptsGaps) {
+        this.event(plans, "supervisor_accept_verdict", { ...base, verdict });
+        this.accepted.add(taskKey);
+      }
+      if (caveat !== undefined) {
+        this.event(plans, "supervisor_accept_partial", { ...base, caveat });
+        this.accepted.add(partialKey(taskKey));
+      }
+      const what = [
+        ...(acceptsGaps ? ["review gaps"] : []),
+        ...(caveat !== undefined ? ["partial result"] : []),
+      ].join(" and ");
+      return {
+        ok: true as const,
+        message: `${localId}'s ${what} ${acceptsGaps ? "were" : "was"} accepted`,
+      };
     });
   }
 
-  private askQuestion(input: {
-    planId: string;
-    question: string;
-    options?: string[];
-    acceptOption?: string;
-    task?: string;
-  }): ToolOutcome {
+  /** The caveat of a task that delivered a partial result, or undefined. */
+  private partialCaveat(taskKey: string): string | undefined {
+    const dbPath = workspaceDbPath(this.options.workspaceDir);
+    const queue = new InjectedTaskStore(dbPath);
+    try {
+      const row = queue.getByTaskKey(taskKey);
+      return row ? deliveredPartial(queue, dbPath, row) : undefined;
+    } finally {
+      queue.close();
+    }
+  }
+
+  private askQuestion(
+    input: RecommendationInput & {
+      planId: string;
+      question: string;
+      acceptOption?: string;
+      task?: string;
+    },
+  ): ToolOutcome {
     if (input.planId !== this.options.planId) {
       throw new ToolError(
         `this turn supervises plan ${this.options.planId}, not ${input.planId}`,
@@ -604,6 +720,7 @@ export class SupervisorToolbox {
     if (acceptOption !== undefined && !input.options?.includes(acceptOption)) {
       throw new ToolError("acceptOption must be one of the options");
     }
+    const { recommendation, problem } = checkRecommendation(input);
     const { gaps } = this.options;
     const aboutGaps = taskKey ? gaps?.taskKeys.has(taskKey) : gaps?.only;
     const { question, created } = this.recordQuestion({
@@ -611,11 +728,17 @@ export class SupervisorToolbox {
       ...(aboutGaps && acceptOption ? { acceptance: { option: acceptOption } } : {}),
       question: input.question,
       ...(input.options ? { options: input.options } : {}),
+      ...(recommendation ? { recommendation } : {}),
       ...(taskKey ? { taskKey } : {}),
     });
+    const recorded = "the question was recorded for a person";
     return {
       ok: true,
-      message: created ? "the question was recorded for a person" : "that question is already open",
+      message: !created
+        ? "that question is already open"
+        : problem
+          ? `${recorded} without your recommendation (${problem}); do not ask it again`
+          : recorded,
       data: { questionId: question.id },
     };
   }

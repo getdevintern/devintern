@@ -16,6 +16,8 @@ import { workspaceDbPath } from "../workspace/paths";
 import { readDelegatedTaskResult, taskResultOptions } from "../workspace/task-result";
 import { CONFORMANCE_VERDICT_EVENT, parseStoredVerdict } from "./conformance";
 import type { StoredVerdict } from "./conformance";
+import { latestInterfaceVerdicts } from "./interface-check";
+import type { PairVerdict } from "./interface-check";
 import { readOrchestratorSettings } from "./plan-settings";
 import { readSupervisorStatus } from "./supervisor-state";
 import type { SupervisorStatus } from "./supervisor-state";
@@ -42,6 +44,10 @@ export interface PlanTaskView {
   blockedBy?: string[];
   /** The latest conformance review of its pull request, once there is one. */
   conformance?: StoredVerdict;
+  /** The latest paired interface review with each task it was compared with. */
+  interfaces?: TaskInterfaceVerdict[];
+  /** What the supervisor did about this task's review findings, oldest first. */
+  decisions?: PlanTaskDecision[];
   /** Short result, once the task settled. */
   result?: {
     outcome: string;
@@ -51,6 +57,19 @@ export interface PlanTaskView {
     error?: string;
   };
 }
+
+/** A paired review as one of its two tasks shows it. */
+export interface TaskInterfaceVerdict extends Omit<PairVerdict, "pair"> {
+  /** localId of the other task. */
+  with: string;
+}
+
+/** A supervisor decision made because of a task's review findings. */
+export type PlanTaskDecision = { eventId: number; at: number; reason: string } & (
+  | { kind: "follow_up"; localId: string; title: string }
+  | { kind: "accepted" }
+  | { kind: "contract_amended" }
+);
 
 /** Task counts of a plan. */
 export interface PlanProgress {
@@ -248,6 +267,63 @@ function latestVerdicts(events: readonly PlanEvent[]): Map<string, StoredVerdict
   return latest;
 }
 
+/** The newest paired verdict of each pair, listed under both of its tasks (by localId). */
+function interfaceVerdicts(verdicts: readonly PairVerdict[]): Map<string, TaskInterfaceVerdict[]> {
+  const byTask = new Map<string, TaskInterfaceVerdict[]>();
+  for (const { pair, ...verdict } of verdicts) {
+    const [a, b] = pair;
+    for (const [task, other] of [
+      [a, b],
+      [b, a],
+    ] as const) {
+      byTask.set(task, [...(byTask.get(task) ?? []), { ...verdict, with: other }]);
+    }
+  }
+  return byTask;
+}
+
+function textOf(value: unknown): string {
+  return typeof value === "string" ? value : "";
+}
+
+/** localIds an event says it addresses (events written before `fixes` have none). */
+function fixesOf(event: PlanEvent): string[] {
+  const { fixes } = event.detail;
+  return Array.isArray(fixes) ? fixes.filter((id): id is string => typeof id === "string") : [];
+}
+
+/** Decisions on review findings, by the reviewed task's localId. */
+function taskDecisions(
+  plans: PlanStore,
+  planId: string,
+  tasks: readonly PlanTask[],
+): Map<string, PlanTaskDecision[]> {
+  const byTask = new Map<string, PlanTaskDecision[]>();
+  const add = (localId: string, decision: PlanTaskDecision) =>
+    byTask.set(localId, [...(byTask.get(localId) ?? []), decision]);
+  const base = (event: PlanEvent) => ({
+    eventId: event.id,
+    at: event.at,
+    reason: textOf(event.detail.reason),
+  });
+  for (const event of plans.eventsOfKind(planId, "supervisor_add_task")) {
+    const localId = textOf(event.detail.localId);
+    const title = textOf(event.detail.title);
+    for (const fixed of fixesOf(event)) {
+      add(fixed, { ...base(event), kind: "follow_up", localId, title });
+    }
+  }
+  for (const event of plans.eventsOfKind(planId, "supervisor_amend_contract")) {
+    for (const fixed of fixesOf(event)) add(fixed, { ...base(event), kind: "contract_amended" });
+  }
+  for (const event of plans.eventsOfKind(planId, "supervisor_accept_verdict")) {
+    const task = tasks.find((entry) => entry.taskKey === event.detail.taskKey);
+    if (task) add(task.localId, { ...base(event), kind: "accepted" });
+  }
+  for (const decisions of byTask.values()) decisions.sort((a, b) => a.eventId - b.eventId);
+  return byTask;
+}
+
 function instructionView(instruction: PlanInstruction): SupervisorInstructionView {
   return {
     id: instruction.id,
@@ -286,31 +362,133 @@ export function listPlanSummaries(
   const plans = new PlanStore(workspaceDbPath(workspaceDir), { readonly: true });
   const queue = openQueue(workspaceDir);
   try {
-    return plans.list(status, limit).map((plan) => {
-      const views = plans.tasks(plan.id).map((task) => {
-        const queued = task.taskKey ? (queue?.getByTaskKey(task.taskKey) ?? null) : null;
+    // One snapshot: a row's supervisor state and open questions must agree.
+    return plans.snapshot(() =>
+      plans.list(status, limit).map((plan) => {
+        const views = plans.tasks(plan.id).map((task) => {
+          const queued = task.taskKey ? (queue?.getByTaskKey(task.taskKey) ?? null) : null;
+          return {
+            status: !task.taskKey ? "not_enqueued" : queued ? queued.status : "pruned",
+          } as const;
+        });
+        const supervision = plans.supervision();
         return {
-          status: !task.taskKey ? "not_enqueued" : queued ? queued.status : "pruned",
-        } as const;
-      });
-      const supervision = plans.supervision();
-      return {
-        id: plan.id,
-        title: plan.title,
-        status: plan.status,
-        createdBy: plan.createdBy,
-        createdAt: plan.createdAt,
-        updatedAt: plan.updatedAt,
-        progress: progressOf(views),
-        paused: supervision.state(plan.id).paused,
-        supervisorState: readSupervisorStatus(plans, plan.id, Date.now()).state,
-        openQuestions: supervision.questions(plan.id, "open").length,
-      };
-    });
+          id: plan.id,
+          title: plan.title,
+          status: plan.status,
+          createdBy: plan.createdBy,
+          createdAt: plan.createdAt,
+          updatedAt: plan.updatedAt,
+          progress: progressOf(views),
+          paused: supervision.state(plan.id).paused,
+          supervisorState: readSupervisorStatus(plans, plan.id, Date.now()).state,
+          openQuestions: supervision.questions(plan.id, "open").length,
+        };
+      }),
+    );
   } finally {
     plans.close();
     queue?.close();
   }
+}
+
+function assemblePlanView(
+  plans: PlanStore,
+  queue: InjectedTaskStore | null,
+  workspaceDir: string,
+  planId: string,
+  eventLimit: number,
+): PlanView | null {
+  const plan: Plan | null = plans.get(planId);
+  if (!plan) return null;
+  const optionsByRepo = new Map<string, ReadTaskResultOptions>();
+  const optionsFor = (repo: string) => {
+    let options = optionsByRepo.get(repo);
+    if (!options) {
+      options = taskResultOptions(workspaceDir, repo);
+      optionsByRepo.set(repo, options);
+    }
+    return options;
+  };
+  const planTasks = plans.tasks(plan.id);
+  const tasks = markBlocked(
+    planTasks.map((task) =>
+      taskView(
+        task,
+        task.taskKey ? (queue?.getByTaskKey(task.taskKey) ?? null) : null,
+        workspaceDir,
+        optionsFor,
+      ),
+    ),
+  );
+  const events = plans.events(plan.id, eventLimit);
+  const verdicts = latestVerdicts(plans.eventsOfKind(plan.id, CONFORMANCE_VERDICT_EVENT));
+  const decisions = taskDecisions(plans, plan.id, planTasks);
+  const paired = interfaceVerdicts(latestInterfaceVerdicts(plans, plan.id));
+  const report = plans.report(plan.id);
+  const supervision = plans.supervision();
+  const state = supervision.state(plan.id);
+  const settings = readOrchestratorSettings(workspaceDir);
+  const additions = addedTaskUsage(
+    settings,
+    plans.eventsOfKind(plan.id, "supervisor_add_task"),
+    planTasks.length,
+  );
+  const localIdOf = new Map(planTasks.map((task) => [task.taskKey, task.localId]));
+  return {
+    id: plan.id,
+    title: plan.title,
+    goal: plan.goal,
+    contract: plan.contract,
+    status: plan.status,
+    createdBy: plan.createdBy,
+    createdAt: plan.createdAt,
+    updatedAt: plan.updatedAt,
+    progress: progressOf(tasks),
+    paused: state.paused,
+    ...(state.pausedBy ? { pausedBy: state.pausedBy } : {}),
+    supervisor: {
+      ...readSupervisorStatus(plans, plan.id, Date.now()),
+      turns: state.turnCount - state.personTurnCount,
+      maxTurns: effectiveMaxSupervisorTurns(settings, planTasks.length),
+      personTurns: state.personTurnCount,
+      maxTurnsPerTask: settings.maxTurnsPerTask,
+      maxAutoRetries: settings.maxAutoRetries,
+      addedTasks: additions.added,
+      maxAddedTasks: additions.max,
+      ...busiestTask(
+        plans.eventsOfKind(plan.id, "supervisor_turn").filter(isChargedTurn),
+        planTasks,
+      ),
+      instructions: supervision.instructions(plan.id).map(instructionView),
+    },
+    questions: supervision.questions(plan.id).map((question) => {
+      const localId = question.taskKey ? localIdOf.get(question.taskKey) : undefined;
+      return localId ? { ...question, localId } : question;
+    }),
+    warnings: warningsOf(plans.firstEvent(plan.id, "proposed")),
+    tasks: tasks.map((task) => {
+      const conformance = task.taskKey ? verdicts.get(task.taskKey) : undefined;
+      const decided = decisions.get(task.localId);
+      const interfaces = paired.get(task.localId);
+      return {
+        ...task,
+        ...(conformance ? { conformance } : {}),
+        ...(interfaces ? { interfaces } : {}),
+        ...(decided ? { decisions: decided } : {}),
+      };
+    }),
+    events,
+    ...(report
+      ? {
+          report: {
+            markdown: report.markdown,
+            outcome: report.outcome,
+            createdAt: report.createdAt,
+          },
+        }
+      : {}),
+  };
 }
 
 /** One plan with live task state, or null when the id is unknown. */
@@ -322,87 +500,9 @@ export function readPlanView(
   const plans = new PlanStore(workspaceDbPath(workspaceDir), { readonly: true });
   const queue = openQueue(workspaceDir);
   try {
-    const plan: Plan | null = plans.get(planId);
-    if (!plan) return null;
-    const optionsByRepo = new Map<string, ReadTaskResultOptions>();
-    const optionsFor = (repo: string) => {
-      let options = optionsByRepo.get(repo);
-      if (!options) {
-        options = taskResultOptions(workspaceDir, repo);
-        optionsByRepo.set(repo, options);
-      }
-      return options;
-    };
-    const planTasks = plans.tasks(plan.id);
-    const tasks = markBlocked(
-      planTasks.map((task) =>
-        taskView(
-          task,
-          task.taskKey ? (queue?.getByTaskKey(task.taskKey) ?? null) : null,
-          workspaceDir,
-          optionsFor,
-        ),
-      ),
-    );
-    const events = plans.events(plan.id, eventLimit);
-    const verdicts = latestVerdicts(plans.eventsOfKind(plan.id, CONFORMANCE_VERDICT_EVENT));
-    const report = plans.report(plan.id);
-    const supervision = plans.supervision();
-    const state = supervision.state(plan.id);
-    const settings = readOrchestratorSettings(workspaceDir);
-    const additions = addedTaskUsage(
-      settings,
-      plans.eventsOfKind(plan.id, "supervisor_add_task"),
-      planTasks.length,
-    );
-    const localIdOf = new Map(planTasks.map((task) => [task.taskKey, task.localId]));
-    return {
-      id: plan.id,
-      title: plan.title,
-      goal: plan.goal,
-      contract: plan.contract,
-      status: plan.status,
-      createdBy: plan.createdBy,
-      createdAt: plan.createdAt,
-      updatedAt: plan.updatedAt,
-      progress: progressOf(tasks),
-      paused: state.paused,
-      ...(state.pausedBy ? { pausedBy: state.pausedBy } : {}),
-      supervisor: {
-        ...readSupervisorStatus(plans, plan.id, Date.now()),
-        turns: state.turnCount - state.personTurnCount,
-        maxTurns: effectiveMaxSupervisorTurns(settings, planTasks.length),
-        personTurns: state.personTurnCount,
-        maxTurnsPerTask: settings.maxTurnsPerTask,
-        maxAutoRetries: settings.maxAutoRetries,
-        addedTasks: additions.added,
-        maxAddedTasks: additions.max,
-        ...busiestTask(
-          plans.eventsOfKind(plan.id, "supervisor_turn").filter(isChargedTurn),
-          planTasks,
-        ),
-        instructions: supervision.instructions(plan.id).map(instructionView),
-      },
-      questions: supervision.questions(plan.id).map((question) => {
-        const localId = question.taskKey ? localIdOf.get(question.taskKey) : undefined;
-        return localId ? { ...question, localId } : question;
-      }),
-      warnings: warningsOf(plans.firstEvent(plan.id, "proposed")),
-      tasks: tasks.map((task) => {
-        const conformance = task.taskKey ? verdicts.get(task.taskKey) : undefined;
-        return conformance ? { ...task, conformance } : task;
-      }),
-      events,
-      ...(report
-        ? {
-            report: {
-              markdown: report.markdown,
-              outcome: report.outcome,
-              createdAt: report.createdAt,
-            },
-          }
-        : {}),
-    };
+    // One snapshot: the worker writes while this reads, and the document must
+    // not list an open question next to a supervisor state that predates it.
+    return plans.snapshot(() => assemblePlanView(plans, queue, workspaceDir, planId, eventLimit));
   } finally {
     plans.close();
     queue?.close();

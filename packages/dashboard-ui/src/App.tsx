@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useState } from "react";
 import {
   ArrowRight,
   Inbox,
@@ -21,6 +21,7 @@ import { SidebarHelp } from "@/components/SidebarHelp";
 import { StatusStrip } from "@/components/StatusStrip";
 import { Button } from "@/components/ui/button";
 import { AgentPrsView } from "@/views/AgentPrsView";
+import { RenderBoundary } from "@/components/RenderBoundary";
 import { AutomationsView } from "@/views/AutomationsView";
 import { LogsView } from "@/views/LogsView";
 import { RunDetailView } from "@/views/RunDetailView";
@@ -35,9 +36,18 @@ import { PlansView } from "@/views/PlansView";
 import { AccessProvider, fetchAccessMe, useAccessGate } from "@/lib/access";
 import type { AccessMe } from "@/lib/access";
 import { demoCtaUrl, isDemoMode } from "@/lib/demo";
-import { INBOX_HASH, parseHash, PLANS_HASH, redirectHash, RUNS_HASH, runHash } from "@/lib/routes";
+import {
+  INBOX_HASH,
+  parseHash,
+  PLANS_HASH,
+  prDiffHash,
+  redirectHash,
+  RUNS_HASH,
+  runHash,
+  runsHash,
+} from "@/lib/routes";
 import { centerHorizontally } from "@/lib/scroll";
-import type { Route } from "@/lib/routes";
+import type { PrDiffTarget, Route, RunsQuery } from "@/lib/routes";
 import { cn } from "@/lib/utils";
 
 const sections = [
@@ -59,6 +69,7 @@ const pageTitles: Record<Route["view"], string> = {
   automations: "Automations",
   automation: "Automations",
   prs: "Pull requests",
+  "pr-diff": "Pull requests",
   stats: "Statistics",
   logs: "Worker logs",
   workspace: "Workspace",
@@ -66,6 +77,44 @@ const pageTitles: Record<Route["view"], string> = {
   plans: "Orchestrator",
   plan: "Orchestrator",
 };
+
+// The diff viewer and its syntax highlighter load only when a diff is opened.
+const PrDiffView = lazy(() => import("@/views/PrDiffView"));
+
+function PrDiffPage({ target }: { target: PrDiffTarget }) {
+  return (
+    <RenderBoundary
+      key={prDiffHash(target)}
+      fallback="Could not load the diff viewer. Reload the page to try again."
+    >
+      <Suspense fallback={<p className="muted-text text-sm">Loading diff viewer…</p>}>
+        <PrDiffView target={target} />
+      </Suspense>
+    </RenderBoundary>
+  );
+}
+
+/** Topbar title; detail pages link back to their list. */
+function PageTitle({ route }: { route: Route }) {
+  const crumb = (href: string, list: string, item: string) => (
+    <>
+      <a href={href}>{list}</a> <span>/ {item}</span>
+    </>
+  );
+  return (
+    <h1 className="dashboard-page-title">
+      {route.view === "run"
+        ? crumb(RUNS_HASH, "Runs", `#${route.id}`)
+        : route.view === "pr-diff"
+          ? crumb("#/prs", "Pull requests", `#${route.target.number}`)
+          : route.view === "plan"
+            ? crumb(PLANS_HASH, "Orchestrator", route.id)
+            : route.view === "automation"
+              ? crumb("#/automations", "Automations", route.id)
+              : pageTitles[route.view]}
+    </h1>
+  );
+}
 
 /** Route for the current hash, first rewriting a retired hash in place (no history entry). */
 const currentHash = (): Route => {
@@ -79,6 +128,8 @@ const currentHash = (): Route => {
 const openRun = (id: number): void => {
   window.location.hash = runHash(id);
 };
+
+const NO_RUNS_QUERY: RunsQuery = {};
 
 /** Read `/api/access/me` once per page load. */
 function useAccessMe(): AccessMe | null {
@@ -109,6 +160,13 @@ function DashboardShell() {
   const [route, setRoute] = useState<Route>(currentHash);
   const [newTaskOpen, setNewTaskOpen] = useState(false);
   const newTask = useAccessGate("act");
+
+  // Replace the entry so one Back leaves the list; replaceState fires no hashchange.
+  const changeRunsQuery = useCallback((query: RunsQuery) => {
+    const hash = runsHash(query);
+    window.history.replaceState(null, "", hash);
+    setRoute(parseHash(hash));
+  }, []);
 
   useEffect(() => {
     const onHashChange = () => setRoute(currentHash());
@@ -163,7 +221,9 @@ function DashboardShell() {
         ? "automations"
         : route.view === "plan"
           ? "plans"
-          : route.view;
+          : route.view === "pr-diff"
+            ? "prs"
+            : route.view;
 
   return (
     <div className="dashboard-shell">
@@ -200,23 +260,7 @@ function DashboardShell() {
 
       <div className="dashboard-main">
         <header className="dashboard-topbar">
-          <h1 className="dashboard-page-title">
-            {route.view === "run" ? (
-              <>
-                <a href={RUNS_HASH}>Runs</a> <span>/ #{route.id}</span>
-              </>
-            ) : route.view === "plan" ? (
-              <>
-                <a href={PLANS_HASH}>Orchestrator</a> <span>/ {route.id}</span>
-              </>
-            ) : route.view === "automation" ? (
-              <>
-                <a href="#/automations">Automations</a> <span>/ {route.id}</span>
-              </>
-            ) : (
-              pageTitles[route.view]
-            )}
-          </h1>
+          <PageTitle route={route} />
           <StatusStrip />
           {isDemoMode() ? (
             <>
@@ -256,7 +300,13 @@ function DashboardShell() {
 
         <main className="dashboard-content">
           {route.view === "overview" ? <OverviewView /> : null}
-          {route.view === "runs" ? <RunsView onOpenRun={openRun} /> : null}
+          {route.view === "runs" ? (
+            <RunsView
+              onOpenRun={openRun}
+              query={route.query ?? NO_RUNS_QUERY}
+              onQueryChange={changeRunsQuery}
+            />
+          ) : null}
           {route.view === "run" ? (
             <RunDetailView
               key={route.id}
@@ -269,6 +319,7 @@ function DashboardShell() {
             <AutomationDetailView key={route.id} automationId={route.id} />
           ) : null}
           {route.view === "prs" ? <AgentPrsView /> : null}
+          {route.view === "pr-diff" ? <PrDiffPage target={route.target} /> : null}
           {route.view === "stats" ? <StatsView share={route.share} /> : null}
           {route.view === "logs" ? <LogsView /> : null}
           {route.view === "workspace" ? <WorkspaceView /> : null}

@@ -8,8 +8,11 @@ import {
   applyWorkspaceProcessEnv,
   buildErrorMonitorEnv,
   buildRepoEnv,
+  buildRepoRunEnv,
   buildTeamEnv,
   buildTeamTaskEnv,
+  buildTeamWorkspaceContextEnv,
+  buildWorkspaceContextEnv,
   gitHubSlugFromRemote,
   gitLabProjectFromRemote,
   parseEnvFile,
@@ -606,6 +609,61 @@ describe("buildRepoEnv", () => {
     expect(buildTeamTaskEnv(repo(), team, workspaceDir)).toMatchObject(expected);
     expect(buildErrorMonitorEnv(source, repo(), team, workspaceDir)).toMatchObject(expected);
     expect(buildErrorMonitorEnv(source, repo(), undefined, workspaceDir)).toMatchObject(expected);
+  });
+
+  test("strips T3CODE_* from every composed child environment", () => {
+    const savedThread = process.env.T3CODE_THREAD_ID;
+    process.env.T3CODE_THREAD_ID = "shell-thread";
+    try {
+      writeFileSync(
+        join(workspaceDir, ".env"),
+        "T3CODE_THREAD_ID=workspace-thread\nT3CODE_HOME=/stale/home\n",
+      );
+      mkdirSync(join(workspaceDir, "env"), { recursive: true });
+      writeFileSync(join(workspaceDir, "env", "backend.env"), "T3CODE_CLI_PATH=/stale/t3\n");
+      const repoWithLayers = repo({
+        envFile: "env/backend.env",
+        env: { T3CODE_OTHER: "inline", SAFE_KEY: "kept" },
+      });
+      const team: TeamConfig = {
+        name: "platform",
+        tracker: "jira",
+        taskQuery: "project = PLAT",
+        env: { T3CODE_THREAD_ID: "team-thread" },
+      };
+      const source: ErrorMonitorConfig = {
+        id: "api-production",
+        provider: "sentry",
+        enabled: true,
+        repo: "backend",
+        organization: "acme",
+        project: "api",
+        intervalSeconds: 60,
+        minOccurrences: 5,
+        maxIssuesPerTick: 3,
+        commentOnAction: false,
+        env: { T3CODE_THREAD_ID: "source-thread" },
+      };
+      const hasT3 = (env: object) => Object.keys(env).some((key) => key.startsWith("T3CODE_"));
+      const repoEnv = buildRepoEnv(repoWithLayers, workspaceDir);
+      expect(repoEnv.SAFE_KEY).toBe("kept");
+      expect(hasT3(repoEnv)).toBe(false);
+      expect(hasT3(buildTeamTaskEnv(repoWithLayers, team, workspaceDir))).toBe(false);
+      expect(hasT3(buildRepoRunEnv(repoWithLayers, team, workspaceDir))).toBe(false);
+      expect(hasT3(buildWorkspaceContextEnv(workspaceDir))).toBe(false);
+      expect(hasT3(buildTeamWorkspaceContextEnv(team, workspaceDir))).toBe(false);
+      expect(hasT3(buildErrorMonitorEnv(source, repoWithLayers, team, workspaceDir))).toBe(false);
+      expect(hasT3(buildTeamEnv(team, workspaceDir))).toBe(false);
+
+      applyWorkspaceProcessEnv(workspaceDir);
+      // The stale workspace .env never overrides the shell's thread identity.
+      expect(process.env.T3CODE_THREAD_ID).toBe("shell-thread");
+      expect(process.env.T3CODE_HOME).toBeUndefined();
+    } finally {
+      if (savedThread === undefined) delete process.env.T3CODE_THREAD_ID;
+      else process.env.T3CODE_THREAD_ID = savedThread;
+      delete process.env.T3CODE_HOME;
+    }
   });
 
   test("parseEnvFile ignores comments, blanks, and strips quotes", () => {

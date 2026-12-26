@@ -18,18 +18,24 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
+import { delimiter, join, resolve } from "node:path";
 import { startCapabilitiesRelay } from "../../helpers/capabilities-relay";
 import { cliPath } from "../../helpers/fixture-workspace";
 import { checkedCommand } from "../../helpers/process";
 import type { CommandResult } from "../../helpers/process";
+import { storeSession } from "../../helpers/signed-in-worker";
 import {
   STACK_TRACE_PATTERNS,
   WorkerInitFixture,
+  installSignedOutAgent,
   outputLines,
   parseReport,
 } from "../../helpers/worker-init";
+import { FakeGitHubIssues } from "../../providers/fake-github-issues";
+import { FakeSupabaseAuth, fakeAccessToken } from "../../providers/fake-supabase-auth";
 
+const SUPABASE_PRELOAD = resolve(import.meta.dir, "../../helpers/supabase-redirect-preload.cjs");
+const GITHUB_PRELOAD = resolve(import.meta.dir, "../../helpers/github-api-redirect-preload.cjs");
 const cliTest = test.skipIf(!existsSync(cliPath));
 
 async function withFixture(
@@ -186,6 +192,34 @@ cliTest(
 );
 
 cliTest(
+  "worker init --non-interactive: a task with `status: To Do` matches the default status=todo query",
+  async () => {
+    await withFixture(
+      async (fixture) => {
+        writeFileSync(
+          join(fixture.tasksDir, "my-feature.md"),
+          "---\nkey: my-feature\nstatus: To Do\ntype: Feature\n---\n\n# Add user profile page\n",
+        );
+        const result = await fixture.init(["--json"]);
+        expect(result.exitCode, result.stderr).toBe(0);
+        const report = parseReport(result.stdout);
+        expect(report.taskQuery).toBe("status=todo");
+
+        const doctor = await fixture.run(["worker", "doctor", "--json"]);
+        expect(doctor.exitCode, doctor.stdout).toBe(0);
+        for (const { checks } of [report, parseReport(doctor.stdout)]) {
+          const query = checks.find((check) => check.name === "query");
+          expect(query).toMatchObject({ status: "pass" });
+          expect(query!.message).toContain("1 task matches");
+        }
+      },
+      { tasks: 0 },
+    );
+  },
+  180_000,
+);
+
+cliTest(
   "worker init --non-interactive: text mode prints the report and next steps on stdout",
   async () => {
     await withFixture(async (fixture) => {
@@ -332,6 +366,11 @@ cliTest(
       const report = parseReport(result.stdout);
       expect(report.result).toBe("failure");
       expect(report.signIn?.complete).toContain("--complete");
+      const code = report.signIn?.confirmationCode ?? "";
+      expect(code).toMatch(/^[B-Z]{4}-[B-Z]{4}$/);
+      expect(report.nextSteps?.find((step) => step.id === "complete-sign-in")?.message).toContain(
+        code,
+      );
       const ids = (report.nextSteps ?? []).map((step) => step.id);
       expect(ids[0]).toBe("fix-repo-access");
       expect(ids).toContain("complete-sign-in");
@@ -750,4 +789,247 @@ cliTest(
     });
   },
   120_000,
+);
+
+/**
+ * Seed an existing non-GitHub workspace whose remote is the GitHub repository
+ * `slug`, rewritten to the fixture's local bare remote so git stays offline.
+ */
+function seedGitHubRemoteWorkspace(fixture: WorkerInitFixture, slug = "e2e-org/fixture"): void {
+  const remote = `https://github.com/${slug}.git`;
+  const gitConfig = join(fixture.root, "gitconfig");
+  writeFileSync(gitConfig, `[url "file://${fixture.remoteDir}"]\n\tinsteadOf = ${remote}\n`);
+  fixture.env.GIT_CONFIG_GLOBAL = gitConfig;
+  mkdirSync(fixture.workspaceDir, { recursive: true });
+  writeFileSync(
+    join(fixture.workspaceDir, "workspace.toml"),
+    [
+      "[defaults]",
+      'tracker = "markdown"',
+      'task_query = "status=todo"',
+      'worker_task_args = "--create-pr"',
+      "",
+      "[[repos]]",
+      'name = "acme-app"',
+      `remote = "${remote}"`,
+      "",
+    ].join("\n"),
+  );
+}
+
+cliTest(
+  "worker init --non-interactive: a non-GitHub tracker with a GitHub remote asks for the GitHub sign-in when available, even with no gh token",
+  async () => {
+    const relay = startCapabilitiesRelay(false, false, true);
+    const sessionToken = fakeAccessToken("e2e-user");
+    const auth = new FakeSupabaseAuth(sessionToken);
+    const fixture = new WorkerInitFixture({ tasks: 0 });
+    try {
+      await fixture.seedRepository();
+      seedGitHubRemoteWorkspace(fixture);
+      storeSession(join(fixture.workspaceDir, "state", "code", ".auth-session.json"), {
+        accessToken: sessionToken,
+        refreshToken: "e2e-session-refresh",
+      });
+      const env = {
+        MARKDOWN_TASKS_DIR: fixture.tasksDir,
+        WORKER_RELAY_URL: relay.url,
+        BUN_OPTIONS: `--preload ${SUPABASE_PRELOAD}`,
+        E2E_SUPABASE_URL: auth.url,
+      };
+      const args = [
+        "worker",
+        "init",
+        "--non-interactive",
+        "--tracker",
+        "markdown",
+        "--task-query",
+        "status=todo",
+        "--yes",
+      ];
+
+      const json = await fixture.run([...args, "--json"], { env });
+      expect(json.exitCode, json.stdout + json.stderr).toBe(2);
+      expectNoStackTrace(json);
+      const report = parseReport(json.stdout);
+      expect(report.result).toBe("action_required");
+      expect(report.persisted).toBe(true);
+      expect(report.nextSteps.map((step) => step.id)).toContain("github_authorize");
+      const credentialRows = report.checks.filter((check) => check.name === "github-credential");
+      expect(credentialRows).toHaveLength(1);
+      expect(credentialRows[0]?.status).toBe("action");
+      expect(existsSync(fixture.configPath)).toBe(true);
+      expect(readFileSync(fixture.envPath, "utf8")).not.toContain("GITHUB_TOKEN=");
+
+      // A person gets the GitHub connect step in the closing line, not Worker Pilot sign-in.
+      const text = await fixture.run(args, { env });
+      expect(text.exitCode, text.stdout + text.stderr).toBe(2);
+      expect(text.stdout).toContain("connect GitHub");
+      expect(text.stdout).toContain("devintern worker connect github");
+      expect(text.stdout).not.toContain("sign in to begin your 14-day free Worker Pilot");
+    } finally {
+      auth.stop();
+      await relay.cleanup();
+      fixture.release();
+    }
+  },
+  120_000,
+);
+
+/** A logged-in `gh` that prints `token`; returns the directory to put on PATH. */
+function fakeGitHubCli(fixture: WorkerInitFixture, token: string): string {
+  const ghDir = join(fixture.root, "fake-gh");
+  mkdirSync(ghDir, { recursive: true });
+  const gh = join(ghDir, "gh");
+  writeFileSync(
+    gh,
+    [
+      "#!/bin/sh",
+      'if [ "$1" = "auth" ] && [ "$2" = "token" ]; then',
+      `  echo '${token}'`,
+      "  exit 0",
+      "fi",
+      'if [ "$1" = "auth" ] && [ "$2" = "status" ]; then',
+      "  echo 'Logged in to github.com account octocat'",
+      "  exit 0",
+      "fi",
+      "exit 1",
+      "",
+    ].join("\n"),
+  );
+  chmodSync(gh, 0o755);
+  return ghDir;
+}
+
+for (const signInFlag of [[], ["--sign-in", "github"]]) {
+  cliTest(
+    `worker init --non-interactive: with a logged-in gh and nobody signed in yet, GitHub sign-in comes before the gh token${signInFlag.length > 0 ? " (--sign-in)" : ""}`,
+    async () => {
+      const relay = startCapabilitiesRelay(false, false, true);
+      const auth = new FakeSupabaseAuth(fakeAccessToken("e2e-user"));
+      const fixture = new WorkerInitFixture({ tasks: 0 });
+      try {
+        await fixture.seedRepository();
+        seedGitHubRemoteWorkspace(fixture);
+        const ghToken = "gho_e2e_must_not_be_saved";
+        const env = {
+          MARKDOWN_TASKS_DIR: fixture.tasksDir,
+          WORKER_RELAY_URL: relay.url,
+          // A new user: no license and no DevIntern session.
+          DEVINTERN_SKIP_LICENSE_CHECK: "",
+          PATH: `${fakeGitHubCli(fixture, ghToken)}${delimiter}${fixture.env.PATH}`,
+          BUN_OPTIONS: `--preload ${SUPABASE_PRELOAD}`,
+          E2E_SUPABASE_URL: auth.url,
+        };
+        const result = await fixture.run(
+          [
+            "worker",
+            "init",
+            "--non-interactive",
+            "--tracker",
+            "markdown",
+            "--task-query",
+            "status=todo",
+            "--yes",
+            "--json",
+            ...signInFlag,
+          ],
+          { env },
+        );
+        expect(result.exitCode, result.stdout + result.stderr).toBe(2);
+        expectNoStackTrace(result);
+        const report = parseReport(result.stdout);
+        expect(report.result).toBe("action_required");
+        expect(report.persisted).toBe(true);
+        expect(report.tokenSource).toBeUndefined();
+        expect(report.nextSteps.map((step) => step.id).slice(0, 2)).toEqual([
+          signInFlag.length > 0 ? "complete-sign-in" : "sign-in",
+          "github_authorize",
+        ]);
+        expect(report.warnings).toContainEqual(
+          "Found a GitHub CLI (`gh`) token and did not save it, because Sign in with GitHub comes " +
+            "first. To use a token instead, set GITHUB_TOKEN or re-run with --no-relay.",
+        );
+        expect(readFileSync(fixture.envPath, "utf8")).not.toContain("GITHUB_TOKEN=");
+        expect(result.stdout + result.stderr).not.toContain(ghToken);
+      } finally {
+        auth.stop();
+        await relay.cleanup();
+        fixture.release();
+      }
+    },
+    120_000,
+  );
+}
+
+cliTest(
+  "worker init --non-interactive: without GitHub sign-in the GitHub CLI token is validated and saved",
+  async () => {
+    const relay = startCapabilitiesRelay(false, false, false);
+    const github = new FakeGitHubIssues([]);
+    const fixture = new WorkerInitFixture({ tasks: 0 });
+    try {
+      await fixture.seedRepository();
+      seedGitHubRemoteWorkspace(fixture, github.slug);
+      const result = await fixture.run(
+        [
+          "worker",
+          "init",
+          "--non-interactive",
+          "--tracker",
+          "markdown",
+          "--task-query",
+          "status=todo",
+          "--yes",
+          "--json",
+        ],
+        {
+          env: {
+            MARKDOWN_TASKS_DIR: fixture.tasksDir,
+            WORKER_RELAY_URL: relay.url,
+            PATH: `${fakeGitHubCli(fixture, github.token)}${delimiter}${fixture.env.PATH}`,
+            BUN_OPTIONS: `--preload ${GITHUB_PRELOAD}`,
+            E2E_GITHUB_API_URL: github.url,
+          },
+        },
+      );
+      expect(result.exitCode, result.stdout + result.stderr).toBe(0);
+      expectNoStackTrace(result);
+      const report = parseReport(result.stdout);
+      expect(report.result).toBe("success");
+      expect(report.tokenSource).toBe("gh");
+      expect(report.nextSteps.map((step) => step.id)).not.toContain("github_authorize");
+      expect(readFileSync(fixture.envPath, "utf8")).toContain(`GITHUB_TOKEN=${github.token}`);
+    } finally {
+      github.stop();
+      await relay.cleanup();
+      fixture.release();
+    }
+  },
+  120_000,
+);
+
+cliTest(
+  "worker init --non-interactive: a signed-out agent is action_required, also with AGENT_HARNESS set",
+  async () => {
+    await withFixture(async (fixture) => {
+      installSignedOutAgent(fixture);
+      delete fixture.env.AGENT_HARNESS;
+      const envFile = join(fixture.root, "init.env");
+      writeFileSync(envFile, "AGENT_HARNESS=claude-code\n", { mode: 0o600 });
+      const result = await fixture.init(["--env-file", envFile, "--json"]);
+      expect(result.exitCode, result.stdout + result.stderr).toBe(2);
+      expectNoStackTrace(result);
+      const report = parseReport(result.stdout);
+      expect(report.result).toBe("action_required");
+      expect(report.checks.find((check) => check.name === "harness")).toMatchObject({
+        status: "action",
+        message: "claude-code: installed but not signed in",
+      });
+      const step = report.nextSteps.find((next) => next.id === "sign-in-agent");
+      expect(step?.message).toContain("run `claude`, then `/login`");
+      expect(step?.command).toStartWith("devintern worker doctor --json");
+      expect(report.nextSteps.map((next) => next.id)).not.toContain("try-first-task");
+    });
+  },
 );

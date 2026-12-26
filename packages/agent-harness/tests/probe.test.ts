@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DeepSeekHarness } from "../src/harnesses/deepseek.js";
@@ -105,9 +105,9 @@ describe("readCliVersion", () => {
   test("passes an explicit env to the --version process", () => {
     if (process.platform === "win32") return;
     const cli = makeCli('echo "probe-env $PROBE_MARKER 9.8.7"');
-    expect(readCliVersion(cli, { env: { PATH: process.env.PATH ?? "", PROBE_MARKER: "isolated" } })).toBe(
-      "probe-env isolated 9.8.7",
-    );
+    expect(
+      readCliVersion(cli, { env: { PATH: process.env.PATH ?? "", PROBE_MARKER: "isolated" } }),
+    ).toBe("probe-env isolated 9.8.7");
   });
 });
 
@@ -266,6 +266,37 @@ describe("buildHarnessInvocation", () => {
       args: ["headless"],
       env: undefined,
     });
+  });
+
+  test("deepseek probe runs --version with the isolated probe environment", async () => {
+    if (process.platform === "win32") return;
+    const root = mkdtempSync(join(tmpdir(), "deepseek-probe-env-"));
+    tempDirs.push(root);
+    const log = join(root, "env.log");
+    const dsh = join(root, "dsh");
+    writeFileSync(
+      dsh,
+      [
+        "#!/bin/sh",
+        `printf '%s\\n%s\\n' "$HOME" "$PATH" > ${JSON.stringify(log)}`,
+        "echo 'dsh 0.2.1-rc.2'",
+      ].join("\n") + "\n",
+      "utf8",
+    );
+    chmodSync(dsh, 0o755);
+    const env = { HOME: join(root, "isolated-home"), PATH: join(root, "isolated-bin") };
+
+    expect(new DeepSeekHarness().probe(dsh, { env })).toEqual({
+      version: "0.2.1-rc.2",
+      major: 0,
+    });
+    expect(readFileSync(log, "utf8")).toBe(`${env.HOME}\n${env.PATH}\n`);
+
+    expect(await buildHarnessInvocation(new DeepSeekHarness(), dsh, {}, { env })).toEqual({
+      args: ["headless"],
+      env: undefined,
+    });
+    expect(readFileSync(log, "utf8")).toBe(`${env.HOME}\n${env.PATH}\n`);
   });
 
   test("refuses a dsh that does not report a DeepSeek Harness version", async () => {

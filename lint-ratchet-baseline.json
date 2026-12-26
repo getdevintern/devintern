@@ -11,9 +11,6 @@
   "packages/agent-harness/src/sandbox/selection.ts": {
     "complexity": 1
   },
-  "packages/agent-harness/src/spawn-agent.ts": {
-    "complexity": 1
-  },
   "packages/agent-harness/src/structured-output.ts": {
     "complexity": 1
   },
@@ -31,17 +28,8 @@
   "packages/code/src/lib/account/cli.ts": {
     "max-params": 1
   },
-  "packages/code/src/lib/acquirers/auto-merge-watcher.ts": {
-    "complexity": 3,
-    "max-lines": 1,
-    "max-params": 1
-  },
   "packages/code/src/lib/acquirers/change-detector.ts": {
     "complexity": 1
-  },
-  "packages/code/src/lib/acquirers/ci-failure-watcher.ts": {
-    "complexity": 3,
-    "max-lines": 1
   },
   "packages/code/src/lib/acquirers/mention-sweep.ts": {
     "complexity": 1
@@ -112,7 +100,7 @@
   },
   "packages/code/src/lib/code-host/github/review-adapter.ts": {
     "max-lines-per-function": 1,
-    "max-params": 2
+    "max-params": 1
   },
   "packages/code/src/lib/code-host/github/reviews.ts": {
     "max-lines": 1
@@ -151,19 +139,11 @@
     "complexity": 2,
     "max-lines": 1
   },
-  "packages/code/src/lib/init/worker-connect.ts": {
-    "complexity": 2,
-    "max-lines": 1,
-    "max-params": 2
-  },
   "packages/code/src/lib/init/worker-init-activation.ts": {
     "complexity": 1,
     "max-lines": 1
   },
   "packages/code/src/lib/init/worker-init-github-app-wait.ts": {
-    "complexity": 1
-  },
-  "packages/code/src/lib/init/worker-init-host.ts": {
     "complexity": 1
   },
   "packages/code/src/lib/init/worker-init-noninteractive-plan.ts": {
@@ -233,17 +213,9 @@
     "max-params": 1,
     "max-statements": 1
   },
-  "packages/code/src/lib/review/auto-merge.ts": {
-    "complexity": 2,
-    "max-lines": 1
-  },
   "packages/code/src/lib/review/auto-review-loop.ts": {
     "complexity": 1,
     "max-lines-per-function": 1,
-    "max-statements": 1
-  },
-  "packages/code/src/lib/review/cli.ts": {
-    "complexity": 3,
     "max-statements": 1
   },
   "packages/code/src/lib/state/injected-tasks.ts": {
@@ -266,14 +238,10 @@
   "packages/code/src/lib/task/formatter.ts": {
     "max-lines": 1,
     "max-lines-per-function": 1,
-    "max-params": 5
+    "max-params": 1
   },
   "packages/code/src/lib/task/pipeline-config.ts": {
     "complexity": 1
-  },
-  "packages/code/src/lib/task/pipeline.ts": {
-    "complexity": 2,
-    "max-lines": 1
   },
   "packages/code/src/lib/task/preserve-work.ts": {
     "complexity": 1
@@ -319,9 +287,6 @@
     "complexity": 1,
     "max-lines": 1,
     "max-statements": 1
-  },
-  "packages/code/src/lib/worker/failover.ts": {
-    "complexity": 1
   },
   "packages/code/src/lib/worker/orphan-recovery.ts": {
     "complexity": 1,
@@ -392,9 +357,7 @@
     "max-lines-per-function": 1
   },
   "packages/code/src/webhook-server.ts": {
-    "complexity": 2,
-    "max-lines-per-function": 1,
-    "max-statements": 1
+    "complexity": 1
   },
   "packages/code/src/worker.ts": {
     "complexity": 1
@@ -451,11 +414,10 @@
     "complexity": 1
   },
   "packages/dashboard-ui/src/views/LogsView.tsx": {
-    "complexity": 1,
-    "max-lines-per-function": 1
+    "complexity": 1
   },
   "packages/dashboard-ui/src/views/RunDetailView.tsx": {
-    "complexity": 3
+    "complexity": 2
   },
   "packages/dashboard-ui/src/views/RunsView.tsx": {
     "max-lines-per-function": 1
@@ -473,8 +435,7 @@
     "complexity": 1
   },
   "packages/license-check/src/index.ts": {
-    "complexity": 1,
-    "max-lines": 1
+    "complexity": 1
   },
   "packages/pm-desktop/src/main/auto-update.ts": {
     "complexity": 1
@@ -577,7 +538,6 @@
     "max-lines": 1
   },
   "packages/task-trackers/src/clients/azure-devops.ts": {
-    "complexity": 1,
     "max-lines": 1
   },
   "packages/task-trackers/src/clients/gitlab.ts": {
@@ -600,7 +560,7 @@
   },
   "packages/task-trackers/src/jira/issue-utils.ts": {
     "complexity": 2,
-    "max-depth": 4
+    "max-depth": 2
   },
   "packages/text-formatter/src/index.ts": {
     "complexity": 1,
@@ -610,7 +570,6 @@
     "complexity": 1
   },
   "packages/utils/src/fetch-retry.ts": {
-    "complexity": 1,
-    "max-depth": 2
+    "complexity": 1
   }
 }

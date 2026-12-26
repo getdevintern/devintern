@@ -1,9 +1,9 @@
 import { mkdtempSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
-import { UsageLimitError } from "@devintern/agent-harness";
 import { WorkerState } from "../state/worker-state";
 import type { AgentPr, AgentPrMergeDetails } from "../state/worker-state";
+import type { WebhookQueue } from "../state/webhook-queue";
 import {
   gitLabWebhookDeliveryId,
   matchesRegisteredGitLabChange,
@@ -20,14 +20,83 @@ import {
   runAddressReviewUrlViaCli,
   runResolveConflictsUrlViaCli,
 } from "../acquirers/review-polling";
+import { isWorkerComment } from "../review/mention-trigger";
 import type { WebhookServerConfig } from "../../types/github-webhooks";
 
-import { handleUsageLimit, jsonResponse, rateLimiter, reviewQueue, runtime } from "./runtime";
+import { jsonResponse, rateLimiter, reviewQueue, runtime } from "./runtime";
+import type { WebhookDeliveryRef } from "./runtime";
+import { deferIfProviderBlocked, throwIfChainNetworkBlocked } from "./provider-block-defer";
 import { classifyWebhookError } from "./webhook-errors";
+import { listenerMayAct } from "./public-access";
+
+/** Delay before retrying a deferred event while a harness is still usable. */
+const DEFERRED_RETRY_MS = 60_000;
+
+/**
+ * The CLI child could not run now: every harness is limited, or another job
+ * holds the MR's worktree. `runWithFailover` already recorded any usage limit
+ * on the harness that hit it, so this must not be reported as another one. A
+ * network block is a `ProviderBlockedError` instead.
+ */
+class ChildRunDeferredError extends Error {
+  constructor() {
+    super("GitLab run deferred");
+    this.name = "ChildRunDeferredError";
+  }
+}
 
 export interface QueuedGitLabWebhook {
   event: GitLabWebhookEvent;
   target: AgentPr;
+}
+
+/** Called once per target when its attempt ends, after its row is updated. */
+export type GitLabSettle = (outcome: "handled" | "transient") => void;
+
+/** Dedupe ledger source for the finished targets of a GitLab delivery. */
+const TARGET_SOURCE = "gitlab:webhook-target";
+
+function targetKey(delivery: WebhookDeliveryRef, target: AgentPr): string {
+  return `${delivery.externalId}#${target.instanceUrl}:${target.projectPath}!${target.changeNumber}`;
+}
+
+/** Whether an earlier attempt at this delivery already finished the target. */
+export function isGitLabTargetHandled(
+  queue: WebhookQueue,
+  delivery: WebhookDeliveryRef,
+  target: AgentPr,
+): boolean {
+  return queue.hasProcessed(TARGET_SOURCE, targetKey(delivery, target));
+}
+
+/**
+ * One delivery can fan out to several target rows. Settle its claim once
+ * `outstanding` targets have finished: handled when none of its rows remain,
+ * otherwise (a transient failure) left abandoned so a redelivery can retry what
+ * is left.
+ */
+export function gitLabDeliverySettler(
+  queue: WebhookQueue,
+  delivery: WebhookDeliveryRef,
+  outstanding: number,
+): GitLabSettle {
+  let remaining = outstanding;
+  return () => {
+    remaining -= 1;
+    if (remaining > 0) return;
+    if (queue.hasDeliveryEvents(delivery)) {
+      queue.abandonDelivery(delivery.source, delivery.externalId);
+    } else {
+      queue.completeDelivery(delivery.source, delivery.externalId);
+    }
+  };
+}
+
+/** Record the row's target as finished, so a redelivery does not run it again. */
+function markTargetHandled(eventId: string | undefined, target: AgentPr): void {
+  const queue = runtime.queue;
+  const delivery = eventId ? queue?.getEvent(eventId)?.delivery : undefined;
+  if (delivery) queue?.markProcessed(TARGET_SOURCE, targetKey(delivery, target));
 }
 
 /** Authenticate, scope, deduplicate, and durably enqueue one GitLab delivery. */
@@ -123,36 +192,29 @@ export async function handleGitLabWebhook(
     return jsonResponse({ success: true, message: "No registered GitLab MR matched" });
   }
 
-  // One delivery can fan out to several target rows. Settle the delivery only
-  // once every queued target has finished, and leave it abandoned (retryable)
-  // if any of them failed transiently.
-  let outstanding = targets.length;
-  let anyTransient = false;
-  const settle = (outcome: "handled" | "transient"): void => {
-    if (outcome === "transient") anyTransient = true;
-    outstanding -= 1;
-    if (outstanding > 0) return;
-    if (anyTransient) {
-      queue.abandonDelivery(delivery.source, delivery.externalId);
-    } else {
-      queue.completeDelivery(delivery.source, delivery.externalId);
-    }
-  };
+  const unfinished = targets.filter((target) => !isGitLabTargetHandled(queue, delivery, target));
+  if (unfinished.length === 0) {
+    queue.completeDelivery(delivery.source, delivery.externalId);
+    return jsonResponse({ success: true, message: "Duplicate delivery", deliveryId });
+  }
 
-  const eventIds = targets.map((target) => {
-    const queued: QueuedGitLabWebhook = { event, target };
-    const eventId = queue.enqueue(`gitlab:${event.kind}`, queued);
+  const queued = unfinished.map((target): QueuedGitLabWebhook => ({ event, target }));
+  const eventIds = queue.enqueueDelivery(
+    delivery,
+    queued.map((payload) => ({ eventType: `gitlab:${event.kind}`, payload })),
+  );
+  const settle = gitLabDeliverySettler(queue, delivery, queued.length);
+  queued.forEach((payload, index) => {
     reviewQueue
-      .add(() => processGitLabWithPersistence(eventId, queued, settle))
+      .add(() => processGitLabWithPersistence(eventIds[index], payload, settle))
       .catch((error) => {
         console.error("❌ Error processing GitLab webhook:", error);
       });
-    return eventId;
   });
   return jsonResponse({
     success: true,
     message: "GitLab event processing started",
-    eventIds: eventIds.filter(Boolean),
+    eventIds,
     matchedMergeRequests: targets.length,
   });
 }
@@ -160,25 +222,37 @@ export async function handleGitLabWebhook(
 export async function processGitLabWithPersistence(
   eventId: string | undefined,
   queued: QueuedGitLabWebhook,
-  settle?: (outcome: "handled" | "transient") => void,
+  settle?: GitLabSettle,
 ): Promise<void> {
   if (eventId && runtime.queue) runtime.queue.markProcessing(eventId);
   try {
-    await processGitLabEvent(queued);
+    // A held event is acknowledged like a handled one, without any work.
+    const { provider, projectPath, instanceUrl } = queued.target;
+    if (await listenerMayAct({ provider, projectPath, instanceUrl })) {
+      await processGitLabEvent(queued);
+    }
+    markTargetHandled(eventId, queued.target);
     if (eventId && runtime.queue) runtime.queue.markCompleted(eventId);
     settle?.("handled");
   } catch (error) {
-    if (error instanceof UsageLimitError) {
-      handleUsageLimit(error.resetHint, error.period);
+    const rerun = () => processGitLabWithPersistence(eventId, queued, settle);
+    if (deferIfProviderBlocked(error, eventId, rerun)) return;
+    if (error instanceof ChildRunDeferredError) {
       if (eventId && runtime.queue) runtime.queue.requeuePending(eventId);
-      reviewQueue
-        .add(() => processGitLabWithPersistence(eventId, queued, settle))
-        .catch((cause) => {
+      const retry = (): void => {
+        reviewQueue.add(rerun).catch((cause) => {
           console.error("❌ Error reprocessing deferred GitLab webhook:", cause);
         });
+      };
+      // An exhausted chain pauses the queue, which then holds the retry until a
+      // harness is back. Otherwise (busy worktree) wait instead of spinning.
+      runtime.failover?.refreshQuotas();
+      if (reviewQueue.isPaused) retry();
+      else setTimeout(retry, DEFERRED_RETRY_MS);
       return;
     }
     const permanent = classifyWebhookError(error) === "permanent";
+    if (permanent) markTargetHandled(eventId, queued.target);
     if (eventId && runtime.queue) {
       if (permanent) {
         runtime.queue.markCompleted(eventId);
@@ -221,6 +295,11 @@ export async function noteAuthorMayTrigger(
   const user = (payload.user ?? {}) as { id?: unknown; username?: unknown };
   const label = `${target.projectPath}!${target.changeNumber}`;
   const username = typeof user.username === "string" ? user.username : "unknown";
+  const { note } = (payload.object_attributes ?? {}) as { note?: unknown };
+  if (typeof note === "string" && isWorkerComment(note)) {
+    console.log(`⏭️  Ignoring note on ${label}: written by the worker itself`);
+    return false;
+  }
   if (typeof user.id !== "number") {
     console.log(`⛔ Ignoring note on ${label}: the payload names no author`);
     return false;
@@ -249,6 +328,21 @@ export async function noteAuthorMayTrigger(
     return false;
   }
   return true;
+}
+
+/** A failed conflict run fails the event; one the network blocked is held. */
+function throwIfResolveUnfinished(result: { outcome: string; message: string }): void {
+  if (result.outcome === "deferred") throwIfChainNetworkBlocked();
+  if (result.outcome === "failed") throw new Error(result.message);
+}
+
+/**
+ * A deferred CLI child is a network block (already recorded; hold the event)
+ * or else a {@link ChildRunDeferredError}.
+ */
+function throwDeferredRun(): never {
+  throwIfChainNetworkBlocked();
+  throw new ChildRunDeferredError();
 }
 
 async function processGitLabEvent({ event, target }: QueuedGitLabWebhook): Promise<void> {
@@ -280,7 +374,7 @@ async function processGitLabEvent({ event, target }: QueuedGitLabWebhook): Promi
       cwd: process.cwd(),
       env: process.env,
     });
-    if (result === "deferred") throw new UsageLimitError();
+    if (result === "deferred") throwDeferredRun();
     if (!result) throw new Error("GitLab feedback run failed");
     return;
   }
@@ -302,7 +396,7 @@ async function processGitLabEvent({ event, target }: QueuedGitLabWebhook): Promi
       expectedHeadSha: current.head.sha,
       expectedBaseSha: current.base.sha || undefined,
     });
-    if (result.outcome === "failed") throw new Error(result.message);
+    throwIfResolveUnfinished(result);
     return;
   }
 
@@ -431,6 +525,7 @@ async function runGitLabCiRepair(
       repository: target.projectPath,
       prNumber: target.changeNumber,
       branch: head.ref,
+      headSha: head.sha,
       failures: snapshot.failures.map((failure) => ({
         name: failure.name,
         conclusion: failure.conclusion,
@@ -447,7 +542,7 @@ async function runGitLabCiRepair(
       serializationKey,
       expectedHeadSha: head.sha,
     });
-    if (ok === "deferred") throw new UsageLimitError();
+    if (ok === "deferred") throwDeferredRun();
     if (ok === "superseded") {
       console.log(
         `⏭️  GitLab CI repair for ${target.projectPath}!${target.changeNumber}: head moved; skipping the stale repair`,

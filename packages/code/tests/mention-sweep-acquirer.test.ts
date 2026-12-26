@@ -10,6 +10,7 @@ import {
   extractPrNumber,
   mentionsBot,
 } from "../src/lib/acquirers/mention-sweep";
+import { FEEDBACK_REPLY_MARKER } from "../src/lib/review/feedback-outcomes";
 import type { SweptComment, SweptPrInfo } from "../src/lib/acquirers/mention-sweep";
 import type { TaskExecutionResult } from "../src/lib/acquirers/task-polling";
 import { WebhookQueue } from "../src/lib/state/webhook-queue";
@@ -186,6 +187,7 @@ describe("MentionSweepAcquirer", () => {
     botName?: string | null;
     pr?: Partial<SweptPrInfo>;
     shouldPollFeedback?: () => boolean;
+    isHeld?: () => boolean;
     feedbackFallbackIntervalSeconds?: number;
     /** Per-call handler behavior; defaults to a settled successful run. */
     outcome?: (call: number, c: SweptComment) => TaskExecutionResult | Error;
@@ -195,16 +197,24 @@ describe("MentionSweepAcquirer", () => {
   }) {
     const handled: Array<{ id: number; prNumber: number }> = [];
     const posted: string[] = [];
+    const fetched: string[] = [];
     const acquirer = new MentionSweepAcquirer({
       repo: "acme/widgets",
       intervalSeconds: 60,
       shouldPollFeedback: options.shouldPollFeedback,
+      isHeld: options.isHeld,
       feedbackFallbackIntervalSeconds: options.feedbackFallbackIntervalSeconds,
       workerState,
       queue,
       github: {
-        fetchIssueCommentsSince: async () => options.issueComments ?? [],
-        fetchReviewCommentsSince: async () => options.reviewComments ?? [],
+        fetchIssueCommentsSince: async (since) => {
+          fetched.push(since);
+          return options.issueComments ?? [];
+        },
+        fetchReviewCommentsSince: async (since) => {
+          fetched.push(since);
+          return options.reviewComments ?? [];
+        },
         getBotUsername: async () =>
           options.botName === undefined ? "devintern[bot]" : options.botName,
         getPr: async (prNumber) => ({
@@ -226,7 +236,7 @@ describe("MentionSweepAcquirer", () => {
       },
       feedbackMaxAttempts: options.feedbackMaxAttempts,
     });
-    return { acquirer, handled, posted };
+    return { acquirer, handled, posted, fetched };
   }
 
   test("a mention on a PR is handled once and deduped on later ticks", async () => {
@@ -247,6 +257,26 @@ describe("MentionSweepAcquirer", () => {
     expect(handled).toEqual([]);
   });
 
+  test("a held repository is not fetched and keeps its cursor", async () => {
+    let held = true;
+    const cursor = "github:mention:issuecomments:acme/widgets";
+    workerState.setCursor(cursor, "2026-07-01T00:00:00.000Z");
+    const { acquirer, handled, fetched } = makeAcquirer({
+      issueComments: [comment({})],
+      isHeld: () => held,
+    });
+
+    await acquirer.tick();
+    expect(fetched).toEqual([]);
+    expect(handled).toEqual([]);
+    expect(workerState.getCursor(cursor)?.cursorValue).toBe("2026-07-01T00:00:00.000Z");
+
+    held = false;
+    await acquirer.tick();
+    expect(fetched[0]).toBe("2026-07-01T00:00:00.000Z");
+    expect(handled).toEqual([{ id: 1, prNumber: 5 }]);
+  });
+
   test("periodic fallback still sweeps mentions while relay is healthy", async () => {
     const { acquirer, handled } = makeAcquirer({
       issueComments: [comment({})],
@@ -264,6 +294,17 @@ describe("MentionSweepAcquirer", () => {
         comment({ id: 1, body: "no mention here" }),
         comment({ id: 2, user: { login: "devintern[bot]", type: "Bot" } }),
       ],
+    });
+
+    await acquirer.tick();
+    expect(handled).toEqual([]);
+  });
+
+  test("the worker's own replies are ignored, even when they mention the bot", async () => {
+    const body = `> @devintern why?\n\nNo change made. Yes.\n\n${FEEDBACK_REPLY_MARKER}`;
+    const { acquirer, handled } = makeAcquirer({
+      issueComments: [comment({ id: 1, body })],
+      reviewComments: [comment({ id: 2, body })],
     });
 
     await acquirer.tick();

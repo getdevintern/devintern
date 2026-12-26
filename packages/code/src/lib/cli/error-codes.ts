@@ -1,7 +1,7 @@
 /**
  * Stable error codes for the delegation and queue commands (`worker add`,
  * `worker wait`, `worker task show|update`, `worker cancel`,
- * `worker harness clear-limit`, `worker runs show|logs|artifacts`, `worker plans show` and
+ * `worker harness clear-limit`, the read-only `worker runs|overview|queue|...` commands and
  * the `worker plans` actions) and the
  * `devintern mcp` tools that wrap them.
  *
@@ -100,7 +100,8 @@ export const ERROR_CODES = {
     nextStep: "Enqueue without `--after`, or fix the workspace setting the message names.",
   },
   not_found: {
-    meaning: "No ad-hoc task, run, log, artifact, plan, or plan question with that key or id.",
+    meaning:
+      "No ad-hoc task, run, log, artifact, suggestion, plan, plan question, or advisor finding with that key or id.",
     nextStep:
       "List what exists with `devintern worker queue --json`, `devintern worker runs --json`, " +
       "or `devintern worker plans --json`; for a question, " +
@@ -108,6 +109,7 @@ export const ERROR_CODES = {
     steps: (ctx, { missing, planId }) => {
       if (missing === "question" && planId) return [listPlanQuestionsStep(ctx, planId)];
       if (missing === "plan") return [listPlansStep(ctx)];
+      if (missing === "finding") return [listFindingsStep(ctx)];
       return [missing === "run" ? listRunsStep(ctx) : listTasksStep(ctx)];
     },
   },
@@ -253,9 +255,25 @@ export function showTaskStep(ctx: StepContext, taskKey: string): NextStep {
 export function resumeTaskStep(ctx: StepContext, taskKey: string): NextStep {
   return {
     id: "resume-task",
-    message: `Re-queue ${taskKey} on the same branch (the prior attempt's work is kept).`,
+    message: `Re-queue ${taskKey} on the same branch (the prior attempt's work is kept). Add \`--message "<your reply>"\` to answer why it stopped.`,
     command: workerCommand(ctx, `add --resume ${shellQuote(taskKey)} --json`),
   };
+}
+
+/** Answer a task whose run was handed back to a person. */
+export function replyTaskStep(ctx: StepContext, taskKey: string): NextStep {
+  return {
+    id: "reply-task",
+    message:
+      `Read why ${taskKey} stopped. To answer it, re-queue the task with your reply: ` +
+      `\`${replyCommand(ctx, taskKey)}\`.`,
+    command: workerCommand(ctx, `task show ${shellQuote(taskKey)} --json`),
+  };
+}
+
+/** The re-queue command with a placeholder for the person's reply. */
+function replyCommand(ctx: StepContext, taskKey: string): string {
+  return workerCommand(ctx, `add --resume ${shellQuote(taskKey)} --message "<your reply>"`);
 }
 
 /** Cancel a running task (its branch is kept for a resume). */
@@ -281,6 +299,23 @@ function listRunsStep(ctx: StepContext): NextStep {
     id: "list-runs",
     message: "List recorded runs and their ids.",
     command: workerCommand(ctx, "runs --json"),
+  };
+}
+
+/** List the open run suggestions and their ids. */
+export function listSuggestionsStep(ctx: StepContext): NextStep {
+  return {
+    id: "list-suggestions",
+    message: "List the open run suggestions and their ids.",
+    command: workerCommand(ctx, "suggestions --json"),
+  };
+}
+
+function listFindingsStep(ctx: StepContext): NextStep {
+  return {
+    id: "list-findings",
+    message: "List every advisor finding and its key.",
+    command: workerCommand(ctx, "advise --all --json"),
   };
 }
 
@@ -356,7 +391,7 @@ export interface StepSubject {
   /** The plan the failure is about. */
   planId?: string;
   /** What was not found (`not_found`). */
-  missing?: "task" | "run" | "plan" | "question";
+  missing?: "task" | "run" | "plan" | "question" | "finding";
   /** The plan's state, not the input, caused the refusal; `draft_plan` when it needs enqueueing. */
   refusedBy?: "plan_state" | "draft_plan";
   /** The command that failed, for `--help` (`worker add`, `worker wait`, ...). */

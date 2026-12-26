@@ -121,6 +121,32 @@ test("clicking an option answers with that option's text", async () => {
   ]);
 });
 
+test("a recommended option is marked with its reason, and still answers with its plain text", async () => {
+  const recommendation = { option: "Retry api", reason: "The failure looks like a flaky stub." };
+  page = new AssistantHarness(server(() => plan({ questions: [question({ recommendation })] })));
+  await page.render(createElement(PlanDetailView, { planId: "plan_1" }));
+  const card = page.body.querySelector("[data-question='7']")!;
+  const marked = [...card.querySelectorAll("button")].filter((button) =>
+    button.textContent?.includes("Recommended"),
+  );
+  expect(marked).toHaveLength(1);
+  expect(marked[0]!.textContent).toContain("Retry api");
+  expect(card.querySelector("[data-recommendation-reason]")!.textContent).toContain(
+    recommendation.reason,
+  );
+  expect(page.writes()).toEqual([]);
+  await page.click(marked[0]!);
+  expect(page.writes()).toMatchObject([{ body: { answer: "Retry api" } }]);
+});
+
+test("a question without a recommendation marks nothing", async () => {
+  page = new AssistantHarness(server(() => plan()));
+  await page.render(createElement(PlanDetailView, { planId: "plan_1" }));
+  const card = page.body.querySelector("[data-question='7']")!;
+  expect(card.textContent).not.toMatch(/recommended/i);
+  expect(card.querySelector("[data-recommendation-reason]")).toBeNull();
+});
+
 test("free text is sent as the answer, and an empty box cannot be sent", async () => {
   page = new AssistantHarness(server(() => plan()));
   await page.render(createElement(PlanDetailView, { planId: "plan_1" }));
@@ -139,6 +165,30 @@ test("free text is sent as the answer, and an empty box cannot be sent", async (
       body: { answer: "Use the old key, then retry" },
     },
   ]);
+});
+
+test("Dismiss closes the question without sending an answer", async () => {
+  page = new AssistantHarness(server(() => plan()));
+  await page.render(createElement(PlanDetailView, { planId: "plan_1" }));
+  await page.click(page.button("Dismiss"));
+  expect(page.writes()).toEqual([
+    { url: "/api/plans/plan_1/questions/7/dismiss", method: "POST", body: {} },
+  ]);
+});
+
+test("a dismissed question is shown as dismissed, not answered", async () => {
+  page = new AssistantHarness(
+    server(() =>
+      plan({
+        questions: [question({ status: "answered", answer: "", answeredBy: "dismissed:cli" })],
+      }),
+    ),
+  );
+  await page.render(createElement(PlanDetailView, { planId: "plan_1" }));
+  const closed = page.body.querySelector("[data-answered='7']")!;
+  expect(closed.textContent).toContain("dismissed by cli");
+  expect(closed.textContent).not.toContain("answered by");
+  expect(page.body.textContent).toContain("Closed (1)");
 });
 
 test("a refused answer shows the server's error on the card", async () => {
@@ -184,6 +234,94 @@ test("answered questions fold away with their answers", async () => {
   const answered = page.body.querySelector("[data-answered='7']")!;
   expect(answered.textContent).toContain("Retry api");
   expect(page.body.textContent).toContain("Answered (1)");
+});
+
+const resolutionOf = (localId: string) =>
+  [...page!.body.querySelectorAll("section[aria-label=Tasks] li")]
+    .find((row) => row.querySelector("code")?.textContent === localId)
+    ?.querySelector("[data-testid=task-resolution]") ?? null;
+
+test("a task shows its answered question next to it, without extra clicks", async () => {
+  const long = `The review found two deviations.\n\n${"Details. ".repeat(30)}`;
+  page = new AssistantHarness(
+    server(() =>
+      plan({
+        questions: [
+          question({
+            status: "answered",
+            question: long,
+            answer: "Accept both; treat `login` as optional",
+            answeredBy: "dashboard:local",
+            answeredAt: NOW,
+          }),
+        ],
+      }),
+    ),
+  );
+  await page.render(createElement(PlanDetailView, { planId: "plan_1" }));
+  const answered = resolutionOf("api")!.querySelector("[data-resolution=answered]")!;
+  expect(answered.textContent).toContain("Accept both; treat login as optional");
+  expect(answered.textContent).toContain("answered by dashboard:local");
+  expect(answered.querySelector("code")?.textContent).toBe("login");
+  // The long question folds; the answer is outside the fold.
+  expect(answered.querySelector("details")?.textContent).not.toContain("Accept both");
+  expect(resolutionOf("ui")).toBeNull();
+});
+
+test("a task with an open question points to the Questions section without a second form", async () => {
+  page = new AssistantHarness(server(() => plan()));
+  await page.render(createElement(PlanDetailView, { planId: "plan_1" }));
+  const resolution = resolutionOf("api")!;
+  expect(resolution.textContent).toContain("waiting for your answer in the Questions section");
+  expect(resolution.querySelector("textarea")).toBeNull();
+  expect(page.button("Retry api", resolution)).toBeNull();
+});
+
+test("a question that names no task stays only in the Questions section", async () => {
+  page = new AssistantHarness(
+    server(() => plan({ questions: [question({ localId: undefined })] })),
+  );
+  await page.render(createElement(PlanDetailView, { planId: "plan_1" }));
+  expect(page.body.querySelector("[data-question='7']")).not.toBeNull();
+  expect(page.body.querySelector("[data-testid=task-resolution]")).toBeNull();
+});
+
+test("a task shows the follow-up task and accepted gaps with their reasons", async () => {
+  const base = plan();
+  page = new AssistantHarness(
+    server(() =>
+      plan({
+        questions: [],
+        tasks: [
+          {
+            ...base.tasks[0]!,
+            decisions: [
+              {
+                eventId: 1,
+                at: NOW,
+                kind: "follow_up",
+                localId: "fix-identity",
+                title: "Fix identity",
+                reason: "login can be missing",
+              },
+              { eventId: 2, at: NOW, kind: "accepted", reason: "cosmetic only" },
+            ],
+          },
+          base.tasks[1]!,
+        ],
+      }),
+    ),
+  );
+  await page.render(createElement(PlanDetailView, { planId: "plan_1" }));
+  const resolution = resolutionOf("api")!;
+  expect(resolution.querySelector("[data-resolution=follow_up]")?.textContent).toContain(
+    "added follow-up task fix-identity: Fix identity",
+  );
+  expect(resolution.textContent).toContain("login can be missing");
+  expect(resolution.querySelector("[data-resolution=accepted]")?.textContent).toContain(
+    "cosmetic only",
+  );
+  expect(resolutionOf("ui")).toBeNull();
 });
 
 test("Pause supervisor posts to pause, and a paused plan offers Resume", async () => {
@@ -251,6 +389,9 @@ test("the timeline shows supervisor actions with their reasons", () => {
   expect(
     describeEvent(event("supervisor_accept_verdict", { localId: "api", reason: "report has it" })),
   ).toBe("Supervisor accepted the review gaps of api — report has it");
+  expect(
+    describeEvent(event("supervisor_accept_partial", { localId: "api", reason: "fails on base" })),
+  ).toBe("Supervisor accepted the partial result of api — fails on base");
   expect(describeEvent(event("supervisor_retry", { localId: "api", reason: "flaky stub" }))).toBe(
     "Supervisor retried api — flaky stub",
   );
@@ -440,6 +581,44 @@ test("a task that was not reviewed shows no verdict", async () => {
   await page.render(createElement(PlanDetailView, { planId: "plan_1" }));
   expect(page.body.querySelector("[data-testid=conformance]")).toBeNull();
   expect(page.body.querySelector("[data-testid=final-report]")).toBeNull();
+});
+
+test("a task shows what its paired interface review found", async () => {
+  page = new AssistantHarness(
+    server(() =>
+      plan({
+        tasks: [
+          {
+            localId: "api",
+            title: "API retry",
+            repo: "backend",
+            dependsOn: [],
+            status: "done",
+            interfaces: [
+              {
+                with: "ui",
+                verdict: "mismatch",
+                at: NOW,
+                items: [
+                  {
+                    producer: "api",
+                    consumer: "ui",
+                    detail: "sends accessTokenExpiresAt, reads expiresAt",
+                    evidence: "token.ts:4; session.ts:9",
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      }),
+    ),
+  );
+  await page.render(createElement(PlanDetailView, { planId: "plan_1" }));
+  const block = page.body.querySelector("[data-testid=interface-review]")!;
+  expect(block.textContent).toContain("interface mismatch");
+  expect(block.textContent).toContain("api → ui:");
+  expect(block.textContent).toContain("session.ts:9");
 });
 
 test("the final report is rendered as markdown on the plan page", async () => {

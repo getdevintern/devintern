@@ -3,6 +3,7 @@ import {
   IMPLEMENTATION_SUMMARY_END as SUMMARY_END,
   IMPLEMENTATION_SUMMARY_START as SUMMARY_START,
 } from "@devintern/agent-harness";
+import { SCRATCH_DIR_NOTE } from "../prompts/scratch-dir";
 import { resolveRunIdentity } from "../task/run-identity";
 import { implementationOutcomeInstructions } from "./implementation-outcome";
 import { RUN_SUGGESTIONS_INSTRUCTIONS } from "./run-suggestions";
@@ -36,6 +37,8 @@ export function withImplementationSummary(
   { postsTicketComment = false }: { postsTicketComment?: boolean } = {},
 ): string {
   return `${prompt}
+
+${SCRATCH_DIR_NOTE}
 
 ## Final implementation summary
 When implementation is complete, finish your response with a concise reviewer briefing

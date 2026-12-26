@@ -3,9 +3,9 @@
  *
  * Turns raw `runs` / `run_stages` rows into {@link RunRecord} and
  * {@link RunStageRecord} values (NULL columns become absent fields), and turns
- * a {@link RunFilter} into the WHERE clause and bind params the list and count
- * queries share.
+ * a {@link RunFilter}'s exact-match fields into a WHERE clause and bind params.
  */
+import { modelRoutingFromRow } from "./run-model-routing";
 import { isRunOutcomeClass, isRunWorkStatus } from "./run-outcome";
 import type {
   RunFilter,
@@ -30,6 +30,22 @@ function stringColumn(value: unknown): string | undefined {
 /** A column kept only when it holds a number. */
 function numberColumn(value: unknown): number | undefined {
   return typeof value === "number" ? value : undefined;
+}
+
+/** The push recorded on a `runs` row, when there is one. */
+function pushFromRow(row: Record<string, unknown>): Pick<RunRecord, "push"> {
+  const branch = stringColumn(row.push_branch);
+  const sha = stringColumn(row.push_sha);
+  if (!branch || !sha) return {};
+  const before = stringColumn(row.push_before);
+  return {
+    push: {
+      branch,
+      sha,
+      ...(before ? { before } : {}),
+      ...(row.push_confirmed === 1 ? { confirmed: true } : {}),
+    },
+  };
 }
 
 /** Map a `runs` row to a {@link RunRecord}. */
@@ -63,11 +79,17 @@ export function runFromRow(row: Record<string, unknown>): RunRecord {
     stepActive: row.status === "in_progress" && row.step_active === 1,
     cleanStop: (row.clean_stop as number | null) === 1 ? true : undefined,
     prFailure: stringColumn(row.pr_failure),
+    ...pushFromRow(row),
     outcomeClass: isRunOutcomeClass(row.outcome_class) ? row.outcome_class : undefined,
     failureStage: stringColumn(row.failure_stage),
     failureCause: stringColumn(row.failure_cause),
     workStatus: isRunWorkStatus(row.work_status) ? row.work_status : undefined,
     workRef: stringColumn(row.work_ref),
+    ...modelRoutingFromRow(row),
+    ...(numberColumn(row.owner_pid) !== undefined ? { ownerPid: numberColumn(row.owner_pid) } : {}),
+    ...(numberColumn(row.owner_started_at) !== undefined
+      ? { ownerStartedAt: numberColumn(row.owner_started_at) }
+      : {}),
   };
 }
 
@@ -95,7 +117,7 @@ const FILTER_COLUMNS: ReadonlyArray<readonly [keyof RunFilter, string]> = [
   ["outcomeClass", "outcome_class"],
 ];
 
-/** Build the WHERE clause and bind params for a {@link RunFilter}. */
+/** WHERE clause and bind params for a {@link RunFilter}, except `search` (see `run-search.ts`). */
 export function runFilterClause(filter: RunFilter): {
   where: string;
   params: (string | number)[];

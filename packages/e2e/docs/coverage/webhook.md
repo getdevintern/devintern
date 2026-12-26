@@ -27,8 +27,8 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Surface: External dependency: GitLab webhook payloads and MR discussions/notes REST API
 - Status: `default`
 - Evidence: `tests/local/webhook-gitlab-review.test.ts` (`bun run --filter @devintern/e2e test`)
-- Missing: A real GitLab instance (payload and API drift are pinned only by the loopback fake); positioned diff notes, multi-discussion and fork MRs; failed or usage-limited review runs.
-- Last reviewed: 2026-11-24
+- Missing: A real GitLab instance (payload and API drift are pinned only by the loopback fake); positioned diff notes, multi-discussion and fork MRs; failed review runs. Usage-limited runs are in `e2e-webhook-usage-limit-failover-gitlab`.
+- Last reviewed: 2026-12-24
 
 ### webhook serve: GitLab MR merge/close lifecycle and unregistered-MR deliveries
 
@@ -91,17 +91,118 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Surface: External dependency: source control / webhook delivery
 - Status: `default`
 - Evidence: `tests/local/webhook-github-review.test.ts` (`bun run --filter @devintern/e2e test`)
-- Missing: A real GitHub instance or GitHub App (the token-mode bot identity is a `Bot`-typed fake user; App auth and installation tokens are not exercised); an `issue_comment` that mentions the bot and runs the agent; the auto-review trigger phrases; fork PRs, closed-PR mention replies, and a failed or usage-limited run. GitHub has no registered-PR table (unlike GitLab MRs), so "an agent PR the server knows about" is any open PR GitHub answers for.
+- Missing: A real GitHub instance (the token-mode bot identity is a `Bot`-typed fake user; GitHub App auth is in `e2e-webhook-github-app-auth-review`); the auto-review trigger phrases; fork PRs; a failed run. Usage-limited runs are in `e2e-webhook-usage-limit-failover-github`; `issue_comment` mention runs and closed-PR mention replies have their own rows below. GitHub has no registered-PR table (unlike GitLab MRs), so "an agent PR the server knows about" is any open PR GitHub answers for.
 - Observed (unconfirmed intent): redelivering the same review id under a new `X-GitHub-Delivery` runs the agent a second time (no inline comments left, only the review body); only the delivery id is deduplicated. GitHub redeliveries reuse the delivery id, so the test pins only that case.
-- Last reviewed: 2026-12-05
+- Last reviewed: 2026-12-25
 
 ### webhook serve: GitHub review deliveries that must not run
 
 - Surface: External dependency: source control / webhook delivery
 - Status: `default`
 - Evidence: `tests/local/webhook-github-review.test.ts` (`bun run --filter @devintern/e2e test`)
-- Missing: Review `commented` without an `@mention`, `dismissed` reviews and closed or merged PRs (payload-level skips not exercised); a reviewer without write access (the fake answers `write` for everyone); a real GitHub instance.
-- Last reviewed: 2026-12-05
+- Missing: Review `commented` without an `@mention`, `dismissed` reviews and closed or merged PRs (payload-level skips not exercised); a `pull_request_review` from a reviewer without write access (the gate is shared and is covered through `issue_comment`, see `e2e-webhook-github-mention-write-access`); a real GitHub instance.
+- Last reviewed: 2026-12-22
+
+### webhook serve: a GitHub review run that rebases or amends the PR branch replaces it with a lease
+
+- Surface: External dependency: source control / webhook delivery
+- Status: `default`
+- Evidence: `tests/local/webhook-github-review-rewrite.test.ts` (`bun run --filter @devintern/e2e test`)
+- Missing: A real GitHub instance (branch protection or a server rule refusing the force push); an agent that pushes its own rewrite; the rewrite combined with a pre-push hook or auto-review; `devintern address-review`, which uses the same lease.
+- Last reviewed: 2026-12-12
+
+### webhook serve: a concurrent push to the PR branch blocks a review run's rewrite
+
+- Surface: External dependency: source control / webhook delivery
+- Status: `default`
+- Evidence: `tests/local/webhook-github-review-rewrite.test.ts` (`bun run --filter @devintern/e2e test`)
+- Missing: A push that lands between the run's remote read and its lease push (only Git's lease check covers it; the test pushes while the agent runs, so the run sends a plain push that Git rejects).
+- Observed (unconfirmed intent): the run is recorded `failed` (stage `publish`, "Failed to publish review changes") and nothing is posted to the PR, no comment or reaction; the delivery is marked processed and the queue row removed, so the review is not retried. The reviewer only learns of it from the worker's logs or run records.
+- Last reviewed: 2026-12-12
+
+### `e2e-webhook-github-issue-comment-mention-run`: a signed PR comment that mentions the bot runs address-review
+
+- Surface: External dependency: source control / webhook delivery
+- Status: `default`
+- Evidence: `tests/local/webhook-github-issue-comment.test.ts` (`bun run --filter @devintern/e2e test`)
+- Missing: A real GitHub instance or GitHub App; auto-review trigger phrases in a comment; comments on fork PRs; a failed or usage-limited run.
+- Last reviewed: 2026-12-22
+
+### `e2e-webhook-github-mention-write-access`: a mention without push access, or with a failing permission lookup, never runs the agent
+
+- Surface: External dependency: GitHub collaborator permission REST API
+- Status: `default`
+- Evidence: `tests/local/webhook-github-issue-comment.test.ts` (`bun run --filter @devintern/e2e test`)
+- Missing: Recovery of this failed-lookup event on restart (crash recovery of an interrupted run is in `e2e-webhook-github-crash-recovery`). The server has no in-process retry after a failed lookup; the event is replayed only when the server restarts, and that replay is not exercised here (recovery is proven with a redelivery of the same delivery id, followed by a restart that replays nothing). Also not tested: a 404 lookup (deleted account), rate-limit responses, and the in-client retry backoff (disabled with `DEVINTERN_FETCH_MAX_RETRIES=0`).
+- Last reviewed: 2026-12-22
+
+### `e2e-webhook-github-closed-pr-mention-reply`: a mention on a merged or closed PR gets one reply and no run
+
+- Surface: External dependency: source control / webhook delivery
+- Status: `default`
+- Evidence: `tests/local/webhook-github-issue-comment.test.ts` (`bun run --filter @devintern/e2e test`)
+- Missing: A `pull_request_review` mention on a closed PR; a failed reply post or an unreadable PR state; a real GitHub instance.
+- Last reviewed: 2026-12-22
+
+### `e2e-webhook-github-crash-recovery`: a review delivery cut off by a server crash runs once after restart
+
+- Surface: External dependency: source control / webhook delivery
+- Status: `default`
+- Evidence: `tests/local/webhook-crash-recovery.test.ts` (`bun run --filter @devintern/e2e test`)
+- Missing: A crash after the commit or push but before the delivery is recorded; recovery of an `issue_comment` event; several queued events at once; a real GitHub instance.
+- Last reviewed: 2026-12-23
+
+### `e2e-webhook-gitlab-crash-recovery`: an MR note cut off by a server crash runs once after restart
+
+- Surface: External dependency: GitLab webhook payloads and MR discussions/notes REST API
+- Status: `default`
+- Evidence: `tests/local/webhook-crash-recovery.test.ts` (`bun run --filter @devintern/e2e test`)
+- Missing: A delivery that fans out to several MRs with some already finished; recovery of CI, conflict and lifecycle events; a crash after the push or reply; a real GitLab instance.
+- Last reviewed: 2026-12-23
+
+### `e2e-webhook-review-hook-repair`: a webhook review run repairs a rejecting Git hook within `HOOK_RETRIES`
+
+- Surface: External dependency: source control / webhook delivery
+- Status: `default`
+- Evidence: `tests/local/webhook-review-hooks.test.ts` (`bun run --filter @devintern/e2e test`)
+- Missing: A rejecting `pre-push` hook (local validation and the real push); a repair turn that commits itself; auto-review combined with hooks; a real GitHub instance.
+- Observed (unconfirmed intent): when the retry budget runs out, the run is recorded `failed` (stage `commit`) but the delivery is marked processed and the queue row removed, so redelivering it does not retry and nothing is posted to the PR.
+- Last reviewed: 2026-12-23
+
+### `e2e-webhook-usage-limit-failover-github`: a usage-limited GitHub review is finished once by the next harness
+
+- Surface: External dependency: agent CLI usage limits / GitHub webhook delivery
+- Status: `default`
+- Evidence: `tests/local/webhook-usage-limit.test.ts` (`bun run --filter @devintern/e2e test`)
+- Missing: An `issue_comment` run that hits the limit itself; a limit during a hook repair or auto-review turn; an agent that leaves edits before the limit; failback to the primary; a real agent CLI.
+- Limit windows: a limit reported as typed events (`event-limit` stub) holds claude-code until the stated reset an hour away; a text limit opens the 10-minute unconfirmed window (pinned in `packages/code/tests/webhook-usage-limit.test.ts`). When the primary's window ends mid-run, the limit is still charged to the fallback that ran (pinned in `packages/code/tests/review-push-lease.test.ts`).
+- Last reviewed: 2026-12-24
+
+### `e2e-webhook-usage-limit-pause-drain`: with every harness limited the queue pauses, survives a restart, and drains once
+
+- Surface: External dependency: agent CLI usage limits / GitHub webhook delivery
+- Status: `default`
+- Evidence: `tests/local/webhook-usage-limit.test.ts` (`bun run --filter @devintern/e2e test`)
+- Missing: A window that ends while the server is down, and a restarted server that drains (the restart and the drain are separate tests); GitLab events in a paused queue; a second limit after the window (the confirmed-limit path); `worker harness clear-limit` against this server.
+- Remembered limit: a completed review clears the harness's remembered text limit, so a later one is unconfirmed again (pinned in `packages/code/tests/review-push-lease.test.ts`, not here).
+- Last reviewed: 2026-12-24
+
+### `e2e-webhook-usage-limit-failover-gitlab`: a usage-limited GitLab MR note is finished once by the next harness
+
+- Surface: External dependency: agent CLI usage limits / GitLab webhook delivery
+- Status: `default`
+- Evidence: `tests/local/webhook-usage-limit.test.ts` (`bun run --filter @devintern/e2e test`)
+- Missing: Every harness limited on this path (pause and requeue of a GitLab event); usage-limited CI repair and conflict runs; a real GitLab instance or agent CLI. That a deferred child adds no second limit is pinned in `packages/code/tests/gitlab-webhook-ci-dedupe.test.ts`.
+- Last reviewed: 2026-12-24
+
+### `e2e-webhook-github-app-auth-review`: a signed GitHub review handled with GitHub App credentials
+
+- Surface: External dependency: GitHub App JWTs, installation lookup, and installation tokens
+- Status: `default`
+- Evidence: `tests/local/webhook-github-app.test.ts` (`bun run --filter @devintern/e2e test`)
+- Missing: A real GitHub App: the endpoint shapes and JWT rules come from the product's schemas and GitHub's API docs, so a fake cannot detect provider drift. Also a token that expires mid-run, a suspended installation or missing App permissions, an unreadable or malformed key, `issue_comment` runs with an App, and Git push authentication (the push goes to a local bare remote; the docs require separate Git credentials).
+- Observed (unconfirmed intent): a review on a repository without the App is classified as transient, so its queue row stays `pending` after the error, unlike the 404 of an unknown PR, which settles. The tests do not pin this.
+- Last reviewed: 2026-12-25
 
 ## Backlog
 
@@ -116,7 +217,7 @@ Priority numbers are the global ranking from the
   redirects `https://api.github.com` to a loopback fake, so a signed
   `pull_request_review` runs address-review and the deliveries that must not run
   are pinned. Remaining GitHub webhook work is listed in the two GitHub rows
-  above (mention-triggered `issue_comment` runs, App auth).
+  above (~~mention-triggered `issue_comment` runs~~, ~~App auth~~).
 
 ## Test notes
 
@@ -324,3 +425,168 @@ fixed quiet period afterwards. The webhook secret and token are random per run,
 and the test asserts neither appears in server output, raw or URL-encoded.
 Everything lives under one temporary root; `afterEach` stops the server and the
 fake and removes it, even after a failed assertion.
+
+### GitHub review runs that rewrite the PR branch
+
+`tests/local/webhook-github-review-rewrite.test.ts` uses the scenario above
+with PR #7 on `feature/e2e-greeting`, because only `feature/` branches may be
+rewritten. It needs only the built CLI and runs in the default offline suite:
+
+```sh
+bun run --filter @getdevintern/code build
+bun run --filter @devintern/e2e test
+```
+
+- Amend (`E2E_REVIEW_AMEND` in the inline comment): the agent amends the head
+  commit. The bare remote's PR branch points at a new commit with the same
+  parent, the old head is no longer in its history, and the only logged push is
+  `push --force-with-lease=refs/heads/<branch>:<start sha> origin
+HEAD:refs/heads/<branch>`. The run is recorded `succeeded` and the comment
+  gets its `hooray` reaction (the usual answer; no reply text is posted).
+- Rebase (`E2E_REVIEW_REBASE`): the base branch gains a commit first. The agent
+  rebases onto it and leaves the review edit for the CLI to commit. The same
+  lease push and success checks apply, and the new head contains the new base
+  commit.
+- Concurrent push: the agent waits on `E2E_AGENT_GATE` while the test pushes a
+  second commit to the PR branch from a throwaway clone, then amends. The remote
+  branch stays at that commit, the only push is a plain one that Git rejects as
+  non-fast-forward, the run is recorded `failed`, nothing is written to GitHub,
+  and the delivery settles.
+
+The token and webhook secret are checked absent, raw and URL-encoded, from
+server output and from every file under the scenario root (git argv log, agent
+invocation record, state database, checkouts and bare remote, with loose Git
+objects inflated). `afterEach` stops the server and fake and removes the temporary
+root and the gate directory, even after a failed assertion.
+
+### GitHub PR comment mentions
+
+`tests/local/webhook-github-issue-comment.test.ts` uses the scenario above with
+signed `issue_comment` deliveries. It needs only the built CLI and runs in the
+default offline suite; to run it alone:
+
+```sh
+bun run --filter @getdevintern/code build
+cd packages/e2e && bun test tests/local/webhook-github-issue-comment.test.ts
+```
+
+- Run: a commenter with push access mentions the bot. The server reads the PR
+  to find the head branch, checks the permission, runs the agent once on the
+  comment's prompt marker, and fast-forwards only the PR branch with one push.
+  Nothing is written to GitHub, and a redelivery answers `Duplicate delivery`.
+- Read access: nothing runs, is pushed or written, and the delivery settles. The
+  control flips the same user to `write` and gets one run.
+- Permission lookup 502: nothing runs while it fails, the queue row returns to
+  `pending`, and the delivery is not marked processed. Redelivering it after the
+  lookup recovers runs once, and restarting the server afterwards replays nothing.
+- Merged and closed PR: each mention gets exactly one conversation comment with
+  `<!-- devintern:closed-pr-mention -->` and the matching state, with no run,
+  push or reaction, also after a redelivery. A mention by a read-only user on a
+  merged PR gets no reply.
+
+### Crash recovery of review deliveries
+
+`tests/local/webhook-crash-recovery.test.ts` holds the agent on
+`E2E_AGENT_GATE`, sends SIGKILL to the server and all its descendants
+(`WebhookServerFixture.crash`), and starts a new server on the same checkout and
+queue database. It needs the built CLI and `ps`:
+
+```sh
+bun run --filter @getdevintern/code build
+cd packages/e2e && bun test tests/local/webhook-crash-recovery.test.ts
+```
+
+It proves for one GitHub `pull_request_review` and one GitLab MR note that the
+new server announces one recovered event, runs it again, answers a redelivery
+with 409 without adding an attempt, and produces one fast-forward push (and one
+GitLab discussion reply). Afterwards the queue is empty, redeliveries are
+duplicates, and another restart recovers nothing. The crash happens before the
+agent edits anything. Cleanup also kills the server tree, so a failed test does
+not leave a held agent behind.
+
+### Git hook repair in webhook review runs
+
+`tests/local/webhook-review-hooks.test.ts` installs a `pre-commit` hook in the
+checkout that rejects a marker in the agent's review edit, and re-enables hooks
+by replacing the fixture's `core.hooksPath` override. It needs the built CLI:
+
+```sh
+bun run --filter @getdevintern/code build
+cd packages/e2e && bun test tests/local/webhook-review-hooks.test.ts
+```
+
+With a repairing agent, the hook rejects once, then passes, and one commit is
+pushed without `--no-verify`. With `HOOK_RETRIES=1` and a repair that changes
+nothing, the hook runs twice, nothing is pushed or written to GitHub, and the
+run is recorded `failed`.
+
+### Usage limits in webhook review runs
+
+`tests/local/webhook-usage-limit.test.ts` runs the GitHub and GitLab scenarios
+above with `AGENT_HARNESS=claude-code,codex`, where both CLIs are shell stubs
+from `helpers/harness-stubs.ts` that report a usage limit or hand over to the
+fixture agent. It needs only the built CLI:
+
+```sh
+bun run --filter @getdevintern/code build
+cd packages/e2e && bun test tests/local/webhook-usage-limit.test.ts
+```
+
+- GitHub failover: claude-code hits a limit and codex finishes the review. Each
+  is started once, the PR branch gets one fast-forward push, the comment one
+  `hooray` reaction, and the run history a `deferred` and a `succeeded` run.
+  `GET /health` shows codex active and claude-code's window. A redelivery runs
+  nothing.
+- Structured limit: the same failover with a limit reported as typed events.
+  `GET /health` shows claude-code held until the reset an hour away.
+- Pause and restart: both harnesses are limited. The review stays `pending`, a
+  signed PR comment is accepted and also waits, and nothing is pushed or written
+  to GitHub. A restarted server recovers both events, keeps the same windows,
+  starts no agent, and answers a redelivery of the review with 409.
+- Drain: only codex's window is short (10 seconds), so the pause does not depend
+  on timing between the two stubs. When it ends, the review and the comment each
+  run exactly once on codex and settle.
+- GitLab failover: the same chain through the `address-review` child process,
+  with one commit, one discussion reply and one settled delivery.
+
+The "runs nothing" checks watch a short fixed quiet period; every other wait
+polls observable state. Tokens and webhook secrets are checked absent from
+server output, raw and URL-encoded, and in the GitHub tests also from every file
+under the scenario root. `afterEach` stops the server and fakes and removes the
+temporary root, even after a failed assertion.
+
+### GitHub App authentication
+
+`tests/local/webhook-github-app.test.ts` uses the GitHub review scenario above
+with `providers/fake-github-app.ts` set as the fake's `app`. That provider makes
+an RSA key pair per run and serves `GET /app`, the installation lookup, and the
+token exchange. It verifies each JWT's signature, `iss`, `iat` and `exp`, accepts
+only JWTs on those endpoints, and only tokens it issued on every other one. It
+needs only the built CLI:
+
+```sh
+bun run --filter @getdevintern/code build
+cd packages/e2e && bun test tests/local/webhook-github-app.test.ts
+```
+
+- App alone (`GITHUB_APP_PRIVATE_KEY_PATH`, no `GITHUB_TOKEN`): the server
+  announces `@<slug>[bot]`, the review runs the agent once and pushes one commit
+  whose author and committer are `<slug>[bot]` with the App's noreply address.
+  The run looks up the installation and exchanges a token once, and its
+  repository calls share that token.
+- App beside a personal token (`GITHUB_APP_PRIVATE_KEY_BASE64`): the same
+  result, and no request carries the personal token.
+- App not installed (lookup 404), with and without a personal token: the error
+  names the repository, and no agent run, push, token exchange or GitHub write
+  happens. The personal token is never tried, because a token is only a fallback
+  when no App is configured.
+- Fake self-check: a JWT signed with another key, with a wrong `iss`, expired,
+  too long-lived or issued in the future is refused, and so is each credential
+  on the other kind of endpoint.
+
+The fixture's `GIT_AUTHOR_*` and `GIT_COMMITTER_*` variables are removed from the
+server, because they would hide the bot identity. The private key (each PEM line
+and the base64 form), every JWT, the installation tokens, the personal token and
+the webhook secret are checked absent from server output and from every file under
+the scenario root; the only match allowed is the key file the test wrote. All
+other HTTP(S) goes to a refusing proxy, which must record nothing.

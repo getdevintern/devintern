@@ -14,6 +14,8 @@ import {
 } from "../src/lib/agent/implementation-outcome";
 import { readImplementationReport } from "../src/lib/agent/implementation-report";
 import { withImplementationSummary } from "../src/lib/agent/implementation-summary";
+import { createPlanImplementationPrompt } from "../src/lib/agent/plan";
+import { SCRATCH_DIR_NOTE } from "../src/lib/prompts/scratch-dir";
 import { willPostTicketComment } from "../src/lib/agent/run-delivery-summary-comment";
 import type { TaskTrackerClient } from "../src/lib/trackers/client";
 import { MarkdownTaskTrackerClient } from "../src/lib/trackers/markdown/markdown-task-tracker-client";
@@ -165,6 +167,49 @@ describe("trimAfterFinalReport", () => {
     const open = `<!-- devintern:summary:start -->\n## Why\ncut off\n${lateReply}`;
     expect(trimAfterFinalReport(open)).toBe(open);
   });
+
+  const suggestions = [
+    "<!-- devintern:suggestions:start -->",
+    '[{"title":"Fix the gate","body":"details","kind":"task"}]',
+    "<!-- devintern:suggestions:end -->",
+  ].join("\n");
+  const outcome = marker('status=blocked reason="gate"');
+
+  test("keeps the suggestions block that follows the summary", () => {
+    const output = `Done.\n${summary()}\n\n${suggestions}\n`;
+    expect(trimAfterFinalReport(output)).toBe(output);
+  });
+
+  test("keeps the outcome marker and the suggestions block", () => {
+    const output = `Done.\n${summary()}\n\n${outcome}\n\n${suggestions}\n`;
+    expect(trimAfterFinalReport(output)).toBe(output);
+  });
+
+  test("drops a late reply but keeps the marker and the suggestions block", () => {
+    const report = `Done.\n${summary()}\n\n${outcome}\n\n${suggestions}\n`;
+    expect(trimAfterFinalReport(`${report}\n${lateReply}\n`)).toBe(report);
+  });
+
+  test("drops text between and after the markers", () => {
+    const output = `${summary()}\n${lateReply}\n${outcome}\n${lateReply}\n${suggestions}\n${lateReply}\n`;
+    expect(trimAfterFinalReport(output)).toBe(`${summary()}\n\n${outcome}\n\n${suggestions}\n`);
+  });
+
+  test("keeps only the last of several suggestions blocks", () => {
+    const earlier = suggestions.replace("Fix the gate", "Old idea");
+    const output = `${summary()}\n${earlier}\n${suggestions}\n`;
+    expect(trimAfterFinalReport(output)).toBe(`${summary()}\n\n${suggestions}\n`);
+  });
+
+  test("does not keep a suggestions block inside a code fence", () => {
+    const output = `${summary()}\n\n\`\`\`\n${suggestions}\n\`\`\`\n`;
+    expect(trimAfterFinalReport(output)).toBe(`${summary()}\n`);
+  });
+
+  test("does not keep an incomplete suggestions block", () => {
+    const incomplete = suggestions.split("\n").slice(0, -1).join("\n");
+    expect(trimAfterFinalReport(`${summary()}\n\n${incomplete}\n`)).toBe(`${summary()}\n`);
+  });
 });
 
 describe("outcomeRunDisposition", () => {
@@ -301,6 +346,18 @@ describe("readImplementationReport outcome", () => {
 });
 
 describe("prompt instruction", () => {
+  test("implementation and plan retry prompts carry the temp directory rule exactly once", () => {
+    const prompts = [
+      withImplementationSummary("Do the task."),
+      withImplementationSummary("Do the task.", { postsTicketComment: true }),
+      withImplementationSummary(createPlanImplementationPrompt("plan.md", "Do the task.")),
+    ];
+    for (const prompt of prompts) {
+      expect(prompt.split(SCRATCH_DIR_NOTE)).toHaveLength(2);
+      expect(prompt.match(/run on this machine at the same time|share \$TMPDIR/g)).toHaveLength(1);
+    }
+  });
+
   test("the implementation prompt explains the outcome marker and the no-op exception", () => {
     const prompt = withImplementationSummary("Do the task.");
     expect(prompt).toContain('<!-- devintern:outcome status=blocked reason="');
@@ -434,6 +491,36 @@ describe("run outcome hint protocol", () => {
       },
     );
     expect(readRunOutcomeHint(path)).toEqual({ status: "escalated", reason: "blocked: gate" });
+  });
+
+  test("carries an http(s) PR URL and drops anything else", () => {
+    const path = join(dir, "pr.json");
+    const prUrl = "https://github.com/acme/app/pull/2";
+    writeRunOutcomeHint({ status: "succeeded", prUrl }, { [RUN_OUTCOME_FILE_ENV]: path });
+    expect(readRunOutcomeHint(path)).toEqual({ status: "succeeded", prUrl });
+    for (const bad of ["javascript:alert(1)", "not a url", "https://a.test/ injected", 42]) {
+      writeFileSync(path, JSON.stringify({ status: "succeeded", prUrl: bad }));
+      expect(readRunOutcomeHint(path)).toEqual({ status: "succeeded" });
+    }
+  });
+
+  test("carries a structured PR failure code and drops unknown ones", () => {
+    const path = join(dir, "pr-failure.json");
+    writeRunOutcomeHint(
+      {
+        status: "failed",
+        reason: "pushed but PR creation failed: missing",
+        prFailureCode: "github_not_configured",
+      },
+      { [RUN_OUTCOME_FILE_ENV]: path },
+    );
+    expect(readRunOutcomeHint(path)).toEqual({
+      status: "failed",
+      reason: "pushed but PR creation failed: missing",
+      prFailureCode: "github_not_configured",
+    });
+    writeFileSync(path, JSON.stringify({ status: "failed", prFailureCode: "something_else" }));
+    expect(readRunOutcomeHint(path)).toEqual({ status: "failed" });
   });
 
   test("is a no-op without the env var and rejects malformed files", () => {

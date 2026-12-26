@@ -23,12 +23,16 @@ export function createDependencyMergeStateResolver(options: {
   config: WorkspaceConfig;
   workspaceDir: string;
   workerState: Pick<WorkerState, "markAgentPrClosed">;
-}): (lookup: { repo: string; pr: { number: number } }) => Promise<MergeStateAnswer | null> {
+}): (lookup: {
+  repo: string;
+  pr: { number: number };
+  signal?: AbortSignal;
+}) => Promise<MergeStateAnswer | null> {
   const { config, workspaceDir, workerState } = options;
   let resolver:
     | ((slug: string) => import("../code-host/github/reviews").GitHubReviewsClient)
     | undefined;
-  return async ({ repo, pr }) => {
+  return async ({ repo, pr, signal }) => {
     const repoConfig = config.repos.find((candidate) => candidate.name === repo);
     const slug = repoConfig
       ? (repoConfig.env.GITHUB_REPO ?? gitHubSlugFromRemote(repoConfig.remote))
@@ -46,7 +50,7 @@ export function createDependencyMergeStateResolver(options: {
     const [owner = "", name = ""] = slug.split("/");
     const result = await resolver(slug).conditionalGet<
       import("../review/agent-pr-reconciler").PolledPr
-    >(`/repos/${slug}/pulls/${pr.number}`, owner, name);
+    >(`/repos/${slug}/pulls/${pr.number}`, owner, name, undefined, signal);
     if (!result.data) return null;
     const reason = closeReasonFromPr("closed", result.data);
     if (!reason || result.data.state === "open") return null;

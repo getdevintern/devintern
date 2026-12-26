@@ -1,0 +1,12 @@
+{
+  "description": "agy --output-format json: the quota message in the envelope's error field. Envelope constructed around the known message.",
+  "provenance": "assumed",
+  "exitCode": 1,
+  "stdout": "{\"status\": \"ERROR\", \"error\": \"RESOURCE_EXHAUSTED (code 429): Individual quota reached. Resets in 2h.\"}\n",
+  "stderr": "",
+  "expect": {
+    "limited": true,
+    "source": "text",
+    "resetsAt": "2h"
+  }
+}

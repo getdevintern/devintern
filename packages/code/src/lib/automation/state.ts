@@ -7,7 +7,7 @@ import type {
   SourceStatusRecord,
 } from "../acquirers/source-fetch";
 import { notifySourceHealth } from "../notifications/event-rules";
-import { configureSqliteConnection } from "../state/sqlite";
+import { addColumn, configureSqliteConnection } from "../state/sqlite";
 import { prepareQueueDbDirectory } from "../state/webhook-queue";
 
 export interface AutomationScheduleState {
@@ -23,12 +23,18 @@ export interface AutomationScheduleState {
    */
   deferredUntil?: number;
   deferredHarness?: string;
+  /** `nextDueAt` is a queued usage-limit catch-up, not a scheduled occurrence. */
+  catchUpPending: boolean;
+  /** The schedule the cursor was computed from (`cron:…` or `interval:…`). */
+  scheduleSpec: string;
 }
 
 /** A usage-limit deferral recorded on a schedule row. */
 export interface AutomationDeferral {
   untilMs: number;
   harness?: string;
+  /** Set when the provider refused the network, not a usage limit. Not persisted. */
+  networkBlock?: boolean;
 }
 
 /** Durable schedule cursors and overlap leases stored beside the worker queue. */
@@ -65,51 +71,63 @@ export class AutomationStateStore {
       )
     `);
     // Additive migration: existing databases predate usage-limit deferrals.
-    const scheduleColumns = this.db
-      .query("PRAGMA table_info(automation_schedules)")
-      .all() as Array<{ name: string }>;
-    if (!scheduleColumns.some((column) => column.name === "deferred_until")) {
-      this.db.run("ALTER TABLE automation_schedules ADD COLUMN deferred_until INTEGER");
-    }
-    if (!scheduleColumns.some((column) => column.name === "deferred_harness")) {
-      this.db.run("ALTER TABLE automation_schedules ADD COLUMN deferred_harness TEXT");
-    }
+    addColumn(this.db, "automation_schedules", "deferred_until INTEGER");
+    addColumn(this.db, "automation_schedules", "deferred_harness TEXT");
     // Set only while next_due_at points at a queued usage-limit catch-up
     // (moved earlier than the scheduled occurrence), not on every deferral.
-    if (!scheduleColumns.some((column) => column.name === "catch_up_pending")) {
-      this.db.run(
-        "ALTER TABLE automation_schedules ADD COLUMN catch_up_pending INTEGER NOT NULL DEFAULT 0",
-      );
-    }
+    addColumn(this.db, "automation_schedules", "catch_up_pending INTEGER NOT NULL DEFAULT 0");
+    // Read by the workspace advisor (`lib/advisor/`): how long this schedule has
+    // been known, and when an occurrence last started (a sweep with nothing to
+    // estimate records no run).
+    addColumn(this.db, "automation_schedules", "registered_at INTEGER");
+    addColumn(this.db, "automation_schedules", "last_started_at INTEGER");
     // Additive migration: existing databases predate the unreadable-only streak.
-    const columns = this.db.query("PRAGMA table_info(source_status)").all() as Array<{
-      name: string;
-    }>;
-    if (!columns.some((column) => column.name === "unreadable_streak")) {
-      this.db.run(
-        "ALTER TABLE source_status ADD COLUMN unreadable_streak INTEGER NOT NULL DEFAULT 0",
-      );
-    }
+    addColumn(this.db, "source_status", "unreadable_streak INTEGER NOT NULL DEFAULT 0");
   }
 
   /** Create schedule state once; restarts retain the prior interval anchor. */
-  register(automation: AutomationConfig, nextDueAt: number, stateId = automation.id): void {
+  register(
+    automation: AutomationConfig,
+    nextDueAt: number,
+    stateId = automation.id,
+    now = Date.now(),
+  ): void {
     const spec = automation.cron ? `cron:${automation.cron}` : `interval:${automation.interval}`;
     const existing = this.db
       .query("SELECT schedule_spec FROM automation_schedules WHERE automation_id = ?")
       .get(stateId) as { schedule_spec: string } | null;
     if (!existing) {
       this.db.run(
-        `INSERT INTO automation_schedules (automation_id, schedule_spec, next_due_at)
-         VALUES (?, ?, ?)`,
-        [stateId, spec, nextDueAt],
+        `INSERT INTO automation_schedules (automation_id, schedule_spec, next_due_at, registered_at)
+         VALUES (?, ?, ?, ?)`,
+        [stateId, spec, nextDueAt, now],
       );
     } else if (existing.schedule_spec !== spec) {
       this.db.run(
         `UPDATE automation_schedules SET schedule_spec = ?, next_due_at = ?,
-         last_scheduled_at = NULL, catch_up_pending = 0 WHERE automation_id = ?`,
-        [spec, nextDueAt, stateId],
+         last_scheduled_at = NULL, catch_up_pending = 0, registered_at = ?
+         WHERE automation_id = ?`,
+        [spec, nextDueAt, now, stateId],
       );
+    } else {
+      // A row from before the column: its last occurrence proves it existed then.
+      this.db.run(
+        `UPDATE automation_schedules SET registered_at = COALESCE(last_scheduled_at, ?)
+         WHERE automation_id = ? AND registered_at IS NULL`,
+        [now, stateId],
+      );
+    }
+  }
+
+  /** Note that an occurrence (scheduled or manual) started. Best-effort: never throws. */
+  markStarted(automationId: string, now: number): void {
+    try {
+      this.db.run("UPDATE automation_schedules SET last_started_at = ? WHERE automation_id = ?", [
+        now,
+        automationId,
+      ]);
+    } catch (error) {
+      console.warn(`⚠️  Could not record a schedule start: ${(error as Error).message}`);
     }
   }
 
@@ -137,6 +155,8 @@ export class AutomationStateStore {
       heartbeatAt: (row.heartbeat_at as number | null) ?? undefined,
       deferredUntil: (row.deferred_until as number | null) ?? undefined,
       deferredHarness: (row.deferred_harness as string | null) ?? undefined,
+      catchUpPending: row.catch_up_pending === 1,
+      scheduleSpec: row.schedule_spec as string,
     };
   }
 
@@ -156,6 +176,64 @@ export class AutomationStateStore {
        WHERE automation_id = ? AND next_due_at <= ?
          AND (lease_owner IS NULL OR lease_expires_at <= ?)`,
       [nextDueAt, owner, now + leaseMs, now, automationId, now, now],
+    );
+    return result.changes === 1;
+  }
+
+  /**
+   * Undo {@link claim} for an occurrence that never started: the row becomes
+   * due again exactly as `before` (read just before the claim) had it, and the
+   * lease is given back in the same statement, so another worker sees either
+   * the held claim or the restored occurrence. No-op when `owner` no longer
+   * holds the lease or the schedule changed since.
+   */
+  unclaim(owner: string, before: AutomationScheduleState): boolean {
+    const result = this.db.run(
+      `UPDATE automation_schedules
+       SET last_scheduled_at = ?, next_due_at = ?, deferred_until = ?, deferred_harness = ?,
+           catch_up_pending = ?, lease_owner = NULL, lease_expires_at = NULL, heartbeat_at = NULL
+       WHERE automation_id = ? AND lease_owner = ? AND schedule_spec = ?`,
+      [
+        before.lastScheduledAt ?? null,
+        before.nextDueAt,
+        before.deferredUntil ?? null,
+        before.deferredHarness ?? null,
+        before.catchUpPending ? 1 : 0,
+        before.automationId,
+        owner,
+        before.scheduleSpec,
+      ],
+    );
+    return result.changes === 1;
+  }
+
+  /**
+   * {@link unclaim}, or give back only the lease when it does not apply: a
+   * reschedule since the claim owns the cursor, but nothing is running.
+   *
+   * @returns Whether the occurrence was restored
+   */
+  unclaimOrRelease(owner: string, before: AutomationScheduleState): boolean {
+    if (this.unclaim(owner, before)) return true;
+    this.release(before.automationId, owner);
+    return false;
+  }
+
+  /**
+   * Give back a claimed occurrence whose run could not start and queue one
+   * catch-up at `retryAt` (earlier than the cursor the claim set). The lease
+   * is released in the same statement. No-op when `owner` no longer holds the
+   * lease or the schedule changed since.
+   *
+   * @returns Whether the catch-up was queued
+   */
+  queueStartRetry(owner: string, before: AutomationScheduleState, retryAt: number): boolean {
+    const result = this.db.run(
+      `UPDATE automation_schedules
+       SET next_due_at = ?, catch_up_pending = 1,
+           lease_owner = NULL, lease_expires_at = NULL, heartbeat_at = NULL
+       WHERE automation_id = ? AND lease_owner = ? AND schedule_spec = ? AND next_due_at > ?`,
+      [retryAt, before.automationId, owner, before.scheduleSpec, retryAt],
     );
     return result.changes === 1;
   }

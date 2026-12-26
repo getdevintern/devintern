@@ -1,12 +1,44 @@
-import { spawn } from "child_process";
+import { spawn, spawnSync } from "child_process";
 import { statSync } from "fs";
 import { lstat } from "fs/promises";
 import { join } from "path";
-import { gitCredentialEnv, redactGitCredentials } from "./git-credentials";
+import { refreshGitHubToken } from "../code-host/github/auth";
+import { isGitHubHttpsRemote, storedGitHubReauthError } from "../code-host/github/reauth-guard";
+import {
+  gitCredentialEnv,
+  gitSubcommand,
+  isGitNetworkCommand,
+  redactGitCredentials,
+} from "./git-credentials";
 import { commitIdentityEnv, isGitCommitCommand } from "./git-identity";
 import { isSandboxPlaceholderEntry } from "./git-stage";
 import { Utils } from "./registry";
 import { EXCLUDES_FILE_CONFIG_ARGS, inheritedExcludesFileFrom } from "./sandbox-placeholders";
+
+/** Network subcommands that always contact a remote (`remote`/`submodule` often do not). */
+const REMOTE_CONTACT_SUBCOMMANDS = new Set(["clone", "fetch", "pull", "push", "ls-remote"]);
+
+/**
+ * Why a network git command must not run: it would reach github.com over HTTPS
+ * while the stored connection needs re-authorization, so git would fall through
+ * to an ambient credential. Also covers a grant revoked in the middle of a run.
+ */
+function reauthRefusal(args: string[], cwd: string, env: NodeJS.ProcessEnv): string | undefined {
+  const subcommand = gitSubcommand(args);
+  if (!subcommand || !REMOTE_CONTACT_SUBCOMMANDS.has(subcommand)) return undefined;
+  const error = storedGitHubReauthError(env);
+  if (!error) return undefined;
+  if (args.some(isGitHubHttpsRemote)) return error.message;
+  if (subcommand === "clone") return undefined;
+  const origin = spawnSync(
+    "git",
+    ["remote", "get-url", ...(subcommand === "push" ? ["--push"] : []), "origin"],
+    { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 5000 },
+  );
+  return origin.status === 0 && isGitHubHttpsRemote(origin.stdout.trim())
+    ? error.message
+    : undefined;
+}
 
 /**
  * Execute a git subprocess and capture stdout/stderr.
@@ -38,13 +70,19 @@ export async function executeGitCommand(
     ? await commitIdentityEnv(args, spawnCwd, callerEnv)
     : undefined;
   const baseEnv = identity ? { ...callerEnv, ...identity } : callerEnv;
+  if (isGitNetworkCommand(args)) {
+    await refreshGitHubToken(baseEnv);
+    const refused = reauthRefusal(args, spawnCwd, baseEnv);
+    if (refused) return { success: false, output: "", error: refused };
+  }
 
   return new Promise((resolve) => {
+    const gitEnv = gitCredentialEnv(args, baseEnv, { cwd: spawnCwd });
     const useProcessGroup = Boolean(options?.timeoutMs) && process.platform !== "win32";
     const git = spawn("git", args, {
       stdio: ["pipe", "pipe", "pipe"],
       cwd: spawnCwd,
-      env: gitCredentialEnv(args, baseEnv, { cwd: spawnCwd }),
+      env: gitEnv,
       detached: useProcessGroup,
     });
 
@@ -64,10 +102,10 @@ export async function executeGitCommand(
       settled = true;
       const result = {
         success: !timedOut && !spawnError && code === 0,
-        output: redactGitCredentials(output.trim(), baseEnv),
+        output: redactGitCredentials(output.trim(), gitEnv),
         error: timedOut
           ? `Git command timed out after ${options?.timeoutMs}ms`
-          : redactGitCredentials(spawnError?.message || error.trim(), baseEnv),
+          : redactGitCredentials(spawnError?.message || error.trim(), gitEnv),
       };
 
       if (verbose) {

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -17,8 +17,14 @@ import {
 } from "./project-env.ts";
 
 describe("project-env", () => {
-  let tempDir: string;
   let envSnapshot: Record<string, string | undefined>;
+  const tempDirs: string[] = [];
+
+  async function makeTempDir(): Promise<string> {
+    const dir = await mkdtemp(join(tmpdir(), "pm-desktop-env-"));
+    tempDirs.push(dir);
+    return dir;
+  }
 
   beforeEach(() => {
     // persistTrackerCredentials / persistActiveProject mutate process.env;
@@ -34,21 +40,21 @@ describe("project-env", () => {
     for (const key of Object.keys(process.env)) {
       if (!(key in envSnapshot)) delete process.env[key];
     }
-    if (tempDir) {
-      await rm(tempDir, { recursive: true, force: true });
+    for (const dir of tempDirs.splice(0)) {
+      await rm(dir, { recursive: true, force: true });
     }
   });
 
   async function writeEnv(content: string): Promise<string> {
-    tempDir = await mkdtemp(join(tmpdir(), "pm-desktop-env-"));
-    const configDir = join(tempDir, ".devintern-pm");
+    const dir = await makeTempDir();
+    const configDir = join(dir, ".devintern-pm");
     await mkdir(configDir);
     await writeFile(join(configDir, ".env"), content, "utf8");
-    return tempDir;
+    return dir;
   }
 
   test("resolvePmEnvPath ignores a plain project .env without .devintern-pm", async () => {
-    tempDir = await mkdtemp(join(tmpdir(), "pm-desktop-env-"));
+    const tempDir = await makeTempDir();
     await mkdir(join(tempDir, ".git"));
     await writeFile(join(tempDir, ".env"), "GITHUB_TOKEN=not-pm\n", "utf8");
     expect(resolvePmEnvPath(tempDir)).toBeNull();
@@ -254,6 +260,18 @@ describe("project-env", () => {
     });
   });
 
+  test.skipIf(process.platform === "win32")(
+    "an update tightens a 0644 env file to 0600",
+    async () => {
+      const dir = await writeEnv("TASK_TRACKER=markdown\n");
+      const envPath = join(dir, ".devintern-pm", ".env");
+      chmodSync(envPath, 0o644);
+      await persistActiveModel(dir, "sonnet");
+      expect(statSync(envPath).mode & 0o777).toBe(0o600);
+      delete process.env.AGENT_MODEL;
+    },
+  );
+
   describe("persistActiveModel", () => {
     afterEach(() => {
       delete process.env.AGENT_MODEL;
@@ -450,7 +468,7 @@ describe("project-env", () => {
     });
 
     test("throws when no .devintern-pm/.env exists (post-init only)", async () => {
-      tempDir = await mkdtemp(join(tmpdir(), "pm-desktop-env-"));
+      const tempDir = await makeTempDir();
       await mkdir(join(tempDir, ".git"));
       await expect(persistTrackerCredentials(tempDir, "markdown", {})).rejects.toThrow(
         /Run `devpm init` first/,

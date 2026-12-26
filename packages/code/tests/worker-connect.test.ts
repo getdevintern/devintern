@@ -286,7 +286,7 @@ remote = "git@gitlab.com:acme/platform.git"
 
   test("connect sentry validates and adds a monitor for the selected repo", async () => {
     const answers = ["", "acme", "frontend", "environment:production", "sntrys_connect"];
-    const result = await runWorkerConnectCommand(["sentry", "--repo", "web"], {
+    const result = await runWorkerConnectCommand(["sentry", "--token", "--repo", "web"], {
       workspaceDir,
       prompt: async () => answers.shift() ?? "",
       validateSentry: async (options) => {
@@ -328,7 +328,7 @@ remote = "git@gitlab.com:acme/platform.git"
 
   test("connect sentry prompts for the repo when a multi-repo checkout cannot be inferred", async () => {
     const answers = ["api", "", "acme", "backend", "", "sntrys_backend"];
-    const result = await runWorkerConnectCommand(["sentry"], {
+    const result = await runWorkerConnectCommand(["sentry", "--token"], {
       workspaceDir,
       cwd: workspaceDir,
       prompt: async () => answers.shift() ?? "",

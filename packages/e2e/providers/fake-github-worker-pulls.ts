@@ -8,11 +8,14 @@
  * - `POST /repos/:o/:r/pulls` creates the PR (number 7); `GET .../pulls?head=`
  *   finds it. The head SHA and changed files are read from the local bare
  *   remote on every request, so a push by the worker is visible at once.
- * - `GET /repos/:o/:r` serves the repository metadata (default branch, push access).
+ * - `GET /repos/:o/:r` serves the repository metadata (default branch, push
+ *   access, and `private` per {@link repoPrivate}), or the HTTP error set in
+ *   {@link repoStatus}.
  * - `GET .../collaborators/:login/permission` answers `write` for everyone (the
  *   review author gate only lets people with write access steer a run), `read`
  *   for {@link readOnlyLogins}, and the HTTP error set in
  *   {@link permissionStatus}.
+ * - `GET .../pulls/7` with the diff media type serves `git diff base...head`.
  * - `GET .../commits/<base>/status|check-runs` answer empty (the CI-permission probe).
  * - `GET .../pulls/7/reviews` and `.../pulls/7/comments` serve reviews and
  *   inline review comments the test adds with {@link addReview} and
@@ -24,7 +27,9 @@
  * {@link failCommitStatus} and {@link failWorkflowRun}; it serves the combined
  * status, `actions/runs?head_sha=`, `actions/runs/:id/jobs` and
  * `actions/jobs/:id/logs` for a SHA the test marked, with an ETag the client
- * can revalidate (`If-None-Match` answers 304). Every other SHA falls through
+ * can revalidate (`If-None-Match` answers 304). With {@link canRerunJobs}, `POST
+ * .../actions/runs/:id/rerun-failed-jobs` starts the next attempt of the same
+ * run id, which {@link finishRerun} ends; otherwise it answers 403. Every other SHA falls through
  * to the base fake (no statuses, green check run). With
  * {@link deriveMergeability} the PR's `mergeable` / `mergeable_state` follow
  * the bare remote: `dirty` when the head cannot merge cleanly into the base,
@@ -73,6 +78,10 @@ export interface FakeWorkflowRun {
   jobId: number;
   jobName: string;
   log: string;
+  /** Attempt served for the run; a re-run keeps the id and raises it. */
+  attempt: number;
+  /** `null` while a re-run is in progress. */
+  conclusion: "failure" | "success" | null;
 }
 
 /** A failing legacy commit status on a head SHA. */
@@ -123,9 +132,37 @@ export class FakeGitHubWorkerPulls extends FakeGitHubPulls {
   permissionStatus = new Map<string, number>();
   /** Logins whose collaborator permission was probed, in request order. */
   permissionProbes: string[] = [];
+  /** The token has `Actions: Write`; without it a re-run request answers 403. */
+  canRerunJobs = false;
+  /** `private` in the repository metadata; `undefined` omits the field. */
+  repoPrivate: boolean | undefined;
+  /** Fail the repository metadata read with this HTTP status (403, 404, …). */
+  repoStatus: number | undefined;
   private readonly failedStatuses = new Map<string, FakeFailedStatus[]>();
   private readonly failedRuns = new Map<string, FakeWorkflowRun[]>();
   created: { title: string; body: string; head: string; base: string } | undefined;
+  /** Bodies of `POST /pulls` without head/base (the doctor's permission probe). */
+  readonly pullProbes: unknown[] = [];
+  /** Bodies of `POST /pulls` that tried to create a PR. */
+  readonly pullCreateAttempts: unknown[] = [];
+  /** Answer the doctor's probe with this status instead of 422 (403, 404, 5xx). */
+  probeResponse: { status: number; message: string } | undefined;
+  /** Answer a real PR creation with this status instead of creating the PR. */
+  createResponse: { status: number; message: string } | undefined;
+  /**
+   * Answers for the next `PUT .../merge` requests, consumed in order (one per
+   * request); the PR is not merged by these. Empty falls through to the base
+   * merge, which accepts a matching `sha` and answers 409 for a stale one.
+   */
+  mergeResponses: Array<{ status: number; body: Record<string, unknown> }> = [];
+  /**
+   * Move the PR head to this SHA when the next `PUT .../merge` arrives, as if a
+   * push landed between the watcher's evaluation and the merge. The PUT (still
+   * carrying the old `sha`) then fails with GitHub's 409; later requests report
+   * the new head.
+   */
+  moveHeadOnNextMerge: string | undefined;
+  private headShaOverride: string | undefined;
   private nextId = 100;
 
   /** @param bare Local bare repository serving as `https://github.com/<slug>.git`. */
@@ -225,9 +262,35 @@ export class FakeGitHubWorkerPulls extends FakeGitHubPulls {
       jobId: this.nextId++,
       jobName: `${name}-job`,
       log,
+      attempt: 1,
+      conclusion: "failure",
     };
     this.failedRuns.set(sha, [...(this.failedRuns.get(sha) ?? []), run]);
     return run;
+  }
+
+  /** Finish the re-run the worker requested for `run`. */
+  finishRerun(run: FakeWorkflowRun, conclusion: "failure" | "success"): void {
+    if (run.conclusion !== null) throw new Error(`Run ${run.id} is not being re-run`);
+    run.conclusion = conclusion;
+  }
+
+  /** Run ids of the `rerun-failed-jobs` requests, in request order. */
+  rerunRequests(): number[] {
+    return this.requests.flatMap((r) => {
+      const id = /\/actions\/runs\/(\d+)\/rerun-failed-jobs$/.exec(r.path)?.[1];
+      return r.method === "POST" && id ? [Number(id)] : [];
+    });
+  }
+
+  /**
+   * CI polls of `sha` so far. The combined status is the last thing the CI
+   * watcher reads per poll, and without auto-merge nothing else reads it.
+   * It carries no ETag unless the test failed a status, so a green head stays
+   * on the fast cadence instead of backing off.
+   */
+  ciPolls(sha: string): number {
+    return this.writes("GET", `/commits/${sha}/status`).length;
   }
 
   /** Replies the worker posted (comments authored by the token's user). */
@@ -249,8 +312,10 @@ export class FakeGitHubWorkerPulls extends FakeGitHubPulls {
       .flatMap((r) => new URLSearchParams(r.query).get("since") ?? []);
   }
 
-  /** A permission-lookup 404 the test configured is not an unknown route. */
+  /** A 404 the test configured is not an unknown route. */
   protected override isExpected404(entry: FakeGitHubPullsRequest): boolean {
+    if (this.repoStatus === 404 && entry.path === `/repos/${this.slug}`) return true;
+    if (entry.method === "POST" && entry.path === `/repos/${this.slug}/pulls`) return true;
     const login = /\/collaborators\/(.+)\/permission$/.exec(entry.path)?.[1];
     if (login && this.permissionStatus.get(login) === 404) return true;
     return super.isExpected404(entry);
@@ -263,17 +328,12 @@ export class FakeGitHubWorkerPulls extends FakeGitHubPulls {
   ): Response | undefined {
     const method = request.method;
     if (method === "POST" && rest === "/pulls") return this.createPull(body);
-    if (method === "GET" && rest === "") {
-      return Response.json({
-        full_name: this.slug,
-        default_branch: this.pr.baseRef,
-        permissions: { admin: false, push: true, pull: true },
-      });
-    }
+    if (method === "GET" && rest === "") return this.repository();
     const feed =
       this.feedRoute(request, rest) ??
       this.permissionRoute(request, rest) ??
-      this.overriddenPullRoute(request, rest);
+      this.pullReadRoute(request, rest) ??
+      this.scriptedMerge(request, rest);
     if (feed) return feed;
     // The CI-permission probe reads checks of the base branch; answer them empty.
     const probe = /^\/commits\/([^/]+)\/(status|check-runs)$/.exec(rest);
@@ -312,6 +372,61 @@ export class FakeGitHubWorkerPulls extends FakeGitHubPulls {
     return undefined;
   }
 
+  /** The configured answer for this merge request, or `undefined` for the base merge. */
+  private scriptedMerge(request: Request, rest: string): Response | undefined {
+    if (!this.created || request.method !== "PUT" || rest !== `/pulls/${this.number}/merge`) {
+      return undefined;
+    }
+    if (this.moveHeadOnNextMerge !== undefined) {
+      this.headShaOverride = this.moveHeadOnNextMerge;
+      this.moveHeadOnNextMerge = undefined;
+      this.pr.headSha = this.headShaOverride;
+      return Response.json(
+        { message: "Head branch was modified. Review and try the merge again." },
+        { status: 409 },
+      );
+    }
+    const next = this.mergeResponses.shift();
+    return next ? Response.json(next.body, { status: next.status }) : undefined;
+  }
+
+  /** `GET pulls/:n` answers that replace the base fake's JSON. */
+  private pullReadRoute(request: Request, rest: string): Response | undefined {
+    return this.diffRoute(request, rest) ?? this.overriddenPullRoute(request, rest);
+  }
+
+  /** `GET pulls/:n` asking for the diff media type, served from the bare remote. */
+  private diffRoute(request: Request, rest: string): Response | undefined {
+    if (!this.created || request.method !== "GET" || rest !== `/pulls/${this.number}`) {
+      return undefined;
+    }
+    if (!request.headers.get("accept")?.includes(".diff")) return undefined;
+    this.refreshFromRemote();
+    const result = Bun.spawnSync([
+      "git",
+      `--git-dir=${this.bare}`,
+      "diff",
+      `${this.pr.baseSha}...${this.pr.headSha}`,
+    ]);
+    if (result.exitCode !== 0) throw new Error(result.stderr.toString());
+    return new Response(result.stdout.toString(), {
+      headers: { "content-type": "text/plain" },
+    });
+  }
+
+  /** `GET /repos/:o/:r`, with the visibility the test configured. */
+  private repository(): Response {
+    if (this.repoStatus !== undefined) {
+      return Response.json({ message: "Unavailable" }, { status: this.repoStatus });
+    }
+    return Response.json({
+      full_name: this.slug,
+      default_branch: this.pr.baseRef,
+      permissions: { admin: false, push: true, pull: true },
+      ...(this.repoPrivate === undefined ? {} : { private: this.repoPrivate }),
+    });
+  }
+
   /**
    * `GET collaborators/:login/permission`: the {@link permissionStatus} error
    * when set, else `read` for {@link readOnlyLogins} and `write` for the rest.
@@ -346,6 +461,8 @@ export class FakeGitHubWorkerPulls extends FakeGitHubPulls {
         ? Response.json(found)
         : Response.json({ message: "Not Found" }, { status: 404 });
     }
+    // No PR yet: GitHub lists none (the mention sweep's reviews feed asks).
+    if (rest === "/pulls" && !this.created) return Response.json([]);
     if (rest === "/issues/comments") {
       return pageOf(
         this.feedIssueComments.filter((c) => c.created_at >= since),
@@ -414,6 +531,8 @@ export class FakeGitHubWorkerPulls extends FakeGitHubPulls {
 
   /** Status, workflow-run, job and log routes for SHAs the test marked failing. */
   private ciRoute(request: Request, rest: string, url: URL): Response | undefined {
+    const rerun = /^\/actions\/runs\/(\d+)\/rerun-failed-jobs$/.exec(rest);
+    if (request.method === "POST" && rerun) return this.rerunFailedJobs(Number(rerun[1]));
     if (request.method !== "GET") return undefined;
     const status = /^\/commits\/([^/]+)\/status$/.exec(rest);
     if (status && this.failedStatuses.has(status[1]!)) {
@@ -439,8 +558,9 @@ export class FakeGitHubWorkerPulls extends FakeGitHubPulls {
         workflow_runs: runs.map((run) => ({
           id: run.id,
           name: run.name,
-          status: "completed",
-          conclusion: "failure",
+          status: run.conclusion === null ? "in_progress" : "completed",
+          conclusion: run.conclusion,
+          run_attempt: run.attempt,
           head_sha: sha,
           html_url: `https://github.com/${this.slug}/actions/runs/${run.id}`,
         })),
@@ -466,6 +586,20 @@ export class FakeGitHubWorkerPulls extends FakeGitHubPulls {
     return undefined;
   }
 
+  private rerunFailedJobs(id: number): Response {
+    const run = [...this.failedRuns.values()].flat().find((r) => r.id === id);
+    if (!run) return Response.json({ message: "Not Found" }, { status: 404 });
+    if (!this.canRerunJobs) {
+      return Response.json(
+        { message: "Resource not accessible by personal access token" },
+        { status: 403 },
+      );
+    }
+    run.attempt += 1;
+    run.conclusion = null;
+    return Response.json({}, { status: 201 });
+  }
+
   /**
    * Serve a pull request that already exists on the bare remote (a standalone
    * `address-review` / `resolve-conflicts` run) instead of waiting for a
@@ -479,6 +613,19 @@ export class FakeGitHubWorkerPulls extends FakeGitHubPulls {
   }
 
   private createPull(body: unknown): Response {
+    const request = (body ?? {}) as { head?: unknown; base?: unknown };
+    // The worker doctor's permission probe sends no head/base: GitHub authorizes,
+    // then fails validation with 422 and creates nothing.
+    const isProbe = request.head === undefined && request.base === undefined;
+    if (isProbe) this.pullProbes.push(body);
+    else this.pullCreateAttempts.push(body);
+    const configured = isProbe ? this.probeResponse : this.createResponse;
+    if (configured) {
+      return Response.json({ message: configured.message }, { status: configured.status });
+    }
+    if (isProbe) {
+      return Response.json({ message: "Validation Failed" }, { status: 422 });
+    }
     const {
       title,
       body: text,
@@ -544,15 +691,17 @@ export class FakeGitHubWorkerPulls extends FakeGitHubPulls {
     const parent = this.reviewComments.find((c) => c.id === parentId);
     if (!parent) return Response.json({ message: "Not Found" }, { status: 404 });
     const text = (body as { body?: string } | undefined)?.body ?? "";
+    const user: FakeAuthor = { login: FAKE_GITHUB_LOGIN, type: "User" };
     const comment: FakeReviewComment = {
       ...parent,
       id: this.nextId++,
       body: text,
-      user: { login: FAKE_GITHUB_LOGIN, type: "User" },
+      user,
       created_at: new Date().toISOString(),
       in_reply_to_id: parentId,
+      // GitHub files every thread reply as a review of its own, without a body.
+      pull_request_review_id: this.addReview("COMMENTED", "", user).id,
     };
-    delete comment.pull_request_review_id;
     this.reviewComments.push(comment);
     return Response.json(comment, { status: 201 });
   }
@@ -566,8 +715,14 @@ export class FakeGitHubWorkerPulls extends FakeGitHubPulls {
       }
       return result.stdout.toString().trim();
     };
-    this.pr.headSha = git("rev-parse", `refs/heads/${this.pr.headRef}`);
     this.pr.baseSha = git("rev-parse", `refs/heads/${this.pr.baseRef}`);
+    // A moved head (see moveHeadOnNextMerge) is not a real commit: keep the
+    // files the PR had and report the moved SHA.
+    if (this.headShaOverride !== undefined) {
+      this.pr.headSha = this.headShaOverride;
+      return;
+    }
+    this.pr.headSha = git("rev-parse", `refs/heads/${this.pr.headRef}`);
     this.pr.files = git("diff", "--name-only", `${this.pr.baseSha}...${this.pr.headSha}`)
       .split("\n")
       .filter(Boolean);

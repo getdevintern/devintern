@@ -1,0 +1,13 @@
+{
+  "description": "An older or newer CLI that reports the rejected window and a 429 but no api_error code and unknown wording.",
+  "provenance": "assumed",
+  "exitCode": 1,
+  "stdout": "{\"type\":\"rate_limit_event\",\"rate_limit_info\":{\"status\":\"rejected\",\"resetsAt\":4102444800,\"rateLimitType\":\"five_hour\",\"isUsingOverage\":false},\"session_id\":\"00000000-0000-4000-8000-000000000000\"}\n{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":true,\"api_error_status\":429,\"result\":\"Request refused\",\"session_id\":\"00000000-0000-4000-8000-000000000000\"}\n",
+  "stderr": "",
+  "expect": {
+    "limited": true,
+    "source": "event",
+    "resetsAt": "2100-01-01T00:00:00.000Z"
+  },
+  "events": true
+}

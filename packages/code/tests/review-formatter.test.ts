@@ -5,6 +5,7 @@ import {
   formatSingleCommentPrompt,
   formatCiFixPrompt,
 } from "../src/lib/review/formatter";
+import { SCRATCH_DIR_NOTE } from "../src/lib/prompts/scratch-dir";
 import type { ProcessedReviewComment, ProcessedReviewFeedback } from "../src/types/github-webhooks";
 import { UNTRUSTED_CONTENT_NOTICE } from "../src/lib/prompts/untrusted-content";
 
@@ -20,6 +21,10 @@ describe("Review Formatter", () => {
       reviewBody: "Good progress, but please address these issues.",
       comments: [],
     };
+
+    test("includes the temp directory rule exactly once", () => {
+      expect(formatReviewPrompt(baseFeedback).split(SCRATCH_DIR_NOTE)).toHaveLength(2);
+    });
 
     test("should include PR information", () => {
       const prompt = formatReviewPrompt(baseFeedback);
@@ -288,6 +293,16 @@ describe("Review Formatter", () => {
   });
 
   describe("formatCiFixPrompt", () => {
+    test("includes the temp directory rule exactly once", () => {
+      const prompt = formatCiFixPrompt({
+        repository: "owner/repo",
+        prNumber: 1,
+        failures: [{ name: "test", conclusion: "failure" }],
+        logs: null,
+      });
+      expect(prompt.split(SCRATCH_DIR_NOTE)).toHaveLength(2);
+    });
+
     test("includes failing checks, logs, and no-push instructions", () => {
       const prompt = formatCiFixPrompt({
         repository: "acme/widgets",
@@ -300,6 +315,38 @@ describe("Review Formatter", () => {
       expect(prompt).toContain("verify");
       expect(prompt).toContain("error: expected true");
       expect(prompt).toContain("Do NOT push");
+    });
+
+    test("names the failing commit and warns against assuming it is stale", () => {
+      const base = {
+        repository: "acme/widgets",
+        prNumber: 42,
+        failures: [{ name: "verify", conclusion: "failure" }],
+        logs: null,
+      };
+      const prompt = formatCiFixPrompt({ ...base, headSha: "acd5b40a1234567890abcdef" });
+      expect(prompt).toContain("**Failing commit:** `acd5b40a` (the current head of this branch)");
+      expect(prompt).toContain("does not mean the failure is stale");
+      expect(prompt).toContain("git rev-parse HEAD");
+      const without = formatCiFixPrompt(base);
+      expect(without).not.toContain("Failing commit");
+      expect(without).not.toContain("stale");
+      const invalid = formatCiFixPrompt({ ...base, headSha: "acd5b40a; rm -rf /" });
+      expect(invalid).toBe(without);
+    });
+
+    test("asks for an explanation when no code change is right", () => {
+      const base = {
+        repository: "acme/widgets",
+        prNumber: 42,
+        failures: [{ name: "verify", conclusion: "failure" }],
+        logs: null,
+      };
+      expect(formatCiFixPrompt(base)).toContain("5. If no code change is right, make none");
+      expect(formatCiFixPrompt(base)).toContain("<!-- devintern:summary:start -->");
+      const withSha = formatCiFixPrompt({ ...base, headSha: "acd5b40a1234567890abcdef" });
+      expect(withSha).toContain("5. The checks failed on exactly");
+      expect(withSha).toContain("6. If no code change is right, make none");
     });
 
     test("explains how to proceed without logs", () => {
@@ -369,6 +416,16 @@ describe("Review Formatter", () => {
       });
       expect(prompt).toContain(UNTRUSTED_CONTENT_NOTICE);
       expect(prompt).toContain("<!-- BEGIN UNTRUSTED EXTERNAL CONTENT: ci logs -->");
+    });
+
+    test("formatCiFixPrompt says which checks failed again on a re-run", () => {
+      const failure = { name: "tests", conclusion: "failure" };
+      const base = { repository: "acme/widgets", prNumber: 1, logs: null };
+      const again = formatCiFixPrompt({ ...base, failures: [{ ...failure, failedOnRerun: true }] });
+      expect(again).toContain("failed again when it was re-run on the same commit");
+      expect(again).toContain("evidence of a real failure");
+      const first = formatCiFixPrompt({ ...base, failures: [failure] });
+      expect(first).not.toContain("re-run");
     });
 
     test("formatCiFixPrompt frames check names and links", () => {

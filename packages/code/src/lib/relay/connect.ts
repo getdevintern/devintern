@@ -17,6 +17,7 @@ import type { GitLabProjectHook, GitLabWebhookProject } from "../code-host/gitla
 import { resolveGitLabCodeHostConfig } from "../code-host/index";
 import { isWorkspaceHome } from "../workspace/paths";
 import {
+  appendOwnedRegistration,
   authSessionPath,
   connectRequest,
   ensureRelayToken,
@@ -24,7 +25,9 @@ import {
   loadRelayState,
   fetchRelayStatus,
   mergeConnectState,
+  refreshWorkerOwned,
   relayResponseError,
+  RelayDeniedError,
   resolveRelayUrl,
   saveRelayState,
   verifiedGitHubRelayRepositories,
@@ -34,6 +37,7 @@ import type {
   ConnectResponse,
   RelayConnectDeps,
   RelayConnectState,
+  RelayRegistration,
   VerifiedGitLabRelayRepository,
 } from "./state";
 import { connectWorkerIdentity, failureOutcome } from "./connect-worker";
@@ -43,6 +47,7 @@ import {
   describePairingInstructions,
   startGitHubRepoPairing,
 } from "./github-pairing";
+import { reportGitHubConnection, reportPrivateOnlyConnect } from "./github-connection";
 import { connectGitHubStatus } from "./github-status";
 import { connectJiraOAuth } from "./jira-connect";
 import { disconnectJira } from "./jira-disconnect";
@@ -127,6 +132,10 @@ export interface WorkspaceRelayConnectDeps
   gitlabProject?: { instanceUrl: string; projectPath: string };
   /** Remove the exact remembered GitLab hook and relay route instead of connecting it. */
   disconnectGitLab?: boolean;
+  /** The free tier left a repository or project to polling. */
+  onLeftOut?: () => void;
+  /** GitHub: one of several connect calls, so "everything here is private" is not yet a failure. */
+  deferPublicOnlyFailure?: boolean;
   /** Injectable local project-hook administrator for tests. */
   gitlabAdmin?: {
     resolveMaintainedProject(projectPath: string): Promise<GitLabWebhookProject>;
@@ -164,7 +173,8 @@ const RELAY_CONNECT_TARGETS = new Set<RelayConnectTarget>([
   "status",
 ]);
 
-async function resolveAccessToken(deps: RelayConnectDeps = {}): Promise<string> {
+/** The DevIntern session token a connect run signs relay requests with. */
+export async function resolveAccessToken(deps: RelayConnectDeps = {}): Promise<string> {
   if (deps.getAccessToken) {
     return deps.getAccessToken();
   }
@@ -275,7 +285,10 @@ export async function completeGitLabRelayRegistration(options: {
       status?: string;
       hookId?: number;
       activatedAt?: number;
+      ownerWorkerId?: string | null;
+      ownerLabel?: string | null;
     };
+    registrations?: unknown;
   };
   if (!data.registration || data.registration.registrationId !== options.registrationId) {
     throw new Error("relay returned an invalid completed GitLab registration");
@@ -305,14 +318,21 @@ export async function completeGitLabRelayRegistration(options: {
         registration.projectId === repository.projectId
       ),
   );
-  registrations.push({
+  const registration: RelayRegistration = {
     kind: "code-host",
     key: `gitlab:${repository.instanceUrl}:${repository.projectId}`,
     createdAt: data.registration.activatedAt ?? Date.now(),
     lastEventAt: null,
     ...data.registration,
-  });
-  const state = { ...previous, registrations, gitlabRepositories };
+    ...(previous.worker?.workerId && data.registration.ownerWorkerId === undefined
+      ? { ownerWorkerId: previous.worker.workerId }
+      : {}),
+  };
+  registrations.push(registration);
+  const base = { ...previous, registrations, gitlabRepositories };
+  const state = Array.isArray(data.registrations)
+    ? refreshWorkerOwned(base, data.registrations as RelayRegistration[])
+    : appendOwnedRegistration(base, registration);
   saveRelayState(state, workingDir);
   return state;
 }
@@ -334,11 +354,14 @@ export async function removeGitLabRelayRegistration(options: {
     const body = (await response.json().catch(() => null)) as { error?: string } | null;
     throw new Error(body?.error ?? `relay returned HTTP ${response.status}`);
   }
-  const data = (await response.json()) as { removed?: boolean };
+  const data = (await response.json()) as { removed?: boolean; registrations?: unknown };
   const workingDir = options.workingDir ?? process.cwd();
   const previous = loadRelayState(workingDir);
   if (previous) {
-    saveRelayState(
+    const removedKey = previous.registrations.find(
+      (registration) => registration.registrationId === options.registrationId,
+    )?.key;
+    let state = refreshWorkerOwned(
       {
         ...previous,
         registrations: previous.registrations.filter(
@@ -348,8 +371,20 @@ export async function removeGitLabRelayRegistration(options: {
           (repository) => repository.registrationId !== options.registrationId,
         ),
       },
-      workingDir,
+      Array.isArray(data.registrations) ? (data.registrations as RelayRegistration[]) : undefined,
     );
+    if (removedKey && state.worker) {
+      state = {
+        ...state,
+        worker: {
+          ...state.worker,
+          owned: (state.worker.owned ?? []).filter(
+            (ref) => !(ref.kind === "code-host" && ref.key === removedKey),
+          ),
+        },
+      };
+    }
+    saveRelayState(state, workingDir);
   }
   return data.removed === true;
 }
@@ -587,6 +622,14 @@ async function connectGitLabTarget(
     console.log("   Polling remains enabled as a fallback.");
     return 0;
   } catch (error) {
+    if (error instanceof RelayDeniedError && error.code === "public_repos_only") {
+      console.log(
+        `ℹ️  ${identity.projectPath}: the relay does not serve GitLab projects on Free for ` +
+          "public repositories, public ones included. This project uses polling.",
+      );
+      deps.onLeftOut?.();
+      return 0;
+    }
     console.error(`❌ GitLab relay connect failed: ${(error as Error).message}`);
     console.error("   Polling remains enabled; fix access or connectivity and retry.");
     deps.onOutcome?.(failureOutcome("gitlab", error));
@@ -759,14 +802,7 @@ async function connectGitHubTarget(
         deps.onOutcome?.({ kind: "pending", target: "github", pairing: start.pairing });
         return 0;
       }
-      console.log(`✅ Connected ${requested.join(", ")} to the relay (${start.state.relayUrl})`);
-      deps.onOutcome?.({
-        kind: "connected",
-        target: "github",
-        repos: requested,
-        relayUrl: start.state.relayUrl,
-      });
-      return 0;
+      return reportGitHubConnection(requested, start.state, connectOpts, deps);
     }
     const state = await connectGitHubRepo({
       ...pairingOptions,
@@ -779,10 +815,6 @@ async function connectGitHubTarget(
     });
     const connected = verifiedGitHubRelayRepositories(state).filter((repository) =>
       requested.includes(repository.repo),
-    );
-    console.log(
-      `✅ Connected ${connected.map((repository) => repository.repo).join(", ") || requested.join(", ")} ` +
-        `to the relay (${state.relayUrl})`,
     );
     console.log(`   Customer: ${state.customerId}`);
     console.log(`   GitHub App authorization verified${installUrl ? "." : ""}`);
@@ -798,34 +830,13 @@ async function connectGitHubTarget(
         connectOpts.workingDir,
       );
     }
-    const missing = requested.filter(
-      (repo) => !connected.some((repository) => repository.repo === repo),
-    );
-    if (missing.length > 0) {
-      console.warn(`⚠️  The installation did not grant: ${missing.join(", ")}`);
-      console.warn(
-        "   Add them to the App installation, then run `devintern worker connect github` again.",
-      );
-    }
-    console.log("   Keep GITHUB_TOKEN configured locally for GitHub API reads/writes.");
+    const code = await reportGitHubConnection(requested, state, connectOpts, deps);
     console.log("   Run the worker as usual: devintern worker");
-    if (missing.length > 0) {
-      deps.onOutcome?.({
-        kind: "failed",
-        target: "github",
-        code: "repositories_not_granted",
-        error: `The installation did not grant: ${missing.join(", ")}`,
-      });
-    } else {
-      deps.onOutcome?.({
-        kind: "connected",
-        target: "github",
-        repos: connected.map((repository) => repository.repo),
-        relayUrl: state.relayUrl,
-      });
-    }
-    return missing.length > 0 ? 1 : 0;
+    return code;
   } catch (error) {
+    if (error instanceof RelayDeniedError && error.code === "public_repos_only") {
+      return reportPrivateOnlyConnect(error, connectOpts.workingDir, deps);
+    }
     console.error(`❌ Relay connect failed: ${(error as Error).message}`);
     deps.onOutcome?.(failureOutcome("github", error));
     return 1;

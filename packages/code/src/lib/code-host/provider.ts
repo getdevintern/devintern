@@ -25,6 +25,13 @@ export interface ChangeRequestIdentity {
   webUrl: string;
 }
 
+/** An open pull or merge request, with when the code host says it was created. */
+export interface OpenChangeRequest {
+  change: ChangeRequestIdentity;
+  /** Epoch milliseconds. */
+  createdAt: number;
+}
+
 export interface GitRemoteParseOptions {
   /** GitLab browser instance root, including a relative installation path. */
   gitlabBaseUrl?: string;
@@ -96,6 +103,13 @@ function parseRemoteParts(remoteUrl: string): RemoteParts | null {
   const scp = trimmed.match(/^(?:[^@/:]+@)?([^/:]+):(.+)$/);
   if (!scp?.[1] || !scp[2]) return null;
   return { hostname: scp[1].toLowerCase(), httpHost: null, path: scp[2].replace(/^\/+/, "") };
+}
+
+/** Whether git reaches the remote over SSH: `ssh://` or scp-like `git@host:path`. */
+export function isSshRemote(remoteUrl: string): boolean {
+  const scheme = /^([a-z][a-z\d+.-]*):\/\//i.exec(remoteUrl.trim())?.[1]?.toLowerCase();
+  if (scheme) return scheme === "ssh" || scheme === "git+ssh" || scheme === "ssh+git";
+  return parseRemoteParts(remoteUrl) !== null;
 }
 
 function cleanProjectPath(path: string): string | null {

@@ -4,6 +4,7 @@
  */
 
 import type { TaskPollOutcome } from "../acquirers/task-polling";
+import type { ChangeRequestIdentity } from "../code-host/provider";
 import type { DashboardFeedbackTrigger } from "../review/mention-trigger";
 import type { AgentSessionStore } from "../state/agent-sessions";
 import type { RunRecord } from "../state/run-recorder";
@@ -27,7 +28,7 @@ export interface DelegationSource {
     hooks: {
       onUnrouted: (reason: "ambiguous" | "unrouted") => void;
       isCancelled: () => boolean;
-      onDeferred: (reason: "claimed" | "no_agent") => void;
+      onDeferred: (reason: "claimed" | "no_agent" | "repo_held", repo?: string) => void;
     },
   ): Promise<TaskPollOutcome>;
   /** The queued or running run of a task, whichever path started it. */
@@ -49,6 +50,8 @@ export interface DelegationHandlerOptions {
   sources(team: string | undefined): DelegationSource[];
   /** A team's runs of a task, newest first. */
   taskRuns(taskKey: string, team: string): RunRecord[];
+  /** Record a pull request a stopped run opened but did not get to record itself. */
+  recordStoppedRunChange?: (run: RunRecord, branch: string, change: ChangeRequestIdentity) => void;
   isAgentPrOpen(slug: string, prNumber: number): boolean;
   /** Absent without GitHub credentials. */
   addressPr?: (

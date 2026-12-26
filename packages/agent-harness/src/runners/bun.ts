@@ -11,7 +11,8 @@
 
 import { preparePromptWithAttachments } from "../attachments.js";
 import { detectMaxTurnsReached } from "../detect-max-turns.js";
-import { detectUsageLimit, UsageLimitError } from "../detect-usage-limit.js";
+import { classifyHarnessLimit } from "../classify-limit.js";
+import { UsageLimitError } from "../detect-usage-limit.js";
 import { assertModeSupported } from "../modes.js";
 import { buildHarnessInvocation } from "../probe.js";
 import { buildPromptArgs } from "../prompt-args.js";
@@ -21,6 +22,7 @@ import { assertRunFeaturesSupported } from "../run-features.js";
 import { createAgentEventStream } from "../stream-events.js";
 import { assertStructuredOutputSupported, parseStructuredOutput } from "../structured-output.js";
 import type { AgentHarness, AgentRunOptions, AgentRunResult } from "../types.js";
+import { createUsageLimitIdleWatch } from "../usage-limit-at-exit.js";
 
 /**
  * Spawn an agent CLI subprocess using Bun and collect its output.
@@ -119,36 +121,27 @@ async function spawnAndCollect(
 
   let stdout = "";
   let stderr = "";
-  let usageLimit: ReturnType<typeof detectUsageLimit> | undefined;
-  const stopOnUsageLimit = (): void => {
-    if (usageLimit?.limited) {
-      return;
-    }
-    const detected = detectUsageLimit(stdout, stderr);
-    if (detected.limited) {
-      usageLimit = detected;
-      reapTree(proc, "SIGTERM");
-    }
-  };
+  const idleWatch = createUsageLimitIdleWatch(harness, () => reapTree(proc, "SIGTERM"));
   proc.stdout?.on("data", (chunk: Buffer) => {
     stdout += chunk.toString();
     events?.write(chunk);
-    stopOnUsageLimit();
+    idleWatch.onOutput("stdout", stdout);
   });
   proc.stderr?.on("data", (chunk: Buffer) => {
     const text = chunk.toString();
     stderr += text;
-    stopOnUsageLimit();
+    idleWatch.onOutput("stderr", stderr);
     options.onStderr?.(text);
   });
 
-  const exitCode: number = await new Promise((resolve, reject) => {
+  const exitCode: number = await new Promise<number>((resolve, reject) => {
     proc.on("close", (code) => resolve(code ?? 1));
     proc.on("error", reject);
-  });
+  }).finally(() => idleWatch.dispose());
 
-  if (usageLimit?.limited) {
-    throw new UsageLimitError(usageLimit.resetsAt, usageLimit.period);
+  const usage = classifyHarnessLimit(harness, { exitCode, stdout, stderr });
+  if (usage.limited) {
+    throw new UsageLimitError(usage.resetsAt, usage.period, usage.source);
   }
   events?.finish(exitCode, stderr);
 

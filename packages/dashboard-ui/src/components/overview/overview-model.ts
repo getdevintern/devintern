@@ -13,6 +13,7 @@ import {
 import type { DailyCapStatus, WorkerStatus } from "@/lib/api";
 import type {
   OverviewHarnesses,
+  OverviewRepoCapacity,
   OverviewResponse,
   OverviewTrackerSource,
 } from "@/lib/api-overview";
@@ -140,9 +141,22 @@ export function harnessSummary(harnesses: OverviewHarnesses): {
       tone: "warning",
     };
   }
-  const limited = harnesses.entries.filter((entry) => entry.state === "limited").length;
-  if (limited > 0) {
-    return { label: `${limited} of ${harnesses.entries.length} limited`, tone: "warning" };
+  const limitedEntries = harnesses.entries.filter((entry) => entry.state === "limited");
+  const confirmedLimited = limitedEntries.filter((entry) => !entry.unconfirmed);
+  if (confirmedLimited.length > 0) {
+    return {
+      label: `${limitedEntries.length} of ${harnesses.entries.length} limited`,
+      tone: "warning",
+    };
+  }
+  if (limitedEntries.length > 0) {
+    return {
+      label:
+        harnesses.entries.length === 1
+          ? "limit unconfirmed"
+          : `${limitedEntries.length} of ${harnesses.entries.length} limit unconfirmed`,
+      tone: "warning",
+    };
   }
   const unconfirmed = harnesses.entries.filter((entry) => entry.state === "unconfirmed").length;
   if (unconfirmed > 0) {
@@ -164,7 +178,12 @@ export function harnessSummary(harnesses: OverviewHarnesses): {
 export function harnessAlert(harnesses: OverviewHarnesses): HarnessAlert | null {
   if (harnesses.allExhausted) return { kind: "exhausted", resumesAt: harnesses.resumesAt };
   const limited = harnesses.entries.filter((entry) => entry.state === "limited");
-  if (limited.length > 0) return { kind: "limited", names: limited.map((entry) => entry.name) };
+  if (limited.some((entry) => !entry.unconfirmed)) {
+    return { kind: "limited", names: limited.map((entry) => entry.name) };
+  }
+  if (limited.length > 0) {
+    return { kind: "unconfirmed", names: limited.map((entry) => entry.name) };
+  }
   const unconfirmed = harnesses.entries.filter((entry) => entry.state === "unconfirmed");
   return unconfirmed.length > 0
     ? { kind: "unconfirmed", names: unconfirmed.map((entry) => entry.name) }
@@ -326,4 +345,20 @@ export function sameWallClock(a: string, b: string, at: number = Date.now()): bo
 export function capacityRatio(running: number, max: number | null): number | null {
   if (max === null || max <= 0) return null;
   return Math.min(1, Math.max(0, running / max));
+}
+
+/**
+ * Running jobs of a repo that its "used / limit" count leaves out, for example
+ * "+ 1 PR job, 1 automation"; null when there are none.
+ */
+export function capacityExtras(
+  repo: Pick<OverviewRepoCapacity, "exemptPrJobs" | "outOfBudget" | "waiting">,
+): string | null {
+  const parts: string[] = [];
+  if (repo.exemptPrJobs > 0) parts.push(`${repo.exemptPrJobs} PR job`);
+  if (repo.outOfBudget > 0) {
+    parts.push(`${repo.outOfBudget} ${repo.outOfBudget === 1 ? "automation" : "automations"}`);
+  }
+  if (repo.waiting > 0) parts.push(`${repo.waiting} waiting`);
+  return parts.length > 0 ? `+ ${parts.join(", ")}` : null;
 }

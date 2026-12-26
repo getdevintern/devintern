@@ -1,7 +1,7 @@
-import type { AtlassianDocument, JiraIssue } from "../../types/jira";
+import type { JiraIssue } from "../../types/jira";
 import type { Task } from "../../types/task-tracker";
 import { buildPrBody, stackedOnFromDescription } from "./pr-body";
-import { parsePrAttribution } from "./shared";
+import { resolvePrAttribution } from "../config/license-scope";
 import type { PRInfo, PRResult } from "./shared";
 
 export abstract class PRClient {
@@ -31,36 +31,6 @@ export abstract class PRClient {
   }
 
   /**
-   * Extract plain text from an Atlassian Document or string body.
-   *
-   * @param doc - ADF document or plain string
-   */
-  protected convertAtlassianDocumentToString(doc: AtlassianDocument | string): string {
-    if (typeof doc === "string") {
-      return doc;
-    }
-
-    // Simple conversion - extract text content from Atlassian Document Format
-    const extractText = (nodes: any[]): string => {
-      if (!nodes) return "";
-
-      return nodes
-        .map((node) => {
-          if (node.type === "text") {
-            return node.text || "";
-          }
-          if (node.content) {
-            return extractText(node.content);
-          }
-          return "";
-        })
-        .join("");
-    };
-
-    return extractText(doc.content);
-  }
-
-  /**
    * Build the structured PR body template from task tracker details.
    *
    * @param task - Source task (JIRA issue or generic Task)
@@ -75,7 +45,7 @@ export abstract class PRClient {
       taskSummary: summary,
       implementationSummary,
       stackedOn: stackedOnFromDescription((task as Task).description),
-      attribution: parsePrAttribution(process.env.PR_ATTRIBUTION),
+      attribution: resolvePrAttribution(),
     });
   }
 }

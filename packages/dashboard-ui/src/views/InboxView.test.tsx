@@ -5,9 +5,10 @@
  */
 
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { createElement } from "react";
+import { act, createElement } from "react";
 
 import {
+  flush,
   NotificationHarness,
   PR_OPENED,
   RESOLVED,
@@ -128,6 +129,71 @@ test("work_spawned rows expand into the run's spawned work with live status", as
   expect(row?.textContent).toContain("succeeded");
   expect(row?.textContent).toContain("Queued");
   expect(page.button("Hide spawned work").getAttribute("aria-expanded")).toBe("true");
+});
+
+function withLinks(count: number) {
+  const links = Array.from({ length: count }, (_, index) => ({
+    label: `acme/web#${index + 1}`,
+    url: `https://github.com/acme/web/pull/${index + 1}`,
+  }));
+  return { ...PR_OPENED, count, title: `Opened ${count} PRs in acme/web today`, links };
+}
+
+async function renderActivity(rows: ConstructorParameters<typeof NotificationHarness>[0]) {
+  await page.close();
+  page = new NotificationHarness(rows);
+  await renderInbox();
+  await page.click(page.button("Activity"));
+}
+
+/** Enter on the focused button: a native button clicks unless keydown is cancelled. */
+async function pressEnter(): Promise<void> {
+  const target = page.window.document.activeElement as unknown as HTMLElement;
+  expect(target.tagName).toBe("BUTTON");
+  await act(async () => {
+    const event = new page.window.KeyboardEvent("keydown", {
+      key: "Enter",
+      bubbles: true,
+      cancelable: true,
+    });
+    if (target.dispatchEvent(event as unknown as Event)) target.click();
+    await flush();
+  });
+}
+
+test("a row with many links starts collapsed and toggles by keyboard", async () => {
+  await renderActivity([withLinks(42)]);
+  const links = () => page.body.querySelectorAll('[data-slot="notification-links"] a');
+  const toggle = page.button(/^Show all 42/);
+  expect(toggle.textContent).toBe("Show all 42");
+  expect(toggle.getAttribute("aria-expanded")).toBe("false");
+  expect(links()).toHaveLength(5);
+  const region = page.body.querySelector(`#${toggle.getAttribute("aria-controls")}`);
+  expect(region?.querySelectorAll("a")).toHaveLength(5);
+
+  toggle.focus();
+  await pressEnter();
+  expect(links()).toHaveLength(42);
+  // Focus stays on the same button, now offering the way back.
+  expect(page.button(/^Show fewer/) === toggle).toBe(true);
+  expect(toggle.getAttribute("aria-expanded")).toBe("true");
+  await pressEnter();
+  expect(links()).toHaveLength(5);
+  expect(toggle.getAttribute("aria-expanded")).toBe("false");
+});
+
+test("a row with few links shows them all and has no toggle", async () => {
+  await renderActivity([withLinks(3)]);
+  expect(page.body.querySelectorAll('[data-slot="notification-links"] a')).toHaveLength(3);
+  expect(() => page.button(/^Show all/)).toThrow();
+});
+
+test("a work_spawned row with many links can show them all", async () => {
+  await renderActivity([{ ...WORK_SPAWNED, links: withLinks(8).links }]);
+  const links = () => page.body.querySelectorAll('[data-slot="notification-links"] a');
+  expect(links()).toHaveLength(3);
+  await page.click(page.button(/^Show all 8/));
+  expect(links()).toHaveLength(8);
 });
 
 test("empty tabs teach what lands there", async () => {

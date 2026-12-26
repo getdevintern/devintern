@@ -1,0 +1,11 @@
+{
+  "description": "pi 1.10.0 (`pi -p`, retries off, OpenAI-compatible provider) against a local mock answering 429 rate_limit_exceeded.",
+  "provenance": "captured",
+  "exitCode": 1,
+  "stdout": "",
+  "stderr": "429: {\"message\":\"Rate limit reached for requests\",\"type\":\"requests\",\"code\":\"rate_limit_exceeded\"}\n",
+  "expect": {
+    "limited": true,
+    "source": "text"
+  }
+}

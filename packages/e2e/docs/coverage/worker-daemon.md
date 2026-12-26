@@ -134,6 +134,48 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Missing: Invalid JSON and a non-array `steps`; an invalid `[defaults].pipeline_file`; a plugin module that fails to import.
 - Last reviewed: 2026-11-27
 
+### `[[model_routing.rules]]` choose the implementation model
+
+- Surface: `devintern worker` surface
+- Status: `default`
+- Evidence: `tests/local/worker-model-routing.test.ts` (`bun run --filter @devintern/e2e test`). The fake feasibility answer (`size: "small"`) skips a rule for large tasks and matches a split rule; the implementation starts with the chosen `--model`. After a usage limit and a live change of the weights, the resumed run uses the same model and records the original weights. `worker runs show` (text and `--json`) names the rule on both runs. A `Model:` line and `worker task update --model` win, and those runs record no rule.
+- Missing: Failover to another harness (unit tests only); tracker-polled tasks; the run page in a browser.
+- Last reviewed: 2026-12-25
+
+### `max_runs_per_day` holds new jobs and a raised cap releases them
+
+- Surface: `devintern worker` surface
+- Status: `partial`
+- Evidence: `tests/local/worker-daily-cap.test.ts` (`bun run --filter @devintern/e2e test`). With `max_runs_per_day = 1` the first injected task runs; the second is held (no run record, one agent invocation over a quiet period), the log shows `pausing new jobs: daily cap reached: 1/1 runs (max_runs_per_day)`, and `worker status --json` reports `dailyCap.runs` 1, and `GET /api/queue` lists it once with `waitingOn: "daily-cap"` and the cap reason in `blockReason`. Raising the cap in `workspace.toml` without a restart logs `no jobs are waiting on the daily cap any more` and the task settles `done` (`runs` 2) and leaves the queue list. A scheduled automation triggered through the dashboard is held too: `GET /api/queue` lists it with `waitingOn: "daily-cap"` and the cap reason in `blockReason`, no run is recorded, and after a worker restart the count is still 1. `e2e-worker-daemon-daily-agent-minutes-cap`: with `max_agent_minutes_per_day = 60` and no history a task runs; after run records inserted while the worker is stopped (10 hours before local midnight, 40 minutes across it of which 10 are after, 50 minutes today) a new task is held with no run record and no further agent call, the log and `GET /api/queue` give `60/60 agent minutes (max_agent_minutes_per_day)`, and `worker status --json` reports `agentMinutes` 60, the limit, and `reached`. Raising the cap to 120 without a restart runs it once.
+- Missing: the reset at local midnight; the elapsed time of a still-running job counting toward the minutes cap. Observed: cancelling a held task takes effect only once it is admitted (it stays `running` with `cancelling` until then). A run near local midnight can see the count reset.
+- Last reviewed: 2026-12-23
+
+### Host memory and disk admission hold new jobs
+
+- Surface: `devintern worker` surface
+- Status: `partial`
+- Evidence: `tests/local/worker-host-admission.test.ts` (`bun run --filter @devintern/e2e test`), with `helpers/fake-host-pressure-preload.cjs` faking `/proc/meminfo`, `/proc/pressure/memory`, and `statfsSync` of the worker's temp directory from a JSON file rewritten while the worker runs. Low `MemAvailable` and, separately, PSI `some avg10` 60 each hold an injected task (no run record, no agent start) with a `pausing new jobs:` reason; a job already running when the pressure starts finishes; clearing the signal logs `no jobs are waiting on memory any more` and the task settles. `e2e-worker-daemon-workspace-disk-admission`: with a healthy temp filesystem, low free space and, separately, low free inodes on the workspace directory's filesystem hold a task; the log and the `blockReason` in `GET /api/queue` name the workspace path, and the task runs once it clears. Low free space (`<tmp> is nearly full: … free (limit …)`) and low free inodes (`… is nearly out of inodes: 5,000 free (limit 200,000)`) hold a task until cleared (`no jobs are waiting on free disk space any more`). `DEVINTERN_MEMORY_ADMISSION=0` with `DEVINTERN_DISK_ADMISSION=0` start a task under all fake pressure with no pause line. `e2e-worker-daemon-held-task-waiting-on`: with the embedded dashboard on, `GET /api/queue` lists a task held for memory, and one held for disk, exactly once with `waitingOn: "memory"` / `"disk"` and the matching wait message, and drops it once it has run. `worker queue --json` lists the same kind of task while it is pending, but not while it is held, as `docs/code/dashboard.md` documents.
+- Missing: the worker's own cgroup budget signal; each gate disabled alone.
+- Last reviewed: 2026-12-23
+
+### A scheduled automation that cannot start is recorded and retried once
+
+- Gap id: `e2e-worker-daemon-automation-start-failure-recorded`
+- Surface: `devintern worker` surface
+- Status: `default`
+- Evidence: `tests/local/worker-automation-start-failure.test.ts` (`bun run --filter @devintern/e2e test`). A real fetch failure (bare remote moved aside) and, separately, a missing `prompt_file` each leave a `scheduled`, `failed` run whose reason starts `could not start:`, listed by `worker runs --automation <id> --json`, with no agent call, the lease released, one catch-up queued at least 5 minutes ahead and before the next scheduled time, a `retrying at <iso>` log line, and the worker still running. Observed: a fetch failure right after a successful run also raises an `automation_broke` notification and an environment-class `source_unhealthy` one (checked by hand, not asserted).
+- Missing: a full disk as the cause; a catch-up that would fall after the next scheduled occurrence (none queued); notification delivery.
+- Last reviewed: 2026-12-22
+
+### The start-failure catch-up runs once and is not repeated
+
+- Gap id: `e2e-worker-daemon-automation-start-failure-catch-up`
+- Surface: `devintern worker` surface
+- Status: `default`
+- Evidence: `tests/local/worker-automation-start-failure.test.ts` (`bun run --filter @devintern/e2e test`). With the remote restored, the catch-up succeeds and the cursor is back on the regular schedule. With the cause left in place (remote, or `prompt_file`), the catch-up records a second failed run, logs `not retried until the next scheduled occurrence`, and leaves no pending catch-up.
+- Missing: waiting out the real 5 minute delay (the test moves the durable cursor between a stop and a start).
+- Last reviewed: 2026-12-22
+
 ## Backlog
 
 Priority numbers are the global ranking from the
@@ -252,3 +294,22 @@ bun run --filter @devintern/e2e test
 ### `tests/local/worker-auto-update.test.ts`
 
 Run: `bun run --filter @devintern/e2e test` (needs `bun run --filter @getdevintern/code build` first; skipped when `packages/code/dist/index.js` is absent). No other prerequisites, and no request leaves loopback. The daemon preloads `helpers/npm-registry-redirect-preload.cjs`, which redirects `https://registry.npmjs.org` to the fake and shortens the 60 s update tick to 1 s; `helpers/auto-update-fixture.ts` builds the fake global install, registry, and `npm` shim. Takes about 20 s.
+
+### `tests/local/worker-daily-cap.test.ts`
+
+- Proves: `[workspace.execution] max_runs_per_day` holds new jobs, shows why (log, `worker status --json`, `/api/queue` for an automation), and releases them when the cap is raised on reload; the count survives a restart. `max_agent_minutes_per_day` holds and releases the same way from recorded run time since local midnight (`WorkerFixture.insertFinishedRuns`). That case pins the worker's `TZ` to a fixed-offset zone where it is about noon, so it does not depend on the host's time of day.
+- Run: `bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test` (or `bun test tests/local/worker-daily-cap.test.ts` from `packages/e2e`).
+- Prerequisites: the built CLI only. No network or credentials. About 30 s. The dashboard's automation run route answers only once the run is admitted, so the test leaves that request pending.
+
+### `tests/local/worker-host-admission.test.ts`
+
+- Proves: the memory and disk admission gates of a real worker (temp and workspace filesystems), driven by `helpers/fake-host-pressure-preload.cjs` (loaded only into the daemon with `daemonBunArgs`; it reads `E2E_HOST_PRESSURE_FILE` on every call, so state flips while the worker runs).
+- Run: `bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test` (or `bun test tests/local/worker-host-admission.test.ts` from `packages/e2e`).
+- Prerequisites: the built CLI only. No network or credentials. About 100 s for the four tests, mostly quiet periods that show a task stays held.
+- Queue reason: the memory and disk cases also enable the embedded dashboard and check `GET /api/queue` and `worker queue --json` for the held task.
+
+### `tests/local/worker-automation-start-failure.test.ts`
+
+- Proves: an automation occurrence that cannot start (unreachable remote, missing `prompt_file`) is recorded as a failed run and retried once: the catch-up succeeds when the cause is fixed, and a second failure waits for the next scheduled occurrence. The unreachable-remote and missing-file runs make no agent call.
+- Run: `bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test` (or `bun test tests/local/worker-automation-start-failure.test.ts` from `packages/e2e`).
+- Prerequisites: the built CLI and `git`. No network or credentials. About 15 s.

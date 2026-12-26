@@ -104,11 +104,16 @@ afterAll(() => {
   }
 });
 
-// Cleanup runs even after all tests failed or the runner bailed out early.
-process.on("exit", () => {
+// Bun's test runner does not emit process "exit" for the per-file process, so
+// clean up in afterAll as well (which still runs when a test or assertion
+// fails); keep the exit hook for normal Bun/Node runs.
+function cleanupTempRoot(): void {
   try {
     rmSync(tempRoot, { recursive: true, force: true });
   } catch {
     // Best effort: leftover temp state under the OS tmpdir is harmless.
   }
-});
+}
+
+afterAll(cleanupTempRoot);
+process.on("exit", cleanupTempRoot);

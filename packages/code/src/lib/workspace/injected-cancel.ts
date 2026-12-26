@@ -14,6 +14,7 @@ import type {
   InjectedTaskStore,
 } from "../state/injected-tasks";
 import { RunStore } from "../state/run-recorder";
+import { settleDeadRunsForTask } from "../worker/dead-run";
 import { succeededInjectedClaimRun } from "./injected-task-runs";
 import { cleanExitFailureReason, queueClaimSucceeded } from "./queue-failure-reason";
 
@@ -84,6 +85,16 @@ export function cancelInjectedTask(
 ): InjectedCancelReport {
   const { outcome, task } = store.cancel(taskKey, options);
   if (cancelSucceeded(outcome) && task) settleDeferredRun(store.path, task);
+  // A settled task (done, failed or cancelled) can still have an in_progress run
+  // row left by a child whose process died before it could close the row.
+  // Cancel is the user's only way to clear it without restarting the worker.
+  if (outcome === "already_finished" || outcome === "already_cancelled") {
+    settleDeadRunsForTask(
+      store.path,
+      taskKey,
+      options.now !== undefined ? { now: options.now } : {},
+    );
+  }
   return { taskKey, outcome, message: outcomeMessage(taskKey, outcome, task), task };
 }
 
@@ -220,6 +231,9 @@ export function settleRunningCancel(
   });
   if (!cancelled) return false;
   finalizeCancelledRun(runDbPath, task, cancellation);
+  // A claim withdrawn before it started may still have a deferred run from an
+  // earlier attempt, which the claim-scoped finalize above does not reach.
+  settleDeferredRun(store.path, store.getByTaskKey(task.taskKey) ?? task);
   return true;
 }
 

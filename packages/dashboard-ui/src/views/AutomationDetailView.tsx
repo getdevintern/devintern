@@ -15,6 +15,7 @@ import { runMatchesFilter, scheduledJobRunsUrl, usePoll } from "@/lib/api";
 import type { AutomationSchedule, AutomationsResponse, RunRecord, RunsResponse } from "@/lib/api";
 import { isDemoMode } from "@/lib/demo";
 import { Markdown } from "@/lib/markdown";
+import { runsHash } from "@/lib/routes";
 import { formatRunOrigin } from "@/lib/run-origin";
 import { outcomeReasonText } from "@/lib/run-outcome";
 import {
@@ -72,19 +73,32 @@ function CopyPromptButton({ text }: { text: string }) {
 /** Compact recent-run list for the rail; collapsed to a few items on narrow screens. */
 function RecentRuns({
   runs,
+  automationId,
   loading,
   error,
 }: {
   runs: RunRecord[];
+  /** Id the job's runs carry; absent for the conflict and auto-merge windows. */
+  automationId: string | undefined;
   loading: boolean;
   error: string | null;
 }) {
   const [showAllRuns, setShowAllRuns] = useState(false);
   return (
     <section aria-labelledby="ad-runs" className="mt-6 space-y-2">
-      <h3 id="ad-runs" className="section-title">
-        Recent runs
-      </h3>
+      <div className="flex items-baseline justify-between gap-3">
+        <h3 id="ad-runs" className="section-title">
+          Recent runs
+        </h3>
+        {automationId ? (
+          <a
+            href={runsHash({ search: automationId })}
+            className="text-xs font-medium text-primary underline-offset-2 hover:underline"
+          >
+            All runs
+          </a>
+        ) : null}
+      </div>
       {error ? (
         <p className="text-sm text-danger">Could not load runs. {error}</p>
       ) : runs.length === 0 ? (
@@ -427,6 +441,7 @@ export function AutomationDetailView({ automationId }: { automationId: string })
           <JobFacts automation={automation} />
           <RecentRuns
             runs={runs}
+            automationId={runFilter.automationId}
             loading={runsState.loading}
             error={runsState.data ? null : runsState.error}
           />

@@ -40,6 +40,7 @@ import {
 } from "../src/lib/observability/dashboard-api";
 import type { ApiResponse } from "../src/lib/observability/dashboard-api";
 import { handleOverview } from "../src/lib/observability/dashboard-overview";
+import { handleAdvisor } from "../src/lib/observability/dashboard-advisor";
 import { DashboardPlans } from "../src/lib/observability/dashboard-plans";
 import { harnessLogFileName, harnessLogsDir } from "../src/lib/observability/harness-logs";
 import { handleQueuedWork } from "../src/lib/observability/queued-work";
@@ -253,6 +254,11 @@ describe("devintern worker read-only dashboard commands", () => {
         ],
         [
           "runs",
+          ["--search", "proj", "--status", "failed"],
+          () => handleRuns(data, new URLSearchParams({ search: "proj", status: "failed" })),
+        ],
+        [
+          "runs",
           ["show", String(runIds.failed)],
           () => handleRunDetail(data, String(runIds.failed)),
         ],
@@ -278,6 +284,7 @@ describe("devintern worker read-only dashboard commands", () => {
           ["--window", "7d"],
           () => handleStats(data, new URLSearchParams({ window: "7d" })),
         ],
+        ["advise", [], () => handleAdvisor(data, new URLSearchParams())],
         ["automations", [], () => handleAutomations(data)],
         ["prs", [], () => handleAgentPrs(data)],
         ["queue", [], () => handleQueuedWork(data)],
@@ -449,7 +456,7 @@ describe("devintern worker read-only dashboard commands", () => {
       writeFileSync(join(empty, "workspace.toml"), WORKSPACE_TOML);
       const result = run("runs", ["--workspace", empty, "--json"]);
       expect(result.code).toBe(1);
-      expect(result.stdout).toBe("");
+      expect(JSON.parse(result.stdout)).toMatchObject({ errorCode: "database_unavailable" });
       expect(result.stderr).toContain(`No worker database at ${workspaceDbPath(empty)}`);
       expect(existsSync(workspaceStateDir(empty))).toBe(false);
     } finally {
@@ -482,7 +489,7 @@ describe("devintern worker read-only dashboard commands", () => {
       writeFileSync(join(empty, "workspace.toml"), WORKSPACE_TOML);
       const result = run("queue", ["--workspace", empty, "--json"]);
       expect(result.code).toBe(1);
-      expect(result.stdout).toBe("");
+      expect(JSON.parse(result.stdout)).toMatchObject({ errorCode: "database_unavailable" });
       expect(result.stderr).toContain(`No worker database at ${workspaceDbPath(empty)}`);
       expect(existsSync(workspaceStateDir(empty))).toBe(false);
     } finally {
@@ -526,6 +533,42 @@ describe("devintern worker read-only dashboard commands", () => {
     }
   });
 
+  test("--json read failures print one error object; text output stays off stdout", () => {
+    const missing = mkdtempSync(join(tmpdir(), "worker-read-json-missing-"));
+    const broken = mkdtempSync(join(tmpdir(), "worker-read-json-broken-"));
+    try {
+      writeFileSync(join(missing, "workspace.toml"), WORKSPACE_TOML);
+      writeFileSync(join(broken, "workspace.toml"), WORKSPACE_TOML);
+      mkdirSync(workspaceStateDir(broken), { recursive: true });
+      writeFileSync(workspaceDbPath(broken), "this is not a sqlite database at all, just text");
+      for (const command of ["overview", "queue", "runs"] as const) {
+        for (const [args, errorCode] of [
+          [["--workspace", missing], "database_unavailable"],
+          [["--workspace", broken], "database_unavailable"],
+          [["--bogus"], "invalid_arguments"],
+          [["extra"], "invalid_arguments"],
+        ] as [string[], string][]) {
+          const result = run(command, [...args, "--json"]);
+          expect(result.code).toBe(1);
+          expect(result.stdout.trim().split("\n")).toHaveLength(1);
+          const document = JSON.parse(result.stdout);
+          expect(Object.keys(document).sort()).toEqual(["error", "errorCode", "nextSteps"]);
+          expect(document.errorCode).toBe(errorCode);
+          expect(result.stderr).toContain(document.error);
+
+          // Without --json: same stderr, nothing on stdout. `queue` with no
+          // database is the friendly exit-0 message tested above.
+          if (command === "queue" && args[1] === missing) continue;
+          const text = run(command, args);
+          expect(text).toEqual({ code: 1, stdout: "", stderr: result.stderr });
+        }
+      }
+    } finally {
+      rmSync(missing, { recursive: true, force: true });
+      rmSync(broken, { recursive: true, force: true });
+    }
+  });
+
   test("API errors and bad arguments exit non-zero on stderr", () => {
     for (const [command, args, message] of [
       ["runs", ["show", "99999"], "run 99999 not found"],
@@ -541,16 +584,11 @@ describe("devintern worker read-only dashboard commands", () => {
       const result = run(command, [...args, "--json"]);
       expect(result.code).toBe(1);
       expect(result.stderr).toContain(message);
-      if (command === "runs" && args[0] === "show") {
-        // Run-detail reads print one machine-readable failure object.
-        expect(JSON.parse(result.stdout)).toMatchObject({
-          error: expect.stringContaining(message),
-          errorCode: expect.any(String),
-          nextSteps: expect.any(Array),
-        });
-      } else {
-        expect(result.stdout).toBe("");
-      }
+      expect(JSON.parse(result.stdout)).toMatchObject({
+        error: expect.stringContaining(message),
+        errorCode: expect.any(String),
+        nextSteps: expect.any(Array),
+      });
     }
   });
 
@@ -585,6 +623,65 @@ describe("devintern worker read-only dashboard commands", () => {
       "run id must be an integer",
     );
     expect(flagNamedMessage("limit must be x")).toBe("limit must be x");
+  });
+
+  test("runs show prints the predicted size and traits", () => {
+    const show = (detail: object) => {
+      const runs = new RunStore(dbPath);
+      const id = runs.createRun({ origin: "task", taskKey: "PROJ-9", repo: "web" });
+      runs.addStage(id, "feasibility", "succeeded", "clear", JSON.stringify(detail));
+      runs.finishRun(id, "succeeded");
+      runs.close();
+      const args = ["show", String(id)];
+      return {
+        text: run("runs", args).stdout,
+        stage: JSON.parse(run("runs", [...args, "--json"]).stdout).stages[0],
+      };
+    };
+    const verdict = { isImplementable: true, clarityScore: 8, summary: "clear" };
+    const prediction = {
+      size: "medium",
+      sizeConfidence: "low",
+      sizeReason: "Two packages change.",
+      traits: ["ux", "docs"],
+    };
+    const full = show({ ...verdict, ...prediction });
+    expect(full.text).toContain(
+      "Size:       medium (predicted, low confidence): Two packages change.",
+    );
+    expect(full.text).toContain("Traits:     ux, docs");
+    expect(JSON.parse(full.stage.detail)).toMatchObject(prediction);
+
+    const bare = show({ ...verdict, size: "small", traits: [] });
+    expect(bare.text).toContain("Size:       small (predicted)\n");
+    expect(bare.text).toContain("Traits:     none");
+
+    const none = show(verdict);
+    expect(none.text).not.toContain("Size:");
+    expect(none.text).not.toContain("Traits:");
+  });
+
+  test("runs show says which rule chose the model", () => {
+    const runs = new RunStore(dbPath);
+    const routed = runs.createRun({ origin: "task", taskKey: "PROJ-10", repo: "web" });
+    const plain = runs.createRun({ origin: "task", taskKey: "PROJ-11", repo: "web" });
+    const decision = {
+      rule: "sonnet-trial",
+      model: "sonnet",
+      harness: "claude-code",
+      split: true,
+      weights: { opus: 50, sonnet: 50 },
+    };
+    runs.modelRouting.set(routed, decision);
+    runs.close();
+    expect(run("runs", ["show", String(routed)]).stdout).toContain(
+      "Model:      sonnet (rule sonnet-trial, split)\n",
+    );
+    const document = (id: number) =>
+      JSON.parse(run("runs", ["show", String(id), "--json"]).stdout) as { run: object };
+    expect(document(routed).run).toMatchObject({ modelRouting: decision });
+    expect(run("runs", ["show", String(plain)]).stdout).not.toContain("Model:");
+    expect(document(plain).run).not.toHaveProperty("modelRouting");
   });
 
   test("runs show|logs|artifacts of an unknown run fail with not_found, with and without --json", () => {
@@ -789,7 +886,10 @@ const PLAN_BRIEF =
   "## Acceptance\n- covered by a test\n";
 
 /** An enqueued two-task plan with one open question; returns its id. */
-function seedPlan(workspaceDir: string): string {
+function seedPlan(
+  workspaceDir: string,
+  recommendation?: { option: string; reason?: string },
+): string {
   const proposal = proposePlan(
     workspaceDir,
     {
@@ -814,6 +914,7 @@ function seedPlan(workspaceDir: string): string {
     question: "Retry on 429 too?",
     options: ["Yes", "No"],
     askedBy: "supervisor",
+    ...(recommendation ? { recommendation } : {}),
   });
   plans.close();
   return planId;
@@ -886,6 +987,21 @@ describe("devintern worker plans", () => {
       expect(detail.stdout).toContain(text);
     }
     expect(detail.stdout).not.toContain("Rule 9.");
+  });
+
+  test("show prints a question's recommendation, and nothing when it has none", () => {
+    const recommendation = { option: "No", reason: "It is safer." };
+    const id = seedPlan(workspaceDir, recommendation);
+    expect(run("plans", ["show", id]).stdout).toContain(
+      "      - No\n      Recommended: No\n      Why: It is safer.\n",
+    );
+    expect(JSON.parse(run("plans", ["show", id, "--json"]).stdout).questions).toMatchObject([
+      { recommendation },
+    ]);
+    const plain = seedPlan(workspaceDir);
+    expect(run("plans", ["show", plain]).stdout).not.toContain("Recommended");
+    const [question] = JSON.parse(run("plans", ["show", plain, "--json"]).stdout).questions;
+    expect(question).not.toHaveProperty("recommendation");
   });
 
   test("an invalid --status names the flag; an unknown or malformed id is not_found", () => {

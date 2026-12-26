@@ -592,6 +592,24 @@ describe("fleet event handlers", () => {
     expect(reviews).toHaveLength(0);
   });
 
+  test("an unreadable PR state propagates as a read failure instead of replying closed", async () => {
+    const posted: unknown[] = [];
+    const handle = createFleetMentionHandler({
+      ...deps(),
+      closedPrMentions: {
+        getPrState: async () => ({ state: "unknown" }),
+        postPrComment: async (...args) => {
+          posted.push(args);
+        },
+      },
+    });
+    await expect(
+      handle("acme/backend", { id: 9, body: "@devintern-ai", user: { login: "maintainer" } }, 5),
+    ).rejects.toThrow("unreadable PR state");
+    expect(posted).toEqual([]);
+    expect(reviews).toHaveLength(0);
+  });
+
   test("mention handler propagates permission API errors instead of denying", async () => {
     const handle = createFleetMentionHandler(deps());
 

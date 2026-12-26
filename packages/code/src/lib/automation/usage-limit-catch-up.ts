@@ -5,6 +5,8 @@
 
 import type { AutomationConfig } from "./config";
 import type { AutomationDeferral } from "./state";
+import { getWorkerFailover } from "../worker/failover";
+import { PROVIDER_BLOCKED_REASON } from "../worker/failover-types";
 
 /** Catch-up runs start this long after a usage-limit reset, spread per job. */
 const CATCH_UP_MIN_DELAY_MS = 60_000;
@@ -24,7 +26,8 @@ export function automationDeferralMessage(
   next: { catchUp: boolean; nextDueAt?: number },
   subject = "",
 ): string {
-  const harness = deferral.harness ? `${deferral.harness} usage limit` : "usage limit";
+  const cause = deferral.networkBlock ? PROVIDER_BLOCKED_REASON : "usage limit";
+  const harness = deferral.harness ? `${deferral.harness} ${cause}` : cause;
   const until = new Date(deferral.untilMs).toISOString();
   const tail = next.catchUp
     ? "catching up then"
@@ -68,4 +71,21 @@ export function usageLimitNextDue(
   return catchUpAt < nextScheduledAt
     ? { nextDueAt: catchUpAt, catchUp: true }
     : { nextDueAt: nextScheduledAt, catchUp: false };
+}
+
+/**
+ * Default harness gate: while every chain entry is usage-limited or cooling
+ * down, a spawned run would only fail within seconds and re-report the limit.
+ */
+export function defaultHarnessBlockedUntil(
+  automation: Pick<AutomationConfig, "harness">,
+): number | null {
+  const failover = getWorkerFailover();
+  if (!failover) return null;
+  if (automation.harness) {
+    // Includes windows recorded by earlier runs pinned to this harness.
+    return failover.heldUntil(automation.harness);
+  }
+  if (!failover.allExhausted()) return null;
+  return failover.chainUsableAtMs() ?? Date.now();
 }

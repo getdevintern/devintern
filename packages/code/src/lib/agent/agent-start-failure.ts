@@ -88,7 +88,7 @@ export function parseAgentStartReason(reason: string | null | undefined): string
 /** Per-harness login/credential hint for an agent CLI that exits at once. */
 const LOGIN_HINTS: Record<string, string> = {
   "claude-code": "run `claude` once in a terminal to log in, or check ANTHROPIC_API_KEY",
-  codex: "run `codex login` in a terminal, or check OPENAI_API_KEY",
+  codex: "run `codex login` in a terminal, or check CODEX_API_KEY",
   antigravity: "run `agy` once in a terminal to sign in, or check ANTIGRAVITY_TOKEN",
 };
 

@@ -44,7 +44,7 @@ Delegate tasks one by one when they are independent. Use a **plan** (`propose_pl
 **Stay attached** while the plan runs, if the user wants you to follow it:
 
 1. Call `wait_for_plan` with `planId` and a `timeoutSeconds` (at most 600). It returns when the plan ends, when a question opens, or on timeout (`timedOut: true`; this is not a failure, call it again if the user still wants you to wait).
-2. On `reason: "question"`, read `questions`, put each one to the user with its options, and wait for their answer. Pass exactly what they decided to `answer_plan_question`. Never answer for them, and do not answer a question you did not relay. A question answered in the dashboard is closed for you too (`answer_plan_question` then fails with `conflict`).
+2. On `reason: "question"`, read `questions`, put each one to the user with its options and its `recommendation` (if any), and wait for their answer. Pass exactly what they decided to `answer_plan_question`. Never answer for them, and do not answer a question you did not relay. A question answered in the dashboard is closed for you too (`answer_plan_question` then fails with `conflict`).
 3. Pass `afterQuestionId` (CLI: `--after-question-id`) to skip a question you already relayed and are still waiting on.
 4. On `completed` or `cancelled`, the result carries the final report (also in `get_plan`): summarize the outcome, the pull requests (merged or open), any conformance gaps, and the open follow-ups. The user can also leave the plan running and read it later in the dashboard.
 
@@ -79,16 +79,16 @@ Before reporting a blocker, read the failure's `errorCode` and `nextSteps`. With
 
 Write a self-contained Markdown brief with the desired behavior, relevant files or symbols, acceptance criteria, scope boundaries, and useful verification commands. Include the necessary conversation context: the worker does not inherit this chat, uncommitted edits, or local-only files. Reference committed paths, accessible issue/PR URLs, and revisions when they matter. Include needed local findings in the brief itself; do not include credentials.
 
-The body is limited to 20,000 characters. Prefer a file passed through `--body-file` over interpolating a long prompt into a shell command. Use a unique temporary file for each handoff and remove it after enqueueing has returned.
+The body is limited to 20,000 characters. Prefer a file passed through `--body-file` over interpolating a long prompt into a shell command. Use a unique temporary file under `$TMPDIR` for each handoff and remove it after enqueueing has returned.
 
 ## Dispatch
 
-For example, after writing the brief to `/tmp/devintern-task-UNIQUE.md`:
+For example, after writing the brief to `${TMPDIR:-/tmp}/devintern-task-UNIQUE.md`:
 
 ```bash
 devintern worker add --repo backend \
   --title 'Fix checkout retry handling' \
-  --body-file /tmp/devintern-task-UNIQUE.md \
+  --body-file "${TMPDIR:-/tmp}/devintern-task-UNIQUE.md" \
   --idempotency-key checkout-retry-followup --json
 ```
 
@@ -115,12 +115,12 @@ A **pending** task is edited in place; do not cancel and re-queue it under a new
 
 ```bash
 devintern worker task update <taskKey> --after <dependencyKey> --json
-devintern worker task update <taskKey> --body-file /tmp/revised-brief.md --json
+devintern worker task update <taskKey> --body-file "${TMPDIR:-/tmp}/devintern-revised-brief-UNIQUE.md" --json
 ```
 
 `task update` accepts `--title`, `--body`/`--body-file`, `--after` (add), `--remove-after`, `--clear-after`, `--stack`/`--wait-merge`, `--harness`, `--model`, and `--effort`. It applies the same dependency, body-size, and agent validation as `worker add`, re-evaluates the dependency verdict immediately, and fails with a clear state message if the worker claimed the row meanwhile.
 
-For a **running** task, cancel it and let the worker stop the child: `devintern worker cancel <taskKey> --reason "..." --json`. The row settles `cancelled` (not `failed`) and its branch is kept, so `devintern worker add --resume <taskKey>` can continue later. `--no-wait` returns after the stop request is accepted; otherwise the CLI waits up to `--timeout 60`. Only ad-hoc tasks are cancellable; tracker tasks, reviews, and automations are out of scope. A task that depends on the cancelled one stays blocked.
+For a **running** task, cancel it and let the worker stop the child: `devintern worker cancel <taskKey> --reason "..." --json`. The row settles `cancelled` (not `failed`) and its branch is kept, so `devintern worker add --resume <taskKey>` can continue later. When a task was handed back with a question or a blocker (`result.stopReason` in `task show`), ask the user for the decision, then send it with `devintern worker add --resume <taskKey> --message "<their reply>"`; do not answer for them. `--no-wait` returns after the stop request is accepted; otherwise the CLI waits up to `--timeout 60`. Only ad-hoc tasks are cancellable; tracker tasks, reviews, and automations are out of scope. A task that depends on the cancelled one stays blocked.
 
 If DevIntern recorded a usage limit that is no longer true, clear it without restarting the worker: `devintern worker harness clear-limit <harness> --json`. The running worker drops its in-memory window and the highest-priority harness becomes active again. This changes DevIntern's bookkeeping only: a real limit is simply hit again on the next run.
 
@@ -128,4 +128,4 @@ If DevIntern recorded a usage limit that is no longer true, clear it without res
 
 Return the repository, task ID/key, and whether this was a new enqueue or a deduplicated task. Say whether the task is queued, completed, failed, or its completion is unknown. If the result carried `harnessPausedUntil`, say the task is queued behind a usage limit until that time. Once a task settled, read its `result` (from `--wait --json`, `devintern worker wait <taskKey>... --json`, or `devintern worker task show <taskKey> --json`) instead of looking the PR up separately: report `result.outcome`, the `prUrl` when present, every `result.verification` caveat, and `result.error` for a failure. To collect several delegated tasks at once, run `devintern worker wait k1 k2 --json` (add `--any` to react to the first one); it exits `0` success, `1` failed, `3` cancelled, `4` timed out. A response without `result` (enqueue only, or a task still running) does not provide a PR URL.
 
-For command behavior and troubleshooting, consult the [delegation guide](https://devintern.com/docs/code/delegation). When working in the DevIntern source repository, the corresponding source is `docs/code/delegation.md`; check the installed CLI's help when documentation and installed capabilities differ.
+For exact command behavior, trust the installed CLI's `--help` (for example `devintern worker add --help`) over memory. The user-facing [delegation guide](https://devintern.com/docs/code/delegation) has more troubleshooting; in the DevIntern source repository it is `docs/code/delegation.md`.

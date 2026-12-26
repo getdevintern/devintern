@@ -2,7 +2,8 @@
  * The agent skills in `plugins/devintern/skills` name MCP tools and
  * `devintern worker` subcommands in prose, so nothing else fails when a tool is
  * renamed or left out of a profile. These tests keep the skill text in step
- * with what the MCP server and the CLI actually register.
+ * with what the MCP server and the CLI actually register, and keep
+ * its temporary files in the run's own `TMPDIR`.
  */
 
 import { describe, expect, test } from "bun:test";
@@ -125,5 +126,17 @@ describe("skill references", () => {
       .filter((mention) => !known.has(mention.subcommand))
       .map((mention) => `${mention.file}: devintern worker ${mention.subcommand}`);
     expect([...new Set(unknown)]).toEqual([]);
+  });
+
+  test("no skill uses the shared /tmp, where concurrent runs collide", () => {
+    const literal = markdownFiles(SKILLS_DIR).flatMap((path) =>
+      readFileSync(path, "utf8")
+        .split("\n")
+        .flatMap((text, index) =>
+          // `${TMPDIR:-/tmp}` and prose naming the bare directory are fine.
+          text.includes("/tmp/") ? [`${relative(SKILLS_DIR, path)}:${index + 1} ${text}`] : [],
+        ),
+    );
+    expect(literal).toEqual([]);
   });
 });

@@ -13,21 +13,25 @@
  */
 
 import type { ManualTriggerOutcome } from "../automation/acquirer";
-import { RUN_OUTCOME_CLASSES, isRunOutcomeClass } from "../state/run-outcome";
+import { listOpenUsageLimitWaits } from "../state/usage-limit-waits";
 import { hostTimeZone, isValidTimeZone } from "../state/run-activity";
-import type { RunOrigin, RunStatus } from "../state/run-recorder";
 import { readRunLineage } from "../state/run-lineage";
+import { readNewerAttempt } from "../state/run-newer-attempt";
 import { readRunSuggestions } from "../state/run-suggestions";
 import { readTaskDependents } from "./task-links";
 import type { RetryActor } from "../state/run-retry";
 import type { WorkerLogLevel } from "./worker-logs";
 import { relayWorkerView } from "../relay/worker-identity";
 import { parseAgentPrsQuery } from "./dashboard-agent-prs";
-import { MAX_RUNS_LIMIT, RUN_ORIGINS, RUN_STATUSES } from "./dashboard-run-filters";
+import { withOpenPrReason } from "./dashboard-run-pr";
+import { MAX_RUNS_LIMIT, parseRunFilter } from "./dashboard-run-filters";
 import { withAgentStartFailures } from "./agent-start-health";
+import { buildUsageStatus } from "./usage-status";
+import { readConfiguredHarnessQuotaReservePercent } from "../worker/harness-quota-config";
 import { withDailyCap } from "../worker/daily-cap";
 import { resolveWorkerStatus } from "./dashboard-worker-status";
 import { DashboardData } from "./dashboard-data";
+import type { RunRetryInfo } from "./dashboard-data";
 import { badRequest, conflict } from "./dashboard-responses";
 import type { ApiResponse } from "./dashboard-responses";
 
@@ -167,21 +171,12 @@ export async function handleRunAutomation(
   };
 }
 
-/** `{ [name]: value }` when the query parameter is present and non-empty, else `{}`. */
-function optionalParam<K extends string>(
-  params: URLSearchParams,
-  name: K,
-): Partial<Record<K, string>> {
-  const value = params.get(name);
-  return value ? ({ [name]: value } as Record<K, string>) : {};
-}
-
 /**
  * `GET /api/runs` — paginated run list with optional filters.
  *
  * @param data - Dashboard data source
  * @param params - Query params: `limit`, `offset`, `status`, `origin`, `taskKey`,
- *   `automationId`, `outcomeClass`, `proposalId`
+ *   `automationId`, `outcomeClass`, `proposalId`, `search`
  */
 export function handleRuns(data: DashboardData, params: URLSearchParams): ApiResponse {
   const rawLimit = params.get("limit");
@@ -194,36 +189,31 @@ export function handleRuns(data: DashboardData, params: URLSearchParams): ApiRes
   if (!Number.isFinite(offset) || offset < 0) {
     return badRequest("offset must be a non-negative integer");
   }
-  const status = params.get("status") ?? undefined;
-  if (status !== undefined && !RUN_STATUSES.includes(status as RunStatus)) {
-    return badRequest(`status must be one of: ${RUN_STATUSES.join(", ")}`);
-  }
-  const origin = params.get("origin") ?? undefined;
-  if (origin !== undefined && !RUN_ORIGINS.includes(origin as RunOrigin)) {
-    return badRequest(`origin must be one of: ${RUN_ORIGINS.join(", ")}`);
-  }
+  const filter = parseRunFilter(params);
+  if ("error" in filter) return badRequest(filter.error);
+  return { status: 200, body: data.listRuns({ ...filter, limit, offset }) };
+}
 
-  const outcomeClass = params.get("outcomeClass") ?? undefined;
-  if (outcomeClass !== undefined && !isRunOutcomeClass(outcomeClass)) {
-    return badRequest(`outcomeClass must be one of: ${RUN_OUTCOME_CLASSES.join(", ")}`);
-  }
+/** Retry result runs followed from a run, so a re-run of a re-run still counts. */
+const MAX_RETRY_RESULT_RUNS = 20;
 
-  const result = data.listRuns({
-    taskKey: params.get("taskKey") ?? undefined,
-    status: status as RunStatus | undefined,
-    origin: origin as RunOrigin | undefined,
-    ...(outcomeClass ? { outcomeClass } : {}),
-    automationId: params.get("automationId") ?? undefined,
-    ...optionalParam(params, "proposalId"),
-    limit,
-    offset,
-  });
-  return { status: 200, body: result };
+function retryRunIds(data: DashboardData, retry: RunRetryInfo): number[] {
+  const ids = new Set<number>();
+  const collect = (info: RunRetryInfo | null) => {
+    for (const entry of info?.audit ?? []) {
+      if (entry.resultRun && ids.size < MAX_RETRY_RESULT_RUNS) ids.add(entry.resultRun.id);
+    }
+  };
+  collect(retry);
+  // A Set visits values added during iteration, so this walks the whole chain.
+  for (const id of ids) collect(data.getRetryInfo(id));
+  return [...ids];
 }
 
 /**
  * `GET /api/runs/:id` — a run with its stages in insertion order and its
- * retry action metadata (eligibility + audit trail).
+ * retry action metadata (eligibility + audit trail). `newerAttempt` is present
+ * when a later run attempted the same work.
  *
  * @param data - Dashboard data source
  * @param idParam - Raw id path segment
@@ -238,17 +228,22 @@ export function handleRunDetail(data: DashboardData, idParam: string): ApiRespon
     return { status: 404, body: { error: `run ${id} not found` } };
   }
   const retry = data.retryInfoFor(detail.run);
+  const pr = data.getRunPr(detail.run);
+  const newerAttempt = readNewerAttempt(data.dbPath, detail.run, retryRunIds(data, retry));
   return {
     status: 200,
     body: {
       run: detail.run,
       stages: detail.stages,
-      retry,
+      retry: withOpenPrReason(retry, detail.run, pr),
+      ...(pr ? { pr } : {}),
+      agentUsage: data.getRunAgentUsage(id),
       harnessLogs: data.listRunHarnessLogs(id),
       artifacts: data.listRunArtifacts(id),
       lineage: readRunLineage(data.dbPath, data.queueDbPath, detail.run),
       suggestions: readRunSuggestions(data.dbPath, id),
       blocks: readTaskDependents(data.dbPath, data.queueDbPath, detail.run.taskKey),
+      ...(newerAttempt ? { newerAttempt } : {}),
     },
   };
 }
@@ -360,6 +355,15 @@ export function handleStats(data: DashboardData, params: URLSearchParams): ApiRe
   return { status: 200, body: { window, hostTimeZone: hostTimeZone(), stats } };
 }
 
+function withUsageLimitWaits(queueDbPath: string, workspaceDir: string) {
+  const usageLimitWaits = listOpenUsageLimitWaits(
+    queueDbPath,
+    Date.now(),
+    readConfiguredHarnessQuotaReservePercent(workspaceDir),
+  );
+  return usageLimitWaits.length > 0 ? { usageLimitWaits } : {};
+}
+
 /**
  * `GET /api/worker` — worker liveness, queue counts, agent PRs, poll cursors,
  * and automation source health.
@@ -400,6 +404,10 @@ export function handleWorkerStatus(data: DashboardData, serverPid?: number): Api
       ...withAgentStartFailures(data.dbPath),
       // Additive, only when a per-day cap is configured: today's usage.
       ...withDailyCap(data.workspaceDir, data.dbPath),
+      // Additive, only when present: tasks waiting for a usage limit to reset.
+      ...withUsageLimitWaits(data.queueDbPath, data.workspaceDir),
+      // Additive: per-harness usage-limit state (including an unconfirmed short window).
+      usage: buildUsageStatus(data.workspaceDir, data.queueDbPath),
     },
   };
 }

@@ -8,6 +8,7 @@ import {
 import { createGitLabUploadAdapter } from "./gitlab/upload-adapter";
 import { parseGitLabHostAliases, parseGitRemoteUrl } from "./provider";
 import { resolveGitLabCodeHostConfig } from "./shared";
+import { resolveGitHubAuthForApi } from "./github/auth";
 
 export const NATIVE_ARTIFACT_UPLOADERS = ["github", "gitlab", "code-host"] as const;
 export type NativeArtifactUploaderName = (typeof NATIVE_ARTIFACT_UPLOADERS)[number];
@@ -73,7 +74,9 @@ export function loadNativeArtifactUploader(
   const scope = `${repository.instanceUrl}/${repository.projectPath}`.toLowerCase();
   if (repository.provider === "github") {
     const id = `native-github:${scope}`;
-    const token = env.GITHUB_TOKEN?.trim();
+    const auth = resolveGitHubAuthForApi(env);
+    const token =
+      auth?.kind === "token" ? auth.token.trim() : auth ? () => auth.getToken() : undefined;
     if (!token)
       return {
         id,
@@ -83,7 +86,7 @@ export function loadNativeArtifactUploader(
             : "Set GITHUB_TOKEN (OAuth or personal access token with write access) for native GitHub attachments",
         ),
       };
-    if (classifyGitHubToken(token) === "app-installation")
+    if (typeof token === "string" && classifyGitHubToken(token) === "app-installation")
       return { id, adapter: unavailable(GITHUB_APP_INSTALLATION_UNSUPPORTED) };
     return {
       id,

@@ -1,6 +1,7 @@
 import { describe, expect, test, mock } from "bun:test";
 import {
   extractHarnessFlags,
+  extractLabelFlags,
   parseArgs,
   parseEffortValue,
   validateHarnessName,
@@ -32,6 +33,56 @@ function withExitAndErrorSpies<T>(
 }
 
 describe("parseArgs", () => {
+  describe("--label flag", () => {
+    const labelsFor = (...flags: string[]) => {
+      const result = parseArgs(["--prompt", "Add login", ...flags]);
+      return result && typeof result === "object" && "source" in result ? result.labels : null;
+    };
+
+    test("is repeatable", () => {
+      expect(labelsFor("--label", "site", "--label", "backend")).toEqual(["site", "backend"]);
+    });
+
+    test("accepts comma-separated values, trimmed and deduped", () => {
+      expect(labelsFor("--label", " site, backend ", "--label", "site")).toEqual([
+        "site",
+        "backend",
+      ]);
+    });
+
+    test("drops empty entries", () => {
+      expect(labelsFor("--label", "site,, ,backend,")).toEqual(["site", "backend"]);
+    });
+
+    test("is undefined when absent", () => {
+      expect(labelsFor()).toBeUndefined();
+    });
+
+    test.each([[[]], [[""]], [[" , "]]])(
+      "exits when the value is missing or empty (%p)",
+      (value) => {
+        withExitAndErrorSpies((exitSpy, errSpy) => {
+          expect(() => labelsFor("--label", ...value)).toThrow("__process_exit__");
+          expect(exitSpy).toHaveBeenCalledWith(1);
+          expect(errSpy).toHaveBeenCalledWith("Error: --label requires a value");
+        });
+      },
+    );
+
+    test("is kept for --title/--description", () => {
+      expect(parseArgs(["--title", "T", "--description", "D", "--label", "site"])).toMatchObject({
+        labels: ["site"],
+      });
+    });
+
+    test("is extracted for interactive mode", () => {
+      expect(
+        extractLabelFlags(["--interactive", "--label", "site,backend", "--label", "site"]),
+      ).toEqual(["site", "backend"]);
+      expect(extractLabelFlags(["--interactive"])).toBeUndefined();
+    });
+  });
+
   describe("--harness flag", () => {
     test("accepts --harness <name> without erroring (value extracted by extractHarnessFlags)", () => {
       const result = parseArgs(["--prompt", "Add login", "--harness", "opencode"]);

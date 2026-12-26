@@ -9,7 +9,7 @@ import { z } from "zod";
 import {
   MAX_AUTOMATION_PROMPT_CHARS,
   proposeAutomationPromptChange,
-  readAutomationPromptFile,
+  readAutomationPrompt,
 } from "../proposals/automation-prompt";
 import {
   proposeRunAutomation,
@@ -144,9 +144,9 @@ function registerGetAutomationPrompt(server: McpServer, ctx: McpContext): void {
       title: "Get automation prompt",
       description:
         "The current text of an automation's prompt_file, its baseHash for " +
-        "propose_automation_prompt_change, and every automation that shares the file. Only files " +
-        "in the workspace home's prompts/ directory; an inline prompt is part of workspace.toml " +
-        "(get_workspace_config).",
+        "propose_automation_prompt_change, and every automation that shares the file. An inline " +
+        "prompt, or a file outside the workspace home's prompts/ directory, comes back as text " +
+        "without a baseHash, and note says how it can be changed.",
       inputSchema: {
         automationId: z.string().min(1).describe("Automation id from list_automations"),
       },
@@ -157,12 +157,13 @@ function registerGetAutomationPrompt(server: McpServer, ctx: McpContext): void {
         automationIds: z.array(z.string()).optional(),
         text: z.string().optional(),
         baseHash: z.string().optional(),
+        note: z.string().optional(),
       }),
       annotations: READ_ONLY,
     },
     ({ automationId }) => {
-      const outcome = readAutomationPromptFile(ctx.workspaceDir, automationId);
-      return jsonResult(outcome.ok ? { ok: true, ...outcome.file } : outcome);
+      const outcome = readAutomationPrompt(ctx.workspaceDir, automationId);
+      return jsonResult(outcome.ok ? { ok: true, ...outcome.prompt } : outcome);
     },
   );
 }
@@ -335,11 +336,14 @@ function registerProposePrFeedback(server: McpServer, ctx: McpContext): void {
 
 /**
  * Register the proposal tools of the page-chat profile: config changes (with
- * validation), tasks and PR feedback.
+ * validation), tasks and PR feedback, plus the read-only
+ * `get_automation_prompt`, since `list_automations` returns only a preview of
+ * each prompt.
  */
 export function registerPageProposalTools(server: McpServer, ctx: McpContext): void {
   registerValidate(server, ctx);
   registerProposeWorkspaceChange(server, ctx);
+  registerGetAutomationPrompt(server, ctx);
   registerProposeTask(server, ctx);
   registerProposePrFeedback(server, ctx);
 }

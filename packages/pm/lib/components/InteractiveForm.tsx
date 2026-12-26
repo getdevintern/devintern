@@ -34,6 +34,7 @@ export function InteractiveFormWithPreview({ session, config }: InteractiveFormP
     currentHarnessName,
     backendName,
     harnessDisplayName,
+    notices,
     fetchIssueTypes,
   } = config;
 
@@ -291,6 +292,11 @@ export function InteractiveFormWithPreview({ session, config }: InteractiveFormP
           <Text color="cyan">{currentHarnessDisplay}</Text>
           {hasHarnessStep && <Text dimColor>{sym.sep}Ctrl+G: Change Agent</Text>}
         </Box>
+        {notices?.map((notice) => (
+          <Text key={notice} color="yellow">
+            Warning: {notice}
+          </Text>
+        ))}
         <Text dimColor>
           {canNavigateBack(state.step, navFlags) || state.step === "harness"
             ? `ESC: Back${sym.sep}`

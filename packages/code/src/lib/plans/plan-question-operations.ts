@@ -1,7 +1,7 @@
 /**
  * The plan operations that keep a terminal agent attached to a plan:
- * `list_plan_questions`, `answer_plan_question`, `instruct_plan_supervisor`
- * and `wait_for_plan`. The questions are the ones the supervisor put to the
+ * `list_plan_questions`, `answer_plan_question`, `dismiss_plan_question`,
+ * `instruct_plan_supervisor` and `wait_for_plan`. The questions are the ones the supervisor put to the
  * person; the agent relays them to its user and passes the answer back. An
  * answer given here closes the question in the dashboard too (one store), and
  * one given in the dashboard closes it here.
@@ -9,11 +9,12 @@
 
 import { z } from "zod";
 
+import { isDismissedQuestion } from "../state/plan-supervision";
 import type { PlanQuestion } from "../state/plan-supervision";
 import { PlanStore } from "../state/plans";
 import { MAX_MCP_WAIT_SECONDS } from "../workspace/mcp-settings";
 import { workspaceDbPath } from "../workspace/paths";
-import { answerPlanQuestion } from "./plan-controls";
+import { answerPlanQuestion, dismissPlanQuestion, MAX_ANSWER_CHARS } from "./plan-controls";
 import { InstructionMessage, instructPlanSupervisor } from "./plan-instruct";
 import { definePlanOperation, READS, WRITES } from "./plan-operation";
 import type { PlanOperation } from "./plan-operation";
@@ -28,12 +29,14 @@ function questionDocument(question: PlanQuestion) {
     id: question.id,
     question: question.question,
     options: question.options,
+    ...(question.recommendation ? { recommendation: question.recommendation } : {}),
     status: question.status,
     askedBy: question.askedBy,
     createdAt: question.createdAt,
     ...(question.taskKey ? { taskKey: question.taskKey } : {}),
     ...(question.answer !== undefined ? { answer: question.answer } : {}),
     ...(question.answeredBy ? { answeredBy: question.answeredBy } : {}),
+    ...(isDismissedQuestion(question) ? { dismissed: true } : {}),
   };
 }
 
@@ -42,8 +45,9 @@ const listQuestionsOperation = definePlanOperation({
   title: "List plan questions",
   description:
     "The questions a plan's supervisor put to the person, oldest first. By default only open " +
-    "ones. Relay an open question to your user with its options, then pass their answer to " +
-    "answer_plan_question.",
+    "ones. Relay an open question to your user with its options and, when it has one, the " +
+    "supervisor's `recommendation` (`option` and `reason`), then pass their answer to " +
+    "answer_plan_question. The recommendation is advice: the user still decides.",
   inputShape: {
     planId: PlanId,
     status: z
@@ -101,6 +105,53 @@ const answerQuestionOperation = definePlanOperation({
       );
     }
     return { planId, questionId, status: "answered", answeredBy: answerActor };
+  },
+});
+
+const dismissQuestionOperation = definePlanOperation({
+  name: "dismiss_plan_question",
+  title: "Dismiss plan question",
+  description:
+    "Close an open plan question without answering it, because your user says it no longer " +
+    "matters. It stops blocking the supervisor and no turn runs for it; later turns see it as " +
+    "dismissed, not as something to act on. Only dismiss when the user asked for it.",
+  inputShape: {
+    planId: PlanId,
+    questionId: z.number().int().positive().describe("Id of the open question to dismiss"),
+    reason: z
+      .string()
+      .max(MAX_ANSWER_CHARS)
+      .optional()
+      .describe("Why it no longer matters, recorded with the question"),
+  },
+  output: z.looseObject({
+    planId: z.string(),
+    questionId: z.number(),
+    status: z.string(),
+    dismissed: z.boolean(),
+  }),
+  hints: WRITES,
+  errorCodes: ["not_found", "conflict", "invalid_arguments"],
+  run: ({ planId, questionId, reason }, { workspaceDir, answerActor }, fail) => {
+    const outcome = dismissPlanQuestion(workspaceDir, planId, questionId, reason, answerActor);
+    if (!outcome.ok) {
+      return fail(
+        outcome.code === "not_found"
+          ? "not_found"
+          : outcome.code === "not_open"
+            ? "conflict"
+            : "invalid_arguments",
+        outcome.error,
+        outcome.questionMissing ? { missing: "question" } : {},
+      );
+    }
+    return {
+      planId,
+      questionId,
+      status: outcome.question.status,
+      dismissed: true,
+      answeredBy: outcome.question.answeredBy,
+    };
   },
 });
 
@@ -221,6 +272,7 @@ const waitOperation = definePlanOperation({
 export const PLAN_QUESTION_OPERATIONS: readonly PlanOperation[] = [
   listQuestionsOperation,
   answerQuestionOperation,
+  dismissQuestionOperation,
   instructOperation,
   waitOperation,
 ];

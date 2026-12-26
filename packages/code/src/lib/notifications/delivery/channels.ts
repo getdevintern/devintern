@@ -61,7 +61,12 @@ export async function runCommand(
   argv: string[],
   timeoutMs: number,
 ): Promise<{ exitCode: number; stderr: string }> {
-  const proc = Bun.spawn(argv, { stdout: "ignore", stderr: "pipe", stdin: "ignore" });
+  const proc = Bun.spawn(argv, {
+    env: process.env,
+    stdout: "ignore",
+    stderr: "pipe",
+    stdin: "ignore",
+  });
   const done = Promise.all([proc.exited, new Response(proc.stderr).text()]);
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<"timeout">((resolve) => {
@@ -156,10 +161,16 @@ function severityIcon(message: NotificationMessage): string {
   return message.notification.severity === "high" ? "🔴" : "🔵";
 }
 
+/** The cause and the lines under it; a resolved notification shows neither. */
+function detailLines(message: NotificationMessage): string[] {
+  if (message.event === "resolved") return [];
+  return [...(message.cause ? [message.cause] : []), ...(message.details ?? [])];
+}
+
 function slackNotificationText(message: NotificationMessage): string {
   const { notification } = message;
   const lines = [`${severityIcon(message)} *${slackEscape(messageHeadline(message))}*`];
-  if (message.cause && message.event !== "resolved") lines.push(slackEscape(message.cause));
+  lines.push(...detailLines(message).map(slackEscape));
   const meta = [
     kindLabel(notification.kind),
     ...(notification.repo ? [`repo ${slackEscape(notification.repo)}`] : []),
@@ -256,6 +267,22 @@ export function webhookPayload(message: DeliveryMessage): Record<string, unknown
   };
 }
 
+function clip(text: string, max: number): string {
+  return text.length > max ? `${text.slice(0, max - 1)}…` : text;
+}
+
+/**
+ * Fit a cause with further lines above the closing lines (repo, link): a long
+ * cause gives way first, so neither the lines under it nor the link are lost.
+ */
+function fitDesktopLines([cause = "", ...details]: string[], closing: string[]): string {
+  const end = closing.join("\n");
+  const room = Math.max(MAX_DESKTOP_BODY_CHARS - end.length - 1, 2);
+  const rest = details.join("\n");
+  const causeRoom = Math.max(room - rest.length - 1, Math.floor(room / 2));
+  return `${clip(`${clip(cause, causeRoom)}\n${rest}`, room)}\n${end}`;
+}
+
 /** Title and body for an OS notification. */
 export function desktopContent(message: DeliveryMessage): { title: string; body: string } {
   if (message.type === "weekly_recap") {
@@ -270,16 +297,13 @@ export function desktopContent(message: DeliveryMessage): { title: string; body:
     };
   }
   const { notification } = message;
-  const lines = [
-    ...(message.cause && message.event !== "resolved" ? [message.cause] : []),
-    ...(notification.repo ? [notification.repo] : []),
-    message.dashboardUrl,
-  ];
-  const body = lines.join("\n");
+  const details = detailLines(message);
+  const closing = [...(notification.repo ? [notification.repo] : []), message.dashboardUrl];
+  const body =
+    details.length > 1 ? fitDesktopLines(details, closing) : [...details, ...closing].join("\n");
   return {
     title: messageHeadline(message),
-    body:
-      body.length > MAX_DESKTOP_BODY_CHARS ? `${body.slice(0, MAX_DESKTOP_BODY_CHARS - 1)}…` : body,
+    body: clip(body, MAX_DESKTOP_BODY_CHARS),
   };
 }
 

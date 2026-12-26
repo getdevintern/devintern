@@ -10,7 +10,9 @@
  * `https://api.github.com`.
  */
 
-import { afterEach, expect, test } from "bun:test";
+import { AGENT_TEST_TIMEOUT_MS } from "../../helpers/process";
+import { expect, test } from "bun:test";
+import { afterEachCleanup } from "../../helpers/cleanup-hooks";
 import { randomBytes } from "node:crypto";
 import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -40,7 +42,7 @@ const REPLY_PATH = /^\/api\/v4\/projects\/1\/merge_requests\/1\/discussions\/[^/
 
 const owned: ScenarioOwner = {};
 
-afterEach(async () => {
+afterEachCleanup(async () => {
   await cleanupScenario(owned);
 });
 
@@ -190,7 +192,7 @@ cliTest(
     expectCleanForge(scenario);
     expectNoTokenInCliOutput(scenario, result);
   },
-  180_000,
+  AGENT_TEST_TIMEOUT_MS,
 );
 
 cliTest(
@@ -257,5 +259,5 @@ cliTest(
     expectNoTokenInCliOutput(scenario, stale);
     expectNoTokenInCliOutput(scenario, result);
   },
-  180_000,
+  AGENT_TEST_TIMEOUT_MS,
 );

@@ -17,7 +17,7 @@ import type { WorkerFixtureOptions } from "./worker";
 const NO_PR_TASK_ARGS = "--skip-clarity-check --skip-comments";
 
 /** Keeps every plan on the supervisor's deterministic path. */
-const NO_CONFORMANCE_TOML = "[orchestrator]\nconformance_review = false";
+export const NO_CONFORMANCE_TOML = "[orchestrator]\nconformance_review = false";
 
 /** A brief that is long enough, with the sections `propose_plan` asks for. */
 export function planBrief(step: string): string {
@@ -65,6 +65,7 @@ export interface PlanQuestionDoc {
   id: number;
   question: string;
   options: string[];
+  recommendation?: { option: string; reason?: string };
   status: string;
   askedBy: string;
   taskKey?: string;
@@ -83,8 +84,11 @@ export interface PlanDoc {
     blockedBy?: string[];
     dependencyState?: string;
     waitingReason?: string;
+    /** The stored conformance verdict, when a review gave one. */
+    conformance?: unknown;
+    result?: { prUrl?: string; prState?: string };
   }>;
-  events: Array<{ kind: string }>;
+  events: Array<{ kind: string; detail?: Record<string, unknown> }>;
   report?: { markdown: string; outcome: string; createdAt: number };
 }
 
@@ -124,11 +128,48 @@ export async function waitForPlan(
   return toolJson<PlanWaitDoc>(result);
 }
 
+/** What {@link withPlanClient} prepares, disposes and reports on. */
+export interface PlanHost {
+  worker: WorkerFixture;
+  prepare: () => Promise<void>;
+  dispose: () => Promise<void>;
+  /** Applied to the failure diagnostics, for fixtures that hold tokens. */
+  redact?: (text: string) => string;
+}
+
 /**
  * Run `fn` with a prepared workspace and a connected MCP server. The worker is
  * not started. Both are disposed afterwards, and anything left behind is
  * reported.
  */
+export async function withPlanClient(
+  { worker, prepare, dispose, redact = (text) => text }: PlanHost,
+  fn: (client: McpStdioClient) => Promise<void>,
+): Promise<void> {
+  let client: McpStdioClient | undefined;
+  try {
+    await prepare();
+    client = new McpStdioClient(worker.workspaceDir, worker.env);
+    await client.initialize();
+    await fn(client);
+    expect(nonJsonRpcLines(client.stdoutLines)).toEqual([]);
+  } catch (error) {
+    console.error(
+      redact(`worker log:\n${worker.tail()}\ndevintern mcp stderr:\n${client?.stderr}`),
+    );
+    throw error;
+  } finally {
+    const failures: CleanupFailure[] = [];
+    await client?.close().catch((error: unknown) => failures.push({ resource: "mcp", error }));
+    await dispose().catch((error: unknown) => failures.push({ resource: "worker", error }));
+    if (existsSync(worker.root)) {
+      failures.push({ resource: worker.root, error: new Error("temp directory not removed") });
+    }
+    throwCleanupFailures("plan fixture cleanup failed", failures);
+  }
+}
+
+/** {@link withPlanClient} on a local bare remote, with no PRs and no conformance reviews. */
 export async function withPlanFixture(
   options: WorkerFixtureOptions,
   fn: (worker: WorkerFixture, client: McpStdioClient) => Promise<void>,
@@ -140,23 +181,8 @@ export async function withPlanFixture(
     ...options,
     workspaceTomlExtra: extra,
   });
-  let client: McpStdioClient | undefined;
-  try {
-    await worker.prepare();
-    client = new McpStdioClient(worker.workspaceDir, worker.env);
-    await client.initialize();
-    await fn(worker, client);
-    expect(nonJsonRpcLines(client.stdoutLines)).toEqual([]);
-  } catch (error) {
-    console.error(`worker log:\n${worker.tail()}\ndevintern mcp stderr:\n${client?.stderr}`);
-    throw error;
-  } finally {
-    const failures: CleanupFailure[] = [];
-    await client?.close().catch((error: unknown) => failures.push({ resource: "mcp", error }));
-    await worker.dispose().catch((error: unknown) => failures.push({ resource: "worker", error }));
-    if (existsSync(worker.root)) {
-      failures.push({ resource: worker.root, error: new Error("temp directory not removed") });
-    }
-    throwCleanupFailures("plan fixture cleanup failed", failures);
-  }
+  await withPlanClient(
+    { worker, prepare: () => worker.prepare(), dispose: () => worker.dispose() },
+    (client) => fn(worker, client),
+  );
 }

@@ -4,7 +4,7 @@
  * registers its reload and shutdown work on the worker runtime.
  */
 
-import { mkdirSync, writeFileSync } from "fs";
+import { mkdirSync } from "fs";
 import { join } from "path";
 
 import type { Acquirer } from "../../worker";
@@ -14,13 +14,18 @@ import type { InjectedTaskStore } from "../state/injected-tasks";
 import type { ScheduledRetryStore } from "../state/run-retry";
 import type { WorkerState } from "../state/worker-state";
 import { createTaskActionedGate } from "../task/actioned-state";
+import type { SentryPollTarget } from "../relay/sentry-events";
 import { getWorkerFailover } from "../worker/failover";
+import { isRepoHeld } from "../worker/repo-access";
 import type { PickupGate } from "../worker/schedule";
 import type { TaskSupervisor } from "../worker/supervisor";
-import { findRepo, findTeam, requireInjectedTaskTeam } from "./config";
+import { writeSecretFile } from "../utils/secret-file";
+import { createOpenFixPrLookup, errorMonitorTaskFileStem } from "./error-monitor-fix-pr";
+import { findRepo, findTeam, requireInjectedTaskTeam, resolveCredentialTeam } from "./config";
 import type { WorkspaceConfig } from "./config";
 import { buildErrorMonitorEnv } from "./env";
-import { queuedHarnessWait } from "./repo-harness";
+import { queuedHarnessWait, queuedRunEnv } from "./repo-harness";
+import { waitingHarnessFor } from "./usage-limit-resume";
 import type { FleetSourceRuntime } from "./fleet-event-acquirers";
 import { createDependencyMergeStateResolver } from "./dependency-merge-state";
 import {
@@ -81,7 +86,7 @@ export function buildInjectedTaskAcquirer(
               })
             : undefined,
           resolveBranchHead: (repo: string, branch: string) =>
-            remoteHead(deps.config, deps.repoManager, repo, branch),
+            remoteHead(deps.config, deps.workspaceDir, deps.repoManager, repo, branch),
           // Live config: a reload that removes a dependency's repo blocks its
           // cross-repo dependents instead of leaving them waiting forever.
           isRepoRegistered: (repo: string) =>
@@ -106,6 +111,7 @@ export function buildInjectedTaskAcquirer(
         ...(task.agent ? { agentSelection: task.agent } : {}),
         // A cancellation request aborts this run's child from the acquirer.
         ...(options?.signal ? { signal: options.signal } : {}),
+        ...(options?.onNotAdmitted ? { onNotAdmitted: options.onNotAdmitted } : {}),
         // Persist the detached child pid for hard-kill startup recovery.
         onChildSpawn: (pid) => {
           if (!store.isClosed()) store.setChildPid(task.id, pid);
@@ -122,9 +128,19 @@ export function buildInjectedTaskAcquirer(
     // claim (tasks already running are never cancelled).
     maxConcurrency: () => deps.config.workspace.execution.maxConcurrency,
     maxConcurrencyPerRepo: () => deps.config.workspace.execution.maxConcurrencyPerRepo,
+    isRepoHeld,
     isDraining: () => deps.supervisor?.isDraining() ?? false,
+    admissionsBlocked: () => deps.supervisor?.admissionsBlocked() ?? false,
     isPaused: isHarnessChainPaused,
     ownChainWait: (task) => queuedHarnessWait(deps.config, deps.workspaceDir, task),
+    runEnv: (task) => queuedRunEnv(deps.config, deps.workspaceDir, task),
+    waitingHarness: (task) => {
+      const credentials = resolveCredentialTeam(deps.config, task.repo, task.team);
+      return waitingHarnessFor(deps.config, deps.workspaceDir, {
+        taskKey: task.taskKey,
+        settingTeam: credentials.ok ? credentials.team?.name : undefined,
+      });
+    },
     verbose,
   });
 }
@@ -141,17 +157,34 @@ export interface WorkerSourceDeps {
 }
 
 /**
+ * Write one error-monitor task file, owner-only because it holds error details.
+ *
+ * @returns The file's path
+ */
+export function writeErrorMonitorTaskFile(dir: string, fileStem: string, markdown: string): string {
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const taskFile = join(dir, `${fileStem}.md`);
+  writeSecretFile(taskFile, markdown);
+  return taskFile;
+}
+
+/**
  * Error-monitor adapters share one provider-neutral acquirer. Each source is
  * pinned to a repo (and optionally a team), so projects with different
  * credentials cannot be dispatched into the wrong codebase.
  * `[[error_monitors]]` is startup-only, so the set is built once.
+ *
+ * @returns The acquirers, plus what relayed Sentry events need to poll one now
  */
-export async function buildErrorMonitorAcquirers(deps: WorkerSourceDeps): Promise<Acquirer[]> {
+export async function buildErrorMonitorAcquirers(
+  deps: WorkerSourceDeps,
+): Promise<{ acquirers: Acquirer[]; sentryTargets: SentryPollTarget[] }> {
   const { runtime, config, workspaceDir, state, repoManager, supervisor, verbose } = deps;
   const { ErrorMonitorAcquirer, createErrorMonitorProvider } =
     await import("../acquirers/error-monitor");
   const errorTaskDir = join(workspaceDir, "error-fixes");
   const acquirers: Acquirer[] = [];
+  const sentryTargets: SentryPollTarget[] = [];
   // One durable health store for every error source, so the dashboard can
   // show a source as "unreadable" instead of silently empty. Closed on
   // shutdown after the acquirers stop.
@@ -162,7 +195,7 @@ export async function buildErrorMonitorAcquirers(deps: WorkerSourceDeps): Promis
     const team = source.team ? findTeam(config, source.team) : undefined;
     const env = buildErrorMonitorEnv(source, repo, team, workspaceDir);
 
-    const provider = createErrorMonitorProvider(source, env);
+    const provider = createErrorMonitorProvider(source, env, workspaceDir);
     if (!statusStore) {
       const store = new AutomationStateStore(state.dbPath);
       statusStore = store;
@@ -177,28 +210,40 @@ export async function buildErrorMonitorAcquirers(deps: WorkerSourceDeps): Promis
         extraArgs: () => errorMonitorTaskArgs(config),
       },
     );
-    acquirers.push(
-      new ErrorMonitorAcquirer({
+    const acquirer = new ErrorMonitorAcquirer({
+      sourceId: source.id,
+      intervalSeconds: source.intervalSeconds,
+      minOccurrences: source.minOccurrences,
+      maxIssuesPerTick: source.maxIssuesPerTick,
+      commentOnAction: source.commentOnAction,
+      queue: state.queue,
+      isHeld: () => isRepoHeld(repo.name),
+      provider,
+      statusStore,
+      verbose,
+      findOpenFixPr: createOpenFixPrLookup({
+        config,
+        workspaceDir,
+        workerState: state.workerState,
         sourceId: source.id,
-        intervalSeconds: source.intervalSeconds,
-        minOccurrences: source.minOccurrences,
-        maxIssuesPerTick: source.maxIssuesPerTick,
-        commentOnAction: source.commentOnAction,
-        queue: state.queue,
-        provider,
-        statusStore,
-        verbose,
-        executeTask: async (issue, markdown) => {
-          mkdirSync(errorTaskDir, { recursive: true });
-          const safeId = `${source.id}-${issue.displayId}`.replace(/[^a-zA-Z0-9._-]+/g, "-");
-          const taskFile = join(errorTaskDir, `${safeId}.md`);
-          writeFileSync(taskFile, markdown);
-          return execute(taskFile, { key: issue.externalId, labels: [], components: [] });
-        },
+        repo: repo.name,
       }),
-    );
+      executeTask: async (issue, markdown, onOutcome, regressedAt) => {
+        const fileStem = errorMonitorTaskFileStem(source.id, issue.displayId, regressedAt);
+        const taskFile = writeErrorMonitorTaskFile(errorTaskDir, fileStem, markdown);
+        return execute(taskFile, { key: issue.externalId, labels: [], components: [] }, onOutcome);
+      },
+    });
+    acquirers.push(acquirer);
+    sentryTargets.push({
+      id: source.id,
+      organization: source.organization,
+      project: source.project,
+      baseUrl: source.baseUrl,
+      requestPoll: () => acquirer.requestPoll(),
+    });
   }
-  return acquirers;
+  return { acquirers, sentryTargets };
 }
 
 /**

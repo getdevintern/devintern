@@ -1,0 +1,11 @@
+{
+  "description": "pi 1.10.0 (`pi -p`, retries off) against a local mock provider answering 429 insufficient_quota.",
+  "provenance": "captured",
+  "exitCode": 1,
+  "stdout": "",
+  "stderr": "429: {\"message\":\"You exceeded your current quota, please check your plan and billing details.\",\"type\":\"insufficient_quota\",\"code\":\"insufficient_quota\"}\n",
+  "expect": {
+    "limited": true,
+    "source": "text"
+  }
+}

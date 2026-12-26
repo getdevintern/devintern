@@ -75,7 +75,8 @@ function parseBlocks(message: Record<string, unknown> | undefined): ClaudeConten
   return asArray(message?.content).map(parseContentBlock);
 }
 
-function parseUsage(value: unknown): AgentStreamUsage | undefined {
+/** Token counts of a Claude usage object; undefined when it is not an object. */
+export function parseClaudeUsage(value: unknown): AgentStreamUsage | undefined {
   const usage = asObject(value);
   if (!usage) {
     return undefined;
@@ -84,6 +85,7 @@ function parseUsage(value: unknown): AgentStreamUsage | undefined {
     inputTokens: asNumber(usage.input_tokens),
     outputTokens: asNumber(usage.output_tokens),
     cachedInputTokens: asNumber(usage.cache_read_input_tokens),
+    cacheWriteTokens: asNumber(usage.cache_creation_input_tokens),
     reasoningTokens: asNumber(asObject(usage.output_tokens_details)?.thinking_tokens),
   };
 }
@@ -133,7 +135,7 @@ function parseResult(line: Record<string, unknown>): ClaudeStreamLine {
     subtype: asString(line.subtype) ?? "unknown",
     result: asString(line.result),
     errors,
-    usage: parseUsage(line.usage),
+    usage: parseClaudeUsage(line.usage),
   };
 }
 

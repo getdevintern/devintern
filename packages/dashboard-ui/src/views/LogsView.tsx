@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 
-import { X, Search, ArrowDown } from "lucide-react";
+import { ArrowDown } from "lucide-react";
 
+import { SearchField } from "@/components/SearchField";
 import { EmptyState, FilterGroup } from "@/components/shared";
 import { usePoll } from "@/lib/api";
 import type { LogSourceInfo, LogsResponse, WorkerLogLevel } from "@/lib/api";
@@ -199,26 +200,12 @@ export function LogsView() {
           onChange={setLevel}
           formatLabel={levelLabel}
         />
-        <div className="logs-search">
-          <Search className="logs-search-icon size-4" aria-hidden="true" />
-          <input
-            type="search"
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
-            placeholder="Search this window"
-            aria-label="Search log entries"
-          />
-          {query ? (
-            <button
-              type="button"
-              className="logs-search-clear"
-              aria-label="Clear search"
-              onClick={() => setQuery("")}
-            >
-              <X className="size-3.5" aria-hidden="true" />
-            </button>
-          ) : null}
-        </div>
+        <SearchField
+          value={query}
+          onChange={setQuery}
+          placeholder="Search this window"
+          aria-label="Search log entries"
+        />
         <div className="toolbar-spacer flex items-center gap-3">
           {status ? <span className="subtle-text text-xs tabular-nums">{status}</span> : null}
           {!following ? (

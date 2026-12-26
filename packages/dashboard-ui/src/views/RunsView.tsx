@@ -1,7 +1,8 @@
-import { Fragment, useMemo, useState } from "react";
-import { ChevronDown, ChevronLeft, ChevronRight, CornerDownRight } from "lucide-react";
+import { Fragment, useEffect, useMemo, useState } from "react";
+import { ChevronDown, ChevronLeft, ChevronRight, CornerDownRight, SearchX } from "lucide-react";
 
 import { OutcomeClassBadge } from "@/components/OutcomeClassBadge";
+import { RunSearchField } from "@/components/RunSearchField";
 import { RunResult } from "@/components/RunResult";
 import { EmptyState, FilterSelect, StatusBadge } from "@/components/shared";
 import { TicketKey } from "@/components/TicketKey";
@@ -18,6 +19,10 @@ import { usePoll } from "@/lib/api";
 import type { RunOrigin, RunOutcomeClass, RunRecord, RunStatus, RunsResponse } from "@/lib/api";
 import { groupRunAttempts } from "@/lib/run-groups";
 import { formatRunOrigin } from "@/lib/run-origin";
+import { hiddenSearchMatch } from "@/lib/run-search";
+import { cleanTitle } from "@/lib/task-activity";
+import { RUN_ORIGINS, RUN_STATUSES } from "@/lib/routes";
+import type { RunsQuery } from "@/lib/routes";
 import {
   OUTCOME_CLASSES,
   OUTCOME_CLASS_META,
@@ -31,89 +36,91 @@ import { cn, formatDuration, formatPastTime } from "@/lib/utils";
 
 const PAGE_SIZE = 25;
 
-const STATUS_FILTERS: (RunStatus | "all")[] = [
-  "all",
-  "in_progress",
-  "succeeded",
-  "failed",
-  "escalated",
-  "deferred",
-  "abandoned",
-];
-const ORIGIN_FILTERS: (RunOrigin | "all")[] = [
-  "all",
-  "task",
-  "error_monitor",
-  "pr_mention",
-  "ci_fix",
-  "conflict_resolution",
-  "auto_merge",
-  "scheduled",
-  "estimate",
-  "manual",
-  "local",
-];
-
+const STATUS_FILTERS: (RunStatus | "all")[] = ["all", ...RUN_STATUSES];
+const ORIGIN_FILTERS: (RunOrigin | "all")[] = ["all", ...RUN_ORIGINS];
 const CLASS_FILTERS: (RunOutcomeClass | "all")[] = ["all", ...OUTCOME_CLASSES];
 
-/** Paginated, filterable list of worker runs. */
-export function RunsView({
-  onOpenRun,
-  initialOutcomeClass = "all",
-}: {
-  onOpenRun: (id: number) => void;
-  initialOutcomeClass?: RunOutcomeClass | "all";
-}) {
-  const [status, setStatus] = useState<RunStatus | "all">("all");
-  const [origin, setOrigin] = useState<RunOrigin | "all">("all");
-  const [outcomeClass, setOutcomeClass] = useState<RunOutcomeClass | "all">(initialOutcomeClass);
-  const [page, setPage] = useState(0);
+function pageCount(total: number): number {
+  return Math.max(1, Math.ceil(total / PAGE_SIZE));
+}
 
+/** Poll the page of runs `query` names, moving a page past the end back to the last one. */
+function useRunsPage(query: RunsQuery, onQueryChange: (query: RunsQuery) => void) {
+  const { status, origin, outcomeClass, search, page = 1 } = query;
   const url = useMemo(() => {
     const params = new URLSearchParams({
       limit: String(PAGE_SIZE),
-      offset: String(page * PAGE_SIZE),
+      offset: String((page - 1) * PAGE_SIZE),
     });
-    if (status !== "all") params.set("status", status);
-    if (origin !== "all") params.set("origin", origin);
-    if (outcomeClass !== "all") params.set("outcomeClass", outcomeClass);
+    if (status) params.set("status", status);
+    if (origin) params.set("origin", origin);
+    if (outcomeClass) params.set("outcomeClass", outcomeClass);
+    if (search) params.set("search", search);
     return `/api/runs?${params}`;
-  }, [status, origin, outcomeClass, page]);
+  }, [status, origin, outcomeClass, search, page]);
 
-  const { data, error } = usePoll<RunsResponse>(url);
-  const totalPages = data ? Math.max(1, Math.ceil(data.total / PAGE_SIZE)) : 1;
+  const { data, dataUrl, error } = usePoll<RunsResponse>(url);
+
+  // A bookmarked or restored URL can name a page past the end.
+  // `data` still answers the previous URL until the new response arrives.
+  const current = dataUrl === url;
+  const lastPage = data && current ? pageCount(data.total) : undefined;
+  const pastEnd = lastPage !== undefined && page > lastPage;
+  useEffect(() => {
+    if (pastEnd) onQueryChange({ ...query, page: lastPage });
+  }, [pastEnd, lastPage, query, onQueryChange]);
+
+  return { data, current, error };
+}
+
+/** Paginated, filterable list of worker runs; filters and page live in the route. */
+export function RunsView({
+  onOpenRun,
+  query,
+  onQueryChange,
+}: {
+  onOpenRun: (id: number) => void;
+  query: RunsQuery;
+  onQueryChange: (query: RunsQuery) => void;
+}) {
+  const status = query.status ?? "all";
+  const origin = query.origin ?? "all";
+  const outcomeClass = query.outcomeClass ?? "all";
+  const page = (query.page ?? 1) - 1;
+  const setPage = (next: number) => onQueryChange({ ...query, page: next + 1 });
+  /** A filter change starts again from the first page. */
+  const setFilter = (change: RunsQuery) => onQueryChange({ ...query, ...change, page: undefined });
+
+  const { data, current, error } = useRunsPage(query, onQueryChange);
+  // An empty answer to the previous query says nothing about this one.
+  const loading = !data || (!current && data.runs.length === 0);
 
   return (
     <div className="space-y-4">
       <div className="toolbar runs-toolbar">
+        <RunSearchField
+          term={query.search ?? ""}
+          onSearch={(term) => setFilter({ search: term || undefined })}
+        />
         <FilterSelect
           label="Status"
           options={STATUS_FILTERS}
           value={status}
-          onChange={(next) => {
-            setStatus(next);
-            setPage(0);
-          }}
+          onChange={(next) => setFilter({ status: next === "all" ? undefined : next })}
         />
         <FilterSelect
           label="Origin"
           options={ORIGIN_FILTERS}
           value={origin}
           formatLabel={(option) => (option === "all" ? "all" : formatRunOrigin(option))}
-          onChange={(next) => {
-            setOrigin(next);
-            setPage(0);
-          }}
+          onChange={(next) => setFilter({ origin: next === "all" ? undefined : next })}
         />
         <FilterSelect
           label="Class"
           options={CLASS_FILTERS}
           value={outcomeClass}
           formatLabel={(option) => (option === "all" ? "all" : OUTCOME_CLASS_META[option].label)}
-          onChange={(next) => {
-            setOutcomeClass(next);
-            setPage(0);
-          }}
+          onChange={(next) => setFilter({ outcomeClass: next === "all" ? undefined : next })}
         />
         {data ? (
           <>
@@ -127,43 +134,94 @@ export function RunsView({
 
       {error ? <EmptyState title="Could not load runs" body={error} /> : null}
 
-      {!data && !error ? <RunsSkeleton /> : null}
+      {loading && !error ? <RunsSkeleton /> : null}
 
-      {data && data.runs.length === 0 ? (
-        <EmptyState
-          title="No runs yet"
-          body="Runs appear here as the worker picks up tasks, PR mentions, and scheduled automations."
-        />
+      {data && current && data.runs.length === 0 && page === 0 ? (
+        <NoRuns query={query} onClear={() => onQueryChange({})} />
       ) : null}
 
-      {data && data.runs.length > 0 ? <RunsTable runs={data.runs} onOpenRun={onOpenRun} /> : null}
-
-      {data && data.total > PAGE_SIZE ? (
-        <div className="runs-pager flex items-center justify-end gap-2 text-sm text-muted-foreground">
-          <span className="tabular">
-            {page * PAGE_SIZE + 1}–{Math.min(data.total, (page + 1) * PAGE_SIZE)} of {data.total}
-          </span>
-          <Button
-            variant="outline"
-            size="icon-sm"
-            disabled={page === 0}
-            onClick={() => setPage(page - 1)}
-            aria-label="Previous page"
-          >
-            <ChevronLeft />
-          </Button>
-          <Button
-            variant="outline"
-            size="icon-sm"
-            disabled={page + 1 >= totalPages}
-            onClick={() => setPage(page + 1)}
-            aria-label="Next page"
-          >
-            <ChevronRight />
-          </Button>
-        </div>
+      {data && data.runs.length > 0 ? (
+        <RunsTable runs={data.runs} onOpenRun={onOpenRun} search={query.search} />
       ) : null}
+
+      {data ? <RunsPager page={page} total={data.total} onPage={setPage} /> : null}
     </div>
+  );
+}
+
+/** Range and previous/next buttons; nothing when everything fits on one page. */
+function RunsPager({
+  page,
+  total,
+  onPage,
+}: {
+  /** 0-based page. */
+  page: number;
+  total: number;
+  onPage: (page: number) => void;
+}) {
+  if (total <= PAGE_SIZE) return null;
+  return (
+    <div className="runs-pager flex items-center justify-end gap-2 text-sm text-muted-foreground">
+      <span className="tabular">
+        {page * PAGE_SIZE + 1}–{Math.min(total, (page + 1) * PAGE_SIZE)} of {total}
+      </span>
+      <Button
+        variant="outline"
+        size="icon-sm"
+        disabled={page === 0}
+        onClick={() => onPage(page - 1)}
+        aria-label="Previous page"
+      >
+        <ChevronLeft />
+      </Button>
+      <Button
+        variant="outline"
+        size="icon-sm"
+        disabled={page + 1 >= pageCount(total)}
+        onClick={() => onPage(page + 1)}
+        aria-label="Next page"
+      >
+        <ChevronRight />
+      </Button>
+    </div>
+  );
+}
+
+/** Empty list: nothing recorded yet, or nothing that matches the search and filters. */
+function NoRuns({ query, onClear }: { query: RunsQuery; onClear: () => void }) {
+  const { search } = query;
+  const filtered = Boolean(query.status || query.origin || query.outcomeClass);
+  if (!search && !filtered) {
+    return (
+      <EmptyState
+        title="No runs yet"
+        body="Runs appear here as the worker picks up tasks, PR mentions, and scheduled automations."
+      />
+    );
+  }
+  const body = search
+    ? `Nothing matches “${search}”${filtered ? " with these filters" : ""}.`
+    : "No run matches these filters.";
+  const clearLabel = [
+    "Clear",
+    search && "search",
+    search && filtered && "and",
+    filtered && "filters",
+  ]
+    .filter(Boolean)
+    .join(" ");
+  return (
+    <EmptyState
+      title="No matching runs"
+      body={body}
+      icon={SearchX}
+      action={
+        <Button variant="outline" size="sm" onClick={onClear}>
+          {clearLabel}
+        </Button>
+      }
+    />
   );
 }
 
@@ -279,6 +337,29 @@ function runContext(run: RunRecord): string {
     .join(" · ");
 }
 
+/** Task title, plus the value a search matched when the row does not show it. */
+function RunTitle({ run, search }: { run: RunRecord; search?: string }) {
+  const title = cleanTitle(run.taskTitle);
+  const match = hiddenSearchMatch(run, search);
+  return (
+    <>
+      {title ? (
+        <div
+          className="line-clamp-2 whitespace-normal text-[0.8125rem] text-muted-foreground [overflow-wrap:anywhere]"
+          title={title}
+        >
+          {title}
+        </div>
+      ) : null}
+      {match ? (
+        <div className="whitespace-normal text-xs text-muted-foreground [overflow-wrap:anywhere]">
+          {match}
+        </div>
+      ) : null}
+    </>
+  );
+}
+
 function RunsSkeleton() {
   return (
     <div
@@ -354,9 +435,12 @@ export function RunsTable({
   runs,
   onOpenRun,
   now = Date.now(),
+  search,
 }: {
   runs: RunRecord[];
   onOpenRun: (id: number) => void;
+  /** Term the runs were found by, to show a match the row would otherwise hide. */
+  search?: string;
   now?: number;
 }) {
   const groups = useMemo(() => groupRunAttempts(runs), [runs]);
@@ -424,6 +508,7 @@ export function RunsTable({
                           <TicketKey label={work.label} href={work.href} />
                         </span>
                       </div>
+                      <RunTitle run={run} search={search} />
                       <div className="mt-0.5 flex min-w-0 items-center gap-2">
                         <span
                           className="truncate text-xs text-subtle-foreground"
@@ -534,6 +619,7 @@ export function RunsTable({
                   <div className="line-clamp-2 break-words font-medium [&_.ref-link]:inline! [&_.ref-link_svg]:ml-1 [&_.ref-link_svg]:inline [&_.ref-link_svg]:align-[-1px]">
                     <TicketKey label={work.label} href={work.href} />
                   </div>
+                  <RunTitle run={run} search={search} />
                   <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
                     <StatusBadge status={run.status} />
                     <span className="tabular-nums" title={formatFullTime(run.startedAt)}>

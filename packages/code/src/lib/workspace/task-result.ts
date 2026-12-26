@@ -4,7 +4,8 @@
  *
  * A delegating agent reads this instead of scraping logs or asking the code
  * host: the outcome, the PR it opened or updated, the reviewer briefing's
- * "Why" and "What changed", the verification caveats the delivery summary
+ * "Why" and "What changed", the requirements left for outside the repository,
+ * the verification caveats the delivery summary
  * lifts to the top, and the run's timing. Everything comes from what the
  * worker already recorded in `queue.db` (the run row, its implementation
  * stage, and the agent PR registry); building it never calls the network.
@@ -16,7 +17,11 @@ import { existsSync } from "fs";
 import { deliveredVerificationCaveats } from "../agent/delivery-summary";
 import { IMPLEMENTATION_REPORT_EXCERPT_LENGTH } from "../agent/implementation-report";
 import { extractImplementationSummary } from "../agent/implementation-summary";
+import { remainingRequirements } from "../agent/verify-scope";
+import { replyTaskStep } from "../cli/error-codes";
+import type { StepContext } from "../cli/error-codes";
 import { parseSummary } from "../code-host/pr-body";
+import type { NextStep } from "../observability/readiness-json";
 import type { InjectedTask } from "../state/injected-tasks";
 import { RunStore } from "../state/run-recorder";
 import type { RunRecord, RunStageRecord } from "../state/run-recorder";
@@ -56,6 +61,8 @@ export interface DelegatedTaskResult {
   /** The briefing's "Why" and "What changed", at most {@link MAX_RESULT_SUMMARY_CHARS}. */
   summary?: string;
   summaryTruncated?: boolean;
+  /** Requirements the PR does not meet because they belong outside the repo; omitted when none. */
+  remainingWork?: string[];
   /** Checks that could not run or were bypassed; empty when none. */
   verification: string[];
   runId?: number;
@@ -68,6 +75,10 @@ export interface DelegatedTaskResult {
   dashboardUrl?: string;
   /** Why the task failed (the same text `--wait --json` reports as `error`). */
   error?: string;
+  /** Why the run was handed back to a person (blocked or escalated). */
+  stopReason?: string;
+  /** How to answer a run that was handed back; set with {@link stopReason}. */
+  nextSteps?: NextStep[];
 }
 
 /** The settled task facts the result is built from. */
@@ -87,6 +98,8 @@ export interface DelegatedTaskResultInput {
   baseBranch?: string;
   /** Dashboard base URL (`http://localhost:<port>`), or null/undefined when off. */
   dashboardBaseUrl?: string | null;
+  /** Workspace the next steps name; without it none are given. */
+  steps?: StepContext;
 }
 
 interface ImplementationDetail {
@@ -138,22 +151,31 @@ function truncate(text: string, max: number): { text: string; truncated: boolean
   return { text: `${cut.trimEnd()}…`, truncated: true };
 }
 
-/** "Why" plus "What changed" of a report, and its verification caveats. */
-function summarizeReport(report: string | undefined): {
+/** "Why" plus "What changed" of a report, its remaining work, and verification caveats. */
+function summarizeReport(
+  report: string | undefined,
+  branchPublished: boolean,
+): {
   summary?: string;
   summaryTruncated?: boolean;
+  remainingWork?: string[];
   verification: string[];
 } {
   if (!report) return { verification: [] };
-  const { sections } = parseSummary(extractImplementationSummary(report));
+  const { sections, remainingWork } = parseSummary(extractImplementationSummary(report));
   const parts = [
     sections.why ? `## Why\n${sections.why}` : "",
     sections["what-changed"] ? `## What changed\n${sections["what-changed"]}` : "",
   ].filter(Boolean);
-  const verification = deliveredVerificationCaveats(sections.verification);
-  if (parts.length === 0) return { verification };
+  const verification = deliveredVerificationCaveats(sections.verification, { branchPublished });
+  const requirements = remainingRequirements(remainingWork);
+  const rest = {
+    ...(requirements.length > 0 ? { remainingWork: requirements } : {}),
+    verification,
+  };
+  if (parts.length === 0) return rest;
   const { text, truncated } = truncate(parts.join("\n\n"), MAX_RESULT_SUMMARY_CHARS);
-  return { summary: text, ...(truncated ? { summaryTruncated: true } : {}), verification };
+  return { summary: text, ...(truncated ? { summaryTruncated: true } : {}), ...rest };
 }
 
 function outcomeOf(input: DelegatedTaskResultInput): {
@@ -194,6 +216,19 @@ function runFields(run: RunRecord, dashboardBaseUrl: string | null | undefined) 
   };
 }
 
+/** Why a run was handed back, and how a person answers it. */
+function handedBackFields(
+  input: DelegatedTaskResultInput,
+): Pick<DelegatedTaskResult, "stopReason" | "nextSteps"> {
+  const { run, task, steps } = input;
+  // A failed or cancelled row reports its own error and next steps.
+  if (task.status !== "done" || run?.status !== "escalated") return {};
+  return {
+    stopReason: run.outcomeReason ?? "handed back to a human",
+    ...(steps && run.taskKey ? { nextSteps: [replyTaskStep(steps, run.taskKey)] } : {}),
+  };
+}
+
 /**
  * Build the result of a settled task from recorded facts. Pure: no I/O.
  *
@@ -203,7 +238,10 @@ export function buildDelegatedTaskResult(input: DelegatedTaskResultInput): Deleg
   const { outcome, error } = outcomeOf(input);
   const run = input.run;
   const detail = implementationDetail(input.stages ?? []);
-  const { summary, summaryTruncated, verification } = summarizeReport(detail.report);
+  const { summary, summaryTruncated, remainingWork, verification } = summarizeReport(
+    detail.report,
+    outcome === "pr_opened" || outcome === "pr_updated" || outcome === "branch_pushed",
+  );
   return {
     outcome,
     ...(run ? runFields(run, input.dashboardBaseUrl) : {}),
@@ -211,9 +249,11 @@ export function buildDelegatedTaskResult(input: DelegatedTaskResultInput): Deleg
     ...(input.baseBranch ? { baseBranch: input.baseBranch } : {}),
     ...(summary ? { summary } : {}),
     ...(summaryTruncated ? { summaryTruncated } : {}),
+    ...(remainingWork ? { remainingWork } : {}),
     verification,
     ...(detail.model ? { model: detail.model } : {}),
     ...(error ? { error } : {}),
+    ...handedBackFields(input),
   };
 }
 
@@ -249,6 +289,8 @@ export interface ReadTaskResultOptions {
   dashboardBaseUrl?: string | null;
   /** The repo's configured default branch (the PR base unless stacked). */
   defaultBranch?: string;
+  /** Workspace the next steps name. */
+  steps?: StepContext;
 }
 
 /**
@@ -269,6 +311,7 @@ export function taskResultOptions(workspaceDir: string, repo: string): ReadTaskR
   }
   return {
     dashboardBaseUrl: dashboardUrlFor(workspaceDir),
+    steps: { workspaceDir, configPath: workspaceConfigPath(workspaceDir) },
     ...(defaultBranch ? { defaultBranch } : {}),
   };
 }
@@ -338,6 +381,7 @@ export function readDelegatedTaskResult(
   const input: DelegatedTaskResultInput = {
     task,
     dashboardBaseUrl: options.dashboardBaseUrl,
+    steps: options.steps,
   };
   try {
     store = new RunStore(dbPath, { readonly: true });
@@ -390,8 +434,8 @@ function formatDuration(ms: number): string {
 }
 
 /**
- * The short human block for a result: the outcome, the PR link, verification
- * caveats when any, and the duration. Indented to sit under a status line.
+ * The short human block for a result: the outcome, the PR link, remaining work
+ * and verification caveats when any, and the duration. Indented to sit under a status line.
  *
  * @param result - A settled task's result
  */
@@ -402,6 +446,12 @@ export function formatTaskResultLines(result: DelegatedTaskResult): string[] {
       ? ` — branch ${result.branch}`
       : "";
   const lines = [`   Outcome: ${OUTCOME_LABELS[result.outcome]}${pr}`];
+  if (result.stopReason) lines.push(`   Handed back: ${result.stopReason}`);
+  for (const step of result.nextSteps ?? []) lines.push(`   Next: ${step.message}`);
+  if (result.remainingWork) {
+    lines.push("   Not fully resolved, remaining work outside this repository:");
+    for (const item of result.remainingWork) lines.push(`     - ${item}`);
+  }
   if (result.verification.length > 0) {
     lines.push("   Verification caveats:");
     for (const caveat of result.verification) lines.push(`     - ${caveat}`);

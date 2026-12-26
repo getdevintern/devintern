@@ -23,6 +23,7 @@ import { ProposePlanInput } from "./plan-input";
 import { definePlanOperation, READS, WRITES } from "./plan-operation";
 import type { PlanOperation } from "./plan-operation";
 import { PLAN_QUESTION_OPERATIONS } from "./plan-question-operations";
+import { capturePlanThread, PLAN_THREAD_INPUT } from "./plan-thread";
 import { listPlanSummaries, readPlanView } from "./plan-view";
 import { proposePlan } from "./propose-plan";
 
@@ -38,18 +39,28 @@ const PROPOSE_DESCRIPTION = [
   "contract is appended to every brief at enqueue under 'Shared contract for plan <title>'.",
   "dependsOn names other tasks' localIds; the default dependency mode is stacked (the dependent",
   "starts once its dependency's PR is open), or pass merged to wait for the merge.",
+  "Cross-repo or parallel tasks that talk over an interface need an `## Interfaces` section in the",
+  "contract with literal fenced JSON or HTTP examples (field names, units, optional fields, error",
+  "codes), and the serving task should commit them as fixtures that the other side's tests parse.",
   "Errors (unknown repo, unknown dependency, cycle, brief over the size limit once the contract is",
   "appended) reject the plan; warnings (thin briefs, no acceptance section, tasks that name the",
-  "same files without a dependency) do not, but fix them when you can. Show the warnings to the",
+  "same files without a dependency, unlinked tasks in different repos without an interface",
+  "example) do not, but fix them when you can. Show the warnings to the",
   "person. A person confirms in the dashboard (Enqueue), or you call enqueue_plan once they agree.",
   "Use it for several tasks with dependencies; for a single task use delegate_task (a coding agent",
   "handing off agreed work, when `[mcp].allow_direct_delegation` is on) or propose_task (a human approves).",
+  "When T3CODE_THREAD_ID is set in your shell (you are inside a T3 Code thread), pass thread_id",
+  "with that value so the plan's questions and its final result are reported back to this thread;",
+  "pass notify_thread: false to opt out.",
 ].join(" ");
 
 const ENQUEUE_DESCRIPTION = [
   "Enqueue a drafted plan: every task is inserted atomically (all or none) with the plan's",
   "contract appended to its brief, dependencies mapped to task keys, and the plan becomes active.",
   "Retrying is safe: an already enqueued plan returns its task keys unchanged.",
+  "The plan keeps the T3 Code thread its proposer recorded; only a plan without one records yours",
+  "(thread_id, or T3CODE_THREAD_ID). notify_thread: false stops reporting the plan, including",
+  "to the proposer's thread.",
   "Call it only after the person agreed to the plan. When direct delegation is off, the person",
   "enqueues it from the dashboard instead. Track progress with get_plan.",
 ].join(" ");
@@ -58,7 +69,7 @@ const proposeOperation = definePlanOperation({
   name: "propose_plan",
   title: "Propose plan",
   description: PROPOSE_DESCRIPTION,
-  inputShape: ProposePlanInput.shape,
+  inputShape: { ...ProposePlanInput.shape, ...PLAN_THREAD_INPUT },
   output: z.looseObject({
     ok: z.boolean(),
     planId: z.string(),
@@ -67,8 +78,9 @@ const proposeOperation = definePlanOperation({
   }),
   hints: WRITES,
   errorCodes: ["invalid_arguments"],
-  run: (input, { workspaceDir }, fail) => {
-    const outcome = proposePlan(workspaceDir, input, OPERATOR_ACTOR);
+  run: (input, { workspaceDir, env }, fail) => {
+    const thread = capturePlanThread(input, env);
+    const outcome = proposePlan(workspaceDir, input, OPERATOR_ACTOR, thread.choice);
     if (!outcome.ok) {
       return fail(
         "invalid_arguments",
@@ -79,7 +91,7 @@ const proposeOperation = definePlanOperation({
       ok: true,
       planId: outcome.plan.id,
       status: outcome.plan.status,
-      warnings: outcome.warnings,
+      warnings: [...outcome.warnings, ...thread.warnings],
     };
   },
 });
@@ -88,7 +100,7 @@ const enqueueOperation = definePlanOperation({
   name: "enqueue_plan",
   title: "Enqueue plan",
   description: ENQUEUE_DESCRIPTION,
-  inputShape: { planId: PlanId },
+  inputShape: { planId: PlanId, ...PLAN_THREAD_INPUT },
   output: z.looseObject({
     planId: z.string(),
     status: z.string(),
@@ -103,14 +115,17 @@ const enqueueOperation = definePlanOperation({
     "invalid_arguments",
     "unexpected_error",
   ],
-  run: ({ planId }, { workspaceDir, env, enforcesDelegationPolicy }, fail) => {
+  run: ({ planId, ...input }, { workspaceDir, env, enforcesDelegationPolicy }, fail) => {
     const refusal = enforcesDelegationPolicy ? directDelegationRefusal(workspaceDir) : undefined;
     if (refusal) return fail(refusal.code, refusal.message);
     const runId = parseRunId(env[RUN_ID_ENV]);
+    const thread = capturePlanThread(input, env);
     const outcome = enqueuePlan({
       workspaceDir,
       planId,
       actor: OPERATOR_ACTOR,
+      ...(thread.target ? { threadTarget: thread.target } : {}),
+      ...(thread.choice.optOut ? { threadOptOut: true } : {}),
       ...(runId !== undefined ? { parentRunId: runId } : {}),
     });
     if (!outcome.ok) {
@@ -129,6 +144,7 @@ const enqueueOperation = definePlanOperation({
       status: outcome.plan.status,
       alreadyEnqueued: outcome.alreadyEnqueued,
       tasks: outcome.tasks,
+      ...(thread.warnings.length > 0 ? { warnings: thread.warnings } : {}),
     };
   },
 });

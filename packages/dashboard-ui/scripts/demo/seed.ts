@@ -19,17 +19,20 @@ import { AutomationStateStore } from "../../../code/src/lib/automation/state";
 import { RunStore } from "../../../code/src/lib/state/run-recorder";
 import { WebhookQueue } from "../../../code/src/lib/state/webhook-queue";
 import { WorkerState } from "../../../code/src/lib/state/worker-state";
+import { seedOlderAutomationRuns } from "./seed-automation-runs";
+import { createRunDescriptions } from "./seed-descriptions";
 import { DELEGATED_RUN, DELEGATING_AUTOMATION, seedLineage } from "./seed-lineage";
 import {
   FEATURED,
-  FEATURED_DESCRIPTION,
   FEATURED_REVIEW_SUMMARY,
   FEATURED_VERIFIED_SHA,
   featuredDelivery,
   featuredReviewDetail,
 } from "./seed-featured";
+import { MODEL_SPLIT_TOML, seedModelSplit } from "./seed-model-split";
 import { SHIPPED_AUTOMATION_RUNS, seedAutoMergeHold, seedAutoMerges } from "./seed-pr-activity";
 import { seedRetries } from "./seed-retries";
+import { seedUsage } from "./seed-usage";
 
 const MIN = 60_000;
 const HOUR = 60 * MIN;
@@ -172,7 +175,7 @@ query = "environment:production level:error"
 min_occurrences = 5
 max_per_tick = 3
 comment_on_action = true
-`;
+${MODEL_SPLIT_TOML}`;
 
 // Dummy values only: the dashboard shows variable names, never values.
 const WORKSPACE_ENV = `AGENT_HARNESS=claude-code,codex
@@ -704,16 +707,6 @@ RUNS.push({
   open: true,
 });
 
-const DESCRIPTIONS: Record<string, string> = {
-  [FEATURED]: FEATURED_DESCRIPTION,
-};
-
-function descriptionFor(run: DemoRun): string | undefined {
-  if (run.key && DESCRIPTIONS[run.key]) return DESCRIPTIONS[run.key];
-  if (!run.title) return undefined;
-  return `# ${run.title}\n\nSee the ticket for context and acceptance criteria.`;
-}
-
 const ticketUrl = (run: DemoRun): string | undefined => {
   if (!run.key || !run.tracker) return undefined;
   if (run.tracker === "jira") return `https://acme.atlassian.net/browse/${run.key}`;
@@ -730,6 +723,7 @@ new WebhookQueue({ dbPath }).close();
 new AutomationStateStore(dbPath).close();
 const db = new Database(dbPath);
 
+const descriptionFor = createRunDescriptions(WORKSPACE_TOML);
 const sorted = [...RUNS].sort((a, b) => b.start - a.start);
 const idByKey = new Map<string, number>();
 const idByAutomation = new Map<string, number>();
@@ -956,8 +950,6 @@ for (const source of ["jira:engineering", "linear:product", "github:developer-to
   db.run("UPDATE cursors SET updated_at = ? WHERE source = ?", [now - 25_000, source]);
 }
 
-const lastAutomationRun = (id: string): DemoRun | undefined =>
-  RUNS.find((r) => r.automation === id);
 const sixHours = 12 * HOUR;
 for (const id of [
   "log-triage",
@@ -967,7 +959,7 @@ for (const id of [
   "security-audit",
 ]) {
   const cron = CRONS[id];
-  const last = lastAutomationRun(id);
+  const last = RUNS.find((r) => r.automation === id);
   const lastAt = last ? ago(last.start) : cron ? occurrence(cron, -1) : now - HOUR;
   const nextAt = cron ? occurrence(cron, 1) : lastAt + sixHours;
   db.run(
@@ -977,6 +969,9 @@ for (const id of [
   );
 }
 
+seedUsage({ db, store });
+seedModelSplit({ db, store, ago });
+seedOlderAutomationRuns({ db, store, ago });
 seedAutoMergeHold({ db, store, startedAt: ago(35) });
 // Auto-merge merged some agent PRs, and a few teammates' PRs (Stats "shipped").
 seedAutoMerges({ db, store, runs: RUNS, ago });

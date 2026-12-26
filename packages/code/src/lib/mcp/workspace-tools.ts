@@ -6,6 +6,7 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 
+import type { DashboardData } from "../observability/dashboard-api";
 import { buildWorkspaceResponse } from "../observability/dashboard-workspace";
 import { buildEnvStatus } from "../observability/env-status";
 import { buildUsageStatus } from "../observability/usage-status";
@@ -13,6 +14,7 @@ import { readWorkspaceText, redactWorkspaceText, SecretMap } from "../proposals/
 import { createWorkerDashboardData } from "../worker/dashboard-read-cli";
 import { readAppliedConfigRecord } from "../workspace/config-reload";
 import { workspaceConfigPath, workspaceDbPath } from "../workspace/paths";
+import { PROMPT_PREVIEW_FIELDS, withPromptPreview } from "./prompt-preview";
 import { jsonResult, READ_ONLY } from "./tool-result";
 import type { McpContext } from "./tool-result";
 
@@ -24,7 +26,14 @@ const WorkspaceConfigOutput = z.looseObject({
   text: z.string().nullable(),
   baseHash: z.string().nullable(),
   redactedSecrets: z.number(),
-  summary: z.looseObject({ status: z.enum(["ok", "missing", "invalid"]) }),
+  summary: z.looseObject({
+    status: z.enum(["ok", "missing", "invalid"]),
+    config: z
+      .looseObject({
+        automations: z.array(z.looseObject({ id: z.string(), ...PROMPT_PREVIEW_FIELDS })),
+      })
+      .optional(),
+  }),
   lastApplied: Reload.nullable(),
   lastRejected: Reload.extend({ reason: z.string() }).nullable(),
 });
@@ -38,6 +47,8 @@ const EnvStatusOutput = z.looseObject({
       requires: z.enum(["all", "any"]),
       keys: z.array(z.object({ name: z.string(), set: z.boolean() })),
       satisfied: z.boolean(),
+      credentialKind: z.enum(["api-token", "oauth"]).optional(),
+      needsReauth: z.boolean().optional(),
     }),
   ),
   note: z.string(),
@@ -47,7 +58,30 @@ const UsageStatusOutput = z.looseObject({
   checkedAt: z.string(),
   chain: z.array(z.string()),
   harnesses: z.array(
-    z.looseObject({ name: z.string(), limited: z.boolean(), limitedUntil: z.string().optional() }),
+    z.looseObject({
+      name: z.string(),
+      limited: z.boolean(),
+      limitedUntil: z.string().optional(),
+      quota: z
+        .looseObject({
+          observedAt: z.string(),
+          reservePercent: z.number(),
+          windows: z.array(
+            z.looseObject({
+              window: z.string(),
+              label: z.string(),
+              utilization: z.number().optional(),
+              usedPercent: z.number().optional(),
+              resetsAt: z.string().optional(),
+              status: z.string().optional(),
+            }),
+          ),
+          summary: z.string(),
+          reserveReached: z.boolean().optional(),
+          blockedUntil: z.string().optional(),
+        })
+        .optional(),
+    }),
   ),
   allPaused: z.boolean(),
   pausedUntil: z.string().optional(),
@@ -69,6 +103,14 @@ function withheldNote(withheldBy: string[]): string {
   );
 }
 
+/** The `GET /api/workspace` body with each automation's prompt cut to a preview. */
+function workspaceSummary(data: DashboardData) {
+  const response = buildWorkspaceResponse(data);
+  if (response.status !== "ok") return response;
+  const automations = response.config.automations.map(withPromptPreview);
+  return { ...response, config: { ...response.config, automations } };
+}
+
 /** `get_workspace_config` document. */
 export function buildWorkspaceConfigDocument(workspaceDir: string): Record<string, unknown> {
   const configPath = workspaceConfigPath(workspaceDir);
@@ -78,7 +120,7 @@ export function buildWorkspaceConfigDocument(workspaceDir: string): Record<strin
   const data = createWorkerDashboardData(workspaceDir);
   let summary;
   try {
-    summary = buildWorkspaceResponse(data);
+    summary = workspaceSummary(data);
   } finally {
     data.close();
   }
@@ -121,7 +163,9 @@ export function registerConfigReadTools(server: McpServer, ctx: McpContext): voi
       description:
         "The raw workspace.toml text (inline secrets replaced by placeholders), its baseHash for " +
         "propose_workspace_change, the parsed and validated summary, and the last applied and " +
-        "rejected reload of the running worker.",
+        "rejected reload of the running worker. The summary cuts each automation's prompt to " +
+        "promptPreview and promptChars: an inline prompt is in full in text, and " +
+        "get_automation_prompt returns the full text of a prompt file.",
       inputSchema: {},
       outputSchema: WorkspaceConfigOutput,
       annotations: READ_ONLY,
@@ -153,10 +197,11 @@ export function registerWorkspaceTools(server: McpServer, ctx: McpContext): void
     {
       title: "Get usage status",
       description:
-        "Is an agent rate-limited? Returns whether each agent harness is paused by a usage limit and " +
-        "until when, whether the whole chain is paused, and the remaining daily caps. Works while the " +
-        "worker runs elsewhere. Use get_env_status for missing credentials and get_overview for " +
-        "overall health.",
+        "Is an agent rate-limited? Returns whether each agent harness is paused by a usage limit or " +
+        "close to its quota limit and until when, its latest reported quota windows where known, " +
+        "whether the whole chain is paused, and the remaining daily caps. Works while the worker " +
+        "runs elsewhere. Use get_env_status for missing credentials and get_overview for overall " +
+        "health.",
       inputSchema: {},
       outputSchema: UsageStatusOutput,
       annotations: READ_ONLY,

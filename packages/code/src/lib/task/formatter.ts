@@ -1,10 +1,11 @@
 import { writeFileSync } from "fs";
 import TurndownService from "turndown";
-import path from "path";
 import { convertADFToMarkdown } from "@devintern/task-trackers";
+import { renderTraitDefinitions } from "../agent/task-prediction";
 import { loadPrompt } from "../prompts/loader";
 import type { LoadPromptOptions } from "../prompts/loader";
 import { untrustedContentBlock } from "../prompts/untrusted-content";
+import { linkLocalAttachments, localAttachmentPath } from "./local-attachment-links";
 import {
   FormattedTaskDetails,
   DetailedRelatedIssue,
@@ -163,13 +164,11 @@ ${untrustedContentBlock(
    * @param taskDetails - Normalized issue, comments, links, and attachments
    * @param trackerBaseUrl - Site URL for resolving relative attachment links
    * @param attachmentMap - Map of remote attachment URLs to local paths
-   * @param outputPath - Path where the prompt will be saved (for relative image links)
    */
   static formatTaskForAgent(
     taskDetails: FormattedTaskDetails,
     trackerBaseUrl?: string,
     attachmentMap?: Map<string, string>,
-    outputPath?: string,
     richContentConverter: RichContentConverter = convertADFToMarkdown,
     retryContext?: RetryPromptContext,
   ): string {
@@ -183,6 +182,7 @@ ${untrustedContentBlock(
       linkedResources,
       relatedIssues,
       comments,
+      omittedCommentCount,
       attachments,
       stackedOnSection,
     } = taskDetails;
@@ -216,9 +216,9 @@ ${untrustedContentBlock(overviewLines.join("\n"), "task overview")}
 
     // Use rendered description if available, otherwise fall back to raw description
     const descriptionMarkdown = renderedDescription
-      ? this.convertHtmlToMarkdown(renderedDescription, trackerBaseUrl, attachmentMap, outputPath)
+      ? this.convertHtmlToMarkdown(renderedDescription, trackerBaseUrl, attachmentMap)
       : description
-        ? richContentConverter(description)
+        ? this.convertRawContent(description, richContentConverter, attachmentMap)
         : "";
     if (descriptionMarkdown.trim()) {
       prompt += untrustedContentBlock(descriptionMarkdown.trimEnd(), "task description") + "\n\n";
@@ -230,12 +230,16 @@ ${untrustedContentBlock(overviewLines.join("\n"), "task overview")}
     // Add linked resources
     if (linkedResources.length > 0) {
       let body = "";
+      // Markdown-native trackers list the description's raw URLs here too.
+      const isMarkdown = typeof description === "string" && !renderedDescription;
+      const link = (value: string | undefined) =>
+        isMarkdown && value ? linkLocalAttachments(value, attachmentMap) : value;
       linkedResources.forEach((resource) => {
         switch (resource.type) {
           case "custom_field_link":
           case "description_link":
           case "rich_text_link":
-            body += `- **${resource.description}**: ${resource.url}\n`;
+            body += `- **${link(resource.description)}**: ${link(resource.url)}\n`;
             if (resource.field && resource.type === "custom_field_link") {
               body += `  (from field: ${resource.field})\n`;
             }
@@ -287,11 +291,12 @@ ${untrustedContentBlock(overviewLines.join("\n"), "task overview")}
                   issue.renderedDescription,
                   trackerBaseUrl,
                   attachmentMap,
-                  outputPath,
                 ) + "\n";
             } else if (issue.description) {
               body += "\n**Description:**\n";
-              body += richContentConverter(issue.description) + "\n";
+              body +=
+                this.convertRawContent(issue.description, richContentConverter, attachmentMap) +
+                "\n";
             }
 
             body += "\n---\n\n";
@@ -312,17 +317,9 @@ ${untrustedContentBlock(overviewLines.join("\n"), "task overview")}
         let attachmentUrl: string;
 
         // Check if we have a local path for this attachment
-        if (attachmentMap && attachmentMap.has(att.content)) {
-          const localPath = attachmentMap.get(att.content)!;
-          if (outputPath) {
-            // Calculate relative path from output file to attachment
-            const outputDir = path.dirname(outputPath);
-            attachmentUrl = path.relative(outputDir, localPath);
-            // Ensure forward slashes for markdown compatibility
-            attachmentUrl = attachmentUrl.replace(/\\/g, "/");
-          } else {
-            attachmentUrl = localPath;
-          }
+        const localPath = attachmentMap?.get(att.content);
+        if (localPath) {
+          attachmentUrl = localAttachmentPath(localPath);
         } else {
           // Fall back to original URL (may require authentication)
           attachmentUrl = att.content.startsWith("http")
@@ -332,12 +329,14 @@ ${untrustedContentBlock(overviewLines.join("\n"), "task overview")}
               : att.content;
         }
 
+        const details = this.formatAttachmentDetails(att);
+
         // For images, use markdown image syntax; for others, use link syntax
-        const isImage = att.mimeType.startsWith("image/");
-        if (isImage && attachmentMap && attachmentMap.has(att.content)) {
-          body += `- **${att.filename}**:\n  ![${att.filename}](${attachmentUrl})\n  (${att.mimeType}, ${this.formatFileSize(att.size)}) - uploaded by ${att.author}\n\n`;
+        const isImage = att.mimeType?.startsWith("image/");
+        if (isImage && localPath) {
+          body += `- **${att.filename}**:\n  ![${att.filename}](${attachmentUrl})\n  ${details.trimStart()}\n\n`;
         } else {
-          body += `- **[${att.filename}](${attachmentUrl})** (${att.mimeType}, ${this.formatFileSize(att.size)}) - uploaded by ${att.author}\n`;
+          body += `- **[${att.filename}](${attachmentUrl})**${details}\n`;
         }
       });
       prompt +=
@@ -361,14 +360,11 @@ ${untrustedContentBlock(overviewLines.join("\n"), "task overview")}
 
         if (comment.renderedBody) {
           body +=
-            this.convertHtmlToMarkdown(
-              comment.renderedBody,
-              trackerBaseUrl,
-              attachmentMap,
-              outputPath,
-            ) + "\n\n";
+            this.convertHtmlToMarkdown(comment.renderedBody, trackerBaseUrl, attachmentMap) +
+            "\n\n";
         } else if (comment.body) {
-          body += richContentConverter(comment.body) + "\n\n";
+          body +=
+            this.convertRawContent(comment.body, richContentConverter, attachmentMap) + "\n\n";
         }
 
         body += "---\n\n";
@@ -377,6 +373,9 @@ ${untrustedContentBlock(overviewLines.join("\n"), "task overview")}
         "## Comments and Discussion\n\n" +
         untrustedContentBlock(body.trimEnd(), "comments") +
         "\n\n";
+    }
+    if (omittedCommentCount) {
+      prompt += `${TaskFormatter.omittedCommentsNote(omittedCommentCount)}\n\n`;
     }
 
     // Add implementation instructions
@@ -404,13 +403,11 @@ If you need clarification on any requirements or if the task description is uncl
    * @param html - Rendered HTML from tracker
    * @param trackerBaseUrl - Site URL for relative links
    * @param attachmentMap - Remote URL to local path map
-   * @param outputPath - Output file path for relative image links
    */
   static convertHtmlToMarkdown(
     html: string,
     trackerBaseUrl?: string,
     attachmentMap?: Map<string, string>,
-    outputPath?: string,
   ): string {
     if (!html) return "";
 
@@ -449,15 +446,7 @@ If you need clarification on any requirements or if the task description is uncl
             for (const candidateUrl of candidateUrls) {
               if (attachmentMap.has(candidateUrl)) {
                 const localPath = attachmentMap.get(candidateUrl)!;
-                if (outputPath) {
-                  // Calculate relative path from output file to attachment
-                  const outputDir = path.dirname(outputPath);
-                  const relativePath = path.relative(outputDir, localPath);
-                  // Ensure forward slashes for markdown compatibility
-                  return `![${altText}](${relativePath.replace(/\\/g, "/")})`;
-                } else {
-                  return `![${altText}](${localPath})`;
-                }
+                return `![${altText}](${localAttachmentPath(localPath)})`;
               }
             }
           }
@@ -512,6 +501,30 @@ If you need clarification on any requirements or if the task description is uncl
     return markdown || undefined;
   }
 
+  /**
+   * Convert an unrendered body to markdown. Markdown-native bodies (plain
+   * strings) get their attachment URLs pointed at the downloaded files.
+   */
+  private static convertRawContent(
+    content: unknown,
+    richContentConverter: RichContentConverter,
+    attachmentMap: Map<string, string> | undefined,
+  ): string {
+    const markdown = richContentConverter(content);
+    return typeof content === "string" ? linkLocalAttachments(markdown, attachmentMap) : markdown;
+  }
+
+  /** The ` (type, size) - uploaded by author` suffix, from whatever is known. */
+  private static formatAttachmentDetails(
+    attachment: FormattedTaskDetails["attachments"][number],
+  ): string {
+    const { mimeType, size, author } = attachment;
+    const facts = [mimeType, size === undefined ? undefined : this.formatFileSize(size)]
+      .filter(Boolean)
+      .join(", ");
+    return (facts ? ` (${facts})` : "") + (author ? ` - uploaded by ${author}` : "");
+  }
+
   /** Format a byte count as a human-readable size string. */
   static formatFileSize(bytes: number): string {
     if (bytes === 0) return "0 Bytes";
@@ -542,11 +555,10 @@ If you need clarification on any requirements or if the task description is uncl
       taskDetails,
       trackerBaseUrl,
       attachmentMap,
-      outputPath,
       richContentConverter,
       retryContext,
     );
-    writeFileSync(outputPath, formattedContent, "utf8");
+    writeFileSync(outputPath, formattedContent, { encoding: "utf8", mode: 0o600 });
     return outputPath;
   }
 
@@ -635,7 +647,6 @@ If you need clarification on any requirements or if the task description is uncl
    * @param description - Raw description (string or tracker-native rich content)
    * @param trackerBaseUrl - Site URL for resolving relative links
    * @param attachmentMap - Map of remote attachment URLs to local paths
-   * @param outputPath - Output file path for relative image links
    * @param richContentConverter - Converter for tracker-native rich content
    */
   private static renderDescription(
@@ -643,19 +654,13 @@ If you need clarification on any requirements or if the task description is uncl
     description: unknown,
     trackerBaseUrl: string | undefined,
     attachmentMap: Map<string, string> | undefined,
-    outputPath: string | undefined,
     richContentConverter: RichContentConverter,
   ): string {
     if (renderedDescription) {
-      return this.convertHtmlToMarkdown(
-        renderedDescription,
-        trackerBaseUrl,
-        attachmentMap,
-        outputPath,
-      );
+      return this.convertHtmlToMarkdown(renderedDescription, trackerBaseUrl, attachmentMap);
     }
     if (description) {
-      return richContentConverter(description);
+      return this.convertRawContent(description, richContentConverter, attachmentMap);
     }
     return "";
   }
@@ -720,20 +725,32 @@ If you need clarification on any requirements or if the task description is uncl
     return section.trimEnd();
   }
 
+  /** Tells the agent the thread it sees is incomplete, without quoting any of it. */
+  private static omittedCommentsNote(count: number): string {
+    return (
+      `**Note:** ${count} comment(s) by people without write access to the repository were ` +
+      "left out, so the discussion above is not the complete thread."
+    );
+  }
+
+  /** The framed recent comments, plus the note about withheld ones. */
+  private static commentsPromptSection(recent: string, omitted: number | undefined): string {
+    const framed = this.frameExternal(recent, "comments");
+    return omitted ? `${framed}\n\n${this.omittedCommentsNote(omitted)}`.trim() : framed;
+  }
+
   /**
    * Render the most recent three comments as a prompt section.
    *
    * @param comments - All task comments (newest appended last)
    * @param trackerBaseUrl - Site URL for resolving relative links
    * @param attachmentMap - Map of remote attachment URLs to local paths
-   * @param outputPath - Output file path for relative image links
    * @param richContentConverter - Converter for tracker-native rich content
    */
   private static renderRecentComments(
     comments: Comment[],
     trackerBaseUrl: string | undefined,
     attachmentMap: Map<string, string> | undefined,
-    outputPath: string | undefined,
     richContentConverter: RichContentConverter,
   ): string {
     if (comments.length === 0) return "";
@@ -743,14 +760,9 @@ If you need clarification on any requirements or if the task description is uncl
     comments.slice(-3).forEach((comment) => {
       section += `**${comment.author}**: `;
       if (comment.renderedBody) {
-        section += this.convertHtmlToMarkdown(
-          comment.renderedBody,
-          trackerBaseUrl,
-          attachmentMap,
-          outputPath,
-        );
+        section += this.convertHtmlToMarkdown(comment.renderedBody, trackerBaseUrl, attachmentMap);
       } else if (comment.body) {
-        section += richContentConverter(comment.body);
+        section += this.convertRawContent(comment.body, richContentConverter, attachmentMap);
       }
       section += "\n\n";
     });
@@ -763,13 +775,11 @@ If you need clarification on any requirements or if the task description is uncl
    * @param taskDetails - Normalized task details
    * @param trackerBaseUrl - Optional tracker base URL
    * @param attachmentMap - Optional attachment URL map
-   * @param outputPath - Optional output path for relative links
    */
   static formatClarityAssessment(
     taskDetails: FormattedTaskDetails,
     trackerBaseUrl?: string,
     attachmentMap?: Map<string, string>,
-    outputPath?: string,
     richContentConverter: RichContentConverter = convertADFToMarkdown,
     promptOptions: LoadPromptOptions = {},
   ): string {
@@ -790,7 +800,6 @@ If you need clarification on any requirements or if the task description is uncl
       description,
       trackerBaseUrl,
       attachmentMap,
-      outputPath,
       richContentConverter,
     );
 
@@ -814,16 +823,11 @@ If you need clarification on any requirements or if the task description is uncl
           this.renderRelatedIssuesSummary(relatedIssues),
           "related work items",
         ),
-        comments: this.frameExternal(
-          this.renderRecentComments(
-            comments,
-            trackerBaseUrl,
-            attachmentMap,
-            outputPath,
-            richContentConverter,
-          ),
-          "comments",
+        comments: this.commentsPromptSection(
+          this.renderRecentComments(comments, trackerBaseUrl, attachmentMap, richContentConverter),
+          taskDetails.omittedCommentCount,
         ),
+        taskTraits: renderTraitDefinitions(),
       },
       promptOptions,
     );
@@ -848,11 +852,10 @@ If you need clarification on any requirements or if the task description is uncl
       taskDetails,
       trackerBaseUrl,
       attachmentMap,
-      outputPath,
       undefined,
       promptOptions,
     );
-    writeFileSync(outputPath, formattedContent, "utf8");
+    writeFileSync(outputPath, formattedContent, { encoding: "utf8", mode: 0o600 });
     return outputPath;
   }
 
@@ -862,13 +865,11 @@ If you need clarification on any requirements or if the task description is uncl
    * @param taskDetails - Normalized task details
    * @param trackerBaseUrl - Optional tracker base URL
    * @param attachmentMap - Optional attachment URL map
-   * @param outputPath - Optional output path for relative links
    */
   static formatEstimationPrompt(
     taskDetails: FormattedTaskDetails,
     trackerBaseUrl?: string,
     attachmentMap?: Map<string, string>,
-    outputPath?: string,
     richContentConverter: RichContentConverter = convertADFToMarkdown,
     promptOptions: LoadPromptOptions = {},
   ): string {
@@ -889,7 +890,6 @@ If you need clarification on any requirements or if the task description is uncl
       description,
       trackerBaseUrl,
       attachmentMap,
-      outputPath,
       richContentConverter,
     );
 
@@ -913,15 +913,9 @@ If you need clarification on any requirements or if the task description is uncl
           this.renderRelatedIssuesSummary(relatedIssues),
           "related work items",
         ),
-        comments: this.frameExternal(
-          this.renderRecentComments(
-            comments,
-            trackerBaseUrl,
-            attachmentMap,
-            outputPath,
-            richContentConverter,
-          ),
-          "comments",
+        comments: this.commentsPromptSection(
+          this.renderRecentComments(comments, trackerBaseUrl, attachmentMap, richContentConverter),
+          taskDetails.omittedCommentCount,
         ),
       },
       promptOptions,
@@ -947,11 +941,10 @@ If you need clarification on any requirements or if the task description is uncl
       taskDetails,
       trackerBaseUrl,
       attachmentMap,
-      outputPath,
       undefined,
       promptOptions,
     );
-    writeFileSync(outputPath, formattedContent, "utf8");
+    writeFileSync(outputPath, formattedContent, { encoding: "utf8", mode: 0o600 });
     return outputPath;
   }
 }

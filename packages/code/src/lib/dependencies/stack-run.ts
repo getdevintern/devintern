@@ -50,6 +50,11 @@ export interface RunStackDeps {
   defaultBranch(): Promise<string>;
   log?: (message: string) => void;
   warn?: (message: string) => void;
+  /**
+   * Leave a rebased, already-published branch for publish to push (under its
+   * lease). Set for confidential tasks, whose unfinished runs may not push.
+   */
+  deferPush?: boolean;
 }
 
 /** Outcome of {@link reconcileRunStackBase}. */
@@ -168,6 +173,46 @@ async function cutPointOnTarget(
 }
 
 /**
+ * Publish the rebase of an already-published branch, with a lease on the commit
+ * the guard checked.
+ *
+ * @returns The blocked result when the push fails
+ */
+async function pushRebasedBranch(
+  deps: RunStackDeps,
+  published: { branch: string; sha: string },
+  headSha: string,
+  context: { why: string; target: string },
+): Promise<RunStackBaseResult | undefined> {
+  const { branch, sha } = published;
+  const { why, target } = context;
+  const push = await deps.git(
+    [
+      "push",
+      `--force-with-lease=refs/heads/${branch}:${sha}`,
+      "origin",
+      `HEAD:refs/heads/${branch}`,
+    ],
+    { GIT_TERMINAL_PROMPT: "0" },
+  );
+  if (!push.success) {
+    return {
+      kind: "blocked",
+      reason:
+        `${why}; this run's branch '${branch}' was rebased onto '${target}' locally, but ` +
+        `updating origin/${branch} (${sha.slice(0, 7)}) failed: ${tail(`${push.output}\n${push.error ?? ""}`)}. ` +
+        `Push it with \`git push --force-with-lease=${branch}:${sha}\` and open the PR against '${target}', or re-run this task.`,
+    };
+  }
+  // Keep the tracking ref in step so publish sees the branch as pushed.
+  await deps.git(["update-ref", `refs/remotes/origin/${branch}`, headSha]);
+  (deps.log ?? console.log)(
+    `📤 Updated origin/${branch} to the rebased branch (lease ${sha.slice(0, 7)})`,
+  );
+  return undefined;
+}
+
+/**
  * Re-resolve a stacked run's base right before a step that uses it.
  *
  * @param base - The stack base the run started on (its current target)
@@ -272,29 +317,9 @@ export async function reconcileRunStackBase(
         `Resolve the conflict on the preserved branch and open the PR against '${target}', or re-run this task.`,
     };
   }
-  if (rebase.kind === "rebased" && published.kind === "published") {
-    const { branch, sha } = published;
-    const push = await git(
-      [
-        "push",
-        `--force-with-lease=refs/heads/${branch}:${sha}`,
-        "origin",
-        `HEAD:refs/heads/${branch}`,
-      ],
-      { GIT_TERMINAL_PROMPT: "0" },
-    );
-    if (!push.success) {
-      return {
-        kind: "blocked",
-        reason:
-          `${why}; this run's branch '${branch}' was rebased onto '${target}' locally, but ` +
-          `updating origin/${branch} (${sha.slice(0, 7)}) failed: ${tail(`${push.output}\n${push.error ?? ""}`)}. ` +
-          `Push it with \`git push --force-with-lease=${branch}:${sha}\` and open the PR against '${target}', or re-run this task.`,
-      };
-    }
-    // Keep the tracking ref in step so publish sees the branch as pushed.
-    await git(["update-ref", `refs/remotes/origin/${branch}`, rebase.headSha]);
-    log(`📤 Updated origin/${branch} to the rebased branch (lease ${sha.slice(0, 7)})`);
+  if (rebase.kind === "rebased" && published.kind === "published" && !deps.deferPush) {
+    const blocked = await pushRebasedBranch(deps, published, rebase.headSha, { why, target });
+    if (blocked) return blocked;
   }
   const summary =
     rebase.kind === "rebased"

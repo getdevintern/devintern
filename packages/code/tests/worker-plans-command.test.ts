@@ -242,6 +242,30 @@ describe("devintern worker plans actions", () => {
     expect(human.stdout.join("\n")).toContain("Which backoff?");
   });
 
+  test("questions shows a recommendation next to the plain options", async () => {
+    const planId = await activePlan();
+    ask(planId);
+    const recommendation = { option: "jitter", reason: "It spreads the load." };
+    store((plans) =>
+      plans.supervision().addQuestion({
+        planId,
+        question: "Which retry?",
+        options: ["fixed", "jitter"],
+        askedBy: "supervisor",
+        recommendation,
+      }),
+    );
+    const { body } = await json("questions", [planId]);
+    const [plain, recommended] = body.questions as object[];
+    expect(plain).not.toHaveProperty("recommendation");
+    expect(recommended).toMatchObject({ options: ["fixed", "jitter"], recommendation });
+    const human = (await run("questions", [planId])).stdout.join("\n");
+    expect(human).toContain(
+      "      - fixed\n      - jitter\n      Recommended: jitter\n      Why: It spreads the load.",
+    );
+    expect(human.match(/Recommended:/g)).toHaveLength(1);
+  });
+
   test("questions of an unknown plan fails", async () => {
     await expectFailure("questions", ["plan_missing"], "not_found", ["list-plans"]);
   });
@@ -392,7 +416,7 @@ describe("devintern worker plans actions", () => {
     for (const name of ["propose", "enqueue", "pause", "resume", "cancel", "wait"]) {
       expect(help).toContain(`plans ${name} `);
     }
-    for (const name of ["questions", "answer", "instruct"]) {
+    for (const name of ["questions", "answer", "dismiss", "instruct"]) {
       expect(help).toContain(`plans ${name} <planId>`);
     }
     const wait = await run("wait", ["--help"]);

@@ -14,14 +14,15 @@ import type {
 } from "@devintern/task-trackers";
 
 import {
+  authUnreachable,
   isUnsupportedAction,
   refreshRelayUrl,
   scopesOf,
   sessionAccessToken,
   withTimeout,
 } from "./oauth-relay-common";
-import { connectRequest } from "./state";
-import type { RelayConnectDeps } from "./state";
+import { connectRequest, workerFields } from "./state";
+import type { RelayConnectDeps, RelayRegistration } from "./state";
 
 /** A code exchange's relay identifier; the code itself stays with the relay. */
 export interface PendingLinearTokenExchange {
@@ -31,6 +32,44 @@ export interface PendingLinearTokenExchange {
   relayUrl: string;
   /** The pasted callback code, when the callback did not reach the relay. */
   code?: string;
+  /** Team the relay binds the organization to when it registers during the exchange. */
+  team?: string;
+}
+
+/**
+ * What the relay did about registering the organization during the exchange.
+ * Absent from the response of an older relay.
+ */
+export type LinearExchangeRegistration =
+  | { status: "registered"; registrations: RelayRegistration[] }
+  | { status: "refused"; error: string }
+  | { status: "failed" };
+
+/** What a code exchange returns. */
+export interface LinearExchangeResult {
+  tokens: LinearTokenSet;
+  registration?: LinearExchangeRegistration;
+}
+
+/** Anything unrecognized reads as `failed`, so the caller registers separately. */
+function registrationFrom(body: unknown): LinearExchangeRegistration | undefined {
+  const value = (body as { registration?: unknown } | null)?.registration;
+  if (value === undefined || value === null) return undefined;
+  const { status, code, error, registrations } = value as Record<string, unknown>;
+  if (status === "registered" && Array.isArray(registrations)) {
+    return { status, registrations: registrations as RelayRegistration[] };
+  }
+  if (status === "refused" && code === "linear_org_owned_by_other_account") {
+    return {
+      status,
+      error:
+        typeof error === "string"
+          ? error
+          : "This Linear organization is connected to another DevIntern account. " +
+            "Run again with --takeover to move it to this account",
+    };
+  }
+  return { status: "failed" };
 }
 
 /** A token request the relay may refuse for good or only temporarily. */
@@ -72,12 +111,8 @@ function tokenSetFrom(body: unknown, now: () => number): LinearTokenSet {
   };
 }
 
-async function readTokenResponse(
-  response: Response,
-  now: () => number,
-  action: "exchange" | "refresh",
-): Promise<LinearTokenSet> {
-  if (!response.ok) await tokenError(response, action);
+async function readRefreshResponse(response: Response, now: () => number): Promise<LinearTokenSet> {
+  if (!response.ok) await tokenError(response, "refresh");
   return tokenSetFrom(await response.json().catch(() => null), now);
 }
 
@@ -91,7 +126,7 @@ async function readTokenResponse(
 export async function exchangeLinearOAuthToken(
   pending: PendingLinearTokenExchange,
   deps: RelayConnectDeps & { accessToken: string; now?: () => number },
-): Promise<LinearTokenSet> {
+): Promise<LinearExchangeResult> {
   const response = await connectRequest(
     deps.accessToken,
     {
@@ -99,6 +134,8 @@ export async function exchangeLinearOAuthToken(
       state: pending.state,
       codeVerifier: pending.codeVerifier,
       ...(pending.code ? { code: pending.code } : {}),
+      ...(pending.team ? { team: pending.team } : {}),
+      ...workerFields(deps),
     },
     {
       ...deps,
@@ -106,7 +143,13 @@ export async function exchangeLinearOAuthToken(
       fetchImpl: withTimeout(deps.fetchImpl),
     },
   );
-  return readTokenResponse(response, deps.now ?? Date.now, "exchange");
+  if (!response.ok) await tokenError(response, "exchange");
+  const body: unknown = await response.json().catch(() => null);
+  const registration = registrationFrom(body);
+  return {
+    tokens: tokenSetFrom(body, deps.now ?? Date.now),
+    ...(registration ? { registration } : {}),
+  };
 }
 
 /** What a refresh needs beyond the stored credential. */
@@ -119,7 +162,10 @@ export interface RelayLinearRefreshOptions {
   now?: () => number;
 }
 
-function refreshUnavailable(): LinearTokenError {
+function refreshUnavailable(outageReason?: string): LinearTokenError {
+  if (outageReason !== undefined) {
+    return new LinearTokenError(...authUnreachable("Linear", outageReason));
+  }
   return new LinearTokenError(
     503,
     "relay_unavailable",
@@ -149,6 +195,6 @@ export function createRelayLinearRefresh(
       },
       { relayUrl, fetchImpl: withTimeout(options.fetchImpl) },
     );
-    return readTokenResponse(response, options.now ?? Date.now, "refresh");
+    return readRefreshResponse(response, options.now ?? Date.now);
   };
 }

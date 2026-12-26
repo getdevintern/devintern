@@ -1,6 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 
+import { AgentUsageSection } from "@/components/AgentUsage";
 import { ActivityHeatmap } from "@/components/ActivityHeatmap";
+import { AutomationStatsSection } from "@/components/AutomationStats";
+import { PrOutcomesSection } from "@/components/PrOutcomes";
+import { SplitComparisonSection } from "@/components/SplitComparison";
 import { ShareCardButton, ShareCardDialog } from "@/components/ShareCardDialog";
 import { EmptyState, FilterGroup } from "@/components/shared";
 import {
@@ -534,8 +538,18 @@ export function StatsContent({
                   <HarnessTable rows={stats.byHarness} />
                 </section>
               ) : null}
+
+              <AutomationStatsSection rows={stats.automations} />
+
+              <AgentUsageSection
+                usage={stats.agentUsage}
+                empty="No finished agent calls recorded for the runs in this window."
+              />
             </>
           ) : null}
+
+          <PrOutcomesSection outcomes={stats.prOutcomes} />
+          <SplitComparisonSection comparisons={stats.splitComparisons} />
         </>
       ) : null}
     </div>

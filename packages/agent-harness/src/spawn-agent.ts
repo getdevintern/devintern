@@ -3,9 +3,9 @@
  * process-group reaper.
  *
  * Callers resolve the harness and build args as before, then call
- * {@link spawnAgent} instead of `spawnReapable` directly. Without a sandbox
- * the behavior is byte-identical to today's direct spawn; with one, the
- * invocation is rewritten by the provider first.
+ * {@link spawnAgent} instead of `spawnReapable` directly. Every run gets a
+ * private temp directory (see `run-temp-dir.ts`); with a sandbox, the
+ * invocation is also rewritten by the provider first.
  */
 
 import { spawnSync } from "child_process";
@@ -14,7 +14,15 @@ import { existsSync } from "fs";
 import { tmpdir } from "os";
 import { dirname, isAbsolute, join, resolve } from "path";
 import { StringDecoder } from "string_decoder";
+import { spawnInAgentCgroup } from "./agent-cgroup.js";
+import type { AgentTaskEvents, TaskEventSupport } from "./limit-types.js";
+import { resolveOutputBaseDir } from "./private-dir.js";
 import { spawnReapable } from "./process-reaper.js";
+import { createRunTempDir } from "./run-temp-dir.js";
+import type { RunTempDir } from "./run-temp-dir.js";
+import { followTaskEvents, taskEventSupport } from "./task-events/decode-child.js";
+import type { DecodedRun } from "./task-events/decode-child.js";
+import type { AgentHarness } from "./types.js";
 import {
   defaultMuseCredentialPath,
   museCredentialPath,
@@ -41,6 +49,13 @@ export interface SpawnAgentOptions {
    * events so no execution path can silently skip persistence.
    */
   sink?: AgentOutputSink;
+  /**
+   * Collect this harness's typed events when it has them (see
+   * `AgentHarness.taskEvents`), from its event output or its session log. The
+   * child's `stdout` and `stderr`, and so the sink, still carry plain text; the events come back as
+   * {@link SpawnedAgent.run}. `AGENT_HARNESS_PLAIN_OUTPUT` turns this off.
+   */
+  taskEvents?: Pick<AgentHarness, "name" | "taskEvents">;
 }
 
 /** Terminal outcome of a spawned agent process, as seen by the sink. */
@@ -51,6 +66,8 @@ export interface AgentRunOutcome {
   signal: NodeJS.Signals | null;
   /** Spawn failure message (e.g. ENOENT); absent on a normal exit. */
   error?: string;
+  /** Typed events of a run with event output, for usage-limit classification. */
+  events?: AgentTaskEvents;
 }
 
 /**
@@ -70,11 +87,15 @@ export interface AgentOutputSink {
 export interface SpawnedAgent {
   child: ChildProcess;
   /**
-   * Tear down sandbox resources that outlive the child (microVMs). Callers
-   * must await this after the child exits and on timeout/kill paths (after
-   * `reapTree`). No-op when unsandboxed.
+   * Remove the run's private temp directory and tear down sandbox resources
+   * that outlive the child (microVMs). Callers must call this after the child
+   * exits, when it fails to spawn, and on timeout/kill paths (after
+   * `reapTree`). The directory is removed synchronously, so it is gone even
+   * when the caller exits without awaiting the rest.
    */
   cleanup: () => Promise<void>;
+  /** Present when the run uses {@link SpawnAgentOptions.taskEvents}. */
+  run?: DecodedRun;
 }
 
 /**
@@ -177,7 +198,7 @@ export function buildDefaultSandboxPolicy(workingDir: string): SandboxPolicy {
   return {
     writablePaths: [
       workingDir,
-      process.env.DEVINTERN_OUTPUT_DIR || "/tmp/devintern-tasks",
+      resolveOutputBaseDir(),
       tempScope,
       ...browserCaches,
       ...extraWritable,
@@ -335,26 +356,53 @@ export function museCredentialGuard(
 }
 
 export async function spawnAgent(options: SpawnAgentOptions): Promise<SpawnedAgent> {
-  const { resolvedPath, args, spawnOptions = {}, sandbox, sink } = options;
+  const { resolvedPath, sandbox, sink } = options;
+  const events = eventRun(options);
+  const args = events?.args ?? options.args;
+  /** Spawn, decode event output when requested, then attach the sink to the result. */
+  const start = (path: string, argv: readonly string[], opts: SpawnOptions) => {
+    const child = spawnInAgentCgroup(() => spawnReapable(path, argv, opts));
+    const releaseOutput = events || sink ? holdOutput(child) : undefined;
+    const run =
+      events &&
+      followTaskEvents(child, events.support, {
+        args: options.args,
+        cwd: typeof opts.cwd === "string" ? opts.cwd : process.cwd(),
+        env: opts.env ?? process.env,
+        now: Date.now,
+      });
+    attachOutputSink(child, sink, run);
+    releaseOutput?.();
+    return { child, ...(run ? { run } : {}) };
+  };
+
+  let temp: RunTempDir | undefined;
+  let releaseSandbox: (() => Promise<void>) | undefined;
+  const cleanup = async (): Promise<void> => {
+    try {
+      temp?.remove();
+    } finally {
+      const release = releaseSandbox;
+      releaseSandbox = undefined;
+      await release?.();
+    }
+  };
 
   try {
-    if (!sandbox) {
-      const child = spawnReapable(resolvedPath, args, spawnOptions);
-      attachOutputSink(child, sink);
-      return { child, cleanup: async () => {} };
-    }
+    temp = createRunTempDir();
+    const childEnv = { ...(options.spawnOptions?.env ?? process.env), ...temp.env };
+    const spawnOptions: SpawnOptions = { ...options.spawnOptions, env: childEnv };
+    if (!sandbox) return { ...start(resolvedPath, args, spawnOptions), cleanup };
 
     const workingDir =
       options.policy?.workingDir ?? (spawnOptions.cwd as string | undefined) ?? process.cwd();
     const defaults = buildDefaultSandboxPolicy(workingDir);
-    // The child env is exactly what gets spawned below (before the provider's
-    // overlay), so providers can decide overrides against it instead of the
-    // CLI's own process.env.
-    const childEnv = spawnOptions.env ?? process.env;
     const policy: SandboxPolicy = {
       ...defaults,
       harnessName: sandbox.harnessName,
       ...options.policy,
+      // Exactly what gets spawned below (before the provider's overlay), so
+      // providers decide overrides against it, not the CLI's own process.env.
       env: childEnv,
       writablePaths: [...defaults.writablePaths, ...(options.policy?.writablePaths ?? [])],
     };
@@ -364,7 +412,7 @@ export async function spawnAgent(options: SpawnAgentOptions): Promise<SpawnedAge
       policy.harnessName,
       args,
       process.platform,
-      spawnOptions.env ?? process.env,
+      childEnv,
     );
     if (credentialGuard && "error" in credentialGuard) {
       throw new Error(credentialGuard.error);
@@ -379,16 +427,10 @@ export async function spawnAgent(options: SpawnAgentOptions): Promise<SpawnedAge
     }
     const guardedArgs = applyNestingGuard(sandbox.provider.name, policy.harnessName, args);
     const wrapped = await sandbox.provider.wrapCommand(resolvedPath, guardedArgs, policy);
-    const env = wrapped.env
-      ? { ...(spawnOptions.env ?? process.env), ...wrapped.env }
-      : spawnOptions.env;
+    releaseSandbox = wrapped.cleanup;
+    const env = { ...childEnv, ...wrapped.env };
 
-    const child = spawnReapable(wrapped.path, wrapped.args, { ...spawnOptions, env });
-    attachOutputSink(child, sink);
-    return {
-      child,
-      cleanup: wrapped.cleanup ?? (async () => {}),
-    };
+    return { ...start(wrapped.path, wrapped.args, { ...spawnOptions, env }), cleanup };
   } catch (error) {
     // A sandbox that throws before the child exists must still close the sink
     // so the run leaves a usable (header-only) log instead of a dangling fd.
@@ -397,8 +439,50 @@ export async function spawnAgent(options: SpawnAgentOptions): Promise<SpawnedAge
       signal: null,
       error: error instanceof Error ? error.message : String(error),
     });
+    await cleanup().catch(() => {});
     throw error;
   }
+}
+
+/**
+ * Keep a child's output from flowing until the caller of {@link spawnAgent} has
+ * had the chance to listen. A `data` listener starts its stream on the next
+ * tick, and that tick can run before the caller's `await spawnAgent(...)`
+ * continues, so output would reach only the listeners attached here.
+ *
+ * Call before attaching any listener to the child's streams.
+ *
+ * @param child - The freshly spawned child; only its output streams are used.
+ * @returns Call once the listeners are attached; streams that got one resume
+ *   after the current microtasks and ticks.
+ */
+export function holdOutput(child: Pick<ChildProcess, "stdout" | "stderr">): () => void {
+  // Captured now: event decoding replaces the child's stream properties.
+  const streams = [child.stdout, child.stderr].filter((stream) => stream !== null);
+  for (const stream of streams) stream.pause();
+  return () => {
+    const listened = streams.filter((stream) => stream.listenerCount("data") > 0);
+    for (const stream of streams) {
+      // Untouched streams go back to starting when their first listener arrives.
+      if (!listened.includes(stream))
+        stream.once("newListener", (event) => {
+          if (event === "data") setImmediate(() => stream.resume());
+        });
+    }
+    setImmediate(() => {
+      for (const stream of listened) stream.resume();
+    });
+  };
+}
+
+/** Event support and argv for this spawn, when it runs with typed event output. */
+function eventRun(
+  options: SpawnAgentOptions,
+): { support: TaskEventSupport; args: readonly string[] } | undefined {
+  if (!options.taskEvents) return undefined;
+  const support = taskEventSupport(options.taskEvents, options.spawnOptions?.env ?? process.env);
+  const args = support?.source === "stdout" ? support.withEventArgs(options.args) : options.args;
+  return support && args ? { support, args } : undefined;
 }
 
 /**
@@ -407,7 +491,11 @@ export async function spawnAgent(options: SpawnAgentOptions): Promise<SpawnedAge
  * exactly once (streams `close` after `error`, and kill paths still emit
  * `close`), so a log always gets its footer.
  */
-function attachOutputSink(child: ChildProcess, sink: AgentOutputSink | undefined): void {
+function attachOutputSink(
+  child: ChildProcess,
+  sink: AgentOutputSink | undefined,
+  run: DecodedRun | undefined,
+): void {
   if (!sink) {
     return;
   }
@@ -443,7 +531,8 @@ function attachOutputSink(child: ChildProcess, sink: AgentOutputSink | undefined
     if (stderrRest) {
       sink.stderr(stderrRest);
     }
-    sink.close(outcome);
+    const events = run?.events();
+    sink.close(events ? { ...outcome, events } : outcome);
   };
   child.once("error", (error: Error) => {
     finish({ exitCode: -1, signal: null, error: error.message });

@@ -4,27 +4,23 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { isolatedEnvironment } from "./environment";
 import { cliPath } from "./fixture-workspace";
+import { freePort } from "./free-port";
 import { ensureLoopbackBypassesProxy } from "./loopback-proxy";
+import { killProcessTree, waitForProcessesGone } from "./worker";
 
 const HEALTH_TIMEOUT_MS = 30_000;
 const HEALTH_POLL_INTERVAL_MS = 50;
 const STOP_TIMEOUT_MS = 5_000;
 const PAUSED_QUEUE_WINDOW_MS = 60 * 60 * 1000;
 
-/** Ask the OS for a currently free port on a loopback host. */
-export async function freePort(hostname = "127.0.0.1"): Promise<number> {
-  const server = Bun.serve({
-    hostname,
-    port: 0,
-    fetch: () => new Response("ok"),
-  });
-  try {
-    const port = server.port;
-    if (port === undefined) throw new Error("Bun.serve did not report an assigned port");
-    return port;
-  } finally {
-    server.stop(true);
-  }
+export { freePort };
+
+/** Failover state reported by `GET /health`. */
+export interface HarnessHealth {
+  active: string;
+  chain: string;
+  /** Open limit window end per harness (epoch ms). */
+  rateLimitedUntil: Record<string, number>;
 }
 
 export interface WebhookServerFixtureOptions {
@@ -49,6 +45,8 @@ export interface WebhookServerFixtureOptions {
    * agent stub, e.g. a fake code host or a deterministic `AGENT_CLI_PATH`.
    */
   env?: Record<string, string>;
+  /** Variables to remove from the final environment, isolated defaults included. */
+  omitEnv?: readonly string[];
   /**
    * Server working directory (default: the root). The review pipeline runs
    * `address-review` and friends in this directory, so it must be a checkout.
@@ -75,7 +73,7 @@ export function ensureQueueDb(dbPath: string): void {
  *
  * `WebhookQueue` copies the hardcoded legacy `/tmp/devintern-webhooks/queue.db`
  * only when the target database does not exist yet
- * (`migrateLegacyDb`, packages/code/src/lib/state/webhook-queue.ts). This
+ * (`copyLegacyQueueDb`, packages/code/src/lib/state/webhook-queue-schema.ts). This
  * snapshot lets tests assert that precondition without moving or deleting that
  * product-global path.
  */
@@ -131,6 +129,32 @@ function writeAgentStub(root: string): string {
   return stub;
 }
 
+/** `webhook_events` rows still queued (completed rows are removed), oldest first. */
+export function queuedEventRows(dbPath: string): Array<{ status: string; attempts: number }> {
+  const db = new Database(dbPath, { readonly: true });
+  try {
+    db.run("PRAGMA busy_timeout = 5000");
+    return db
+      .query("SELECT status, attempts FROM webhook_events ORDER BY created_at")
+      .all() as ReturnType<typeof queuedEventRows>;
+  } finally {
+    db.close();
+  }
+}
+
+/** Run records in the queue database with the harness that ran each, oldest first. */
+export function runHarnessRows(dbPath: string): Array<{ status: string; harness: string | null }> {
+  const db = new Database(dbPath, { readonly: true });
+  try {
+    db.run("PRAGMA busy_timeout = 5000");
+    return db.query("SELECT status, harness FROM runs ORDER BY id").all() as ReturnType<
+      typeof runHarnessRows
+    >;
+  } finally {
+    db.close();
+  }
+}
+
 /** Write the queue metadata row that makes the restored failover chain exhausted. */
 function seedFutureRateLimit(dbPath: string, harness: string): void {
   const db = new Database(dbPath);
@@ -180,7 +204,7 @@ async function waitForExit(child: Bun.Subprocess, timeoutMs: number): Promise<bo
 }
 
 /**
- * A built `devintern webhook serve` process bound to an ephemeral loopback port.
+ * A built `devintern webhook serve` process bound to a reserved loopback port.
  *
  * The fixture owns a temporary HOME/workspace/output/queue DB root. `dispose`
  * stops the child with SIGTERM, escalates to SIGKILL, and removes the root, so
@@ -228,6 +252,7 @@ export class WebhookServerFixture {
     if (options.gitlabWebhookSigningToken !== undefined) {
       env.GITLAB_WEBHOOK_SIGNING_TOKEN = options.gitlabWebhookSigningToken;
     }
+    for (const name of options.omitEnv ?? []) delete env[name];
     // Always pre-create the queue DB, even when the review queue is not paused:
     // otherwise the child migrates the legacy /tmp queue into this root and
     // recovers (and processes) whatever pending events it finds.
@@ -236,7 +261,7 @@ export class WebhookServerFixture {
       seedFutureRateLimit(env.WEBHOOK_QUEUE_DB, env.AGENT_HARNESS ?? "claude-code");
     }
     // Captured after setup so tests can assert the precondition that makes
-    // `migrateLegacyDb` skip the product-global legacy path.
+    // `copyLegacyQueueDb` skip the product-global legacy path.
     const preSpawnQueueDb = snapshotQueueDb(env.WEBHOOK_QUEUE_DB);
 
     const port = await freePort();
@@ -279,6 +304,12 @@ export class WebhookServerFixture {
     return this.stderrChunks.join("");
   }
 
+  /** The `harness` section of `GET /health`. */
+  async harnessHealth(): Promise<HarnessHealth> {
+    const response = await fetch(`${this.baseUrl}/health`);
+    return ((await response.json()) as { harness: HarnessHealth }).harness;
+  }
+
   /** Poll the health endpoint until the server is ready or the child exits. */
   private async waitForHealth(): Promise<void> {
     const deadline = Date.now() + HEALTH_TIMEOUT_MS;
@@ -318,6 +349,25 @@ export class WebhookServerFixture {
       }
     }
     await Promise.all(this.captured);
+  }
+
+  /**
+   * Simulate a hard crash: SIGKILL the server and every descendant (the agent
+   * is spawned detached and would otherwise survive), so no shutdown hook runs.
+   * Only processes under this fixture's own child are signalled. The root is
+   * kept. Returns the signalled pids, or `[]` when already stopped.
+   */
+  async crash(): Promise<number[]> {
+    if (this.stopped || this.child.exitCode !== null) return [];
+    this.stopped = true;
+    const pids = killProcessTree(this.child.pid);
+    await this.child.exited;
+    const survivors = await waitForProcessesGone(pids);
+    if (survivors.length > 0) {
+      throw new Error(`processes survived SIGKILL: ${survivors.join(", ")}`);
+    }
+    await Promise.all(this.captured);
+    return pids;
   }
 
   /** Stop the child and remove the temporary root. */

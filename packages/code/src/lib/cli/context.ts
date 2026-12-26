@@ -1,4 +1,5 @@
 import type { ResolvedHarness } from "@devintern/agent-harness";
+import type { PrFailureCode } from "../code-host/shared";
 import { RUN_ORIGIN_ENV } from "../observability/analytics";
 import type { HeldLocks } from "../task/ticket-lock";
 import type { ManualWorkspaceRun } from "../workspace/manual-run";
@@ -13,6 +14,11 @@ export interface ActiveTaskContext {
   /** Ticket title, for linking a pull request found after a failure. */
   summary?: string;
   movedToInProgress: boolean;
+  /**
+   * Verification found requirements that belong outside this repository, so a
+   * delivered run does not resolve the task (a markdown task is not marked Done).
+   */
+  hasRemainingWork?: boolean;
   /**
    * Status a deferred run (usage limit, agent CLI that could not start) hands
    * the ticket back to. Markdown files record the status they had before the
@@ -49,6 +55,10 @@ export interface ActiveTaskContext {
    * escalates even when the incomplete-summary file cannot be written.
    */
   deliveryHalt?: string;
+  /** The ticket is marked confidential (`task/confidential.ts`). */
+  confidential?: boolean;
+  /** Branch the task branch is cut from, once resolved. */
+  targetBranch?: string;
 }
 
 /** A PR that was requested after a successful push but could not be created. */
@@ -56,6 +66,8 @@ export interface PrDeliveryFailure {
   message: string;
   /** Auth, not found, validation, or missing config: a re-run cannot fix it. */
   permanent: boolean;
+  /** Structured cause when known, e.g. `github_not_configured`. */
+  failureCode?: PrFailureCode;
 }
 
 /**

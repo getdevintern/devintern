@@ -24,7 +24,8 @@
         "scripts/*.ts",
         "tests/run-tests.ts",
         "tests/**/*.test.ts",
-        "tests/setup/*.ts"
+        "tests/setup/*.ts",
+        "tests/helpers/open-state-schema.ts"
       ],
       "project": ["src/**/*.ts", "tests/**/*.ts", "scripts/**/*.ts", "build.ts"],
       "ignoreDependencies": ["@devintern/dashboard-ui"]
@@ -34,13 +35,21 @@
       "project": ["*.ts", "lib/**/*.{ts,tsx}"]
     },
     "packages/e2e": {
-      "entry": ["scripts/*.ts", "tests/**/*.test.ts", "tests/setup/*.ts", "helpers/fake-agent.ts"],
+      "entry": [
+        "scripts/*.ts",
+        "tests/**/*.test.ts",
+        "tests/setup/*.ts",
+        "helpers/fake-agent.ts",
+        "helpers/fake-supervisor-agent.ts",
+        "helpers/linear-attachment-download.ts",
+        "helpers/session-record-agent.ts"
+      ],
       "project": ["**/*.ts"],
       "ignore": ["fixtures/**"],
       "ignoreDependencies": ["@getdevintern/code"]
     },
     "packages/dashboard-ui": {
-      "entry": ["scripts/demo/*.ts"],
+      "entry": ["scripts/demo/*.ts", "src/lib/diff-highlighter/*.ts"],
       "ignore": ["src/components/ui/**"],
       "ignoreDependencies": ["zod"]
     },

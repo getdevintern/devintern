@@ -124,6 +124,19 @@ describe("createPromptSession", () => {
     expect(idle).toBe(0);
   });
 
+  test("Ctrl+D during guarded work rejects it as closed input", async () => {
+    const term = fakeTerminal();
+    const session = await createPromptSession({ input: term.input, output: term.output });
+    const waiting = session.guard(new Promise<string>(() => {}));
+    term.input.write("\x04");
+    const error = await waiting.then(
+      () => null,
+      (caught: unknown) => caught,
+    );
+    expect(isPromptAbort(error)).toBe(true);
+    expect(isPromptInterrupt(error)).toBe(false);
+  });
+
   test("guarded work that settles first passes its result through", async () => {
     const term = fakeTerminal();
     const session = await createPromptSession({ input: term.input, output: term.output });

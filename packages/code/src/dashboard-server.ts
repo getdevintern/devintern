@@ -30,7 +30,13 @@ import {
   handleStats,
   handleWorkerStatus,
 } from "./lib/observability/dashboard-api";
+import { handleAdvisor } from "./lib/observability/dashboard-advisor";
 import { handleOverview } from "./lib/observability/dashboard-overview";
+import {
+  DIFF_ROUTE_IDLE_TIMEOUT_SECONDS,
+  handleAgentPrDiff,
+  handleAgentPrDiscussion,
+} from "./lib/observability/dashboard-pr-diff";
 import { routeRunSuggestions } from "./lib/observability/dashboard-run-suggestions";
 import { DashboardPlans } from "./lib/observability/dashboard-plans";
 import { DashboardNotifications } from "./lib/observability/dashboard-notifications";
@@ -274,10 +280,23 @@ async function runAutomationForProposal(
 }
 
 /**
- * `GET /api/tasks/options`, `GET /api/tasks/:key` and `GET /api/runs/:id/suggestions`
- * (kept out of the server's route body).
+ * `GET /api/tasks/options`, `GET /api/tasks/:key`, `GET /api/suggestions`,
+ * `GET /api/runs/:id/suggestions` and `GET /api/agent-prs/{diff,discussion}` (kept out of the server's route body).
  */
-async function readLeafRoute(data: DashboardData, pathname: string): Promise<ApiResponse | null> {
+async function readLeafRoute(
+  data: DashboardData,
+  pathname: string,
+  params: URLSearchParams,
+  setIdleTimeout: (seconds: number) => void,
+): Promise<ApiResponse | null> {
+  if (pathname === "/api/agent-prs/diff" || pathname === "/api/agent-prs/discussion") {
+    // Both wait on the code host, past Bun's 10s default.
+    setIdleTimeout(DIFF_ROUTE_IDLE_TIMEOUT_SECONDS);
+    return pathname.endsWith("/diff")
+      ? handleAgentPrDiff(data, params)
+      : handleAgentPrDiscussion(data, params);
+  }
+  if (pathname === "/api/advisor") return handleAdvisor(data, params);
   if (pathname === "/api/tasks/options") return handleTaskOptions();
   const detail = /^\/api\/tasks\/([^/]+)$/.exec(pathname);
   if (detail) return handleGetTask(data, detail[1]!);
@@ -416,7 +435,7 @@ export function startDashboardServer(
     }
     const retry = pathname.match(runRetryPattern);
     if (retry) {
-      return handleRetryRun(data, retry[1], options.retryDeps, actor);
+      return handleRetryRun(data, retry[1], options.retryDeps, actor, await readJsonBody(request));
     }
     const automationRun = pathname.match(automationRunPattern);
     if (automationRun) {
@@ -435,7 +454,7 @@ export function startDashboardServer(
     }
     const taskResume = pathname.match(taskResumePattern);
     if (taskResume) {
-      return handleResumeTask(data, taskResume[1]!);
+      return handleResumeTask(data, taskResume[1]!, actor, await readJsonBody(request));
     }
     const reportPreview = pathname.match(runReportPreviewPattern);
     if (reportPreview) {
@@ -515,7 +534,7 @@ export function startDashboardServer(
   const server = Bun.serve({
     port,
     hostname: host,
-    async fetch(request): Promise<Response> {
+    async fetch(request, bunServer): Promise<Response> {
       const url = new URL(request.url);
       const { pathname } = url;
       if (isTailscaleFunnelRequest(request)) {
@@ -587,7 +606,9 @@ export function startDashboardServer(
         if (pathname === "/api/workspace") {
           return json(handleWorkspace(data));
         }
-        const taskRead = await readLeafRoute(data, pathname);
+        const taskRead = await readLeafRoute(data, pathname, url.searchParams, (seconds) =>
+          bunServer.timeout(request, seconds),
+        );
         if (taskRead) return json(taskRead);
         if (pathname === "/api/agent-prs") {
           return json(handleAgentPrs(data, url.searchParams));

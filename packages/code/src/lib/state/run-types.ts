@@ -6,7 +6,28 @@
  * run starts with, and the list filter. Shared by `RunStore` (`run-store.ts`)
  * and the ambient recorder (`run-recorder.ts`), which re-exports them.
  */
+import type { RunModelRouting } from "../agent/model-routing";
 import type { RunFailure, RunOutcomeClass, RunWork, RunWorkStatus } from "./run-outcome";
+
+/** How to find the one run created by a job subprocess that just closed. */
+export interface DeadRunSelector {
+  /** Exact run id, when the worker created the run before spawning the child. */
+  runId?: number;
+  /** Queue execution that created the run (unique per worker claim). */
+  queueClaim?: string;
+  /** Task key for task, automation, and local runs. */
+  taskKey?: string;
+  /** PR coordinates for review, conflict, CI-fix, and auto-merge runs. */
+  repo?: string;
+  prNumber?: number;
+  prUrl?: string;
+  /** Scheduled/manual automation id for automation runs. */
+  automationId?: string;
+  /** Earliest run start accepted (the spawn time of this child attempt). */
+  spawnedAt?: number;
+  /** Latest run start accepted (the child close time). */
+  closedAt?: number;
+}
 
 /** Options shared by the orphan reap entry points. */
 export interface ReapOrphanedRunsOptions {
@@ -91,6 +112,21 @@ export interface RunMeta {
   dashboardProposalId?: string;
   /** Dashboard caller who applied that proposal. */
   dashboardActor?: string;
+  /** Process that will own the run (defaults to this process). */
+  ownerPid?: number;
+  /** Start time of the owning process, to detect a recycled pid. */
+  ownerStartedAt?: number;
+}
+
+/** A push of a run's work branch. */
+export interface RunPush {
+  branch: string;
+  /** Commit the push would leave the remote branch at. */
+  sha: string;
+  /** Commit the remote branch was at before the run pushed anything, when known. */
+  before?: string;
+  /** Whether git reported the push as done; unset while it could still go either way. */
+  confirmed?: boolean;
 }
 
 export interface RunRecord extends RunMeta {
@@ -119,6 +155,11 @@ export interface RunRecord extends RunMeta {
    * deliver its work to the default branch, even though it has no PR.
    */
   prFailure?: string;
+  /**
+   * The run's latest push of its work branch, recorded before the push starts
+   * so a process killed mid-push still leaves evidence that it may have landed.
+   */
+  push?: RunPush;
   /** Explicit current/last step; never inferred from completed stage records. */
   step?: string;
   stepStartedAt?: number;
@@ -133,6 +174,17 @@ export interface RunRecord extends RunMeta {
   workStatus?: RunWorkStatus;
   /** Branch (`saved`) or worktree path (`kept`). */
   workRef?: string;
+  /**
+   * Rule that chose the implementation model; absent when none did. This is the
+   * choice, not proof of who wrote the code: a run resumed after a failover
+   * keeps it although another harness may have implemented the task. Attribute
+   * results by the task's last `implement` row in `run_agent_usage`.
+   */
+  modelRouting?: RunModelRouting;
+  /** Process that owns (or owned) this in-progress run; null on legacy rows. */
+  ownerPid?: number;
+  /** That process's start time, to detect a recycled pid. */
+  ownerStartedAt?: number;
 }
 
 /** Classification and work status written with a run's terminal status. */
@@ -161,4 +213,9 @@ export interface RunFilter {
   outcomeClass?: RunOutcomeClass;
   /** Runs started from this dashboard proposal. */
   proposalId?: string;
+  /**
+   * Case-insensitive substring of the task key, ticket key, title, repository,
+   * automation id, or branch; or an exact PR number (`1222` or `#1222`).
+   */
+  search?: string;
 }

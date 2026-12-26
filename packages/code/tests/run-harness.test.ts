@@ -13,7 +13,15 @@
 
 import { afterAll, afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import { EventEmitter } from "node:events";
-import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import {
   WORKSPACE_PIPELINE_DEFAULT_ENV,
   WORKSPACE_PIPELINE_REPO_ENV,
@@ -25,12 +33,7 @@ import { PassThrough } from "node:stream";
 import type { AgentHarness } from "@devintern/agent-harness";
 import type { ReviewFeedback } from "../src/types/auto-review";
 import type { PipelineConfig } from "../src/types/settings";
-import { registerStep } from "../src/lib/task/pipeline-registry";
-import { runContext } from "../src/lib/cli/context";
-import { HarnessUnavailableError } from "../src/lib/agent/harness-startup";
 import { RUN_ORIGIN_ENV } from "../src/lib/observability/analytics";
-import { listHarnessLogs } from "../src/lib/observability/harness-logs";
-import { MarkdownTaskTrackerClient } from "../src/lib/trackers/markdown/markdown-task-tracker-client";
 
 // --- snapshot real modules before any mock.module override ---
 // A run spawned by a worker inherits its origin; each test opts into worker mode explicitly.
@@ -58,13 +61,15 @@ interface Scenario {
   spawnError?: NodeJS.ErrnoException;
   /** Emit `close` after this many ms (used to close after a timeout fires). */
   closeDelayMs?: number;
-  usage?: { limited: boolean; resetsAt?: string; matchedLine?: string };
   maxTurns?: boolean;
   incomplete?: { incomplete: boolean; reasons: string[] };
   openQuestions?: { awaitingInput: boolean; questions: string[] };
+  /** Overrides applied when the second, third, ... agent session spawns. */
+  laterSpawns?: Scenario[];
 }
 
 let scenario: Scenario;
+let spawnCalls: number;
 let outDir: string;
 let taskFile: string;
 let tracker: {
@@ -132,6 +137,17 @@ class FakeChild extends EventEmitter {
   killed = false;
 }
 
+// Register this mock before every other one. `@devintern/utils` sits under the
+// real `lib/utils` graph, and on Bun 1.5.0 a `mock.module` for it that comes
+// after the `lib/utils` mock (with an earlier test file having already loaded
+// the real graph) lets a later import re-evaluate the real `lib/utils`, so the
+// code under test calls the real `Utils` instead of the fake.
+mock.module("@devintern/utils", () => ({
+  ...realUtilsPkg,
+  captureError: (error: unknown) => {
+    capturedErrors.push((error as Error).message);
+  },
+}));
 mock.module("@devintern/agent-harness", () => ({
   ...realHarness,
   resolveExecutablePathWithRetry: async (path: string) => path,
@@ -141,6 +157,9 @@ mock.module("@devintern/agent-harness", () => ({
   },
   reapTree: () => {},
   spawnAgent: async () => {
+    spawnCalls++;
+    const next = scenario.laterSpawns?.[spawnCalls - 2];
+    if (next) scenario = { ...scenario, ...next };
     const child = new FakeChild();
     const emitClose = () => {
       if (scenario.stdout) child.stdout.emit("data", Buffer.from(scenario.stdout));
@@ -156,7 +175,6 @@ mock.module("@devintern/agent-harness", () => ({
     }
     return { child, cleanup: async () => {} };
   },
-  detectUsageLimit: () => scenario.usage ?? { limited: false },
   detectMaxTurnsReached: () => scenario.maxTurns ?? false,
   findMaxTurnsReachedLine: () => undefined,
   detectIncompleteImplementation: () => scenario.incomplete ?? { incomplete: false, reasons: [] },
@@ -230,7 +248,11 @@ mock.module("../src/lib/code-host", () => ({
   },
 }));
 
-mock.module("../src/lib/config/output-dir", () => ({ resolveOutputDir: () => outDir }));
+mock.module("../src/lib/config/output-dir", () => ({
+  resolveOutputDir: () => outDir,
+  ensureOutputDir: () => outDir,
+  taskOutputDir: (taskKey: string) => join(outDir, taskKey.toLowerCase()),
+}));
 // Pipelines come only from the workspace. A test's `pipelineConfig` stands in
 // for a selected workspace pipeline; tests that pin a real workspace file
 // through the env keep exercising the real selection.
@@ -297,6 +319,7 @@ mock.module("../src/lib/review/auto-review-loop", () => ({
 const recordIncompleteAttempt = mock((_taskKey: string) => {});
 mock.module("../src/lib/state/retry-state", () => ({ recordIncompleteAttempt }));
 mock.module("../src/lib/state/run-recorder", () => ({
+  ...realRunRecorder,
   recordRunPr: () => {},
   recordRunPrFailure: (message: string) => {
     recordedPrFailures.push(message);
@@ -366,14 +389,22 @@ mock.module("../src/lib/agent/plan", () => ({
   logHookErrorToFile: () => {},
 }));
 mock.module("../src/lib/agent/sandbox", () => ({ ...realSandbox, getSandbox: async () => null }));
-mock.module("@devintern/utils", () => ({
-  ...realUtilsPkg,
-  captureError: (error: unknown) => {
-    capturedErrors.push((error as Error).message);
-  },
-}));
 
 const { runAgentHarness } = await import("../src/lib/agent/run-harness");
+// Resolve modules whose identity the assertions depend on (`instanceof`, shared
+// registries and context) from the same registry state `run-harness` loads
+// into. A static import above would be linked before the mocks exist and, when
+// an earlier test file already loaded these modules, can be a different
+// instance than the one the code under test sees.
+const { registerStep } = await import("../src/lib/task/pipeline-registry");
+const { runContext } = await import("../src/lib/cli/context");
+const { HarnessUnavailableError } = await import("../src/lib/agent/harness-startup");
+const { listHarnessLogs } = await import("../src/lib/observability/harness-logs");
+const { MarkdownTaskTrackerClient } =
+  await import("../src/lib/trackers/markdown/markdown-task-tracker-client");
+const { heldUsageLimit, resetHeldUsageLimits } =
+  await import("../src/lib/agent/harness-limit-hold");
+const { recordImplementationStage } = await import("../src/lib/task/implementation-stage");
 
 const harness = {
   name: "claude-code",
@@ -404,6 +435,7 @@ beforeEach(() => {
   headMovedDuringRun = false;
   lsRemoteFails = false;
   scenario = {};
+  spawnCalls = 0;
   commitResult = { success: true, message: "committed" };
   commitResults = [];
   commitCalls = 0;
@@ -450,6 +482,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  resetHeldUsageLimits();
   rmSync(outDir, { recursive: true, force: true });
   delete process.env.DEVINTERN_WORKSPACE_PIPELINE_REPO;
   delete process.env.DEVINTERN_WORKSPACE_PIPELINE_DEFAULT;
@@ -477,6 +510,41 @@ afterAll(() => {
   mock.module("@devintern/utils", () => ({ ...realUtilsPkg }));
 });
 
+describe("runAgentHarness follow-up suggestions", () => {
+  test.each([
+    ["a succeeded run", []],
+    ["a blocked run", ['<!-- devintern:outcome status=blocked reason="gate failed" -->']],
+  ])("stores the suggestions of %s", async (_name, outcomeLines) => {
+    scenario.stdout = [
+      "<!-- devintern:summary:start -->",
+      "## Why",
+      "Audit finished.",
+      "<!-- devintern:summary:end -->",
+      ...outcomeLines,
+      "<!-- devintern:suggestions:start -->",
+      '[{"title":"Fix the gate","body":"details","kind":"task"}]',
+      "<!-- devintern:suggestions:end -->",
+      "That notice is from an old monitor; my summary stands.",
+    ].join("\n");
+    realRunRecorder.beginRun({ origin: "scheduled", taskKey: "TASK-1" });
+    const runId = realRunRecorder.getActiveRunContext()!.id;
+    try {
+      const startedAt = Date.now();
+      await runAgentHarness(baseInput());
+      recordImplementationStage(join(outDir, "task-1"), startedAt, harness.displayName);
+
+      const store = new realRunRecorder.RunStore();
+      try {
+        expect(store.listSuggestions(runId).map((item) => item.title)).toEqual(["Fix the gate"]);
+      } finally {
+        store.close();
+      }
+    } finally {
+      realRunRecorder.endRun("succeeded");
+    }
+  });
+});
+
 describe("runAgentHarness early failures", () => {
   test("rejects when the task file is missing", async () => {
     await expect(
@@ -490,8 +558,125 @@ describe("runAgentHarness early failures", () => {
   });
 
   test("rejects with UsageLimitError when the harness hits a limit", async () => {
-    scenario.usage = { limited: true, resetsAt: "10:00", matchedLine: "usage limit reached" };
+    scenario.closeCode = 1;
+    scenario.stderr = "Claude usage limit reached\nresets 10am";
     await expect(runAgentHarness(baseInput())).rejects.toThrow(realHarness.UsageLimitError);
+  });
+
+  describe("usage limit after the agent's output", () => {
+    const limitLine = "You've hit your 5-hour limit · resets 1pm";
+    const summary = [
+      "<!-- devintern:summary:start -->",
+      "## Why",
+      "The bug is fixed.",
+      "## Verification",
+      "Tests pass.",
+      "<!-- devintern:summary:end -->",
+    ].join("\n");
+    let savedEnv: { child?: string; file?: string };
+
+    beforeEach(() => {
+      savedEnv = {
+        child: process.env.DEVINTERN_WORKER_CHILD,
+        file: process.env.DEVINTERN_USAGE_LIMIT_FILE,
+      };
+      process.env.DEVINTERN_WORKER_CHILD = "1";
+      process.env.DEVINTERN_USAGE_LIMIT_FILE = join(outDir, "hint.json");
+      scenario.closeCode = 143;
+    });
+
+    afterEach(() => {
+      for (const [key, value] of [
+        ["DEVINTERN_WORKER_CHILD", savedEnv.child],
+        ["DEVINTERN_USAGE_LIMIT_FILE", savedEnv.file],
+      ] as const) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    });
+
+    test("a complete summary is delivered and the limit is recorded", async () => {
+      scenario.stdout = `${summary}\n${limitLine}\n`;
+      await runAgentHarness({ ...baseInput(), createPr: true });
+
+      expect(deliveryEvents).toEqual(["commit", "push"]);
+      expect(prCreateOptions).toBeDefined();
+      expect(recordedStages.find((entry) => entry.stage === "implementation")?.data).toMatchObject({
+        status: "succeeded",
+      });
+      expect(heldUsageLimit(harness)).toBeDefined();
+      expect(existsSync(join(outDir, "hint.json"))).toBe(true);
+      expect(
+        readFileSync(join(outDir, "task-1", "implementation-summary.md"), "utf8"),
+      ).not.toContain(limitLine);
+    });
+
+    test("the message on stderr counts too", async () => {
+      scenario.stdout = summary;
+      scenario.stderr = limitLine;
+      await runAgentHarness({ ...baseInput(), createPr: true });
+      expect(deliveryEvents).toEqual(["commit", "push"]);
+    });
+
+    test("a verify fix is not started on the limited harness", async () => {
+      scenario.stdout = `${summary}\n${limitLine}\n`;
+      verifyVerdicts = [
+        {
+          summary: "broken",
+          approved: false,
+          items: [
+            { priority: "high", category: "bug", issue: "still broken", suggestion: "fix it" },
+          ],
+        } as unknown as ReviewFeedback,
+      ];
+      await expect(
+        runAgentHarness({ ...baseInput(), verify: { onFail: "loopback" } }),
+      ).rejects.toThrow(realHarness.UsageLimitError);
+      expect(deliveryEvents).toEqual(["commit", "verify"]);
+      expect(spawnCalls).toBe(1);
+    });
+
+    for (const [name, retryOutput, accepted] of [
+      ["a complete summary", summary, true],
+      ["no summary", "Working on it.", false],
+    ] as const) {
+      test(`a plan retry that hit the limit after ${name}`, async () => {
+        scenario.closeCode = 0;
+        scenario.stdout = "I've created a plan for the requested change.";
+        scenario.laterSpawns = [{ closeCode: 143, stdout: `${retryOutput}\n${limitLine}\n` }];
+        commitResults = [{ success: false, message: "No changes to commit" }];
+
+        const run = runAgentHarness({ ...baseInput(), createPr: true });
+        if (accepted) {
+          await run;
+          expect(deliveryEvents).toContain("push");
+          expect(heldUsageLimit(harness)).toBeDefined();
+        } else {
+          await expect(run).rejects.toThrow(realHarness.UsageLimitError);
+          expect(deliveryEvents).not.toContain("push");
+        }
+        expect(spawnCalls).toBe(2);
+      });
+    }
+
+    for (const [name, stdout] of [
+      ["no summary", `Working on it.\n${limitLine}\n`],
+      ["a truncated summary", `<!-- devintern:summary:start -->\n## Why\nThe bug\n${limitLine}\n`],
+      [
+        "a second summary left open",
+        `${summary}\n<!-- devintern:summary:start -->\n## Why\n${limitLine}\n`,
+      ],
+    ] as const) {
+      test(`${name} keeps the deferral path`, async () => {
+        scenario.stdout = stdout;
+        await expect(runAgentHarness({ ...baseInput(), createPr: true })).rejects.toThrow(
+          realHarness.UsageLimitError,
+        );
+        expect(deliveryEvents).toEqual([]);
+        expect(heldUsageLimit(harness)).toBeUndefined();
+        expect(existsSync(join(outDir, "hint.json"))).toBe(false);
+      });
+    }
   });
 
   test("rejects on a non-zero exit code after the agent ran", async () => {
@@ -633,6 +818,31 @@ describe("runAgentHarness git delivery", () => {
     expect(data.detail?.report).toContain("Implemented the parser");
   });
 
+  test.each([
+    ["1", "succeeded"],
+    [undefined, "failed"],
+  ])(
+    "a network block during auto-review (worker child: %s) leaves the implementation %s",
+    async (workerChild, status) => {
+      const saved = process.env.DEVINTERN_WORKER_CHILD;
+      if (workerChild) process.env.DEVINTERN_WORKER_CHILD = workerChild;
+      else delete process.env.DEVINTERN_WORKER_CHILD;
+      scenario.stdout = "Implemented the parser and its tests.";
+      autoReviewError = new realHarness.ProviderBlockedError("API Error: blocked");
+      try {
+        await expect(
+          runAgentHarness({ ...baseInput(), createPr: true, autoReview: true }),
+        ).rejects.toThrow(realHarness.ProviderBlockedError);
+      } finally {
+        if (saved === undefined) delete process.env.DEVINTERN_WORKER_CHILD;
+        else process.env.DEVINTERN_WORKER_CHILD = saved;
+      }
+
+      const stages = recordedStages.filter((entry) => entry.stage === "implementation");
+      expect(stages.map((entry) => (entry.data as { status: string }).status)).toEqual([status]);
+    },
+  );
+
   test("verifies and publishes inherited commits when pickup needs no new edits", async () => {
     scenario.stdout = "The inherited implementation is complete and validated.";
     commitResult = { success: false, message: "No changes to commit" };
@@ -646,6 +856,77 @@ describe("runAgentHarness git delivery", () => {
     expect(deliveryEvents).toEqual(["commit", "verify", "push"]);
     expect(hookCalls).toBeGreaterThan(0);
     expect(tracker.transitionStatus).toHaveBeenCalledWith("TASK-1", "In Review");
+  });
+
+  describe("delivery resumed after a usage limit", () => {
+    const summary = "Implemented the parser before the limit hit.";
+
+    beforeEach(() => {
+      // The WIP commit is already on the branch: nothing left to commit.
+      commitResult = { success: false, message: "No changes to commit" };
+      inheritedCommitCount = 1;
+    });
+
+    test("starts at verify without running the implementation agent", async () => {
+      await runAgentHarness({
+        ...baseInput(),
+        createPr: true,
+        verify: {},
+        resumeDelivery: { step: "verify", summary },
+      });
+
+      expect(agentPrompts).toEqual([]);
+      expect(deliveryEvents).toEqual(["commit", "verify", "push"]);
+      const implementation = recordedStages.find((entry) => entry.stage === "implementation");
+      expect(implementation?.data).toMatchObject({
+        status: "succeeded",
+        detail: { report: summary },
+      });
+    });
+
+    test("a limit in auto-review does not repeat the verification that passed", async () => {
+      await runAgentHarness({
+        ...baseInput(),
+        createPr: true,
+        verify: {},
+        autoReview: true,
+        resumeDelivery: {
+          step: "auto-review",
+          summary,
+          checkpoint: { autoReviewOutcome: null, remainingWork: [] },
+        },
+      });
+
+      expect(agentPrompts).toEqual([]);
+      expect(verifyCalls).toBe(0);
+      expect(autoReviewCalls).toBe(1);
+      expect(deliveryEvents).toContain("push");
+    });
+
+    test("verification runs again when its earlier results were not saved", async () => {
+      await runAgentHarness({
+        ...baseInput(),
+        createPr: true,
+        verify: {},
+        autoReview: true,
+        resumeDelivery: { step: "auto-review", summary },
+      });
+
+      expect(verifyCalls).toBe(1);
+      expect(autoReviewCalls).toBe(1);
+    });
+
+    test("an unknown step re-runs every delivery step", async () => {
+      await runAgentHarness({
+        ...baseInput(),
+        createPr: true,
+        verify: {},
+        resumeDelivery: { step: "a-plugin-since-removed", summary },
+      });
+
+      expect(agentPrompts).toEqual([]);
+      expect(deliveryEvents).toEqual(["commit", "verify", "push"]);
+    });
   });
 
   test("publishes commits the agent created on a fresh run", async () => {
@@ -997,6 +1278,26 @@ describe("runAgentHarness git delivery", () => {
       expect(deliveryEvents).toEqual(["commit", "push"]);
       expect(runContext.activeTaskContext?.noopDeliveryReason).toBeUndefined();
     });
+  });
+
+  test("a push refused by the user's setup is not reported as a DevIntern defect", async () => {
+    scenario.stdout = "done";
+    pushResult = { success: false, message: "Authentication failed: bad credentials" };
+
+    const error = await runAgentHarness({ ...baseInput(), createPr: true }).catch((e) => e);
+
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toBe("Push failed");
+    expect((error as { reportToErrorTracking?: boolean }).reportToErrorTracking).toBe(false);
+  });
+
+  test("an unclassified push failure still reaches error tracking", async () => {
+    scenario.stdout = "done";
+    pushResult = { success: false, message: "Push rejected" };
+
+    const error = await runAgentHarness({ ...baseInput(), createPr: true }).catch((e) => e);
+
+    expect((error as { reportToErrorTracking?: boolean }).reportToErrorTracking).toBeUndefined();
   });
 
   test("rejects a failed push without posting completion or transitioning the task", async () => {

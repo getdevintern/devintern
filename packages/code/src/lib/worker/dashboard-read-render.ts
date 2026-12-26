@@ -4,6 +4,8 @@
  * stable contract.
  */
 
+import { describeModelRouting } from "../agent/model-routing";
+import { parseTaskPrediction } from "../agent/task-prediction";
 import type { RelayWorkerView } from "../relay/worker-identity";
 import type {
   DashboardAutomationView,
@@ -19,6 +21,8 @@ import type { OverviewResponse } from "../observability/dashboard-overview";
 import { renderAgentStartFailures } from "../observability/agent-start-health";
 import type { AgentStartFailureView } from "../observability/agent-start-health";
 import { queuedDependencyStatus } from "../observability/queued-work";
+import { usageLimitWaitMessage } from "../state/usage-limit-waits";
+import type { OpenUsageLimitWait } from "../state/usage-limit-waits";
 import type { QueuedWorkResponse } from "../observability/queued-work";
 import type { TaskArtifactContent, TaskArtifactFile } from "../observability/task-artifacts";
 import type { HarnessLogContent } from "../observability/harness-logs";
@@ -26,8 +30,14 @@ import { hourProfile, quietestWindow } from "../state/run-activity";
 import type { RunRecord, RunStageRecord } from "../state/run-recorder";
 import type { RunStats } from "../state/run-stats";
 import type { WorkerLogsResult } from "../observability/worker-logs";
-import type { StoredRunSuggestion } from "../state/run-suggestions";
+import type { OpenRunSuggestions, StoredRunSuggestion } from "../state/run-suggestions";
+import type { AgentUsageBreakdown } from "../state/run-agent-usage-breakdown";
 import { summarizeStartupFailure } from "./lifecycle";
+import { renderAgentUsage } from "./dashboard-read-usage";
+import { renderPrOutcomes } from "./dashboard-read-pr-outcomes";
+import { renderSplitComparisons } from "./dashboard-read-split-comparison";
+import type { PrOutcomes } from "../observability/dashboard-pr-outcomes";
+import type { SplitComparisons } from "../observability/dashboard-split-comparison";
 import {
   formatBytes,
   formatDuration,
@@ -36,6 +46,7 @@ import {
   table,
 } from "./dashboard-read-format";
 import type { DailyCapStatus } from "./daily-cap";
+import type { UsageStatus } from "../observability/usage-status";
 
 function runSubject(run: RunRecord): string {
   return run.taskKey ?? run.automationId ?? (run.prNumber ? `PR #${run.prNumber}` : "-");
@@ -83,10 +94,30 @@ function indent(text: string, prefix: string): string {
     .join("\n");
 }
 
+/** `Size:` and `Traits:` values predicted by the run's latest feasibility check. */
+function predictionFields(stages: RunStageRecord[]): [string, string | undefined][] {
+  const detail = stages.filter((stage) => stage.stage === "feasibility").at(-1)?.detail;
+  if (!detail) return [];
+  let assessment: unknown;
+  try {
+    assessment = JSON.parse(detail);
+  } catch {
+    return [];
+  }
+  const { size, sizeConfidence, sizeReason, traits } = parseTaskPrediction(assessment);
+  const confidence = sizeConfidence ? `, ${sizeConfidence} confidence` : "";
+  const reason = sizeReason ? `: ${sizeReason}` : "";
+  return [
+    ["Size", size && `${size} (predicted${confidence})${reason}`],
+    ["Traits", traits && (traits.join(", ") || "none")],
+  ];
+}
+
 export function renderRunDetail(body: {
   run: RunRecord;
   stages: RunStageRecord[];
   retry: RunRetryInfo;
+  agentUsage?: AgentUsageBreakdown;
   harnessLogs: RunHarnessLogFile[];
   artifacts: TaskArtifactFile[];
 }): string {
@@ -100,6 +131,7 @@ export function renderRunDetail(body: {
     ["Repo", run.repo],
     ["Team", run.team],
     ["Harness", run.harness],
+    ["Model", run.modelRouting && describeModelRouting(run.modelRouting)],
     ["Branch", run.branch],
     ["PR", run.prUrl],
     ["Ticket", run.ticketUrl],
@@ -108,6 +140,7 @@ export function renderRunDetail(body: {
     ["Duration", runDuration(run)],
     ["Step", run.step ? `${run.step}${run.stepActive ? " (active)" : ""}` : undefined],
     ["Outcome", run.outcomeReason],
+    ...predictionFields(body.stages),
   ];
   const lines = [`Run ${run.id}`];
   for (const [label, value] of fields) {
@@ -120,6 +153,7 @@ export function renderRunDetail(body: {
     );
     if (stage.detail) lines.push(indent(formatStageDetail(stage.detail), "      "));
   }
+  lines.push(...renderAgentUsage(body.agentUsage));
   const retry = body.retry;
   lines.push(
     "",
@@ -167,6 +201,23 @@ export function renderRunSuggestions(body: { suggestions: StoredRunSuggestion[] 
     .join("\n");
 }
 
+export function renderOpenSuggestions(body: OpenRunSuggestions): string {
+  if (body.suggestions.length === 0) return `No open suggestions (total ${body.total}).`;
+  const rows = body.suggestions.map((item) => [
+    item.id,
+    item.kind,
+    item.repo ?? "-",
+    item.automationId ?? "-",
+    formatDuration(Date.now() - item.startedAt),
+    item.title,
+  ]);
+  return [
+    table(["ID", "KIND", "REPO", "AUTOMATION", "AGE", "TITLE"], rows),
+    "",
+    `Showing ${body.suggestions.length} of ${body.total} open suggestion(s).`,
+  ].join("\n");
+}
+
 export function renderArtifacts(body: { artifacts: TaskArtifactFile[] }): string {
   if (body.artifacts.length === 0) return "No artifacts for this run.";
   return body.artifacts.map(artifactLine).join("\n");
@@ -208,7 +259,15 @@ function shippedLine(shipped: StatsShipped): string {
 
 export function renderStats(body: {
   window: string;
-  stats: (RunStats & Partial<StatsMergedPrs> & { shipped?: StatsShipped }) | null;
+  stats:
+    | (RunStats &
+        Partial<StatsMergedPrs> & {
+          shipped?: StatsShipped;
+          agentUsage?: AgentUsageBreakdown;
+          prOutcomes?: PrOutcomes;
+          splitComparisons?: SplitComparisons;
+        })
+    | null;
 }): string {
   const { stats } = body;
   if (!stats) return `No run statistics (window ${body.window}).`;
@@ -259,6 +318,9 @@ export function renderStats(body: {
       ),
     );
   }
+  lines.push(...renderPrOutcomes(stats.prOutcomes));
+  lines.push(...renderSplitComparisons(stats.splitComparisons));
+  lines.push(...renderAgentUsage(stats.agentUsage));
   return lines.join("\n");
 }
 
@@ -342,8 +404,27 @@ function agentStartSection(failures: AgentStartFailureView[] | undefined): strin
   return lines.length > 0 ? ["", ...lines] : [];
 }
 
+/** Tasks waiting out a usage limit, for `worker queue` and `worker status` (blank line first). */
+function usageLimitSection(
+  waits: readonly { taskKey?: string; harness: string; until: number }[],
+): string[] {
+  if (waits.length === 0) return [];
+  return [
+    "",
+    "Waiting for a usage limit to reset:",
+    ...waits.map((wait) => `  ${wait.taskKey ?? "-"}  ${usageLimitWaitMessage(wait)}`),
+  ];
+}
+
 export function renderQueue(body: QueuedWorkResponse): string {
-  const cancelled = [...agentStartSection(body.agentStartFailures), ...renderCancelled(body)];
+  const waits = body.items.flatMap((item) =>
+    item.usageLimitWait ? [{ taskKey: item.taskKey, ...item.usageLimitWait }] : [],
+  );
+  const cancelled = [
+    ...usageLimitSection(waits),
+    ...agentStartSection(body.agentStartFailures),
+    ...renderCancelled(body),
+  ];
   if (body.items.length === 0) return ["Nothing queued.", ...cancelled].join("\n");
   return [
     table(
@@ -411,6 +492,8 @@ export function renderStatus(body: {
   relay?: RelayWorkerView | null;
   agentStartFailures?: AgentStartFailureView[];
   dailyCap?: DailyCapStatus;
+  usageLimitWaits?: OpenUsageLimitWait[];
+  usage?: UsageStatus;
 }): string {
   const { queue } = body;
   const lines = [
@@ -422,6 +505,8 @@ export function renderStatus(body: {
     `Retries:    ${queue.retries.pending} pending, ${queue.retries.running} running`,
     `Agent PRs:  ${body.agentPrs.open} open, ${body.agentPrs.closed} closed`,
     ...dailyCapLines(body.dailyCap),
+    ...usageLimitSection(body.usageLimitWaits ?? []),
+    ...harnessUsageLines(body.usage),
     ...agentStartSection(body.agentStartFailures),
   ];
   if (body.cursors.length > 0) {
@@ -431,6 +516,25 @@ export function renderStatus(body: {
     }
   }
   return lines.join("\n");
+}
+
+/** `Harness:` lines for `worker status`: open limits, with unconfirmed short windows named. */
+function harnessUsageLines(usage: UsageStatus | undefined): string[] {
+  if (!usage) return [];
+  return usage.harnesses.flatMap((harness) => {
+    const lines: string[] = [];
+    if (harness.limited) {
+      lines.push(
+        harness.unconfirmed && harness.recheckAt
+          ? `Harness:    ${harness.name} usage limit unconfirmed (rechecking at ${harness.recheckAt})`
+          : `Harness:    ${harness.name} usage-limited until ${harness.limitedUntil}`,
+      );
+    }
+    if (harness.quota) {
+      lines.push(`Harness:    ${harness.name}: ${harness.quota.summary}`);
+    }
+    return lines;
+  });
 }
 
 /** `Daily cap:` line for `worker status`, when a per-day cap is configured. */

@@ -35,9 +35,10 @@
  * diagnostic through its logs. On v1 that is a `--print-logs --log-level ERROR`
  * line with an `error.error="AI_APICallError: ..."` field; on v2 the structured
  * log line carries the message under `message`/`cause`, and `--format json`
- * emits a `{"type":"error","error":{"message":...}}` envelope on stdout. Callers
- * should scan output while it streams and terminate the child as soon as this
- * detector reports a limit.
+ * emits a `{"type":"error","error":{"message":...}}` envelope on stdout. A match
+ * alone is not a reason to stop a child: callers classify the exited process
+ * with `classifyUsageLimitAtExit` and watch hanging CLIs with
+ * `createUsageLimitIdleWatch` (see `usage-limit-at-exit.ts`).
  */
 
 import type { OutputLine } from "./output-lines.js";
@@ -84,6 +85,12 @@ const USAGE_LIMIT_PATTERNS = [
   /^(?:error:\s*)?credits exhausted:\s+[^\n]+$/i,
   /^(?:⚠\s*)?individual quota reached\.\s+please upgrade your subscription to increase your limits[.]?$/i,
   /^resource_exhausted\s*\(code 429\):\s*individual quota reached\.\s+contact your administrator to enable overages(?:\.\s+resets?\b[^\n]*)?[.]?$/i,
+  // OpenAI's insufficient_quota message, which Cline prints behind `error:`.
+  /^error:\s*you exceeded your current quota, please check your plan and billing details[.]?$/i,
+  // Cursor prints a failed request as its Connect status code and the backend's message.
+  /^(?:retriable)?error:\s*\[resource_exhausted\]\s+\S[^\n]*$/i,
+  // DeepSeek Harness (`dsh headless`) prints its error code and the provider's message.
+  /^dsh:\s+(?:QUOTA|RATE_LIMIT):\s+\S[^\n]*$/,
 ] as const;
 
 // These are intentionally evaluated line-by-line and only when the line looks
@@ -126,13 +133,24 @@ export interface UsageLimitResult {
   period?: UsageLimitPeriod;
   /** The line that matched the limit pattern, for logging. */
   matchedLine?: string;
+  /** How the limit was detected; text matches can be quotes. */
+  source?: UsageLimitSource;
 }
+
+/**
+ * How a usage limit was detected: `text` matched a message in the agent's
+ * output (which can be a quote), `event` came from a structured signal.
+ */
+export type UsageLimitSource = "text" | "event";
 
 /** Error raised when a harness reaches an account-wide usage or rate limit. */
 export class UsageLimitError extends Error {
   constructor(
     public readonly resetHint?: string,
     public readonly period?: UsageLimitPeriod,
+    public readonly source: UsageLimitSource = "text",
+    /** Harness the limited run used, when the thrower knows it. */
+    public readonly harness?: string,
   ) {
     super(`Agent usage limit reached${resetHint ? ` (resets ${resetHint})` : ""}`);
     this.name = "UsageLimitError";
@@ -257,6 +275,20 @@ function isLikelyProviderDiagnostic(line: OutputLine): boolean {
   return /^(?:rate[ _-]?limit(?: error| exceeded| reached)|rate_limit(?:_error)?|too many requests|quota exceeded|(?:error:\s*)?insufficient balance\.\s+please add credits to continue|429\s+too many requests)\s*[.!]?$/i.test(
     trimmed,
   );
+}
+
+/**
+ * Whether an error message is a known subscription or credit message, as
+ * opposed to one that only mentions provider rate-limit vocabulary.
+ */
+export function isSubscriptionLimitMessage(message: string): boolean {
+  return outputLines(message).some((line) => {
+    const text = line.normalized.trim().replace(/^(?:error:\s*)/i, "");
+    return (
+      /\binsufficient balance\b/i.test(text) ||
+      USAGE_LIMIT_PATTERNS.some((pattern) => pattern.test(text) || pattern.test(`ERROR: ${text}`))
+    );
+  });
 }
 
 /** Read a reset-only line immediately following the matched diagnostic. */
@@ -422,6 +454,12 @@ export function resetHintToMs(hint: string | undefined, nowMs: number): number |
   if (!hint) {
     return null;
   }
+  // Absolute time from a typed event: "2026-12-17T15:50:26.000Z".
+  if (/^\d{4}-\d{2}-\d{2}T[\d:.]+Z$/.test(hint)) {
+    const at = Date.parse(hint);
+    return Number.isNaN(at) || at <= nowMs ? null : at;
+  }
+
   const text = hint.toLowerCase();
 
   // Relative duration: "2h 15m", "in 30 minutes", "45m", "2 hours", "30s", "1 day"
@@ -611,5 +649,6 @@ export function detectUsageLimit(stdout: string, stderr: string): UsageLimitResu
       extractResetHint(matchedLine.normalized) ||
       extractAdjacentResetHint(stdout, stderr, matchedLine),
     matchedLine: matchedLine.raw.trim(),
+    source: "text",
   };
 }

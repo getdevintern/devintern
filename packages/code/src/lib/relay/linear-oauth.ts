@@ -20,7 +20,7 @@ import {
   saveLinearOAuthCredential,
 } from "@devintern/task-trackers";
 
-import { writeFileAtomic } from "../init/worker-init-fs";
+import { writeFileAtomic } from "../utils/atomic-file";
 import {
   LINEAR_OAUTH_UNAVAILABLE,
   LINEAR_OAUTH_UNAVAILABLE_CODE,
@@ -31,6 +31,7 @@ import { createRelayLinearRefresh, exchangeLinearOAuthToken } from "./linear-oau
 import {
   connectRequest,
   ensureRelayToken,
+  refreshWorkerOwned,
   relayConfigDir,
   relayResponseError,
   resolveRelayUrl,
@@ -39,6 +40,7 @@ import {
 } from "./state";
 import type { RelayConnectDeps, RelayConnectState, RelayRegistration } from "./state";
 import type { LinearTokenSet } from "@devintern/task-trackers";
+import type { LinearExchangeRegistration, LinearExchangeResult } from "./linear-oauth-token";
 import type { LinearConnectMode } from "./worker-identity";
 
 /** A Linear authorization that started and has not finished. */
@@ -342,12 +344,14 @@ export async function pollLinearAuthorization(
 async function exchangeCode(
   pending: PendingLinearAuthorization,
   options: LinearOAuthOptions,
-): Promise<LinearTokenSet> {
+): Promise<LinearExchangeResult> {
   try {
     return await exchangeLinearOAuthToken(pending, {
       accessToken: options.accessToken,
       workingDir: options.workingDir,
       fetchImpl: options.fetchImpl,
+      workerId: options.workerId,
+      takeover: options.takeover || pending.takeover,
     });
   } catch (error) {
     if (error instanceof LinearTokenError) {
@@ -390,18 +394,22 @@ async function exchangeCode(
 /**
  * Trade the code for tokens and store them with the organization they belong
  * to. A code works once, so a retry reuses the tokens it already produced.
+ *
+ * @returns What the relay did about registration; undefined from an older
+ *          relay, or when the tokens come from an earlier attempt
  */
 async function exchangeAndSave(
   pending: PendingLinearAuthorization,
   code: string,
   options: LinearOAuthOptions,
-): Promise<void> {
+): Promise<LinearExchangeRegistration | undefined> {
   // Keep the code so `--status` can retry after `--complete` too.
   const attempt = { ...pending, code };
   savePendingLinearAuthorization(attempt, options.workingDir);
   let tokens = loadExchangedTokens(pending, options.workingDir);
+  let registration: LinearExchangeRegistration | undefined;
   if (!tokens) {
-    tokens = await exchangeCode(attempt, options);
+    ({ tokens, registration } = await exchangeCode(attempt, options));
     saveExchangedTokens(tokens, pending, options.workingDir);
   } else if (tokens.expiresAt <= Date.now()) {
     clearPendingLinearAuthorization(options.workingDir, pending);
@@ -428,6 +436,22 @@ async function exchangeAndSave(
     { workspaceDir: options.workingDir, team: pending.team },
   );
   rmSync(exchangedTokensPath(options.workingDir, pending.team), { force: true });
+  return registration;
+}
+
+/** Remember the source so this workspace's worker claims it on startup. */
+function recordLinearRegistration(
+  state: RelayConnectState,
+  registrations: RelayRegistration[],
+  options: LinearOAuthOptions,
+): RelayConnectState {
+  const sources = (state.sources ?? []).filter(
+    (entry) => !(entry.source === "linear" && (entry.team ?? "") === (options.team ?? "")),
+  );
+  sources.push({ source: "linear", ...(options.team ? { team: options.team } : {}) });
+  const next = refreshWorkerOwned({ ...state, registrations, sources }, registrations);
+  saveRelayState(next, options.workingDir);
+  return next;
 }
 
 /** Bind the organization to this customer/team/worker at the relay. */
@@ -455,19 +479,13 @@ async function registerLinearApp(
   if (typeof data.organizationId !== "string" || !Array.isArray(data.registrations)) {
     throw new Error("relay returned an invalid Linear app registration");
   }
-  // Remember the source so this workspace's worker claims it on startup.
-  const sources = (state.sources ?? []).filter(
-    (entry) => !(entry.source === "linear" && (entry.team ?? "") === (options.team ?? "")),
-  );
-  sources.push({ source: "linear", ...(options.team ? { team: options.team } : {}) });
-  const next = { ...state, registrations: data.registrations, sources };
-  saveRelayState(next, options.workingDir);
-  return next;
+  return recordLinearRegistration(state, data.registrations, options);
 }
 
 /**
  * Finish an authorization: exchange the code (unless the token is already
- * saved), register the organization, and forget the pending record.
+ * saved), register the organization unless the relay did during the exchange,
+ * and forget the pending record.
  */
 export async function finishLinearAuthorization(
   pending: PendingLinearAuthorization,
@@ -478,9 +496,10 @@ export async function finishLinearAuthorization(
   const takeover = options.takeover || pending.takeover;
   const record = takeover ? { ...pending, takeover } : pending;
   const scope = { workspaceDir: options.workingDir, team: pending.team };
+  let registration: LinearExchangeRegistration | undefined;
   if (!pending.registrationOnly) {
     if (!code) throw new LinearAuthorizationError("No authorization code.", "no_code");
-    await exchangeAndSave(record, code, options);
+    registration = await exchangeAndSave(record, code, options);
     savePendingLinearAuthorization(
       { ...record, code: undefined, registrationOnly: true },
       options.workingDir,
@@ -493,6 +512,15 @@ export async function finishLinearAuthorization(
       `The saved Linear credential is missing. Run \`${linearConnectCommand(options, pending.team)}\` again.`,
       "no_credential",
     );
+  }
+  // Same failure as a 409 from `register-linear-app`; a `--takeover` rerun registers there.
+  if (registration?.status === "refused") throw new Error(registration.error);
+  // `--complete` exchanges at the relay that started the attempt, which may no longer be ours.
+  if (registration?.status === "registered" && pending.relayUrl === currentRelayUrl(options)) {
+    const { state } = await ensureRelayToken(options.accessToken, relayDeps(options));
+    const next = recordLinearRegistration(state, registration.registrations, options);
+    clearPendingLinearAuthorization(options.workingDir, pending);
+    return { organizationName: credential.organizationName, relayUrl: next.relayUrl };
   }
   let linearAccessToken: string;
   try {

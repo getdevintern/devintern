@@ -13,7 +13,12 @@ import { transitionIssueStatus } from "../shared/issue-status-policy";
  */
 
 import { fetchWithPinnedAuth, GitHubClient } from "@devintern/task-trackers";
-import type { GitHubIssue, PullRequestLink } from "@devintern/task-trackers";
+import type {
+  GitHubClientToken,
+  GitHubIssue,
+  GitHubIssueComment,
+  PullRequestLink,
+} from "@devintern/task-trackers";
 import type {
   Comment,
   DetailedRelatedIssue,
@@ -23,7 +28,13 @@ import type {
   TaskTrackerCommentContent,
 } from "../../../types/task-tracker";
 import { TaskTrackerError } from "../../../types/task-tracker";
-import type { TaskBlocker, TaskTrackerClient } from "../client";
+import type {
+  RunHoldOptions,
+  TaskBlocker,
+  TaskTrackerClient,
+  TrackerIssueReference,
+} from "../client";
+import { PublicRepoTrust } from "./public-repo-trust";
 import {
   ESTIMATION_COMMENT_MARKER,
   formatAssessmentFailureMarkdown,
@@ -33,18 +44,32 @@ import {
   formatIncompleteImplementationCommentMarkdown,
   isDevInternCommentText,
   isAutomationFailureCommentText,
+  formatRunHoldMarkdown,
 } from "../shared/markdown-comment-formatter";
 import type {
   ClarityAssessmentLike,
   EstimationResultLike,
 } from "../shared/markdown-comment-formatter";
-import { resolveAttachmentPath } from "../shared/attachment-path";
+import { resolveAttachmentPath, uniqueAttachmentTarget } from "../shared/attachment-path";
 import { mkdirSync, writeFileSync } from "fs";
 import path from "path";
 
 /** URL patterns for GitHub-hosted attachments embedded in issue markdown. */
 const GITHUB_ATTACHMENT_URL_REGEX =
   /https:\/\/(?:github\.com\/user-attachments\/(?:assets|files)\/[^\s)"'\]]+|user-images\.githubusercontent\.com\/[^\s)"'\]]+)/g;
+
+/**
+ * Whether the token may be sent to a URL. Checks the normalized path, so `..`
+ * segments cannot turn an attachment link into another github.com request.
+ */
+function isGitHubAttachmentUrl(url: URL): boolean {
+  if (url.protocol !== "https:") return false;
+  if (url.hostname === "user-images.githubusercontent.com") return true;
+  return (
+    url.hostname === "github.com" &&
+    /^\/user-attachments\/(?:assets|files)\/(?!.*%(?:2f|5c))./i.test(url.pathname)
+  );
+}
 
 /**
  * Extract a GitHub issue number from a raw CLI argument, accepting `123`,
@@ -65,17 +90,26 @@ export function parseGitHubIssueReference(value: string): string | null {
 
 export class GitHubTaskTrackerClient implements TaskTrackerClient {
   private githubClient: GitHubClient;
-  private token: string;
+  private token: GitHubClientToken;
   /** Mutually exclusive status label names swapped on transition. */
   private statusLabels: string[];
   /** `owner/repo` of the configured issues repository. */
   private repoSlug: string;
+  private trust: PublicRepoTrust;
+  /** Comments withheld from the agent, by issue number (public repos). */
+  private omittedComments = new Map<number, number>();
 
-  constructor(token: string, owner: string, repo: string, options?: { statusLabels?: string[] }) {
+  constructor(
+    token: GitHubClientToken,
+    owner: string,
+    repo: string,
+    options?: { statusLabels?: string[] },
+  ) {
     this.token = token;
     this.repoSlug = `${owner}/${repo}`;
     this.githubClient = new GitHubClient({ token, owner, repo });
     this.statusLabels = options?.statusLabels ?? [];
+    this.trust = new PublicRepoTrust(() => this.githubClient, token, owner, repo);
   }
 
   // ------------------------------------------------------------------
@@ -114,13 +148,31 @@ export class GitHubTaskTrackerClient implements TaskTrackerClient {
     });
   }
 
+  /** On a public repository only comments by trusted authors are returned. */
   async getComments(taskKey: string): Promise<Comment[]> {
-    const comments = await this.githubClient.listIssueComments(this.toIssueNumber(taskKey));
-    const filtered = comments.filter((c) => !isDevInternCommentText(c.body || ""));
+    const number = this.toIssueNumber(taskKey);
+    const comments = await this.listComments(number);
+    let filtered = comments.filter((c) => !isDevInternCommentText(c.body || ""));
 
     const filteredCount = comments.length - filtered.length;
     if (filteredCount > 0) {
       console.log(`🔍 Filtered out ${filteredCount} @devintern/code comment(s) from #${taskKey}`);
+    }
+
+    if (await this.trust.isPublic()) {
+      const trusted: GitHubIssueComment[] = [];
+      for (const comment of filtered) {
+        const login = comment.user?.login;
+        if (login && (await this.trust.isTrusted(login))) trusted.push(comment);
+      }
+      const omitted = filtered.length - trusted.length;
+      this.omittedComments.set(number, omitted);
+      if (omitted > 0) {
+        console.log(
+          `⛔ Left out ${omitted} comment(s) on #${taskKey} by authors without write access`,
+        );
+      }
+      filtered = trusted;
     }
 
     return filtered.map((c) => ({
@@ -158,6 +210,23 @@ export class GitHubTaskTrackerClient implements TaskTrackerClient {
         await client.removeLabel(number, name);
       },
     });
+  }
+
+  /**
+   * The issue's own URL names its repository: GitHub answers a request for a
+   * transferred issue with the issue in its new repository.
+   */
+  issueReference(task: Task): TrackerIssueReference {
+    const issue = task.raw as GitHubIssue;
+    const repository = issue.html_url?.match(
+      /^https:\/\/github\.com\/([^/]+\/[^/]+)\/issues\/\d+$/i,
+    )?.[1];
+    return {
+      provider: "github",
+      instanceUrl: "https://github.com",
+      projectPath: repository ?? this.repoSlug,
+      number: issue.number,
+    };
   }
 
   actionedStatusLabels(): string[] {
@@ -218,8 +287,40 @@ export class GitHubTaskTrackerClient implements TaskTrackerClient {
       linkedResources,
       relatedIssues,
       comments,
+      omittedCommentCount: this.omittedComments.get(Number(task.key)),
       attachments: [],
     };
+  }
+
+  // ------------------------------------------------------------------
+  // Public repositories
+  // ------------------------------------------------------------------
+
+  /**
+   * Hold an outsider's issue on a public repository when its text changed after
+   * the trigger label was applied, and say so once on the issue.
+   */
+  async checkRunHold(task: Task, options: RunHoldOptions): Promise<string | null> {
+    const issue = task.raw as GitHubIssue;
+    const hold = await this.trust.editHold(
+      issue.number,
+      issue.user?.login,
+      options.triggerLabels,
+      options.requireEndorsement,
+    );
+    if (!hold) return null;
+    if (options.notify) {
+      try {
+        const body = formatRunHoldMarkdown(hold.reason, hold.changedAt);
+        const comments = await this.listComments(issue.number);
+        if (!comments.some((comment) => comment.body === body)) {
+          await this.githubClient.createIssueComment(issue.number, body);
+        }
+      } catch (error) {
+        console.warn(`⚠️  Could not comment on #${issue.number}: ${(error as Error).message}`);
+      }
+    }
+    return hold.reason;
   }
 
   // ------------------------------------------------------------------
@@ -240,22 +341,25 @@ export class GitHubTaskTrackerClient implements TaskTrackerClient {
     const urls = htmlContent.match(GITHUB_ATTACHMENT_URL_REGEX) || [];
 
     for (const url of urls) {
-      const target = resolveAttachmentPath(outputDir, path.basename(new URL(url).pathname));
-      if (!target || result.has(target.filename)) continue;
+      if (result.has(url)) continue;
+      const parsed = new URL(url);
+      if (!isGitHubAttachmentUrl(parsed)) continue;
+      const resolved = resolveAttachmentPath(outputDir, path.basename(parsed.pathname));
+      if (!resolved) continue;
+      const { filePath } = uniqueAttachmentTarget(resolved, result);
       try {
+        const token = typeof this.token === "string" ? this.token : await this.token();
         // Uploads redirect to signed storage URLs, which must not see the token.
         const response = await fetchWithPinnedAuth(
           url,
-          { Authorization: `Bearer ${this.token}` },
-          (hop) =>
-            hop.protocol === "https:" &&
-            (hop.hostname === "github.com" || hop.hostname === "user-images.githubusercontent.com"),
+          { Authorization: `Bearer ${token}` },
+          isGitHubAttachmentUrl,
         );
         if (!response.ok) continue;
         const buffer = await response.arrayBuffer();
         mkdirSync(outputDir, { recursive: true });
-        writeFileSync(target.filePath, Buffer.from(buffer));
-        result.set(target.filename, target.filePath);
+        writeFileSync(filePath, Buffer.from(buffer));
+        result.set(url, filePath);
       } catch {
         // Skip attachments that fail to download
       }
@@ -304,7 +408,7 @@ export class GitHubTaskTrackerClient implements TaskTrackerClient {
 
   async hasIncompleteImplementationMarker(taskKey: string): Promise<boolean> {
     try {
-      const comments = await this.githubClient.listIssueComments(this.toIssueNumber(taskKey));
+      const comments = await this.listComments(this.toIssueNumber(taskKey));
       return comments.some((c) => isAutomationFailureCommentText(c.body || ""));
     } catch (error) {
       console.warn(`Failed to check for duplicate comments: ${error}`);
@@ -373,6 +477,20 @@ export class GitHubTaskTrackerClient implements TaskTrackerClient {
   // ------------------------------------------------------------------
   // Helpers
   // ------------------------------------------------------------------
+
+  /**
+   * The first page of comments; every page on a public repository, where
+   * outsiders' comments could otherwise push a maintainer's off the page.
+   */
+  private async listComments(issueNumber: number): Promise<GitHubIssueComment[]> {
+    const comments = await this.githubClient.listIssueComments(issueNumber);
+    if (comments.length < 100 || !(await this.trust.isPublic())) return comments;
+    for (let page = 2; ; page += 1) {
+      const batch = await this.githubClient.listIssueComments(issueNumber, page);
+      comments.push(...batch);
+      if (batch.length < 100) return comments;
+    }
+  }
 
   private toIssueNumber(taskKey: string): number {
     const parsed = parseGitHubIssueReference(taskKey);

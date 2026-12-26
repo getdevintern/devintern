@@ -474,6 +474,8 @@ describe("page chat turns", () => {
       "read_run_log",
       "read_run_artifact",
       "list_agent_prs",
+      // Read-only: list_automations returns only a preview of each prompt.
+      "get_automation_prompt",
       "get_workspace_config",
       "validate_workspace_config",
       "get_env_status",
@@ -486,7 +488,6 @@ describe("page chat turns", () => {
     for (const name of [
       "propose_run_automation",
       "propose_automation_prompt_change",
-      "get_automation_prompt",
       "delegate_task",
       "cancel_task",
       "update_task",
@@ -1066,6 +1067,22 @@ describe("propose_pr_feedback", () => {
       expect(worker.dispatched).toHaveLength(0);
       expect(fake.posted).toHaveLength(0);
     }
+  });
+
+  test("an unreadable PR state fails the apply instead of refusing it as closed", async () => {
+    const proposal = propose();
+    const worker = fakeDispatcher();
+    const fake = fakeChannel(RELAY_BOT_LOGIN, { state: "unknown" });
+    await expect(
+      dispatchPrFeedback(
+        workspaceDir,
+        { ...feedbackPayload(proposal), alsoPostComment: true },
+        { proposalId: proposal.id, actor: "cli" },
+        { channel: fake.channel, dispatch: worker.dispatch },
+      ),
+    ).rejects.toThrow("unreadable PR state");
+    expect(worker.dispatched).toHaveLength(0);
+    expect(fake.posted).toHaveLength(0);
   });
 
   test("apply re-checks the registry, and needs a worker to dispatch to", async () => {

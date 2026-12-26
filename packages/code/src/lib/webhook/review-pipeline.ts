@@ -1,35 +1,44 @@
-import { unlinkSync, writeFileSync } from "fs";
+import { mkdtempSync, rmSync, writeFileSync } from "fs";
+import { tmpdir } from "os";
+import { join } from "path";
 import { UsageLimitError } from "@devintern/agent-harness";
 import { captureError } from "@devintern/utils";
+import { reportStepHarnessSuccess } from "../agent/harness-limit-hold";
+import { readPublishedBranch } from "../agent/run-harness-git";
 import { GitHubReviewsClient } from "../code-host/github/reviews";
 import { beginRun, endRun } from "../state/run-recorder";
 import { failureFromError } from "../state/run-outcome";
 import type { RunFailure } from "../state/run-outcome";
 import type { RunOutcomeDetail } from "../state/run-recorder";
-import { WorkerState } from "../state/worker-state";
 import { formatReviewPrompt } from "../review/formatter";
 import { closedPrState, replyToClosedPrMention } from "../review/closed-pr-mention";
 import type { ClosedPrState } from "../review/closed-pr-mention";
-import { isBotAuthored } from "../review/mention-trigger";
+import { isBotAuthored, isWorkerComment } from "../review/mention-trigger";
+import { listFeedbackItems, resolveFeedback } from "../review/feedback-outcomes";
+import {
+  attachThreads,
+  isWorkerReplyReview,
+  threadRootId,
+} from "../code-host/github/review-threads";
+import { isConfidentialChange } from "../task/confidential";
 import { Utils } from "../utils";
 import { hasUncommittedWork } from "../utils/git-stage";
 import { WorktreeBusyError } from "../worker/usage-limit-protocol";
 import {
   processReviewComment,
-  processReviewEvent,
   reviewMentionsBot,
   shouldProcessReview,
 } from "../code-host/github/webhook";
 import type {
   IssueCommentEvent,
-  ProcessedReviewComment,
   PullRequestReviewEvent,
   WebhookServerConfig,
 } from "../../types/github-webhooks";
 
 import { debugLog, handleUsageLimit, resolveActiveHarness, reviewQueue, runtime } from "./runtime";
 import type { WebhookDeliveryRef } from "./runtime";
-import { keepAuthorizedComments, refuseForkReview } from "./review-guards";
+import { keepAuthorizedComments, refuseReview } from "./review-guards";
+import { listenerMayAct } from "./public-access";
 import { botMentionCandidates } from "../acquirers/mention-sweep";
 import { classifyWebhookError } from "./webhook-errors";
 import type { ReviewGitContext } from "./review-git";
@@ -44,7 +53,12 @@ import {
   restoreReviewBranch,
   runTriggeredAutoReview,
 } from "./review-git";
+import { ensureWorkerFailover } from "../worker/failover";
+import { isHarnessDeferralError } from "../agent/provider-block";
+import { deferIfProviderBlocked, selectHarnessForEvent } from "./provider-block-defer";
 import { runAgentHarnessForReview } from "./agent-review";
+import { buildFeedback, settleFeedback } from "./review-feedback";
+import type { FeedbackSource } from "./review-feedback";
 
 /**
  * Trigger phrases that indicate the reviewer wants an auto-review loop
@@ -100,6 +114,21 @@ function isAutoReviewTrigger(reviewBody: string | null, botName?: string): boole
   );
 }
 
+/** A held event is acknowledged like a handled one, without any work. */
+async function unlessHeld(fullName: string, work: () => Promise<void>): Promise<void> {
+  if (await listenerMayAct({ provider: "github", projectPath: fullName })) await work();
+}
+
+/** Release a failed event's delivery claim: handled when permanent, else retryable. */
+function settleFailedDelivery(delivery: WebhookDeliveryRef | undefined, permanent: boolean): void {
+  if (!delivery || !runtime.queue) return;
+  if (permanent) {
+    runtime.queue.completeDelivery(delivery.source, delivery.externalId);
+  } else {
+    runtime.queue.abandonDelivery(delivery.source, delivery.externalId);
+  }
+}
+
 /**
  * Run {@link processReviewAsync} with SQLite queue status updates.
  *
@@ -120,21 +149,29 @@ export async function processReviewWithPersistence(
   }
 
   try {
-    await processReviewAsync(event, config);
+    await unlessHeld(event.repository.full_name, () => {
+      // Return to a recovered agent, or hold the event while the network is refused.
+      selectHarnessForEvent();
+      return processReviewAsync(event, config);
+    });
 
+    // Record the delivery as handled first, so a crash before the row is
+    // removed cannot make a later redelivery run it again.
+    if (delivery && runtime.queue) {
+      runtime.queue.completeDelivery(delivery.source, delivery.externalId);
+    }
     // Mark as completed (removes from queue)
     if (eventId && runtime.queue) {
       runtime.queue.markCompleted(eventId);
     }
-    if (delivery && runtime.queue) {
-      runtime.queue.completeDelivery(delivery.source, delivery.externalId);
-    }
   } catch (error) {
+    const rerun = () => processReviewWithPersistence(eventId, event, config, delivery);
+    if (deferIfProviderBlocked(error, eventId, rerun)) return;
     if (error instanceof UsageLimitError) {
       // Deferred by an account-global usage limit — fail over to the next
       // harness (or pause and re-queue for after reset) instead of counting
       // a failure. The delivery stays in flight until the retry settles.
-      handleUsageLimit(error.resetHint, error.period);
+      handleUsageLimit(error);
       if (eventId && runtime.queue) {
         runtime.queue.requeuePending(eventId);
       }
@@ -167,13 +204,7 @@ export async function processReviewWithPersistence(
         runtime.queue.markFailed(eventId, (error as Error).message);
       }
     }
-    if (delivery && runtime.queue) {
-      if (permanent) {
-        runtime.queue.completeDelivery(delivery.source, delivery.externalId);
-      } else {
-        runtime.queue.abandonDelivery(delivery.source, delivery.externalId);
-      }
-    }
+    settleFailedDelivery(delivery, permanent);
     captureError(error, {
       stage: "webhook-review",
       pr: `${event.repository.full_name}#${event.pull_request.number}`,
@@ -201,17 +232,23 @@ export async function processIssueCommentWithPersistence(
   }
 
   try {
-    await processIssueCommentAsync(event, config);
+    await unlessHeld(event.repository.full_name, () => {
+      // Return to a recovered agent, or hold the event while the network is refused.
+      selectHarnessForEvent();
+      return processIssueCommentAsync(event, config);
+    });
 
-    if (eventId && runtime.queue) {
-      runtime.queue.markCompleted(eventId);
-    }
     if (delivery && runtime.queue) {
       runtime.queue.completeDelivery(delivery.source, delivery.externalId);
     }
+    if (eventId && runtime.queue) {
+      runtime.queue.markCompleted(eventId);
+    }
   } catch (error) {
+    const rerun = () => processIssueCommentWithPersistence(eventId, event, config, delivery);
+    if (deferIfProviderBlocked(error, eventId, rerun)) return;
     if (error instanceof UsageLimitError) {
-      handleUsageLimit(error.resetHint, error.period);
+      handleUsageLimit(error);
       if (eventId && runtime.queue) {
         runtime.queue.requeuePending(eventId);
       }
@@ -228,13 +265,7 @@ export async function processIssueCommentWithPersistence(
         runtime.queue.markFailed(eventId, (error as Error).message);
       }
     }
-    if (delivery && runtime.queue) {
-      if (permanent) {
-        runtime.queue.completeDelivery(delivery.source, delivery.externalId);
-      } else {
-        runtime.queue.abandonDelivery(delivery.source, delivery.externalId);
-      }
-    }
+    settleFailedDelivery(delivery, permanent);
     // Usage-limit deferrals are re-queued, not failures; everything else is a
     // PR-comment processing the user expected to happen.
     captureError(error, {
@@ -291,7 +322,8 @@ export async function processIssueCommentAsync(
       merged_at: pr.merged_at,
       html_url: pr.html_url,
       user: event.issue.user,
-      head: { ref: pr.head.ref, sha: pr.head.sha, repo: event.repository },
+      // The PR's own head repository, so the fork refusal applies here too.
+      head: { ref: pr.head.ref, sha: pr.head.sha, repo: pr.head.repo },
       base: { ref: pr.base.ref, sha: "", repo: event.repository },
     },
     repository: event.repository,
@@ -299,79 +331,7 @@ export async function processIssueCommentAsync(
     installation: event.installation,
   };
 
-  await processReviewAsync(syntheticEvent, config);
-}
-
-/**
- * Add hooray reactions to top-level review comments after a successful fix.
- *
- * @param client - GitHub reviews client
- * @param owner - Repository owner
- * @param repo - Repository name
- * @param comments - Comments to mark as addressed
- * @param verbose - Log reaction failures when true
- */
-async function markCommentsAsAddressed(
-  client: GitHubReviewsClient,
-  owner: string,
-  repo: string,
-  comments: ProcessedReviewComment[],
-  _verbose = false,
-): Promise<void> {
-  if (comments.length === 0) {
-    return;
-  }
-
-  // Local dedupe marker: record every in-scope comment (replies included) so
-  // the thread dedupes fully. Reactions skip replies — the thread root carries
-  // the single human-readable 🎉.
-  const workerState = new WorkerState();
-  try {
-    workerState.markCommentsAddressed(
-      `${owner}/${repo}`,
-      "review",
-      comments.map((c) => c.id),
-    );
-  } finally {
-    workerState.close();
-  }
-
-  const topLevelComments = comments.filter((c) => !c.isReply);
-  const replyCount = comments.length - topLevelComments.length;
-
-  if (replyCount > 0) {
-    console.log(`   Skipping ${replyCount} reply comment(s) (only marking top-level)`);
-  }
-
-  if (topLevelComments.length === 0) {
-    console.log(`   No top-level comments to mark`);
-    return;
-  }
-
-  console.log(`🎉 Marking ${topLevelComments.length} comment(s) as addressed...`);
-  let successCount = 0;
-  let failCount = 0;
-
-  for (const comment of topLevelComments) {
-    try {
-      await client.addReactionToComment(owner, repo, comment.id, "hooray");
-      successCount++;
-    } catch (error) {
-      failCount++;
-      // Cosmetic only — dedupe is local, so a reaction failure can never
-      // cause the comment to be re-processed.
-      console.warn(
-        `   ⚠️  Failed to add reaction to comment ${comment.id}: ${(error as Error).message}`,
-      );
-    }
-  }
-
-  if (successCount > 0) {
-    console.log(`🎉 Reacted to ${successCount} comment(s) (visual feedback)`);
-  }
-  if (failCount > 0) {
-    console.warn(`⚠️  Failed to mark ${failCount} comment(s) (cosmetic only)`);
-  }
+  await processReviewAsync(syntheticEvent, config, "issue_comment");
 }
 
 /**
@@ -437,24 +397,106 @@ async function handleClosedPrMention(
 async function processReviewAsync(
   event: PullRequestReviewEvent,
   config: WebhookServerConfig,
+  source: FeedbackSource = "review",
 ): Promise<void> {
   const closed = closedPrState(event.pull_request);
   if (closed) {
     await handleClosedPrMention(event, closed);
     return;
   }
-  await processOpenPrReviewAsync(event, config);
+  await processOpenPrReviewAsync(event, config, source);
 }
 
 /**
- * Process a `changes_requested` review: worktree, agent, commit, push, reactions.
+ * Write the prompt to a fresh private temp directory (outside the worktree to
+ * avoid git issues), run the agent against it, and remove the directory.
+ */
+async function runAgentWithPromptFile(
+  prompt: string,
+  prNumber: number,
+  worktreePath: string,
+): ReturnType<typeof runAgentHarnessForReview> {
+  const promptDir = mkdtempSync(join(tmpdir(), `devintern-review-prompt-${prNumber}-`));
+  try {
+    const promptFile = join(promptDir, "prompt.md");
+    writeFileSync(promptFile, prompt, { encoding: "utf8", mode: 0o600 });
+    console.log(`💾 Saved review prompt to: ${promptFile}`);
+    return await runAgentHarnessForReview(promptFile, worktreePath);
+  } finally {
+    rmSync(promptDir, { recursive: true, force: true });
+  }
+}
+
+/**
+ * A usage limit or network block is not this event's failure: signal the
+ * wrapper to fail over to the next harness, or to hold the event until one is
+ * usable again.
+ *
+ * @param result - Outcome of the agent run
+ * @param harness - Harness the run used, charged with a usage limit
+ */
+function throwIfAgentDeferred(
+  result: Awaited<ReturnType<typeof runAgentWithPromptFile>>,
+  harness: string,
+): void {
+  if (result.providerBlocked) throw result.providerBlocked;
+  if (result.usageLimited) {
+    throw new UsageLimitError(result.usageResetHint, undefined, result.usageSource, harness);
+  }
+}
+
+/**
+ * Fetch ALL review comments for the PR (not just from this review), or
+ * undefined when the review is only the worker's own reply in a thread.
+ */
+async function fetchThreadComments(
+  client: GitHubReviewsClient,
+  event: PullRequestReviewEvent,
+): Promise<Awaited<ReturnType<GitHubReviewsClient["getPullRequestReviewComments"]>> | undefined> {
+  const [owner = "", repo = ""] = event.repository.full_name.split("/");
+  console.log("📥 Fetching review comments...");
+  const comments = await client.getPullRequestReviewComments(
+    owner,
+    repo,
+    event.pull_request.number,
+  );
+  if (isWorkerReplyReview(event.review, comments)) {
+    console.log("⏭️  Skipping review: it is the worker's own reply");
+    return undefined;
+  }
+  return comments;
+}
+
+/**
+ * Local dedupe: the comments this worker has not addressed yet. GitHub
+ * reactions are visual feedback only and carry no gating meaning.
+ */
+function commentsToAddress(
+  owner: string,
+  repo: string,
+  comments: Parameters<typeof filterAddressedReviewComments>[2],
+): ReturnType<typeof filterAddressedReviewComments>["rawComments"] {
+  console.log(`   Found ${comments.length} total comment(s)`);
+  const { rawComments, alreadyAddressed } = filterAddressedReviewComments(owner, repo, comments);
+  if (alreadyAddressed > 0) {
+    console.log(`   ${alreadyAddressed} already addressed (skipping)`);
+  }
+  console.log(`   ${rawComments.length} remaining to address`);
+  return rawComments;
+}
+
+/**
+ * Process a `changes_requested` review: worktree, agent, commit, push, reactions
+ * and answers.
  *
  * @param event - Pull request review webhook payload
  * @param config - Server configuration
+ * @param source - Whether the event is a review or a PR comment adapted into one
  */
 async function processOpenPrReviewAsync(
   event: PullRequestReviewEvent,
   config: WebhookServerConfig,
+  source: FeedbackSource,
 ): Promise<void> {
   const [owner, repo] = event.repository.full_name.split("/");
   const prNumber = event.pull_request.number;
@@ -482,24 +524,12 @@ async function processOpenPrReviewAsync(
     // a GITHUB_TOKEN is also set.
     const gitAuthor = await resolveReviewGitAuthor(config);
 
-    // Fetch ALL review comments for the PR (not just from this review)
-    console.log("📥 Fetching review comments...");
-    const allRawComments = await githubClient.getPullRequestReviewComments(owner, repo, prNumber);
+    const threadComments = await fetchThreadComments(githubClient, event);
+    if (!threadComments) return;
+    // The worker's own replies are never feedback, whichever account wrote them.
+    const allRawComments = threadComments.filter((comment) => !isWorkerComment(comment.body));
 
-    console.log(`   Found ${allRawComments.length} total comment(s)`);
-
-    // Local dedupe: filter out comments this worker already addressed. GitHub
-    // reactions are visual feedback only and carry no gating meaning.
-    const { rawComments, alreadyAddressed } = filterAddressedReviewComments(
-      owner,
-      repo,
-      allRawComments,
-    );
-
-    if (alreadyAddressed > 0) {
-      console.log(`   ${alreadyAddressed} already addressed (skipping)`);
-    }
-    console.log(`   ${rawComments.length} remaining to address`);
+    const rawComments = commentsToAddress(owner, repo, allRawComments);
 
     // Check bot mention requirement (deferred from handleWebhook to avoid blocking 200 response)
     // Use ALL comments (before filtering addressed) so we don't miss mentions in addressed comments
@@ -544,13 +574,30 @@ async function processOpenPrReviewAsync(
     }
     debugLog(config, `Permission gate passed for @${actor}`);
 
-    if (await refuseForkReview(githubClient, event)) return;
+    const mention = { comments: allRawComments, botName: botNameOrUndefined, botCandidates };
+    if (await refuseReview(githubClient, event, mention)) return;
     const authorizedComments = await keepAuthorizedComments(
       githubClient,
       { owner, repo, prNumber },
       rawComments,
       botCandidates,
     );
+
+    // Process unaddressed comments for feedback
+    const processedComments = await attachThreads(
+      authorizedComments.map((comment) => ({
+        ...processReviewComment(comment),
+        threadRootId: threadRootId(comment, threadComments),
+      })),
+      threadComments,
+      (comments) =>
+        keepAuthorizedComments(githubClient, { owner, repo, prNumber }, comments, botCandidates),
+    );
+    const feedback = buildFeedback(event, processedComments, source);
+    if (listFeedbackItems(feedback).length === 0) {
+      console.log("✅ All feedback in this review has been addressed already.");
+      return;
+    }
 
     // Attribute every harness execution this review performs to a durable run so
     // its transcript surfaces on the dashboard. Without an active run the sink
@@ -564,12 +611,6 @@ async function processOpenPrReviewAsync(
       branch,
       harness: resolveActiveHarness().harness.name,
     });
-
-    // Process unaddressed comments for feedback
-    const processedComments = authorizedComments.map(processReviewComment);
-
-    // Build feedback object
-    const feedback = processReviewEvent(event, processedComments);
 
     // Prepare the single reusable worktree for this review
     console.log(`🌿 Preparing worktree for branch: ${branch}`);
@@ -608,36 +649,28 @@ async function processOpenPrReviewAsync(
     // Format prompt for Agent
     const prompt = formatReviewPrompt(feedback);
 
-    // Save prompt to file (outside worktree to avoid git issues)
-    const promptFile = `/tmp/devintern-review-prompt-${prNumber}.md`;
-    writeFileSync(promptFile, prompt, "utf8");
-    console.log(`💾 Saved review prompt to: ${promptFile}`);
+    // Recorded before the agent can rebase or amend the PR branch.
+    const lease = await readPublishedBranch({ cwd: worktreePath });
 
     // Run Agent to address the feedback
     console.log("🤖 Running Agent to address review feedback...");
-    const agentResult = await runAgentHarnessForReview(promptFile, worktreePath);
-
-    // Clean up prompt file
-    try {
-      unlinkSync(promptFile);
-    } catch {
-      // Ignore cleanup errors
-    }
+    // Captured before the spawn: a limit window can end during the run and
+    // change the active harness.
+    const agentHarness = resolveActiveHarness().harness.name;
+    const agentResult = await runAgentWithPromptFile(prompt, prNumber, worktreePath);
 
     const hitMaxTurns = agentResult.maxTurnsReached === true;
 
-    // A usage limit is account-global: don't burn this event as a failure —
-    // signal the wrapper to fail over to the next harness (or pause the queue
-    // and re-queue the event for after reset).
-    if (agentResult.usageLimited) {
-      throw new UsageLimitError(agentResult.usageResetHint);
-    }
+    throwIfAgentDeferred(agentResult, agentHarness);
 
     if (!agentResult.success) {
       console.error(`❌ Agent failed: ${agentResult.message}`);
       fail(agentResult.message, { outcomeClass: "agent", stage: "address_review" });
       return;
     }
+
+    // The agent got through, so a later network block starts from the short wait.
+    ensureWorkerFailover().recordSuccess(agentHarness);
 
     if (hitMaxTurns) {
       console.warn("⚠️  Agent hit max turns limit");
@@ -660,6 +693,7 @@ async function processOpenPrReviewAsync(
       executablePath,
       maxTurns,
       hookRetries,
+      lease,
     };
 
     // Verify Agent didn't switch branches during execution (e.g., checking out main for comparison)
@@ -678,7 +712,7 @@ async function processOpenPrReviewAsync(
 
     if (!hasUncommitted && commitsAhead === 0) {
       console.warn("⚠️  No changes were made by @devintern/code");
-      // Still continue to mark comments as addressed if Agent determined no changes needed
+      // Still continue, to post the agent's answers
     } else if (hasUncommitted) {
       // Agent left uncommitted changes - try to commit with hook retry logic
       console.log("\n📝 Agent left changes uncommitted, committing now...");
@@ -693,14 +727,21 @@ async function processOpenPrReviewAsync(
 
     if (finalCommitsAhead === 0) {
       console.warn("⚠️  No new commits to push - Agent may not have made any changes");
-      // Still continue to mark comments as addressed
     } else if (!(await publishReviewChanges(ctx, finalCommitsAhead))) {
       fail("Failed to publish review changes", { outcomeClass: "internal", stage: "publish" });
       return;
     }
 
-    // Mark comments as addressed with hooray reaction
-    await markCommentsAsAddressed(githubClient, owner, repo, processedComments, config.debug);
+    const resolution = resolveFeedback({
+      feedback,
+      stdout: agentResult.stdout,
+      codeChanged: finalCommitsAhead > 0,
+      confidential: isConfidentialChange(event.pull_request),
+    });
+    runReason = await settleFeedback(githubClient, event, feedback, resolution);
+
+    // The quota works, so a remembered text limit was not confirmed.
+    reportStepHarnessSuccess(agentHarness);
 
     console.log(`\n✅ Successfully addressed review for PR #${prNumber}`);
   } catch (error) {
@@ -709,10 +750,9 @@ async function processOpenPrReviewAsync(
       runReason = error.message;
       throw error;
     }
-    if (error instanceof UsageLimitError) {
-      // Account-global usage limit: propagate to the persistence wrapper so
-      // it can fail over to the next harness (or pause + re-queue until the
-      // window resets) without burning the event as a failure.
+    if (isHarnessDeferralError(error)) {
+      // Usage limit or network block: propagate to the persistence wrapper so
+      // it can fail over to the next harness (or re-queue for later) without burning the event as a failure.
       runStatus = "deferred";
       runReason = (error as Error).message;
       throw error;

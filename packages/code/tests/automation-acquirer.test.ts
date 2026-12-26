@@ -1,5 +1,14 @@
-import { afterEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs";
+import { Database } from "bun:sqlite";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+  statSync,
+} from "fs";
 import { join } from "path";
 import { tmpdir } from "os";
 
@@ -14,17 +23,18 @@ import {
   nextAutomationDue,
   resolveAutomationRunArgs,
   spawnAutomationProcess,
-  writeAutomationTaskFile,
 } from "../src/lib/automation/acquirer";
+import { writeAutomationTaskFile } from "../src/lib/automation/task-file";
 import { automationTaskArgs } from "../src/lib/automation/config";
 import { spawnEstimationSweep } from "../src/lib/automation/estimation-acquirer";
 import { AutomationStateStore } from "../src/lib/automation/state";
 import type { AutomationConfig } from "../src/lib/automation/config";
-import {
-  harnessBlockedReason,
-  resetWorkerFailover,
-  startWorkerFailover,
-} from "../src/lib/worker/failover";
+import { ADMISSION_HOLD_RECHECK_MS } from "../src/lib/automation/admission-hold";
+import { createTaskSupervisor } from "../src/lib/worker/supervisor";
+import type { TaskSupervisor } from "../src/lib/worker/supervisor";
+import { withSupervisorSlot } from "../src/lib/workspace/worker-scheduled-acquirers";
+import { resetWorkerFailover, startWorkerFailover } from "../src/lib/worker/failover";
+import { harnessBlockedReason } from "../src/lib/worker/harness-block";
 import { RUN_OUTCOME_FILE_ENV, runCompletionMessage } from "../src/lib/worker/run-outcome-protocol";
 import {
   HARNESS_UNAVAILABLE_EXIT_CODE,
@@ -171,11 +181,16 @@ describe("AutomationAcquirer", () => {
 
     test("runs normally when a harness is available", async () => {
       const now = { value: 0 };
-      const { acquirer, counts } = build(null, now);
+      const { acquirer, dbPath, counts } = build(null, now);
       await acquirer.start();
       now.value = 3_600_000;
       await acquirer.tick();
       expect(counts()).toEqual({ spawned: 1, resolved: 1 });
+      const db = new Database(dbPath, { readonly: true });
+      expect(
+        db.query("SELECT registered_at, last_started_at FROM automation_schedules").get(),
+      ).toEqual({ registered_at: 0, last_started_at: 3_600_000 });
+      db.close();
       await acquirer.stop();
     });
 
@@ -185,7 +200,7 @@ describe("AutomationAcquirer", () => {
       expect(defaultHarnessBlockedUntil(hourly())).toBeNull();
       const { getWorkerFailover } = await import("../src/lib/worker/failover");
       const until = Date.now() + 3_600_000;
-      getWorkerFailover()?.reportFromHint({ untilMs: until });
+      getWorkerFailover()?.reportFromHint({ untilMs: until, source: "event" });
       expect(defaultHarnessBlockedUntil(hourly())).toBe(until);
       expect(defaultHarnessBlockedUntil(hourly({ harness: "codex" }))).toBe(until);
       expect(defaultHarnessBlockedUntil(hourly({ harness: "grok" }))).toBeNull();
@@ -254,6 +269,21 @@ describe("AutomationAcquirer", () => {
     expect(content).toContain("# dependency-health");
     expect(content).toContain("Apply one improvement.");
     rmSync(baseDir, { recursive: true, force: true });
+  });
+
+  test.skipIf(process.platform === "win32")("writes owner-only task files and directories", () => {
+    const home = join(tmpdir(), `acquirer-mode-${Date.now()}-${Math.random()}`);
+    const taskFileDir = join(home, "automations");
+
+    const filePath = writeAutomationTaskFile(
+      { id: "private", enabled: true, prompt: "work", interval: "1d", intervalMs: 86_400_000 },
+      { cwd: home, env: {}, taskFileDir, release() {} },
+    );
+
+    expect(statSync(filePath).mode & 0o777).toBe(0o600);
+    expect(statSync(taskFileDir).mode & 0o777).toBe(0o700);
+    expect(statSync(join(taskFileDir, "private")).mode & 0o777).toBe(0o700);
+    rmSync(home, { recursive: true, force: true });
   });
 
   test("defaults to the workspace automations dir, never the run cwd", () => {
@@ -1238,6 +1268,461 @@ describe("AutomationAcquirer triggerManual (dashboard Run now)", () => {
   });
 });
 
+describe("AutomationAcquirer held entries (license)", () => {
+  const HOUR = 3_600_000;
+  const RECHECK = 30_000;
+  const dirs: string[] = [];
+  const acquirers: AutomationAcquirer[] = [];
+  afterEach(async () => {
+    for (const acquirer of acquirers.splice(0)) await acquirer.stop();
+    for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+  });
+
+  function build() {
+    const dir = mkdtempSync(join(tmpdir(), "acquirer-license-hold-"));
+    dirs.push(dir);
+    const state = { now: 0, held: true, runs: 0, delays: [] as number[] };
+    let finish: (ok: boolean) => void = () => {};
+    const acquirer = new AutomationAcquirer({
+      automations: [{ id: "daily", enabled: true, prompt: "p", interval: "1h", intervalMs: HOUR }],
+      dbPath: join(dir, "queue.db"),
+      now: () => state.now,
+      setTimer: (_callback, delay) => {
+        state.delays.push(delay);
+        return 1 as unknown as ReturnType<typeof setTimeout>;
+      },
+      clearTimer: () => {},
+      harnessBlockedUntil: () => null,
+      isHeld: () => state.held,
+      resolveContext: async () => ({ cwd: tmpdir(), env: {}, release() {} }),
+      spawnRun: () => {
+        state.runs++;
+        const completion = new Promise<boolean>((resolve) => (finish = resolve));
+        return { completion, terminate: () => finish(false) };
+      },
+    });
+    acquirers.push(acquirer);
+    return { acquirer, state, finish: () => finish(true) };
+  }
+
+  test("an overdue held entry is re-checked, never at 0 ms, and runs once the hold lifts", async () => {
+    const { acquirer, state, finish } = build();
+    await acquirer.start();
+    state.now = HOUR * 2;
+    await acquirer.tick();
+    await acquirer.tick();
+
+    expect(state.runs).toBe(0);
+    expect(state.delays).toEqual([RECHECK, RECHECK, RECHECK]);
+
+    state.held = false;
+    await acquirer.tick();
+    expect(state.runs).toBe(1);
+    finish();
+  });
+
+  test("a run that becomes held keeps its lease", async () => {
+    const { acquirer, state, finish } = build();
+    state.held = false;
+    await acquirer.start();
+    state.now = HOUR;
+    await acquirer.tick();
+    expect(state.runs).toBe(1);
+
+    state.held = true;
+    const warn = spyOn(console, "warn");
+    // Past the two-minute lease, one heartbeat at a time.
+    for (let beat = 0; beat < 8; beat++) {
+      state.now += RECHECK;
+      await acquirer.tick();
+    }
+    expect(acquirer.listSchedules()[0]?.activity?.state).toBe("running");
+    expect(warn.mock.calls.flat().join(" ")).not.toContain("lease was lost");
+    warn.mockRestore();
+    const store = new AutomationStateStore(join(dirs.at(-1) as string, "queue.db"));
+    expect(store.get("daily")?.leaseExpiresAt).toBeGreaterThan(state.now);
+    store.close();
+    finish();
+  });
+});
+
+describe("AutomationAcquirer admission hold (restart / self-update)", () => {
+  const HOUR = 3_600_000;
+  const dirs: string[] = [];
+  const acquirers: AutomationAcquirer[] = [];
+  afterEach(async () => {
+    for (const acquirer of acquirers.splice(0)) await acquirer.stop();
+    for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+  });
+
+  function newDb(): string {
+    const dir = mkdtempSync(join(tmpdir(), "acquirer-hold-"));
+    dirs.push(dir);
+    return join(dir, "queue.db");
+  }
+
+  function build(
+    dbPath: string,
+    now: { value: number },
+    supervisor: TaskSupervisor,
+    options: { busy?: boolean; beforeAdmission?: () => void; gate?: Promise<void> } = {},
+  ) {
+    let runs = 0;
+    const delays: number[] = [];
+    const acquirer = new AutomationAcquirer({
+      automations: [{ id: "daily", enabled: true, prompt: "p", interval: "1h", intervalMs: HOUR }],
+      dbPath,
+      now: () => now.value,
+      setTimer: (_callback, delay) => {
+        delays.push(delay);
+        return 1 as unknown as ReturnType<typeof setTimeout>;
+      },
+      clearTimer: () => {},
+      harnessBlockedUntil: () => null,
+      admissionsBlocked: () => supervisor.admissionsBlocked(),
+      resolveContext: () => {
+        options.beforeAdmission?.();
+        return withSupervisorSlot(
+          async () => {
+            await options.gate;
+            return options.busy ? null : { cwd: tmpdir(), env: {}, release() {} };
+          },
+          supervisor,
+          { source: "automation:daily", kind: "automation", checkoutClass: "workspace" },
+        );
+      },
+      spawnRun: () => {
+        runs++;
+        return { completion: Promise.resolve(true), terminate() {} };
+      },
+    });
+    acquirers.push(acquirer);
+    return { acquirer, delays, runs: () => runs };
+  }
+
+  const newSupervisor = () => createTaskSupervisor({ maxConcurrency: 2, maxConcurrencyPerRepo: 1 });
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+  function row(dbPath: string) {
+    const store = new AutomationStateStore(dbPath);
+    const state = store.get("daily");
+    store.close();
+    return state;
+  }
+
+  async function captureWarnings(body: () => Promise<void>): Promise<string[]> {
+    const warnings: string[] = [];
+    const original = console.warn;
+    console.warn = (...args: unknown[]) => void warnings.push(args.join(" "));
+    try {
+      await body();
+    } finally {
+      console.warn = original;
+    }
+    return warnings;
+  }
+
+  test("an occurrence due during a hold is not claimed, and is logged once per hold", async () => {
+    const dbPath = newDb();
+    const now = { value: 0 };
+    const supervisor = newSupervisor();
+    const { acquirer, delays, runs } = build(dbPath, now, supervisor);
+    await acquirer.start();
+    const before = row(dbPath);
+
+    supervisor.holdAdmissions();
+    now.value = HOUR;
+    const warnings = await captureWarnings(async () => {
+      await acquirer.tick();
+      await acquirer.tick();
+      await acquirer.tick();
+    });
+
+    expect(runs()).toBe(0);
+    expect(row(dbPath)).toEqual(before);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain("[automation:daily] occurrence held");
+    expect(warnings[0]).not.toContain("busy");
+    // The past-due cursor must not re-arm the timer in a tight loop.
+    expect(delays.at(-1)).toBe(ADMISSION_HOLD_RECHECK_MS);
+  });
+
+  test("the held occurrence starts once the hold is released, and a later hold logs again", async () => {
+    const dbPath = newDb();
+    const now = { value: 0 };
+    const supervisor = newSupervisor();
+    const { acquirer, runs } = build(dbPath, now, supervisor);
+    await acquirer.start();
+
+    supervisor.holdAdmissions();
+    now.value = HOUR;
+    await captureWarnings(() => acquirer.tick());
+    supervisor.resume();
+    now.value = HOUR + 5_000;
+    await acquirer.tick();
+    expect(runs()).toBe(1);
+    expect(row(dbPath)?.nextDueAt).toBe(2 * HOUR + 5_000);
+    await settle();
+
+    supervisor.holdAdmissions();
+    now.value = 3 * HOUR;
+    const warnings = await captureWarnings(() => acquirer.tick());
+    expect(warnings).toHaveLength(1);
+  });
+
+  test("a new acquirer runs the held occurrence from persisted state after a restart", async () => {
+    const dbPath = newDb();
+    const now = { value: 0 };
+    const supervisor = newSupervisor();
+    const old = build(dbPath, now, supervisor);
+    await old.acquirer.start();
+    supervisor.holdAdmissions();
+    now.value = HOUR;
+    await captureWarnings(() => old.acquirer.tick());
+
+    const successor = build(dbPath, now, newSupervisor());
+    await successor.acquirer.start();
+    expect(successor.runs()).toBe(1);
+    await settle();
+
+    // The old worker is still around, and its hold ends: nothing is left to run.
+    supervisor.resume();
+    await old.acquirer.tick();
+    expect(old.runs()).toBe(0);
+    expect(successor.runs()).toBe(1);
+  });
+
+  test("several occurrences missed during one hold give one run", async () => {
+    const dbPath = newDb();
+    const now = { value: 0 };
+    const supervisor = newSupervisor();
+    const { acquirer, runs } = build(dbPath, now, supervisor);
+    await acquirer.start();
+
+    supervisor.holdAdmissions();
+    await captureWarnings(async () => {
+      for (const hour of [1, 2, 3, 4]) {
+        now.value = hour * HOUR;
+        await acquirer.tick();
+      }
+    });
+    supervisor.resume();
+    now.value = 4 * HOUR + 1;
+    await acquirer.tick();
+    await settle();
+    await acquirer.tick();
+    expect(runs()).toBe(1);
+    expect(row(dbPath)?.nextDueAt).toBe(5 * HOUR + 1);
+  });
+
+  test("a hold starting between claim and admission makes the occurrence due again", async () => {
+    const dbPath = newDb();
+    const now = { value: 0 };
+    const supervisor = newSupervisor();
+    let claimedDue: number | undefined;
+    const { acquirer, runs } = build(dbPath, now, supervisor, {
+      beforeAdmission: () => {
+        if (claimedDue !== undefined) return;
+        claimedDue = row(dbPath)?.nextDueAt;
+        supervisor.holdAdmissions();
+      },
+    });
+    await acquirer.start();
+    const before = row(dbPath);
+
+    now.value = HOUR;
+    const warnings = await captureWarnings(() => acquirer.tick());
+
+    expect(claimedDue).toBe(2 * HOUR);
+    expect(runs()).toBe(0);
+    expect(row(dbPath)).toEqual(before);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain("occurrence held");
+
+    supervisor.resume();
+    await acquirer.tick();
+    expect(runs()).toBe(1);
+  });
+
+  const rescheduled: AutomationConfig = {
+    id: "daily",
+    enabled: true,
+    prompt: "p",
+    interval: "2h",
+    intervalMs: 2 * HOUR,
+  };
+
+  test("a reschedule while queued does not leak the lease when a hold rejects the job", async () => {
+    const dbPath = newDb();
+    const now = { value: 0 };
+    const supervisor = createTaskSupervisor({ maxConcurrency: 1, maxConcurrencyPerRepo: 1 });
+    const { acquirer, runs } = build(dbPath, now, supervisor);
+    await acquirer.start();
+    const blocker = await withSupervisorSlot(
+      async () => ({ cwd: tmpdir(), env: {}, release() {} }),
+      supervisor,
+      { source: "blocker", kind: "automation", checkoutClass: "workspace" },
+    );
+
+    now.value = HOUR;
+    const ticking = acquirer.tick();
+    await settle();
+    expect(row(dbPath)?.leaseOwner).toBeDefined();
+
+    acquirer.applyAutomations([rescheduled]);
+    supervisor.holdAdmissions();
+    await ticking;
+
+    expect(runs()).toBe(0);
+    expect(row(dbPath)?.leaseOwner).toBeUndefined();
+    // The reload's cursor wins over the pre-claim one.
+    expect(row(dbPath)?.scheduleSpec).toBe("interval:2h");
+    expect(row(dbPath)?.nextDueAt).toBe(3 * HOUR);
+
+    await blocker?.release();
+    supervisor.resume();
+    expect(await acquirer.triggerManual("daily")).not.toEqual({
+      ok: false,
+      reason: 'automation "daily" is already running',
+    });
+  });
+
+  test("a reschedule while waiting does not leak the lease when the acquirer stops", async () => {
+    const dbPath = newDb();
+    const now = { value: 0 };
+    let admit!: () => void;
+    const gate = new Promise<void>((resolve) => (admit = resolve));
+    const { acquirer, runs } = build(dbPath, now, newSupervisor(), { gate });
+    await acquirer.start();
+
+    now.value = HOUR;
+    const ticking = acquirer.tick();
+    await settle();
+    expect(row(dbPath)?.leaseOwner).toBeDefined();
+
+    acquirer.applyAutomations([rescheduled]);
+    const stopping = acquirer.stop();
+    admit();
+    await Promise.all([ticking, stopping]);
+
+    expect(runs()).toBe(0);
+    expect(row(dbPath)?.leaseOwner).toBeUndefined();
+    expect(row(dbPath)?.scheduleSpec).toBe("interval:2h");
+    expect(row(dbPath)?.nextDueAt).toBe(3 * HOUR);
+  });
+
+  test("a manual run refused by a hold reports the hold, not a busy repository", async () => {
+    const dbPath = newDb();
+    const supervisor = newSupervisor();
+    const { acquirer } = build(dbPath, { value: 0 }, supervisor);
+    await acquirer.start();
+    supervisor.holdAdmissions();
+    expect(await acquirer.triggerManual("daily")).toEqual({
+      ok: false,
+      reason: "the worker is waiting to restart or shutting down; try again after it restarts",
+    });
+    expect(row(dbPath)?.leaseOwner).toBeUndefined();
+  });
+
+  test("a busy repository is still skipped until the next occurrence", async () => {
+    const dbPath = newDb();
+    const now = { value: 0 };
+    const { acquirer, runs } = build(dbPath, now, newSupervisor(), { busy: true });
+    await acquirer.start();
+    now.value = HOUR;
+    const warnings = await captureWarnings(() => acquirer.tick());
+    expect(runs()).toBe(0);
+    expect(warnings).toEqual(["⏭️  [automation:daily] occurrence skipped: repository is busy"]);
+    expect(row(dbPath)?.nextDueAt).toBe(2 * HOUR);
+    expect(row(dbPath)?.leaseOwner).toBeUndefined();
+  });
+
+  test("an occurrence overlapping a live run is still coalesced during a hold", async () => {
+    const dbPath = newDb();
+    const now = { value: 0 };
+    const supervisor = newSupervisor();
+    const { acquirer, runs } = build(dbPath, now, supervisor);
+    await acquirer.start();
+    now.value = HOUR;
+    const store = new AutomationStateStore(dbPath);
+    expect(store.acquireManual("daily", "other-worker", HOUR, 120_000, 2 * HOUR)).toBe(true);
+    store.close();
+
+    supervisor.holdAdmissions();
+    const warnings = await captureWarnings(() => acquirer.tick());
+    expect(warnings).toEqual(["⏭️  [automation:daily] occurrence skipped: previous run is active"]);
+    expect(runs()).toBe(0);
+    expect(row(dbPath)?.nextDueAt).toBe(2 * HOUR);
+  });
+});
+
+describe("withSupervisorSlot", () => {
+  const request = {
+    source: "automation:x",
+    kind: "automation" as const,
+    checkoutClass: "workspace" as const,
+  };
+  const newSupervisor = () => createTaskSupervisor({ maxConcurrency: 1, maxConcurrencyPerRepo: 1 });
+
+  test("returns null when the context resolver declines (busy)", async () => {
+    expect(await withSupervisorSlot(async () => null, newSupervisor(), request)).toBeNull();
+  });
+
+  test("rejects with JobNotStartedError while admissions are held", async () => {
+    const supervisor = newSupervisor();
+    supervisor.holdAdmissions();
+    await expect(withSupervisorSlot(async () => null, supervisor, request)).rejects.toThrow(
+      "the queued job was not started",
+    );
+  });
+
+  test("rejects a job still queued when the hold begins", async () => {
+    const supervisor = newSupervisor();
+    const first = await withSupervisorSlot(
+      async () => ({ cwd: tmpdir(), env: {}, release() {} }),
+      supervisor,
+      request,
+    );
+    let resolved = false;
+    const queued = withSupervisorSlot(
+      async () => {
+        resolved = true;
+        return null;
+      },
+      supervisor,
+      request,
+    ).catch((error: Error) => error.name);
+    supervisor.holdAdmissions();
+    expect(await queued).toBe("JobNotStartedError");
+    expect(resolved).toBe(false);
+    await first?.release();
+  });
+
+  test("rejects with JobNotStartedError when a drain aborts the preparation", async () => {
+    const supervisor = newSupervisor();
+    let finishPreparing!: () => void;
+    let released = false;
+    const admission = withSupervisorSlot(
+      async () => {
+        await new Promise<void>((resolve) => (finishPreparing = resolve));
+        return {
+          cwd: tmpdir(),
+          env: {},
+          release: () => {
+            released = true;
+          },
+        };
+      },
+      supervisor,
+      request,
+    ).catch((error: Error) => error.name);
+    const drained = supervisor.drain({ graceMs: 0 });
+    finishPreparing();
+    expect(await admission).toBe("JobNotStartedError");
+    await drained;
+    expect(released).toBe(true);
+  });
+});
+
 describe("spawnAutomationProcess harness pin", () => {
   const dirs: string[] = [];
   afterEach(() => {
@@ -1324,7 +1809,11 @@ process.exit(75);
       cwd: process.cwd(),
       env: cleanBase({
         PROBE_LOG: probeLog,
-        PROBE_HINT: JSON.stringify({ resetsAt: "2am (Asia/Ho_Chi_Minh)", untilMs }),
+        PROBE_HINT: JSON.stringify({
+          resetsAt: "2am (Asia/Ho_Chi_Minh)",
+          untilMs,
+          source: "event",
+        }),
       }),
       harnessPin: "claude-code",
     });
@@ -1400,7 +1889,10 @@ process.exit(75);
 
     const run = spawnAutomationProcess(process.execPath, [probePath], {
       cwd: process.cwd(),
-      env: cleanBase({ PROBE_LOG: probeLog, PROBE_HINT: JSON.stringify({ untilMs }) }),
+      env: cleanBase({
+        PROBE_LOG: probeLog,
+        PROBE_HINT: JSON.stringify({ untilMs, source: "event" }),
+      }),
       harnessPin: "claude-code",
     });
     expect(await run.completion).toBe(false);
@@ -1421,7 +1913,10 @@ process.exit(75);
 
     const run = spawnAutomationProcess(process.execPath, [probePath], {
       cwd: process.cwd(),
-      env: cleanBase({ PROBE_LOG: probeLog, PROBE_HINT: JSON.stringify({ untilMs }) }),
+      env: cleanBase({
+        PROBE_LOG: probeLog,
+        PROBE_HINT: JSON.stringify({ untilMs, source: "event" }),
+      }),
       harnessPin: "claude-code",
     });
     expect(await run.completion).toBe(false);
@@ -1443,7 +1938,10 @@ process.exit(75);
     const before = Date.now();
     const run = spawnAutomationProcess(process.execPath, [probePath], {
       cwd: process.cwd(),
-      env: cleanBase({ PROBE_LOG: probeLog }),
+      env: cleanBase({
+        PROBE_LOG: probeLog,
+        PROBE_HINT: JSON.stringify({ source: "event" }),
+      }),
       harnessPin: "claude-code",
     });
     expect(await run.completion).toBe(false);

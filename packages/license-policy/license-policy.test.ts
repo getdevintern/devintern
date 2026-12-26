@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import {
+  POLAR_API_VERSION,
   POLAR_ORGANIZATION_ID,
   getAllowedBenefitIds,
   getAllowedBenefits,
@@ -40,8 +41,10 @@ describe("DevIntern license policy", () => {
 describe("validatePolarLicenseKey", () => {
   test("maps a granted Polar response and sends the organization id", async () => {
     let requestBody: unknown;
+    let requestHeaders: Headers | undefined;
     globalThis.fetch = (async (_input, init) => {
       requestBody = JSON.parse(String(init?.body));
+      requestHeaders = new Headers(init?.headers);
       return Response.json({
         status: "granted",
         benefit_id: "benefit-1",
@@ -58,6 +61,8 @@ describe("validatePolarLicenseKey", () => {
       key: "license-key",
       organization_id: POLAR_ORGANIZATION_ID,
     });
+    expect(requestHeaders?.get("Polar-Version")).toBe(POLAR_API_VERSION);
+    expect(POLAR_API_VERSION).toBe("2026-10");
   });
 
   test("treats a missing Polar key as invalid", async () => {

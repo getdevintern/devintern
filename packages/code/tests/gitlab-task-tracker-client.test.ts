@@ -320,17 +320,17 @@ describe("GitLabTaskTrackerClient security and base URL handling", () => {
 
       const result = await adapter.downloadAttachmentsFromContent(
         [
-          "Internal: https://gitlab.com/acme/team/webapp/uploads/hash/report.png",
+          "Internal: https://gitlab.com/acme/team/webapp/uploads/0123456789abcdef0123456789abcdef/report.png",
           "Evil: https://evil.example/uploads/x.png",
         ].join("\n"),
         outputDir,
       );
 
       expect(calls.map((c) => c.url)).toEqual([
-        "https://gitlab.com/acme/team/webapp/uploads/hash/report.png",
+        "https://gitlab.com/api/v4/projects/acme%2Fteam%2Fwebapp/uploads/0123456789abcdef0123456789abcdef/report.png",
       ]);
       expect(calls[0].token).toBe("secret-pat");
-      expect([...result.keys()]).toEqual(["report.png"]);
+      expect([...result.values()]).toEqual([path.join(outputDir, "report.png")]);
     } finally {
       rmSync(outputDir, { recursive: true, force: true });
     }
@@ -346,14 +346,14 @@ describe("GitLabTaskTrackerClient security and base URL handling", () => {
 
       const result = await adapter.downloadAttachmentsFromContent(
         [
-          "Bad escape: https://gitlab.com/acme/team/webapp/uploads/hash/%zzbroken.png",
-          "Good: https://gitlab.com/acme/team/webapp/uploads/hash/spec%20doc.png",
+          "Bad escape: https://gitlab.com/acme/team/webapp/uploads/0123456789abcdef0123456789abcdef/%zzbroken.png",
+          "Good: https://gitlab.com/acme/team/webapp/uploads/0123456789abcdef0123456789abcdef/spec%20doc.png",
         ].join("\n"),
         outputDir,
       );
 
       expect(calls).toHaveLength(1);
-      expect([...result.keys()]).toEqual(["spec doc.png"]);
+      expect([...result.values()]).toEqual([path.join(outputDir, "spec doc.png")]);
     } finally {
       rmSync(outputDir, { recursive: true, force: true });
     }

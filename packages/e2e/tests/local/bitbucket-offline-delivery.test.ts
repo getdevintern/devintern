@@ -15,7 +15,7 @@ import { throwCleanupFailures } from "../../helpers/cleanup";
 import type { CleanupFailure } from "../../helpers/cleanup";
 import { cliPath, FixtureWorkspace } from "../../helpers/fixture-workspace";
 import { installGitlabGitRewrite } from "../../helpers/gitlab-worker-follow-up";
-import { checkedCommand } from "../../helpers/process";
+import { checkedCommand, AGENT_TEST_TIMEOUT_MS } from "../../helpers/process";
 import { proxyEnvironment, startRecordingProxy } from "../../helpers/recording-proxy";
 import type { RecordingProxy } from "../../helpers/recording-proxy";
 import { WorkerFixture } from "../../helpers/worker";
@@ -142,7 +142,7 @@ test.skipIf(!existsSync(cliPath))(
       expectNoTokenLeak(bitbucket.token, run.root, output);
     });
   },
-  60_000,
+  AGENT_TEST_TIMEOUT_MS,
 );
 
 test.skipIf(!existsSync(cliPath))(
@@ -170,7 +170,7 @@ test.skipIf(!existsSync(cliPath))(
       expect(proxy.requests()).toEqual([]);
     });
   },
-  60_000,
+  AGENT_TEST_TIMEOUT_MS,
 );
 
 test.skipIf(!existsSync(cliPath))(
@@ -201,7 +201,7 @@ test.skipIf(!existsSync(cliPath))(
       expectNoTokenLeak(bitbucket.token, run.root, output);
     });
   },
-  60_000,
+  AGENT_TEST_TIMEOUT_MS,
 );
 
 test.skipIf(!existsSync(cliPath))(

@@ -25,11 +25,13 @@ interface RunsResponse {
     startedAt: number;
     finishedAt?: number;
     taskDescription?: string;
+    taskTitle?: string;
   }>;
   total: number;
 }
 
 interface RunDetailResponse {
+  newerAttempt?: { id: number; status: string; startedAt: number; count: number };
   run: {
     id: number;
     status: string;
@@ -191,6 +193,21 @@ test.skipIf(!builtCli)(
       const limited = await readJson<RunsResponse>(await fetch(`${baseUrl}/api/runs?limit=1`));
       expect(limited.runs).toHaveLength(1);
       expect(limited.total).toBe(runs.length);
+
+      // Search matches part of the key or the row's title, and nothing else.
+      const search = async (term: string) =>
+        readJson<RunsResponse>(
+          await fetch(`${baseUrl}/api/runs?${new URLSearchParams({ search: term })}`),
+        );
+      expect((await search(taskKey.slice(1).toUpperCase())).runs.map(({ id }) => id)).toContain(
+        run.id,
+      );
+      const title = list.runs[0]?.taskTitle;
+      expect(title).toBeTypeOf("string");
+      expect((await search(title!)).runs.map(({ id }) => id)).toContain(run.id);
+      expect(await search("no-such-run%")).toEqual({ runs: [], total: 0 });
+      const longSearch = await fetch(`${baseUrl}/api/runs?search=${"x".repeat(201)}`);
+      expect(longSearch.status).toBe(400);
 
       const invalidLimit = await fetch(`${baseUrl}/api/runs?limit=0`);
       expect(invalidLimit.status).toBe(400);
@@ -550,6 +567,7 @@ test.skipIf(!builtCli)(
       );
       expect(before.run.status).toBe("failed");
       expect(before.retry).toMatchObject({ eligible: true, kind: "injected", audit: [] });
+      expect(before.newerAttempt).toBeUndefined();
 
       const retryResponses = await Promise.all([
         fetch(`${baseUrl}/api/runs/${failedRun.id}/retry`, {
@@ -703,6 +721,14 @@ test.skipIf(!builtCli)(
       expect(failedDetail.run.status).toBe("failed");
       expect(failedDetail.retry.audit).toHaveLength(1);
       expect(failedDetail.retry.audit[0]?.action).toBe("scheduled");
+      // The older attempt points at the run that superseded it; the newest does not.
+      expect(failedDetail.newerAttempt).toEqual({
+        id: successRun.id,
+        status: "succeeded",
+        startedAt: expect.any(Number),
+        count: 1,
+      });
+      expect(successDetail).not.toHaveProperty("newerAttempt");
 
       const stats = await readJson<StatsResponse>(await fetch(`${baseUrl}/api/stats?window=all`));
       expect(stats.stats.totals.byStatus.failed).toBeGreaterThanOrEqual(1);

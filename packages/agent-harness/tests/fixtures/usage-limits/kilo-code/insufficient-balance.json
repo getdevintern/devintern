@@ -1,0 +1,11 @@
+{
+  "description": "Kilo gateway balance error.",
+  "provenance": "reported",
+  "exitCode": 1,
+  "stdout": "",
+  "stderr": "Error: Insufficient balance. Please add credits to continue.\n",
+  "expect": {
+    "limited": true,
+    "source": "text"
+  }
+}

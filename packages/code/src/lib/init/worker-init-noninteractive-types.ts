@@ -141,7 +141,8 @@ export interface InitTrial {
    * docs-only sample; `existing`: left by an earlier run and kept.
    */
   source: "agent" | "fallback" | "existing";
-  tasks: Array<{ key: string; title: string; path: string }>;
+  /** `summary` and `files` say why a new task matters; `existing` ones have neither. */
+  tasks: Array<{ key: string; title: string; path: string; summary?: string; files?: string[] }>;
 }
 
 /** The `[[repos]]` entry `--repo-from-cwd` registered. */
@@ -166,8 +167,12 @@ export interface NonInteractiveInitDeps {
   workspaceDir?: string;
   /** Tracker credential probe; defaults to the wizard's probe. */
   probe?: (trackerId: string, env: Record<string, string>) => Promise<void>;
+  /** Whether the relay at this address offers "Sign in with GitHub"; defaults to asking it. */
+  githubOAuthSupport?: (relayUrl: string) => Promise<"yes" | "no" | "unknown">;
   /** Reads a signed-in GitHub CLI token when `GITHUB_TOKEN` is missing; defaults to `gh`. */
   githubCliToken?: () => GitHubCliToken | null;
+  /** Whether someone is signed in to DevIntern for this workspace; defaults to the saved session. */
+  signedIn?: (workspaceDir: string) => Promise<boolean>;
   /** Overrides for the `worker doctor` checks (tests). */
   doctor?: WorkerDoctorDeps;
   /** License validator behind the default entitlement check; defaults to `checkLicense` (tests). */

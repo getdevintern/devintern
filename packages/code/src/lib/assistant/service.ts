@@ -580,6 +580,7 @@ export class AssistantService {
       const running = await this.launcher({
         harness: turn.harness,
         prompt: input.prompt,
+        workspaceDir: this.options.workspaceDir,
         cwd: this.chatDir(turn.chatId),
         ...(input.resumeSessionId ? { resumeSessionId: input.resumeSessionId } : {}),
         ...(view.settings.model ? { model: view.settings.model } : {}),

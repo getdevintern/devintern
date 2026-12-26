@@ -256,6 +256,9 @@ test.skipIf(!builtCli)(
         count: 1,
         runId: runB.id,
         subject: `task:${taskB.task_key}`,
+        // The row links to the run page, and says how to re-queue with a reply.
+        linkedRunIds: [runB.id],
+        body: expect.stringContaining(`--resume ${taskB.task_key} --message`),
       });
       expect(rowC, diag()).toMatchObject({
         kind: "retries_exhausted",

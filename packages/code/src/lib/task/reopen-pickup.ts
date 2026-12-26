@@ -46,12 +46,14 @@ export async function isChangeRequestOpen(
  * @param input.origin - Origin of the run being picked up for
  * @param input.gitEnabled - Whether the feature branch will be checked out
  * @param input.env - Environment carrying the injected row's enqueue time
+ * @param input.repliedAt - When the operator last replied to the task, if ever
  * @param input.lookup - PR state lookup override (tests)
  */
 export function reopenSucceededPickupOption(input: {
   origin?: string;
   gitEnabled: boolean;
   env?: NodeJS.ProcessEnv;
+  repliedAt?: number;
   lookup?: Parameters<typeof isChangeRequestOpen>[1];
 }): Pick<SessionPickupOptions, "reopenSucceeded"> {
   if (input.origin !== "local" || !input.gitEnabled) return {};
@@ -60,7 +62,24 @@ export function reopenSucceededPickupOption(input: {
   return {
     reopenSucceeded: {
       notBefore,
+      ...(input.repliedAt !== undefined ? { repliedAt: input.repliedAt } : {}),
       isChangeRequestOpen: ({ branch }) => isChangeRequestOpen(branch, input.lookup),
     },
   };
+}
+
+/**
+ * Session-pickup option that keeps a deferred run from resuming a branch whose
+ * PR was merged or closed while the task waited. Applies to tracker and ad-hoc
+ * tasks; omitted without git delivery, where no branch is checked out.
+ *
+ * @param input.gitEnabled - Whether the feature branch will be checked out
+ * @param input.lookup - PR state lookup override (tests)
+ */
+export function deferredChangeRequestPickupOption(input: {
+  gitEnabled: boolean;
+  lookup?: Parameters<typeof isChangeRequestOpen>[1];
+}): Pick<SessionPickupOptions, "deferredChangeRequest"> {
+  if (!input.gitEnabled) return {};
+  return { deferredChangeRequest: ({ branch }) => isChangeRequestOpen(branch, input.lookup) };
 }

@@ -79,6 +79,20 @@ describe("humanNextStep", () => {
     expect(connect.message).toContain("Approve the GitHub App in your browser");
   });
 
+  test.each(["linear_authorize", "jira_authorize", "sentry_authorize"])(
+    "sign-in comes before %s",
+    (id) => {
+      const authorize: ReadinessCheck = {
+        id: "credentials",
+        label: "Credentials",
+        status: "fail",
+        nextStep: { id, message: "Connect", command: "devintern worker connect" },
+      };
+      const steps = blockerNextSteps([authorize, notSignedIn()], { workspaceDir, env: {} });
+      expect(steps.map((step) => step.id)).toEqual(["sign-in", id]);
+    },
+  );
+
   test("commands quoted in a message lose the machine flags too", () => {
     const [install] = blockerNextSteps(
       [{ id: "harness", label: "Agent harness", status: "fail", detail: "claude not found" }],
@@ -104,7 +118,7 @@ describe("humanNextStep", () => {
     expect(hint).toBe(
       `Sign in to start your free 14-day Worker Pilot: \`devintern worker login --workspace ${configPath}\` ` +
         "(no card required). Already have a Solo, Team, or Business license? Set LICENSE_KEY " +
-        "in the workspace .env instead. See https://devintern.com/docs/code/worker#worker-pilot-and-licenses.",
+        "in the workspace .env instead. Public repositories run free after the Pilot. See https://devintern.com/docs/code/worker#worker-pilot-and-licenses.",
     );
   });
 

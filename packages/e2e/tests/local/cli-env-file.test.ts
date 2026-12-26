@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { command, checkedCommand } from "../../helpers/process";
+import { command, checkedCommand, AGENT_TEST_TIMEOUT_MS } from "../../helpers/process";
 import { cliPath, FixtureWorkspace } from "../../helpers/fixture-workspace";
 import { buildTrackerSettings, TRACKER_UNRELATED_LABEL } from "../../helpers/tracker-scenario";
 import type { TrackerStatusSettings } from "../../helpers/tracker-scenario";
@@ -257,7 +257,7 @@ test.skipIf(!existsSync(cliPath))(
       run.dispose();
     }
   },
-  120_000,
+  AGENT_TEST_TIMEOUT_MS,
 );
 
 test.skipIf(!existsSync(cliPath))(
@@ -298,7 +298,38 @@ test.skipIf(!existsSync(cliPath))(
       run.dispose();
     }
   },
-  120_000,
+  AGENT_TEST_TIMEOUT_MS,
+);
+
+test.skipIf(!existsSync(cliPath))(
+  "keys absent from --env-file are not filled from a .env Bun auto-loads",
+  async () => {
+    const tracker = createOfflineJira();
+    const run = new FixtureWorkspace();
+    try {
+      const seed = await seedJiraScenario(tracker);
+      await prepareJiraWorkspace(run, tracker, seed, statusesFor(tracker));
+      const { JIRA_BASE_URL, ...withoutBaseUrl } = tracker.environment();
+      // The project names a reachable host, so a leaked key would show up there.
+      writeEnvFile(join(run.cwd, ".env"), { JIRA_BASE_URL });
+      const customEnv = join(run.root, "no-base-url.env");
+      writeEnvFile(customEnv, withoutBaseUrl);
+
+      const result = await runJiraTask(run, seed.issue.key, {
+        extraArgs: ["--env-file", customEnv],
+      });
+
+      expect(result.exitCode).not.toBe(0);
+      expect(result.stderr).toContain("Missing required JIRA environment variables");
+      expect(result.stderr).toContain("JIRA_BASE_URL");
+      expect(tracker.requestCount).toBe(0);
+      await assertNoTaskStarted(run, seed.issue.key);
+    } finally {
+      await tracker.cleanup();
+      run.dispose();
+    }
+  },
+  AGENT_TEST_TIMEOUT_MS,
 );
 
 test.skipIf(!existsSync(cliPath))(
@@ -328,7 +359,7 @@ test.skipIf(!existsSync(cliPath))(
       run.dispose();
     }
   },
-  120_000,
+  AGENT_TEST_TIMEOUT_MS,
 );
 
 test.skipIf(!existsSync(cliPath))(
@@ -358,7 +389,7 @@ test.skipIf(!existsSync(cliPath))(
       run.dispose();
     }
   },
-  120_000,
+  AGENT_TEST_TIMEOUT_MS,
 );
 
 test.skipIf(!existsSync(cliPath))(
@@ -385,5 +416,5 @@ test.skipIf(!existsSync(cliPath))(
       run.dispose();
     }
   },
-  120_000,
+  AGENT_TEST_TIMEOUT_MS,
 );

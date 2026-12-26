@@ -327,12 +327,12 @@ const validationCases: Array<{
   {
     name: "--team with status",
     args: () => ["status", "--team", "eng"],
-    error: "--team is only valid for tracker connect targets.",
+    error: "--team is only valid for the GitHub and tracker connect targets.",
   },
   {
     name: "--team with sentry",
     args: () => ["sentry", "--team", "eng"],
-    error: "--team is only valid for tracker connect targets.",
+    error: "--team is only valid for the GitHub and tracker connect targets.",
   },
   {
     name: "--repo with a non-sentry target",
@@ -621,7 +621,7 @@ ptyTest(
       const sentry = fixture.sentry({ expectedToken: FIXTURE_TOKEN });
 
       const first = await fixture.runInTerminal(
-        ["worker", "connect", "sentry"],
+        ["worker", "connect", "sentry", "--token"],
         sentryAnswers(sentry, FIXTURE_TOKEN),
       );
       expect(first.exitCode, redact(first.output)).toBe(0);
@@ -700,7 +700,7 @@ ptyTest(
       const before = fixture.snapshot();
 
       const result = await fixture.runInTerminal(
-        ["worker", "connect", "sentry"],
+        ["worker", "connect", "sentry", "--token"],
         sentryAnswers(sentry, BAD_TOKEN),
       );
 

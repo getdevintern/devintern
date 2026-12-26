@@ -30,6 +30,7 @@ import type { WebhookQueue } from "../state/webhook-queue";
 import type { WorkerState } from "../state/worker-state";
 import { classifyWebhookError } from "../webhook/webhook-errors";
 import { RelayCursorWindow } from "./cursor-window";
+import { RelayDeniedError, relayResponseError } from "./state";
 import type { Acquirer } from "../../worker";
 
 export type RelayEventType =
@@ -40,7 +41,10 @@ export type RelayEventType =
   | "task.prompted"
   | "change.feedback"
   | "change.changed"
-  | "ci.changed";
+  | "ci.changed"
+  /** Sentry integration (`source: "sentry"`). */
+  | `issue.${string}`
+  | "installation.deleted";
 
 export interface RelayCodeHostIdentity {
   provider: "github" | "gitlab";
@@ -67,9 +71,18 @@ export interface RelayEnvelope {
     headSha?: string;
     /** Linear agent session id (`task.delegated`, `task.prompted`). */
     agentSession?: string;
+    /** Sentry organization slug (`source: "sentry"`). */
+    org?: string;
+    /** Sentry project slug (`issue.*`). */
+    project?: string;
+    issueId?: string | number;
+    /** Sentry installation uuid (`installation.deleted`). */
+    installation?: string;
   };
   deliveryId: string;
   ts: string;
+  /** GitHub's `repository.private`; the relay applies the free tier with it. */
+  repoPrivate?: boolean;
   /** `task.delegated`: Linear's agent guidance rules, as the webhook sent them. */
   guidance?: unknown;
   /** `task.delegated`: Linear's formatted prompt context, as the webhook sent it. */
@@ -132,6 +145,8 @@ export interface RelayHandlers {
   delegateTask?(envelope: RelayEnvelope): Promise<void>;
   /** A user replied in an agent session → apply it, or say what is possible. */
   promptTask?(envelope: RelayEnvelope): Promise<void>;
+  /** Sentry integration event: poll the matching monitor, or flag an uninstall. */
+  handleSentryEvent?(envelope: RelayEnvelope): Promise<void>;
   /** Provider-neutral change hint; implementation must re-fetch authoritative state. */
   reconcileCodeHost?(envelope: RelayEnvelope & { codeHost: RelayCodeHostIdentity }): Promise<void>;
 }
@@ -312,6 +327,9 @@ export class RelayAcquirer implements Acquirer {
     }
 
     if (!response.ok) {
+      // A coded denial explains itself; anything else is reported by status.
+      const error = await relayResponseError(response);
+      if (error instanceof RelayDeniedError) throw error;
       throw new Error(`relay returned HTTP ${response.status}`);
     }
 
@@ -594,8 +612,12 @@ export class RelayAcquirer implements Acquirer {
     }
   }
 
-  /** Agent session envelopes; anything else is unknown and ignored. */
+  /** Sentry and agent session envelopes; anything else is unknown and ignored. */
   private async runOtherHandler(envelope: RelayEnvelope): Promise<void> {
+    if (envelope.source === "sentry") {
+      await this.options.handlers.handleSentryEvent?.(envelope);
+      return;
+    }
     switch (envelope.eventType) {
       case "task.delegated":
         await this.options.handlers.delegateTask?.(envelope);

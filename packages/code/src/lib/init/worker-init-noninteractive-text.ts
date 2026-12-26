@@ -11,6 +11,13 @@ import {
   humanText,
   renderNextSteps,
 } from "../observability/next-steps-text";
+import {
+  CONNECT_TARGET_ORDER,
+  connectTargetLabel,
+  connectTargetOfStep,
+  personStepOf,
+} from "../observability/person-step";
+import type { PersonStep } from "../observability/person-step";
 import type {
   CheckStatus,
   InitCheck,
@@ -33,7 +40,7 @@ const TOKEN_SOURCE_LABEL = {
 /** Checks about this machine rather than the input: the agent CLI and its sandbox. */
 const HOST_CHECKS = new Set(["harness", "sandbox"]);
 /** Next steps that fix a host check. */
-const HOST_STEPS = new Set(["install-agent", "fix-sandbox"]);
+const HOST_STEPS = new Set(["install-agent", "sign-in-agent", "fix-sandbox"]);
 
 /**
  * `items` with the host problems first, the rest in their original order.
@@ -41,6 +48,64 @@ const HOST_STEPS = new Set(["install-agent", "fix-sandbox"]);
  */
 function hostProblemsFirst<T>(items: readonly T[], isHostProblem: (item: T) => boolean): T[] {
   return [...items.filter(isHostProblem), ...items.filter((item) => !isHostProblem(item))];
+}
+
+function joinLabels(labels: readonly string[]): string {
+  if (labels.length <= 1) return labels[0] ?? "";
+  return `${labels.slice(0, -1).join(", ")} and ${labels.at(-1)}`;
+}
+
+/** What the report's `action` checks ask a person for. */
+function personSteps(report: NonInteractiveInitReport): PersonStep[] {
+  return report.checks.flatMap(
+    (check) => personStepOf({ id: check.name, status: check.status }, report.tracker) ?? [],
+  );
+}
+
+/**
+ * Distinct connect targets still required by the report's action checks and
+ * next steps. A tracker target comes first, then GitHub when a repository or
+ * GitHub credential still needs a person.
+ */
+function pendingConnectTargets(report: NonInteractiveInitReport): string[] {
+  const pending = new Set([
+    ...report.nextSteps.map((step) => connectTargetOfStep(step.id)),
+    ...personSteps(report).map((step) => (step.kind === "connect" ? step.target : undefined)),
+  ]);
+  return CONNECT_TARGET_ORDER.filter((target) => pending.has(target)).map(connectTargetLabel);
+}
+
+/** Closing line when only actions (steps for a person) remain. */
+function actionRequiredClosingLine(report: NonInteractiveInitReport): string {
+  const people = personSteps(report);
+  const signIn =
+    people.some((step) => step.kind === "sign-in") ||
+    report.nextSteps.some((step) => step.id === "sign-in");
+  const targets = pendingConnectTargets(report);
+  const agent = people.some((step) => step.kind === "sign-in-agent");
+  if (targets.length > 0 || agent) {
+    const left = [
+      ...(signIn ? ["sign in"] : []),
+      ...(targets.length > 0 ? [`connect ${joinLabels(targets)}`] : []),
+      ...(agent ? ["sign the agent CLI in"] : []),
+    ];
+    return (
+      `👉 Configuration saved. Left for you: ${left.join(", then ")} ` +
+      "(see the next steps above), then `devintern worker doctor`."
+    );
+  }
+  const signInStep = report.nextSteps.find((step) => step.id === "sign-in");
+  const how = report.signIn
+    ? `open the address above and sign in (if the page asks for a code, enter ${report.signIn.confirmationCode}), then run \`${report.signIn.complete}\` on this host`
+    : `run \`${signInStep ? humanNextStep(signInStep).command : signInCommand()}\``;
+  const then =
+    report.start?.result === "after_sign_in"
+      ? "; that also installs and starts the worker service"
+      : ", then `devintern worker doctor`";
+  return (
+    `👉 Configuration saved. One step left: sign in to begin your ${WORKER_PILOT_OFFER}: ` +
+    `${how}${then}.`
+  );
 }
 
 /** Last line of the text report: ready, only sign-in left, or failed checks to fix. */
@@ -61,29 +126,7 @@ function closingLine(report: NonInteractiveInitReport, failed: InitCheck[]): str
       (started ? serviceNote : "")
     );
   }
-  if (report.result === "action_required") {
-    const actions = report.checks.filter((check) => check.status === "action");
-    if (actions.some((check) => check.name === "credentials")) {
-      const signInToo = actions.some((check) => check.name === "entitlement");
-      const jira = report.nextSteps.some((step) => step.id === "jira_authorize");
-      return (
-        `👉 Configuration saved. Left for you: ${signInToo ? "sign in, then " : ""}connect ${jira ? "Jira" : "Linear"} ` +
-        "(see the next steps above), then `devintern worker doctor`."
-      );
-    }
-    const signIn = report.nextSteps.find((step) => step.id === "sign-in");
-    const how = report.signIn
-      ? `open the address above, then run \`${report.signIn.complete}\` on this host`
-      : `run \`${signIn ? humanNextStep(signIn).command : signInCommand()}\``;
-    const then =
-      report.start?.result === "after_sign_in"
-        ? "; that also installs and starts the worker service"
-        : ", then `devintern worker doctor`";
-    return (
-      `👉 Configuration saved. One step left: sign in to begin your ${WORKER_PILOT_OFFER}: ` +
-      `${how}${then}.`
-    );
-  }
+  if (report.result === "action_required") return actionRequiredClosingLine(report);
   return `❌ Worker setup incomplete: ${failed.length} check(s) failed${report.persisted ? "" : "; nothing was saved"}. Follow the next steps above, then re-run the same command.`;
 }
 
@@ -100,7 +143,7 @@ export function renderNonInteractiveReport(report: NonInteractiveInitReport): st
   lines.push("", "Checks:");
   const checks = hostProblemsFirst(
     report.checks,
-    (check) => HOST_CHECKS.has(check.name) && (check.status === "fail" || check.status === "warn"),
+    (check) => HOST_CHECKS.has(check.name) && check.status !== "pass" && check.status !== "skipped",
   );
   for (const check of checks) {
     lines.push(`  ${STATUS_ICON[check.status]} ${check.name}: ${check.message}`);

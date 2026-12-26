@@ -1,0 +1,11 @@
+{
+  "description": "Grok Build headless message; team id replaced.",
+  "provenance": "reported",
+  "exitCode": 1,
+  "stdout": "",
+  "stderr": "resource-exhausted: Too many requests for team example. See https://console.x.ai/team/default/rate-limits.\n",
+  "expect": {
+    "limited": true,
+    "source": "text"
+  }
+}

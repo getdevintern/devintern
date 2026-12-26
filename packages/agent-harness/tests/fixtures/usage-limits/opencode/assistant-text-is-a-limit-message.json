@@ -1,0 +1,10 @@
+{
+  "description": "A plain run that failed while its assistant text (stdout) ended with a limit message.",
+  "provenance": "assumed",
+  "exitCode": 1,
+  "stdout": "You've hit your usage limit.\n5 hour usage limit reached. It will reset in 2 hours.\n",
+  "stderr": "Error: connection reset\n",
+  "expect": {
+    "limited": false
+  }
+}

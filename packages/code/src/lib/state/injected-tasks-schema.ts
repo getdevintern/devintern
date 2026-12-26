@@ -12,6 +12,8 @@ import {
   addChildStartedAtColumn,
   addColumnIfMissing,
 } from "./injected-tasks-migrations";
+import { initTaskMessageSchema } from "./injected-task-messages";
+import { initTaskThreadReportSchema } from "./task-thread-reports";
 
 /**
  * Create the injected-task tables and indexes, and add columns a legacy
@@ -37,6 +39,7 @@ export function initInjectedTaskSchema(db: Database): void {
       child_started_at INTEGER,
       defer_count INTEGER NOT NULL DEFAULT 0,
       not_before INTEGER,
+      harness_hold INTEGER NOT NULL DEFAULT 0,
       depends_on TEXT,
       dependency_mode TEXT,
       dependency_state TEXT,
@@ -58,7 +61,11 @@ export function initInjectedTaskSchema(db: Database): void {
       parent_run_id INTEGER,
       agent_harness TEXT,
       agent_model TEXT,
-      agent_effort TEXT
+      agent_effort TEXT,
+      thread_host TEXT,
+      thread_id TEXT,
+      thread_cli_path TEXT,
+      thread_home TEXT
     )
   `);
   db.run(`
@@ -131,6 +138,11 @@ export function initInjectedTaskSchema(db: Database): void {
     "agent_harness",
     "agent_model",
     "agent_effort",
+    // Delegating host thread (T3 Code) captured by `worker add` / MCP.
+    "thread_host",
+    "thread_id",
+    "thread_cli_path",
+    "thread_home",
   ]) {
     if (!columns.some((column) => column.name === name)) {
       addColumnIfMissing(db, `${name} TEXT`);
@@ -140,6 +152,8 @@ export function initInjectedTaskSchema(db: Database): void {
     "cancel_requested_at INTEGER",
     "cancel_requested_by TEXT",
     "edit_count INTEGER NOT NULL DEFAULT 0",
+    // Set while `not_before` mirrors a harness usage-limit window (see `requeue`).
+    "harness_hold INTEGER NOT NULL DEFAULT 0",
     "last_edited_by TEXT",
     "last_edited_at INTEGER",
   ]) {
@@ -173,4 +187,6 @@ export function initInjectedTaskSchema(db: Database): void {
     `CREATE UNIQUE INDEX IF NOT EXISTS idx_injected_tasks_idempotency
      ON injected_tasks(idempotency_key) WHERE idempotency_key IS NOT NULL`,
   );
+  initTaskThreadReportSchema(db);
+  initTaskMessageSchema(db);
 }

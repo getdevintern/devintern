@@ -8,7 +8,15 @@
  */
 
 import { NOOP_OUTCOME_REASON_PREFIX } from "../agent/implementation-outcome";
+import { computeAutomationStats } from "./dashboard-automation-stats";
+import type { AutomationStats } from "./dashboard-automation-stats";
+import { computePrOutcomes } from "./dashboard-pr-outcomes";
+import type { PrOutcomes } from "./dashboard-pr-outcomes";
+import { computeSplitComparisons } from "./dashboard-split-comparison";
+import type { SplitComparisons } from "./dashboard-split-comparison";
+import type { MergedAgentPr } from "../state/agent-pr-stats";
 import { weekStartIso } from "../state/run-stats-math";
+import type { AgentUsageBreakdown } from "../state/run-agent-usage-breakdown";
 import type { RunStore } from "../state/run-recorder";
 import type { RunStats, RunStatsWeek } from "../state/run-stats";
 import type { ShippedRunCandidates } from "../state/run-shipped";
@@ -57,17 +65,26 @@ export interface StatsShipped {
 }
 
 /** What `GET /api/stats` serves for `stats`. */
-export type DashboardStats = RunStats & StatsMergedPrs & { shipped?: StatsShipped };
+export type DashboardStats = RunStats &
+  StatsMergedPrs & {
+    shipped?: StatsShipped;
+    /** Agent time and tokens of the runs in the window; absent when it cannot be read. */
+    agentUsage?: AgentUsageBreakdown;
+    /** Outcomes of the PRs opened in the window, by implementation model; absent when unreadable. */
+    prOutcomes?: PrOutcomes;
+    /** The models of each routing split; absent when no split assigned a task in the window. */
+    splitComparisons?: SplitComparisons;
+    /** Automations by total run time; absent when none ran in the window. */
+    automations?: AutomationStats[];
+  };
 
 /** Largest value `Date` accepts (`±8.64e15` ms); beyond it `toISOString` throws. */
 const MAX_EPOCH_MS = 8.64e15;
 
-/** A merged agent PR: repository, number, and merge time (null when unrecorded). */
-type MergedPr = { repo: string; prNumber: number; mergedAt: number | null };
-
 /**
- * Read run statistics and add merged-PR counts and the shipped metric for the
- * same window.
+ * Read run statistics and add merged-PR counts, agent usage, PR outcomes by
+ * implementation model, routing split comparisons, the work of each automation,
+ * and the shipped metric for the same window.
  *
  * Merge times come from the `agent_prs` registry: the host-reported merge
  * time when known, else the worker's first-seen time (the `mergedAt` the
@@ -83,13 +100,27 @@ type MergedPr = { repo: string; prNumber: number; mergedAt: number | null };
  * @param timeZone - IANA zone for the run-activity buckets
  */
 export function readStats(
-  runs: Pick<RunStore, "getStats" | "listShippedRunCandidates">,
-  state: Pick<WorkerState, "listMergedAgentPrMerges" | "listAgentChangeRequestRefs">,
+  runs: Pick<
+    RunStore,
+    | "getStats"
+    | "listShippedRunCandidates"
+    | "agentUsageBreakdown"
+    | "prWork"
+    | "listSplitTasks"
+    | "automationWork"
+  >,
+  state: Pick<
+    WorkerState,
+    | "listMergedAgentPrMerges"
+    | "listAgentChangeRequestRefs"
+    | "listAgentPrStatsRows"
+    | "listMergedPrUrls"
+  >,
   windowMs: number | null,
   timeZone?: string,
 ): DashboardStats {
   const stats = runs.getStats(windowMs, timeZone);
-  let merged: MergedPr[];
+  let merged: MergedAgentPr[];
   let agentRefs: { repo: string; prNumber: number }[];
   try {
     merged = state.listMergedAgentPrMerges();
@@ -99,7 +130,32 @@ export function readStats(
     merged = [];
     agentRefs = [];
   }
-  const withMerged = withMergedPrStats(stats, merged, windowMs);
+  const withMerged: DashboardStats = withMergedPrStats(stats, merged, windowMs);
+  try {
+    withMerged.agentUsage = runs.agentUsageBreakdown({ since: sinceFor(windowMs) });
+  } catch {
+    // Recorded best effort: an unexpected row must not cost the stats body.
+  }
+  try {
+    const opened = state.listAgentPrStatsRows(sinceFor(windowMs));
+    withMerged.prOutcomes = computePrOutcomes(opened, runs.prWork);
+    const splits = computeSplitComparisons(
+      runs.listSplitTasks(sinceFor(windowMs)),
+      opened,
+      runs.prWork,
+    );
+    if (splits) withMerged.splitComparisons = splits;
+  } catch {
+    // Same: an older or damaged database costs only this field.
+  }
+  try {
+    const automations = computeAutomationStats(runs.automationWork(sinceFor(windowMs)), (urls) =>
+      state.listMergedPrUrls(urls),
+    );
+    if (automations.length > 0) withMerged.automations = automations;
+  } catch {
+    // Same: costs only this field.
+  }
   let shipped: StatsShipped;
   try {
     const candidates = runs.listShippedRunCandidates(sinceFor(windowMs));
@@ -156,7 +212,7 @@ function prKey(repo: string, prNumber: number): string {
  */
 function withMergedPrStats(
   stats: RunStats,
-  merged: MergedPr[],
+  merged: MergedAgentPr[],
   windowMs: number | null,
 ): RunStats & StatsMergedPrs {
   const since = sinceFor(windowMs);
@@ -211,7 +267,7 @@ function withMergedPrStats(
  */
 function shippedStats(
   stats: RunStats & StatsMergedPrs,
-  merged: MergedPr[],
+  merged: MergedAgentPr[],
   agentRefs: { repo: string; prNumber: number }[],
   candidates: ShippedRunCandidates,
   windowMs: number | null,

@@ -18,8 +18,17 @@ export function relayStatePath(workspaceDir: string): string {
   return join(workspaceDir, "state", "code", "relay.json");
 }
 
-/** Write `<workspace>/state/code/relay.json` pointing the worker at a fake relay. */
-export function writeRelayState(workspaceDir: string, relayUrl: string, relayToken: string): void {
+/**
+ * Write `<workspace>/state/code/relay.json` pointing the worker at a fake relay.
+ * `githubRepos` (`owner/name`) are recorded as verified on the relay, as
+ * `worker connect github` would leave them.
+ */
+export function writeRelayState(
+  workspaceDir: string,
+  relayUrl: string,
+  relayToken: string,
+  githubRepos: string[] = [],
+): void {
   const path = relayStatePath(workspaceDir);
   mkdirSync(join(workspaceDir, "state", "code"), { recursive: true });
   writeFileSync(
@@ -31,6 +40,15 @@ export function writeRelayState(workspaceDir: string, relayUrl: string, relayTok
         connectedAt: new Date().toISOString(),
         registrations: [],
         relayToken,
+        ...(githubRepos.length === 0
+          ? {}
+          : {
+              githubRepositories: githubRepos.map((repo, index) => ({
+                repo,
+                installationId: 1,
+                repositoryId: index + 1,
+              })),
+            }),
       },
       null,
       2,

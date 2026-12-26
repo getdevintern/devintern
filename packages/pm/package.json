@@ -1,6 +1,6 @@
 {
   "name": "@getdevintern/pm",
-  "version": "2.6.0",
+  "version": "2.8.0",
   "description": "Turn rough notes, logs, and Figma into codebase-grounded tracker tickets with any coding agent. Self-hosted, BYOK.",
   "type": "module",
   "bin": {
@@ -13,6 +13,7 @@
     "./attachments": "./lib/attachments.ts",
     "./package.json": "./package.json",
     "./config": "./lib/config.ts",
+    "./fs": "./lib/runtime/fs.ts",
     "./init": "./lib/init-wizard.ts",
     "./init-shared": "./lib/init-shared.ts"
   },
@@ -35,7 +36,7 @@
     "install-global": "bun run build && bun link",
     "uninstall-global": "bun unlink",
     "prepublishOnly": "bun run build",
-    "typecheck": "bun run tsc --noEmit",
+    "typecheck": "bun check",
     "test": "bun test"
   },
   "keywords": [
@@ -85,7 +86,7 @@
     "@devintern/text-formatter": "workspace:*",
     "@devintern/utils": "workspace:*",
     "@devintern/workspace": "workspace:*",
-    "@types/bun": "1.4.5"
+    "@types/bun": "1.5.0"
   },
   "peerDependencies": {
     "typescript": "^5"

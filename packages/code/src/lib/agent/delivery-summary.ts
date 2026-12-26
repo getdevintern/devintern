@@ -15,6 +15,9 @@
  * reports it could not run (or a `--no-verify` commit) is lifted to the top of
  * Verification, unless a pass after it reports that check again, so an earlier
  * "passes" is never the last word and a later rerun is not hidden either.
+ *
+ * Requirements verification found to belong outside this repository open the
+ * briefing, and turn a plain success outcome into `partial`.
  */
 import { writeFileSync } from "fs";
 import { join } from "path";
@@ -22,10 +25,18 @@ import {
   IMPLEMENTATION_SUMMARY_END as SUMMARY_END,
   IMPLEMENTATION_SUMMARY_START as SUMMARY_START,
 } from "@devintern/agent-harness";
-import { OPEN_REVIEW_FINDINGS_LABEL, parseSummary } from "../code-host/pr-body";
+import {
+  OPEN_REVIEW_FINDINGS_LABEL,
+  parseSummary,
+  REMAINING_WORK_LABEL,
+} from "../code-host/pr-body";
 import type { PrBodySectionKey } from "../code-host/pr-body";
-import { parseImplementationOutcome } from "./implementation-outcome";
+import { OUTCOME_REASON_MAX_LENGTH, parseImplementationOutcome } from "./implementation-outcome";
+import type { ImplementationOutcome } from "./implementation-outcome";
 import { extractImplementationSummary } from "./implementation-summary";
+import { extractSuggestionsBlock } from "./run-suggestions";
+import { describeRemainingWork, renderRemainingWork } from "./verify-scope";
+import type { RemainingWorkItem } from "./verify-scope";
 import type { AutoReviewLoopResult, ReviewFeedbackItem } from "../../types/auto-review";
 
 /** One code-changing pass after the original implementation session. */
@@ -50,6 +61,12 @@ interface DeliveryPass {
 const CAVEAT_PATTERN =
   /--no-verify|\b(?:could ?n[o']t|can ?n[o']t|cannot|unable to|did ?n[o']t|was ?n[o']t|were ?n[o']t|not) (?:be )?(?:run|ran|re-?run|re-?ran|execute|executed)\b|\bskipped\b|\bunproven\b/i;
 
+/** {@link CAVEAT_PATTERN} minus `--no-verify`, which {@link usesNoVerify} judges. */
+const CAVEAT_PATTERN_WITHOUT_NO_VERIFY = new RegExp(
+  CAVEAT_PATTERN.source.replace("--no-verify|", ""),
+  "i",
+);
+
 /**
  * The text before a caveat phrase, when it negates the caveat ("No tests were
  * not run", "No checks skipped"): a negation word at most two words ahead.
@@ -64,12 +81,75 @@ const NEGATED_PREFIX = /^\s*(?:no|none|nothing|zero)\s+(?:[a-z0-9:`'-]+\s+){0,2}
 const SKIPPED_COUNT_PREFIX = /(?:^|[\s(,])\d+\s+(?:[a-z]+\s+)?$/i;
 
 /**
+ * The text before a `--no-verify` mention when it says the flag was not used
+ * ("without `--no-verify`", "did not use --no-verify", "no --no-verify"): a
+ * negator, then only filler words, right up to the flag.
+ */
+const NO_VERIFY_NEGATED_PREFIX =
+  /(?:\bwithout|\bno|\bnever|\bnot|n['\u2019]t)\s+(?:(?:to|use|used|using|need|needed|any|the|a)\s+)*[`"']?$/i;
+
+/**
+ * The text before "without" when it plainly reports a commit or push that
+ * happened ("Committed as 73827b9", "tests pass and I pushed"). The verb has
+ * to open the clause or follow "and"/"then", with only a subject before it, so
+ * "never committed" or "can be committed" do not count.
+ */
+const COMPLETED_COMMIT_PREFIX =
+  /(?:^|\band\s|\bthen\s)\s*(?:(?:i|we)\s+(?:have\s+)?|(?:(?:the|all)\s+)?(?:changes?|fix)\s+(?:(?:was|were)\s+)?)?(?:(?:also|then|successfully|cleanly)\s+)?(?:committed|pushed)(?:\s+(?:and\s+pushed|it|them|the\s+changes?|the\s+fix|as\s+`?[0-9a-f]{7,40}`?|successfully|cleanly|normally))*\s*$/i;
+
+/**
+ * Wording that says something could not happen. Anywhere before "without", it
+ * overrides {@link COMPLETED_COMMIT_PREFIX}: "could not run the hook and
+ * committed without `--no-verify`" is unclear, so it counts as a use.
+ */
+const BLOCKED_PATTERN =
+  /\b(?:could(?: not|n['\u2019]t)|cannot|can(?: not|['\u2019]t)|unable|impossible|fail(?:s|ed|ing)?)\b/i;
+
+/** The text after a `--no-verify` mention when it says the flag was not used. */
+const NO_VERIFY_NEGATED_SUFFIX =
+  /^[`"']?\s+(?:(?:was|were|is|are)(?:\s+not|n['\u2019]t)|not|never)\s+(?:used|needed|required|necessary|applied)\b/i;
+
+/**
+ * Whether a clause says a commit used `--no-verify`. A negated mention does
+ * not count. "without" is a negation only when the text before it reports a
+ * completed commit or push; any wording that is not clearly negated counts, so
+ * a real bypass is never hidden.
+ */
+function usesNoVerify(clause: string): boolean {
+  for (const match of clause.matchAll(/--no-verify/gi)) {
+    const prefix = clause.slice(0, match.index);
+    const suffix = clause.slice(match.index + match[0].length);
+    if (NO_VERIFY_NEGATED_SUFFIX.test(suffix)) continue;
+    const negation = NO_VERIFY_NEGATED_PREFIX.exec(prefix);
+    if (!negation) return true;
+    if (!/^without\b/i.test(negation[0])) continue;
+    const before = prefix.slice(0, negation.index);
+    if (!COMPLETED_COMMIT_PREFIX.test(before) || BLOCKED_PATTERN.test(before)) return true;
+  }
+  return false;
+}
+
+/** Settings that turn git hooks off without `--no-verify`. */
+const HOOKS_DISABLED_PATTERN = /\b(?:HUSKY|LEFTHOOK)=(?:0|false)\b|core\.hooksPath/i;
+
+/**
+ * Whether an agent's output mentions getting past git hooks: `--no-verify`
+ * that is not clearly negated, or a setting that disables hooks.
+ *
+ * @param output - Agent output, over any number of lines
+ */
+export function mentionsHookBypass(output: string): boolean {
+  if (HOOKS_DISABLED_PATTERN.test(output)) return true;
+  return output.split(/\n|[;,]|\.\s/).some(usesNoVerify);
+}
+
+/**
  * Whether a report line says a check did not run or was bypassed. Each clause
  * is judged on its own, so "lint passes; typecheck skipped" is a caveat but
- * "bun run test passes (3 skipped as todo)" and "No tests were not run" are not.
+ * "bun run test passes (3 skipped as todo)", "No tests were not run" and
+ * "Committed without `--no-verify`" are not.
  */
 function isCaveatLine(line: string): boolean {
-  if (/--no-verify/i.test(line)) return true;
   return caveatClauses(line).length > 0;
 }
 
@@ -80,7 +160,8 @@ function isCaveatLine(line: string): boolean {
  */
 function caveatClauses(line: string): string[] {
   return line.split(/[;,]|\.\s/).filter((clause) => {
-    const match = CAVEAT_PATTERN.exec(clause);
+    if (usesNoVerify(clause)) return true;
+    const match = CAVEAT_PATTERN_WITHOUT_NO_VERIFY.exec(clause);
     if (!match) return false;
     const prefix = clause.slice(0, match.index);
     if (NEGATED_PREFIX.test(prefix)) return false;
@@ -199,8 +280,9 @@ const CHECK_STOPWORDS = new Set([
  * pass cannot undo, and when some clause names no recognizable check.
  */
 function caveatCheckTerms(caveat: string): string[][] {
-  if (/--no-verify/i.test(caveat)) return [];
-  const perClause = caveatClauses(caveat).map(clauseCheckTerms);
+  const clauses = caveatClauses(caveat);
+  if (clauses.some(usesNoVerify)) return [];
+  const perClause = clauses.map(clauseCheckTerms);
   return perClause.some((terms) => terms.length === 0) ? [] : perClause;
 }
 
@@ -332,9 +414,36 @@ const VERIFICATION_AFTER_REVIEW_HEADING = "### Verification after review";
  * pass reports that check again, matching how passes' own caveats are lifted.
  *
  * @param verification - The Verification section of an implementation summary
+ * @param options - `branchPublished`: the run pushed its branch, so a pass's
+ *   interim "Not pushed." sentences are dropped from the caveats
  * @returns Caveat lines, empty when none
  */
-export function deliveredVerificationCaveats(verification: string | undefined): string[] {
+export function deliveredVerificationCaveats(
+  verification: string | undefined,
+  options: { branchPublished?: boolean } = {},
+): string[] {
+  const caveats = collectDeliveredCaveats(verification);
+  if (!options.branchPublished) return caveats;
+  return caveats.map(withoutInterimPushStatus);
+}
+
+/** A sentence saying the branch was not pushed ("Not pushed.", "I did not push."). */
+const NOT_PUSHED_SENTENCE =
+  /^(?:i\s+)?(?:(?:did|have|has|had|was|were)\s*(?:n[o']t|not)|not|never)\s+(?:been\s+)?push(?:ed)?\b[^.!?]*[.!?]?$/i;
+
+/**
+ * Drop the standalone "Not pushed." sentences of a caveat line: a pass wrote
+ * them before the runner published the branch, so on a published branch they
+ * are no longer true. The rest of the line stays.
+ */
+function withoutInterimPushStatus(line: string): string {
+  const kept = line
+    .split(/(?<=[.!?])\s+/)
+    .filter((sentence) => !NOT_PUSHED_SENTENCE.test(sentence.trim()));
+  return kept.join(" ").trim() || line;
+}
+
+function collectDeliveredCaveats(verification: string | undefined): string[] {
   if (!verification?.trim()) return [];
   const afterIndex = verification.indexOf(VERIFICATION_AFTER_REVIEW_HEADING);
   const head = afterIndex === -1 ? verification : verification.slice(0, afterIndex);
@@ -362,21 +471,28 @@ export function deliveredVerificationCaveats(verification: string | undefined): 
  *
  * @param base - Output of the original implementation session
  * @param passes - Later code-changing passes, in order
- * @returns Summary markdown with the six briefing headings plus the "Open
- *   review findings" section when any pass reported one (no markers); the base
- *   summary unchanged when there were no later passes
+ * @param remaining - Requirements that belong outside this repository
+ * @returns Summary markdown with the six briefing headings, preceded by the
+ *   remaining work and followed by the "Open review findings" section when
+ *   there are any (no markers); the base summary unchanged when there were no
+ *   later passes and no remaining work
  */
-export function composeDeliverySummary(base: string, passes: readonly DeliveryPass[]): string {
+export function composeDeliverySummary(
+  base: string,
+  passes: readonly DeliveryPass[],
+  remaining: readonly RemainingWorkItem[] = [],
+): string {
   const baseSummary = extractImplementationSummary(base).trim();
-  if (passes.length === 0) return baseSummary;
+  if (passes.length === 0 && remaining.length === 0) return baseSummary;
 
   const parsedBase = parseSummary(baseSummary);
   const sections = parsedBase.sections;
   const parsedPasses = passes.map(parsePass);
 
+  const afterReview = parsedPasses.length > 0;
   const whatChanged = [
     sections["what-changed"] ?? "",
-    "### Changes after review",
+    afterReview ? "### Changes after review" : "",
     ...parsedPasses.map(renderPassChanges),
   ]
     .filter(Boolean)
@@ -394,8 +510,8 @@ export function composeDeliverySummary(base: string, passes: readonly DeliveryPa
   const verification = [
     caveats.length > 0 ? `${LIFTED_CAVEATS_HEADING}\n${caveats.join("\n")}` : "",
     sections.verification ?? "",
-    VERIFICATION_AFTER_REVIEW_HEADING,
-    "Later entries supersede earlier results for the same check.",
+    afterReview ? VERIFICATION_AFTER_REVIEW_HEADING : "",
+    afterReview ? "Later entries supersede earlier results for the same check." : "",
     ...parsedPasses.map(renderPassVerification),
   ]
     .filter(Boolean)
@@ -426,6 +542,9 @@ export function composeDeliverySummary(base: string, passes: readonly DeliveryPa
   const rendered = (Object.keys(headings) as PrBodySectionKey[])
     .filter((key) => content[key])
     .map((key) => `## ${headings[key]}\n${content[key]}`);
+  const remainingWork =
+    remaining.length > 0 ? renderRemainingWork(remaining) : parsedBase.remainingWork;
+  if (remainingWork) rendered.unshift(`## ${REMAINING_WORK_LABEL}\n${remainingWork}`);
   if (openReviewFindings) {
     rendered.push(`## ${OPEN_REVIEW_FINDINGS_LABEL}\n${openReviewFindings}`);
   }
@@ -434,24 +553,51 @@ export function composeDeliverySummary(base: string, passes: readonly DeliveryPa
 
 /**
  * Render the cumulative summary as agent-style output: the summary between
- * markers, followed by the outcome marker the latest session reported, so
- * consumers that parse outputs (summary extraction, outcome parsing, the
- * implementation report file) read it like a single session's report.
+ * markers, followed by the outcome marker the latest session reported and the
+ * suggestions block (the latest session's, else the original implementation's),
+ * so consumers that parse outputs (summary extraction, outcome parsing,
+ * suggestion cards, the implementation report file) read it like a single
+ * session's report.
  *
  * @param base - Output of the original implementation session
  * @param passes - Later code-changing passes, in order
  * @param latestSessionOutput - Output whose outcome marker stays authoritative
+ * @param remaining - Requirements that belong outside this repository
  */
 export function renderDeliveryOutput(
   base: string,
   passes: readonly DeliveryPass[],
   latestSessionOutput: string,
+  remaining: readonly RemainingWorkItem[] = [],
 ): string {
-  const outcome = parseImplementationOutcome(latestSessionOutput);
+  const outcome = deliveryOutcome(parseImplementationOutcome(latestSessionOutput), remaining);
   const marker = outcome
     ? `\n<!-- devintern:outcome status=${outcome.status}${outcome.reason ? ` reason="${outcome.reason.replace(/"/g, "'")}"` : ""} -->`
     : "";
-  return `${SUMMARY_START}\n${composeDeliverySummary(base, passes)}\n${SUMMARY_END}${marker}\n`;
+  const block = extractSuggestionsBlock(latestSessionOutput) ?? extractSuggestionsBlock(base);
+  const suggestions = block ? `\n${block}` : "";
+  return `${SUMMARY_START}\n${composeDeliverySummary(base, passes, remaining)}\n${SUMMARY_END}${marker}${suggestions}\n`;
+}
+
+/**
+ * The outcome a delivery reports: with work left elsewhere the task is at best
+ * partly done. A `blocked` or `partial` the agent reported keeps its reason.
+ */
+function deliveryOutcome(
+  reported: ImplementationOutcome | undefined,
+  remaining: readonly RemainingWorkItem[],
+): ImplementationOutcome | undefined {
+  if (remaining.length === 0 || reported?.status === "blocked" || reported?.status === "partial") {
+    return reported;
+  }
+  const reason = `work remains outside this repository: ${remaining.map(describeRemainingWork).join("; ")}`;
+  return {
+    status: "partial",
+    reason:
+      reason.length > OUTCOME_REASON_MAX_LENGTH
+        ? `${reason.slice(0, OUTCOME_REASON_MAX_LENGTH - 1)}…`
+        : reason,
+  };
 }
 
 /** One line per finding a fix pass was asked to address. */
@@ -469,6 +615,8 @@ function describeAddressedFinding(item: ReviewFeedbackItem): string {
  */
 export class DeliveryBriefing {
   private readonly passes: DeliveryPass[] = [];
+  /** Out-of-repository requirements, per verify step. */
+  private readonly remaining = new Map<string, readonly RemainingWorkItem[]>();
   private base: string;
   private latestSessionOutput: string;
 
@@ -526,14 +674,42 @@ export class DeliveryBriefing {
   }
 
   /**
+   * Replace the out-of-repository requirements one verify step reported.
+   *
+   * @param step - The verify step; its latest verdict wins
+   * @param items - Its current remaining work (empty clears it)
+   */
+  setRemainingWork(step: string, items: readonly RemainingWorkItem[]): void {
+    if (items.length === 0 && !this.remaining.has(step)) return;
+    this.remaining.set(step, items);
+    this.persist();
+  }
+
+  /** Remaining work per verify step, for a delivery checkpoint. */
+  remainingWorkByStep(): [string, readonly RemainingWorkItem[]][] {
+    return [...this.remaining];
+  }
+
+  /** Remaining work across all verify steps, without repeats. */
+  remainingWork(): RemainingWorkItem[] {
+    const unique = new Map<string, RemainingWorkItem>();
+    for (const item of [...this.remaining.values()].flat()) unique.set(item.requirement, item);
+    return [...unique.values()];
+  }
+
+  /**
    * The briefing as agent-style output: the latest session's output when
    * nothing ran after the implementation, otherwise the merged summary.
    *
-   * @param latestOutput - The delivery state's current output; it wins when no pass was recorded
+   * @param latestOutput - The delivery state's current output; it is the base when no pass was recorded
    */
   render(latestOutput: string): string {
-    if (this.passes.length === 0) return latestOutput;
-    return renderDeliveryOutput(this.base, this.passes, this.latestSessionOutput);
+    const remaining = this.remainingWork();
+    if (this.passes.length > 0) {
+      return renderDeliveryOutput(this.base, this.passes, this.latestSessionOutput, remaining);
+    }
+    if (remaining.length === 0) return latestOutput;
+    return renderDeliveryOutput(latestOutput, [], latestOutput, remaining);
   }
 
   private nextLabel(prefix: string): string {
@@ -543,11 +719,20 @@ export class DeliveryBriefing {
 
   private add(pass: DeliveryPass): void {
     this.passes.push(pass);
+    this.persist();
+  }
+
+  private persist(): void {
     if (!this.summaryDir) return;
     try {
       writeFileSync(
         join(this.summaryDir, "implementation-summary.md"),
-        renderDeliveryOutput(this.base, this.passes, this.latestSessionOutput),
+        renderDeliveryOutput(
+          this.base,
+          this.passes,
+          this.latestSessionOutput,
+          this.remainingWork(),
+        ),
         "utf8",
       );
     } catch (error) {

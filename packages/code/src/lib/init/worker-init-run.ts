@@ -38,6 +38,7 @@ import type {
 import type { AgentReuseOffer } from "./agent-reuse";
 import type { TryDeps, TryTask } from "./try-mode";
 import type { LogFn, PromptFn } from "./worker-init-policy";
+import type { SentryIntegrationOptions } from "./worker-sentry-integration";
 import type { SentryValidationOptions } from "./worker-sentry-setup";
 
 export type { GitHubAppOutcome } from "../observability/analytics";
@@ -83,8 +84,14 @@ export interface WorkerInitDeps {
    * and prints the command that runs it.
    */
   tryMode?: TryDeps;
-  /** Automation license check; returns a human-readable failure, or null when entitled. */
-  checkAutomationLicense?: (workspaceDir: string) => Promise<string | null>;
+  /**
+   * Automation license check; returns a human-readable failure, or null when
+   * entitled. `onFreeTier` is called when that is Free for public repositories.
+   */
+  checkAutomationLicense?: (
+    workspaceDir: string,
+    onFreeTier?: () => void,
+  ) => Promise<string | null>;
   /** Override tracker-config step. Return tracker id, or null to abort. */
   ensureTracker?: (ctx: {
     cwd: string;
@@ -111,6 +118,16 @@ export interface WorkerInitDeps {
   trackerProbe?: (trackerId: string, env: Record<string, string>) => Promise<void>;
   /** Reads a signed-in GitHub CLI token for tracker setup; defaults to `gh`. */
   githubCliToken?: () => GitHubCliToken | null;
+  /**
+   * Offers "Sign in with GitHub" before the GitHub token questions, when the
+   * relay can issue GitHub user tokens. Without it the wizard never offers it;
+   * the fields override the browser and the wait in tests.
+   */
+  githubSignIn?: {
+    openUrl?: (url: string) => Promise<void>;
+    sleep?: (ms: number) => Promise<void>;
+    getAccessToken?: () => Promise<string>;
+  };
   /** Probes a reused GitHub CLI token; defaults to the tracker credential probe. */
   githubTokenProbe?: (trackerId: string, env: Record<string, string>) => Promise<void>;
   /**
@@ -144,6 +161,10 @@ export interface WorkerInitDeps {
   detectGithubRepo?: () => Promise<string | null>;
   /** Validate Sentry credentials and project access; returns the current issue count. */
   validateSentry?: (options: SentryValidationOptions) => Promise<number>;
+  /** Override the relay and browser the Sentry integration setup uses (tests). */
+  sentryIntegration?: Partial<
+    Pick<SentryIntegrationOptions, "fetchImpl" | "openUrl" | "getAccessToken">
+  >;
   /** Override the guided workspace operating-policy step. */
   configureOperatingPolicy?: (ctx: {
     workspaceDir: string;
@@ -204,8 +225,6 @@ export interface HostChecks {
   installAgent?: NextStep;
   /** Another agent that is installed and signed in, when the default one is not usable. */
   agentOffer?: AgentReuseOffer;
-  /** Why the default agent is unusable (also known when no other agent could replace it). */
-  agentProblem?: AgentReuseOffer["defaultProblem"];
   /** The configured agent's `AGENT_HARNESS` id, for the setup funnel. */
   harnessId?: string;
 }
@@ -213,7 +232,7 @@ export interface HostChecks {
 /** The host step's result, read by later steps so they do not repeat it. */
 export interface HostReport {
   checks: HostChecks;
-  /** The harness failure was already shown; the readiness block refers back to it. */
+  /** The harness problem was already shown; the readiness block refers back to it. */
   harnessReported: boolean;
 }
 
@@ -223,6 +242,8 @@ export interface ReadinessBlocker {
   action: boolean;
   /** The step is connecting Linear, not signing in. */
   linear?: boolean;
+  /** The step is signing the agent CLI in. */
+  agent?: boolean;
 }
 
 export interface ServiceStepResult {
@@ -268,7 +289,10 @@ export interface PromptRun {
   promptSecret: PromptFn;
   /** Turns Ctrl+C during a browser sign-in wait into a prompt abort. */
   guard: PromptSession["guard"];
-  /** The user declined (or skipped) sign-in earlier in this run; do not ask again. */
+  /**
+   * A sign-in earlier in this run was declined, skipped, or failed: later steps
+   * do not ask on their own. It does not say which; `signInOnce` returns that.
+   */
   signInDeclined?: boolean;
   /** Set by the host step when it ran. */
   host?: HostReport;
@@ -280,6 +304,10 @@ export interface PromptRun {
   githubAppWait?: GitHubAppWaitResult;
   /** Paired repositories a completed App pairing did not grant (set with `partial`). */
   githubAppMissing?: string[];
+  /** Repositories the free tier left to polling for being private (lowercase). */
+  githubAppPrivate?: string[];
+  /** The checkout's repository, when it is one of those. */
+  githubAppPrivateCheckout?: string;
   /**
    * Set while a later step has sent the wizard back to this step id (the
    * query step, after a credential or repository-access failure); the
@@ -289,7 +317,15 @@ export interface PromptRun {
   /** How many times the query step has sent the wizard back to the tracker step. */
   trackerRevisits?: number;
   /** Set by the tracker step when "Try it on this repo first" was chosen (a Markdown tracker). */
-  trial?: { tasksDir: string; tasks?: TryTask[] };
+  trial?: {
+    tasksDir: string;
+    tasks?: TryTask[];
+    /**
+     * Set when the first run left the checkout on another branch and it could
+     * not be switched back: that branch is not a `default_branch` candidate.
+     */
+    leftOn?: { runBranch: string; preRunBranch?: string };
+  };
   /** Set by a step that finished setup on purpose: the remaining steps are skipped. */
   finished?: boolean;
   /** Set by the tracker step. */

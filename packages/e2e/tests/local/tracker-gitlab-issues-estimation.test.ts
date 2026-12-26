@@ -22,7 +22,7 @@
 import { expect, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { checkedCommand, command } from "../../helpers/process";
+import { checkedCommand, command, AGENT_TEST_TIMEOUT_MS } from "../../helpers/process";
 import { cliPath, FixtureWorkspace } from "../../helpers/fixture-workspace";
 import { FakeGitLabIssues } from "../../providers/fake-gitlab-issues";
 
@@ -203,7 +203,7 @@ test.skipIf(!existsSync(cliPath))(
       run.dispose();
     }
   },
-  150_000,
+  AGENT_TEST_TIMEOUT_MS,
 );
 
 test.skipIf(!existsSync(cliPath))(
@@ -301,7 +301,7 @@ test.skipIf(!existsSync(cliPath))(
       run.dispose();
     }
   },
-  150_000,
+  AGENT_TEST_TIMEOUT_MS,
 );
 
 test.skipIf(!existsSync(cliPath))(
@@ -355,5 +355,5 @@ test.skipIf(!existsSync(cliPath))(
       run.dispose();
     }
   },
-  150_000,
+  AGENT_TEST_TIMEOUT_MS,
 );

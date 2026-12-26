@@ -13,108 +13,21 @@
  * waiting and skipped; 1 for failed; 2 for deferred.
  */
 
-import { afterEach, expect, test } from "bun:test";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
-import { isolatedEnvironment } from "../../helpers/environment";
+import { expect, test } from "bun:test";
+import { afterEachCleanup } from "../../helpers/cleanup-hooks";
+import { existsSync } from "node:fs";
 import { cliPath } from "../../helpers/fixture-workspace";
-import { checkedCommand, command } from "../../helpers/process";
-import { redactSecrets } from "../../helpers/tracker-forge-pr";
-import { FakeGitHubPulls } from "../../providers/fake-github-pulls";
-import type { FakePullRequestState } from "../../providers/fake-github-pulls";
+import {
+  autoMergeScenario as scenario,
+  disposeAutoMergeScenarios,
+} from "../../helpers/github-auto-merge-scenario";
+import type { FakeGitHubPulls } from "../../providers/fake-github-pulls";
 
-const packageRoot = resolve(import.meta.dir, "../..");
-const PRELOAD = join(packageRoot, "helpers/github-api-redirect-preload.cjs");
-const BRANCH = "feature/e2e-auto-merge";
 const SAFE = ["--no-review", "--safe-path", "docs/**"];
-const GREEN = [{ name: "ci", status: "completed", conclusion: "success" }] as const;
 
 const cliTest = test.skipIf(!existsSync(cliPath));
 
-const cleanups: Array<{ label: string; run: () => void }> = [];
-afterEach(() => {
-  const residue: string[] = [];
-  for (const cleanup of cleanups.splice(0).reverse()) {
-    try {
-      cleanup.run();
-    } catch (error) {
-      residue.push(`${cleanup.label}: ${(error as Error).message}`);
-    }
-  }
-  if (residue.length > 0) console.error(`Cleanup left residue:\n${residue.join("\n")}`);
-});
-
-interface Scenario {
-  github: FakeGitHubPulls;
-  run(args: string[]): Promise<{ exitCode: number; output: string }>;
-}
-
-/**
- * A bare repository whose `main` is the fixture project and whose PR branch
- * changes `files`, served as PR #7 by a fresh fake with `state` overrides.
- */
-async function scenario(
-  files: string[],
-  state: Partial<FakePullRequestState> = {},
-): Promise<Scenario> {
-  const root = mkdtempSync(join(tmpdir(), "devintern-e2e-auto-merge-"));
-  cleanups.push({ label: `temp dir ${root}`, run: () => rmSync(root, { recursive: true }) });
-  const env = isolatedEnvironment(root);
-  const git = (cwd: string, ...args: string[]) => checkedCommand(["git", ...args], cwd, env);
-  const bare = join(root, "remote.git");
-  const seed = join(root, "seed");
-  cpSync(join(packageRoot, "fixtures/simple-project"), seed, { recursive: true });
-  await git(root, "init", "-q", "--bare", bare);
-  await git(seed, "init", "-q", "-b", "main");
-  await git(seed, "add", "-A");
-  await git(seed, "commit", "-qm", "Seed");
-  const baseSha = await git(seed, "rev-parse", "HEAD");
-  await git(seed, "checkout", "-qb", BRANCH);
-  for (const file of files) {
-    mkdirSync(dirname(join(seed, file)), { recursive: true });
-    writeFileSync(join(seed, file), `changed by the PR: ${file}\n`);
-  }
-  await git(seed, "add", "-A");
-  await git(seed, "commit", "-qm", "PR change");
-  const headSha = await git(seed, "rev-parse", "HEAD");
-  await git(seed, "push", "-q", bare, "main", BRANCH);
-
-  const github = new FakeGitHubPulls({
-    headSha,
-    baseSha,
-    headRef: BRANCH,
-    baseRef: "main",
-    files,
-    mergeableState: "clean",
-    checkRuns: GREEN.map((run) => ({ ...run })),
-    statuses: [],
-    ...state,
-  });
-  cleanups.push({ label: "fake GitHub server", run: () => github.stop() });
-  Object.assign(env, {
-    GITHUB_TOKEN: github.token,
-    BUN_OPTIONS: `--preload ${PRELOAD}`,
-    E2E_GITHUB_API_URL: github.url,
-    NO_PROXY: "127.0.0.1,localhost,::1",
-    // `--no-review` runs no agent, so it must not need an agent CLI. Name a
-    // command that is on no PATH, so a `claude` on the contributor's PATH
-    // cannot hide a lookup that fails on a CI runner without one.
-    AGENT_CLI_PATH: "devintern-e2e-missing-agent-cli",
-  });
-  return {
-    github,
-    async run(args) {
-      const result = await command(
-        [process.execPath, cliPath, "auto-merge", github.prUrl, ...args],
-        root,
-        env,
-      );
-      const output = redactSecrets(`${result.stdout}\n${result.stderr}`, [github.token]);
-      return { exitCode: result.exitCode, output };
-    },
-  };
-}
+afterEachCleanup(disposeAutoMergeScenarios);
 
 /** Every non-GET request the fake answered. */
 function writes(github: FakeGitHubPulls) {

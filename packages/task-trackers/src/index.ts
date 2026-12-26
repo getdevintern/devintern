@@ -26,6 +26,12 @@ export {
 export { fetchWithRetry } from "@devintern/utils";
 
 export * from "./clients/index.ts";
+export * from "./github-oauth/index.ts";
+export {
+  credentialFilePath,
+  withCredentialLock,
+  writeCredentialFile,
+} from "./credential-store/index.ts";
 export * from "./init/github-token-guidance.ts";
 export * from "./init/wizard-core.ts";
 export * from "./jira/index.ts";

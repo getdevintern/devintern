@@ -10,6 +10,11 @@
  */
 import { mentionsUrl, pullRequestLinkComment, referencesIssue } from "./pull-request-link.ts";
 import type { PullRequestLink } from "./pull-request-link.ts";
+import { ISSUE_TEXT_HISTORY_QUERY, parseIssueTextHistory } from "./github-issue-history.ts";
+import type {
+  GitHubIssueTextHistory,
+  GitHubIssueTextHistoryResponse,
+} from "./github-issue-history.ts";
 
 export interface GitHubIssue {
   number: number;
@@ -92,8 +97,17 @@ function describeTimeout(error: unknown, method: string, endpoint: string, ms: n
   return new Error(`GitHub API request timed out after ${ms / 1000}s (${method} ${path})`);
 }
 
+/**
+ * A fixed token, or a getter called before every request so a token that
+ * expires (a GitHub user token) is refreshed right before use. A getter's
+ * `reportRejected` is called when GitHub answers 401 to its token.
+ */
+export type GitHubClientToken =
+  | string
+  | ((() => Promise<string>) & { reportRejected?: (token: string) => Promise<void> });
+
 export class GitHubClient {
-  private token: string;
+  private token: GitHubClientToken;
   private owner: string;
   private repo: string;
   private baseUrl = "https://api.github.com";
@@ -104,10 +118,15 @@ export class GitHubClient {
   /**
    * Create a GitHub REST API client for a single repository.
    *
-   * @param config - PAT and target `owner`/`repo`; `requestTimeoutMs`
+   * @param config - Token and target `owner`/`repo`; `requestTimeoutMs`
    *   bounds each request (default {@link GITHUB_REQUEST_TIMEOUT_MS}).
    */
-  constructor(config: { token: string; owner: string; repo: string; requestTimeoutMs?: number }) {
+  constructor(config: {
+    token: GitHubClientToken;
+    owner: string;
+    repo: string;
+    requestTimeoutMs?: number;
+  }) {
     this.token = config.token;
     this.owner = config.owner;
     this.repo = config.repo;
@@ -151,8 +170,9 @@ export class GitHubClient {
     body?: Record<string, unknown>,
   ): Promise<Response> {
     const url = `${this.baseUrl}${endpoint}`;
+    const token = typeof this.token === "string" ? this.token : await this.token();
     const headers: Record<string, string> = {
-      Authorization: `Bearer ${this.token}`,
+      Authorization: `Bearer ${token}`,
       Accept: "application/vnd.github+json",
       "X-GitHub-Api-Version": "2022-11-28",
     };
@@ -168,11 +188,16 @@ export class GitHubClient {
       options.body = JSON.stringify(body);
     }
 
+    let response: Response;
     try {
-      return await fetch(url, options);
+      response = await fetch(url, options);
     } catch (error) {
       throw describeTimeout(error, method, endpoint, this.requestTimeoutMs);
     }
+    if (response.status === 401 && typeof this.token !== "string") {
+      await this.token.reportRejected?.(token);
+    }
+    return response;
   }
 
   /**
@@ -365,12 +390,30 @@ export class GitHubClient {
    * @throws When the repo is not visible to the token or the request fails.
    */
   async verifyRepoAccess(): Promise<void> {
+    await this.fetchRepository();
+  }
+
+  /**
+   * Whether the configured repository has GitHub Issues turned on (forks have
+   * them off by default).
+   *
+   * @returns `undefined` when the answer does not say.
+   * @throws Like {@link verifyRepoAccess}.
+   */
+  async hasIssuesEnabled(): Promise<boolean | undefined> {
+    const response = await this.fetchRepository();
+    const repository = (await response.json()) as { has_issues?: unknown };
+    return typeof repository.has_issues === "boolean" ? repository.has_issues : undefined;
+  }
+
+  /** The configured repository's successful response; see {@link verifyRepoAccess} for errors. */
+  private async fetchRepository(): Promise<Response> {
     const slug = `${this.owner}/${this.repo}`;
     const response = await this.send(
       `/repos/${encodeURIComponent(this.owner)}/${encodeURIComponent(this.repo)}`,
       "GET",
     );
-    if (response.ok) return;
+    if (response.ok) return response;
     if (response.status === 404 || response.status === 403) {
       const body = await response.text();
       // GitHub reuses 403 for primary/secondary rate limits and abuse
@@ -390,6 +433,34 @@ export class GitHubClient {
       );
     }
     throw new Error(`GitHub API error (${response.status}) checking ${slug}`);
+  }
+
+  /**
+   * Whether the configured repository is visible to everyone.
+   *
+   * @returns `undefined` when the answer does not say.
+   * @throws When the GitHub API request fails.
+   */
+  async getRepositoryVisibility(): Promise<"public" | "private" | undefined> {
+    const repository = await this.request<{ private?: unknown }>(
+      `/repos/${this.owner}/${this.repo}`,
+    );
+    if (typeof repository.private !== "boolean") return undefined;
+    return repository.private ? "private" : "public";
+  }
+
+  /**
+   * When an issue's body was edited, labels applied and title changed.
+   *
+   * @param issueNumber - Issue number in the configured repo.
+   * @throws When the GraphQL request fails or returns no issue.
+   */
+  async getIssueTextHistory(issueNumber: number): Promise<GitHubIssueTextHistory> {
+    const response = await this.request<GitHubIssueTextHistoryResponse>("/graphql", "POST", {
+      query: ISSUE_TEXT_HISTORY_QUERY,
+      variables: { owner: this.owner, repo: this.repo, number: issueNumber },
+    });
+    return parseIssueTextHistory(response);
   }
 
   /**

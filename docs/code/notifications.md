@@ -4,7 +4,7 @@ sidebarLabel: "Notifications"
 description: "Use when you want to hear about failed or escalated worker runs without keeping the dashboard open: desktop notifications, Slack, a JSON webhook, a daily digest, and a weekly recap."
 section: "Automation"
 order: 4.1
-dateModified: 2026-12-01
+dateModified: 2026-12-25
 ---
 
 # Notifications: Desktop, Slack, and Webhooks
@@ -48,7 +48,7 @@ The **Notification delivery** row lists each channel and whether it can send fro
 - No message when a notification resolves on its own, unless the channel sets `notify_resolved = true`.
 - When a channel is turned on, notifications from before that are not sent.
 
-Each message has the title, the short cause, the repository, and a link to the run (or the inbox) in the dashboard. Tokens and other secrets are removed before anything leaves the machine.
+Each message has the title, the short cause, the repository, and a link to the run or plan (or the inbox) in the dashboard. A plan question also shows the recommended answer and why, when it has one. Tokens and other secrets are removed before anything leaves the machine.
 
 By default a channel sends only **high** severity items: failures, escalations, exhausted retries, broken automations, unhealthy sources, and DevIntern errors. Set `min_severity = "normal"` to also get informational items, such as PRs opened or auto-merged.
 

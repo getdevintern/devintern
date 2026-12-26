@@ -109,6 +109,8 @@ export interface ScenarioOptions {
    * are then signed.
    */
   auth?: "signature" | "token" | "both";
+  /** Extra `webhook serve` environment, built once the temporary root exists. */
+  env?: (root: string) => Record<string, string>;
 }
 
 /** Everything a test created, torn down by {@link cleanupScenario} even after a failure. */
@@ -249,20 +251,21 @@ export function isAncestor(
 }
 
 /**
- * Push one commit adding `path` on top of the agent branch, through a
- * throwaway clone of the bare remote, so the MR head the fake forge reports
- * moves on. Leaves `src/greeting.ts` alone, so conflict and CI-repair runs
+ * Push one commit adding `path` on top of the agent branch (or `branch`),
+ * through a throwaway clone of the bare remote, so the MR head the fake forge
+ * reports moves on. Leaves `src/greeting.ts` alone, so conflict and CI-repair runs
  * still apply to the new head. Returns the new head SHA.
  */
 export async function advanceAgentBranch(
   scenario: Pick<Scenario, "root" | "remote" | "gitBin">,
   path: string,
+  branch: string = AGENT_BRANCH,
 ): Promise<string> {
   const env = isolatedEnvironment(scenario.root);
   const clone = mkdtempSync(join(scenario.root, "advance-"));
   try {
     await checkedCommand(
-      [scenario.gitBin, "clone", "--quiet", "--branch", AGENT_BRANCH, scenario.remote, clone],
+      [scenario.gitBin, "clone", "--quiet", "--branch", branch, scenario.remote, clone],
       scenario.root,
       env,
     );
@@ -270,11 +273,11 @@ export async function advanceAgentBranch(
     const git = (...args: string[]) => checkedCommand([scenario.gitBin, ...args], clone, env);
     await git("add", path);
     await git("-c", "commit.gpgsign=false", "commit", "--quiet", "-m", `Advance ${path}`);
-    await git("push", "--quiet", "origin", AGENT_BRANCH);
+    await git("push", "--quiet", "origin", branch);
   } finally {
     rmSync(clone, { recursive: true, force: true });
   }
-  return revParse(scenario.gitBin, scenario.remote, AGENT_BRANCH);
+  return revParse(scenario.gitBin, scenario.remote, branch);
 }
 
 /** `true` when `head` merges into `base` without conflicts. */
@@ -416,13 +419,30 @@ export async function openScenario(
   const { env, ...prepared } = await prepareForge(owned, options, "devintern-e2e-webhook-gitlab-");
   const server = await WebhookServerFixture.start({
     root: prepared.root,
-    env,
+    env: { ...env, ...options.env?.(prepared.root) },
     cwd: prepared.seed,
     ...(signingToken ? { gitlabWebhookSigningToken: signingToken } : {}),
     ...(sharedToken ? { gitlabWebhookSecret: sharedToken } : {}),
   });
   owned.server = server;
   return { ...prepared, server, signingToken, sharedToken };
+}
+
+/**
+ * Start `webhook serve` again on the same checkout, queue database and
+ * environment, after the previous server was stopped or crashed.
+ */
+export async function restartScenarioServer(
+  owned: ScenarioOwner,
+  scenario: Scenario,
+): Promise<void> {
+  await scenario.server.stop();
+  scenario.server = await WebhookServerFixture.start({
+    root: scenario.root,
+    env: scenario.server.env,
+    cwd: scenario.seed,
+  });
+  owned.server = scenario.server;
 }
 
 /** Forge and repository for running a standalone CLI command (no `webhook serve`). */
@@ -455,7 +475,7 @@ export function runStandaloneCli(
   scenario: StandaloneScenario,
   args: string[],
 ): Promise<CommandResult> {
-  return command([process.execPath, cliPath, ...args], scenario.seed, scenario.env, 150_000);
+  return command([process.execPath, cliPath, ...args], scenario.seed, scenario.env);
 }
 
 /** Captured CLI output never contains the forge token, raw or URL-encoded. */

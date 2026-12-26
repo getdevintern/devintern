@@ -16,9 +16,7 @@
 
     // Type-system discipline (DEV-154): external data is untyped until it is
     // parsed, so `any` is banned and each boundary must narrow to a named
-    // domain type. See CODING_STANDARDS.md. The ratchet-baseline
-    // override below exempts files whose `any` predates this rule; shrink that
-    // list as boundaries are typed rather than adding new entries.
+    // domain type. See CODING_STANDARDS.md.
     "typescript/no-explicit-any": "error",
     "typescript/ban-types": "error",
 
@@ -148,35 +146,11 @@
   },
   "overrides": [
     {
-      // Ratchet baseline (DEV-154, no-explicit-any). These files still carry
-      // `any` at untyped integration boundaries (Atlassian Document Format
-      // assembly, tracker/HTTP JSON payloads, GitHub App API responses). Each
-      // entry is known parse-at-the-boundary debt: type the boundary into a
-      // named domain type and remove its file from this list. Never add a file
-      // here to silence a newly introduced `any`.
-      "files": [
-        "packages/code/src/lib/code-host/base-client.ts",
-        "packages/code/src/lib/code-host/bitbucket/pr-client.ts",
-        "packages/code/src/lib/code-host/github/app-auth.ts",
-        "packages/code/src/lib/code-host/github/pr-client.ts",
-        "packages/code/src/lib/trackers/jira/jira-formatter.ts",
-        "packages/code/src/lib/trackers/jira/jira-task-tracker-client.ts",
-        "packages/task-trackers/src/clients/azure-devops.ts",
-        "packages/task-trackers/src/clients/jira-estimation.ts",
-        "packages/task-trackers/src/clients/jira.ts"
-      ],
-      "rules": {
-        "typescript/no-explicit-any": "off"
-      }
-    },
-    {
       // size-ratchet-baseline: files that predate the 1000-line `max-lines`
       // limit. Keep them under the previous 1500-line cap and remove each entry
       // once the file is split; do not add new ones.
       "files": [
-        "packages/code/src/lib/task/pipeline.ts",
-        "packages/e2e/helpers/worker.ts",
-        "packages/task-trackers/src/clients/jira.ts"
+        "packages/e2e/helpers/worker.ts"
       ],
       "rules": {
         "max-lines": ["error", 1500]

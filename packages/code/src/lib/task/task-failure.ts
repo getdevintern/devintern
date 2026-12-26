@@ -2,11 +2,12 @@
  * Failure handling for a single task attempt, split out of `pipeline.ts`.
  */
 
-import { UsageLimitError } from "@devintern/agent-harness";
+import { ProviderBlockedError, UsageLimitError } from "@devintern/agent-harness";
 import { captureError, flushErrorTracking } from "@devintern/utils";
 import { adoptAgentCreatedChangeRequest } from "../agent/adopt-change-request";
 import {
   AGENT_START_STAGE,
+  agentStartFixHint,
   agentStartMaxAttempts,
   agentStartReason,
 } from "../agent/agent-start-failure";
@@ -19,15 +20,16 @@ import { readAgentStartFailureStreak } from "../observability/agent-start-health
 import { flushAnalytics, trackInteractiveTaskRun } from "../observability/analytics";
 import { failureFromError, formatFailureCause } from "../state/run-outcome";
 import { currentRunStep, getActiveRunContext } from "../state/run-recorder";
-import { finishTaskRun } from "../state/task-run";
 import { resolveQueueDbPath } from "../state/webhook-queue";
 import {
+  exitIfWorkerProviderBlocked,
   HARNESS_UNAVAILABLE_EXIT_CODE,
   USAGE_LIMIT_EXIT_CODE,
   isWorkerChild,
   writeUsageLimitHint,
 } from "../worker/usage-limit-protocol";
 import { reportDevInternDefect } from "./defect-report";
+import { finishDeferredRun } from "./preserve-deferred-work";
 import { finishUnfinishedRun } from "./preserve-work";
 import { reportProcessingFailure, returnDeferredTaskToReady } from "./processing-failure";
 
@@ -36,6 +38,31 @@ export interface TaskAttempt {
   taskKey: string;
   taskIndex: number;
   totalTasks: number;
+}
+
+/** Record and flush the analytics of a failed run a person started. */
+async function flushInteractiveFailure(): Promise<void> {
+  if (isWorkerTaskProcess()) return;
+  await trackInteractiveTaskRun({
+    tracker: getActiveTrackerType(),
+    outcome: "failed",
+    taskCount: 1,
+    runMode: runContext.options.query ? "query" : "tasks",
+  });
+  await flushAnalytics();
+}
+
+/**
+ * The provider refused this host's network: not the task's failure and not an
+ * attempt. A worker child hands the ticket back, exits, and lets the parent
+ * retry later. Interactive runs keep the normal failure path.
+ */
+async function handleProviderBlock(error: unknown): Promise<void> {
+  if (!(error instanceof ProviderBlockedError) || !isWorkerChild()) return;
+  await finishDeferredRun(error.message);
+  await returnDeferredTaskToReady();
+  runContext.lockManager?.release();
+  exitIfWorkerProviderBlocked(error);
 }
 
 /**
@@ -52,7 +79,8 @@ export async function handleTaskFailure(error: unknown, attempt: TaskAttempt): P
   const options = runContext.options;
 
   if (error instanceof UsageLimitError) {
-    await finishTaskRun("deferred", error.message);
+    // Before anything else: the retry continues from the work saved here.
+    await finishDeferredRun(error.message);
     if (isWorkerChild()) {
       console.warn(`\n⏳ ${error.message}. Signaling worker to fail over.`);
       await returnDeferredTaskToReady();
@@ -77,6 +105,8 @@ export async function handleTaskFailure(error: unknown, attempt: TaskAttempt): P
     await flushAnalyticsAndExit(0);
   }
 
+  await handleProviderBlock(error);
+
   // A harness that could not start is a configuration problem, not a task
   // attempt. In a worker child, signal the parent to fail over/defer without
   // posting a failure comment or recording retry state. A deferral hands the
@@ -94,12 +124,10 @@ export async function handleTaskFailure(error: unknown, attempt: TaskAttempt): P
         : 0) + 1;
     const maxAttempts = agentStartMaxAttempts();
     if (attempt >= maxAttempts) {
-      await finishTaskRun("failed", agentStartReason(error.message), {
-        failure: {
-          outcomeClass: "environment",
-          stage: AGENT_START_STAGE,
-          cause: formatFailureCause(error.message),
-        },
+      await finishDeferredRun(agentStartReason(error.message), {
+        outcomeClass: "environment",
+        stage: AGENT_START_STAGE,
+        cause: formatFailureCause(error.message),
       });
       console.error(
         `\n❌ ${error.message}. The agent CLI failed to start ${attempt} time(s) in a row; ` +
@@ -110,7 +138,7 @@ export async function handleTaskFailure(error: unknown, attempt: TaskAttempt): P
       }
       await flushAnalyticsAndExit(1);
     }
-    await finishTaskRun("deferred", agentStartReason(error.message));
+    await finishDeferredRun(agentStartReason(error.message));
     console.warn(
       `\n🛠️  ${error.message}. Start attempt ${attempt}/${maxAttempts}; ` +
         "signaling worker to try the next harness or retry later.",
@@ -149,6 +177,9 @@ export async function handleTaskFailure(error: unknown, attempt: TaskAttempt): P
 
   const taskPrefix = totalTasks > 1 ? `[${taskIndex + 1}/${totalTasks}] ` : "";
   console.error(`${taskPrefix}❌ Error processing ${taskKey}: ${err.message}`);
+  if (error instanceof HarnessUnavailableError) {
+    console.error(`   Fix: ${agentStartFixHint(error.harnessName, err.message)}`);
+  }
   if (options.verbose && err.stack) {
     console.error(err.stack);
   }
@@ -176,15 +207,7 @@ export async function handleTaskFailure(error: unknown, attempt: TaskAttempt): P
   if (totalTasks > 1) {
     throw error;
   }
-  if (!isWorkerTaskProcess()) {
-    await trackInteractiveTaskRun({
-      tracker: getActiveTrackerType(),
-      outcome: "failed",
-      taskCount: 1,
-      runMode: options.query ? "query" : "tasks",
-    });
-    await flushAnalytics();
-  }
+  await flushInteractiveFailure();
   await flushErrorTracking();
   process.exit(1);
 }

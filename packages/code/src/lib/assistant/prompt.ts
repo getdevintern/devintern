@@ -155,6 +155,7 @@ function subjectHints(subject: ChatSubject): string[] {
       return [
         "- For an automation, `list_automations` shows its schedule and `list_runs` (origin",
         "  automation) its recent runs; read the latest run's log and artifacts.",
+        "  `get_automation_prompt` returns its full prompt.",
       ];
   }
 }

@@ -1,0 +1,10 @@
+{
+  "description": "No session log: a patch block that is still open and ends with a limit message twice.",
+  "provenance": "assumed",
+  "exitCode": 1,
+  "stdout": "",
+  "stderr": "session id: 00000000-0000-4000-8000-000000000000\n--------\nuser\ndo the thing\napply patch\npatch: completed\n/repo/note.txt\nERROR: You’ve hit your usage limit. Try again at 10:51 PM.\nERROR: You’ve hit your usage limit. Try again at 10:51 PM.\ntokens used\n1,530\n",
+  "expect": {
+    "limited": false
+  }
+}

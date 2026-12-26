@@ -19,6 +19,9 @@ export const WORKER_CONFIG_EXIT_CODE = 78;
 /** How many trailing error lines a startup-failure record keeps. */
 const MESSAGE_LINES = 8;
 
+/** Delay before rechecking automation access after a retryable denial. */
+export const ACCESS_RETRY_DELAY_MS = 5 * 60 * 1000;
+
 type Env = Record<string, string | undefined>;
 
 /**
@@ -51,6 +54,39 @@ export function isPermanentLicenseDenial(result: {
   return /invalid or revoked|does not match this product|requires an automation license|has no matching license|not signed in|Pilot (has )?(ended|expired)|already used/i.test(
     result.message,
   );
+}
+
+/**
+ * Run a daemon's startup license check, waiting for as long as the sign-in
+ * server cannot be reached. Exiting instead would leave retries to the service
+ * manager, and systemd gives up after a few starts, so an outage would leave
+ * the daemon down after the server recovers. SIGINT/SIGTERM during the wait
+ * exit 0: nothing has started, so there is nothing to drain.
+ *
+ * @param check - The license check to run.
+ * @param sleep - Waits between attempts (injectable for tests).
+ * @returns The first result that is not an unreachable sign-in server.
+ */
+export async function checkLicenseWaitingForSignInServer<
+  T extends { message: string; authUnavailable?: boolean },
+>(check: () => Promise<T>, sleep: (ms: number) => Promise<void> = Bun.sleep): Promise<T> {
+  let result = await check();
+  if (!result.authUnavailable) return result;
+  const stop = () => process.exit(0);
+  process.on("SIGTERM", stop);
+  process.on("SIGINT", stop);
+  try {
+    while (result.authUnavailable) {
+      console.warn(`⏳ ${result.message}`);
+      console.warn(`   Checking again in ${ACCESS_RETRY_DELAY_MS / 60_000} minutes.`);
+      await sleep(ACCESS_RETRY_DELAY_MS);
+      result = await check();
+    }
+    return result;
+  } finally {
+    process.off("SIGTERM", stop);
+    process.off("SIGINT", stop);
+  }
 }
 
 interface ArmedGuard {

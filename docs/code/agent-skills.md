@@ -4,7 +4,7 @@ sidebarLabel: "Agent Skills"
 description: "Use when you want Codex or Claude Code to set up a DevIntern worker, configure a workspace, delegate tasks, file a bug report, or inspect the worker through MCP."
 section: "Automation"
 order: 1
-dateModified: 2026-12-11
+dateModified: 2026-12-25
 tags: ["skills", "codex", "claude-code", "worker", "mcp"]
 ---
 
@@ -116,7 +116,7 @@ By default the server registers every tool (`--profile full`). A coding agent th
 | Profile    | Tools                                                                                                                                                                  |
 | ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `full`     | Everything in the table below. The default.                                                                                                                            |
-| `delegate` | `delegate_task`, `wait_for_tasks`, `get_task`, `list_my_tasks`, `update_task`, `cancel_task`, `get_overview`, `propose_task`, `get_proposal`, `list_proposals`, and the plan tools (`propose_plan`, `enqueue_plan`, `get_plan`, `list_plans`, `pause_plan`, `resume_plan`, `cancel_plan`, `wait_for_plan`, `list_plan_questions`, `answer_plan_question`, `instruct_plan_supervisor`) |
+| `delegate` | `delegate_task`, `wait_for_tasks`, `get_task`, `list_my_tasks`, `update_task`, `cancel_task`, `get_overview`, `propose_task`, `get_proposal`, `list_proposals`, and the plan tools (`propose_plan`, `enqueue_plan`, `get_plan`, `list_plans`, `pause_plan`, `resume_plan`, `cancel_plan`, `wait_for_plan`, `list_plan_questions`, `answer_plan_question`, `dismiss_plan_question`, `instruct_plan_supervisor`) |
 
 Set the profile with the flag or with `DEVINTERN_MCP_PROFILE`, so a client config can pick it without changing its arguments. An unknown name fails with `errorCode: "invalid_arguments"` and the valid profiles in `nextSteps`.
 
@@ -129,9 +129,11 @@ The dashboard assistant always uses `full`.
 | Tool                                                                                                                                              | What it does                                                                                                                      |
 | ------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
 | `list_runs`, `get_run`, `read_run_log`, `read_run_artifact`                                                                                       | Run history, one run's stages and retry eligibility, its agent transcripts and artifacts                                          |
-| `list_automations`, `get_stats`, `list_agent_prs`, `get_queue`, `get_worker_status`, `get_overview`, `read_worker_logs`                           | Same data as `devintern worker <automations\|stats\|prs\|queue\|status\|overview\|logs> --json`                                     |
-| `get_workspace_config`                                                                                                                            | `workspace.toml` (inline secrets replaced by placeholders), its validated summary, and whether the worker applied the last edit |
-| `get_automation_prompt` | The text of an automation's prompt file in `~/.devintern/prompts/`, and which automations share it |
+| `get_stats`, `list_agent_prs`, `get_queue`, `get_worker_status`, `get_overview`, `read_worker_logs`                           | Same data as `devintern worker <stats\|prs\|queue\|status\|overview\|logs> --json`                                     |
+| `list_automations` | Same data as `devintern worker automations --json`, with a one-line preview and the length of each prompt instead of its full text |
+| `get_advisor_findings` | Recurring problems in the workspace, as `devintern worker advise --json` (see [Advisor](./advisor.md)) |
+| `get_workspace_config`                                                                                                                            | `workspace.toml` (inline secrets replaced by placeholders), its validated summary (with prompt previews), and whether the worker applied the last edit |
+| `get_automation_prompt` | The full prompt of one automation, inline or from a file. For a file in `~/.devintern/prompts/`, also which automations share it |
 | `get_env_status`                                                                                                                                  | Which env keys each scope sets and which tracker, code host, and Sentry credentials are missing. Never returns values            |
 | `get_usage_status`                                                                                                                                | Whether an agent harness is paused by a usage limit and until when, and the daily caps left                                       |
 | `validate_workspace_config`                                                                                                                       | Checks a full `workspace.toml` the way a live reload would, without saving it                                                     |
@@ -150,7 +152,7 @@ A coding agent can hand agreed work to the worker without shelling out to `devin
 
 | Tool             | What it does                                                                                                                                                                                                        |
 | ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `delegate_task`  | Enqueues an ad-hoc task, like `devintern worker add --json`: same checks, 20,000-character brief limit, and idempotency key. Accepts dependencies and a pinned harness, model, or effort                            |
+| `delegate_task`  | Enqueues an ad-hoc task, like `devintern worker add --json`: same checks, 20,000-character brief limit, and idempotency key. Accepts dependencies, a pinned harness, model, or effort, and a T3 Code `thread_id` to report the settled result back to (`notify_thread: false` opts out) |
 | `wait_for_tasks` | Waits for tasks to finish, like `devintern worker wait --json`, and returns each task's result (PR link, verification caveats, error). Each call waits at most 10 minutes; on timeout it returns the current states |
 | `list_my_tasks`  | Lists earlier delegated tasks with their status and a short result, filtered by the delegating run, an idempotency-key prefix, or age                                                                               |
 | `get_task`       | The full brief, state, and result of one task                                                                                                                                                                       |
@@ -158,6 +160,8 @@ A coding agent can hand agreed work to the worker without shelling out to `devin
 A failed call returns `isError` with `{ errorCode, message, nextSteps }` as `structuredContent`, the same codes and next steps as the CLI's `--json` failures. See [Delegation Errors and Exit Codes](./delegation-errors.md).
 
 When the agent runs inside a DevIntern task, the tasks it delegates are recorded under that run, as with `worker add`.
+
+When the agent runs in a T3 Code thread, pass `thread_id` with `T3CODE_THREAD_ID` (or just use `worker add`, which picks it up from the environment) so the worker reports the settled result back to the thread; `notify_thread: false` or `--no-notify-thread` opts out. Both T3 Code and the worker must run on the same machine; see [T3 Code](agent-handoff.md#t3-code).
 
 To make every task wait for your review instead, turn off direct delegation in `workspace.toml`. The agent then gets an error that points it to `propose_task`:
 

@@ -1,8 +1,12 @@
 #!/usr/bin/env node
 
+// oxlint-disable-next-line import/no-unassigned-import -- must run before any other module reads process.env.
+import "./lib/cli/hide-autoloaded-env";
 import { dirname } from "path";
 import { fileURLToPath } from "url";
 import { checkLicense } from "@devintern/license-check";
+import { requireEligibleCheckout } from "./lib/cli/public-checkout";
+import { setLicenseScope } from "./lib/config/license-scope";
 import { resolveHarness, resolveExecutablePathStrict } from "@devintern/agent-harness";
 import type { ResolvedHarness } from "@devintern/agent-harness";
 import { isMarkdownFilePath } from "@devintern/task-trackers";
@@ -27,7 +31,7 @@ import {
 import { acquireRunLocks } from "./lib/cli/run-locks";
 import { applyManualWorkspaceRun, findWorkspaceRepoForCheckout } from "./lib/workspace/manual-run";
 import { moveLegacyCheckoutState } from "./lib/workspace/migrate-checkout";
-import { bootstrapCheckoutEnv } from "./lib/cli/checkout-env";
+import { bootstrapCheckoutEnv, exposeProjectEnv } from "./lib/cli/checkout-env";
 import { Utils } from "./lib/utils";
 import { isAutomatedEnvironment } from "./lib/config/env-detector";
 import {
@@ -44,6 +48,7 @@ import {
 import { isSubcommandCommand, createProgram } from "./lib/cli/program";
 import type { ProgramOptions } from "./lib/cli/program";
 import { hasHelpArg } from "./lib/cli/help";
+import { mistypedCommandMessage } from "./lib/cli/mistyped-command";
 import { validateEnvironment } from "./lib/config/validate-environment";
 import { isWorkerTaskProcess, runContext } from "./lib/cli/context";
 import { AUTOMATION_ACCESS_EXIT_CODE } from "./lib/worker/usage-limit-protocol";
@@ -64,11 +69,16 @@ import { runLoginCommand, runLogoutCommand, runWhoamiCommand } from "./lib/accou
 import { runSandboxCommand } from "./lib/agent/cli";
 import { runAutomationsCommand } from "./lib/automation/cli";
 import { runReportCommand } from "./lib/report/cli";
+import { claimStateWrites } from "./lib/state/state-write-guard";
 
 // Get the directory of this script at runtime (works in both ESM and bundled environments)
 const __filename_resolved = fileURLToPath(import.meta.url);
 const __dirname_resolved = dirname(__filename_resolved);
 setEnvironmentEntryDir(__dirname_resolved);
+
+// Bun loaded the working directory's `.env` files before this ran, and the
+// first import above hid them. Only runs that read the project `.env` get them back.
+await exposeProjectEnv(process.argv);
 
 const KNOWN_SANDBOX_PROVIDERS = new Set(["none", "auto", "native", "nono", "docker", "container"]);
 
@@ -93,6 +103,9 @@ function buildCliRunProps(tracker: string): Record<string, AnalyticsPropValue | 
 // Sentry error tracking — uses the baked-in DevIntern DSN unless SENTRY_DISABLED=1.
 // Shared entry-point init (worker/webhook standalone reuse this too); call sites
 // pass the release so standalone entries stay attributed to the CLI version.
+
+// This process is a real command: it may write to the live state database.
+claimStateWrites();
 
 // `devintern mcp` speaks JSON-RPC on stdout, so it starts before the legacy
 // migration and the update check below, which can print. It never returns.
@@ -219,6 +232,17 @@ if (options.envFile) {
   }
 }
 
+// `devintern connect sentry` (a forgotten `worker`) would otherwise pull the
+// repository and look both words up in the tracker. Checked after the env is
+// loaded (the tracker decides what a key looks like) and before anything else.
+if (!isSubcommand && !options.query) {
+  const hint = mistypedCommandMessage(taskKeys, process.env.TASK_TRACKER || "jira");
+  if (hint) {
+    for (const line of hint) console.error(line);
+    process.exit(1);
+  }
+}
+
 // Resolve the unified auto-review iteration cap up front so an invalid
 // --auto-review-iterations value or AUTO_REVIEW_ITERATIONS env var fails fast
 // with a clear error instead of starting agent runs the loop would then
@@ -330,12 +354,15 @@ async function main(): Promise<void> {
         supabaseConfig,
         requireAutomation: true,
         allowTrial: process.env.DEVINTERN_WORKER_TRIAL === "1",
+        allowPublicRepos: true,
       });
       if (licenseResult.trialAvailable) {
         licenseResult.valid = false;
         licenseResult.message = "Start `devintern worker` once to activate the free Worker Pilot.";
       }
+      await requireEligibleCheckout(licenseResult);
       await enforceLicenseOrExit(licenseResult, AUTOMATION_ACCESS_EXIT_CODE);
+      setLicenseScope(licenseResult.scope);
     }
 
     // Pull latest changes from remote (unless git is disabled)

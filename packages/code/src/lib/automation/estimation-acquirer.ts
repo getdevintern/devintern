@@ -27,6 +27,8 @@ export interface EstimationAcquirerOptions {
    * "skip this occurrence".
    */
   resolveContext: (estimation: EstimationConfig) => Promise<AutomationRunContext | null>;
+  /** Whether the worker rejects new admissions; due sweeps stay due while it does. */
+  admissionsBlocked?: () => boolean;
   /** Test-only runner override; defaults to spawning the CLI estimate sweep. */
   spawnRun?: (estimation: EstimationConfig, context: AutomationRunContext) => SpawnedAutomationRun;
   /** Remaining fields are test-only scheduler/process overrides. */
@@ -39,6 +41,8 @@ export interface EstimationAcquirerOptions {
   setInterval?: (callback: () => void, ms: number) => ReturnType<typeof setInterval>;
   clearInterval?: (timer: ReturnType<typeof setInterval>) => void;
   harnessBlockedUntil?: (estimation: EstimationConfig) => number | null;
+  /** `true` while sweeps must not run (they need a paid license); they stay due. */
+  isHeld?: (estimation: Pick<EstimationConfig, "id">) => boolean;
 }
 
 /** CLI arguments for one due estimation sweep (`--estimate` stays the engine). */
@@ -97,8 +101,11 @@ export class EstimationAcquirer extends AutomationAcquirer {
       dbPath: options.dbPath,
       name: "scheduled-estimations",
       jobKind: "estimation",
+      runOrigin: ESTIMATION_ORIGIN_ENV_VALUE,
       stateId: (schedule) => `${STATE_PREFIX}${schedule.id}`,
       resolveContext: (schedule) => options.resolveContext(schedule as ScheduledEstimation),
+      admissionsBlocked: options.admissionsBlocked,
+      isHeld: options.isHeld,
       spawnRun: (schedule, context) => {
         const estimation = schedule as ScheduledEstimation;
         return options.spawnRun

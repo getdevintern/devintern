@@ -7,6 +7,8 @@
 import type { AgentSelection } from "../agent/selection";
 import type { DependencyMode } from "../dependencies/gate";
 import { isDependencyMode } from "../dependencies/gate";
+import { decodeTaskThreadTarget } from "../notifications/task-thread-target";
+import type { TaskThreadTarget } from "../notifications/task-thread-target";
 import { decodeAgentSelection } from "./injected-task-files";
 
 export type InjectedTaskStatus = "pending" | "running" | "done" | "failed" | "cancelled";
@@ -104,6 +106,11 @@ export interface InjectedTask {
    * run to that agent (no failover); absent fields keep the workspace agent.
    */
   agent?: AgentSelection;
+  /**
+   * Host thread that delegated this task, when it settled inside one (T3 Code);
+   * its result is reported back once the task settles `done` or `failed`.
+   */
+  threadTarget?: TaskThreadTarget;
 }
 
 export interface InjectedTaskRow {
@@ -139,6 +146,10 @@ export interface InjectedTaskRow {
   agent_harness?: string | null;
   agent_model?: string | null;
   agent_effort?: string | null;
+  thread_host?: string | null;
+  thread_id?: string | null;
+  thread_cli_path?: string | null;
+  thread_home?: string | null;
   created_at: number;
   started_at: number | null;
   finished_at: number | null;
@@ -157,10 +168,24 @@ export function parseDependsOn(raw: string | null | undefined): string[] {
   }
 }
 
+/** Column values for a task's captured thread target, in insert order. */
+export function threadTargetColumnValues(
+  target: TaskThreadTarget | undefined,
+): [string | null, string | null, string | null, string | null] {
+  if (!target) return [null, null, null, null];
+  return [target.host, target.threadId, target.cliPath ?? null, target.home ?? null];
+}
+
 /** null → undefined (kept out of the row mapper so its complexity stays low). */
 const defined = <T>(value: T | null): T | undefined => value ?? undefined;
 
 export function rowToInjectedTask(row: InjectedTaskRow): InjectedTask {
+  const threadTarget = decodeTaskThreadTarget({
+    host: row.thread_host,
+    threadId: row.thread_id,
+    cliPath: row.thread_cli_path,
+    home: row.thread_home,
+  });
   return {
     id: row.id,
     taskKey: row.task_key,
@@ -202,5 +227,6 @@ export function rowToInjectedTask(row: InjectedTaskRow): InjectedTask {
     lastEditedAt: defined(row.last_edited_at),
     parentRunId: typeof row.parent_run_id === "number" ? row.parent_run_id : undefined,
     ...decodeAgentSelection(row.agent_harness, row.agent_model, row.agent_effort),
+    ...(threadTarget ? { threadTarget } : {}),
   };
 }

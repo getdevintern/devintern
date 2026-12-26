@@ -11,13 +11,18 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   rmSync,
+  rmdirSync,
   statSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from "fs";
 import { tmpdir } from "os";
-import { join, resolve } from "path";
+import { basename, dirname, join, resolve } from "path";
+
+import { resolveWorkspaceDir } from "@devintern/workspace";
 import { Utils } from "../src/lib/utils";
 import {
   acquireReviewWorktreeLease,
@@ -28,8 +33,11 @@ import {
   UnsafeReviewWorktreePathError,
   ensurePrivateDirectory,
   ensurePrivateReviewWorktreeRoot,
+  legacyReviewWorktreeBases,
   privateReviewWorktreeRoot,
 } from "../src/lib/utils/review-worktree-location";
+
+import { startReviewWorktreeSweeper } from "../src/lib/workspace/worker-maintenance";
 
 const realGetuid = process.getuid!.bind(process);
 
@@ -83,15 +91,39 @@ describe("review worktree location", () => {
     rmSync(testDir, { recursive: true, force: true });
   });
 
-  test("default base path lives in a per-user directory under the temp dir", () => {
+  test("default base path lives in the workspace, not the temp dir", () => {
     delete process.env.DEVINTERN_REVIEW_WORKTREE_PATH;
-    const root = join(tmpdir(), `devintern-review-${realGetuid()}`);
+    const root = join(resolveWorkspaceDir(), "review-worktrees");
     expect(privateReviewWorktreeRoot()).toBe(root);
     expect(Utils.getReviewWorktreePath()).toBe(join(root, "devintern-review-worktree"));
     expect(Utils.getReviewWorktreePath("feature/x")).toBe(
       join(root, "devintern-review-worktree-feature-x"),
     );
     expect(reviewWorktreeLeaseDir()).toBe(join(root, "devintern-review-worktree.leases"));
+  });
+
+  test("long-idle worktrees left in the old temp location are removed, recent ones stay", async () => {
+    delete process.env.DEVINTERN_REVIEW_WORKTREE_PATH;
+    const legacyBase = legacyReviewWorktreeBases().find((base) => base.startsWith(tmpdir()))!;
+    const suffix = basename(testDir);
+    const stale = `${legacyBase}-stale-${suffix}`;
+    const recent = `${legacyBase}-recent-${suffix}`;
+    mkdirSync(stale, { recursive: true });
+    mkdirSync(recent, { recursive: true });
+    const twoDaysAgo = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000);
+    utimesSync(stale, twoDaysAgo, twoDaysAgo);
+    try {
+      await Utils.cleanupStaleReviewWorktrees(Utils.getReviewWorktreePath("feature/keep"), {
+        cwd: makeRepo(testDir),
+      });
+      expect(existsSync(stale)).toBe(false);
+      expect(existsSync(recent)).toBe(true);
+    } finally {
+      rmSync(stale, { recursive: true, force: true });
+      rmSync(recent, { recursive: true, force: true });
+      // Only when empty: the old location may hold someone's real worktrees.
+      if (readdirSync(dirname(legacyBase)).length === 0) rmdirSync(dirname(legacyBase));
+    }
   });
 
   test("the private directory is created 0700 and owned by the current user", () => {
@@ -215,6 +247,45 @@ describe("review worktree location", () => {
       await Utils.cleanupStaleReviewWorktrees(keep, { cwd: repo, idleCap: 0 });
       expect(existsSync(foreign)).toBe(false);
       expect(existsSync(join(target, "keep.txt"))).toBe(true);
+    });
+
+    test("the worker sweep removes expired worktrees without a PR job, keeping recent and leased ones", async () => {
+      const paths = ["expired", "recent", "leased"].map((name) =>
+        Utils.getReviewWorktreePath(`feature/${name}`),
+      );
+      const [expired, recent, leased] = paths as [string, string, string];
+      const twoDaysAgo = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000);
+      for (const path of paths) mkdirSync(path, { recursive: true });
+      acquireReviewWorktreeLease(leased);
+      for (const path of [expired, leased]) utimesSync(path, twoDaysAgo, twoDaysAgo);
+
+      const timer = startReviewWorktreeSweeper(() => 1, 5);
+      try {
+        const deadline = Date.now() + 5_000;
+        while (existsSync(expired) && Date.now() < deadline) await Bun.sleep(5);
+        expect(existsSync(expired)).toBe(false);
+        expect(existsSync(recent)).toBe(true);
+        expect(existsSync(leased)).toBe(true);
+      } finally {
+        clearInterval(timer);
+        releaseReviewWorktreeLease(leased);
+      }
+    });
+
+    test("idle worktrees are cleaned up even when the lease cannot be written", async () => {
+      const idle = Utils.getReviewWorktreePath("feature/idle");
+      mkdirSync(idle, { recursive: true });
+      const twoDaysAgo = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000);
+      utimesSync(idle, twoDaysAgo, twoDaysAgo);
+      // A file in the lease directory's place makes every lease write fail.
+      writeFileSync(reviewWorktreeLeaseDir(), "");
+
+      const prepared = await Utils.prepareReviewWorktree("feature/x", {
+        cwd: repo,
+        installDependencies: false,
+      });
+      expect(prepared.success).toBe(false);
+      expect(existsSync(idle)).toBe(false);
     });
 
     test("a worktree owned by the current user is still reused", async () => {

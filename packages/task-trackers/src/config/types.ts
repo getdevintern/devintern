@@ -14,6 +14,11 @@ export interface TrackerConfig {
     directory?: string;
   };
   verbose?: boolean;
+  /**
+   * Notices about deprecated settings this config still relies on. They are also
+   * printed to stderr on load; a UI that clears the screen must show them itself.
+   */
+  deprecations?: string[];
   jira?: {
     domain: string;
     email: string;

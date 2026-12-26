@@ -8,6 +8,7 @@
 import type { ApiResponse } from "../observability/dashboard-api";
 import { DashboardPlans } from "../observability/dashboard-plans";
 import type { PlanSummary, PlanTaskView, PlanView } from "../plans/plan-view";
+import { recommendationLines } from "../plans/question-recommendation";
 import type { PlanEvent } from "../state/plans";
 import type { CommandSpec } from "./dashboard-read-cli";
 import { formatTime, table } from "./dashboard-read-format";
@@ -49,6 +50,12 @@ function taskLines(task: PlanTaskView): string[] {
     ["PR", result?.prUrl && `${result.prUrl}${result.prState ? ` (${result.prState})` : ""}`],
     ["Error", result?.error && clip(result.error.split("\n")[0] ?? "")],
     ["Review", task.conformance?.verdict],
+    [
+      "Interfaces",
+      task.interfaces
+        ?.map((i) => `${i.verdict}${i.accepted ? " (accepted)" : ""} with ${i.with}`)
+        .join(", "),
+    ],
   ];
   for (const [label, value] of facts) {
     if (value) lines.push(`      ${label}: ${value}`);
@@ -64,10 +71,13 @@ function openQuestionLines(plan: PlanView): string[] {
     const about = question.localId ? ` [${question.localId}]` : "";
     lines.push(`  #${question.id}${about} ${question.question}`);
     for (const option of question.options) lines.push(`      - ${option}`);
+    for (const line of recommendationLines(question.recommendation)) lines.push(`      ${line}`);
   }
   lines.push(
     "  Answer in the dashboard (Orchestrator), with the answer_plan_question MCP tool, or with:",
     `    devintern worker plans answer ${plan.id} <questionId> --answer <text>`,
+    "  Or close one that no longer matters:",
+    `    devintern worker plans dismiss ${plan.id} <questionId>`,
   );
   return lines;
 }

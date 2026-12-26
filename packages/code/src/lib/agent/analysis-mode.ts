@@ -103,7 +103,10 @@ export function shouldRetryInDefaultMode(error: unknown): boolean {
   }
   // A harness that cannot start under the sandbox will fail in default mode
   // too; retrying only delays failover to the next chain entry.
-  if (error instanceof Error && error.name === "HarnessUnavailableError") {
+  if (
+    error instanceof Error &&
+    ["HarnessUnavailableError", "ProviderBlockedError"].includes(error.name)
+  ) {
     return false;
   }
   const message = error instanceof Error ? error.message : String(error);

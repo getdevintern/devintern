@@ -9,6 +9,7 @@ import {
   runAutoReviewLoop,
 } from "../src/lib/review/auto-review-loop";
 import type { AutoReviewLoopDeps } from "../src/lib/review/auto-review-loop";
+import { SCRATCH_DIR_NOTE } from "../src/lib/prompts/scratch-dir";
 import { MAX_LEDGER_CHARS, buildReviewLedger } from "../src/lib/review/review-ledger";
 import type { ReviewRound } from "../src/lib/review/review-ledger";
 import type { ReviewFeedback, ReviewFeedbackItem } from "../src/types/auto-review";
@@ -35,9 +36,18 @@ const round1: ReviewRound = {
 };
 
 describe("auto-review ledger", () => {
+  test("the fix prompt has the temp directory rule exactly once", () => {
+    expect(generateFixPrompt([fixed], 1, { priorRounds: [] }).split(SCRATCH_DIR_NOTE)).toHaveLength(
+      2,
+    );
+    expect(
+      generateFixPrompt([note], 2, { priorRounds: [round1] }).split(SCRATCH_DIR_NOTE),
+    ).toHaveLength(2);
+  });
+
   test("iteration 1 has no ledger", () => {
-    const review = generateReviewPrompt("owner/repo", 1, "+x", 1, []);
-    const fix = generateFixPrompt([fixed], 1, []);
+    const review = generateReviewPrompt("owner/repo", 1, "+x", 1, { priorRounds: [] });
+    const fix = generateFixPrompt([fixed], 1, { priorRounds: [] });
 
     expect(review).not.toContain("## Earlier Review Rounds");
     expect(fix).not.toContain("## Earlier Review Rounds");
@@ -45,7 +55,7 @@ describe("auto-review ledger", () => {
   });
 
   test("iteration 2 review prompt lists earlier findings with their outcome", () => {
-    const prompt = generateReviewPrompt("owner/repo", 1, "+x", 2, [round1]);
+    const prompt = generateReviewPrompt("owner/repo", 1, "+x", 2, { priorRounds: [round1] });
 
     expect(prompt).toContain("## Earlier Review Rounds");
     expect(prompt).toContain(
@@ -66,7 +76,7 @@ describe("auto-review ledger", () => {
   });
 
   test("fix prompt carries the ledger and asks not to undo earlier fixes", () => {
-    const prompt = generateFixPrompt([note], 2, [round1]);
+    const prompt = generateFixPrompt([note], 2, { priorRounds: [round1] });
 
     expect(prompt).toContain("## Earlier Review Rounds");
     expect(prompt).toContain("(addressed by the fixer in round 1)");

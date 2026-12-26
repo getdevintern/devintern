@@ -8,10 +8,13 @@
  */
 
 import type { TaskExecutionResult } from "./task-polling";
+import type { RunOutcomeHint } from "../worker/run-outcome-protocol";
 import type { WebhookQueue } from "../state/webhook-queue";
 import type { Acquirer } from "../../worker";
 import type { ErrorMonitorConfig } from "../workspace/config";
+import { resolveSentryAuth, sentryOAuthTokenProvider } from "../observability/sentry-auth";
 import { SentryClient } from "../observability/sentry-client";
+import { IssueClaimer, pickupLabel } from "./error-monitor-claim";
 import { SourceFetchError } from "./source-fetch";
 import type {
   SourceFetchFailureStatus,
@@ -64,23 +67,49 @@ const FAILURE_LOG_HEARTBEAT_MS = 15 * 60 * 1000;
 const RETRY_WINDOW_MAX_POLLS = 10;
 /** Floor for the retry-window cap so short poll intervals still honor normal hints. */
 const RETRY_WINDOW_MIN_CAP_MS = 60 * 60 * 1000;
+/** How long a requested poll waits so a burst of events becomes one read. */
+const REQUESTED_POLL_DEBOUNCE_MS = 5_000;
+/** Minimum spacing between requested polls, so an event storm cannot hammer the provider. */
+const REQUESTED_POLL_MIN_GAP_MS = 30_000;
 
 /** Adapter contract implemented once per error-monitoring vendor. */
 export interface ErrorMonitorProvider<TIssue extends ErrorMonitorIssue> {
   readonly providerName: string;
   fetchIssues(): Promise<TIssue[]>;
   validateIssue(issue: TIssue): IssueValidity;
-  buildTaskMarkdown(issue: TIssue): string;
-  /** Optionally leave provider-native feedback after a terminal automation run. */
-  reportAction?(issue: TIssue, succeeded: boolean): Promise<void>;
+  buildTaskMarkdown(issue: TIssue, regressedAt?: number): string;
+  /**
+   * Optionally report when the issue last regressed (was resolved, then
+   * unresolved again by a new event), in epoch ms; null when it is not
+   * currently regressed. Providers without this never re-run a handled issue.
+   */
+  regressedAt?(issue: TIssue): Promise<number | null>;
+  /**
+   * Optionally leave provider-native feedback after a terminal automation run.
+   * `prUrl` is set when a successful run opened or updated a pull request.
+   */
+  reportAction?(issue: TIssue, succeeded: boolean, prUrl?: string): Promise<void>;
 }
 
 export interface ErrorMonitorAcquirerOptions<TIssue extends ErrorMonitorIssue> {
   sourceId: string;
   intervalSeconds: number;
   queue: WebhookQueue;
+  /** `true` while the source's repository must not be polled (needs a paid license). */
+  isHeld?: () => boolean;
   provider: ErrorMonitorProvider<TIssue>;
-  executeTask: (issue: TIssue, markdown: string) => Promise<TaskExecutionResult>;
+  executeTask: (
+    issue: TIssue,
+    markdown: string,
+    onOutcome: (outcome: RunOutcomeHint) => void,
+    /** Set when this run handles a regression of an already handled issue. */
+    regressedAt?: number,
+  ) => Promise<TaskExecutionResult>;
+  /**
+   * URL of an earlier fix PR for the issue that is still open, or null. A
+   * regression is not re-run while one exists. Throws when it cannot tell.
+   */
+  findOpenFixPr?: (issue: TIssue) => Promise<string | null>;
   minOccurrences?: number;
   maxIssuesPerTick?: number;
   commentOnAction?: boolean;
@@ -93,24 +122,33 @@ export interface ErrorMonitorAcquirerOptions<TIssue extends ErrorMonitorIssue> {
   statusStore?: SourceStatusSink;
   /** Clock override for deterministic status timestamps. */
   now?: () => number;
+  /** Override of the {@link ErrorMonitorAcquirer.requestPoll} debounce window (tests). */
+  requestedPollDebounceMs?: number;
+  /** Override of the minimum spacing between requested polls (tests). */
+  requestedPollMinGapMs?: number;
 }
 
 /** Build the configured vendor adapter without leaking vendor logic into the worker. */
 export function createErrorMonitorProvider(
   config: ErrorMonitorConfig,
   env: Record<string, string | undefined>,
+  workspaceDir: string,
 ): ErrorMonitorProvider<ErrorMonitorIssue> {
   switch (config.provider) {
     case "sentry": {
-      const authToken = env.SENTRY_AUTH_TOKEN;
-      if (!authToken) {
+      const auth = resolveSentryAuth(config, env, workspaceDir);
+      if (!auth) {
         throw new Error(
-          `Error monitor "${config.id}" is missing SENTRY_AUTH_TOKEN. ` +
-            "Add it to the workspace, repo, team, or source env_file/env layer.",
+          `Error monitor "${config.id}" is missing SENTRY_AUTH_TOKEN and the Sentry integration ` +
+            `is not connected for "${config.organization}". Run \`devintern worker connect sentry\`, ` +
+            "or add the token to the workspace, repo, team, or source env_file/env layer.",
         );
       }
       return new SentryClient({
-        authToken,
+        authToken:
+          auth.kind === "api-token"
+            ? auth.token
+            : sentryOAuthTokenProvider(config.organization, workspaceDir),
         organization: config.organization,
         project: config.project,
         baseUrl: config.baseUrl,
@@ -128,8 +166,14 @@ export class ErrorMonitorAcquirer<TIssue extends ErrorMonitorIssue> implements A
     maxIssuesPerTick: number;
     commentOnAction: boolean;
   };
+  private readonly claimer: IssueClaimer<TIssue>;
   private timer: ReturnType<typeof setInterval> | null = null;
   private busy = false;
+  /** Armed while a requested poll waits out its debounce window. */
+  private requestedPollTimer: ReturnType<typeof setTimeout> | null = null;
+  /** A requested poll came due during a tick; run it once that tick ends. */
+  private requestedPollQueued = false;
+  private lastRequestedPollAt: number | null = null;
   /** Most recent read outcome; returned while a tick is already in flight. */
   private lastOutcome: SourceFetchOutcome<TIssue> = { status: "ok", issues: [] };
   /**
@@ -164,6 +208,12 @@ export class ErrorMonitorAcquirer<TIssue extends ErrorMonitorIssue> implements A
       ...options,
     };
     this.name = `errors:${options.provider.providerName}:${options.sourceId}`;
+    this.claimer = new IssueClaimer({
+      name: this.name,
+      queue: options.queue,
+      provider: options.provider,
+      findOpenFixPr: options.findOpenFixPr,
+    });
   }
 
   async start(): Promise<void> {
@@ -186,6 +236,42 @@ export class ErrorMonitorAcquirer<TIssue extends ErrorMonitorIssue> implements A
       clearInterval(this.timer);
       this.timer = null;
     }
+    if (this.requestedPollTimer) {
+      clearTimeout(this.requestedPollTimer);
+      this.requestedPollTimer = null;
+    }
+    this.requestedPollQueued = false;
+  }
+
+  /**
+   * Poll soon, ahead of the interval (an event says something changed).
+   * Requests are coalesced, and the poll is an ordinary {@link tick}, so an
+   * open provider retry window still applies. Ignored while not started.
+   */
+  requestPoll(): void {
+    if (!this.timer || this.requestedPollTimer || this.requestedPollQueued) return;
+    const debounceMs = this.options.requestedPollDebounceMs ?? REQUESTED_POLL_DEBOUNCE_MS;
+    const minGapMs = this.options.requestedPollMinGapMs ?? REQUESTED_POLL_MIN_GAP_MS;
+    const gapLeftMs =
+      this.lastRequestedPollAt === null ? 0 : this.lastRequestedPollAt + minGapMs - this.now();
+    this.requestedPollTimer = setTimeout(
+      () => {
+        this.requestedPollTimer = null;
+        // The running tick may have read before the event, so it does not count.
+        if (this.busy) {
+          this.requestedPollQueued = true;
+          return;
+        }
+        this.lastRequestedPollAt = this.now();
+        void this.tick();
+      },
+      Math.max(debounceMs, gapLeftMs),
+    );
+  }
+
+  /** A tick is running, or the repository is held (needs a paid license). */
+  private sitsOutTick(): boolean {
+    return this.busy || (this.options.isHeld?.() ?? false);
   }
 
   /**
@@ -195,7 +281,7 @@ export class ErrorMonitorAcquirer<TIssue extends ErrorMonitorIssue> implements A
    * advance past data that was not actually seen.
    */
   async tick(): Promise<SourceFetchOutcome<TIssue>> {
-    if (this.busy) return this.lastOutcome;
+    if (this.sitsOutTick()) return this.lastOutcome;
     this.busy = true;
 
     const { queue, provider, minOccurrences, maxIssuesPerTick, verbose } = this.options;
@@ -214,6 +300,7 @@ export class ErrorMonitorAcquirer<TIssue extends ErrorMonitorIssue> implements A
       const outcome: SourceFetchOutcome<TIssue> = { status: "ok", issues };
       this.lastOutcome = outcome;
 
+      this.claimer.startTick();
       let handled = 0;
       for (const issue of issues) {
         if (handled >= maxIssuesPerTick) break;
@@ -239,15 +326,27 @@ export class ErrorMonitorAcquirer<TIssue extends ErrorMonitorIssue> implements A
         // Claim atomically before execution so competing watcher processes
         // cannot both submit the same issue. A capacity deferral is explicitly
         // unclaimed so it can run on a later tick.
-        if (!queue.tryMarkProcessed(dedupeSource, issue.externalId)) continue;
+        const claim = await this.claimer.claim(issue);
+        if (!claim) continue;
         const projectLabel = issue.projectSlug ? `${issue.projectSlug} ` : "";
         console.log(
-          `\n📌 [${this.name}] ${projectLabel}${issue.displayId} picked up ` +
+          `\n📌 [${this.name}] ${projectLabel}${issue.displayId} ` +
+            `${pickupLabel(claim)} ` +
             `(${issue.occurrenceCount} occurrences): ${issue.title}`,
         );
-        const result = await this.options.executeTask(issue, provider.buildTaskMarkdown(issue));
+        // A clean exit can still be an escalated or failed run; only a
+        // succeeded one may announce its PR as the fix.
+        let prUrl: string | undefined;
+        const result = await this.options.executeTask(
+          issue,
+          provider.buildTaskMarkdown(issue, claim.regressedAt),
+          (outcome) => {
+            prUrl = outcome.status === "succeeded" ? outcome.prUrl : undefined;
+          },
+          claim.regressedAt,
+        );
         if (result === "deferred") {
-          queue.unmarkProcessed(dedupeSource, issue.externalId);
+          queue.unmarkProcessed(dedupeSource, claim.key);
           console.log(`⏳ [${this.name}] ${issue.displayId} deferred; it will be retried`);
           break;
         }
@@ -261,7 +360,7 @@ export class ErrorMonitorAcquirer<TIssue extends ErrorMonitorIssue> implements A
           );
           continue;
         }
-        await this.reportAction(issue, result === true);
+        await this.reportAction(issue, result === true, result === true ? prUrl : undefined);
         console.log(
           result
             ? `✅ [${this.name}] fix for ${issue.displayId} completed`
@@ -270,13 +369,27 @@ export class ErrorMonitorAcquirer<TIssue extends ErrorMonitorIssue> implements A
       }
       return outcome;
     } catch (error) {
-      // A processing failure is not a read failure: the source was readable,
-      // so the read outcome stands and only this dispatch is logged.
-      console.warn(`⚠️  [${this.name}] polling tick failed: ${(error as Error).message}`);
-      return this.lastOutcome;
+      return this.processingFailure(error);
     } finally {
       this.busy = false;
+      if (this.requestedPollQueued) {
+        this.requestedPollQueued = false;
+        this.requestPoll();
+      }
     }
+  }
+
+  /** Outcome of a tick that failed after the issue list was read. */
+  private processingFailure(error: unknown): SourceFetchOutcome<TIssue> {
+    // Throttled while checking for a regression: wait out the provider's retry
+    // window, like a throttled list read.
+    if (error instanceof SourceFetchError && error.status === "rate-limited") {
+      return this.recordReadFailure(error);
+    }
+    // Any other processing failure is not a read failure: the source was
+    // readable, so the read outcome stands and only this dispatch is logged.
+    console.warn(`⚠️  [${this.name}] polling tick failed: ${(error as Error).message}`);
+    return this.lastOutcome;
   }
 
   /**
@@ -506,12 +619,12 @@ export class ErrorMonitorAcquirer<TIssue extends ErrorMonitorIssue> implements A
     return (this.options.now ?? Date.now)();
   }
 
-  private async reportAction(issue: TIssue, succeeded: boolean): Promise<void> {
+  private async reportAction(issue: TIssue, succeeded: boolean, prUrl?: string): Promise<void> {
     const { provider, commentOnAction } = this.options;
     if (!commentOnAction || !provider.reportAction) return;
 
     try {
-      await provider.reportAction(issue, succeeded);
+      await provider.reportAction(issue, succeeded, prUrl);
     } catch (error) {
       console.warn(
         `⚠️  [${this.name}] could not comment on ${issue.displayId}: ${(error as Error).message}`,

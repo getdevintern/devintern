@@ -15,19 +15,19 @@ import {
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 
+import { AgentUsageSection } from "@/components/AgentUsage";
 import { AskButton, SubjectChats } from "@/components/assistant/AskAssistant";
 import { openAssistant } from "@/lib/assistant-bus";
 import { RunResult } from "@/components/RunResult";
-import { EmptyState, StatusBadge, StatusPill } from "@/components/shared";
+import { EmptyState } from "@/components/shared";
 import type { StatusTone } from "@/components/shared";
-import { TicketKey } from "@/components/TicketKey";
+import { TaskMessages } from "@/components/TaskMessages";
 import { Button } from "@/components/ui/button";
 import { triggerRunRetry, usePoll } from "@/lib/api";
 import { runAskContext } from "@/lib/assistant-context";
-import { fetchTaskDetails, resumeTask } from "@/lib/api-tasks";
+import { resumeTask } from "@/lib/api-tasks";
 import { isDemoMode } from "@/lib/demo";
 import { CodeAndLinks, Markdown } from "@/lib/markdown";
-import { automationHash } from "@/lib/routes";
 import { dropHeadline, runReport } from "@/lib/run-report";
 import type { RunReport } from "@/lib/run-report";
 import type { RunDetailResponse, RunLineageParent, RunRecord } from "@/lib/api";
@@ -39,12 +39,14 @@ import {
   runCause,
   succeededOutcome,
 } from "@/lib/run-outcome";
-import { runPrHref, runWorkLink } from "@/lib/run-work";
+import { runPrHref } from "@/lib/run-work";
 import { cn, formatDuration, formatTime } from "@/lib/utils";
-import { attemptInfo, runTitle, statusTone } from "./run-detail/helpers";
+import { attemptInfo, statusTone } from "./run-detail/helpers";
 import { BlocksSection } from "./run-detail/Blocks";
 import { FailureBanner } from "./run-detail/FailureBanner";
 import { SourcedFrom, SpawnedWorkSection } from "./run-detail/Lineage";
+import { newerAttemptFor, NewerAttemptLine, supersedesRetry } from "./run-detail/NewerAttempt";
+import { settledPrFor, SettledPrLine, ViewDiffButton } from "./run-detail/PullRequest";
 import { SuggestionsSection } from "./run-detail/Suggestions";
 import { Reference } from "./run-detail/Reference";
 import { ReportProblem } from "./run-detail/ReportProblem";
@@ -54,7 +56,9 @@ import {
   RetryConfirm,
   RetryFeedback,
 } from "./run-detail/RetryParts";
+import { RunHeading } from "./run-detail/RunHeading";
 import { Timeline } from "./run-detail/Timeline";
+import { useRunTask } from "./run-detail/useRunTask";
 // oxlint-disable-next-line import/no-unassigned-import -- view styles
 import "./run-detail.css";
 
@@ -130,18 +134,20 @@ function OutcomePanel({
   const { confirming, setConfirming, posting, feedback, handleRetry } = retry;
   const run = data.run;
   const outcome = succeededOutcome(run);
+  const settledPr = settledPrFor(data);
   // A genuine partial is a success with work left undone: warn, don't celebrate.
-  const tone = outcome?.kind === "partial" ? "warning" : statusTone(run.status);
+  const tone =
+    outcome?.kind === "partial" ? "warning" : settledPr ? "neutral" : statusTone(run.status);
   const Icon = outcome?.kind === "partial" ? OctagonAlert : PANEL_ICONS[tone];
   const headline = outcomeHeadline(run, report);
   const knownIssue = outcome?.kind === "known_issue" ? outcome.detail : undefined;
   // A working run shows its live step on the timeline; "not retriable" adds nothing.
   const settled = run.status !== "succeeded" && run.status !== "in_progress";
   const notRetriable = data.retry.eligible || !settled ? undefined : data.retry.reason;
+  const newer = newerAttemptFor(data);
   const quiet = tone === "success";
-  if (!headline && !knownIssue && !notRetriable && !confirming && !feedback) {
-    return null;
-  }
+  const hasNote = Boolean(knownIssue || settledPr || newer || notRetriable);
+  if (!headline && !hasNote && !confirming && !feedback) return null;
   return (
     <div className={cn("space-y-2.5 rounded-lg border py-3", !quiet && "px-4", PANEL_TONES[tone])}>
       {headline ? (
@@ -168,6 +174,8 @@ function OutcomePanel({
           </span>
         </p>
       ) : null}
+      {settledPr ? <SettledPrLine pr={settledPr} /> : null}
+      {newer ? <NewerAttemptLine run={run} attempt={newer} /> : null}
       {notRetriable ? (
         <p className="flex max-w-[72ch] items-start gap-2.5 text-[0.8125rem] leading-[1.5] text-muted-foreground">
           <Info className="mt-0.5 size-4 shrink-0 opacity-60" aria-hidden="true" />
@@ -178,9 +186,10 @@ function OutcomePanel({
         <RetryConfirm
           taskKey={run.taskKey}
           kind={data.retry.kind}
+          newerAttempt={newer}
           busy={posting}
           onCancel={() => setConfirming(false)}
-          onConfirm={() => void handleRetry()}
+          onConfirm={(message) => void handleRetry(message)}
         />
       ) : null}
       {feedback ? (
@@ -429,6 +438,14 @@ function Facts({
       ) : null}
       {run.tracker ? <Fact label="Tracker">{run.tracker}</Fact> : null}
       {run.harness ? <Fact label="Harness">{run.harness}</Fact> : null}
+      {run.modelRouting ? (
+        <Fact label="Model">
+          {run.modelRouting.model}
+          <span className="text-muted-foreground">
+            {` (rule ${run.modelRouting.rule}${run.modelRouting.split ? ", split" : ""})`}
+          </span>
+        </Fact>
+      ) : null}
       {attempt !== undefined ? (
         <Fact label="Attempt">
           <span className="tabular">
@@ -481,14 +498,14 @@ function useRetry(data: RunDetailResponse | null | undefined, refresh: () => voi
     baselineAuditId?: number;
   } | null>(null);
 
-  async function handleRetry() {
+  async function handleRetry(message?: string) {
     if (!data) {
       return;
     }
     setPosting(true);
     try {
       const baselineAuditId = data.retry.audit[0]?.id ?? -1;
-      const { ok, body } = await triggerRunRetry(data.run.id);
+      const { ok, body } = await triggerRunRetry(data.run.id, message);
       if (ok) {
         const scheduled = body.status === "scheduled";
         const pidSuffix = body.pid !== undefined ? ` (pid ${body.pid})` : "";
@@ -505,7 +522,7 @@ function useRetry(data: RunDetailResponse | null | undefined, refresh: () => voi
           setFeedback({
             baselineAuditId,
             kind: "success",
-            message: `Re-queued. The worker will resume ${data.run.taskKey} on its next poll.`,
+            message: `Re-queued${message ? " with your reply" : ""}. The worker will resume ${data.run.taskKey} on its next poll.`,
           });
         } else {
           setFeedback({
@@ -584,53 +601,22 @@ export function RunHeader({
   const { confirming, setConfirming, setFeedback } = retry;
   const act = useAccessGate("act");
   const run = data.run;
-  const work = runWorkLink(run);
-  const rawTitle = runTitle(run);
-  // Automation runs title their prompt with the automation id, which the
-  // heading already shows; don't print it twice.
-  const title =
-    rawTitle && rawTitle.toLowerCase() !== work.label.toLowerCase() ? rawTitle : undefined;
-  const automationLink =
-    run.automationId && work.label === run.automationId && !work.href
-      ? automationHash(run.automationId)
-      : undefined;
+  const pr = data.pr;
   const prHref = runPrHref(run);
   const askContext = runAskContext(run);
   return (
     <header className="space-y-4">
-      <FailureBanner run={run} canReport={!isDemoMode()} />
+      <FailureBanner
+        run={run}
+        canReport={!isDemoMode()}
+        settled={settledPrFor(data) !== undefined}
+      />
       <div className="flex flex-wrap items-start gap-x-6 gap-y-2">
-        <div className="min-w-0 flex-1 basis-52 sm:basis-80">
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-            <h2 className="text-xl font-semibold tracking-tight [overflow-wrap:anywhere]">
-              {/* Same label rule as the runs list; PR-affected runs link
-                  the PR they operate on. */}
-              {automationLink ? (
-                <a href={automationLink} className="ref-link" title="Open this automation">
-                  {work.label}
-                </a>
-              ) : (
-                <TicketKey {...work} />
-              )}
-            </h2>
-            {succeededOutcome(run)?.kind === "partial" ? (
-              <StatusPill tone="warning">partly done</StatusPill>
-            ) : (
-              <StatusBadge status={run.status} />
-            )}
-            {resumable ? (
-              <span title={resumable.reason}>
-                <StatusPill tone="info">Resumable</StatusPill>
-              </span>
-            ) : null}
-          </div>
-          {title ? (
-            <p className="mt-1.5 max-w-[72ch] text-[0.9375rem] text-muted-foreground">{title}</p>
-          ) : null}
-        </div>
+        <RunHeading data={data} resumable={resumable} />
         <div className="flex flex-wrap items-center gap-2 max-sm:[&_a]:min-h-10 max-sm:[&_button]:min-h-10">
           {data.retry.eligible && !confirming && !isDemoMode() ? (
             <Button
+              variant={supersedesRetry(newerAttemptFor(data)) ? "outline" : "default"}
               disabled={!act.allowed}
               title={act.hint}
               onClick={() => {
@@ -653,6 +639,7 @@ export function RunHeader({
               setFeedback={setFeedback}
             />
           ) : null}
+          {pr ? <ViewDiffButton pr={pr} /> : null}
           {prHref ? (
             <Button variant="outline" asChild>
               <a href={prHref} target="_blank" rel="noreferrer">
@@ -683,32 +670,11 @@ export function RunHeader({
   );
 }
 
-/** Fetch a local ad-hoc task's resumable flag for this run (best-effort). */
-function useTaskResumable(data: RunDetailResponse | null): { reason: string } | null {
-  const [resumable, setResumable] = useState<{ reason: string } | null>(null);
-  const key = data?.run.origin === "local" ? data.run.taskKey : undefined;
-  const runId = data?.run.id;
-  useEffect(() => {
-    if (!key) {
-      setResumable(null);
-      return;
-    }
-    let active = true;
-    void fetchTaskDetails(key).then((details) => {
-      if (active) setResumable(details?.resumable ? { reason: details.resumableReason } : null);
-    });
-    return () => {
-      active = false;
-    };
-  }, [key, runId]);
-  return resumable;
-}
-
 /** One run: answer-first header, stage timeline, and reference tabs. */
 export function RunDetailView({ runId }: { runId: number; onBack?: () => void }) {
   const { data, error, loading, refresh } = usePoll<RunDetailResponse>(`/api/runs/${runId}`);
   const retry = useRetry(data, refresh);
-  const resumable = useTaskResumable(data);
+  const { resumable, messages } = useRunTask(data);
 
   const run = data?.run;
   const logs = data?.harnessLogs ?? [];
@@ -749,7 +715,7 @@ export function RunDetailView({ runId }: { runId: number; onBack?: () => void })
             data={data}
             retry={retry}
             report={report}
-            resumable={resumable ?? undefined}
+            resumable={resumable}
             onResumed={refresh}
           />
 
@@ -770,10 +736,16 @@ export function RunDetailView({ runId }: { runId: number; onBack?: () => void })
                 artifacts={data.artifacts}
                 compact={Boolean(report)}
               />
+              <AgentUsageSection
+                usage={data.agentUsage}
+                empty="No finished agent calls recorded for this run."
+                heading="h3"
+              />
             </div>
             <aside aria-label="Run facts" className="rd-rail space-y-6">
               <Facts run={run} attempt={attempt} total={total} parent={data.lineage?.parent} />
               <BlocksSection blocks={data.blocks} />
+              <TaskMessages messages={messages} />
               <RetryAuditList entries={data.retry.audit} />
             </aside>
             <div className="rd-reference-area min-w-0">

@@ -1,22 +1,29 @@
 import { useState } from "react";
 
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { MarkdownText } from "@/lib/markdown";
 import { formatPastTime } from "@/lib/utils";
+import { closedByLabel } from "@/lib/plans";
 import type { PlanQuestion } from "@/lib/plans";
 
 /** Answers one question; resolves to an error message, or null on success. */
 export type AnswerHandler = (questionId: number, answer: string) => Promise<string | null>;
 
+/** Dismisses one question; resolves to an error message, or null on success. */
+export type DismissHandler = (questionId: number) => Promise<string | null>;
+
 /** One open question: its suggested answers as buttons, or free text. */
 export function QuestionCard({
   question,
   onAnswer,
+  onDismiss,
   disabled,
   hint,
 }: {
   question: PlanQuestion;
   onAnswer: AnswerHandler;
+  onDismiss?: DismissHandler;
   disabled?: boolean;
   hint?: string;
 }) {
@@ -32,7 +39,16 @@ export function QuestionCard({
     else setText("");
     setBusy(false);
   };
+  const dismiss = async () => {
+    if (!onDismiss) return;
+    setBusy(true);
+    setError(null);
+    const failure = await onDismiss(question.id);
+    if (failure) setError(failure);
+    setBusy(false);
+  };
   const blocked = disabled || busy;
+  const { recommendation } = question;
   return (
     <li
       data-question={question.id}
@@ -57,9 +73,19 @@ export function QuestionCard({
               onClick={() => void send(option)}
             >
               {option}
+              {option === recommendation?.option ? (
+                <Badge variant="info" className="h-5 px-1.5">
+                  Recommended
+                </Badge>
+              ) : null}
             </Button>
           ))}
         </div>
+      ) : null}
+      {recommendation?.reason ? (
+        <p data-recommendation-reason className="text-xs text-muted-foreground">
+          Why it is recommended: {recommendation.reason}
+        </p>
       ) : null}
       <form
         className="flex flex-wrap items-end gap-2"
@@ -80,6 +106,18 @@ export function QuestionCard({
         <Button type="submit" size="sm" disabled={blocked || !text.trim()} title={hint}>
           Send answer
         </Button>
+        {onDismiss ? (
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={blocked}
+            title={hint ?? "Close this question without answering it"}
+            onClick={() => void dismiss()}
+          >
+            Dismiss
+          </Button>
+        ) : null}
       </form>
       {error ? (
         <p role="alert" className="text-xs text-danger">
@@ -94,11 +132,13 @@ export function QuestionCard({
 export function QuestionCards({
   questions,
   onAnswer,
+  onDismiss,
   disabled,
   hint,
 }: {
   questions: PlanQuestion[];
   onAnswer?: AnswerHandler;
+  onDismiss?: DismissHandler;
   disabled?: boolean;
   hint?: string;
 }) {
@@ -117,6 +157,7 @@ export function QuestionCards({
               key={question.id}
               question={question}
               onAnswer={onAnswer}
+              onDismiss={onDismiss}
               disabled={disabled}
               hint={hint}
             />
@@ -126,7 +167,10 @@ export function QuestionCards({
       {answered.length > 0 ? (
         <details className="text-xs">
           <summary className="cursor-pointer text-muted-foreground">
-            Answered ({answered.length})
+            {answered.some((question) => closedByLabel(question).startsWith("dismissed"))
+              ? "Closed"
+              : "Answered"}{" "}
+            ({answered.length})
           </summary>
           <ul className="mt-2 space-y-1.5">
             {answered.map((question) => (
@@ -136,9 +180,7 @@ export function QuestionCards({
                   <span aria-hidden="true">→</span>
                   <MarkdownText>{question.answer ?? ""}</MarkdownText>
                 </div>
-                <span className="block text-subtle-foreground">
-                  answered by {question.answeredBy ?? "a person"}
-                </span>
+                <span className="block text-subtle-foreground">{closedByLabel(question)}</span>
               </li>
             ))}
           </ul>

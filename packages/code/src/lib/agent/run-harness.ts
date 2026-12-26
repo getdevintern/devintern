@@ -1,6 +1,7 @@
-import { existsSync, readFileSync, writeFileSync } from "fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "fs";
 import type { StackBase } from "../dependencies/gate";
 import { join } from "path";
+import type { DeliveryCheckpoint } from "../task/delivery-checkpoint";
 import {
   buildHarnessInvocation,
   buildPromptArgs,
@@ -12,7 +13,7 @@ import {
   UsageLimitError,
 } from "@devintern/agent-harness";
 import type { AgentHarness } from "@devintern/agent-harness";
-import { resolveOutputDir } from "../config/output-dir";
+import { taskOutputDir } from "../config/output-dir";
 import { loadProjectSettings } from "../config/project-settings";
 import { DEFAULT_AUTO_REVIEW_ITERATIONS } from "../review/auto-review-config";
 import { createHarnessLogSink } from "../observability/harness-logs";
@@ -28,6 +29,7 @@ import type { PipelineConfig, ProjectSettings } from "../../types/settings";
 import type { Task } from "../../types/task-tracker";
 import { WORKSPACE_REPO_ENV } from "../workspace/env";
 import { agentTimeoutMinutes, runAgentProcess } from "./agent-process";
+import { completedSummaryBeforeLimit, hasCompleteSummary } from "./completed-before-limit";
 import type { AgentProcessExit } from "./agent-process";
 import { postIncompleteAttempt, recordAttemptForRetryGate, returnTaskToTodo } from "./session-halt";
 import { finalizeAgentRun } from "./run-harness-finalize";
@@ -47,10 +49,16 @@ import {
   describeAgentExitFailure,
   detectHarnessStartupFailure,
 } from "./harness-startup";
+import { defersTaskRun, throwIfProviderBlocked } from "./provider-block";
 import { resolveAgentEffort, resolveAgentModel } from "./model";
 import { agentSandboxPolicy, getSandbox } from "./sandbox";
 import { harnessSpawnEnv } from "./spawn";
 import type { VerifyConfig } from "./verify";
+import { runResumableSession } from "./session-resume";
+import type { AgentSessionTracker, SessionResumeRequest } from "./session-resume";
+import { parseRecordedAgentSession } from "../state/agent-session-record";
+import type { AgentUsageStep } from "../state/run-agent-usage";
+import type { RecordedAgentSession } from "../state/agent-session-record";
 import { withImplementationSummary } from "./implementation-summary";
 import { willPostTicketComment } from "./run-delivery-summary-comment";
 import { trimAfterFinalReport } from "./implementation-outcome";
@@ -90,6 +98,17 @@ interface RunAgentHarnessOptions {
   resumeBranch?: string;
   /** The PR this run is stacked on; delivery follows it if it merges mid-run. */
   stackBase?: StackBase;
+  /**
+   * Skip the implementation session and resume delivery: a prior run completed
+   * it (`summary` is its report) and was deferred during `step`.
+   */
+  resumeDelivery?: { step: string; summary: string; checkpoint?: DeliveryCheckpoint };
+  /** Model of this one session, instead of the task's (a repair's `fixModel`). */
+  sessionModel?: string;
+  /** Agent session of a run a usage limit interrupted, for the implementation session to continue. */
+  resumeSession?: SessionResumeRequest;
+  /** The operator's replies for auto-review prompts; the task file already holds them. */
+  operatorReply?: string;
 }
 
 /** Outcome reason of each way a session halts before delivery. */
@@ -130,11 +149,14 @@ function withSessionDefaults(input: RunAgentHarnessOptions) {
  * Run the main agent harness implementation session for a formatted task.
  *
  * @param input - Implementation run inputs
+ * @param sessionTracker - Session id bookkeeping, for a session that may be resumed later
  */
 export async function runAgentSession(
   input: RunAgentHarnessOptions,
   promptOverride?: string,
   label = "implementation",
+  sessionTracker?: AgentSessionTracker,
+  step: AgentUsageStep = "implement",
 ): Promise<AgentSessionResult> {
   const options = withSessionDefaults(input);
   const {
@@ -172,12 +194,15 @@ export async function runAgentSession(
 
   const timeoutMinutes = agentTimeoutMinutes();
 
+  const model = options.sessionModel ?? resolveAgentModel(harness.name);
+  const effort = resolveAgentEffort();
   const { args: agentArgs, env: agentEnv } = await buildHarnessInvocation(harness, resolvedPath, {
     maxTurns,
     skipPermissions: true,
     workingDir: process.cwd(),
-    model: resolveAgentModel(harness.name),
-    effort: resolveAgentEffort(),
+    model,
+    effort,
+    ...sessionTracker?.runOptions(),
   });
   console.log(`🚀 Launching ${harness.displayName}...`);
   console.log(`   Command: ${executablePath} ${agentArgs.join(" ")}`);
@@ -226,8 +251,16 @@ export async function runAgentSession(
         command: [resolvedPath, ...spawnArgs],
       }),
     },
-    { harness, timeoutMinutes, echo: true },
+    {
+      harness,
+      call: { step, model, effort },
+      timeoutMinutes,
+      echo: true,
+      completedOutput: completedSummaryBeforeLimit,
+      completeResult: hasCompleteSummary,
+    },
   );
+  sessionTracker?.observe(exit);
 
   const {
     code,
@@ -273,6 +306,44 @@ export async function runAgentSession(
       taskContent,
       stdoutOutput,
       projectSettings,
+    },
+  };
+}
+
+/**
+ * The session result of a delivery resumed after a usage limit: no agent runs,
+ * the prior run's report stands in for its output, and `HEAD` as checked out
+ * now is the baseline.
+ */
+async function resumedSession(
+  input: RunAgentHarnessOptions,
+  resume: NonNullable<RunAgentHarnessOptions["resumeDelivery"]>,
+): Promise<AgentSessionResult> {
+  const options = withSessionDefaults(input);
+  console.log(
+    `\n♻️  Implementation completed before the run was deferred; resuming delivery at '${resume.step}'`,
+  );
+  if (options.enableGit && !options.gitAuthor) await primeAgentCommitIdentity(process.cwd());
+  if (options.taskKey) {
+    // Rewritten so the report counts as this run's (summary files are read by mtime).
+    const taskDir = taskOutputDir(options.taskKey);
+    mkdirSync(taskDir, { recursive: true });
+    writeFileSync(join(taskDir, "implementation-summary.md"), resume.summary, "utf8");
+  }
+  return {
+    kind: "complete",
+    context: {
+      ...options,
+      resumeFromStep: resume.step,
+      resumeCheckpoint: resume.checkpoint,
+      headBeforeRun: await readHeadCommit(),
+      startedBranch: options.enableGit
+        ? ((await Utils.getCurrentBranch()) ?? undefined)
+        : undefined,
+      publishedBeforeRun: options.enableGit ? await readPublishedBranch() : undefined,
+      taskContent: readFileSync(options.taskFile, "utf8"),
+      stdoutOutput: resume.summary,
+      projectSettings: loadProjectSettings(),
     },
   };
 }
@@ -328,10 +399,17 @@ function throwOnAgentFailure(
     if (usage.matchedLine) {
       console.log(`   Matched output: ${usage.matchedLine}`);
     }
-    throw new UsageLimitError(usage.resetsAt, usage.period);
+    throw new UsageLimitError(usage.resetsAt, usage.period, usage.source);
   }
 
   if (exit.code === 0) return exit;
+
+  throwIfProviderBlocked(harness, {
+    exitCode: exit.code,
+    stdout: exit.stdout,
+    stderr: exit.stderr,
+    events: exit.events,
+  });
 
   // The agent (or a test it started) was killed at the job memory cap:
   // the most actionable reason. A zero exit means the agent handled it.
@@ -349,6 +427,7 @@ function throwOnAgentFailure(
     stdout: exit.stdout,
     stderr: exit.stderr,
     durationMs: Date.now() - run.runStartedAt,
+    events: exit.events,
   });
   if (startupFailure) {
     console.log(`\n🛠️  ${harness.displayName} could not start: ${startupFailure.reason}`);
@@ -386,11 +465,7 @@ async function haltOnMaxTurns(halt: SessionHalt, stdout: string, stderr: string)
   const report = stdout.trim() ? stdout : (matchedLine ?? HALT_REASONS.maxTurns);
   if (taskKey) {
     try {
-      const summaryFile = join(
-        resolveOutputDir(),
-        taskKey.toLowerCase(),
-        "implementation-summary-incomplete.md",
-      );
+      const summaryFile = join(taskOutputDir(taskKey), "implementation-summary-incomplete.md");
       writeFileSync(summaryFile, report, "utf8");
       console.log(`\n💾 Saved incomplete implementation to: ${summaryFile}`);
 
@@ -428,8 +503,7 @@ async function haltOnUnfinishedWork(
   if (taskKey && stdout.trim()) {
     try {
       const summaryFile = join(
-        resolveOutputDir(),
-        taskKey.toLowerCase(),
+        taskOutputDir(taskKey),
         incomplete || detectOpenQuestions(stdout).awaitingInput
           ? "implementation-summary-incomplete.md"
           : "implementation-summary.md",
@@ -513,9 +587,14 @@ async function haltOnOpenQuestions(halt: SessionHalt, stdout: string): Promise<b
  *
  * @param input - The implementation run inputs
  * @param startedAt - Epoch ms when the agent session started
+ * @param session - The agent CLI's session, when its id is known
  */
-function recordCompletedImplementation(input: RunAgentHarnessOptions, startedAt: number): void {
-  const taskDir = input.taskKey ? join(resolveOutputDir(), input.taskKey.toLowerCase()) : undefined;
+function recordCompletedImplementation(
+  input: RunAgentHarnessOptions,
+  startedAt: number,
+  session: RecordedAgentSession | undefined,
+): void {
+  const taskDir = input.taskKey ? taskOutputDir(input.taskKey) : undefined;
   if (!taskDir) return;
   const { incomplete, report, briefing } = readImplementationReport(taskDir, startedAt);
   const model = resolveAgentModel(input.harness.name);
@@ -533,6 +612,7 @@ function recordCompletedImplementation(input: RunAgentHarnessOptions, startedAt:
       durationMs: Date.now() - startedAt,
       ...(report === undefined ? {} : { report }),
       ...(briefing === undefined ? {} : { briefing }),
+      ...(session === undefined ? {} : { session }),
     },
   });
 }
@@ -570,8 +650,9 @@ function recordedImplementation(): { report?: string; briefing?: string; duratio
  * with a failure keeps the dashboard honest, and pickup additionally requires
  * commits ahead before resuming a failed implementation.
  *
- * Usage limits are not corrected: the agent did complete its implementation and
- * the branch remains genuinely resumable after the harness resumes.
+ * Deferred runs (usage limit, provider network block) are not corrected: the
+ * agent did complete its implementation and the branch remains genuinely
+ * resumable after the harness resumes.
  *
  * @param input - The implementation run inputs
  * @param startedAt - Epoch ms when the agent session started
@@ -582,10 +663,11 @@ function recordHaltedImplementation(
   startedAt: number,
   error: unknown,
 ): void {
-  const taskDir = input.taskKey ? join(resolveOutputDir(), input.taskKey.toLowerCase()) : undefined;
+  const taskDir = input.taskKey ? taskOutputDir(input.taskKey) : undefined;
   if (!taskDir || !hasRunStage("implementation")) return;
   const fresh = readImplementationReport(taskDir, startedAt);
   const recorded = recordedImplementation();
+  const session = parseRecordedAgentSession(latestRunStage("implementation")?.detail);
   // The briefing belongs to the report it was cut from.
   const { report: preservedReport, briefing } = fresh.report === undefined ? recorded : fresh;
   const reason = error instanceof Error ? error.message : String(error);
@@ -604,6 +686,7 @@ function recordHaltedImplementation(
       durationMs: recorded.durationMs ?? Date.now() - startedAt,
       ...(preservedReport === undefined ? {} : { report: preservedReport }),
       ...(briefing === undefined ? {} : { briefing }),
+      ...(session === undefined ? {} : { session }),
       deliveryError: reason,
     },
   });
@@ -651,11 +734,18 @@ export async function runAgentHarness(input: RunAgentHarnessOptions): Promise<st
   console.log(`🧩 Pipeline: ${describePipelineSelection(selection, configuredPipeline)}`);
 
   const implementationStartedAt = Date.now();
-  const session = await runAgentSession(input);
+  const { result: session, session: agentSession } = input.resumeDelivery
+    ? { result: await resumedSession(input, input.resumeDelivery), session: undefined }
+    : await runResumableSession({
+        harness: input.harness,
+        resume: input.resumeSession,
+        startedAt: implementationStartedAt,
+        run: (tracker, prompt) => runAgentSession(input, prompt, "implementation", tracker),
+      });
   if (session.kind === "halted") return session.reason;
   // Persist the report before commit/verify/auto-review: an interruption in
   // any later phase must still leave resumable implementation state.
-  recordCompletedImplementation(input, implementationStartedAt);
+  recordCompletedImplementation(input, implementationStartedAt, agentSession);
   try {
     await new Promise<void>((resolve, reject) => {
       finalizeAgentRun({
@@ -664,8 +754,9 @@ export async function runAgentHarness(input: RunAgentHarnessOptions): Promise<st
         pipelineDir: pipelineDirFor(selection),
         artifactPolicy: configuredPipeline?.artifacts,
         artifactUploader,
-        runRepair: async (prompt, label) => {
-          const repair = await runAgentSession(input, prompt, label);
+        runRepair: async (prompt, label, step, model) => {
+          const repairInput = model ? { ...input, sessionModel: model } : input;
+          const repair = await runAgentSession(repairInput, prompt, label, undefined, step);
           return repair.kind === "complete"
             ? { kind: "complete", stdout: repair.context.stdoutOutput }
             : { kind: "halted" };
@@ -675,7 +766,7 @@ export async function runAgentHarness(input: RunAgentHarnessOptions): Promise<st
       });
     });
   } catch (error) {
-    if (!(error instanceof UsageLimitError)) {
+    if (!defersTaskRun(error)) {
       recordHaltedImplementation(input, implementationStartedAt, error);
     }
     throw error;

@@ -1,4 +1,5 @@
 import { VERDICT_DISALLOWED_TOOLS } from "./verdict-delivery";
+import { finishWithoutChanges } from "./finish-without-changes";
 import { createReviewAdapter } from "../code-host/review-provider-factory";
 import { assertCurrentGitLabOrigin } from "../code-host/change-origin";
 /**
@@ -9,7 +10,8 @@ import { assertCurrentGitLabOrigin } from "../code-host/change-origin";
 
 import {
   detectMaxTurnsReached,
-  detectUsageLimit,
+  classifyHarnessLimit,
+  createUsageLimitIdleWatch,
   resolveHarness,
   spawnAgent,
   reapTree,
@@ -27,10 +29,15 @@ import { parseChangeRequestUrl } from "../code-host/index";
 import { agentSandboxPolicy, getSandbox } from "../agent/sandbox";
 import { shouldEchoAgentOutput } from "../observability/child-output";
 import { createHarnessLogSink } from "../observability/harness-logs";
-import { redactSecrets, stripAnsi } from "../observability/worker-logs";
 import { beginRun, currentRunStep, endRun, recordRunStage } from "../state/run-recorder";
 import type { RunOrigin } from "../state/run-recorder";
 import { failureFromError, tagOutcomeClass } from "../state/run-outcome";
+import { isConfidentialChange } from "../task/confidential";
+import type { ProcessedReviewFeedback } from "../../types/github-webhooks";
+import { recordFeedbackOutcomes, resolveFeedback } from "./feedback-outcomes";
+import type { FeedbackResolution } from "./feedback-outcomes";
+import { assertAgentSucceeded } from "./agent-failure";
+import type { AgentRunResult } from "./agent-failure";
 import { formatCiFixPrompt, formatReviewPrompt } from "./formatter";
 import type { CiFailureFeedback } from "./formatter";
 import type { MentionTrigger } from "./mention-trigger";
@@ -40,10 +47,16 @@ import {
   realWorkHiddenFromGit,
   switchBackKeepingWork,
 } from "../utils/git-stage";
+import { defersTaskRun, providerBlockedError } from "../agent/provider-block";
 import { PrHeadMovedError, WorktreeBusyError } from "../worker/usage-limit-protocol";
 import { restoreWorktreeGitIdentity, setWorktreeGitIdentity } from "../utils/worktree-setup";
 import type { GitIdentityRestore } from "../utils/worktree-setup";
 import { isCommitAlreadyComplete, runAgentHarnessToFixGitHook } from "../agent/git-hook-fixer";
+import { withAgentGitHubToken } from "../code-host/github/auth";
+import type { PushFixLease } from "../agent/git-hook-fixer";
+import { readPublishedBranch } from "../agent/run-harness-git";
+import { pullRequestStep, trackAgentUsage } from "../agent/agent-usage";
+import { trackHarnessQuota } from "../worker/quota-report";
 
 export interface AddressReviewOptions {
   noPush?: boolean;
@@ -66,28 +79,6 @@ function readCiFeedbackFile(filePath: string): CiFailureFeedback {
     throw new Error(`Invalid CI feedback file: ${filePath}`);
   }
   return parsed;
-}
-
-/**
- * Outcome of one review/CI-fix agent run.
- *
- * `failureReason` carries the harness outcome that explains `success: false`.
- * The generic "agent failed" exception used to drop this detail, so a spawn
- * error such as `E2BIG: argument list too long` reached error tracking with no
- * actionable cause.
- */
-export interface AgentRunResult {
-  success: boolean;
-  /** Combined stdout + stderr (stderr appended), for logs and failure reasons. */
-  output: string;
-  /**
-   * The agent's stdout alone. Callers that parse the agent's final answer
-   * must use this: stderr can carry a transcript echoing the prompt.
-   */
-  stdout?: string;
-  maxTurnsReached?: boolean;
-  /** Why the run failed; absent on success and on the max-turns path. */
-  failureReason?: string;
 }
 
 /**
@@ -165,7 +156,6 @@ export async function runAgent(
       let stdoutOutput = "";
       let stderrOutput = "";
       let timedOut = false;
-      let usageLimited = false;
 
       const logSink = createHarnessLogSink({
         harness,
@@ -176,26 +166,37 @@ export async function runAgent(
       });
       const echoAgent = shouldEchoAgentOutput(logSink !== undefined);
 
-      const { child: agent, cleanup: sandboxCleanup } = await spawnAgent({
-        resolvedPath,
-        args: agentArgs,
-        spawnOptions: {
-          cwd: workDir,
-          stdio: HEADLESS_AGENT_STDIO,
-          env: harnessSpawnEnv(agentEnv),
-        },
-        sandbox: await getSandbox(harness.name),
-        policy: agentSandboxPolicy(),
-        sink: logSink,
-      });
+      const {
+        child: agent,
+        cleanup: sandboxCleanup,
+        run,
+      } = await spawnAgent(
+        await withAgentGitHubToken({
+          taskEvents: harness,
+          resolvedPath,
+          args: agentArgs,
+          spawnOptions: {
+            cwd: workDir,
+            stdio: HEADLESS_AGENT_STDIO,
+            env: harnessSpawnEnv(agentEnv),
+          },
+          sandbox: await getSandbox(harness.name),
+          policy: agentSandboxPolicy(),
+          sink: logSink,
+        }),
+      );
 
-      const stopOnUsageLimit = (): void => {
-        if (usageLimited) return;
-        if (detectUsageLimit(stdoutOutput, stderrOutput).limited) {
-          usageLimited = true;
-          reapTree(agent, "SIGTERM");
-        }
-      };
+      trackAgentUsage(
+        harness,
+        { child: agent, run },
+        {
+          step: pullRequestStep(log.origin),
+          model: runOptions.model,
+          effort: runOptions.effort,
+        },
+      );
+      const stopQuotaWatch = trackHarnessQuota(harness, run);
+      const idleWatch = createUsageLimitIdleWatch(harness, () => reapTree(agent, "SIGTERM"));
 
       const timeout = setTimeout(
         () => {
@@ -218,7 +219,7 @@ export async function runAgent(
         agent.stdout.on("data", (data: Buffer) => {
           const text = data.toString();
           stdoutOutput += text;
-          stopOnUsageLimit();
+          idleWatch.onOutput("stdout", stdoutOutput);
           if (echoAgent) process.stdout.write(text);
         });
       }
@@ -227,13 +228,15 @@ export async function runAgent(
         agent.stderr.on("data", (data: Buffer) => {
           const text = data.toString();
           stderrOutput += text;
-          stopOnUsageLimit();
+          idleWatch.onOutput("stderr", stderrOutput);
           if (echoAgent) process.stderr.write(text);
         });
       }
 
       agent.on("error", (error: NodeJS.ErrnoException) => {
         clearTimeout(timeout);
+        idleWatch.dispose();
+        stopQuotaWatch();
         sandboxCleanup().catch(() => {});
         resolve({
           success: false,
@@ -245,12 +248,23 @@ export async function runAgent(
 
       agent.on("close", (code: number | null) => {
         clearTimeout(timeout);
+        idleWatch.dispose();
+        stopQuotaWatch();
         sandboxCleanup().catch(() => {});
-        if (usageLimited) {
-          const usage = detectUsageLimit(stdoutOutput, stderrOutput);
-          reject(new UsageLimitError(usage.resetsAt, usage.period));
+        const events = run?.events();
+        const usage = classifyHarnessLimit(harness, {
+          exitCode: code,
+          stdout: stdoutOutput,
+          stderr: stderrOutput,
+          ...(events ? { events } : {}),
+        });
+        if (usage.limited && !timedOut) {
+          reject(new UsageLimitError(usage.resetsAt, usage.period, usage.source));
           return;
         }
+        const exit = { exitCode: code, stdout: stdoutOutput, stderr: stderrOutput };
+        const blocked = !timedOut && providerBlockedError(harness, { ...exit, events });
+        if (blocked) return reject(blocked);
         const maxTurnsReached = detectMaxTurnsReached(
           stdoutOutput,
           stderrOutput,
@@ -305,7 +319,12 @@ async function prepareReviewPrompt(
   prUrl: string,
   prNumber: number,
   ciFeedback: CiFailureFeedback | undefined,
-): Promise<{ prompt: string; commitSummary: string } | null> {
+): Promise<{
+  prompt: string;
+  commitSummary: string;
+  /** The review feedback in the prompt; unset for a CI-fix run. */
+  feedback?: ProcessedReviewFeedback;
+} | null> {
   if (ciFeedback) {
     if (ciFeedback.failures.length === 0) {
       throw new Error("CI feedback contains no failing checks.");
@@ -367,6 +386,7 @@ async function prepareReviewPrompt(
   return {
     prompt: formatReviewPrompt(selection.feedback),
     commitSummary: `Address review feedback from ${selection.feedback.reviewer}`,
+    feedback: selection.feedback,
   };
 }
 
@@ -471,7 +491,7 @@ async function commitWithHookRetry(params: {
         params.harness,
         params.executablePath,
         params.maxTurns,
-        { cwd: params.workDir, expectedBranch: params.prBranch },
+        { hookError: commitResult.hookError, cwd: params.workDir, expectedBranch: params.prBranch },
       );
       if (fixed) {
         if (await isCommitAlreadyComplete(params.workDir)) {
@@ -502,7 +522,6 @@ async function commitWithHookRetry(params: {
   }
 }
 
-/** Push the branch, retrying through fixable pre-push hook failures. */
 /** Push the review fix, letting the agent repair a failing pre-push hook. Exported for tests. */
 export async function pushWithHookRetry(params: {
   workDir: string;
@@ -512,6 +531,8 @@ export async function pushWithHookRetry(params: {
   executablePath: string;
   maxTurns: number;
   prBranch: string;
+  /** PR branch and commit recorded before the agent ran, so a rebase can be published. */
+  lease?: PushFixLease;
 }): Promise<void> {
   let pushAttempt = 0;
   let pushSuccess = false;
@@ -522,6 +543,7 @@ export async function pushWithHookRetry(params: {
       verbose: params.verbose,
       cwd: params.workDir,
       expectedBranch: params.prBranch,
+      lease: params.lease,
     });
 
     if (pushResult.success) {
@@ -539,7 +561,12 @@ export async function pushWithHookRetry(params: {
         params.harness,
         params.executablePath,
         params.maxTurns,
-        { cwd: params.workDir, expectedBranch: params.prBranch },
+        {
+          hookError: pushResult.hookError,
+          cwd: params.workDir,
+          expectedBranch: params.prBranch,
+          lease: params.lease,
+        },
       );
       if (fixed) {
         console.log(
@@ -639,115 +666,21 @@ function assertExpectedHead(actualSha: string, expected: string | undefined, lab
   }
 }
 
-/** Stop without failing when the agent produced no commits or working changes. */
-function stopIfNoChanges(
-  hasUncommitted: boolean,
-  hasUnpushed: boolean,
-  ciFeedback: CiFailureFeedback | undefined,
-  prUrl: string,
-): boolean {
-  if (hasUncommitted || hasUnpushed) return false;
-  console.log("\n⚠️  No changes were made by @devintern/code");
-  console.log(`   View PR: ${prUrl}`);
-  if (ciFeedback) {
-    throw tagOutcomeClass(new Error("CI fix agent made no changes"), "agent");
-  }
-  endRun("succeeded", "agent made no changes");
-  return true;
-}
-
-/** Tell whoever asked (a dashboard request) that the agent changed nothing; never fails the run. */
-async function reportNoChangesIfAsked(
-  adapter: ReviewAdapter,
-  ciFeedback: CiFailureFeedback | undefined,
-  noReply: boolean,
-): Promise<void> {
-  if (ciFeedback || noReply) return;
-  try {
-    await adapter.reportNoChanges?.();
-  } catch (error) {
-    console.warn(`⚠️  Could not post the no-change reply: ${(error as Error).message}`);
-  }
-}
-
-/** Longest output excerpt appended to a failure message (keeps events readable). */
-const AGENT_FAILURE_EXCERPT_MAX = 500;
-
-/** Return the last non-empty output line, stripped of ANSI and bounded in size. */
-function lastMeaningfulOutputLine(output: string): string | undefined {
-  // Split on raw line breaks first: `stripAnsi` deletes `\r`, so splitting after
-  // it would merge `\r`-based progress updates (and the real error at the end)
-  // into one line.
-  const lines = output
-    .split(/\r\n|\r|\n/)
-    .map((line) => stripAnsi(line).trim())
-    .filter(Boolean);
-  const last = lines.at(-1);
-  if (!last) return undefined;
-  // Keep the tail: the actionable error is the end of a long progress line.
-  return last.length > AGENT_FAILURE_EXCERPT_MAX
-    ? `...${last.slice(-AGENT_FAILURE_EXCERPT_MAX)}`
-    : last;
-}
-
-/**
- * Build the error message for a failed agent run.
- *
- * Always names the harness outcome (`exited with code 1`, a spawn failure, a
- * timeout) and appends the last meaningful output line, because a bare
- * "Agent failed to complete successfully" is not actionable in logs or error
- * tracking. The spawn-error output already contains the reason, so it is not
- * repeated.
- *
- * Both the reason and the excerpt are passed through `redactSecrets`, because
- * this message is thrown and reaches error tracking (see `captureError`),
- * where the generic Sentry `redactText` does not mask env-style credentials.
- *
- * @param result - A run result whose `success` is false.
- * @returns Human-readable, bounded, credential-free failure description.
- */
-export function describeAgentFailure(result: AgentRunResult): string {
-  const reason = redactSecrets(result.failureReason ?? "agent process did not report success");
-  const message = `Agent failed to complete successfully: ${reason}`;
-  const lastLine = lastMeaningfulOutputLine(redactSecrets(result.output));
-  if (!lastLine || reason.toLowerCase().includes(lastLine.toLowerCase())) {
-    return message;
-  }
-  return `${message}\nLast agent output: ${lastLine}`;
-}
-
-/** Validate the agent run outcome, throwing on max-turns or failure. */
-function assertAgentSucceeded(agentResult: AgentRunResult): void {
-  if (agentResult.maxTurnsReached) {
-    console.error("\n❌ Agent reached max turns limit without completing the task");
-    throw tagOutcomeClass(
-      new Error("Agent reached max turns limit. Increase CLAUDE_MAX_TURNS environment variable."),
-      "agent",
-    );
-  }
-  if (!agentResult.success) {
-    const message = describeAgentFailure(agentResult);
-    console.error(`\n❌ ${message}`);
-    throw tagOutcomeClass(new Error(message), "agent");
-  }
-  console.log("\n✅ Agent completed successfully");
-}
-
 /** Mark review comments addressed unless suppressed by CI-fix / no-reply / no-push. */
 async function acknowledgeIfRequested(
   adapter: ReviewAdapter,
-  ciFeedback: CiFailureFeedback | undefined,
+  resolution: FeedbackResolution | undefined,
   noReply: boolean,
   noPush: boolean,
   agentOutput: string,
 ): Promise<void> {
-  if (ciFeedback) return;
+  if (!resolution) return;
   if (noReply) {
     console.log("\n⏭️  Skipping marking comments (--no-reply flag)");
     return;
   }
   if (!noPush) {
-    await adapter.acknowledge(agentOutput);
+    await adapter.acknowledge(agentOutput, resolution);
   }
 }
 
@@ -788,6 +721,17 @@ export function requirePreparedWorktree(result: {
   throw new Error(`Failed to prepare worktree: ${result.error ?? "no worktree path"}`);
 }
 
+/** Close a thrown review run: deferred when a later pass retries it, else failed. */
+function endInterruptedRun(error: unknown): void {
+  if (defersTaskRun(error)) {
+    endRun("deferred", error.message);
+    return;
+  }
+  endRun("failed", (error as Error).message, {
+    failure: failureFromError(error, currentRunStep() ?? "address_review"),
+  });
+}
+
 /**
  * Fetch PR review feedback and run an agent to address unaddressed comments.
  *
@@ -825,7 +769,7 @@ export async function addressReview(
 
   const prepared = await prepareReviewPrompt(adapter, pr, repoSlug, prUrl, prNumber, ciFeedback);
   if (!prepared) return;
-  const { prompt, commitSummary } = prepared;
+  const { prompt, commitSummary, feedback } = prepared;
 
   // Fork PRs: the worktree below fetches and pushes `origin/<head ref>`, i.e. a
   // branch of the base repository. A fork branch that shares its name with an
@@ -872,6 +816,9 @@ export async function addressReview(
   const identityRestore = await configureBotGitAuthor(workDir, gitAuthor, verbose);
 
   try {
+    // Recorded before the agent can rebase or amend the PR branch.
+    const lease = await readPublishedBranch({ cwd: workDir });
+
     // Run Agent (prompt is passed via stdin, no file created)
     console.log("\n🤖 Running Agent to address review feedback...");
     const agentResult = await runAgent(prompt, workDir, verbose);
@@ -889,8 +836,26 @@ export async function addressReview(
     const work = hasUncommittedWork(workDir);
     const hasUncommitted = work.success && work.dirty;
 
-    if (!hasUncommitted && !hasUnpushed) await reportNoChangesIfAsked(adapter, ciFeedback, noReply);
-    if (stopIfNoChanges(hasUncommitted, hasUnpushed, ciFeedback, prUrl)) {
+    const codeChanged = hasUncommitted || hasUnpushed;
+    const resolution =
+      feedback &&
+      resolveFeedback({
+        feedback,
+        stdout: agentResult.stdout,
+        codeChanged,
+        confidential: isConfidentialChange(pr),
+      });
+
+    if (!codeChanged) {
+      await finishWithoutChanges({
+        adapter,
+        ciFeedback,
+        resolution,
+        mayReply: !noReply && !noPush,
+        prUrl,
+        headSha: pr.head.sha,
+        answer: agentResult.stdout,
+      });
       return;
     }
 
@@ -942,25 +907,19 @@ export async function addressReview(
         executablePath,
         maxTurns,
         prBranch,
+        lease,
       });
     } else {
       console.log("\n⏭️  Skipping push (--no-push flag)");
     }
 
     // Mark comments as addressed if requested (only if push succeeded)
-    await acknowledgeIfRequested(adapter, ciFeedback, noReply, noPush, agentResult.output);
-
+    await acknowledgeIfRequested(adapter, resolution, noReply, noPush, agentResult.output);
     logReviewSuccess(identity, prNumber, prUrl, ciFeedback);
-    endRun("succeeded");
+    endRun("succeeded", recordFeedbackOutcomes(resolution));
     return;
   } catch (error) {
-    if (error instanceof UsageLimitError) {
-      endRun("deferred", error.message);
-    } else {
-      endRun("failed", (error as Error).message, {
-        failure: failureFromError(error, currentRunStep() ?? "address_review"),
-      });
-    }
+    endInterruptedRun(error);
     throw error;
   } finally {
     // Clean up any untracked files left by linters/tools/agent

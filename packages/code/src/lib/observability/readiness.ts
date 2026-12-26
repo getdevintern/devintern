@@ -22,6 +22,7 @@ import {
 import type { HarnessEntryReadiness } from "@devintern/agent-harness";
 import type { SupabaseAuthConfig } from "@devintern/auth";
 import { harnessModelEnvKey, resolveAgentModel } from "../agent/model";
+import type { RepoCoverage } from "./plan-coverage";
 import { TRACKER_CAPABILITIES } from "../trackers/capabilities";
 import { describeLinearAuth, linearReauthorizeStep } from "./linear-credential-check";
 import { signInCommand, workerLoginCommandFor } from "../account/worker-pilot";
@@ -49,8 +50,34 @@ export interface ReadinessCheck {
   items?: string[];
   /** The fix for a failed check, when the generic one for its id does not apply. */
   nextStep?: { id: string; message: string; command: string; url?: string };
+  /**
+   * Set on a `repo` check that failed with a "Sign in with GitHub" token, or
+   * because git was refused over SSH: the fix is `url` (the App installation)
+   * or the hint alone, never token settings.
+   */
+  signInFix?: { url?: string };
+  /** Set on a `harness` `action` check: the installed agent that is signed out. */
+  signedOut?: { name: string; displayName: string };
+  /** Set on a `repo-plan` row: Free for public repositories coverage. */
+  coverage?: RepoCoverage;
   /** Tasks a `query` check's dry run found; absent when it was skipped or failed. */
   matches?: number;
+}
+
+/** Checks that `worker doctor` may fail but that do not stop the worker from starting. */
+const NON_STARTUP_CHECKS = new Set(["relay-routes"]);
+
+/**
+ * The checks as setup and `worker service install` should weigh them: a failure
+ * that does not stop the worker from starting becomes a warning, so it is still
+ * shown but never refuses the install.
+ */
+export function asStartupChecks(checks: ReadinessCheck[]): ReadinessCheck[] {
+  return checks.map((check) =>
+    check.status === "fail" && NON_STARTUP_CHECKS.has(check.id)
+      ? { ...check, status: "warn" }
+      : check,
+  );
 }
 
 export interface ReadinessUserLike {

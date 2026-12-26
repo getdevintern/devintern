@@ -1,3 +1,4 @@
+import { saveRelayState } from "../src/lib/relay/state";
 import { describe, test, expect, beforeEach, afterEach } from "bun:test";
 import {
   chmodSync,
@@ -12,7 +13,7 @@ import {
 import { tmpdir, userInfo } from "os";
 import path from "path";
 
-import { stdinClosedError } from "@devintern/auth";
+import { LoginSkippedError, stdinClosedError } from "@devintern/auth";
 import { PromptAttemptsExceededError } from "@devintern/task-trackers";
 
 import { isPromptAbort } from "../src/lib/cli/prompt-abort";
@@ -206,8 +207,15 @@ describe("runWorkerInit", () => {
       bootstrapWorkspace: async () => ({ workspaceDir }),
       configureOperatingPolicy: async () => {},
       githubCliToken: () => null,
+      // A relay without the Sentry integration; the real one is never asked.
+      sentryIntegration: {
+        fetchImpl: (async () =>
+          new Response("not found", { status: 404 })) as unknown as typeof fetch,
+      },
       // Detection is real otherwise: PRManager inspects the *runner's* cwd.
       detectGithubRepo: async () => null,
+      // Never the real browser sign-in, which the license step starts unasked.
+      signIn: async () => null,
       // Hermetic service step: detection stays in the temp home and never
       // touches the runner's real systemd/launchd session.
       platform: "linux" as NodeJS.Platform,
@@ -288,13 +296,13 @@ describe("runWorkerInit", () => {
       expect(questions.some((question) => question.startsWith("GitHub token for creating"))).toBe(
         true,
       );
-      expect(logs.join("\n")).toContain("DevIntern opens pull requests on GitHub");
+      expect(logs.join("\n")).toContain("DevIntern needs GitHub access to open pull requests");
       expect(readFileSync(path.join(workspaceDir, ".env"), "utf8")).toContain(
         "GITHUB_TOKEN=ghp_from_prompt",
       );
     });
 
-    test("asks for the token when the remote is not GitHub", async () => {
+    test("asks for no GitHub token when the only remote is on another host", async () => {
       writeFileSync(
         path.join(workspaceDir, "workspace.toml"),
         '[defaults]\ntracker = "markdown"\n\n[[repos]]\nname = "mirror"\nremote = "https://git.example.com/acme/api.git"\n',
@@ -303,16 +311,14 @@ describe("runWorkerInit", () => {
       const result = await runWorkerInit(
         deps([], {
           githubCliToken: () => null,
-          prompt: scriptedPrompt(questions, "ghp_from_mirror"),
+          prompt: scriptedPrompt(questions, "unused"),
         }),
       );
       expect(result.ok).toBe(true);
       expect(questions.some((question) => question.startsWith("GitHub token for creating"))).toBe(
-        true,
+        false,
       );
-      expect(readFileSync(path.join(workspaceDir, ".env"), "utf8")).toContain(
-        "GITHUB_TOKEN=ghp_from_mirror",
-      );
+      expect(logs.join("\n")).toContain("Pull requests can't be opened for git.example.com");
     });
 
     test("persists a shell GITHUB_TOKEN to the workspace .env without prompting", async () => {
@@ -1035,7 +1041,7 @@ describe("runWorkerInit", () => {
     expect(questions.some((question) => question.includes("start the Worker Pilot"))).toBe(false);
   });
 
-  test("declining the Pilot sign-in is not followed by a relay sign-in question", async () => {
+  test("skipping the Pilot sign-in is not followed by a relay sign-in question", async () => {
     const questions: string[] = [];
     let signIns = 0;
     const result = await runWorkerInit(
@@ -1044,19 +1050,18 @@ describe("runWorkerInit", () => {
         getUser: async () => null,
         signIn: async () => {
           signIns += 1;
-          return null;
+          throw new LoginSkippedError();
         },
         prompt: async (question) => {
           questions.push(question);
-          if (question.startsWith("Ready-tasks")) return "status=todo";
-          if (question.includes("Worker Pilot")) return "n";
-          return "";
+          return question.startsWith("Ready-tasks") ? "status=todo" : "";
         },
       }),
     );
     expect(result.ok).toBe(true);
-    expect(signIns).toBe(0);
-    expect(questions.some((question) => question.includes("connect the relay"))).toBe(false);
+    expect(signIns).toBe(1);
+    expect(questions.some((question) => /sign in|relay/i.test(question))).toBe(false);
+    expect(logs.join("\n")).toContain("Sign in later with `devintern worker login ");
     expect(logs.join("\n")).toContain("Relay needs sign-in; skipped.");
     expect(logs.join("\n")).toContain("devintern worker connect");
   });
@@ -1065,7 +1070,7 @@ describe("runWorkerInit", () => {
     const checked: string[] = [];
     const signedIn: string[] = [];
     const result = await runWorkerInit(
-      deps(["status=todo", "n", ""], {
+      deps(["status=todo", "n"], {
         checkAutomationLicense: async (dir) => {
           checked.push(dir);
           return checked.length === 1 ? "No automation license found." : null;
@@ -1086,7 +1091,7 @@ describe("runWorkerInit", () => {
   test("Ctrl+D during license sign-in stops setup instead of continuing", async () => {
     let checks = 0;
     const run = runWorkerInit(
-      deps(["status=todo", "n", ""], {
+      deps(["status=todo", "n"], {
         checkAutomationLicense: async () => {
           checks += 1;
           return "No automation license found.";
@@ -1109,35 +1114,9 @@ describe("runWorkerInit", () => {
     expect(logs.join("\n")).not.toContain("License check errored");
   });
 
-  test("three invalid license sign-in answers stop setup", async () => {
-    const questions: string[] = [];
-    const run = runWorkerInit(
-      deps([], {
-        customize: false,
-        checkAutomationLicense: async () => "No automation license found.",
-        getUser: async () => null,
-        prompt: async (question: string) => {
-          questions.push(question);
-          if (question.startsWith("Ready-tasks")) return "status=todo";
-          if (question.includes("Worker Pilot")) return "maybe";
-          throw new Error(`unexpected prompt: ${question}`);
-        },
-      }),
-    );
-    const error = await run.then(
-      () => null,
-      (caught: unknown) => caught,
-    );
-    expect(error).toBeInstanceOf(PromptAttemptsExceededError);
-    expect((error as Error).message).toContain("No valid yes/no answer after 3 attempts");
-    expect(questions.filter((q) => q.includes("Worker Pilot"))).toHaveLength(3);
-    // The license step must not swallow the bound and report success.
-    expect(logs.join("\n")).not.toContain("License check errored");
-  });
-
   test("Ctrl+D during relay sign-in stops setup instead of continuing", async () => {
     const run = runWorkerInit(
-      deps(["status=todo", "n", "", ""], {
+      deps(["status=todo", "n"], {
         getUser: async () => null,
         signIn: async () => {
           throw stdinClosedError();
@@ -1190,14 +1169,18 @@ describe("runWorkerInit", () => {
     const signInQuestions = (questions: string[]) =>
       questions.filter((question) => /sign in|relay/i.test(question));
 
-    test("asks one sign-in question, then pairs the relay without asking", async () => {
+    test("starts the sign-in without a question, then pairs the relay", async () => {
       const questions: string[] = [];
       const paired: string[] = [];
+      let signIns = 0;
       const result = await runWorkerInit(
         deps([], {
           checkAutomationLicense: async () => (paired.length > 0 ? null : "No license."),
           getUser: async () => null,
-          signIn: async () => ({ id: "u1", email: "pilot@example.com" }),
+          signIn: async () => {
+            signIns += 1;
+            return { id: "u1", email: "pilot@example.com" };
+          },
           connectRelay: async ({ workspaceDir: dir }) => {
             paired.push(dir);
             return true;
@@ -1205,15 +1188,13 @@ describe("runWorkerInit", () => {
           prompt: async (question) => {
             questions.push(question);
             if (question.startsWith("Ready-tasks")) return "status=todo";
-            if (question.startsWith("Sign in with GitHub")) return "";
             return question.startsWith(RECOMMENDED_QUESTION) ? "" : "n";
           },
         }),
       );
       expect(result.ok).toBe(true);
-      expect(signInQuestions(questions)).toEqual([
-        "Sign in with GitHub now to start the Worker Pilot? [Y/n]: ",
-      ]);
+      expect(signInQuestions(questions)).toEqual([]);
+      expect(signIns).toBe(1);
       expect(paired).toEqual([workspaceDir]);
       const all = logs.join("\n");
       expect(all).toContain(
@@ -1249,7 +1230,7 @@ describe("runWorkerInit", () => {
       }
     });
 
-    test("a license that is already OK is not followed by a Pilot sign-in question", async () => {
+    test("a license that is already OK is not followed by a Pilot sign-in", async () => {
       const questions: string[] = [];
       let signIns = 0;
       const result = await runWorkerInit(
@@ -1449,6 +1430,61 @@ describe("runWorkerInit", () => {
       expect(logs.join("\n")).toContain("Not pairing acme/app yet: finish acme/other first");
     });
 
+    test("a private repository paired first does not hold back the public ones", async () => {
+      writeFileSync(
+        path.join(workspaceDir, "workspace.toml"),
+        '[defaults]\ntracker = "markdown"\n\n[[repos]]\nname = "closed"\nremote = "git@github.com:acme/closed.git"\n\n[[repos]]\nname = "open"\nremote = "git@github.com:acme/open.git"\n',
+      );
+      const state = {
+        relayUrl: "https://relay.test",
+        customerId: "cus",
+        connectedAt: new Date().toISOString(),
+        registrations: [],
+        relayToken: "drt_x",
+        githubRepositories: [{ repo: "acme/open", installationId: 1, repositoryId: 2 }],
+      };
+      const githubConnects: string[] = [];
+      const result = await runWorkerInit(
+        deps(["status=todo"], {
+          bootstrapWorkspace: async () => ({ workspaceDir, repoName: "closed" }),
+          getUser: async () => ({ id: "u1", email: "me@x.test" }),
+          runRelayConnect: (async (
+            target: string,
+            connectDeps: { repo?: string; onOutcome?: (outcome: never) => void },
+          ) => {
+            if (target !== "github") return 0;
+            githubConnects.push(connectDeps.repo ?? "");
+            if (connectDeps.repo === "acme/closed") {
+              const waiting = { ...pairing, repos: ["acme/closed"] };
+              connectDeps.onOutcome?.({ kind: "pending", pairing: waiting } as never);
+            } else {
+              saveRelayState(state, workspaceDir);
+            }
+            return 0;
+          }) as never,
+          detectGithubRepo: async () => "acme/closed",
+          githubAppWait: {
+            openUrl: async () => {},
+            watchSkip: () => ({ skipped: new Promise(() => {}), stop: () => {} }),
+            sleep: async () => {},
+            poll: async () => ({
+              kind: "complete",
+              state: { ...state, githubRepositories: [] },
+            }),
+            privateRepos: async (missing) => missing,
+          },
+        }),
+      );
+      expect(result.ok).toBe(true);
+      expect(githubConnects).toEqual(["acme/closed", "acme/open"]);
+      const all = logs.join("\n");
+      expect(all).toContain('"acme/closed" needs a Solo or Team license');
+      expect(all).toContain("Relay pairing stored");
+      expect(all).not.toContain("Not pairing");
+      expect(all).not.toContain("did not grant");
+      expect(all).not.toContain("No verified GitHub App pairing was recorded");
+    });
+
     test("an expired GitHub App pairing points at a fresh connect, not --status", async () => {
       const result = await runWorkerInit(
         deps(["status=todo"], {
@@ -1629,10 +1665,12 @@ describe("runWorkerInit", () => {
     expect(recorded.map((e) => e.event)).toEqual([
       "worker_init_started",
       "setup_step",
+      "setup_step", // sign-in started
+      "setup_step", // sign-in skipped
       "setup_step",
       "worker_init_completed",
     ]);
-    expect(recorded[3]?.properties).toMatchObject({
+    expect(recorded[5]?.properties).toMatchObject({
       tracker: "markdown",
       relay_connect: "skipped",
       service_install: "declined",
@@ -1695,6 +1733,36 @@ GITLAB_WEBHOOK_ADMIN_TOKEN = "admin"
       { target: "gitlab", repo: undefined, projectPath: "acme/platform" },
     ]);
     expect(logs.join("\n")).toContain("Relay pairing stored");
+  });
+
+  test("GitLab projects left to polling do not count as a stored pairing", async () => {
+    writeFileSync(
+      path.join(workspaceDir, "workspace.toml"),
+      `[defaults]
+tracker = "markdown"
+
+[[repos]]
+name = "gitlab-app"
+remote = "git@gitlab.com:acme/platform.git"
+[repos.env]
+GITLAB_WEBHOOK_ADMIN_TOKEN = "admin"
+`,
+    );
+
+    const result = await runWorkerInit(
+      deps(["status=todo", "n", "", "n"], {
+        getUser: async () => ({ id: "user-1", email: "dev@example.com" }),
+        runRelayConnect: async (_target, connectDeps) => {
+          connectDeps.onLeftOut?.();
+          return 0;
+        },
+      }),
+    );
+
+    expect(result.ok).toBe(true);
+    expect(logs.join("\n")).toContain("GitLab projects use polling");
+    expect(logs.join("\n")).not.toContain("Relay pairing stored");
+    expect(logs.join("\n")).not.toContain("Some relay sources did not connect");
   });
 
   describe("GitHub App step", () => {
@@ -1855,7 +1923,7 @@ GITLAB_WEBHOOK_ADMIN_TOKEN = "admin"
     const commands: string[][] = [];
     let enabled = false;
     const result = await runWorkerInit(
-      deps(["status=todo", "n", "n", ""], {
+      deps(["status=todo", "n", ""], {
         platform: "linux",
         execPath: "/usr/local/bin/devintern",
         runtimePath: "/opt/bun/bin/bun",
@@ -1900,7 +1968,7 @@ GITLAB_WEBHOOK_ADMIN_TOKEN = "admin"
 
   test("an automatic install failure cleans up and falls back to manual steps", async () => {
     const result = await runWorkerInit(
-      deps(["status=todo", "n", "n", ""], {
+      deps(["status=todo", "n", ""], {
         platform: "linux",
         execPath: "/usr/local/bin/devintern",
         homedir: tempDir,
@@ -1933,7 +2001,7 @@ GITLAB_WEBHOOK_ADMIN_TOKEN = "admin"
     );
     const commands: string[][] = [];
     const result = await runWorkerInit(
-      deps(["status=todo", "n", "n", ""], {
+      deps(["status=todo", "n", ""], {
         platform: "linux",
         execPath: "/usr/local/bin/devintern",
         homedir: tempDir,
@@ -2115,7 +2183,7 @@ GITLAB_WEBHOOK_ADMIN_TOKEN = "admin"
     const commands: string[][] = [];
     const plistPath = path.join(tempDir, "Library", "LaunchAgents", "com.devintern.worker.plist");
     const result = await runWorkerInit(
-      deps(["status=todo", "n", "n", ""], {
+      deps(["status=todo", "n", ""], {
         platform: "darwin",
         execPath: "/usr/local/bin/devintern",
         homedir: tempDir,
@@ -2199,7 +2267,7 @@ GITLAB_WEBHOOK_ADMIN_TOKEN = "admin"
     test("a worker that fails to start is reported, not called running", async () => {
       const commands: string[][] = [];
       const result = await runWorkerInit(
-        deps(["status=todo", "n", "n", ""], {
+        deps(["status=todo", "n", ""], {
           execPath: "/usr/local/bin/devintern",
           run: systemdRun(commands),
           verifyServiceStart: async () => ({
@@ -2224,7 +2292,7 @@ GITLAB_WEBHOOK_ADMIN_TOKEN = "admin"
       const commands: string[][] = [];
       const user = loginName();
       await runWorkerInit(
-        deps(["status=todo", "n", "n", ""], {
+        deps(["status=todo", "n", ""], {
           run: systemdRun(commands, (args) =>
             args[0] === "show-user"
               ? { status: 0, stdout: "no\n", stderr: "" }

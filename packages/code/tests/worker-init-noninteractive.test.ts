@@ -17,6 +17,7 @@ import {
   WORKER_INIT_LOCK_FILE,
   acquireWorkspaceInitLock,
   condenseMessage,
+  emptyInitReport,
   initExitCode,
   parseNonInteractiveInitArgs,
   removeStaleLock,
@@ -26,8 +27,10 @@ import {
 import { sampleTaskAddCommand } from "../src/lib/init/worker-init-first-task";
 import { renderNonInteractiveReport } from "../src/lib/init/worker-init-noninteractive-text";
 import type {
+  InitCheck,
   NonInteractiveInitArgs,
   NonInteractiveInitDeps,
+  NonInteractiveInitReport,
 } from "../src/lib/init/worker-init-noninteractive";
 import { runWorkerSignInFollowUp } from "../src/lib/init/worker-sign-in-followup";
 import { COMPLETE_SIGN_IN_AFTER_FIX } from "../src/lib/observability/next-steps-text";
@@ -42,6 +45,8 @@ const JIRA_ENV = {
   JIRA_BASE_URL: "https://acme.atlassian.net",
   JIRA_EMAIL: "bot@acme.test",
   JIRA_API_TOKEN: "ATATT-very-secret-token",
+  // The default fixture checkout is a GitHub remote, so it needs a PR credential to be ready.
+  GITHUB_TOKEN: "ghp_test-pr-token",
 };
 
 function git(cwd: string, command: string): void {
@@ -242,7 +247,7 @@ describe("runNonInteractiveWorkerInit", () => {
       const report = await run(
         { tracker: "jira", taskQuery: "project = APP", repoFromCwd: true },
         {
-          processEnv: { ...JIRA_ENV, OPENAI_API_KEY: "sk-x", CURSOR_API_KEY: "ck-x" },
+          processEnv: { ...JIRA_ENV, CODEX_API_KEY: "sk-x", CURSOR_API_KEY: "ck-x" },
           agentReuse: {
             which: (command) => (["codex", "cursor-agent"].includes(command) ? command : null),
           },
@@ -315,6 +320,9 @@ describe("runNonInteractiveWorkerInit", () => {
     const env = readFileSync(join(workspaceDir, ".env"), "utf8");
     expect(env).toContain("JIRA_API_TOKEN=ATATT-very-secret-token");
     expect(statSync(join(workspaceDir, ".env")).mode & 0o777).toBe(0o600);
+    if (process.platform !== "win32") {
+      expect(statSync(join(workspaceDir, "workspace.toml")).mode & 0o777).toBe(0o600);
+    }
     // The background service comes first; nothing blocks an agent waiting for a browser.
     expect(report.nextSteps.map((step) => step.id)).toEqual([
       "service",
@@ -337,6 +345,33 @@ describe("runNonInteractiveWorkerInit", () => {
     expect(existsSync(join(workspaceDir, WORKER_INIT_LOCK_FILE))).toBe(false);
   });
 
+  test("a rejecting entitlement check is not an unhandled rejection while later probes run", async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => unhandled.push(reason);
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      const report = await run(
+        { tracker: "jira", taskQuery: "project = APP", repoFromCwd: true },
+        {
+          processEnv: { ...JIRA_ENV },
+          doctorOverrides: {
+            checkEntitlement: () =>
+              new Promise((_, reject) =>
+                setTimeout(() => reject(new Error("entitlement boom")), 10),
+              ),
+            dryRunQuery: () => new Promise((resolve) => setTimeout(() => resolve(3), 100)),
+          },
+        },
+      );
+      expect(report.result).toBe("failure");
+      expect(report.checks.find((check) => check.name === "entitlement")?.status).toBe("fail");
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+    }
+  });
+
   test("a host without a git identity gets a Git commit identity warning, not a failure", async () => {
     const report = await run(
       { tracker: "jira", taskQuery: "project = APP", repoFromCwd: true, json: true },
@@ -347,6 +382,8 @@ describe("runNonInteractiveWorkerInit", () => {
           HOME: join(root, "home"),
           GIT_CONFIG_NOSYSTEM: "1",
           GIT_CONFIG_GLOBAL: "/dev/null",
+          // A key answers the sign-in check, so it does not run the real agent CLI from PATH.
+          ANTHROPIC_API_KEY: "test-key",
         },
         doctorOverrides: { checkGitIdentity: gitCommitIdentityCheck },
       },
@@ -725,6 +762,7 @@ describe("runNonInteractiveWorkerInit", () => {
         method: "github" as const,
         url: "https://example.supabase.co/auth/v1/authorize?provider=github",
         redirectTo: "http://127.0.0.1:17865/auth/callback",
+        confirmationCode: "BCDF-GHJK",
         expiresAt: "2026-11-26T12:30:00.000Z",
       };
     };
@@ -843,7 +881,7 @@ describe("runNonInteractiveWorkerInit", () => {
       );
     });
 
-    test("--sign-in starts the sign-in and puts {url, method, expiresAt, complete} in the report", async () => {
+    test("--sign-in starts the sign-in and puts it, with its confirmation code, in the report", async () => {
       const calls: unknown[] = [];
       const report = await run(
         { tracker: "jira", taskQuery: "project = APP", signIn: { method: "github" } },
@@ -857,17 +895,16 @@ describe("runNonInteractiveWorkerInit", () => {
       const complete = `devintern worker login --workspace ${join(workspaceDir, "workspace.toml")} --complete`;
       expect(report.signIn).toEqual({
         url: "https://example.supabase.co/auth/v1/authorize?provider=github",
+        confirmationCode: "BCDF-GHJK",
         method: "github",
         expiresAt: "2026-11-26T12:30:00.000Z",
         complete,
       });
-      expect(Object.keys(JSON.parse(JSON.stringify(report)).signIn).sort()).toEqual([
-        "complete",
-        "expiresAt",
-        "method",
-        "url",
-      ]);
+      expect(Object.keys(JSON.parse(JSON.stringify(report)).signIn).sort()).toEqual(
+        ["complete", "confirmationCode", "expiresAt", "method", "url"].sort(),
+      );
       expect(report.result).toBe("action_required");
+      expect(report.nextSteps[0].message).toContain("if the page asks for a code, it is BCDF-GHJK");
       expect(report.nextSteps[0]).toMatchObject({
         id: "complete-sign-in",
         command: complete,
@@ -879,7 +916,10 @@ describe("runNonInteractiveWorkerInit", () => {
       );
       expect(text).toContain("https://example.supabase.co/auth/v1/authorize?provider=github");
       expect(text).toContain(complete);
-      expect(text).toContain("open the address above, then run");
+      expect(text).toContain("BCDF-GHJK");
+      expect(text).toContain(
+        "open the address above and sign in (if the page asks for a code, enter BCDF-GHJK), then run",
+      );
     });
 
     describe("--start and --no-relay", () => {
@@ -1613,13 +1653,15 @@ describe("runNonInteractiveWorkerInit", () => {
     const report = await run(
       { tracker: "jira", taskQuery: "q", envFile },
       {
+        processEnv: { GITHUB_TOKEN: "ghp_test-pr-token" },
         probe: async (_tracker, env) => {
           probed.push(env);
         },
       },
     );
     expect(report.error).toBeUndefined();
-    expect(probed[0]).toMatchObject(JIRA_ENV);
+    const { GITHUB_TOKEN: _github, ...jiraOnly } = JIRA_ENV;
+    expect(probed[0]).toMatchObject(jiraOnly);
     const saved = readFileSync(join(workspaceDir, ".env"), "utf8");
     // The quoted token equals the parsed value, so it is not rewritten.
     expect(saved).toContain(`JIRA_API_TOKEN="${JIRA_ENV.JIRA_API_TOKEN}"`);
@@ -1648,6 +1690,71 @@ describe("runNonInteractiveWorkerInit", () => {
     expect(saved).toContain("JIRA_DEFAULT_PROJECT_KEY=APP");
     expect(saved).not.toContain("WEBHOOK_QUEUE_DB");
     expect(saved).not.toContain("other@acme.test");
+  });
+});
+
+describe("worker init --non-interactive action_required closing line", () => {
+  const action = (name: string): InitCheck => ({
+    name,
+    label: name,
+    status: "action",
+    message: `${name} needs a person`,
+  });
+  const authorize = (id: string): NonInteractiveInitReport["nextSteps"][number] => ({
+    id,
+    message: id,
+    command: `devintern worker connect ${id.replace("_authorize", "")}`,
+  });
+  const closingLineFor = (overrides: Partial<NonInteractiveInitReport>) =>
+    renderNonInteractiveReport({
+      ...emptyInitReport("/tmp/workspace"),
+      result: "action_required",
+      persisted: true,
+      ...overrides,
+    }).at(-1);
+
+  test("lists both the tracker and GitHub when credentials, repo, and GitHub credential are actions", () => {
+    const line = closingLineFor({
+      tracker: "jira",
+      checks: [action("credentials"), action("repo"), action("github-credential")],
+      nextSteps: [authorize("jira_authorize"), authorize("github_authorize")],
+    });
+    expect(line).toContain("connect Jira and GitHub");
+  });
+
+  test("names a GitHub Issues tracker GitHub rather than Linear", () => {
+    const line = closingLineFor({
+      tracker: "github",
+      checks: [action("credentials"), action("repo")],
+      nextSteps: [authorize("github_authorize")],
+    });
+    expect(line).toContain("connect GitHub");
+    expect(line).not.toContain("Linear");
+  });
+
+  test("includes sign-in when repository access and entitlement are actions", () => {
+    const line = closingLineFor({
+      checks: [action("entitlement"), action("repo")],
+      nextSteps: [
+        { id: "sign-in", message: "Sign in", command: "devintern worker login github" },
+        authorize("github_authorize"),
+      ],
+    });
+    expect(line).toContain("sign in, then connect GitHub");
+  });
+
+  test("includes sign-in and every connect target", () => {
+    const line = closingLineFor({
+      tracker: "linear",
+      checks: [
+        action("credentials"),
+        action("repo"),
+        action("github-credential"),
+        action("entitlement"),
+      ],
+      nextSteps: [authorize("linear_authorize"), authorize("github_authorize")],
+    });
+    expect(line).toContain("sign in, then connect Linear and GitHub");
   });
 });
 

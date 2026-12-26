@@ -156,18 +156,23 @@ export function createSandboxHome(prefix = "devintern-e2e-home-"): string {
  * nono's Linux profile's `system_write_linux` group grants write on `/tmp`
  * itself, so a workspace under the OS temp dir is writable regardless of the
  * explicit policy grants. Tests that prove a grant therefore keep the whole
- * fixture outside that broad grant.
+ * fixture outside that broad grant. `/tmp` counts even when `TMPDIR` points
+ * elsewhere (see {@link sandboxProviderTempGrants}).
  *
+ * @param bases - Candidate bases, most preferred first.
+ * @param tempRoots - Real paths of the temp roots the base must stay outside of.
  * @returns A writable base outside the OS temp dir, or undefined when the host
  *   offers none (callers must skip rather than assert a false grant).
  */
-export function sandboxRootBaseOutsideTemp(): string | undefined {
-  const tempRoot = realpathSync(tmpdir());
-  for (const base of sandboxHomeBases()) {
+export function sandboxRootBaseOutsideTemp(
+  bases: readonly string[] = sandboxHomeBases(),
+  tempRoots: readonly string[] = sandboxProviderTempGrants(),
+): string | undefined {
+  for (const base of bases) {
     try {
       mkdirSync(base, { recursive: true });
       const resolved = realpathSync(base);
-      if (isAtOrBelow(resolved, tempRoot)) continue;
+      if (tempRoots.some((root) => isAtOrBelow(resolved, root))) continue;
       // Probe the write by creating a directory: an enclosing sandbox can deny
       // the write while `access()`/`mkdir -p` on an existing base still pass.
       const probe = mkdtempSync(join(resolved, "devintern-e2e-root-probe-"));
@@ -178,6 +183,27 @@ export function sandboxRootBaseOutsideTemp(): string | undefined {
     }
   }
   return undefined;
+}
+
+/**
+ * Skip reason for tests that need a fixture root outside the OS temp dir.
+ *
+ * Without one, {@link createSandboxHome} falls back to a temp location, where
+ * nono refuses to start with HOME and Docker Sandboxes refuses worktrees.
+ *
+ * @param bases - Candidate bases (see {@link sandboxRootBaseOutsideTemp}).
+ * @param tempRoots - Temp roots (see {@link sandboxRootBaseOutsideTemp}).
+ * @returns Why the test must skip, or undefined when it can run.
+ */
+export function outsideTempSkipReason(
+  bases?: readonly string[],
+  tempRoots: readonly string[] = sandboxProviderTempGrants(),
+): string | undefined {
+  if (sandboxRootBaseOutsideTemp(bases, tempRoots) !== undefined) return undefined;
+  return (
+    `no writable fixture base outside the OS temp dir (${tempRoots.join(", ")}); ` +
+    "is the checkout under it?"
+  );
 }
 
 /**
@@ -394,6 +420,15 @@ report="\${E2E_SANDBOX_REPORT:?E2E_SANDBOX_REPORT is required}"
 record() {
   printf '{"check":"%s","ok":%s,"detail":"%s"}\\n' "$1" "$2" "\${3:-}" >> "$report"
 }
+# Remove a probe file with the system rm (command -p ignores the caller's PATH,
+# which may put an rm wrapper nono cannot execute first) and record a failed
+# probe-cleanup check when the file is still there.
+cleanup() {
+  command -p rm -f "$1" 2>/dev/null
+  if [ -e "$1" ]; then
+    record probe-cleanup false "could not remove $1"
+  fi
+}
 
 cap="\${NONO_CAP_FILE:-}"
 if [ -n "$cap" ] && [ -f "$cap" ]; then
@@ -405,7 +440,7 @@ record working-dir true "$(pwd)"
 
 if printf probe > .sandbox-probe-write 2>/dev/null; then
   record working-dir-write true "$(pwd)/.sandbox-probe-write"
-  rm -f .sandbox-probe-write
+  cleanup .sandbox-probe-write
 else
   record working-dir-write false denied
 fi
@@ -420,7 +455,7 @@ output_dir="\${DEVINTERN_OUTPUT_DIR:-}"
 if [ -n "$output_dir" ] && mkdir -p "$output_dir" 2>/dev/null &&
   printf probe > "$output_dir/sandbox-probe-write" 2>/dev/null; then
   record output-write true "$output_dir"
-  rm -f "$output_dir/sandbox-probe-write"
+  cleanup "$output_dir/sandbox-probe-write"
 else
   record output-write false denied
 fi

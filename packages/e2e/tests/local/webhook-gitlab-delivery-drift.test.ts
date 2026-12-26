@@ -20,7 +20,8 @@
  *   push; the same delivery for the current head does run.
  */
 
-import { afterEach, expect, test } from "bun:test";
+import { expect, test } from "bun:test";
+import { afterEachCleanup } from "../../helpers/cleanup-hooks";
 import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
 import { cliPath } from "../../helpers/fixture-workspace";
@@ -64,7 +65,7 @@ const CI_GREETING = 'export const greeting = "Hello, CI!";\n';
 /** Everything a test created, torn down by `afterEach` even after a failure. */
 const owned: ScenarioOwner = {};
 
-afterEach(async () => {
+afterEachCleanup(async () => {
   await cleanupScenario(owned);
 });
 

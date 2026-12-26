@@ -1,5 +1,276 @@
 # @devintern/code Changelog
 
+## [2.55.0] - 2026-12-25
+
+Model routing and workspace advice release: a worker can choose the implementation model from the predicted size and traits of a task and compare models on a fair split, `worker advise` reports recurring workspace problems, and pull request reviews get an answer to every comment. A blocked ad-hoc task can be answered when it is re-queued, and jobs wait instead of using up retries when the AI provider refuses the network.
+
+### Added
+
+- **Model routing**: `[[model_routing.rules]]` in `workspace.toml` choose the implementation model from the size and traits the feasibility check predicts, either fixed or from a weighted split. The choice is kept for the task's later runs and shown in the task log, `worker runs show`, and on the run page. Without rules nothing changes
+- **Compare models**: `devintern worker stats` (text and `--json`) and the dashboard Stats view show pull request outcomes per implementation harness and model (merged, CI fixes, feedback, tokens per merged PR), and compare the models of each routing split on the tasks the split assigned
+- **`devintern worker advise`**: finds recurring workspace problems, such as schedules that stopped running, automations that keep failing, and CI repairs that change nothing, and shows each with its numbers and a next step. Findings can be dismissed and reopened, and are also available from `GET /api/advisor` and the `get_advisor_findings` MCP tool
+- **Answers on pull request reviews**: the agent answers questions and explains declined suggestions on the pull or merge request, so every comment it handles gets a visible outcome
+- **Answer a blocked ad-hoc task**: `devintern worker add --resume <key> --message <text>`, or the reply field on the dashboard run page, sends the agent your answer with the re-queue
+- **Search runs**: the dashboard Runs page and `devintern worker runs --search <text>` find runs by ticket key, title, repository, automation, branch, or PR number. Dashboard rows show the task title
+- **More token usage**: tokens are recorded for Grok Build and OpenCode, and cache-write tokens for Claude Code and Codex are shown in `worker stats`, `worker runs show`, and the dashboard
+- **Pull request titles in the dashboard**: rows on the Pull requests page lead with what each PR is about
+- **Try mode explains its suggestions**: each suggested first task is listed with a reason and its files, the most useful first, with the elapsed time during the scan. The first PR is titled with the task title alone
+
+### Fixed
+
+- **Merging the PR closes the GitHub issue**: the PR body says `Closes #<issue>`, or `Part of #<issue>` for unfinished work, when the issue is in the PR's repository. GitLab merge requests do the same, and closing keywords copied from ticket titles no longer close unrelated issues
+- **Jobs wait when the AI provider refuses the network** (HTTP 403 in Claude Code): the job moves to the next harness or is deferred without using up a retry, and the reason says to check the VPN, proxy, or region
+- **CI repair re-runs the failed job once**: when the agent decides no code change is right, the worker re-runs the failed GitHub Actions jobs once per commit instead of asking the agent again, and hands the PR to a person if that is not possible. Re-running needs the optional **Actions: Write** permission
+- **`devintern init` continues an unfinished worker setup** instead of stopping at "This checkout is registered", and `worker doctor` names a missing ready-tasks query
+- **One prompt fewer in the worker wizard** (DEV-228): it goes straight to the sign-in address, where Enter skips, instead of asking whether to sign in first
+- **Kimi Code works**: `AGENT_HARNESS=kimi` builds the right flags for the newer Kimi Code as well as the older `kimi-cli`, and the sandbox grants access to `~/.kimi-code`
+- **Separate temp directory for each agent run**, removed when the run ends, so one run's cleanup no longer deletes another's scratch files
+- **Pre-push validation** no longer runs the hook again when the fix agent's own push already ran and passed it for that commit
+- **State database**: processes that open the same database at once no longer crash with "duplicate column name"
+- **Dashboard Inbox**: delegated-work rows show how many PRs merged, are open, or were closed instead of "N PRs open" forever, and long link lists are collapsed
+- **Dashboard plan notifications** open the plan in the dashboard you are using
+
+### Technical
+
+- Auto-merge split into focused modules (types, decision, CI gate, safety review, status) with no intended behavior change
+- Offline e2e coverage for the GitHub App in `webhook serve`, GitLab relay connection and artifact uploads, auto-merge gates, sign-in hand-off, conformance review, MCP task waiting, Bitbucket pull request diffs, and harness token usage; four worker tests no longer fail on a busy machine
+
+## [2.54.0] - 2026-12-24
+
+Public repositories and agent usage release: a signed-in account can run the worker and `webhook serve` on public repositories without a paid plan, every agent step records its model, time and tokens, and `verify` and `auto-review` can use their own harness and model. A signed-out agent is reported at setup and no longer counts as a failed attempt at a ticket, and tasks the worker is holding are listed with the reason and can be cancelled immediately.
+
+### Added
+
+- **Free for public repositories**: a signed-in account without a paid plan can run the worker, single tasks, and `devintern webhook serve` on repositories confirmed public. Private, internal, and unknown-visibility repositories are held with the reason and the plan they need. `worker doctor`, `init`, and service install show the coverage per repository, and the PR footer stays on for this tier
+- **Own model for `verify` and `auto-review`**: set `harness`, `model`, `effort`, and `fixModel` on either pipeline step to review with a different or cheaper model than the implementation. If the step's harness is limited or cannot start, the pass runs on the task's own harness
+- **Agent time and tokens per step and model**: the dashboard Stats view and run page, and the matching `worker` commands with `--json`, show which steps and models use the most agent time and tokens, and how often each model's verify passes approve the work. Tokens are recorded for Claude Code and Codex
+- **Predicted task size and traits**: the feasibility check records the expected PR size and the kind of judgment a task needs, shown in `worker runs show` and on the run page. The prediction does not change the run
+- **Open automation suggestions in one place**: the dashboard Inbox lists open suggestions from all automation runs, and `devintern worker suggestions` prints them. `devintern worker add --suggestion <id>` links a new task to the suggestion it covers and marks it delegated
+- **Held tasks in the queue**: the dashboard's Queued list shows tasks the worker has claimed but not started, with the reason (daily cap, memory, disk space, or a free slot)
+- **Recommended answers on plan questions**: when the plan supervisor offers options it recommends one with a reason, shown on the dashboard, in `worker plans`, and in notifications
+- **Shorter GitHub Issues setup** (DEV-235): the wizard takes the repository from `origin` when it can and no longer asks for status labels. Use `--customize` to be asked for the repository
+- **CI repair explains itself**: when the agent decides no code change is right, the "I could not fix" comment on the pull or merge request quotes what it found
+- **Dashboard Runs filters in the URL**: filters and page survive Back and reload, and a filtered list can be bookmarked or shared
+
+### Fixed
+
+- **Public repositories: only trusted text reaches the agent**: on a public GitHub repository, issue comments from people without write access are left out of the prompt and no longer retry a task, and an outsider's issue is held when it was edited after the trigger label was applied, or when only accounts without write access applied the label. Someone with write access re-applies the label to release it; for a labelling bot, add it to `GITHUB_TRUSTED_BOTS`
+- **Signed-out agents**: setup and `worker doctor` report an installed but signed-out agent as a step to take instead of ready, and a sign-out during a run is a start failure that is retried with backoff instead of a failed attempt that leaves the ticket stuck
+- **Cancelling a held ad-hoc task takes effect immediately** instead of when the task is admitted
+- **`worker harness clear-limit` releases ad-hoc tasks** held for that harness, and `--until` can shorten a limit
+- **`webhook serve` waits until the stated reset time** of a structured usage limit instead of 10 minutes, and charges the limit to the harness that ran
+- **Webhook deliveries run once**: a restart no longer re-runs a delivery that a redelivery already handled
+- **Pollers wait during a pending restart**: tracker polling, CI repair, and auto-merge no longer claim ready work on every poll while the worker waits to restart
+- **Disk gate on small filesystems**: the free-space and inode limits are capped at 10% of the filesystem, so a small `/tmp` no longer holds every job forever
+- **Dashboard "over capacity" warning** appears only when more jobs run than the scheduler allows
+- **Plans: a partial task with a PR** counts as delivered and no longer raises a "did not finish" question
+- **Automation suggestions are stored again**: trimming late replies from the final report no longer drops the suggestions block
+- **Git hook repair sees the failure**: the fix prompt includes the failing hook output and asks the agent to re-run only the failing check first
+- **Auto-merge and conflict runs keep their result** when the child process closes before its result data arrives
+- **Assistant and plan supervisor turns honor `AGENT_CLI_PATH`**
+- **OAuth token refresh while offline** reports a temporary network outage instead of asking to sign in and connect again
+- **PR creation refused**: the advice names the credential that was actually used, and `worker doctor` says to grant write access when a `GITHUB_TOKEN` can push but cannot open pull requests
+- **`worker doctor` SSH remotes**: a refused SSH remote gets an SSH key, host key, or network hint instead of HTTPS credential advice, and long git errors keep the reason at the end
+- **Setup wizard**: a failed DevIntern sign-in is asked again instead of being treated as skipped, and a first try run that did not finish is reported as such and keeps its task available
+- **`--json` read failures**: `worker overview`, `queue`, `runs`, and the other read commands print one JSON error object instead of nothing
+- **Bypassed hooks are still flagged**: a report such as "could not commit without `--no-verify`" is listed as a verification caveat again
+- **Branches are pushed with full refspecs**, so a tag with the same name or a `push.default` setting no longer breaks or redirects the push
+- **Live worker state is protected**: scripts and tests that import DevIntern modules can no longer write to the live state database
+- **Owner-only files**: new `workspace.toml` and generated task files are readable only by their owner, and rewriting tracker settings keeps the existing file mode
+- **Markdown task keys made only of dots** are rejected, so output cannot land outside the task's own directory
+- **Auto-review git commands and CLI lookups run without a shell**, so quoting no longer affects them
+- **Agents keep logs and scratch files in a private temp directory**, so concurrent runs no longer overwrite each other's output
+- **`devintern --help`** shows the repository default branch as the `--pr-target-branch` default
+
+### Technical
+
+- Moved to Bun 1.5.0, `bun check` for type checking, and `bun test --parallel` for the unit tests
+- The webhook review commit, pre-push check, and push loops share one git hook retry engine
+- The release workflow waits longer for npm to serve a new version before publishing to the MCP Registry
+- Offline e2e coverage for usage-limit failover, webhook crash recovery, orchestrator plans, dashboard proposals and suggestions, CI repair, agent merge review, and public repositories; Unix socket tests are skipped when the sandbox refuses sockets
+
+## [2.53.0] - 2026-12-21
+
+Disk pressure and failure-reporting release: the worker pauses new jobs when the temp or workspace filesystem is nearly full, a scheduled automation that fails to start records a failed run and retries once instead of silently losing the occurrence, and the CI-fix log excerpt keeps the first error when many tests fail.
+
+### Added
+
+- **Worker pauses new jobs when disk is nearly full**: when the temp or workspace filesystem runs low on space or inodes, the worker holds new jobs (running jobs continue), logs why, and shows "Waiting for free disk space" on the dashboard instead of starting jobs that fail with `ENOSPC`. Set `DEVINTERN_DISK_ADMISSION=0` to turn it off
+
+### Fixed
+
+- **Scheduled automation start failures no longer drop the occurrence**: a scheduled run or estimation that fails to start records a failed run with the reason and queues one catch-up a few minutes later, and a child that dies before creating its run is recorded as failed
+- **CI-fix log excerpt keeps the first error**: when a log is over budget, runs of `(fail)`/`(pass)` lines are collapsed and whole lines are kept from the start and the end, so the agent sees the first error and stack trace instead of only per-test summary lines
+- **Wizard and doctor list the sign-in before `connect github`**: the "what is left" output in `init`/`worker init` and the `worker doctor` closing line put the DevIntern sign-in first, list each step once, and number multiple steps
+- **Push failures caused by the user's setup are not reported as crashes** (DEVINTERN-1B): a push rejected by a hook, remote rule, credentials, or network still fails the run but is no longer sent to error tracking
+
+### Technical
+
+- CI failure watcher split into focused modules (auth-failure throttle, CI-fix CLI, green backoff, log excerpt) to stay within the lint ratchet
+- Offline e2e coverage for the worker daily caps and host memory/disk admission, hook-rejected WIP commit resume, Sentry integration token refresh through the relay, and `LICENSE_KEY` admission and revocation on the worker daemon
+
+## [2.52.0] - 2026-12-20
+
+Review worktree and CI-fix release: idle PR review worktrees live under the workspace instead of the temp directory and are cleaned up at startup and hourly, dead Sentry authorizations recover through the relay without a manual reconnect, and the CI-fix prompt names the commit the checks failed on.
+
+### Added
+
+- **CI-fix prompt names the failing commit**: the prompt for a failing CI run includes the short SHA the checks failed on and says it is the current head of the branch, so the agent investigates CI-only differences instead of assuming the failure is stale
+
+### Fixed
+
+- **Review worktrees are kept on disk, not in the temp directory**: idle PR worktrees default to `<workspace>/review-worktrees`, so a tmpfs `/tmp` no longer runs out of inodes and fails every worker job with `ENOSPC`. Idle worktrees are cleaned up before a new lease is written, at worker startup and hourly, and auto-merge defers on `ENOSPC` instead of spending the PR's attempts
+- **Dead Sentry authorizations are retried**: a dead authorization asks the relay to recover it at most every 15 minutes, so a lost token refresh no longer needs a manual reconnect
+- **Committing without `--no-verify` is not reported as a bypassed check**: a delivery report that says it committed without `--no-verify` is no longer listed as a verification caveat, while any other mention still is
+- **CI fix agent making no changes is not reported as a crash** (DEVINTERN-1X): the run still records as failed but is no longer sent to error tracking
+
+### Technical
+
+- Offline e2e coverage for the dashboard port retry, Linear agent-session stop during publishing, orchestrator plan results reported to T3 Code threads, and Sentry auto-fix from a deep workspace path with a 403 token in source health; run-harness test mocks keep the real run-recorder exports
+
+## [2.51.0] - 2026-12-19
+
+Usage limits and GitHub sign-in release: a run interrupted by a usage limit keeps its work, stays on its branch and resumes the agent session, limits are detected per harness from typed events instead of matching agent text, and harnesses that report quota are routed away from before they run out. `worker connect github` and `worker init` set up "Sign in with GitHub" instead of a personal access token, tasks delegated from a T3 Code thread report their results back to it, and runs whose process died are settled instead of staying in progress.
+
+### Added
+
+- **Sign in with GitHub in `worker connect` and `worker init`**: `devintern worker connect github` and the setup wizard connect GitHub through the DevIntern AI App instead of a personal access token. Non-interactive `worker init` prefers sign-in over a saved `gh` token, even for users not signed in to DevIntern yet, and `worker doctor` counts `--create-pr` and `open_pr` when checking for a GitHub credential
+- **`connect github` offers sign-in when another worker owns the repository**: when another live worker serves the repository's events and the workspace has no usable GitHub credential, sign-in still runs without taking the registration over
+- **Usage limit mid-run: preserve work and resume**: a run stopped by a usage limit saves its work, and the retry stays on the same branch and continues where the limit hit instead of starting over on an `-attempt-2` branch. A retry on the same harness resumes the agent session with a short continuation prompt, also when a Git hook rejected the WIP commit
+- **`usage_limit_resume = "wait"`**: holds a task that hit a usage limit until the harness it ran on is available again, then resumes it there. The default, `"failover"`, keeps retrying on the next harness
+- **Quota-aware routing**: harnesses that report remaining quota are routed away from before they hit a hard usage limit
+- **Results reported back to T3 Code threads**: settled tasks delegated from a T3 Code thread report their PR and summary back to it, and orchestrator plans post when they complete or block and for each question or blocker
+- **Plans: dismiss supervisor questions**: DevIntern's questions about a task close when the task moves on, and a person can dismiss any open question
+- **Dashboard run detail links a newer attempt**: a failed or escalated run's page links to the newest attempt at the same work and its PR, and warns before retrying a run that was superseded
+- **Dashboard port retry**: when the dashboard port is in use, the worker retries in the background, names the process holding the port, and logs when the dashboard comes up
+
+### Fixed
+
+- **Usage limits decided when the agent exits**: an agent that reads or quotes a usage-limit message is no longer killed and its harness sidelined; limits are detected per harness from typed events, a first limit is rechecked after 10 minutes, and a result completed before the limit is kept instead of deferred
+- **Runs whose process died are settled**: such runs no longer stay `in_progress`, their work is kept for resume, and `worker cancel` clears them without a restart
+- **Worker restart hold keeps queued work**: during `worker restart --when-idle` or an idle self-update, queued tasks no longer spend their deferral budget or pick up a backoff, and scheduled automations that come due run once admissions reopen instead of being lost
+- **Stored GitHub connection needing re-authorization stops the run early**: the run fails before any clone or agent work and names `devintern worker connect github`
+- **Onboarding: a GitHub repo with no PR credential no longer reads as ready**
+- **Clone, fetch and doctor use team credentials**: a private HTTPS repository whose token lives in a team's `env_file` is cloned and checked with that token
+- **Doctor repo access fixes for GitHub sign-in** name the DevIntern AI App installation instead of `GITHUB_TOKEN`
+- **`connect github` reporting**: an unfinished sign-in is no longer reported as connected, a working credential alongside an ownership conflict is no longer a failure, and worker ownership stays current after connects and disconnects
+- **Wizard GitHub setup**: skipping GitHub sign-in saves the setup instead of re-asking and aborting, and an exported `GITHUB_TOKEN` (or `GITLAB_TOKEN`) is used instead of failing with "GITHUB_TOKEN is required". Setup says pull requests are marked "with DevIntern AI"
+- **`worker login --json`**: relay pairing no longer crashes with a stack overflow
+- **Delivered tasks get a normal commit message**: saved WIP preservation commits are reworded before verification and auto-review, so a pull request no longer merges as a WIP commit
+- **Linear stop reports what was published**: a stop during publishing reports a branch that was pushed or a PR that was opened
+- **Auto-merge records the real error** instead of "task process died" when the merge step throws
+- **Task worktree names are capped** so long error-monitor task paths no longer fail with "File name too long"
+- **No warning for a missing `pr_status`** on a default setup
+- **Code-host responses are checked**: GitHub, GitLab and Bitbucket responses are parsed field by field, so one null `html_url` no longer hides other open PRs or skips labels; malformed GitHub responses are never treated as transient; an unreadable PR state is retried instead of answered as closed; and GitLab CI never reports success when a job or status entry is unreadable
+- **Task output and prompt temp files are private**: they live in per-user directories with owner and mode checks instead of fixed names under the shared temp directory
+- **Expected setup errors are not reported as crashes**: an expired GitHub connection (DEVINTERN-1T) and a missing GitHub configuration at PR creation (DEVINTERN-1R) are no longer sent to error tracking
+
+### Technical
+
+- Jira and Azure DevOps API responses are parsed where they enter, and the `no-explicit-any` exemption is removed
+- License checks pin the Polar API version to `2026-10`
+- Offline e2e coverage for usage-limit work preservation and session resume, worker auto-merge when GitHub rejects the merge, and T3 Code thread result reports; tests no longer leak temp directories
+
+## [2.50.0] - 2026-12-16
+
+Error monitors and GitHub connection release: Sentry issues that regress after a fix are worked again, fix PRs get issue-based titles that no longer resolve the Sentry issue on open, and the Sentry comment links the PR. The CLI can use a stored GitHub connection token refreshed through the relay, `worker doctor` checks that the relay holds a route for every connected integration, and the webhook server caps request bodies.
+
+### Added
+
+- **Error monitors act again on regressed issues**: a Sentry issue that regresses after being fixed runs once more for each regression, on its own task key and branch, unless an earlier fix PR for it is still open
+- **Error-monitor PR titles name the issue, and the Sentry comment links the PR**: fix PRs read `[<task-key>] <SHORT-ID>: <issue title>`, and a successful run comments `DevIntern opened a fix: <PR URL>` on the Sentry issue. Titles carry no closing keyword, so opening a fix PR no longer marks the Sentry issue resolved
+- **`worker doctor` checks relay routes**: a new **Relay routes** row compares connected Sentry, Linear, Jira, GitLab and GitHub integrations with the relay's registrations and prints the `devintern worker connect …` command (or `--takeover`) for anything missing. See `docs/code/relay.md`
+- **Stored GitHub connection**: GitHub access can come from a GitHub connection stored in the workspace and refreshed through the relay, after an explicit `GITHUB_TOKEN` and before a custom GitHub App. It is used by PRs, reviews, GitHub Issues, git operations and agent processes
+- **Hint for mistyped worker commands**: `devintern connect sentry` and similar word-only arguments print ``Did you mean `devintern worker connect sentry`?`` instead of pulling the repo and failing with tracker errors
+
+### Fixed
+
+- **Webhook server caps the request body**: bodies over 25 MiB get `413 Payload too large` before any signature or JSON work
+- **Sentry fix agent rejects bad input instead of hiding crashes**: the task brief tells the agent to validate invalid input or state with a clear error rather than swallow it or fall back to a default
+- **Wizard try run no longer causes a base-branch prompt**: after "Try it on this repo first", `devintern worker init` switches back to the starting branch and does not offer the run's branch as the base
+- **`worker logs` levels**: lines with `error` or `warn` inside a path or hyphenated name (such as `error-fixes/…`) are no longer shown as errors, and the fleet start line shows the task file name
+- **Linear and Sentry connect with newer relays**: when the relay registers the Sentry installation or Linear organization during the token exchange, the separate registration call is skipped; older relays still work
+- **GitHub connections without a login**: a GitHub token saved without the user's login and id is still used, and the identity is filled in later
+
+### Technical
+
+- GitHub App API responses are parsed with zod instead of cast to `any`
+- Offline e2e coverage for Sentry regressions and fix PR titles, the stored GitHub OAuth token, and `worker connect linear --api-key` and `jira --api-token` relay registration
+
+## [2.49.0] - 2026-12-15
+
+Sentry integration release: `devintern worker connect sentry` can connect Sentry through the DevIntern integration instead of a hand-made auth token, and new Sentry issues now start a fix right away instead of waiting for the next poll. `worker doctor` checks that `GITHUB_TOKEN` can open pull requests, stacked PRs no longer stay stale after a restack conflict, and the setup wizard asks GitLab and Bitbucket checkouts for their own token.
+
+### Added
+
+- **Connect Sentry through the DevIntern integration**: on sentry.io, `devintern worker connect sentry` installs the integration in Sentry, takes a one-time claim code and lets you pick projects; tokens are stored in `~/.devintern/credentials/sentry.json` and renewed through the relay. New flags `--no-wait`, `--claim <code>` and `--token` (the auth-token flow, still required for self-hosted Sentry), and `--json` emits `sentry_authorize` and `sentry_project` steps. `worker init --customize` offers the integration first, and `worker doctor` reports its state. See `docs/code/sentry-integration.md`
+- **Sentry issues trigger an immediate poll**: with the integration, a new Sentry issue polls the matching monitors right away, and uninstalling the integration flags the credential and logs `devintern worker connect sentry --org <slug>` to reconnect
+- **`worker doctor` checks that `GITHUB_TOKEN` can open pull requests**: a token that can push but lacks Pull requests: Read and write fails the check with the permission to grant
+
+### Fixed
+
+- **Sentry issue webhooks reach the worker**: connecting the integration registers the Sentry installation with the relay, so issue events are delivered instead of dropped. Re-run `devintern worker connect sentry` to repair an installation connected earlier
+- **Sentry integration for allowlisted accounts**: the capability check sends your sign-in token, and a relay that refuses the integration shows a message pointing to `devintern worker connect sentry --token`
+- **PR creation 403 is actionable**: a GitHub token without pull request permission fails PR creation with the permission to grant instead of GitHub's bare "Resource not accessible" text, and the failure is no longer retried
+- **Stacked PRs no longer stay stale after a restack conflict**: when rebasing onto the new base conflicts, the base is merged in instead; a real conflict is left for base sync, and a rewritten base asks for a manual rebase. A conflict is retried when the base moves, without restarting the worker
+- **Wizard asks GitLab and Bitbucket checkouts for their own token**: `devintern worker init` follows the `origin` host, asking GitLab checkouts for a `GITLAB_TOKEN` and naming `BITBUCKET_TOKEN` for Bitbucket, instead of asking for a GitHub token
+
+### Technical
+
+- Bitbucket PR responses are parsed with zod instead of cast to `any`
+- Lockfile updates for `tar` and `minimatch` security advisories
+- Offline e2e coverage for Sentry relay events, the PR-permission doctor probe, stacked PR restack conflicts, GitHub address-review `--ci-feedback`, the GitHub Issues one-shot lifecycle, and relay registration for Trello, Asana and Azure DevOps
+
+## [2.48.0] - 2026-12-15
+
+PR review and plans release: the dashboard shows agent PR diffs in place with the PR description, comments and a per-file "Viewed" checkbox, and groups PRs by repository. Plans compare open PRs of the same plan in pairs and re-review finished tasks after contract changes. Linear, GitHub and GitLab attachments are now downloaded during task runs, rebased review branches are pushed with a lease, and an unreachable sign-in server no longer counts as signed out.
+
+### Added
+
+- **Dashboard: view agent PR diffs in place**: each row on **Pull requests** has a **Diff** link to an in-dashboard page with the changed files, additions and deletions, collapsible files and a unified/split toggle. Large files and lockfiles start collapsed, and very large PRs say what was left out
+- **Dashboard PR diff: description, comments and "Viewed"**: the diff page shows the PR description and comments (sanitized markdown, read-only), a "Viewed" checkbox per file with an "N of M files viewed" count, and renders only the diff lines near the screen so large diffs stay fast
+- **Dashboard: PRs grouped by repository**: the Pull requests page shows a header with each repository's name and PR count, followed by its PRs
+- **Plans: paired interface review**: open PRs of the same plan in different repositories, or with no dependency between them, are compared in pairs; a mismatch goes to the supervisor with both sides and shows under both tasks in `plans show`, the dashboard plan page and the final report
+- **Plans: exact interfaces for cross-repo tasks**: proposing a plan warns when tasks in different repositories have no `Interfaces` section with a literal JSON or HTTP example, and finished open PRs are reviewed again after `amend_contract` or when a follow-up task finishes. See `docs/code/orchestrator.md`
+
+### Fixed
+
+- **An unreachable sign-in server no longer counts as signed out**: a signed-in worker with a paid license keeps running on its last successful license check for up to 72 hours when the sign-in server cannot be reached. Without such a check, it says the server is unreachable, and rechecks after 5 minutes when paused. At startup, `devintern worker` and `devintern webhook serve` stay running and check again every 5 minutes until the server answers
+- **Linear, GitHub and GitLab attachments are downloaded**: files attached to or embedded in issue descriptions and comments are saved to the task's `attachments` folder and `task-details.md` links to the local copies; a second file with the same name is saved as `image-2.png` instead of being skipped. Credentials stay pinned to each tracker's upload host
+- **Rebased review branches are pushed with a lease**: when review feedback asks for a rebase, `address-review` and the webhook review pipeline publish the rewritten PR branch with a lease instead of failing as diverged
+- **Jira incomplete-run comments no longer claim success**: short agent output on an incomplete run is shown as printed, or "The agent produced no output." when there is none
+- **Agent exit reason skips the Claude Code workspace-trust notice**: the real error, such as a Claude subscription billing problem, is recorded instead
+- **Markdown tasks with `status: To Do` match the default query**: status values now match ignoring case, spaces, `-` and `_`, so `To Do`, `TODO`, `to-do` and `to_do` all match `status=todo`
+- **Plan view reads a consistent snapshot**: `plans show` and the plan list no longer report an open question alongside an idle supervisor
+
+### Technical
+
+- The release workflow smoke-tests the packed tarball before publishing it
+- Offline e2e coverage for agent PR diff and discussion, attachment downloads for Linear, GitHub Issues and GitLab, confidential tasks on GitHub, open-question and max-turns halts, review pushes with a lease, and Worker Pilot activation and session expiry
+- Faster unit tests for relay capability probes, and agent-process tests no longer inherit worker output forwarding
+
+## [2.47.0] - 2026-12-11
+
+Sign-in and confidentiality release: CLI sign-in now prints a confirmation code to type in the browser, confidential tasks keep their ticket text out of commits, PRs and pushed branches, and the dashboard demo export leaves out security-sensitive runs. Runs that stop on agent questions or the max-turns limit are escalated instead of recorded as succeeded, and verify no longer spends fix rounds on requirements that belong to another repository.
+
+### Added
+
+- **Sign-in confirmation code**: every `devintern login` method prints a short code such as `BCDF-GHJK` next to the sign-in link. If the devintern.com page asks for it, type the code from your own terminal; never enter one someone sent you. `--no-wait` prints the code (and includes it in `--json`), and re-showing the same pending sign-in shows the same code. See `docs/code/worker-setup.md`
+- **Confidential tasks**: a task labeled `confidential`, or whose title contains `[Confidential]` or `[Security]`, commits as `feat: implement KEY`, opens its PR as `[KEY] Confidential change` with no ticket text or run artifacts, and pushes an unfinished branch only when the code host confirms the repository is private. `CONFIDENTIAL_LABELS` and `CONFIDENTIAL_TITLE_TAGS` replace the defaults
+- **Dashboard: how gaps were addressed**: a task with conformance gaps or contract violations shows a "How this was addressed" block with answered and open questions and supervisor decisions, each with its reason
+- **Dashboard assistant can edit automation prompt files**: changes to an automation's `prompt_file` are submitted as a proposal you apply or discard; the next run reads the new file without a reload
+
+### Fixed
+
+- **Agent questions and max turns escalate**: a run that stops because the agent asks for input or hits the max-turns limit is recorded as escalated with that reason, and a markdown task is no longer marked Done
+- **Verify and cross-repository requirements**: requirements that belong to another repository or need a person no longer block verify or use fix rounds; they are listed as remaining work
+- **Unverified repos are polled at normal cadence**: while the relay is healthy, GitHub repos without a verified relay registration are polled every tick instead of every 30 minutes, and the worker logs which repos it polls directly
+- **Demo export leaves out security-sensitive runs** by default
+
+### Technical
+
+- Fixed a timing flake in the Markdown dependency e2e test
+
 ## [2.46.0] - 2026-12-11
 
 Bug report and conflict-resolution release: `devintern report` can flag a security issue, asks before attaching a run and sends shorter, more useful log tails. A base-sync conflict resolver now stops when its PR closes, its hook-fix prompt shows the failing lines, and its transcripts link to the run. Verify no longer blocks on requirements only PR delivery can meet.

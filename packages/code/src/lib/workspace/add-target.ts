@@ -10,9 +10,12 @@ import { existsSync, readFileSync } from "fs";
 import type { AgentSelection } from "../agent/selection";
 import type { CommandFailure } from "../cli/command-failure";
 import { byClosestMatch, commandWithFlag } from "../cli/error-codes";
+import { parseSuggestionId } from "../agent/run-suggestions";
+import { captureTaskThreadTarget } from "../notifications/task-thread-target";
+import type { TaskThreadTarget } from "../notifications/task-thread-target";
 import type { NextStep } from "../observability/readiness-json";
 import { appendRunOutput, parseRunId, RUN_ID_ENV, RUN_OUTPUTS_ENV } from "../state/run-outputs";
-import type { InjectedTask } from "../state/injected-tasks";
+import type { InjectedTask, InjectedTaskStore } from "../state/injected-tasks";
 import type { AddOptions } from "./add-args";
 import type { RepoConfig, WorkspaceConfig } from "./config";
 import { loadWorkerWorkspaceConfig, resolveCredentialTeam } from "./config";
@@ -32,6 +35,8 @@ export interface AddTarget {
   credentialTeam?: string;
   lineage: TaskLineage;
   agent?: AgentSelection;
+  /** Host thread to report the settled result back to, when captured. */
+  threadTarget?: TaskThreadTarget;
 }
 
 type Resolution<T> = { ok: true; value: T } | { ok: false; failure: CommandFailure };
@@ -45,7 +50,9 @@ const ADD_COMMAND = "devintern worker add";
  */
 function resolveTaskLineage(add: AddOptions, env: NodeJS.ProcessEnv): TaskLineage {
   const envRunId = parseRunId(env[RUN_ID_ENV]);
-  const parentRunId = add.parentRunId ?? envRunId;
+  const suggestionRunId =
+    add.suggestion === undefined ? undefined : parseSuggestionId(add.suggestion);
+  const parentRunId = add.parentRunId ?? envRunId ?? suggestionRunId;
   const outputs = env[RUN_OUTPUTS_ENV]?.trim();
   return {
     ...(parentRunId !== undefined ? { parentRunId } : {}),
@@ -258,13 +265,25 @@ function retryableArgs(
  * @param config - Worker workspace config
  * @param add - Parsed `worker add` options
  * @param args - The raw arguments, for the retry commands in next steps
- * @param context - stdin reader, environment, and a pinned agent
+ * @param context - stdin reader, environment, a pinned agent, and thread capture
  */
 export function resolveAddTarget(
   config: WorkspaceConfig,
   add: AddOptions,
   args: readonly string[],
-  context: { readStdin: () => string; env: NodeJS.ProcessEnv; agent?: AgentSelection },
+  context: {
+    readStdin: () => string;
+    env: NodeJS.ProcessEnv;
+    agent?: AgentSelection;
+    /** Explicit thread id (MCP `thread_id`), wins over the environment. */
+    threadId?: string;
+    /** MCP `notify_thread`; `false` opts out. */
+    notifyThread?: boolean;
+    /** CLI `--no-notify-thread`; `true` opts out. */
+    noNotifyThread?: boolean;
+    /** Receives the non-fatal warning for an invalid captured thread id. */
+    warn?: (message: string) => void;
+  },
 ): Resolution<AddTarget> {
   const retryArgs = retryableArgs(add, args, context.agent);
   const repo = resolveTargetRepo(config, add.repo, retryArgs);
@@ -273,6 +292,12 @@ export function resolveAddTarget(
   if (!team.ok) return team;
   const body = resolveInjectedBody(add, context.readStdin);
   if (!body.ok) return body;
+  const thread = captureTaskThreadTarget(context.env, {
+    threadId: context.threadId,
+    notifyThread: context.notifyThread,
+    noNotifyThread: context.noNotifyThread,
+  });
+  if (thread.warning) context.warn?.(thread.warning);
   return {
     ok: true,
     value: {
@@ -281,6 +306,16 @@ export function resolveAddTarget(
       lineage: resolveTaskLineage(add, context.env),
       ...(context.agent ? { agent: context.agent } : {}),
       ...(team.value ? { credentialTeam: team.value } : {}),
+      ...(thread.target ? { threadTarget: thread.target } : {}),
     },
   };
+}
+
+/** `worker add --resume --no-notify-thread`: forget the row's captured thread. */
+export function applyResumeThreadOptOut(
+  store: Pick<InjectedTaskStore, "clearThreadTarget">,
+  taskKey: string,
+  noNotifyThread: boolean | undefined,
+): void {
+  if (noNotifyThread) store.clearThreadTarget(taskKey);
 }

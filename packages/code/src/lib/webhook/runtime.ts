@@ -1,12 +1,14 @@
 import type { IncomingMessage, ServerResponse } from "http";
 import PQueue from "p-queue";
-import type { ResolvedHarness, UsageLimitPeriod } from "@devintern/agent-harness";
+import type { ResolvedHarness, UsageLimitError } from "@devintern/agent-harness";
 import { ensureWorkerFailover } from "../worker/failover";
 import type { WorkerFailover } from "../worker/failover";
 import { DEFAULT_AUTO_REVIEW_ITERATIONS } from "../review/auto-review-config";
 import { RateLimiter } from "../code-host/github/webhook";
 import type { WebhookServerConfig } from "../../types/github-webhooks";
 import type { WebhookQueue } from "../state/webhook-queue";
+
+export type { WebhookDeliveryRef } from "../state/webhook-queue";
 
 export const DEFAULT_CONFIG: WebhookServerConfig = {
   port: parseInt(process.env.WEBHOOK_PORT || "3000", 10),
@@ -35,16 +37,6 @@ export const runtime = {
   queue: null as WebhookQueue | null,
   failover: null as WorkerFailover | null,
 };
-
-/**
- * Identifies a provider delivery for in-flight/handled dedupe, so the
- * asynchronous processing pipeline can settle the claim that the HTTP handler
- * opened.
- */
-export interface WebhookDeliveryRef {
-  source: string;
-  externalId: string;
-}
 
 setInterval(() => rateLimiter.cleanup(), 60000);
 // Note: We use a single reusable worktree, so no periodic cleanup needed
@@ -83,7 +75,7 @@ export function resolveActiveHarness(): ResolvedHarness {
 }
 
 /**
- * Handle a usage-limit report from the active harness.
+ * Handle a usage-limit report from an in-process agent run.
  *
  * With a multi-harness `AGENT_HARNESS` chain, fail over to the highest-priority
  * harness whose limit window has elapsed and keep processing — the queue only
@@ -92,14 +84,21 @@ export function resolveActiveHarness(): ResolvedHarness {
  * harness and the failback timer armed, so the worker returns to the primary
  * harness as soon as its window ends.
  *
- * @param resetHint - Human-readable reset hint from the agent output
- * @param period - Quota period the limit message named, if any
+ * @param error - The limit, with how it was detected: a structured (`event`)
+ *   one is trusted until its stated reset, a text one is first rechecked. It is
+ *   charged to `error.harness`: a window can end during the run, so the harness
+ *   active now may not be the limited one. Without it, the active one is charged
  */
-export function handleUsageLimit(resetHint?: string, period?: UsageLimitPeriod): void {
-  ensureFailover().reportFromHint({
-    ...(resetHint ? { resetsAt: resetHint } : {}),
-    ...(period ? { period } : {}),
-  });
+export function handleUsageLimit(error: UsageLimitError): void {
+  const { resetHint, period, source, harness } = error;
+  ensureFailover().reportFromHint(
+    {
+      ...(resetHint ? { resetsAt: resetHint } : {}),
+      ...(period ? { period } : {}),
+      source,
+    },
+    harness,
+  );
 }
 
 /**
@@ -154,14 +153,56 @@ export function handleHealthCheck(): Response {
 }
 
 /**
- * Read the full request body from a Node.js `IncomingMessage`.
+ * Largest webhook request body accepted. GitHub caps webhook payloads at 25 MB
+ * and GitLab payloads are smaller, so 25 MiB admits every legitimate delivery.
+ */
+export const MAX_WEBHOOK_BODY_BYTES = 25 * 1024 * 1024;
+
+/** A request body declared or grew larger than the reader's limit. */
+export class PayloadTooLargeError extends Error {
+  constructor(
+    readonly limitBytes: number,
+    /** Bytes that had been buffered when the body was rejected (never above the limit). */
+    readonly bufferedBytes: number,
+  ) {
+    super(`Request body exceeds ${limitBytes} bytes`);
+    this.name = "PayloadTooLargeError";
+  }
+}
+
+/**
+ * Read the request body from a Node.js `IncomingMessage`, up to `maxBytes`.
+ *
+ * On overflow the stream is paused and left open so the caller can still
+ * answer on its socket; the caller must destroy it after responding.
  *
  * @param req - HTTP incoming message
+ * @param maxBytes - Largest body to accept, in bytes
+ * @throws {PayloadTooLargeError} When the declared or streamed size exceeds `maxBytes`
  */
-export function readBody(req: IncomingMessage): Promise<string> {
+export function readBody(
+  req: IncomingMessage,
+  maxBytes: number = MAX_WEBHOOK_BODY_BYTES,
+): Promise<string> {
   return new Promise((resolve, reject) => {
+    if (Number(req.headers["content-length"]) > maxBytes) {
+      reject(new PayloadTooLargeError(maxBytes, 0));
+      return;
+    }
     const chunks: Buffer[] = [];
-    req.on("data", (chunk: Buffer) => chunks.push(chunk));
+    let bufferedBytes = 0;
+    const onData = (chunk: Buffer): void => {
+      if (bufferedBytes + chunk.length > maxBytes) {
+        req.off("data", onData);
+        req.pause();
+        chunks.length = 0;
+        reject(new PayloadTooLargeError(maxBytes, bufferedBytes));
+        return;
+      }
+      bufferedBytes += chunk.length;
+      chunks.push(chunk);
+    };
+    req.on("data", onData);
     req.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
     req.on("error", reject);
   });

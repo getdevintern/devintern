@@ -51,7 +51,7 @@ export function findMarkdownTaskFileByKey(
 
       if (
         frontmatter.key === taskRef ||
-        sanitizeMarkdownTaskKey(frontmatter.key) === normalizedRef
+        (normalizedRef && sanitizeMarkdownTaskKey(frontmatter.key) === normalizedRef)
       ) {
         return filePath;
       }

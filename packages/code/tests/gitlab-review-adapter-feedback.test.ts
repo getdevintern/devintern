@@ -108,6 +108,7 @@ describe("GitLab adapter with typed feedback", () => {
   test("a run without typed feedback and without pending notes does nothing", async () => {
     const adapter = await adapterFor();
     expect(await adapter.loadFeedback()).toBeNull();
-    expect(adapter.reportNoChanges).toBeUndefined();
+    await adapter.reportNoChanges();
+    expect(notes).toEqual([]);
   });
 });

@@ -1,0 +1,11 @@
+{
+  "description": "Grok Build headless message.",
+  "provenance": "reported",
+  "exitCode": 1,
+  "stdout": "",
+  "stderr": "You’ve hit the rate limit for your plan. Upgrade your account or try again later.\n",
+  "expect": {
+    "limited": true,
+    "source": "text"
+  }
+}

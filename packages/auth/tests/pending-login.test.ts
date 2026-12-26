@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { completePendingLogin, loginWithOAuth, startPendingLogin } from "../src/index";
+import { hashConfirmationCode } from "../src/hand-off";
 import {
   PENDING_LOGIN_TTL_MS,
   PendingLoginError,
@@ -133,7 +134,11 @@ describe("startPendingLogin", () => {
     const started = await startPendingLogin(config, { method: "github" }, H);
     expect(started.method).toBe("github");
     expect(started.redirectTo).toMatch(
-      /^https:\/\/devintern\.example\/auth\/cli-callback\?id=[A-Za-z0-9_-]{43}$/,
+      /^https:\/\/devintern\.example\/auth\/cli-callback\?id=[A-Za-z0-9_-]{43}&confirm=[A-Za-z0-9_-]{43}$/,
+    );
+    const id = new URL(started.redirectTo).searchParams.get("id")!;
+    expect(new URL(started.redirectTo).searchParams.get("confirm")).toBe(
+      hashConfirmationCode(id, started.confirmationCode),
     );
     const url = new URL(started.url!);
     expect(url.pathname).toBe("/auth/v1/authorize");
@@ -148,6 +153,7 @@ describe("startPendingLogin", () => {
     const saved = parsePendingLogin(readFileSync(path, "utf8"))!;
     expect(saved.method).toBe("github");
     expect(saved.redirectTo).toBe(started.redirectTo);
+    expect(saved.confirmationCode).toBe(started.confirmationCode);
     expect(saved.codeVerifier.length).toBeGreaterThan(20);
     // The challenge in the URL is derived from the saved verifier, not the verifier itself.
     expect(url.searchParams.get("code_challenge")).not.toBe(saved.codeVerifier);
@@ -202,6 +208,7 @@ describe("startPendingLogin", () => {
       { method: "github" },
       { ...H, now: () => start + 60_000 },
     );
+    // Includes the confirmation code already shown.
     expect(again).toEqual({ ...first, reused: true });
     // The verifier behind the shown address is untouched, so it still completes.
     expect(readFileSync(pendingLoginPath(config), "utf8")).toBe(saved);
@@ -228,6 +235,16 @@ describe("startPendingLogin", () => {
     );
     expect(fresh.reused).toBeUndefined();
     expect(fresh.url).not.toBe(late.url);
+  });
+
+  test("a waiting sign-in without a confirmation code is replaced", async () => {
+    await startPendingLogin(config, { method: "github" }, H);
+    const path = pendingLoginPath(config);
+    const { confirmationCode: _, ...older } = parsePendingLogin(readFileSync(path, "utf8"))!;
+    writeFileSync(path, JSON.stringify(older));
+    const next = await startPendingLogin(config, { method: "github" }, H);
+    expect(next.reused).toBeUndefined();
+    expect(next.confirmationCode).toBeTruthy();
   });
 
   test("email reuse needs the same address and returns the same page", async () => {
@@ -270,7 +287,7 @@ describe("completePendingLogin", () => {
   });
 
   test("waiting ends with not-finished and keeps the sign-in for another try", async () => {
-    await startPendingLogin(config, { method: "github" }, H);
+    const started = await startPendingLogin(config, { method: "github" }, H);
     const error = await completePendingLogin(config, undefined, {
       ...H,
       waitMs: 40,
@@ -278,6 +295,7 @@ describe("completePendingLogin", () => {
     }).catch((e: unknown) => e);
     expect((error as PendingLoginError).code).toBe("not-finished");
     expect((error as Error).message).toContain("devintern worker login --complete");
+    expect((error as Error).message).toContain(started.confirmationCode);
     expect(existsSync(pendingLoginPath(config))).toBe(true);
     expect(requests).toEqual([]);
   });

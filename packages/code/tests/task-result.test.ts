@@ -66,6 +66,44 @@ function implementationStage(detail: Record<string, unknown>): RunStageRecord {
 }
 
 describe("buildDelegatedTaskResult", () => {
+  test("a PR that leaves work for another repository says so", () => {
+    const report = renderDeliveryOutput(REPORT, [], REPORT, [
+      {
+        requirement: "Add the pricing page",
+        needs: "other-repository",
+        nextStep: "Open a ticket for the website repo.",
+        evidence: { file: "AGENTS.md", quote: "The marketing site lives elsewhere." },
+      },
+    ]);
+    const result = buildDelegatedTaskResult({
+      task: { status: "done" },
+      run: run({ prUrl: "https://github.com/acme/backend/pull/12", prNumber: 12 }),
+      stages: [implementationStage({ report })],
+    });
+    expect(result.remainingWork).toEqual(["Add the pricing page (needs another repository)"]);
+    expect(formatTaskResultLines(result).join("\n")).toContain(
+      "Not fully resolved, remaining work outside this repository:\n     - Add the pricing page (needs another repository)",
+    );
+  });
+
+  test("a published run drops a pass's interim Not pushed sentence from its caveats", () => {
+    const report = [
+      "<!-- devintern:summary:start -->",
+      "## Why\nWhy.",
+      "## What changed\nChanged.",
+      "## Verification",
+      "- Committed as 73827b9 without `--no-verify`. Not pushed.",
+      "- typecheck did not run. Not pushed.",
+      "<!-- devintern:summary:end -->",
+    ].join("\n");
+    const result = buildDelegatedTaskResult({
+      task: { status: "done" },
+      run: run({ prUrl: "https://github.com/acme/backend/pull/12", prNumber: 12 }),
+      stages: [implementationStage({ report })],
+    });
+    expect(result.verification).toEqual(["typecheck did not run."]);
+  });
+
   test("a PR opened carries the PR, summary, caveats, timing, harness, and model", () => {
     const result = buildDelegatedTaskResult({
       task: { status: "done" },
@@ -147,6 +185,33 @@ describe("buildDelegatedTaskResult", () => {
       outcome: "failed",
       error: "PR creation failed: 422 Validation Failed",
     });
+  });
+
+  test("a handed-back run says why and how to reply; other outcomes do not", () => {
+    const steps = { workspaceDir: "/w", configPath: "/w/workspace.toml", home: "/home/x" };
+    const blocked = run({ status: "escalated", outcomeReason: "blocked: lint fails on main" });
+    const result = buildDelegatedTaskResult({ task: { status: "done" }, run: blocked, steps });
+    expect(result.stopReason).toBe("blocked: lint fails on main");
+    expect(result.nextSteps).toEqual([
+      {
+        id: "reply-task",
+        message: expect.stringContaining(
+          'devintern worker add --resume local-fix-sso --message "<your reply>" --workspace /w/workspace.toml',
+        ),
+        command: "devintern worker task show local-fix-sso --json --workspace /w/workspace.toml",
+      },
+    ]);
+    const lines = formatTaskResultLines(result).join("\n");
+    expect(lines).toContain("Handed back: blocked: lint fails on main");
+    expect(lines).toContain('--message "<your reply>"');
+
+    for (const other of [
+      buildDelegatedTaskResult({ task: { status: "done" }, run: run(), steps }),
+      buildDelegatedTaskResult({ task: { status: "failed" }, run: blocked, steps }),
+    ]) {
+      expect(other.stopReason).toBeUndefined();
+      expect(other.nextSteps).toBeUndefined();
+    }
   });
 
   test("a cancelled task is cancelled, without an error", () => {
@@ -372,6 +437,7 @@ describe("readDelegatedTaskResult", () => {
     expect(taskResultOptions(dir, "backend")).toEqual({
       dashboardBaseUrl: "http://localhost:4999",
       defaultBranch: "develop",
+      steps: { workspaceDir: dir, configPath: join(dir, "workspace.toml") },
     });
   });
 });

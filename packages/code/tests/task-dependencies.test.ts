@@ -26,9 +26,9 @@ import { parseWorkspaceConfig } from "../src/lib/workspace/config";
 import { repoGitHubSlug } from "../src/lib/workspace/env";
 import {
   InjectedTaskAcquirer,
-  MAX_INJECTED_DEFERRALS,
   MERGE_STATE_LOOKUP_COOLDOWN_MS,
 } from "../src/lib/workspace/injected-acquirer";
+import { MAX_INJECTED_DEFERRALS } from "../src/lib/workspace/injected-deferral";
 import {
   enqueueInjectedTask,
   InjectedTaskDependencyError,

@@ -4,7 +4,8 @@ export interface PullRequestInfo {
   number: number;
   title: string;
   body: string | null;
-  state: "open" | "closed";
+  /** `unknown` when GitHub sent no readable state: neither open nor closed. */
+  state: "open" | "closed" | "unknown";
   /** Whether a closed PR was merged. */
   merged?: boolean;
   merged_at?: string | null;
@@ -31,6 +32,8 @@ export interface PullRequestInfo {
   draft?: boolean;
   /** Total changed files (the files API stops listing at 3000). */
   changed_files?: number;
+  additions?: number;
+  deletions?: number;
 }
 
 /** One changed file from `GET /pulls/{n}/files`. */
@@ -88,6 +91,7 @@ export interface WorkflowRunSummary {
   status: string;
   conclusion: string | null;
   html_url?: string;
+  run_attempt?: number;
 }
 
 /** Target and content for a new inline review comment. */

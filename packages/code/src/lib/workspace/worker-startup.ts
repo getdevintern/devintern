@@ -7,14 +7,20 @@
 import { createPickupGate } from "../worker/schedule";
 import type { PickupGate, ScheduleSnapshot } from "../worker/schedule";
 import { exitWorkerStartupPermanently } from "../worker/startup";
+import { resolveGitHubAuth } from "@devintern/task-trackers";
+
 import { probePushAccess } from "../code-host/github/push-probe";
 import { warnUninstalledHarnessPins } from "../agent/selection";
+import { stripTaskThreadEnv } from "../notifications/task-thread-target";
+import { providerBlockedMessage } from "../worker/harness-block";
 import { startWorkerFailover } from "../worker/failover";
 import { harnessPinnedJobs } from "./config";
 import type { WorkspaceConfig } from "./config";
 import { applyWorkspaceProcessEnv } from "./env";
 import type { RepoManagerLike } from "./fleet-executor";
+import { repoCloneEnvs } from "./github-run-envs";
 import { workspaceDbPath, workspaceRunNowPath } from "./paths";
+import { runGitEnv } from "./repo-manager";
 
 /**
  * Working windows (quiet hours): gate only the ready-task drain; reviews,
@@ -48,6 +54,7 @@ const PUSH_PERMISSION_HINT =
  */
 export async function warnOnPushAuthIssues(
   config: WorkspaceConfig,
+  workspaceDir: string,
   repoManager: RepoManagerLike,
 ): Promise<void> {
   for (const repo of config.repos) {
@@ -55,8 +62,12 @@ export async function warnOnPushAuthIssues(
       continue;
     }
     try {
-      const clonePath = await repoManager.ensureBareClone(repo);
-      const probe = await probePushAccess({ cwd: clonePath });
+      // As a run would: the credential may only be in a routing team's env.
+      const runEnvs = repoCloneEnvs(config, repo, workspaceDir, process.env);
+      const runEnv = runEnvs.find((env) => resolveGitHubAuth(env)) ?? runEnvs[0];
+      const clonePath = await repoManager.ensureBareClone(repo, { runEnv });
+      const env = runGitEnv({}, runEnv);
+      const probe = await probePushAccess({ cwd: clonePath, ...(env ? { env } : {}) });
       if (probe.status === "ok") {
         console.log(`✅ [fleet] push access verified for ${repo.name}`);
         continue;
@@ -133,12 +144,18 @@ export function attachPickupScheduleLogger(gate: PickupGate): void {
 /** Start harness failover, logging when a usage limit pauses and resumes agent work. */
 export async function startLoggedWorkerFailover(
   queue: NonNullable<Parameters<typeof startWorkerFailover>[0]>["queue"],
+  quotaReservePercent?: number | (() => number),
 ): Promise<void> {
   await startWorkerFailover({
     queue,
-    onPause: ({ untilMs, harness, resetHint }) => {
+    ...(quotaReservePercent === undefined ? {} : { quotaReservePercent }),
+    onPause: ({ untilMs, harness, resetHint, reason }) => {
+      const limit = reason === "quota" ? "is close to its usage limit" : "hit a usage limit";
+      // A cooldown after a network refusal pauses too; say so.
+      const blocked = resetHint ? undefined : providerBlockedMessage();
+      const detail = blocked ? `cannot run (${blocked})` : limit;
       console.warn(
-        `⏳ ${harness} hit a usage limit${resetHint ? ` (resets ${resetHint})` : ""} and no fallback harness is available. ` +
+        `⏳ ${harness} ${detail}${resetHint ? ` (resets ${resetHint})` : ""} and no fallback harness is available. ` +
           `Deferring new agent work until ${new Date(untilMs).toISOString()}.`,
       );
     },
@@ -179,6 +196,9 @@ export function applyWorkspaceEnv(
   // Shared workspace values serve GitHub/review consumers and the legacy
   // single-defaults tracker. Team clients use explicit composed env maps.
   applyWorkspaceProcessEnv(workspaceDir);
+  // A worker started from a T3 Code thread shell must not attribute unrelated
+  // dashboard or agent work to that thread (also covers a stale workspace .env).
+  stripTaskThreadEnv(process.env);
   // In-process spawn sites (webhook reviews, hook fixes) build the sandbox
   // policy from this value; task subprocesses get it from `buildRepoEnv`.
   process.env.DEVINTERN_WORKSPACE_DIR = workspaceDir;

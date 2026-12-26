@@ -5,6 +5,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import {
   AgentPrsTable,
   AgentPrsView,
+  groupPrsByRepo,
   MergedAgentPrsTable,
   sortOldestFirst,
   sortRecentlyMergedFirst,
@@ -73,6 +74,31 @@ test("oldest-waiting PR sorts first and stale ones are counted", () => {
 
   const html = renderToStaticMarkup(createElement(AgentPrsTable, { prs: [fresh, old], now: NOW }));
   expect(html).toContain("1 waiting over 7 days");
+});
+
+test("PRs are grouped by repo, led by the repo with the first-sorted PR", () => {
+  const prs = [
+    pr({ repo: "acme/api", prNumber: 1, prUrl: "u1", createdAt: NOW - HOUR }),
+    pr({ prNumber: 2, prUrl: "u2", createdAt: NOW - 5 * HOUR }),
+    pr({ repo: "acme/api", prNumber: 3, prUrl: "u3", createdAt: NOW - 3 * HOUR }),
+    pr({ prNumber: 4, prUrl: "u4", createdAt: NOW - 2 * HOUR }),
+  ];
+  expect(
+    groupPrsByRepo(sortOldestFirst(prs)).map((g) => [g.repo, g.prs.map((p) => p.prNumber)]),
+  ).toEqual([
+    ["acme/widgets", [2, 4]],
+    ["acme/api", [3, 1]],
+  ]);
+
+  const html = renderToStaticMarkup(createElement(AgentPrsTable, { prs, now: NOW }));
+  expect(html.match(/role="rowgroup"/g)).toHaveLength(2);
+  expect(html.match(/2 pull requests/g)).toHaveLength(2);
+  expect(html.indexOf("#4")).toBeLessThan(html.indexOf('title="acme/api"'));
+});
+
+test("the same repo path on two code hosts stays in separate groups", () => {
+  const groups = groupPrsByRepo([pr({ provider: "github" }), pr({ provider: "gitlab" })]);
+  expect(groups).toHaveLength(2);
 });
 
 test("merged PRs render newest merge first with the merge age", () => {
@@ -148,4 +174,33 @@ test("a PR without a run has no run link", () => {
 
   expect(html).not.toContain("#/runs/");
   expect(html).toContain("prs-run-empty");
+});
+
+test("a titled PR leads with its title as the PR link and keeps the details", () => {
+  const prs = [pr({ title: "Fix the login redirect", mergedAt: NOW - HOUR })];
+  for (const table of [AgentPrsTable, MergedAgentPrsTable]) {
+    const html = renderToStaticMarkup(createElement(table, { prs, now: NOW }));
+    expect(html).toContain("prs-item-titled");
+    expect(html.indexOf("Fix the login redirect")).toBeLessThan(html.indexOf("#42"));
+    expect(html.match(/href="https:\/\/github\.com\/acme\/widgets\/pull\/42"/g)).toHaveLength(1);
+    expect(html).toContain('aria-label="View diff of acme/widgets #42"');
+    expect(html).toContain('href="https://acme.atlassian.net/browse/DEV-1"');
+    expect(html).toContain('aria-label="Copy branch feature/dev-1"');
+  }
+});
+
+test("a PR without a title keeps the number as its link, with no placeholder", () => {
+  const html = renderToStaticMarkup(createElement(AgentPrsTable, { prs: [pr()], now: NOW }));
+  expect(html).not.toContain("prs-item-titled");
+  expect(html).not.toContain("prs-title-link");
+  expect(html).toContain('class="prs-pr-link"');
+});
+
+test("a very long title stays complete in the link's text", () => {
+  const title = `Explain ${"unbroken".repeat(18)} end`;
+  const html = renderToStaticMarkup(
+    createElement(AgentPrsTable, { prs: [pr({ title })], now: NOW }),
+  );
+  expect(html).toContain(`title="${title}"`);
+  expect(html).toContain(`>${title}<span class="sr-only"> (acme/widgets #42)</span></a>`);
 });

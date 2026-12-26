@@ -28,7 +28,7 @@ import type { ReadinessCheck } from "./readiness";
 const BASE = { id: "relay", label: "Relay" } as const;
 
 /** GitHub repositories of the workspace that the relay is expected to deliver events for. */
-function relayExpectedRepos(config: WorkspaceConfig | undefined): string[] {
+export function relayExpectedRepos(config: WorkspaceConfig | undefined): string[] {
   if (!config) return [];
   const slugs = config.repos
     .filter((repo) => !repo.manualOnly)

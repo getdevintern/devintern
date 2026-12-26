@@ -6,6 +6,7 @@
 import { z } from "zod";
 
 import { MAX_PLAN_TASKS } from "./plan-input";
+import { MAX_RECOMMENDATION_REASON_CHARS } from "./question-recommendation";
 
 const Reason = z
   .string()
@@ -18,6 +19,15 @@ const TaskRef = z
   .min(1)
   .max(200)
   .describe("A plan task: its localId (or its task key). Tasks outside the plan are refused.");
+
+const Fixes = z
+  .array(z.string())
+  .max(MAX_PLAN_TASKS)
+  .optional()
+  .describe(
+    "Reviewed tasks whose conformance findings this addresses, also when a person's answer led " +
+      "to it. The plan page shows it next to those findings",
+  );
 
 export const RetryTaskInput = z.object({ task: TaskRef, reason: Reason });
 
@@ -53,16 +63,23 @@ export const AddPlanTaskInput = z.object({
       "Plan tasks to wait for. Name the task whose pull request this fixes or re-checks, so the " +
         "fix-up builds on that PR's branch; a task whose PR URL the brief names is added anyway",
     ),
+  fixes: Fixes,
   reason: Reason,
 });
 
 export const AmendContractInput = z.object({
   contract: z.string().describe("The complete new contract (it replaces the old one)"),
+  fixes: Fixes,
   reason: Reason,
 });
 
 export const AcceptVerdictInput = z.object({
-  task: TaskRef.describe("The reviewed task whose conformance gaps need no change"),
+  task: TaskRef.describe(
+    "The task whose conformance gaps, or partial result with a pull request, need no change",
+  ),
+  with: TaskRef.optional().describe(
+    "To accept an interface mismatch instead: the other task of the pair",
+  ),
   reason: Reason,
 });
 
@@ -76,6 +93,19 @@ export const AskQuestionInput = z.object({
     .max(200)
     .optional()
     .describe("The option that only accepts a review gap as it is, with nothing left to do"),
+  // Lenient on purpose: a bad recommendation is dropped by the toolbox, it never rejects the question.
+  recommendedOption: z
+    .string()
+    .optional()
+    .catch(undefined)
+    .describe("The option you recommend, word for word; set it whenever you give options"),
+  recommendationReason: z
+    .string()
+    .optional()
+    .catch(undefined)
+    .describe(
+      `Why you recommend it, in one short sentence (at most ${MAX_RECOMMENDATION_REASON_CHARS} characters)`,
+    ),
   task: TaskRef.optional().describe("The plan task the question is about"),
 });
 

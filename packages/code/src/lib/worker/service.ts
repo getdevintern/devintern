@@ -198,7 +198,7 @@ const spawnCommand = async (
 ): Promise<RunCommandResult> => {
   try {
     const proc = Bun.spawn([command, ...args], {
-      env: Object.keys(extraEnv).length > 0 ? { ...process.env, ...extraEnv } : undefined,
+      env: { ...process.env, ...extraEnv },
       stdout: "pipe",
       stderr: "pipe",
       stdin: "ignore",

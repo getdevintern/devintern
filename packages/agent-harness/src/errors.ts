@@ -29,3 +29,26 @@ export class HarnessUnavailableError extends Error {
     this.harnessName = options.harnessName;
   }
 }
+
+/**
+ * Error raised when the AI provider refused the network the agent's request
+ * came from. Workers defer the job (or try the next harness) instead of
+ * counting a task attempt.
+ */
+export class ProviderBlockedError extends Error {
+  /** Registered harness name whose request was refused, when known. */
+  readonly harnessName?: string;
+
+  /**
+   * @param providerMessage - The CLI's own error message.
+   * @param options - Optional harness name for attribution.
+   */
+  constructor(providerMessage: string, options: { harnessName?: string } = {}) {
+    super(
+      "The AI provider refused the network this request came from (HTTP 403). " +
+        `Check your VPN, proxy or region. Provider message: ${providerMessage}`,
+    );
+    this.name = "ProviderBlockedError";
+    this.harnessName = options.harnessName;
+  }
+}

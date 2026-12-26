@@ -20,16 +20,28 @@ import { AUTO_MERGE_OUTCOMES } from "../review/auto-merge";
 import type { AutoMergeOutcome, AutoMergePolicy, AutoMergeResult } from "../review/auto-merge";
 import type { CiChecksProblem } from "../review/ci-checks";
 import { runHarnessChain } from "../agent/run-harness-chain";
-import { getWorkerFailover, runWithFailover } from "../worker/failover";
+import { pinnedRetryAt, reportedPinnedRetryAt } from "../worker/pinned-usage-limit";
+import { getWorkerFailover } from "../worker/failover";
+import { providerBlockedMessage } from "../worker/harness-block";
+import { PROVIDER_BLOCKED_REASON } from "../worker/failover-types";
+import { runWithFailover } from "../worker/failover-run";
+import {
+  reclaimRunFromChild,
+  recordRunChildOwner,
+  settleJobChildClose,
+  taskProcessDeathReason,
+} from "../worker/dead-run";
 import { jobMemoryLimitReason, jobMemorySpawn } from "../worker/job-cgroup";
 import {
   AUTOMATION_ACCESS_EXIT_CODE,
   HARNESS_UNAVAILABLE_EXIT_CODE,
+  PROVIDER_BLOCKED_EXIT_CODE,
   readUsageLimitHint,
-  usageLimitRetryAt,
+  isProtocolExitCode,
   USAGE_LIMIT_EXIT_CODE,
   USAGE_LIMIT_FILE_ENV,
 } from "../worker/usage-limit-protocol";
+import { trackResultPipe } from "./result-pipe";
 import { serializePrRun } from "./review-polling";
 
 /** Default wall-clock budget for one auto-merge subprocess (review included). */
@@ -130,6 +142,7 @@ export function parseAutoMergeResultLine(output: string): AutoMergeResult | null
         ...(isCiChecksProblem(record.ciWaitProblem) ? { ciWaitProblem: record.ciWaitProblem } : {}),
         ...(record.ciChecksUnread === true ? { ciChecksUnread: true } : {}),
         ...(record.approvalWait === true ? { approvalWait: true } : {}),
+        ...(typeof record.changedLines === "number" ? { changedLines: record.changedLines } : {}),
       };
     }
   }
@@ -152,6 +165,30 @@ function killTree(pid: number | undefined): void {
   }, 5_000).unref();
 }
 
+/** Failure result for an auto-merge child that closed without a result record. */
+function autoMergeFailureResult(input: {
+  parsed: AutoMergeResult | null;
+  memory: { exceeded: boolean; label?: string };
+  signal: NodeJS.Signals | null;
+  code: number;
+  aborted: boolean;
+  timedOut: boolean;
+  timeoutMs: number;
+}): AutoMergeResult | null {
+  if (input.parsed) return input.parsed;
+  if (input.aborted) return null;
+  // The caller maps a protocol exit to a deferral or the next harness.
+  if (!input.memory.exceeded && !input.signal && isProtocolExitCode(input.code)) return null;
+  const abnormal = input.memory.exceeded || input.signal !== null || input.code !== 0;
+  if (!abnormal) return null;
+  const message = input.timedOut
+    ? `auto-merge timed out after ${input.timeoutMs}ms`
+    : input.memory.exceeded
+      ? jobMemoryLimitReason(input.memory.label)
+      : taskProcessDeathReason({ signal: input.signal, code: input.code });
+  return { outcome: "failed", message, reviewed: false };
+}
+
 function spawnOnce(
   prUrl: string,
   args: string[],
@@ -165,6 +202,7 @@ function spawnOnce(
     let output = "";
     let settled = false;
     const stdout = childOutputMode();
+    const spawnedAt = Date.now();
     const job = jobMemorySpawn(
       process.execPath,
       [opts.entrypoint ?? (process.argv[1] as string), "auto-merge", prUrl, ...args],
@@ -181,13 +219,16 @@ function spawnOnce(
       cwd: opts.cwd,
       env: job.env,
     });
+    recordRunChildOwner(opts.runId, child.pid, opts.env, spawnedAt);
     forwardChildOutput(child, `auto-merge ${prUrl}`);
     const abort = () => killTree(child.pid);
     opts.signal?.addEventListener("abort", abort, { once: true });
     const timeoutMs = opts.timeoutMs ?? DEFAULT_AUTO_MERGE_TIMEOUT_MS;
+    let timedOut = false;
     const timer =
       timeoutMs > 0
         ? setTimeout(() => {
+            timedOut = true;
             console.warn(`⏱️  auto-merge for ${prUrl} exceeded ${timeoutMs / 1000}s; killing`);
             killTree(child.pid);
           }, timeoutMs)
@@ -195,21 +236,53 @@ function spawnOnce(
     child.stdio[3]?.on("data", (chunk: Buffer) => {
       if (output.length < 64 * 1024) output += chunk.toString();
     });
-    const finish = (code: number) => {
-      if (settled) return;
-      settled = true;
+    const drainResult = trackResultPipe(child);
+    /** An exited child can no longer time out or be aborted. */
+    const disarm = () => {
       if (timer) clearTimeout(timer);
       opts.signal?.removeEventListener("abort", abort);
+    };
+    const finish = (
+      code: number,
+      signal: NodeJS.Signals | null = null,
+      aborted = opts.signal?.aborted ?? false,
+    ) => {
+      if (settled) return;
+      settled = true;
+      disarm();
       const memory = job.onClose();
-      const result =
-        parseAutoMergeResultLine(output) ??
-        (memory.exceeded && code !== 0 && !opts.signal?.aborted
-          ? { outcome: "failed", message: jobMemoryLimitReason(memory.label), reviewed: false }
-          : null);
+      const parsed = parseAutoMergeResultLine(output);
+      const result = autoMergeFailureResult({
+        parsed,
+        memory,
+        signal,
+        code,
+        aborted,
+        timedOut,
+        timeoutMs,
+      });
+      if (result?.outcome === "failed" && !parsed && !aborted) {
+        settleJobChildClose({
+          env: opts.env,
+          selector: opts.runId !== undefined ? { runId: opts.runId } : { prUrl },
+          spawnedAt,
+          memory,
+          signal,
+          code,
+          reason: result.message,
+          ...(child.pid !== undefined ? { childPid: child.pid } : {}),
+        });
+      }
+      reclaimRunFromChild(opts.runId, opts.env);
       // oxlint-disable-next-line promise/no-multiple-resolved -- settled guards a single resolution.
       resolve({ code, result });
     };
-    child.on("close", (code) => finish(code ?? 1));
+    child.on("close", (code, signal) => {
+      // The deadline and cancel cover the child, not the wait for its result.
+      disarm();
+      const aborted = opts.signal?.aborted ?? false;
+      void drainResult().then(() => finish(code ?? 1, signal, aborted));
+    });
     child.on("error", (error) => {
       console.error(`❌ Failed to spawn auto-merge for ${prUrl}: ${error.message}`);
       finish(1);
@@ -230,12 +303,15 @@ function failoverRetryAt(now: number, env: AutoMergeCliOptions["env"]): number |
   return failover?.chainUsableAtMs() ?? failover?.earliestChainResetMs(now);
 }
 
-function quotaDeferral(retryAt: number | undefined): AutoMergeResult {
+function quotaDeferral(retryAt: number | undefined, cause?: string): AutoMergeResult {
+  const resumes = retryAt ? `; review resumes after ${new Date(retryAt).toISOString()}` : "";
   return {
     outcome: "deferred",
-    message: retryAt
-      ? `agent usage limit; review resumes after ${new Date(retryAt).toISOString()}`
-      : "no agent harness is available right now",
+    message: cause
+      ? `${cause}${resumes}`
+      : retryAt
+        ? `agent usage limit${resumes}`
+        : "no agent harness is available right now",
     reviewed: false,
     ...(retryAt ? { retryAt } : {}),
   };
@@ -251,6 +327,10 @@ async function runPinned(
   args: string[],
   opts: AutoMergeCliOptions & { harnessPin: string },
 ): Promise<AutoMergeResult> {
+  const blockedUntil = getWorkerFailover()?.limitedUntil(opts.harnessPin) ?? null;
+  if (blockedUntil !== null) return quotaDeferral(blockedUntil);
+  const networkBlocked = getWorkerFailover()?.manager.networkBlockedUntil(opts.harnessPin) ?? null;
+  if (networkBlocked !== null) return quotaDeferral(networkBlocked, PROVIDER_BLOCKED_REASON);
   const hintDir = mkdtempSync(join(tmpdir(), "devintern-auto-merge-limit-"));
   const hintPath = join(hintDir, "hint.json");
   try {
@@ -260,13 +340,25 @@ async function runPinned(
     };
     const spawned = await spawnOnce(prUrl, args, { ...opts, env });
     if (spawned.code === USAGE_LIMIT_EXIT_CODE) {
-      return quotaDeferral(usageLimitRetryAt(readUsageLimitHint(hintPath), Date.now()));
+      return quotaDeferral(pinnedRetryAt(readUsageLimitHint(hintPath), opts.harnessPin));
     }
+    if (spawned.code === PROVIDER_BLOCKED_EXIT_CODE) {
+      const failover = getWorkerFailover();
+      failover?.reportProviderBlocked(opts.harnessPin);
+      return quotaDeferral(
+        failover?.manager.networkBlockedUntil(opts.harnessPin) ?? undefined,
+        PROVIDER_BLOCKED_REASON,
+      );
+    }
+    const retryAt = reportedPinnedRetryAt(hintPath, opts.harnessPin);
     if (
       spawned.code === AUTOMATION_ACCESS_EXIT_CODE ||
       spawned.code === HARNESS_UNAVAILABLE_EXIT_CODE
     ) {
-      return quotaDeferral(undefined);
+      return quotaDeferral(retryAt);
+    }
+    if (spawned.result?.outcome === "deferred" && retryAt !== undefined) {
+      return { ...spawned.result, retryAt: Math.max(spawned.result.retryAt ?? 0, retryAt) };
     }
     return (
       spawned.result ?? {
@@ -305,7 +397,9 @@ export function runAutoMergeViaCli(
     }, opts.env ?? process.env);
     // Every harness is limited (or none could start): the chain's windows say
     // when the earliest one returns.
-    if (status === "deferred") return quotaDeferral(failoverRetryAt(Date.now(), opts.env));
+    if (status === "deferred") {
+      return quotaDeferral(failoverRetryAt(Date.now(), opts.env), providerBlockedMessage(opts.env));
+    }
     return (
       last ?? {
         outcome: "failed",

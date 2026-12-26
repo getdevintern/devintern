@@ -60,6 +60,7 @@ import { injectedTaskHasRun } from "../workspace/injected-task-runs";
 import { workspaceConfigPath } from "../workspace/paths";
 import type { ApiResponse, DashboardData } from "./dashboard-api";
 import { checkLineage, markDelegatedSuggestion } from "./dashboard-run-suggestions";
+import { parseReplyBody } from "../state/injected-task-messages";
 import type { StoredRunSuggestion } from "../state/run-suggestions";
 import { loadDashboardWorkspaceConfig } from "./dashboard-workspace";
 
@@ -477,13 +478,12 @@ export function handleCreateTask(
     );
     const suggestion =
       suggestionId !== undefined && request.parentRunId !== undefined
-        ? markDelegatedSuggestion(
-            data.dbPath,
-            request.parentRunId,
+        ? markDelegatedSuggestion(data.dbPath, {
+            runId: request.parentRunId,
             suggestionId,
-            task.taskKey,
+            taskKey: task.taskKey,
             actor,
-          )
+          })
         : undefined;
     const body: DashboardTaskResponse = {
       id: task.id,
@@ -511,8 +511,20 @@ export function handleCreateTask(
  * A running task keeps running; the operator must cancel it first. A task
  * cancelled before its first run has nothing to continue, so it is refused
  * exactly like `worker add --resume` and the dashboard retry action.
+ *
+ * @param data - Dashboard data source (owns the writable queue store)
+ * @param rawId - Path segment naming the task
+ * @param actor - Who asked, recorded with the reply
+ * @param raw - Decoded JSON body (`{ message?: string }`), or undefined
  */
-export function handleResumeTask(data: DashboardData, rawId: string): ApiResponse {
+export function handleResumeTask(
+  data: DashboardData,
+  rawId: string,
+  actor: string,
+  raw?: unknown,
+): ApiResponse {
+  const body = parseReplyBody(raw, actor);
+  if (!body.ok) return { status: 400, body: { error: body.error } };
   let taskKey: string;
   try {
     taskKey = decodeURIComponent(rawId).trim();
@@ -551,7 +563,10 @@ export function handleResumeTask(data: DashboardData, rawId: string): ApiRespons
         body: { error: injectedChildStillRunningMessage(key, task.childPid!) },
       };
     }
-    const revived = store.requeueSettled(key, { includeCancelled: true });
+    const revived = store.requeueSettled(key, {
+      includeCancelled: true,
+      ...(body.reply ? { reply: body.reply } : {}),
+    });
     if (!revived) {
       return { status: 409, body: { error: `${key} moved on; reload and try again` } };
     }

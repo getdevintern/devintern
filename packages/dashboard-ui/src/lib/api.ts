@@ -7,7 +7,14 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { AutomationActivity, AutomationDeferral } from "@/lib/api-automations";
-import type { RunActivity, StatsShipped } from "@/lib/api-stats";
+import type {
+  AgentUsageBreakdown,
+  AutomationStats,
+  PrOutcomes,
+  RunActivity,
+  SplitComparisons,
+  StatsShipped,
+} from "@/lib/api-stats";
 import { TASKS_URL } from "@/lib/api-create-task";
 import type { RunSuggestion } from "./api-suggestions";
 
@@ -44,7 +51,7 @@ export interface RunRecord {
   ticketKey?: string;
   ticketUrl?: string;
   taskDescription?: string;
-  /** Short plain-text preview on the activity board. */
+  /** Short plain-text title in run lists (derived from the description). */
   taskTitle?: string;
   taskKey?: string;
   tracker?: string;
@@ -72,6 +79,18 @@ export interface RunRecord {
   workStatus?: RunWorkStatus;
   /** Branch (`saved`) or worktree path (`kept`). */
   workRef?: string;
+  /** Model rule that chose the implementation model (absent when none did). */
+  modelRouting?: RunModelRouting;
+}
+
+/** The `[[model_routing.rules]]` entry that chose a run's implementation model. */
+export interface RunModelRouting {
+  rule: string;
+  model: string;
+  harness: string;
+  split: boolean;
+  /** Weights of the split when the model was chosen. */
+  weights?: Record<string, number>;
 }
 
 /**
@@ -148,6 +167,8 @@ export interface RunDetailResponse {
   stages: RunStageRecord[];
   /** Retry action metadata for this run (eligibility + audit trail). */
   retry: RetryInfo;
+  /** Agent time and tokens of this run (absent from older servers). */
+  agentUsage?: AgentUsageBreakdown;
   /** Per-execution harness transcripts attributed to this run, newest first. */
   harnessLogs: HarnessLogFile[];
   /** Task artifacts under the run's output directory, sorted by path. */
@@ -158,6 +179,37 @@ export interface RunDetailResponse {
   blocks?: TaskDependent[];
   /** Follow-ups the run's agent suggested (absent from older servers or when it gave none). */
   suggestions?: RunSuggestion[];
+  /** Newest later run at the same work (absent when there is none or from older servers). */
+  newerAttempt?: NewerAttempt;
+  /** The agent PR this run is about (absent when unregistered or from older servers). */
+  pr?: RunPullRequest;
+}
+
+/** What became of a run's PR, from the server's local registry. */
+export interface RunPullRequest {
+  provider: string;
+  instanceUrl: string;
+  /** Project path on the code host. */
+  repo: string;
+  prNumber: number;
+  /** `closed` also covers PRs that left the open state for an unknown reason. */
+  state: "open" | "merged" | "closed";
+  /** Merge time (epoch ms), when recorded. */
+  mergedAt?: number;
+  title?: string;
+  /** Whether the dashboard's diff view can show this PR. */
+  diffAvailable: boolean;
+}
+
+/** The newest later run at the same work as the run being viewed. */
+export interface NewerAttempt {
+  id: number;
+  status: RunStatus;
+  startedAt: number;
+  prUrl?: string;
+  prNumber?: number;
+  /** How many later runs attempted the same work, this one included. */
+  count: number;
 }
 
 /** How a run relates to the run it was sourced from. */
@@ -309,14 +361,19 @@ export interface RetryInfo {
  * pipeline (`schedule` mode) or the dashboard spawns `devintern <TASK>
  * --force` (`triggered`, standalone dashboard). Resolves with the parsed JSON
  * body regardless of status; callers should branch on `response.ok`.
+ * `message` is a reply for the agent (ad-hoc runs only).
  */
-export async function triggerRunRetry(runId: number): Promise<{
+export async function triggerRunRetry(
+  runId: number,
+  message?: string,
+): Promise<{
   ok: boolean;
   body: { error?: string; status?: string; command?: string; pid?: number };
 }> {
   const response = await fetch(`/api/runs/${runId}/retry`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
+    ...(message ? { body: JSON.stringify({ message }) } : {}),
   });
   const body = (await response.json().catch(() => ({}))) as {
     error?: string;
@@ -523,6 +580,10 @@ export interface StatsResponse {
     /** Merged PRs per week: `runsPerWeek` buckets plus merge-only weeks. Absent from older workers. */
     mergedPrsPerWeek?: { weekStart: string; count: number }[];
     shipped?: StatsShipped; // Absent from older workers.
+    agentUsage?: AgentUsageBreakdown; // Absent from older workers.
+    prOutcomes?: PrOutcomes; // Absent from older workers.
+    splitComparisons?: SplitComparisons; // Absent when no routing split assigned a task.
+    automations?: AutomationStats[]; // Absent from older workers, and when none ran.
     medianDurationMs: number | null;
     byHarness: {
       harness: string;
@@ -654,7 +715,14 @@ export interface SourcesResponse {
 }
 
 /** Where a queued item came from. */
-export type QueuedWorkKind = "ad-hoc" | "retry" | "webhook" | "automation" | "pr-job" | "tracker";
+export type QueuedWorkKind =
+  | "ad-hoc"
+  | "retry"
+  | "webhook"
+  | "automation"
+  | "pr-job"
+  | "tracker"
+  | "usage-limit";
 
 /** Where a dependency stands; `unknown` when nothing is recorded for its key (e.g. pruned). */
 export type TaskLinkStatus = "pending" | "running" | "done" | "failed" | "cancelled" | "unknown";
@@ -683,7 +751,7 @@ export type TaskDependent = {
   latestRunId?: number;
 } & Pick<QueuedWorkItem, "dependencyState" | "dependencyReason">;
 
-/** One pending item from `GET /api/queue`; running rows are active work instead. */
+/** One not-yet-started item from `GET /api/queue`; running work is active work instead. */
 export interface QueuedWorkItem {
   /** Stable across polls: `<kind>:<row id>`. */
   id: string;
@@ -715,9 +783,9 @@ export interface QueuedWorkItem {
   automationId?: string;
   /** PR job: worker job kind (`conflict`, `auto_merge`, `review`, `ci_fix`). */
   jobKind?: string;
-  /** PR job: blocked by another job on the same PR, the per-repo limit, the global limit, or host memory. */
-  waitingOn?: "exclusive" | "repo" | "global" | "memory" | "daily-cap";
-  /** PR job: when waiting on `memory`, the worker's detailed host-memory reason. */
+  /** PR job or held task: what the worker is waiting on before it starts. */
+  waitingOn?: "exclusive" | "repo" | "global" | "memory" | "disk" | "daily-cap";
+  /** PR job or held task: the worker's detailed memory, disk, or daily-cap reason. */
   blockReason?: string;
   /** Ad-hoc / tracker: task keys this task depends on (tracker: its native blockers). */
   dependsOn?: string[];
@@ -735,6 +803,8 @@ export interface QueuedWorkItem {
   tracker?: string;
   /** Tracker: the team that polled it. */
   team?: string;
+  /** The task waits for this harness's usage limit to reset at `until` (epoch ms). */
+  usageLimitWait?: { harness: string; until: number };
 }
 
 /** A recently cancelled ad-hoc task (audit trail; it will not run). */
@@ -800,6 +870,8 @@ export const WORKSPACE_URL = "/api/workspace";
 
 export interface PollState<T> {
   data: T | null;
+  /** URL `data` answered; lags behind while a changed URL is loading. */
+  dataUrl: string | null;
   error: string | null;
   loading: boolean;
   refresh: () => void;
@@ -834,6 +906,7 @@ export function usePoll<T>(
 ): PollState<T> {
   const { refreshOn } = options;
   const [data, setData] = useState<T | null>(null);
+  const [dataUrl, setDataUrl] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const requestSeq = useRef(0);
@@ -852,6 +925,7 @@ export function usePoll<T>(
       .then((payload) => {
         if (seq === requestSeq.current) {
           setData(payload);
+          setDataUrl(url);
           setError(null);
           setLoading(false);
         }
@@ -887,5 +961,5 @@ export function usePoll<T>(
     };
   }, [load, intervalMs, refreshOn]);
 
-  return { data, error, loading, refresh: () => void load() };
+  return { data, dataUrl, error, loading, refresh: () => void load() };
 }

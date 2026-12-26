@@ -91,12 +91,16 @@ export interface FormattedTaskDetails {
   linkedResources: LinkedResource[];
   relatedIssues: DetailedRelatedIssue[];
   comments: Comment[];
+  /** Comments withheld because their authors lack write access (public GitHub). */
+  omittedCommentCount?: number;
   attachments: Array<{
+    id?: string;
     filename: string;
-    size: number;
-    mimeType: string;
-    created: string;
-    author: string;
+    /** Metadata is absent for trackers that only report a name and URL (Linear). */
+    size?: number;
+    mimeType?: string;
+    created?: string;
+    author?: string;
     content: string;
   }>;
   /**

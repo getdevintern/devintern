@@ -1,6 +1,13 @@
 import { expect, test } from "bun:test";
+import { Database } from "bun:sqlite";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import {
+  dashboardBaseUrl,
+  dashboardWriteHeaders,
+  waitForDashboardHealth,
+} from "../../helpers/dashboard";
+import { freePort } from "../../helpers/webhook-server";
 import { cliPath, WorkerFixture } from "../../helpers/worker";
 
 const cliTest = test.skipIf(!existsSync(cliPath));
@@ -76,6 +83,62 @@ cliTest(
       expect(readFileSync(row!.task_file, "utf8")).toContain(`# ${title}`);
       expect(readFileSync(row!.task_file, "utf8")).toContain(body);
       expect(worker.injectedRows()).toHaveLength(1);
+    } finally {
+      await worker.dispose();
+    }
+  },
+  120_000,
+);
+
+cliTest(
+  "worker add documents --no-notify-thread, captures T3CODE_THREAD_ID, and opts out",
+  async () => {
+    const worker = new WorkerFixture();
+    try {
+      await worker.prepare();
+      const help = await worker.runCli(["worker", "add", "--help"]);
+      expect(help.exitCode, help.stderr).toBe(0);
+      expect(help.stdout).toContain("--no-notify-thread");
+
+      const t3Env = {
+        T3CODE_THREAD_ID: "thread-e2e-1",
+        T3CODE_CLI_PATH: "/opt/t3/bin/t3",
+        T3CODE_HOME: "/tmp/t3-e2e-home",
+      };
+      const captured = await worker.runAdd(
+        ["--title", "Report to thread", "--body", "Do it.", "--json"],
+        { env: t3Env },
+      );
+      expect(captured.exitCode, captured.stderr).toBe(0);
+      const capturedKey = String(singleJson(captured.stdout).taskKey);
+
+      const optedOut = await worker.runAdd(
+        ["--title", "Do not report to thread", "--body", "Do it.", "--no-notify-thread", "--json"],
+        { env: t3Env },
+      );
+      expect(optedOut.exitCode, optedOut.stderr).toBe(0);
+      const optedOutKey = String(singleJson(optedOut.stdout).taskKey);
+
+      const db = new Database(worker.dbPath, { readonly: true });
+      try {
+        const query = db.query(
+          "SELECT thread_host, thread_id, thread_cli_path, thread_home FROM injected_tasks WHERE task_key = ?",
+        );
+        expect(query.get(capturedKey)).toEqual({
+          thread_host: "t3",
+          thread_id: "thread-e2e-1",
+          thread_cli_path: "/opt/t3/bin/t3",
+          thread_home: "/tmp/t3-e2e-home",
+        });
+        expect(query.get(optedOutKey)).toEqual({
+          thread_host: null,
+          thread_id: null,
+          thread_cli_path: null,
+          thread_home: null,
+        });
+      } finally {
+        db.close();
+      }
     } finally {
       await worker.dispose();
     }
@@ -557,6 +620,102 @@ cliTest(
         'export const greeting = "Hello, world!";',
       );
       expect(worker.runRecords()).toHaveLength(2);
+    } finally {
+      await worker.dispose();
+    }
+  },
+  300_000,
+);
+
+cliTest(
+  "replies sent with a re-queue reach the agent and continue a blocked task's branch",
+  async () => {
+    const port = await freePort();
+    const worker = new WorkerFixture({ dashboard: { port, tailscaleAutodetect: false } });
+    const promptFile = join(worker.root, "prompts.txt");
+    worker.env.E2E_AGENT_PROMPT_FILE = promptFile;
+    const baseUrl = dashboardBaseUrl("127.0.0.1", port);
+    const show = async (key: string) => {
+      const shown = await worker.runCli(["worker", "task", "show", key, "--json"]);
+      expect(shown.exitCode, shown.stderr).toBe(0);
+      return singleJson(shown.stdout);
+    };
+    try {
+      await worker.prepare();
+      const task = await worker.addTask({
+        title: "Answer a blocked task",
+        body: "Change the greeting to Hello, world!\n\nE2EOUTCOMEBLOCKED",
+      });
+      const key = task.task_key;
+      worker.start();
+      await worker.waitForReady();
+      const first = await worker.waitForSettled(task.id);
+      expect(first.runs[0]?.status).toBe("escalated");
+      const reason = "blocked: E2E fixture gate failed";
+      expect(first.runs[0]?.outcome_reason).toBe(reason);
+      expect(await show(key)).toMatchObject({
+        messages: [],
+        result: {
+          stopReason: reason,
+          nextSteps: [{ id: "reply-task", message: expect.stringContaining("--message") }],
+        },
+      });
+      await worker.stop();
+
+      const empty = await worker.runAdd(["--resume", key, "--message", " "]);
+      expect(empty.exitCode).not.toBe(0);
+      expect(empty.stderr).toContain("--message cannot be empty");
+      const orphan = await worker.runAdd(["--title", "New", "--message", "hi"]);
+      expect(orphan.exitCode).not.toBe(0);
+      expect(orphan.stderr).toContain("--message requires --resume");
+
+      const resumed = await worker.runAdd(["--resume", key, "--message", "Try once more."]);
+      expect(resumed.exitCode, resumed.stderr).toBe(0);
+      expect(resumed.stdout).toContain("Saved your message");
+      const early = await worker.runAdd(["--resume", key, "--message", "Too early.", "--json"]);
+      expect(early.exitCode).not.toBe(0);
+      expect(singleJson(early.stdout)).toMatchObject({ errorCode: "conflict" });
+
+      // The reply survives the worker restart; the agent is still blocked.
+      worker.start();
+      await worker.waitForReady();
+      const second = await worker.waitForSettled(task.id);
+      expect(second.runs).toHaveLength(2);
+      expect(second.runs[1]).toMatchObject({ status: "escalated", branch: first.runs[0]!.branch });
+
+      await waitForDashboardHealth(baseUrl, { describe: () => worker.tail() });
+      const response = await fetch(`${baseUrl}/api/runs/${second.runs[1]!.id}/retry`, {
+        method: "POST",
+        headers: dashboardWriteHeaders(baseUrl),
+        body: JSON.stringify({ message: "E2EACCEPTBLOCKER: known on main, ship it." }),
+      });
+      expect(response.status, await response.text()).toBe(202);
+      const third = await worker.waitForSettled(task.id);
+      expect(third.runs).toHaveLength(3);
+      expect(third.runs[2]).toMatchObject({ status: "succeeded", branch: first.runs[0]!.branch });
+
+      const prompts = readFileSync(promptFile, "utf8");
+      const last = prompts.slice(prompts.lastIndexOf("## Previous Attempt"));
+      const cliReply = last.indexOf("> Try once more.");
+      expect(cliReply).toBeGreaterThan(-1);
+      expect(last.indexOf("> E2EACCEPTBLOCKER")).toBeGreaterThan(cliReply);
+      expect((await show(key)).messages).toEqual([
+        {
+          actor: "cli",
+          message: "Try once more.",
+          stopReason: reason,
+          createdAt: expect.any(Number),
+        },
+        {
+          actor: "dashboard:local",
+          message: "E2EACCEPTBLOCKER: known on main, ship it.",
+          stopReason: reason,
+          createdAt: expect.any(Number),
+        },
+      ]);
+      const text = await worker.runCli(["worker", "task", "show", key]);
+      expect(text.stdout).toContain("Messages:");
+      expect(text.stdout).toContain("by dashboard:local");
     } finally {
       await worker.dispose();
     }

@@ -14,9 +14,11 @@ export interface CapabilityOptions {
   /** `--no-relay`: unavailable, without a request. */
   noRelay?: boolean;
   fetchImpl?: typeof fetch;
+  /** Ask the relay again instead of using a cached answer (retries). */
+  fresh?: boolean;
 }
 
-const PROBE_TIMEOUT_MS = 3000;
+export const PROBE_TIMEOUT_MS = 3000;
 
 function normalize(relayUrl: string): string {
   return relayUrl.replace(/\/+$/, "");
@@ -56,6 +58,7 @@ export function createCapabilityProbe(capability: string) {
     ): Promise<CapabilitySupport> {
       if (options.noRelay) return Promise.resolve("no");
       const url = normalize(relayUrl);
+      if (options.fresh) answers.delete(url);
       let answer = answers.get(url);
       if (!answer) {
         answer = probe(url, capability, options.fetchImpl ?? fetch);

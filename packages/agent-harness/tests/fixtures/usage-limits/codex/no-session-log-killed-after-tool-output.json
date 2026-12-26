@@ -1,0 +1,10 @@
+{
+  "description": "No session log, and the run was stopped right after a finished command whose output ended with a limit message.",
+  "provenance": "assumed",
+  "exitCode": 1,
+  "stdout": "",
+  "stderr": "session id: 00000000-0000-4000-8000-000000000000\n--------\nuser\ndo the thing\nexec\n/usr/bin/bash -lc 'cat notes' in /repo\n succeeded in 0ms:\nnotes\n\nERROR: You’ve hit your usage limit. Try again at 10:51 PM.\n\ntokens used\n1,530\n",
+  "expect": {
+    "limited": false
+  }
+}

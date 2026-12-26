@@ -117,7 +117,8 @@ function parseItem(value: unknown): CodexItem {
   return { kind: "other", id, type };
 }
 
-function parseUsage(value: unknown): AgentStreamUsage | undefined {
+/** Token counts of a Codex usage object; undefined when it is not an object. */
+export function parseCodexUsage(value: unknown): AgentStreamUsage | undefined {
   const usage = asObject(value);
   if (!usage) {
     return undefined;
@@ -126,6 +127,8 @@ function parseUsage(value: unknown): AgentStreamUsage | undefined {
     inputTokens: asNumber(usage.input_tokens),
     outputTokens: asNumber(usage.output_tokens),
     cachedInputTokens: asNumber(usage.cached_input_tokens),
+    // Absent in older versions. Codex itself writes 0 when the API sends no count.
+    cacheWriteTokens: asNumber(usage.cache_write_input_tokens),
     reasoningTokens: asNumber(usage.reasoning_output_tokens),
   };
 }
@@ -150,7 +153,7 @@ function parseCodexLine(value: unknown): CodexLine {
         item: parseItem(line?.item),
       };
     case "turn.completed":
-      return { kind: "turn-completed", usage: parseUsage(line?.usage) };
+      return { kind: "turn-completed", usage: parseCodexUsage(line?.usage) };
     case "turn.failed":
       return {
         kind: "failed",

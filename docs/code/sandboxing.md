@@ -64,6 +64,10 @@ The rest of your home directory stays readable but not writable. Network access 
 
 Narrowing `AGENT_SANDBOX_ALLOWED_DOMAINS` to your model API, package registries, and git host is the biggest single hardening step. Expect the first few runs to fail until the list is complete.
 
+### Temp directory
+
+Each agent run gets its own temp directory, set as `TMPDIR`, and DevIntern removes it when the run ends. This keeps concurrent runs from overwriting or deleting each other's scratch files, with or without a sandbox. It doesn't block access: a command that names a path elsewhere in `/tmp` can still change it.
+
 ## Pinning the agent CLI
 
 Toolchain directories such as `~/.local/share/mise` aren't writable inside the sandbox. A CLI installed behind a mise shim therefore fails, even though the real binary works. Point `<HARNESS>_CLI_PATH` at the real binary instead:
@@ -104,7 +108,7 @@ DevIntern's write permissions (working directory, output directory, state direct
 
 **nono.** Wraps the whole agent process, so it works with every harness and with worktree-based flows such as `address-review`. On Linux it works without extra profile setup, and PTY tools such as lefthook work. Codex's own sandbox can't start inside nono, so DevIntern turns it off under nono on macOS and Linux (and Muse's on macOS); nono is the boundary there. Codex's read-only runs (plans, clarity checks, estimates) stay read-only: nono grants their working directory read-only, unless it is under the temp directory, which nono keeps writable.
 
-**docker.** The agent runs in a Linux microVM with your project directory mounted. Paths under `/tmp` aren't mounted, so review worktree flows don't work; use `nono`, or set `DEVINTERN_REVIEW_WORKTREE_PATH` (the base path for review worktrees) outside the temp directory. DevIntern adds network rules for each run (open, or your `AGENT_SANDBOX_ALLOWED_DOMAINS`) and removes them afterwards, leaving your global `sbx` policy as it was.
+**docker.** The agent runs in a Linux microVM with your project directory mounted. Paths under `/tmp` aren't mounted, so if you set `DEVINTERN_REVIEW_WORKTREE_PATH` (the base path for review worktrees), keep it outside the temp directory. DevIntern adds network rules for each run (open, or your `AGENT_SANDBOX_ALLOWED_DOMAINS`) and removes them afterwards, leaving your global `sbx` policy as it was.
 
 **Git over SSH.** Works out of the box under `nono` on Linux. On macOS, Seatbelt blocks `~/.ssh` keys. Load your key into the agent with `ssh-add`, whose socket is forwarded into the sandbox, and allow `known_hosts` with a profile like this, selected with `AGENT_SANDBOX_NONO_PROFILE=claude-code-ssh`:
 

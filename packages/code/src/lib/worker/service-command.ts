@@ -18,6 +18,7 @@ import {
   renderAgentStartFailures,
 } from "../observability/agent-start-health";
 import type { AgentStartFailureView } from "../observability/agent-start-health";
+import { personStepOf } from "../observability/person-step";
 import type { ReadinessCheck } from "../observability/readiness";
 import {
   blockerNextSteps,
@@ -308,8 +309,8 @@ async function runInstall(
   if (deps.collectReadiness) {
     log("📋 Readiness (the same checks as `devintern worker doctor`):");
     try {
-      checks = await deps.collectReadiness(workspaceDir);
-      const { renderReadinessReport } = await import("../observability/readiness");
+      const { asStartupChecks, renderReadinessReport } = await import("../observability/readiness");
+      checks = asStartupChecks(await deps.collectReadiness(workspaceDir));
       for (const line of renderReadinessReport(checks).lines) log(`   ${line}`);
     } catch (error) {
       log(`   ⚠️  Could not run the checks: ${(error as Error).message}`);
@@ -329,7 +330,7 @@ async function runInstall(
       ...(code ? { code } : {}),
       error: onlyActions
         ? `Not installed: the worker would not start until you ${
-            blockers.every((check) => check.id === "entitlement")
+            blockers.every((check) => personStepOf(check)?.kind === "sign-in")
               ? "sign in"
               : "finish the steps below"
           }.`
@@ -651,6 +652,7 @@ export async function collectServiceReadiness(workspaceDir: string): Promise<Rea
           supabaseConfig: bootstrap.loadSupabaseConfig(workspaceCodeStateDir(dir)),
           requireAutomation: true,
           allowTrial: true,
+          allowPublicRepos: true,
           setup: true,
           loginCommand: workerLoginCommandFor(configPath),
         }),

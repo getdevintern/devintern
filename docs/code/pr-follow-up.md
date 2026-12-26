@@ -21,11 +21,24 @@ After the [worker](./worker.md) opens a pull request, it keeps watching it. This
 | [Fix failing CI](#ci-failures-on-the-agents-prs)              | off     | `[workspace].ci_failure_fix`            |
 | [Respond to `@mentions`](#mention-the-bot-on-any-pr)          | on      | needs the relay or a customer-owned App |
 
-All of these settings apply without a restart. The PR follow-up paths below push fast-forward only, except the auto-review loop, which force-pushes with a lease after it amends. A resumed task run that rewrites its own published branch (for example after an amend or rebase) also replaces that branch, but only while the branch still points at the commit the run started from, so a concurrent push still blocks it. See [Resuming and interrupted tasks](./delegation-runs.md#resuming-and-interrupted-tasks---resume).
+All of these settings apply without a restart. A review-feedback run or resumed task run that rewrites its published `feature/` branch (for example when a reviewer asks for a rebase) replaces that branch with a force push, but only while it still points at the commit the run started from, so a concurrent push still blocks it. The auto-review loop also force-pushes with a lease after it amends. Other follow-up pushes are fast-forward only. See [Resuming and interrupted tasks](./delegation-runs.md#resuming-and-interrupted-tasks---resume).
 
 ## Review feedback on the agent's PRs
 
-When someone requests changes or leaves new inline comments on a PR the worker created, the worker addresses the feedback automatically. No mention is needed. Review feedback runs before new task pickup. Merged and closed PRs drop off the watch list within one poll. If a run fails after the agent opened a PR itself, the worker still labels and watches that PR. Only repositories listed in `workspace.toml` are watched: after you rename or transfer a repository, update its `[[repos]]` entry, or its open PRs are dropped from the watch list at the next startup.
+When someone requests changes or leaves new inline comments on a PR the worker created, the worker addresses the feedback automatically, before new task pickup. No mention is needed. Merged and closed PRs drop off the watch list within one poll. If a run fails after the agent opened a PR itself, the worker still labels and watches that PR. Only repositories listed in `workspace.toml` are watched: after you rename or transfer a repository, update its `[[repos]]` entry, or its open PRs are dropped from the watch list at the next startup.
+
+### What the agent answers
+
+Reviewers can ask questions as well as request changes. Every comment the agent handles gets a visible outcome:
+
+| Outcome                    | What you see on the PR                                                  |
+| -------------------------- | ----------------------------------------------------------------------- |
+| Code changed               | 🎉 reaction on the comment (GitLab: an "Addressed this feedback" reply) |
+| Question answered          | Reply with the answer                                                   |
+| Suggestion declined        | Reply with the reason                                                   |
+| More information is needed | Reply with the agent's question                                         |
+
+Inline comments are answered in their thread; on GitHub, everything else is answered in one PR comment that quotes what it replies to. To follow up, reply in the thread and, on GitHub, mention the bot. Threads are never resolved for you. Bot reviewers get no text replies, and on [confidential tasks](./configuration.md#confidential-tasks) the reply only points to the worker's dashboard. For a run without reactions and replies, use `devintern address-review <pr-url> --no-reply`.
 
 ### Who can trigger and steer a follow-up
 
@@ -252,13 +265,15 @@ Set `[workspace].ci_failure_fix = true` to have the agent repair failing CI on t
 
 The worker watches GitHub Actions workflow runs and commit statuses while each PR is open. Failed and timed-out runs trigger a repair; the worker waits for pending workflows first. Each failure gets up to `CI_FIX_MAX_ATTEMPTS` repair attempts (default 3), then the worker comments on the PR and waits for a human push or a green run. A worker crash or restart during a repair counts as one failed attempt, so a restart loop reaches that comment instead of retrying at every restart. A repair skipped because the PR head moved before it started (for example, a conflict resolution pushed a merge commit while the repair waited) does not count as an attempt; the worker checks the new head instead. For GitLab code hosts, the same setting watches pipelines and required jobs on the worker's MRs; `allow_failure`, manual, skipped, and canceled jobs are ignored.
 
-A fine-grained token (or a customer-owned App) needs **Actions: Read** and **Commit statuses: Read** in addition to the normal PR and contents permissions. If you add these permissions to an existing GitHub App installation, re-approve the installation. CI providers that only publish check runs are not watched unless they also publish a commit status. A missing or rejected credential is logged once per hour per repository, and repair resumes once access works again.
+When the agent concludes that no code change is right, the worker does not ask it again about the same result. On GitHub Actions it re-runs the failed jobs instead, once per commit. If they pass, nothing more happens. If they fail again, the agent gets one more repair attempt within the same limit and is told that the re-run failed too. If that also changes nothing, or a re-run is not possible, the worker comments on the PR with the agent's explanation and waits for a new commit or a green run. Re-runs are not available for CI that only reports commit statuses, or for GitLab.
+
+A fine-grained token (or a customer-owned App) needs **Actions: Read** and **Commit statuses: Read** in addition to the normal PR and contents permissions. **Actions: Write** is optional and only used to re-run failed jobs; without it, the worker hands such PRs to you right away. If you add these permissions to an existing GitHub App installation, re-approve the installation. CI providers that only publish check runs are not watched unless they also publish a commit status. A missing or rejected credential is logged once per hour per repository, and repair resumes once access works again.
 
 ## Mention the bot on any PR
 
 Teammates can direct the agent on any PR, including PRs a person opened, by mentioning the bot, for example `@devintern-ai add a test for the empty case`. In the standard setup the worker recognizes `@devintern-ai` through the relay and the central App; without the relay, configure a [customer-owned App](./configuration.md#advanced-customer-owned-github-app).
 
-The mention itself is the instruction: the agent works on what the comment asks, together with any open `changes_requested` review on the PR, then pushes to the PR branch and adds a 🎉 reaction to the comments it handled. A mention works in a PR conversation comment, an inline review comment, or the body of a submitted review (for example `gh pr review --comment`). A review that does not mention the bot is not acted on unless the PR is the agent's own.
+The mention itself is the instruction: the agent works on what the comment asks, together with any open `changes_requested` review on the PR, then pushes to the PR branch and adds a 🎉 reaction to the comments it changed code for. You can also just ask, for example `@devintern-ai why is this cached?`: the agent [replies with the answer](#what-the-agent-answers) and pushes nothing. A mention works in a PR conversation comment, an inline review comment, or the body of a submitted review (for example `gh pr review --comment`). A review that does not mention the bot is not acted on unless the PR is the agent's own.
 
 - Only users with write, maintain, or admin access can direct the agent.
 - Comments posted by the bot or by the worker itself are never acted on.

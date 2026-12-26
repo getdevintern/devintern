@@ -1,3 +1,4 @@
+import { changedLinesFromPr } from "../change-diff";
 import type {
   CiProvider,
   CiConditionalResult,
@@ -11,6 +12,8 @@ export interface PolledCiPr {
   merged?: unknown;
   /** ISO merge timestamp, `null` when not merged. */
   merged_at?: unknown;
+  additions?: unknown;
+  deletions?: unknown;
   head?: {
     sha: string;
     /** Head repository; differs from the base repo for fork PRs. */
@@ -28,6 +31,8 @@ export interface WatchedWorkflowRun {
   /** Terminal outcome; null while still executing. */
   conclusion: string | null;
   html_url?: string;
+  /** 1 for the first run; a re-run keeps the id and raises this. */
+  run_attempt?: number;
 }
 
 export interface WatchedStatusState {
@@ -54,6 +59,8 @@ export interface CiFailureWatcherGitHub {
    * → jobs → job-log endpoint). Returns null on 403/404/scope problems.
    */
   fetchFailingJobLogs(repo: string, sha: string): Promise<string | null>;
+  /** Re-run a workflow run's failed jobs (needs the optional `Actions: Write`). */
+  rerunFailedJobs?(repo: string, runId: number): Promise<void>;
   /** Best-effort escalation comment on the PR conversation. */
   postComment(repo: string, prNumber: number, body: string): Promise<void>;
 }
@@ -79,11 +86,18 @@ function workflows(
     if (run.conclusion !== "failure" && run.conclusion !== "timed_out") {
       continue;
     }
+    // A re-run keeps the run id and head SHA, so its result needs the attempt
+    // in the id to be seen as new. First attempts keep the original form.
+    const attempt = run.run_attempt ?? 1;
+    const attemptSuffix = attempt > 1 ? `:attempt:${attempt}` : "";
     actionFailures.push({
-      externalId: run.externalId ?? `action:${repo}#${prNumber}:${headSha}:${run.id}`,
+      externalId:
+        run.externalId ?? `action:${repo}#${prNumber}:${headSha}:${run.id}${attemptSuffix}`,
       name: run.name ?? `workflow-run-${run.id}`,
       conclusion: run.conclusion,
       detailsUrl: run.html_url,
+      workflowRunId: run.id,
+      runAttempt: attempt,
     });
   }
   const state =
@@ -132,6 +146,7 @@ function statuses(
 }
 /** Translate GitHub responses without changing persisted cursor or failure identities. */
 export function createGitHubCiProvider(client: CiFailureWatcherGitHub): CiProvider {
+  const rerunFailedJobs = client.rerunFailedJobs?.bind(client);
   return {
     async fetchChange(repo, number, etag) {
       const result = await client.fetchPr(repo, number, etag);
@@ -142,6 +157,7 @@ export function createGitHubCiProvider(client: CiFailureWatcherGitHub): CiProvid
               state: result.data.state,
               merged: result.data.merged,
               mergedAt: result.data.merged_at,
+              changedLines: changedLinesFromPr(result.data),
               headSha: result.data.head?.sha,
               headRepository: result.data.head?.repo?.full_name,
             }
@@ -168,6 +184,7 @@ export function createGitHubCiProvider(client: CiFailureWatcherGitHub): CiProvid
       },
     ],
     fetchFailingJobLogs: (repo, sha) => client.fetchFailingJobLogs(repo, sha),
+    ...(rerunFailedJobs ? { rerunFailedJobs } : {}),
     postComment: (repo, number, body) => client.postComment(repo, number, body),
   };
 }

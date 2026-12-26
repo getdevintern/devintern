@@ -13,6 +13,7 @@ import type { AgentSelection } from "../agent/selection";
 import { classifyDependency, effectiveDependencyMode } from "../dependencies/gate";
 import type { DependencyMode, DependencyStatus } from "../dependencies/gate";
 import type { InjectedTask, InjectedTaskEdit, InjectedTaskStore } from "../state/injected-tasks";
+import type { InjectedTaskMessage } from "../state/injected-task-messages";
 import type { RunRecord, RunStatus } from "../state/run-recorder";
 import { RunStore } from "../state/run-recorder";
 import { resolveSessionPickup } from "../state/session-pickup";
@@ -70,6 +71,8 @@ export interface InjectedTaskDetails {
   lastEditedBy?: string;
   lastEditedAt?: number;
   edits: Array<Omit<InjectedTaskEdit, "id" | "taskKey">>;
+  /** Replies sent when the task was re-queued, oldest first. */
+  messages: InjectedTaskMessage[];
   runs: TaskRunSummary[];
   resumable: boolean;
   resumableReason: string;
@@ -220,6 +223,7 @@ export async function collectInjectedTaskDetails(
           : {}),
         ...(edit.previousAgent ? { previousAgent: edit.previousAgent } : {}),
       })),
+      messages: store.listMessages(taskKey),
       runs: runs.map(runSummary),
       resumable: resumable.resumable,
       resumableReason: resumable.reason,

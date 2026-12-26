@@ -27,13 +27,9 @@ import { notifyPrOpened } from "../notifications/event-rules";
 import { isPrRef } from "./pr-ref";
 import { parseRunId, RUN_ID_ENV } from "./run-outputs";
 import { abandonDeferredPrRuns, abandonDeferredRunsOnClosedPrs } from "./deferred-pr-runs";
-import {
-  optionalString,
-  parseRowObject,
-  requireNonNegativeInteger,
-  requireNumber,
-  requireString,
-} from "./row-parse";
+import { parseRowObject, requireNumber, requireString } from "./row-parse";
+import { readCiFixState, writeCiFixState } from "./ci-fix-state";
+import type { CiFixState } from "./ci-fix-state";
 import { parseActionedTaskRow } from "./actioned-task-row";
 import type { ActionedTask } from "./actioned-task-row";
 import { settleClosedAgentPr } from "./agent-pr-close-effects";
@@ -44,6 +40,8 @@ import {
   parseAgentPrRows,
 } from "./agent-pr-row";
 import type { AgentPr, AgentPrCloseReason, AgentPrMergeDetails } from "./agent-pr-row";
+import { listAgentPrStatsRows, listMergedAgentPrMerges, listMergedPrUrls } from "./agent-pr-stats";
+import type { AgentPrStatsRow, MergedAgentPr } from "./agent-pr-stats";
 import { parseCursorRow, perChangeCursorSources } from "./poll-cursors";
 import type { Cursor } from "./poll-cursors";
 import { initWorkerStateSchema, readColumnNames } from "./worker-state-schema";
@@ -67,13 +65,6 @@ export const TASK_POLL_LAST_DRAIN_KEY = "task-poll:last-drain-at";
  * the bot).
  */
 export type AddressedCommentType = "review" | "conversation" | "review_body";
-
-/** Consecutive CI-fix bookkeeping for one agent-created PR. */
-export interface CiFixState {
-  consecutiveFailures: number;
-  /** Head SHA where the worker exhausted its budget and escalated. */
-  escalatedSha?: string;
-}
 
 /**
  * Parse an `owner/repo` slug and PR number from a GitHub PR URL.
@@ -316,7 +307,13 @@ export class WorkerState {
   /** Register a provider-neutral pull or merge request. */
   recordAgentChangeRequest(
     change: ChangeRequestIdentity,
-    metadata: { branch?: string; taskKey?: string; ticketUrl?: string } = {},
+    metadata: {
+      branch?: string;
+      taskKey?: string;
+      ticketUrl?: string;
+      /** Lines the PR adds plus removes; an earlier recorded size is kept when unknown. */
+      changedLines?: number;
+    } = {},
   ): void {
     const now = Date.now();
     const prior = this.db
@@ -330,9 +327,10 @@ export class WorkerState {
     this.db.run(
       `INSERT INTO agent_prs (
          provider, instance_url, project_id, project_path, change_number, web_url,
-         repo, pr_number, branch, task_key, ticket_url, state, created_at, updated_at
+         repo, pr_number, branch, task_key, ticket_url, changed_lines, state,
+         created_at, updated_at
        )
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?)
        ON CONFLICT(provider, instance_url, project_path, change_number) DO UPDATE SET
          project_id = excluded.project_id,
          web_url = excluded.web_url,
@@ -341,6 +339,7 @@ export class WorkerState {
          branch = excluded.branch,
          task_key = excluded.task_key,
          ticket_url = excluded.ticket_url,
+         changed_lines = COALESCE(excluded.changed_lines, changed_lines),
          state = 'open',
          close_reason = NULL,
          merged_at = NULL,
@@ -360,6 +359,7 @@ export class WorkerState {
         metadata.branch ?? null,
         metadata.taskKey ?? null,
         metadata.ticketUrl ?? null,
+        metadata.changedLines ?? null,
         now,
         now,
       ],
@@ -435,6 +435,14 @@ export class WorkerState {
     return parseAgentPrRows(rows);
   }
 
+  /** The change request registered under a web URL, in any state, or undefined. */
+  findAgentChangeRequestByUrl(webUrl: string): AgentPr | undefined {
+    const rows = this.db
+      .query(`SELECT * FROM agent_prs WHERE web_url = ? ORDER BY updated_at DESC`)
+      .all(webUrl);
+    return parseAgentPrRows(rows)[0];
+  }
+
   /**
    * List agent-created change requests the worker saw merged, most recently
    * merged first (dashboard history view). A readonly database that predates
@@ -469,29 +477,18 @@ export class WorkerState {
    * A readonly database that predates the `merged_at` column has no recorded
    * merge times and returns an empty list.
    */
-  listMergedAgentPrMerges(): { repo: string; prNumber: number; mergedAt: number | null }[] {
-    const columns = readColumnNames(this.db, "agent_prs");
-    if (!columns.includes("merged_at")) return [];
-    // Host merge time is authoritative; the worker clock is the fallback.
-    const mergedAt = columns.includes("host_merged_at")
-      ? "COALESCE(host_merged_at, merged_at)"
-      : "merged_at";
-    // `close_reason` identifies legacy rows merged before their timestamp was
-    // written; without the column only timestamped merges are known.
-    const where = columns.includes("close_reason")
-      ? "(close_reason = 'merged' OR merged_at IS NOT NULL)"
-      : "merged_at IS NOT NULL";
-    const rows = this.db
-      .query(
-        `SELECT repo, pr_number, ${mergedAt} AS merged_at FROM agent_prs
-         WHERE state = 'closed' AND ${where}`,
-      )
-      .all() as { repo: unknown; pr_number: unknown; merged_at: number | null }[];
-    // SQLite does not enforce column types: skip a corrupted row (like
-    // `parseAgentPrRows`) rather than let it throw in the stats computation.
-    return rows.flatMap((row) =>
-      isPrRef(row) ? [{ repo: row.repo, prNumber: row.pr_number, mergedAt: row.merged_at }] : [],
-    );
+  listMergedAgentPrMerges(): MergedAgentPr[] {
+    return listMergedAgentPrMerges(this.db);
+  }
+
+  /** Agent PRs opened at or after `since`, for the outcomes by implementation model. */
+  listAgentPrStatsRows(since: number): AgentPrStatsRow[] {
+    return listAgentPrStatsRows(this.db, since);
+  }
+
+  /** Which of these agent PRs merged, by web URL. */
+  listMergedPrUrls(urls: readonly string[]): Set<string> {
+    return listMergedPrUrls(this.db, urls);
   }
 
   /**
@@ -525,14 +522,15 @@ export class WorkerState {
     reason: AgentPrCloseReason,
     merge: AgentPrMergeDetails = {},
   ): boolean {
-    const [hostMergedAt, mergedInto, mergedIntoDefault] = mergeDetailParams(merge);
+    const [hostMergedAt, mergedInto, mergedIntoDefault, changedLines] = mergeDetailParams(merge);
     return (
       this.db.run(
         `UPDATE agent_prs SET close_reason = ?, updated_at = ?,
            merged_at = CASE WHEN ? = 'merged' THEN COALESCE(merged_at, ?) ELSE merged_at END,
            host_merged_at = COALESCE(?, host_merged_at),
            merged_into = COALESCE(?, merged_into),
-           merged_into_default = COALESCE(?, merged_into_default)
+           merged_into_default = COALESCE(?, merged_into_default),
+           changed_lines = COALESCE(?, changed_lines)
          WHERE provider = 'github' AND repo = ? AND pr_number = ?
            AND state = 'closed' AND close_reason IS NULL`,
         [
@@ -543,6 +541,7 @@ export class WorkerState {
           hostMergedAt,
           mergedInto,
           mergedIntoDefault,
+          changedLines,
           repo,
           prNumber,
         ],
@@ -727,44 +726,14 @@ export class WorkerState {
     ).changes;
   }
 
-  /**
-   * Read CI autofix retry state, defaulting to a fresh budget only when no row
-   * exists. A malformed row throws so corruption cannot reset the retry cap.
-   * The periodic watcher catches the error per PR and continues polling other
-   * PRs; a fully green CI result can repair the row safely.
-   */
+  /** Read CI autofix retry state; throws on a malformed row (see {@link readCiFixState}). */
   getCiFixState(repo: string, prNumber: number): CiFixState {
-    const row = this.db
-      .query(
-        `SELECT consecutive_failures, escalated_sha FROM ci_fix_state
-         WHERE repo = ? AND pr_number = ?`,
-      )
-      .get(repo, prNumber);
-    if (!row) {
-      return { consecutiveFailures: 0 };
-    }
-    const record = parseRowObject(row, "ci_fix_state row");
-    return {
-      consecutiveFailures: requireNonNegativeInteger(
-        record,
-        "consecutive_failures",
-        "ci_fix_state row",
-      ),
-      escalatedSha: optionalString(record, "escalated_sha", "ci_fix_state row"),
-    };
+    return readCiFixState(this.db, repo, prNumber);
   }
 
   /** Persist CI autofix retry state. */
   setCiFixState(repo: string, prNumber: number, state: CiFixState): void {
-    this.db.run(
-      `INSERT INTO ci_fix_state (repo, pr_number, consecutive_failures, escalated_sha, updated_at)
-       VALUES (?, ?, ?, ?, ?)
-       ON CONFLICT(repo, pr_number) DO UPDATE SET
-         consecutive_failures = excluded.consecutive_failures,
-         escalated_sha = excluded.escalated_sha,
-         updated_at = excluded.updated_at`,
-      [repo, prNumber, state.consecutiveFailures, state.escalatedSha ?? null, Date.now()],
-    );
+    writeCiFixState(this.db, repo, prNumber, state);
   }
 
   /**
@@ -963,12 +932,14 @@ export class WorkerState {
  * @param branch - Source branch of the PR
  * @param taskKey - Task tracker key the PR implements
  * @param identity - Provider identity returned directly by the creation client
+ * @param changedLines - Lines the PR adds plus removes, when known
  */
 export function recordAgentPrFromUrl(
   prUrl: string,
   branch?: string,
   taskKey?: string,
   identity?: ChangeRequestIdentity,
+  changedLines?: number,
 ): void {
   try {
     const parsed =
@@ -982,7 +953,7 @@ export function recordAgentPrFromUrl(
     const ticketUrl = buildTicketUrl(process.env.TASK_TRACKER, taskKey);
     const state = new WorkerState();
     try {
-      state.recordAgentChangeRequest(parsed, { branch, taskKey, ticketUrl });
+      state.recordAgentChangeRequest(parsed, { branch, taskKey, ticketUrl, changedLines });
     } finally {
       state.close();
     }

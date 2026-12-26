@@ -1,4 +1,5 @@
 import { executeGitCommandWithConfigLockRetry, hasConfigLockError } from "./git-exec";
+import { branchPushRefspec } from "./branch-name";
 import { hasUncommittedWork, realWorkStashArgs, stageWorkTreeChanges } from "./git-stage";
 import { classifyCommitConfigError } from "./git-identity";
 import {
@@ -11,6 +12,7 @@ import { pushWithTransientRetry } from "./git-push-retry";
 import { headOnlyRemovesPublishedCommit, readRemoteBranchTip } from "./git-remote-branch";
 import { Utils } from "./registry";
 import type { GitCommandResult } from "./types";
+import { implementationCommitMessage } from "../task/confidential";
 
 /**
  * Park uncommitted work (including untracked files) in a labelled stash
@@ -249,6 +251,8 @@ export async function commitChanges(
     verbose?: boolean;
     author?: { name: string; email: string };
     cwd?: string;
+    /** Confidential task: the message names only the key, never the summary. */
+    confidential?: boolean;
   },
 ): Promise<{ success: boolean; message: string; hookError?: string; configError?: string }> {
   const verbose = options?.verbose ?? false;
@@ -301,7 +305,11 @@ export async function commitChanges(
     }
 
     // Create commit message
-    const commitMessage = `feat: implement ${taskKey} - ${taskSummary}`;
+    const commitMessage = implementationCommitMessage(
+      taskKey,
+      taskSummary,
+      options?.confidential === true,
+    );
 
     // Build commit command with optional author override
     const commitArgs: string[] = [];
@@ -536,10 +544,11 @@ async function rewritePublishedBranchWithLease(input: {
  * Push the current branch to `origin`, setting upstream on first push.
  *
  * @param options - Push safety, verbose logging, and working directory.
- *   `lease` names the branch and commit this run started from; a task run may
- *   rewrite that branch when origin still points at exactly that commit and
- *   HEAD no longer contains it. `transientRetryDelayMs` overrides the pause
- *   before the single retry of a push the remote refused with a bare `failed`.
+ *   `lease` names the branch and commit this run started from; a task or
+ *   review run may rewrite that branch when origin still points at exactly that
+ *   commit and HEAD no longer contains it. `transientRetryDelayMs` overrides
+ *   the pause before the single retry of a push the remote refused with a bare
+ *   `failed`.
  */
 export async function pushCurrentBranch(options?: {
   verbose?: boolean;
@@ -646,14 +655,15 @@ export async function pushCurrentBranch(options?: {
       pushResult = leaseRewrite.pushResult;
     } else if (expectedRemoteSha || remoteTip) {
       // The ancestry check above guarantees this update is a fast-forward.
-      // Conflict-resolution and review paths do not pass `lease`, so
-      // a normal push keeps their remote history untouched. A concurrent
-      // update is rejected by Git and handled as divergence below.
-      pushResult = await pushWithTransientRetry(["push", "origin", currentBranch], currentBranch, {
-        verbose,
-        cwd,
-        transientRetryDelayMs,
-      });
+      // Task and review runs pass `lease`; reaching here with one means the
+      // rewrite did not apply. Conflict resolution passes no lease, so a
+      // normal push keeps its remote history untouched. A concurrent update
+      // is rejected by Git and handled as divergence below.
+      pushResult = await pushWithTransientRetry(
+        ["push", "origin", branchPushRefspec(currentBranch)],
+        currentBranch,
+        { verbose, cwd, transientRetryDelayMs },
+      );
       if (pushResult.success) {
         return {
           success: true,
@@ -663,7 +673,7 @@ export async function pushCurrentBranch(options?: {
     } else {
       // Remote branch doesn't exist, push with -u flag to set upstream
       pushResult = await pushWithTransientRetry(
-        ["push", "-u", "origin", currentBranch],
+        ["push", "-u", "origin", branchPushRefspec(currentBranch)],
         currentBranch,
         { verbose, cwd, transientRetryDelayMs },
       );

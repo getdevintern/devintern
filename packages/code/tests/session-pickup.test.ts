@@ -565,7 +565,7 @@ describe("isPickupStatus", () => {
     expect(isPickupStatus("abandoned")).toBe(true);
     expect(isPickupStatus("succeeded")).toBe(false);
     expect(isPickupStatus("in_progress")).toBe(false);
-    expect(isPickupStatus("deferred")).toBe(false);
+    expect(isPickupStatus("deferred")).toBe(true);
   });
 });
 

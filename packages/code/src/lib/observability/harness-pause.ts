@@ -10,6 +10,8 @@
 
 import { parseHarnessList } from "@devintern/agent-harness";
 
+import { quotaBlockedUntilMs } from "../worker/harness-quota";
+import { readConfiguredHarnessQuotaReservePercent } from "../worker/harness-quota-config";
 import { parseEnvFile } from "../workspace/env";
 import { workspaceEnvPath } from "../workspace/paths";
 import { readDashboardFailoverState } from "./dashboard-db";
@@ -74,11 +76,15 @@ export function readWorkerHarnessPause(
     if (chain.length === 0) return null;
     const failover = readDashboardFailoverState(dbPath);
     if (!failover) return null;
+    const reservePercent = readConfiguredHarnessQuotaReservePercent(workspaceDir);
     let untilMs = Number.POSITIVE_INFINITY;
     for (const name of chain) {
       const window = failover.rateLimits[name];
-      if (window === undefined || !(window > nowMs)) return null;
-      untilMs = Math.min(untilMs, window);
+      const rateUntil = window !== undefined && window > nowMs ? window : 0;
+      const quotaUntil = quotaBlockedUntilMs(failover.quotas?.[name], reservePercent, nowMs) ?? 0;
+      const blocked = Math.max(rateUntil, quotaUntil);
+      if (blocked <= nowMs) return null;
+      untilMs = Math.min(untilMs, blocked);
     }
     return { chain, source, untilMs };
   } catch {

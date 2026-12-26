@@ -14,10 +14,6 @@
  * ({@link harnessRoute}).
  */
 
-import { mkdtempSync, rmSync } from "fs";
-import { tmpdir } from "os";
-import { join } from "path";
-
 import {
   parseHarnessList,
   resetHarnessSandboxProbeCache,
@@ -26,8 +22,8 @@ import {
   resolveHarnessChainSync,
 } from "@devintern/agent-harness";
 import type {
+  AgentQuotaSnapshot,
   HarnessChainEntry,
-  HarnessSandboxProbeResult,
   ResolvedHarness,
   ResolvedHarnessChain,
 } from "@devintern/agent-harness";
@@ -37,29 +33,24 @@ import { HarnessFailover } from "../agent/harness-failover";
 import type { FailoverOutcome } from "../agent/harness-failover";
 import { HARNESS_CHAIN_ENV, resolveAgentModel } from "../agent/model";
 import { runHarnessChain } from "../agent/run-harness-chain";
-import { dropForeignHarnessCliPaths, pinnedHarnessChildEnv } from "../agent/selection";
+import { dropForeignHarnessCliPaths } from "../agent/selection";
 import { resetSandboxResolutionCache } from "../agent/sandbox";
 import type { WebhookQueue } from "../state/webhook-queue";
-import { harnessRoute } from "./harness-route";
 import {
-  AUTOMATION_ACCESS_EXIT_CODE,
-  HARNESS_UNAVAILABLE_EXIT_CODE,
   RATE_LIMIT_FALLBACK_MAX_MS,
   RATE_LIMIT_FALLBACK_MS,
   RATE_LIMIT_PERIOD_FLOOR_MS,
-  readUsageLimitHint,
-  TASK_SKIP_EXIT_CODE,
-  USAGE_LIMIT_EXIT_CODE,
   USAGE_LIMIT_FILE_ENV,
   WORKER_CHILD_ENV,
-  WORKTREE_BUSY_EXIT_CODE,
 } from "./usage-limit-protocol";
 import type { UsageLimitHint } from "./usage-limit-protocol";
+import { describeQuotaSnapshot } from "./harness-quota";
+import type { PersistedQuotaSnapshot, QuotaSnapshotInput } from "./harness-quota";
+import { decideLimitWindow, isUnconfirmedWindow } from "./usage-limit-state";
+import { PROVIDER_BLOCK_COOLDOWN_MS, PROVIDER_BLOCK_MAX_COOLDOWN_MS } from "./failover-types";
+import type { HarnessExhaustionCause, WorkerFailoverOptions } from "./failover-types";
 
-export type CliFailoverResult = "ok" | "failed" | "deferred" | "skipped";
-
-/** Why no harness in the chain can run ({@link WorkerFailover.exhaustionCause}). */
-export type HarnessExhaustionCause = "usage_limit" | "start_failure" | "mixed";
+export type { HarnessExhaustionCause, WorkerFailoverOptions } from "./failover-types";
 
 /**
  * How long a harness that could not start is first skipped for this process.
@@ -67,34 +58,6 @@ export type HarnessExhaustionCause = "usage_limit" | "start_failure" | "mixed";
  * repeated failures back off from here ({@link WorkerFailover.reportStartFailure}).
  */
 export const HARNESS_UNAVAILABLE_COOLDOWN_MS = AGENT_START_RETRY_BASE_MS;
-
-export interface WorkerFailoverOptions {
-  /** Queue used to persist windows and the active harness across restarts. */
-  queue?: WebhookQueue | null;
-  /**
-   * Probe installability at startup (default true). Tests that do not want
-   * PATH checks pass false, matching webhook-server's lazy fallback.
-   */
-  checkInstalled?: boolean;
-  /** Override `AGENT_HARNESS` (tests). */
-  raw?: string;
-  /** Called when every chain entry is limited (pause new agent work). */
-  onPause?: (info: { untilMs: number; harness: string; resetHint?: string }) => void;
-  /** Called when a window elapses and at least one harness is available. */
-  onResume?: () => void;
-  log?: (message: string) => void;
-  /** Pre-resolved chain (tests/async startup); otherwise resolved internally. */
-  chain?: ResolvedHarnessChain;
-  /** Sandbox readiness probe override (tests). */
-  probeSandbox?: (entry: {
-    name: string;
-    path: string;
-  }) => HarnessSandboxProbeResult | Promise<HarnessSandboxProbeResult>;
-  /** Effective sandbox name override (tests). Defaults to `AGENT_SANDBOX`. */
-  sandboxName?: string;
-  /** Clock for usage-limit windows (tests). */
-  now?: () => number;
-}
 
 /**
  * In-process failover controller: chain resolution, persistence, failback
@@ -117,7 +80,11 @@ export class WorkerFailover {
   private readonly unknownResetStreak = new Map<string, number>();
   /** Consecutive start failures per harness (in memory; see {@link reportStartFailure}). */
   private readonly startFailureStreak = new Map<string, number>();
+  /** Consecutive network refusals per harness (in memory). */
+  private readonly providerBlockStreak = new Map<string, number>();
   private readonly now: () => number;
+  /** Shared queue used to pick up quota snapshots written by worker children. */
+  private readonly queue: WebhookQueue | null;
 
   constructor(options: WorkerFailoverOptions = {}) {
     this.now = options.now ?? Date.now;
@@ -132,11 +99,21 @@ export class WorkerFailover {
     this.log = options.log ?? ((message) => console.log(message));
 
     const queue = options.queue;
+    this.queue = queue ?? null;
     this.manager = new HarnessFailover({
       entries: this.chain.entries,
       persistLimit: queue ? (harness, untilMs) => queue.setRateLimit(harness, untilMs) : undefined,
       clearPersistedLimit: queue ? (harness) => queue.clearRateLimit(harness) : undefined,
       persistActive: queue ? (harness) => queue.setActiveHarness(harness) : undefined,
+      persistLimitState: queue
+        ? (harness, state) => queue.setUsageLimitState(harness, state)
+        : undefined,
+      persistQuota: queue
+        ? (harness, snapshot) => queue.setQuotaSnapshot(harness, snapshot)
+        : undefined,
+      ...(options.quotaReservePercent === undefined
+        ? {}
+        : { quotaReservePercent: options.quotaReservePercent }),
       log: this.log,
       now: this.now,
     });
@@ -156,6 +133,8 @@ export class WorkerFailover {
             `⚠️  Could not restore persisted active harness, using priority default: ${detail}`,
           );
         }
+        this.manager.restoreLimitStates(queue.getAllUsageLimitStates());
+        this.manager.restoreQuotas(queue.getAllQuotaSnapshots());
         for (const warning of this.manager.restore(limits, active)) {
           console.warn(`⚠️  ${warning}`);
         }
@@ -178,6 +157,124 @@ export class WorkerFailover {
     return this.manager.active;
   }
 
+  /**
+   * Pick up quota snapshots worker children wrote to the shared queue while
+   * this process was running, so the next route decision sees them.
+   */
+  refreshQuotas(): void {
+    if (!this.queue) return;
+    let snapshots: Record<string, PersistedQuotaSnapshot> | null = null;
+    try {
+      snapshots = this.queue.getAllQuotaSnapshots();
+    } catch {
+      // A busy or unreadable queue must not block routing; keep in-memory state.
+    }
+    if (snapshots) this.manager.restoreQuotas(snapshots);
+    const previous = this.manager.activeName;
+    this.manager.ensureAvailableActive();
+    if (this.manager.activeName !== previous && this.manager.quotaBlockedUntil(previous) !== null) {
+      const snapshot = this.manager.quotaSnapshot(previous);
+      const summary = snapshot
+        ? describeQuotaSnapshot(snapshot, this.manager.quotaReserve(), this.now())
+        : "";
+      const until = this.manager.quotaBlockedUntil(previous);
+      this.log(
+        `⏳ ${previous} is close to its usage limit${summary ? ` (${summary})` : ""}; ` +
+          `failing over to ${this.manager.activeName}` +
+          `${until !== null ? ` until ${new Date(until).toISOString()}` : ""}.`,
+      );
+    }
+    const nowMs = this.now();
+    if (this.manager.noneAvailable() && !this.paused) {
+      this.paused = true;
+      const untilMs = this.manager.availableAtMs() ?? nowMs;
+      this.onPause?.(this.pauseInfo(untilMs, previous, nowMs));
+    } else if (this.paused && !this.manager.noneAvailable()) {
+      this.paused = false;
+      this.onResume?.();
+    }
+    this.armTimers();
+  }
+
+  /**
+   * Record a quota snapshot reported by a run on `harness`. The harness is
+   * left alone when it is already running; only selection of new runs moves
+   * away from a harness whose quota is inside the configured reserve.
+   *
+   * @returns Epoch ms until which the harness is held by the reserve, or null
+   */
+  recordQuota(
+    harness: string,
+    snapshot: QuotaSnapshotInput | AgentQuotaSnapshot,
+    observedAtMs: number = this.now(),
+  ): number | null {
+    if (this.queue) {
+      try {
+        const persisted = this.queue.getQuotaSnapshot(harness);
+        if (persisted) this.manager.restoreQuotas({ [harness]: persisted });
+      } catch {
+        // A busy or unreadable queue must not block routing; keep in-memory state.
+      }
+    }
+    const previousActive = this.manager.activeName;
+    const wasBlocked = this.manager.quotaBlockedUntil(harness) !== null;
+    const record = this.manager.recordQuota(harness, snapshot, observedAtMs);
+    const blockedUntil = this.manager.quotaBlockedUntil(harness);
+    const nowMs = this.now();
+    if (blockedUntil !== null && !wasBlocked) {
+      const summary = describeQuotaSnapshot(record, this.manager.quotaReserve(), nowMs);
+      this.log(
+        `⏳ ${harness} is close to its usage limit${summary ? ` (${summary})` : ""}; ` +
+          `routing new runs elsewhere until ${new Date(blockedUntil).toISOString()}.`,
+      );
+    }
+    this.manager.ensureAvailableActive();
+    if (this.manager.activeName !== previousActive && blockedUntil !== null) {
+      this.log(`🔁 ${harness} quota reserve reached — failing over to ${this.manager.activeName}.`);
+    }
+    if (this.manager.noneAvailable() && !this.paused) {
+      this.paused = true;
+      const untilMs = this.manager.availableAtMs() ?? blockedUntil ?? nowMs;
+      this.onPause?.(this.pauseInfo(untilMs, harness, nowMs));
+    } else if (this.paused && !this.manager.noneAvailable()) {
+      this.paused = false;
+      this.onResume?.();
+    }
+    this.armTimers();
+    return blockedUntil;
+  }
+
+  /**
+   * Whether any chain entry is currently held by its quota reserve, so a pause
+   * caused only by startup-failure cooldowns is not labeled as a quota pause.
+   */
+  private chainQuotaHeld(nowMs: number): boolean {
+    return this.chain.entries.some(
+      (entry) => this.manager.quotaBlockedUntil(entry.name, nowMs) !== null,
+    );
+  }
+
+  private pauseInfo(
+    untilMs: number,
+    harness: string,
+    nowMs: number,
+  ): { untilMs: number; harness: string; reason?: "quota" } {
+    return {
+      untilMs,
+      harness,
+      ...(this.chainQuotaHeld(nowMs) ? { reason: "quota" as const } : {}),
+    };
+  }
+
+  /**
+   * All harnesses in the chain are blocked by a limit window, quota reserve or
+   * start cooldown; new work pauses until the earliest returns.
+   */
+  allBlocked(): boolean {
+    this.refreshQuotas();
+    return this.manager.noneAvailable();
+  }
+
   /** Resolved harness + path for in-process spawns (webhook serve). */
   resolvedHarness(): ResolvedHarness {
     return { harness: this.active.harness, path: this.active.path };
@@ -188,10 +285,12 @@ export class WorkerFailover {
   }
 
   windows(): Record<string, number> {
+    this.refreshQuotas();
     return this.manager.windows();
   }
 
   allLimited(): boolean {
+    this.refreshQuotas();
     return this.manager.allLimited();
   }
 
@@ -204,6 +303,7 @@ export class WorkerFailover {
    * no child will use.
    */
   allExhausted(): boolean {
+    this.refreshQuotas();
     return this.manager.noneAvailable();
   }
 
@@ -213,6 +313,7 @@ export class WorkerFailover {
    * usage-limit windows and startup-failure cooldowns alike.
    */
   chainUsableAtMs(): number | undefined {
+    this.refreshQuotas();
     return this.manager.availableAtMs() ?? undefined;
   }
 
@@ -222,8 +323,12 @@ export class WorkerFailover {
    * every entry is cooling down after failing to start, `mixed` otherwise.
    */
   exhaustionCause(): HarnessExhaustionCause | null {
+    this.refreshQuotas();
     if (!this.manager.noneAvailable()) return null;
     if (this.manager.allLimited()) return "usage_limit";
+    if (this.chain.entries.every((entry) => this.manager.isNetworkBlocked(entry.name))) {
+      return "network_block";
+    }
     if (this.manager.allUnavailable()) return "start_failure";
     return "mixed";
   }
@@ -249,9 +354,12 @@ export class WorkerFailover {
   childEnv(
     base: Record<string, string | undefined>,
     hintPath: string,
+    waitingFor?: string,
   ): Record<string, string | undefined> {
+    this.refreshQuotas();
     const own = runHarnessChain(base);
-    const harness = own ? (this.manager.selectFrom(own) ?? own[0]!) : this.manager.activeName;
+    const harness =
+      waitingFor ?? (own ? (this.manager.selectFrom(own) ?? own[0]!) : this.manager.activeName);
     const env = {
       ...base,
       AGENT_HARNESS: harness,
@@ -259,7 +367,8 @@ export class WorkerFailover {
       [WORKER_CHILD_ENV]: "1",
       [USAGE_LIMIT_FILE_ENV]: hintPath,
     };
-    if (own) dropForeignHarnessCliPaths(env, harness, own[0]!);
+    const primary = own?.[0] ?? (waitingFor ? this.chain.parsed[0] : undefined);
+    if (primary) dropForeignHarnessCliPaths(env, harness, primary);
     return env;
   }
 
@@ -316,8 +425,20 @@ export class WorkerFailover {
    * open window. Covers chain entries and harnesses only pinned runs use.
    */
   limitedUntil(harness: string): number | null {
-    const until = this.manager.windows()[harness];
-    return until !== undefined && until > this.now() ? until : null;
+    this.refreshQuotas();
+    return this.manager.blockedUntil(harness, this.now());
+  }
+
+  /**
+   * Epoch ms until which a run pinned to `harness` must not start (usage limit
+   * or provider network block), or `null` when it can.
+   */
+  heldUntil(harness: string): number | null {
+    const until = Math.max(
+      this.limitedUntil(harness) ?? 0,
+      this.manager.networkBlockedUntil(harness) ?? 0,
+    );
+    return until > 0 ? until : null;
   }
 
   /**
@@ -326,23 +447,49 @@ export class WorkerFailover {
    * nothing about when the chain can run again.
    */
   earliestChainResetMs(now: number = this.now()): number | undefined {
+    this.refreshQuotas();
     const windows = this.manager.windows();
+    const manager = this.manager as {
+      quotaBlockedUntil?: (harness: string, nowMs: number) => number | null;
+    };
     const open = this.chain.entries
-      .map((entry) => windows[entry.name])
-      .filter((until): until is number => until !== undefined && until > now);
+      .map((entry) => {
+        const rate = windows[entry.name];
+        const rateUntil = rate !== undefined && rate > now ? rate : 0;
+        const quota =
+          typeof manager.quotaBlockedUntil === "function"
+            ? (manager.quotaBlockedUntil(entry.name, now) ?? 0)
+            : 0;
+        return Math.max(rateUntil, quota);
+      })
+      .filter((until) => until > now);
     return open.length > 0 ? Math.min(...open) : undefined;
   }
 
-  /** Window end for a limit from its hint, or the escalating fallback. */
+  /**
+   * Window end for a reported limit: short for a first text-only detection,
+   * otherwise the stated reset time or the escalating fallback.
+   */
   private limitUntilFromHint(hint: UsageLimitHint | undefined, harness: string): number {
     const now = this.now();
     const known =
       hint?.untilMs && hint.untilMs > now ? hint.untilMs : resetHintToMs(hint?.resetsAt, now);
-    if (known !== null) {
+    const { untilMs, state } = decideLimitWindow(this.manager.limitState(harness), {
+      source: hint?.source,
+      now,
+      statedUntilMs: known,
+      fallbackMs: () => this.unknownResetCooldownMs(harness, hint?.period),
+    });
+    this.manager.setLimitState(harness, state);
+    if (isUnconfirmedWindow(state, untilMs)) {
+      this.log(
+        `⏱️  ${harness} may be usage-limited (unconfirmed: detected from agent output); ` +
+          `rechecking at ${new Date(untilMs).toISOString()}.`,
+      );
+    } else if (known !== null) {
       this.unknownResetStreak.delete(harness);
-      return known;
     }
-    return now + this.unknownResetCooldownMs(harness, hint?.period);
+    return untilMs;
   }
 
   /**
@@ -352,6 +499,8 @@ export class WorkerFailover {
   recordSuccess(harness: string = this.manager.activeName): void {
     this.unknownResetStreak.delete(harness);
     this.startFailureStreak.delete(harness);
+    this.providerBlockStreak.delete(harness);
+    this.manager.setLimitState(harness, null);
   }
 
   /**
@@ -374,6 +523,31 @@ export class WorkerFailover {
       );
     }
     return this.manager.reportHarnessUnavailable(this.now() + delayMs, harness);
+  }
+
+  /**
+   * Record that the provider refused the network of a run on `harness`, and
+   * skip the harness for a while. Nothing is persisted: it is tried again
+   * when the cooldown ends, or at once after a restart.
+   *
+   * @param harness - Harness the refused child ran on
+   * @returns What the failover decided
+   */
+  reportProviderBlocked(harness: string = this.manager.activeName): FailoverOutcome {
+    // Runs that were already going when the block was recorded add nothing.
+    const open = this.manager.networkBlockedUntil(harness);
+    const streak = (this.providerBlockStreak.get(harness) ?? 0) + (open === null ? 1 : 0);
+    this.providerBlockStreak.set(harness, streak);
+    const delayMs = Math.min(
+      PROVIDER_BLOCK_COOLDOWN_MS * 2 ** Math.min(Math.max(streak, 1) - 1, 10),
+      PROVIDER_BLOCK_MAX_COOLDOWN_MS,
+    );
+    const until = open ?? this.now() + delayMs;
+    this.log(
+      `🚧 The AI provider refused the network for ${harness} (HTTP 403); check your VPN, proxy ` +
+        `or region. Not trying it again before ${new Date(until).toISOString()}.`,
+    );
+    return this.manager.reportHarnessUnavailable(until, harness, "network");
   }
 
   /**
@@ -408,6 +582,7 @@ export class WorkerFailover {
     // usable before any usage window does (a mixed pause), so wake for it too.
     const candidates = [
       this.manager.earliestWindowEndMs(),
+      this.manager.earliestQuotaEndMs(),
       this.paused ? this.manager.earliestCooldownEndMs() : null,
     ].filter((ms): ms is number => ms !== null);
     if (candidates.length === 0) {
@@ -417,7 +592,7 @@ export class WorkerFailover {
     this.timer = setTimeout(
       () => {
         this.timer = null;
-        const nowMs = Date.now();
+        const nowMs = this.now();
         // Falling back may select a harness whose sandbox readiness changed
         // (binary updated/reconfigured); re-probe it on the next readiness
         // resolution instead of trusting the cached failure.
@@ -427,13 +602,20 @@ export class WorkerFailover {
             this.manager.windowElapsed(harness);
           }
         }
+        // Quota holds expire by clock without a row to clear: reselect the
+        // highest-priority harness that is usable again.
+        const previous = this.manager.activeName;
+        const selected = this.manager.ensureAvailableActive();
+        if (selected.name !== previous) {
+          this.log(`🔁 Quota window elapsed — resuming on ${selected.name} (from ${previous}).`);
+        }
         if (this.paused && !this.manager.noneAvailable()) {
           this.paused = false;
           this.onResume?.();
         }
         this.armTimers();
       },
-      Math.max(0, nextMs - Date.now()),
+      Math.max(0, nextMs - this.now()),
     );
   }
 
@@ -450,6 +632,8 @@ export class WorkerFailover {
    * @returns The active harness after the clear
    */
   clearLimit(harness: string): string {
+    this.manager.setLimitState(harness, null);
+    this.manager.clearQuota(harness);
     this.manager.windowElapsed(harness);
     if (this.paused && !this.manager.allLimited()) {
       this.paused = false;
@@ -469,7 +653,9 @@ export class WorkerFailover {
    * @returns The active harness after the change
    */
   setLimit(harness: string, untilMs: number): string {
-    this.manager.recordWindow(harness, untilMs);
+    this.manager.setLimitState(harness, null);
+    this.manager.clearQuota(harness);
+    this.manager.replaceWindow(harness, untilMs);
     this.manager.ensureAvailableActive();
     if (this.manager.allLimited() && !this.paused) {
       this.paused = true;
@@ -493,8 +679,9 @@ export class WorkerFailover {
   pauseIfExhaustedOnRestore(): void {
     if (this.manager.allLimited()) {
       this.paused = true;
-      const untilMs = this.manager.earliestResetMs() ?? Date.now();
-      this.onPause?.({ untilMs, harness: this.manager.activeName });
+      const nowMs = this.now();
+      const untilMs = this.manager.earliestResetMs() ?? this.manager.availableAtMs() ?? nowMs;
+      this.onPause?.(this.pauseInfo(untilMs, this.manager.activeName, nowMs));
     }
     this.armTimers();
   }
@@ -579,62 +766,6 @@ export function runHarnessForRecording(
 }
 
 /**
- * {@link harnessChainBlockedUntil} for one run: judged on the run's own chain
- * when its env names one.
- */
-export function harnessRunBlockedUntil(
-  env: Record<string, string | undefined> | undefined,
-  failover: WorkerFailover | null = getWorkerFailover(),
-  now: number = Date.now(),
-): number | undefined {
-  const own = env && runHarnessChain(env);
-  if (!own) return harnessChainBlockedUntil(failover, now);
-  return failover?.manager.usableAtMs(own) ?? undefined;
-}
-
-/**
- * When no harness in the chain can start a run, the earliest time one of them
- * becomes usable again; `undefined` while any entry can start a run. Each
- * entry is blocked by a usage-limit window, a startup-failure cooldown, or
- * both (then the later of the two counts for it).
- *
- * Pickup loops use this to pause once with a reason instead of claiming and
- * deferring every ready task on each tick.
- */
-export function harnessChainBlockedUntil(
-  failover: WorkerFailover | null = getWorkerFailover(),
-  now: number = Date.now(),
-): number | undefined {
-  if (!failover) return undefined;
-  if (failover.allLimited()) return failover.earliestChainResetMs(now);
-  if (!failover.allExhausted()) return undefined;
-  return failover.chainUsableAtMs();
-}
-
-const EXHAUSTION_CAUSE_LABELS: Record<HarnessExhaustionCause, string> = {
-  usage_limit: "usage limit",
-  start_failure: "agent start failures",
-  mixed: "usage limits and agent start failures",
-};
-
-/**
- * Human-readable reason for a harness-chain pause, shared by pickup loops.
- *
- * @param untilMs - When the chain becomes usable again
- * @param failover - Controller to word the cause from (usage limit when unknown)
- */
-export function harnessBlockedReason(
-  untilMs: number,
-  failover: WorkerFailover | null = getWorkerFailover(),
-): string {
-  const cause = failover?.exhaustionCause() ?? "usage_limit";
-  return (
-    `no agent harness is available until ${new Date(untilMs).toISOString()} ` +
-    `(${EXHAUSTION_CAUSE_LABELS[cause]})`
-  );
-}
-
-/**
  * Lazy fallback for in-process callers (webhook-server tests) that spawn
  * before {@link startWorkerFailover}. Does not persist or probe PATH.
  */
@@ -650,130 +781,4 @@ export function ensureWorkerFailover(): WorkerFailover {
 export function resetWorkerFailover(): void {
   instance?.stop();
   instance = null;
-}
-
-/**
- * Run a CLI child, retrying on usage-limit exit 75 or harness-startup exit 78
- * until the chain is exhausted. A retry-gate skip
- * ({@link TASK_SKIP_EXIT_CODE}) is reported as `"skipped"` immediately:
- * another harness would make the same decision. When failover has not been
- * started, the spawn runs once with the caller's env (one-shot / tests).
- *
- * With `options.harnessPin` the job named its own agent: the child runs once
- * pinned to that harness, outside the failover chain, and a usage-limit or
- * harness-startup exit is reported as `"deferred"` instead of failing over.
- * A usage limit is still recorded for the pinned harness
- * ({@link WorkerFailover.recordLimit}) so later runs see its reset time.
- *
- * @param spawnOnce - Spawn the child with the given env; return its exit code
- * @param baseEnv - Environment to pin the active harness onto
- * @param options.harnessPin - Harness the job pinned (skips failover)
- */
-export async function runWithFailover(
-  spawnOnce: (env: Record<string, string | undefined>) => Promise<number>,
-  baseEnv: Record<string, string | undefined> = { ...process.env },
-  options: { harnessPin?: string } = {},
-): Promise<CliFailoverResult> {
-  const failover = getWorkerFailover();
-  if (options.harnessPin) {
-    const hintDir = mkdtempSync(join(tmpdir(), "devintern-usage-limit-"));
-    const hintPath = join(hintDir, "hint.json");
-    try {
-      const code = await spawnOnce(pinnedChildEnvWithHint(baseEnv, options.harnessPin, hintPath));
-      if (code === USAGE_LIMIT_EXIT_CODE) {
-        // Never re-spawn elsewhere, but record the window so later runs
-        // pinned to (or failing over onto) this harness wait for its reset.
-        failover?.recordLimit(options.harnessPin, readUsageLimitHint(hintPath));
-        return "deferred";
-      }
-      if (code === AUTOMATION_ACCESS_EXIT_CODE) return "deferred";
-      if (code === HARNESS_UNAVAILABLE_EXIT_CODE) return "deferred";
-      if (code === WORKTREE_BUSY_EXIT_CODE) return "deferred";
-      if (code === TASK_SKIP_EXIT_CODE) return "skipped";
-      return code === 0 ? "ok" : "failed";
-    } finally {
-      rmSync(hintDir, { recursive: true, force: true });
-    }
-  }
-  if (!failover) {
-    const code = await spawnOnce(baseEnv);
-    if (code === AUTOMATION_ACCESS_EXIT_CODE) return "deferred";
-    if (code === HARNESS_UNAVAILABLE_EXIT_CODE) return "deferred";
-    if (code === WORKTREE_BUSY_EXIT_CODE) return "deferred";
-    if (code === TASK_SKIP_EXIT_CODE) return "skipped";
-    return code === 0 ? "ok" : "failed";
-  }
-
-  const route = harnessRoute(failover, baseEnv);
-  const attempts = Math.max(1, route.size);
-  for (let attempt = 0; attempt < attempts; attempt++) {
-    // Captured before the spawn: concurrent runs can fail over while this
-    // child runs, and its exit must be charged to the harness it ran on.
-    const harness = route.next();
-    if (harness === undefined) {
-      return "deferred";
-    }
-    const hintDir = mkdtempSync(join(tmpdir(), "devintern-usage-limit-"));
-    const hintPath = join(hintDir, "hint.json");
-    try {
-      const code = await spawnOnce(failover.childEnv(baseEnv, hintPath));
-      if (code === AUTOMATION_ACCESS_EXIT_CODE) return "deferred";
-      if (code === WORKTREE_BUSY_EXIT_CODE) return "deferred";
-      if (code === TASK_SKIP_EXIT_CODE) return "skipped";
-      if (code === HARNESS_UNAVAILABLE_EXIT_CODE) {
-        // The child never started: skip this entry for the process and try
-        // the next one without recording a usage-limit window.
-        if (route.startFailure(harness)) {
-          return "deferred";
-        }
-        continue;
-      }
-      if (code !== USAGE_LIMIT_EXIT_CODE) {
-        if (code === 0) failover.recordSuccess(harness);
-        return code === 0 ? "ok" : "failed";
-      }
-      if (route.usageLimit(harness, readUsageLimitHint(hintPath))) {
-        return "deferred";
-      }
-    } finally {
-      rmSync(hintDir, { recursive: true, force: true });
-    }
-  }
-  return "deferred";
-}
-
-/**
- * Child env for a run pinned to `harnessPin` that still reports its usage
- * limit: {@link pinnedHarnessChildEnv} (pinned `AGENT_HARNESS`, worker-child
- * marker so a limit exits 75) plus a hint file for the reset time. The
- * failover child-env overlay is deliberately not applied.
- *
- * @param base - Composed environment
- * @param harnessPin - Harness the job pinned
- * @param hintPath - File the child writes its usage-limit hint into
- */
-export function pinnedChildEnvWithHint(
-  base: Record<string, string | undefined>,
-  harnessPin: string,
-  hintPath: string,
-): Record<string, string | undefined> {
-  return { ...pinnedHarnessChildEnv(base, harnessPin), [USAGE_LIMIT_FILE_ENV]: hintPath };
-}
-
-/**
- * Map {@link runWithFailover} onto the poller's `TaskExecutionResult`
- * (`boolean | "deferred" | "skipped"`). The union is spelled out here rather
- * than imported so this module stays free of an import cycle with the acquirer.
- */
-export function cliResultToTaskResult(result: CliFailoverResult): boolean | "deferred" | "skipped" {
-  if (result === "ok") {
-    return true;
-  }
-  if (result === "deferred") {
-    return "deferred";
-  }
-  if (result === "skipped") {
-    return "skipped";
-  }
-  return false;
 }

@@ -77,6 +77,126 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Missing: Auto-resolve of `escalated` rows by a PR merge/close and of `internal_error`/environment rows that fold several tasks.
 - Last reviewed: 2026-11-27
 
+### GET /api/agent-prs/diff and /discussion for a GitHub agent PR
+
+- Surface: External dependency: GitHub pull request reads
+- Status: `default`
+- Evidence: `tests/local/dashboard-agent-pr-diff-github.test.ts` (first case: a PR opened by a real worker run; two and three pages of files, patches and omission reasons, the 300-file cap, description, paginated conversation comments, review and line comments, the repo's own token; also the task title on `GET /api/agent-prs`) (`bun run --filter @devintern/e2e test`)
+- Missing: GitHub App credentials; the 2 MiB total patch budget and the description/comment size limits; the Diff view in the UI (only the HTTP API is driven); the worker-embedded dashboard (the worker is stopped so it does not act on the seeded reviews).
+- Last reviewed: 2026-12-12
+
+### GET /api/agent-prs/diff and /discussion: bad queries, unknown PRs, missing credentials, and host errors
+
+- Surface: External dependency: GitHub pull request reads
+- Status: `default`
+- Evidence: `tests/local/dashboard-agent-pr-diff-github.test.ts` (second case: 400s, 404s, rebound Host and cross-origin write refusals, host 500/403 and truncated JSON on `/files`, a failing comment list, no token or App; first case: a rejected token) (`bun run --filter @devintern/e2e test`)
+- Missing: A failing GitHub App token request, an unreachable host, the 45 s read deadline and the route's longer idle timeout, and a PR whose repo is no longer registered. Observed (unconfirmed intent): a GET with a foreign `Origin` and a loopback `Host` is answered (200, no CORS header, so a page cannot read it), although it makes the dashboard call the code host with the repo's token.
+- Last reviewed: 2026-12-12
+
+### GET /api/agent-prs/diff and /discussion for a GitLab agent MR
+
+- Surface: External dependency: GitLab merge request reads
+- Status: `default`
+- Evidence: `tests/local/dashboard-agent-pr-diff-gitlab.test.ts` (an MR opened by a real worker run; paginated diffs and discussions, system and internal notes left out, the repo's own token, `instance` choosing between two hosts, host 500/403, no token) (`bun run --filter @devintern/e2e test`)
+- Missing: A self-managed instance under a relative path, custom CA or proxy settings, and the 300-file cap.
+- Last reviewed: 2026-12-12
+
+### e2e-dashboard-port-retry-recovers: worker retries a busy dashboard port
+
+- Surface: `devintern worker` surface
+- Status: `default`
+- Evidence: `tests/local/worker-dashboard-port-retry.test.ts` (first case: a child process holds the port; the worker keeps running, logs the busy warning, still settles an injected task, then after the holder is killed logs `Dashboard came up after retrying on port <port>.` once and answers `/api/health` and `/api/runs` with 200) (`bun run --filter @devintern/e2e test`)
+- Missing: A bind failure other than address-in-use (the one-shot warning with no retry).
+- Last reviewed: 2026-12-19
+
+### e2e-dashboard-port-holder-named: the busy-port warning names the holder once
+
+- Surface: `devintern worker` surface
+- Status: `default`
+- Evidence: `tests/local/worker-dashboard-port-retry.test.ts` (second case: on Linux the warning contains `Port <port> is held by <name> (pid <child pid>)` from the real `/proc` lookup, and it appears once across the first retries and after recovery) (`bun run --filter @devintern/e2e test`)
+- Missing: The `lsof` fallback on non-Linux platforms (only the holder-name assertion is skipped there, with a logged reason), and a holder that changes between retries.
+- Last reviewed: 2026-12-19
+
+### e2e-dashboard-port-retry-stop: stopping the worker cancels a pending dashboard retry
+
+- Surface: `devintern worker` surface
+- Status: `default`
+- Evidence: `tests/local/worker-dashboard-port-retry.test.ts` (third case: SIGTERM through the fixture's `stop()` while the port is still held exits cleanly; after the holder is released and the next retry window passes, the port is still free and no recovery line was logged) (`bun run --filter @devintern/e2e test`)
+- Missing: A stop that lands while a bind attempt is in flight (a timing race, not driven).
+- Last reviewed: 2026-12-19
+
+### e2e-dashboard-run-suggestions-stored: suggestions of an automation run are stored and read back
+
+- Surface: `devintern worker` surface
+- Status: `default`
+- Evidence: `tests/local/dashboard-run-suggestions.test.ts` (`bun run --filter @devintern/e2e test`). Covers GET /api/runs/:id and /suggestions, `worker runs suggestions --json`, and a report trimmed past the block.
+- Missing: Observed (unconfirmed intent): an ad-hoc task is not told about suggestions, but a block it prints anyway is stored too; `docs/code/automations.md` describes them for scheduled and manual runs only. Also uncovered: a scheduled (not manual) run, the 10-item cap, invalid JSON.
+- Last reviewed: 2026-12-23
+
+### e2e-dashboard-run-suggestions-delegate: POST /api/tasks delegates a task suggestion once
+
+- Surface: `devintern worker` surface
+- Status: `default`
+- Evidence: `tests/local/dashboard-run-suggestions.test.ts` (`bun run --filter @devintern/e2e test`)
+- Missing: A retry with the same idempotency key, batch delegation, and delegation through the assistant.
+- Last reviewed: 2026-12-23
+
+### e2e-dashboard-run-suggestions-dismiss: dismiss, reopen and state across a worker restart
+
+- Surface: `devintern worker` surface
+- Status: `default`
+- Evidence: `tests/local/dashboard-run-suggestions.test.ts` (`bun run --filter @devintern/e2e test`)
+- Missing: The `read`/`act` access levels on these routes.
+- Last reviewed: 2026-12-23
+
+### e2e-dashboard-proposal-task-apply: apply an edited task proposal, discard another
+
+- Surface: `devintern worker` surface
+- Status: `default`
+- Evidence: `tests/local/dashboard-proposals.test.ts` (`bun run --filter @devintern/e2e test`)
+- Missing: Two applies at the same moment, a proposal linked to a run suggestion, the `read`/`act` access levels, and PR feedback and automation prompt proposals. Observed (unconfirmed intent): after an edited apply, `worker proposals show` still prints the proposed title and body in `details`, not the edited ones that were queued.
+- Last reviewed: 2026-12-24
+
+### e2e-dashboard-proposal-config-apply: apply a config proposal on a running worker, conflict after a hand edit
+
+- Surface: `devintern worker` surface
+- Status: `default`
+- Evidence: `tests/local/dashboard-proposals.test.ts` (`bun run --filter @devintern/e2e test`)
+- Missing: A change the worker's reload rejects, a startup-only change (`restart_required`), and `[assistant] auto_apply`.
+- Last reviewed: 2026-12-24
+
+### e2e-dashboard-proposal-run-automation: apply a proposed automation run
+
+- Surface: `devintern worker` surface
+- Status: `default`
+- Evidence: `tests/local/dashboard-proposals.test.ts` (`bun run --filter @devintern/e2e test`)
+- Missing: A disabled automation, one removed between propose and Apply, and `worker proposals apply` for this kind.
+- Last reviewed: 2026-12-24
+
+### e2e-dashboard-agent-pr-diff-bitbucket: the diff of a Bitbucket agent PR
+
+- Surface: External dependency: Bitbucket Cloud pull request reads
+- Status: `default`
+- Evidence: `tests/local/dashboard-agent-pr-diff-bitbucket.test.ts` (first case: a PR opened by a real worker run; two diffstat pages and the raw diff, both behind Bitbucket's 302; modified, added, deleted, renamed and binary files with counts and patches; the repo's own token; a `next` URL on another host is never requested and the files read so far are returned with Bitbucket's total) (`bun run --filter @devintern/e2e test`)
+- Missing: Live Bitbucket: a fake cannot detect provider drift, and its redirects are relative where the real ones may be absolute. The 300-file cap, a raw diff over the read limit, a file absent from the raw diff, and quoted (non-ASCII) paths. Observed (unconfirmed intent): when paging stops at a foreign `next` URL, the answer has `moreFiles: false` although `totalFiles` is larger than the list; not asserted.
+- Last reviewed: 2026-12-25
+
+### e2e-dashboard-agent-pr-discussion-bitbucket: the description and comments of a Bitbucket agent PR
+
+- Surface: External dependency: Bitbucket Cloud pull request reads
+- Status: `default`
+- Evidence: `tests/local/dashboard-agent-pr-diff-bitbucket.test.ts` (second case: the description the worker's run wrote, conversation comments, inline comments on a new and on a removed line, two pages in order, deleted and pending comments left out, a foreign `next` URL never requested) (`bun run --filter @devintern/e2e test`)
+- Missing: Live Bitbucket: a fake cannot detect provider drift. The three-page and size limits, and replies (`parent`). Observed (unconfirmed intent): when paging stops at a foreign `next` URL, the answer has `commentsTruncated: false` and no error; not asserted.
+- Last reviewed: 2026-12-25
+
+### e2e-dashboard-agent-pr-bitbucket-errors: missing Bitbucket credentials and host errors
+
+- Surface: External dependency: Bitbucket Cloud pull request reads
+- Status: `default`
+- Evidence: `tests/local/dashboard-agent-pr-diff-bitbucket.test.ts` (third case: 401 and 404 on both endpoints in the dashboard's own words, a failing raw diff, failing comments that keep the description, and no `BITBUCKET_TOKEN`: `available: false` with the reason and no request to the host) (`bun run --filter @devintern/e2e test`)
+- Missing: Live Bitbucket: a fake cannot detect provider drift. 403, 429, malformed JSON, an unreachable host, and the 45 s read deadline.
+- Last reviewed: 2026-12-25
+
 ## Backlog
 
 Priority numbers are the global ranking from the
@@ -387,3 +507,135 @@ cd packages/e2e && bun test tests/local/dashboard-inbox.test.ts
 
 Prerequisites: the built CLI only (the `dist/` skip guard is the only skip).
 The file takes about 10 s.
+
+### Agent PR diff and discussion
+
+Proves: the dashboard reads a registered PR/MR from its code host with the
+credentials of that repository, and answers failures without credentials or
+upstream text.
+
+How: all three files let a real worker run open the PR (GitHub:
+`GitHubOfflineWorker`; GitLab: `startForgeRemote`; Bitbucket: `FakeBitbucket`
+behind a fetch preload), so the `agent_prs` row is the product's own. The
+worker is then stopped and the built CLI's standalone `devintern dashboard`
+reads over the same database. Stopping it first matters: its pollers would
+treat the seeded reviews and notes as feedback to address.
+`providers/fake-github-pr-diff.ts`, `providers/fake-gitlab-mr-reads.ts` and
+`providers/fake-bitbucket-pr-reads.ts` serve the diff and discussion once a
+test sets them. For the token check, the fake is switched to a new random token
+that only the repo's `[repos.env]` holds, while the process keeps the old one.
+The one hand-inserted row is the second GitLab host used for `instance`. Each
+test ends by scanning response bodies, dashboard and worker output, and the
+fixture's files for the tokens.
+
+The Bitbucket file has one case per row, each with its own worker run. Its fake
+returns `next` URLs on the real `https://api.bitbucket.org` origin, which the
+preload sends back to the fake. The foreign `next` host starts with that same
+name (`api.bitbucket.org.e2e-foreign.invalid`), and a refusing recording proxy
+takes every request that is not for the fake, so a followed URL would show there.
+
+Run:
+
+```sh
+bun run --filter @getdevintern/code build
+cd packages/e2e && bun test tests/local/dashboard-agent-pr-diff
+```
+
+Prerequisites: the built CLI only (the `dist/` skip guard is the only skip).
+The three files take about 20 s.
+
+### Worker dashboard port retry
+
+Proves: a worker whose dashboard port is already taken keeps running, retries
+in the background, names the holder once, recovers when the port frees, and
+cancels the retry on stop.
+
+How: `tests/local/worker-dashboard-port-retry.test.ts` spawns a small `bun`
+child that binds a free loopback port (own PID, process name `bun`), then
+starts a `WorkerFixture` with `dashboard: { port }`. Waits use the fixture's
+`waitForOutput`/`waitFor`; the only fixed sleeps are for the two negative
+checks (no repeated warning across the first retries, no late bind after stop).
+The first case also runs an injected task to completion while the port is
+held. Cleanup hooks kill every blocker and stop and dispose every worker even
+after a failed assertion.
+
+Run:
+
+```sh
+bun run --filter @getdevintern/code build
+cd packages/e2e && bun test tests/local/worker-dashboard-port-retry.test.ts
+```
+
+Prerequisites: the built CLI only. The holder-name assertion runs on Linux
+(`/proc` lookup); on other platforms it is skipped with a logged reason while
+the recovery assertions still run. The file takes about 30 s.
+
+### Automation run suggestions
+
+`tests/local/dashboard-run-suggestions.test.ts` runs in the default offline
+suite. Setup is in `helpers/run-suggestions.ts`: a `WorkerFixture` with two
+repositories, the embedded dashboard, and one manual-only automation started
+with **Run now**. `E2E_AGENT_REPORT_APPEND_FILE` makes the deterministic agent
+print a summary block over 10,000 characters and then a suggestions block; the
+file is removed before any later run.
+
+- Stored: the API, run detail and `worker runs suggestions --json` return the
+  four valid items in order. The item with an unknown kind is dropped (ids keep
+  their block index), and an unregistered repository becomes the run's
+  repository. The stored report is cut before the block and holds no marker. An
+  ad-hoc task's prompt carries no suggestions instructions.
+- Delegate: a `note` or `config` returns 400 and an unknown id 404, queuing
+  nothing. A `task` returns 201, is marked `delegated` with the task key, and is
+  run by the worker. A second delegation returns 409. Both runs' `lineage` link
+  them.
+- Dismiss: a dismissed item cannot be delegated until reopened; a delegated one
+  cannot be dismissed or reopened. After a worker restart the API and CLI
+  report the same states.
+
+Run:
+
+```sh
+bun run --filter @getdevintern/code build
+cd packages/e2e && bun test tests/local/dashboard-run-suggestions.test.ts
+```
+
+Prerequisites: the built CLI and local bare Git remotes only. The file takes
+about 6 s.
+
+### Assistant proposals: apply and discard
+
+Proves: a person's decision on a stored proposal takes effect once on a running
+worker, and a refused one changes nothing.
+
+How: `helpers/dashboard-proposals.ts` starts a `WorkerFixture` with its embedded
+dashboard and a `devintern mcp` client on the same workspace. Proposals are made
+with the MCP `propose_*` tools and decided over
+`POST /api/assistant/proposals/:id/apply|discard`. No assistant chat starts. The
+workspace has one automation that is never due, because a worker with no
+configured work refuses to start.
+
+- Task: nothing is queued before Apply, and a `title` without a `body` is a 400
+  that leaves the proposal pending. Applying with edits queues one task, and
+  the prompt markers show that the agent got only the edited brief. Repeats
+  return the first answer. A discarded proposal answers `discarded` again, and
+  applying it is a 409.
+- Config: `max_concurrency` 1 to 2 is written, and the worker confirms it (the
+  reload record in the answer, `configSync` with a newer `appliedAt`, the reload
+  log). After a hand edit a second proposal is a 409 `conflict`: the file keeps
+  the edit and the worker still runs a task. A fake `[repos.env]` secret, raw or
+  URL-encoded, is in no MCP message, HTTP response or CLI output.
+- Automation run: Apply starts one manual run, and repeats start no other. While
+  `E2E_AGENT_GATE` holds that run open, a second proposal is a 422 with the
+  reason and stays pending. It applies once the run has settled.
+
+The fixed 2.5 s pauses only prove that nothing more starts.
+
+Run:
+
+```sh
+bun run --filter @getdevintern/code build
+cd packages/e2e && bun test tests/local/dashboard-proposals.test.ts
+```
+
+Prerequisites: the built CLI only (the `dist/` skip guard is the only skip).
+The file takes about 11 s.

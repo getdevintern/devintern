@@ -186,7 +186,67 @@ describe("propose_plan warnings", () => {
     base.tasks[0]!.brief += "\nEdit `src/index.ts`.";
     base.tasks[1]!.brief += "\nEdit `src/index.ts`.";
     base.tasks[1]!.dependsOn = [];
-    expect(propose({ tasks: base.tasks }).warnings).toEqual([]);
+    const { warnings } = propose({ tasks: base.tasks });
+    expect(warnings.some((w) => w.includes("may conflict"))).toBe(false);
+  });
+});
+
+describe("propose_plan interface warning", () => {
+  const unlinkedTasks = () => {
+    const { tasks } = input();
+    tasks[1]!.dependsOn = [];
+    return tasks;
+  };
+  const interfaceWarning = (warnings: string[]) =>
+    warnings.find((w) => w.includes("`Interfaces` section"));
+
+  test("fires for unlinked tasks in different repos, and the plan is still stored", () => {
+    const { plan, warnings } = propose({ tasks: unlinkedTasks() });
+    expect(interfaceWarning(warnings)).toContain('"api" (backend) and "ui" (web)');
+    expect(interfaceWarning(warnings)).toContain("error codes");
+    expect(plan.status).toBe("draft");
+    expect(readPlanView(dir, plan.id)!.warnings).toEqual(warnings);
+  });
+
+  test.each([
+    ["a JSON block", '## Interfaces\n\n```json\n{"expiresAt": 1}\n```'],
+    ["an HTTP block", "## Interfaces\n```http\nGET /v1/token\n```"],
+    ["an untagged request", "## Interfaces\n```\nPOST /v1/token\n```"],
+    ["a subsection", '# Interfaces\n## Token\n~~~\n{"token": "t"}\n~~~'],
+  ])("is silent with %s under an Interfaces heading", (_name, contract) => {
+    expect(
+      interfaceWarning(propose({ tasks: unlinkedTasks(), contract }).warnings),
+    ).toBeUndefined();
+  });
+
+  test.each([
+    ["prose only", "## Interfaces\nThe relay returns the token and when it expires."],
+    [
+      "an example under another heading",
+      '## Interfaces\nSee below.\n## Notes\n```json\n{"a": 1}\n```',
+    ],
+    ["an example without the heading", '```json\n{"a": 1}\n```'],
+    ["a code block that is no example", "## Interfaces\n```ts\ntype Token = string;\n```"],
+    ["an empty block", "## Interfaces\n```json\n```"],
+  ])("still fires with %s", (_name, contract) => {
+    expect(interfaceWarning(propose({ tasks: unlinkedTasks(), contract }).warnings)).toBeDefined();
+  });
+
+  test("is silent when the tasks are linked, even through a task between them", () => {
+    expect(interfaceWarning(propose().warnings)).toBeUndefined();
+    const { tasks } = input();
+    const chain = [
+      tasks[0]!,
+      { ...tasks[1]!, localId: "mid", repo: "backend", dependsOn: ["api"] },
+      { ...tasks[1]!, dependsOn: ["mid"] },
+    ];
+    expect(interfaceWarning(propose({ tasks: chain }).warnings)).toBeUndefined();
+  });
+
+  test("is silent for unlinked tasks in one repo", () => {
+    const tasks = unlinkedTasks();
+    tasks[1]!.repo = "backend";
+    expect(interfaceWarning(propose({ tasks }).warnings)).toBeUndefined();
   });
 });
 

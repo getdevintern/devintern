@@ -1,0 +1,11 @@
+{
+  "description": "Reasonix 2.61.0 (`reasonix run`, OpenAI-compatible provider) against a local mock API answering 402. Sandbox warning shortened.",
+  "provenance": "captured",
+  "exitCode": 1,
+  "stdout": "",
+  "stderr": "warning: bash sandbox requested but unavailable on this host; refusing to run unconfined.\n\nerror: mock: status 402: {\"error\":{\"message\":\"Insufficient Balance\",\"type\":\"unknown_error\",\"param\":null,\"code\":\"invalid_request_error\"}}\n",
+  "expect": {
+    "limited": true,
+    "source": "text"
+  }
+}

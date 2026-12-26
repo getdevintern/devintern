@@ -22,7 +22,9 @@ import type {
 } from "./control-request";
 import { interruptedChildStillRunning } from "../workspace/injected-recovery";
 import { cancelInjectedTask, cancelRunningInjectedTask } from "../workspace/injected-cancel";
+import { settleDeadRunsForTask } from "./dead-run";
 import { stopProcessTree } from "./process-group";
+import { assertStateDbWritable } from "../state/state-write-guard";
 
 export interface WorkerControlHandlerDeps {
   workspaceDir: string;
@@ -99,9 +101,17 @@ async function handleCancelTask(
     return done(report.outcome, report.message);
   }
   if (task.status === "cancelled") {
+    settleDeadRunsForTask(deps.dbPath, request.taskKey, {
+      workspaceDir: deps.workspaceDir,
+      ...(deps.now ? { now: now } : {}),
+    });
     return done("already_cancelled", `${request.taskKey} is already cancelled`);
   }
   if (task.status !== "running") {
+    settleDeadRunsForTask(deps.dbPath, request.taskKey, {
+      workspaceDir: deps.workspaceDir,
+      ...(deps.now ? { now: now } : {}),
+    });
     return done(
       "already_finished",
       `${request.taskKey} already finished (${task.status}); nothing to cancel`,
@@ -175,6 +185,7 @@ function handleClearLimit(
       `${request.harness}; active harness is ${active}.`,
   );
   try {
+    assertStateDbWritable(deps.dbPath);
     const db = new Database(deps.dbPath);
     try {
       notifyHarnessLimitChanged(db, {

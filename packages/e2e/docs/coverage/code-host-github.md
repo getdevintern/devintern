@@ -38,6 +38,30 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Missing: The live suite `tests/code/github-worker.test.ts` (`bun run --filter @devintern/e2e test:e2e:github`) is still unverified against real GitHub, so keep it `blocked`. Prerequisite: a token with Contents, Pull requests and Commit statuses write on the fixture repository (`E2E_GITHUB_REPOSITORY`, default `getdevintern/devintern-e2e`). On 2026-11-20 both the local `gh auth token` identity and the worker's `GITHUB_TOKEN` got HTTP 404 for that repository, so the preflight stopped the suite before it created anything. Until a green run, these are unverified: askpass-based push of the CI fix, the `--pr-target-branch` override, and that real GitHub returns the status, workflow-run, job and log shapes the fake serves (job logs are served as plain text without GitHub's redirect to blob storage). The offline fake does not cover Checks API (`check-runs`) failures, timed-out runs, in-progress runs, or a fork PR head. Observed (unconfirmed intent): without `--pr-target-branch`, a worker task targets the remote HEAD branch instead of `[[repos]].default_branch`, so the live fixture pins the PR target in `worker_task_args`.
 - Last reviewed: 2026-12-05
 
+### GitHub: CI repair with no change explains itself on the PR
+
+- Surface: External dependency: source control
+- Status: `default`
+- Evidence: `tests/local/worker-github-ci-explanation.test.ts` (`bun run --filter @devintern/e2e test`), a real `devintern worker` with `CI_FIX_MAX_ATTEMPTS=1` against `providers/fake-github-worker-pulls.ts`. A CI-fix turn that edits nothing ends in exactly one "could not fix ... after 1 attempt(s)" comment naming the failing check, with the text of the agent's summary block quoted under "The agent's assessment", the re-run hint, and none of the text outside the block. Nothing is pushed, the PR head is unchanged, one `ci_fix` run is recorded as `failed`, and a further failure on that head adds no run or comment. Contrast: an attempt that crashes posts the comment with no assessment and no re-run hint.
+- Missing: Real GitHub is not exercised. Not covered: an explanation from an earlier attempt when the last one crashes, a stale explanation for an older head, an answer with no summary block, and an empty answer.
+- Last reviewed: 2026-12-23
+
+### GitHub: a no-change CI repair re-runs the failed job once
+
+- Surface: External dependency: source control
+- Status: `default`
+- Evidence: `tests/local/worker-github-ci-rerun.test.ts`, a real `devintern worker` with the default attempt budget against `providers/fake-github-worker-pulls.ts`, which serves a re-run as the next attempt of the same run id. A CI-fix turn that edits nothing sends one `rerun-failed-jobs` request and no comment. A worker restart does not repeat it, and a passing re-run ends the matter. A failing re-run gets one more repair and then one comment that says the re-run failed too. A token without `Actions: Write` (403) gets one repair, one comment, and one log line.
+- Missing: Real GitHub is not exercised. A restart during the request itself, a new head, and a crashed attempt are unit tests (`packages/code/tests/ci-no-change-rerun.test.ts`).
+- Last reviewed: 2026-12-24
+
+### GitHub: CI repair explanation is sanitized before it is stored and posted
+
+- Surface: External dependency: source control
+- Status: `default`
+- Evidence: `tests/local/worker-github-ci-explanation.test.ts`. An explanation over 1,500 characters holding a GitHub-token-shaped fake, an `@someone` mention and a `<!-- devintern:fake -->` comment is posted with the token as `[redacted]`, the mention and comment broken by a zero-width space, the last line kept and the start cut with a leading `…`. The raw token is absent from `worker runs show <id> --json` (which does hold the explanation) and from the worker log.
+- Missing: Only the GitHub token shape is exercised (other shapes are unit tests of the shared redactor); control and ANSI sequences; secrets that match no known shape pass through by design.
+- Last reviewed: 2026-12-23
+
 ### GitHub: automatic merge-conflict resolution and scheduled mode
 
 - Surface: External dependency: source control
@@ -83,16 +107,32 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Surface: External dependency: source control
 - Status: `default`
 - Evidence: `tests/local/github-auto-merge.test.ts` (`bun run --filter @devintern/e2e test`), against the loopback fake `providers/fake-github-pulls.ts`. Covers one-shot `devintern auto-merge <pr-url> --no-review`: a safe-path-only PR with green checks merges (`PUT .../merge` body carries the evaluated head `sha` and `--method`, default `squash`), with the merged label (default `auto-merged` or `--merged-label`) and a matching `--expected-head`; a built-in deny path (`.github/**`, `**/CODEOWNERS`) or a `--deny-path` hit sends no merge, names the path, and applies the review label (default `needs-human-review`, `--review-label`, or none with `--no-review-label`); a failing check run (`unstable`), a `failure` commit status (`clean`), and a pending check run send no merge (pending adds no label); a code PR outside the safe paths never merges with `--no-review`; `--dry-run` reports it would merge and writes nothing; a stale `--expected-head` refuses with no writes. Every scenario asserts the product called no route the fake does not serve.
-- Missing: The agent merge-safety review (code PRs without `--no-review`, `--review-path`, `--policy`, large-diff checkout review); `--require-checks` and `--require-approval` (GraphQL `reviewDecision`); the fine-grained-token fallback (403 on check runs, GraphQL `statusCheckRollup`); `/pulls/:n/files` pagination past 100 files and the `changed_files` truncation guard; GitHub merge errors (409/405, `merged: false`); outstanding change requests; draft, fork, and non-`clean` mergeable states other than `unstable`. GitHub's real responses are not exercised offline.
-- Last reviewed: 2026-12-04
+- Missing: The agent merge-safety review (code PRs without `--no-review`, `--review-path`, `--policy`, large-diff checkout review); `--require-checks` (needs the agent review path); GitHub merge errors on the one-shot command (409/405, `merged: false`); draft, fork, and non-`clean` mergeable states other than `unstable`. Unreadable check runs, `--require-approval` and long file lists have their own `e2e-code-host-github-auto-merge-*` rows below. GitHub's real responses are not exercised offline.
+- Last reviewed: 2026-12-25
 
 ### GitHub: worker auto-merge watcher merges the worker's own safe PR
 
 - Surface: External dependency: source control
 - Status: `default`
 - Evidence: `tests/local/worker-github-auto-merge.test.ts` (`bun run --filter @devintern/e2e test`), a real `devintern worker` with `[workspace].auto_merge = true`, `auto_merge_review = false`, `auto_merge_safe_paths = ["src/**"]` and `WORKER_AUTO_MERGE_QUIET_SECONDS=1` against `providers/fake-github-worker-pulls.ts`. The worker opens PR #7; the watcher spawns `devintern auto-merge` and sends one `PUT .../merge` whose body carries the evaluated head `sha` and `merge_method: squash`, then applies `auto-merged`. Negative controls: a failing check run (`unstable`) and a deny-path hit send no merge and apply `needs-human-review` with a status comment (the deny comment names the path). Every case asserts the product called no route the fake does not serve.
-- Missing: The agent merge-safety review (`auto_merge_review = true`), `auto_merge_method` other than the default, `auto_merge_team_prs`, recheck on push, backoff/retry after failures, and a PR whose head moves between evaluation and merge. GitHub's real responses are not exercised offline.
-- Last reviewed: 2026-12-04
+- Missing: The agent merge-safety review and recheck on push are covered by the three `e2e-code-host-github-auto-merge-agent-review-*` rows below. Still missing: `auto_merge_team_prs` and the retry itself after a failure or hold (the multi-minute backoff is asserted as "no second merge PUT", never waited out). GitHub's real responses are not exercised offline.
+- Last reviewed: 2026-12-22
+
+### GitHub: worker auto-merge records GitHub's merge rejection as the run's error (not 'task process died') and does not label the PR auto-merged
+
+- Surface: External dependency: source control
+- Status: `default`
+- Evidence: `tests/local/worker-github-auto-merge.test.ts` (`bun run --filter @devintern/e2e test`), same worker setup as the row above, with `providers/fake-github-worker-pulls.ts` `mergeResponses` scripting the `PUT .../merge` answer. A 422 `{ "message": "Merge commits are not allowed on this repository." }` makes the `devintern auto-merge` child exit non-zero after writing its failure record: `worker runs --json` lists the auto-merge run as `failed` with GitHub's message and no "task process died". A 405 `{ "message": "Pull Request is not mergeable" }` is reported in the worker log as "Not ready: GitHub refused the merge: ... Pull Request is not mergeable". In both cases exactly one merge PUT is sent (no retry within the multi-minute backoff), nothing merges, no `auto-merged` label is applied, the worker keeps running, and the product called no route the fake lacks.
+- Missing: Observed (unconfirmed intent): a 405 is classified `waiting`, not `failed`, so it leaves no run record and no PR label or comment (only the worker log names GitHub's reason); only a thrown error such as 422 becomes a `failed` run. The retry after the 5-minute (failure) or 10-minute (waiting) backoff, and the give-up after three failures, are not exercised. GitHub's real responses are not exercised offline.
+- Last reviewed: 2026-12-18
+
+### GitHub: worker auto-merge when the PR head moves between evaluation and merge (409 head modified) does not merge a stale head
+
+- Surface: External dependency: source control
+- Status: `default`
+- Evidence: `tests/local/worker-github-auto-merge.test.ts`, with the fake's `moveHeadOnNextMerge`: the first merge PUT, which carries the head the watcher evaluated, gets GitHub's 409 `Head branch was modified. Review and try the merge again.` and the fake then reports a different head. Asserts exactly one PUT with the old (non-moved) `sha`, status 409, the worker log "PR head moved before the merge", no merge, no `auto-merged` label, no failed run, worker still running, and no unserved route.
+- Missing: Observed (unconfirmed intent): after the 409 the watcher backs off for 10 minutes without even re-fetching the PR, so the moved head is not re-evaluated and merged on the next tick; that re-evaluation (PUT body `sha` equal to the new head) is therefore not asserted. The moved head is a fake SHA, not a real pushed commit.
+- Last reviewed: 2026-12-18
 
 ### GitHub: review-polling write-access gate (outsider, third-party bot, trusted bot, permission-lookup failures)
 
@@ -102,6 +142,124 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Missing: Observed (unconfirmed intent): the poller skips every bot author, so a `GITHUB_TRUSTED_BOTS` bot's review alone starts no polling run (seen with a one-off probe, not pinned by a test); the allowlist only admits its feedback into a run something else started, here a maintainer's review. Not covered: the worker's own bot identity and `GITHUB_BOT_ALIASES`, rate-limit (403/429) lookups, a lookup that fails inside an already started run, `maintain`/`triage` role names, comment-only feedback, fork PRs, and the webhook and relay paths. GitHub's real permission responses and `[bot]` conventions are not exercised offline.
 - Last reviewed: 2026-12-07
 
+### GitHub: confidential task delivers with neutral commit messages, PR title/body, and no artifacts
+
+- Surface: External dependency: source control
+- Status: `default`
+- Evidence: `tests/local/worker-github-confidential.test.ts` (`bun run --filter @devintern/e2e test`). One built-CLI `--create-pr --auto-review` batch over three Markdown tasks (confidential by `labels: confidential`, confidential by a `[Security]` title tag, and an ordinary control) against a local bare remote and `providers/fake-github-worker-pulls.ts`. For both confidential tasks, every pushed commit (implementation and auto-review fix round, including one the agent made itself quoting the ticket) reads `feat: implement <key>`, the PR is titled `[<key>] Confidential change`, the body names the key and carries neither title, description marker nor agent summary, and the branch is `feature/<key>`. With artifact publication configured, the whole run writes exactly one PR comment, the control's. The control keeps its titled commit, PR title and summary body.
+- Missing: Observed (unconfirmed intent): the YAML list form `labels: [confidential]` parses as a label literally named `[confidential]`, so such a task is not treated as confidential and its text would be published; only the comma-separated form `labels: confidential` matches (seen by calling the frontmatter parser, not pinned by a test). Not covered: `CONFIDENTIAL_LABELS`, the pre-push hook fixer and `verify` repair rounds, stacked PRs, GitLab and Bitbucket, and tracker-sourced labels. GitHub's real responses are not exercised offline.
+- Last reviewed: 2026-12-11
+
+### GitHub: a confidential run the agent hands back is not pushed unless the repository is confirmed private
+
+- Surface: External dependency: source control
+- Status: `default`
+- Evidence: `tests/local/worker-github-confidential.test.ts` (`bun run --filter @devintern/e2e test`). A real `devintern worker` runs `[Security]` tasks whose fake agent reports `status=blocked`. With `GET /repos/:o/:r` answering `private: false`, omitting `private`, or failing with 404 or 403, the run is `escalated`, its outcome reason says the branch was not pushed (public, or visibility unconfirmed), no PR is requested, the remote gets no branch, and the neutrally named commit stays on the local branch checked out in a kept worktree. With `private: true` the branch is pushed and a PR with the neutral title is opened.
+- Missing: Runs that fail rather than report blocked (the preserve-unfinished-work push gate with uncommitted changes), resuming a held run, a missing token, and network errors on the visibility read. Whether real GitHub still returns `private` for the token types in use is not exercised offline.
+- Last reviewed: 2026-12-11
+
+### `worker add`: a confidential-tagged ad-hoc title gets a neutral key (`local-task`, `local-task-2`)
+
+- Surface: `devintern worker` surface
+- Status: `default`
+- Evidence: `tests/local/worker-github-confidential.test.ts` (`bun run --filter @devintern/e2e test`). `worker add --json` with `[Security]` and `[confidential]` titles returns `local-task` and `local-task-2`; the worker delivers both on `feature/local-task` and `feature/local-task-2` with neutral commits and PR payloads that do not repeat the titles. With `CONFIDENTIAL_TITLE_TAGS=[Embargo]` in the workspace `.env` the custom tag yields `local-task-3` and `[Security]` is slugged into the key; with an empty value `[Security]` is slugged too.
+- Missing: The tag setting from a repo's or team's `env_file` or inline env, and the dashboard's `POST /api/tasks`. The `CONFIDENTIAL_TITLE_TAGS` variants check only the generated key, not delivery.
+- Last reviewed: 2026-12-11
+
+### GitHub: `worker doctor` checks GITHUB_TOKEN can open pull requests
+
+- Surface: External dependency: source control
+- Status: `default`
+- Evidence: `tests/local/worker-doctor-github-pr-permission.test.ts` (`bun run --filter @devintern/e2e test`), the built CLI's online `worker doctor` on a workspace whose repo is `https://github.com/e2e-org/fixture.git` (mapped by a `git` wrapper to a local bare remote) with `GITHUB_TOKEN` only in the workspace `.env`, and `api.github.com` redirected to `providers/fake-github-worker-pulls.ts`. Only the answer to the probe's `POST /pulls` varies. 422: exit 0, "pull requests allowed". 403 "Resource not accessible by personal access token": exit 1, `❌ Repository access` naming `Pull requests: Read and write` and the GitHub message, and `--json` has `result: "failure"` with the failing `repo` check carrying the hint. 404, 500 and a non-credential 403: exit 0, "pull requests not verified (GitHub API <status>...)". Every case asserts exactly one probe whose body has no `head`/`base`, no PR created, no route the fake lacks, and the token absent (raw and URL-encoded) from stdout and stderr.
+- Missing: Whether real GitHub answers 422 vs 403 per token type is unconfirmed offline (`packages/code/tests/repo-pr-probe-live.test.ts` is the gated live check). Not covered: a timeout or network error on the probe, and the combined push-denied plus PR-denied wording.
+- Last reviewed: 2026-12-15
+
+### GitHub: PR creation denied for a token without Pull requests: write fails permanently with the grant hint
+
+- Surface: External dependency: source control
+- Status: `default`
+- Evidence: `tests/local/worker-github-pr-create-403.test.ts` (`bun run --filter @devintern/e2e test`), a real `devintern worker` running one injected task against `providers/fake-github-worker-pulls.ts` whose `POST /pulls` answers 403 "Resource not accessible by personal access token". Asserts: `feature/<key>` is pushed to the local bare remote, no PR exists, one run recorded `failed`, the run outcome or `worker runs show --json` contains `Pull requests: Read and write` and the GitHub message, and after a further wait the fake saw exactly one PR-create attempt (no retry loop). The token never appears in the surfaced text.
+- Missing: Not asserted: whether the failure is also posted to the tracker (injected tasks have no tracker), the one-shot `--create-pr` path, and non-credential 403s (rate limits, which stay retryable).
+- Last reviewed: 2026-12-15
+
+### Worker delivers with a stored GitHub OAuth user token (no GITHUB_TOKEN)
+
+- Surface: External dependency: source control
+- Status: `default`
+- Evidence: `tests/local/worker-github-oauth-token.test.ts` (`bun run --filter @devintern/e2e test`), a real `devintern worker` with no `GITHUB_TOKEN`, `GH_TOKEN` or `GITHUB_APP_*` and only `<workspace>/credentials/github.json`, against `providers/fake-github-user-token.ts`, which accepts one `ghu_` token. Asserts: PR #7 is created with `Bearer <ghu_ token>` and no GitHub request carries anything else; for every clone, fetch, pull, ls-remote and push, `git credential fill` for `https://github.com` in that command's environment returns the user token (compared by SHA-256); author and committer of the pushed commit are `name` and `<userId>+<login>@users.noreply.github.com`; a token far from expiry is not refreshed; neither token appears raw or URL-encoded in the worker log, fixture files (run records, state database, task output) or the dashboard's `/api/runs` and `/api/runs/:id`.
+- Missing: Git is rewritten to a local bare remote, so the credential git resolves is asserted, not GitHub accepting an HTTPS push with it. Not covered: team-scoped `credentials/github-<team>.json`, a non-expiring token without a refresh token (including its 401 handling), identity backfill for a credential without `login`/`userId`, a user's own git credential helper taking precedence, and follow-up loops (review polling, CI repair, conflicts, auto-merge) on a user token.
+- Last reviewed: 2026-12-16
+
+### Expired GitHub user token is refreshed through the relay before use
+
+- Surface: External dependency: source control
+- Status: `default`
+- Evidence: `tests/local/worker-github-oauth-token.test.ts`, one scenario with `expiresAt` in the past and one inside the 15 minute refresh margin, against `helpers/fake-relay.ts` (`connectActions`). Asserts: exactly one `POST /v1/connect` with body `{ action: "github-oauth-refresh", refreshToken: <stored> }` and the signed-in session bearer; the rotated access token, refresh token and both expiries are persisted at mode 0600; the old access token never reaches GitHub; clone through push and PR creation all use the new token; a user without a profile name commits as `login`. Same leak checks as above, including both token pairs.
+- Missing: The real relay and GitHub's real rotation are not exercised. Not covered: a transient refresh failure (5xx, relay too old, signed out), concurrent refreshes from several processes, a token expiring in the middle of a run, and the `expiresIn` / `accessTokenExpiresAt` response spellings.
+- Last reviewed: 2026-12-16
+
+### Relay refusal of a GitHub refresh marks the connection for re-authorization
+
+- Surface: External dependency: source control
+- Status: `default`
+- Evidence: `tests/local/worker-github-oauth-token.test.ts`, one scenario each for a relay `400 { "error": "reauth_required" }` and `400 { "error": "bad_refresh_token" }`. Asserts: `needsReauth: true` persisted at mode 0600 after exactly one refresh request; the task and run fail before the agent starts, with no agent invocation, no branch or commit on the remote, no network git command (clone, fetch or push), and no PR creation attempt; `worker runs show --json` and the worker log name `devintern worker connect github`; GitHub receives no request at all; no token appears raw or URL-encoded in the worker log, fixture files, `runs show` output or the dashboard API.
+- Missing: Not covered: a team-scoped connection needing re-authorization while a workspace-wide one is valid, and a grant revoked in the middle of a run. Known gap: with a GitHub App configured alongside a stored connection that needs re-authorization, the run is not stopped (an App keeps its precedence), but PR creation still selects the stored connection ahead of the App, so the run can push and then fail at PR creation.
+- Last reviewed: 2026-12-16
+
+### GitHub: worker auto-merge merges on a safe agent review verdict
+
+- Gap: `e2e-code-host-github-auto-merge-agent-review-safe`
+- Surface: External dependency: source control
+- Status: `default`
+- Evidence: `tests/local/worker-github-auto-merge-review.test.ts` (`bun run --filter @devintern/e2e test`). A real worker with `auto_merge_review = true` on a PR outside `auto_merge_safe_paths` runs one agent review whose prompt carries the PR diff, sends no merge while that review is held open, then sends one `PUT .../merge` with the evaluated head `sha` and the configured `rebase` method and applies `auto-merged`.
+- Missing: `auto_merge_review_paths`, `standard`/`relaxed`/`custom` policies, review instructions, the large-diff checkout review, `auto_merge_harness`, and the one-shot command. GitHub and a real agent CLI's final-answer format are not exercised offline.
+- Last reviewed: 2026-12-22
+
+### GitHub: worker auto-merge holds a PR on an unsafe agent review verdict
+
+- Gap: `e2e-code-host-github-auto-merge-agent-review-unsafe`
+- Surface: External dependency: source control
+- Status: `default`
+- Evidence: `tests/local/worker-github-auto-merge-review.test.ts` (`bun run --filter @devintern/e2e test`). An unsafe verdict sends no merge, applies `needs-human-review`, and posts one status comment with the agent's reason and the `strict` policy name. After another commit on the PR branch, the default (`auto_merge_recheck_on_push = false`) starts no second review; with `true` the same push does (positive control), and the PR stays unmerged.
+- Missing: A policy change re-checking a decided PR, and a later commit that turns the verdict safe.
+- Last reviewed: 2026-12-22
+
+### GitHub: worker auto-merge never merges without a valid agent verdict
+
+- Gap: `e2e-code-host-github-auto-merge-agent-review-no-verdict`
+- Surface: External dependency: source control
+- Status: `default`
+- Evidence: `tests/local/worker-github-auto-merge-review.test.ts` (`bun run --filter @devintern/e2e test`). Agent output where a `{"safe": true}` object is followed by more text is reported as `merge-safety agent returned no verdict`: no merge and no `auto-merged` label.
+- Missing: The retry after 5 minutes and the comment posted after the last failed attempt; other malformed shapes (covered by unit tests); a review agent that exits non-zero.
+- Last reviewed: 2026-12-22
+
+### GitHub: devintern auto-merge reads the combined check state when check runs are unreadable
+
+- Gap: `e2e-code-host-github-auto-merge-checks-rollup`
+- Surface: External dependency: source control
+- Status: `default`
+- Evidence: `tests/local/github-auto-merge-gates.test.ts` (`bun run --filter @devintern/e2e test`). Check runs answer 403 as for a fine-grained token, commit statuses are readable, and GraphQL serves `statusCheckRollup`. A `SUCCESS` rollup merges once at the evaluated head `sha`. `FAILURE` (exit 0, `needs-human-review`) and `PENDING` (exit 0, comment but no label) send no merge and name the hidden check run. A GraphQL `errors` answer with a `null` rollup exits 1 with GitHub's reason, sends no merge and writes nothing to the PR.
+- Missing: A failing or pending commit status next to the rollup, a commit with no checks, HTTP errors from GraphQL, and the comment after the worker's last failed attempt. A fake cannot detect a change in GitHub's real REST or GraphQL answers.
+- Last reviewed: 2026-12-25
+
+### GitHub: devintern auto-merge --require-approval follows GitHub's review decision
+
+- Gap: `e2e-code-host-github-auto-merge-require-approval`
+- Surface: External dependency: source control
+- Status: `default`
+- Evidence: `tests/local/github-auto-merge-gates.test.ts` (`bun run --filter @devintern/e2e test`). `APPROVED` merges once at the evaluated head `sha`. `REVIEW_REQUIRED` and `CHANGES_REQUESTED` hold the PR with distinct reasons (exit 0, no writes), and a GraphQL `errors` answer exits 1 without a merge. `null` (the base branch requires no review) adds no hold: the PR merges when a reviewer's change request was dismissed, and stays open while a reviewer's latest decisive review requests changes, even after that reviewer comments or someone else approves.
+- Missing: An approval dismissed between the first check and the re-check before the merge, more than 100 reviews, and `auto_merge_team_prs` in a worker. A fake cannot detect a change in GitHub's real `reviewDecision` semantics.
+- Last reviewed: 2026-12-25
+
+### GitHub: devintern auto-merge with long and truncated file lists
+
+- Gap: `e2e-code-host-github-auto-merge-file-list-limits`
+- Surface: External dependency: source control
+- Status: `default`
+- Evidence: `tests/local/github-auto-merge-gates.test.ts` (`bun run --filter @devintern/e2e test`). The fake pages `/pulls/:n/files` by `per_page` and `page`. 120 safe files are read as two pages of up to 100 and merge once at the evaluated head `sha`. A `--deny-path` hit that is only on page 2 sends no merge and names the path. 120 listed files with `changed_files: 150` send no merge, and the output and PR comment say "GitHub listed only 120 of 150 changed files".
+- Missing: GitHub's real 3000-file limit (30 pages), which is simulated by a larger `changed_files`. A fake cannot detect a change in GitHub's real paging.
+- Last reviewed: 2026-12-25
+
 ## Backlog
 
 Priority numbers are the global ranking from the
@@ -110,6 +268,12 @@ Priority numbers are the global ranking from the
 - Priority 5: GitHub worker parity: ~~review polling~~, ~~CI repair~~, ~~conflict resolution~~, ~~mention~~.
 
 ## Test notes
+
+### `tests/local/worker-github-ci-explanation.test.ts` (default offline suite)
+
+Proves what the "could not fix" comment says when the CI-fix agent changes nothing: the quoted assessment, its absence after a crashed attempt, and the redaction, mention and HTML-comment defusing and length cut. Same wiring as the CI-repair tests; `E2E_CI_NO_CHANGE_FILE` names the file whose content `helpers/fake-agent.ts` prints as its CI-fix answer without editing. Three tests, about 25 s.
+
+Run: `bun run --filter @getdevintern/code build`, then `bun test tests/local/worker-github-ci-explanation.test.ts` from `packages/e2e`. Prerequisites: the built CLI; no credentials or network. The tests skip when the CLI is not built.
 
 ### `tests/code/github-worker.test.ts` (live, opt-in)
 
@@ -134,6 +298,8 @@ Run the built CLI as a long-lived `devintern worker` (`helpers/github-offline-wo
 
 Run: `bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test` (or `bun test tests/local/worker-github-review-polling.test.ts` from `packages/e2e`). Prerequisites: none beyond the built CLI; the files skip when `packages/code/dist/index.js` is missing.
 
+The auto-merge file also covers GitHub rejecting the merge: three further tests script the merge answer with `FakeGitHubWorkerPulls.mergeResponses` (405, 422) or `moveHeadOnNextMerge` (409 for a head that moved), and read `worker runs --json`, the worker log, the fake's recorded requests and labels. Same run command and prerequisites as above; each takes under 10 s.
+
 ### `tests/local/worker-github-ci-repair.test.ts` and `tests/local/worker-github-conflict.test.ts` (default offline suite)
 
 Use the same worker harness as the review-polling and auto-merge files (`helpers/github-offline-worker.ts`, whose `openAgentPr()` runs one task to PR #7 and `workspaceToml` sets `[workspace]` keys). `providers/fake-github-worker-pulls.ts` adds `failCommitStatus(sha, context)` and `failWorkflowRun(sha, name, log)`, which serve the combined status, `actions/runs?head_sha=`, jobs and job logs for a failing head SHA only (with ETag/304) and answer the startup CI-permission probe. `deriveMergeability` makes `mergeable` / `mergeable_state` follow the bare remote. The deterministic fake agent recognizes CI-fix runs by `E2E_CI_FIX_MARKER` in the failing check's name or log, and conflict runs by the bundled conflict prompt. Each test has its own HOME, workspace, queue database, bare repository and per-run fake token; nothing reaches the network, and the worker, fake and temporary directories are torn down after each test. The CI file takes about 55 s and the conflict file about 3 minutes.
@@ -153,3 +319,43 @@ Run: `bun run --filter @getdevintern/code build`, then `bun run --filter @devint
 Uses the same worker harness. `providers/fake-github-worker-pulls.ts` takes the author (`User` or `Bot`) in `addReview()` / `addReviewComment()`, answers permission lookups from `readOnlyLogins` or `permissionStatus` (login to HTTP error status), records `permissionProbes`, and serves the review list with an ETag. "No run" is judged after further review polls rather than a fixed sleep. Each test has its own HOME, workspace, queue database, bare repository and per-run fake token; nothing reaches the network. About 85 s for the five tests.
 
 Run: `bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test` (or `bun test tests/local/worker-github-review-author-gate.test.ts` from `packages/e2e`). Prerequisites: none beyond the built CLI; the file skips when `packages/code/dist/index.js` is missing.
+
+### `tests/local/worker-github-confidential.test.ts` (default offline suite)
+
+Uses the same worker harness. The first test runs the built CLI one-shot from the fixture checkout (its `origin` repointed at the `https://github.com/` URL) with a pipeline file, passed as `DEVINTERN_WORKSPACE_PIPELINE_DEFAULT`, that publishes the `auto-review` artifact. `providers/fake-github-worker-pulls.ts` takes `repoPrivate` (`undefined` omits the field) and `repoStatus` (HTTP error) for `GET /repos/:o/:r`. The fake agent commits on its own with a message containing `E2ECOMMITQUOTE<TOKEN>` when the prompt carries that token, and reports a blocked outcome for `E2EOUTCOMEBLOCKED`. Each test has its own HOME, workspace, queue database, bare repository and per-run fake token; nothing reaches the network, and the worker, fake and temporary directories (including kept worktrees) are removed after each test. About 50 s for the three tests.
+
+Run: `bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test` (or `bun test tests/local/worker-github-confidential.test.ts` from `packages/e2e`). Prerequisites: none beyond the built CLI; the file skips when `packages/code/dist/index.js` is missing.
+
+### `tests/local/worker-doctor-github-pr-permission.test.ts` (default offline suite)
+
+Proves the CLI's side of the doctor PR-permission contract: the probe request shape (a `POST /repos/:o/:r/pulls` with no `head`/`base`, nothing created), classification of 422 / credential 403 / 404 / 500 / non-credential 403, the doctor's text and `--json` output, exit codes, and that the token never reaches output. Reuses `GitHubOfflineWorker` (git URL rewrite and `api.github.com` preload) and the fake's `probeResponse` option. The repo read, git `ls-remote` and push dry run all succeed locally, so only the PR outcome varies.
+
+Run: `bun run --filter @getdevintern/code build`, then `bun test tests/local/worker-doctor-github-pr-permission.test.ts` from `packages/e2e`. Prerequisites: the built CLI; no credentials or network. The test skips when the CLI is not built.
+
+### `tests/local/worker-github-pr-create-403.test.ts` (default offline suite)
+
+Proves that a credential-denying 403 from PR creation ends the run `failed` once, after the branch was pushed, with the `Pull requests: Read and write` hint, and is not retried (the fake's `createResponse` option, and its `pullCreateAttempts` count). Run and prerequisites as above, with the test file name replaced.
+
+### `tests/local/cli-github-reauth-preflight.test.ts` (default offline suite)
+
+Runs the built CLI as a one-shot `devintern <task>` with a seeded `needsReauth` connection and no other GitHub credential. The run stops before the agent for `--create-pr` (HTTPS and SSH), for HTTPS without a PR, and for SSH without a PR when git has no commit identity; it reaches the agent for SSH without a PR when git has an identity, and with `--no-git`.
+
+Run: `bun run --filter @getdevintern/code build`, then `bun test tests/local/cli-github-reauth-preflight.test.ts` from `packages/e2e`. No credentials or network. About 10 s.
+
+### `tests/local/worker-github-oauth-token.test.ts` (default offline suite)
+
+Runs the built CLI as a `devintern worker` whose only GitHub credential is a seeded `credentials/github.json` (`helpers/github-oauth-credential.ts`). `helpers/github-oauth-worker.ts` puts `GitHubOfflineWorker` behind `providers/fake-github-user-token.ts`, adds a signed-in session (`providers/fake-supabase-auth.ts`), `helpers/fake-relay.ts` for `github-oauth-refresh`, and a refusing recording proxy. It removes `GIT_AUTHOR_*` / `GIT_COMMITTER_*` from the worker environment so the commit identity comes from the product. Because the remote URL is rewritten to a local path, git never asks for a credential itself: a `git` wrapper runs `git credential fill` for `https://github.com` before each network command and logs a SHA-256 of the answer. Each test has its own HOME, workspace, queue database, bare repository and per-run fake tokens. About 20 s for the five tests.
+
+Run: `bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test` (or `bun test tests/local/worker-github-oauth-token.test.ts` from `packages/e2e`). Prerequisites: the built CLI and `sha256sum` or `shasum`; no credentials or network. The tests skip when `packages/code/dist/index.js` is missing.
+
+### `tests/local/worker-github-auto-merge-review.test.ts` (default offline suite)
+
+Same wiring as the auto-merge file above, with the agent review on. `helpers/fake-agent.ts` answers the merge-safety prompt (`E2E_AGENT_MERGE_VERDICT` = `safe`, `unsafe` or none; `E2E_AGENT_MERGE_GATE` holds the answer back) and never edits files. The fake serves the PR diff from the bare remote. Four tests prove: a safe verdict merges only after one review; an unsafe verdict holds the PR, with and without recheck on push; output without a verdict never merges.
+
+Run: `bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test` (or `bun test tests/local/worker-github-auto-merge-review.test.ts` from `packages/e2e`). Prerequisites: none beyond the built CLI; the file skips when `packages/code/dist/index.js` is missing.
+
+### `tests/local/github-auto-merge-gates.test.ts` (default offline suite)
+
+Shares `helpers/github-auto-merge-scenario.ts` with `github-auto-merge.test.ts`: the same one-shot command, preload and per-test isolation, plus a refusing recording proxy for all other HTTP(S). Every PR changes only safe paths and is `clean`, so the gate under test alone decides. Each test asserts the merge `PUT` count and body, the exit code, no unexpected fake or proxy request, and no token in the output or in any file under the test directory. `providers/fake-github-pulls.ts` serves GraphQL only for scenarios that set `checkRunsForbidden` (`statusCheckRollup`, derived from the scenario's checks) or `reviewDecision`; otherwise `POST /graphql` counts as unexpected.
+
+Run: `bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test` (or `bun test tests/local/github-auto-merge-gates.test.ts` from `packages/e2e`). Prerequisites: none beyond the built CLI; the file skips when `packages/code/dist/index.js` is missing.

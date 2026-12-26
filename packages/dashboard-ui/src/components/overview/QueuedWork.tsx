@@ -4,7 +4,8 @@
  * waiting for a free slot, and PR jobs waiting for a slot or for their PR). Closed by
  * default so active work keeps the panel; each row opens in place to show
  * what will run, for which repo, and why it may be held back. A pending
- * ad-hoc task can be cancelled from its row before the worker claims it.
+ * ad-hoc task can be cancelled from its row until it starts, including while
+ * the worker has claimed it and is holding it; the row then says why.
  */
 
 import { useAccessGate } from "@/lib/access";
@@ -16,6 +17,7 @@ import { DependencyList } from "@/components/overview/DependencyLinks";
 import { consumeQueuedFocus, queuedItemDomId } from "@/components/overview/focus";
 import { formatIn } from "@/components/overview/overview-model";
 import { TaskDescription } from "@/components/TaskDescription";
+import { TaskMessages } from "@/components/TaskMessages";
 import { TicketKey } from "@/components/TicketKey";
 import { Button } from "@/components/ui/button";
 import { cancelTask, notifyQueueChanged } from "@/lib/api";
@@ -32,7 +34,37 @@ const KIND_LABELS: Record<QueuedWorkKind, string> = {
   automation: "Automation",
   "pr-job": "PR job",
   tracker: "Tracker ticket",
+  "usage-limit": "Tracker ticket",
 };
+
+function usageLimitWaitText(wait: NonNullable<QueuedWorkItem["usageLimitWait"]>): string {
+  return `Waiting for ${wait.harness} usage limit to reset at ${formatTime(wait.until)}`;
+}
+
+/** Short reason of an item the worker's supervisor is holding back. */
+function waitingText(waitingOn: NonNullable<QueuedWorkItem["waitingOn"]>): string {
+  if (waitingOn === "daily-cap") return "Daily cap reached";
+  if (waitingOn === "exclusive") return "Waiting for this PR";
+  if (waitingOn === "memory") return "Waiting for free memory";
+  if (waitingOn === "disk") return "Waiting for free disk space";
+  return "Waiting for a slot";
+}
+
+/** Label of the fact showing the row's message. */
+function messageLabel(item: QueuedWorkItem): string {
+  const waits = item.waitingOn || item.kind === "automation" || item.kind === "pr-job";
+  return waits ? "Waiting" : "Last note";
+}
+
+function blockReasonLabel(waitingOn: QueuedWorkItem["waitingOn"]): string {
+  if (waitingOn === "daily-cap") return "Daily cap";
+  return waitingOn === "disk" ? "Disk" : "Memory";
+}
+
+/** A tracker item without a tracker name is a held task of unknown origin. */
+function kindLabel(item: QueuedWorkItem): string {
+  return item.kind === "tracker" && !item.tracker ? "Task" : KIND_LABELS[item.kind];
+}
 
 /** Whether the item is backing off and cannot be picked up yet. */
 function heldUntil(item: QueuedWorkItem, now: number): number | undefined {
@@ -42,6 +74,8 @@ function heldUntil(item: QueuedWorkItem, now: number): number | undefined {
 /** One-line reason under the kind label: backoff, failed attempts, or who queued it. */
 function statusDetail(item: QueuedWorkItem, now: number): string | undefined {
   if (item.cancelling) return "Cancelling";
+  if (item.usageLimitWait) return usageLimitWaitText(item.usageLimitWait);
+  if (item.waitingOn) return waitingText(item.waitingOn);
   if (item.dependencyState) {
     const label = item.dependencyState === "blocked" ? "Blocked" : "Waiting";
     return item.dependencyReason ? `${label}: ${item.dependencyReason}` : label;
@@ -53,13 +87,7 @@ function statusDetail(item: QueuedWorkItem, now: number): string | undefined {
   }
   if (item.attempts)
     return `${item.attempts} failed ${item.attempts === 1 ? "attempt" : "attempts"}`;
-  if (item.waitingOn === "daily-cap") return "Daily cap reached";
-  if (item.kind === "automation") return "Waiting for a slot";
-  if (item.kind === "pr-job") {
-    if (item.waitingOn === "exclusive") return "Waiting for this PR";
-    if (item.waitingOn === "memory") return "Waiting for free memory";
-    return "Waiting for a slot";
-  }
+  if (item.kind === "automation" || item.kind === "pr-job") return "Waiting for a slot";
   if (item.actor) return `Queued by ${item.actor}`;
   return undefined;
 }
@@ -73,14 +101,13 @@ function Fact({ label, children }: { label: string; children: ReactNode }) {
   );
 }
 
-/** Confirmation shown before a pending ad-hoc task is withdrawn. */
+/** Confirmation shown before an unstarted ad-hoc task is withdrawn. */
 export function cancelConfirmText(item: Pick<QueuedWorkItem, "taskKey" | "title">): string {
   return `"${item.title}" (${item.taskKey}) will not run, and no branch or PR is created.`;
 }
 
 /**
- * Cancel action for one pending ad-hoc row. A row the worker claimed after
- * the list loaded reports "already started" and stays as it is.
+ * Cancel action for one ad-hoc row that has not started, pending or held.
  */
 function CancelTaskControl({
   item,
@@ -176,6 +203,17 @@ function EditFacts({ item }: { item: QueuedWorkItem }) {
   );
 }
 
+function DeferralFacts({ item }: { item: QueuedWorkItem }) {
+  return (
+    <>
+      {item.usageLimitWait ? (
+        <Fact label="Waiting">{usageLimitWaitText(item.usageLimitWait)}</Fact>
+      ) : null}
+      {item.deferCount ? <Fact label="Deferrals">{item.deferCount}</Fact> : null}
+    </>
+  );
+}
+
 function QueuedDetails({
   item,
   now,
@@ -189,7 +227,7 @@ function QueuedDetails({
   return (
     <div className="aq-body">
       <dl className="aq-facts">
-        <Fact label="Source">{KIND_LABELS[item.kind]}</Fact>
+        <Fact label="Source">{kindLabel(item)}</Fact>
         {item.taskKey ? <Fact label="Task">{item.taskKey}</Fact> : null}
         {item.repo ? <Fact label="Repository">{item.repo}</Fact> : null}
         {item.eventType ? <Fact label="Event">{item.eventType}</Fact> : null}
@@ -230,20 +268,12 @@ function QueuedDetails({
             )}
           </Fact>
         ) : null}
-        {item.deferCount ? <Fact label="Deferrals">{item.deferCount}</Fact> : null}
+        <DeferralFacts item={item} />
         <EditFacts item={item} />
         {item.attempts ? <Fact label="Attempts">{item.attempts}</Fact> : null}
-        {item.message ? (
-          <Fact
-            label={item.kind === "automation" || item.kind === "pr-job" ? "Waiting" : "Last note"}
-          >
-            {item.message}
-          </Fact>
-        ) : null}
+        {item.message ? <Fact label={messageLabel(item)}>{item.message}</Fact> : null}
         {item.blockReason ? (
-          <Fact label={item.waitingOn === "daily-cap" ? "Daily cap" : "Memory"}>
-            {item.blockReason}
-          </Fact>
+          <Fact label={blockReasonLabel(item.waitingOn)}>{item.blockReason}</Fact>
         ) : null}
         {item.lastError ? (
           <Fact label="Last error">
@@ -308,7 +338,7 @@ function QueuedRow({
             <span className="aw-phase text-muted-foreground">
               <span className="aw-phase-label">
                 <span className="status-dot" aria-hidden="true" />
-                {KIND_LABELS[item.kind]}
+                {kindLabel(item)}
               </span>
             </span>
             {detail ? (
@@ -415,6 +445,7 @@ function CancelledRow({ item, now }: { item: CancelledTaskItem; now: number }) {
                   From run #{details.parentRunId}
                 </a>
               ) : null}
+              <TaskMessages messages={details.messages} />
               <TaskDescription description={details.body} title={details.title} />
             </>
           ) : (

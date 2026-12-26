@@ -1,3 +1,4 @@
+import { z } from "zod";
 import type { AuthorGate } from "../../review/author-gate";
 import { isBotAuthored } from "../../review/mention-trigger";
 import type { CommentMentionTrigger } from "../../review/mention-trigger";
@@ -32,17 +33,21 @@ export const MENTION_KIND_LABEL: Record<CommentMentionTrigger["kind"], string> =
   review: "review",
 };
 
+const optionalText = z.string().optional().catch(undefined);
+
 /** Raw comment or review payload, as far as {@link fetchMention} reads it. */
-interface RawMention {
-  id: number;
-  body: string | null;
-  user: { login: string; type?: string };
-  created_at?: string;
-  submitted_at?: string;
-  state?: string;
-  issue_url?: string;
-  pull_request_url?: string;
-}
+const rawMentionSchema = z.object({
+  id: z.number().optional().catch(undefined),
+  body: z.string().nullable().catch(null),
+  user: z.looseObject({ login: z.string(), type: optionalText }),
+  created_at: optionalText,
+  submitted_at: optionalText,
+  state: optionalText,
+  issue_url: optionalText,
+  pull_request_url: optionalText,
+});
+
+type RawMention = z.infer<typeof rawMentionSchema>;
 
 /** Fetch the raw mention (comment or review) for {@link loadMention}. */
 async function fetchMention(
@@ -59,8 +64,9 @@ async function fetchMention(
       : trigger.kind === "review_comment"
         ? `${base}/pulls/comments/${trigger.id}`
         : `${base}/pulls/${prNumber}/reviews/${trigger.id}`;
-  const { data } = await client.conditionalGet<RawMention>(path, owner, repo);
-  if (!data?.user) {
+  const { data: body } = await client.conditionalGet<unknown>(path, owner, repo);
+  const data = rawMentionSchema.safeParse(body).data;
+  if (!data) {
     throw new Error(`GitHub returned no ${MENTION_KIND_LABEL[trigger.kind]} ${trigger.id}`);
   }
   const createdAt = data.submitted_at ?? data.created_at ?? "";
@@ -74,7 +80,7 @@ async function fetchMention(
     ...(trigger.kind === "review"
       ? {
           review: {
-            reviewId: data.id,
+            reviewId: data.id ?? trigger.id,
             reviewer: data.user.login,
             body: data.body,
             submittedAt: createdAt,

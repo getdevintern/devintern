@@ -25,10 +25,10 @@ import { registerConfigReadTools, registerWorkspaceTools } from "./workspace-too
 const PAGE_INSTRUCTIONS = [
   "Tools for discussing one DevIntern run, pull request or automation from the dashboard.",
   "Read state with the list_/get_/read_ tools (get_run, read_run_log, read_run_artifact,",
-  "list_agent_prs, get_task). Propose follow-up work with propose_task, and ask DevIntern to change",
-  "one of its open PRs with propose_pr_feedback. To change the workspace config, read it with",
-  "get_workspace_config, check the edited text with validate_workspace_config, and submit it with",
-  "propose_workspace_change. A person reviews and applies every proposal.",
+  "list_agent_prs, get_automation_prompt, get_task). Propose follow-up work with propose_task, and",
+  "ask DevIntern to change one of its open PRs with propose_pr_feedback. To change the workspace",
+  "config, read it with get_workspace_config, check the edited text with validate_workspace_config,",
+  "and submit it with propose_workspace_change. A person reviews and applies every proposal.",
 ].join(" ");
 
 /**

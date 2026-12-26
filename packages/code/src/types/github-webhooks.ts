@@ -26,7 +26,8 @@ export interface GitHubPullRequest {
   number: number;
   title: string;
   body: string | null;
-  state: "open" | "closed";
+  /** `unknown` only on an event built from a REST payload with no readable state. */
+  state: "open" | "closed" | "unknown";
   /** Whether a closed PR was merged. */
   merged?: boolean;
   merged_at?: string | null;
@@ -35,7 +36,8 @@ export interface GitHubPullRequest {
   head: {
     ref: string;
     sha: string;
-    repo: GitHubRepository;
+    /** `null` for a deleted fork; absent in minimal payloads. */
+    repo?: (Partial<GitHubRepository> & Pick<GitHubRepository, "full_name">) | null;
   };
   base: {
     ref: string;
@@ -197,6 +199,11 @@ export interface ProcessedReviewFeedback {
   reviewer: string;
   reviewState: GitHubReview["state"];
   reviewBody: string | null;
+  /**
+   * Set while the review body still awaits an outcome: the id it is marked
+   * handled under. Without it the body is only context for the agent.
+   */
+  reviewBodyId?: number;
   comments: ProcessedReviewComment[];
   conversationComments?: ProcessedConversationComment[];
   installationId?: number;
@@ -211,6 +218,17 @@ export interface ProcessedReviewComment {
   body: string;
   reviewer: string;
   isReply: boolean;
+  /** Id of the thread's first comment; GitHub accepts replies only there. */
+  threadRootId?: number;
+  /** Earlier messages of the thread that this run does not address itself. */
+  thread?: ThreadMessage[];
+}
+
+/** One earlier message in a review thread, shown to the agent as context. */
+export interface ThreadMessage {
+  id: number;
+  author: string;
+  body: string;
 }
 
 export interface ProcessedConversationComment {
@@ -218,6 +236,8 @@ export interface ProcessedConversationComment {
   body: string;
   author: string;
   createdAt: string;
+  /** Earlier messages of a GitLab discussion that this run does not address itself. */
+  thread?: ThreadMessage[];
 }
 
 /**

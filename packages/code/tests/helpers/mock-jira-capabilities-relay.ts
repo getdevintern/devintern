@@ -1,6 +1,7 @@
 /** A local relay that only answers `GET /v1/capabilities`, with or without `jiraOAuth`. */
 
 import { resetJiraOAuthAvailability } from "../../src/lib/relay/jira-oauth-availability";
+import { shortenRelayProbeTimeout } from "./short-relay-probe-timeout";
 
 export type JiraCapabilityMode = "available" | "disabled" | "older" | "timeout";
 
@@ -10,6 +11,7 @@ export const JIRA_UNAVAILABLE_MODES = ["disabled", "older", "timeout"] as const;
 export function startMockJiraCapabilitiesRelay(mode: JiraCapabilityMode) {
   resetJiraOAuthAvailability();
   const requests: string[] = [];
+  const probeTimeout = mode === "timeout" ? shortenRelayProbeTimeout() : undefined;
   const server = Bun.serve({
     port: 0,
     hostname: "127.0.0.1",
@@ -28,6 +30,7 @@ export function startMockJiraCapabilitiesRelay(mode: JiraCapabilityMode) {
     requests,
     stop: () => {
       void server.stop(true);
+      probeTimeout?.mockRestore();
       resetJiraOAuthAvailability();
     },
   };

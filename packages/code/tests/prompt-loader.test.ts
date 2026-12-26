@@ -61,6 +61,7 @@ function taskReplacements(overrides: Record<string, string> = {}): Record<string
     relatedIssues:
       "## Related Work Items\n\n- **is child of**: TEST-100 - Parent epic (In Progress)",
     comments: "## Recent Comments\n\n**Alice**: Please use PKCE",
+    taskTraits: '- "docs": mainly documentation',
     ...overrides,
   };
 }
@@ -162,6 +163,7 @@ describe("loadPrompt - bundled catalog", () => {
         repository: "acme/widgets",
         prNumber: "42",
         iteration: "1",
+        operatorReply: "",
         priorRounds: "",
         prDiff: "--- a/x.ts\n+++ b/x.ts\n@@\n-old\n+new",
       },
@@ -183,6 +185,7 @@ describe("loadPrompt - bundled catalog", () => {
         repository: "acme/widgets",
         prNumber: "42",
         iteration: "1",
+        operatorReply: "",
         priorRounds: "",
         prDiff: "--- a/x.ts\n+++ b/x.ts\n@@\n-old\n+new",
       },
@@ -209,6 +212,7 @@ describe("loadPrompt - bundled catalog", () => {
         repository: "acme/widgets",
         prNumber: "42",
         iteration: "1",
+        operatorReply: "",
         priorRounds: "",
         prDiff: "+new",
       },
@@ -228,6 +232,7 @@ describe("loadPrompt - bundled catalog", () => {
       {
         iteration: "2",
         itemsList: "1. **[HIGH] bug** in `x.ts`\n   - Issue: bad\n   - Suggestion: fix",
+        operatorReply: "",
         priorRounds: "",
         commitInstruction: "6. After making changes, amend them into the previous commit:",
       },
@@ -249,6 +254,7 @@ describe("loadPrompt - bundled catalog", () => {
       {
         iteration: "2",
         itemsList: "1. **[HIGH] bug** in `x.ts`\n   - Issue: bad\n   - Suggestion: fix",
+        operatorReply: "",
         priorRounds: "",
         commitInstruction: "6. After making changes, amend them into the previous commit:",
       },

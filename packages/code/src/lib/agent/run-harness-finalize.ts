@@ -4,18 +4,14 @@ import {
   buildHarnessInvocation,
   buildPromptArgs,
   resolveExecutablePathWithRetry,
-  spawnAgent,
   UsageLimitError,
 } from "@devintern/agent-harness";
 import { captureError } from "@devintern/utils";
 import { runContext } from "../cli/context";
 import { isShuttingDown } from "../cli/shutdown-state";
 import { reportAgentSessionOpeningPullRequest } from "../task/agent-session-report";
-import { uploadSelectedArtifacts } from "../artifacts/upload";
 import { RunArtifactRegistry } from "../artifacts/registry";
-import { buildArtifactComment } from "../artifacts/publication";
-import { resolveOutputDir } from "../config/output-dir";
-import { getTodoStatusForProject, resolveProjectKey } from "../config/project-settings";
+import { resolveOutputDir, taskOutputDir } from "../config/output-dir";
 import {
   filterByPriority,
   getPRDiff,
@@ -24,7 +20,6 @@ import {
   runAutoReviewLoop,
 } from "../review/auto-review-loop";
 import { autoReviewStage, formatOpenReviewFindings } from "../review/auto-review-result";
-import { recordIncompleteAttempt } from "../state/retry-state";
 import { noteRunFailure, recordRunStage } from "../state/run-recorder";
 import {
   failureFromError,
@@ -45,14 +40,22 @@ import {
 } from "./run-harness-git";
 import type { AutoReviewOutcome, FinalizeContext } from "./run-harness-git";
 import { agentSandboxPolicy, getSandbox } from "./sandbox";
+import { agentTimeoutMinutes, runAgentProcess } from "./agent-process";
+import { completedSummaryBeforeLimit, hasCompleteSummary } from "./completed-before-limit";
 import { harnessSpawnEnv } from "./spawn";
 import { createHarnessLogSink, harnessRoundLabel } from "../observability/harness-logs";
 import { currentAgentRound, nextAgentRound } from "./agent-rounds";
 import type { AgentRounds } from "./agent-rounds";
 import { runTaskSteps } from "../task/step-runner";
+import { skipCompletedSteps } from "../task/skip-completed-steps";
+import { restoreDeliveryCheckpoint, withDeliveryCheckpoint } from "../task/delivery-checkpoint";
 import type { TaskStep, TaskStepResult } from "../task/step-runner";
-import type { ReviewFeedback, ReviewPriority } from "../../types/auto-review";
+import type { ReviewFeedback } from "../../types/auto-review";
+import type { StepAgentOptions } from "../../types/settings";
+import type { AutoReviewStepConfig } from "../task/pipeline-config";
+import { repairModel } from "./step-agent";
 import type { PipelineContext } from "../task/pipeline-registry";
+import { isHarnessDeferralError, throwIfProviderBlocked } from "./provider-block";
 import { buildRepairPrompt, verifyDependencies, verifyImplementation } from "./verify";
 import { withImplementationSummary } from "./implementation-summary";
 import {
@@ -63,6 +66,12 @@ import {
 import { DeliveryBriefing } from "./delivery-summary";
 import { resolveRunIdentity } from "../task/run-identity";
 import { describeMissingStackBase, ensureStackBase } from "./stack-base-guard";
+import { isConfidentialTask } from "../task/confidential";
+import { neutralizeTaskCommits } from "../task/confidential-commits";
+import { rewordWipCommits } from "../task/wip-commit-message";
+import { confidentialPushHold } from "./confidential-push-hold";
+import { prepareArtifactPublication, recordArtifactPublication } from "./pr-artifacts";
+import { reportPipelineHalt } from "./pipeline-halt-report";
 import type { RunStackDeps } from "../dependencies/stack-run";
 import { recordDeliveredHead } from "./run-delivery-head";
 import { postDeliverySummary, willPostTicketComment } from "./run-delivery-summary-comment";
@@ -75,6 +84,12 @@ export interface DeliveryState extends PipelineContext {
   planRetry: boolean;
   autoReviewOutcome: AutoReviewOutcome | null;
   hookValidated: boolean;
+  /**
+   * Set when the push failed for a reason that is the user's setup (a
+   * pre-push hook the agent could not satisfy, a remote refusal), so the
+   * halt must not reach error tracking as a DevIntern defect.
+   */
+  pushFailureIsUserSide?: boolean;
   pendingFeedback?: ReviewFeedback;
   failedPlugin?: boolean;
   implementationStepSeen: boolean;
@@ -104,6 +119,7 @@ async function commitWithHookRetry(ctx: FinalizeContext, taskKey: string, taskSu
     const result = await Utils.commitChanges(taskKey, taskSummary, {
       verbose: runContext.options.verbose,
       author: ctx.gitAuthor,
+      confidential: isConfidentialTask(ctx.task),
     });
     if (result.success) {
       console.log(`✅ ${result.message}`);
@@ -121,8 +137,9 @@ async function commitWithHookRetry(ctx: FinalizeContext, taskKey: string, taskSu
         ctx.harness,
         ctx.executablePath,
         ctx.maxTurns,
+        { hookError: result.hookError },
       );
-      logHookErrorToFile(taskKey, "commit", attempt, result.hookError, fixed);
+      logHookErrorToFile(taskKey, "commit", attempt, result.hookError, fixed !== false);
       if (fixed) {
         if (await isCommitAlreadyComplete()) {
           console.log("✅ Commit already completed during hook fix");
@@ -165,54 +182,54 @@ async function implementPlan(
   const resolvedPath = await resolveExecutablePathWithRetry(ctx.executablePath, {
     displayName: ctx.harness.displayName,
   });
+  const model = resolveAgentModel(ctx.harness.name);
+  const effort = resolveAgentEffort();
   const { args, env: agentEnv } = await buildHarnessInvocation(ctx.harness, resolvedPath, {
     maxTurns: ctx.maxTurns,
     skipPermissions: true,
     workingDir: process.cwd(),
-    model: resolveAgentModel(ctx.harness.name),
-    effort: resolveAgentEffort(),
+    model,
+    effort,
   });
   const spawnArgs = [...args, ...buildPromptArgs(ctx.harness, prompt)];
-  const { child, cleanup } = await spawnAgent({
-    resolvedPath,
-    args: spawnArgs,
-    spawnOptions: { stdio: ["ignore", "pipe", "pipe"], env: harnessSpawnEnv(agentEnv) },
-    sandbox: await getSandbox(ctx.harness.name),
-    policy: agentSandboxPolicy(),
-    sink: createHarnessLogSink({
+  const exit = await runAgentProcess(
+    {
+      resolvedPath,
+      args: spawnArgs,
+      spawnOptions: { stdio: ["ignore", "pipe", "pipe"], env: harnessSpawnEnv(agentEnv) },
+      sandbox: await getSandbox(ctx.harness.name),
+      policy: agentSandboxPolicy(),
+      sink: createHarnessLogSink({
+        harness: ctx.harness,
+        label: "plan-retry",
+        taskKey,
+        cwd: process.cwd(),
+        command: [resolvedPath, ...spawnArgs],
+      }),
+    },
+    {
       harness: ctx.harness,
-      label: "plan-retry",
-      taskKey,
-      cwd: process.cwd(),
-      command: [resolvedPath, ...spawnArgs],
-    }),
-  });
-
-  const output = await new Promise<string | undefined>((resolve) => {
-    let stdout = "";
-    child.stdout?.on("data", (data: Buffer) => {
-      const text = data.toString();
-      stdout += text;
-      process.stdout.write(text);
-    });
-    child.stderr?.on("data", (data: Buffer) => process.stderr.write(data.toString()));
-    child.on("error", (error: Error) => {
-      cleanup().catch(() => {});
-      console.error(`❌ Failed to re-run Agent: ${error.message}`);
-      resolve(undefined);
-    });
-    child.on("close", (code: number | null) => {
-      cleanup().catch(() => {});
-      console.log("\n" + "=".repeat(60));
-      if (code !== 0) {
-        console.log("⚠️  Plan implementation failed");
-        resolve(undefined);
-        return;
-      }
-      resolve(stdout);
-    });
-  });
-  if (output === undefined) return undefined;
+      call: { step: "implement", model, effort },
+      timeoutMinutes: agentTimeoutMinutes(),
+      echo: true,
+      completedOutput: completedSummaryBeforeLimit,
+      completeResult: hasCompleteSummary,
+    },
+  );
+  if (exit.kind === "usage_limited") {
+    throw new UsageLimitError(exit.usage.resetsAt, exit.usage.period, exit.usage.source);
+  }
+  if (exit.kind === "spawn_error") {
+    console.error(`❌ Failed to re-run Agent: ${exit.error.message}`);
+    return undefined;
+  }
+  if (exit.kind === "exited") throwIfProviderBlocked(ctx.harness, { ...exit, exitCode: exit.code });
+  console.log("\n" + "=".repeat(60));
+  if (exit.kind === "timed_out" || exit.code !== 0) {
+    console.log("⚠️  Plan implementation failed");
+    return undefined;
+  }
+  const output = exit.stdout;
 
   console.log("✅ Plan implementation completed");
   if (output.trim()) {
@@ -229,6 +246,7 @@ async function implementPlan(
   const result = await Utils.commitChanges(taskKey, taskSummary, {
     verbose: runContext.options.verbose,
     author: ctx.gitAuthor,
+    confidential: isConfidentialTask(ctx.task),
   });
   if (result.success) {
     console.log(`✅ ${result.message}`);
@@ -325,8 +343,40 @@ function acceptReportedNoChangeOutcome(state: DeliveryState): boolean {
   return true;
 }
 
-/** Commit the implementation, including the existing plan-only retry. */
+/**
+ * Give WIP commits saved by a stopped run the implementation message, before
+ * verify and auto-review record the head. `HEAD` moving here is not the agent
+ * committing, so an untouched pre-run baseline moves with it.
+ */
+async function rewordSavedWork(ctx: FinalizeContext): Promise<void> {
+  const { taskKey, taskSummary } = ctx;
+  if (!(taskKey && taskSummary)) return;
+  const head = await readHeadCommit();
+  await rewordWipCommits({
+    taskKey,
+    taskSummary,
+    confidential: isConfidentialTask(ctx.task),
+    baseBranch: ctx.prTargetBranch,
+  });
+  if (head !== undefined && head === ctx.headBeforeRun) {
+    ctx.headBeforeRun = (await readHeadCommit()) ?? head;
+  }
+}
+
+/**
+ * Commit the implementation, including the existing plan-only retry. Saved WIP
+ * commits get the implementation message, and a confidential task's commits,
+ * including any the agent made itself, are left with neutral messages.
+ */
 export async function commitImplementation(state: DeliveryState): Promise<boolean> {
+  if (!(await commitImplementationChanges(state))) return false;
+  if (state.committed && !state.noChanges) await rewordSavedWork(state.context);
+  const { taskKey, task, prTargetBranch } = state.context;
+  if (!(taskKey && isConfidentialTask(task))) return true;
+  return (await neutralizeTaskCommits({ taskKey, baseBranch: prTargetBranch })).success;
+}
+
+async function commitImplementationChanges(state: DeliveryState): Promise<boolean> {
   const ctx = state.context;
   const { taskKey, taskSummary } = ctx;
   if (!(ctx.enableGit && taskKey && taskSummary)) return false;
@@ -357,7 +407,9 @@ export async function commitImplementation(state: DeliveryState): Promise<boolea
 
   // Only a run whose HEAD never moved can be plan-only. Plan language in the
   // transcript is otherwise just part of an ordinary completion report.
-  const planPath = noChanges && !headAdvanced ? detectPlanOnlyBehavior(state.output) : null;
+  // A resumed delivery ran no agent session: its output is the earlier report.
+  const planPath =
+    noChanges && !headAdvanced && !ctx.resumeFromStep ? detectPlanOnlyBehavior(state.output) : null;
   if (planPath && !ctx.isPlanRetry) {
     const output = await implementPlan(ctx, taskKey, taskSummary, planPath);
     if (output !== undefined) {
@@ -412,7 +464,7 @@ export async function commitImplementation(state: DeliveryState): Promise<boolea
 /** Validate hooks and run optional local auto-review before the push. */
 export async function reviewImplementation(
   state: DeliveryState,
-  config: { maxIterations?: number; minSeverity?: ReviewPriority } = {},
+  config: AutoReviewStepConfig = {},
 ): Promise<boolean> {
   const ctx = state.context;
   if (!(ctx.enableGit && ctx.createPr && ctx.task)) return true;
@@ -434,7 +486,7 @@ export async function reviewImplementation(
     console.log("\n🔄 Running auto-review loop (without pushing)...");
     const baseOutputDir = resolveOutputDir();
     const taskDir = ctx.taskKey
-      ? join(baseOutputDir, ctx.taskKey.toLowerCase())
+      ? taskOutputDir(ctx.taskKey)
       : join(baseOutputDir, `auto-review-${Date.now()}`);
     const result = await runAutoReviewLoop({
       repository: "local/repo",
@@ -443,6 +495,7 @@ export async function reviewImplementation(
       baseBranch: ctx.prTargetBranch,
       harness: ctx.harness,
       executablePath: ctx.executablePath,
+      stepAgent: config,
       maxIterations: config.maxIterations ?? ctx.autoReviewIterations,
       minPriority: config.minSeverity ?? "medium",
       workingDir: process.cwd(),
@@ -451,6 +504,7 @@ export async function reviewImplementation(
         await state.artifacts.addFile(artifact);
       },
       skipPush: true,
+      ...(ctx.operatorReply ? { operatorReply: ctx.operatorReply } : {}),
     });
     const summaryPath = join(taskDir, "auto-review-summary.json");
     writeFileSync(summaryPath, JSON.stringify(result, null, 2));
@@ -476,7 +530,7 @@ export async function reviewImplementation(
     }
     state.hookValidated = true;
   } catch (error) {
-    if (error instanceof UsageLimitError) throw error;
+    if (isHarnessDeferralError(error)) throw error;
     state.hookValidated = false;
     recordRunStage("auto_review", autoReviewStage(error, reviewStartedAt));
     console.warn(
@@ -485,34 +539,6 @@ export async function reviewImplementation(
     console.log("   Continuing with push and PR creation...");
   }
   return true;
-}
-
-/** Prepare optional evidence without coupling its failures to PR creation. */
-async function prepareArtifactPublication(
-  state: DeliveryState,
-): Promise<ReturnType<typeof buildArtifactComment>> {
-  try {
-    const failures = new Map<string, string>();
-    const urls =
-      state.artifacts instanceof RunArtifactRegistry
-        ? await uploadSelectedArtifacts(
-            state.artifacts,
-            state.context.artifactPolicy,
-            state.context.artifactUploader,
-            failures,
-          )
-        : new Map<string, string>();
-    return buildArtifactComment(state.artifacts, state.context.artifactPolicy, urls, failures);
-  } catch (error) {
-    console.warn(`⚠️ Artifact publication preparation failed: ${(error as Error).message}`);
-    if (state.artifacts instanceof RunArtifactRegistry) {
-      state.artifacts.recordPublication(
-        state.artifacts.list().map((artifact) => artifact.id),
-        { status: "failed", message: "Artifact publication preparation failed" },
-      );
-    }
-  }
-  return undefined;
 }
 
 /**
@@ -530,7 +556,7 @@ async function notePushFailure(result: {
   message?: string;
   hookError?: unknown;
   remoteRejection?: unknown;
-}): Promise<void> {
+}): Promise<boolean> {
   const error = new Error(`push failed: ${result.message ?? "unknown error"}`);
   if (result.remoteRejection) {
     // The remote's own rule (token scope, branch protection) refused it.
@@ -538,7 +564,9 @@ async function notePushFailure(result: {
   } else if (result.hookError && (await Utils.hasPrePushHook())) {
     tagOutcomeClass(error, "agent", { definite: true });
   }
-  noteRunFailure(failureFromError(error, "publish"));
+  const failure = failureFromError(error, "publish");
+  noteRunFailure(failure);
+  return failure.outcomeClass === "agent" || failure.outcomeClass === "environment";
 }
 
 const INTERRUPTED_BEFORE_PUBLISH: TaskStepResult = {
@@ -553,6 +581,13 @@ export async function publishImplementation(state: DeliveryState): Promise<TaskS
   const { taskKey, taskSummary } = ctx;
   if (!(ctx.enableGit && taskKey && taskSummary)) return;
   if (ctx.createPr && ctx.task) {
+    const held = await confidentialPushHold(ctx.task, state.output);
+    if (held) {
+      noteRunFailure({ outcomeClass: "agent", stage: "publish", cause: held });
+      await reportPipelineHalt(state, held);
+      // Not a rejection: the run settles as escalated, which keeps the work.
+      return { kind: "halt", haltKind: "noop", reason: held };
+    }
     await reportAgentSessionOpeningPullRequest();
     if (!state.hookValidated) {
       console.log("\n🔍 Validating pre-push hook locally (before pushing)...");
@@ -566,7 +601,7 @@ export async function publishImplementation(state: DeliveryState): Promise<TaskS
     if (isShuttingDown()) return INTERRUPTED_BEFORE_PUBLISH;
     const pushed = await state.helpers.pushWithHookRetry();
     if (!pushed.success) {
-      await notePushFailure(pushed.result);
+      state.pushFailureIsUserSide = await notePushFailure(pushed.result);
       console.log("   Cannot create PR without pushing branch to remote");
       return { kind: "halt", haltKind: "stop", reason: "Push failed" };
     }
@@ -574,26 +609,23 @@ export async function publishImplementation(state: DeliveryState): Promise<TaskS
   }
 
   await postDeliverySummary(ctx, state);
-  if (ctx.createPr && ctx.task) {
-    if (isShuttingDown()) return INTERRUPTED_BEFORE_PUBLISH;
-    const comment = await prepareArtifactPublication(state);
-    const result = await state.helpers.createPrAndTransition(
-      state.briefing.render(state.output),
-      state.autoReviewOutcome,
-      comment?.body,
-    );
-    if (comment && state.artifacts instanceof RunArtifactRegistry) {
-      state.artifacts.recordPublication(
-        comment.ids,
-        result?.artifactPublication ?? {
-          status: "failed",
-          message: "Pull request or artifact publication did not complete",
-        },
-      );
-    }
-  }
+  if (ctx.createPr && ctx.task) return openPullRequest(state);
 }
-async function repairImplementation(state: DeliveryState) {
+
+/** Create the pull request for a pushed branch, unless the run is being stopped. */
+async function openPullRequest(state: DeliveryState): Promise<TaskStepResult | void> {
+  if (isShuttingDown()) return INTERRUPTED_BEFORE_PUBLISH;
+  const comment = await prepareArtifactPublication(state);
+  const result = await state.helpers.createPrAndTransition(
+    state.briefing.render(state.output),
+    state.autoReviewOutcome,
+    comment?.body,
+  );
+  recordArtifactPublication(state, comment, result?.artifactPublication);
+  if (!result && isShuttingDown()) return INTERRUPTED_BEFORE_PUBLISH;
+}
+
+async function repairImplementation(state: DeliveryState, step: StepAgentOptions | undefined) {
   const feedback = state.pendingFeedback;
   if (!feedback) return;
   state.pendingFeedback = undefined;
@@ -601,8 +633,10 @@ async function repairImplementation(state: DeliveryState) {
     return { kind: "halt" as const, reason: "Implementation repair is unavailable" };
   }
   const result = await state.context.runRepair(
-    buildRepairPrompt(state.context.taskContent, feedback),
+    buildRepairPrompt(state.context.taskContent, feedback, state.briefing.remainingWork()),
     harnessRoundLabel("verify fix", currentAgentRound(state, "verify")),
+    "verify-fix",
+    repairModel(step, state.context.harness.name),
   );
   if (result.kind === "halted") {
     return { kind: "halt" as const, reason: "Agent could not complete verification repairs" };
@@ -612,52 +646,6 @@ async function repairImplementation(state: DeliveryState) {
     return { kind: "halt" as const, reason: "Verification repairs were not committed" };
   }
   return;
-}
-
-async function reportPipelineHalt(
-  state: DeliveryState,
-  reason: string,
-  options: { countAttempt?: boolean } = {},
-): Promise<void> {
-  // The shutdown handler already reported this; a second report would contradict it.
-  if (isShuttingDown()) {
-    console.log(`⚠️  Pipeline halted during shutdown: ${reason}`);
-    return;
-  }
-  if (runContext.activeTaskContext) runContext.activeTaskContext.deliveryHalt = reason; // survives a failed file write
-  const ctx = state.context;
-  const { taskKey, tracker, task } = ctx;
-  const report = `Pipeline stopped: ${reason}\n\n${state.output}`;
-  if (taskKey) {
-    try {
-      const taskDir = join(resolveOutputDir(), taskKey.toLowerCase());
-      writeFileSync(join(taskDir, "implementation-summary-incomplete.md"), report, "utf8");
-    } catch (error) {
-      console.warn(`⚠️  Failed to save incomplete verification summary: ${error}`);
-    }
-  }
-  if (!(taskKey && tracker && task && !ctx.skipComments)) return;
-  try {
-    await tracker.postIncompleteImplementationComment(taskKey, report, ctx.taskSummary);
-    // A stacked base that closed is not the agent failing the task, so it
-    // does not count against the retry gate.
-    if (options.countAttempt !== false)
-      recordIncompleteAttempt(
-        taskKey,
-        process.env.TASK_TRACKER || "jira",
-        tracker.extractDescriptionText(task),
-      );
-  } catch (error) {
-    console.warn(`⚠️  Failed to post verification failure: ${error}`);
-  }
-  const todoStatus = getTodoStatusForProject(resolveProjectKey(taskKey, task), ctx.projectSettings);
-  if (todoStatus?.trim()) {
-    try {
-      await tracker.transitionStatus(taskKey, todoStatus.trim());
-    } catch (error) {
-      console.warn(`⚠️  Failed to move ${taskKey} back to '${todoStatus}': ${error}`);
-    }
-  }
 }
 
 const commitStep: TaskStep<DeliveryState> = {
@@ -703,6 +691,7 @@ const implementStep: TaskStep<DeliveryState> = {
     const result = await state.context.runRepair(
       prompt,
       harnessRoundLabel("implementation retry", nextAgentRound(state, "implementation retry")),
+      "implement",
     );
     if (result.kind === "halted") {
       return { kind: "halt", reason: "Agent could not complete implementation retry" };
@@ -789,7 +778,10 @@ function unguardedDeliverySteps(state: DeliveryState): readonly TaskStep<Deliver
       ? [
           implementStep,
           commitStep,
-          { name: "repair", run: repairImplementation },
+          {
+            name: "repair",
+            run: (current) => repairImplementation(current, current.context.verify),
+          },
           {
             name: "verify",
             run: (current) => verifyImplementation(current, verifyDependencies(current)),
@@ -820,7 +812,7 @@ function unguardedDeliverySteps(state: DeliveryState): readonly TaskStep<Deliver
         case "verify": {
           const repairName = `__repair-${index}`;
           return [
-            { name: repairName, run: repairImplementation },
+            { name: repairName, run: (current) => repairImplementation(current, entry.config) },
             {
               name: `__verify-${index}`,
               run: (current) =>
@@ -886,9 +878,7 @@ export function deliveryHaltFailure(
 
 /** Run the existing commit, review, and publish flow as separate steps. */
 export function finalizeAgentRun(ctx: FinalizeContext): void {
-  const outputDir = ctx.taskKey
-    ? join(resolveOutputDir(), ctx.taskKey.toLowerCase())
-    : dirname(ctx.taskFile);
+  const outputDir = ctx.taskKey ? taskOutputDir(ctx.taskKey) : dirname(ctx.taskFile);
   const state: DeliveryState = {
     artifacts: new RunArtifactRegistry(process.cwd(), outputDir),
     context: ctx,
@@ -941,7 +931,11 @@ export function finalizeAgentRun(ctx: FinalizeContext): void {
     noChanges: false,
     briefing: new DeliveryBriefing(ctx.stdoutOutput, ctx.taskKey ? outputDir : undefined),
   };
-  runTaskSteps(deliverySteps(state), state)
+  restoreDeliveryCheckpoint(state, ctx.resumeCheckpoint);
+  const steps = skipCompletedSteps(deliverySteps(state), ctx.resumeFromStep, {
+    resultsRestored: ctx.resumeCheckpoint !== undefined,
+  });
+  runTaskSteps(withDeliveryCheckpoint(steps, ctx.taskKey ? outputDir : undefined, state), state)
     .then(async (result) => {
       if (
         result.kind === "halted" &&
@@ -966,7 +960,11 @@ export function finalizeAgentRun(ctx: FinalizeContext): void {
         result.haltKind !== "noop" &&
         ["commit", "auto-review", "publish"].includes(result.step)
       ) {
-        ctx.reject(new Error(result.reason));
+        const haltError = new Error(result.reason);
+        if (state.pushFailureIsUserSide && result.step === "publish") {
+          Object.assign(haltError, { reportToErrorTracking: false });
+        }
+        ctx.reject(haltError);
         return;
       }
       if (
@@ -980,7 +978,7 @@ export function finalizeAgentRun(ctx: FinalizeContext): void {
       ctx.resolve();
     })
     .catch((error: unknown) => {
-      if (error instanceof UsageLimitError || state.failedPlugin || state.committed) {
+      if (isHarnessDeferralError(error) || state.failedPlugin || state.committed) {
         ctx.reject(error instanceof Error ? error : new Error(String(error)));
         return;
       }

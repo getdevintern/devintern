@@ -16,7 +16,6 @@
 import { readFileSync } from "fs";
 
 import { listHarnesses } from "@devintern/agent-harness";
-import { checkLicense } from "@devintern/license-check";
 
 import type { AgentSelection } from "../agent/selection";
 import { rawWorkspaceFlag, reportCommandFailure, stepContextFor } from "../cli/command-failure";
@@ -27,13 +26,12 @@ import { LockManager } from "../lock-manager";
 import type { PidLiveness } from "../lock-manager";
 import { readWorkerHarnessPause } from "../observability/harness-pause";
 import type { WorkerHarnessPause } from "../observability/harness-pause";
-import { loadSupabaseConfig } from "../cli/bootstrap";
 import { injectedDependenciesUnsupported } from "./worker-mode";
 import { mergeUnobservableRepos } from "./dependency-hosts";
 import { InjectedTaskStore } from "../state/injected-tasks";
 import type { InjectedTask } from "../state/injected-tasks";
 import { injectedTaskHasRun } from "./injected-task-runs";
-import { applyWorkspaceProcessEnv, repoGitHubSlug } from "./env";
+import { repoGitHubSlug } from "./env";
 import { enqueueInjectedTask, InjectedTaskDependencyError } from "./injected-enqueue";
 import { resolveDependencyMode } from "../dependencies/gate";
 import type { DependencyMode } from "../dependencies/gate";
@@ -42,15 +40,16 @@ import {
   injectedChildStillRunningMessage,
   interruptedChildStillRunning,
 } from "./injected-recovery";
+import { injectedTasksDir, workspaceDbPath, workspaceEnvPath, workspaceStateDir } from "./paths";
 import {
-  injectedTasksDir,
-  workspaceCodeStateDir,
-  workspaceDbPath,
-  workspaceEnvPath,
-  workspaceStateDir,
-} from "./paths";
-import { loadAddWorkspace, recordTaskOutput, resolveAddTarget } from "./add-target";
+  loadAddWorkspace,
+  recordTaskOutput,
+  resolveAddTarget,
+  applyResumeThreadOptOut,
+} from "./add-target";
 import type { AddTarget } from "./add-target";
+import { checkAutomationAccess } from "./add-access";
+import { checkAddSuggestion, markAddSuggestion } from "./add-suggestion";
 import { parseWorkerAddArgs, workerAddUsage } from "./add-args";
 import {
   DEFAULT_WAIT_TIMEOUT_SECONDS,
@@ -91,6 +90,13 @@ export interface WorkerAddOptions {
    * tool; validate with `parseAgentEdit`). Not a CLI flag.
    */
   agent?: AgentSelection;
+  /**
+   * Explicit delegating thread id (the MCP `delegate_task` `thread_id`); wins
+   * over `T3CODE_THREAD_ID` in the environment. Not a CLI flag.
+   */
+  threadId?: string;
+  /** `false` opts out of reporting (MCP `notify_thread: false`). Not a CLI flag. */
+  notifyThread?: boolean;
 }
 
 function displayPath(path: string): string {
@@ -98,36 +104,20 @@ function displayPath(path: string): string {
   return home && path.startsWith(home) ? `~${path.slice(home.length)}` : path;
 }
 
-/**
- * Enforce the same automation entitlement the worker daemon requires, and
- * report the outcome with the daemon's wording.
- *
- * @returns The refusal, or null when automation is allowed
- */
-async function checkAutomationAccess(
+/** The task's repository: the new target's, or the resumed row's. */
+function addedRepoName(
   selectedDir: string,
-  log: (message: string) => void,
-): Promise<CommandFailure | null> {
-  applyWorkspaceProcessEnv(selectedDir);
-  const licenseResult = await checkLicense({
-    productKey: "devintern/code",
-    supabaseConfig: loadSupabaseConfig(workspaceCodeStateDir(selectedDir)),
-    requireAutomation: true,
-    allowTrial: true,
-  });
-  if (!licenseResult.valid) {
-    return {
-      code: "not_entitled",
-      message: "License check failed",
-      hints: [`   ${licenseResult.message}`],
-    };
+  target: AddTarget | null,
+  resumeKey: string | undefined,
+): string | undefined {
+  if (target) return target.repo.name;
+  if (!resumeKey) return undefined;
+  const store = new InjectedTaskStore(workspaceDbPath(selectedDir));
+  try {
+    return store.getByTaskKey(resumeKey)?.repo;
+  } finally {
+    store.close();
   }
-  if (licenseResult.source === "grace") log(`⚠️  ${licenseResult.message}`);
-  else if (licenseResult.source === "trial") log(`⏳ ${licenseResult.message}`);
-  else if (licenseResult.source === "license-key" || licenseResult.source === "entitlement") {
-    log(`✅ ${licenseResult.message}`);
-  }
-  return null;
 }
 
 /**
@@ -182,12 +172,17 @@ export async function runWorkerAdd(
       readStdin: options.readStdin ?? readStdin,
       env: options.env ?? process.env,
       ...(options.agent ? { agent: options.agent } : {}),
+      threadId: options.threadId,
+      notifyThread: options.notifyThread,
+      noNotifyThread: add.noNotifyThread,
+      warn: status,
     });
     if (!resolved.ok) return fail(resolved.failure);
     target = resolved.value;
   }
 
-  const denied = await checkAutomationAccess(selectedDir, status);
+  const repoName = addedRepoName(selectedDir, target, add.resume);
+  const denied = await checkAutomationAccess(selectedDir, status, config, repoName);
   if (denied) return fail(denied);
 
   // `"unknown"`: the lock was taken in another PID namespace (this command runs
@@ -221,6 +216,8 @@ export async function runWorkerAdd(
       dependencyModeDefault: config.defaults.dependencyMode,
       dependenciesUnsupported: injectedDependenciesUnsupported(config),
       mergeUnobservable: mergeUnobservableRepos(config),
+      noNotifyThread: add.noNotifyThread,
+      message: add.message,
       ...(options.actor ? { actor: options.actor } : {}),
     };
     if (add.resume) {
@@ -231,6 +228,15 @@ export async function runWorkerAdd(
         code: "unexpected_error",
         message: "Could not resolve the task's repo and body.",
       });
+    }
+    if (add.suggestion) {
+      const refused = checkAddSuggestion(
+        workspaceDbPath(selectedDir),
+        store,
+        { suggestion: add.suggestion, idempotencyKey: add.idempotencyKey },
+        steps,
+      );
+      if (refused) return fail(refused);
     }
     // `await` is load-bearing: without it the surrounding `finally` would
     // `store.close()` while `reportTask`/`waitForTask` is still polling.
@@ -296,6 +302,10 @@ interface TaskContext {
   dependencyModeDefault?: DependencyMode;
   /** Audit actor recorded on a new task. */
   actor?: string;
+  /** `--no-notify-thread` on a resume clears the row's captured thread. */
+  noNotifyThread?: boolean;
+  /** `--message`: the person's reply stored with a `--resume`. */
+  message?: string;
   /** Set in automations-only mode: dependencies are rejected with this reason. */
   dependenciesUnsupported?: string;
   /** Repos whose PR merges cannot be observed; a cross-repo dependency on one is rejected. */
@@ -329,6 +339,7 @@ async function enqueueNewTask(
       ...(target.lineage.parentRunId !== undefined
         ? { parentRunId: target.lineage.parentRunId }
         : {}),
+      ...(target.threadTarget ? { threadTarget: target.threadTarget } : {}),
       after: add.after,
       agent: target.agent,
       dependencyMode: resolveDependencyMode({
@@ -350,6 +361,13 @@ async function enqueueNewTask(
     });
   }
   const { task, deduplicated, ignoredDependencies } = enqueued;
+  if (add.suggestion) {
+    markAddSuggestion(
+      workspaceDbPath(selectedDir),
+      { suggestion: add.suggestion, taskKey: task.taskKey, actor: ctx.actor ?? "local:add" },
+      ctx.error,
+    );
+  }
   if (deduplicated) {
     return await reportTask(task, ctx);
   }
@@ -571,6 +589,31 @@ async function reportTask(task: InjectedTask, ctx: TaskContext): Promise<number>
   );
 }
 
+/** `--resume` of a task that has not settled: report it (or wait on it) instead of queueing it twice. */
+async function reportActiveTask(task: InjectedTask, ctx: TaskContext): Promise<number> {
+  const { taskKey } = task;
+  // The current attempt would never see the reply, so refuse it out loud.
+  if (ctx.message !== undefined) {
+    return ctx.fail({
+      code: "conflict",
+      message: `${taskKey} is already ${task.status}, so your message was not saved. Send it when you re-queue the task after it settles.`,
+      subject: { taskKey },
+      nextSteps: [showTaskStep(ctx.steps, taskKey)],
+    });
+  }
+  // `--no-notify-thread` also applies to a task that is still active: the
+  // captured target is forgotten so its later settlement is not reported.
+  applyResumeThreadOptOut(ctx.store, taskKey, ctx.noNotifyThread);
+  ctx.status(`ℹ️  ${taskKey} is already ${task.status} (task #${task.id}); not re-queued.`);
+  const paused =
+    task.status === "pending" ? warnHarnessPause(readHarnessPause(ctx.selectedDir), ctx) : {};
+  if (!ctx.wait) {
+    if (ctx.json) ctx.log(JSON.stringify({ ...serialize(task), deduplicated: true, ...paused }));
+    return 0;
+  }
+  return await waitForTask(task.id, { ...ctx, ...paused, deduplicated: true, taskKey }, task);
+}
+
 /**
  * Re-queue a settled ad-hoc task by key (`worker add --resume`).
  *
@@ -593,14 +636,7 @@ async function resumeTask(
     });
   }
   if (task.status === "pending" || task.status === "running") {
-    ctx.status(`ℹ️  ${taskKey} is already ${task.status} (task #${task.id}); not re-queued.`);
-    const paused =
-      task.status === "pending" ? warnHarnessPause(readHarnessPause(ctx.selectedDir), ctx) : {};
-    if (!ctx.wait) {
-      if (ctx.json) ctx.log(JSON.stringify({ ...serialize(task), deduplicated: true, ...paused }));
-      return 0;
-    }
-    return await waitForTask(task.id, { ...ctx, ...paused, deduplicated: true, taskKey }, task);
+    return await reportActiveTask(task, ctx);
   }
   // A cancelled row was withdrawn on purpose. A pending cancel produced no
   // work, so it cannot be resumed; a running cancel preserved the attempt's
@@ -628,7 +664,10 @@ async function resumeTask(
     });
   }
 
-  const revived = store.requeueSettled(taskKey, { includeCancelled: true });
+  const revived = store.requeueSettled(taskKey, {
+    includeCancelled: true,
+    ...(ctx.message !== undefined ? { reply: { actor: "cli", message: ctx.message } } : {}),
+  });
   if (!revived) {
     return ctx.fail({
       code: "conflict",
@@ -636,9 +675,13 @@ async function resumeTask(
       subject: { taskKey },
     });
   }
+  applyResumeThreadOptOut(store, taskKey, ctx.noNotifyThread);
   const pause = readHarnessPause(ctx.selectedDir);
   if (!ctx.json) {
     ctx.status(`♻️  Re-queued ${revived.taskKey} (task #${revived.id}, repo "${revived.repo}").`);
+    if (ctx.message !== undefined) {
+      ctx.status("💬 Saved your message; the agent reads it on the next run.");
+    }
     if (workerRunning === "unknown") {
       ctx.status(`ℹ️  ${UNVERIFIED_WORKER_NOTICE}`);
     } else if (!workerRunning) {

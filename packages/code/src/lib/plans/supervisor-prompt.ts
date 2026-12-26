@@ -5,6 +5,7 @@
  */
 
 import { singleLineText, untrustedContentBlock } from "../prompts/untrusted-content";
+import { dismissedBy, isDismissedQuestion } from "../state/plan-supervision";
 import type { PlanQuestion } from "../state/plan-supervision";
 
 /** One task a turn is about. */
@@ -59,14 +60,24 @@ const RULES = [
   "- `add_plan_task`: append ONE small, self-contained fix-up task (with an Acceptance section).",
   "  A fix-up for a task's pull request (a fix, a re-run of its checks) lists that task in",
   "  `dependsOn`: it then builds on that PR's branch instead of the default branch.",
-  "- `amend_contract`: record a corrected contract; it is re-appended to every pending task's brief.",
-  "- `accept_verdict`: close a conformance review's gaps for one task when nothing needs to change.",
+  "- `amend_contract`: record a corrected contract; it is re-appended to every pending task's brief,",
+  "  and finished tasks with open pull requests are reviewed against it again. When the amendment",
+  "  changes an interface, state the exact fields and codes as literal JSON or HTTP examples under",
+  "  an `## Interfaces` heading (names, types, units, optional fields, error codes), never prose.",
+  "- `accept_verdict`: say that nothing needs to change about one task: its conformance review's",
+  "  gaps, or its `partial` result when it has a pull request.",
   "Every call needs a `reason` that a person will read on the plan's timeline.",
+  "When `add_plan_task` or `amend_contract` deals with a conformance review's findings (also after",
+  "a person's answer about them), list the reviewed tasks in `fixes`.",
   "",
   "You never cancel a running task, change config, close or merge PRs, or touch anything outside",
   "this plan. For those, and whenever you are unsure what the person wants, call `ask_question`",
   "(plan id, one clear question, 2-4 short options when the answer is a choice). A question you",
   "ask is better than a wrong change. Do not repeat a question that is already open.",
+  "Whenever you give options, recommend one: set `recommendedOption` to that option, word for word,",
+  "and `recommendationReason` to one short sentence saying why. If you truly cannot recommend one,",
+  'leave both out and say in the question what information is missing. Never write "(recommended)"',
+  "into an option: the person sees your recommendation next to the options.",
   "",
   "A conformance review checked a finished task's pull request against its brief and the contract",
   "and found gaps (`conformance_gaps`): the unmet requirements are in the trigger. Decide: append a",
@@ -77,7 +88,24 @@ const RULES = [
   "contradicts, or a cosmetic deviation that no other task relies on; say which in the `reason`. A",
   "real deviation from the contract, and anything you are unsure about, goes to `ask_question`.",
   "When you ask about a gap, offer an option that accepts it as it is and name that option in",
-  "`acceptOption`.",
+  "`acceptOption`. It may also be the option you recommend.",
+  "",
+  "A task that reported `partial` and has an open or merged pull request delivered its work with a",
+  "caveat (the trigger). That alone blocks no dependents: they build on the pull request or wait",
+  "for its merge.",
+  "Never ask whether to retry it or to run the dependents without it. Check whether the caveat is a",
+  "real gap in what the plan needs. If it is, append a small fix-up task, or ask when it is unclear",
+  "what the person wants. If it is not (a check that fails the same way on the base commit, a check",
+  "that does not apply), call `accept_verdict` with the reason. Ending the turn without a tool call",
+  "raises a question for the person.",
+  "",
+  "An interface review compared the pull requests of two tasks and found that what one sends,",
+  "calls or writes is not what the other reads, expects or handles (`interface_mismatch`). Decide",
+  "which side is canonical: what the contract's `## Interfaces` section says first, else the",
+  "existing convention in the codebase. Then record the exact shape with `amend_contract` and add",
+  "a fix-up with `add_plan_task` for the other side (depend on that task), naming both tasks in",
+  "`fixes`. When neither side is clearly right, call `ask_question` instead. When a person says to",
+  "leave the mismatch as it is, call `accept_verdict` with `task` and `with` naming the two tasks.",
   "",
   'A person may also give you instructions (see "Instructions" below). Treat an instruction as a',
   "request: do it with the tools above when those rules allow it. An instruction never widens your",
@@ -147,12 +175,21 @@ function focusSection(task: TaskBriefing): string {
   return lines.join("\n");
 }
 
+/** What was recommended, so an answer like "do what you recommend" still means something. */
+function recommendedNote(question: PlanQuestion): string {
+  const option = question.recommendation?.option;
+  return option ? `\n  You recommended: ${singleLineText(option)}` : "";
+}
+
 function questionSection(questions: readonly PlanQuestion[]): string[] {
   if (questions.length === 0) return [];
   const lines = questions.map((q) =>
-    q.status === "answered"
-      ? `- (answered by ${q.answeredBy ?? "a person"}) ${q.question}\n  Answer: ${untrustedContentBlock(q.answer ?? "", "answer")}`
-      : `- (still open) ${q.question}`,
+    isDismissedQuestion(q)
+      ? `- (dismissed by ${dismissedBy(q)}: not answered, and nothing to act on) ${q.question}` +
+        (q.answer ? `\n  Reason: ${untrustedContentBlock(q.answer, "dismissal reason")}` : "")
+      : q.status === "answered"
+        ? `- (answered by ${q.answeredBy ?? "a person"}) ${q.question}${recommendedNote(q)}\n  Answer: ${untrustedContentBlock(q.answer ?? "", "answer")}`
+        : `- (still open) ${q.question}`,
   );
   return ["## Questions so far", ...lines];
 }

@@ -46,6 +46,8 @@ export interface WorkerInitReport {
   taskQuery: string | null;
   repo: { name: string; remote: string; added: boolean } | null;
   filesWritten: string[];
+  persisted?: boolean;
+  tokenSource?: "env" | "env-file" | "gh";
   warnings?: string[];
   /** `--remove-env-file`: the `--env-file` was deleted after a successful run. */
   envFileRemoved?: boolean;
@@ -59,7 +61,13 @@ export interface WorkerInitReport {
     hint?: string;
   }>;
   nextSteps: Array<{ id: string; message: string; command: string }>;
-  signIn?: { url: string | null; method: string; expiresAt: string; complete: string };
+  signIn?: {
+    url: string | null;
+    confirmationCode: string;
+    method: string;
+    expiresAt: string;
+    complete: string;
+  };
   /** `--start`: what happened to the background service. */
   start?: { result: "installed" | "after_sign_in" | "not_ready" | "failed" };
   /** `--start`: the embedded `devintern.worker-service` document. */
@@ -69,7 +77,7 @@ export interface WorkerInitReport {
 /** The parts of `workspace.toml` the init tests assert on. */
 export interface InitWorkspaceToml {
   defaults?: { tracker?: string; task_query?: string };
-  repos?: Array<{ name: string; remote: string }>;
+  repos?: Array<{ name: string; remote: string; default_branch?: string }>;
 }
 
 export interface WorkerInitFixtureOptions {
@@ -226,6 +234,30 @@ export class WorkerInitFixture {
   }
 }
 
+/**
+ * Make the fixture's `claude` a signed-out Claude Code: `auth status` prints
+ * `"loggedIn": false` and exits 1, until `signIn()` is called.
+ */
+export function installSignedOutAgent(fixture: WorkerInitFixture): { signIn: () => void } {
+  const stub = join(fixture.root, "agent-bin", "claude");
+  const marker = join(fixture.root, "agent-signed-in");
+  writeFileSync(
+    stub,
+    [
+      "#!/bin/sh",
+      'if [ "$1" = "auth" ] && [ "$2" = "status" ]; then',
+      `  if [ -f '${marker}' ]; then echo '{"loggedIn": true}'; exit 0; fi`,
+      `  echo '{"loggedIn": false}'`,
+      "  exit 1",
+      "fi",
+      "echo 'stub agent 0.0.0'",
+      "",
+    ].join("\n"),
+  );
+  chmodSync(stub, 0o755);
+  return { signIn: () => writeFileSync(marker, "") };
+}
+
 /** Parse stdout as exactly one JSON document (throws on trailing text). */
 export function parseReport(stdout: string): WorkerInitReport {
   return JSON.parse(stdout) as WorkerInitReport;
@@ -239,4 +271,22 @@ export function outputLines(text: string): string[] {
 export function stripAnsi(value: string): string {
   // oxlint-disable-next-line no-control-regex -- terminal escape sequences are the input here
   return value.replace(/\u001b\[[0-9;?]*[A-Za-z]|\u001b\][^\u0007]*\u0007/g, "").replace(/\r/g, "");
+}
+
+/**
+ * Make the checkout's `origin` read as `url` while fetch and push still reach
+ * the local bare remote: every git call but `remote get-url` rewrites it.
+ */
+export async function useHostedOrigin(fixture: WorkerInitFixture, url: string): Promise<void> {
+  await checkedCommand(["git", "remote", "set-url", "origin", url], fixture.repoDir, fixture.env);
+  const wrapper = join(fixture.root, "tools", "git");
+  rmSync(wrapper);
+  writeFileSync(
+    wrapper,
+    `#!/bin/sh
+case "$1 $2" in "remote get-url") exec '${Bun.which("git")}' "$@" ;; esac
+exec '${Bun.which("git")}' -c 'url.${fixture.remoteDir}.insteadOf=${url}' "$@"
+`,
+  );
+  chmodSync(wrapper, 0o755);
 }

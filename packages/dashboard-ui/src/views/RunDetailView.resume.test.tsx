@@ -141,6 +141,21 @@ describe("RunDetailView resume", () => {
     });
   }
 
+  /** React DOM loads without a `window` here, so it reads input through its legacy polyfill. */
+  async function type(field: HTMLTextAreaElement, value: string): Promise<void> {
+    Object.assign(field, { attachEvent: () => {}, detachEvent: () => {} });
+    const fire = (name: string) =>
+      field.dispatchEvent(new domWindow.Event(name, { bubbles: true }) as unknown as Event);
+    await act(async () => {
+      fire("focusin");
+      const proto = Object.getPrototypeOf(field) as object;
+      Object.getOwnPropertyDescriptor(proto, "value")!.set!.call(field, value);
+      fire("keyup");
+      fire("focusout");
+      await flush();
+    });
+  }
+
   function feedback(): string | null | undefined {
     return [...container.querySelectorAll('[role="status"]')].find((el) =>
       el.className.includes("rounded-md"),
@@ -177,6 +192,25 @@ describe("RunDetailView resume", () => {
 
     expect(fetchCalls.map((call) => call.url)).toContain("/api/tasks/local-fix-login");
     expect(resumeButton()).toBeDefined();
+  });
+
+  test("shows which rule chose the model, and nothing without one", async () => {
+    const modelRouting = {
+      rule: "sonnet-trial",
+      model: "sonnet",
+      harness: "claude-code",
+      split: true,
+    };
+    stubFetch(detail(run({ modelRouting })), TASK);
+    await renderView();
+    expect(container.textContent).toContain("Modelsonnet (rule sonnet-trial, split)");
+
+    stubFetch(detail(run({ id: 813 })), TASK);
+    await act(async () => {
+      root.render(createElement(RunDetailView, { runId: 813 }));
+      await flush();
+    });
+    expect(container.textContent).not.toContain("sonnet-trial");
   });
 
   test("a task that is not resumable gets no Resume", async () => {
@@ -238,5 +272,75 @@ describe("RunDetailView resume", () => {
     ]);
     expect(feedback()).toBe("local-fix-login is already pending");
     expect(resumeButton()?.hasAttribute("disabled")).toBe(false);
+  });
+
+  test("Re-queue task sends the typed reply and lists the replies already sent", async () => {
+    const blocked = run({ status: "escalated", outcomeReason: "blocked: lint fails" });
+    stubFetch(
+      detail(blocked, { eligible: true, kind: "injected", audit: [] }),
+      {
+        ...TASK,
+        status: "done",
+        messages: [
+          { actor: "dashboard:ana", message: "skip e2e", createdAt: 1, stopReason: "tests fail" },
+        ],
+      },
+      { status: 202, payload: { status: "scheduled" } },
+    );
+    await renderView();
+    const messages = container.querySelector('[aria-label="Messages"]')?.textContent;
+    expect(messages).toContain("dashboard:ana");
+    expect(messages).toContain("skip e2e");
+    expect(messages).toContain("tests fail");
+
+    const button = (label: string) =>
+      [...container.querySelectorAll("button")].filter((el) => el.textContent?.includes(label));
+    await click(button("Re-queue task")[0]);
+    const field = container.querySelector("textarea")!;
+    expect(field.getAttribute("maxlength") ?? field.getAttribute("maxLength")).toBe("4000");
+    await type(field, " ship it ");
+    fetchCalls = [];
+    await click(button("Re-queue task").at(-1));
+
+    expect(fetchCalls[0]).toEqual({
+      url: "/api/runs/812/retry",
+      method: "POST",
+      body: JSON.stringify({ message: "ship it" }),
+    });
+    expect(feedback()).toContain("Re-queued with your reply");
+  });
+
+  test("a re-queue without a reply sends no message", async () => {
+    stubFetch(
+      detail(run({ status: "escalated" }), { eligible: true, kind: "injected", audit: [] }),
+      TASK,
+      { status: 202, payload: { status: "scheduled" } },
+    );
+    await renderView();
+    const requeue = () =>
+      [...container.querySelectorAll("button")].filter((el) =>
+        el.textContent?.includes("Re-queue task"),
+      );
+    await click(requeue()[0]);
+    fetchCalls = [];
+    await click(requeue().at(-1));
+    expect(fetchCalls[0]).toEqual({ url: "/api/runs/812/retry", method: "POST", body: undefined });
+  });
+
+  test("a tracker run's retry offers no reply field", async () => {
+    stubFetch(
+      detail(run({ origin: "task", taskKey: "PROJ-1", status: "failed" }), {
+        eligible: true,
+        kind: "task",
+        audit: [],
+      }),
+      null,
+    );
+    await renderView();
+    const retry = [...container.querySelectorAll("button")].find((el) =>
+      el.textContent?.includes("Retry this run"),
+    );
+    await click(retry);
+    expect(container.querySelector("textarea")).toBeNull();
   });
 });

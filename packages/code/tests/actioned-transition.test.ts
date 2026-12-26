@@ -122,11 +122,14 @@ describe("applyActionedTransition", () => {
     expect(workerState.getTaskActioned(actionedSourceKeyFromEnv(), "PROJ-1")).not.toBeNull();
   });
 
-  test("with no prStatus the ticket is still recorded (and the worker warns)", async () => {
+  test("with no prStatus the ticket is still recorded (informational line, no warning)", async () => {
     process.env[RUN_ORIGIN_ENV] = "worker";
     const warnings: string[] = [];
+    const logs: string[] = [];
     const originalWarn = console.warn;
+    const originalLog = console.log;
     console.warn = (...args: unknown[]) => warnings.push(args.join(" "));
+    console.log = (...args: unknown[]) => logs.push(args.join(" "));
     try {
       await applyActionedTransition({
         tracker: fakeTracker(),
@@ -138,9 +141,14 @@ describe("applyActionedTransition", () => {
       });
     } finally {
       console.warn = originalWarn;
+      console.log = originalLog;
     }
 
-    expect(warnings.some((line) => line.includes("No prStatus configured"))).toBe(true);
+    expect(warnings).toEqual([]);
+    expect(
+      [...warnings, ...logs].some((line) => line.includes("⚠") || line.includes("No prStatus")),
+    ).toBe(false);
+    expect(logs.some((line) => line.startsWith("ℹ️") && line.includes("PROJ-1"))).toBe(true);
     expect(workerState.getTaskActioned(actionedSourceKeyFromEnv(), "PROJ-1")).not.toBeNull();
   });
 

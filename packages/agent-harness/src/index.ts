@@ -31,7 +31,7 @@ export type {
 } from "./types.js";
 
 // Shared errors
-export { HarnessUnavailableError } from "./errors.js";
+export { HarnessUnavailableError, ProviderBlockedError } from "./errors.js";
 
 // Run modes (plan / readonly) and capability checks
 export {
@@ -78,6 +78,14 @@ export type { HarnessChainEvaluation, HarnessEntryReadiness } from "./harness-ch
 
 // Prompt argument construction
 export { buildPromptArgs } from "./prompt-args.js";
+export {
+  UnsafePrivateDirectoryError,
+  defaultOutputDir,
+  ensureOutputBaseDir,
+  ensurePrivateDirectory,
+  perUserTempDir,
+  resolveOutputBaseDir,
+} from "./private-dir.js";
 
 // Harness capability probing (version-dependent flags, e.g. Opencode v1/v2)
 export {
@@ -226,6 +234,9 @@ export {
   type AgentRunOutcome,
 } from "./spawn-agent.js";
 
+// Per-job memory limits
+export { AGENT_CGROUP_PROCS_ENV, spawnInAgentCgroup } from "./agent-cgroup.js";
+
 // Max-turns detection
 export { detectMaxTurnsReached, findMaxTurnsReachedLine } from "./detect-max-turns.js";
 
@@ -236,7 +247,34 @@ export {
   resetHintToMs,
   type UsageLimitPeriod,
   type UsageLimitResult,
+  type UsageLimitSource,
 } from "./detect-usage-limit.js";
+
+export { classifyHarnessLimit } from "./classify-limit.js";
+export { classifyClaudeProviderBlock } from "./provider-block.js";
+export type {
+  AgentLimitEvent,
+  AgentQuotaSnapshot,
+  AgentRunUsage,
+  AgentQuotaWindow,
+  AgentTaskEvents,
+  HarnessLimitExit,
+} from "./limit-types.js";
+export { PLAIN_OUTPUT_ENV } from "./task-events/decode-child.js";
+export { CLAUDE_SIGNED_OUT_MESSAGE } from "./task-events/claude-code.js";
+
+export {
+  classifyUsageLimitAtExit,
+  createUsageLimitIdleWatch,
+  detectFinalUsageLimit,
+  finalLines,
+  hasCompleteAgentResult,
+  USAGE_LIMIT_IDLE_MS,
+  withoutSandboxReport,
+  type AgentExitOutput,
+  type UsageLimitIdleWatch,
+  type UsageLimitTimers,
+} from "./usage-limit-at-exit.js";
 
 // Incomplete implementation detection
 export {

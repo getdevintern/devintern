@@ -18,43 +18,36 @@ import type {
   WorkflowRunSummary,
   CreateReviewCommentOptions,
 } from "./reviews-types";
+import type { z } from "zod";
+import {
+  actionJobsSchema,
+  authenticatedUserSchema,
+  bodyParser,
+  botUserSchema,
+  collaboratorPermissionSchema,
+  combinedStatusSchema,
+  createdCommentUrl,
+  errorDetail,
+  fileContentSchema,
+  issueCommentSchema,
+  listOf,
+  markedCommentSchema,
+  mergeResultSchema,
+  pageOf,
+  pullRequestFilePageSchema,
+  postedReviewCommentSchema,
+  pullRequestInfoSchema,
+  reactionSchema,
+  reviewCommentSchema,
+  reviewSchema,
+  reviewStatePageSchema,
+  workflowRunsSchema,
+} from "./response-schemas";
+import { selectReviewsCredential } from "./reviews-auth";
+import type { ReviewsClientConfig, ReviewsCredential } from "./reviews-auth";
 
-export interface ReviewsClientConfig {
-  token?: string;
-  appAuth?: GitHubAppAuth;
-  /**
-   * Authentication policy for GitHub API calls.
-   *
-   * - `token-only`: hosted-relay workspaces. The central App receives events,
-   *   while the local `GITHUB_TOKEN` fetches and mutates GitHub data.
-   * - `app-first`: direct/self-hosted webhook installations, where the
-   *   customer-owned App identity is needed for mention matching.
-   * - `token-first`: interactive/default CLI behavior, preserving App auth as
-   *   a backwards-compatible fallback when no token is configured.
-   */
-  authMode?: GitHubAuthMode;
-  /**
-   * Prefer GitHub App auth over a personal access token when both are
-   * available. Used by the webhook server so the bot identity resolves
-   * (`slug[bot]`), which is required for @mention matching and bot-attributed
-   * commits. Default behavior (CLI) keeps the token taking precedence.
-   */
-  preferAppAuth?: boolean;
-}
-
-export type GitHubAuthMode = "token-only" | "token-first" | "app-first";
-
-/** Internal subprocess override set by relay-backed workspace workers. */
-export const GITHUB_AUTH_MODE_ENV = "DEVINTERN_GITHUB_AUTH_MODE";
-
-/** Resolve the internal auth-mode override, falling back to the caller's mode. */
-export function resolveGitHubAuthMode(fallback: GitHubAuthMode): GitHubAuthMode {
-  const configured = process.env[GITHUB_AUTH_MODE_ENV];
-  if (configured === "token-only" || configured === "token-first" || configured === "app-first") {
-    return configured;
-  }
-  return fallback;
-}
+export { GITHUB_AUTH_MODE_ENV, resolveGitHubAuthMode } from "./reviews-auth";
+export type { GitHubAuthMode, ReviewsClientConfig } from "./reviews-auth";
 
 /**
  * Client for interacting with GitHub's PR review APIs.
@@ -62,41 +55,20 @@ export function resolveGitHubAuthMode(fallback: GitHubAuthMode): GitHubAuthMode 
 export class GitHubReviewsClient {
   private baseUrl = "https://api.github.com";
   private token?: string;
+  private oauth?: ReviewsCredential["oauth"];
   private appAuth?: GitHubAppAuth;
 
   /**
    * Create a GitHub reviews API client.
    *
-   * @param config - Optional PAT or GitHub App auth (falls back to env)
+   * @param config - Optional PAT or GitHub App auth (falls back to `GITHUB_TOKEN`,
+   *   then the stored OAuth connection)
    */
   constructor(config: ReviewsClientConfig = {}) {
-    const authMode =
-      config.authMode ?? resolveGitHubAuthMode(config.preferAppAuth ? "app-first" : "token-first");
-
-    if (authMode === "token-only") {
-      this.token = config.token || process.env.GITHUB_TOKEN;
-      return;
-    }
-
-    if (authMode === "app-first") {
-      // App-first: use GitHub App auth when available, falling back to a token
-      // only if no App credentials are configured. The two are kept mutually
-      // exclusive so getToken() routes through the App.
-      this.appAuth = config.appAuth ?? GitHubAppAuth.fromEnvironment() ?? undefined;
-      if (!this.appAuth) {
-        this.token = config.token || process.env.GITHUB_TOKEN;
-      }
-      return;
-    }
-
-    // Default (token-first) behavior.
-    this.token = config.token || process.env.GITHUB_TOKEN;
-    this.appAuth = config.appAuth;
-
-    // Try to initialize app auth from environment if no token provided
-    if (!this.token && !this.appAuth) {
-      this.appAuth = GitHubAppAuth.fromEnvironment() ?? undefined;
-    }
+    const { token, oauth, appAuth } = selectReviewsCredential(config);
+    this.token = token;
+    this.oauth = oauth;
+    this.appAuth = appAuth;
   }
 
   /**
@@ -112,6 +84,10 @@ export class GitHubReviewsClient {
       return this.token;
     }
 
+    if (this.oauth) {
+      return await this.oauth.getToken();
+    }
+
     if (this.appAuth) {
       return await this.appAuth.getTokenForRepository(owner, repo);
     }
@@ -119,6 +95,13 @@ export class GitHubReviewsClient {
     throw new Error(
       "No GitHub authentication configured. Set GITHUB_TOKEN or configure GitHub App.",
     );
+  }
+
+  /** `fetchWithRetry`, reporting a rejected token to the stored connection. */
+  private async authorizedFetch(token: string, url: string, init: RequestInit): Promise<Response> {
+    const response = await Utils.fetchWithRetry(url, init);
+    if (response.status === 401) await this.oauth?.reportRejected(token);
+    return response;
   }
 
   /**
@@ -151,11 +134,10 @@ export class GitHubReviewsClient {
           return null;
         }
 
-        const user = (await response.json()) as { login: string; type: string };
-
         // Only return if it's a Bot type
-        if (user.type === "Bot") {
-          return user.login;
+        const bot = botUserSchema.safeParse(await response.json());
+        if (bot.success) {
+          return bot.data.login;
         }
       }
 
@@ -174,20 +156,20 @@ export class GitHubReviewsClient {
    * @param owner - Repository owner (for token resolution)
    * @param repo - Repository name
    * @param body - Optional JSON request body
-   * @returns Parsed JSON response
+   * @returns The JSON response body, for the caller to parse
    * @throws When the API returns a non-OK status
    */
-  private async apiRequest<T>(
+  private async apiRequest(
     method: string,
     path: string,
     owner: string,
     repo: string,
     body?: unknown,
-  ): Promise<T> {
+  ): Promise<unknown> {
     const token = await this.getToken(owner, repo);
     const url = `${this.baseUrl}${path}`;
 
-    const response = await Utils.fetchWithRetry(url, {
+    const response = await this.authorizedFetch(token, url, {
       method,
       headers: {
         Authorization: `Bearer ${token}`,
@@ -199,17 +181,18 @@ export class GitHubReviewsClient {
     });
 
     if (!response.ok) {
-      const error = (await response.json().catch(() => ({
-        message: "Unknown error",
-      }))) as { message?: string };
-      throw new Error(apiErrorMessage(response.status, error.message || response.statusText));
+      throw new Error(apiErrorMessage(response.status, await errorDetail(response)));
     }
 
-    return (await response.json()) as T;
+    const json: unknown = await response.json();
+    return json;
   }
 
   /**
    * Conditional GET with a stored ETag.
+   *
+   * `T` is not validated here: callers outside this folder name their own
+   * payload type. Callers in this folder ask for `unknown` and parse the data.
    *
    * A `304 Not Modified` response does not count against the GitHub rate
    * limit, which is what makes polling many PRs on a short interval cheap.
@@ -218,14 +201,14 @@ export class GitHubReviewsClient {
    * @param owner - Repository owner
    * @param repo - Repository name
    * @param etag - ETag from the previous response, if any
-   * @returns `notModified: true` (data null) on 304; otherwise the parsed
-   *          body and the new ETag to store
+   * @returns `notModified: true` on 304; otherwise the parsed body and new ETag
    */
-  async conditionalGet<T>(
+  async conditionalGet<T = unknown>(
     path: string,
     owner: string,
     repo: string,
     etag?: string,
+    signal?: AbortSignal,
   ): Promise<{ data: T | null; etag?: string; notModified: boolean }> {
     const token = await this.getToken(owner, repo);
     const url = `${this.baseUrl}${path}`;
@@ -239,17 +222,14 @@ export class GitHubReviewsClient {
       headers["If-None-Match"] = etag;
     }
 
-    const response = await Utils.fetchWithRetry(url, { method: "GET", headers });
+    const response = await this.authorizedFetch(token, url, { method: "GET", headers, signal });
 
     if (response.status === 304) {
       return { data: null, etag, notModified: true };
     }
 
     if (!response.ok) {
-      const error = (await response.json().catch(() => ({
-        message: "Unknown error",
-      }))) as { message?: string };
-      throw new Error(apiErrorMessage(response.status, error.message || response.statusText));
+      throw new Error(apiErrorMessage(response.status, await errorDetail(response)));
     }
 
     return {
@@ -270,12 +250,8 @@ export class GitHubReviewsClient {
    * @param prNumber - Pull request number
    */
   async getPullRequest(owner: string, repo: string, prNumber: number): Promise<PullRequestInfo> {
-    return this.apiRequest<PullRequestInfo>(
-      "GET",
-      `/repos/${owner}/${repo}/pulls/${prNumber}`,
-      owner,
-      repo,
-    );
+    const path = `/repos/${owner}/${repo}/pulls/${prNumber}`;
+    return bodyParser(pullRequestInfoSchema, path)(await this.apiRequest("GET", path, owner, repo));
   }
 
   /**
@@ -295,10 +271,11 @@ export class GitHubReviewsClient {
     repo: string,
     username: string,
   ): Promise<{ permission: string; roleName?: string }> {
-    const response = await this.apiRequest<{
-      permission: string;
-      role_name?: string;
-    }>("GET", `/repos/${owner}/${repo}/collaborators/${username}/permission`, owner, repo);
+    const path = `/repos/${owner}/${repo}/collaborators/${username}/permission`;
+    const response = bodyParser(
+      collaboratorPermissionSchema,
+      path,
+    )(await this.apiRequest("GET", path, owner, repo));
     return { permission: response.permission, roleName: response.role_name };
   }
 
@@ -361,16 +338,15 @@ export class GitHubReviewsClient {
     const perPage = 100;
 
     while (true) {
-      const pageComments = await this.apiRequest<GitHubReviewComment[]>(
-        "GET",
-        `/repos/${owner}/${repo}/pulls/${prNumber}/comments?per_page=${perPage}&page=${page}`,
-        owner,
-        repo,
-      );
+      const path = `/repos/${owner}/${repo}/pulls/${prNumber}/comments?per_page=${perPage}&page=${page}`;
+      const pageComments = bodyParser(
+        pageOf(reviewCommentSchema),
+        path,
+      )(await this.apiRequest("GET", path, owner, repo));
 
-      comments.push(...pageComments);
+      comments.push(...pageComments.items);
 
-      if (pageComments.length < perPage) {
+      if (pageComments.size < perPage) {
         break;
       }
 
@@ -381,7 +357,8 @@ export class GitHubReviewsClient {
   }
 
   /**
-   * Fetch all submitted reviews on a pull request.
+   * Fetch all submitted reviews on a pull request, oldest first (paginated).
+   * Every thread reply adds a review, so the newest one can be on a late page.
    *
    * @param owner - Repository owner
    * @param repo - Repository name
@@ -400,15 +377,16 @@ export class GitHubReviewsClient {
       submitted_at: string;
     }>
   > {
-    return this.apiRequest<
-      Array<{
-        id: number;
-        state: string;
-        body: string | null;
-        user: { login: string };
-        submitted_at: string;
-      }>
-    >("GET", `/repos/${owner}/${repo}/pulls/${prNumber}/reviews`, owner, repo);
+    const reviews: Array<z.infer<typeof reviewSchema>> = [];
+    for (let page = 1; ; page++) {
+      const path = `/repos/${owner}/${repo}/pulls/${prNumber}/reviews?per_page=100&page=${page}`;
+      const batch = bodyParser(
+        pageOf(reviewSchema),
+        path,
+      )(await this.apiRequest("GET", path, owner, repo));
+      reviews.push(...batch.items);
+      if (batch.size < 100) return reviews;
+    }
   }
 
   /**
@@ -446,13 +424,11 @@ export class GitHubReviewsClient {
     commentId: number,
     body: string,
   ): Promise<GitHubReviewComment> {
-    return this.apiRequest<GitHubReviewComment>(
-      "POST",
-      `/repos/${owner}/${repo}/pulls/${prNumber}/comments/${commentId}/replies`,
-      owner,
-      repo,
-      { body },
-    );
+    const path = `/repos/${owner}/${repo}/pulls/${prNumber}/comments/${commentId}/replies`;
+    return bodyParser(
+      postedReviewCommentSchema,
+      path,
+    )(await this.apiRequest("POST", path, owner, repo, { body }));
   }
 
   /**
@@ -462,18 +438,18 @@ export class GitHubReviewsClient {
    */
   async createReviewComment(options: CreateReviewCommentOptions): Promise<GitHubReviewComment> {
     const { owner, repo, prNumber, body, commitId, path, line, side = "RIGHT" } = options;
-    return this.apiRequest<GitHubReviewComment>(
-      "POST",
-      `/repos/${owner}/${repo}/pulls/${prNumber}/comments`,
-      owner,
-      repo,
-      {
+    const apiPath = `/repos/${owner}/${repo}/pulls/${prNumber}/comments`;
+    return bodyParser(
+      postedReviewCommentSchema,
+      apiPath,
+    )(
+      await this.apiRequest("POST", apiPath, owner, repo, {
         body,
         commit_id: commitId,
         path,
         line,
         side,
-      },
+      }),
     );
   }
 
@@ -497,10 +473,7 @@ export class GitHubReviewsClient {
   /** {@link postPullRequestComment}, returning the comment's web URL when known. */
   async createPullRequestComment(owner: string, repo: string, prNumber: number, body: string) {
     const path = `/repos/${owner}/${repo}/issues/${prNumber}/comments`;
-    const comment = await this.apiRequest<{ html_url?: unknown }>("POST", path, owner, repo, {
-      body,
-    });
-    return typeof comment?.html_url === "string" ? comment.html_url : undefined;
+    return createdCommentUrl(await this.apiRequest("POST", path, owner, repo, { body }));
   }
 
   /**
@@ -511,7 +484,10 @@ export class GitHubReviewsClient {
     if (!this.token && this.appAuth) {
       return `${(await this.appAuth.getAppInfo()).slug}[bot]`;
     }
-    const user = await this.apiRequest<{ login: string }>("GET", "/user", owner, repo);
+    const user = bodyParser(
+      authenticatedUserSchema,
+      "/user",
+    )(await this.apiRequest("GET", "/user", owner, repo));
     return user.login;
   }
 
@@ -530,19 +506,16 @@ export class GitHubReviewsClient {
     const login = (await this.getCommentAuthorLogin(owner, repo)).toLowerCase();
     let existingId: number | undefined;
     for (let page = 1; page <= 30 && existingId === undefined; page++) {
-      const batch = await this.apiRequest<
-        Array<{ id: number; body: string | null; user: { login: string } | null }>
-      >(
-        "GET",
-        `/repos/${owner}/${repo}/issues/${prNumber}/comments?per_page=100&page=${page}`,
-        owner,
-        repo,
-      );
-      existingId = batch.find(
+      const path = `/repos/${owner}/${repo}/issues/${prNumber}/comments?per_page=100&page=${page}`;
+      const batch = bodyParser(
+        pageOf(markedCommentSchema),
+        path,
+      )(await this.apiRequest("GET", path, owner, repo));
+      existingId = batch.items.find(
         (comment) =>
           comment.user?.login.toLowerCase() === login && comment.body?.startsWith(marker),
       )?.id;
-      if (batch.length < 100) break;
+      if (batch.size < 100) break;
     }
     if (existingId !== undefined) {
       await this.apiRequest(
@@ -572,20 +545,16 @@ export class GitHubReviewsClient {
     Array<{
       id: number;
       body: string;
-      user: { login: string };
+      user: { login: string } | null;
       created_at: string;
       updated_at: string;
     }>
   > {
-    return this.apiRequest<
-      Array<{
-        id: number;
-        body: string;
-        user: { login: string };
-        created_at: string;
-        updated_at: string;
-      }>
-    >("GET", `/repos/${owner}/${repo}/issues/${prNumber}/comments`, owner, repo);
+    const path = `/repos/${owner}/${repo}/issues/${prNumber}/comments`;
+    return bodyParser(
+      listOf(issueCommentSchema),
+      path,
+    )(await this.apiRequest("GET", path, owner, repo));
   }
 
   /**
@@ -623,12 +592,11 @@ export class GitHubReviewsClient {
     repo: string,
     commentId: number,
   ): Promise<Array<{ content: string; user: { login: string } }>> {
-    return this.apiRequest<Array<{ content: string; user: { login: string } }>>(
-      "GET",
-      `/repos/${owner}/${repo}/pulls/comments/${commentId}/reactions`,
-      owner,
-      repo,
-    );
+    const path = `/repos/${owner}/${repo}/pulls/comments/${commentId}/reactions`;
+    return bodyParser(
+      listOf(reactionSchema),
+      path,
+    )(await this.apiRequest("GET", path, owner, repo));
   }
 
   /**
@@ -666,12 +634,11 @@ export class GitHubReviewsClient {
     repo: string,
     commentId: number,
   ): Promise<Array<{ content: string; user: { login: string } }>> {
-    return this.apiRequest<Array<{ content: string; user: { login: string } }>>(
-      "GET",
-      `/repos/${owner}/${repo}/issues/comments/${commentId}/reactions`,
-      owner,
-      repo,
-    );
+    const path = `/repos/${owner}/${repo}/issues/comments/${commentId}/reactions`;
+    return bodyParser(
+      listOf(reactionSchema),
+      path,
+    )(await this.apiRequest("GET", path, owner, repo));
   }
 
   /**
@@ -704,12 +671,12 @@ export class GitHubReviewsClient {
     sha: string,
     etag?: string,
   ): Promise<{ data: CombinedStatus | null; etag?: string; notModified: boolean }> {
-    return this.conditionalGet<CombinedStatus>(
-      `/repos/${owner}/${repo}/commits/${sha}/status`,
-      owner,
-      repo,
-      etag,
-    );
+    const path = `/repos/${owner}/${repo}/commits/${sha}/status`;
+    const result = await this.conditionalGet<unknown>(path, owner, repo, etag);
+    return {
+      ...result,
+      data: result.data === null ? null : bodyParser(combinedStatusSchema, path)(result.data),
+    };
   }
 
   /** List workflow runs for a specific head SHA. */
@@ -718,23 +685,21 @@ export class GitHubReviewsClient {
     repo: string,
     sha: string,
   ): Promise<WorkflowRunSummary[]> {
-    const data = await this.apiRequest<{ workflow_runs: WorkflowRunSummary[] }>(
-      "GET",
-      `/repos/${owner}/${repo}/actions/runs?head_sha=${encodeURIComponent(sha)}&per_page=100`,
-      owner,
-      repo,
-    );
+    const path = `/repos/${owner}/${repo}/actions/runs?head_sha=${encodeURIComponent(sha)}&per_page=100`;
+    const data = bodyParser(
+      workflowRunsSchema,
+      path,
+    )(await this.apiRequest("GET", path, owner, repo));
     return data.workflow_runs;
   }
 
   /** List the jobs in one Actions workflow run. */
   async getWorkflowRunJobs(owner: string, repo: string, runId: number): Promise<ActionJob[]> {
-    const data = await this.apiRequest<{ jobs: ActionJob[] }>(
-      "GET",
-      `/repos/${owner}/${repo}/actions/runs/${runId}/jobs?per_page=100`,
-      owner,
-      repo,
-    );
+    const path = `/repos/${owner}/${repo}/actions/runs/${runId}/jobs?per_page=100`;
+    const data = bodyParser(
+      actionJobsSchema,
+      path,
+    )(await this.apiRequest("GET", path, owner, repo));
     return data.jobs;
   }
 
@@ -742,7 +707,8 @@ export class GitHubReviewsClient {
   async getJobLogs(owner: string, repo: string, jobId: number): Promise<string | null> {
     const token = await this.getToken(owner, repo).catch(() => null);
     if (!token) return null;
-    const response = await Utils.fetchWithRetry(
+    const response = await this.authorizedFetch(
+      token,
       `${this.baseUrl}/repos/${owner}/${repo}/actions/jobs/${jobId}/logs`,
       {
         method: "GET",
@@ -768,14 +734,13 @@ export class GitHubReviewsClient {
   ): Promise<PullRequestFile[]> {
     const files: PullRequestFile[] = [];
     for (let page = 1; page <= 30; page++) {
-      const batch = await this.apiRequest<PullRequestFile[]>(
-        "GET",
-        `/repos/${owner}/${repo}/pulls/${prNumber}/files?per_page=100&page=${page}`,
-        owner,
-        repo,
-      );
-      files.push(...batch);
-      if (batch.length < 100) break;
+      const path = `/repos/${owner}/${repo}/pulls/${prNumber}/files?per_page=100&page=${page}`;
+      const batch = bodyParser(
+        pullRequestFilePageSchema,
+        path,
+      )(await this.apiRequest("GET", path, owner, repo));
+      files.push(...batch.items);
+      if (batch.size < 100) break;
     }
     return files;
   }
@@ -788,12 +753,11 @@ export class GitHubReviewsClient {
   ): Promise<Array<{ state: string; user: { login: string } | null }>> {
     const reviews: Array<{ state: string; user: { login: string } | null }> = [];
     for (let page = 1; page <= 10; page++) {
-      const batch = await this.apiRequest<Array<{ state: string; user: { login: string } | null }>>(
-        "GET",
-        `/repos/${owner}/${repo}/pulls/${prNumber}/reviews?per_page=100&page=${page}`,
-        owner,
-        repo,
-      );
+      const path = `/repos/${owner}/${repo}/pulls/${prNumber}/reviews?per_page=100&page=${page}`;
+      const batch = bodyParser(
+        reviewStatePageSchema,
+        path,
+      )(await this.apiRequest("GET", path, owner, repo));
       reviews.push(...batch);
       if (batch.length < 100) break;
     }
@@ -846,12 +810,15 @@ export class GitHubReviewsClient {
     prNumber: number,
     options: { sha: string; method: "merge" | "squash" | "rebase" },
   ): Promise<PullRequestMergeResult> {
-    return this.apiRequest<PullRequestMergeResult>(
-      "PUT",
-      `/repos/${owner}/${repo}/pulls/${prNumber}/merge`,
-      owner,
-      repo,
-      { sha: options.sha, merge_method: options.method },
+    const path = `/repos/${owner}/${repo}/pulls/${prNumber}/merge`;
+    return bodyParser(
+      mergeResultSchema,
+      path,
+    )(
+      await this.apiRequest("PUT", path, owner, repo, {
+        sha: options.sha,
+        merge_method: options.method,
+      }),
     );
   }
 
@@ -869,9 +836,8 @@ export class GitHubReviewsClient {
     prNumber: number,
     base: string,
   ): Promise<void> {
-    await this.apiRequest("PATCH", `/repos/${owner}/${repo}/pulls/${prNumber}`, owner, repo, {
-      base,
-    });
+    const path = `/repos/${owner}/${repo}/pulls/${prNumber}`;
+    await this.apiRequest("PATCH", path, owner, repo, { base });
   }
 
   /**
@@ -887,7 +853,7 @@ export class GitHubReviewsClient {
     const token = await this.getToken(owner, repo);
     const url = `${this.baseUrl}/repos/${owner}/${repo}/pulls/${prNumber}`;
 
-    const response = await Utils.fetchWithRetry(url, {
+    const response = await this.authorizedFetch(token, url, {
       method: "GET",
       headers: {
         Authorization: `Bearer ${token}`,
@@ -919,24 +885,12 @@ export class GitHubReviewsClient {
     ref: string,
   ): Promise<FileContent | null> {
     try {
-      const data = await this.apiRequest<{
-        path: string;
-        sha: string;
-        content: string;
-        encoding: string;
-      }>("GET", `/repos/${owner}/${repo}/contents/${path}?ref=${ref}`, owner, repo);
-
-      // GitHub returns base64-encoded content
-      const content =
-        data.encoding === "base64"
-          ? Buffer.from(data.content, "base64").toString("utf-8")
-          : data.content;
-
-      return {
-        path: data.path,
-        content,
-        sha: data.sha,
-      };
+      // GitHub returns base64-encoded content; the schema decodes it.
+      const apiPath = `/repos/${owner}/${repo}/contents/${path}?ref=${ref}`;
+      return bodyParser(
+        fileContentSchema,
+        apiPath,
+      )(await this.apiRequest("GET", apiPath, owner, repo));
     } catch {
       // File might not exist in this ref
       return null;

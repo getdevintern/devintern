@@ -1,35 +1,40 @@
 import { AUTOMATIONS_ONLY_REASON, isAutomationsOnly } from "./worker-mode";
 import { createGitHubCiProvider } from "../code-host/github/ci-provider";
+import { rerunFailedWorkflowJobs } from "../code-host/github/rerun-jobs";
 import { parseEnvInteger } from "../config/env-integer";
 import { RunStore } from "../state/run-recorder";
 import { settleInProgressCiFixRun } from "../state/orphaned-follow-ups";
+import type { SentryPollTarget } from "../relay/sentry-events";
 import type { TaskExecutionResult } from "../acquirers/task-polling";
 import type {
   ConflictWindowStatus,
   ConflictWindowTriggerOutcome,
+  PolledComment,
 } from "../acquirers/review-polling";
 import type { ChangeDetector } from "../acquirers/change-detector";
 import type { TeamConfig, WorkspaceConfig } from "./config";
 import { buildFleetEventEnv, gitHubSlugFromRemote } from "./env";
 import { buildFleetDelegation } from "./fleet-delegation";
 import { createGatedFleetTaskExecutor, resolveActionedSource } from "./fleet-executor";
-import { branchHeadShaFetcher, relayMentionGitHub, reviewFeedGitHub } from "./fleet-mention-github";
+import { branchHeadShaFetcher, fetchPrReviews, relayMentionGitHub } from "./fleet-mention-github";
+import { mentionSweepOptions } from "./fleet-mention-sweep";
 import type { TrackerDependencyGate } from "./tracker-dependency-gate";
-import { assertTeamPrSyncSandbox, teamAutoMergeSlugs, teamPrSyncSlugs } from "./team-pr-sync";
+import { assertTeamPrSyncSandbox, teamPrSyncSlugs } from "./team-pr-sync";
 import type { FleetTask, RepoManagerLike } from "./fleet-executor";
 import type { openWorkspaceState } from "./state";
 import type { TaskSupervisor } from "../worker/supervisor";
 import { runHarnessForRecording } from "../worker/failover";
+import { isSlugHeld, skipHeldRelayEvents } from "./held-repos";
+import { buildAutoMergeWatcher } from "./fleet-auto-merge-watcher";
 import type { TaskTrackerClient } from "../trackers/client";
 import type { WorkerReloadRegistry } from "./worker-runtime";
 import { manageMentionSweeps } from "./mention-sweep-manager";
+import { explicitGitHubToken, resolveGitHubAuth } from "@devintern/task-trackers";
+import { hasGitHubCredential } from "../code-host/github/auth";
+import { explainedCiFailureIds, latestNoChangeExplanation } from "../review/ci-fix-explanation";
 
 type FleetGitHubClient = import("../code-host/github/reviews").GitHubReviewsClient;
-type AutoMergeWatcherAcquirer = import("../acquirers/auto-merge-watcher").AutoMergeWatcherAcquirer;
-type AutoMergeWatcherOptions = import("../acquirers/auto-merge-watcher").AutoMergeWatcherOptions;
 type AutoMergeWatcherStatus = import("../acquirers/auto-merge-watcher").AutoMergeWatcherStatus;
-type WorkerState = import("../state/worker-state").WorkerState;
-type WebhookQueue = import("../state/webhook-queue").WebhookQueue;
 type AutoMergeRunNowOutcome = import("../acquirers/auto-merge-watcher").AutoMergeRunNowOutcome;
 
 /**
@@ -96,20 +101,31 @@ export type RelayTaskSourceRuntime = Pick<
 >;
 
 /**
- * Resolve the GitHub credential used for events in one workspace repository.
- *
- * Uses the same credentials as the follow-up runs that push to the PR
+ * The environment whose GitHub credential events in one workspace repository
+ * use: the same one as the follow-up runs that push to the PR
  * ({@link buildFleetEventEnv}), so API calls read PRs with the account that
  * pushed them.
+ */
+export function fleetGitHubEnvForRepo(
+  config: WorkspaceConfig,
+  workspaceDir: string,
+  slug: string,
+): Record<string, string | undefined> {
+  const repo = findRepoBySlug(config, slug);
+  if (!repo) return { ...process.env, DEVINTERN_WORKSPACE_DIR: workspaceDir };
+  return buildFleetEventEnv(config, repo, workspaceDir);
+}
+
+/**
+ * The configured `GITHUB_TOKEN` for events in one workspace repository;
+ * undefined when it relies on a stored OAuth connection or has nothing.
  */
 export function fleetGitHubTokenForRepo(
   config: WorkspaceConfig,
   workspaceDir: string,
   slug: string,
 ): string | undefined {
-  const repo = findRepoBySlug(config, slug);
-  if (!repo) return process.env.GITHUB_TOKEN;
-  return buildFleetEventEnv(config, repo, workspaceDir).GITHUB_TOKEN;
+  return explicitGitHubToken(fleetGitHubEnvForRepo(config, workspaceDir, slug));
 }
 
 function findRepoBySlug(config: WorkspaceConfig, slug: string) {
@@ -164,14 +180,25 @@ export function createFleetGitHubClientResolver(
 ): (slug: string) => import("../code-host/github/reviews").GitHubReviewsClient {
   const clients = new Map<
     string,
-    { token: string | undefined; client: import("../code-host/github/reviews").GitHubReviewsClient }
+    { credential: string; client: import("../code-host/github/reviews").GitHubReviewsClient }
   >();
   return (slug) => {
-    const token = fleetGitHubTokenForRepo(config, workspaceDir, slug);
+    const env = fleetGitHubEnvForRepo(config, workspaceDir, slug);
+    // A client picks its credential once, so build a new one when the answer
+    // changes: another token, or a connection added or removed since.
+    const auth = resolveGitHubAuth(env);
+    const credential =
+      auth?.kind === "oauth" ? `oauth:${auth.scope.team ?? ""}` : `token:${auth?.token ?? ""}`;
     const cached = clients.get(slug);
-    if (cached && cached.token === token) return cached.client;
-    const client = new Client({ authMode: usesHostedApp ? "token-only" : "app-first", token });
-    clients.set(slug, { token, client });
+    if (cached && cached.credential === credential) return cached.client;
+    const token = explicitGitHubToken(env);
+    // Without a configured token the client resolves the OAuth connection per request.
+    const client = new Client({
+      authMode: usesHostedApp ? "token-only" : "app-first",
+      token,
+      ...(token ? {} : { env }),
+    });
+    clients.set(slug, { credential, client });
     return client;
   };
 }
@@ -187,9 +214,9 @@ function hasFleetGitHubCredentials(
     (process.env.GITHUB_APP_PRIVATE_KEY_PATH || process.env.GITHUB_APP_PRIVATE_KEY_BASE64),
   );
   return (
-    Boolean(process.env.GITHUB_TOKEN) ||
+    hasGitHubCredential({ ...process.env, DEVINTERN_WORKSPACE_DIR: workspaceDir }) ||
     (!usesHostedApp && hasCustomAppCredentials) ||
-    slugs.some((slug) => Boolean(fleetGitHubTokenForRepo(config, workspaceDir, slug)))
+    slugs.some((slug) => hasGitHubCredential(fleetGitHubEnvForRepo(config, workspaceDir, slug)))
   );
 }
 
@@ -258,92 +285,10 @@ function buildFleetCiProvider(
       }
       return chunks.length > 0 ? chunks.join("\n\n") : null;
     },
+    rerunFailedJobs: (repo, runId) =>
+      rerunFailedWorkflowJobs(gh(repo), ownerOf(repo), nameOf(repo), runId),
     postComment: (repo, n, body) =>
       gh(repo).postPullRequestComment(ownerOf(repo), nameOf(repo), n, body),
-  });
-}
-
-/**
- * Auto-merge watcher (off by default): same PR registry and supervisor as
- * reviews; the switch and policy are read live so reloads need no restart.
- */
-async function buildAutoMergeWatcher(params: {
-  config: WorkspaceConfig;
-  workspaceDir: string;
-  workerState: WorkerState;
-  queue: WebhookQueue;
-  gh: (slug: string) => FleetGitHubClient;
-  mergePr: AutoMergeWatcherOptions["mergePr"];
-  runStore: RunStore;
-  intervalSeconds: number;
-  verbose: boolean | undefined;
-  isStackedBase?: AutoMergeWatcherOptions["isStackedBase"];
-}): Promise<AutoMergeWatcherAcquirer> {
-  const { config, gh, workspaceDir } = params;
-  const { AutoMergeWatcherAcquirer: Watcher, DEFAULT_AUTO_MERGE_QUIET_SECONDS } =
-    await import("../acquirers/auto-merge-watcher");
-  const { isGitHubNotFound } = await import("../code-host/github/github-errors");
-  const { fleetAutoMergePolicyFingerprint } = await import("./fleet-events");
-  const { OPEN_PR_LIST_PAGE_SIZE } = await import("../acquirers/team-pr-sweep");
-  const settings = config.workspace.autoMerge;
-  if (
-    settings.enabled &&
-    !settings.review &&
-    settings.safePaths.length === 0 &&
-    config.repos.every((repo) => !repo.autoMergeSafePaths?.length)
-  ) {
-    console.warn(
-      "⚠️  [workspace].auto_merge is on with auto_merge_review = false and no " +
-        "auto_merge_safe_paths, so no pull request can ever qualify.",
-    );
-  }
-  return new Watcher({
-    intervalSeconds: params.intervalSeconds,
-    enabled: () => config.workspace.autoMerge.enabled,
-    workerState: params.workerState,
-    queue: params.queue,
-    fetchPr: async (repo, n, etag) => {
-      const [owner = "", name = ""] = repo.split("/");
-      try {
-        return await gh(repo).conditionalGet(`/repos/${repo}/pulls/${n}`, owner, name, etag);
-      } catch (error) {
-        if (isGitHubNotFound(error)) return { data: null, notModified: false, gone: true };
-        throw error;
-      }
-    },
-    mergePr: params.mergePr,
-    runStore: params.runStore,
-    // Only a run that can reach the agent review names a harness: the pinned
-    // review agent, otherwise the failover entry that is active right now.
-    harness: (repo) =>
-      config.workspace.autoMerge.review
-        ? fleetRunHarness(config, workspaceDir, repo, config.workspace.autoMerge.agent?.harness)
-        : undefined,
-    policyFingerprint: (slug) => fleetAutoMergePolicyFingerprint(config, slug, workspaceDir),
-    recheckOnPush: () => config.workspace.autoMerge.recheckOnPush,
-    isStackedBase: params.isStackedBase,
-    // Factory form: reloads toggling `auto_merge_team_prs` apply next tick.
-    teamPrRepos: () => teamAutoMergeSlugs(config),
-    listOpenPullRequests: async (repo, etag) => {
-      const [owner = "", name = ""] = repo.split("/");
-      try {
-        return await gh(repo).conditionalGet(
-          `/repos/${repo}/pulls?state=open&per_page=${OPEN_PR_LIST_PAGE_SIZE}`,
-          owner,
-          name,
-          etag,
-        );
-      } catch (error) {
-        if (isGitHubNotFound(error)) return { data: null, notModified: false, gone: true };
-        throw error;
-      }
-    },
-    quietSeconds: parseEnvInteger(
-      "WORKER_AUTO_MERGE_QUIET_SECONDS",
-      DEFAULT_AUTO_MERGE_QUIET_SECONDS,
-      { min: 0 },
-    ),
-    verbose: params.verbose,
   });
 }
 
@@ -432,6 +377,8 @@ export interface FleetEventAcquirerOptions {
   isStackedBase?: (slug: string, baseRef: string) => boolean;
   /** Shared admission supervisor for every fleet execution path. */
   supervisor?: TaskSupervisor;
+  /** Error monitors a relayed Sentry event can poll immediately. */
+  sentryTargets?: SentryPollTarget[];
 }
 
 /**
@@ -508,12 +455,13 @@ async function buildPrAndRelayAcquirers(options: FleetEventAcquirerOptions): Pro
   const { relayState, relayUrl, usesHostedApp } = await resolveFleetGitHubHosting(workspaceDir);
   const relayToken = relayState?.relayToken;
   const relayEnabled = Boolean(relayToken && relayUrl);
-  let relayLastSuccessAt = 0;
-  const relayHealthGraceMs = Math.max(90, intervalSeconds * 2) * 1000;
-  const shouldPollFeedback = () =>
-    !relayEnabled ||
-    relayLastSuccessAt === 0 ||
-    Date.now() - relayLastSuccessAt >= relayHealthGraceMs;
+  const { createRelayFeedbackGate } = await import("../relay/feedback-gate");
+  const relayGate = createRelayFeedbackGate({
+    relayEnabled,
+    workspaceDir,
+    healthGraceMs: Math.max(90, intervalSeconds * 2) * 1000,
+    repos: () => fleetGitHubSlugs(config),
+  });
 
   // Hosted workspaces use the central App only for event delivery. All
   // follow-up GitHub reads/writes stay local and authenticate with the user's
@@ -583,7 +531,8 @@ async function buildPrAndRelayAcquirers(options: FleetEventAcquirerOptions): Pro
     const runStore = new RunStore(state.dbPath);
     const reviewAcquirer = new ReviewPollingAcquirer({
       intervalSeconds,
-      shouldPollFeedback,
+      shouldPollFeedback: relayGate.shouldPollFeedback,
+      isRepoHeld: (slug) => isSlugHeld(config, slug),
       workerState: state.workerState,
       queue: state.queue,
       // Read at run time so a live reload of the conflict agent applies.
@@ -607,17 +556,9 @@ async function buildPrAndRelayAcquirers(options: FleetEventAcquirerOptions): Pro
             throw error;
           }
         },
-        fetchReviews: (repo, n, etag) =>
-          gh(repo).conditionalGet(
-            `/repos/${repo}/pulls/${n}/reviews?per_page=100`,
-            ownerOf(repo),
-            nameOf(repo),
-            etag,
-          ),
+        fetchReviews: (repo, n, etag) => fetchPrReviews(gh(repo), repo, n, etag),
         fetchReviewCommentsSince: async (repo, n, sinceIso) => {
-          const result = await gh(repo).conditionalGet<
-            Array<{ id: number; user: { login: string; type: string }; created_at: string }>
-          >(
+          const result = await gh(repo).conditionalGet<PolledComment[]>(
             `/repos/${repo}/pulls/${n}/comments?since=${encodeURIComponent(sinceIso)}&per_page=100`,
             ownerOf(repo),
             nameOf(repo),
@@ -647,11 +588,11 @@ async function buildPrAndRelayAcquirers(options: FleetEventAcquirerOptions): Pro
       conflictSchedule: config.workspace.conflictSchedule,
       conflictResolution: config.workspace.conflictResolution,
       quietPeriodSeconds: parseEnvInteger("WORKER_BASE_SYNC_QUIET_SECONDS", 30, { min: 0 }),
-      // Syncs run in the background; the supervisor admits them as
-      // `pr_worktree` jobs (per-repo limit, one job per PR). Without a
-      // supervisor nothing else bounds them, so keep them one at a time.
+      // Background syncs: the supervisor admits them as `pr_worktree` jobs (per-repo
+      // limit, one job per PR). Without one nothing else bounds them: one at a time.
       maxConcurrentBaseSyncs: () =>
         options.supervisor ? config.workspace.execution.maxConcurrency : 1,
+      admissionsBlocked: () => options.supervisor?.admissionsBlocked() ?? false,
       runStore,
       // Factory form: repos added at runtime become watchable without a
       // restart (a static list would pin the startup slug set).
@@ -671,13 +612,20 @@ async function buildPrAndRelayAcquirers(options: FleetEventAcquirerOptions): Pro
     const ciWatcher = new CiFailureWatcherAcquirer({
       intervalSeconds,
       enabled: () => config.workspace.ciFailureFix,
+      watchedChanges: () =>
+        state.workerState.listOpenAgentPrs().filter((pr) => !isSlugHeld(config, pr.repo)),
       workerState: state.workerState,
       queue: state.queue,
       provider: buildFleetCiProvider(gh, ownerOf, nameOf, isGitHubNotFound),
       fixPr,
+      admissionsBlocked: () => options.supervisor?.admissionsBlocked() ?? false,
       settleCiFixRun: (repo, prNumber) => {
         settleInProgressCiFixRun(runStore, repo, prNumber, CI_FIX_INCOMPLETE_REASON);
       },
+      readNoChangeExplanation: (repo, prNumber, headSha) =>
+        latestNoChangeExplanation(runStore, repo, prNumber, headSha),
+      readExplainedFailureIds: (repo, prNumber, headSha) =>
+        explainedCiFailureIds(runStore, repo, prNumber, headSha),
       verbose,
     });
     acquirers.push(ciWatcher);
@@ -690,10 +638,12 @@ async function buildPrAndRelayAcquirers(options: FleetEventAcquirerOptions): Pro
       queue: state.queue,
       gh,
       mergePr: createFleetAutoMerge(eventDeps),
+      admissionsBlocked: () => options.supervisor?.admissionsBlocked() ?? false,
       runStore,
       intervalSeconds,
       verbose,
       isStackedBase: options.isStackedBase,
+      harness: (repo, pinned) => fleetRunHarness(config, workspaceDir, repo, pinned),
     });
     acquirers.push(autoMergeWatcher);
     runtime?.onPollIntervalChange((seconds) => autoMergeWatcher.updateInterval(seconds));
@@ -705,72 +655,19 @@ async function buildPrAndRelayAcquirers(options: FleetEventAcquirerOptions): Pro
     const { MentionSweepAcquirer, collectReviewsSince } =
       await import("../acquirers/mention-sweep");
     type MentionSweep = import("../acquirers/mention-sweep").MentionSweepAcquirer;
-    const createMentionSweep = (slug: string): MentionSweep => {
-      const [repoOwner, repoName] = slug.split("/") as [string, string];
-      return new MentionSweepAcquirer({
-        repo: slug,
-        intervalSeconds: currentIntervalSeconds(),
-        shouldPollFeedback,
-        workerState: state.workerState,
-        queue: state.queue,
-        github: {
-          fetchIssueCommentsSince: async (sinceIso) => {
-            const result = await gh(slug).conditionalGet<
-              Array<{
-                id: number;
-                body: string | null;
-                user: { login: string; type: string };
-                created_at: string;
-                html_url: string;
-                issue_url?: string;
-              }>
-            >(
-              `/repos/${slug}/issues/comments?since=${encodeURIComponent(sinceIso)}&per_page=100&sort=created&direction=asc`,
-              repoOwner,
-              repoName,
-            );
-            return result.data ?? [];
-          },
-          fetchReviewCommentsSince: async (sinceIso) => {
-            const result = await gh(slug).conditionalGet<
-              Array<{
-                id: number;
-                body: string | null;
-                user: { login: string; type: string };
-                created_at: string;
-                html_url: string;
-                pull_request_url?: string;
-              }>
-            >(
-              `/repos/${slug}/pulls/comments?since=${encodeURIComponent(sinceIso)}&per_page=100&sort=created&direction=asc`,
-              repoOwner,
-              repoName,
-            );
-            return result.data ?? [];
-          },
-          getBotUsername: () => gh(slug).getBotUsername(repoOwner, repoName),
-          getPr: async (prNumber) => {
-            const pr = await gh(slug).getPullRequest(repoOwner, repoName, prNumber);
-            return {
-              number: pr.number,
-              state: pr.state,
-              headRepoFullName: pr.head.repo?.full_name,
-              maintainerCanModify: pr.maintainer_can_modify,
-            };
-          },
-          postComment: async (prNumber, body) => {
-            await gh(slug).postPullRequestComment(repoOwner, repoName, prNumber, body);
-          },
-          userHasPushAccess: (login) =>
-            gh(slug).userHasPushAccessOrThrow(repoOwner, repoName, login),
-          fetchReviewsSince: (sinceIso) =>
-            collectReviewsSince(reviewFeedGitHub(gh(slug), slug), sinceIso),
-        },
-        handleMention: (comment, prNumber, kind) =>
-          fleetHandleMention(slug, comment, prNumber, kind),
-        verbose,
-      });
-    };
+    const createMentionSweep = (slug: string): MentionSweep =>
+      new MentionSweepAcquirer(
+        mentionSweepOptions(slug, {
+          config,
+          state,
+          gh,
+          intervalSeconds: currentIntervalSeconds(),
+          shouldPollFeedback: () => relayGate.shouldPollFeedback(slug),
+          handleMention: fleetHandleMention,
+          collectReviewsSince,
+          verbose,
+        }),
+      );
     const mentionSweeps = manageMentionSweeps(
       runtime,
       () => fleetGitHubSlugs(config),
@@ -828,6 +725,7 @@ async function buildPrAndRelayAcquirers(options: FleetEventAcquirerOptions): Pro
       await startRelayAutoVerify(options, relayUrl, relayToken);
       const { RelayAcquirer } = await import("../relay/acquirer");
       const { createRelayMentionHandlers } = await import("../relay/mention-handlers");
+      const { createSentryEventHandler } = await import("../relay/sentry-events");
       const relayGitHub = githubFor;
       const relayHandleMention = handleMention;
       const relayMentions =
@@ -900,7 +798,7 @@ async function buildPrAndRelayAcquirers(options: FleetEventAcquirerOptions): Pro
           queue: state.queue,
           isAgentPr: (repo, prNumber) =>
             state.workerState.listOpenAgentPrs(repo).some((pr) => pr.prNumber === prNumber),
-          handlers: {
+          handlers: skipHeldRelayEvents(config, {
             addressPr: async (repo, prNumber) => {
               if (addressPr) return addressPr(repo, prNumber);
               // No GitHub credentials → review envelopes cannot be acted on.
@@ -935,6 +833,11 @@ async function buildPrAndRelayAcquirers(options: FleetEventAcquirerOptions): Pro
             },
             evaluateTask,
             ...delegation?.handlers,
+            handleSentryEvent: createSentryEventHandler({
+              workspaceDir,
+              targets: options.sentryTargets ?? [],
+              verbose,
+            }),
             reconcileCodeHost: async (envelope) => {
               if (envelope.codeHost.provider !== "gitlab") return;
               if (!reconcileGitLabRelay) {
@@ -948,10 +851,8 @@ async function buildPrAndRelayAcquirers(options: FleetEventAcquirerOptions): Pro
               }
               await reconcileGitLabRelay(envelope);
             },
-          },
-          onPollSuccess: () => {
-            relayLastSuccessAt = Date.now();
-          },
+          }),
+          onPollSuccess: relayGate.noteRelaySuccess,
           verbose,
         }),
       );

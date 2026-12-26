@@ -34,6 +34,7 @@ export const WORKER_INJECTED_ENV_VARS = [
   "DEVINTERN_WORKSPACE_TEAM",
   "DEVINTERN_LINEAR_CREDENTIAL_TEAM",
   "DEVINTERN_WORKSPACE_PIPELINE_REPO",
+  "DEVINTERN_MODEL_ROUTING",
   "DEVINTERN_WORKSPACE_PIPELINE_DEFAULT",
   "DEVINTERN_ACTIONED_SOURCE",
   "DEVINTERN_HARNESS_CHAIN",
@@ -59,6 +60,9 @@ export const WORKER_INJECTED_ENV_VARS = [
   "DEVINTERN_RUN_OUTCOME_FILE",
   "DEVINTERN_RESULT_FD",
   "DEVINTERN_HARNESS_LOG_RUN_ID",
+  // Worker log-forwarding marker (child-output.ts forwardedOutputEnv);
+  // inherited, it silences agent echo in tests.
+  "DEVINTERN_FORWARDED_OUTPUT",
   // Run lineage channel (run-outputs.ts runIdentityEnv, run-recorder.ts).
   "DEVINTERN_RUN_ID",
   "DEVINTERN_RUN_OUTPUTS",
@@ -68,6 +72,11 @@ export const WORKER_INJECTED_ENV_VARS = [
   // explicitly or inject it through their deps.
   "GITHUB_TOKEN",
   "GH_TOKEN",
+  // Host thread delegated from (T3 Code): a suite run from a T3 Code thread
+  // must not record that thread on tasks or report back to it.
+  "T3CODE_THREAD_ID",
+  "T3CODE_CLI_PATH",
+  "T3CODE_HOME",
   "GITHUB_APP_ID",
   "GITHUB_APP_PRIVATE_KEY_BASE64",
   "GITHUB_APP_PRIVATE_KEY_PATH",
@@ -86,5 +95,9 @@ export const WORKER_INJECTED_ENV_VARS = [
 export function stripWorkerInjectedEnv(env: NodeJS.ProcessEnv = process.env): void {
   for (const name of WORKER_INJECTED_ENV_VARS) {
     delete env[name];
+  }
+  // Every T3 Code variable (the thread context is a prefix contract).
+  for (const name of Object.keys(env)) {
+    if (name.startsWith("T3CODE_")) delete env[name];
   }
 }

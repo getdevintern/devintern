@@ -9,7 +9,7 @@
 import { afterAll, afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import { execSync } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
@@ -26,10 +26,11 @@ class FakeChild extends EventEmitter {
   killed = false;
 }
 
-const LIMIT = "usage limit reached";
+const LIMIT = "Claude usage limit reached\nresets 5pm";
 
 let signals: string[] = [];
 let spawnFailure: Error | undefined;
+let prompts: string[] = [];
 /** Drives the fake child once the caller has attached its handlers. */
 let script: (child: FakeChild) => void | Promise<void>;
 
@@ -43,11 +44,10 @@ mock.module("@devintern/agent-harness", () => ({
   ...realHarness,
   resolveExecutablePathWithRetry: async (path: string) => path,
   buildHarnessInvocation: async () => ({ args: [], env: {} }),
-  buildPromptArgs: () => [],
-  detectUsageLimit: (stdout: string, stderr: string) =>
-    (stdout + stderr).includes(LIMIT)
-      ? { limited: true, resetsAt: "5pm", matchedLine: LIMIT }
-      : { limited: false },
+  buildPromptArgs: (_harness: unknown, prompt: string) => {
+    prompts.push(prompt);
+    return [];
+  },
   detectMaxTurnsReached: (stdout: string) => stdout.includes("max turns"),
   findMaxTurnsReachedLine: () => undefined,
   reapTree: (_child: unknown, signal: string) => {
@@ -71,6 +71,8 @@ const { runEstimation } = await import("../src/lib/automation/estimation");
 const { runAgentHarnessForReview } = await import("../src/lib/webhook/agent-review");
 const { runAgentHarnessToFixGitHook } = await import("../src/lib/agent/git-hook-fixer");
 const { HarnessUnavailableError } = await import("../src/lib/agent/harness-startup");
+const { holdLimitedHarness, resetHeldUsageLimits } =
+  await import("../src/lib/agent/harness-limit-hold");
 
 afterAll(() => {
   mock.module("@devintern/agent-harness", () => ({ ...realHarness }));
@@ -85,6 +87,7 @@ const savedEnv = { ...process.env };
 beforeEach(() => {
   signals = [];
   spawnFailure = undefined;
+  prompts = [];
   dir = mkdtempSync(join(tmpdir(), "agent-spawn-sites-"));
   execSync("git init -q", { cwd: dir });
   promptFile = join(dir, "..", `${dir.split("/").pop()}.prompt.md`);
@@ -159,10 +162,10 @@ describe("clarity check", () => {
     expect(signals).toContain("SIGTERM");
   });
 
-  test("rejects with UsageLimitError and stops the agent", async () => {
+  test("rejects with UsageLimitError without killing the exited process", async () => {
     exits(0, "", LIMIT);
     await expect(clarity()).rejects.toBeInstanceOf(realHarness.UsageLimitError);
-    expect(signals).toEqual(["SIGTERM"]);
+    expect(signals).toEqual([]);
   });
 
   test("reports a missing CLI as an unavailable harness", async () => {
@@ -241,6 +244,7 @@ describe("webhook review", () => {
       success: true,
       message: "Agent completed successfully",
       output: "outerr",
+      stdout: "out",
     });
   });
 
@@ -262,6 +266,7 @@ describe("webhook review", () => {
       output: LIMIT,
       usageLimited: true,
       usageResetHint: "5pm",
+      usageSource: "text",
     });
   });
 
@@ -300,7 +305,11 @@ describe("webhook review", () => {
 });
 
 describe("git hook fix", () => {
-  const fix = () => runAgentHarnessToFixGitHook("commit", harness, "/fake/agent", 1, { cwd: dir });
+  const fix = () =>
+    runAgentHarnessToFixGitHook("commit", harness, "/fake/agent", 1, {
+      cwd: dir,
+      hookError: "lint",
+    });
 
   test("succeeds when the agent exits cleanly and nothing is left uncommitted", async () => {
     exits(0);
@@ -320,6 +329,43 @@ describe("git hook fix", () => {
   test("rejects with UsageLimitError", async () => {
     exits(0, LIMIT);
     await expect(fix()).rejects.toBeInstanceOf(realHarness.UsageLimitError);
+  });
+
+  test("keeps the reset time of a harness held after it finished on its last quota", async () => {
+    holdLimitedHarness(harness, { limited: true, resetsAt: "5pm" });
+    script = () => {
+      throw new Error("must not spawn");
+    };
+    try {
+      await expect(fix()).rejects.toMatchObject({ resetHint: "5pm" });
+    } finally {
+      resetHeldUsageLimits();
+    }
+  });
+
+  test("names a saved hook output file that exists while the agent runs", async () => {
+    const savedPath = () => /saved in `([^`]+)`/.exec(prompts[0] ?? "")?.[1];
+    let readDuringRun = "";
+    script = (child) => {
+      readDuringRun = readFileSync(savedPath()!, "utf8");
+      child.emit("close", 0);
+    };
+
+    expect(await fix()).toBe(true);
+    expect(readDuringRun).toBe("lint");
+    expect(existsSync(savedPath()!)).toBe(false);
+  });
+
+  test("names no file under the docker sandbox, which cannot read it", async () => {
+    realSandbox.setSandboxOverride("docker");
+    try {
+      exits(0);
+      expect(await fix()).toBe(true);
+      expect(prompts[0]).toContain("lint");
+      expect(prompts[0]).not.toContain("full hook output is saved");
+    } finally {
+      realSandbox.setSandboxOverride(undefined);
+    }
   });
 
   test("returns false for spawn errors and rejections", async () => {

@@ -8,6 +8,7 @@ import { join } from "path";
 import {
   channelAvailability,
   desktopCommand,
+  desktopContent,
   runCommand,
   sendToChannel,
   slackPayload,
@@ -35,8 +36,11 @@ import {
   rateLimitAllows,
 } from "../src/lib/notifications/delivery/policy";
 import { NotificationEmitter } from "../src/lib/notifications/emitter";
+import { NotificationStore } from "../src/lib/notifications/store";
 import type { Notification, NotificationInput } from "../src/lib/notifications/types";
 import { collectWorkerDoctorChecks } from "../src/lib/observability/worker-readiness";
+import { notifyPlanQuestion } from "../src/lib/plans/plan-notifications";
+import type { PlanQuestion } from "../src/lib/state/plan-supervision";
 import { parseWorkspaceConfig } from "../src/lib/workspace/config";
 
 const MINUTE = 60_000;
@@ -350,6 +354,147 @@ describe("messages", () => {
         "internal error · repo acme/web · <http://localhost:4400/#/runs/953|Open in dashboard>",
       ].join("\n"),
     );
+  });
+
+  describe("plan links", () => {
+    const planRow = (overrides: Partial<Notification>) =>
+      notification({ kind: "plan_question", runId: undefined, ...overrides });
+    const link = (url: string) => ({ links: [{ label: "Plan", url }] });
+    const delivered = (row: Notification) =>
+      buildNotificationMessage(row, "created", "https://box.ts.net").dashboardUrl;
+
+    test.each(["plan_question", "plan_blocked", "plan_report"] as const)(
+      "%s links the plan on the configured dashboard",
+      (kind) => {
+        const row = planRow({ kind, ...link("http://localhost:4400/#/plans/plan_1") });
+        const url = "https://box.ts.net/#/plans/plan_1";
+        const message = buildNotificationMessage(row, "created", "https://box.ts.net");
+        expect(message.dashboardUrl).toBe(url);
+        expect(slackPayload(message).text).toContain(`<${url}|Open in dashboard>`);
+        expect(desktopContent(message).body).toEndWith(url);
+        expect(webhookPayload(message)).toMatchObject({ dashboardUrl: url });
+        const digest = buildDigest(
+          [{ notification: row }],
+          { since: 0, until: 1 },
+          "https://box.ts.net",
+        );
+        expect(digest?.top[0]?.dashboardUrl).toBe(url);
+      },
+    );
+
+    test("without a URL, the subject names the plan of a blocked or report row", () => {
+      const links = [{ label: "Plan" }];
+      expect(delivered(planRow({ kind: "plan_blocked", subject: "plan:plan_1", links }))).toBe(
+        "https://box.ts.net/#/plans/plan_1",
+      );
+      expect(
+        delivered(planRow({ kind: "plan_report", subject: "plan-report:plan_1", links })),
+      ).toBe("https://box.ts.net/#/plans/plan_1");
+    });
+
+    test("falls back to the inbox when no plan can be read", () => {
+      const inbox = "https://box.ts.net/#/inbox";
+      expect(delivered(planRow({ subject: "plan-question:7", links: [{ label: "Plan" }] }))).toBe(
+        inbox,
+      );
+      for (const url of [
+        "https://example.com/plans/plan_1",
+        "http://localhost:4400/#/plans",
+        "http://localhost:4400/#/plans/%E0%A4%A",
+        "not a url",
+        "http://localhost:4400/#/plans/ghp_abcdefghijklmnopqrstuvwxyz0123456789",
+      ]) {
+        expect(delivered(planRow(link(url)))).toBe(inbox);
+      }
+    });
+
+    test("another kind with a plan-shaped link keeps the inbox", () => {
+      const row = planRow({ kind: "pr_opened", ...link("http://localhost:4400/#/plans/plan_1") });
+      expect(delivered(row)).toBe("https://box.ts.net/#/inbox");
+    });
+  });
+
+  describe("plan question", () => {
+    /** The message for a question, stored by the real plan notifier. */
+    function questionMessage(
+      question: Partial<PlanQuestion>,
+      event: "created" | "resolved" = "created",
+    ) {
+      const db = new Database(":memory:");
+      try {
+        notifyPlanQuestion(
+          db,
+          { id: "p1", title: "Plan", url: "http://localhost:4400/#/plans/p1" },
+          {
+            id: 1,
+            planId: "p1",
+            question: "Ship it?",
+            options: ["Yes", "No"],
+            askedBy: "supervisor",
+            status: "open",
+            createdAt: 1,
+            ...question,
+          },
+        );
+        const [stored] = new NotificationStore(db).list().notifications;
+        return buildNotificationMessage(stored!, event, "http://h");
+      } finally {
+        db.close();
+      }
+    }
+
+    test("Slack and desktop show the recommendation under the question", () => {
+      const message = questionMessage({
+        question: "Ship it?\nThe tests are red.",
+        recommendation: { option: "No", reason: "<main> is safer." },
+      });
+      expect(slackPayload(message).text.split("\n").slice(1, -1)).toEqual([
+        "Ship it?",
+        "Recommended: No",
+        "Why: &lt;main&gt; is safer.",
+      ]);
+      expect(desktopContent(message).body).toBe(
+        "Ship it?\nRecommended: No\nWhy: <main> is safer.\nhttp://h/#/plans/p1",
+      );
+    });
+
+    test("no recommendation, or a resolved question, adds no lines", () => {
+      const plain = questionMessage({});
+      expect(slackPayload(plain).text.split("\n")).toHaveLength(3);
+      expect(desktopContent(plain).body).toBe("Ship it?\nhttp://h/#/plans/p1");
+      const resolved = questionMessage({ recommendation: { option: "No" } }, "resolved");
+      expect(slackPayload(resolved).text).not.toContain("Recommended");
+      expect(desktopContent(resolved).body).toBe("http://h/#/plans/p1");
+    });
+
+    test("a long question gives way on the desktop to the recommendation and the link", () => {
+      const { body } = desktopContent(
+        questionMessage({
+          question: "q".repeat(1000),
+          recommendation: { option: "Keep the old API", reason: "r".repeat(300) },
+        }),
+      );
+      expect(body.length).toBeLessThanOrEqual(400);
+      expect(body).toContain("\nRecommended: Keep the old API\nWhy: rrr");
+      expect(body).toEndWith("…\nhttp://h/#/plans/p1");
+    });
+
+    test("secrets in the recommendation are redacted", () => {
+      const secret = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
+      const message = questionMessage({ recommendation: { option: "No", reason: secret } });
+      expect(message.details).toHaveLength(2);
+      expect(slackPayload(message).text).not.toContain(secret);
+      expect(desktopContent(message).body).not.toContain(secret);
+    });
+
+    test("other kinds never show such a line from their body", () => {
+      const message = buildNotificationMessage(
+        notification({ body: "boom\nRecommended: upgrade" }),
+        "created",
+        "http://h",
+      );
+      expect(slackPayload(message).text).not.toContain("Recommended");
+    });
   });
 
   test("webhook payload carries the notification domain type", () => {

@@ -28,6 +28,7 @@ import {
   serviceStep,
   tryFirstTaskStep,
   waitingTasksHint,
+  signInForGitHubStep,
 } from "../observability/readiness-json";
 import type { ReadinessResult } from "../observability/readiness-json";
 import { parseGitLabHostAliases, parseGitRemoteUrl } from "../code-host/index";
@@ -35,6 +36,7 @@ import { checkServiceManager } from "../worker/service";
 import { parseEnvFile } from "../workspace/env";
 import { resolveWorkspaceDir, workspaceEnvPath } from "../workspace/paths";
 import { addRunFirstTask, removeFlagsTryTasks } from "./worker-init-try";
+import { workspaceSignedIn } from "./worker-init-activation";
 import { errorMessage } from "./worker-init-fs";
 import { CREATED_TASKS_DIR_WARNING, removeCreatedTasksDirs } from "./markdown-tasks-dir";
 import { rollbackWrites } from "./worker-init-noninteractive-apply";
@@ -374,11 +376,30 @@ async function finishReport(run: FlagsRun): Promise<void> {
     home: run.deps.home,
     which: run.deps.which,
   });
+  report.nextSteps = await withDevInternSignIn(run, report.nextSteps);
   addRunFirstTask(run, result);
   handleEnvFile(args, plan, report, result, workspaceDir, run.log);
   report.result = result === "success" && !report.changed ? "unchanged" : result;
   const code = failureCodeFor(report.checks);
   if (code) report.code = code;
+}
+
+/**
+ * "Sign in with GitHub" needs the DevIntern session. A run whose entitlement
+ * needs none (a paid LICENSE_KEY) has no `sign-in` step yet, so it goes first;
+ * completing it also pairs the relay, so the `connect` step is dropped.
+ */
+async function withDevInternSignIn(run: FlagsRun, steps: InitNextStep[]): Promise<InitNextStep[]> {
+  if (!steps.some((step) => step.id === "github_authorize")) return steps;
+  if (steps.some((step) => step.id === "sign-in" || step.id === "complete-sign-in")) return steps;
+  if (await (run.deps.signedIn ?? workspaceSignedIn)(run.workspaceDir)) return steps;
+  const first = steps.findIndex((step) => step.id.endsWith("_authorize"));
+  const rest = steps.filter((step) => step.id !== "connect");
+  return [
+    ...rest.slice(0, first),
+    signInForGitHubStep(run.workspaceDir, run.deps.home),
+    ...rest.slice(first),
+  ];
 }
 
 /**
@@ -459,7 +480,7 @@ function hasRelayRemote(remotes: readonly (string | undefined)[], env: Env): boo
 
 /** The step that finishes a started sign-in; on a failed run it is told to wait for the fixes. */
 function completeSignInStep(
-  signIn: { complete: string; url?: string | null },
+  signIn: { complete: string; confirmationCode: string; url?: string | null },
   afterSignIn: readonly string[],
   failed: boolean,
 ): InitNextStep {
@@ -468,11 +489,36 @@ function completeSignInStep(
   return {
     id: "complete-sign-in",
     message:
-      `${lead} opens the sign-in url in any browser and signs in${run} on this host ` +
+      `${lead} opens the sign-in url in any browser and signs in (if the page asks for a ` +
+      `code, it is ${signIn.confirmationCode})${run} on this host ` +
       "to wait for that and finish the sign-in" +
       (afterSignIn.length > 0 ? `. It also ${afterSignIn.join(" and ")}` : ""),
     command: signIn.complete,
     ...(signIn.url ? { url: signIn.url } : {}),
+  };
+}
+
+/**
+ * A non-GitHub tracker still runs without the pull request token, so a `gh`
+ * token that was not saved comes with the same fix step a required credential
+ * failure uses, unless a failure or an earlier step already covers it.
+ */
+function optionalTokenStep(
+  checks: readonly InitCheck[],
+  steps: readonly InitNextStep[],
+  command: string,
+): InitNextStep | null {
+  if (checks.some((check) => check.status === "fail")) return null;
+  if (steps.some((step) => step.id === "fix-credentials")) return null;
+  if (!checks.some((check) => check.name === "github-token" && check.status === "warn")) {
+    return null;
+  }
+  return {
+    id: "fix-credentials",
+    message:
+      "Optional: the GitHub CLI token was not saved. Add a GITHUB_TOKEN that can open pull " +
+      "requests to the workspace .env, or pass one with --env-file",
+    command,
   };
 }
 
@@ -531,7 +577,9 @@ function nextStepsFor(options: {
     .filter(
       (check) => !(options.signIn && check.name === "entitlement" && check.status === "action"),
     )
-    .map((check) => asReadinessCheck(check, options.checkSteps?.get(check)));
+    .map((check) => asReadinessCheck(check, options.checkSteps?.get(check)))
+    // A restored run leaves no workspace for a sign-in to connect: the re-run asks again.
+    .filter((check) => options.persisted || check.nextStep?.id !== "github_authorize");
   const blockerSteps = blockerNextSteps(blockers, {
     workspaceDir,
     env: options.env,
@@ -553,20 +601,12 @@ function nextStepsFor(options: {
       (step) => options.serviceUnavailable === undefined || step.id !== "fix-service",
     ),
   );
-  // A non-GitHub tracker still runs without the optional PR token, so the
-  // warning comes with the same fix step a required credential failure uses.
-  if (
-    !failed &&
-    options.checks.some((check) => check.name === "github-token" && check.status === "warn")
-  ) {
-    steps.push({
-      id: "fix-credentials",
-      message:
-        "Optional: the GitHub CLI token was not saved. Add a GITHUB_TOKEN that can open pull " +
-        "requests to the workspace .env, or pass one with --env-file",
-      command: initRerunCommand(args, ctx, { envFile: options.envFilePath ?? "<path>" }),
-    });
-  }
+  const tokenStep = optionalTokenStep(
+    options.checks,
+    steps,
+    initRerunCommand(args, ctx, { envFile: options.envFilePath ?? "<path>" }),
+  );
+  if (tokenStep) steps.push(tokenStep);
   // Warn-only, so not a blocker above: a label the query names is missing.
   const missingLabel = options.checks.find(
     (check) => check.name === QUERY_LABELS_CHECK && check.status === "warn",
@@ -622,8 +662,11 @@ function nextStepsFor(options: {
   const linearPending = options.checks.some(
     (check) => check.name === "credentials" && check.status === "action",
   );
+  const agentSignedOut = options.checks.some(
+    (check) => check.name === "harness" && check.status === "action",
+  );
   const tasksWaiting = waitingTasksHint(options.queryMatches);
-  if (options.hasRepo && !signInPending && !linearPending && !tasksWaiting) {
+  if (options.hasRepo && !signInPending && !linearPending && !agentSignedOut && !tasksWaiting) {
     steps.push(tryFirstTaskStep(workspaceDir, options.sampleRepo, home));
   }
   return steps;

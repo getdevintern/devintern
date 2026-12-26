@@ -14,6 +14,8 @@ import type { RepoConfig, TeamConfig } from "./config";
 import { findRepo, resolveCredentialTeam } from "./config-lookup";
 import { parseEnvFile, teamOverlayEnv } from "./env";
 import { workspaceConfigPath, workspaceEnvPath } from "./paths";
+import { explicitGitHubToken, GITHUB_CREDENTIAL_TEAM_ENV } from "@devintern/task-trackers";
+import { githubTokenEnv } from "../code-host/github/auth";
 
 /** In the order `gh` prefers them. */
 const TOKEN_KEYS = ["GH_TOKEN", "GITHUB_TOKEN"] as const;
@@ -136,5 +138,33 @@ export function resolveGitHubCliCredentials(
     env,
     `${TOKEN_KEYS.find((key) => layer.tokens[key])} from ${layer.name}`,
     "check that this token can read the repository",
+  );
+}
+
+/**
+ * {@link resolveGitHubCliCredentials}, with a fresh token from the stored
+ * GitHub connection when neither the repo layers nor the worker's environment
+ * set one. Without a connection `gh` keeps its own login.
+ */
+export async function resolveGitHubCliCredentialsForCall(
+  workspaceDir: string,
+  repoName: string,
+  teamName?: string,
+): Promise<GitHubCliCredentials> {
+  const configured = resolveGitHubCliCredentials(workspaceDir, repoName, teamName);
+  if (configured.env.GH_TOKEN || explicitGitHubToken(configured.env)) return configured;
+  const team = configuredRepo(workspaceDir, repoName, teamName)?.team;
+  const scoped = {
+    ...configured.env,
+    DEVINTERN_WORKSPACE_DIR: workspaceDir,
+    DEVINTERN_WORKSPACE_REPO: repoName,
+    ...(team ? { [GITHUB_CREDENTIAL_TEAM_ENV]: team.name } : {}),
+  };
+  const env = await githubTokenEnv(scoped, { minValidityMs: 60 * 60 * 1000 });
+  if (env === scoped) return configured;
+  return describe(
+    env,
+    "the GitHub OAuth connection",
+    "check that the DevIntern AI App is installed on the repository",
   );
 }

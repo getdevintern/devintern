@@ -24,11 +24,8 @@ import {
 import type { SupabaseAuthConfig } from "@devintern/auth";
 import {
   MAX_PROMPT_ATTEMPTS,
-  PROBE_TIMEOUT_MS,
-  condenseMessage,
   createPromptAttempts,
   defaultProbe,
-  describeGitHubTokenProblem,
   extractExistingTrackerConfig,
   isInteractive,
   parseEnvContent,
@@ -36,7 +33,6 @@ import {
   promptReuseExistingConfig,
   promptSteps,
   validateConnection,
-  withTimeout,
 } from "@devintern/task-trackers";
 import { findProjectRoot, upsertEnvVars } from "@devintern/utils";
 import { signInCommand, workerLoginCommandFor } from "../account/worker-pilot";
@@ -61,13 +57,23 @@ import {
 import type { EnvPromptStep } from "./scaffold";
 import { collectReadinessChecks, renderReadinessReport } from "../observability/readiness";
 import type { ReadinessCheck } from "../observability/readiness";
-import { describeGitHubCliToken, readGitHubCliToken } from "./github-cli-token";
+import { readGitHubCliToken } from "./github-cli-token";
+import { reuseGitHubCliToken } from "./github-cli-token-offer";
 import { defaultTrackerChoice } from "./default-tracker";
+import { reuseExportedGitHubToken, withExportedGitLabToken } from "./exported-token";
 import { TRY_TRACKER_ID, TRY_TRACKER_LABEL } from "./try-mode";
 import { DEFAULT_MARKDOWN_TASKS_DIR, createMarkdownTasksDir } from "./markdown-tasks-dir";
 import type { GitHubCliToken } from "./github-cli-token";
 import { askLinearTeamKey, chooseLinearCredential } from "./linear-credential-prompt";
 import type { LinearWizardConnect } from "./linear-credential-prompt";
+import { askGitHubCredential } from "./github-credential-prompt";
+import type { GitHubWizardConnect } from "./github-credential-prompt";
+import {
+  checkGitHubIssues,
+  promptGitHubSteps,
+  withoutGitHubStatusLabels,
+} from "./github-repository-prompt";
+import type { GitHubIssuesCheck, GitHubStepOptions } from "./github-repository-prompt";
 import { askJiraCredential } from "./jira-credential-prompt";
 import type { JiraWizardConnect } from "./jira-credential-prompt";
 import { TRACKER_CAPABILITIES } from "../trackers/capabilities";
@@ -76,6 +82,7 @@ import { workspaceCodeStateDir, workspaceConfigPath } from "../workspace/paths";
 import { findWorkspaceRepoForCheckout } from "../workspace/manual-run";
 import { readOriginRemote, registerManualCheckout } from "../workspace/register-checkout";
 import { writeSecretFile } from "../utils/secret-file";
+import { saveTrackerUpdates } from "./tracker-env-update";
 
 export { isInteractive };
 
@@ -109,6 +116,8 @@ export interface InitWizardDeps {
   listInstalledAgents?: () => Array<{ name: string; displayName: string }>;
   /** Reads a signed-in GitHub CLI token; defaults to `gh auth token` (tests inject null). */
   githubCliToken?: () => GitHubCliToken | null;
+  /** Checks that origin has readable GitHub issues; defaults to a GitHub API lookup. */
+  checkGitHubIssues?: GitHubIssuesCheck;
   /**
    * Which entry point opened the wizard — `init` command or the first-run
    * rescue offer — recorded on setup analytics events.
@@ -293,6 +302,7 @@ export async function runInitWizard(deps: InitWizardDeps = {}): Promise<void> {
       writeEnv,
       promptSecret,
       stepDefaults: originSlug ? { GITHUB_REPO: originSlug } : undefined,
+      checkGitHubIssues: deps.checkGitHubIssues ?? checkGitHubIssues,
       ...(deps.githubCliToken ? { githubCliToken: deps.githubCliToken } : {}),
     });
     if (!result) {
@@ -351,80 +361,6 @@ export function absolutizeMarkdownTasksDir(
   }
 }
 
-/** Outcome of offering a signed-in `gh` token: absent, declined, rejected, or accepted. */
-export type GitHubCliTokenOffer =
-  | { status: "accepted"; token: string; session: GitHubCliToken }
-  | { status: "declined" }
-  | { status: "rejected"; reason: string }
-  | { status: "unavailable" };
-
-/**
- * Offer a signed-in GitHub CLI token in place of pasting one.
- *
- * The token is probed with the same tracker probe as a pasted token (repo
- * access when a repository is known) before the offer, so a token the API
- * rejects is never written to any env file. The result separates a declined
- * offer from a rejected token so callers can fall back to the normal prompt
- * only when the user did not want the token.
- */
-export async function offerGitHubCliToken(options: {
-  token: GitHubCliToken | null;
-  prompt: PromptFn;
-  log: LogFn;
-  probe: ProbeFn;
-  repoSlug?: string;
-}): Promise<GitHubCliTokenOffer> {
-  const { token, prompt, log, probe, repoSlug } = options;
-  if (!token) return { status: "unavailable" };
-  const env: Record<string, string> = { GITHUB_TOKEN: token.token };
-  if (repoSlug) env.GITHUB_REPO = repoSlug;
-  try {
-    await withTimeout(probe("github", env), PROBE_TIMEOUT_MS);
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    const problem = describeGitHubTokenProblem(message, repoSlug);
-    const reason = problem?.text ?? condenseMessage(message);
-    log(`⚠️  Not using the GitHub CLI token: ${reason}`);
-    return { status: "rejected", reason };
-  }
-  const answer = (
-    await prompt(`Use your GitHub CLI token (${describeGitHubCliToken(token)})? [Y/n]: `)
-  )
-    .trim()
-    .toLowerCase();
-  if (answer === "n" || answer === "no") return { status: "declined" };
-  return { status: "accepted", token: token.token, session: token };
-}
-
-/**
- * Offer a signed-in `gh` token in place of the `GITHUB_TOKEN` prompt.
- *
- * @returns true when the token was accepted and written into `values`
- */
-async function reuseGitHubCliToken(options: {
-  values: Record<string, string>;
-  stepDefaults?: Record<string, string>;
-  readGh: () => GitHubCliToken | null;
-  prompt: PromptFn;
-  log: LogFn;
-  probe: ProbeFn;
-}): Promise<boolean> {
-  if (options.values.GITHUB_TOKEN || process.env.GITHUB_TOKEN) return false;
-  const token = options.readGh();
-  const offer = await offerGitHubCliToken({
-    token,
-    prompt: options.prompt,
-    log: options.log,
-    probe: options.probe,
-    repoSlug:
-      options.values.GITHUB_REPO || options.stepDefaults?.GITHUB_REPO || process.env.GITHUB_REPO,
-  });
-  if (offer.status !== "accepted") return false;
-  options.values.GITHUB_TOKEN = offer.token;
-  options.log(`🔑 Using your GitHub CLI token (${describeGitHubCliToken(offer.session)}).`);
-  return true;
-}
-
 /** Turn stored values into Enter-to-keep prompt step defaults. */
 function prefillSteps(steps: EnvPromptStep[], existing: Record<string, string>): EnvPromptStep[] {
   return steps.map((step) => {
@@ -454,16 +390,18 @@ async function trackerTokenSteps(options: {
 }): Promise<EnvPromptStep[]> {
   const { existing, values } = options;
   if (options.trackerId === "github" && !existing.GITHUB_TOKEN) {
-    await reuseGitHubCliToken(options);
+    if (!(await reuseExportedGitHubToken(options))) await reuseGitHubCliToken(options);
   }
-  const steps = prefillSteps(options.steps, existing);
+  const steps = withExportedGitLabToken(prefillSteps(options.steps, existing));
   return values.GITHUB_TOKEN ? steps.filter((step) => step.key !== "GITHUB_TOKEN") : steps;
 }
 
 /** Intro shown before offering or prompting for the optional pull-request token. */
-export function logGitHubPrTokenIntro(log: LogFn): void {
+export function logGitHubPrTokenIntro(log: LogFn, options: { githubOrigin?: boolean } = {}): void {
   log(
-    "\n📦 DevIntern opens pull requests on GitHub. A token enables that (skip if you use Bitbucket or want to set it up later).",
+    options.githubOrigin
+      ? "\n📦 DevIntern needs GitHub access to open pull requests. You can set it up later."
+      : "\n📦 DevIntern opens pull requests on GitHub. A token enables that (skip if you use Bitbucket or want to set it up later).",
   );
   log(`   Token permissions and GitHub App setup: ${GITHUB_PR_DOCS}`);
 }
@@ -510,9 +448,12 @@ async function collectTrackerCredentials(options: {
     readGh: () => GitHubCliToken | null;
   };
   stepDefaults?: Record<string, string>;
+  /** How the GitHub tracker's repository and status-label questions are settled. */
+  githubSteps: GitHubStepOptions;
   envLabel?: string;
   linear?: LinearWizardConnect;
   jira?: JiraWizardConnect;
+  github?: GitHubWizardConnect;
 }): Promise<void> {
   const { trackerId, values, reusedExisting, linear, jira } = options;
   const { prompt, promptSecret, log, probe, readGh } = options.io;
@@ -536,22 +477,35 @@ async function collectTrackerCredentials(options: {
 
   // Origin defaults apply to the first pass and to "edit values" after a
   // failed connection check alike.
-  const prompted = options.steps.map((step) => {
+  const prompted = withoutGitHubStatusLabels(
+    withExportedGitLabToken(options.steps),
+    options.githubSteps,
+  ).map((step) => {
     const fallback = options.stepDefaults?.[step.key];
     return fallback ? { ...step, defaultValue: fallback } : step;
   });
+
+  const { github } = options;
+  const githubChoice =
+    trackerId === "github" && !reusedExisting && github
+      ? await askGitHubCredential(github, () =>
+          promptGitHubSteps(
+            prompted.filter((step) => step.key !== "GITHUB_TOKEN"),
+            options.io,
+            values,
+            options.githubSteps,
+          ),
+        )
+      : "token";
+  if (githubChoice === "oauth") return;
+
   if (!reusedExisting) {
     // The GitHub tracker needs a token; offer a signed-in `gh` session before
     // asking them to create one. A rejected token falls back to the prompt.
-    if (trackerId === "github") {
-      await reuseGitHubCliToken({
-        values,
-        stepDefaults: options.stepDefaults,
-        readGh,
-        prompt,
-        log,
-        probe,
-      });
+    if (trackerId === "github" && githubChoice !== "paste") {
+      const stepDefaults = options.stepDefaults;
+      const reuse = { values, stepDefaults, prompt, log, probe };
+      if (!(await reuseExportedGitHubToken(reuse))) await reuseGitHubCliToken({ ...reuse, readGh });
     }
     // Already asked: the GitHub token from `gh`, the Jira site URL that decides OAuth.
     const stepsToPrompt = prompted.filter(
@@ -559,7 +513,11 @@ async function collectTrackerCredentials(options: {
         !(step.key === "GITHUB_TOKEN" && values.GITHUB_TOKEN) &&
         !(trackerId === "jira" && jira && step.key === "JIRA_BASE_URL" && values.JIRA_BASE_URL),
     );
-    await promptSteps(stepsToPrompt, prompt, log, values, promptSecret);
+    if (trackerId === "github") {
+      await promptGitHubSteps(stepsToPrompt, options.io, values, options.githubSteps);
+    } else {
+      await promptSteps(stepsToPrompt, prompt, log, values, promptSecret);
+    }
   }
 
   if (trackerId === "markdown") {
@@ -593,8 +551,15 @@ export async function runTrackerSetup(
     writeEnv: (envContent: string) => Promise<string | null>;
     /** Hidden-input prompt for tokens; defaults to `prompt`. */
     promptSecret?: PromptFn;
-    /** Enter-for-default answers by env key (e.g. `GITHUB_REPO` from origin). */
+    /**
+     * Enter-for-default answers by env key. `GITHUB_REPO` is origin's slug and
+     * is used without asking when its issues can be read.
+     */
     stepDefaults?: Record<string, string>;
+    /** Checks that origin has readable GitHub issues; without it origin is trusted. */
+    checkGitHubIssues?: GitHubIssuesCheck;
+    /** Ask the optional GitHub questions too (`worker init --customize`). */
+    customize?: boolean;
     /** Where the values are saved, named when validation is skipped. */
     envLabel?: string;
     /** Reads a signed-in GitHub CLI token; defaults to `gh auth token`. */
@@ -614,6 +579,8 @@ export async function runTrackerSetup(
     linear?: LinearWizardConnect;
     /** Offer "Connect with Atlassian" for Jira Cloud before the API token prompts (`worker init`). */
     jira?: JiraWizardConnect;
+    /** Offer "Sign in with GitHub" before the GitHub tracker's token prompt (`worker init`). */
+    github?: GitHubWizardConnect;
   },
 ): Promise<{
   trackerId: string;
@@ -727,9 +694,15 @@ export async function runTrackerSetup(
     cwd,
     io: { prompt, promptSecret, log, probe, readGh },
     stepDefaults: options.stepDefaults,
+    githubSteps: {
+      originSlug: options.stepDefaults?.GITHUB_REPO,
+      checkIssues: options.checkGitHubIssues,
+      customize: options.customize,
+    },
     envLabel: options.envLabel,
     linear: options.linear,
     jira: options.jira,
+    github: options.github,
   });
 
   // Optional PR-integration token when the tracker itself is not GitHub.
@@ -773,6 +746,8 @@ export async function updateTrackerCredentials(options: {
   log: LogFn;
   probe: ProbeFn;
   githubCliToken?: () => GitHubCliToken | null;
+  /** Offer "Sign in with GitHub" when the tracker is GitHub Issues and no token is saved. */
+  github?: GitHubWizardConnect;
   /** Offer the optional PR token when the env file has none (default true). */
   offerPrToken?: boolean;
   /**
@@ -780,22 +755,40 @@ export async function updateTrackerCredentials(options: {
    * changed keys); false leaves the env file as it was and returns `{}`.
    */
   confirmOverwrite?: (changedKeys: string[]) => Promise<boolean>;
+  /** Ask for GitHub status labels even when none are saved (`worker init --customize`). */
+  customize?: boolean;
 }): Promise<Record<string, string>> {
   const { trackerId, envPath, cwd, prompt, log, probe } = options;
   const promptSecret = options.promptSecret ?? prompt;
   const readGh = options.githubCliToken ?? readGitHubCliToken;
   const originalContent = existsSync(envPath) ? readFileSync(envPath, "utf8") : "";
   const existing = parseEnvContent(originalContent);
-  const steps = TRACKER_SETUP[trackerId] ?? [];
+  const steps = withoutGitHubStatusLabels(TRACKER_SETUP[trackerId] ?? [], {
+    existing,
+    customize: options.customize,
+  });
   const docs = TRACKER_DOCS[trackerId];
   if (docs) log(`\n📖 Setup guide: ${docs}`);
   const values: Record<string, string> = {};
+  const githubChoice =
+    trackerId === "github" && options.github && !existing.GITHUB_TOKEN
+      ? await askGitHubCredential(options.github, () => {
+          const rest = steps
+            .filter((step) => step.key !== "GITHUB_TOKEN")
+            .map((step) => ({ ...step, defaultValue: existing[step.key] ?? step.defaultValue }));
+          return promptSteps(rest, prompt, log, values, promptSecret);
+        })
+      : "token";
+  if (githubChoice === "oauth") {
+    // The sign-in is the credential: there is no token to ask for or probe.
+    return saveTrackerUpdates(options, originalContent, values, { ...existing, ...values });
+  }
   const stepsToPrompt = await trackerTokenSteps({
     trackerId,
     steps,
     existing,
     values,
-    readGh,
+    readGh: githubChoice === "paste" ? () => null : readGh,
     prompt,
     log,
     probe,
@@ -819,24 +812,7 @@ export async function updateTrackerCredentials(options: {
       envPath,
     );
   }
-  const updates = Object.fromEntries(
-    Object.entries(merged).filter(([key, value]) => key in values || existing[key] !== value),
-  );
-  const replaced = Object.keys(updates).filter(
-    (key) => existing[key] !== undefined && existing[key] !== updates[key],
-  );
-  if (
-    replaced.length > 0 &&
-    options.confirmOverwrite &&
-    !(await options.confirmOverwrite(replaced))
-  ) {
-    log(`   Left ${envPath} unchanged.`);
-    return {};
-  }
-
-  writeSecretFile(envPath, upsertEnvVars(originalContent, updates));
-  log(`\n✅ Updated ${envPath}`);
-  return updates;
+  return saveTrackerUpdates(options, originalContent, values, merged);
 }
 
 /**
@@ -921,7 +897,7 @@ export async function runInitUpgrade(
           displayName: TRACKER_CAPABILITIES[id]?.displayName ?? id,
         })),
     );
-    const steps = TRACKER_SETUP[trackerId] ?? [];
+    const steps = withoutGitHubStatusLabels(TRACKER_SETUP[trackerId] ?? [], { existing });
     const docs = TRACKER_DOCS[trackerId];
     if (docs) log(`\n📖 Setup guide (tokens, permissions, examples): ${docs}`);
 
@@ -936,7 +912,15 @@ export async function runInitUpgrade(
       log,
       probe,
     });
-    await promptSteps(stepsToPrompt, prompt, log, values, promptSecret);
+    if (trackerId === "github" && !existing.GITHUB_REPO) {
+      const origin = await readOriginRemote(cwd);
+      await promptGitHubSteps(stepsToPrompt, { prompt, promptSecret, log }, values, {
+        originSlug: (origin && gitHubSlugFromRemote(origin)) || undefined,
+        checkIssues: deps.checkGitHubIssues ?? checkGitHubIssues,
+      });
+    } else {
+      await promptSteps(stepsToPrompt, prompt, log, values, promptSecret);
+    }
     absolutizeMarkdownTasksDir(values, cwd, log);
     if (trackerId !== "github" && existing.GITHUB_TOKEN) {
       // Carry the PR token over so GitHub integration keeps working.

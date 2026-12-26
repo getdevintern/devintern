@@ -34,10 +34,13 @@ import { askJiraCredential, reauthorizeJira } from "./jira-credential-prompt";
 import type { JiraWizardConnect } from "./jira-credential-prompt";
 import { TRACKER_SETUP } from "./scaffold";
 import { jiraWizardConnect } from "./worker-init-jira";
+import { githubWizardConnect } from "./worker-init-github-signin";
 import { linearWizardConnect } from "./worker-init-linear";
 import type { LogFn, PromptFn } from "./worker-init-policy";
 import type { PromptRun } from "./worker-init-run";
 import { runTrackerSetup, updateTrackerCredentials } from "./wizard";
+import type { GitHubWizardConnect } from "./github-credential-prompt";
+import { checkGitHubIssues } from "./github-repository-prompt";
 
 /** How often one wizard run may go back from the query step to the tracker step. */
 export const MAX_TRACKER_REVISITS = 3;
@@ -106,8 +109,10 @@ export async function reconfigureTracker(run: PromptRun): Promise<boolean> {
     log: run.log,
     probe: run.deps.trackerProbe ?? defaultProbe,
     ...(run.deps.githubCliToken ? { githubCliToken: run.deps.githubCliToken } : {}),
+    github: githubWizardConnect(run),
     // The worker's own GitHub-token step offers the PR token.
     offerPrToken: false,
+    customize: run.deps.customize,
     ...(sharedBy
       ? { confirmOverwrite: (keys: string[]) => confirmSharedOverwrite(run, keys, sharedBy) }
       : {}),
@@ -332,7 +337,12 @@ function hasWorkspaceCredentials(tracker: string, shared: Record<string, string>
   const has = (key: string) => Boolean(shared[key] || process.env[key]);
   if (tracker === "linear") return true;
   if (tracker === "jira" && !has("JIRA_API_TOKEN") && !has("JIRA_EMAIL")) return true;
-  return trackerRequiredEnv(tracker).every(has);
+  const missing = withoutOAuthSatisfiedKeys(
+    tracker,
+    trackerRequiredEnv(tracker).filter((key) => !has(key)),
+    { DEVINTERN_WORKSPACE_DIR: resolveWorkspaceDir() },
+  );
+  return missing.length === 0;
 }
 
 /**
@@ -369,9 +379,13 @@ export async function defaultEnsureTracker(
     linear?: LinearWizardConnect;
     /** Offer "Connect with Atlassian" when the tracker is Jira Cloud. */
     jira?: JiraWizardConnect;
+    /** Offer "Sign in with GitHub" when the tracker is GitHub Issues. */
+    github?: GitHubWizardConnect;
+    /** Ask the optional GitHub questions too (`--customize`). */
+    customize?: boolean;
   } = {},
 ): Promise<string | null> {
-  const { githubCliToken, tryMode, linear, jira } = options;
+  const { githubCliToken, tryMode, linear, jira, github } = options;
   const saved = async (tracker: string): Promise<string> => {
     await ensureSavedCredential(tracker, { cwd, prompt, promptSecret, log }, { linear, jira });
     return tracker;
@@ -415,6 +429,8 @@ export async function defaultEnsureTracker(
     promptSecret,
     envLabel: sharedEnvPath,
     stepDefaults: originSlug ? { GITHUB_REPO: originSlug } : undefined,
+    checkGitHubIssues,
+    customize: options.customize,
     // The worker's own GitHub-token step offers this after the workspace is
     // known, so a declined offer is not repeated here.
     offerPrToken: false,
@@ -422,6 +438,7 @@ export async function defaultEnsureTracker(
     ...(tryMode ? { tryMode: { folder: tryMode.folder } } : {}),
     ...(linear ? { linear } : {}),
     ...(jira ? { jira } : {}),
+    ...(github ? { github } : {}),
     writeEnv: async (envContent) => {
       mergeIntoSharedEnv(sharedEnvPath, envContent, log);
       return sharedEnvPath;

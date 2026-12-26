@@ -27,17 +27,25 @@ const promptMarkers = [...agentInput.matchAll(/E2EPROMPTMARKER[A-Z0-9]+/g)].map(
 // the same run that implemented the task, so it is keyed on its bundled prompt.
 // A pipeline `verify` step whose configured prompt carries E2EVERIFYVERDICT is
 // answered with an approving JSON verdict (see the `verify` branch below).
-const promptMode = agentInput.includes("# Suggest first tasks")
-  ? "suggest"
-  : agentInput.includes("E2EVERIFYVERDICT")
-    ? "verify"
-    : agentInput.includes("You are reviewing a pull request")
-      ? "auto-review-feedback"
-      : agentInput.includes("## Feedback to Address")
-        ? "auto-review-fix"
-        : agentInput.includes("# Git Hook Error - Fix Required")
-          ? "hook-fix"
-          : undefined;
+// Opt-in copy of what the agent was given, for asserting on the prompt itself.
+if (process.env.E2E_AGENT_PROMPT_FILE) {
+  appendFileSync(process.env.E2E_AGENT_PROMPT_FILE, `${agentInput}\n`);
+}
+// The auto-merge agent review is keyed first: its prompt carries the PR diff,
+// which is untrusted text that may hold any other marker.
+const promptMode = agentInput.includes("You are the last gate before a pull request is merged")
+  ? "merge-review"
+  : agentInput.includes("# Suggest first tasks")
+    ? "suggest"
+    : agentInput.includes("E2EVERIFYVERDICT")
+      ? "verify"
+      : agentInput.includes("You are reviewing a pull request")
+        ? "auto-review-feedback"
+        : agentInput.includes("## Feedback to Address")
+          ? "auto-review-fix"
+          : agentInput.includes("# Git Hook Error - Fix Required")
+            ? "hook-fix"
+            : undefined;
 // Per-prompt `incomplete` mode for a long-lived worker that must succeed on one
 // ticket and report another incomplete. Like E2E_FAIL_PROMPT_MARKER below, the
 // marker must be alphanumeric so Markdown escaping cannot hide it.
@@ -47,7 +55,7 @@ if (incompletePromptMarker && !/^[A-Za-z0-9]+$/.test(incompletePromptMarker)) {
 }
 const markerMode =
   incompletePromptMarker && agentInput.includes(incompletePromptMarker) ? "incomplete" : undefined;
-const mode =
+let mode =
   promptMode ??
   markerMode ??
   process.env.E2E_AGENT_MODE ??
@@ -55,7 +63,7 @@ const mode =
     ? "conflict"
     : agentInput.includes("E2E_CI_FIX_MARKER")
       ? "ci"
-      : agentInput.includes("E2E_REVIEW_GREETING")
+      : /E2E_REVIEW_(?:GREETING|QUESTION|DECLINE)/.test(agentInput)
         ? "review"
         : agentInput.includes("# Story Points Estimation") ||
             agentInput.includes("## Task to Estimate")
@@ -148,10 +156,11 @@ if (Number.isFinite(delayMs) && delayMs > 0) {
 }
 // Opt-in gate for tests that must observe the worker while it is busy: stay
 // running until the test creates this file, so no fixed delay has to outlast
-// the observation. The cap only stops an abandoned run from living forever.
+// the observation. The cap only stops an abandoned run from living forever; it
+// stays under the fixture's 3-minute agent timeout, so this error is the one shown.
 const gatePath = process.env.E2E_AGENT_GATE;
 if (gatePath) {
-  const deadline = Date.now() + 90_000;
+  const deadline = Date.now() + 170_000;
   while (!existsSync(gatePath)) {
     if (Date.now() >= deadline) throw new Error(`E2E_AGENT_GATE was never opened: ${gatePath}`);
     await Bun.sleep(50);
@@ -159,6 +168,67 @@ if (gatePath) {
 }
 // Opt-in hang for one mode, so a test can interrupt the run during that turn.
 if (mode === process.env.E2E_AGENT_HANG_MODE) await Bun.sleep(60_000);
+// Kill the running DevIntern pipeline process (the task child) from inside the
+// agent, leaving an uncommitted edit and an in_progress run behind. The worker
+// must settle the run failed and keep the work resumable.
+if (mode === "kill-pipeline") {
+  const once = process.env.E2E_KILL_PIPELINE_ONCE_FILE;
+  if (!once || existsSync(once)) {
+    if (once) unlinkSync(once);
+    writeFileSync("src/dead-run-marker.ts", 'export const deadRunMarker = "preserved";\n');
+    const killPipeline = (): void => {
+      let pid = process.ppid;
+      for (let depth = 0; depth < 12 && pid > 1; depth += 1) {
+        let cmdline = "";
+        let ppid = 0;
+        try {
+          cmdline = readFileSync(`/proc/${pid}/cmdline`, "utf8").replaceAll("\0", " ");
+          const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+          const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+          ppid = Number(fields[1]);
+        } catch {
+          break;
+        }
+        if (cmdline.includes("dist/index.js") && !cmdline.includes(" worker")) {
+          try {
+            process.kill(pid, "SIGKILL");
+          } catch {
+            // Already gone.
+          }
+          return;
+        }
+        pid = ppid;
+      }
+      try {
+        process.kill(process.ppid, "SIGKILL");
+      } catch {
+        // Already gone.
+      }
+    };
+    killPipeline();
+    await Bun.sleep(100);
+    process.exit(0);
+  }
+  mode = "implement";
+}
+// Auto-merge agent review: print a verdict and never touch the tree.
+// `E2E_AGENT_MERGE_VERDICT` picks `safe`, `unsafe`, or (default) `none`, where
+// the verdict object is followed by more text and so does not count.
+// `E2E_AGENT_MERGE_GATE` holds the answer back until the test creates that file.
+if (mode === "merge-review") {
+  const reviewGate = process.env.E2E_AGENT_MERGE_GATE;
+  const deadline = Date.now() + 90_000;
+  while (reviewGate && !existsSync(reviewGate)) {
+    if (Date.now() >= deadline) throw new Error(`merge gate was never opened: ${reviewGate}`);
+    await Bun.sleep(50);
+  }
+  const verdict = process.env.E2E_AGENT_MERGE_VERDICT ?? "none";
+  const safe = verdict !== "unsafe";
+  console.log("Reviewed the diff.");
+  console.log(JSON.stringify({ safe, reason: `E2E fixture ${verdict} verdict` }));
+  if (verdict !== "safe" && verdict !== "unsafe") console.log("Let me know if I should recheck.");
+  process.exit(0);
+}
 // Clarity assessment (a run that does not pass --skip-clarity-check): approve, change nothing.
 if (agentInput.includes('"isImplementable"')) {
   console.log(
@@ -170,6 +240,10 @@ if (agentInput.includes('"isImplementable"')) {
       assumptions: [],
       outOfScope: [],
       summary: "The task is clear.",
+      size: "small",
+      sizeConfidence: "high",
+      sizeReason: "Only the greeting and its test change.",
+      traits: ["ux", "e2e-unknown-trait"],
     }),
   );
   process.exit(0);
@@ -183,7 +257,7 @@ if (mode === "suggest") {
     ? []
     : [1, 2, 3].map((n) => ({
         title: `E2E suggested task ${n}`,
-        summary: `Change the greeting (suggestion ${n}).`,
+        summary: `The greeting in src/greeting.ts is wrong (reason ${n}). Change it.`,
         files: ["src/greeting.ts"],
         acceptance: ["The greeting reads Hello, world!."],
       }));
@@ -395,6 +469,36 @@ if (mode === "incomplete" || mode === "incomplete-empty") {
   );
   process.exit(0);
 }
+// Sessions that halt before delivery. Both leave a partial, uncommitted edit so
+// a test can prove the product neither commits nor pushes it.
+// `questions` ends exit 0 on decision questions (`detectOpenQuestions`).
+// `max-turns` prints Claude Code's turn-limit diagnostic (`detectMaxTurnsReached`)
+// and exits 1; `max-turns-stderr` prints it on stderr with nothing on stdout.
+if (mode === "questions" || mode === "max-turns" || mode === "max-turns-stderr") {
+  writeFileSync("src/greeting.ts", 'export const greeting = "Hello, partial";\n');
+  if (mode === "questions") {
+    console.log(
+      [
+        "I read the greeting module and drafted part of the change.",
+        "",
+        "Which option do you prefer for the greeting?",
+        "",
+        "1. Should the greeting stay in English?",
+        "2. Should the greeting include the user name?",
+      ].join("\n"),
+    );
+    process.exit(0);
+  }
+  if (mode === "max-turns") {
+    console.log("I started editing src/greeting.ts.\nError: Reached max turns (500)");
+  } else {
+    // A non-zero exit within 2s with empty stdout is classified as a harness
+    // that could not start; a real turn-limited session runs far longer.
+    await Bun.sleep(2_500);
+    console.error("Error: Reached max turns (500)");
+  }
+  process.exit(1);
+}
 // Tracker scenarios seed unique markers into the ticket description and a
 // comment; both must reach the agent's actual input before it edits anything.
 const missingMarkers: string[] = [];
@@ -495,17 +599,20 @@ if (mode === "auto-review-fix") {
 // the fixture's pre-commit hook rejects. `E2E_HOOK_FIX` picks the outcome:
 // `fix` removes the marker and leaves the commit to the production retry,
 // `fix-commit` also commits itself (through the hook), and `noop` (default)
-// leaves the marker in place so every retry fails the hook again.
+// leaves the marker in place so every retry fails the hook again. `push` changes
+// nothing and pushes HEAD, as an agent does after an intermittent pre-push failure.
+// `E2E_HOOK_FIX_GREETING` overrides the greeting a fix restores.
 if (mode === "hook-fix") {
   const marker = process.env.E2E_HOOK_MARKER;
   const behavior = process.env.E2E_HOOK_FIX ?? "noop";
-  if (!marker) throw new Error("hook-fix mode requires E2E_HOOK_MARKER");
+  if (!marker && behavior !== "push") throw new Error("hook-fix mode requires E2E_HOOK_MARKER");
   if (behavior === "fix" || behavior === "fix-commit") {
     const fixedPath = "src/greeting.ts";
-    if (!readFileSync(fixedPath, "utf8").includes(marker)) {
+    if (!marker || !readFileSync(fixedPath, "utf8").includes(marker)) {
       throw new Error("Hook marker is missing; refusing to edit this workspace");
     }
-    writeFileSync(fixedPath, 'export const greeting = "Hello, world!";\n');
+    const restored = process.env.E2E_HOOK_FIX_GREETING ?? "Hello, world!";
+    writeFileSync(fixedPath, `export const greeting = "${restored}";\n`);
     if (behavior === "fix-commit") {
       for (const args of [
         ["git", "add", "-A"],
@@ -518,6 +625,13 @@ if (mode === "hook-fix") {
       }
     }
     console.log("Removed the hook marker from src/greeting.ts.");
+  } else if (behavior === "push") {
+    const push = Bun.spawnSync(["git", "push", "origin", "HEAD"], {
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    if (push.exitCode !== 0) throw new Error(push.stdout.toString() + push.stderr.toString());
+    console.log("The push succeeded on the first try, so there was nothing to fix.");
   } else {
     console.log("Inspected the hook failure and left src/greeting.ts unchanged.");
   }
@@ -550,6 +664,28 @@ Not run.
 <!-- devintern:summary:end -->`);
   process.exit(0);
 }
+/** Run one git step for a history rewrite, failing the agent run when it fails. */
+function rewriteGit(...args: string[]): void {
+  const identity = ["-c", "user.name=DevIntern E2E", "-c", "user.email=e2e@example.com"];
+  const step = Bun.spawnSync(["git", ...identity, ...args], { stdout: "pipe", stderr: "pipe" });
+  if (step.exitCode !== 0) {
+    throw new Error(step.stdout.toString() + step.stderr.toString());
+  }
+}
+// A reviewer asked for a rebase: move the published commits onto the updated
+// `E2E_REVIEW_REBASE_ONTO` branch first, then apply the review edit on top.
+if (mode === "review" && agentInput.includes("E2E_REVIEW_REBASE")) {
+  const onto = requiredEnv("E2E_REVIEW_REBASE_ONTO");
+  rewriteGit("fetch", "origin", onto);
+  rewriteGit("rebase", `origin/${onto}`);
+}
+// Opt-in CI-fix turn that decides no code change is right: print the named
+// file as the final answer and leave the tree untouched.
+const ciNoChangeFile = process.env.E2E_CI_NO_CHANGE_FILE;
+if (mode === "ci" && ciNoChangeFile) {
+  console.log(readFileSync(ciNoChangeFile, "utf8"));
+  process.exit(0);
+}
 const path = "src/greeting.ts";
 if (mode === "no-change") {
   console.log(
@@ -557,11 +693,44 @@ if (mode === "no-change") {
   );
   process.exit(0);
 }
+/**
+ * The outcome block of a review run. Each comment decides its own outcome by
+ * the marker it carries: `E2E_REVIEW_GREETING` is changed, `E2E_REVIEW_QUESTION`
+ * answered and `E2E_REVIEW_DECLINE` declined. A prompt without the last two
+ * gets no block, as from an agent that ignores the instruction.
+ */
+function feedbackBlock(): string | undefined {
+  if (!/E2E_REVIEW_(?:QUESTION|DECLINE)/.test(agentInput)) return undefined;
+  const items = agentInput
+    .split(/^Feedback id: /m)
+    .slice(1)
+    .flatMap((section) => {
+      const id = /^`(F\d+)`/.exec(section)?.[1];
+      // A follow-up quotes its thread first; only its own marker counts.
+      const own = section.split("The comment to address:").at(-1) ?? section;
+      const marker = /E2E_REVIEW_(GREETING|QUESTION|DECLINE)/.exec(own)?.[1];
+      if (!id || !marker) return [];
+      if (marker === "GREETING") return [{ id, outcome: "changed" }];
+      return marker === "QUESTION"
+        ? [{ id, outcome: "answered", reply: "E2E answer: see src/greeting.ts:1." }]
+        : [{ id, outcome: "declined", reply: "E2E reason: one constant is enough." }];
+    });
+  return `<!-- devintern:feedback:start -->\n${JSON.stringify({ items })}\n<!-- devintern:feedback:end -->`;
+}
+const feedbackOutcomes = mode === "review" ? feedbackBlock() : undefined;
+if (feedbackOutcomes && !agentInput.includes("E2E_REVIEW_GREETING")) {
+  console.log(`No code change is needed.\n${feedbackOutcomes}`);
+  process.exit(0);
+}
 const expected =
   mode === "implement"
     ? 'export const greeting = "Hello";\n'
     : 'export const greeting = "Hello, world!";\n';
-if (mode !== "conflict" && readFileSync(path, "utf8") !== expected)
+// A task re-queued with a reply continues its branch, where the greeting is
+// already edited; each reply adds its own change so the run has work to deliver.
+const replies =
+  mode === "implement" ? [...agentInput.matchAll(/^### Reply \d+, from /gm)].length : 0;
+if (mode !== "conflict" && replies === 0 && readFileSync(path, "utf8") !== expected)
   throw new Error("Unexpected fixture contents; refusing to edit this workspace");
 if (mode === "review" && !agentInput.includes("E2E_REVIEW_GREETING")) {
   throw new Error("Review feedback marker was not delivered to the agent");
@@ -580,8 +749,11 @@ const replacement =
         : 'export const greeting = "Hello, world!";\n';
 // Hook-repair coverage plants a token the fixture's pre-commit hook rejects,
 // so the first production commit fails and the repair loop must engage.
-const hookMarker = mode === "implement" ? process.env.E2E_HOOK_MARKER : undefined;
-writeFileSync(path, hookMarker ? `${replacement}// ${hookMarker}\n` : replacement);
+// `E2E_HOOK_MARKER_MODE` moves the plant to another turn (default `implement`).
+const markerTurn = process.env.E2E_HOOK_MARKER_MODE ?? "implement";
+const hookMarker = mode === markerTurn ? process.env.E2E_HOOK_MARKER : undefined;
+const suffix = hookMarker ?? (replies > 0 ? `Answered reply ${replies}` : undefined);
+writeFileSync(path, suffix ? `${replacement}// ${suffix}\n` : replacement);
 if (mode === "conflict") {
   // The merge resolver trusts the index, not the agent's output: stage the
   // resolved file so `git diff --diff-filter=U` no longer reports it.
@@ -598,6 +770,22 @@ const check = Bun.spawnSync([process.execPath, "test"], { stdout: "pipe", stderr
 if (check.exitCode !== 0) {
   throw new Error(check.stdout.toString() + check.stderr.toString());
 }
+// A review run that rewrites the published head commit instead of adding one.
+if (mode === "review" && agentInput.includes("E2E_REVIEW_AMEND")) {
+  rewriteGit("commit", "-a", "--amend", "--no-edit");
+}
+// Confidential-task coverage: an agent that commits its own work with a message
+// quoting the ticket. `E2ECOMMITQUOTE<TOKEN>` (alphanumeric) ends up in it.
+const commitQuote = mode === "implement" ? /E2ECOMMITQUOTE[A-Z0-9]+/.exec(agentInput)?.[0] : null;
+if (commitQuote) {
+  const commit = Bun.spawnSync(["git", "commit", "-am", `fix: ${commitQuote}`], {
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  if (commit.exitCode !== 0) {
+    throw new Error(commit.stdout.toString() + commit.stderr.toString());
+  }
+}
 const greeting = replacement.match(/"([^"]+)"/)?.[1] ?? "Hello, world!";
 console.log(`<!-- devintern:summary:start -->
 ## Why
@@ -613,3 +801,19 @@ The greeting test consumes the export and still passes.
 ## Verification
 Ran bun test successfully in the fixture project.
 <!-- devintern:summary:end -->`);
+// A run the agent hands back: the edit is made, but the goal is reported blocked,
+// until the operator's reply accepts the blocker.
+if (
+  mode === "implement" &&
+  agentInput.includes("E2EOUTCOMEBLOCKED") &&
+  !agentInput.includes("E2EACCEPTBLOCKER")
+) {
+  console.log('<!-- devintern:outcome status=blocked reason="E2E fixture gate failed" -->');
+}
+if (feedbackOutcomes) console.log(feedbackOutcomes);
+// Opt-in extra report text, e.g. a long summary followed by a suggestions block.
+// A missing file appends nothing, so a test can remove it before a later run.
+const reportAppendFile = process.env.E2E_AGENT_REPORT_APPEND_FILE;
+if (reportAppendFile && existsSync(reportAppendFile)) {
+  console.log(readFileSync(reportAppendFile, "utf8"));
+}

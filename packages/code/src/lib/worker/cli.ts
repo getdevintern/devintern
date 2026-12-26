@@ -9,23 +9,26 @@ import {
   loadSupabaseConfig,
 } from "../cli/bootstrap";
 import { isPromptAbort } from "../cli/prompt-abort";
-import { exitAfterFlush, writeStdout } from "../cli/stdio";
+import { exitAfterFlush, redirectConsoleToStderr, writeStdout } from "../cli/stdio";
 import { flushAnalytics, trackWorkerConnect } from "../observability/analytics";
 import { initSentryOnce } from "../observability/sentry-init";
 import { beginSetupFunnel } from "../observability/setup-funnel";
 import { TaskTrackerManager } from "../trackers/manager";
 import { applyWorkspaceProcessEnv } from "../workspace/env";
+import { stripTaskThreadEnv } from "../notifications/task-thread-target";
 import {
   ensureWorkspaceCodeState,
   resolveWorkspaceDir,
   workspaceCodeStateDir,
   workspaceConfigPath,
 } from "../workspace/paths";
+import { setLicenseScope } from "../config/license-scope";
 import { startWorkerCapture } from "../observability/worker-capture";
 import { sweepStaleDevinternTempDirs } from "../utils/temp-cleanup";
 import { parseRunNowArgs, runWorkerRunNow } from "./run-now";
 import {
   armWorkerStartupGuard,
+  checkLicenseWaitingForSignInServer,
   exitWorkerStartupPermanently,
   isPermanentLicenseDenial,
 } from "./startup";
@@ -43,6 +46,8 @@ const WORKER_READ_SUBCOMMANDS = new Set([
   "overview",
   "logs",
   "plans",
+  "suggestions",
+  "advise",
 ]);
 
 /** Sign in to the selected worker workspace without changing project login. */
@@ -314,9 +319,14 @@ const WORKER_INIT_USAGE = [
   "is saved and a linear_authorize next step connects it. With --no-relay, or a",
   "relay without Linear sign-in, LINEAR_API_KEY or an existing connection is needed.",
   "",
+  "GitHub sign-in comes first. Without a terminal, a `gh` token is used only with",
+  "--no-relay or a relay without GitHub sign-in; otherwise a github_authorize next",
+  "step connects GitHub. A GITHUB_TOKEN you provide is always used.",
+  "",
   "Options:",
   "  --customize         Ask each worker setting (CI repair, conflicts, active hours)",
-  "                      and offer Sentry auto-fixes instead of the recommended settings",
+  "                      and offer Sentry auto-fixes instead of the recommended settings;",
+  "                      a first GitHub Issues setup also asks the repository and status labels",
   "  --no-service        Skip the install-and-launch offer for the systemd/launchd service",
   "  --no-relay          Do not pair the DevIntern relay after signing in (polling only)",
   "",
@@ -380,11 +390,7 @@ async function runWorkerInitNonInteractive(args: string[]): Promise<never> {
   const { json } = parsed.args;
   if (json) {
     // stdout carries only the JSON document; route library chatter to stderr.
-    const toStderr = (...parts: unknown[]) => console.error(...parts);
-    console.log = toStderr;
-    console.info = toStderr;
-    console.warn = toStderr;
-    console.debug = toStderr;
+    redirectConsoleToStderr(["log", "info", "warn", "debug"]);
   }
   const { trackWorkerInitCompleted, trackWorkerInitFailed, trackWorkerInitStarted } =
     await import("../observability/analytics");
@@ -503,6 +509,7 @@ export async function runInteractiveWorkerInit(args: string[]): Promise<number> 
         return defaultCheckHost({ noService });
       },
       devinternLabelOps: defaultDevinternLabelOps,
+      githubSignIn: {},
       firstTask: { sampleTicketOps: defaultSampleTicketOps },
       tryMode: defaultTryDeps(),
       dryRunQuery: async (query) => {
@@ -511,8 +518,9 @@ export async function runInteractiveWorkerInit(args: string[]): Promise<number> 
         const result = await trackerManager.getClient().searchTasks(query);
         return result.tasks.length;
       },
-      checkAutomationLicense: async (workspaceDir) => {
+      checkAutomationLicense: async (workspaceDir, onFreeTier) => {
         const license = await checkWorkerEntitlement(workspaceDir);
+        if (license.valid && license.scope === "public-repos") onFreeTier?.();
         return license.valid ? null : license.message;
       },
       collectReadiness: async (workspaceDir) => {
@@ -525,7 +533,10 @@ export async function runInteractiveWorkerInit(args: string[]): Promise<number> 
           // Unreadable workspace .env: the config check reports it.
         }
         return collectWorkerDoctorChecks(
-          { workspacePath: workspaceConfigPath(workspaceDir) },
+          {
+            workspacePath: workspaceConfigPath(workspaceDir),
+            noRelay: args.includes("--no-relay"),
+          },
           { processEnv, checkEntitlement: checkWorkerEntitlement },
         );
       },
@@ -594,7 +605,7 @@ async function runWorkerDaemon(args: string[]): Promise<void> {
         "       devintern worker service <install|start|stop|restart|status|uninstall|logs>",
       );
       console.log(
-        "       devintern worker <runs|stats|automations|prs|queue|status|overview|logs|plans> [--json]",
+        "       devintern worker <runs|stats|automations|prs|queue|status|overview|logs|plans|suggestions|advise> [--json]",
       );
       console.log("");
       console.log("Run the devintern worker daemon. The worker acquires events (reviews on");
@@ -678,6 +689,7 @@ async function runWorkerDaemon(args: string[]): Promise<void> {
   armWorkerStartupGuard(selectedWorkspaceDir);
   ensureWorkspaceCodeState(selectedWorkspaceDir);
   applyWorkspaceProcessEnv(selectedWorkspaceDir);
+  stripTaskThreadEnv(process.env);
   initSentryOnce(`code@${VERSION}`);
 
   // License check — the worker is unattended automation, so it always
@@ -688,17 +700,21 @@ async function runWorkerDaemon(args: string[]): Promise<void> {
   const loginCommand = workerLoginCommandFor(
     workspacePath ? resolve(workspacePath) : workspaceConfigPath(selectedWorkspaceDir),
   );
-  const licenseResult = await checkLicense({
-    productKey: "devintern/code",
-    supabaseConfig,
-    requireAutomation: true,
-    allowTrial: true,
-    loginCommand,
-  });
+  const licenseResult = await checkLicenseWaitingForSignInServer(() =>
+    checkLicense({
+      productKey: "devintern/code",
+      supabaseConfig,
+      requireAutomation: true,
+      allowTrial: true,
+      allowPublicRepos: true,
+      loginCommand,
+    }),
+  );
   if (!licenseResult.valid) {
     await exitOnLicenseDenial(licenseResult, loginCommand);
   }
   await enforceLicenseOrExit(licenseResult);
+  setLicenseScope(licenseResult.scope);
   if (licenseResult.source === "trial") {
     process.env.DEVINTERN_WORKER_TRIAL = "1";
   }
@@ -814,6 +830,7 @@ async function startWorkspaceDaemon(
         supabaseConfig,
         requireAutomation: true,
         allowTrial: true,
+        allowPublicRepos: true,
         loginCommand,
       });
       if (access.trialAvailable) {
@@ -825,6 +842,8 @@ async function startWorkspaceDaemon(
       }
       if (access.source === "trial") process.env.DEVINTERN_WORKER_TRIAL = "1";
       else delete process.env.DEVINTERN_WORKER_TRIAL;
+      // A denial keeps the last scope for the runs still in flight.
+      if (access.valid) setLicenseScope(access.scope);
       return access;
     },
   });
@@ -842,10 +861,17 @@ async function runWorkerRestartSubcommand(args: string[]): Promise<never> {
 }
 
 /**
- * The read-only dashboard commands, and the `plans` subcommands that change or
- * wait on a plan.
+ * The read-only dashboard commands, and the `plans` and `advise` subcommands
+ * that change state or wait on a plan.
  */
 async function runWorkerDashboardSubcommand(subcommand: string, args: string[]): Promise<never> {
+  if (subcommand === "advise") {
+    const advise = await import("./advise-command");
+    const [action, ...actionArgs] = args;
+    if (advise.isAdviseAction(action)) {
+      return exitAfterFlush(advise.runWorkerAdviseAction(action, actionArgs));
+    }
+  }
   let readArgs = args;
   if (subcommand === "plans") {
     const plans = await import("./plans-command");
@@ -856,7 +882,7 @@ async function runWorkerDashboardSubcommand(subcommand: string, args: string[]):
     if (route.kind === "action") {
       if (route.args.includes("--json")) {
         // stdout carries only the JSON object; route library chatter to stderr.
-        console.log = console.info = console.debug = console.error;
+        redirectConsoleToStderr(["log", "info", "debug"]);
       }
       return exitAfterFlush(await plans.runWorkerPlanAction(route.name, route.args));
     }

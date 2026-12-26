@@ -117,6 +117,7 @@ export function describeRunFailure(failure: RunFailure | undefined): string | un
 const ENVIRONMENT_ERROR_NAMES: ReadonlySet<string> = new Set([
   "AuthenticationError",
   "HarnessUnavailableError",
+  "ProviderBlockedError",
 ]);
 
 /** Node/Bun network error codes. */

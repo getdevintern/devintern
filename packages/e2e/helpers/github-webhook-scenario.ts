@@ -13,14 +13,27 @@
 
 import { Database } from "bun:sqlite";
 import { createHmac, randomBytes, randomUUID } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { delimiter, join } from "node:path";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
+import { delimiter, join, relative } from "node:path";
+import { inflateSync } from "node:zlib";
 import { FAKE_GITHUB_LOGIN } from "../providers/fake-github-pulls";
 import { GitHubStandaloneScenario } from "./github-standalone-scenario";
+import { AGENT_BRANCH, BASE_BRANCH } from "./gitlab-webhook-scenario";
+import { containsSecret } from "./notification-delivery";
+import { checkedCommand } from "./process";
 import { WebhookServerFixture } from "./webhook-server";
 
 const WAIT_TIMEOUT_MS = 90_000;
 const POLL_INTERVAL_MS = 100;
+/** Git stores these zlib-compressed, so they are inflated before a secret scan. */
+const LOOSE_GIT_OBJECT = /\/objects\/[0-9a-f]{2}\/[0-9a-f]{38,}$/;
 /** How long to watch for something that must NOT happen after a delivery settles. */
 export const QUIET_PERIOD_MS = 1_500;
 
@@ -47,20 +60,56 @@ export class GitHubWebhookScenario {
   readonly webhookSecret = `e2e-gh-${randomBytes(24).toString("hex")}`;
   server!: WebhookServerFixture;
   gitLogPath = "";
+  private omitEnv: readonly string[] = [];
 
   get github() {
     return this.standalone.github;
   }
 
-  /** Seed everything, then start `webhook serve` with the review queue live. */
-  async open(): Promise<void> {
+  /**
+   * Seed everything, then start `webhook serve` with the review queue live.
+   * `prBranch` serves PR #7 from a new branch at the agent branch's head
+   * instead; `env` is added to the server environment and `omitEnv` removed
+   * from it. `prepare` runs on the seeded checkout before the server starts.
+   */
+  async open(
+    options: {
+      prBranch?: string;
+      env?: Record<string, string>;
+      omitEnv?: readonly string[];
+      prepare?: () => void;
+    } = {},
+  ): Promise<void> {
     const s = this.standalone;
     await s.open();
     s.github.userType = "Bot";
+    if (options.prBranch) {
+      await checkedCommand(
+        [s.gitBin, "--git-dir", s.remote, "branch", options.prBranch, AGENT_BRANCH],
+        s.root,
+        s.env,
+      );
+      s.github.servePull(options.prBranch, BASE_BRANCH);
+    }
+    Object.assign(s.env, options.env);
+    this.omitEnv = options.omitEnv ?? [];
     this.installGitLog();
-    this.server = await WebhookServerFixture.start({
+    options.prepare?.();
+    this.server = await this.startServer();
+  }
+
+  /** Stop `webhook serve` and start it again on the same checkout and queue DB. */
+  async restartServer(): Promise<void> {
+    await this.server.stop();
+    this.server = await this.startServer();
+  }
+
+  private startServer(): Promise<WebhookServerFixture> {
+    const s = this.standalone;
+    return WebhookServerFixture.start({
       root: s.root,
       env: s.env,
+      omitEnv: this.omitEnv,
       cwd: s.seed,
       webhookSecret: this.webhookSecret,
     });
@@ -238,10 +287,28 @@ export class GitHubWebhookScenario {
     }
   }
 
-  /** Server output with the token and webhook secret redacted, plus the fake's request log. */
+  /** Run records the server wrote, oldest first. */
+  runs(): Array<{ status: string; outcome_reason: string | null; failure_stage: string | null }> {
+    const db = new Database(this.server.queueDbPath, { readonly: true });
+    try {
+      db.run("PRAGMA busy_timeout = 5000");
+      return db
+        .query("SELECT status, outcome_reason, failure_stage FROM runs ORDER BY id")
+        .all() as ReturnType<GitHubWebhookScenario["runs"]>;
+    } finally {
+      db.close();
+    }
+  }
+
+  /** The token, the webhook secret, and the credentials of a configured GitHub App. */
+  private secrets(): string[] {
+    return [this.github.token, this.webhookSecret, ...(this.github.app?.secrets() ?? [])];
+  }
+
+  /** Server output with every secret redacted, plus the fake's request log. */
   diagnostics(): string {
     const redact = (text: string) =>
-      [this.github.token, this.webhookSecret].reduce(
+      this.secrets().reduce(
         (out, secret) =>
           out.split(secret).join("[redacted]").split(encodeURIComponent(secret)).join("[redacted]"),
         text,
@@ -263,12 +330,31 @@ export class GitHubWebhookScenario {
     throw new Error(`timed out waiting for ${label}\n${this.diagnostics()}`);
   }
 
-  /** Server output never contains the webhook secret or the token, raw or URL-encoded. */
+  /** Secrets the server output contains, raw or URL-encoded. */
   secretsInOutput(): string[] {
     const output = `${this.server.stdout}\n${this.server.stderr}`;
-    return [this.github.token, this.webhookSecret].filter(
+    return this.secrets().filter(
       (secret) => output.includes(secret) || output.includes(encodeURIComponent(secret)),
     );
+  }
+
+  /**
+   * Files under the scenario root (git argv log, agent invocations, state DB,
+   * checkouts, bare remote) holding a secret, raw or URL-encoded. No file is
+   * exempt; an App key file the test wrote is reported too.
+   */
+  secretsInFiles(): string[] {
+    const { root } = this.standalone;
+    const secrets = this.secrets();
+    return readdirSync(root, { recursive: true, withFileTypes: true })
+      .filter((entry) => entry.isFile())
+      .map((entry) => join(entry.parentPath, entry.name))
+      .filter((path) => {
+        const bytes = readFileSync(path);
+        const content = LOOSE_GIT_OBJECT.test(path) ? inflateSync(bytes) : bytes;
+        return containsSecret(content.toString("latin1"), secrets);
+      })
+      .map((path) => relative(root, path));
   }
 
   /** Stop the server and the fake and remove the root; throw listing anything left. */

@@ -19,10 +19,11 @@ import { dirname, join } from "path";
 
 import { LockManager } from "../lock-manager";
 import { parseEnvInteger } from "../config/env-integer";
-import { configureSqliteConnection } from "../state/sqlite";
+import { addColumn, configureSqliteConnection } from "../state/sqlite";
 import { WebhookQueue } from "../state/webhook-queue";
 import { WorkerState } from "../state/worker-state";
 import { locksDir, resolveWorkspaceDir, workspaceDbPath } from "./paths";
+import { assertStateDbWritable } from "../state/state-write-guard";
 
 /** Reason a task was not routed to any repo. */
 export type RoutingSkipReason = "ambiguous" | "unrouted";
@@ -115,6 +116,7 @@ export class RoutingSkipStore {
     if (!existsSync(dir)) {
       mkdirSync(dir, { recursive: true });
     }
+    assertStateDbWritable(dbPath);
     this.db = new Database(dbPath);
     configureSqliteConnection(this.db);
     this.db.run(`
@@ -129,12 +131,7 @@ export class RoutingSkipStore {
       )
     `);
     // Workspaces created before multi-team support lack the team column.
-    const columns = this.db.query("PRAGMA table_info(routing_skips)").all() as Array<{
-      name: string;
-    }>;
-    if (!columns.some((column) => column.name === "team")) {
-      this.db.run("ALTER TABLE routing_skips ADD COLUMN team TEXT NOT NULL DEFAULT ''");
-    }
+    addColumn(this.db, "routing_skips", "team TEXT NOT NULL DEFAULT ''");
     this.db.run("CREATE INDEX IF NOT EXISTS idx_routing_skips_task ON routing_skips(task_key)");
   }
 

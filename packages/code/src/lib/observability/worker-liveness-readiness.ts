@@ -3,8 +3,9 @@
  * out of `worker-readiness.ts`.
  */
 import type { WorkerStatusView } from "./dashboard-api";
-import { humanText } from "./next-steps-text";
+import { blockingSteps } from "./blocking-step-order";
 import type { ReadinessCheck } from "./readiness";
+import { missingQueryStepOf } from "./readiness-json";
 
 /**
  * `Worker` row for a running or unverifiable worker; `undefined` when the
@@ -48,11 +49,16 @@ export function workerDoctorClosingLine(
     return "❌ Not ready — the worker would sit idle or fail. Fix the checks above.";
   }
   if (report.hasActions) {
-    const steps = checks
-      .filter((check) => check.status === "action")
-      .map((check) => (check.hint ? humanText(check.hint) : (check.detail ?? check.label)));
+    const steps = blockingSteps(checks.filter((check) => check.status === "action"));
     const left = steps.length === 1 ? "one step" : `${steps.length} steps`;
-    return `👉 Setup is fine; ${left} left before the worker can start. ${steps.join(" ")}`;
+    const list =
+      steps.length === 1
+        ? steps[0].text
+        : steps.map((step, index) => `${index + 1}) ${step.text}`).join("  ");
+    const query = missingQueryStepOf(checks)
+      ? " The ready-tasks query is missing too: `devintern worker init` sets it."
+      : "";
+    return `👉 Setup is fine; ${left} left before the worker can start. ${list}${query}`;
   }
   const worker = checks.find((check) => check.id === "worker");
   if (worker?.status === "ok") {

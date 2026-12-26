@@ -1,43 +1,85 @@
 /**
  * Kimi CLI harness.
  *
- * CLI: kimi --print --prompt <prompt> [--yolo] [--model <model>]
+ * Two different CLIs install a `kimi` command, told apart by whether
+ * `kimi --help` lists `--print`:
  *
- * Uses `kimi --print` for non-interactive scripting. The prompt is passed
- * explicitly via the `--prompt` flag.
+ * - Legacy `kimi-cli` (Python):
+ *   `kimi --print [--yolo] [--model <model>] --prompt <prompt>`
+ * - Kimi Code:
+ *   `kimi [--model <model>] --prompt <prompt>`. It has no `--print`, and it
+ *   rejects `--yolo` with `--prompt` because prompt mode already runs with
+ *   automatic approval.
+ *
+ * When the help text cannot be read the harness assumes the legacy CLI.
  *
  * @see https://moonshotai.github.io/kimi-cli/
+ * @see https://moonshotai.github.io/kimi-code/en/reference/kimi-command
  */
 
+import { spawnSync } from "node:child_process";
+
 import { effectiveSkipPermissions, assertModeSupported } from "../modes.js";
-import type { AgentHarness, AgentRunOptions } from "../types.js";
+import type { AgentHarness, AgentRunOptions, HarnessProbe, HarnessProbeOptions } from "../types.js";
 
 export class KimiHarness implements AgentHarness {
   readonly name = "kimi";
   readonly displayName = "Kimi CLI";
   readonly defaultPath = "kimi";
   readonly promptFlag = "--prompt";
-  /** No native plan/read-only enforcement documented for headless `kimi --print`. */
+  /** No native plan/read-only enforcement documented for headless Kimi runs. */
   readonly supportedModes = [] as const;
   /**
-   * Print mode accepts `--output-format stream-json` (JSONL messages); its
+   * Both CLIs accept `--output-format stream-json` (JSONL messages), their
    * only structured format.
    */
   readonly supportsStructuredOutput = true;
 
   /**
-   * Build `kimi --print` flags for non-interactive execution.
+   * Detect which Kimi CLI is installed from `kimi --help`.
    *
-   * @param options - Supports `skipPermissions` (`--yolo`), `model`, and
-   *   `structuredOutput`.
-   * @returns Args including `--print`; prompt is supplied via {@link promptFlag}.
+   * Version numbers do not separate the two CLIs, so the probe checks for the
+   * flag itself.
+   *
+   * @param executablePath - Resolved Kimi executable path/command.
+   * @param options - Optional environment for the `--help` process.
+   * @returns Whether `--print` exists, or `{}` when the help cannot be read.
    */
-  buildArgs(options: AgentRunOptions): string[] {
-    assertModeSupported(this, options.mode);
-    const args: string[] = ["--print"];
+  probe(executablePath: string, options: HarnessProbeOptions = {}): HarnessProbe {
+    const result = spawnSync(executablePath, ["--help"], {
+      encoding: "utf8",
+      timeout: 5000,
+      stdio: ["ignore", "pipe", "pipe"],
+      env: options.env ?? process.env,
+    });
+    const help = `${result.stdout ?? ""}\n${result.stderr ?? ""}`;
+    // Both CLIs list --prompt; without it this is not their help text.
+    if (result.status !== 0 || !help.includes("--prompt")) {
+      console.warn(
+        `⚠️  Could not read the help of ${executablePath}; assuming legacy kimi-cli flags`,
+      );
+      return {};
+    }
+    return { printFlag: /--print(?![\w-])/.test(help) };
+  }
 
-    if (effectiveSkipPermissions(options)) {
-      args.push("--yolo");
+  /**
+   * Build flags for non-interactive execution.
+   *
+   * @param options - Supports `skipPermissions` (`--yolo`, legacy CLI only),
+   *   `model`, and `structuredOutput`.
+   * @param probe - `printFlag: false` selects Kimi Code; otherwise legacy.
+   * @returns Flags; prompt is supplied via {@link promptFlag}.
+   */
+  buildArgs(options: AgentRunOptions, probe?: HarnessProbe): string[] {
+    assertModeSupported(this, options.mode);
+    const args: string[] = [];
+
+    if (probe?.printFlag !== false) {
+      args.push("--print");
+      if (effectiveSkipPermissions(options)) {
+        args.push("--yolo");
+      }
     }
 
     if (options.model) {

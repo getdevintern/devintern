@@ -2,27 +2,37 @@ import { readFileSync } from "fs";
 import { Utils } from "../../utils";
 import { PRClient } from "../base-client";
 import { normalizeCodeHostUrl } from "../provider";
-import { VALIDATED_GITLAB_VERSION } from "../shared";
+import { cancelledPrResult, VALIDATED_GITLAB_VERSION } from "../shared";
+import { z } from "zod";
+import type { OpenChangeRequest } from "../provider";
 import { GitLabApi } from "./api";
 import { upsertArtifactNote } from "./artifact-note";
-import type { PRInfo, PRResult } from "../shared";
+import {
+  bodyParser,
+  createdMergeRequestSchema,
+  errorDetailOf,
+  labelSchema,
+  listOf,
+  pageOf,
+  projectSchema,
+  versionSchema,
+} from "./response-schemas";
+import type { GitLabCreatedMergeRequest, GitLabProject } from "./response-schemas";
+import type { PRInfo, PRResult, RepositoryVisibility } from "../shared";
 
-interface GitLabProject {
-  id: number;
-  path_with_namespace: string;
-  default_branch: string | null;
-  web_url: string;
-}
+/** A branch, as far as the head lookup reads it. */
+const branchHeadSchema = z.object({ commit: z.object({ id: z.string().min(1) }) });
 
-interface GitLabMergeRequest {
-  iid: number;
-  web_url: string;
-  source_branch: string;
-  target_branch: string;
-  source_project_id: number;
-  target_project_id: number;
-  labels?: string[];
-}
+/** Open merge requests for a branch, where "none" must be a confirmed answer. */
+const openMergeRequestsSchema = z.array(
+  z.object({
+    iid: z.number(),
+    web_url: z.string().min(1),
+    source_branch: z.string(),
+    source_project_id: z.number(),
+    created_at: z.iso.datetime({ offset: true }),
+  }),
+);
 
 interface GitLabClientOptions {
   caFile?: string;
@@ -51,6 +61,73 @@ export class GitLabMRClient extends PRClient {
     }
   }
 
+  /** Visibility of a project (`internal` counts as private), or `undefined` when unknown. */
+  async getRepositoryVisibility(projectPath: string): Promise<RepositoryVisibility | undefined> {
+    const { visibility } = await this.resolveProject(projectPath);
+    if (!visibility) return undefined;
+    return visibility === "public" ? "public" : "private";
+  }
+
+  /** Whether the project is visible to signed-in users only (`internal`). */
+  async isInternalProject(projectPath: string): Promise<boolean> {
+    return (await this.resolveProject(projectPath)).visibility === "internal";
+  }
+
+  /**
+   * Commit a branch points at.
+   *
+   * @returns The SHA, or `null` when the project has no such branch
+   * @throws When the lookup fails, including a project the token cannot see
+   */
+  async getBranchHead(projectPath: string, branch: string): Promise<string | null> {
+    // Resolved first: a 404 on the branch then means the branch is absent.
+    const project = await this.resolveProject(projectPath);
+    const response = await this.request(
+      `/projects/${project.id}/repository/branches/${encodeURIComponent(branch)}`,
+    );
+    if (response.status === 404) return null;
+    if (!response.ok) throw new Error(`branch lookup failed: ${await this.errorMessage(response)}`);
+    return branchHeadSchema.parse(await response.json()).commit.id;
+  }
+
+  /**
+   * The open merge request from a branch of this project, whatever its target.
+   *
+   * @returns The merge request, or `null` when GitLab confirms there is none
+   * @throws When the lookup fails
+   */
+  async getOpenChangeRequest(
+    projectPath: string,
+    sourceBranch: string,
+  ): Promise<OpenChangeRequest | null> {
+    const project = await this.resolveProject(projectPath);
+    const params = new URLSearchParams({
+      state: "opened",
+      source_branch: sourceBranch,
+      scope: "all",
+      per_page: "100",
+    });
+    const response = await this.request(`/projects/${project.id}/merge_requests?${params}`);
+    if (!response.ok) {
+      throw new Error(`merge request lookup failed: ${await this.errorMessage(response)}`);
+    }
+    const found = openMergeRequestsSchema
+      .parse(await response.json())
+      .find((mr) => mr.source_project_id === project.id && mr.source_branch === sourceBranch);
+    if (!found) return null;
+    return {
+      change: {
+        provider: "gitlab",
+        instanceUrl: this.baseUrl,
+        projectId: String(project.id),
+        projectPath: project.path_with_namespace,
+        number: found.iid,
+        webUrl: found.web_url,
+      },
+      createdAt: Date.parse(found.created_at),
+    };
+  }
+
   /** @inheritdoc PRClient.createPullRequest */
   async createPullRequest(prInfo: PRInfo): Promise<PRResult> {
     const warnings: string[] = [];
@@ -70,17 +147,22 @@ export class GitLabMRClient extends PRClient {
       await this.requireBranch(project.id, targetBranch, "target");
       const labels = await this.filterExistingLabels(project.id, prInfo.labels ?? [], warnings);
 
-      const response = await this.request(`/projects/${project.id}/merge_requests`, {
-        method: "POST",
-        body: JSON.stringify({
-          title: prInfo.title,
-          description: prInfo.body,
-          source_branch: prInfo.sourceBranch,
-          target_branch: targetBranch,
-          remove_source_branch: false,
-          ...(labels.length > 0 ? { labels: labels.join(",") } : {}),
-        }),
-      });
+      if (prInfo.isCancelled?.()) return cancelledPrResult();
+      const response = await this.request(
+        `/projects/${project.id}/merge_requests`,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            title: prInfo.title,
+            description: prInfo.body,
+            source_branch: prInfo.sourceBranch,
+            target_branch: targetBranch,
+            remove_source_branch: false,
+            ...(labels.length > 0 ? { labels: labels.join(",") } : {}),
+          }),
+        },
+        { shouldRetry: () => !prInfo.isCancelled?.() },
+      );
 
       if (!response.ok) {
         if ([400, 409, 422].includes(response.status)) {
@@ -104,7 +186,10 @@ export class GitLabMRClient extends PRClient {
         };
       }
 
-      const mergeRequest = (await response.json()) as GitLabMergeRequest;
+      const mergeRequest = bodyParser(
+        createdMergeRequestSchema,
+        "merge request creation",
+      )(await response.json());
       return {
         ...this.successResult(project, mergeRequest, false, warnings),
         ...(await this.publishArtifacts(prInfo, project, mergeRequest, warnings)),
@@ -122,10 +207,14 @@ export class GitLabMRClient extends PRClient {
   private async publishArtifacts(
     prInfo: PRInfo,
     project: GitLabProject,
-    mergeRequest: GitLabMergeRequest,
+    mergeRequest: GitLabCreatedMergeRequest,
     warnings: string[],
   ): Promise<Partial<PRResult>> {
     if (!prInfo.artifactComment) return {};
+    if (mergeRequest.iid === undefined) {
+      this.warn(warnings, "GitLab returned no merge request IID; artifacts were not published");
+      return {};
+    }
     const artifactPublication = await upsertArtifactNote({
       api: new GitLabApi({
         token: this.token,
@@ -143,7 +232,11 @@ export class GitLabMRClient extends PRClient {
     return { artifactPublication };
   }
 
-  private async request(path: string, init: RequestInit = {}): Promise<Response> {
+  private async request(
+    path: string,
+    init: RequestInit = {},
+    retry?: { shouldRetry?: () => boolean },
+  ): Promise<Response> {
     const requestInit = {
       ...init,
       headers: {
@@ -155,7 +248,7 @@ export class GitLabMRClient extends PRClient {
       ...(this.ca ? { tls: { ca: this.ca } } : {}),
       ...(this.proxy ? { proxy: this.proxy } : {}),
     } as RequestInit;
-    return await Utils.fetchWithRetry(`${this.apiUrl}${path}`, requestInit);
+    return await Utils.fetchWithRetry(`${this.apiUrl}${path}`, requestInit, retry);
   }
 
   private async resolveProject(projectPath: string): Promise<GitLabProject> {
@@ -163,7 +256,7 @@ export class GitLabMRClient extends PRClient {
     if (!response.ok) {
       throw new Error(`project lookup failed: ${await this.errorMessage(response)}`);
     }
-    return (await response.json()) as GitLabProject;
+    return bodyParser(projectSchema, "project lookup")(await response.json());
   }
 
   private async requireBranch(projectId: number, branch: string, role: string): Promise<void> {
@@ -189,8 +282,8 @@ export class GitLabMRClient extends PRClient {
           `/projects/${projectId}/labels?per_page=100&page=${page}`,
         );
         if (!response.ok) throw new Error(await this.errorMessage(response));
-        const labels = (await response.json()) as Array<{ name: string }>;
-        for (const label of labels) existing.set(label.name.toLowerCase(), label.name);
+        const labels = bodyParser(pageOf(labelSchema), "project labels")(await response.json());
+        for (const label of labels.items) existing.set(label.name.toLowerCase(), label.name);
         const nextPage =
           response.headers.get("x-next-page") ||
           this.nextPageFromLink(response.headers.get("link"));
@@ -236,7 +329,7 @@ export class GitLabMRClient extends PRClient {
     projectId: number,
     sourceBranch: string,
     targetBranch: string,
-  ): Promise<GitLabMergeRequest | null> {
+  ): Promise<GitLabCreatedMergeRequest | null> {
     try {
       const params = new URLSearchParams({
         state: "opened",
@@ -247,7 +340,10 @@ export class GitLabMRClient extends PRClient {
       });
       const response = await this.request(`/projects/${projectId}/merge_requests?${params}`);
       if (!response.ok) return null;
-      const mergeRequests = (await response.json()) as GitLabMergeRequest[];
+      const mergeRequests = bodyParser(
+        listOf(createdMergeRequestSchema),
+        "merge request lookup",
+      )(await response.json());
       return (
         mergeRequests.find(
           (mergeRequest) =>
@@ -264,13 +360,17 @@ export class GitLabMRClient extends PRClient {
 
   private async addLabels(
     projectId: number,
-    mergeRequest: GitLabMergeRequest,
+    mergeRequest: GitLabCreatedMergeRequest,
     labels: string[],
     warnings: string[],
   ): Promise<void> {
     const applied = new Set((mergeRequest.labels ?? []).map((label) => label.toLowerCase()));
     const missing = labels.filter((label) => !applied.has(label.toLowerCase()));
     if (missing.length === 0) return;
+    if (mergeRequest.iid === undefined) {
+      this.warn(warnings, "GitLab returned no merge request IID; labels were not applied");
+      return;
+    }
     try {
       const response = await this.request(
         `/projects/${projectId}/merge_requests/${mergeRequest.iid}`,
@@ -290,7 +390,7 @@ export class GitLabMRClient extends PRClient {
     try {
       const response = await this.request("/version");
       if (!response.ok) throw new Error(await this.errorMessage(response));
-      const data = (await response.json()) as { version?: string };
+      const data = bodyParser(versionSchema, "/version")(await response.json());
       if (data.version && !data.version.startsWith(`${VALIDATED_GITLAB_VERSION}.`)) {
         this.warn(
           warnings,
@@ -304,35 +404,34 @@ export class GitLabMRClient extends PRClient {
 
   private successResult(
     project: GitLabProject,
-    mergeRequest: GitLabMergeRequest,
+    mergeRequest: GitLabCreatedMergeRequest,
     existing: boolean,
     warnings: string[],
   ): PRResult {
     return {
       success: true,
-      url: mergeRequest.web_url,
+      url: mergeRequest.web_url ?? undefined,
       message: `Merge request ${existing ? "already exists" : "created successfully"}: ${mergeRequest.web_url}`,
-      changeRequest: {
-        provider: "gitlab",
-        instanceUrl: this.baseUrl,
-        projectId: String(project.id),
-        projectPath: project.path_with_namespace,
-        number: mergeRequest.iid,
-        webUrl: mergeRequest.web_url,
-      },
+      ...(mergeRequest.iid === undefined
+        ? {}
+        : {
+            changeRequest: {
+              provider: "gitlab",
+              instanceUrl: this.baseUrl,
+              projectId: String(project.id),
+              projectPath: project.path_with_namespace,
+              number: mergeRequest.iid,
+              // The identity requires a string; the IID still identifies the MR.
+              webUrl: mergeRequest.web_url ?? "",
+            },
+          }),
       warnings,
     };
   }
 
   private async errorMessage(response: Response): Promise<string> {
-    const body = (await response.json().catch(() => null)) as {
-      message?: unknown;
-      error?: unknown;
-    } | null;
-    const detail = body?.message ?? body?.error;
-    if (typeof detail === "string") return detail;
-    if (detail && typeof detail === "object") return JSON.stringify(detail);
-    return `${response.status} ${response.statusText}`.trim();
+    const body: unknown = await response.json().catch(() => null);
+    return errorDetailOf(body) ?? `${response.status} ${response.statusText}`.trim();
   }
 
   private warn(warnings: string[], message: string): void {

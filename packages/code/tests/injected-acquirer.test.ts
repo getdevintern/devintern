@@ -7,11 +7,9 @@ import { tmpdir } from "os";
 import { InjectedTaskStore } from "../src/lib/state/injected-tasks";
 import { RunStore } from "../src/lib/state/run-recorder";
 import { resetWorkerFailover, startWorkerFailover } from "../src/lib/worker/failover";
-import { createTaskSupervisor } from "../src/lib/worker/supervisor";
-import {
-  InjectedTaskAcquirer,
-  injectedDeferBackoffMs,
-} from "../src/lib/workspace/injected-acquirer";
+import { createTaskSupervisor, JobNotStartedError } from "../src/lib/worker/supervisor";
+import { InjectedTaskAcquirer } from "../src/lib/workspace/injected-acquirer";
+import { injectedDeferBackoffMs } from "../src/lib/workspace/injected-deferral";
 import type { TaskExecutionResult } from "../src/lib/acquirers/task-polling";
 
 describe("InjectedTaskAcquirer", () => {
@@ -61,6 +59,30 @@ describe("InjectedTaskAcquirer", () => {
 
     expect(calls).toEqual(["local-a", "local-b"]);
     expect(store.hasPending()).toBe(false);
+  });
+
+  test("leaves tasks of a held repository pending until it is released", async () => {
+    enqueue("local-a", "backend");
+    enqueue("local-b", "frontend");
+    let held = true;
+    const calls: string[] = [];
+    const acquirer = new InjectedTaskAcquirer({
+      store,
+      execute: async (task) => {
+        calls.push(task.taskKey);
+        return true;
+      },
+      isRepoHeld: (repo) => held && repo === "backend",
+      intervalSeconds: 3600,
+    });
+
+    await acquirer.tick();
+    expect(calls).toEqual(["local-b"]);
+    expect(store.listPending(10).map((task) => task.taskKey)).toEqual(["local-a"]);
+
+    held = false;
+    await acquirer.tick();
+    expect(calls).toEqual(["local-b", "local-a"]);
   });
 
   test("logs a run recorded as escalated", async () => {
@@ -332,6 +354,84 @@ describe("InjectedTaskAcquirer", () => {
     }
   });
 
+  test("clearing or moving a limit releases held pinned and own-chain rows only", async () => {
+    let now = 1_000_000;
+    const hour = 3_600_000;
+    const windows = new Map([
+      ["codex", now + 5 * hour],
+      ["own", now + 5 * hour],
+      ["opencode", now + 5 * hour],
+    ]);
+    const open = (name: string) => {
+      const until = windows.get(name);
+      return until !== undefined && until > now ? until : null;
+    };
+    for (const [taskKey, harness] of [
+      ["local-pinned", "codex"],
+      ["local-other", "opencode"],
+      ["local-backoff", "codex"],
+    ] as const) {
+      store.enqueue({
+        taskKey,
+        repo: "backend",
+        title: taskKey,
+        body: "",
+        taskFile: join(dir, `${taskKey}.md`),
+        agent: { harness },
+      });
+    }
+    enqueue("local-own", "own");
+    // A genuine deferral: claimed, then requeued with backoff.
+    const others = store.listPending().filter((task) => task.taskKey !== "local-backoff");
+    const backoff = store.claimNext(
+      others.map((task) => task.id),
+      now,
+    )!;
+    store.defer(backoff.id, { maxDeferrals: 5, backoffMs: () => hour, exhaustedMessage: "", now });
+
+    const calls: string[] = [];
+    const logs = spyOn(console, "log").mockImplementation(() => {});
+    const waits = () => logs.mock.calls.filter(([line]) => String(line).includes(" waits ")).length;
+    try {
+      const acquirer = new InjectedTaskAcquirer({
+        store,
+        execute: async (task) => {
+          calls.push(task.taskKey);
+          return true;
+        },
+        isPaused: () => false,
+        harnessLimitedUntil: open,
+        ownChainWait: (task) => (task.repo === "own" ? open("own") : undefined),
+        now: () => now,
+        intervalSeconds: 3600,
+      });
+      const row = (taskKey: string) => store.getByTaskKey(taskKey)!;
+
+      await acquirer.tick();
+      await acquirer.tick();
+      expect(calls).toEqual([]);
+      expect(waits()).toBe(3);
+
+      // Moved earlier: the wait follows, logged once for the new window.
+      windows.set("codex", now + 2 * hour);
+      await acquirer.tick();
+      await acquirer.tick();
+      expect(row("local-pinned").notBefore).toBe(now + 2 * hour);
+      expect(waits()).toBe(4);
+
+      windows.delete("codex");
+      windows.delete("own");
+      await acquirer.tick();
+      expect(calls.sort()).toEqual(["local-own", "local-pinned"]);
+      expect(row("local-other").notBefore).toBe(now + 5 * hour);
+      expect(row("local-backoff").notBefore).toBe(now + hour);
+      expect(row("local-backoff").deferCount).toBe(1);
+      expect(row("local-pinned").deferCount).toBe(0);
+    } finally {
+      logs.mockRestore();
+    }
+  });
+
   test("a paused chain still leaves unpinned rows unclaimed", async () => {
     enqueue("local-plain");
     store.enqueue({
@@ -529,6 +629,136 @@ describe("InjectedTaskAcquirer", () => {
 
     expect(store.getById(1)?.status).toBe("running");
     expect(store.getById(1)?.message).toBeUndefined();
+  });
+
+  test("leaves pinned and unpinned rows untouched while admissions are blocked", async () => {
+    enqueue("local-unpinned");
+    store.enqueue({
+      taskKey: "local-pinned",
+      repo: "backend",
+      title: "local-pinned",
+      body: "",
+      taskFile: join(dir, "local-pinned.md"),
+      agent: { harness: "codex" },
+    });
+    // An earlier genuine deferral, whose backoff has passed.
+    const earlier = store.claimNext([], 1_000);
+    store.defer(earlier!.id, {
+      maxDeferrals: 5,
+      backoffMs: () => 1,
+      exhaustedMessage: "",
+      now: 1_000,
+    });
+    const before = store.listPending(-1);
+
+    let blocked = true;
+    const calls: string[] = [];
+    const acquirer = new InjectedTaskAcquirer({
+      store,
+      execute: async (task) => {
+        calls.push(task.taskKey);
+        return true;
+      },
+      admissionsBlocked: () => blocked,
+      isPaused: () => false,
+      harnessLimitedUntil: () => null,
+      intervalSeconds: 3600,
+    });
+    const log = spyOn(console, "log").mockImplementation(() => {});
+    try {
+      for (let tick = 0; tick < 3; tick++) await acquirer.tick();
+      expect(calls).toEqual([]);
+      expect(log).not.toHaveBeenCalled();
+      expect(store.listPending(-1)).toEqual(before);
+      expect(before.map((task) => task.deferCount).sort()).toEqual([0, 1]);
+
+      blocked = false;
+      await acquirer.tick();
+      expect(calls.sort()).toEqual(["local-pinned", "local-unpinned"]);
+      expect(store.hasPending()).toBe(false);
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  test("keeps evaluating dependencies while admissions are blocked", async () => {
+    enqueue("local-base");
+    store.enqueue({
+      taskKey: "local-child",
+      repo: "backend",
+      title: "local-child",
+      body: "",
+      taskFile: join(dir, "local-child.md"),
+      dependsOn: ["local-base"],
+    });
+    const acquirer = new InjectedTaskAcquirer({
+      store,
+      execute: async () => true,
+      admissionsBlocked: () => true,
+      dependenciesUnsupported: "this worker opens no PRs",
+      intervalSeconds: 3600,
+    });
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      await acquirer.tick();
+      expect(warn.mock.calls.flat().join(" ")).toContain("local-child blocked");
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  test("requeues a row the supervisor rejected without using budget or backoff", async () => {
+    enqueue("local-a");
+    const supervisor = createTaskSupervisor({ maxConcurrency: 1, maxConcurrencyPerRepo: 1 });
+    const acquirer = new InjectedTaskAcquirer({
+      store,
+      execute: async (task, _claim, options) => {
+        // The hold begins after the claim, before the job is scheduled.
+        supervisor.holdAdmissions();
+        try {
+          return await supervisor.schedule({
+            id: task.taskKey,
+            source: "test",
+            repo: task.repo,
+            kind: "task",
+            checkoutClass: "task_worktree",
+            run: async (): Promise<TaskExecutionResult> => true,
+          });
+        } catch (error) {
+          if (!(error instanceof JobNotStartedError)) throw error;
+          options?.onNotAdmitted?.();
+          return "deferred";
+        }
+      },
+      admissionsBlocked: () => supervisor.admissionsBlocked(),
+      intervalSeconds: 3600,
+    });
+
+    await acquirer.tick();
+
+    const row = store.getById(1);
+    expect(row?.status).toBe("pending");
+    expect(row?.deferCount).toBe(0);
+    expect(row?.notBefore).toBeUndefined();
+  });
+
+  test("a genuine deferred result still counts and backs off", async () => {
+    enqueue("local-a");
+    const acquirer = new InjectedTaskAcquirer({
+      store,
+      execute: async () => "deferred",
+      admissionsBlocked: () => false,
+      deferBackoffMs: () => 60_000,
+      now: () => Date.now(),
+      intervalSeconds: 3600,
+    });
+
+    await acquirer.tick();
+
+    const row = store.getById(1);
+    expect(row?.status).toBe("pending");
+    expect(row?.deferCount).toBe(1);
+    expect(row?.notBefore).toBeGreaterThan(Date.now());
   });
 
   test("settles a genuine failure that happens during the shutdown window", async () => {

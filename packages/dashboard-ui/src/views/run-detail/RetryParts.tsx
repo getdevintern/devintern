@@ -1,8 +1,13 @@
+import { useId, useState } from "react";
+
 import { StatusBadge } from "@/components/shared";
 import { Button } from "@/components/ui/button";
-import type { RetryAuditEntry, RetryResultRun } from "@/lib/api";
+import { Textarea } from "@/components/ui/textarea";
+import type { NewerAttempt, RetryAuditEntry, RetryResultRun } from "@/lib/api";
+import { MAX_TASK_MESSAGE_CHARS } from "@/lib/api-tasks";
 import { runHash } from "@/lib/routes";
 import { cn, formatTime } from "@/lib/utils";
+import { supersedesRetry } from "./NewerAttempt";
 
 /** First line of a result run's outcome reason, shown for runs that did not succeed. */
 export function resultReasonLine(result: RetryResultRun): string | undefined {
@@ -81,24 +86,73 @@ export function RetryFeedback({
   );
 }
 
+/** Optional reply to the agent, sent with the re-queue of an ad-hoc task. */
+function ReplyField({
+  value,
+  disabled,
+  onChange,
+}: {
+  value: string;
+  disabled: boolean;
+  onChange: (value: string) => void;
+}) {
+  const id = useId();
+  return (
+    <div className="mt-3 max-w-[72ch] space-y-1.5">
+      <label htmlFor={id} className="block text-[0.8125rem] font-medium">
+        Reply to the agent (optional)
+      </label>
+      <Textarea
+        id={id}
+        className="bg-background"
+        value={value}
+        maxLength={MAX_TASK_MESSAGE_CHARS}
+        disabled={disabled}
+        aria-describedby={`${id}-hint`}
+        onChange={(event) => onChange(event.target.value)}
+      />
+      <p id={`${id}-hint`} className="text-xs text-muted-foreground">
+        Answer why the run stopped. The agent follows it on the next run; configured checks still
+        apply.
+      </p>
+    </div>
+  );
+}
+
 /** Inline confirmation strip shown between the first click and the POST. */
 export function RetryConfirm({
   taskKey,
   kind = "task",
+  newerAttempt,
   busy,
   onCancel,
   onConfirm,
 }: {
   taskKey?: string;
   kind?: "task" | "automation" | "injected";
+  /** Newest later run at the same work; named when it succeeded or is in progress. */
+  newerAttempt?: NewerAttempt;
   busy: boolean;
   onCancel: () => void;
-  onConfirm: () => void;
+  /** `message` is the reply typed for an ad-hoc task, when any. */
+  onConfirm: (message?: string) => void;
 }) {
+  const [reply, setReply] = useState("");
   const automation = kind === "automation";
   const injected = kind === "injected";
   return (
     <div className="rounded-md border border-border bg-muted px-3 py-2.5">
+      {newerAttempt && supersedesRetry(newerAttempt) ? (
+        <p className="mb-1.5 max-w-[72ch] text-[0.8125rem] text-foreground">
+          This work was already retried:{" "}
+          <a href={runHash(newerAttempt.id)} className="ref-link font-medium">
+            Run #{newerAttempt.id}
+          </a>{" "}
+          {newerAttempt.status === "in_progress" ? "is in progress" : "succeeded"}
+          {newerAttempt.prNumber !== undefined ? ` (PR #${newerAttempt.prNumber})` : ""}. Retrying
+          can duplicate that work.
+        </p>
+      ) : null}
       <p className="max-w-[72ch] text-[0.8125rem] text-muted-foreground">
         {automation ? (
           <>Start a new run of this automation? The current run stays in history.</>
@@ -116,8 +170,14 @@ export function RetryConfirm({
           </>
         )}
       </p>
+      {injected ? <ReplyField value={reply} disabled={busy} onChange={setReply} /> : null}
       <div className="mt-2.5 flex gap-2">
-        <Button size="sm" variant="destructive" onClick={onConfirm} disabled={busy}>
+        <Button
+          size="sm"
+          variant="destructive"
+          onClick={() => onConfirm(reply.trim() || undefined)}
+          disabled={busy}
+        >
           {busy
             ? automation
               ? "Triggering…"

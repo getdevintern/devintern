@@ -44,6 +44,13 @@ function uniqueHomeChild(name: string): string {
 }
 
 describe("harness state paths", () => {
+  test("grants both the legacy kimi-cli and the Kimi Code state directories", () => {
+    expect(harnessStateAbsolutePaths("kimi", "/home/tester", process.env)).toEqual([
+      "/home/tester/.kimi",
+      "/home/tester/.kimi-code",
+    ]);
+  });
+
   test("defaults dsh state to ~/.dsh", () => {
     delete process.env.DSH_HOME;
     expect(harnessStatePaths("deepseek", process.env)).toEqual([".dsh"]);

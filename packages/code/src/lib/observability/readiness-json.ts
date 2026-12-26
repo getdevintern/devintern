@@ -18,12 +18,17 @@ import {
 import {
   OTHER_LOGIN_METHODS,
   WORKER_PILOT_NOT_STARTED,
+  shellQuote,
   workerLoginCommandFor,
   workspaceEnvPrefixFor,
   workspaceFlagFor,
 } from "../account/worker-pilot";
 import { sampleTaskAddCommand } from "../init/worker-init-first-task";
+import { TRACKER_CAPABILITIES, newWorkspaceQuery } from "../trackers/capabilities";
 import { workspaceConfigPath, workspaceEnvPath } from "../workspace/paths";
+import { SIGN_IN_FOR_GITHUB_LEAD } from "./next-steps-text";
+import { connectTargetLabel, needsDevInternSession, personStepOf } from "./person-step";
+import type { RepoCoverage } from "./plan-coverage";
 import type { ReadinessCheck } from "./readiness";
 import type { WorkerPlan } from "./worker-plan";
 
@@ -41,6 +46,8 @@ export interface ReportCheck {
   status: CheckStatus;
   message: string;
   hint?: string;
+  /** `repo-plan` only: whether Free for public repositories covers the repository. */
+  coverage?: RepoCoverage;
 }
 
 /** Map a readiness row to the JSON check shape. */
@@ -57,6 +64,7 @@ export function toReportCheck(check: ReadinessCheck): ReportCheck {
     status,
     message: condenseMessage(check.detail ?? ""),
     ...(check.hint && status !== "pass" ? { hint: check.hint } : {}),
+    ...(check.coverage ? { coverage: check.coverage } : {}),
   };
 }
 
@@ -209,6 +217,18 @@ export function installAgentStep(
   };
 }
 
+/**
+ * Next step for an installed but signed-out agent. The login is interactive, so
+ * `command` only checks again once a person has signed in.
+ */
+function signInAgentStep(check: ReadinessCheck, recheck: string): NextStep {
+  return {
+    id: "sign-in-agent",
+    message: `${check.hint ?? "Sign in to the agent CLI"}. Then check again with this command`,
+    command: recheck,
+  };
+}
+
 /** `devintern worker login github --no-wait --json` for a workspace. */
 export function signInNoWaitCommand(workspaceDir: string, home?: string, noRelay = false): string {
   return `${workerLoginCommandFor(workspaceConfigPath(workspaceDir), home)} github --no-wait --json${noRelay ? " --no-relay" : ""}`;
@@ -238,10 +258,27 @@ export function signInStep(
   return {
     id: "sign-in",
     message:
-      `${WORKER_PILOT_NOT_STARTED}. The command prints a sign-in url for a person to open and ` +
-      `the --complete command to finish on this host. Other methods: ${OTHER_LOGIN_METHODS}. ` +
+      `${WORKER_PILOT_NOT_STARTED}. The command prints a sign-in url for a person to open, a ` +
+      "confirmation code to enter if the page asks, and the --complete command to finish on this host. " +
+      `Other methods: ${OTHER_LOGIN_METHODS}. ` +
       "A paid LICENSE_KEY in the workspace .env works instead",
     command: signInNoWaitCommand(workspaceDir, home, options.noRelay),
+  };
+}
+
+/**
+ * The sign-in step for a workspace whose entitlement needs no session (a paid
+ * LICENSE_KEY) but that still has to sign in with GitHub, which does.
+ */
+export function signInForGitHubStep(workspaceDir: string, home?: string): NextStep {
+  return {
+    id: "sign-in",
+    message:
+      `${SIGN_IN_FOR_GITHUB_LEAD}. The command prints a sign-in url for a person to open, a ` +
+      "confirmation code to enter if the page asks, and the --complete command to finish on this host. " +
+      `Other methods: ${OTHER_LOGIN_METHODS}. ` +
+      "To skip both sign-ins, set GITHUB_TOKEN instead",
+    command: signInNoWaitCommand(workspaceDir, home),
   };
 }
 
@@ -371,6 +408,47 @@ function defaultFixCommands(workspaceDir: string, home?: string): Required<FixCo
   };
 }
 
+/**
+ * The step for a workspace with nothing to pick up: save the tracker's default
+ * query, as the wizard's Enter does. A tracker without a default (Asana) needs
+ * a query only the user can write, so the command then checks the edited file.
+ */
+export function missingQueryStep(workspaceDir: string, tracker: string, home?: string): NextStep {
+  const lead = "No ready-tasks query is set, so the worker would pick up nothing";
+  const query = newWorkspaceQuery(tracker);
+  if (!query) {
+    const example = TRACKER_CAPABILITIES[tracker]?.queryExample;
+    return {
+      id: "fix-query",
+      message:
+        `${lead}. Set [defaults].task_query in ${workspaceConfigPath(workspaceDir)}` +
+        `${example ? ` (for example \`${example}\`)` : ""}, then check again with this command`,
+      command: doctorCommand(workspaceDir, home),
+    };
+  }
+  return {
+    id: "fix-query",
+    message: `${lead}. This saves the default query for your tracker; change --task-query to select other tasks`,
+    command:
+      `${workspaceEnvPrefixFor(workspaceDir, home)}devintern worker init --non-interactive --yes ` +
+      `--task-query ${shellQuote(query)} --json`,
+  };
+}
+
+/** The {@link missingQueryStep} the `work-sources` row carries when there is nothing to acquire. */
+export function missingQueryStepOf(checks: readonly ReadinessCheck[]): NextStep | undefined {
+  return checks.find((check) => check.id === "work-sources")?.nextStep;
+}
+
+/** Add the query step after the fixes and before the steps that wait for a person to sign in. */
+function withMissingQueryStep(steps: NextStep[], checks: readonly ReadinessCheck[]): NextStep[] {
+  const step = missingQueryStepOf(checks);
+  if (!step) return steps;
+  const signIn = steps.findIndex((s) => s.id === "sign-in" || needsDevInternSession(s.id));
+  const at = signIn < 0 ? steps.length : signIn;
+  return [...steps.slice(0, at), step, ...steps.slice(at)];
+}
+
 function checkSummary(check: ReadinessCheck): string {
   return `${check.label}: ${check.detail ?? "not ready"}${check.hint ? `. ${check.hint}` : ""}`;
 }
@@ -407,6 +485,22 @@ function fixStep(
         command: fixes.query,
       };
     case "repo": {
+      if (check.status === "action") {
+        return {
+          id: "fix-credentials",
+          message: `${summary}. Put a GitHub token for opening pull requests in a 0600 file and re-run setup with it`,
+          command: fixes.credentials,
+        };
+      }
+      if (check.signInFix) {
+        const { url } = check.signInFix;
+        return {
+          id: "fix-repo-access",
+          message: `${summary}. Then run \`${fixes.recheck}\``,
+          command: url ?? fixes.recheck,
+          ...(url ? { url } : {}),
+        };
+      }
       const github = /github/i.test(check.detail ?? "");
       return {
         id: "fix-repo-access",
@@ -462,24 +556,28 @@ export function blockerNextSteps(
   const steps: NextStep[] = [];
   const add = (step: NextStep) => {
     const same = steps.find((s) => s.id === step.id && s.command === step.command);
-    if (same) same.message = `${same.message}; ${step.message}`;
-    else steps.push(step);
+    if (!same) steps.push(step);
+    else if (!same.message.includes(step.message)) {
+      same.message = `${same.message}; ${step.message}`;
+    }
   };
   for (const check of checks) {
     if (check.status !== "action" && check.status !== "fail") continue;
-    if (check.id === "entitlement" && check.status === "action") {
+    const person = personStepOf(check)?.kind;
+    if (person === "sign-in") {
       add(signInStep(options.workspaceDir, options.home, { noRelay: options.noRelay }));
     } else if (check.id === "harness" && check.status === "fail") {
       add(installAgentStep(options.env, { which: options.which, thenCommand: fixes.recheck }));
+    } else if (person === "sign-in-agent") {
+      add(signInAgentStep(check, fixes.recheck));
     } else {
       add(check.nextStep ?? fixStep(check, options, fixes));
     }
   }
-  // Connecting Linear goes through the relay, so signing in comes first.
+  // Connecting Linear, Jira, or Sentry goes through the relay, so signing in comes first.
   if (steps.some((step) => step.id === "sign-in")) {
-    const isLinear = (step: NextStep) =>
-      step.id === "linear_authorize" || step.id === "jira_authorize";
-    return [...steps.filter((step) => !isLinear(step)), ...steps.filter(isLinear)];
+    const needsSignIn = (step: NextStep) => needsDevInternSession(step.id);
+    return [...steps.filter((step) => !needsSignIn(step)), ...steps.filter(needsSignIn)];
   }
   return steps;
 }
@@ -501,28 +599,36 @@ export function setupStateFor(
   setup: SetupState;
   summary: string;
 } {
+  const missingQuery = missingQueryStepOf(checks) !== undefined;
+  const queryNote = missingQuery
+    ? " The ready-tasks query is missing, so the worker would pick up nothing."
+    : "";
   const failed = checks.filter((check) => check.status === "fail");
   if (failed.length > 0) {
     const labels = [...new Set(failed.map((check) => check.label))].join(", ");
     return {
       setup: "not_ready",
-      summary: `${failed.length} check${failed.length === 1 ? "" : "s"} failed (${labels}).`,
+      summary: `${failed.length} check${failed.length === 1 ? "" : "s"} failed (${labels}).${queryNote}`,
     };
   }
   const actions = checks.filter((check) => check.status === "action");
   if (actions.length > 0) {
+    const people = actions.flatMap((check) => personStepOf(check) ?? []);
     const left = [
-      ...(actions.some((check) => check.id === "entitlement") ? ["signing in"] : []),
-      ...actions
-        .filter((check) => check.id === "credentials")
-        .map((check) =>
-          check.nextStep?.id === "jira_authorize" ? "connecting Jira" : "connecting Linear",
-        )
-        .slice(0, 1),
+      ...(people.some((step) => step.kind === "sign-in") ? ["signing in"] : []),
+      ...(people.some((step) => step.kind === "sign-in-agent") ? ["signing in the agent"] : []),
+      ...new Set(
+        people.flatMap((step) =>
+          step.kind === "connect"
+            ? [`connecting ${connectTargetLabel(step.target ?? "linear")}`]
+            : [],
+        ),
+      ),
+      ...(missingQuery ? ["setting the missing ready-tasks query"] : []),
     ];
     return {
       setup: "action_required",
-      summary: `only ${left.join(" and ")} ${left.length > 1 ? "are" : "is"} left; nothing is broken.`,
+      summary: `only ${new Intl.ListFormat("en").format(left)} ${left.length > 1 ? "are" : "is"} left; nothing is broken.`,
     };
   }
   const warnings = checks.filter((check) => check.status === "warn").length;
@@ -531,7 +637,7 @@ export function setupStateFor(
   if (worker?.status === "ok") {
     return {
       setup: "complete",
-      summary: `every check passed${withWarnings} and the worker is ${worker.detail ?? "running"}.`,
+      summary: `every check passed${withWarnings} and the worker is ${worker.detail ?? "running"}.${queryNote}`,
     };
   }
   if (worker?.status === "warn") {
@@ -539,18 +645,19 @@ export function setupStateFor(
       setup: "ready",
       summary:
         `every check passed${withWarnings}, but the worker's state could not be verified here; ` +
-        "check with `devintern worker status` on the host and start the service only if no worker is running there.",
+        "check with `devintern worker status` on the host and start the service only if no worker is running there." +
+        queryNote,
     };
   }
   if (options.serviceUnavailable !== undefined) {
     return {
       setup: "ready",
-      summary: `every check passed${withWarnings}; no background service is available on this host, so run the worker in the foreground (\`devintern worker\`) to finish setup.`,
+      summary: `every check passed${withWarnings}; no background service is available on this host, so run the worker in the foreground (\`devintern worker\`) to finish setup.${queryNote}`,
     };
   }
   return {
     setup: "ready",
-    summary: `every check passed${withWarnings}; start the worker (background service) to finish setup.`,
+    summary: `every check passed${withWarnings}; start the worker (background service) to finish setup.${queryNote}`,
   };
 }
 
@@ -599,7 +706,7 @@ export function buildWorkerDoctorReport(
 ): WorkerDoctorReport {
   const reportChecks = checks.map(toReportCheck);
   const result = resultFor(reportChecks);
-  const nextSteps = blockerNextSteps(checks, options);
+  const nextSteps = withMissingQueryStep(blockerNextSteps(checks, options), checks);
   const worker = checks.find((check) => check.id === "worker");
   if (result === "success" && worker?.status === "warn") {
     nextSteps.push(checkWorkerStep(options.workspaceDir, options.home));

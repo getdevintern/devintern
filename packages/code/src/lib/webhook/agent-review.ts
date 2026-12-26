@@ -4,6 +4,7 @@ import {
   findMaxTurnsReachedLine,
   resolveExecutablePathWithRetry,
 } from "@devintern/agent-harness";
+import type { ProviderBlockedError, UsageLimitSource } from "@devintern/agent-harness";
 import { agentTimeoutMinutes, runAgentProcess } from "../agent/agent-process";
 import type { AgentProcessExit } from "../agent/agent-process";
 import {
@@ -11,6 +12,7 @@ import {
   harnessSpawnEnv,
   HEADLESS_AGENT_STDIO,
 } from "../agent/spawn";
+import { providerBlockedError } from "../agent/provider-block";
 import { resolveAgentEffort, resolveAgentModel } from "../agent/model";
 import { agentSandboxPolicy, getSandbox } from "../agent/sandbox";
 import { createHarnessLogSink } from "../observability/harness-logs";
@@ -22,9 +24,14 @@ interface ReviewAgentResult {
   success: boolean;
   message: string;
   output?: string;
+  /** The agent's stdout alone; stderr can echo the prompt. */
+  stdout?: string;
   maxTurnsReached?: boolean;
   usageLimited?: boolean;
   usageResetHint?: string;
+  usageSource?: UsageLimitSource;
+  /** Set when the provider refused the network of the run. */
+  providerBlocked?: ProviderBlockedError;
 }
 
 /**
@@ -89,9 +96,21 @@ export async function runAgentHarnessForReview(
           command: [resolvedPath, ...agentArgs],
         }),
       },
-      { harness, timeoutMinutes, echo: true },
+      {
+        harness,
+        call: { step: "review-feedback", model: runOptions.model, effort: runOptions.effort },
+        timeoutMinutes,
+        echo: true,
+      },
     );
-    return toReviewResult(exit, harness.supportsMaxTurns === true);
+    const providerBlocked =
+      exit.kind === "exited"
+        ? providerBlockedError(harness, { ...exit, exitCode: exit.code })
+        : undefined;
+    return {
+      ...toReviewResult(exit, harness.supportsMaxTurns === true),
+      ...(providerBlocked ? { providerBlocked } : {}),
+    };
   } catch (error) {
     return {
       success: false,
@@ -131,6 +150,7 @@ function toReviewResult(exit: AgentProcessExit, supportsMaxTurns: boolean): Revi
       output,
       usageLimited: true,
       usageResetHint: usage.resetsAt,
+      usageSource: usage.source,
     };
   }
   if (maxTurnsReached) {
@@ -146,7 +166,7 @@ function toReviewResult(exit: AgentProcessExit, supportsMaxTurns: boolean): Revi
     };
   }
   if (exit.code === 0) {
-    return { success: true, message: "Agent completed successfully", output };
+    return { success: true, message: "Agent completed successfully", output, stdout };
   }
   return {
     success: false,

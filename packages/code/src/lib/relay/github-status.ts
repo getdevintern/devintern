@@ -8,7 +8,8 @@ import {
   loadPendingGitHubPairing,
   pollGitHubPairing,
 } from "./github-pairing";
-import { loadRelayState, resolveRelayUrl, verifiedGitHubRelayRepositories } from "./state";
+import { reportGitHubConnection, reportPrivateOnlyConnect } from "./github-connection";
+import { loadRelayState, RelayDeniedError, resolveRelayUrl } from "./state";
 
 /** Check the pairing a previous `--no-wait` (or interrupted) run recorded, once. */
 export async function connectGitHubStatus(
@@ -18,6 +19,8 @@ export async function connectGitHubStatus(
     workingDir: string;
     relayUrl?: string;
     fetchImpl?: typeof fetch;
+    workerId?: string;
+    takeover?: boolean;
   },
 ): Promise<number> {
   const fail = (error: string, code: string): number => {
@@ -44,25 +47,7 @@ export async function connectGitHubStatus(
     });
     if (polled.kind === "complete") {
       clearPendingGitHubPairing(connectOpts.workingDir);
-      const verified = new Set(
-        verifiedGitHubRelayRepositories(polled.state).map((repository) => repository.repo),
-      );
-      const connected = pairing.repos.filter((repo) => verified.has(repo));
-      const missing = pairing.repos.filter((repo) => !verified.has(repo));
-      if (missing.length > 0) {
-        return fail(
-          `The installation did not grant: ${missing.join(", ")}. Add them to the App installation, then run \`devintern worker connect github\` again.`,
-          "repositories_not_granted",
-        );
-      }
-      console.log(`✅ Connected ${connected.join(", ")} to the relay.`);
-      deps.onOutcome?.({
-        kind: "connected",
-        target: "github",
-        repos: connected,
-        relayUrl: polled.state.relayUrl,
-      });
-      return 0;
+      return reportGitHubConnection(pairing.repos, polled.state, connectOpts, deps);
     }
     if (polled.kind === "expired" || Date.now() >= pairing.expiresAt) {
       clearPendingGitHubPairing(connectOpts.workingDir);
@@ -70,6 +55,12 @@ export async function connectGitHubStatus(
         "The GitHub pairing expired. Start again with `devintern worker connect github --no-wait`.",
         "pairing_expired",
       );
+    }
+    if (polled.kind === "failure" && polled.code === "public_repos_only") {
+      // Nothing is left to finish for private repositories.
+      clearPendingGitHubPairing(connectOpts.workingDir);
+      const denial = new RelayDeniedError(polled.detail, polled.code);
+      return reportPrivateOnlyConnect(denial, connectOpts.workingDir, deps);
     }
     if (polled.kind === "failure") {
       return fail(describeGitHubPairingFailure(polled), polled.code);

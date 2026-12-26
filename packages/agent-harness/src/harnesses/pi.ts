@@ -14,6 +14,7 @@
  * @see https://pi.dev/docs/latest/quickstart
  */
 
+import { classifyOwnStderrMessages } from "../classify-limit.js";
 import { assertModeSupported } from "../modes.js";
 import type { AgentEffort, AgentHarness, AgentRunOptions } from "../types.js";
 
@@ -53,10 +54,21 @@ export function composePiModelWithEffort(
   return `${model}:${effort}`;
 }
 
+/** The limit messages pi's print mode writes to stderr. */
+const PI_LIMIT_MESSAGES = [
+  // A failed request: the status and the provider's error object. OpenAI-style
+  // APIs get a colon after the status, Anthropic's none.
+  /^429:?\s*\{.*\}$/,
+  // ChatGPT subscription limits, which pi's Codex provider words itself.
+  /^you have hit your chatgpt usage limit\b/i,
+  /^you(?:'|’)ve reached your chatgpt workspace(?:'|’)s usage limit\b/i,
+] as const;
+
 export class PiHarness implements AgentHarness {
   readonly name = "pi";
   readonly displayName = "Pi";
   readonly defaultPath = "pi";
+  readonly classifyLimit = classifyOwnStderrMessages(PI_LIMIT_MESSAGES);
   readonly promptFlag = "-p";
   /** No native plan/read-only enforcement documented for headless `pi`. */
   readonly supportedModes = [] as const;

@@ -17,16 +17,16 @@ worker as a separate task and pull request.
 From the monorepo root:
 
 ```sh
-# Local smoke tests: Turbo builds the CLI before running them.
-bunx turbo run test --filter=@devintern/e2e
+# Full offline suite: Turbo builds the CLI before running it.
+bun run test:e2e-local
 gh auth login --hostname github.com # once, if not already logged in
 bun run --filter @getdevintern/code build
 bun run --filter @devintern/e2e test:e2e
 ```
 
 The local suite lists opt-in suites as skipped and planned tracker coverage as
-todo, so `bun run test` (or the Turbo command above) shows what it does not
-exercise. Use the explicit commands below to run those suites.
+todo, so `bun run test:e2e-local` shows what it does not exercise. Use the
+explicit commands below to run those suites.
 
 ### Blank-machine Docker smoke
 
@@ -102,16 +102,21 @@ no broad branch sweep.
 
 The ordinary `test` command runs local harness checks only, including built-CLI
 Git and worker-daemon smoke tests. The `@devintern/e2e#test` Turbo task depends
-on `@getdevintern/code#build`, so `bun run test` builds the CLI before the smoke
-tests instead of running them against whatever `packages/code/dist` was left
-behind. Runs that bypass Turbo — a direct `bun test tests/local` or
+on `@getdevintern/code#build`, so `bun run test:e2e-local` builds the CLI before
+the smoke tests instead of running them against whatever `packages/code/dist`
+was left behind. Runs that bypass Turbo — a direct `bun test tests/local` or
 `bun run --filter @devintern/e2e test` — must build the CLI first (the GitHub E2E
 workflow does); otherwise the smoke tests skip when
 `packages/code/dist/index.js` is absent. The task itself stays uncached so a
 stale result is never replayed locally. The `test` script runs files with
 `bun test --parallel` (one worker process per CPU core), so every test must keep
 its own temp directories, ports, and environment; a direct `bun test tests/local`
-runs the same files serially. Live tests require the explicit
+runs the same files serially.
+
+The `test` script also passes `--timeout=30000`, so tests and hooks that set no
+timeout of their own get 30 seconds instead of Bun's 5 (a busy host can exceed 5
+while running the built CLI). A direct `bun test` keeps Bun's default; pass
+`--timeout 30000` there too. Live tests require the explicit
 `test:e2e` command and fail if configuration is missing; direct `bun test` skips
 the live suite.
 The local suite does not run on pull requests or pushes to `main`. The
@@ -176,7 +181,7 @@ explicit variables and never reads local credentials. Plain HTTP is intended
 for the loopback-only container; use HTTPS for remote instances. Custom CAs,
 SSH aliases and proxies are not covered by this initial suite.
 
-Normal `bun run test` runs only local harness/configuration checks. The live
+The package's `test` script runs only local harness/configuration checks. The live
 GitLab suite requires `test:e2e:gitlab`; `test:e2e` remains the GitHub suite.
 
 Infrastructure references: [GitLab Docker installation](https://docs.gitlab.com/install/docker/installation/),
@@ -398,7 +403,7 @@ GitLab.com project, its labels and the closed issues remain (GitLab.com does not
 permanently delete projects on demand). Missing project/token configuration fails
 the opt-in command before any remote mutation.
 
-Ordinary `bun run test` runs only local harness checks and never the live tracker
+The package's `test` script runs only local harness checks and never the live tracker
 suites.
 
 ### Workspace tracker smoke (read-only)
