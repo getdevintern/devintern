@@ -4,7 +4,7 @@ sidebarLabel: "Automation Packs"
 description: "Install ready-made recurring automations for your repositories, such as dependency security, CI fixes, flaky tests, docs drift, and review lessons, with 'devintern automations add'."
 section: "Automation"
 order: 2.15
-dateModified: 2026-12-03
+dateModified: 2026-12-26
 ---
 
 # Automation Packs
@@ -36,6 +36,8 @@ All packs open a pull request, and a run that finds nothing to do succeeds witho
 Schedules use the worker host's timezone. The CI-based packs read run history through `gh` (GitHub) or `glab` (GitLab), so install and sign in to the matching CLI on the worker host. `review-lessons` reads review comments the same way.
 
 `review-lessons` counts only feedback from reviewers with write access to the repository, and it skips lessons that add undocumented commands, network calls, or secrets, or that loosen a check; it lists those in its report instead. Its pull requests edit the instruction files your coding agents follow. Keep those files under `CODEOWNERS` or on your auto-merge deny list so a human reviews every change to them.
+
+[`devintern worker advise`](./advisor.md#opportunities) suggests `dependency-security` and `docs-drift` for the repositories whose files show a use for them.
 
 ## `add` options
 

@@ -163,6 +163,21 @@ describe("validateCatalog", () => {
     expect(issues.map((issue) => issue.message).join("\n")).toMatch(/allowNoChanges must be/);
   });
 
+  test("usefulWhen takes known signal ids only; without it a pack is not suggested", () => {
+    expect(validateCatalog(makeCatalog()).packs[0]).not.toHaveProperty("usefulWhen");
+    const known = validateCatalog(makeCatalog({ usefulWhen: ["documentation-set"] }));
+    expect(known.packs[0]?.usefulWhen).toEqual(["documentation-set"]);
+    for (const usefulWhen of [["documentation-set", "moon-phase"], [], "documentation-set", [1]]) {
+      const { packs, issues } = validateCatalog(makeCatalog({ usefulWhen }));
+      expect(packs).toHaveLength(0);
+      expect(issues).toMatchObject([
+        { level: "error", message: expect.stringContaining("usefulWhen") },
+      ]);
+    }
+    const suggested = validateCatalog(defaultCatalogDir()).packs.filter((pack) => pack.usefulWhen);
+    expect(suggested.map((pack) => pack.id)).toEqual(["dependency-security", "docs-drift"]);
+  });
+
   test("rejects an invalid schedule", () => {
     const dir = makeCatalog({ schedule: { cron: "not a cron" } });
     const { issues } = validateCatalog(dir);

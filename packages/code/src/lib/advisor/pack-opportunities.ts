@@ -1,0 +1,180 @@
+/**
+ * Bundled automation packs that fit a repository: every signal of the pack's
+ * `usefulWhen` holds in the repository's checkout, and the pack is not
+ * installed there. Reads files only: no agent, no network, no git.
+ */
+
+import { existsSync, readFileSync } from "fs";
+import { join } from "path";
+
+import { validateCatalog } from "../automation/catalog";
+import type { CatalogPack } from "../automation/catalog";
+import {
+  INSTALLED_PACK_COMMENT,
+  installedPromptMatches,
+  packPromptText,
+} from "../automation/install";
+import { AUTOMATION_PROMPTS_DIR } from "../automation/prompt";
+import { gitLabProjectFromRemote, gitHubSlugFromRemote } from "../workspace/env";
+import { parseWorkspaceConfig } from "../workspace/config";
+import type { RepoConfig, WorkspaceConfig } from "../workspace/config-types";
+import { workerWorkspaceView } from "../workspace/manual-only";
+import { workspaceConfigPath, worktreesDir } from "../workspace/paths";
+import { BASE_WORKTREE_NAME, PR_JOB_WORKTREE_NAME } from "../workspace/repo-manager";
+import { CheckoutFiles } from "./checkout-files";
+import { signalEvidence } from "./signals";
+import type { AdvisorOpportunity, OpportunityDraft } from "./types";
+
+/** Titles by pack id: what the repository gains. */
+const TITLES: Record<string, (repo: string) => string> = {
+  "dependency-security": (repo) => `Keep ${repo}'s dependencies free of known vulnerabilities`,
+  "docs-drift": (repo) => `Keep ${repo}'s documentation true as its code changes`,
+};
+
+/**
+ * The worker's persistent checkouts of a repository, in the order they are
+ * looked for: the one automations run in, then the one PR jobs start from.
+ */
+const CHECKOUT_NAMES = [BASE_WORKTREE_NAME, PR_JOB_WORKTREE_NAME];
+
+interface PackWorkspace {
+  config: WorkspaceConfig;
+  workspaceDir: string;
+  /** Automation id → pack id, from the comments `automations add` writes. */
+  installedFrom: ReadonlyMap<string, string>;
+}
+
+/**
+ * Pack ids named by the comment directly above an `[[automations]]` entry, by
+ * the entry's automation id. The TOML parser drops comments, so this reads the
+ * text; a comment it cannot place is left out.
+ */
+export function packIdsFromComments(toml: string): Map<string, string> {
+  const packs = new Map<string, string>();
+  let packId: string | undefined;
+  let inEntry = false;
+  for (const raw of toml.split("\n")) {
+    const line = raw.trim();
+    if (line.startsWith(INSTALLED_PACK_COMMENT)) {
+      packId = /^"([^"]+)"/.exec(line.slice(INSTALLED_PACK_COMMENT.length))?.[1];
+      inEntry = false;
+    } else if (packId === undefined || line === "" || line.startsWith("#")) {
+      continue;
+    } else if (!inEntry) {
+      inEntry = /^\[\[\s*automations\s*\]\]/.test(line);
+      if (!inEntry) packId = undefined;
+    } else {
+      const id = /^id\s*=\s*["']([^"']+)["']/.exec(line)?.[1];
+      if (id) packs.set(id, packId);
+      if (id || line.startsWith("[")) packId = undefined;
+    }
+  }
+  return packs;
+}
+
+/** The workspace as configured now; null when `workspace.toml` is missing or invalid. */
+function readPackWorkspace(workspaceDir: string): PackWorkspace | null {
+  try {
+    const path = workspaceConfigPath(workspaceDir);
+    const text = readFileSync(path, "utf8");
+    return {
+      config: workerWorkspaceView(parseWorkspaceConfig(text, path)),
+      workspaceDir,
+      installedFrom: packIdsFromComments(text),
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Whether `repo` already has the pack, enabled or not, under any id. An entry
+ * without a `repo` counts for every repository.
+ */
+function hasPack(workspace: PackWorkspace, pack: CatalogPack, repo: string): boolean {
+  const prompt = packPromptText(pack);
+  return workspace.config.automations.some(
+    (entry) =>
+      (entry.repo === undefined || entry.repo === repo) &&
+      (entry.id === pack.id ||
+        workspace.installedFrom.get(entry.id) === pack.id ||
+        installedPromptMatches(entry, prompt, workspace.workspaceDir)),
+  );
+}
+
+function checkoutOf(workspaceDir: string, repo: string): string | undefined {
+  return CHECKOUT_NAMES.map((name) => join(worktreesDir(workspaceDir), repo, name)).find((path) =>
+    existsSync(path),
+  );
+}
+
+/** The packs read pull requests with the code host's CLI. */
+function requirements(repo: RepoConfig): string[] | undefined {
+  if (gitHubSlugFromRemote(repo.remote)) return ["gh signed in on the worker host"];
+  const gitLabUrl = repo.env.GITLAB_CODE_HOST_URL ?? repo.env.GITLAB_BASE_URL;
+  if (gitLabProjectFromRemote(repo.remote, gitLabUrl)) return ["glab signed in on the worker host"];
+  return undefined;
+}
+
+/**
+ * Every pack worth suggesting, by repository in configured order, then in
+ * catalog order. Null when the workspace configuration cannot be read.
+ *
+ * @param checkouts - Checkout to read by repository name, instead of the worker's own
+ */
+export function packOpportunities(
+  workspaceDir: string,
+  checkouts: ReadonlyMap<string, string> = new Map(),
+): OpportunityDraft[] | null {
+  const workspace = readPackWorkspace(workspaceDir);
+  if (!workspace) return null;
+  const packs = validateCatalog().packs.filter((pack) => pack.usefulWhen !== undefined);
+  return workspace.config.repos.flatMap((repo) => {
+    const checkout = checkouts.get(repo.name) ?? checkoutOf(workspaceDir, repo.name);
+    if (checkout === undefined) return [];
+    const files = new CheckoutFiles(checkout);
+    const requires = requirements(repo);
+    return packs.flatMap((pack): OpportunityDraft[] => {
+      if (hasPack(workspace, pack, repo.name)) return [];
+      const evidence = (pack.usefulWhen ?? []).map((signal) => signalEvidence(signal, files));
+      if (evidence.length === 0 || evidence.includes(null)) return [];
+      return [
+        {
+          key: `pack:${pack.id}:${repo.name}`,
+          repo: repo.name,
+          title: TITLES[pack.id]?.(repo.name) ?? `${pack.name} for ${repo.name}`,
+          detail: `${repo.name} has ${evidence.join(", and ")}.`,
+          action: { kind: "add_pack", packId: pack.id },
+          ...(requires ? { requires } : {}),
+          docsPath: "/docs/code/automation-packs",
+        },
+      ];
+    });
+  });
+}
+
+/**
+ * Name the id to install a pack under where its own is taken: by another
+ * automation, by a prompt file, or by an earlier one of these opportunities.
+ */
+export function withAutomationIds(
+  opportunities: readonly AdvisorOpportunity[],
+  workspaceDir: string,
+): AdvisorOpportunity[] {
+  const automations = readPackWorkspace(workspaceDir)?.config.automations ?? [];
+  const taken = new Set(automations.map((entry) => entry.id));
+  const isFree = (id: string) =>
+    !taken.has(id) && !existsSync(join(workspaceDir, AUTOMATION_PROMPTS_DIR, `${id}.md`));
+  return opportunities.map((opportunity) => {
+    const { action } = opportunity;
+    if (opportunity.status !== "open" || action.kind !== "add_pack") return opportunity;
+    let id = action.packId;
+    for (let n = 1; !isFree(id); n++) {
+      id = `${action.packId}-${opportunity.repo}${n === 1 ? "" : `-${n}`}`;
+    }
+    taken.add(id);
+    return id === action.packId
+      ? opportunity
+      : { ...opportunity, action: { ...action, automationId: id } };
+  });
+}

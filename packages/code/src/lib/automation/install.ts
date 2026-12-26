@@ -21,6 +21,9 @@ import {
   resolveAutomationPromptPath,
 } from "./prompt";
 
+/** Starts the comment above an installed entry; the quoted pack id follows. */
+export const INSTALLED_PACK_COMMENT = "# Installed from automation pack ";
+
 export interface InstallCatalogPackOptions {
   workspaceDir: string;
   /**
@@ -63,8 +66,13 @@ export function tomlBasicString(value: string): string {
   return `"${escaped}"`;
 }
 
+/** A pack's prompt as installed. */
+export function packPromptText(pack: CatalogPack): string {
+  return pack.prompt.replace(/\r\n/g, "\n").trimEnd();
+}
+
 /** Whether an installed entry's prompt (inline or file) matches the pack's. */
-function installedPromptMatches(
+export function installedPromptMatches(
   existing: AutomationConfig,
   prompt: string,
   workspaceDir: string,
@@ -117,7 +125,7 @@ export function installCatalogPack(options: InstallCatalogPackOptions): InstallC
       `Invalid automation id "${id}": use letters, digits, ".", "_", or "-", starting with a letter or digit.`,
     );
   }
-  const prompt = pack.prompt.replace(/\r\n/g, "\n").trimEnd();
+  const prompt = packPromptText(pack);
 
   const existing = config.automations.find((automation) => automation.id === id);
   if (existing) {
@@ -177,7 +185,7 @@ export function installCatalogPack(options: InstallCatalogPackOptions): InstallC
 
   const lines = [
     "",
-    `# Installed from automation pack "${pack.id}" (version ${pack.version}). ${pack.description}`,
+    `${INSTALLED_PACK_COMMENT}"${pack.id}" (version ${pack.version}). ${pack.description}`,
     "[[automations]]",
     `id = ${tomlBasicString(id)}`,
     `enabled = ${options.disabled ? "false" : "true"}`,
