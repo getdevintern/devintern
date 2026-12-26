@@ -230,6 +230,14 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Missing: A live Datadog account, so the real response shapes, search syntax, permissions, and rate limit headers are only modeled from Datadog's documentation. Source health transitions run through the same acquirer as Sentry and are not repeated here.
 - Last reviewed: 2026-12-26
 
+### `worker connect datadog` without a terminal
+
+- Surface: `devintern worker` surface
+- Status: `default`
+- Evidence: `tests/local/worker-connect-datadog.test.ts` (`bun run --filter @devintern/e2e test`). A working token writes one monitor and a mode-`0600` token file, a second run is refused with `monitor_exists`, and `--yes` replaces only the token. A 401, a 403, and one failing service among several leave `workspace.toml` and `env/` unchanged. A service without open issues is added with a warning. No output holds the token.
+- Missing: The prompts are covered by unit tests only (`packages/code/tests/worker-connect-datadog.test.ts`).
+- Last reviewed: 2026-12-26
+
 ### Sentry auto-fix from a deep workspace path gets a short task worktree name (gap `e2e-services-sentry-long-worktree-name`)
 
 - Surface: `devintern worker` surface
@@ -416,6 +424,13 @@ Priority numbers are the global ranking from the
 - How: `providers/fake-sentry.ts` (now with `updateIssue` for `substatus`/`lastSeen`, `addRegression` for the issue-details `activity` feed, and `issueDetailsRequestCount`) behind the monitor's `base_url`. The PR scenarios add `helpers/github-offline-worker.ts`, so only the GitHub API needs a fetch preload, and flip `FakeGitHubWorkerPulls.pullState` to close or merge the PR. A regression run's task key has one-second resolution, so consecutive regressions are dated in different seconds.
 - Run: `bun run --filter @devintern/e2e test`, or `bun test tests/local/worker-sentry-regression.test.ts` from `packages/e2e`.
 - Prerequisites: the built CLI (`bun run --filter @getdevintern/code build`); otherwise the file skips. `git` on `PATH`. No network or account. About 55 s for all four tests.
+
+### `tests/local/worker-connect-datadog.test.ts`
+
+- Proves: `worker connect datadog --json` checks every service against Datadog before it writes a monitor and its token file.
+- How: the built CLI in a temp workspace, with `providers/fake-datadog.ts` behind `helpers/datadog-redirect-preload.cjs`.
+- Run: `bun run --filter @devintern/e2e test`, or `bun test tests/local/worker-connect-datadog.test.ts` from `packages/e2e`.
+- Prerequisites: the built CLI (`bun run --filter @getdevintern/code build`); otherwise the file skips. No network or account.
 
 ### `tests/local/worker-datadog-monitor.test.ts`
 

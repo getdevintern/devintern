@@ -43,6 +43,7 @@ For trackers, set the tracker credentials (see the table below), then run `devin
 | `devintern worker connect azure-devops`        | Register work item service hooks                                          |
 | `devintern worker connect jira`                | Authorize Jira Cloud with OAuth and register its webhook (`--api-token` prints the manual webhook steps, for a relay without Jira sign-in; `--disconnect` removes it) |
 | `devintern worker connect sentry`              | Install the DevIntern Sentry integration and add auto-fix projects (`--token` uses an auth token instead). With the integration, new issues are picked up right away. See [Sentry Auto-fixes](./sentry-integration.md#instant-issue-events) |
+| `devintern worker connect datadog`             | Add Datadog services as auto-fix monitors with an access token. Polls only; the relay is not used. See [Datadog Auto-fixes](./datadog-integration.md#setup) |
 | `devintern worker connect status`              | Show relay status and repositories still awaiting verification            |
 | `devintern worker connect <target> --takeover` | Move registrations another worker on your account serves to this worker. See [Multiple workers](#multiple-workers-on-one-account) |
 

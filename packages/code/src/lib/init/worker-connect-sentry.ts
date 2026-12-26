@@ -9,7 +9,6 @@ import { createDefaultSupabaseAuthConfig, requireAuthenticatedUser } from "@devi
 
 import { OTHER_LOGIN_METHODS, shellQuote } from "../account/worker-pilot";
 import { resolveWizardPrompts } from "../cli/prompt-session";
-import { Utils } from "../utils";
 import { isSentryCloudUrl } from "../observability/sentry-auth";
 import {
   SENTRY_INTEGRATION_UNAVAILABLE,
@@ -17,13 +16,15 @@ import {
   sentryIntegrationSupport,
 } from "../relay/sentry-integration-availability";
 import { authSessionPath, resolveRelayUrl } from "../relay/state";
-import type { WorkspaceConfig } from "../workspace/config";
-import type { ParsedConnectArgs, WorkerConnectCommandDeps } from "./worker-connect";
+import type { ParsedConnectArgs } from "./worker-connect";
 import type { ConnectNextStep, ConnectTargetJson } from "./worker-connect-json";
+import { failMonitorConnect, resolveMonitorRepo } from "./worker-connect-monitor";
+import type { MonitorConnectContext } from "./worker-connect-monitor";
 import { logSentryMonitors, runSentryIntegrationSetup } from "./worker-sentry-integration";
 import type { SentryIntegrationResult } from "./worker-sentry-integration";
-import { runNonInteractiveSentrySetup, splitProjectSlugs } from "./worker-sentry-noninteractive";
+import { runNonInteractiveSentrySetup } from "./worker-sentry-noninteractive";
 import { runWorkerSentrySetup } from "./worker-sentry-setup";
+import { splitListFlag } from "./worker-token-monitors";
 
 const SENTRY_NO_TERMINAL_MESSAGE =
   "'devintern worker connect sentry' is interactive; run it in a terminal, or pass " +
@@ -31,30 +32,6 @@ const SENTRY_NO_TERMINAL_MESSAGE =
   "with SENTRY_AUTH_TOKEN in the environment or --env-file <path> (mode 0600). Add --json " +
   "for machine-readable output. To install the Sentry integration instead, pass --no-wait, " +
   "then --status.";
-
-export interface SentryConnectContext {
-  config: WorkspaceConfig;
-  workspaceDir: string;
-  parsed: ParsedConnectArgs;
-  deps: WorkerConnectCommandDeps;
-  /** ` --workspace <path>` for follow-up commands, empty for the default workspace. */
-  workspaceSuffix: string;
-}
-
-/** Repository for a Sentry project: `--repo`, else the checkout in `cwd` when it matches one. */
-async function resolveSentryRepo({
-  config,
-  parsed,
-  deps,
-}: SentryConnectContext): Promise<string | undefined> {
-  if (parsed.repo || config.repos.length <= 1) return parsed.repo;
-  const remote = await Utils.executeGitCommand(["remote", "get-url", "origin"], {
-    cwd: deps.cwd ?? process.cwd(),
-  });
-  return remote.success
-    ? config.repos.find((repo) => repo.remote === remote.output.trim())?.name
-    : undefined;
-}
 
 /** Whether the auth-token flow should run without prompts. */
 function tokenFlowRunsNonInteractively(parsed: ParsedConnectArgs): boolean {
@@ -70,20 +47,12 @@ function tokenFlowRunsNonInteractively(parsed: ParsedConnectArgs): boolean {
   );
 }
 
-function fail(context: SentryConnectContext, code: string, error: string, missing?: string[]) {
-  console.error(`❌ ${error}`);
-  context.deps.sink?.docs.push({
-    target: "sentry",
-    result: "failure",
-    code,
-    error,
-    ...(missing ? { missing } : {}),
-  });
-  return 1;
+function fail(context: MonitorConnectContext, code: string, error: string) {
+  return failMonitorConnect(context, { code, error });
 }
 
 /** Add or validate Sentry error-monitor projects with an auth token, prompting or from flags. */
-async function connectWithToken(context: SentryConnectContext): Promise<number> {
+async function connectWithToken(context: MonitorConnectContext): Promise<number> {
   const { workspaceDir, parsed, deps } = context;
   if (!tokenFlowRunsNonInteractively(parsed)) {
     if (!deps.prompt && !process.stdin.isTTY) {
@@ -91,7 +60,7 @@ async function connectWithToken(context: SentryConnectContext): Promise<number> 
     }
     const result = await runWorkerSentrySetup({
       workspaceDir,
-      repoName: await resolveSentryRepo(context),
+      repoName: await resolveMonitorRepo(context),
       prompt: deps.prompt,
       validateSentry: deps.validateSentry,
     });
@@ -100,10 +69,10 @@ async function connectWithToken(context: SentryConnectContext): Promise<number> 
 
   const result = await runNonInteractiveSentrySetup({
     workspaceDir,
-    repoName: await resolveSentryRepo(context),
+    repoName: await resolveMonitorRepo(context),
     flags: {
       organization: parsed.organization,
-      projects: splitProjectSlugs(parsed.projects),
+      projects: splitListFlag(parsed.projects),
       baseUrl: parsed.sentryUrl,
       query: parsed.query,
       envFile: parsed.envFile,
@@ -113,7 +82,7 @@ async function connectWithToken(context: SentryConnectContext): Promise<number> 
     env: deps.env ?? process.env,
     validateSentry: deps.validateSentry,
   });
-  if (!result.ok) return fail(context, result.code, result.error, result.missing);
+  if (!result.ok) return failMonitorConnect(context, result);
   for (const monitor of result.monitors) {
     console.log(
       `✅ Sentry ${monitor.organization}/${monitor.project}: monitor "${monitor.id}" ${monitor.action} ` +
@@ -132,11 +101,11 @@ async function connectWithToken(context: SentryConnectContext): Promise<number> 
 }
 
 /** The connect command with the selection this run was given, plus `extra` flags. */
-function followUpCommand(context: SentryConnectContext, extra: string): string {
+function followUpCommand(context: MonitorConnectContext, extra: string): string {
   const { parsed } = context;
   const flag = (name: string, value: string | undefined) =>
     value === undefined ? "" : ` ${name} ${shellQuote(value)}`;
-  const projects = splitProjectSlugs(parsed.projects).join(",");
+  const projects = splitListFlag(parsed.projects).join(",");
   return (
     `devintern worker connect sentry${extra}` +
     flag("--org", parsed.organization) +
@@ -150,7 +119,7 @@ function followUpCommand(context: SentryConnectContext, extra: string): string {
 }
 
 function authorizeDocument(
-  context: SentryConnectContext,
+  context: MonitorConnectContext,
   { installUrl, expiresAt, checked }: Extract<SentryIntegrationResult, { status: "authorize" }>,
 ): ConnectTargetJson {
   const command = followUpCommand(context, " --status");
@@ -183,7 +152,7 @@ function authorizeDocument(
 }
 
 function projectChoiceDocument(
-  context: SentryConnectContext,
+  context: MonitorConnectContext,
   organization: string,
   projects: string[],
 ): ConnectTargetJson {
@@ -216,7 +185,7 @@ function projectChoiceDocument(
 
 /** Print what the integration setup did and record its `--json` document. */
 function report(
-  context: SentryConnectContext,
+  context: MonitorConnectContext,
   result: Exclude<SentryIntegrationResult, { status: "use_token" }>,
 ): number {
   const docs = context.deps.sink?.docs;
@@ -259,12 +228,12 @@ function report(
       return 2;
     }
     case "failed":
-      return fail(context, result.code, result.error, result.missing);
+      return failMonitorConnect(context, result);
   }
 }
 
 /** The DevIntern session token for the relay, rejecting when nobody is signed in. */
-function accessTokenGetter(context: SentryConnectContext): () => Promise<string> {
+function accessTokenGetter(context: MonitorConnectContext): () => Promise<string> {
   return (
     context.deps.getAccessToken ??
     (async () => {
@@ -275,7 +244,7 @@ function accessTokenGetter(context: SentryConnectContext): () => Promise<string>
 }
 
 async function connectWithIntegration(
-  context: SentryConnectContext,
+  context: MonitorConnectContext,
   relayUrl: string,
   integrationOnly: boolean,
 ): Promise<number> {
@@ -287,7 +256,7 @@ async function connectWithIntegration(
     !parsed.status &&
     Boolean(deps.prompt || process.stdin.isTTY);
   const session = canPrompt ? await resolveWizardPrompts({ prompt: deps.prompt }) : undefined;
-  const repo = await resolveSentryRepo(context);
+  const repo = await resolveMonitorRepo(context);
   let result: SentryIntegrationResult;
   try {
     result = await runSentryIntegrationSetup({
@@ -298,7 +267,7 @@ async function connectWithIntegration(
       log: console.log,
       repoName: repo,
       organization: parsed.organization,
-      projects: splitProjectSlugs(parsed.projects),
+      projects: splitListFlag(parsed.projects),
       query: parsed.query,
       baseUrl: parsed.sentryUrl,
       claim: parsed.claim,
@@ -328,7 +297,7 @@ async function connectWithIntegration(
 
 /** The relay has no integration (or did not say): flags that need it fail, else use a token. */
 async function connectWithoutIntegration(
-  context: SentryConnectContext,
+  context: MonitorConnectContext,
   support: "no" | "unknown",
   integrationOnly: boolean,
 ): Promise<number> {
@@ -348,7 +317,7 @@ async function connectWithoutIntegration(
 }
 
 /** Add Sentry error-monitor projects through the integration or with an auth token. */
-export async function runSentryConnectTarget(context: SentryConnectContext): Promise<number> {
+export async function runSentryConnectTarget(context: MonitorConnectContext): Promise<number> {
   const { parsed, deps } = context;
   const integrationOnly =
     parsed.claim !== undefined || parsed.noWait || parsed.status || parsed.takeover;

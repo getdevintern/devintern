@@ -173,6 +173,13 @@ describe("Datadog monitors in the worker and dashboard", () => {
     expect(await row(unreachable, {})).toMatchObject({
       status: "fail",
       detail: "monitor api-production: no DATADOG_ACCESS_TOKEN",
+      hint: expect.stringContaining("`devintern worker connect datadog --workspace "),
+      nextStep: {
+        id: "datadog_connect",
+        command: expect.stringContaining(
+          "connect datadog --yes --json --site datadoghq.com --service api --repo backend",
+        ),
+      },
     });
     expect(await row(unreachable, { token: "t", offline: true })).toMatchObject({ status: "warn" });
     expect(await row(() => Response.json({ data: [] }), { token: "t" })).toMatchObject({

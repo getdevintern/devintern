@@ -8,17 +8,25 @@ import type { ParsedConnectArgs } from "./worker-connect-args";
 const AUTHORIZATION_TARGETS = new Set(["github", "linear", "jira", "sentry"]);
 
 /** Targets that have no team of their own to select. */
-const TEAMLESS_TARGETS = new Set(["gitlab", "all", "status", "sentry"]);
+const TEAMLESS_TARGETS = new Set(["gitlab", "all", "status", "sentry", "datadog"]);
 
-/** Sentry-only options, for the "only valid for sentry" check. */
-const SENTRY_ONLY_FLAGS: ReadonlyArray<[string, (parsed: ParsedConnectArgs) => boolean]> = [
-  ["--org", (parsed) => parsed.organization !== undefined],
-  ["--project", (parsed) => parsed.projects.length > 0],
-  ["--sentry-url", (parsed) => parsed.sentryUrl !== undefined],
+/** Targets that add error monitors to workspace.toml. */
+const MONITOR_TARGETS = new Set(["sentry", "datadog"]);
+
+type FlagCheck = [flag: string, isSet: (parsed: ParsedConnectArgs) => boolean];
+
+/** Options of every error-monitor target. */
+const MONITOR_FLAGS: readonly FlagCheck[] = [
   ["--query", (parsed) => parsed.query !== undefined],
   ["--env-file", (parsed) => parsed.envFile !== undefined],
   ["--yes", (parsed) => parsed.yes],
   ["--non-interactive", (parsed) => parsed.nonInteractive],
+];
+
+const SENTRY_ONLY_FLAGS: readonly FlagCheck[] = [
+  ["--org", (parsed) => parsed.organization !== undefined],
+  ["--project", (parsed) => parsed.projects.length > 0],
+  ["--sentry-url", (parsed) => parsed.sentryUrl !== undefined],
   ["--token", (parsed) => parsed.token],
   ["--claim", (parsed) => parsed.claim !== undefined],
 ];
@@ -47,8 +55,8 @@ function validateOAuthTrackerArgs(parsed: ParsedConnectArgs): string | undefined
   if (target !== "jira" && parsed.apiToken) {
     return "--api-token is only valid for the Jira connect target.";
   }
-  if (target !== "jira" && parsed.site !== undefined) {
-    return "--site is only valid for the Jira connect target.";
+  if (target !== "jira" && target !== "datadog" && parsed.site !== undefined) {
+    return "--site is only valid for the Jira and Datadog connect targets.";
   }
   if (target !== "linear" && target !== "jira" && parsed.complete !== undefined) {
     return "--complete is only valid for the Linear and Jira connect targets.";
@@ -102,8 +110,8 @@ function validateTargetScope(parsed: ParsedConnectArgs): string | undefined {
   if (parsed.team && TEAMLESS_TARGETS.has(target)) {
     return "--team is only valid for the GitHub and tracker connect targets.";
   }
-  if (parsed.repo && target !== "sentry") {
-    return "--repo is only valid for Sentry connect.";
+  if (parsed.repo && !MONITOR_TARGETS.has(target)) {
+    return "--repo is only valid for Sentry and Datadog connect.";
   }
   if (parsed.disconnect && target !== "gitlab" && target !== "jira") {
     return "--disconnect is only valid for the GitLab and Jira connect targets.";
@@ -111,6 +119,15 @@ function validateTargetScope(parsed: ParsedConnectArgs): string | undefined {
   if (target !== "sentry") {
     const sentryOnly = SENTRY_ONLY_FLAGS.find(([, isSet]) => isSet(parsed));
     if (sentryOnly) return `${sentryOnly[0]} is only valid for the Sentry connect target.`;
+  }
+  if (target !== "datadog" && parsed.services.length > 0) {
+    return "--service is only valid for the Datadog connect target.";
+  }
+  if (!MONITOR_TARGETS.has(target)) {
+    const monitorOnly = MONITOR_FLAGS.find(([, isSet]) => isSet(parsed));
+    if (monitorOnly) {
+      return `${monitorOnly[0]} is only valid for the Sentry and Datadog connect targets.`;
+    }
   }
   if (parsed.noWait && target !== "all" && !AUTHORIZATION_TARGETS.has(target)) {
     return "--no-wait is only valid for the GitHub, Linear, Jira and Sentry connect targets.";
@@ -126,7 +143,7 @@ function validateStatusScope(parsed: ParsedConnectArgs): string | undefined {
 
 /** Flag combinations that are invalid whatever the target. */
 function validateSharedFlags(parsed: ParsedConnectArgs): string | undefined {
-  if (parsed.takeover && parsed.target === "status") {
+  if (parsed.takeover && (parsed.target === "status" || parsed.target === "datadog")) {
     return "--takeover is only valid for relay connect targets (github, gitlab, trackers, sentry).";
   }
   if (parsed.takeover && parsed.disconnect) {
@@ -146,7 +163,7 @@ export function validateConnectArgs(parsed: ParsedConnectArgs): string | undefin
   if (!WORKER_CONNECT_TARGETS.has(parsed.target)) {
     return (
       `Unsupported connect target '${parsed.target}'. ` +
-      "Available: github, gitlab, linear, asana, trello, azure-devops, jira, sentry, status."
+      "Available: github, gitlab, linear, asana, trello, azure-devops, jira, sentry, datadog, status."
     );
   }
   return (
