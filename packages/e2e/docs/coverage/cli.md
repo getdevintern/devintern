@@ -107,8 +107,8 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Surface: `devintern` command surface
 - Status: `default`
 - Evidence: `tests/local/cli-hook-retries.test.ts` (`bun run --filter @devintern/e2e test`): real failing pre-commit hook; repaired retry, `Commit already completed during hook fix`, cap of 1, and 0 retries; a flaky pre-push hook whose repair agent pushes the commit is not run again
-- Missing: Push-side (pre-push) repair on a task run that changes code; webhook review loop. `address-review` hook repair is in the `e2e-cli-address-review-*` rows below (it takes its budget from `HOOK_RETRIES`, not this flag).
-- Last reviewed: 2026-12-24
+- Missing: webhook review loop. `address-review` hook repair is in the `e2e-cli-address-review-*` rows below (it takes its budget from `HOOK_RETRIES`, not this flag).
+- Last reviewed: 2026-12-26
 
 ### `--max-turns`
 
@@ -214,6 +214,30 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Missing: Budget exhaustion through repeated `pre-push` rejections. Observed (unconfirmed intent): a `pre-push` fix turn that changes nothing fails its `git push --dry-run` verification and stops after that one turn, leaving the rest of the budget unused (also asserted, with nothing delivered).
 - Last reviewed: 2026-12-22
 
+### `e2e-cli-diverged-base`
+
+- Surface: one-shot `devintern <task>` in a person's own checkout: a run whose local base branch differs from the remote starts from a clean, documented base
+- Status: `default`
+- Evidence: `tests/local/cli-diverged-base.test.ts` (`cd packages/e2e && bun test tests/local/cli-diverged-base.test.ts`): with one unpushed and one remote-only commit, the pushed task branch holds both plus the task's change, also under `pull.rebase=true` and `pull.ff=only`; when the two conflict, the run succeeds from the local base, which keeps the unpushed commit, with no merge state, unmerged entries or conflict markers left
+- Missing: A base that cannot be fetched; a base checked out in another worktree; conflicts under the hostile pull settings. Offline GitHub fake and local bare remote only, so live behavior is unproven. The worker side is another area.
+- Last reviewed: 2026-12-26
+
+### `e2e-cli-target-branch-line`
+
+- Surface: `Target branch:` in the task description sets the base branch and the PR target
+- Status: `default`
+- Evidence: `tests/local/cli-create-pr-github.test.ts` (`cd packages/e2e && bun test tests/local/cli-create-pr-github.test.ts`): the task branch is cut from the named branch and the PR targets it; the line wins over a different `--pr-target-branch`; `Base branch:` and `PR target:` work the same; a branch missing on the remote falls back to the default branch with a warning that names it
+- Missing: Tracker descriptions (Markdown tasks only); GitLab and Bitbucket; Markdown-decorated lines such as `**Target branch**:`. Offline GitHub fake only, so live behavior is unproven.
+- Last reviewed: 2026-12-26
+
+### `e2e-cli-pre-push-hook-repair`
+
+- Surface: one-shot `devintern <task> --create-pr`, real `pre-push` hook, `--hook-retries`
+- Status: `default`
+- Evidence: `tests/local/cli-hook-retries.test.ts` (`cd packages/e2e && bun test tests/local/cli-hook-retries.test.ts`): one rejection, one `hook-fix` turn whose prompt holds the hook's output, one repaired commit on the remote and one PR; a hook that keeps failing after each repair stops at a cap of 2, and one that never passes stops after 0 or 1 turns, all with a non-zero exit naming the pre-push hook, no remote branch and no PR
+- Missing: A hook that passes the local validation and then rejects the real `git push`; hook managers such as lefthook or husky. Offline GitHub fake only, so live behavior is unproven. Observed (unconfirmed intent): when the hook still fails right after a repair turn, the run stops with `Could not fix pre-push hook errors automatically` and leaves the rest of the budget unused (one turn with `--hook-retries 3`, checked by hand), while the docs describe the flag as the number of repair attempts.
+- Last reviewed: 2026-12-26
+
 ## Backlog
 
 Priority numbers are the global ranking from the
@@ -280,6 +304,18 @@ commit to a local bare remote and writes
 prints `Max retries (1) exceeded`, exits non-zero, and pushes nothing;
 `--hook-retries 0` fails without any repair turn; and an agent that commits
 during the fix is delivered without a duplicate commit.
+
+The `pre-push` scenarios run against the loopback GitHub fake
+(`GitHubStandaloneScenario`), so a created PR, or its absence, is observable.
+The hook logs each verdict and prints a random rejection line, which must reach
+the `hook-fix` prompt and not the implementation prompt. The product runs the
+hook locally before it pushes, so that validation is where the first rejection
+happens. One repair delivers one marker-free commit and one PR. For the cap, the
+hook rejects its odd runs only: each repair passes the product's check and the
+next validation fails again until `--hook-retries 2` is used up. Hooks that
+never pass run with 0 and 1 retries. Every failing case checks that the work was
+committed locally while the remote has no task branch and no PR was requested.
+Prerequisites: `git` and the built CLI.
 
 ```sh
 bun run --filter @getdevintern/code build
@@ -361,3 +397,14 @@ Both assert the fake saw no unexpected route and that the token is absent from o
 ### One-shot `--create-pr` (GitHub)
 
 `tests/local/cli-create-pr-github.test.ts` uses the same fixture with `servePull: false`, so the CLI creates the PR itself from a Markdown task. The remote's HEAD is `e2e-base`: without `--pr-target-branch` the run starts on another branch and the PR still targets `e2e-base`; with the flag it targets that branch. Both assert one `POST /pulls`, a pushed task branch whose parent is the base head, the PR URL on the run record, no unexpected route, and no token in output or fixture files. Run `bun run --filter @getdevintern/code build`, then `bun test tests/local/cli-create-pr-github.test.ts` from `packages/e2e`.
+
+The same file covers the base branch named in the task description. Each case writes one line (`Target branch:`, `Base branch:` or `PR target:`) into the Markdown task and checks both the PR base and the parent of the pushed commit. The precedence case passes `--pr-target-branch` with a third branch, so neither the flag nor the default could satisfy it. The missing-branch case starts on another branch and expects the default branch plus the warning.
+
+### Diverged base branch in a person's checkout
+
+`tests/local/cli-diverged-base.test.ts` uses the same fixture. It commits on the checkout's base without pushing, and pushes a different commit to the remote base from a second clone. With separate files, the local base must become a merge of the two and be the only parent of the pushed task commit. The case with `pull.rebase=true` and `pull.ff=only` sets them in a private `GIT_CONFIG_GLOBAL` file and first shows that a plain `git pull` refuses. With both commits editing `README.md`, the output must report the merge conflict, and then the local base, index, tree and Git state must be as before. Prerequisites: `git` and the built CLI.
+
+```sh
+bun run --filter @getdevintern/code build
+cd packages/e2e && bun test tests/local/cli-diverged-base.test.ts
+```
