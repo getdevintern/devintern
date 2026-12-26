@@ -11,6 +11,7 @@ import { assertStateDbWritable } from "../state/state-write-guard";
 import type { HostActivity } from "./host-activity";
 import type { RepoConfig } from "../workspace/config-types";
 import { readHostActivity } from "./host-store";
+import { withLatestTrials } from "./latest-trials";
 import { withReadDb } from "./read-db";
 import { CheckoutFiles } from "./checkout-files";
 import { AdvisorData } from "./data";
@@ -189,10 +190,11 @@ export function readOpportunities(
     const closed = (["dismissed", "resolved"] as const).flatMap((status) =>
       merged.filter((opportunity) => opportunity.status === status),
     );
+    const listed = options.all ? [...shown, ...closed] : shown;
     return {
-      opportunities: withAutomationIds(
-        options.all ? [...shown, ...closed] : shown,
-        target.workspaceDir,
+      opportunities: withLatestTrials(
+        withAutomationIds(listed, target.workspaceDir),
+        target.dbPath,
       ),
       moreOpportunities: more,
     };

@@ -8,7 +8,7 @@
  * pipeline and the recovery scan.
  */
 
-import { isTrialRun } from "../automation/trial-env";
+import { AUTOMATION_TRIAL_SCHEDULE_ENV, isTrialRun } from "../automation/trial-env";
 import { RUN_ORIGIN_ENV } from "../observability/analytics";
 import type { RunOrigin } from "../state/run-recorder";
 import { WORKSPACE_REPO_ENV, WORKSPACE_TEAM_ENV } from "../workspace/env";
@@ -36,6 +36,17 @@ export interface RunIdentity {
   automationId?: string;
   /** Set for an automation trial. */
   trial?: true;
+  /** Schedule of the tried automation. */
+  trialSchedule?: string;
+}
+
+/** The trial fields of a run record; empty unless `env` belongs to a trial. */
+export function trialIdentity(
+  env: Record<string, string | undefined>,
+): Pick<RunIdentity, "trial" | "trialSchedule"> {
+  if (!isTrialRun(env)) return {};
+  const trialSchedule = env[AUTOMATION_TRIAL_SCHEDULE_ENV];
+  return { trial: true, ...(trialSchedule ? { trialSchedule } : {}) };
 }
 
 /**
@@ -73,6 +84,6 @@ export function resolveRunIdentity(env: NodeJS.ProcessEnv = process.env): RunIde
     team: env[WORKSPACE_TEAM_ENV],
     repo: env[WORKSPACE_REPO_ENV],
     ...(scheduledAutomationId ? { automationId: scheduledAutomationId } : {}),
-    ...(isTrialRun(env) ? { trial: true as const } : {}),
+    ...trialIdentity(env),
   };
 }

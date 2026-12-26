@@ -18,6 +18,7 @@ import { configureSqliteConnection } from "../state/sqlite";
 import { prepareQueueDbDirectory, resolveQueueDbPath } from "../state/webhook-queue";
 import { resolveWorkspaceDir } from "../workspace/paths";
 import { redactSecrets, stripAnsi } from "../observability/worker-logs";
+import { redactDiff } from "../task/diff-redaction";
 import type { ArtifactInput, ArtifactPublication, RunArtifact } from "./types";
 
 export const MAX_ARTIFACT_BYTES = 32 * 1024 * 1024;
@@ -126,8 +127,11 @@ export class ArtifactStore {
     } finally {
       closeSync(fd);
     }
-    if (isTextArtifact(input.mediaType))
-      bytes = Buffer.from(redactSecrets(stripAnsi(bytes.toString("utf8"))));
+    if (isTextArtifact(input.mediaType)) {
+      // A diff is parsed again when it is shown, so its lines have to stay lines.
+      const redact = input.mediaType === "text/x-diff" ? redactDiff : redactSecrets;
+      bytes = Buffer.from(redact(stripAnsi(bytes.toString("utf8"))));
+    }
     if (bytes.length > MAX_ARTIFACT_BYTES) throw new Error("Sanitized artifact exceeds 32 MiB");
     const id = randomUUID();
     const artifact: RunArtifact = {

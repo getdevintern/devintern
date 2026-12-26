@@ -52,7 +52,8 @@ export function initRunsSchema(db: Database): void {
       push_confirmed INTEGER,
       owner_pid INTEGER,
       owner_started_at INTEGER,
-      trial INTEGER NOT NULL DEFAULT 0
+      trial INTEGER NOT NULL DEFAULT 0,
+      trial_schedule TEXT
     )
   `);
 
@@ -98,6 +99,7 @@ export function initRunsSchema(db: Database): void {
     "owner_started_at INTEGER",
     // 1 for an automation trial (`automation/trial-env.ts`): it published nothing.
     "trial INTEGER NOT NULL DEFAULT 0",
+    "trial_schedule TEXT",
   ]);
   // Not unique: one queue claim can produce several runs when the worker changes harnesses.
   db.run("CREATE INDEX IF NOT EXISTS idx_runs_queue_claim ON runs(queue_claim)");

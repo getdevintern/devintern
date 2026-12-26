@@ -10,6 +10,7 @@ import { ArrowRight, ChevronRight } from "lucide-react";
 import { RunResult } from "@/components/RunResult";
 import { StatusBadge } from "@/components/shared";
 import { TicketKey } from "@/components/TicketKey";
+import { TrialBadge } from "@/components/TrialBadge";
 import { formatRunOrigin } from "@/lib/run-origin";
 import { runPrHref, runWorkLink } from "@/lib/run-work";
 import {
@@ -77,6 +78,7 @@ function TaskRow({
         </button>
         <div className="aw-meta">
           {title ? <TicketKey label={work.label} href={work.href} /> : null}
+          <TrialBadge run={run} />
           <span title={run.repo}>{repo ?? formatRunOrigin(run.origin)}</span>
           {run.harness ? <span>{run.harness}</span> : null}
           {entry.attempts > 1 ? <span>attempt {entry.attempts}</span> : null}

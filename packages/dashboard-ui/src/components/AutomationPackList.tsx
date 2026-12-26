@@ -4,7 +4,7 @@
  */
 
 import type { ReactNode } from "react";
-import { Plus } from "lucide-react";
+import { FlaskConical, Plus } from "lucide-react";
 
 import type { PackTarget } from "@/components/AddPackDialog";
 import { PANEL } from "@/components/overview/OverviewPanel";
@@ -62,6 +62,8 @@ function PackRow({
   onAdd: (target: PackTarget) => void;
 }) {
   const admin = useAccessGate("admin");
+  const mayTry = useAccessGate("act").allowed;
+  const open = () => onAdd({ packId: pack.id, ...(repo ? { repo } : {}) });
   return (
     <li
       className="flex min-w-0 flex-col items-start gap-2 px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:gap-4"
@@ -79,19 +81,36 @@ function PackRow({
         </p>
       </div>
       {isDemoMode() ? null : (
-        <Button
-          type="button"
-          size="sm"
-          variant="outline"
-          className="shrink-0 max-sm:h-9"
-          disabled={!canAdd || !admin.allowed}
-          title={admin.hint}
-          aria-label={`Add automation: ${title}`}
-          onClick={() => onAdd({ packId: pack.id, ...(repo ? { repo } : {}) })}
-        >
-          <Plus aria-hidden="true" />
-          Add automation
-        </Button>
+        <div className="flex shrink-0 flex-wrap gap-1.5">
+          {/* With `admin`, the dialog behind Add automation offers the trial. */}
+          {mayTry && !admin.allowed ? (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="max-sm:h-9"
+              disabled={!canAdd}
+              aria-label={`Try it once: ${title}`}
+              onClick={open}
+            >
+              <FlaskConical aria-hidden="true" />
+              Try it once
+            </Button>
+          ) : null}
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="max-sm:h-9"
+            disabled={!canAdd || !admin.allowed}
+            title={admin.hint}
+            aria-label={`Add automation: ${title}`}
+            onClick={open}
+          >
+            <Plus aria-hidden="true" />
+            Add automation
+          </Button>
+        </div>
       )}
     </li>
   );

@@ -18,6 +18,7 @@ const OMISSION_TEXT: Record<PrDiffOmission, string> = {
   "no-content": "No content changes (rename or mode change only).",
   "too-large": "Too large to show here.",
   budget: "Not loaded: this pull request is over the diff size limit.",
+  credentials: "Not shown: this file may hold credentials.",
   unavailable: "The code host sent no text diff for this file.",
 };
 

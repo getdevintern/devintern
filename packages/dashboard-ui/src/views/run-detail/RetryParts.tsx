@@ -123,6 +123,7 @@ function ReplyField({
 export function RetryConfirm({
   taskKey,
   kind = "task",
+  trial = false,
   newerAttempt,
   busy,
   onCancel,
@@ -130,6 +131,8 @@ export function RetryConfirm({
 }: {
   taskKey?: string;
   kind?: "task" | "automation" | "injected";
+  /** The run is a trial, and so is its retry. */
+  trial?: boolean;
   /** Newest later run at the same work; named when it succeeded or is in progress. */
   newerAttempt?: NewerAttempt;
   busy: boolean;
@@ -154,7 +157,9 @@ export function RetryConfirm({
         </p>
       ) : null}
       <p className="max-w-[72ch] text-[0.8125rem] text-muted-foreground">
-        {automation ? (
+        {trial ? (
+          <>Try it once more? Like this run, it uses your subscription and opens no pull request.</>
+        ) : automation ? (
           <>Start a new run of this automation? The current run stays in history.</>
         ) : injected ? (
           <>

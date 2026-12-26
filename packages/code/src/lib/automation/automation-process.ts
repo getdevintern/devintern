@@ -12,7 +12,6 @@ import { join } from "path";
 
 import { runHarnessChain } from "../agent/run-harness-chain";
 import type { AutomationDeferral } from "./state";
-import { isTrialRun } from "./trial-env";
 import { RUN_ORIGIN_ENV } from "../observability/analytics";
 import type { RunOrigin } from "../state/run-recorder";
 import { pinnedHarnessChildEnv } from "../agent/selection";
@@ -24,6 +23,7 @@ import { PROVIDER_BLOCK_COOLDOWN_MS } from "../worker/failover-types";
 import { pinnedChildEnvWithHint } from "../worker/failover-run";
 import { harnessRoute } from "../worker/harness-route";
 import type { HarnessRoute } from "../worker/harness-route";
+import { trialIdentity } from "../task/run-identity";
 import { WORKSPACE_REPO_ENV } from "../workspace/env";
 import { settleJobChildClose } from "../worker/dead-run";
 import { jobMemoryLimitReason, jobMemorySpawn } from "../worker/job-cgroup";
@@ -74,7 +74,7 @@ function settleAutomationChildClose(input: {
           recordIfMissing: {
             origin: childRunOrigin(input.env),
             automationId,
-            ...(isTrialRun(input.env) ? { trial: true as const } : {}),
+            ...trialIdentity(input.env),
           },
         }
       : {}),

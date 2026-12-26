@@ -31,6 +31,7 @@ import { initRunsSchema } from "./run-schema";
 import { listShippedRunCandidates } from "./run-shipped";
 import type { ShippedRunCandidates } from "./run-shipped";
 import { appendStageRow, replaceOutcomeStage, replaceStageRows } from "./run-stage-rows";
+import { trialColumns } from "./run-trial";
 import { prepareQueueDbDirectory, resolveQueueDbPath } from "./webhook-queue";
 import { runOutputsDir } from "../workspace/paths";
 import { ingestRunOutputsFile, insertRunOutputs, listRunOutputs } from "./run-outputs";
@@ -151,11 +152,13 @@ export class RunStore {
   createRun(meta: RunMeta): number {
     const attempt = meta.attempt ?? (meta.taskKey ? this.countRuns(meta.taskKey) + 1 : null);
     const { ownerPid, ownerStartedAt } = ownerProcessColumns(meta);
+    const { trial, trialSchedule } = trialColumns(meta);
     const result = this.db.run(
       `INSERT INTO runs (origin, task_key, tracker, team, harness, branch, repo, pr_number, pr_url,
        automation_id, ticket_key, ticket_url, queue_claim, status, started_at, attempt,
-       dashboard_chat_id, dashboard_proposal_id, dashboard_actor, owner_pid, owner_started_at, trial)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'in_progress', ?, ?, ?, ?, ?, ?, ?, ?)`,
+       dashboard_chat_id, dashboard_proposal_id, dashboard_actor, owner_pid, owner_started_at, trial,
+       trial_schedule)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'in_progress', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         meta.origin,
         meta.taskKey ?? null,
@@ -177,7 +180,8 @@ export class RunStore {
         meta.dashboardActor ?? null,
         ownerPid,
         ownerStartedAt ?? null,
-        meta.trial ? 1 : 0,
+        trial,
+        trialSchedule,
       ],
     );
     return Number(result.lastInsertRowid);

@@ -11,6 +11,7 @@ import { AskButton, SubjectChats } from "@/components/assistant/AskAssistant";
 import { RunResult } from "@/components/RunResult";
 import { EmptyState, StatusBadge, StatusPill } from "@/components/shared";
 import { TrialBadge } from "@/components/TrialBadge";
+import { TryAutomationButton } from "@/components/TryAutomation";
 import { Button } from "@/components/ui/button";
 import { runMatchesFilter, scheduledJobRunsUrl, usePoll } from "@/lib/api";
 import type { AutomationSchedule, AutomationsResponse, RunRecord, RunsResponse } from "@/lib/api";
@@ -409,6 +410,13 @@ export function AutomationDetailView({ automationId }: { automationId: string })
         </StatusPill>
         <div className="toolbar-spacer" />
         <AutomationAsk automationId={automation.id} kind={kind} placement="button" />
+        <TryAutomationButton
+          automation={automation}
+          onDone={() => {
+            refresh();
+            runsState.refresh();
+          }}
+        />
         {isDemoMode() ? null : automation.enabled ? (
           <Button
             size="sm"

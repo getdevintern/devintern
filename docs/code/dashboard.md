@@ -16,7 +16,7 @@ The dashboard shows what the worker has been doing: current and past runs, agent
 | **Overview**    | Worker health, active and queued work, recently finished tasks. The landing page.                              |
 | **Inbox**       | Notifications: what needs you, and what DevIntern changed outside itself. See [Inbox](#inbox).                 |
 | **Runs**        | Full run history, filterable by status, origin, and [outcome class](#why-a-run-did-not-succeed). Search finds runs by part of a ticket key, title, repository, automation id, or branch, or by PR number (`1222` or `#1222`). The search, filters, and page are part of the URL, so Back, reload, and bookmarks keep them. Open a run to follow its stages, read each agent transcript, open the task or PR, retry, or report a problem. A run about one of the agent's PRs also shows whether that PR is open, merged, or closed as of the worker's last check, and **View diff** opens [its changes](#read-a-pr-diff) for open and recently merged PRs. The feasibility check also shows the predicted size of the change (small: up to 150 changed lines, medium: up to 900, large: more) with its reason, and traits such as `ux` or `security`; both are only recorded and do not affect the run. |
-| **Automations** | Recurring automations, estimations, and scheduled jobs, with **Run now**. Without any, it offers the bundled [automation packs](./automation-packs.md#add-from-the-dashboard). |
+| **Automations** | Recurring automations, estimations, and scheduled jobs, with **Run now** and **Try it once**. Without any, it offers the bundled [automation packs](./automation-packs.md#add-from-the-dashboard). |
 | **Pull requests** | The agent's PRs, grouped by repository and switchable between **Open** (awaiting review, oldest first) and **Merged** (up to the 50 most recently merged, newest first), each linked to its ticket. The repository with the first PR in that order is listed first. Merges are recorded when the worker sees them, so PRs merged before this feature and PRs closed without merging are not listed. **Last activity** shows the worker's latest run on each PR (such as an auto-merge escalation or a CI fix), with its status and reason, and links to that run. **Diff** opens the changes, description, and comments in place; see [Read a PR diff](#read-a-pr-diff). |
 | **Workspace**   | A read-only view of `workspace.toml`: routing, repositories, automations, credentials (key names only), and policy. |
 | **Stats**       | Success rates, durations, **PRs merged** (agent PRs whose merge time falls in the window), and **When runs happen**, a weekday × hour heatmap. Use it to move automations into quiet hours, or [share your results](#share-your-results). Success and escalation rates and the median duration exclude auto-merge decisions and runs interrupted by a worker stop or restart (the work resumes in a new run); each is shown on its own line. Also breaks down [what each automation delivers](#compare-automations), [agent time and tokens](#agent-time-and-tokens), [PR outcomes by model](#pr-outcomes-by-model), and the [models of a routing split](#compare-the-models-of-a-split). |
@@ -156,7 +156,7 @@ For a problem that is not tied to one run, choose **Report a bug** at the bottom
 
 ## Run an automation now
 
-Open **Automations**, find the automation, and choose **Run now**. It runs through the same pipeline as a scheduled occurrence. Use it to run routine work early. To see a result without opening a pull request, [try the automation](./automations.md#trying-an-automation-first) instead. Open an automation to read its prompt, schedule, next run, and recent runs.
+Open **Automations**, find the automation, and choose **Run now**. It runs through the same pipeline as a scheduled occurrence. Use it to run routine work early. To see a result without opening a pull request, choose **Try it once** instead, which also works for a disabled automation. See [Trying an automation first](./automations.md#trying-an-automation-first). Open an automation to read its prompt, schedule, next run, and recent runs.
 
 An automation runs in its repository's base checkout, which only one job uses at a time. If the checkout is busy, the automation shows **Waiting for a slot** and starts on its own when the checkout is free.
 
@@ -166,7 +166,7 @@ An automation runs in its repository's base checkout, which only one job uses at
 - **Conflicts** (when `[workspace].conflict_resolution = "scheduled"`): opens the conflict-resolution window now, for the usual grace period (`WORKER_RESOLVE_WINDOW_GRACE_MINUTES`). The next scheduled window does not move.
 - **Auto-merge** (when `[workspace].auto_merge = true`): checks every open agent PR now. The PR must still be green and conflict-free.
 
-**Run now** needs a running worker. A standalone `devintern dashboard` lists automations but cannot run them.
+**Run now** and **Try it once** need a running worker. A standalone `devintern dashboard` lists automations but cannot run them.
 
 ## Delegate a task
 

@@ -45,7 +45,6 @@
   "exports packages/code/src/types/task-tracker.ts TransitionError",
   "exports packages/code/src/webhook-server.ts processIssueCommentAsync",
   "exports packages/dashboard-ui/src/components/shared.tsx StatTile",
-  "exports packages/dashboard-ui/src/lib/api.ts automationRunsUrl",
   "exports packages/e2e/helpers/sandbox.ts pathWithoutNono",
   "exports packages/pm-desktop/src/main/github-auth.ts isGitHubTokenEncryptionAvailable",
   "exports packages/pm-desktop/src/main/menu.ts buildMenuTemplate",

@@ -6,10 +6,10 @@
 
 import type { WorkspaceConfig } from "../workspace/config";
 import { loadCatalogPack } from "./catalog";
-import type { CatalogPack } from "./catalog";
+import type { CatalogPack, CatalogSchedule } from "./catalog";
 import type { AutomationConfig } from "./config";
 import { resolvePackRepo } from "./install";
-import { AUTOMATION_TRIAL_ENV } from "./trial-env";
+import { AUTOMATION_TRIAL_ENV, AUTOMATION_TRIAL_SCHEDULE_ENV } from "./trial-env";
 
 /** A request to try an automation or pack. */
 export interface TrialRequest {
@@ -17,6 +17,11 @@ export interface TrialRequest {
   id: string;
   /** `[[repos]]` name; required for a pack when the worker has several repos. */
   repo?: string;
+  /**
+   * Schedule the person has in mind for a pack. A trial runs once whatever it
+   * says; it is kept with the run for adding the pack afterwards.
+   */
+  schedule?: CatalogSchedule;
 }
 
 /** The entry a trial runs. */
@@ -34,18 +39,27 @@ export type TrialResolution = ({ ok: true } & TrialTarget) | { ok: false; reason
 /** Env of a trial's task subprocess, on top of the automation's own. */
 export function trialRunEnv(
   env: Record<string, string | undefined>,
+  automation: Pick<AutomationConfig, "cron" | "interval">,
 ): Record<string, string | undefined> {
-  return { ...env, [AUTOMATION_TRIAL_ENV]: "1" };
+  return {
+    ...env,
+    [AUTOMATION_TRIAL_ENV]: "1",
+    [AUTOMATION_TRIAL_SCHEDULE_ENV]: automation.cron ?? automation.interval,
+  };
 }
 
 /** The entry `automations add <pack>` would install, in memory only. */
-function packAutomation(pack: CatalogPack, repo: string | undefined): AutomationConfig {
+function packAutomation(
+  pack: CatalogPack,
+  repo: string | undefined,
+  schedule: CatalogSchedule = pack.schedule,
+): AutomationConfig {
   return {
     id: pack.id,
     enabled: false,
     prompt: pack.prompt,
-    ...(pack.schedule.cron ? { cron: pack.schedule.cron } : {}),
-    ...(pack.schedule.interval ? { interval: pack.schedule.interval } : {}),
+    ...(schedule.cron ? { cron: schedule.cron } : {}),
+    ...(schedule.interval ? { interval: schedule.interval } : {}),
     ...(repo ? { repo } : {}),
     openPr: pack.openPr,
     allowNoChanges: pack.allowNoChanges,
@@ -93,7 +107,7 @@ export function resolveTrial(
     const target = resolvePackRepo(config, repo) ?? onlyRepo;
     return {
       ok: true,
-      automation: packAutomation(pack, target),
+      automation: packAutomation(pack, target, request.schedule),
       key: configured ? `${id}@${target}` : id,
     };
   } catch (error) {

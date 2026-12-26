@@ -55,6 +55,8 @@ export interface SeedRun {
   outcome_class?: string;
   failure_stage?: string;
   clean_stop?: number;
+  trial?: number;
+  trial_schedule?: string;
 }
 
 export class AdvisorFixture {

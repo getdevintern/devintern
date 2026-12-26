@@ -804,7 +804,7 @@ export class AutomationAcquirer implements Acquirer {
         ? override(runnable, context)
         : spawnManualAutomationRun(
             runnable,
-            trigger === "trial" ? { ...context, env: trialRunEnv(context.env) } : context,
+            trigger === "trial" ? { ...context, env: trialRunEnv(context.env, runnable) } : context,
             this.resolveAutomationArgs(automation),
             this.options.terminationGraceMs,
           );

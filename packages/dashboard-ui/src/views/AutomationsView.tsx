@@ -14,6 +14,7 @@ import {
 } from "@/components/AutomationActivity";
 import { AutomationGroupHeaderRow } from "@/components/AutomationGroupHeader";
 import { RunResult } from "@/components/RunResult";
+import { TryAutomationButton } from "@/components/TryAutomation";
 import { EmptyState, StatusBadge, StatusPill } from "@/components/shared";
 import { Button } from "@/components/ui/button";
 import {
@@ -128,6 +129,7 @@ function AutomationRow({
   busyId,
   startedId,
   isNext,
+  onTried,
   onRunNow,
   onOpenRun,
   onOpenAutomation,
@@ -136,6 +138,7 @@ function AutomationRow({
   busyId: string | null;
   startedId: string | null;
   isNext: boolean;
+  onTried?: () => void;
   onRunNow: (automation: AutomationSchedule) => void;
   onOpenRun: (id: number) => void;
   onOpenAutomation: (id: string) => void;
@@ -239,32 +242,35 @@ function AutomationRow({
           className="auto-cell-action px-4 py-2.5 text-right align-middle"
           onClick={(event) => event.stopPropagation()}
         >
-          {automation.enabled ? (
-            <Button
-              variant="outline"
-              size="sm"
-              className="auto-touch"
-              disabled={busy || inFlight || !act.allowed}
-              aria-busy={busy || undefined}
-              onClick={() => onRunNow(automation)}
-              aria-label={`Run ${title} now`}
-              title={
-                act.hint ?? (inFlight ? "An occurrence is already in flight" : runNowHint(kind))
-              }
-            >
-              {started ? <Check className="text-success" /> : <Play />}
-              <span className="auto-run-label">
-                {busy ? "Starting…" : started ? "Started" : "Run now"}
+          <div className="auto-actions">
+            <TryAutomationButton automation={automation} onDone={onTried} />
+            {automation.enabled ? (
+              <Button
+                variant="outline"
+                size="sm"
+                className="auto-touch"
+                disabled={busy || inFlight || !act.allowed}
+                aria-busy={busy || undefined}
+                onClick={() => onRunNow(automation)}
+                aria-label={`Run ${title} now`}
+                title={
+                  act.hint ?? (inFlight ? "An occurrence is already in flight" : runNowHint(kind))
+                }
+              >
+                {started ? <Check className="text-success" /> : <Play />}
+                <span className="auto-run-label">
+                  {busy ? "Starting…" : started ? "Started" : "Run now"}
+                </span>
+              </Button>
+            ) : (
+              <span
+                className="text-xs text-muted-foreground"
+                title="Enable this automation in the config to run it manually"
+              >
+                Enable in config
               </span>
-            </Button>
-          ) : (
-            <span
-              className="text-xs text-muted-foreground"
-              title="Enable this automation in the config to run it manually"
-            >
-              Enable in config
-            </span>
-          )}
+            )}
+          </div>
         </TableCell>
       )}
     </TableRow>
@@ -304,6 +310,7 @@ export function AutomationsTable({
   automations,
   busyId,
   startedId = null,
+  onTried,
   onRunNow,
   onOpenRun,
   onOpenAutomation = openAutomationHash,
@@ -311,6 +318,8 @@ export function AutomationsTable({
   automations: AutomationSchedule[];
   busyId: string | null;
   startedId?: string | null;
+  /** Called when a trial's dialog closed. */
+  onTried?: () => void;
   onRunNow: (automation: AutomationSchedule) => void;
   onOpenRun: (id: number) => void;
   onOpenAutomation?: (id: string) => void;
@@ -351,6 +360,7 @@ export function AutomationsTable({
                   busyId={busyId}
                   startedId={startedId}
                   isNext={automation.id === nextId}
+                  onTried={onTried}
                   onRunNow={onRunNow}
                   onOpenRun={onOpenRun}
                   onOpenAutomation={onOpenAutomation}
@@ -555,6 +565,7 @@ export function AutomationsView({ onOpenRun }: { onOpenRun: (id: number) => void
           automations={data.automations}
           busyId={busyId}
           startedId={startedId}
+          onTried={refresh}
           onRunNow={(target) => void runNow(target)}
           onOpenRun={onOpenRun}
         />

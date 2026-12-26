@@ -6,6 +6,7 @@ export {
   REDACTED,
   REDACTED_PRIVATE_KEY,
   redactCredentialShapes,
+  redactPrivateKeyBlocks,
   redactSecretAssignments,
   redactText,
   redactValue,

@@ -12,6 +12,9 @@
 /** Set to `1` on a trial's task subprocess. */
 export const AUTOMATION_TRIAL_ENV = "DEVINTERN_AUTOMATION_TRIAL";
 
+/** Schedule of the tried automation, so its run can offer to add the pack with it. */
+export const AUTOMATION_TRIAL_SCHEDULE_ENV = "DEVINTERN_AUTOMATION_TRIAL_SCHEDULE";
+
 /** Whether `env` belongs to an automation trial. */
 export function isTrialRun(env: Record<string, string | undefined> = process.env): boolean {
   return env[AUTOMATION_TRIAL_ENV] === "1";
