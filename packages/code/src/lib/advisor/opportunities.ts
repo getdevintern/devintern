@@ -102,15 +102,11 @@ function evaluateFocus(
   now: number,
   db?: Database,
 ): Evaluation {
-  const { config } = workspace;
-  const focused = {
-    ...workspace,
-    config: { ...config, repos: config.repos.filter(({ name }) => name === only) },
-  };
-  const { drafts, unknownKeys } = packOpportunities(focused, filesOf, (repo) => {
+  const activityOf = (repo: RepoConfig) => {
     const stored = db ? readHostActivity(db, repo, now) : undefined;
     return live ? withStored(live, stored) : stored;
-  });
+  };
+  const { drafts, unknownKeys } = packOpportunities(workspace, filesOf, activityOf, only);
   return {
     drafts,
     isUnknown: (key) => unknownKeys.has(key),
