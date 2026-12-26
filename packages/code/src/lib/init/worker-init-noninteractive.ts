@@ -60,6 +60,7 @@ import { COMPLETE_SIGN_IN_AFTER_FIX } from "../observability/next-steps-text";
 import { QUERY_LABELS_CHECK } from "./worker-init-query-labels";
 import { emptyOutcome, secretValues } from "./worker-init-run";
 import type { FlagsRun } from "./worker-init-run";
+import { suggestionSteps } from "./worker-init-suggestions";
 import { initRerunCommand, runWorkerInitSteps } from "./worker-init-steps";
 
 export { readEnvFile, wrongQueryLanguage } from "./worker-init-noninteractive-plan";
@@ -378,6 +379,7 @@ async function finishReport(run: FlagsRun): Promise<void> {
   });
   report.nextSteps = await withDevInternSignIn(run, report.nextSteps);
   addRunFirstTask(run, result);
+  if (result === "success") report.nextSteps.push(...(await suggestionSteps(run)));
   handleEnvFile(args, plan, report, result, workspaceDir, run.log);
   report.result = result === "success" && !report.changed ? "unchanged" : result;
   const code = failureCodeFor(report.checks);

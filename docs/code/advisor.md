@@ -68,7 +68,7 @@ For problems with the setup itself, such as missing credentials, run [`devintern
 
 ## Opportunities
 
-An opportunity is an [automation pack](./automation-packs.md) that would be useful in one of your repositories, judged by its files and by its recent CI runs and reviews on GitHub or GitLab. It is not a problem, so it is listed apart from the findings and never appears in the Inbox. Opportunities are shown by `devintern worker advise`, its `--json` output, and MCP; the dashboard does not show them yet.
+An opportunity is an [automation pack](./automation-packs.md) that would be useful in one of your repositories, judged by its files and by its recent CI runs and reviews on GitHub or GitLab. It is not a problem, so it is listed apart from the findings and never appears in the Inbox. Opportunities are shown by `devintern worker advise`, its `--json` output, and MCP, and at the end of `devintern worker init` for the repository you set up; the dashboard does not show them yet.
 
 ```text
 💡 Keep web-app's dependencies free of known vulnerabilities
@@ -93,12 +93,12 @@ Nothing is installed until you run the `Add` command.
 - An opportunity goes away once the pack is installed for that repository, enabled or not and under any id, or once its evidence is gone.
 - Files listed in the root `.gitignore` do not count, and symlinks are not followed.
 - `manual_only` repositories get no suggestions.
-- Files are read from the worker's own checkout of a repository. A repository has none until the worker has run an automation or a pull request job there, so a new one gets no suggestions from its files at first.
+- Files are read from the worker's own checkout of a repository. A repository has none until the worker has run an automation or a pull request job there, so a new one gets no suggestions from its files at first. `devintern worker init` reads the checkout you run it in instead.
 - `Needs` is left out once the worker has found `gh` or `glab` installed and signed in.
 
 ### CI and review history
 
-The running worker looks each repository up on its code host at most once a day, starting a few minutes after it starts, with the [credentials](./configuration.md#github-authentication) its runs in that repository use. It stores the counts, never comment text. `devintern worker advise`, the dashboard, and MCP show the stored counts and do not contact the code host.
+The running worker looks each repository up on its code host at most once a day, starting a few minutes after it starts, with the [credentials](./configuration.md#github-authentication) its runs in that repository use. It stores the counts, never comment text. `devintern worker advise`, the dashboard, and MCP show the stored counts and do not contact the code host. `devintern worker init` looks the repository up once itself, for at most 10 seconds.
 
 - On GitHub, only GitHub Actions runs count, and the token or App needs **Actions** (read) and **Pull requests** (read).
 - GitLab needs [code host support](./gitlab-integration.md) turned on. `flaky-test-finder` is never suggested there, because GitLab lists retried jobs only one pipeline at a time.

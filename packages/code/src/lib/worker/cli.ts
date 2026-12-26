@@ -404,6 +404,7 @@ async function runWorkerInitNonInteractive(args: string[]): Promise<never> {
     report = await runNonInteractiveWorkerInit(parsed.args, {
       log: json ? undefined : (message) => console.log(message),
       tryMode: { scan: runReadOnlyScan },
+      suggestions: {},
     });
   } catch (error) {
     // Still emit a (redacted) failure document so --json stdout stays parseable.
@@ -511,6 +512,7 @@ export async function runInteractiveWorkerInit(args: string[]): Promise<number> 
       devinternLabelOps: defaultDevinternLabelOps,
       githubSignIn: {},
       firstTask: { sampleTicketOps: defaultSampleTicketOps },
+      suggestions: {},
       tryMode: defaultTryDeps(),
       dryRunQuery: async (query) => {
         // A fresh client each time: going back to the tracker step can change the credentials.

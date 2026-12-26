@@ -4,7 +4,7 @@ sidebarLabel: "Worker Headless Setup"
 description: "Use when setting up the worker non-interactively with flags (coding agents, scripts, SSH) or signing in to the Worker Pilot on a host without a terminal."
 section: "Automation"
 order: 2.1
-dateModified: 2026-12-10
+dateModified: 2026-12-26
 ---
 
 # Worker Setup Without a Terminal
@@ -119,7 +119,8 @@ Every `nextSteps` entry has `id`, `message`, and `command`, plus `url` when a pe
 | `fix-credentials`, `fix-query`, `fix-repo-access`, `fix-…` | The fix for a failed check: a corrected re-run of this command, or the page to change token access. `worker doctor` also lists `fix-query` when no ready-tasks query is set |
 | `update`, `retry`                                       | Re-run with `--yes` to change an existing workspace, or re-run after the fixes above               |
 | `add-repo`, `service` or `run-foreground`, `connect`    | Register a repository, install the background service or run the worker in the foreground (left out once `--start` installed the service or deferred it to the sign-in), pair the relay (only when you are signed in already and not paired) |
-| `try-first-task`                                        | Optional, last: queue a small docs-only sample task with `devintern worker add` and watch its run. Listed once a repository is registered, no sign-in is pending, and nothing matches the query; nothing is created for you |
+| `try-first-task`                                        | Optional: queue a small docs-only sample task with `devintern worker add` and watch its run. Listed once a repository is registered, no sign-in is pending, and nothing matches the query; nothing is created for you |
+| `add-automation`                                        | Optional, last: an [automation pack](./automation-packs.md) that fits the repository registered with `--repo-from-cwd`, with the reason and schedule in `message`. Listed up to three times, once `result` is `success` or `unchanged`; setup never installs one. To find them, setup may ask GitHub or GitLab about recent CI runs and reviews, for at most 10 seconds |
 
 `code` values when the command stops early: `invalid_arguments`, `unsupported_tracker`, `env_file_unreadable`, `missing_input` (with a `missing` list), `invalid_query` (for example Jira JQL given to the `github` tracker), `not_a_repository`, `workspace_exists`, `workspace_invalid`, `workspace_busy`, and `write_failed`. After a failed check it is the first failure: `credentials_rejected`, `query_rejected`, `repo_access_denied`, `agent_missing`, `not_entitled`, `service_start_failed`, or `check_failed`.
 

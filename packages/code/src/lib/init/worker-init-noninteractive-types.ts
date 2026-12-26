@@ -11,6 +11,7 @@ import type { PendingSignIn } from "../account/cli";
 import type { NextStep, ReadinessResult, ReportCheck } from "../observability/readiness-json";
 import type { WorkerDoctorDeps, WorkerEntitlementLike } from "../observability/worker-readiness";
 import type { GitHubCliToken, GitHubTokenSource } from "./github-cli-token";
+import type { SetupOpportunityDeps } from "../advisor/setup-opportunities";
 import type { TryDeps } from "./try-mode";
 import type { DevinternLabelOpsFactory } from "./worker-init-label";
 import type { ServiceCommandReport } from "../worker/service-command";
@@ -187,6 +188,8 @@ export interface NonInteractiveInitDeps {
   home?: string;
   /** `--tracker try`: the read-only scan (defaults to none: the docs-only sample). */
   tryMode?: TryDeps;
+  /** Lists automations that fit the repository as next steps; without it none are looked for. */
+  suggestions?: SetupOpportunityDeps;
   /** Finds an executable on PATH for the install-agent step (tests). */
   which?: (command: string) => string | null;
   /** Looks up and creates the `devintern` label (tests); defaults to the tracker API. */

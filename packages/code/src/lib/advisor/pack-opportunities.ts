@@ -149,20 +149,22 @@ export interface PackEvaluation {
  * Judge every pack for every repository. Null when the workspace configuration
  * cannot be read.
  *
- * @param hostActivity - The stored numbers of a repository's code host
- * @param checkouts - Checkout to read by repository name, instead of the worker's own
+ * @param hostActivity - The numbers of a repository's code host
+ * @param options.checkouts - Checkout to read by repository name, instead of the worker's own
+ * @param options.repo - Judge this repository only
  */
 export function packOpportunities(
   workspaceDir: string,
   hostActivity: (repo: RepoConfig) => HostActivity | undefined,
-  checkouts: ReadonlyMap<string, string> = new Map(),
+  { checkouts, repo: only }: { checkouts?: ReadonlyMap<string, string>; repo?: string } = {},
 ): PackEvaluation | null {
   const workspace = readPackWorkspace(workspaceDir);
   if (!workspace) return null;
   const packs = validateCatalog().packs.filter((pack) => pack.usefulWhen !== undefined);
   const unknownKeys = new Set<string>();
-  const drafts = workspace.config.repos.flatMap((repo) => {
-    const checkout = checkouts.get(repo.name) ?? checkoutOf(workspaceDir, repo.name);
+  const repos = workspace.config.repos.filter(({ name }) => only === undefined || name === only);
+  const drafts = repos.flatMap((repo) => {
+    const checkout = checkouts?.get(repo.name) ?? checkoutOf(workspaceDir, repo.name);
     const host = hostActivity(repo);
     const sources = {
       ...(checkout === undefined ? {} : { files: new CheckoutFiles(checkout) }),

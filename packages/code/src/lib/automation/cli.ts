@@ -13,6 +13,7 @@ import { dirname, resolve } from "path";
 import { loadCatalogPack, listCatalogPacks } from "./catalog";
 import type { CatalogPackSummary } from "./catalog";
 import { installCatalogPack } from "./install";
+import { formatSchedule } from "./schedule-text";
 import { resolveWorkspaceDir, workspaceConfigPath } from "../workspace/paths";
 
 const HELP = `Usage: devintern automations <command> [options]
@@ -41,12 +42,6 @@ Examples:
   devintern automations add dependency-security --repo backend
   devintern automations add flaky-test-finder --id flaky-web --repo web
 `;
-
-function formatSchedule(schedule: { cron?: string; interval?: string }): string {
-  if (schedule.cron) return `cron ${schedule.cron}`;
-  if (schedule.interval) return `every ${schedule.interval}`;
-  return "no schedule";
-}
 
 function renderIssueWarnings(issues: { level: string; message: string }[]): void {
   for (const issue of issues) {
