@@ -3,7 +3,6 @@ import type { StackBase } from "../dependencies/gate";
 import { join } from "path";
 import type { DeliveryCheckpoint } from "../task/delivery-checkpoint";
 import {
-  buildHarnessInvocation,
   buildPromptArgs,
   detectIncompleteImplementation,
   detectMaxTurnsReached,
@@ -29,6 +28,7 @@ import type { PipelineConfig, ProjectSettings } from "../../types/settings";
 import type { Task } from "../../types/task-tracker";
 import { WORKSPACE_REPO_ENV } from "../workspace/env";
 import { agentTimeoutMinutes, runAgentProcess } from "./agent-process";
+import { buildWorkerInvocation } from "./worker-mcp";
 import { completedSummaryBeforeLimit, hasCompleteSummary } from "./completed-before-limit";
 import type { AgentProcessExit } from "./agent-process";
 import { postIncompleteAttempt, recordAttemptForRetryGate, returnTaskToTodo } from "./session-halt";
@@ -196,7 +196,11 @@ export async function runAgentSession(
 
   const model = options.sessionModel ?? resolveAgentModel(harness.name);
   const effort = resolveAgentEffort();
-  const { args: agentArgs, env: agentEnv } = await buildHarnessInvocation(harness, resolvedPath, {
+  const {
+    args: agentArgs,
+    env: agentEnv,
+    cleanup: releaseInvocation,
+  } = await buildWorkerInvocation(harness, resolvedPath, {
     maxTurns,
     skipPermissions: true,
     workingDir: process.cwd(),
@@ -259,7 +263,7 @@ export async function runAgentSession(
       completedOutput: completedSummaryBeforeLimit,
       completeResult: hasCompleteSummary,
     },
-  );
+  ).finally(() => releaseInvocation?.());
   sessionTracker?.observe(exit);
 
   const {

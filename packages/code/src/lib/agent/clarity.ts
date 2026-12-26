@@ -1,7 +1,6 @@
 import { existsSync, readFileSync, writeFileSync } from "fs";
 import { join } from "path";
 import {
-  buildHarnessInvocation,
   buildPromptArgs,
   detectMaxTurnsReached,
   findMaxTurnsReachedLine,
@@ -11,6 +10,7 @@ import {
 } from "@devintern/agent-harness";
 import type { AgentHarness, AgentRunOptions } from "@devintern/agent-harness";
 import { agentTimeoutMinutes, runAgentProcess } from "./agent-process";
+import { buildWorkerInvocation } from "./worker-mcp";
 import { completedJsonBeforeLimit, hasCompleteJson } from "./completed-before-limit";
 import { ReadonlyAnalysisError } from "./analysis-mode";
 import { HarnessUnavailableError, detectHarnessStartupFailure } from "./harness-startup";
@@ -84,11 +84,11 @@ export async function runClarityCheck(
   // Read the clarity assessment content
   const clarityContent = readFileSync(clarityFile, "utf8");
 
-  const { args: clarityArgs, env: clarityEnv } = await buildHarnessInvocation(
-    harness,
-    resolvedPath,
-    runOptions,
-  );
+  const {
+    args: clarityArgs,
+    env: clarityEnv,
+    cleanup: releaseInvocation,
+  } = await buildWorkerInvocation(harness, resolvedPath, runOptions);
   console.log(`🔍 Running feasibility assessment with ${harness.displayName}...`);
   console.log(`   Command: ${executablePath} ${clarityArgs.join(" ")}`);
   console.log(`   Input: ${clarityFile}`);
@@ -118,7 +118,7 @@ export async function runClarityCheck(
       completedOutput: completedJsonBeforeLimit(parseClarityResponse),
       completeResult: hasCompleteJson(parseClarityResponse),
     },
-  );
+  ).finally(() => releaseInvocation?.());
 
   if (exit.kind === "spawn_error") {
     if (exit.error.code === "ENOENT") {

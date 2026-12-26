@@ -237,8 +237,15 @@ describe("argument snapshots: codex", () => {
   });
 
   test("MCP server env never reaches the command line", () => {
-    expect(() => assertRunFeaturesSupported(codex, ASSISTANT_RUN)).toThrow(InvalidRunOptionsError);
-    expect(() => codex.buildArgs(ASSISTANT_RUN)).toThrow(/env/);
+    expect(() => assertRunFeaturesSupported(codex, ASSISTANT_RUN)).not.toThrow();
+    const args = codex.buildArgs(ASSISTANT_RUN).join(" ");
+    const env = ASSISTANT_RUN.mcpServers?.devintern?.env ?? {};
+    expect(Object.keys(env).length).toBeGreaterThan(0);
+    for (const value of Object.values(env)) {
+      expect(args).not.toContain(value);
+    }
+    expect(args).toContain("env_vars=");
+    expect(codex.buildEnv?.(ASSISTANT_RUN)).toEqual(env);
     expect(() => assertRunFeaturesSupported(claude, ASSISTANT_RUN)).not.toThrow();
   });
 
