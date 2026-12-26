@@ -310,6 +310,14 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Missing: Expired and corrupt pending files, a rejected code exchange, and the 10-minute wait running out (unit only, `packages/auth/tests/pending-login.test.ts`). Observed (unconfirmed intent): from reading `packages/auth/src/index.ts`, not driven here: a pasted address that carries a provider error is not checked against the pending sign-in, so one from another sign-in deletes the waiting one.
 - Last reviewed: 2026-12-25
 
+### Pipeline artifacts uploaded with the built-in Files SDK uploader (S3-compatible endpoint) (gap `e2e-services-artifact-s3-upload`)
+
+- Surface: External dependency: relay, auth, licensing, and observability services
+- Status: `default`
+- Evidence: `tests/local/services-artifact-s3-upload.test.ts` (`bun run --filter @devintern/e2e test`). A real worker's `uploader: "files-sdk"` pipeline stores the exact PNG bytes as `image/png` under the configured key prefix, the MR note embeds the public URL and never the endpoint, and `worker runs artifacts <id> --json` reports the same URL. `PUT` and `HEAD` carry the configured access key id and region, not the ambient `AWS_ACCESS_KEY_ID` or `AWS_REGION` that the task process inherited. A 403 leaves the run succeeded with its MR, names `Access Denied` in the note, and keeps the artifact available locally. Without `DEVINTERN_ARTIFACT_BUCKET` the run fails naming the variable, with no agent invocation, push, MR, or bucket request. The secret access key is in no output, note, run record, or fixture file the test did not write it to.
+- Missing: Live S3 behavior is unproven: the fake cannot detect provider drift and parses only the `Credential` scope without verifying signatures, so which secret signed a request is not proven. R2 is uncovered, because its endpoint is always `https://<account>.r2.cloudflarestorage.com` and cannot point at a fake. Only an MR on a fake GitLab is driven, not a GitHub PR; `link` presentation, the other required settings, repository `env_file` overrides, and custom uploader modules are not. Observed (unconfirmed intent): with `AWS_SESSION_TOKEN` in the worker's environment, the built CLI sent it as `x-amz-security-token` to the configured endpoint with the artifact access key, although `docs/code/artifacts.md` says ambient AWS credentials are never used (real S3 would be expected to reject that pairing; not tried). The test sets no session-token decoy. The run record's `outcome_reason` for the missing setting can be truncated before the variable name; the worker log has it in full.
+- Last reviewed: 2026-12-26
+
 ## Backlog
 
 Priority numbers are the global ranking from the
@@ -480,3 +488,10 @@ Priority numbers are the global ranking from the
 - How: the built CLI in a temporary workspace, with the session in `<workspace>/state/code/`. The test plays the browser: it reads the hand-off id from the address and arms `providers/fake-cli-auth.ts`, which answers "pending" once, hands the result out once, and rejects any other id, method, content type, or body. `providers/fake-supabase-auth.ts` accepts the code only with the verifier of the address's challenge (`allowCodeExchange`) and revokes the session on `/auth/v1/logout`. `BUN_OPTIONS` preloads the two redirect helpers; `helpers/recording-proxy.ts` must see no request. `DISPLAY` is set and `PATH` starts with fake `xdg-open` and `open` launchers that only leave a mark, so an attempted browser launch is harmless and fails the test.
 - Run: `bun run --filter @devintern/e2e test`, or `bun test tests/local/services-login-hand-off.test.ts` from `packages/e2e`.
 - Prerequisites: the built CLI (`bun run --filter @getdevintern/code build`); otherwise the file skips. No network or account. About 10 s, partly the product's 2 s poll interval.
+
+### `tests/local/services-artifact-s3-upload.test.ts`
+
+- Proves: the Files SDK uploader row above.
+- How: `WorkerFixture` with a fake GitLab forge (`providers/fake-gitlab-artifacts.ts` serves the notes) and `providers/fake-s3.ts`, a loopback bucket that records `PUT` and `HEAD`, can refuse with 403, and lists any other route. Storage settings are written to the fixture workspace's `.env`; decoy `AWS_*` values are in the daemon environment, and the evidence step (`helpers/artifact-evidence.ts`, shared with the GitLab artifact test) records that the task process saw them. `helpers/recording-proxy.ts` must see no request.
+- Run: `bun run --filter @devintern/e2e test`, or `bun test tests/local/services-artifact-s3-upload.test.ts` from `packages/e2e`.
+- Prerequisites: the built CLI (`bun run --filter @getdevintern/code build`); otherwise the file skips. `git` on `PATH`. No network, account, or bucket. About 7 s.
