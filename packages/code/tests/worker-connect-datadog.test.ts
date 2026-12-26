@@ -285,6 +285,20 @@ describe("connect datadog without a terminal", () => {
   });
 });
 
+test.each([[[]], [["--repo", "api"]]])(
+  "flags in a workspace without repositories point to add-repo (%j)",
+  async (repoArgs) => {
+    writeConfig([]);
+    expect(await connect(["--service", "web", "--json", ...repoArgs])).toBe(1);
+    expect(doc()).toMatchObject({
+      code: "repo_required",
+      error: expect.stringContaining("devintern worker add-repo"),
+    });
+    expect(doc()).not.toHaveProperty("missing");
+    expect(searches).toEqual([]);
+  },
+);
+
 describe("connect datadog at a terminal", () => {
   test("asks again after a wrong answer, then stores the typed token", async () => {
     writeConfig(["api", "web"]);
@@ -342,6 +356,14 @@ describe("connect datadog at a terminal", () => {
     expect(await connect(["--repo", "nope"], { prompt })).toBe(1);
     expect(asked).toEqual([]);
     expect(logs.join("\n")).toContain('"nope" does not exist');
+  });
+
+  test("a workspace without repositories fails before any question", async () => {
+    writeConfig([]);
+    const { asked, prompt } = answers();
+    expect(await connect([], { prompt })).toBe(1);
+    expect(asked).toEqual([]);
+    expect(logs.join("\n")).toContain("devintern worker add-repo");
   });
 });
 

@@ -161,8 +161,9 @@ function report(context: MonitorConnectContext, result: DatadogSetupResult): num
 
 async function connectInteractively(context: MonitorConnectContext): Promise<number> {
   const { config, workspaceDir, parsed, deps } = context;
-  // A mistyped --repo must not cost the person the other answers.
-  if (parsed.repo) {
+  // A mistyped --repo or a workspace without repositories must not cost the
+  // person the other answers. Several repositories are fine: the prompts ask.
+  if (parsed.repo || config.repos.length === 0) {
     const workspace = loadMonitorWorkspace(workspaceDir, parsed.repo);
     if ("ok" in workspace) return failMonitorConnect(context, workspace);
   }

@@ -77,6 +77,16 @@ export function loadMonitorWorkspace(
     return { ok: false, code: "write_failed", error: (error as Error).message };
   }
   const names = config.repos.map((repo) => repo.name);
+  // `worker scaffold` creates a workspace without repositories.
+  if (names.length === 0) {
+    return {
+      ok: false,
+      code: "repo_required",
+      error:
+        "This workspace has no repositories yet. " +
+        "Run `devintern worker add-repo` inside a checkout first.",
+    };
+  }
   if (requestedRepo && !names.includes(requestedRepo)) {
     return {
       ok: false,
