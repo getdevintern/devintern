@@ -155,6 +155,34 @@ export function createLimitStub(
   return path;
 }
 
+/** What Claude Code prints when Anthropic refuses the network a request came from. */
+const PROVIDER_BLOCKED_MESSAGE =
+  "API Error: Request blocked before it reached Anthropic's API (HTTP 403) · the network this " +
+  "request came from isn't allowed";
+
+/** Stub that reports the refused network as its final stream-json result and exits non-zero. */
+export function createProviderBlockedStub(dir: string, name: string, invocations: string): string {
+  const path = join(dir, name);
+  const result = {
+    type: "result",
+    subtype: "success",
+    is_error: true,
+    api_error_status: 403,
+    session_id: "e2e-blocked",
+    result: PROVIDER_BLOCKED_MESSAGE,
+  };
+  writeStub(path, [
+    "#!/bin/sh",
+    'if [ "$1" = "--version" ]; then echo "1.0.0 (stub)"; exit 0; fi',
+    recordInvocation(invocations),
+    "cat <<'E2E_PROVIDER_BLOCKED'",
+    JSON.stringify(result),
+    "E2E_PROVIDER_BLOCKED",
+    "exit 1",
+  ]);
+  return path;
+}
+
 /** Fake credential value the secret variant writes; tests assert it never leaves the machine. */
 export const FAKE_SECRET_VALUE = "e2e-fake-secret-value-9f3a1c";
 
