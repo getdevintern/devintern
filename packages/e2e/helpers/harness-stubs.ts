@@ -155,34 +155,6 @@ export function createLimitStub(
   return path;
 }
 
-/** What Claude Code prints when Anthropic refuses the network a request came from. */
-const PROVIDER_BLOCKED_MESSAGE =
-  "API Error: Request blocked before it reached Anthropic's API (HTTP 403) · the network this " +
-  "request came from isn't allowed";
-
-/** Stub that reports the refused network as its final stream-json result and exits non-zero. */
-export function createProviderBlockedStub(dir: string, name: string, invocations: string): string {
-  const path = join(dir, name);
-  const result = {
-    type: "result",
-    subtype: "success",
-    is_error: true,
-    api_error_status: 403,
-    session_id: "e2e-blocked",
-    result: PROVIDER_BLOCKED_MESSAGE,
-  };
-  writeStub(path, [
-    "#!/bin/sh",
-    'if [ "$1" = "--version" ]; then echo "1.0.0 (stub)"; exit 0; fi',
-    recordInvocation(invocations),
-    "cat <<'E2E_PROVIDER_BLOCKED'",
-    JSON.stringify(result),
-    "E2E_PROVIDER_BLOCKED",
-    "exit 1",
-  ]);
-  return path;
-}
-
 /** Fake credential value the secret variant writes; tests assert it never leaves the machine. */
 export const FAKE_SECRET_VALUE = "e2e-fake-secret-value-9f3a1c";
 
@@ -191,6 +163,9 @@ function writeFileLines(path: string, content: string): string[] {
   const dir = path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : ".";
   return [`mkdir -p "${dir}"`, `printf '%s\\n' '${content}' > "${path}"`];
 }
+
+/** Line an interrupted stub appends to the tracked `README.md`. */
+export const PARTIAL_EDIT = "Partial edit by the interrupted agent.";
 
 /**
  * Stub that leaves uncommitted work in its working directory (an edit to a
@@ -207,7 +182,7 @@ export function createPartialWorkLimitStub(
   writeStub(path, [
     "#!/bin/sh",
     recordInvocation(invocations),
-    `printf '%s\\n' 'Partial edit by the interrupted agent.' >> README.md`,
+    `printf '%s\\n' '${PARTIAL_EDIT}' >> README.md`,
     ...writeFileLines("src/partial-work.ts", 'export const partial = "interrupted";'),
     ...(options.secret ? writeFileLines(".env", `API_TOKEN=${FAKE_SECRET_VALUE}`) : []),
     ...limitAndExit(ONE_HOUR_RESET),
@@ -261,7 +236,7 @@ export function createPartialEditArgvLimitOnceStub(
     `printf '%s\\n' '--- spawn' "$@" >> "${argvLog}"`,
     `pwd -P >> "${cwdLog}"`,
     `if [ "$(wc -l < "${invocations}")" -le 1 ]; then`,
-    `printf '%s\\n' 'Partial edit by the interrupted agent.' >> README.md`,
+    `printf '%s\\n' '${PARTIAL_EDIT}' >> README.md`,
     ...limitAndExit(ONE_HOUR_RESET),
     "fi",
     delegateTo(agentPath),
@@ -308,6 +283,72 @@ export function createFinishedThenLimitStub(
     ...result,
     ...(options.trailing ? [`printf '%s\\n' '${options.trailing}'`] : []),
     ...limitAndExit(ONE_HOUR_RESET),
+  ]);
+  return path;
+}
+
+/** Claude Code's report of a provider that refused the host's network. */
+export const PROVIDER_REFUSAL =
+  "API Error: Request blocked before it reached Anthropic's API (HTTP 403) · the network this " +
+  "request came from isn't allowed";
+
+/** Shell lines that end a run the way a refused Claude Code does: a failed 403 result. */
+function refuseAndExit(): string[] {
+  const result = {
+    type: "result",
+    subtype: "success",
+    is_error: true,
+    api_error_status: 403,
+    session_id: "e2e-blocked",
+    result: PROVIDER_REFUSAL,
+  };
+  return ["cat <<'E2E_REFUSAL'", JSON.stringify(result), "E2E_REFUSAL", "exit 1"];
+}
+
+/**
+ * Stub that the provider refuses while `flagFile` exists (always, without one),
+ * and that delegates to the fixture agent otherwise. With `partialWork` it
+ * first appends {@link PARTIAL_EDIT} to the tracked `README.md`.
+ */
+export function createProviderBlockedStub(
+  dir: string,
+  name: string,
+  invocations: string,
+  options: { agentPath?: string; flagFile?: string; partialWork?: boolean } = {},
+): string {
+  const path = join(dir, name);
+  const refuse = [
+    ...(options.partialWork ? [`printf '%s\\n' '${PARTIAL_EDIT}' >> README.md`] : []),
+    ...refuseAndExit(),
+  ];
+  writeStub(path, [
+    "#!/bin/sh",
+    'if [ "$1" = "--version" ]; then echo "1.0.0 (stub)"; exit 0; fi',
+    recordInvocation(invocations),
+    ...(options.flagFile ? [`if [ -e "${options.flagFile}" ]; then`, ...refuse, "fi"] : refuse),
+    ...(options.agentPath ? [delegateTo(options.agentPath)] : []),
+  ]);
+  return path;
+}
+
+/**
+ * Stub whose run succeeds through the fixture agent and whose output then ends
+ * with the refusal text, as a report quoting it would.
+ */
+export function createQuotingStub(
+  dir: string,
+  name: string,
+  invocations: string,
+  agentPath: string,
+): string {
+  const path = join(dir, name);
+  writeStub(path, [
+    "#!/bin/sh",
+    recordInvocation(invocations),
+    `"${process.execPath}" "${agentPath}" "$@" || exit $?`,
+    "cat <<'E2E_QUOTE'",
+    PROVIDER_REFUSAL,
+    "E2E_QUOTE",
   ]);
   return path;
 }
