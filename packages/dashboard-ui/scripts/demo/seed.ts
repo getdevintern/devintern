@@ -19,6 +19,7 @@ import { AutomationStateStore } from "../../../code/src/lib/automation/state";
 import { RunStore } from "../../../code/src/lib/state/run-recorder";
 import { WebhookQueue } from "../../../code/src/lib/state/webhook-queue";
 import { WorkerState } from "../../../code/src/lib/state/worker-state";
+import { ADVISOR_RUNS, QUIET_AUTOMATION, QUIET_CRON, seedAdvisor } from "./seed-advisor";
 import { seedOlderAutomationRuns } from "./seed-automation-runs";
 import { createRunDescriptions } from "./seed-descriptions";
 import { DELEGATED_RUN, DELEGATING_AUTOMATION, seedLineage } from "./seed-lineage";
@@ -29,10 +30,11 @@ import {
   featuredDelivery,
   featuredReviewDetail,
 } from "./seed-featured";
-import { MODEL_SPLIT_TOML, seedModelSplit } from "./seed-model-split";
+import { seedModelSplit } from "./seed-model-split";
 import { SHIPPED_AUTOMATION_RUNS, seedAutoMergeHold, seedAutoMerges } from "./seed-pr-activity";
 import { seedRetries } from "./seed-retries";
 import { seedUsage } from "./seed-usage";
+import { WORKSPACE_ENV, WORKSPACE_TOML } from "./seed-workspace";
 
 const MIN = 60_000;
 const HOUR = 60 * MIN;
@@ -48,144 +50,6 @@ const ago = (minutes: number): number => now - minutes * MIN;
 // ---------------------------------------------------------------------------
 // Workspace config (dummy credentials only)
 // ---------------------------------------------------------------------------
-
-const WORKSPACE_TOML = `[workspace]
-worktrees_ttl_days = 7
-dashboard = true
-
-[workspace.execution]
-isolation = "best_effort_host"
-max_concurrency = 3
-max_concurrency_per_repo = 1
-
-[defaults]
-worker_task_args = "--create-pr --auto-review"
-poll_interval = 60
-pr_labels = ["devintern"]
-
-[[teams]]
-name = "engineering"
-tracker = "jira"
-task_query = "project = PROJ AND labels = devintern AND statusCategory != Done"
-
-[[teams]]
-name = "product"
-tracker = "linear"
-task_query = '{"team":{"key":{"eq":"PRD"}}}'
-repo = "web"
-
-[[teams]]
-name = "developer-tools"
-tracker = "github"
-task_query = "is:open label:devintern"
-repo = "sdk"
-
-[[repos]]
-name = "api"
-remote = "git@github.com:acme/api.git"
-default_branch = "main"
-
-[[repos]]
-name = "web"
-remote = "git@github.com:acme/web.git"
-default_branch = "main"
-
-[[repos]]
-name = "infra"
-remote = "git@github.com:acme/infra.git"
-default_branch = "main"
-
-[[repos]]
-name = "sdk"
-remote = "git@github.com:acme/sdk.git"
-default_branch = "main"
-
-[[routing.rules]]
-team = "engineering"
-repo = "api"
-project = "PROJ"
-components = ["api"]
-
-[[routing.rules]]
-team = "engineering"
-repo = "infra"
-project = "PROJ"
-components = ["infra"]
-
-[worker]
-auto_update = true
-
-[worker.schedule]
-active = ["00:00-23:59"]
-timezone = "UTC"
-
-[[automations]]
-id = "log-triage"
-enabled = true
-cron = "0 6 * * *"
-repo = "api"
-open_pr = true
-allow_no_changes = true
-prompt = "Review the last 24 hours of production error logs, group recurring failures, and fix the most frequent one that has a clear root cause."
-
-[[automations]]
-id = "repair-failing-main"
-enabled = true
-interval = "12h"
-repo = "api"
-open_pr = true
-allow_no_changes = true
-prompt = "If the latest CI run on main is red, find the failing job and open a pull request that repairs it. Make no changes when main is green."
-
-[[automations]]
-id = "dependency-updates"
-enabled = true
-cron = "0 9 * * 1"
-repo = "web"
-open_pr = true
-allow_no_changes = true
-prompt = "Update outdated dependencies with safe minor and patch releases, run the test suite, and open one pull request."
-
-[[automations]]
-id = "docs-drift"
-enabled = true
-cron = "0 10 * * 4"
-repo = "web"
-open_pr = true
-allow_no_changes = true
-prompt = "Compare the documentation with the current code and fix the pages that have drifted."
-
-[[automations]]
-id = "security-audit"
-enabled = true
-cron = "0 8 * * 3"
-repo = "api"
-open_pr = true
-allow_no_changes = true
-prompt = "Audit dependencies and configuration for known vulnerabilities and fix what can be fixed safely."
-
-[[error_monitors]]
-id = "api-production"
-provider = "sentry"
-repo = "api"
-team = "engineering"
-organization = "acme"
-project = "api"
-query = "environment:production level:error"
-min_occurrences = 5
-max_per_tick = 3
-comment_on_action = true
-${MODEL_SPLIT_TOML}`;
-
-// Dummy values only: the dashboard shows variable names, never values.
-const WORKSPACE_ENV = `AGENT_HARNESS=claude-code,codex
-GITHUB_TOKEN=ghp_demo_not_a_real_token
-JIRA_BASE_URL=https://acme.atlassian.net
-JIRA_EMAIL=worker@acme.example
-JIRA_API_TOKEN=demo_not_a_real_token
-LINEAR_API_KEY=lin_api_demo_not_a_real_key
-SENTRY_AUTH_TOKEN=sntrys_demo_not_a_real_token
-`;
 
 // Clear previous contents (not the directory itself: it may be a mount point).
 mkdirSync(workspaceDir, { recursive: true });
@@ -261,6 +125,7 @@ const CRONS: Record<string, string> = {
   "dependency-updates": "0 9 * * 1",
   "docs-drift": "0 10 * * 4",
   "security-audit": "0 8 * * 3",
+  [QUIET_AUTOMATION]: QUIET_CRON,
 };
 
 const RUNS: DemoRun[] = [
@@ -685,6 +550,8 @@ RUNS.push({
 
 // Automation runs that did their job without opening a PR (Stats "shipped").
 RUNS.push(...SHIPPED_AUTOMATION_RUNS);
+// Recurring problems for the Overview's Advisor section.
+RUNS.push(...ADVISOR_RUNS);
 
 // Cron automations ran at their real last occurrence.
 for (const [id, cron] of Object.entries(CRONS)) {
@@ -823,13 +690,15 @@ function seedStages(runId: number, run: DemoRun, started: number): void {
   const at = (fraction: number): number => started + Math.round(dur * fraction * MIN);
 
   if (run.origin === "pr_mention" || run.origin === "ci_fix") {
-    stage(
-      "change_request",
-      "succeeded",
-      run.pr ? `Updated pull request #${run.pr}` : null,
-      at(0.9),
-    );
-    stage("outcome", "succeeded", defaultReason(run), at(1));
+    if (run.status === "succeeded") {
+      stage(
+        "change_request",
+        "succeeded",
+        run.pr ? `Updated pull request #${run.pr}` : null,
+        at(0.9),
+      );
+    }
+    stage("outcome", run.status, run.reason ?? defaultReason(run), at(1));
     return;
   }
   if (run.status === "in_progress") {
@@ -957,6 +826,7 @@ for (const id of [
   "dependency-updates",
   "docs-drift",
   "security-audit",
+  QUIET_AUTOMATION,
 ]) {
   const cron = CRONS[id];
   const last = RUNS.find((r) => r.automation === id);
@@ -990,6 +860,7 @@ if (delegatingRunId !== undefined) {
 db.close();
 store.close();
 state.close();
+seedAdvisor({ dbPath, workspaceDir, ago });
 
 console.log(`Seeded ${RUNS.length} runs into ${dbPath}`);
 console.log(`Featured run: ${FEATURED} (run id ${idByKey.get(FEATURED)})`);

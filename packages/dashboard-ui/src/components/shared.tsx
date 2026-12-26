@@ -173,12 +173,15 @@ export function EmptyState({
  * options) stay compact and leave room for the table.
  */
 export function FilterGroup<T extends string>({
+  label,
   options,
   value,
   onChange,
   formatLabel,
   className,
 }: {
+  /** Accessible name of the group. */
+  label?: string;
   options: readonly T[];
   value: T;
   onChange: (next: T) => void;
@@ -187,6 +190,7 @@ export function FilterGroup<T extends string>({
 }) {
   return (
     <ToggleGroup
+      aria-label={label}
       type="single"
       size="sm"
       value={value}

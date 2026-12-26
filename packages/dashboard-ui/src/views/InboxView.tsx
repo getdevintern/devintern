@@ -39,6 +39,7 @@ import type {
 import { isDemoMode } from "@/lib/demo";
 import { centerHorizontally } from "@/lib/scroll";
 import { formatTime } from "@/lib/utils";
+import { InboxAdvisorRow, useAdvisorWarnings } from "@/views/InboxAdvisor";
 import { InboxSuggestions } from "@/views/InboxSuggestions";
 
 const PAGE_SIZE = 50;
@@ -251,6 +252,8 @@ export function InboxView() {
   };
 
   const rows = data?.notifications ?? [];
+  const advisorWarnings = useAdvisorWarnings();
+  const showAdvisor = (tab === "needs_you" || tab === "all") && advisorWarnings.length > 0;
   const empty = EMPTY_COPY[tab];
   return (
     <div className="inbox-view grid min-w-0 gap-4">
@@ -299,6 +302,8 @@ export function InboxView() {
         </p>
       ) : null}
 
+      {showAdvisor ? <InboxAdvisorRow findings={advisorWarnings} now={now} /> : null}
+
       {!data ? (
         error ? (
           <EmptyState title="Could not load notifications" body={error} />
@@ -310,11 +315,14 @@ export function InboxView() {
           />
         )
       ) : rows.length === 0 ? (
-        <EmptyState
-          icon={Inbox}
-          title={empty.title}
-          body={showResolved ? empty.resolvedBody : empty.body}
-        />
+        // "Nothing needs you" would contradict the advisor row above it.
+        showAdvisor ? null : (
+          <EmptyState
+            icon={Inbox}
+            title={empty.title}
+            body={showResolved ? empty.resolvedBody : empty.body}
+          />
+        )
       ) : (
         <section aria-label={INBOX_TAB_LABELS[tab]} className="grid gap-2">
           <ul className="divide-y divide-border overflow-hidden rounded-lg border border-border bg-card">

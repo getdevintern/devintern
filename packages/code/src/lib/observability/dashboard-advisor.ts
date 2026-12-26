@@ -1,8 +1,14 @@
-/** `GET /api/advisor` (and `devintern worker advise --json`). */
+/**
+ * The advisor over HTTP: `GET /api/advisor` (and `devintern worker advise
+ * --json`), and the Dismiss / Reopen actions
+ * (`POST /api/advisor/findings/:key/dismiss|reopen`).
+ */
 
-import { readAdvisor } from "../advisor/evaluate";
+import { existsSync } from "fs";
+
+import { readAdvisor, setFindingStatus } from "../advisor/evaluate";
 import type { DashboardData } from "./dashboard-data";
-import { badRequest } from "./dashboard-responses";
+import { badRequest, conflict } from "./dashboard-responses";
 import type { ApiResponse } from "./dashboard-responses";
 
 /**
@@ -19,5 +25,62 @@ export function handleAdvisor(data: DashboardData, params: URLSearchParams): Api
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     return { status: 500, body: { error: `could not read the workspace database: ${message}` } };
+  }
+}
+
+const FINDING_ACTION_PATH = /^\/api\/advisor\/findings\/([^/]+)\/(dismiss|reopen)$/;
+/** Longest dismissal reason stored. */
+const MAX_REASON_CHARS = 500;
+
+/** The optional `reason` of a dismiss body, or why the body is invalid. */
+function parseReason(body: unknown): { reason?: string } | { error: string } {
+  if (typeof body !== "object" || body === null || !("reason" in body)) return {};
+  if (typeof body.reason !== "string") return { error: "reason must be a string" };
+  const reason = body.reason.trim();
+  if (reason.length > MAX_REASON_CHARS) {
+    return { error: `reason must be at most ${MAX_REASON_CHARS} characters` };
+  }
+  return reason ? { reason } : {};
+}
+
+function decodeKey(segment: string): string | null {
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Route `POST /api/advisor/findings/:key/dismiss|reopen`; null for any other
+ * path. The key is URL-encoded, and dismiss takes an optional `{ reason }`.
+ */
+export async function routeAdvisorWrite(
+  data: DashboardData,
+  pathname: string,
+  readBody: () => Promise<unknown>,
+): Promise<ApiResponse | null> {
+  const match = FINDING_ACTION_PATH.exec(pathname);
+  if (!match) return null;
+  const key = decodeKey(match[1]);
+  if (key === null) return badRequest("finding key is not valid URL encoding");
+  const action = match[2];
+  const parsed = action === "dismiss" ? parseReason(await readBody()) : {};
+  if ("error" in parsed) return badRequest(parsed.error);
+  const notFound = { status: 404, body: { error: `no advisor finding "${key}"` } };
+  if (!existsSync(data.queueDbPath)) return notFound;
+  try {
+    const change = setFindingStatus(
+      { dbPath: data.queueDbPath, workspaceDir: data.workspaceDir },
+      key,
+      action === "dismiss" ? { status: "dismissed", ...parsed } : { status: "open" },
+    );
+    if (change.ok) return { status: 200, body: { finding: change.finding } };
+    return change.reason === "not_found"
+      ? notFound
+      : conflict(`finding "${key}" is already resolved; there is nothing to change`);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return { status: 500, body: { error: `could not ${action} the finding: ${message}` } };
   }
 }

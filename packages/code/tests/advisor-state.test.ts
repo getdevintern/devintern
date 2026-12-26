@@ -161,6 +161,51 @@ describe("advisor evaluation", () => {
     expect(readStoredFindings(fixture.db)).toMatchObject([{ lastSeenAt: NOW }]);
   });
 
+  const DAY = 24 * HOUR;
+  const shown = (now: number) => readAdvisor(target(now), { all: true }).findings[0];
+
+  test("a finding is undated until its opening is stored, then keeps that date", () => {
+    for (const now of [NOW, NOW + 20 * HOUR]) {
+      expect(shown(now).status).toBe("open");
+      expect(shown(now)).not.toHaveProperty("openedAt");
+    }
+    storeEvaluation(target(NOW + DAY));
+    storeEvaluation(target(NOW + 2 * DAY));
+    expect(shown(NOW + 3 * DAY)).toMatchObject({ firstSeenAt: NOW + DAY, openedAt: NOW + DAY });
+  });
+
+  test("a resolved finding that returns is dated from its return", () => {
+    storeEvaluation(target());
+    value = undefined;
+    storeEvaluation(target(NOW + DAY));
+    expect(shown(NOW + DAY).status).toBe("resolved");
+    expect(shown(NOW + DAY)).not.toHaveProperty("openedAt");
+    value = 0.2;
+    expect(shown(NOW + 60 * DAY)).toMatchObject({ status: "open", firstSeenAt: NOW });
+    expect(shown(NOW + 60 * DAY)).not.toHaveProperty("openedAt");
+    storeEvaluation(target(NOW + 60 * DAY));
+    storeEvaluation(target(NOW + 61 * DAY));
+    expect(shown(NOW + 61 * DAY)).toMatchObject({ firstSeenAt: NOW, openedAt: NOW + 60 * DAY });
+  });
+
+  test("a dismissal keeps the opening date, unless reopening resolves the finding", () => {
+    setFindingStatus(target(), KEY, { status: "dismissed" });
+    expect(setFindingStatus(target(NOW + DAY), KEY, { status: "open" })).toMatchObject({
+      finding: { status: "open", openedAt: NOW },
+    });
+    setFindingStatus(target(NOW + DAY), KEY, { status: "dismissed" });
+    const skipping: AdvisorCheck = { ...demo, run: () => ({ skipped: "too little data" }) };
+    const change = setFindingStatus(target(NOW + DAY, [skipping]), KEY, { status: "open" });
+    expect(change).toMatchObject({ finding: { status: "resolved" } });
+    expect(change).not.toHaveProperty("finding.openedAt");
+  });
+
+  test("an open finding stored without an opening date counts from its first sighting", () => {
+    storeEvaluation(target());
+    fixture.db.run("UPDATE advisor_findings SET finding = json_remove(finding, '$.openedAt')");
+    expect(shown(NOW + DAY).openedAt).toBe(NOW);
+  });
+
   test("dismisses a finding the worker has not stored yet, and reopens it", () => {
     expect(setFindingStatus(target(), KEY, { status: "dismissed", reason: "known" })).toMatchObject(
       { ok: true, finding: { status: "dismissed", dismissedReason: "known" } },
