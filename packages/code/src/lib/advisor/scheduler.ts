@@ -27,16 +27,21 @@ export function startAdvisor(options: AdvisorSchedulerOptions): () => void {
   const stopped = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
 
-  const pass = async (): Promise<void> => {
+  const guarded = async (what: string, step: () => void | Promise<void>): Promise<void> => {
     try {
-      // First on its own: a slow code host must not hold back the findings.
-      storeEvaluation(options);
-      const refreshed = await refreshHostActivity(options, stopped.signal);
-      if (refreshed && !stopped.signal.aborted) storeOpportunities(options);
+      await step();
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      console.warn(`⚠️  [advisor] evaluation failed: ${message}`);
+      console.warn(`⚠️  [advisor] ${what} failed: ${message}`);
     }
+  };
+  const pass = async (): Promise<void> => {
+    // First on its own: a slow code host must not hold back the findings.
+    await guarded("evaluation", () => storeEvaluation(options));
+    await guarded("code host lookup", async () => {
+      const refreshed = await refreshHostActivity(options, stopped.signal);
+      if (refreshed && !stopped.signal.aborted) storeOpportunities(options);
+    });
   };
   // Counted from the end of a pass, so passes never overlap and the next one finds lookups due.
   const schedule = (delayMs: number): void => {

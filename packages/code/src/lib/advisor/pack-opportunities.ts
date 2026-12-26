@@ -15,7 +15,6 @@ import {
   packPromptText,
 } from "../automation/install";
 import { AUTOMATION_PROMPTS_DIR } from "../automation/prompt";
-import { gitLabProjectFromRemote, gitHubSlugFromRemote } from "../workspace/env";
 import { parseWorkspaceConfig } from "../workspace/config";
 import type { RepoConfig, WorkspaceConfig } from "../workspace/config-types";
 import { workerWorkspaceView } from "../workspace/manual-only";
@@ -23,6 +22,8 @@ import { workspaceConfigPath, worktreesDir } from "../workspace/paths";
 import { BASE_WORKTREE_NAME, PR_JOB_WORKTREE_NAME } from "../workspace/repo-manager";
 import { CheckoutFiles } from "./checkout-files";
 import type { HostActivity } from "./host-activity";
+import { hostRepository, repoHostEnv } from "./host-repository";
+import type { Env } from "./host-repository";
 import { signalEvidence } from "./signals";
 import type { AdvisorOpportunity, OpportunityDraft } from "./types";
 
@@ -116,11 +117,24 @@ function checkoutOf(workspaceDir: string, repo: string): string | undefined {
  * The packs read pull requests and CI with the code host's CLI. Named until the
  * worker has seen it installed and signed in.
  */
-function requirements(repo: RepoConfig, cliReady: boolean | null = null): string[] | undefined {
+function requirements(
+  { config, workspaceDir }: PackWorkspace,
+  repo: RepoConfig,
+  cliReady: boolean | null = null,
+): string[] | undefined {
   if (cliReady) return undefined;
-  if (gitHubSlugFromRemote(repo.remote)) return ["gh signed in on the worker host"];
-  const gitLabUrl = repo.env.GITLAB_CODE_HOST_URL ?? repo.env.GITLAB_BASE_URL;
-  if (gitLabProjectFromRemote(repo.remote, gitLabUrl)) return ["glab signed in on the worker host"];
+  let env: Env = repo.env;
+  try {
+    env = repoHostEnv(config, repo, workspaceDir);
+  } catch {
+    // An unreadable env file: the inline settings may still tell.
+  }
+  const host =
+    hostRepository(repo.remote, env) ??
+    // Only the GitLab tracker is configured; the repository may be on the same instance.
+    hostRepository(repo.remote, { GITLAB_CODE_HOST_URL: env.GITLAB_BASE_URL });
+  if (host?.provider === "github") return ["gh signed in on the worker host"];
+  if (host?.provider === "gitlab") return ["glab signed in on the worker host"];
   return undefined;
 }
 
@@ -154,7 +168,7 @@ export function packOpportunities(
       ...(checkout === undefined ? {} : { files: new CheckoutFiles(checkout) }),
       ...(host ? { host } : {}),
     };
-    const requires = requirements(repo, host?.cliReady);
+    const requires = requirements(workspace, repo, host?.cliReady);
     return packs.flatMap((pack): OpportunityDraft[] => {
       if (hasPack(workspace, pack, repo.name)) return [];
       const key = `pack:${pack.id}:${repo.name}`;

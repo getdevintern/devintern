@@ -10,7 +10,6 @@ import { createGitHubRepoHistory } from "../code-host/github/repo-history";
 import { GitHubReviewsClient } from "../code-host/github/reviews";
 import { GitLabApi } from "../code-host/gitlab/api";
 import { createGitLabRepoHistory } from "../code-host/gitlab/repo-history";
-import { parseGitLabHostAliases, parseGitRemoteUrl } from "../code-host/provider";
 import type { CodeHostRepository } from "../code-host/provider";
 import type { RepoHistory } from "../code-host/repo-history";
 import { resolveGitLabCodeHostConfig } from "../code-host/shared";
@@ -21,24 +20,21 @@ import {
   REVIEW_WINDOW_DAYS,
 } from "./host-activity";
 import type { HostActivity } from "./host-activity";
-
-type Env = Record<string, string | undefined>;
+import { hostRepository } from "./host-repository";
+import type { Env } from "./host-repository";
 
 const LOOKUP_TIMEOUT_MS = 30_000;
+/**
+ * A failed request is not repeated: waiting out a `Retry-After` would use up the
+ * time limit and hide the rate limit. The next daily pass asks again.
+ */
+const NO_RETRY = { maxRetries: 0 };
 const DAY_MS = 24 * 60 * 60_000;
 
 export interface HostLookup {
   activity: HostActivity;
   /** The host refused a request because of its rate limit; the rest was not asked. */
   rateLimited: boolean;
-}
-
-/** The repository a remote names, or null for a host the worker does not know. */
-export function hostRepository(remote: string, env: Env): CodeHostRepository | null {
-  return parseGitRemoteUrl(remote, {
-    gitlabBaseUrl: env.GITLAB_CODE_HOST_URL,
-    gitlabHostAliases: parseGitLabHostAliases(env.GITLAB_CODE_HOST_ALIASES),
-  });
 }
 
 /** Null without credentials for the host. */
@@ -49,17 +45,20 @@ function openHistory(
 ): RepoHistory | null {
   if (provider === "github") {
     if (hasGitHubCredential(env)) {
-      const client = new GitHubReviewsClient({ env, authMode: "token-only" });
+      const client = new GitHubReviewsClient({ env, authMode: "token-only", ...NO_RETRY });
       return createGitHubRepoHistory(client, projectPath, signal);
     }
-    const appAuth = GitHubAppAuth.fromEnvironment(env);
+    const appAuth = GitHubAppAuth.fromEnvironment(env, NO_RETRY);
     if (!appAuth) return null;
-    const client = new GitHubReviewsClient({ appAuth, authMode: "app-first" });
+    const client = new GitHubReviewsClient({ appAuth, authMode: "app-first", ...NO_RETRY });
     return createGitHubRepoHistory(client, projectPath, signal);
   }
   if (provider !== "gitlab") return null;
   const config = resolveGitLabCodeHostConfig(instanceUrl, env);
-  return config.ok ? createGitLabRepoHistory(new GitLabApi(config), projectPath, signal) : null;
+  if (!config.ok) return null;
+  const api = new GitLabApi(config);
+  const request: GitLabApi["request"] = (path, init) => api.request(path, init, NO_RETRY);
+  return createGitLabRepoHistory({ request }, projectPath, signal);
 }
 
 /** `gh auth token` reads the local sign-in only; `glab` has no such command and asks its host. */
@@ -89,7 +88,7 @@ async function isCliReady(
   return signal.aborted ? null : code === 0;
 }
 
-/** `work`, given up as soon as `signal` aborts: a retry pause does not watch the signal. */
+/** `work`, given up as soon as `signal` aborts: getting a token does not watch the signal. */
 function untilAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
   const aborted = new Promise<never>((_resolve, reject) => {
     const abort = () => reject(new Error("aborted"));

@@ -11,7 +11,7 @@
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { listNotifications, waitForDashboardHealth } from "../../helpers/dashboard";
 import { proxyEnvironment, startRecordingProxy } from "../../helpers/recording-proxy";
@@ -131,7 +131,7 @@ test.skipIf(!builtCli)(
       await worker.waitForReady();
       await worker.stop();
       // What the worker's daily lookup leaves behind.
-      const store = (failedCommits: number | null) => {
+      const store = (failedCommits: number | null, remote = worker.remote, cliReady = true) => {
         const db = new Database(worker.dbPath);
         db.run(
           `CREATE TABLE IF NOT EXISTS advisor_host_activity (
@@ -139,13 +139,13 @@ test.skipIf(!builtCli)(
         );
         db.query("INSERT OR REPLACE INTO advisor_host_activity VALUES (?, ?, ?, ?)").run(
           "fixture",
-          createHash("sha256").update(worker.remote).digest("hex"),
+          createHash("sha256").update(remote).digest("hex"),
           Date.now(),
           JSON.stringify({
             ci: failedCommits === null ? null : { failedCommits, commits: 12 },
             passedOnRerun: null,
             reviews: null,
-            cliReady: true,
+            cliReady,
           }),
         );
         db.close();
@@ -175,6 +175,17 @@ test.skipIf(!builtCli)(
       );
       store(null);
       expect(singleJson<AdvisorBody>(await advise("--json")).opportunities).toEqual([]);
+      // Self-managed GitLab, named only in the workspace's .env.
+      const remote = "https://git.example.com/acme/fixture.git";
+      const config = join(worker.workspaceDir, "workspace.toml");
+      const toml = readFileSync(config, "utf8");
+      writeFileSync(config, toml.replace(`remote = "${worker.remote}"`, `remote = "${remote}"`));
+      const settings = "\nGITLAB_CODE_HOST_URL=https://git.example.com\n";
+      appendFileSync(join(worker.workspaceDir, ".env"), settings);
+      store(3, remote, false);
+      expect(singleJson<AdvisorBody>(await advise("--json")).opportunities).toMatchObject([
+        { key: "pack:ci-red-fixer:fixture", requires: ["glab signed in on the worker host"] },
+      ]);
       expect(proxy.requests()).toEqual([]);
     } finally {
       await proxy.close();

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, setSystemTime, spyOn, test } from "bun:test";
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "fs";
+import { generateKeyPairSync } from "crypto";
 import { tmpdir } from "os";
 import { join } from "path";
 
@@ -371,6 +372,35 @@ describe("the worker's pass", () => {
     expect(requests[0]).toBe("https://api.github.com/repos/acme/api");
   });
 
+  const appKey = () => {
+    const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+    const pem = privateKey.export({ type: "pkcs8", format: "pem" });
+    return Buffer.from(pem).toString("base64");
+  };
+  const gitlabPair = () => [gitlab(), gitlab().replaceAll("web", "api")];
+  const hosts: [string, () => string[], string][] = [
+    ["GitHub", () => [github("web"), github("api")], "/repos/acme/web"],
+    [
+      "a GitHub App",
+      () => {
+        const env = `GITHUB_APP_ID = "1"\nGITHUB_APP_PRIVATE_KEY_BASE64 = "${appKey()}"`;
+        return [github("web", env), github("api", env)];
+      },
+      "/repos/acme/web/installation",
+    ],
+    ["GitLab", gitlabPair, "/projects/acme%2Fweb"],
+  ];
+  test.each(hosts)("a 429 of %s is not waited out", async (_name, repos, path) => {
+    // As in production; a repeat would sleep for the Retry-After time.
+    delete process.env.DEVINTERN_FETCH_MAX_RETRIES;
+    useRepos(...repos());
+    const headers = { "Retry-After": "60" };
+    routes = [[/./, Response.json({ message: "slow down" }, { status: 429, headers })]];
+    await refresh();
+    expect(requests).toHaveLength(1);
+    expect(requests[0]).toEndWith(path);
+  });
+
   test("a lookup ends at its time limit", async () => {
     fetchSpy.mockImplementation((() => new Promise(() => {})) as unknown as typeof fetch);
     const env = { GITHUB_TOKEN: "token" };
@@ -379,6 +409,26 @@ describe("the worker's pass", () => {
       activity: { ci: null, passedOnRerun: null, reviews: null, cliReady: false },
       rateLimited: false,
     });
+  });
+
+  test("the code host is asked even when the findings cannot be stored", async () => {
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    fixture.db.run("CREATE TABLE advisor_findings (unexpected TEXT)");
+    routes = redRoutes(3);
+    const stop = startAdvisor({ ...fixture.target, startupDelayMs: 1 });
+    const stored = () => {
+      const known = "SELECT 1 FROM sqlite_master WHERE name = 'advisor_opportunities'";
+      if (!fixture.db.query(known).get()) return [];
+      return fixture.db.query("SELECT key, status FROM advisor_opportunities").all();
+    };
+    try {
+      for (let i = 0; i < 500 && stored().length === 0; i++) await Bun.sleep(5);
+      expect(warn.mock.calls.flat().join()).toContain("evaluation failed");
+      expect(stored()).toEqual([{ key: RED, status: "open" }]);
+    } finally {
+      stop();
+      warn.mockRestore();
+    }
   });
 
   test("findings are stored before a slow host answers, and stopping writes nothing more", async () => {
@@ -420,6 +470,48 @@ test.each([
   await refresh();
   expect(read()[0]?.key).toBe(RED);
   expect(read()[0]?.requires).toEqual(requires);
+});
+
+describe("requires on self-managed GitLab", () => {
+  const settings = [
+    "GITLAB_CODE_HOST_URL=https://git.example.com",
+    "GITLAB_CODE_HOST_ALIASES=ssh.example.com",
+    "GITLAB_CODE_HOST_TOKEN=token",
+    "DEVINTERN_EXPERIMENTAL_GITLAB_CODE_HOST=true",
+  ].join("\n");
+  const web = (remote: string, option = "") =>
+    repoToml("web", remote, "").replace("[repos.env]", `${option}\n[repos.env]`);
+  const https = "https://git.example.com/acme/web.git";
+  const places: [string, string, () => string][] = [
+    ["the workspace .env", ".env", () => web(https)],
+    [
+      "the workspace .env, with an SSH alias",
+      ".env",
+      () => web("git@ssh.example.com:acme/web.git"),
+    ],
+    ["the repository's env_file", "web.env", () => web(https, 'env_file = "web.env"')],
+    [
+      "the env_file of its team",
+      "team.env",
+      () =>
+        `${web(https)}\n[[teams]]\nname = "core"\ntracker = "linear"\ntask_query = "x"\nrepo = "web"\nenv_file = "team.env"\n`,
+    ],
+  ];
+  test.each(places)("set up in %s", async (_name, file, toml) => {
+    useRepos(toml());
+    writeFileSync(join(fixture.workspaceDir, file), `${settings}\n`);
+    routes = [
+      [/\/projects\/acme%2Fweb$/, gitlabProject],
+      [/\/pipelines\?/, times(3, (i) => gitlabPipeline(i, "failed"))],
+    ];
+    await refresh();
+    expect(requests[0]).toStartWith("https://git.example.com/api/v4/");
+    expect(read()).toMatchObject([{ key: RED, requires: ["glab signed in on the worker host"] }]);
+    putCli("glab", 0);
+    await refresh(NOW + DAY);
+    expect(read(NOW + DAY)[0]?.key).toBe(RED);
+    expect(read(NOW + DAY)[0]?.requires).toBeUndefined();
+  });
 });
 
 test("worker advise reads the stored numbers and makes no request", async () => {

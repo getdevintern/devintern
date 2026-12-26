@@ -4,11 +4,11 @@ import { Database } from "bun:sqlite";
 
 import { configureSqliteConnection } from "../state/sqlite";
 import { assertStateDbWritable } from "../state/state-write-guard";
-import { loadWorkspaceConfig, resolveCredentialTeam } from "../workspace/config";
-import { buildRepoRunEnv } from "../workspace/env";
+import { loadWorkspaceConfig } from "../workspace/config";
 import { workerWorkspaceView } from "../workspace/manual-only";
 import { workspaceConfigPath } from "../workspace/paths";
-import { hostRepository, lookupHostActivity } from "./host-lookup";
+import { lookupHostActivity } from "./host-lookup";
+import { hostRepository, repoHostEnv } from "./host-repository";
 import { initHostSchema, lastAttempt, writeHostActivity } from "./host-store";
 import type { OpportunityTarget } from "./opportunities";
 
@@ -54,9 +54,7 @@ export async function refreshHostActivity(
   for (const { repo } of due) {
     if (signal.aborted) break;
     try {
-      const credentials = resolveCredentialTeam(config, repo.name);
-      const team = credentials.ok ? credentials.team : undefined;
-      const env = buildRepoRunEnv(repo, team, workspaceDir);
+      const env = repoHostEnv(config, repo, workspaceDir);
       const host = hostRepository(repo.remote, env)?.instanceUrl;
       if (!host || limitedHosts.has(host)) continue;
       withWriteDb(dbPath, (db) => writeHostActivity(db, repo, now));
