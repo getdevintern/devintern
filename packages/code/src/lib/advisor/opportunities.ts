@@ -11,20 +11,25 @@ import { assertStateDbWritable } from "../state/state-write-guard";
 import type { RepoConfig } from "../workspace/config-types";
 import { readHostActivity } from "./host-store";
 import { withReadDb } from "./read-db";
-import { mergeOpportunities, selectShown } from "./opportunity-state";
+import { CheckoutFiles } from "./checkout-files";
+import { AdvisorData } from "./data";
+import type { OpportunityContext } from "./opportunity-checks/check";
+import { OPPORTUNITY_CHECKS } from "./opportunity-checks/index";
+import { isUnknown, mergeOpportunities, selectShown } from "./opportunity-state";
+import type { UnknownOpportunities } from "./opportunity-state";
 import {
   initOpportunitySchema,
   readStoredOpportunities,
   writeOpportunities,
 } from "./opportunity-store";
 import {
+  checkoutOf,
   packOpportunities,
   packRequirements,
   readPackWorkspace,
   withAutomationIds,
 } from "./pack-opportunities";
-import type { PackEvaluation } from "./pack-opportunities";
-import type { AdvisorOpportunity, AdvisorReport } from "./types";
+import type { AdvisorOpportunity, AdvisorReport, OpportunityDraft } from "./types";
 
 export interface OpportunityTarget {
   dbPath: string;
@@ -36,14 +41,6 @@ export interface OpportunityTarget {
    * setup, which runs before the worker has cloned anything.
    */
   checkouts?: ReadonlyMap<string, string>;
-}
-
-/** Judge the packs by the checkouts and the stored code host numbers. */
-function evaluatePacks({ dbPath, workspaceDir, checkouts, now = Date.now() }: OpportunityTarget) {
-  if (!existsSync(dbPath)) return packOpportunities(workspaceDir, () => undefined, checkouts);
-  return withReadDb(dbPath, (db) =>
-    packOpportunities(workspaceDir, (repo) => readHostActivity(db, repo, now), checkouts),
-  );
 }
 
 /**
@@ -72,6 +69,58 @@ export function packRepositories({
   });
 }
 
+interface Evaluation {
+  /** Packs first, then the checks in their own order. */
+  drafts: OpportunityDraft[];
+  unknown: UnknownOpportunities;
+  stored: AdvisorOpportunity[];
+}
+
+/**
+ * Evaluate now, read-only: the packs by the checkouts and the stored code host
+ * numbers, then the checks. Null when the workspace configuration cannot be read.
+ */
+function evaluateOpportunities(target: OpportunityTarget): Evaluation | null {
+  const { dbPath, workspaceDir, checkouts, now = Date.now() } = target;
+  const evaluate = (db?: Database): Evaluation | null => {
+    const workspace = readPackWorkspace(workspaceDir);
+    const hostActivity = (repo: RepoConfig) => (db ? readHostActivity(db, repo, now) : undefined);
+    const packs = packOpportunities(workspaceDir, hostActivity, checkouts);
+    if (!workspace || !packs) return null;
+    const stored = db ? readStoredOpportunities(db) : [];
+    const openUnknown = stored.filter(
+      ({ key, status }) => status === "open" && packs.unknownKeys.has(key),
+    );
+    const context: OpportunityContext = {
+      workspace,
+      filesOf: (repo) => {
+        const checkout = checkouts?.get(repo) ?? checkoutOf(workspaceDir, repo);
+        return checkout === undefined ? undefined : new CheckoutFiles(checkout);
+      },
+      ...(db ? { history: { db, data: new AdvisorData(db, now, null) } } : {}),
+      now,
+      reposWithPack: new Set([...packs.drafts, ...openUnknown].map(({ repo }) => repo)),
+    };
+    const checks = new Set<string>();
+    const others = OPPORTUNITY_CHECKS.flatMap((check) => {
+      try {
+        const { drafts, unknown } = check.run(context);
+        if (unknown) checks.add(check.id);
+        return drafts;
+      } catch {
+        checks.add(check.id);
+        return [];
+      }
+    });
+    return {
+      drafts: [...packs.drafts, ...others],
+      unknown: { keys: packs.unknownKeys, checks },
+      stored,
+    };
+  };
+  return existsSync(dbPath) ? withReadDb(dbPath, evaluate) : evaluate();
+}
+
 /**
  * The opportunity fields of the advisor's report. Works without a database and
  * never creates one. A failure leaves the fields out: it must not cost the findings.
@@ -83,13 +132,10 @@ export function readOpportunities(
   options: { all?: boolean } = {},
 ): Pick<AdvisorReport, "opportunities" | "moreOpportunities"> {
   try {
-    const evaluation = evaluatePacks(target);
+    const evaluation = evaluateOpportunities(target);
     if (!evaluation) return {};
-    const stored = existsSync(target.dbPath)
-      ? withReadDb(target.dbPath, readStoredOpportunities)
-      : [];
-    const { drafts, unknownKeys } = evaluation;
-    const merged = mergeOpportunities(drafts, stored, target.now ?? Date.now(), unknownKeys);
+    const { drafts, stored, unknown } = evaluation;
+    const merged = mergeOpportunities(drafts, stored, target.now ?? Date.now(), unknown);
     const { shown, more } = selectShown(merged);
     const closed = (["dismissed", "resolved"] as const).flatMap((status) =>
       merged.filter((opportunity) => opportunity.status === status),
@@ -109,7 +155,7 @@ export function readOpportunities(
 /** Merge an evaluation into the stored state in one write transaction and return the result. */
 function updateOpportunities(
   target: OpportunityTarget,
-  { drafts, unknownKeys }: PackEvaluation,
+  { drafts, unknown }: Evaluation,
   change: (opportunity: AdvisorOpportunity) => AdvisorOpportunity = (same) => same,
 ): AdvisorOpportunity[] {
   const now = target.now ?? Date.now();
@@ -121,7 +167,7 @@ function updateOpportunities(
     return db
       .transaction(() => {
         const stored = readStoredOpportunities(db);
-        const merged = mergeOpportunities(drafts, stored, now, unknownKeys).map(change);
+        const merged = mergeOpportunities(drafts, stored, now, unknown).map(change);
         writeOpportunities(db, merged, now);
         return merged;
       })
@@ -133,7 +179,7 @@ function updateOpportunities(
 
 /** Evaluate and store the opportunities (the worker's daily pass). */
 export function storeOpportunities(target: OpportunityTarget): void {
-  const evaluation = evaluatePacks(target);
+  const evaluation = evaluateOpportunities(target);
   if (evaluation) updateOpportunities(target, evaluation);
 }
 
@@ -150,17 +196,14 @@ export function setOpportunityStatus(
   key: string,
   action: { status: "dismissed"; reason?: string } | { status: "open" },
 ): OpportunityStatusChange {
-  const evaluation = evaluatePacks(target);
+  const evaluation = evaluateOpportunities(target);
   // An unreadable configuration must not resolve every stored opportunity.
   if (!evaluation) throw new Error("workspace.toml cannot be read");
-  const stored = withReadDb(target.dbPath, readStoredOpportunities);
-  const { drafts, unknownKeys } = evaluation;
-  const current = mergeOpportunities(drafts, stored, 0, unknownKeys).find(
-    (item) => item.key === key,
-  );
+  const { drafts, stored, unknown } = evaluation;
+  const current = mergeOpportunities(drafts, stored, 0, unknown).find((item) => item.key === key);
   if (!current) return { ok: false, reason: "not_found" };
   if (current.status === "resolved") return { ok: false, reason: "resolved" };
-  const suggested = unknownKeys.has(key) || drafts.some((draft) => draft.key === key);
+  const suggested = isUnknown(key, unknown) || drafts.some((draft) => draft.key === key);
   const updated = updateOpportunities(target, evaluation, (opportunity) => {
     if (opportunity.key !== key) return opportunity;
     const { dismissedReason: _reason, ...rest } = opportunity;

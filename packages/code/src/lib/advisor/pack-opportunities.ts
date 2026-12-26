@@ -118,7 +118,8 @@ function hasPack(workspace: PackWorkspace, pack: CatalogPack, repo: string): boo
   );
 }
 
-function checkoutOf(workspaceDir: string, repo: string): string | undefined {
+/** The worker's checkout of `repo`; undefined when there is none yet. */
+export function checkoutOf(workspaceDir: string, repo: string): string | undefined {
   return CHECKOUT_NAMES.map((name) => join(worktreesDir(workspaceDir), repo, name)).find((path) =>
     existsSync(path),
   );

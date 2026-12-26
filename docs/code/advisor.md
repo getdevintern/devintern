@@ -1,7 +1,7 @@
 ---
 title: "Workspace Advisor"
 sidebarLabel: "Advisor"
-description: "Use when you want to know what keeps going wrong in a worker workspace (missed schedules, failing automations, repeated failures, wasted repair runs), which bundled automations fit your repositories, or to dismiss an advisor finding or mark it as fixed in the dashboard or with `devintern worker advise`."
+description: "Use when you want to know what keeps going wrong in a worker workspace (missed schedules, failing automations, repeated failures, wasted repair runs), which automations or connections are worth adding, or to dismiss an advisor finding or mark it as fixed in the dashboard or with `devintern worker advise`."
 section: "Automation"
 order: 4.2
 dateModified: 2026-12-26
@@ -9,7 +9,7 @@ dateModified: 2026-12-26
 
 # Workspace Advisor
 
-The advisor looks through your workspace's recorded runs and schedules for problems that keep coming back, and shows each one with its numbers and a next step. It also suggests [bundled automations that fit your repositories](#opportunities). It only reads and reports: it never changes your configuration by itself, starts a run, or calls an agent.
+The advisor looks through your workspace's recorded runs and schedules for problems that keep coming back, and shows each one with its numbers and a next step. It also suggests [automations and connections worth adding](#opportunities). It only reads and reports: it never changes your configuration by itself, starts a run, or calls an agent.
 
 The worker checks once a day and shortly after it starts. There is nothing to turn on.
 
@@ -68,17 +68,17 @@ For problems with the setup itself, such as missing credentials, run [`devintern
 
 ## Opportunities
 
-An opportunity is an [automation pack](./automation-packs.md) that would be useful in one of your repositories, judged by its files and by its recent CI runs and reviews on GitHub or GitLab. It is not a problem, so it is listed apart from the findings and never appears in the Inbox.
+An opportunity is something one of your repositories could gain from: a bundled [automation pack](./automation-packs.md), or a connection or schedule you have not set up. Each names what it is based on: files in the repository, its recent CI runs and reviews on GitHub or GitLab, or recorded runs and tasks. It is not a problem, so it is listed apart from the findings and never appears in the Inbox.
 
 In the dashboard, opportunities are under **Worth trying** on **Overview**, below the findings:
 
 | Button             | What it does                                                                                                                                          | [Access](./dashboard-access.md) |
 | ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------- |
-| **Add automation** | Shows the prompt, schedule, and next run, and adds the automation when you confirm. See [Add from the dashboard](./automation-packs.md#add-from-the-dashboard) | `admin`                         |
+| **Add automation** | For a pack. Shows the prompt, schedule, and next run, and adds the automation when you confirm. See [Add from the dashboard](./automation-packs.md#add-from-the-dashboard) | `admin`                         |
 | **Discuss**        | Opens the [assistant](./dashboard.md#dashboard-assistant) with the opportunity quoted                                                                  | `admin`                         |
 | **Dismiss**        | Hides it for good, with a reason if you like. **Reopen** under **Dismissed** shows it again                                                           | `act`                           |
 
-In the terminal, `devintern worker advise` lists them with the command that adds each one:
+In the terminal, `devintern worker advise` lists them, with the command that adds a pack or a link to the guide for anything else:
 
 ```text
 💡 Keep web-app's dependencies free of known vulnerabilities
@@ -91,6 +91,8 @@ In the terminal, `devintern worker advise` lists them with the command that adds
 
 Nothing is installed until you confirm it in the dashboard or run the `Add` command.
 
+### Automation packs
+
 | Pack | Suggested when | Read from |
 | --- | --- | --- |
 | `dependency-security` | The repository root has a lockfile, and there is no Dependabot, Renovate, or similar configuration. Lockfiles of npm, pnpm, Yarn, Bun, uv, Poetry, Pipenv, PDM, Cargo, Go, Bundler, Composer, NuGet, Gradle, Mix, and Dart count | Files |
@@ -99,8 +101,28 @@ Nothing is installed until you confirm it in the dashboard or run the `Add` comm
 | `flaky-test-finder` | At least 3 of the last 100 successful workflow runs within 14 days failed at first and passed when re-run on the same commit | GitHub only |
 | `review-lessons` | People left at least 20 comments on the code of 2 or more pull requests merged in the last 28 days. Bots and DevIntern's own comments do not count | GitHub, GitLab |
 
-- At most 3 are shown at a time, one per repository before a second for any of them. The rest are counted, and follow when you add or dismiss one.
-- An opportunity goes away once the pack is installed for that repository, enabled or not and under any id, or once its evidence is gone.
+A pack's suggestion goes away once the pack is installed for that repository, enabled or not and under any id, or once its evidence is gone. See [CI and review history](#ci-and-review-history) for how the code host is read.
+
+### Connections and schedules
+
+| Check                | Suggested when                                                                                                                                                                                                                                                             | Data it needs                                                                                                                                |
+| -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `sentry-unmonitored` | A repository lists a Sentry SDK in its dependencies, and no [error monitor](./sentry-integration.md) covers it, enabled or not. JavaScript, Python, Ruby, Go, Rust, and PHP manifests count, in the root and in the folders under `apps/`, `packages/`, and `services/`       | A checkout of the repository                                                                                                                 |
+| `repeated-task`      | People queued the same task by hand at least 4 times in 60 days for one repository, so an [automation](./automations.md) could do it                                                                                                                                       | 4 such tasks                                                                                                                                 |
+| `quiet-repo`         | A repository had no runs in the last 30 days, while others did. Not shown while a pack is suggested for it, or after you dismissed one that still fits. See [how to delegate tasks](./delegation.md)                                                                                                            | The repository registered for 14 days, the worker running on 7 days of the last 30, and 5 runs in other repositories in that time              |
+
+`repeated-task` compares whole titles, without dates, numbers, and ticket keys. A title with too few words left, such as "Fix bug 12", is never matched. These do not count:
+
+- tasks from automations, plans, run suggestions, assistant proposals, or other runs, and tasks that wait for another one
+- tasks that failed or were cancelled, since queuing them again is a retry
+- numbered parts of one job: titles that differ only in a number or date, queued on the same day, count once
+
+The worker notes the days it runs and the tasks you queue from the version that added these checks on, so `quiet-repo` needs at least 14 days after an update.
+
+### What is shown
+
+- At most 3 are shown at a time, one per repository before a second for any of them, and packs before the others. The rest are counted, and follow when you add or dismiss one.
+- What cannot be read never counts as gone: without a checkout, or with files that cannot be read, nothing new is suggested from them, and what was already suggested stays. For `sentry-unmonitored`, one such repository keeps the open suggestions of all repositories.
 - Files listed in the root `.gitignore` do not count, and symlinks are not followed.
 - `manual_only` repositories get no suggestions.
 - Files are read from the worker's own checkout of a repository. A repository has none until the worker has run an automation or a pull request job there, so a new one gets no suggestions from its files at first.
