@@ -10,9 +10,9 @@ export function opportunityCheckId(key: string): string {
 
 /** What an evaluation could not tell: the stored opportunities it matches keep their state. */
 export interface UnknownOpportunities {
-  /** Full opportunity keys, from the packs. */
+  /** Full opportunity keys, from the packs and the checks. */
   keys: ReadonlySet<string>;
-  /** Ids of checks that threw or could not tell, matched by {@link opportunityCheckId}. */
+  /** Ids of checks that threw, matched by {@link opportunityCheckId}. */
   checks: ReadonlySet<string>;
 }
 

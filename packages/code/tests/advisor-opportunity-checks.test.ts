@@ -240,12 +240,41 @@ describe("sentry-unmonitored when a repository cannot be judged", () => {
     ]);
   });
 
-  test("a monitor resolves it when nothing else is unknown", () => {
-    put("package.json", "{", "api");
-    monitor("web");
+  test.each([
+    ["has no checkout", () => rmSync(checkoutDir("api"), { recursive: true })],
+    ["cannot be parsed", () => put("package.json", "{", "api")],
+  ])("a monitor resolves it while another repository %s", (_, breakApi) => {
+    breakApi();
     expect(nextStatus()).toBe("open");
-    monitor("api");
+    monitor("web");
     expect(nextStatus()).toBe("resolved");
+  });
+
+  test("a monitor resolves it while its own manifest cannot be read", () => {
+    put("package.json", "{");
+    expect(nextStatus()).toBe("open");
+    monitor("web");
+    expect(nextStatus()).toBe("resolved");
+  });
+
+  test("dropping the SDK or the repository resolves it while another cannot be judged", () => {
+    rmSync(checkoutDir("api"), { recursive: true });
+    put("package.json", PLAIN);
+    expect(nextStatus()).toBe("resolved");
+    put("package.json", SDK);
+    expect(nextStatus()).toBe("open");
+    writeFileSync(join(fixture.workspaceDir, "workspace.toml"), toml("api"));
+    expect(nextStatus()).toBe("resolved");
+  });
+
+  test("only the repository that cannot be judged keeps its suggestion", () => {
+    const API = "sentry-unmonitored:api";
+    put("package.json", SDK, "api");
+    storeEvaluation(fixture.target);
+    rmSync(checkoutDir("api"), { recursive: true });
+    put("package.json", PLAIN);
+    expect(nextStatus()).toBe("resolved");
+    expect(statusOf(API)).toBe("open");
   });
 
   test("unknown opens nothing, neither a new one nor a resolved one", () => {

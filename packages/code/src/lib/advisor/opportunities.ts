@@ -101,11 +101,12 @@ function evaluateOpportunities(target: OpportunityTarget): Evaluation | null {
       now,
       reposWithPack: new Set([...packs.drafts, ...openUnknown].map(({ repo }) => repo)),
     };
+    const keys = new Set(packs.unknownKeys);
     const checks = new Set<string>();
     const others = OPPORTUNITY_CHECKS.flatMap((check) => {
       try {
-        const { drafts, unknown } = check.run(context);
-        if (unknown) checks.add(check.id);
+        const { drafts, unknownKeys = [] } = check.run(context);
+        for (const key of unknownKeys) keys.add(key);
         return drafts;
       } catch {
         checks.add(check.id);
@@ -114,7 +115,7 @@ function evaluateOpportunities(target: OpportunityTarget): Evaluation | null {
     });
     return {
       drafts: [...packs.drafts, ...others],
-      unknown: { keys: packs.unknownKeys, checks },
+      unknown: { keys, checks },
       stored,
     };
   };

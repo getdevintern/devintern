@@ -122,7 +122,7 @@ The worker notes the days it runs and the tasks you queue from the version that 
 ### What is shown
 
 - At most 3 are shown at a time, one per repository before a second for any of them, and packs before the others. The rest are counted, and follow when you add or dismiss one.
-- What cannot be read never counts as gone: without a checkout, or with files that cannot be read, nothing new is suggested from them, and what was already suggested stays. For `sentry-unmonitored`, one such repository keeps the open suggestions of all repositories.
+- What cannot be read never counts as gone: without a checkout, or with files that cannot be read, nothing new is suggested from them, and what was already suggested stays. This applies to each repository on its own: the suggestions of the others still go away once you act on them.
 - Files listed in the root `.gitignore` do not count, and symlinks are not followed.
 - `manual_only` repositories get no suggestions.
 - Files are read from the worker's own checkout of a repository. A repository has none until the worker has run an automation or a pull request job there, so a new one gets no suggestions from its files at first.

@@ -24,8 +24,8 @@ export interface OpportunityContext {
 export interface OpportunityCheckResult {
   /** What it suggests, the strongest first. */
   drafts: OpportunityDraft[];
-  /** It could not tell for part of what it looks at: its stored opportunities keep their state. */
-  unknown?: boolean;
+  /** Keys of opportunities it could not tell for: stored ones keep their state. */
+  unknownKeys?: readonly string[];
 }
 
 export interface OpportunityCheck {
