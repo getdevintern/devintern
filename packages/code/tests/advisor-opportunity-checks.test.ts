@@ -15,6 +15,7 @@ import { setAdvisorStatus } from "../src/lib/advisor/change-status";
 import { readAdvisor, storeEvaluation } from "../src/lib/advisor/evaluate";
 import type { HostActivity } from "../src/lib/advisor/host-activity";
 import { initHostSchema, writeHostActivity } from "../src/lib/advisor/host-store";
+import { readOpportunities } from "../src/lib/advisor/opportunities";
 import { matchesUnknown, mergeOpportunities } from "../src/lib/advisor/opportunity-state";
 import { normalizeTaskTitle } from "../src/lib/advisor/opportunity-checks/repeated-task";
 import { InjectedTaskStore } from "../src/lib/state/injected-tasks";
@@ -320,6 +321,47 @@ describe("packs from code host numbers", () => {
     storeCi(2);
     storeEvaluation(fixture.target);
     expect(statusOf(RED)).toBe("resolved");
+  });
+});
+
+describe("one repository alone, as setup asks", () => {
+  const SECURITY = "pack:dependency-security:web";
+  const UNKNOWN: HostActivity = { ci: null, passedOnRerun: null, reviews: null, cliReady: null };
+  const focused = (hostActivity?: HostActivity) => {
+    const focus = { repo: "web", ...(hostActivity ? { hostActivity } : {}) };
+    const report = readOpportunities(fixture.target, { all: true, focus });
+    return {
+      listed: report.opportunities?.map(({ key, status }) => [key, status]),
+      more: report.moreOpportunities,
+    };
+  };
+
+  test("a stored opportunity of the repository does not cost its suggestions", () => {
+    put("bun.lock", "x");
+    storeEvaluation(fixture.target);
+    expect(statusOf(SECURITY)).toBe("open");
+    storeCi(3);
+    expect(focused()).toEqual({
+      listed: [
+        [RED, "open"],
+        [SECURITY, "open"],
+      ],
+      more: 0,
+    });
+  });
+
+  test("an unknown pack stays open; other repositories and checks are not listed", () => {
+    storeCi(3);
+    put("bun.lock", "x", "api");
+    put("package.json", '{"dependencies": {"@sentry/node": "9"}}');
+    storeEvaluation(fixture.target);
+    storeCi(null);
+    // All three are stored and open for the whole workspace.
+    expect(keys().sort()).toEqual([RED, "pack:dependency-security:api", "sentry-unmonitored:web"]);
+    const onlyRed = { listed: [[RED, "open"]], more: 0 };
+    expect(focused()).toEqual(onlyRed);
+    // Also when setup's own lookup could not tell either.
+    expect(focused(UNKNOWN)).toEqual(onlyRed);
   });
 });
 
