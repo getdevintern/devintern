@@ -10,6 +10,9 @@
  * - a CI repair continues on codex within a single allowed attempt;
  * - a CI repair with every harness limited is deferred, posts no "could not
  *   fix" comment, and runs once codex's limit is cleared.
+ *
+ * A provider that refuses claude-code's network (HTTP 403) instead of a usage
+ * limit moves a review run to codex the same way.
  */
 
 import { expect, test } from "bun:test";
@@ -20,6 +23,7 @@ import { cliPath } from "../../helpers/fixture-workspace";
 import { GitHubOfflineWorker } from "../../helpers/github-offline-worker";
 import {
   configureFailover,
+  createRefusalStub,
   createSwitchedLimitStub,
   invocationCount,
   stubDiagnostics,
@@ -42,7 +46,12 @@ afterEachCleanup(async () => {
 
 /** Open the worker's PR on claude-code, with both harnesses switchable to "limited". */
 async function openPrOnPrimary(
-  options: { workspaceToml?: string[]; env?: Record<string, string> } = {},
+  options: {
+    workspaceToml?: string[];
+    env?: Record<string, string>;
+    /** claude-code fails with a provider network refusal instead of a usage limit. */
+    refusal?: boolean;
+  } = {},
 ) {
   const fixture = new GitHubOfflineWorker(options);
   cleanups.push({ label: "GitHub offline worker", run: () => fixture.dispose() });
@@ -52,7 +61,12 @@ async function openPrOnPrimary(
   const fallbackLimit = join(worker.root, "codex-limited");
   const stubs = configureFailover(worker, {
     primaryStub: ({ dir, invocations, agentPath }) =>
-      createSwitchedLimitStub(dir, "claude-code.sh", invocations, agentPath, primaryLimit),
+      options.refusal
+        ? createRefusalStub(dir, "claude-code.sh", invocations, {
+            agentPath,
+            flagFile: primaryLimit,
+          })
+        : createSwitchedLimitStub(dir, "claude-code.sh", invocations, agentPath, primaryLimit),
   });
   worker.env.CODEX_CLI_PATH = createSwitchedLimitStub(
     stubs.dir,
@@ -180,6 +194,58 @@ cliTest(
     expect(fixture.remoteSha(branch), detail()).toBe(headAfter);
     await expectOneFastForward(pr, head, headAfter, gitLine);
     // One history row per spawn: the limited run is deferred, never failed.
+    expect(await runHistory(pr), detail()).toEqual([
+      IMPLEMENTED,
+      { origin: "pr_mention", status: "deferred", harness: "claude-code" },
+      { origin: "pr_mention", status: "succeeded", harness: "codex" },
+    ]);
+    expect(github.unexpectedRequests, detail()).toEqual([]);
+    expect(worker.running, detail()).toBe(true);
+  },
+  180_000,
+);
+
+cliTest(
+  "a review run refused by the provider's network continues on the next harness and answers once",
+  async () => {
+    const pr = await openPrOnPrimary({ refusal: true });
+    const { fixture, worker, github, branch, head, detail } = pr;
+    const gitLine = fixture.gitLines().length;
+
+    pr.limitPrimary();
+    const review = github.addReview("CHANGES_REQUESTED", "Please greet the reviewer instead.");
+    const comment = github.addReviewComment(
+      "E2E_REVIEW_GREETING: greet the reviewer here.",
+      "src/greeting.ts",
+      review,
+    );
+
+    const headAfter = await fixture.waitForBranchHead(branch, head);
+    await worker.waitFor("the worker's reaction on the review comment", () =>
+      github.reactions.some((r) => r.kind === "pulls" && r.commentId === comment.id)
+        ? true
+        : undefined,
+    );
+    expect(await worker.branchFile(branch, "src/greeting.ts")).toBe(
+      'export const greeting = "Hello, reviewer!";',
+    );
+    await quietPolls(pr);
+    expect(pr.spawns(), detail()).toEqual({ primary: 2, fallback: 1 });
+    expect(pr.modes(), detail()).toEqual(["implement", "review"]);
+    expect(worker.activeHarness(), detail()).toBe("codex");
+    // A network block is not a usage-limit window.
+    expect(worker.rateLimits()["claude-code"], detail()).toBeUndefined();
+    expect(worker.logs).toContain("refused the network for claude-code");
+    expect(
+      github.comments.filter((c) => /could not/i.test(c.body)),
+      detail(),
+    ).toEqual([]);
+    expect(
+      github.reactions.map((r) => r.commentId),
+      detail(),
+    ).toEqual([comment.id]);
+    expect(fixture.remoteSha(branch), detail()).toBe(headAfter);
+    await expectOneFastForward(pr, head, headAfter, gitLine);
     expect(await runHistory(pr), detail()).toEqual([
       IMPLEMENTED,
       { origin: "pr_mention", status: "deferred", harness: "claude-code" },
