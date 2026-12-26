@@ -315,6 +315,7 @@ test.skipIf(!builtCli)(
       expect(stats.stats?.agentUsage).toEqual(detail.agentUsage);
       expect(stats.stats?.prOutcomes).toEqual({ prs: 0, groups: [], tokensPerMergedPr: [] });
       expect(stats.stats).not.toHaveProperty("splitComparisons");
+      expect(stats.stats).not.toHaveProperty("automations");
       // One local run and no merges or automation runs: nothing shipped yet.
       expect(stats.stats?.shipped).toMatchObject({
         total: 0,

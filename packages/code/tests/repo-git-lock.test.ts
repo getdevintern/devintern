@@ -143,41 +143,76 @@ await withRepoGitLock(process.argv[2]!, async () => {
     expect(await child.exited).toBe(0);
   });
   test("a live holder's heartbeat keeps a slow section from being taken over", async () => {
+    // The holder stamps its lock an hour in the past, so only its heartbeats
+    // keep the lock fresh. It announces itself after two of them landed, and
+    // stays inside until told to leave. No step depends on how fast either
+    // process is scheduled.
     const script = join(gitDir, "slow-holder.ts");
     writeFileSync(
       script,
-      `import { withRepoGitLock } from ${JSON.stringify(join(import.meta.dir, "../src/lib/utils/repo-git-lock.ts"))};
-await withRepoGitLock(process.argv[2]!, async () => {
+      `import { readFileSync } from "fs";
+import { repoGitLockPath, withRepoGitLock } from ${JSON.stringify(join(import.meta.dir, "../src/lib/utils/repo-git-lock.ts"))};
+const gitDir = process.argv[2]!;
+let clockOffset = -3_600_000;
+await withRepoGitLock(gitDir, async () => {
+  clockOffset = 0;
+  const beats = new Set<number>();
+  while (beats.size < 3) {
+    beats.add(JSON.parse(readFileSync(repoGitLockPath(gitDir), "utf8")).heartbeatAt);
+    await Bun.sleep(5);
+  }
   console.log("held");
-  await Bun.sleep(1500);
+  for await (const _ of process.stdin) break;
   console.log("out " + Date.now());
-}, { staleMs: 500 });
+}, { staleMs: 100, now: () => Date.now() + clockOffset });
 `,
     );
-    const child = Bun.spawn(["bun", script, gitDir], { stdout: "pipe", stderr: "inherit" });
-    const reader = child.stdout.getReader();
-    const { value } = await reader.read();
-    expect(new TextDecoder().decode(value)).toContain("held");
-    // Same short stale window as the holder: without a heartbeat the lock
-    // (acquired > 500 ms ago) would be taken over while the holder is inside.
-    let enteredAt = 0;
-    await withRepoGitLock(
-      gitDir,
-      async () => {
-        enteredAt = Date.now();
-      },
-      { staleMs: 500, timeoutMs: 10_000 },
-    );
-    let rest = "";
-    for (;;) {
-      const chunk = await reader.read();
-      if (chunk.done) break;
-      rest += new TextDecoder().decode(chunk.value);
+    const child = Bun.spawn(["bun", script, gitDir], {
+      stdin: "pipe",
+      stdout: "pipe",
+      stderr: "inherit",
+    });
+    try {
+      const reader = child.stdout.getReader();
+      const { value } = await reader.read();
+      expect(new TextDecoder().decode(value)).toContain("held");
+      // The stale window is far below the age of the original stamp and far above
+      // any stall between heartbeats: a takeover means the heartbeat was ignored.
+      let clockReads = 0;
+      let released = false;
+      const now = (): number => {
+        // One read at the start, then one per attempt: by the fifth, three
+        // attempts were refused while the holder was inside.
+        clockReads += 1;
+        if (clockReads === 5) {
+          released = true;
+          child.stdin.write("leave\n");
+          child.stdin.end();
+        }
+        return Date.now();
+      };
+      let enteredAt = 0;
+      await withRepoGitLock(
+        gitDir,
+        async () => {
+          enteredAt = Date.now();
+        },
+        { staleMs: 600_000, now },
+      );
+      expect(released).toBe(true);
+      let rest = "";
+      for (;;) {
+        const chunk = await reader.read();
+        if (chunk.done) break;
+        rest += new TextDecoder().decode(chunk.value);
+      }
+      const outAt = Number(/out (\d+)/.exec(rest)?.[1]);
+      expect(outAt).toBeGreaterThan(0);
+      expect(enteredAt).toBeGreaterThanOrEqual(outAt);
+      expect(await child.exited).toBe(0);
+    } finally {
+      child.kill();
     }
-    const outAt = Number(/out (\d+)/.exec(rest)?.[1]);
-    expect(outAt).toBeGreaterThan(0);
-    expect(enteredAt).toBeGreaterThanOrEqual(outAt);
-    expect(await child.exited).toBe(0);
   });
 
   test("a late stale takeover never removes a fresh lock created after the stale one", () => {

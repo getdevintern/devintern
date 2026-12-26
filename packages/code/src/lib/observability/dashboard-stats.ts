@@ -8,6 +8,8 @@
  */
 
 import { NOOP_OUTCOME_REASON_PREFIX } from "../agent/implementation-outcome";
+import { computeAutomationStats } from "./dashboard-automation-stats";
+import type { AutomationStats } from "./dashboard-automation-stats";
 import { computePrOutcomes } from "./dashboard-pr-outcomes";
 import type { PrOutcomes } from "./dashboard-pr-outcomes";
 import { computeSplitComparisons } from "./dashboard-split-comparison";
@@ -72,6 +74,8 @@ export type DashboardStats = RunStats &
     prOutcomes?: PrOutcomes;
     /** The models of each routing split; absent when no split assigned a task in the window. */
     splitComparisons?: SplitComparisons;
+    /** Automations by total run time; absent when none ran in the window. */
+    automations?: AutomationStats[];
   };
 
 /** Largest value `Date` accepts (`±8.64e15` ms); beyond it `toISOString` throws. */
@@ -79,8 +83,8 @@ const MAX_EPOCH_MS = 8.64e15;
 
 /**
  * Read run statistics and add merged-PR counts, agent usage, PR outcomes by
- * implementation model, routing split comparisons, and the shipped metric for
- * the same window.
+ * implementation model, routing split comparisons, the work of each automation,
+ * and the shipped metric for the same window.
  *
  * Merge times come from the `agent_prs` registry: the host-reported merge
  * time when known, else the worker's first-seen time (the `mergedAt` the
@@ -98,11 +102,19 @@ const MAX_EPOCH_MS = 8.64e15;
 export function readStats(
   runs: Pick<
     RunStore,
-    "getStats" | "listShippedRunCandidates" | "agentUsageBreakdown" | "prWork" | "listSplitTasks"
+    | "getStats"
+    | "listShippedRunCandidates"
+    | "agentUsageBreakdown"
+    | "prWork"
+    | "listSplitTasks"
+    | "automationWork"
   >,
   state: Pick<
     WorkerState,
-    "listMergedAgentPrMerges" | "listAgentChangeRequestRefs" | "listAgentPrStatsRows"
+    | "listMergedAgentPrMerges"
+    | "listAgentChangeRequestRefs"
+    | "listAgentPrStatsRows"
+    | "listMergedPrUrls"
   >,
   windowMs: number | null,
   timeZone?: string,
@@ -135,6 +147,14 @@ export function readStats(
     if (splits) withMerged.splitComparisons = splits;
   } catch {
     // Same: an older or damaged database costs only this field.
+  }
+  try {
+    const automations = computeAutomationStats(runs.automationWork(sinceFor(windowMs)), (urls) =>
+      state.listMergedPrUrls(urls),
+    );
+    if (automations.length > 0) withMerged.automations = automations;
+  } catch {
+    // Same: costs only this field.
   }
   let shipped: StatsShipped;
   try {

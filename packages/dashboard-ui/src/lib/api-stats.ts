@@ -163,3 +163,19 @@ export interface SplitComparisons {
   minFinishedTasks: number;
   rules: SplitComparison[];
 }
+
+/** What one automation did in a stats window; also sent for one no longer configured. */
+export interface AutomationStats {
+  id: string;
+  /** Scheduled and manual runs, without those a worker stop interrupted. */
+  runs: number;
+  failed: number;
+  escalated: number;
+  /** Distinct PRs of those runs. */
+  prs: number;
+  mergedPrs: number;
+  /** Ad-hoc tasks those runs delegated. */
+  tasks: number;
+  /** Total time of the finished runs. */
+  runMs: number;
+}

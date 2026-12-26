@@ -18,7 +18,7 @@ import { basename } from "path";
 
 import { QUEUE_CLAIM_ENV } from "../workspace/queue-failure-reason";
 
-import type { RunRecord, RunStatus } from "./run-recorder";
+import type { RunOrigin, RunRecord, RunStatus } from "./run-recorder";
 import { prepareQueueDbDirectory } from "./webhook-queue";
 import { addColumn, configureSqliteConnection } from "./sqlite";
 
@@ -95,12 +95,28 @@ export function isRunRetriable(
     return notRetriableByStatus(run.status);
   }
   if (!run.taskKey) {
-    return { eligible: false, reason: "this run has no task key to re-run" };
+    return { eligible: false, reason: noTaskReason(run.origin) };
   }
   if (RETRIABLE_RUN_STATUSES.includes(run.status)) {
     return { eligible: true, kind: "task" };
   }
   return notRetriableByStatus(run.status);
+}
+
+/** Why a run that belongs to no task has nothing to re-run, by what started it. */
+function noTaskReason(origin: RunOrigin | undefined): string {
+  switch (origin) {
+    case "auto_merge":
+      return "auto-merge decisions cannot be re-run from the dashboard";
+    case "ci_fix":
+      return "CI fixes start from a failing check on the pull request and cannot be re-run from the dashboard";
+    case "conflict_resolution":
+      return "conflict resolution starts when a pull request conflicts with its base branch and cannot be re-run from the dashboard";
+    case "pr_mention":
+      return "this run answered feedback on a pull request and cannot be re-run from the dashboard";
+    default:
+      return "this run has no task key to re-run";
+  }
 }
 
 /** Status-specific refusal for a run that is terminal but not re-runnable. */

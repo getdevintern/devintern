@@ -6,7 +6,8 @@
  * under the workspace home's `prompts/` directory. That is checked when the
  * prompt is read, when a change is proposed, and again right before a person's
  * apply writes it, so nothing else in the workspace home (`workspace.toml`,
- * `.env`, `env/`) can be read or written this way.
+ * `.env`, `env/`) can be written this way. Inline prompts and prompt files
+ * elsewhere can only be read ({@link readAutomationPrompt}).
  */
 
 import { readFileSync, realpathSync, statSync } from "fs";
@@ -14,7 +15,11 @@ import { isAbsolute, join, relative, sep } from "path";
 
 import { createTwoFilesPatch } from "diff";
 
-import { AUTOMATION_PROMPTS_DIR, resolveAutomationPromptPath } from "../automation/prompt";
+import {
+  AUTOMATION_PROMPTS_DIR,
+  loadAutomationPrompt,
+  resolveAutomationPromptPath,
+} from "../automation/prompt";
 import { acquireWorkspaceInitLock } from "../init/worker-init-fs";
 import { writeFileAtomic } from "../utils/atomic-file";
 import type { AutomationPromptProposalPayload, Proposal } from "../state/proposals";
@@ -133,7 +138,51 @@ function resolvePromptFile(workspaceDir: string, automationId: string): Resolved
   };
 }
 
-/** `get_automation_prompt`: the current text of an automation's prompt file. */
+/** A prompt a proposal cannot replace: inline, or in a file outside `prompts/`. */
+export interface ReadOnlyAutomationPrompt {
+  automationId: string;
+  /** `prompt_file` as configured; absent for an inline prompt. */
+  promptFile?: string;
+  /** The prompt, with secrets known from `workspace.toml` hidden. */
+  text: string;
+  /** Why it cannot be changed through a prompt proposal, and what to do instead. */
+  note: string;
+}
+
+/**
+ * `get_automation_prompt`: the full prompt of any automation. A changeable
+ * prompt file comes with its `baseHash`; any other prompt comes with a `note`.
+ */
+export function readAutomationPrompt(
+  workspaceDir: string,
+  automationId: string,
+): ProposeOutcome<{ prompt: AutomationPromptFile | ReadOnlyAutomationPrompt }> {
+  const resolved = readAutomationPromptFile(workspaceDir, automationId);
+  if (resolved.ok) return { ok: true, prompt: resolved.file };
+  const configPath = workspaceConfigPath(workspaceDir);
+  let automation;
+  try {
+    automation = loadWorkspaceConfig(configPath).automations.find(
+      (item) => item.id === automationId,
+    );
+  } catch {
+    return resolved;
+  }
+  const loaded = automation && loadAutomationPrompt(automation, workspaceDir);
+  if (!automation || !loaded?.ok) return resolved;
+  const secrets = new SecretMap().learn(readWorkspaceText(configPath)?.text ?? "");
+  return {
+    ok: true,
+    prompt: {
+      automationId,
+      ...(automation.promptFile === undefined ? {} : { promptFile: automation.promptFile }),
+      text: secrets.redactMessage(loaded.text),
+      note: resolved.errors.join("; "),
+    },
+  };
+}
+
+/** The current text of an automation's changeable prompt file, with its `baseHash`. */
 export function readAutomationPromptFile(
   workspaceDir: string,
   automationId: string,

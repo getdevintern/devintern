@@ -73,7 +73,16 @@ function WorkStatus({ run }: { run: RunRecord }) {
  * failing stage and cause, where its work went, and (for a DevIntern-side
  * failure) a Report problem action with the stage and cause pre-filled.
  */
-export function FailureBanner({ run, canReport = true }: { run: RunRecord; canReport?: boolean }) {
+export function FailureBanner({
+  run,
+  canReport = true,
+  settled = false,
+}: {
+  run: RunRecord;
+  canReport?: boolean;
+  /** The run's PR is merged or closed, so the banner drops its warning color and advice. */
+  settled?: boolean;
+}) {
   const act = useAccessGate("act");
   const [reporting, setReporting] = useState(false);
   if (!isUnsuccessfulRun(run) || (!run.outcomeClass && !run.workStatus)) return null;
@@ -85,8 +94,8 @@ export function FailureBanner({ run, canReport = true }: { run: RunRecord; canRe
       data-outcome-class={run.outcomeClass}
       className={cn(
         "space-y-2 rounded-lg border px-4 py-3",
-        run.outcomeClass ? BANNER_TONE[run.outcomeClass] : "border-border bg-card",
-        run.workStatus === "discarded" && "border-danger-border",
+        run.outcomeClass && !settled ? BANNER_TONE[run.outcomeClass] : "border-border bg-card",
+        run.workStatus === "discarded" && !settled && "border-danger-border",
       )}
     >
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
@@ -127,7 +136,7 @@ export function FailureBanner({ run, canReport = true }: { run: RunRecord; canRe
         </p>
       ) : null}
       <WorkStatus run={run} />
-      {meta ? (
+      {meta && !settled ? (
         <p className="max-w-[80ch] text-[0.8125rem] text-muted-foreground">{meta.description}</p>
       ) : null}
     </section>
