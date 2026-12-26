@@ -7,11 +7,14 @@ import type { AdvisorOpportunity, OpportunityDraft } from "./types";
  * Merge an evaluation into the stored opportunities. A dismissed one stays
  * dismissed for good, also while its evidence is gone; any other that is no
  * longer reported is resolved, and opens again when it returns.
+ *
+ * @param unknownKeys - Ones it cannot be told for: they stay as they are
  */
 export function mergeOpportunities(
   drafts: readonly OpportunityDraft[],
   stored: readonly AdvisorOpportunity[],
   now: number,
+  unknownKeys: ReadonlySet<string> = new Set(),
 ): AdvisorOpportunity[] {
   const priorByKey = new Map(stored.map((opportunity) => [opportunity.key, opportunity]));
   const reported = new Set(drafts.map((draft) => draft.key));
@@ -29,7 +32,9 @@ export function mergeOpportunities(
     ...stored
       .filter(({ key }) => !reported.has(key))
       .map((prior): AdvisorOpportunity =>
-        prior.status === "dismissed" ? prior : { ...prior, status: "resolved" },
+        prior.status === "dismissed" || unknownKeys.has(prior.key)
+          ? prior
+          : { ...prior, status: "resolved" },
       ),
   ];
 }

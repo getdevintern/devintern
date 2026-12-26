@@ -6,5 +6,6 @@
   "schedule": { "cron": "0 6 * * 6" },
   "openPr": true,
   "allowNoChanges": true,
+  "usefulWhen": ["runs-pass-on-rerun"],
   "prompt": "prompt.md"
 }

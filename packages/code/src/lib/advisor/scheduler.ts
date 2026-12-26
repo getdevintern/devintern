@@ -6,6 +6,8 @@
 
 import { storeEvaluation } from "./evaluate";
 import type { AdvisorTarget } from "./evaluate";
+import { refreshHostActivity } from "./host-refresh";
+import { storeOpportunities } from "./opportunities";
 
 /** Leaves room for occurrences that came due while the worker was down to start. */
 const STARTUP_DELAY_MS = 2 * 60_000;
@@ -19,23 +21,34 @@ export interface AdvisorSchedulerOptions extends AdvisorTarget {
 /**
  * Start evaluating.
  *
- * @returns Stops the timers
+ * @returns Stops the timers and gives up a pass that is waiting for a code host
  */
 export function startAdvisor(options: AdvisorSchedulerOptions): () => void {
-  const evaluate = (): void => {
+  const stopped = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+
+  const pass = async (): Promise<void> => {
     try {
+      // First on its own: a slow code host must not hold back the findings.
       storeEvaluation(options);
+      const refreshed = await refreshHostActivity(options, stopped.signal);
+      if (refreshed && !stopped.signal.aborted) storeOpportunities(options);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       console.warn(`⚠️  [advisor] evaluation failed: ${message}`);
     }
   };
-  const startup = setTimeout(evaluate, options.startupDelayMs ?? STARTUP_DELAY_MS);
-  const daily = setInterval(evaluate, options.intervalMs ?? EVALUATION_INTERVAL_MS);
-  startup.unref?.();
-  daily.unref?.();
+  // Counted from the end of a pass, so passes never overlap and the next one finds lookups due.
+  const schedule = (delayMs: number): void => {
+    timer = setTimeout(async () => {
+      await pass();
+      if (!stopped.signal.aborted) schedule(options.intervalMs ?? EVALUATION_INTERVAL_MS);
+    }, delayMs);
+    timer.unref?.();
+  };
+  schedule(options.startupDelayMs ?? STARTUP_DELAY_MS);
   return () => {
-    clearTimeout(startup);
-    clearInterval(daily);
+    stopped.abort();
+    clearTimeout(timer);
   };
 }
