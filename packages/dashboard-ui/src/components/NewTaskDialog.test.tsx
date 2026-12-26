@@ -190,6 +190,16 @@ test("server errors are visible", () => {
   );
 });
 
+test("the error and buttons sit in a bar outside the scrolling fields", () => {
+  const html = renderForm({ error: "boom" });
+  const scroll = html.indexOf('data-slot="new-task-scroll"');
+  const bar = html.indexOf('data-slot="new-task-action-bar"');
+  expect(scroll).toBeGreaterThan(-1);
+  expect(bar).toBeGreaterThan(html.indexOf("Advanced options"));
+  expect(html.indexOf("Could not enqueue the task")).toBeGreaterThan(bar);
+  expect(html.indexOf("Enqueue task")).toBeGreaterThan(bar);
+});
+
 test("the result links to the run once it exists, and always to the runs list", () => {
   const waiting = renderResult(TASK);
   expect(waiting).toContain("Enqueued <code>local-fix-the-flake</code>");
