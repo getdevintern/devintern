@@ -6,32 +6,17 @@
  * supervisor. Plans have one task, so no paired interface review runs.
  */
 
-import { expect, test } from "bun:test";
+import { expect } from "bun:test";
 import { existsSync, readdirSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { chainPrPlan, withGitHubPlanFixture } from "../../helpers/github-plans";
+import { chainPrPlan } from "../../helpers/github-plans";
 import type { GitHubPlanFixture } from "../../helpers/github-plans";
 import { notificationRows } from "../../helpers/notification-delivery";
 import { enqueuePlan, getPlan, getPlanTask, proposePlan } from "../../helpers/plans";
-import type { PlanDoc } from "../../helpers/plans";
-import { proxyEnvironment, startRecordingProxy } from "../../helpers/recording-proxy";
-import {
-  installSupervisorAgent,
-  supervisorEntries,
-  UNSANDBOXED_ASSISTANT_TOML,
-} from "../../helpers/supervisor-script";
+import { eventsOf, supervisedPrTest, waitForShownPlan } from "../../helpers/supervised-pr-plans";
+import type { ShownPlan } from "../../helpers/supervised-pr-plans";
+import { supervisorEntries } from "../../helpers/supervisor-script";
 import type { SupervisorScript } from "../../helpers/supervisor-script";
-import { unixSocketSkipReason } from "../../helpers/unix-socket";
-import { cliPath } from "../../helpers/worker";
-import { cliReadJson, pollCli } from "../../helpers/worker-cli-state";
-
-const cliMissing = !existsSync(cliPath);
-// The reviewer reaches its read-only plan tool over the MCP bridge's Unix socket.
-const noSockets = await unixSocketSkipReason();
-if (noSockets && !cliMissing) {
-  console.warn(`Skipping the conformance review tests: ${noSockets}`);
-}
-const socketNote = noSockets ? ` [skipped: ${noSockets}]` : "";
 
 /** The supervisor passes every 5 s, so this covers at least two more passes. */
 const QUIET_MS = 12_000;
@@ -56,11 +41,6 @@ const LARGE_DIFF = [
   "",
 ].join("\n");
 
-type ShownPlan = Omit<PlanDoc, "events" | "tasks"> & {
-  events: Array<{ kind: string; actor: string; detail: Record<string, unknown> }>;
-  tasks: Array<PlanDoc["tasks"][number] & { decisions?: unknown }>;
-};
-
 interface ReviewFixture extends GitHubPlanFixture {
   /** Run a one-task plan to its report, starting the worker if needed; returns it with its PR. */
   runPlan: (title: string) => Promise<ReviewedPlan>;
@@ -73,35 +53,15 @@ interface ReviewedPlan {
   plan: ShownPlan;
 }
 
-const eventsOf = (plan: ShownPlan, kind: string) => plan.events.filter((e) => e.kind === kind);
-
-/** A test on a prepared worker whose agent follows `script` and whose `gh` serves {@link LARGE_DIFF}. */
+/** A one-task-plan test whose `gh` serves {@link LARGE_DIFF}; `conformance_review` keeps its default. */
 function reviewTest(
   name: string,
   script: SupervisorScript,
   fn: (fixture: ReviewFixture) => Promise<void>,
 ): void {
-  const run = async () => {
-    const proxy = await startRecordingProxy();
-    try {
-      // `conformance_review` is not set: its default applies.
-      await withGitHubPlanFixture(
-        { workspaceTomlTables: UNSANDBOXED_ASSISTANT_TOML },
-        async (fixture) => {
-          const { worker, github } = fixture;
-          Object.assign(worker.env, proxyEnvironment(proxy.url));
-          installSupervisorAgent(worker, script);
-          fixture.serveDiff(LARGE_DIFF);
-          await fn({ ...fixture, runPlan: (title) => runPlan(fixture, title) });
-          expect(github.unexpectedRequests).toEqual([]);
-          expect(proxy.requests()).toEqual([]);
-        },
-      );
-    } finally {
-      await proxy.close();
-    }
-  };
-  test.skipIf(cliMissing || noSockets !== undefined)(`${name}${socketNote}`, run, 240_000);
+  supervisedPrTest(name, { script, diff: LARGE_DIFF }, (fixture) =>
+    fn({ ...fixture, runPlan: (title) => runPlan(fixture, title) }),
+  );
 }
 
 async function runPlan(fixture: GitHubPlanFixture, title: string): Promise<ReviewedPlan> {
@@ -115,14 +75,8 @@ async function runPlan(fixture: GitHubPlanFixture, title: string): Promise<Revie
     await worker.waitForReady();
   }
   const pr = await fixture.waitForPr(taskKey);
-  const plan = await pollCli(
-    worker,
-    `the report of ${title}`,
-    async () => {
-      const shown = (await cliReadJson(worker, ["plans", "show", planId])) as ShownPlan;
-      return shown.report ? shown : undefined;
-    },
-    90_000,
+  const plan = await waitForShownPlan(worker, planId, `the report of ${title}`, (shown) =>
+    Boolean(shown.report),
   );
   return { planId, taskKey, prUrl: `https://github.com/${github.slug}/pull/${pr.number}`, plan };
 }
