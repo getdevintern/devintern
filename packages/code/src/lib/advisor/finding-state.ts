@@ -20,6 +20,27 @@ export interface EvaluatedChecks {
   skippedChecks: ReadonlySet<string>;
   /** The same for single findings, when their check could judge others. */
   unjudgedKeys: ReadonlySet<string>;
+  /** Findings judged only by runs after they were marked as fixed, by key. */
+  judgedAfter: ReadonlyMap<string, LaterRuns>;
+}
+
+/** What a finding marked as fixed was judged by. */
+export interface LaterRuns {
+  /** The `fixedAt` the evaluation used. */
+  fixedAt: number;
+  laterRuns: number;
+}
+
+/** The finding as if it had never been marked as fixed. */
+export function withoutFix(finding: StoredFinding): StoredFinding {
+  const { fixedAt: _fixedAt, laterRuns: _laterRuns, ...rest } = finding;
+  return rest;
+}
+
+/** The finding a person marks as fixed at `now`. Its return will be a new occurrence. */
+export function markFixed(finding: StoredFinding, now: number): StoredFinding {
+  const { dismissedValue: _value, dismissedReason: _reason, openedAt: _opened, ...rest } = finding;
+  return { ...rest, status: "fixed", fixedAt: now, laterRuns: 0 };
 }
 
 function isMuchWorse(metric: AdvisorMetric, dismissedValue: number | undefined): boolean {
@@ -36,6 +57,7 @@ function seenAgain(draft: FindingDraft, prior: StoredFinding, now: number): Stor
     firstSeenAt: prior.firstSeenAt,
     ...(prior.openedAt === undefined ? {} : { openedAt: prior.openedAt }),
     lastSeenAt: now,
+    ...(prior.fixedAt === undefined ? {} : { fixedAt: prior.fixedAt }),
   };
   if (prior.status === "dismissed" && !isMuchWorse(draft.metric, prior.dismissedValue)) {
     return {
@@ -57,13 +79,24 @@ function notSeen(prior: StoredFinding, evaluated: EvaluatedChecks): StoredFindin
   const tooLittleData =
     evaluated.skippedChecks.has(prior.check) || evaluated.unjudgedKeys.has(prior.key);
   if (prior.status === "dismissed" && tooLittleData) return prior;
-  const { dismissedValue: _value, dismissedReason: _reason, openedAt: _opened, ...finding } = prior;
+  if (prior.status === "fixed" && tooLittleData) {
+    return { ...prior, laterRuns: evaluated.judgedAfter.get(prior.key)?.laterRuns ?? 0 };
+  }
+  const {
+    dismissedValue: _value,
+    dismissedReason: _reason,
+    openedAt: _opened,
+    laterRuns: _laterRuns,
+    ...finding
+  } = prior;
   return { ...finding, status: "resolved" };
 }
 
 /**
  * Merge an evaluation into the stored findings: a reported finding is open
  * unless it stays dismissed, and one its check no longer reports is resolved.
+ * One marked as fixed or reopened while the evaluation ran was judged by the
+ * wrong runs, so it keeps its state until the next one.
  * One that just opened has no `openedAt`; {@link markOpened} sets it on storing.
  */
 export function mergeFindings(
@@ -72,15 +105,19 @@ export function mergeFindings(
   now: number,
 ): StoredFinding[] {
   const priorByKey = new Map(stored.map((finding) => [finding.key, finding]));
+  const judgedByOtherRuns = ({ key, fixedAt }: StoredFinding) =>
+    fixedAt !== evaluated.judgedAfter.get(key)?.fixedAt;
   const merged = evaluated.drafts.map((draft): StoredFinding => {
     const prior = priorByKey.get(draft.key);
+    if (prior && judgedByOtherRuns(prior)) return prior;
     return prior
       ? seenAgain(draft, prior, now)
       : { ...draft, status: "open", firstSeenAt: now, lastSeenAt: now };
   });
   const reported = new Set(evaluated.drafts.map((draft) => draft.key));
   for (const finding of stored) {
-    if (!reported.has(finding.key)) merged.push(notSeen(finding, evaluated));
+    if (reported.has(finding.key)) continue;
+    merged.push(judgedByOtherRuns(finding) ? finding : notSeen(finding, evaluated));
   }
   return merged;
 }

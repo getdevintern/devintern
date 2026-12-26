@@ -464,6 +464,18 @@ describe("recurring-failure", () => {
     expect(fixture.keys(recurringFailure)).toEqual([]);
   });
 
+  test("names the cause most runs share, and none without one", () => {
+    const enospc = (i: number) =>
+      `push: ENOSPC: no space left on device, open '/tmp/worktree-${i}/task.md'`;
+    fixture.runs(10, (i) => failure(i, { outcome_reason: i === 4 ? "timed out" : enospc(i) }));
+    const detail = '10 runs of 10 tasks in 14 days ended at stage "push" (environment).';
+    expect(fixture.check(recurringFailure)).toMatchObject({
+      findings: [{ detail: `${detail} 9 of 10: no space left on device.` }],
+    });
+    fixture.db.run("UPDATE runs SET outcome_reason = NULL");
+    expect(fixture.check(recurringFailure)).toMatchObject({ findings: [{ detail }] });
+  });
+
   test("needs five runs within fourteen days", () => {
     fixture.runs(4, (i) => failure(i));
     fixture.runs(3, (i) => failure(i + 4, { ago: 15 * DAY }));
@@ -537,7 +549,8 @@ describe("recurring-failure", () => {
             key: CI_KEY,
             title: "CI repairs keep failing",
             detail:
-              '10 CI repair runs of 4 tasks in 14 days ended at stage "address_review" (internal).',
+              '10 CI repair runs of 4 tasks in 14 days ended at stage "address_review" (internal). ' +
+              "10 of 10: no space left on device.",
           },
         ],
       });
@@ -546,7 +559,7 @@ describe("recurring-failure", () => {
           {
             key: CI_KEY,
             title: 'Runs keep ending at "address_review"',
-            detail: `${count} runs of 4 tasks in 14 days ended at stage "address_review" (internal).`,
+            detail: `${count} runs of 4 tasks in 14 days ended at stage "address_review" (internal). ${count} of ${count}: no space left on device.`,
           },
         ],
       });

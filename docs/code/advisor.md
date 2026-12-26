@@ -1,7 +1,7 @@
 ---
 title: "Workspace Advisor"
 sidebarLabel: "Advisor"
-description: "Use when you want to know what keeps going wrong in a worker workspace (missed schedules, failing automations, repeated failures, wasted repair runs) or to dismiss an advisor finding in the dashboard or with `devintern worker advise`."
+description: "Use when you want to know what keeps going wrong in a worker workspace (missed schedules, failing automations, repeated failures, wasted repair runs) or to dismiss an advisor finding or mark it as fixed in the dashboard or with `devintern worker advise`."
 section: "Automation"
 order: 4.2
 dateModified: 2026-12-26
@@ -15,7 +15,7 @@ The worker checks once a day and shortly after it starts. There is nothing to tu
 
 ## See the findings
 
-Open **Overview** in the [dashboard](./dashboard.md): the **Advisor** section lists the open findings with their numbers, how long they have been open, and links to the runs or the automation behind them. A finding reads **New** until the worker's next daily check records it, and a problem that went away and came back counts from its return. **Dismissed** and **Resolved** findings are behind the filter. Open warnings also share one row in the [Inbox](./dashboard.md#inbox); the advisor sends no desktop, Slack, or webhook notification.
+Open **Overview** in the [dashboard](./dashboard.md): the **Advisor** section lists the open findings with their numbers, how long they have been open, and links to the runs or the automation behind them. A finding reads **New** until the worker's next daily check records it, and a problem that went away and came back counts from its return. **Dismissed** and **Resolved** findings are behind the filter; ones [marked as fixed](#mark-a-finding-as-fixed) are listed under **Dismissed**. Open warnings also share one row in the [Inbox](./dashboard.md#inbox); the advisor sends no desktop, Slack, or webhook notification.
 
 When nothing is open, the section says which of these it is:
 
@@ -38,7 +38,7 @@ The command checks again each time you run it, and works while the worker is sto
 
 | Option               | What it does                                                                 |
 | -------------------- | ---------------------------------------------------------------------------- |
-| `--all`              | Also list dismissed and resolved findings                                    |
+| `--all`              | Also list dismissed, fixed and resolved findings                             |
 | `--json`             | Print the same body as `GET /api/advisor` on the [dashboard](./dashboard.md) |
 | `--workspace <path>` | Use another workspace                                                        |
 
@@ -59,6 +59,8 @@ Checks look at the last 30 days unless the table says otherwise.
 | `verify-loops`         | At least 25% of task runs needed 3 or more verify rounds                                                                                                                                                                                      | 20 verified task runs                     |
 | `automation-no-result` | An automation's runs, successful or not, led to no PR, delegated task, or suggestion. For information only: a quiet maintenance job can be healthy                                                                                            | 8 finished runs and 2 hours of agent time |
 | `review-hold`          | Auto-merge held 10 or more PRs, and at least 40% of those it considered, for the same reason. For information only                                                                                                                            | 10 auto-merge decisions                   |
+
+A `recurring-failure` finding also names the most common cause when at least half of its runs share one, for example "9 of 10: no space left on device". Paths, ids, numbers, and URLs that differ between the runs are shown as `…`.
 
 A finding resolves by itself once its check no longer reports it, and opens again if the problem returns.
 
@@ -84,3 +86,23 @@ To show it again yourself:
 ```bash
 devintern worker advise reopen automation-no-result:weekly-audit
 ```
+
+## Mark a finding as fixed
+
+When you have fixed the cause, choose **Mark as fixed** on the finding (it needs the same `act` access as **Dismiss**), or run:
+
+```bash
+devintern worker advise fixed ci-fix-no-change:all
+```
+
+From then on, only runs that start later count for this finding, with the check's usual thresholds. You do not have to wait until the old runs are out of the 30 days.
+
+| Later runs                             | What happens                                                                                                     |
+| -------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| Too few for the check                  | The finding has the status `fixed`. **Dismissed** and `--all` list it with the date and the number of later runs |
+| Enough, and the problem is gone        | It resolves, and the older runs cannot open it again                                                             |
+| Enough, and the problem is still there | It opens again and says that it came back after being marked as fixed                                            |
+
+`schedule-missed` needs time instead of runs: it is judged again once two intervals of the schedule have passed.
+
+**Reopen** (`devintern worker advise reopen <key>`) takes the mark back, so all runs count again.

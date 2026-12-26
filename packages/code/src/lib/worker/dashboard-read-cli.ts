@@ -418,7 +418,7 @@ export const WORKER_READ_HELP_LINES = [
   "  plans               Orchestrator plans (`plans show <id>` for one plan)",
   "  suggestions         Open follow-up suggestions of all runs",
   "  advise              Recurring problems in how the workspace runs",
-  "                      (`advise dismiss|reopen <key>` changes a finding's state)",
+  "                      (`advise dismiss|fixed|reopen <key>` changes a finding's state)",
 ];
 
 /**

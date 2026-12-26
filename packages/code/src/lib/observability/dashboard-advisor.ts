@@ -1,7 +1,7 @@
 /**
  * The advisor over HTTP: `GET /api/advisor` (and `devintern worker advise
- * --json`), and the Dismiss / Reopen actions
- * (`POST /api/advisor/findings/:key/dismiss|reopen`).
+ * --json`), and the Dismiss / Mark as fixed / Reopen actions
+ * (`POST /api/advisor/findings/:key/dismiss|fixed|reopen`).
  */
 
 import { existsSync } from "fs";
@@ -14,7 +14,7 @@ import type { ApiResponse } from "./dashboard-responses";
 /**
  * Evaluate the advisor's checks now, read-only.
  *
- * @param params - `all` (`true` or `false`, default false): include dismissed and resolved findings
+ * @param params - `all` (`true` or `false`, default false): include dismissed, fixed and resolved findings
  */
 export function handleAdvisor(data: DashboardData, params: URLSearchParams): ApiResponse {
   const all = params.get("all") ?? "false";
@@ -28,7 +28,7 @@ export function handleAdvisor(data: DashboardData, params: URLSearchParams): Api
   }
 }
 
-const FINDING_ACTION_PATH = /^\/api\/advisor\/findings\/([^/]+)\/(dismiss|reopen)$/;
+const FINDING_ACTION_PATH = /^\/api\/advisor\/findings\/([^/]+)\/(dismiss|fixed|reopen)$/;
 /** Longest dismissal reason stored. */
 const MAX_REASON_CHARS = 500;
 
@@ -52,8 +52,8 @@ function decodeKey(segment: string): string | null {
 }
 
 /**
- * Route `POST /api/advisor/findings/:key/dismiss|reopen`; null for any other
- * path. The key is URL-encoded, and dismiss takes an optional `{ reason }`.
+ * Route `POST /api/advisor/findings/:key/dismiss|fixed|reopen`; null for any
+ * other path. The key is URL-encoded, and dismiss takes an optional `{ reason }`.
  */
 export async function routeAdvisorWrite(
   data: DashboardData,
@@ -73,7 +73,9 @@ export async function routeAdvisorWrite(
     const change = setFindingStatus(
       { dbPath: data.queueDbPath, workspaceDir: data.workspaceDir },
       key,
-      action === "dismiss" ? { status: "dismissed", ...parsed } : { status: "open" },
+      action === "dismiss"
+        ? { status: "dismissed", ...parsed }
+        : { status: action === "fixed" ? "fixed" : "open" },
     );
     if (change.ok) return { status: 200, body: { finding: change.finding } };
     return change.reason === "not_found"
@@ -81,6 +83,6 @@ export async function routeAdvisorWrite(
       : conflict(`finding "${key}" is already resolved; there is nothing to change`);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    return { status: 500, body: { error: `could not ${action} the finding: ${message}` } };
+    return { status: 500, body: { error: `could not change the finding: ${message}` } };
   }
 }

@@ -7,7 +7,7 @@
 import { runEvidence, sampleNeeded, share } from "../check";
 import type { AdvisorCheck } from "../check";
 import { ADVISOR_WINDOW_DAYS } from "../data";
-import type { AdvisorRun } from "../data";
+import type { AdvisorData, AdvisorRun } from "../data";
 import type { FindingDraft } from "../types";
 
 const CHECK = "review-hold";
@@ -50,27 +50,34 @@ function holdKind(run: AdvisorRun): string | undefined {
   return HOLD_KINDS.find(({ pattern }) => pattern.test(run.reason ?? ""))?.kind;
 }
 
+/** The latest auto-merge decision of each PR. */
+function latestDecisions(data: AdvisorData): AdvisorRun[] {
+  // Newest first: a PR counts by its latest decision, so one merged after a hold was not stopped.
+  const latest = new Map<string, AdvisorRun>();
+  for (const run of data.runs()) {
+    const decided = run.status === "succeeded" || run.status === "escalated";
+    if (run.origin !== "auto_merge" || !decided) continue;
+    if (!run.repo || run.prNumber === undefined) continue;
+    const pr = `${run.repo.toLowerCase()}#${run.prNumber}`;
+    if (!latest.has(pr)) latest.set(pr, run);
+  }
+  return [...latest.values()];
+}
+
 export const reviewHold: AdvisorCheck = {
   id: CHECK,
   nextStep: () =>
     "Review the held pull requests; the auto-merge comment on each one names what it waits for.",
+  countRuns: (data) => latestDecisions(data).length,
   run(data) {
-    // Newest first: a PR counts by its latest decision, so one merged after a hold was not stopped.
-    const latest = new Map<string, AdvisorRun>();
-    for (const run of data.runs()) {
-      const decided = run.status === "succeeded" || run.status === "escalated";
-      if (run.origin !== "auto_merge" || !decided) continue;
-      if (!run.repo || run.prNumber === undefined) continue;
-      const pr = `${run.repo.toLowerCase()}#${run.prNumber}`;
-      if (!latest.has(pr)) latest.set(pr, run);
-    }
-    const considered = latest.size;
+    const latest = latestDecisions(data);
+    const considered = latest.length;
     if (considered < MIN_PRS) {
       return { skipped: sampleNeeded(considered, MIN_PRS, "auto-merge decisions") };
     }
     const findings: FindingDraft[] = [];
     for (const { kind, label } of HOLD_KINDS) {
-      const held = [...latest.values()].filter((run) => holdKind(run) === kind);
+      const held = latest.filter((run) => holdKind(run) === kind);
       if (held.length < MIN_PRS || held.length / considered < HELD_SHARE) continue;
       findings.push({
         key: `${CHECK}:${kind}`,
