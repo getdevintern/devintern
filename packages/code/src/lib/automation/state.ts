@@ -347,6 +347,21 @@ export class AutomationStateStore {
     return result.changes === 1;
   }
 
+  /**
+   * Take only the overlap lease, for a trial: the schedule cursor, a pending
+   * deferral or catch-up, and the last start stay as they are. Also renews a
+   * lease `owner` already holds.
+   */
+  acquireTrial(automationId: string, owner: string, now: number, leaseMs: number): boolean {
+    const result = this.db.run(
+      `UPDATE automation_schedules SET lease_owner = ?, lease_expires_at = ?, heartbeat_at = ?
+       WHERE automation_id = ?
+         AND (lease_owner IS NULL OR lease_owner = ? OR lease_expires_at <= ?)`,
+      [owner, now + leaseMs, now, automationId, owner, now],
+    );
+    return result.changes === 1;
+  }
+
   heartbeat(automationId: string, owner: string, now: number, leaseMs: number): boolean {
     const result = this.db.run(
       `UPDATE automation_schedules SET heartbeat_at = ?, lease_expires_at = ?

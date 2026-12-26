@@ -94,6 +94,7 @@ import {
   isTailscaleFunnelRequest,
 } from "./lib/observability/dashboard-access-identity";
 import type { DashboardTokenVerifier } from "./lib/observability/dashboard-access-identity";
+import { handleTryAutomation } from "./lib/observability/dashboard-automation-trial";
 
 export { isLoopbackDashboardHost };
 
@@ -371,6 +372,7 @@ export function startDashboardServer(
   const runRetryPattern = /^\/api\/runs\/([^/]+)\/retry$/;
   const runReportPreviewPattern = /^\/api\/runs\/([^/]+)\/report\/preview$/;
   const automationRunPattern = /^\/api\/automations\/([^/]+)\/run$/;
+  const automationTrialPattern = /^\/api\/automations\/([^/]+)\/trial$/;
   const taskCancelPattern = /^\/api\/tasks\/([^/]+)\/cancel$/;
   const taskResumePattern = /^\/api\/tasks\/([^/]+)\/resume$/;
   const taskDetailPattern = /^\/api\/tasks\/([^/]+)$/;
@@ -453,6 +455,11 @@ export function startDashboardServer(
     const automationRun = pathname.match(automationRunPattern);
     if (automationRun) {
       return handleRunAutomation(data, automationRun[1], options.automationDeps, actor);
+    }
+    const automationTrial = pathname.match(automationTrialPattern);
+    if (automationTrial) {
+      const body = await readJsonBody(request);
+      return handleTryAutomation(data, automationTrial[1]!, body, actor);
     }
     const harnessClear = pathname.match(harnessClearLimitPattern);
     if (harnessClear) {

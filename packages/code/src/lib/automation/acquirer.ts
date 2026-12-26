@@ -3,15 +3,17 @@ import { randomUUID } from "crypto";
 import type { Acquirer } from "../../worker";
 import type { AutomationConfig } from "./config";
 import type { AgentSelection } from "../agent/selection";
-import { automationTaskArgs, nextScheduleOccurrence } from "./config";
+import { nextScheduleOccurrence } from "./config";
 import { AdmissionHold } from "./admission-hold";
 import type { AutomationAcquirerOptions } from "./acquirer-options";
 import { AutomationStateStore } from "./state";
 import type { AutomationDeferral, AutomationScheduleState } from "./state";
 import { JobNotStartedError } from "../worker/supervisor";
 import { RepoHeldError } from "../worker/repo-access";
-import { spawnAutomationProcess } from "./automation-process";
-import { writeAutomationTaskFile } from "./task-file";
+import { defaultSpawnRun, resolveAutomationRunArgs, spawnManualAutomationRun } from "./spawn-run";
+import type { AutomationRunContext } from "./spawn-run";
+import { trialRunEnv } from "./trial";
+import type { TrialRequest, TrialResolution } from "./trial";
 import type { SpawnedAutomationRun } from "./automation-process";
 import {
   automationDeferralMessage,
@@ -19,11 +21,9 @@ import {
   usageLimitNextDue,
 } from "./usage-limit-catch-up";
 import { isStartRetry, queueStartRetry, recordStartFailureRun } from "./start-failure";
-import { workerTaskArgs } from "../acquirers/run-task-cli";
-import { applyAgentSelectionEnv, pickAgentSelection } from "../agent/selection";
+import { pickAgentSelection } from "../agent/selection";
 import { resolveWorkspaceDir } from "../workspace/paths";
 import { automationPromptView, loadAutomationPrompt } from "./prompt";
-import { RUN_ORIGIN_ENV } from "../observability/analytics";
 import type { RunOrigin } from "../state/run-recorder";
 import { runCompletionMessage } from "../worker/run-outcome-protocol";
 import { harnessBlockedReason } from "../worker/harness-block";
@@ -31,6 +31,14 @@ import { harnessBlockedReason } from "../worker/harness-block";
 export type { AutomationAcquirerOptions };
 
 export { spawnAutomationProcess } from "./automation-process";
+export {
+  AUTOMATION_ID_ENV,
+  AUTOMATION_ORIGIN_ENV,
+  automationRunEnv,
+  MANUAL_ORIGIN_ENV_VALUE,
+  resolveAutomationRunArgs,
+} from "./spawn-run";
+export type { AutomationRunContext } from "./spawn-run";
 export type { SpawnedAutomationRun } from "./automation-process";
 export {
   automationDeferralMessage,
@@ -38,27 +46,9 @@ export {
   defaultHarnessBlockedUntil,
 } from "./usage-limit-catch-up";
 
-/** Environment markers the task pipeline reads to attribute scheduled runs. */
-export const AUTOMATION_ORIGIN_ENV = RUN_ORIGIN_ENV;
-export const AUTOMATION_ID_ENV = "DEVINTERN_AUTOMATION_ID";
-/** Origin recorded for dashboard-triggered ("Run now") automation runs. */
-export const MANUAL_ORIGIN_ENV_VALUE = "manual";
-
 const LEASE_MS = 2 * 60_000;
 const HEARTBEAT_MS = 30_000;
 export const MAX_TIMER_DELAY_MS = 2_147_483_647;
-
-export interface AutomationRunContext {
-  cwd: string;
-  env: Record<string, string | undefined>;
-  repo?: string;
-  /**
-   * Explicit directory for occurrence task files. When omitted, files go to
-   * the workspace `automations/` directory.
-   */
-  taskFileDir?: string;
-  release(): void | Promise<void>;
-}
 
 /** Result of a dashboard "Run now" trigger for one automation. */
 export type ManualTriggerOutcome = { ok: true } | { ok: false; reason: string };
@@ -75,6 +65,9 @@ export interface ScheduledJobRunFilter {
   origin?: RunOrigin;
 }
 
+/** What started a run: its schedule, "Run now", or a trial (publishes nothing). */
+export type AutomationTrigger = "scheduled" | "manual" | "trial";
+
 /**
  * What an occurrence is doing before its run record exists. The task
  * subprocess creates the run row, so without this a run that is waiting for a
@@ -87,8 +80,8 @@ export interface AutomationActivity {
   /** When the occurrence entered this state (epoch ms). */
   since: number;
   /** What started the occurrence. */
-  trigger: "scheduled" | "manual";
-  /** Who started a manual occurrence (`dashboard:<login>`), when known. */
+  trigger: AutomationTrigger;
+  /** Who started a manual occurrence or trial (`dashboard:<login>`), when known. */
   actor?: string;
   /** Why a waiting occurrence has not started yet. */
   reason?: string;
@@ -139,6 +132,8 @@ export interface AutomationScheduleStatus extends AgentSelection {
 export interface DashboardAutomationActions {
   list(): AutomationScheduleStatus[];
   trigger(automationId: string, options?: ManualTriggerOptions): Promise<ManualTriggerOutcome>;
+  /** Start one trial of an automation or bundled pack: a run that publishes nothing. */
+  tryOut?(request: TrialRequest, options?: ManualTriggerOptions): Promise<ManualTriggerOutcome>;
 }
 
 /** Audit context for a manual ("Run now") trigger. */
@@ -147,11 +142,34 @@ export interface ManualTriggerOptions {
   actor?: string;
 }
 
+/** An entry that can start now and its runnable copy, or why it cannot. */
+type OnDemandTarget =
+  | { ok: true; automation: AutomationConfig; runnable: AutomationConfig }
+  | { ok: false; reason: string };
+
+/** Which run this is and what started it. */
+interface TrackedRun {
+  automation: AutomationConfig;
+  /** Key in the acquirer's run maps. */
+  key: string;
+  stateId: string;
+  trigger: AutomationTrigger;
+  actor?: string;
+}
+
+/** A run someone asked for, once its checks passed and its lease is held. */
+interface OnDemandRun extends TrackedRun {
+  runnable: AutomationConfig;
+  trigger: "manual" | "trial";
+  /** Renew the lease; false once it was lost. */
+  renew(): boolean;
+}
+
 interface ActiveAutomationRun {
   run: SpawnedAutomationRun;
   lifecycle: Promise<void>;
   startedAt: number;
-  trigger: AutomationActivity["trigger"];
+  trigger: AutomationTrigger;
   actor?: string;
 }
 
@@ -161,23 +179,6 @@ export function nextAutomationDue(automation: AutomationConfig, afterMs: number)
     throw new Error(`Automation "${automation.id}" has no schedule`);
   }
   return nextScheduleOccurrence(automation, afterMs);
-}
-
-/**
- * Per-run CLI args for one automation occurrence: the per-automation policy
- * resolver wins when present; otherwise the shared per-task flags (a factory
- * for live-reload freshness) and finally `workerTaskArgs()`, always with the
- * automation's `open_pr` policy applied so the default per-task flags cannot
- * turn PR creation on for an automation that has it off.
- */
-export function resolveAutomationRunArgs(
-  automation: AutomationConfig,
-  options: Pick<AutomationAcquirerOptions, "automationArgs" | "extraArgs">,
-): string[] {
-  if (options.automationArgs) return options.automationArgs(automation);
-  const extraArgs = options.extraArgs;
-  const base = typeof extraArgs === "function" ? extraArgs() : (extraArgs ?? workerTaskArgs());
-  return automationTaskArgs(automation, base);
 }
 
 /** One-timer scheduler with durable UTC cursors and per-automation leases. */
@@ -191,7 +192,7 @@ export class AutomationAcquirer implements Acquirer {
   /** Occurrences holding the lease while `resolveContext` waits for a slot. */
   private waiting = new Map<
     string,
-    { since: number; trigger: AutomationActivity["trigger"]; actor?: string }
+    { since: number; trigger: AutomationTrigger; actor?: string }
   >();
   private tickPromise: Promise<void> | null = null;
   private stopped = true;
@@ -317,6 +318,7 @@ export class AutomationAcquirer implements Acquirer {
       const stateId = this.stateId(automation);
       // Awaited only for a live run: an idle entry claims without yielding first.
       if (this.active.has(automation.id)) await this.heartbeatActive(automation, stateId);
+      this.renewWaitingTrial(automation.id, stateId);
       const state = this.store.get(stateId);
       if (!state) continue;
       // After the heartbeat, so a run already in flight keeps its lease.
@@ -422,7 +424,11 @@ export class AutomationAcquirer implements Acquirer {
               "scheduled",
               this.options.terminationGraceMs,
             );
-        this.trackActiveRun(automation, stateId, context, run, "scheduled");
+        this.trackActiveRun(
+          { automation, key: automation.id, stateId, trigger: "scheduled" },
+          context,
+          run,
+        );
       } catch (error) {
         await this.settleStartFailure(automation, unclaimed, context, error);
       }
@@ -437,9 +443,24 @@ export class AutomationAcquirer implements Acquirer {
     if (this.store.heartbeat(stateId, this.owner, this.now(), this.options.leaseMs ?? LEASE_MS)) {
       return;
     }
+    if (active.trigger === "trial" && this.holdTrialLease(stateId)) return;
     console.warn(`⏭️  [${this.jobKind()}:${automation.id}] terminating: lease was lost`);
     active.run.terminate();
     await active.lifecycle;
+  }
+
+  /**
+   * Hold a trial's lease on the schedule row, if there is one. A disabled
+   * automation has none until someone enables it, which can happen mid-trial.
+   */
+  private holdTrialLease(stateId: string): boolean {
+    const leaseMs = this.options.leaseMs ?? LEASE_MS;
+    return this.store.acquireTrial(stateId, this.owner, this.now(), leaseMs);
+  }
+
+  /** An automation enabled while its trial waits for a slot: hold the new row's lease too. */
+  private renewWaitingTrial(automationId: string, stateId: string): void {
+    if (this.waiting.get(automationId)?.trigger === "trial") this.holdTrialLease(stateId);
   }
 
   private hasLiveLease(state: AutomationScheduleState): boolean {
@@ -493,11 +514,9 @@ export class AutomationAcquirer implements Acquirer {
    * the run context (repo lock, coordinator slot) exactly once.
    */
   private trackActiveRun(
-    automation: AutomationConfig,
-    stateId: string,
+    { automation, key, stateId, trigger, actor }: TrackedRun,
     context: AutomationRunContext,
     run: SpawnedAutomationRun,
-    trigger: AutomationActivity["trigger"],
   ): void {
     const kind = this.jobKind();
     const active: ActiveAutomationRun = {
@@ -505,12 +524,16 @@ export class AutomationAcquirer implements Acquirer {
       lifecycle: Promise.resolve(),
       startedAt: this.now(),
       trigger,
+      ...(actor ? { actor } : {}),
     };
     active.lifecycle = run.completion
       .then((ok) => {
         const deferral = ok ? undefined : run.deferral?.();
         if (deferral) {
-          this.settleDeferral(automation, stateId, deferral, trigger);
+          if (trigger === "trial") {
+            const until = new Date(deferral.untilMs).toISOString();
+            console.warn(`⏳ [${kind}:${automation.id}] trial stopped: no agent until ${until}`);
+          } else this.settleDeferral(automation, stateId, deferral, trigger);
           return;
         }
         console.log(
@@ -518,7 +541,7 @@ export class AutomationAcquirer implements Acquirer {
             `${kind}:${automation.id}`,
             ok,
             ok ? run.outcome?.() : undefined,
-            trigger === "manual" ? "manual run " : "",
+            { scheduled: "", manual: "manual run ", trial: "trial " }[trigger],
           ),
         );
       })
@@ -528,12 +551,12 @@ export class AutomationAcquirer implements Acquirer {
           this.store.release(stateId, this.owner);
           await context.release();
         } finally {
-          if (this.active.get(automation.id) === active) this.active.delete(automation.id);
+          if (this.active.get(key) === active) this.active.delete(key);
           this.scheduleNext();
         }
       });
-    this.active.set(automation.id, active);
-    this.store.markStarted(stateId, active.startedAt);
+    this.active.set(key, active);
+    if (trigger !== "trial") this.store.markStarted(stateId, active.startedAt);
   }
 
   /**
@@ -545,7 +568,7 @@ export class AutomationAcquirer implements Acquirer {
     automation: AutomationConfig,
     stateId: string,
     deferral: AutomationDeferral,
-    trigger: AutomationActivity["trigger"],
+    trigger: "scheduled" | "manual",
   ): void {
     const label = `${this.jobKind()}:${automation.id}`;
     const subject = trigger === "manual" ? "manual run " : "";
@@ -573,11 +596,7 @@ export class AutomationAcquirer implements Acquirer {
    * Why "Run now" cannot start this automation, or the entry and its runnable
    * copy (prompt file read now) when it can.
    */
-  private manualRunTarget(
-    automationId: string,
-  ):
-    | { ok: true; automation: AutomationConfig; runnable: AutomationConfig }
-    | { ok: false; reason: string } {
+  private manualRunTarget(automationId: string): OnDemandTarget {
     const automation = this.options.automations.find((item) => item.id === automationId);
     if (!automation) {
       return { ok: false, reason: `automation "${automationId}" is not configured` };
@@ -588,14 +607,19 @@ export class AutomationAcquirer implements Acquirer {
         reason: `automation "${automationId}" is disabled; enable it in the config first`,
       };
     }
+    return this.onDemandTarget(automation, automationId);
+  }
+
+  /** The checks "Run now" and trials share before they take a lease. */
+  private onDemandTarget(automation: AutomationConfig, key: string): OnDemandTarget {
     if (this.stopped) {
       return { ok: false, reason: "the worker is shutting down; try again after it restarts" };
     }
     if (this.paused) {
       return { ok: false, reason: "automation access is paused; try again after it is restored" };
     }
-    if (this.active.has(automationId)) {
-      return { ok: false, reason: `automation "${automationId}" is already running` };
+    if (this.active.has(key) || this.waiting.has(key)) {
+      return { ok: false, reason: `automation "${automation.id}" is already running` };
     }
     const blockedUntil = this.harnessBlockedUntil(automation);
     if (blockedUntil !== null) {
@@ -656,24 +680,78 @@ export class AutomationAcquirer implements Acquirer {
       };
     }
 
+    return this.startOnDemand({
+      automation,
+      runnable,
+      key: automation.id,
+      stateId,
+      trigger: "manual",
+      renew: () => this.store.heartbeat(stateId, this.owner, this.now(), leaseMs),
+      ...(options.actor ? { actor: options.actor } : {}),
+    });
+  }
+
+  /**
+   * Run an automation or bundled pack once without publishing anything
+   * (`trial-env.ts`). Admission is "Run now"'s, except that a disabled or
+   * uninstalled one can be tried. Like any run it holds the overlap lease, but
+   * the schedule's cursor, deferral and last start stay as they are.
+   */
+  async triggerTrial(
+    request: TrialRequest,
+    options: ManualTriggerOptions = {},
+  ): Promise<ManualTriggerOutcome> {
+    const { automations } = this.options;
+    const configured = automations.find((item) => item.id === request.id);
+    const resolved: TrialResolution = this.options.resolveTrial
+      ? this.options.resolveTrial(request, automations)
+      : configured
+        ? { ok: true, automation: configured, key: configured.id }
+        : { ok: false, reason: `automation "${request.id}" is not configured` };
+    if (!resolved.ok) return resolved;
+    const { key } = resolved;
+    const target = this.onDemandTarget(resolved.automation, key);
+    if (!target.ok) return target;
+
+    // Without a schedule row nothing can come due, so the run maps suffice.
+    const stateId = key === target.automation.id ? this.stateId(target.automation) : key;
+    const renew = () => this.store.get(stateId) === null || this.holdTrialLease(stateId);
+    const state = this.store.get(stateId);
+    if (state && (this.hasLiveLease(state) || !renew())) {
+      return { ok: false, reason: `automation "${request.id}" is already running` };
+    }
+    return this.startOnDemand({
+      ...target,
+      key,
+      stateId,
+      trigger: "trial",
+      renew,
+      ...(options.actor ? { actor: options.actor } : {}),
+    });
+  }
+
+  /** Wait for a free slot, then start and track a run whose lease is held. */
+  private async startOnDemand(run: OnDemandRun): Promise<ManualTriggerOutcome> {
+    const { automation, runnable, key, stateId, trigger, actor } = run;
     let context: AutomationRunContext | null = null;
+    const leaseMs = this.options.leaseMs ?? LEASE_MS;
     const heartbeatMs = Math.min(this.options.heartbeatMs ?? HEARTBEAT_MS, leaseMs / 2);
     const setHeartbeatInterval = this.options.setInterval ?? setInterval;
     const clearHeartbeatInterval = this.options.clearInterval ?? clearInterval;
     const preparationHeartbeat = setHeartbeatInterval(
       () => {
-        this.store.heartbeat(stateId, this.owner, this.now(), leaseMs);
+        run.renew();
       },
       Math.max(1, heartbeatMs),
     );
     (preparationHeartbeat as { unref?: () => void }).unref?.();
-    this.waiting.set(automation.id, {
+    this.waiting.set(key, {
       since: this.now(),
-      trigger: "manual",
-      ...(options.actor ? { actor: options.actor } : {}),
+      trigger,
+      ...(actor ? { actor } : {}),
     });
     try {
-      context = await this.options.resolveContext(automation, "manual");
+      context = await this.options.resolveContext(automation, trigger);
     } catch (error) {
       return {
         ok: false,
@@ -684,7 +762,7 @@ export class AutomationAcquirer implements Acquirer {
       };
     } finally {
       clearHeartbeatInterval(preparationHeartbeat);
-      this.waiting.delete(automation.id);
+      this.waiting.delete(key);
       if (context === null) {
         // Declined (busy repo) or rejected — give the lease back so the
         // scheduler can proceed with the next occurrence.
@@ -696,7 +774,7 @@ export class AutomationAcquirer implements Acquirer {
         ok: false,
         reason:
           this.options.jobKind === undefined
-            ? `the repository for "${automationId}" is busy with another run; try again shortly`
+            ? `the repository for "${automation.id}" is busy with another run; try again shortly`
             : `the worker is busy with another run; try again shortly`,
       };
     }
@@ -710,21 +788,23 @@ export class AutomationAcquirer implements Acquirer {
           : "automation access is paused; try again after it is restored",
       };
     }
-    if (!this.store.heartbeat(stateId, this.owner, this.now(), leaseMs)) {
+    if (!run.renew()) {
       await context.release();
-      return { ok: false, reason: `the run slot for "${automationId}" was lost; try again` };
+      return { ok: false, reason: `the run slot for "${automation.id}" was lost; try again` };
     }
 
     console.log(
-      `\n⏰ [${this.jobKind()}:${automationId}] starting manual run (${options.actor ?? "dashboard"})`,
+      `\n⏰ [${this.jobKind()}:${automation.id}] starting ${trigger === "trial" ? "trial" : "manual run"} (${actor ?? "dashboard"})`,
     );
-    let run: SpawnedAutomationRun;
+    let spawned: SpawnedAutomationRun;
     try {
-      run = this.options.spawnManualRun
-        ? this.options.spawnManualRun(runnable, context)
+      const override =
+        trigger === "trial" ? this.options.spawnTrialRun : this.options.spawnManualRun;
+      spawned = override
+        ? override(runnable, context)
         : spawnManualAutomationRun(
             runnable,
-            context,
+            trigger === "trial" ? { ...context, env: trialRunEnv(context.env) } : context,
             this.resolveAutomationArgs(automation),
             this.options.terminationGraceMs,
           );
@@ -734,14 +814,12 @@ export class AutomationAcquirer implements Acquirer {
         await context.release();
       } catch (releaseError) {
         console.error(
-          `❌ [${this.jobKind()}:${automationId}] cleanup failed: ${(releaseError as Error).message}`,
+          `❌ [${this.jobKind()}:${automation.id}] cleanup failed: ${(releaseError as Error).message}`,
         );
       }
       throw error;
     }
-    this.trackActiveRun(automation, stateId, context, run, "manual");
-    const active = this.active.get(automation.id);
-    if (active && options.actor) active.actor = options.actor;
+    this.trackActiveRun(run, context, spawned);
     return { ok: true };
   }
 
@@ -863,64 +941,4 @@ export class AutomationAcquirer implements Acquirer {
       Math.min(MAX_TIMER_DELAY_MS, Math.max(0, wakeAt - now)),
     );
   }
-}
-
-/**
- * Attribution env for an automation subprocess: the run origin (`scheduled`
- * for occurrences, `manual` for dashboard "Run now") plus the owning
- * schedule id.
- */
-export function automationRunEnv(
-  automation: AutomationConfig,
-  base?: Record<string, string | undefined>,
-  originValue: string = "scheduled",
-): Record<string, string | undefined> {
-  return {
-    ...applyAgentSelectionEnv({ ...base }, pickAgentSelection(automation)),
-    [AUTOMATION_ORIGIN_ENV]: originValue,
-    [AUTOMATION_ID_ENV]: automation.id,
-  };
-}
-
-function defaultSpawnRun(
-  automation: AutomationConfig,
-  context: AutomationRunContext,
-  extraArgs: string[],
-  originValue: string,
-  terminationGraceMs?: number,
-): SpawnedAutomationRun {
-  const taskFile = writeAutomationTaskFile(automation, context);
-  return spawnAutomationProcess(
-    process.execPath,
-    [process.argv[1] as string, taskFile, ...extraArgs],
-    {
-      cwd: context.cwd,
-      env: automationRunEnv(automation, context.env, originValue),
-      // A pinned harness must survive the failover child-env pin (see
-      // `pinAutomationEnv`); entries without one keep workspace failover.
-      harnessPin: automation.harness,
-      terminationGraceMs,
-    },
-  );
-}
-
-/**
- * Manual ("Run now") spawn: the identical pipeline as a scheduled run — same
- * materialized task file, same CLI arguments, same working directory and env —
- * with only the run-origin marker set to `manual` so run records stay
- * distinguishable in the dashboard.
- */
-export function spawnManualAutomationRun(
-  automation: AutomationConfig,
-  context: AutomationRunContext,
-  extraArgs: string[],
-  terminationGraceMs?: number,
-): SpawnedAutomationRun {
-  return defaultSpawnRun(
-    automation,
-    context,
-    extraArgs,
-    MANUAL_ORIGIN_ENV_VALUE,
-    terminationGraceMs,
-  );
 }

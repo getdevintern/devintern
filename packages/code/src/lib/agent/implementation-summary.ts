@@ -3,6 +3,7 @@ import {
   IMPLEMENTATION_SUMMARY_END as SUMMARY_END,
   IMPLEMENTATION_SUMMARY_START as SUMMARY_START,
 } from "@devintern/agent-harness";
+import { withTrialNotice } from "../automation/trial-env";
 import { SCRATCH_DIR_NOTE } from "../prompts/scratch-dir";
 import { resolveRunIdentity } from "../task/run-identity";
 import { implementationOutcomeInstructions } from "./implementation-outcome";
@@ -36,7 +37,7 @@ export function withImplementationSummary(
   prompt: string,
   { postsTicketComment = false }: { postsTicketComment?: boolean } = {},
 ): string {
-  return `${prompt}
+  return withTrialNotice(`${prompt}
 
 ${SCRATCH_DIR_NOTE}
 
@@ -66,7 +67,7 @@ ${SUMMARY_END}
 Do not leave sections empty or use N/A for information you did not investigate.
 Do not repeat the instructional placeholder text above in your summary.
 
-${postsTicketComment ? TICKET_COMMENT_INSTRUCTIONS : ""}${implementationOutcomeInstructions(postsTicketComment)}${suggestionsInstructions()}`;
+${postsTicketComment ? TICKET_COMMENT_INSTRUCTIONS : ""}${implementationOutcomeInstructions(postsTicketComment)}${suggestionsInstructions()}`);
 }
 
 /**

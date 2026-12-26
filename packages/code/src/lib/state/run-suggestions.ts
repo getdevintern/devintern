@@ -13,6 +13,7 @@ import { existsSync } from "fs";
 import type { RunSuggestion, SuggestionKind } from "../agent/run-suggestions";
 import { configureSqliteConnection } from "./sqlite";
 import { assertStateDbWritable } from "./state-write-guard";
+import { notTrialSql } from "./run-trial";
 
 export type SuggestionStatus = "open" | "delegated" | "dismissed";
 
@@ -130,9 +131,10 @@ export interface OpenRunSuggestions {
 /** Most rows {@link listOpenSuggestions} returns. */
 export const OPEN_SUGGESTIONS_LIMIT = 50;
 
-/** Open suggestions across all runs: newest run first, report order within a run. */
+/** Open suggestions across all runs but trials: newest run first, report order within a run. */
 export function listOpenSuggestions(db: Database): OpenRunSuggestions {
-  const from = `FROM run_suggestions s JOIN runs r ON r.id = s.run_id WHERE s.status = 'open'`;
+  const from = `FROM run_suggestions s JOIN runs r ON r.id = s.run_id WHERE s.status = 'open'
+    AND ${notTrialSql(db, "r")}`;
   const rows = db
     .query(
       `SELECT s.*, r.automation_id, r.started_at ${from}

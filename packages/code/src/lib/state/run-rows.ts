@@ -86,6 +86,7 @@ export function runFromRow(row: Record<string, unknown>): RunRecord {
     workStatus: isRunWorkStatus(row.work_status) ? row.work_status : undefined,
     workRef: stringColumn(row.work_ref),
     ...modelRoutingFromRow(row),
+    ...(row.trial === 1 ? { trial: true as const } : {}),
     ...(numberColumn(row.owner_pid) !== undefined ? { ownerPid: numberColumn(row.owner_pid) } : {}),
     ...(numberColumn(row.owner_started_at) !== undefined
       ? { ownerStartedAt: numberColumn(row.owner_started_at) }
@@ -108,7 +109,7 @@ export function stageFromRow(row: Record<string, unknown>): RunStageRecord {
 }
 
 /** Filter fields and the `runs` column each one matches, in clause order. */
-const FILTER_COLUMNS: ReadonlyArray<readonly [keyof RunFilter, string]> = [
+const FILTER_COLUMNS: ReadonlyArray<readonly [Exclude<keyof RunFilter, "trial">, string]> = [
   ["taskKey", "task_key"],
   ["status", "status"],
   ["origin", "origin"],
@@ -117,7 +118,7 @@ const FILTER_COLUMNS: ReadonlyArray<readonly [keyof RunFilter, string]> = [
   ["outcomeClass", "outcome_class"],
 ];
 
-/** WHERE clause and bind params for a {@link RunFilter}, except `search` (see `run-search.ts`). */
+/** WHERE clause and bind params for a {@link RunFilter}, except `search` and `trial` (see `run-search.ts`). */
 export function runFilterClause(filter: RunFilter): {
   where: string;
   params: (string | number)[];

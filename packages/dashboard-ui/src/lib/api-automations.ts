@@ -15,7 +15,7 @@ export interface AutomationActivity {
   state: "waiting" | "running";
   /** When the occurrence entered this state (epoch ms). */
   since: number;
-  trigger: "scheduled" | "manual";
+  trigger: "scheduled" | "manual" | "trial";
   /** Why a waiting occurrence has not started yet. */
   reason?: string;
 }

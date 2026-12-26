@@ -31,13 +31,10 @@ import { clearAdHocUsageLimitWait } from "./usage-limit-waits";
 import { injectedAttachmentsDir } from "./injected-task-files";
 import { InjectedHarnessHolds } from "./injected-harness-holds";
 import { InjectedTaskControls } from "./injected-task-controls";
-import {
-  deleteTaskHistory,
-  insertTaskMessage,
-  lastStopReason,
-  listTaskMessages,
-} from "./injected-task-messages";
-import type { InjectedTaskMessage, InjectedTaskReply } from "./injected-task-messages";
+import { deleteTaskHistory, listTaskMessages } from "./injected-task-messages";
+import type { InjectedTaskMessage } from "./injected-task-messages";
+import { requeueSettledTask } from "./injected-task-requeue";
+import type { RequeueSettledOptions } from "./injected-task-requeue";
 import { parseDependsOn, rowToInjectedTask, threadTargetColumnValues } from "./injected-task-row";
 import type {
   InjectedCancelActor,
@@ -578,30 +575,8 @@ export class InjectedTaskStore {
    * re-queue that passes the liveness check overwrites both fields when the next
    * child spawns. `reply` is saved only when the row was re-queued.
    */
-  requeueSettled(
-    taskKey: string,
-    options: { includeCancelled?: boolean; notBefore?: number; reply?: InjectedTaskReply } = {},
-  ): InjectedTask | null {
-    const statuses = options.includeCancelled ? "'done','failed','cancelled'" : "'done','failed'";
-    const db = this.ensureDb();
-    const tx = db.transaction(() => {
-      const stopReason = options.reply && lastStopReason(db, taskKey);
-      const row = db
-        .query(
-          `UPDATE injected_tasks
-           SET status = 'pending', started_at = NULL, finished_at = NULL, message = NULL,
-               auto_resume_count = 0, defer_count = 0, not_before = ?, harness_hold = 0,
-               cancelled_by = NULL, cancel_reason = NULL, cancel_requested_at = NULL,
-               cancel_requested_by = NULL
-           WHERE task_key = ? AND status IN (${statuses})
-           RETURNING *`,
-        )
-        .get(options.notBefore ?? null, taskKey) as InjectedTaskRow | null;
-      if (row) db.run("DELETE FROM injected_task_thread_reports WHERE task_id = ?", [row.id]);
-      if (row && options.reply) insertTaskMessage(db, taskKey, options.reply, stopReason);
-      return row ? rowToInjectedTask(row) : null;
-    });
-    return tx.immediate();
+  requeueSettled(taskKey: string, options: RequeueSettledOptions = {}): InjectedTask | null {
+    return requeueSettledTask(this.ensureDb(), taskKey, options);
   }
 
   /** Replies people sent when re-queueing this task, oldest first. */

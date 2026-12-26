@@ -3,6 +3,7 @@
  */
 
 import { ProviderBlockedError, UsageLimitError } from "@devintern/agent-harness";
+import { isTrialRun } from "../automation/trial-env";
 import { captureError, flushErrorTracking } from "@devintern/utils";
 import { adoptAgentCreatedChangeRequest } from "../agent/adopt-change-request";
 import {
@@ -159,17 +160,18 @@ export async function handleTaskFailure(error: unknown, attempt: TaskAttempt): P
   // PR metadata stay correct; the run remains failed.
   // Before the run ends, so its Linear agent session still takes the link.
   const context = runContext.activeTaskContext;
-  await adoptAgentCreatedChangeRequest({
-    taskKey,
-    ticket: context
-      ? {
-          tracker: context.tracker,
-          taskKey: context.taskKey,
-          summary: context.summary ?? "",
-          skipComments: options.skipComments,
-        }
-      : undefined,
-  });
+  if (!isTrialRun())
+    await adoptAgentCreatedChangeRequest({
+      taskKey,
+      ticket: context
+        ? {
+            tracker: context.tracker,
+            taskKey: context.taskKey,
+            summary: context.summary ?? "",
+            skipComments: options.skipComments,
+          }
+        : undefined,
+    });
 
   // An exception reaching here is a DevIntern step failing (or the
   // environment), unless the step that halted already classified it.
