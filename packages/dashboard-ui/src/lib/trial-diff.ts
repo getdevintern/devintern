@@ -2,7 +2,8 @@
  * The diff a trial leaves as a run artifact, as files for the diff view. The
  * worker writes it as one text (`describeTrialDiff` in
  * `packages/code/src/lib/task/trial-result.ts`): a git diff, with a sentence
- * around it when files were withheld or the diff was cut.
+ * before it that counts the changed files, and more when files were withheld or
+ * the diff was cut.
  */
 
 import type { PrDiffFile } from "./agent-prs";
@@ -16,10 +17,12 @@ export const MAX_TRIAL_DIFF_FILES = 300;
 
 const NO_CHANGES = "The trial changed no files.";
 const WITHHELD_HEADING = "Changed, content not shown because the file may hold credentials:";
+const FILE_COUNT = /^\[The trial changed (\d+) files?\.\]$/;
 const CUT_NOTICE = /^\[This diff was cut: .* The trial changed (\d+) files?\.\]$/;
 
 export type TrialDiff =
   | { kind: "none" }
+  /** `totalFiles` is the worker's count: more than `files` when some are missing here. */
   | { kind: "files"; files: PrDiffFile[]; totalFiles: number; cut: boolean }
   /** The worker could not read the diff; `reason` is its explanation. */
   | { kind: "unreadable"; reason: string };
@@ -84,6 +87,8 @@ export function parseTrialDiff(content: string): TrialDiff {
 
   const withheldAt = lines.indexOf(WITHHELD_HEADING);
   const firstFile = lines.findIndex((line) => line.startsWith("diff --git "));
+  const intro = firstFile === -1 ? lines : lines.slice(0, firstFile);
+  const counted = intro.map((line) => FILE_COUNT.exec(line)).find((match) => match !== null);
   const withheld: PrDiffFile[] = [];
   let unlisted = 0;
   if (withheldAt !== -1 && (firstFile === -1 || withheldAt < firstFile)) {
@@ -117,7 +122,9 @@ export function parseTrialDiff(content: string): TrialDiff {
   return {
     kind: "files",
     files: all.slice(0, MAX_TRIAL_DIFF_FILES),
-    totalFiles: notice ? Number(notice[1]) : all.length + unlisted,
+    totalFiles: notice
+      ? Number(notice[1])
+      : Math.max(Number(counted?.[1] ?? 0), all.length + unlisted),
     cut,
   };
 }

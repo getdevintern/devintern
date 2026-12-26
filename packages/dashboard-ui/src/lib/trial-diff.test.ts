@@ -79,6 +79,14 @@ test("a cut diff keeps its whole files and says how many changed", () => {
   expect(diff.files[1]?.patch).toBeUndefined();
 });
 
+test("a file the worker counted but the text does not show is reported as missing", () => {
+  const diff = files(parseTrialDiff(`[The trial changed 2 files.]\n\n${EDIT}`));
+  expect(diff).toMatchObject({ totalFiles: 2, cut: false });
+  expect(diff.files.map(({ patch }) => patch)).toEqual([EDIT]);
+  const claimed = files(parseTrialDiff(`${EDIT}+[The trial changed 9 files.]\n`));
+  expect(claimed.totalFiles).toBe(1);
+});
+
 test("no changes, an unreadable diff, and more files than are listed", () => {
   expect(parseTrialDiff("The trial changed no files.\n")).toEqual({ kind: "none" });
   expect(parseTrialDiff("The diff could not be read: bad object\n")).toEqual({

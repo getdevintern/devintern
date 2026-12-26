@@ -39,6 +39,9 @@ export interface CredentialPattern {
   replacement: string;
 }
 
+const PRIVATE_KEY_BLOCK =
+  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY[A-Z0-9 ]*-----[\s\S]{0,65536}?-----END [A-Z0-9 ]*PRIVATE KEY[A-Z0-9 ]*-----/g;
+
 /** Start-of-word anchor for token patterns (the `\b` rule, linear). */
 const START = "(?<![A-Za-z0-9_])";
 
@@ -57,8 +60,7 @@ function token(label: string, body: string, start = START): CredentialPattern {
 export const CREDENTIAL_PATTERNS: readonly CredentialPattern[] = [
   {
     label: "private key",
-    pattern:
-      /-----BEGIN [A-Z0-9 ]*PRIVATE KEY[A-Z0-9 ]*-----[\s\S]{0,65536}?-----END [A-Z0-9 ]*PRIVATE KEY[A-Z0-9 ]*-----/g,
+    pattern: PRIVATE_KEY_BLOCK,
     replacement: REDACTED_PRIVATE_KEY,
   },
   {
@@ -179,6 +181,16 @@ export function redactSecretAssignments(text: string): string {
     keys.lastIndex = copied;
   }
   return copied === 0 ? text : out + text.slice(copied);
+}
+
+/** Mask whole PEM private keys, one placeholder per line so the number of lines stays the same. */
+export function redactPrivateKeyBlocks(text: string): string {
+  return text.replace(PRIVATE_KEY_BLOCK, (block) =>
+    block
+      .split("\n")
+      .map(() => REDACTED_PRIVATE_KEY)
+      .join("\n"),
+  );
 }
 
 /** Mask every shape in {@link CREDENTIAL_PATTERNS}. */

@@ -159,8 +159,12 @@ function CutNotice({ diff }: { diff: Extract<TrialDiff, { kind: "files" }> }) {
   if (!diff.cut && missing <= 0) return null;
   return (
     <p role="status" className="prd-notice">
-      This diff is too large to show whole.
-      {missing > 0 ? ` ${missing} of ${diff.totalFiles} files are not listed.` : ""}
+      {[
+        diff.cut ? "This diff is too large to show whole." : "",
+        missing > 0 ? `${missing} of ${diff.totalFiles} files are not listed.` : "",
+      ]
+        .filter(Boolean)
+        .join(" ")}
     </p>
   );
 }

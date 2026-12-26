@@ -126,6 +126,12 @@ const text = (h: AssistantHarness) => h.body.textContent ?? "";
 const dialog = (h: AssistantHarness) => h.body.querySelector('[role="dialog"]');
 
 describe("a trial", () => {
+  test("says when a file is missing from a diff that was not cut", async () => {
+    const h = await mount({ diff: `[The trial changed 2 files.]\n\n${PATCH}` });
+    expect(text(h)).toContain("1 of 2 files are not listed.");
+    expect(text(h)).not.toContain("too large");
+  });
+
   test("with changes shows the report, then the diff in the diff view", async () => {
     const h = await mount({ diff: PATCH, stageReport: "Upgraded one package.\n\nDetails." });
     await h.waitFor(() => h.body.querySelector(".prd-file") !== null);

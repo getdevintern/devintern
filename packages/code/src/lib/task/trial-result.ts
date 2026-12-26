@@ -20,6 +20,7 @@ import { Utils } from "../utils";
 import { stageWorkTreeChanges } from "../utils/git-stage";
 import { writeSecretFile } from "../utils/secret-file";
 import { WORKSPACE_REPO_ENV } from "../workspace/env";
+import { countDiffFiles, redactDiff } from "./diff-redaction";
 import { isSecretLikePath } from "./secret-paths";
 
 /** Artifact key of a trial's diff. */
@@ -66,8 +67,12 @@ interface CutText {
 }
 
 /** Redact `text`, then keep whole lines up to `maxBytes`. Redacting first keeps a cut secret out. */
-export function redactAndCut(text: string, maxBytes = MAX_TRIAL_TEXT_BYTES): CutText {
-  const clean = redactSecrets(stripAnsi(text));
+export function redactAndCut(
+  text: string,
+  maxBytes = MAX_TRIAL_TEXT_BYTES,
+  redact = redactSecrets,
+): CutText {
+  const clean = redact(stripAnsi(text));
   const bytes = Buffer.from(clean, "utf8");
   if (bytes.length <= maxBytes) return { text: clean, cut: false };
   const lineEnd = bytes.lastIndexOf(0x0a, maxBytes - 1);
@@ -149,17 +154,31 @@ export function readTrialDiff(cwd: string, base: string, maxBytes?: number): Tri
         error: patch.stderr?.trim() || patch.error?.message || "git diff failed",
       };
     }
-    const body = redactAndCut(patch.stdout, maxBytes);
+    const body = redactAndCut(patch.stdout, maxBytes, redactDiff);
     return {
       ok: true,
       text: body.text,
       cut: body.cut || overflow,
-      files: new Set([...changed, ...skipped]).size,
+      files: countFiles({ text: patch.stdout, overflow }, changed, skipped),
       ...withheldNote(body.text, [...skipped]),
     };
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
+}
+
+/**
+ * Changed files as the diff lists them: a rename is one file there, two in
+ * `changed`. Without a whole patch, `changed` is the best count there is.
+ */
+function countFiles(
+  patch: { text: string; overflow: boolean },
+  changed: string[],
+  skipped: Set<string>,
+): number {
+  return patch.overflow
+    ? new Set([...changed, ...skipped]).size
+    : countDiffFiles(patch.text) + skipped.size;
 }
 
 /** The diff text preceded by the names of the files left out of it. */
@@ -191,7 +210,13 @@ export function describeTrialDiff(diff: TrialDiff): { title: string; content: st
     return { title: "Trial diff (no changes)", content: "The trial changed no files.\n" };
   }
   const files = `${diff.files} file${diff.files === 1 ? "" : "s"}`;
-  if (!diff.cut) return { title: `Trial diff (${files})`, content: diff.text };
+  if (!diff.cut) {
+    // Counted before redaction, so the run page can tell when it misses a file.
+    return {
+      title: `Trial diff (${files})`,
+      content: `[The trial changed ${files}.]\n\n${diff.text}`,
+    };
+  }
   const notice = `[This diff was cut: it is too large to keep whole. The trial changed ${files}.]`;
   return {
     title: `Trial diff (${files}, cut)`,

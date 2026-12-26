@@ -5,6 +5,7 @@ import {
   findCredentialShapes,
   REDACTED,
   REDACTED_PRIVATE_KEY,
+  redactPrivateKeyBlocks,
   redactText,
 } from "./src/redact.ts";
 
@@ -39,6 +40,12 @@ describe("redactText", () => {
     expect(redactText("-----BEGIN RSA PRIVATE KEY-----\ntrunc")).toBe(
       `${REDACTED_PRIVATE_KEY}\ntrunc`,
     );
+  });
+
+  test("masks PEM blocks without changing the number of lines", () => {
+    const block = "-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----";
+    const line = REDACTED_PRIVATE_KEY;
+    expect(redactPrivateKeyBlocks(`x ${block}\ny`)).toBe(`x ${line}\n${line}\n${line}\ny`);
   });
 
   test("masks plural token keys unless the value is a count", () => {
