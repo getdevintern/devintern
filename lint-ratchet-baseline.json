@@ -361,7 +361,6 @@
     "complexity": 1
   },
   "packages/dashboard-ui/src/components/NewTaskDialog.tsx": {
-    "complexity": 1,
     "max-lines-per-function": 1
   },
   "packages/dashboard-ui/src/components/ShareCardDialog.tsx": {

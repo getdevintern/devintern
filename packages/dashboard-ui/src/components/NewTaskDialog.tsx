@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import type { ClipboardEvent, FormEvent, KeyboardEvent, Ref } from "react";
 import { CircleCheck, Info, Send, X } from "lucide-react";
 
@@ -70,6 +70,94 @@ export function NewTaskNotice() {
   );
 }
 
+/**
+ * Whether a scroll container has more content than it shows. Attach the ref to
+ * the container; its first child is watched for content that grows or shrinks.
+ */
+function useOverflow() {
+  const [overflowing, setOverflowing] = useState(false);
+  const ref = useCallback((scroller: HTMLDivElement | null) => {
+    if (!scroller) return;
+    const observer = new ResizeObserver(() =>
+      setOverflowing(scroller.scrollHeight > scroller.clientHeight),
+    );
+    observer.observe(scroller);
+    if (scroller.firstElementChild) observer.observe(scroller.firstElementChild);
+    return () => observer.disconnect();
+  }, []);
+  return [ref, overflowing] as const;
+}
+
+/**
+ * Browsers leave a partly visible field where it is when Tab reaches it, which
+ * can leave half of it under the action bar. Scroll it fully into view.
+ */
+function revealTabbedField(event: KeyboardEvent<HTMLElement>) {
+  if (event.key === "Tab" && event.target instanceof HTMLElement) {
+    event.target.scrollIntoView({ block: "nearest" });
+  }
+}
+
+/**
+ * The form's pinned bottom bar: submit error, validation hint and buttons. It
+ * is always separated on phones; from 640px up only when fields scroll under it.
+ */
+function NewTaskActionBar({
+  separated,
+  error,
+  hint,
+  submitting,
+  submitDisabled,
+  onCancel,
+}: {
+  separated: boolean;
+  error: string | null;
+  hint: string | null;
+  submitting: boolean;
+  submitDisabled: boolean;
+  onCancel: () => void;
+}) {
+  return (
+    <div
+      data-slot="new-task-action-bar"
+      className={cn(
+        "-mx-5 flex shrink-0 flex-col gap-3 border-t border-border px-5 pt-3",
+        !separated && "sm:border-t-0 sm:pt-0",
+      )}
+    >
+      {error ? (
+        <FieldError role="alert" className="text-[0.8125rem] text-danger">
+          Could not enqueue the task: {error}
+        </FieldError>
+      ) : null}
+
+      <DialogFooter className="flex-row flex-wrap items-center gap-2">
+        {hint ? (
+          <span className="w-full text-xs text-subtle-foreground sm:mr-auto sm:w-auto">{hint}</span>
+        ) : null}
+        <Button
+          type="button"
+          variant="ghost"
+          className="h-10 flex-1 sm:h-8 sm:flex-none"
+          onClick={onCancel}
+          disabled={submitting}
+        >
+          Cancel
+        </Button>
+        <Button
+          type="submit"
+          className="h-10 flex-[2] sm:h-8 sm:flex-none"
+          disabled={submitDisabled}
+          aria-busy={submitting || undefined}
+        >
+          <Send aria-hidden="true" />
+          {submitting ? "Enqueuing…" : "Enqueue task"}
+        </Button>
+      </DialogFooter>
+    </div>
+  );
+}
+
 export interface NewTaskFormProps {
   repos: readonly string[];
   /** Teams fixed to each repo; a picker appears when the chosen repo has several. */
@@ -100,6 +188,7 @@ export function NewTaskForm({
   taskOptions,
 }: NewTaskFormProps) {
   const formRef = useRef<HTMLFormElement>(null);
+  const [scrollRef, overflowing] = useOverflow();
   const attachments = draft.attachments ?? [];
   const addFiles = (files: readonly File[]) => {
     if (files.length === 0) return;
@@ -134,191 +223,184 @@ export function NewTaskForm({
   };
 
   return (
-    <form ref={formRef} className="flex min-h-0 flex-col gap-4" onSubmit={handleSubmit} noValidate>
-      <NewTaskNotice />
-      <FieldGroup>
-        <Field data-disabled={submitting || undefined}>
-          <FieldLabel htmlFor="new-task-repo">Repository</FieldLabel>
-          <Select
-            value={draft.repo || undefined}
-            // A team picked for another repo does not carry over.
-            onValueChange={(repo) => onDraftChange({ ...draft, repo, team: undefined })}
-            disabled={submitting}
-          >
-            <SelectTrigger
-              id="new-task-repo"
-              size="sm"
-              className="w-full data-[size=sm]:h-10 sm:max-w-xs sm:data-[size=sm]:h-8"
-            >
-              <SelectValue placeholder="Choose a repository">{draft.repo || undefined}</SelectValue>
-            </SelectTrigger>
-            <SelectContent>
-              <SelectGroup>
-                {repos.map((repo) => (
-                  <SelectItem key={repo} value={repo}>
-                    {repo}
-                  </SelectItem>
-                ))}
-              </SelectGroup>
-            </SelectContent>
-          </Select>
-        </Field>
-
-        {teams.length > 0 ? (
-          <Field data-disabled={submitting || undefined}>
-            <FieldLabel htmlFor="new-task-team">Team</FieldLabel>
-            <Select
-              value={draft.team || undefined}
-              onValueChange={(team) => onDraftChange({ ...draft, team })}
-              disabled={submitting}
-            >
-              <SelectTrigger
-                id="new-task-team"
-                size="sm"
-                className="w-full data-[size=sm]:h-10 sm:max-w-xs sm:data-[size=sm]:h-8"
+    <form ref={formRef} className="flex min-h-0 flex-col" onSubmit={handleSubmit} noValidate>
+      {/* Only the fields scroll. `relative` keeps visually hidden inputs inside this box. */}
+      <div
+        ref={scrollRef}
+        data-slot="new-task-scroll"
+        onKeyUp={revealTabbedField}
+        className="relative -mx-5 min-h-0 scroll-py-4 overflow-y-auto px-5"
+      >
+        <div className="flex flex-col gap-4 pb-4">
+          <NewTaskNotice />
+          <FieldGroup>
+            <Field data-disabled={submitting || undefined}>
+              <FieldLabel htmlFor="new-task-repo">Repository</FieldLabel>
+              <Select
+                value={draft.repo || undefined}
+                // A team picked for another repo does not carry over.
+                onValueChange={(repo) => onDraftChange({ ...draft, repo, team: undefined })}
+                disabled={submitting}
               >
-                <SelectValue placeholder="Choose a team">{draft.team || undefined}</SelectValue>
-              </SelectTrigger>
-              <SelectContent>
-                <SelectGroup>
-                  {teams.map((team) => (
-                    <SelectItem key={team} value={team}>
-                      {team}
-                    </SelectItem>
-                  ))}
-                </SelectGroup>
-              </SelectContent>
-            </Select>
-            <FieldDescription>
-              <code>{draft.repo}</code> is the fixed repo of several teams; the task runs with the
-              chosen team&apos;s credentials.
-            </FieldDescription>
-          </Field>
-        ) : null}
+                <SelectTrigger
+                  id="new-task-repo"
+                  size="sm"
+                  className="w-full data-[size=sm]:h-10 sm:max-w-xs sm:data-[size=sm]:h-8"
+                >
+                  <SelectValue placeholder="Choose a repository">
+                    {draft.repo || undefined}
+                  </SelectValue>
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectGroup>
+                    {repos.map((repo) => (
+                      <SelectItem key={repo} value={repo}>
+                        {repo}
+                      </SelectItem>
+                    ))}
+                  </SelectGroup>
+                </SelectContent>
+              </Select>
+            </Field>
 
-        <Field data-disabled={submitting || undefined}>
-          <FieldLabel htmlFor="new-task-title">Title</FieldLabel>
-          <Input
-            id="new-task-title"
-            ref={titleRef}
-            className="h-10 sm:h-8"
-            value={draft.title}
-            onChange={(event) => onDraftChange({ ...draft, title: event.target.value })}
-            onKeyDown={onTitleKeyDown}
-            placeholder="Fix the flaky checkout test"
-            autoComplete="off"
-            autoFocus
-            required
-            disabled={submitting}
-          />
-        </Field>
+            {teams.length > 0 ? (
+              <Field data-disabled={submitting || undefined}>
+                <FieldLabel htmlFor="new-task-team">Team</FieldLabel>
+                <Select
+                  value={draft.team || undefined}
+                  onValueChange={(team) => onDraftChange({ ...draft, team })}
+                  disabled={submitting}
+                >
+                  <SelectTrigger
+                    id="new-task-team"
+                    size="sm"
+                    className="w-full data-[size=sm]:h-10 sm:max-w-xs sm:data-[size=sm]:h-8"
+                  >
+                    <SelectValue placeholder="Choose a team">{draft.team || undefined}</SelectValue>
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectGroup>
+                      {teams.map((team) => (
+                        <SelectItem key={team} value={team}>
+                          {team}
+                        </SelectItem>
+                      ))}
+                    </SelectGroup>
+                  </SelectContent>
+                </Select>
+                <FieldDescription>
+                  <code>{draft.repo}</code> is the fixed repo of several teams; the task runs with
+                  the chosen team&apos;s credentials.
+                </FieldDescription>
+              </Field>
+            ) : null}
 
-        <Field data-invalid={overLimit || undefined} data-disabled={submitting || undefined}>
-          <div className="flex items-baseline justify-between gap-3">
-            <FieldLabel htmlFor="new-task-body">
-              Description <span className="font-normal text-muted-foreground">(Markdown)</span>
-            </FieldLabel>
-            <span
-              id="new-task-body-count"
-              className={cn(
-                "text-xs tabular-nums",
-                overLimit ? "text-danger" : "text-subtle-foreground",
-              )}
-              aria-live="polite"
+            <Field data-disabled={submitting || undefined}>
+              <FieldLabel htmlFor="new-task-title">Title</FieldLabel>
+              <Input
+                id="new-task-title"
+                ref={titleRef}
+                className="h-10 sm:h-8"
+                value={draft.title}
+                onChange={(event) => onDraftChange({ ...draft, title: event.target.value })}
+                onKeyDown={onTitleKeyDown}
+                placeholder="Fix the flaky checkout test"
+                autoComplete="off"
+                autoFocus
+                required
+                disabled={submitting}
+              />
+            </Field>
+
+            <Field data-invalid={overLimit || undefined} data-disabled={submitting || undefined}>
+              <div className="flex items-baseline justify-between gap-3">
+                <FieldLabel htmlFor="new-task-body">
+                  Description <span className="font-normal text-muted-foreground">(Markdown)</span>
+                </FieldLabel>
+                <span
+                  id="new-task-body-count"
+                  className={cn(
+                    "text-xs tabular-nums",
+                    overLimit ? "text-danger" : "text-subtle-foreground",
+                  )}
+                  aria-live="polite"
+                >
+                  {draft.body.length.toLocaleString("en-US")} /{" "}
+                  {MAX_TASK_BODY_CHARS.toLocaleString("en-US")}
+                </span>
+              </div>
+              <Textarea
+                id="new-task-body"
+                className="h-40 max-h-[40vh] sm:h-56 resize-y overflow-y-auto font-mono [field-sizing:fixed]"
+                value={draft.body}
+                onChange={(event) => onDraftChange({ ...draft, body: event.target.value })}
+                onKeyDown={onBodyKeyDown}
+                onPaste={onBodyPaste}
+                placeholder={
+                  "What should change and why, relevant files, acceptance criteria, and how to verify.\n" +
+                  "The worker sees only this text, so keep it self-contained. Never include credentials."
+                }
+                aria-describedby="new-task-body-count new-task-body-hint"
+                aria-invalid={overLimit || undefined}
+                disabled={submitting}
+              />
+              <FieldDescription id="new-task-body-hint">
+                Press <kbd>Ctrl</kbd>/<kbd>⌘</kbd>+<kbd>Enter</kbd> to enqueue. Paste a screenshot
+                to attach it.
+              </FieldDescription>
+            </Field>
+
+            <Field
+              data-invalid={attachmentProblem ? true : undefined}
+              data-disabled={submitting || undefined}
             >
-              {draft.body.length.toLocaleString("en-US")} /{" "}
-              {MAX_TASK_BODY_CHARS.toLocaleString("en-US")}
-            </span>
-          </div>
-          <Textarea
-            id="new-task-body"
-            className="h-40 max-h-[40vh] sm:h-56 resize-y overflow-y-auto font-mono [field-sizing:fixed]"
-            value={draft.body}
-            onChange={(event) => onDraftChange({ ...draft, body: event.target.value })}
-            onKeyDown={onBodyKeyDown}
-            onPaste={onBodyPaste}
-            placeholder={
-              "What should change and why, relevant files, acceptance criteria, and how to verify.\n" +
-              "The worker sees only this text, so keep it self-contained. Never include credentials."
-            }
-            aria-describedby="new-task-body-count new-task-body-hint"
-            aria-invalid={overLimit || undefined}
-            disabled={submitting}
-          />
-          <FieldDescription id="new-task-body-hint">
-            Press <kbd>Ctrl</kbd>/<kbd>⌘</kbd>+<kbd>Enter</kbd> to enqueue. Paste a screenshot to
-            attach it.
-          </FieldDescription>
-        </Field>
+              <div className="flex items-baseline justify-between gap-3">
+                <FieldLabel htmlFor="new-task-files">Attachments</FieldLabel>
+                <span className="text-xs text-subtle-foreground tabular-nums">
+                  {attachments.length} / {MAX_TASK_ATTACHMENTS}
+                </span>
+              </div>
+              <AttachmentList
+                files={attachments}
+                disabled={submitting}
+                onRemove={removeAttachment}
+              />
+              <div>
+                <AttachButton
+                  id="new-task-files"
+                  label="Attach files"
+                  disabled={submitting || attachments.length >= MAX_TASK_ATTACHMENTS}
+                  onAdd={addFiles}
+                />
+              </div>
+              <FieldDescription>
+                Screenshots, logs, or specs the agent should look at. They are saved with the task,
+                not committed. Up to {MAX_TASK_ATTACHMENTS} files,{" "}
+                {formatBytes(MAX_TASK_ATTACHMENT_BYTES)} each.
+              </FieldDescription>
+              {attachmentProblem ? (
+                <FieldError className="text-xs text-danger">{attachmentProblem}</FieldError>
+              ) : null}
+            </Field>
 
-        <Field
-          data-invalid={attachmentProblem ? true : undefined}
-          data-disabled={submitting || undefined}
-        >
-          <div className="flex items-baseline justify-between gap-3">
-            <FieldLabel htmlFor="new-task-files">Attachments</FieldLabel>
-            <span className="text-xs text-subtle-foreground tabular-nums">
-              {attachments.length} / {MAX_TASK_ATTACHMENTS}
-            </span>
-          </div>
-          <AttachmentList files={attachments} disabled={submitting} onRemove={removeAttachment} />
-          <div>
-            <AttachButton
-              id="new-task-files"
-              label="Attach files"
-              disabled={submitting || attachments.length >= MAX_TASK_ATTACHMENTS}
-              onAdd={addFiles}
+            <AdvancedTaskOptions
+              draft={draft}
+              onDraftChange={onDraftChange}
+              submitting={submitting}
+              taskOptions={taskOptions ?? null}
             />
-          </div>
-          <FieldDescription>
-            Screenshots, logs, or specs the agent should look at. They are saved with the task, not
-            committed. Up to {MAX_TASK_ATTACHMENTS} files, {formatBytes(MAX_TASK_ATTACHMENT_BYTES)}{" "}
-            each.
-          </FieldDescription>
-          {attachmentProblem ? (
-            <FieldError className="text-xs text-danger">{attachmentProblem}</FieldError>
-          ) : null}
-        </Field>
+          </FieldGroup>
+        </div>
+      </div>
 
-        <AdvancedTaskOptions
-          draft={draft}
-          onDraftChange={onDraftChange}
-          submitting={submitting}
-          taskOptions={taskOptions ?? null}
-        />
-      </FieldGroup>
-
-      {error ? (
-        <FieldError role="alert" className="text-[0.8125rem] text-danger">
-          Could not enqueue the task: {error}
-        </FieldError>
-      ) : null}
-
-      <DialogFooter className="sticky bottom-0 z-10 -mx-5 -mb-5 flex-row flex-wrap items-center gap-2 border-t border-border bg-popover px-5 py-3 sm:static sm:z-auto sm:mx-0 sm:mb-0 sm:border-t-0 sm:bg-transparent sm:p-0">
-        {invalid && isTaskDraftDirty(draft) ? (
-          <span className="w-full text-xs text-subtle-foreground sm:mr-auto sm:w-auto">
-            {invalid}
-          </span>
-        ) : null}
-        <Button
-          type="button"
-          variant="ghost"
-          className="h-10 flex-1 sm:h-8 sm:flex-none"
-          onClick={onCancel}
-          disabled={submitting}
-        >
-          Cancel
-        </Button>
-        <Button
-          type="submit"
-          className="h-10 flex-[2] sm:h-8 sm:flex-none"
-          disabled={invalid !== null}
-          aria-busy={submitting || undefined}
-        >
-          <Send aria-hidden="true" />
-          {submitting ? "Enqueuing…" : "Enqueue task"}
-        </Button>
-      </DialogFooter>
+      <NewTaskActionBar
+        separated={overflowing}
+        error={error}
+        hint={isTaskDraftDirty(draft) ? invalid : null}
+        submitting={submitting}
+        submitDisabled={invalid !== null}
+        onCancel={onCancel}
+      />
     </form>
   );
 }
