@@ -109,7 +109,7 @@ function hasHelpArg(args: string[]): boolean {
 }
 
 /**
- * Configure relay-backed integrations or a directly polled Sentry monitor via
+ * Configure relay-backed integrations or a directly polled Sentry or Datadog monitor via
  * `devintern worker connect [target]`.
  */
 async function runWorkerConnectSubcommand(args: string[]): Promise<never> {
