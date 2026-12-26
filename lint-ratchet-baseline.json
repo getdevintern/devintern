@@ -318,9 +318,6 @@
   "packages/code/src/lib/workspace/add-command.ts": {
     "complexity": 2
   },
-  "packages/code/src/lib/workspace/config-error-monitors.ts": {
-    "complexity": 1
-  },
   "packages/code/src/lib/workspace/config-teams-repos.ts": {
     "complexity": 1
   },

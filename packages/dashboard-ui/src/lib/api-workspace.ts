@@ -80,9 +80,13 @@ export interface WorkspaceErrorMonitorView {
   minOccurrences: number;
   maxIssuesPerTick: number;
   commentOnAction: boolean;
-  organization: string;
-  project: string;
+  /** Sentry monitors only, like `project` and `baseUrl`. */
+  organization?: string;
+  project?: string;
   baseUrl?: string;
+  /** Datadog monitors only, like `site`. */
+  service?: string;
+  site?: string;
   envFile?: WorkspaceEnvFileView;
   envKeys: string[];
 }
