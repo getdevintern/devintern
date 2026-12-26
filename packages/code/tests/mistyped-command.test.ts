@@ -9,6 +9,9 @@ describe("mistypedCommandMessage", () => {
     expect(mistypedCommandMessage(["connect", "sentry"], "jira")?.join("\n")).toContain(
       "Did you mean `devintern worker connect sentry`?",
     );
+    expect(mistypedCommandMessage(["connect", "datadog"], "jira")?.join("\n")).toContain(
+      "Did you mean `devintern worker connect datadog`?",
+    );
     expect(mistypedCommandMessage(["status"], "linear")?.join("\n")).toContain(
       "`devintern worker status`",
     );

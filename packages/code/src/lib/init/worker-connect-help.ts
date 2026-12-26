@@ -3,7 +3,7 @@
 export const WORKER_CONNECT_HELP = `Usage: devintern worker connect [target] [options]
 
 Connect an integration to the workspace worker. Code-host and tracker targets use
-the DevIntern relay; Sentry adds a directly polled error-monitor project.
+the DevIntern relay; Sentry and Datadog add directly polled error monitors.
 
 Targets:
   github             Verify unpaired GitHub repositories through the App
@@ -14,12 +14,13 @@ Targets:
   azure-devops       Register Azure DevOps hooks
   jira                Authorize Jira Cloud with OAuth (or an ingest-URL webhook with --api-token)
   sentry              Add and validate Sentry auto-fix projects (integration or auth token)
+  datadog             Add and validate Datadog auto-fix services (access token)
   status              Show relay status and unverified workspace repositories
 
 Options:
   --workspace <path>   Use this workspace.toml
   --team <name>        Use one team's tracker credentials
-  --repo <name>        Repository that owns a Sentry project
+  --repo <name>        Repository that owns a Sentry project or Datadog service
   --disconnect         Remove managed GitLab hooks (polling remains enabled), or
                        the Jira OAuth connection and its stored credential
   --takeover           Move registrations another worker on this account serves
@@ -74,6 +75,15 @@ Sentry without a terminal (a token comes from SENTRY_AUTH_TOKEN or --env-file, n
   --env-file <path>    File with SENTRY_AUTH_TOKEN; must be mode 0600
   --yes                Refresh the token of a monitor that already exists
   --non-interactive    Never prompt (implied by --json and the Sentry flags above)
+
+Datadog (asks for the settings and an access token with only error_tracking_read;
+without a terminal the token comes from DATADOG_ACCESS_TOKEN or --env-file, never a flag):
+  --service <name>     Datadog service to watch (repeat or comma-separate for several)
+  --site <site>        Datadog site (default datadoghq.com)
+  --query <filter>     Extra Datadog search terms, such as env:production (optional)
+  --env-file <path>    File with DATADOG_ACCESS_TOKEN; must be mode 0600
+  --yes                Replace the token of a monitor that already exists
+  --non-interactive    Never prompt (implied by --json and the Datadog flags above)
 
 Tracker targets use the selected team's env_file/inline env over the workspace
 .env. Team-scoped registrations let multiple teams use the same tracker. With no

@@ -19,6 +19,7 @@ export const WORKER_CONNECT_TARGETS: ReadonlySet<string> = new Set([
   "gitlab",
   ...TRACKER_TARGETS,
   "sentry",
+  "datadog",
   "status",
 ]);
 
@@ -42,7 +43,7 @@ export interface ParsedConnectArgs {
   pat: boolean;
   /** GitHub: sign in again although a working connection is stored. */
   reauthorize: boolean;
-  /** Jira: Atlassian site to connect. */
+  /** Jira: Atlassian site to connect. Datadog: the site that hosts the account. */
   site?: string;
   /** Linear and Jira: pasted OAuth callback address. */
   complete?: string;
@@ -52,11 +53,13 @@ export interface ParsedConnectArgs {
   token: boolean;
   /** Sentry: the code shown after installing the integration. */
   claim?: string;
-  /** Sentry: never prompt. */
+  /** Sentry and Datadog: never prompt. */
   nonInteractive: boolean;
   yes: boolean;
   organization?: string;
   projects: string[];
+  /** Datadog: services to watch, as typed (repeated or comma-separated). */
+  services: string[];
   sentryUrl?: string;
   query?: string;
   envFile?: string;
@@ -105,6 +108,7 @@ const VALUE_FLAGS = new Map<string, (parsed: ParsedConnectArgs, value: string) =
   ["--repo", (parsed, value) => void (parsed.repo = value)],
   ["--org", (parsed, value) => void (parsed.organization = value)],
   ["--project", (parsed, value) => void parsed.projects.push(value)],
+  ["--service", (parsed, value) => void parsed.services.push(value)],
   ["--sentry-url", (parsed, value) => void (parsed.sentryUrl = value)],
   ["--query", (parsed, value) => void (parsed.query = value)],
   ["--env-file", (parsed, value) => void (parsed.envFile = value)],
@@ -118,8 +122,14 @@ const DASH_VALUE_FLAGS = new Set(["--query", "--claim"]);
 
 const SECRET_FLAGS = new Set(["--auth-token", "--sentry-token", "--sentry-auth-token"]);
 
-const SECRET_FLAG_ERROR =
-  "Auth tokens are never accepted as flags. Set SENTRY_AUTH_TOKEN in the environment " +
+const DATADOG_SECRET_FLAGS = new Set([
+  "--access-token",
+  "--datadog-token",
+  "--datadog-access-token",
+]);
+
+const secretFlagError = (variable: string) =>
+  `Auth tokens are never accepted as flags. Set ${variable} in the environment ` +
   "or pass --env-file <path> (mode 0600).";
 
 /** Whether the argument after `--token` is a value rather than a flag or the target. */
@@ -128,16 +138,24 @@ function looksLikeTokenValue(next: string | undefined): boolean {
 }
 
 /** The error for a credential passed as an argument; it never echoes the value. */
-function credentialArgumentError(arg: string, next: string | undefined): string | undefined {
+function credentialArgumentError(
+  arg: string,
+  next: string | undefined,
+  isDatadog: boolean,
+): string | undefined {
   if (arg.startsWith("--api-key=") || arg.startsWith("lin_")) {
     return "API keys are never accepted as arguments. Set LINEAR_API_KEY in the workspace .env.";
   }
   if (arg.startsWith("--api-token=")) {
     return "API tokens are never accepted as arguments. Set JIRA_API_TOKEN in the workspace .env.";
   }
-  if (SECRET_FLAGS.has(arg) || arg.startsWith("--token=")) return SECRET_FLAG_ERROR;
+  if (DATADOG_SECRET_FLAGS.has(arg.split("=")[0]!) || /^dd[sp]at_/.test(arg)) {
+    return secretFlagError("DATADOG_ACCESS_TOKEN");
+  }
+  const secretError = secretFlagError(isDatadog ? "DATADOG_ACCESS_TOKEN" : "SENTRY_AUTH_TOKEN");
+  if (SECRET_FLAGS.has(arg) || arg.startsWith("--token=")) return secretError;
   // `--token` takes no value, so one that follows it was pasted by mistake.
-  if (arg === "--token" && looksLikeTokenValue(next)) return SECRET_FLAG_ERROR;
+  if (arg === "--token" && looksLikeTokenValue(next)) return secretError;
   return undefined;
 }
 
@@ -163,13 +181,18 @@ export function parseConnectArgs(args: string[]): ParsedConnectArgs {
     nonInteractive: false,
     yes: false,
     projects: [],
+    services: [],
   };
   let targetSet = false;
+  // The target, not the value of a flag such as `--project datadog`.
+  const isDatadog = args.some(
+    (arg, index) => arg.toLowerCase() === "datadog" && !VALUE_FLAGS.has(args[index - 1] ?? ""),
+  );
 
   for (let index = 0; index < args.length; index++) {
     const arg = args[index]!;
     const next = args[index + 1];
-    const credentialError = credentialArgumentError(arg, next);
+    const credentialError = credentialArgumentError(arg, next, isDatadog);
     if (credentialError) {
       parsed.error = credentialError;
       return parsed;

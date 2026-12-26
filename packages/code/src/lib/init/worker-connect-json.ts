@@ -11,6 +11,7 @@ import { takeoverCommand } from "../relay/worker-identity";
 import type { JiraConnectMode, LinearConnectMode } from "../relay/worker-identity";
 import { describeGitHubSignIn } from "./worker-connect-json-github";
 import { describeJiraOutcome } from "./worker-connect-json-jira";
+import type { DatadogMonitorReport } from "./worker-datadog-setup";
 import type { SentryMonitorReport } from "./worker-sentry-noninteractive";
 
 export const CONNECT_JSON_SCHEMA = "devintern.worker-connect";
@@ -78,13 +79,14 @@ export interface ConnectTargetJson {
   site?: { url: string; name: string; cloudId?: string };
   /** Jira: the Atlassian account that authorized; actions appear as it. */
   account?: { id: string; name: string };
-  /** GitHub, Jira and Sentry: which credential serves the connection. */
+  /** GitHub, Jira, Sentry and Datadog: which credential serves the connection. */
   credential?: { kind: "oauth" | "api-token" | "pat" };
   /** GitHub OAuth: the user pull requests, comments and commits appear as, once known. */
   login?: string;
   /** GitHub, Linear, Jira or Sentry authorization that is not finished yet. */
   authorization?: { state: "pending"; authorizeUrl: string; expiresAt: string };
-  monitors?: SentryMonitorReport[];
+  /** The error monitors that were added, updated, or left as they are. */
+  monitors?: SentryMonitorReport[] | DatadogMonitorReport[];
   warnings?: string[];
   /** Flags or variables that were not supplied. */
   missing?: string[];
