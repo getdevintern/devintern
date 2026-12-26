@@ -21,7 +21,7 @@ import type { RepoConfig, WorkspaceConfig } from "../workspace/config-types";
 import { workerWorkspaceView } from "../workspace/manual-only";
 import { workspaceConfigPath, worktreesDir } from "../workspace/paths";
 import { BASE_WORKTREE_NAME, PR_JOB_WORKTREE_NAME } from "../workspace/repo-manager";
-import { CheckoutFiles } from "./checkout-files";
+import type { CheckoutFiles } from "./checkout-files";
 import { signalEvidence } from "./signals";
 import type { AdvisorOpportunity, OpportunityDraft } from "./types";
 
@@ -113,7 +113,8 @@ function hasPack(workspace: PackWorkspace, pack: CatalogPack, repo: string): boo
   );
 }
 
-function checkoutOf(workspaceDir: string, repo: string): string | undefined {
+/** The worker's checkout of `repo`; undefined when there is none yet. */
+export function checkoutOf(workspaceDir: string, repo: string): string | undefined {
   return CHECKOUT_NAMES.map((name) => join(worktreesDir(workspaceDir), repo, name)).find((path) =>
     existsSync(path),
   );
@@ -129,21 +130,18 @@ export function packRequirements(repo: RepoConfig): string[] | undefined {
 
 /**
  * Every pack worth suggesting, by repository in configured order, then in
- * catalog order. Null when the workspace configuration cannot be read.
+ * catalog order.
  *
- * @param checkouts - Checkout to read by repository name, instead of the worker's own
+ * @param filesOf - The files of a repository's checkout, when there is one
  */
 export function packOpportunities(
-  workspaceDir: string,
-  checkouts: ReadonlyMap<string, string> = new Map(),
-): OpportunityDraft[] | null {
-  const workspace = readPackWorkspace(workspaceDir);
-  if (!workspace) return null;
+  workspace: PackWorkspace,
+  filesOf: (repo: string) => CheckoutFiles | undefined,
+): OpportunityDraft[] {
   const packs = validateCatalog().packs.filter((pack) => pack.usefulWhen !== undefined);
   return workspace.config.repos.flatMap((repo) => {
-    const checkout = checkouts.get(repo.name) ?? checkoutOf(workspaceDir, repo.name);
-    if (checkout === undefined) return [];
-    const files = new CheckoutFiles(checkout);
+    const files = filesOf(repo.name);
+    if (!files) return [];
     const requires = packRequirements(repo);
     return packs.flatMap((pack): OpportunityDraft[] => {
       if (hasPack(workspace, pack, repo.name)) return [];
