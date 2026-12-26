@@ -14,6 +14,7 @@ import { execFileSync } from "child_process";
 import { join } from "path";
 import { isHarnessDeferralError } from "../agent/provider-block";
 import { repairSettings, runJudgingPass } from "../agent/step-agent";
+import { blockerReportInstructions, fixPassOutcomeFields } from "../agent/blocked-outcome-review";
 import { FIX_PASS_SUMMARY_INSTRUCTIONS, fixPassHistoryFields } from "../agent/delivery-summary";
 import { SCRATCH_DIR_NOTE } from "../prompts/scratch-dir";
 import type { FixPassHistoryFields } from "../agent/delivery-summary";
@@ -65,6 +66,12 @@ interface ReviewPromptContext {
   operatorReply?: string;
 }
 
+/** What a fix prompt must know besides {@link ReviewPromptContext}. */
+interface FixPromptContext extends ReviewPromptContext {
+  /** The blocker the implementation reported, when it reported one. */
+  reportedBlocker?: { reason?: string };
+}
+
 /**
  * Generate a review prompt for the agent based on the PR diff.
  *
@@ -108,13 +115,14 @@ export function generateReviewPrompt(
  *
  * @param feedbackItems - Prioritized feedback items to address
  * @param iteration - Current iteration (controls commit vs amend instructions)
- * @param context - Earlier rounds, so the fixer keeps their fixes, and the operator's replies
+ * @param context - Earlier rounds, so the fixer keeps their fixes, the operator's replies, and the
+ *   blocker the implementation reported
  * @returns Fix prompt for the agent harness
  */
 export function generateFixPrompt(
   feedbackItems: ReviewFeedbackItem[],
   iteration: number,
-  { priorRounds = [], operatorReply = "" }: ReviewPromptContext = {},
+  { priorRounds = [], operatorReply = "", reportedBlocker }: FixPromptContext = {},
 ): string {
   const itemsList = feedbackItems
     .map(
@@ -153,7 +161,9 @@ export function generateFixPrompt(
   );
   // The summary lets the run's PR body and implementation stage describe what
   // this pass changed and what it verified (see `delivery-summary.ts`).
-  return `${prompt}\n\n${SCRATCH_DIR_NOTE}\n\n${FIX_PASS_SUMMARY_INSTRUCTIONS}`;
+  const sections = [prompt, SCRATCH_DIR_NOTE, FIX_PASS_SUMMARY_INSTRUCTIONS];
+  if (reportedBlocker) sections.push(blockerReportInstructions(reportedBlocker.reason));
+  return sections.join("\n\n");
 }
 
 /**
@@ -343,6 +353,34 @@ const defaultLoopDeps: AutoReviewLoopDeps = {
 };
 
 /**
+ * Commit a fix pass's changes: a new commit in the first iteration, amended
+ * into it later. A failure is logged, not thrown.
+ *
+ * @param reviewedSha - `HEAD` before the fix pass
+ * @returns Whether the pass's changes are committed. The agent may have
+ *   committed them itself, so this is judged by `HEAD` having moved.
+ */
+function commitFix(
+  deps: AutoReviewLoopDeps,
+  iteration: number,
+  workingDir: string,
+  reviewedSha: string | undefined,
+): boolean {
+  try {
+    if (iteration === 1) {
+      deps.commitChanges("fix: address PR review feedback", workingDir);
+    } else {
+      deps.amendCommit(`Iteration ${iteration}: address additional review feedback`, workingDir);
+    }
+  } catch (error) {
+    console.log(`⚠️  No changes committed: ${error}`);
+    return false;
+  }
+  const head = deps.readHeadSha(workingDir);
+  return reviewedSha !== undefined && head !== undefined && head !== reviewedSha;
+}
+
+/**
  * Run the iterative PR self-review loop: review, fix, commit, and optionally push.
  *
  * The cap (`maxIterations`) counts fix cycles. Every fix is followed by
@@ -377,6 +415,7 @@ export async function runAutoReviewLoop(
     outputDir,
     skipPush = false,
     operatorReply,
+    reportedBlocker,
   } = options;
 
   console.log(`\n🔄 Starting automatic PR review loop for #${prNumber}`);
@@ -529,13 +568,15 @@ export async function runAutoReviewLoop(
     const fixPrompt = generateFixPrompt(toAddress, iteration, {
       priorRounds: history,
       operatorReply,
+      reportedBlocker,
     });
     console.log("🤖 Running Agent to address feedback...");
     fixCycles++;
 
     let fixReport: FixPassHistoryFields = {};
+    let fixOutput: string | undefined;
     try {
-      const fixOutput = await deps.runAgentPrompt(fixPrompt, workingDir, harness, executablePath, {
+      fixOutput = await deps.runAgentPrompt(fixPrompt, workingDir, harness, executablePath, {
         label: harnessRoundLabel("review fix", iteration),
         usageStep: "auto-review-fix",
         settings: repairSettings(stepAgent, harness.name),
@@ -570,15 +611,7 @@ export async function runAutoReviewLoop(
     }
 
     // Step 6: Commit changes (first iteration creates, subsequent amend)
-    try {
-      if (iteration === 1) {
-        deps.commitChanges("fix: address PR review feedback", workingDir);
-      } else {
-        deps.amendCommit(`Iteration ${iteration}: address additional review feedback`, workingDir);
-      }
-    } catch (error) {
-      console.log(`⚠️  No changes committed: ${error}`);
-    }
+    const fixCommitted = commitFix(deps, iteration, workingDir, reviewCommitSha);
 
     // Step 7: Push changes (unless skipPush is enabled)
     // After amending (iteration 2+), force-with-lease is needed
@@ -596,6 +629,7 @@ export async function runAutoReviewLoop(
       feedback: currentFeedback,
       addressed: toAddress,
       ...fixReport,
+      ...(reportedBlocker ? fixPassOutcomeFields(fixOutput, fixCommitted) : {}),
       commitSha: reviewCommitSha,
     });
 

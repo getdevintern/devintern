@@ -142,6 +142,10 @@ An agent that stops cleanly has not necessarily succeeded. Every implementation 
 
 Escalated runs appear in the dashboard, the stats escalation rate, and `devintern report --last`. The next attempt is the next occurrence, **Run now**, or a dashboard retry. For tracker tasks, a blocked outcome changes only the run record: a PR the run already opened stays open, and a markdown task is not marked `Done`. Only a whole line in the final report counts; the reason is truncated to 300 characters.
 
+With `--auto-review`, a review fix can resolve what blocked the run. The fix pass is told the reason and reports whether it still applies. Its report replaces the blocked outcome, in the run record and the PR body, only when the pass committed its changes and the final review approved. Without such a report the run stays blocked, even if the review approved.
+
+If you merge the PR of a blocked run, the run keeps its status and reason, but [tasks that depend on it](./delegation-dependencies.md#waiting-and-blocked) can start and the [advisor](./advisor.md) does not count it as a recurring failure.
+
 ## Suggestions from automation runs
 
 An automation often ends with ideas for a person: a task it did not delegate, a policy to tighten, an item it deferred. Every scheduled and manual automation run is told it may list these as suggestions, in a block after its report, so you do not have to ask for it in the prompt. Write your prompt as you do today.

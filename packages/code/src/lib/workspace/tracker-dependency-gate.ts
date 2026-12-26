@@ -152,9 +152,9 @@ export function createTrackerDependencyGate(
     };
   };
 
-  /** Ask the code host about the PRs a waiting decision names; true when any answered. */
+  /** Ask the code host about the PRs an unmet decision names; true when any answered. */
   const lookUp = async (
-    decision: Extract<DependencyGateDecision, { kind: "waiting" }>,
+    decision: Exclude<DependencyGateDecision, { kind: "ready" }>,
     facts: readonly DependencyFacts[],
     repo: string,
   ): Promise<boolean> => {
@@ -270,7 +270,7 @@ export function createTrackerDependencyGate(
       return { decision: evaluateDependencyGate(verdictBase.dependencyMode, facts), facts };
     };
     let { decision, facts } = evaluate();
-    if (decision.kind === "waiting" && decision.mergeStateLookups.length > 0) {
+    if (decision.kind !== "ready" && decision.mergeStateLookups.length > 0) {
       if (await lookUp(decision, facts, repo)) ({ decision, facts } = evaluate());
     }
 
@@ -287,7 +287,7 @@ export function createTrackerDependencyGate(
         // which also asks the code host about the base's possibly stale
         // `open` PR row (same cooldown as any other lookup).
         let merged = evaluateDependencyGate("merged", facts);
-        if (merged.kind === "waiting" && merged.mergeStateLookups.length > 0) {
+        if (merged.kind !== "ready" && merged.mergeStateLookups.length > 0) {
           if (await lookUp(merged, facts, repo)) {
             ({ facts } = evaluate());
             merged = evaluateDependencyGate("merged", facts);

@@ -123,11 +123,8 @@
   "packages/code/src/lib/config/project-settings.ts": {
     "complexity": 1
   },
-  "packages/code/src/lib/dependencies/gate.ts": {
-    "complexity": 1
-  },
   "packages/code/src/lib/dependencies/local-facts.ts": {
-    "complexity": 2
+    "complexity": 1
   },
   "packages/code/src/lib/dependencies/stack-maintainer.ts": {
     "complexity": 1
