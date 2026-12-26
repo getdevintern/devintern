@@ -171,7 +171,7 @@ GITLAB_WEBHOOK_ADMIN_TOKEN = "admin"
     });
 
     expect(result).toBe(1);
-    expect(errors.join("\n")).toContain("--repo is only valid for Sentry connect");
+    expect(errors.join("\n")).toContain("--repo is only valid for Sentry and Datadog connect");
   });
 
   test("connect gitlab discovers cloud and self-managed projects and continues after failure", async () => {
