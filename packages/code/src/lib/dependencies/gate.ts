@@ -12,7 +12,9 @@
  *   unmerged dependency to branch from and target ({@link StackBase}).
  * - `waiting` — a dependency has not reached the state the mode needs yet.
  * - `blocked` — a dependency failed, escalated, was abandoned, or its PR was
- *   closed without merging. Re-queueing that dependency can unblock it.
+ *   closed without merging. Re-queueing that dependency can unblock it. So can
+ *   merging the PR of a run whose agent reported `blocked`: a person accepted
+ *   that work.
  *
  * Modes:
  * - `merged`: every dependency's PR must be merged (or the
@@ -128,6 +130,8 @@ export interface DependencyFacts {
     branch?: string;
     /** Set when the run pushed its branch but could not open the PR. */
     prFailure?: string;
+    /** Set when the run escalated because its agent reported `blocked`. */
+    agentBlocked?: boolean;
     /** Repo the run worked in, when recorded. */
     repo?: string;
   };
@@ -215,7 +219,8 @@ type DependencyStatusCore =
   | { key: string; state: "unmerged"; pr: DependencyPr }
   | { key: string; state: "merge-unknown"; pr: DependencyPr; reason?: string }
   | { key: string; state: "pending"; reason: string }
-  | { key: string; state: "blocked"; reason: string };
+  /** `pr` is set when its merge would satisfy the dependency. */
+  | { key: string; state: "blocked"; reason: string; pr?: DependencyPr };
 
 /** The base a stacked task branches from and targets its PR at. */
 export interface StackBase {
@@ -241,7 +246,16 @@ export type DependencyGateDecision =
        */
       mergeStateLookups: Array<MergeStateLookup>;
     }
-  | { kind: "blocked"; reason: string; statuses: DependencyStatus[] };
+  | {
+      kind: "blocked";
+      reason: string;
+      statuses: DependencyStatus[];
+      /**
+       * PRs whose merge would lift the block, as in `waiting`. Empty while
+       * another dependency is blocked for good.
+       */
+      mergeStateLookups: Array<MergeStateLookup>;
+    };
 
 /** A dependency PR the gate asks the code host about. */
 export interface MergeStateLookup {
@@ -352,6 +366,21 @@ export function classifyDependency(facts: DependencyFacts): DependencyStatus {
   return { ...status, crossRepo: facts.repo };
 }
 
+/**
+ * The PR the latest run itself opened. Unlike `facts.pr`, never an older
+ * attempt's: a run without a PR has none, and a registry row must name the
+ * run's PR number and, when both are known, its URL. A PR the registry does
+ * not know counts as open: nothing proves it merged.
+ */
+function ownRunPr({ pr, latestRun }: DependencyFacts): DependencyPr | undefined {
+  if (latestRun?.prNumber === undefined) return undefined;
+  const { prNumber: number, prUrl: url, branch } = latestRun;
+  if (!pr) return { number, url, branch, state: "open" };
+  if (pr.number !== number) return undefined;
+  if (pr.url !== undefined && url !== undefined && pr.url !== url) return undefined;
+  return { ...pr, branch: pr.branch ?? branch };
+}
+
 function classifyFacts(facts: DependencyFacts): DependencyStatus {
   const { key, work, latestRun } = facts;
   const name = dependencyLabel(facts);
@@ -372,15 +401,30 @@ function classifyFacts(facts: DependencyFacts): DependencyStatus {
   }
   switch (latestRun.status) {
     case "failed":
-    case "escalated":
     case "abandoned":
       return { key, state: "blocked", reason: `${name} ${latestRun.status}` };
+    case "escalated": {
+      const status = { key, state: "blocked", reason: `${name} escalated` } as const;
+      const pr = latestRun.agentBlocked ? ownRunPr(facts) : undefined;
+      // A person merged the work the agent called blocked: judge it like a success.
+      if (pr?.state === "merged") return classifyDelivered(facts, latestRun);
+      return pr && pr.state !== "closed" ? { ...status, pr } : status;
+    }
     case "in_progress":
     case "deferred":
       return { key, state: "pending", reason: `${name} running` };
     case "succeeded":
-      break;
+      return classifyDelivered(facts, latestRun);
   }
+}
+
+/** Classify a dependency whose work was delivered, by where its PR stands. */
+function classifyDelivered(
+  facts: DependencyFacts,
+  latestRun: NonNullable<DependencyFacts["latestRun"]>,
+): DependencyStatus {
+  const { key } = facts;
+  const name = dependencyLabel(facts);
   const pr: DependencyPr | undefined =
     facts.pr ??
     (latestRun.prNumber !== undefined
@@ -438,7 +482,15 @@ export function evaluateDependencyGate(
   const statuses = facts.map(classifyDependency);
   const blocked = statuses.filter((status) => status.state === "blocked");
   if (blocked.length > 0) {
-    return { kind: "blocked", reason: blocked.map((status) => status.reason).join("; "), statuses };
+    const mergeable = blocked.flatMap(({ pr, ...status }) =>
+      pr ? [lookupOf({ ...status, pr })] : [],
+    );
+    return {
+      kind: "blocked",
+      reason: blocked.map((status) => status.reason).join("; "),
+      statuses,
+      mergeStateLookups: mergeable.length === blocked.length ? mergeable : [],
+    };
   }
 
   const pending = statuses.filter((status) => status.state === "pending");

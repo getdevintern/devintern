@@ -110,7 +110,12 @@ let verifyCalls: number;
 let deliveryEvents: string[];
 let agentPrompts: string[];
 let agentPromptLabels: Array<string | undefined>;
-let autoReviewOptions: Array<{ maxIterations?: number; minPriority?: string }>;
+interface CapturedAutoReviewOptions {
+  maxIterations?: number;
+  minPriority?: string;
+  reportedBlocker?: { reason?: string };
+}
+let autoReviewOptions: CapturedAutoReviewOptions[];
 let pipelineConfig: PipelineConfig | undefined;
 let prResult: {
   success: boolean;
@@ -121,6 +126,7 @@ let prResult: {
   permanent?: boolean;
 };
 let prCreateOptions: { artifactComment?: string; openReviewFindings?: string } | undefined;
+let prImplementationSummary: string | undefined;
 let postImplementationCommentMock: ReturnType<typeof mock>;
 let recordedStages: Array<{ stage: string; data: unknown }>;
 let recordedPrFailures: string[] = [];
@@ -235,14 +241,18 @@ mock.module("../src/lib/utils", () => ({
 mock.module("../src/lib/code-host", () => ({
   ...realCodeHost,
   PRManager: class {
+    async getRepositoryVisibility() {
+      return "public";
+    }
     async createPullRequest(
       _task: unknown,
       _sourceBranch: string,
       _targetBranch: string,
-      _implementationSummary: string,
+      implementationSummary: string,
       options?: { artifactComment?: string; openReviewFindings?: string },
     ) {
       prCreateOptions = options;
+      prImplementationSummary = implementationSummary;
       return prResult;
     }
   },
@@ -284,7 +294,7 @@ mock.module("../src/lib/config/project-settings", () => ({
 }));
 mock.module("../src/lib/review/auto-review-loop", () => ({
   ...realAutoReview,
-  runAutoReviewLoop: async (options: { maxIterations?: number; minPriority?: string }) => {
+  runAutoReviewLoop: async (options: CapturedAutoReviewOptions) => {
     autoReviewCalls++;
     autoReviewOptions.push(options);
     if (autoReviewError) throw autoReviewError;
@@ -398,6 +408,7 @@ const { runAgentHarness } = await import("../src/lib/agent/run-harness");
 // instance than the one the code under test sees.
 const { registerStep } = await import("../src/lib/task/pipeline-registry");
 const { runContext } = await import("../src/lib/cli/context");
+const { parseImplementationOutcome } = await import("../src/lib/agent/implementation-outcome");
 const { HarnessUnavailableError } = await import("../src/lib/agent/harness-startup");
 const { listHarnessLogs } = await import("../src/lib/observability/harness-logs");
 const { MarkdownTaskTrackerClient } =
@@ -462,6 +473,7 @@ beforeEach(() => {
   pipelineConfig = undefined;
   prResult = { success: true, url: "https://github.com/o/r/pull/1", warnings: [] };
   prCreateOptions = undefined;
+  prImplementationSummary = undefined;
   postImplementationCommentMock = mock(async () => {});
   outDir = mkdtempSync(join(tmpdir(), "run-harness-"));
   mkdirSync(join(outDir, "task-1"), { recursive: true });
@@ -1739,6 +1751,79 @@ describe("runAgentHarness git delivery", () => {
     const stage = recordedStages.find((entry) => entry.stage === "auto_review");
     const data = stage?.data as { detail?: { stopReason?: string } } | undefined;
     expect(data?.detail?.stopReason).toBe("error");
+  });
+
+  describe("a blocked implementation reviewed before publishing", () => {
+    const REASON = "the link check failed";
+    const ORIGINAL = { status: "blocked", reason: REASON } as const;
+    const confidential = { key: "TASK-1", labels: ["confidential"] } as never;
+
+    /** An approved loop whose one fix pass committed, with or without clearing the blocker. */
+    function reviewedWith(fixOutcome?: { status: "done" }) {
+      return {
+        success: true,
+        iterations: 1,
+        finalFeedback: { summary: "", items: [], approved: true },
+        unresolved: [],
+        stopReason: "approved",
+        history: [
+          {
+            iteration: 1,
+            feedback: { summary: "", items: [], approved: false },
+            addressed: [{ priority: "high", category: "bug", issue: "Dead link", suggestion: "" }],
+            ...(fixOutcome ? { fixOutcome, fixCommitted: true } : {}),
+          },
+        ],
+      };
+    }
+
+    const savedOutcome = () =>
+      parseImplementationOutcome(
+        readFileSync(join(outDir, "task-1", "implementation-summary.md"), "utf8"),
+      );
+
+    beforeEach(() => {
+      scenario.stdout = `Half done.\n<!-- devintern:outcome status=blocked reason="${REASON}" -->\n`;
+    });
+
+    test.each([
+      ["a resolved blocker", { status: "done" } as const, { status: "done" } as const],
+      ["an unresolved blocker", undefined, ORIGINAL],
+    ])("%s reaches the saved summary and the PR body", async (_name, fixOutcome, expected) => {
+      autoReviewResult = reviewedWith(fixOutcome);
+
+      await runAgentHarness({ ...baseInput(), createPr: true, autoReview: true });
+
+      expect(autoReviewOptions.map((options) => options.reportedBlocker)).toEqual([
+        { reason: REASON },
+      ]);
+      expect(savedOutcome()).toEqual(expected);
+      expect(parseImplementationOutcome(prImplementationSummary ?? "")).toEqual(expected);
+    });
+
+    test("no blocker is passed when the implementation did not report one", async () => {
+      scenario.stdout = "done";
+      await runAgentHarness({ ...baseInput(), createPr: true, autoReview: true });
+      expect(autoReviewOptions).toHaveLength(1);
+      expect(autoReviewOptions[0]?.reportedBlocker).toBeUndefined();
+    });
+
+    test.each([
+      ["pushed once its blocker is resolved", { status: "done" } as const, ["commit", "push"]],
+      ["held while its blocker stands", undefined, ["commit"]],
+    ])("a confidential task is %s", async (_name, fixOutcome, events) => {
+      autoReviewResult = reviewedWith(fixOutcome);
+
+      await runAgentHarness({
+        ...baseInput(),
+        task: confidential,
+        createPr: true,
+        autoReview: true,
+      });
+
+      expect(deliveryEvents).toEqual(events);
+      expect(prImplementationSummary !== undefined).toBe(fixOutcome !== undefined);
+    });
   });
 
   test("verifies the committed diff before pushing", async () => {

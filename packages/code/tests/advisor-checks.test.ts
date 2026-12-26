@@ -5,6 +5,7 @@ import { automationNoResult } from "../src/lib/advisor/checks/automation-no-resu
 import { ciFixNoChange } from "../src/lib/advisor/checks/ci-fix-no-change";
 import { ADVISOR_CHECKS } from "../src/lib/advisor/checks/index";
 import { recurringFailure } from "../src/lib/advisor/checks/recurring-failure";
+import { WorkerState } from "../src/lib/state/worker-state";
 import { reviewHold } from "../src/lib/advisor/checks/review-hold";
 import { scheduleMissed } from "../src/lib/advisor/checks/schedule-missed";
 import { verifyLoops } from "../src/lib/advisor/checks/verify-loops";
@@ -500,6 +501,66 @@ describe("recurring-failure", () => {
     expect(fixture.keys(recurringFailure)).toEqual([KEY]);
     fixture.run({ task_key: "T-0", repo: "web" });
     expect(fixture.keys(recurringFailure)).toEqual([]);
+  });
+
+  describe("runs the agent reported as blocked", () => {
+    const BLOCKED_KEY = "recurring-failure:agent-implementation";
+    const url = (repo: string, n: number) => `https://github.com/acme/${repo}/pull/${n}`;
+    const blockedRun = (n: number, seed: SeedRun = {}): SeedRun =>
+      failure(n, {
+        status: "escalated",
+        outcome_class: "agent",
+        failure_stage: "implementation",
+        outcome_reason: "blocked: the link check failed",
+        pr_number: n + 1,
+        pr_url: url("web", n + 1),
+        ...seed,
+      });
+
+    /** Register the PRs of runs 0-4 in `repo`, as the worker does. */
+    function registerPrs(repo: string, close?: "merged" | "closed" | "unknown"): void {
+      const state = new WorkerState(fixture.dbPath);
+      for (let number = 1; number <= 5; number++) {
+        state.recordAgentPr({ repo: `acme/${repo}`, prNumber: number });
+        if (close) {
+          state.markAgentPrClosed(`acme/${repo}`, number, close === "unknown" ? undefined : close);
+        }
+      }
+      state.close();
+    }
+
+    test("do not count once their PR merged", () => {
+      fixture.runs(5, (i) => blockedRun(i));
+      registerPrs("web", "merged");
+      expect(fixture.keys(recurringFailure)).toEqual([]);
+    });
+
+    test.each([undefined, "closed", "unknown"] as const)("count with a PR that is %s", (close) => {
+      fixture.runs(5, (i) => blockedRun(i));
+      registerPrs("web", close);
+      expect(fixture.keys(recurringFailure)).toEqual([BLOCKED_KEY]);
+    });
+
+    test("count when the merged PR of that number is in another repository", () => {
+      fixture.runs(5, (i) => blockedRun(i));
+      registerPrs("web");
+      registerPrs("api", "merged");
+      expect(fixture.keys(recurringFailure)).toEqual([BLOCKED_KEY]);
+    });
+
+    test("a merged PR does not excuse other failures", () => {
+      fixture.runs(5, (i) => blockedRun(i, { outcome_reason: "implementation incomplete" }));
+      registerPrs("web", "merged");
+      expect(fixture.keys(recurringFailure)).toEqual([BLOCKED_KEY]);
+    });
+
+    test("count in a database without the PR table or its URL column", () => {
+      fixture.runs(5, (i) => blockedRun(i));
+      fixture.db.run("DROP TABLE IF EXISTS agent_prs");
+      expect(fixture.keys(recurringFailure)).toEqual([BLOCKED_KEY]);
+      fixture.db.run("CREATE TABLE agent_prs (repo TEXT, pr_number INTEGER, state TEXT)");
+      expect(fixture.keys(recurringFailure)).toEqual([BLOCKED_KEY]);
+    });
   });
 
   test("all runs of one automation are one task", () => {

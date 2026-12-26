@@ -10,11 +10,16 @@ import {
   renderDeliveryOutput,
   splitPassOutput,
 } from "../src/lib/agent/delivery-summary";
-import { parseImplementationOutcome } from "../src/lib/agent/implementation-outcome";
+import {
+  deliveryDispositionFailure,
+  outcomeRunDisposition,
+  parseImplementationOutcome,
+} from "../src/lib/agent/implementation-outcome";
 import { readImplementationReport } from "../src/lib/agent/implementation-report";
 import { extractImplementationSummary } from "../src/lib/agent/implementation-summary";
 import { parseRunSuggestions } from "../src/lib/agent/run-suggestions";
 import { buildPrBody, parsePrBodySections } from "../src/lib/code-host/pr-body";
+import type { AutoReviewLoopResult } from "../src/types/auto-review";
 
 const START = "<!-- devintern:summary:start -->";
 const END = "<!-- devintern:summary:end -->";
@@ -407,30 +412,33 @@ describe("DeliveryBriefing", () => {
     const briefing = new DeliveryBriefing(implementation, dir);
 
     expect(briefing.record("Verification fix", verifyFix)).toBe(verifyFix);
-    briefing.recordAutoReview([
-      {
-        iteration: 1,
-        feedback: { summary: "", approved: false, items: [] },
-        addressed: [
-          {
-            priority: "high",
-            category: "bug",
-            file: "src/a.ts",
-            line: "12",
-            issue: "Severity mix ignored\nmore detail",
-            suggestion: "Compare it",
-          },
-        ],
-        fixSummary: autoReviewFix1,
-      },
-      {
-        iteration: 2,
-        feedback: { summary: "", approved: false, items: [] },
-        addressed: [{ priority: "medium", category: "bug", issue: "Stopwords", suggestion: "" }],
-        fixSummary: autoReviewFix2,
-      },
-      { iteration: 3, feedback: { summary: "", approved: true, items: [] }, addressed: [] },
-    ]);
+    briefing.recordAutoReview({
+      stopReason: "approved",
+      history: [
+        {
+          iteration: 1,
+          feedback: { summary: "", approved: false, items: [] },
+          addressed: [
+            {
+              priority: "high",
+              category: "bug",
+              file: "src/a.ts",
+              line: "12",
+              issue: "Severity mix ignored\nmore detail",
+              suggestion: "Compare it",
+            },
+          ],
+          fixSummary: autoReviewFix1,
+        },
+        {
+          iteration: 2,
+          feedback: { summary: "", approved: false, items: [] },
+          addressed: [{ priority: "medium", category: "bug", issue: "Stopwords", suggestion: "" }],
+          fixSummary: autoReviewFix2,
+        },
+        { iteration: 3, feedback: { summary: "", approved: true, items: [] }, addressed: [] },
+      ],
+    });
 
     const written = readFileSync(join(dir, "implementation-summary.md"), "utf8");
     expect(written).toBe(briefing.render("ignored once passes exist"));
@@ -531,5 +539,105 @@ describe("--no-verify caveats", () => {
     expect(caveats("Committed with --no-verify. Not pushed.", true)).toEqual([
       "Committed with --no-verify.",
     ]);
+  });
+});
+
+describe("a blocked outcome after auto-review", () => {
+  type History = AutoReviewLoopResult["history"];
+  const REASON = "the link check failed";
+  const blocked = `${implementation}\n<!-- devintern:outcome status=blocked reason="${REASON}" -->`;
+
+  const fix = (fields: Partial<History[number]> = {}): History[number] => ({
+    iteration: 1,
+    feedback: { summary: "", approved: false, items: [] },
+    addressed: [{ priority: "high", category: "bug", issue: "Dead link", suggestion: "" }],
+    fixSummary: autoReviewFix1,
+    ...fields,
+  });
+
+  /** The outcome in the saved report, which must match the PR body's source. */
+  function settle(
+    history: History,
+    stopReason: AutoReviewLoopResult["stopReason"] = "approved",
+    prepare: (briefing: DeliveryBriefing) => void = () => {},
+    output = blocked,
+  ) {
+    const dir = mkdtempSync(join(tmpdir(), "delivery-blocked-"));
+    try {
+      const briefing = new DeliveryBriefing(output, dir);
+      prepare(briefing);
+      briefing.recordAutoReview({ history, stopReason });
+      const { outcome } = readImplementationReport(dir, Date.now() - 1_000);
+      expect(parseImplementationOutcome(briefing.render(output))).toEqual(outcome);
+      return outcome;
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  const original = { status: "blocked", reason: REASON } as const;
+  const done = { fixOutcome: { status: "done" }, fixCommitted: true } as const;
+
+  test("an approved, committed fix reporting done settles as a plain success", () => {
+    const outcome = settle([fix(done)]);
+    expect(outcome).toEqual({ status: "done" });
+    const { status, reason } = outcomeRunDisposition(outcome);
+    expect({ status, reason }).toEqual({ status: "succeeded", reason: undefined });
+    expect(deliveryDispositionFailure(status, undefined)).toBeUndefined();
+  });
+
+  test("the original stands without a qualifying report", () => {
+    expect(settle([fix()])).toEqual(original);
+    expect(settle([fix({ ...done, fixCommitted: false })])).toEqual(original);
+    expect(settle([fix({ ...done, fixOutcome: { status: "noop" } })])).toEqual(original);
+    for (const stopReason of ["no_blocking", "cap", "non_convergent", "branch_mismatch"] as const) {
+      expect(settle([fix(done)], stopReason)).toEqual(original);
+    }
+  });
+
+  test("the latest qualifying report wins, with its own reason", () => {
+    const still = { status: "blocked", reason: "the build still fails" } as const;
+    expect(settle([fix(done), fix({ fixOutcome: still, fixCommitted: true })])).toEqual(still);
+    expect(settle([fix({ fixOutcome: still, fixCommitted: true }), fix(done)])).toEqual({
+      status: "done",
+    });
+    // A later pass without a report does not undo an earlier one.
+    expect(settle([fix(done), fix()])).toEqual({ status: "done" });
+    // An uncommitted "still blocked" cannot replace the outcome, but it contradicts the "done".
+    expect(settle([fix(done), fix({ fixOutcome: still, fixCommitted: false })])).toEqual(original);
+    const partial = { status: "partial", reason: "docs are missing" } as const;
+    const committedPartial = fix({ fixOutcome: partial, fixCommitted: true });
+    expect(settle([committedPartial])).toEqual(partial);
+    // An uncommitted "partial" also contradicts a "done", but not a committed "partial".
+    const uncommittedPartial = fix({ fixOutcome: partial, fixCommitted: false });
+    expect(settle([fix(done), uncommittedPartial])).toEqual(original);
+    expect(settle([committedPartial, uncommittedPartial])).toEqual(partial);
+    // A committed "done" after it still counts.
+    expect(settle([uncommittedPartial, fix(done)])).toEqual({ status: "done" });
+  });
+
+  test("work outside the repository keeps the outcome at best partial", () => {
+    const outcome = settle([fix(done)], "approved", (briefing) =>
+      briefing.setRemainingWork("verify", [
+        {
+          requirement: "Publish the page",
+          needs: "other-repository",
+          nextStep: "Publish it",
+          evidence: { file: "README.md", quote: "The site lives in another repository" },
+        },
+      ]),
+    );
+    expect(outcome).toMatchObject({
+      status: "partial",
+      reason: expect.stringContaining("work remains outside this repository"),
+    });
+  });
+
+  test("an implementation that did not report blocked keeps its outcome", () => {
+    const partial = `${implementation}\n<!-- devintern:outcome status=partial reason="half" -->`;
+    expect(settle([fix(done)], "approved", undefined, partial)).toEqual({
+      status: "partial",
+      reason: "half",
+    });
   });
 });
