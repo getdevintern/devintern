@@ -19,12 +19,12 @@ Open **Overview** in the [dashboard](./dashboard.md): the **Advisor** section li
 
 When nothing is open, the section says which of these it is:
 
-| Message                                    | Meaning                                                                      |
-| ------------------------------------------ | ---------------------------------------------------------------------------- |
-| **No open problems in the last 30 days**   | The checks ran and nothing is open                                           |
-| **Not enough data yet**                    | No check has enough history; each one names what it still needs              |
-| **Not evaluated yet**                      | The worker has not recorded anything. Start it with `devintern worker`       |
-| **Could not load the advisor's findings**  | The workspace database could not be read; the reason is shown below          |
+| Message                                   | Meaning                                                                |
+| ----------------------------------------- | ---------------------------------------------------------------------- |
+| **No open problems in the last 30 days**  | The checks ran and nothing is open                                     |
+| **Not enough data yet**                   | No check has enough history; each one names what it still needs        |
+| **Not evaluated yet**                     | The worker has not recorded anything. Start it with `devintern worker` |
+| **Could not load the advisor's findings** | The workspace database could not be read; the reason is shown below    |
 
 **Skipped for now** lists single checks and scheduled jobs that need more data.
 
@@ -78,12 +78,12 @@ An opportunity is something one of your repositories could gain from: a bundled 
 
 In the dashboard, opportunities are under **Worth trying** on **Overview**, below the findings:
 
-| Button             | What it does                                                                                                                                          | [Access](./dashboard-access.md) |
-| ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------- |
-| **Add automation** | For a pack. Shows the prompt, schedule, and next run, and adds the automation when you confirm. See [Add from the dashboard](./automation-packs.md#add-from-the-dashboard) | `admin`                         |
-| **Enable** | For a [worker feature](#worker-features). Shows the exact change to `workspace.toml`, the repositories it affects, and what the feature will do, and makes the change when you confirm | `admin` |
-| **Discuss**        | Opens the [assistant](./dashboard.md#dashboard-assistant) with the opportunity quoted                                                                  | `admin`                         |
-| **Dismiss**        | Hides it for good, with a reason if you like. **Reopen** under **Dismissed** shows it again                                                           | `act`                           |
+| Button             | What it does                                                                                                                                                                           | [Access](./dashboard-access.md) |
+| ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------- |
+| **Add automation** | For a pack. Shows the prompt, schedule, and next run, and adds the automation when you confirm. See [Add from the dashboard](./automation-packs.md#add-from-the-dashboard)             | `admin`                         |
+| **Enable**         | For a [worker feature](#worker-features). Shows the exact change to `workspace.toml`, the repositories it affects, and what the feature will do, and makes the change when you confirm | `admin`                         |
+| **Discuss**        | Opens the [assistant](./dashboard.md#dashboard-assistant) with the opportunity quoted                                                                                                  | `admin`                         |
+| **Dismiss**        | Hides it for good, with a reason if you like. **Reopen** under **Dismissed** shows it again                                                                                            | `act`                           |
 
 In the terminal, `devintern worker advise` lists them, with the command that adds a pack the lines to set for a worker feature, or a link to the guide for anything else:
 
@@ -100,23 +100,23 @@ Nothing is installed or turned on until you confirm it in the dashboard, run the
 
 ### Automation packs
 
-| Pack | Suggested when | Read from |
-| --- | --- | --- |
-| `dependency-security` | The repository root has a lockfile, and there is no Dependabot, Renovate, or similar configuration. Lockfiles of npm, pnpm, Yarn, Bun, uv, Poetry, Pipenv, PDM, Cargo, Go, Bundler, Composer, NuGet, Gradle, Mix, and Dart count | Files |
-| `docs-drift` | `docs/`, `doc/`, or `documentation/` has at least 5 Markdown pages. READMEs, changelogs, and similar project files do not count, nor do folders of decision records, RFCs, or archives | Files |
-| `ci-red-fixer` | CI failed on at least 3 of the last 20 commits pushed to the default branch within 14 days. Cancelled and skipped runs do not count | GitHub, GitLab |
-| `flaky-test-finder` | At least 3 of the last 100 successful workflow runs within 14 days failed at first and passed when re-run on the same commit | GitHub only |
-| `review-lessons` | People left at least 20 comments on the code of 2 or more pull requests merged in the last 28 days. Bots and DevIntern's own comments do not count | GitHub, GitLab |
+| Pack                  | Suggested when                                                                                                                                                                                                                   | Read from      |
+| --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------- |
+| `dependency-security` | The repository root has a lockfile, and there is no Dependabot, Renovate, or similar configuration. Lockfiles of npm, pnpm, Yarn, Bun, uv, Poetry, Pipenv, PDM, Cargo, Go, Bundler, Composer, NuGet, Gradle, Mix, and Dart count | Files          |
+| `docs-drift`          | `docs/`, `doc/`, or `documentation/` has at least 5 Markdown pages. READMEs, changelogs, and similar project files do not count, nor do folders of decision records, RFCs, or archives                                           | Files          |
+| `ci-red-fixer`        | CI failed on at least 3 of the last 20 commits pushed to the default branch within 14 days. Cancelled and skipped runs do not count                                                                                              | GitHub, GitLab |
+| `flaky-test-finder`   | At least 3 of the last 100 successful workflow runs within 14 days failed at first and passed when re-run on the same commit                                                                                                     | GitHub only    |
+| `review-lessons`      | People left at least 20 comments on the code of 2 or more pull requests merged in the last 28 days. Bots and DevIntern's own comments do not count                                                                               | GitHub, GitLab |
 
 A pack's suggestion goes away once the pack is installed for that repository, enabled or not and under any id, or once its evidence is gone.
 
 ### Connections and schedules
 
-| Check                | Suggested when                                                                                                                                                                                                                                                             | Data it needs                                                                                                                                |
-| -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| `sentry-unmonitored` | A repository lists a Sentry SDK in its dependencies, and no [error monitor](./sentry-integration.md) covers it, enabled or not. JavaScript, Python, Ruby, Go, Rust, and PHP manifests count, in the root and in the folders under `apps/`, `packages/`, and `services/`       | A checkout of the repository                                                                                                                 |
-| `repeated-task`      | People queued the same task by hand at least 4 times in 60 days for one repository, so an [automation](./automations.md) could do it                                                                                                                                       | 4 such tasks                                                                                                                                 |
-| `quiet-repo`         | A repository had no runs in the last 30 days, while others did. Shown only when there is no pack to suggest for it. See [how to delegate tasks](./delegation.md)                                                                                                            | The repository registered for 14 days, the worker running on 7 days of the last 30, and 5 runs in other repositories in that time              |
+| Check                | Suggested when                                                                                                                                                                                                                                                          | Data it needs                                                                                                                     |
+| -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| `sentry-unmonitored` | A repository lists a Sentry SDK in its dependencies, and no [error monitor](./sentry-integration.md) covers it, enabled or not. JavaScript, Python, Ruby, Go, Rust, and PHP manifests count, in the root and in the folders under `apps/`, `packages/`, and `services/` | A checkout of the repository                                                                                                      |
+| `repeated-task`      | People queued the same task by hand at least 4 times in 60 days for one repository, so an [automation](./automations.md) could do it                                                                                                                                    | 4 such tasks                                                                                                                      |
+| `quiet-repo`         | A repository had no runs in the last 30 days, while others did. Shown only when there is no pack to suggest for it. See [how to delegate tasks](./delegation.md)                                                                                                        | The repository registered for 14 days, the worker running on 7 days of the last 30, and 5 runs in other repositories in that time |
 
 `repeated-task` compares whole titles, without dates, numbers, and ticket keys. A title with too few words left, such as "Fix bug 12", is never matched. These do not count:
 
@@ -130,11 +130,11 @@ The worker notes the days it runs and the tasks you queue from the version that 
 
 These suggest a setting that is off, once the last 30 days of DevIntern's own pull requests support it. All conditions must hold. When something is unknown, there is no suggestion.
 
-| Check | Suggested when | What it sets |
-| --- | --- | --- |
+| Check                | Suggested when                                                                                                                                                                                                                                                                                                                                                                     | What it sets                                                                                              |
+| -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
 | `feature:auto-merge` | [Auto-merge](./pr-follow-up.md#auto-merging-safe-prs) is off, and in **every** repository the worker serves: people merged at least 15 of DevIntern's pull requests; at least 90% of those had no changes requested and no commits by a person; none was reverted; CI reported checks on each; and the median wait from ready for review to merged was at least 1 day. GitHub only | In `[workspace]`: `auto_merge = true`, `auto_merge_policy = "strict"`, `auto_merge_require_checks = true` |
-| `feature:ci-repair` | [CI repair](./pr-follow-up.md#ci-failures-on-the-agents-prs) is off, and at least 5 of DevIntern's pull requests, over all repositories, failed CI and passed after a person pushed a commit. GitHub only. Each repair uses tokens and may push commits | In `[workspace]`: `ci_failure_fix = true` |
-| `feature:pr-limit` | A repository has no [open pull request limit](./workspaces.md#open-pull-request-limit), of its own or from `[defaults]`; at least 10 of DevIntern's pull requests are open there; and at least 10% more were opened than merged or closed in the last 30 days. New work there pauses while the limit is reached | In that `[[repos]]` entry: `max_open_prs = 10` |
+| `feature:ci-repair`  | [CI repair](./pr-follow-up.md#ci-failures-on-the-agents-prs) is off, and at least 5 of DevIntern's pull requests, over all repositories, failed CI and passed after a person pushed a commit. GitHub only. Each repair uses tokens and may push commits                                                                                                                            | In `[workspace]`: `ci_failure_fix = true`                                                                 |
+| `feature:pr-limit`   | A repository has no [open pull request limit](./workspaces.md#open-pull-request-limit), of its own or from `[defaults]`; at least 10 of DevIntern's pull requests are open there; and at least 10% more were opened than merged or closed in the last 30 days. New work there pauses while the limit is reached                                                                    | In that `[[repos]]` entry: `max_open_prs = 10`                                                            |
 
 `feature:auto-merge` also says how many of those pull requests changed only docs or tests, and how long they waited: under the strict policy those are the ones that would mostly merge by themselves. It is never suggested when:
 

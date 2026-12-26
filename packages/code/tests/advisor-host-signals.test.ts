@@ -318,6 +318,23 @@ describe("unknown", () => {
     expect(read(NOW + 5 * DAY, true)).toMatchObject([{ key: RED, status: "resolved" }]);
   });
 
+  test("a pack kept while its host fails still comes before the checks and rules out quiet-repo", async () => {
+    useRepos(github(), github("api"));
+    routes = redRoutes(3);
+    for (let day = -14; day < -4; day++) await pass(day);
+    fixture.runs(5, { repo: "api", ago: DAY });
+    routes = [[/./, Response.json({ message: "x" }, { status: 502 })]];
+    // Until the last numbers are too old to count.
+    for (let day = -4; day <= 0; day++) await pass(day);
+    const checkout = join(fixture.workspaceDir, "worktrees", "web", "base");
+    mkdirSync(checkout, { recursive: true });
+    writeFileSync(join(checkout, "package.json"), '{"dependencies": {"@sentry/node": "9"}}');
+    expect(keys()).toEqual([RED, "sentry-unmonitored:web"]);
+    // Without the pack the repository counts as quiet.
+    setOpportunityStatus(fixture.target, RED, { status: "dismissed" });
+    expect(keys()).toEqual(["sentry-unmonitored:web", "quiet-repo:web"]);
+  });
+
   test("without credentials or on an unsupported host nothing is asked", async () => {
     useRepos(github("web", ""), repoToml("b", "https://bitbucket.org/acme/b.git", ""));
     await refresh();

@@ -123,7 +123,7 @@ export function packRequirements(
   return undefined;
 }
 
-export interface PackEvaluation {
+interface PackEvaluation {
   /** Packs worth suggesting, by repository in configured order, then in catalog order. */
   drafts: OpportunityDraft[];
   /** Keys of packs it cannot be told for: stored opportunities keep their state. */
@@ -134,18 +134,18 @@ export interface PackEvaluation {
  * Judge every pack for every repository.
  *
  * @param filesOf - The files of a repository's checkout, when there is one
- * @param hostOf - The stored numbers of a repository's code host
+ * @param hostActivity - The stored numbers of a repository's code host
  */
 export function packOpportunities(
   workspace: PackWorkspace,
   filesOf: (repo: string) => CheckoutFiles | undefined,
-  hostOf: (repo: RepoConfig) => HostActivity | undefined,
+  hostActivity: (repo: RepoConfig) => HostActivity | undefined,
 ): PackEvaluation {
   const packs = validateCatalog().packs.filter((pack) => pack.usefulWhen !== undefined);
   const unknownKeys = new Set<string>();
   const drafts = workspace.config.repos.flatMap((repo) => {
     const files = filesOf(repo.name);
-    const host = hostOf(repo);
+    const host = hostActivity(repo);
     const sources = { ...(files ? { files } : {}), ...(host ? { host } : {}) };
     const requires = packRequirements(workspace, repo, host?.cliReady);
     return packs.flatMap((pack): OpportunityDraft[] => {
