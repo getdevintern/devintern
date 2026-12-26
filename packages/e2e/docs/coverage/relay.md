@@ -313,9 +313,7 @@ eligible issue exists, so the relay is what triggers the run. The test proves:
 - every poll carried the bearer token, and neither it nor the fake Linear key
   appears in worker output.
 
-Linear workflow states are committed to the fixture repo's base branch as
-`.devintern-code/settings.json`, because the task child reads settings from
-its worktree.
+Linear workflow states are written to `[trackers]` in `workspace.toml`.
 
 GitHub relay PR events have their own test (above). Not covered here: a new `deliveryId` for an unchanged task; and a later
 poll sweep re-evaluating a task the relay already ran. Those last two rely on

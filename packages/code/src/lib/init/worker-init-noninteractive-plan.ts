@@ -30,7 +30,6 @@ import {
   teamTrackerEnv,
 } from "../workspace/env";
 import { findWorkspaceRepoForCheckout } from "../workspace/manual-run";
-import { readRepoEnv, repoDefaultProjectKey, splitRepoEnv } from "../workspace/init";
 import { workspaceConfigPath, workspaceEnvPath } from "../workspace/paths";
 import { isGitHubAuthRejection, readGitHubCliToken } from "./github-cli-token";
 import type { GitHubCliToken, GitHubTokenSource } from "./github-cli-token";
@@ -124,15 +123,11 @@ export interface Plan {
   taskQueryDefaulted: boolean;
   /**
    * `slug` is the GitHub `owner/name`, or null for a non-GitHub remote.
-   * `conflicts`/`projectKey` come from the checkout's `.devintern-code/.env`,
-   * exactly as `worker add-repo` uses them.
    */
   repo?: {
     remote: string;
     slug: string | null;
     root: string;
-    conflicts: Record<string, string>;
-    projectKey?: string;
     branch?: string;
     defaultBranch?: string;
   };
@@ -420,7 +415,6 @@ export async function planWorkspace(
     remote: detected.remote,
     slug: detected.slug,
     root: detected.root,
-    conflicts: {},
     branch: detected.branch,
     defaultBranch: detected.defaultBranch,
   };
@@ -653,16 +647,6 @@ export async function planQuery(
 
   const envUpdates = computeEnvUpdates(tracker!, persistEnv, workspaceEnv, envFileValues);
   if (githubCli.failure) delete envUpdates.GITHUB_TOKEN;
-  if (repo) {
-    // Same import as `worker add-repo`: the checkout's project env fills keys
-    // the workspace `.env` lacks; differing values stay repo-local. Compared
-    // after this run's credential updates, which always win.
-    const repoEnv = readRepoEnv(ctx.cwd);
-    const split = splitRepoEnv(repoEnv, { ...workspaceEnv, ...envUpdates });
-    Object.assign(envUpdates, split.additions);
-    repo.conflicts = split.conflicts;
-    repo.projectKey = repoDefaultProjectKey(repoEnv);
-  }
 
   return {
     ok: true,

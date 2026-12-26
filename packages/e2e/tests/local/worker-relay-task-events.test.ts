@@ -1,14 +1,12 @@
 import { expect, test } from "bun:test";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync } from "node:fs";
 import { FakeRelay } from "../../helpers/fake-relay";
-import { checkedCommand } from "../../helpers/process";
 import { writeRelayState } from "../../helpers/relay-state";
 import type { FakeRelayRequest } from "../../helpers/fake-relay";
 import { IMPLEMENTATION_COMMENT_MARKER } from "../../helpers/tracker-lifecycle";
-import { buildTrackerSettings } from "../../helpers/tracker-scenario";
 import { cliPath, WorkerFixture } from "../../helpers/worker";
 import { FakeLinearTracker } from "../../providers/fake-linear";
+import { writeTrackerSettings } from "../../helpers/tracker-settings";
 
 /** Far longer than the test, so Mode 1 polling only runs its startup tick. */
 const POLL_INTERVAL_SECONDS = 3600;
@@ -26,30 +24,16 @@ function redact(text: string, secrets: readonly string[]): string {
 }
 
 /**
- * Commit the Linear workflow states the task child applies.
- *
- * The task child reads `.devintern-code/settings.json` from its worktree cwd,
- * so the settings ride on the fixture repo's base branch. `prStatus` equals
+ * Write the Linear workflow states the task child applies. `prStatus` equals
  * `inProgressStatus` because the local bare remote exposes no code host, so
  * no PR (and no post-PR transition) is created.
  */
-async function commitLinearSettings(
-  worker: WorkerFixture,
-  tracker: FakeLinearTracker,
-): Promise<void> {
-  const dir = join(worker.seed, ".devintern-code");
-  mkdirSync(dir, { recursive: true });
-  const settings = buildTrackerSettings("linear", tracker.projectKey(), {
+function writeLinearSettings(worker: WorkerFixture, tracker: FakeLinearTracker): void {
+  writeTrackerSettings(worker, "linear", tracker.projectKey(), {
     todoStatus: tracker.statuses.todo,
     inProgressStatus: tracker.statuses.inProgress,
     prStatus: tracker.statuses.inProgress,
   });
-  writeFileSync(join(dir, "settings.json"), `${JSON.stringify(settings, null, 2)}\n`);
-  const git = (...args: string[]) => checkedCommand(["git", ...args], worker.seed, worker.env);
-  // The fixture ignores `.devintern-code/`; force-track only the settings file.
-  await git("add", "--force", ".devintern-code/settings.json");
-  await git("commit", "-m", "Add Linear workflow settings");
-  await git("push", "origin", worker.baseBranch);
 }
 
 function requestSummary(requests: readonly FakeRelayRequest[]): string {
@@ -129,7 +113,7 @@ test.skipIf(!existsSync(cliPath))(
 
       await daemon.prepare();
       writeRelayState(daemon.workspaceDir, fakeRelay.url, relayToken);
-      await commitLinearSettings(daemon, linear);
+      writeLinearSettings(daemon, linear);
 
       daemon.start();
       await daemon.waitForReady();

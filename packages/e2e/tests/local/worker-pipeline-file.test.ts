@@ -350,15 +350,6 @@ cliTest(
         `🧩 Pipeline: workspace-default (${defaultPipeline}): implement → commit → fleet-step → finalize`,
       );
 
-      // The committed checkout pipeline is reported as ignored, per repo.
-      for (const repo of ["repo-a", "repo-b"]) {
-        expect(worker.logs, details).toMatch(
-          new RegExp(
-            `worktrees/${repo}/[^\\s]+/\\.devintern-code/settings\\.json defines a pipeline, which is not read`,
-          ),
-        );
-      }
-
       for (const [run, repo] of [
         [a, "repo-a"],
         [b, "repo-b"],

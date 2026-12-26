@@ -16,7 +16,7 @@ For other code hosts, verify with the installed CLI that the provider supports t
 
 ## Configure the task source
 
-Choose the tracker independently from the code host. Configure API access, the intended project/board/repository, a narrow query, and workflow states. Credential presence is not authentication: verify with a read-only API call in the intended scope. Inspect actual statuses/lists/labels before mapping them under `[trackers]` in `workspace.toml` (for example `[trackers.github.projects."owner/repo"]` with `in_progress_status`, `pr_status`, `todo_status`; see the provider guide). The legacy `.devintern-code/settings.json` is only migrated from, never written. Do not guess names from another tracker. Browser-created workflow labels or provider settings should be limited to the requested integration.
+Choose the tracker independently from the code host. Configure API access, the intended project/board/repository, a narrow query, and workflow states. Credential presence is not authentication: verify with a read-only API call in the intended scope. Inspect actual statuses/lists/labels before mapping them under `[trackers]` in `workspace.toml` (for example `[trackers.github.projects."owner/repo"]` with `in_progress_status`, `pr_status`, `todo_status`; see the provider guide). Do not guess names from another tracker. Browser-created workflow labels or provider settings should be limited to the requested integration.
 
 | Source | Configuration and provider guide |
 | --- | --- |

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { execSync } from "child_process";
-import { existsSync, mkdirSync, rmSync, utimesSync, writeFileSync } from "fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "fs";
 import { basename, join } from "path";
 import { tmpdir } from "os";
 
@@ -513,6 +513,25 @@ remote = "https://github.com/acme/private.git"
 
     expect(await manager.sweepStaleWorktrees(repo.name, 7)).toEqual([]);
     expect(existsSync(kept)).toBe(true);
+  });
+
+  test("a committed legacy settings.json never changes workspace.toml", async () => {
+    const configPath = join(workspaceDir, "workspace.toml");
+    const config = '[defaults]\ntracker = "jira"\n';
+    writeFileSync(configPath, config);
+    mkdirSync(join(originDir, ".devintern-code"));
+    writeFileSync(
+      join(originDir, ".devintern-code", "settings.json"),
+      JSON.stringify({ jira: { projects: { DEV: { prStatus: "In Review" } } } }),
+    );
+    git(originDir, "add -f .");
+    git(originDir, 'commit -m "Legacy settings"');
+
+    await manager.ensureBareClone(repo);
+    const worktree = await manager.createTaskWorktree(repo, "LEGACY-1");
+
+    expect(existsSync(join(worktree, ".devintern-code", "settings.json"))).toBe(true);
+    expect(readFileSync(configPath, "utf8")).toBe(config);
   });
 
   test("ensurePrJobWorktree tracks the default branch and never moves the base checkout", async () => {

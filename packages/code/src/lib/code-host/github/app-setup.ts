@@ -14,13 +14,9 @@
  */
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "fs";
-import { dirname, join, resolve } from "path";
+import { dirname, join } from "path";
 
-import {
-  codeStateDirFor,
-  legacyWorkspaceConfigDir,
-  resolveWorkspaceDir,
-} from "../../workspace/paths";
+import { codeStateDirFor, resolveWorkspaceDir } from "../../workspace/paths";
 
 /** Hosted DevIntern AI GitHub App (same install target as `worker connect`). */
 export const GITHUB_APP_INSTALL_URL = "https://github.com/apps/devintern-ai/installations/new";
@@ -45,17 +41,6 @@ function githubAppRecordPath(workingDir: string): string {
   return join(codeStateDirFor(workingDir), GITHUB_APP_RECORD_FILE);
 }
 
-/**
- * Path to read pairings from: the current location, or the legacy
- * `<workspace>/.devintern-code/` copy until `ensureWorkspaceCodeState` moves it.
- */
-function readableGitHubAppRecordPath(workingDir: string): string {
-  const current = githubAppRecordPath(workingDir);
-  if (existsSync(current)) return current;
-  const legacy = join(legacyWorkspaceConfigDir(resolve(workingDir)), GITHUB_APP_RECORD_FILE);
-  return existsSync(legacy) ? legacy : current;
-}
-
 function parseGitHubAppRecord(record: Partial<GitHubAppRecord>): GitHubAppRecord | null {
   if (typeof record.repo !== "string" || !record.repo) return null;
   return {
@@ -73,7 +58,7 @@ function parseGitHubAppRecord(record: Partial<GitHubAppRecord>): GitHubAppRecord
 export function loadGitHubAppRecords(
   workingDir: string = resolveWorkspaceDir(),
 ): GitHubAppRecord[] {
-  const path = readableGitHubAppRecordPath(workingDir);
+  const path = githubAppRecordPath(workingDir);
   if (!existsSync(path)) return [];
   try {
     const data = JSON.parse(readFileSync(path, "utf8")) as

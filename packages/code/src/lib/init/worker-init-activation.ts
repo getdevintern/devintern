@@ -7,7 +7,7 @@
  * with `--start`, and reports the rest as next steps.
  */
 
-import { chmodSync, copyFileSync, existsSync, mkdirSync, writeFileSync } from "fs";
+import { existsSync, writeFileSync } from "fs";
 import { join, resolve } from "path";
 
 import {
@@ -56,7 +56,12 @@ import { trackFunnelStep } from "../observability/analytics";
 import { serviceInstallCommand } from "../observability/readiness-json";
 import { renderStartCheck } from "../worker/service-report";
 import { gitHubRepoRunEnvs } from "../workspace/github-run-envs";
-import { workspaceCodeStateDir, workspaceConfigPath, workspaceEnvPath } from "../workspace/paths";
+import {
+  resolveWorkspaceDir,
+  workspaceCodeStateDir,
+  workspaceConfigPath,
+  workspaceEnvPath,
+} from "../workspace/paths";
 import { workspaceGitLabRelayProjects } from "./worker-connect";
 import { errorMessage } from "./worker-init-fs";
 import {
@@ -304,43 +309,24 @@ export async function githubAppStep(run: SetupRun): Promise<boolean> {
 }
 
 /**
- * Resolve the auth-session path `worker init` reads and writes.
+ * The auth-session path `worker init` reads and writes: the workspace store
+ * the daemon and task subprocesses use, also before the workspace is written.
  *
- * Once the workspace is known the session must live in the workspace config
- * dir — the same store used by the daemon and task subprocesses. Otherwise signing in
- * during `worker init` would write the session beside the imported checkout,
- * where the unattended worker never looks, and its license check would fail.
- *
- * @param projectRoot - Imported repository root, used only before the workspace exists
- * @param workspaceDir - Workspace home once it has been written
+ * @param workspaceDir - Workspace home; defaults to the resolved one
  */
-export function workerAuthSessionPath(projectRoot: string, workspaceDir?: string): string {
-  const configDir = workspaceDir
-    ? workspaceCodeStateDir(workspaceDir)
-    : join(projectRoot, ".devintern-code");
-  return join(configDir, ".auth-session.json");
+export function workerAuthSessionPath(workspaceDir: string = resolveWorkspaceDir()): string {
+  return join(workspaceCodeStateDir(workspaceDir), ".auth-session.json");
 }
 
-/** Reuse an existing project sign-in when setting up its first worker. */
-export function copyProjectSessionToWorkspace(projectRoot: string, workspaceDir: string): boolean {
-  const source = join(projectRoot, ".devintern-code", ".auth-session.json");
-  const target = workerAuthSessionPath(projectRoot, workspaceDir);
-  if (!existsSync(source) || existsSync(target)) return false;
-  mkdirSync(workspaceCodeStateDir(workspaceDir), { recursive: true, mode: 0o700 });
-  copyFileSync(source, target);
-  chmodSync(target, 0o600);
-  return true;
-}
-
-function projectAuthConfig(projectRoot: string, workspaceDir?: string) {
-  return createDefaultSupabaseAuthConfig(workerAuthSessionPath(projectRoot, workspaceDir));
+function workerAuthConfig(workspaceDir?: string) {
+  return createDefaultSupabaseAuthConfig(workerAuthSessionPath(workspaceDir));
 }
 
 async function defaultGetUser(
-  projectRoot: string,
+  _projectRoot: string,
   workspaceDir?: string,
 ): Promise<InitUserLike | null> {
-  return getAuthenticatedUser(projectAuthConfig(projectRoot, workspaceDir));
+  return getAuthenticatedUser(workerAuthConfig(workspaceDir));
 }
 
 /**
@@ -348,7 +334,7 @@ async function defaultGetUser(
  * GitHub" needs. Lookup errors count as signed out.
  */
 export async function workspaceSignedIn(workspaceDir: string): Promise<boolean> {
-  const path = workerAuthSessionPath(workspaceDir, workspaceDir);
+  const path = workerAuthSessionPath(workspaceDir);
   if (!existsSync(path)) return false;
   try {
     return (await getAuthenticatedUser(createDefaultSupabaseAuthConfig(path))) !== null;
@@ -358,12 +344,12 @@ export async function workspaceSignedIn(workspaceDir: string): Promise<boolean> 
 }
 
 async function defaultSignIn(
-  projectRoot: string,
+  _projectRoot: string,
   workspaceDir?: string,
 ): Promise<InitUserLike | null> {
   // The step says "Sign in with GitHub": no method question.
   const resolved = extractLoginFromArgv(process.argv) ?? { method: "github" as const };
-  return login(projectAuthConfig(projectRoot, workspaceDir), resolved, {
+  return login(workerAuthConfig(workspaceDir), resolved, {
     skipCommand: workerSignInCommand(workspaceDir),
   });
 }
@@ -442,7 +428,7 @@ async function defaultConnectRelay(
 ): Promise<boolean> {
   const getAccessToken = async () => {
     const user = await requireAuthenticatedUser(
-      projectAuthConfig(options.projectRoot, options.workspaceDir),
+      workerAuthConfig(options.workspaceDir),
       "devintern worker login",
     );
     return user.accessToken;

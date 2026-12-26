@@ -40,9 +40,9 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 
 ### Azure DevOps: configured `storyPointsField` override
 
-- Surface: CLI `--estimate`; `.devintern-code/settings.json`
+- Surface: CLI `--estimate`; `[trackers]` in `workspace.toml`
 - Status: `default`
-- Evidence: `tests/local/tracker-azure-devops-estimation.test.ts` ("writes Azure DevOps story points to the configured storyPointsField override"): with `{"azure-devops": {"projects": {"<AZURE_DEVOPS_PROJECT>": {"storyPointsField": "Custom.…"}}}}`, points land in the override and the default `Microsoft.VSTS.Scheduling.StoryPoints` is untouched.
+- Evidence: `tests/local/tracker-azure-devops-estimation.test.ts` ("writes Azure DevOps story points to the configured storyPointsField override"): with `story_points_field = "Custom.…"` under `[trackers.azure-devops.projects."<AZURE_DEVOPS_PROJECT>"]`, points land in the override and the default `Microsoft.VSTS.Scheduling.StoryPoints` is untouched.
 - Missing: Live project; the worker `[[estimations]]` sweep with an override (the CLI path is covered).
 - Last reviewed: 2026-11-19
 
@@ -181,7 +181,7 @@ bun test tests/local/worker-azure-devops-polling.test.ts
 
 `tests/local/tracker-azure-devops-estimation.test.ts` runs the built CLI with
 `devintern <id> --estimate` against the fake and the deterministic agent in
-`estimate` mode, with no `.devintern-code/settings.json`, so the product must
+`estimate` mode, with no `[trackers]` settings, so the product must
 use its default `Microsoft.VSTS.Scheduling.StoryPoints` field. It proves:
 
 - A first run writes 3 points through the work-item JSON patch, posts exactly
@@ -206,10 +206,9 @@ no credentials are needed.
 bun test tests/local/tracker-azure-devops-estimation.test.ts
 ```
 
-- The `storyPointsField` override test writes
-  `.devintern-code/settings.json` with
-  `"azure-devops".projects.<project>.storyPointsField = "Custom.E2EStoryPointsOverride"`
-  and asserts the points land in that field and not in the default one.
+- The `storyPointsField` override test sets
+  `story_points_field = "Custom.E2EStoryPointsOverride"` for the project under
+  `[trackers.azure-devops]` and asserts the points land in that field and not in the default one.
 
 ### Worker Azure DevOps scheduled estimation
 
@@ -270,7 +269,7 @@ with `tracker = "azure-devops"`, a tag WIQL `task_query`
 (`[System.Tags] CONTAINS '<marker>'`, matching the work item in every state so
 only the actioned gate can stop a re-run), `poll_interval = 1`,
 `--create-pr --skip-clarity-check`, the deterministic agent, and project states
-in a force-added `.devintern-code/settings.json`. The repo remote is a loopback
+under `[trackers]` in `workspace.toml`. The repo remote is a loopback
 GitLab project (`helpers/fake-gitlab-forge.ts` with MR creation, wired by
 `helpers/tracker-forge-pr.ts`), and a refusing recording proxy is the only
 `HTTP(S)_PROXY`. The Azure DevOps fake records every `System.State` write

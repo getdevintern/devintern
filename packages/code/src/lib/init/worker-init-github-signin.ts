@@ -49,7 +49,7 @@ async function signIn(
         workspaceFlag: workspaceFlagFor(workspaceConfigPath(workspaceDir)),
         getAccessToken: async () => {
           const user = await requireAuthenticatedUser(
-            createDefaultSupabaseAuthConfig(workerAuthSessionPath(run.projectRoot, workspaceDir)),
+            createDefaultSupabaseAuthConfig(workerAuthSessionPath(workspaceDir)),
             "devintern worker login",
           );
           return user.accessToken;

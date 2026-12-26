@@ -16,13 +16,13 @@
  */
 
 import { expect, test } from "bun:test";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { checkedCommand, command, AGENT_TEST_TIMEOUT_MS } from "../../helpers/process";
 import { cliPath, FixtureWorkspace } from "../../helpers/fixture-workspace";
 import { IMPLEMENTATION_COMMENT_MARKER } from "../../helpers/tracker-lifecycle";
-import { buildTrackerSettings } from "../../helpers/tracker-scenario";
 import { FakeGitLabIssues } from "../../providers/fake-gitlab-issues";
+import { writeTrackerSettings } from "../../helpers/tracker-settings";
 
 const STATUS = { todo: "e2e-todo", inProgress: "e2e-in-progress" } as const;
 /** A non-status label that must survive every transition. */
@@ -52,23 +52,11 @@ async function prepare(run: FixtureWorkspace, tracker: FakeGitLabIssues): Promis
     NO_PROXY: "127.0.0.1,localhost,::1,[::1]",
     no_proxy: "127.0.0.1,localhost,::1,[::1]",
   });
-  const settingsDir = join(run.cwd, ".devintern-code");
-  mkdirSync(settingsDir, { recursive: true });
-  writeFileSync(
-    join(settingsDir, "settings.json"),
-    `${JSON.stringify(
-      buildTrackerSettings("gitlab", tracker.projectPath, {
-        todoStatus: STATUS.todo,
-        inProgressStatus: STATUS.inProgress,
-        prStatus: STATUS.inProgress,
-      }),
-      null,
-      2,
-    )}\n`,
-  );
-  await run.git("add", "--force", ".devintern-code/settings.json");
-  await run.git("commit", "-m", "Configure GitLab status labels");
-  await run.git("push", "origin", run.base);
+  writeTrackerSettings(run, "gitlab", tracker.projectPath, {
+    todoStatus: STATUS.todo,
+    inProgressStatus: STATUS.inProgress,
+    prStatus: STATUS.inProgress,
+  });
 }
 
 /** Run the built CLI with several positional task references in one batch. */

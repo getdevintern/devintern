@@ -47,9 +47,7 @@ export async function runWizardSentrySetup(run: PromptRun): Promise<void> {
   const relayUrl = resolveRelayUrl(env);
   const overrides = run.deps.sentryIntegration;
   const sessionToken = async () => {
-    const config = createDefaultSupabaseAuthConfig(
-      workerAuthSessionPath(run.projectRoot, workspaceDir),
-    );
+    const config = createDefaultSupabaseAuthConfig(workerAuthSessionPath(workspaceDir));
     return (await requireAuthenticatedUser(config, "devintern worker login")).accessToken;
   };
   const integration = await sentryIntegrationSupport(

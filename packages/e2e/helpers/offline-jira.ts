@@ -1,11 +1,11 @@
-import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { TrackerTicket } from "../providers/tracker";
 import { FakeJiraTracker } from "../providers/fake-jira";
 import { checkedCommand } from "./process";
 import { FixtureWorkspace } from "./fixture-workspace";
-import { buildTrackerSettings, TRACKER_UNRELATED_LABEL } from "./tracker-scenario";
+import { TRACKER_UNRELATED_LABEL } from "./tracker-scenario";
 import type { TrackerStatusSettings } from "./tracker-scenario";
+import { writeTrackerSettings } from "./tracker-settings";
 
 /** Markers and tickets seeded for an offline Jira lifecycle scenario. */
 export interface JiraSeed {
@@ -50,12 +50,7 @@ export function writeJiraSettings(
   projectKey: string,
   statuses: Required<TrackerStatusSettings>,
 ): void {
-  const settingsDir = join(run.cwd, ".devintern-code");
-  mkdirSync(settingsDir, { recursive: true });
-  writeFileSync(
-    join(settingsDir, "settings.json"),
-    `${JSON.stringify(buildTrackerSettings("jira", projectKey, statuses), null, 2)}\n`,
-  );
+  writeTrackerSettings(run, "jira", projectKey, statuses);
 }
 
 /** Initialize the isolated local bare remote and prepare the CLI workspace. */

@@ -19,16 +19,16 @@
  */
 
 import { expect, test } from "bun:test";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { throwCleanupFailures } from "../../helpers/cleanup";
 import type { CleanupFailure } from "../../helpers/cleanup";
 import { checkedCommand } from "../../helpers/process";
 import { IMPLEMENTATION_COMMENT_MARKER } from "../../helpers/tracker-lifecycle";
-import { buildTrackerSettings } from "../../helpers/tracker-scenario";
 import { cliPath, WorkerFixture } from "../../helpers/worker";
 import type { TrackerTicket } from "../../providers/tracker";
 import { FakeTrelloTracker } from "../../providers/fake-trello";
+import { writeTrackerSettings } from "../../helpers/tracker-settings";
 
 const POLL_INTERVAL_SECONDS = 1;
 /** Ticks observed while a card is held; bounded by request counts, not sleeps. */
@@ -76,20 +76,13 @@ function diagnostics(worker: WorkerFixture, tracker: FakeTrelloTracker, detail =
   );
 }
 
-/** Commit the board's list settings to the repo base branch (see worker-trello-polling.test.ts). */
-async function commitTrelloSettings(worker: WorkerFixture, tracker: FakeTrelloTracker) {
-  const settingsDir = join(worker.seed, ".devintern-code");
-  mkdirSync(settingsDir, { recursive: true });
-  const settings = buildTrackerSettings("trello", tracker.projectKey(), {
+/** Write the board's list settings to `[trackers]`. */
+function writeTrelloSettings(worker: WorkerFixture, tracker: FakeTrelloTracker) {
+  writeTrackerSettings(worker, "trello", tracker.projectKey(), {
     todoStatus: tracker.statuses.todo,
     inProgressStatus: tracker.statuses.inProgress,
     prStatus: tracker.statuses.pr,
   });
-  writeFileSync(join(settingsDir, "settings.json"), `${JSON.stringify(settings, null, 2)}\n`);
-  const git = (...args: string[]) => checkedCommand(["git", ...args], worker.seed, worker.env);
-  await git("add", "-f", ".devintern-code/settings.json");
-  await git("commit", "-m", "Add Trello list settings");
-  await git("push", "origin", worker.baseBranch);
 }
 
 /**
@@ -317,7 +310,7 @@ function dependentBody(marker: string, dependsOn: string, extra = ""): string {
 
 async function startWorker(worker: WorkerFixture, tracker: FakeTrelloTracker): Promise<void> {
   await worker.prepare();
-  await commitTrelloSettings(worker, tracker);
+  writeTrelloSettings(worker, tracker);
   worker.start();
   await worker.waitForReady();
   await worker.waitForOutput(

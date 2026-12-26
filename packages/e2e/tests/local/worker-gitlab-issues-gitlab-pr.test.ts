@@ -24,11 +24,9 @@
  */
 
 import { expect, test } from "bun:test";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync } from "node:fs";
 import type { FakeGitlabForge } from "../../helpers/fake-gitlab-forge";
 import { GitlabInstanceFront } from "../../helpers/gitlab-instance-front";
-import { checkedCommand } from "../../helpers/process";
 import { proxyEnvironment, startRecordingProxy } from "../../helpers/recording-proxy";
 import type { RecordingProxy } from "../../helpers/recording-proxy";
 import {
@@ -43,10 +41,10 @@ import {
   waitForPollTicks,
 } from "../../helpers/tracker-forge-pr";
 import { IMPLEMENTATION_COMMENT_MARKER } from "../../helpers/tracker-lifecycle";
-import { buildTrackerSettings } from "../../helpers/tracker-scenario";
 import { cliPath, WorkerFixture } from "../../helpers/worker";
 import { randomToken } from "../../helpers/worker-doctor";
 import { FakeGitLabIssues } from "../../providers/fake-gitlab-issues";
+import { writeTrackerSettings } from "../../helpers/tracker-settings";
 
 const SOURCE = "gitlab";
 const STATUS = { todo: "e2e-todo", inProgress: "e2e-in-progress", review: "e2e-review" } as const;
@@ -134,24 +132,11 @@ async function withScenario(
     const branch = `feature/${key.toLowerCase()}`;
 
     await w.prepare();
-    const settingsDir = join(w.seed, ".devintern-code");
-    mkdirSync(settingsDir, { recursive: true });
-    writeFileSync(
-      join(settingsDir, "settings.json"),
-      `${JSON.stringify(
-        buildTrackerSettings("gitlab", tracker.projectPath, {
-          todoStatus: STATUS.todo,
-          inProgressStatus: STATUS.inProgress,
-          prStatus: options.prStatus,
-        }),
-        null,
-        2,
-      )}\n`,
-    );
-    const seedGit = (...args: string[]) => checkedCommand(["git", ...args], w.seed, w.env);
-    await seedGit("add", "-f", ".devintern-code/settings.json");
-    await seedGit("commit", "-m", "Configure GitLab status labels");
-    await seedGit("push");
+    writeTrackerSettings(w, "gitlab", tracker.projectPath, {
+      todoStatus: STATUS.todo,
+      inProgressStatus: STATUS.inProgress,
+      prStatus: options.prStatus,
+    });
 
     forge = await startForgeRemote(w, {
       gitBin,

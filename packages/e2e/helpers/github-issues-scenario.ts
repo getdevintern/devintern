@@ -8,14 +8,15 @@
  */
 
 import { expect } from "bun:test";
-import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { FakeGitHubIssues } from "../providers/fake-github-issues";
 import { FixtureWorkspace } from "./fixture-workspace";
 import { gitRewriteEnv } from "./gitlab-webhook-scenario";
 import { checkedCommand } from "./process";
 import type { CommandResult } from "./process";
-import { buildTrackerSettings, TRACKER_STATUS_LABELS } from "./tracker-scenario";
+import { TRACKER_STATUS_LABELS } from "./tracker-scenario";
+import { writeTrackerSettings } from "./tracker-settings";
 import type { TrackerStatusSettings } from "./tracker-scenario";
 
 const PRELOAD = join(import.meta.dir, "github-api-redirect-preload.cjs");
@@ -50,11 +51,7 @@ export class GitHubIssuesScenario {
     const gitBin = Bun.which("git");
     if (!gitBin) throw new Error("git is required for the GitHub Issues fixture");
     Object.assign(run.env, gitRewriteEnv(run.root, gitBin, remote, url, run.env.PATH ?? ""));
-    mkdirSync(join(run.cwd, ".devintern-code"), { recursive: true });
-    writeFileSync(
-      join(run.cwd, ".devintern-code", "settings.json"),
-      JSON.stringify(buildTrackerSettings("github", github.slug, statuses)),
-    );
+    writeTrackerSettings(run, "github", github.slug, statuses);
   }
 
   /** Run the built CLI with tracker comments and transitions enabled. */

@@ -132,23 +132,19 @@ describe("worker scaffold/add-repo", () => {
     Bun.TOML.parse(withAutomation);
   });
 
-  test("add-repo adds the repo, merges env, and seeds a routing rule", async () => {
+  test("add-repo adds the repo and ignores a legacy checkout .env", async () => {
     runWorkerScaffold();
+    const envBefore = readFileSync(workspaceEnvPath(), "utf8");
     expect(await runWorkerAddRepo(repoDir)).toBe(0);
 
     const config = loadWorkspaceConfig(workspaceConfigPath());
     expect(config.repos).toHaveLength(1);
     expect(config.repos[0].name).toBe("origin");
     expect(config.repos[0].remote).toBe(originDir);
-    expect(config.routing).toEqual([
-      { repo: "origin", project: "BACK", components: [], labels: [] },
-    ]);
-
-    const env = readFileSync(workspaceEnvPath(), "utf8");
-    expect(env).toContain("JIRA_BASE_URL=https://acme.atlassian.net");
-    expect(env).toContain("GITHUB_TOKEN=repo-token");
-    expect(env).not.toContain("WEBHOOK_QUEUE_DB");
-    expect(statSync(workspaceEnvPath()).mode & 0o777).toBe(0o600);
+    expect(config.repos[0].env).toEqual({});
+    expect(config.routing).toEqual([]);
+    expect(readFileSync(workspaceEnvPath(), "utf8")).toBe(envBefore);
+    expect(existsSync(join(repoDir, ".devintern-code", ".env"))).toBe(true);
   });
 
   test("does not pin the repository's current origin/HEAD", async () => {
@@ -161,41 +157,15 @@ describe("worker scaffold/add-repo", () => {
     expect(readFileSync(workspaceConfigPath(), "utf8")).not.toMatch(/^default_branch\s*=/m);
   });
 
-  test("add-repo from a package subdirectory still merges the repo-root .env", async () => {
+  test("add-repo is idempotent, also from a package subdirectory", async () => {
     runWorkerScaffold();
-    const nested = join(repoDir, "packages", "code");
-    mkdirSync(nested, { recursive: true });
-
-    expect(await runWorkerAddRepo(nested)).toBe(0);
-
-    const env = readFileSync(workspaceEnvPath(), "utf8");
-    expect(env).toContain("JIRA_BASE_URL=https://acme.atlassian.net");
-    expect(env).toContain("GITHUB_TOKEN=repo-token");
-  });
-
-  test("add-repo is idempotent and demotes conflicting env values to [repos.env]", async () => {
-    runWorkerScaffold();
-    // Pre-seed a conflicting shared value.
-    writeFileSync(workspaceEnvPath(), "GITHUB_TOKEN=shared-token\n");
-
     expect(await runWorkerAddRepo(repoDir)).toBe(0);
-    const config = loadWorkspaceConfig(workspaceConfigPath());
-    expect(config.repos[0].env).toEqual({ GITHUB_TOKEN: "repo-token" });
-    // Shared value untouched.
-    expect(readFileSync(workspaceEnvPath(), "utf8")).toContain("GITHUB_TOKEN=shared-token");
-
-    // Second add: no duplicate entry, config identical. Missing workspace
-    // keys still merge (re-running worker init from a subdirectory).
     const nested = join(repoDir, "packages", "code");
     mkdirSync(nested, { recursive: true });
-    writeFileSync(join(repoDir, ".devintern-code", ".env"), "JIRA_EMAIL=dev@acme.test\n", {
-      flag: "a",
-    });
     const before = readFileSync(workspaceConfigPath(), "utf8");
     expect(await runWorkerAddRepo(nested)).toBe(0);
     expect(readFileSync(workspaceConfigPath(), "utf8")).toBe(before);
     expect(loadWorkspaceConfig(workspaceConfigPath()).repos).toHaveLength(1);
-    expect(readFileSync(workspaceEnvPath(), "utf8")).toContain("JIRA_EMAIL=dev@acme.test");
   });
 
   test("add-repo preserves hand-written comments in the existing config", async () => {

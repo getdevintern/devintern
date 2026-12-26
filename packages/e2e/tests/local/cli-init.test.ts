@@ -272,50 +272,41 @@ cliTest(
 );
 
 cliTest(
-  "init moves a legacy .devintern-code folder into the workspace and the next run uses it",
+  "init and task runs leave a legacy .devintern-code folder alone",
   async () => {
     const run = new FixtureWorkspace();
     try {
       const remote = join(run.root, "remote.git");
       await checkedCommand(["git", "init", "--bare", remote], run.root, run.env);
       await run.prepare(remote, "test-token", {});
-      const outputDir = join(run.root, "legacy-output");
-      const ambientDir = run.env.DEVINTERN_OUTPUT_DIR!;
+      const legacyOutput = join(run.root, "legacy-output");
 
       const legacyDir = join(run.cwd, ".devintern-code");
       mkdirSync(legacyDir, { recursive: true });
-      writeFileSync(
-        join(legacyDir, ".env"),
-        `TASK_TRACKER=markdown\nDEVINTERN_OUTPUT_DIR=${outputDir}\n`,
-      );
-      writeFileSync(
-        join(legacyDir, "settings.json"),
-        `${JSON.stringify({ jira: { projects: { LEG: { todoStatus: "Legacy Todo" } } } })}\n`,
-      );
+      const legacyEnv = `TASK_TRACKER=markdown\nDEVINTERN_OUTPUT_DIR=${legacyOutput}\n`;
+      const legacySettings = `${JSON.stringify({ jira: { projects: { LEG: { todoStatus: "Legacy Todo" } } } })}\n`;
+      writeFileSync(join(legacyDir, ".env"), legacyEnv);
+      writeFileSync(join(legacyDir, "settings.json"), legacySettings);
+
+      // An unregistered checkout stays unregistered.
+      const workspaceDir = join(run.root, "workspace");
+      const task = await run.runTask();
+      expect(task.exitCode, `${task.stdout}\n${task.stderr}`).toBe(0);
+      expect(existsSync(join(workspaceDir, "workspace.toml"))).toBe(false);
+      expect(existsSync(join(workspaceDir, "env"))).toBe(false);
 
       const init = await command([process.execPath, cliPath, "init"], run.cwd, run.env);
       expect(init.exitCode, init.stderr).toBe(0);
-      expect(init.stdout).toContain("Moved this repository's DevIntern settings to ~/.devintern");
-
-      const workspaceDir = join(run.root, "workspace");
-      const repos = (
-        Bun.TOML.parse(readFileSync(join(workspaceDir, "workspace.toml"), "utf8")) as {
-          repos: WorkspaceRepo[];
-        }
-      ).repos;
+      expect(init.stdout).toContain("Project initialized successfully");
+      const config = readFileSync(join(workspaceDir, "workspace.toml"), "utf8");
+      expect(config).not.toContain("Legacy Todo");
+      const { repos } = Bun.TOML.parse(config) as { repos: WorkspaceRepo[] };
       expect(repos).toHaveLength(1);
-      expect(repos[0]).toMatchObject({ path: run.cwd, manual_only: true });
-      const envFile = join(workspaceDir, repos[0]!.env_file!);
-      expect(readFileSync(envFile, "utf8")).toContain(`DEVINTERN_OUTPUT_DIR=${outputDir}`);
-      expect(readFileSync(join(workspaceDir, "workspace.toml"), "utf8")).toContain("Legacy Todo");
-      // The local .env is moved; committed-style settings.json stays for the team to delete.
-      expect(existsSync(join(legacyDir, ".env"))).toBe(false);
-      expect(existsSync(join(legacyDir, "settings.json"))).toBe(true);
+      expectCommentedTemplate(join(workspaceDir, repos[0]!.env_file!));
 
-      const task = await run.runTask();
-      expect(task.exitCode, `${task.stdout}\n${task.stderr}`).toBe(0);
-      expect(existsSync(outputDir) && readdirSync(outputDir).length > 0).toBe(true);
-      expect(existsSync(ambientDir)).toBe(false);
+      expect(readFileSync(join(legacyDir, ".env"), "utf8")).toBe(legacyEnv);
+      expect(readFileSync(join(legacyDir, "settings.json"), "utf8")).toBe(legacySettings);
+      expect(existsSync(legacyOutput)).toBe(false);
     } finally {
       run.dispose();
     }

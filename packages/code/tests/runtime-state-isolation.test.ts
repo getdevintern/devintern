@@ -6,7 +6,16 @@
 
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { spawnSync } from "child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 
@@ -150,46 +159,15 @@ describe("worker daemon auth/license state (DEV-126)", () => {
     expect(existsSync(sessionFile)).toBe(true);
   });
 
-  test("moves existing workspace auth and relay state without replacing new files", () => {
+  test("creates state/code owner-only and leaves a legacy .devintern-code alone", () => {
     const workspace = join(root, "workspace");
-    const legacy = join(workspace, ".devintern-code");
+    const legacySession = join(workspace, ".devintern-code", "auth-session.json");
     const current = join(workspace, "state", "code");
-    mkdirSync(legacy, { recursive: true });
-    mkdirSync(current, { recursive: true });
-    writeFileSync(join(legacy, ".auth-session.json"), "old-session");
-    writeFileSync(join(legacy, "relay.json"), "old-relay");
-    writeFileSync(join(current, ".auth-session.json"), "new-session");
+    mkdirSync(join(workspace, ".devintern-code"), { recursive: true });
+    writeFileSync(legacySession, "old-session");
     ensureWorkspaceCodeState(workspace);
-    expect(readFileSync(join(current, ".auth-session.json"), "utf8")).toBe("new-session");
-    expect(readFileSync(join(current, "relay.json"), "utf8")).toBe("old-relay");
-    // Moved and superseded files are gone, so the legacy layer disappears.
-    expect(existsSync(legacy)).toBe(false);
-  });
-
-  test("moves GitHub App pairing and license cache, dropping an empty stray queue.db", () => {
-    const workspace = join(root, "workspace");
-    const legacy = join(workspace, ".devintern-code");
-    const current = join(workspace, "state", "code");
-    mkdirSync(legacy, { recursive: true });
-    writeFileSync(join(legacy, "github-app.json"), '{"repositories":[]}\n');
-    writeFileSync(join(legacy, "license-cache.json"), "{}");
-    writeFileSync(join(legacy, "queue.db"), "");
-    ensureWorkspaceCodeState(workspace);
-    expect(readFileSync(join(current, "github-app.json"), "utf8")).toBe('{"repositories":[]}\n');
-    expect(readFileSync(join(current, "license-cache.json"), "utf8")).toBe("{}");
-    expect(existsSync(legacy)).toBe(false);
-  });
-
-  test("keeps the legacy directory when it holds data it does not own", () => {
-    const workspace = join(root, "workspace");
-    const legacy = join(workspace, ".devintern-code");
-    mkdirSync(legacy, { recursive: true });
-    writeFileSync(join(legacy, "relay.json"), "old-relay");
-    writeFileSync(join(legacy, "queue.db"), "not empty");
-    writeFileSync(join(legacy, "notes.txt"), "mine");
-    ensureWorkspaceCodeState(workspace);
-    expect(existsSync(join(legacy, "relay.json"))).toBe(false);
-    expect(readFileSync(join(legacy, "queue.db"), "utf8")).toBe("not empty");
-    expect(readFileSync(join(legacy, "notes.txt"), "utf8")).toBe("mine");
+    if (process.platform !== "win32") expect(statSync(current).mode & 0o777).toBe(0o700);
+    expect(readdirSync(current)).toEqual([]);
+    expect(readFileSync(legacySession, "utf8")).toBe("old-session");
   });
 });

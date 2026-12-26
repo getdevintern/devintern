@@ -147,7 +147,7 @@ cliTest(
 );
 
 cliTest(
-  "worker add-repo registers the remote, merges env, demotes conflicts, and seeds routing",
+  "worker add-repo registers the remote and imports nothing from a legacy checkout env",
   async () => {
     const fixture = createFixture();
     try {
@@ -163,7 +163,6 @@ cliTest(
           "",
         ].join("\n"),
       );
-      // The shared value must win; the repo value is demoted, never overwritten.
       writeFileSync(fixture.envPath, "GITHUB_TOKEN=shared-token\n");
 
       const addRepo = await runCli(fixture, ["worker", "add-repo"], repoDir);
@@ -177,23 +176,11 @@ cliTest(
       // origin/HEAD is transient; add-repo must not pin it as a default branch.
       expect(config).not.toMatch(/^default_branch\s*=/m);
 
-      // The repo's default project key seeds a starter routing rule. Parse the
-      // document so the template's commented examples cannot satisfy this.
+      // Parse the document so the template's commented examples cannot satisfy this.
       const parsedConfig = parseWorkspaceConfigAt(fixture.configPath);
-      expect(parsedConfig.repos).toHaveLength(1);
-      expect(parsedConfig.repos[0]).toMatchObject({ name: repoName, remote: remoteDir });
-      expect(parsedConfig.routing?.rules).toEqual([{ repo: repoName, project: "BACK" }]);
-
-      // The conflicting value stays repo-local, not written over the shared one.
-      expect(config).toMatch(/\[repos\.env\]\n\s+GITHUB_TOKEN = "repo-token"/);
-      const env = readFileSync(fixture.envPath, "utf8");
-      expect(env).toContain("GITHUB_TOKEN=shared-token");
-      expect(env).not.toContain("GITHUB_TOKEN=repo-token");
-      // Missing keys merged; the worker-owned queue path is never exported.
-      expect(env).toContain("JIRA_BASE_URL=https://acme.atlassian.net");
-      expect(env).toContain("JIRA_DEFAULT_PROJECT_KEY=BACK");
-      expect(env).not.toContain("WEBHOOK_QUEUE_DB");
-      expect(statSync(fixture.envPath).mode & 0o777).toBe(0o600);
+      expect(parsedConfig.repos).toEqual([{ name: repoName, remote: remoteDir }]);
+      expect(parsedConfig.routing?.rules ?? []).toEqual([]);
+      expect(readFileSync(fixture.envPath, "utf8")).toBe("GITHUB_TOKEN=shared-token\n");
 
       // Loading the generated TOML through `worker add` proves it parses and
       // validates, not merely that it was written.
@@ -217,24 +204,17 @@ cliTest(
 );
 
 cliTest(
-  "worker add-repo is idempotent and reads the repo-root env from a subdirectory",
+  "worker add-repo is idempotent, also from a package subdirectory",
   async () => {
     const fixture = createFixture();
     try {
       expect((await runCli(fixture, ["worker", "scaffold"])).exitCode).toBe(0);
       const { repoDir, repoName } = await seedRepository(fixture);
-      writeRepoEnv(repoDir, "JIRA_EMAIL=dev@acme.test\nLINEAR_DEFAULT_TEAM_KEY=ENG\n");
 
       const nested = join(repoDir, "packages", "code");
       mkdirSync(nested, { recursive: true });
       const first = await runCli(fixture, ["worker", "add-repo"], nested);
       expect(first.exitCode, first.stderr).toBe(0);
-      // The package subdirectory still resolves the repository-root env file.
-      expect(readFileSync(fixture.envPath, "utf8")).toContain("JIRA_EMAIL=dev@acme.test");
-      // The Linear team key seeds the same starter routing rule as a Jira project.
-      expect(parseWorkspaceConfigAt(fixture.configPath).routing?.rules).toEqual([
-        { repo: repoName, project: "ENG" },
-      ]);
 
       const configBefore = readFileSync(fixture.configPath);
       const envBefore = readFileSync(fixture.envPath);

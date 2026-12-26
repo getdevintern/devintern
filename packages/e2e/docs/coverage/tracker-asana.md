@@ -43,7 +43,7 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Surface: CLI `--estimate` against external dependency: task trackers
 - Status: `default`
 - Evidence: `tests/local/tracker-asana-estimation.test.ts` (`bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test`)
-- Missing: `storyPointsField` from `.devintern-code/settings.json` for Asana (the product looks it up by the task GID's prefix, not the project GID); live Asana custom fields API.
+- Missing: `story_points_field` from `[trackers]` for Asana (the product looks it up by the task GID's prefix, not the project GID); live Asana custom fields API.
 - Last reviewed: 2026-11-19
 
 ### Asana worker dependency gate: task dependencies hold a polled task until the blocker is completed (gap `e2e-tracker-asana-dependency-gate`)
@@ -173,7 +173,7 @@ bun run --filter @devintern/e2e test
 
 ### Worker Asana polling through a GitLab forge (PR path)
 
-`tests/local/worker-asana-gitlab-pr.test.ts` starts the built `devintern worker` with `tracker = "asana"`, a free-text `task_query` that matches the task name in every section, `poll_interval = 1`, and `--create-pr --skip-clarity-check` (comments on). The repo remote is a loopback GitLab project (`helpers/fake-gitlab-forge.ts` through `helpers/tracker-forge-pr.ts`) that creates merge requests, and a refusing recording proxy is the worker's `HTTP(S)_PROXY`. The Asana sections are committed in `.devintern-code/settings.json` for the project GID. The fake records every `POST /sections/{gid}/addTask` in `sectionMoves`. Because Asana polling only re-runs the query when the Events API reports a change, the test forces each edit-free sweep by expiring the fake's sync tokens (412 full sync).
+`tests/local/worker-asana-gitlab-pr.test.ts` starts the built `devintern worker` with `tracker = "asana"`, a free-text `task_query` that matches the task name in every section, `poll_interval = 1`, and `--create-pr --skip-clarity-check` (comments on). The repo remote is a loopback GitLab project (`helpers/fake-gitlab-forge.ts` through `helpers/tracker-forge-pr.ts`) that creates merge requests, and a refusing recording proxy is the worker's `HTTP(S)_PROXY`. The Asana sections are set under `[trackers]` in `workspace.toml` for the project GID. The fake records every `POST /sections/{gid}/addTask` in `sectionMoves`. Because Asana polling only re-runs the query when the Events API reports a change, the test forces each edit-free sweep by expiring the fake's sync tokens (412 full sync).
 
 - PR path: one MR from `feature/<gid>` to the default branch with the fake agent's change, the section writes In Progress then In Review, one implementation story, the run's `pr_url` and the `agent_prs` row equal to the MR URL, and the PR-created actioned marker (`transitioned = 1`, `transition_status = "In Review"`).
 - Dedupe: full-sync sweeps log `skipping <gid> (already actioned; no change since the PR)` with no new run, MR POST, or story, even though the worker's own section move and comment bumped `modified_at`.

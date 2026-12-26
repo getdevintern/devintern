@@ -183,9 +183,8 @@ export class GitLabWorkerFixture extends WorkerFixture {
    * Commit a file to the remote base branch.
    *
    * The fixture owner (not the Developer worker identity) pushes because the
-   * project's default branch is protected. Ignored fixture files such as
-   * `.devintern-code/settings.json` are force-added so they reach the worker's
-   * checkout.
+   * project's default branch is protected. Files the
+   * fixture ignores are force-added so they reach the worker's checkout.
    */
   async writeBaseFile(path: string, contents: string): Promise<string> {
     const env = { ...this.env, E2E_GIT_TOKEN: this.rootToken };

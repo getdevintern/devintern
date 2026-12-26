@@ -14,14 +14,12 @@
  */
 
 import { expect, test } from "bun:test";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
-import { checkedCommand } from "../../helpers/process";
-import { buildTrackerSettings } from "../../helpers/tracker-scenario";
+import { existsSync } from "node:fs";
 import { cliPath, WorkerFixture } from "../../helpers/worker";
 import { FakeAsanaTracker } from "../../providers/fake-asana";
 import type { FakeAsanaSyncRequest } from "../../providers/fake-asana";
 import type { TrackerTicket } from "../../providers/tracker";
+import { writeTrackerSettings } from "../../helpers/tracker-settings";
 
 const POLL_INTERVAL_SECONDS = 1;
 /** Idle ticks observed per quiet window: enough to prove no evaluate or re-run. */
@@ -57,34 +55,14 @@ function diagnostics(worker: WorkerFixture, tracker: FakeAsanaTracker, detail = 
 }
 
 /**
- * Commit the Asana section names to the seeded repo.
- *
- * The task child reads `.devintern-code/settings.json` from its worktree cwd
- * (`loadProjectSettings` in packages/code/src/lib/config/project-settings.ts),
- * so the file must travel with the repository, as it does in production.
+ * Write the Asana section names to `[trackers]` in `workspace.toml`.
  */
-async function commitAsanaSettings(
-  worker: WorkerFixture,
-  tracker: FakeAsanaTracker,
-): Promise<void> {
-  const settingsDir = join(worker.seed, ".devintern-code");
-  mkdirSync(settingsDir, { recursive: true });
-  writeFileSync(
-    join(settingsDir, "settings.json"),
-    `${JSON.stringify(
-      buildTrackerSettings("asana", tracker.projectKey(), {
-        todoStatus: tracker.statuses.todo,
-        inProgressStatus: tracker.statuses.inProgress,
-        prStatus: tracker.statuses.inProgress,
-      }),
-      null,
-      2,
-    )}\n`,
-  );
-  const git = (...args: string[]) => checkedCommand(["git", ...args], worker.seed, worker.env);
-  await git("add", "-f", ".devintern-code/settings.json");
-  await git("commit", "-m", "Configure Asana sections");
-  await git("push", "origin", worker.baseBranch);
+function writeAsanaSettings(worker: WorkerFixture, tracker: FakeAsanaTracker): void {
+  writeTrackerSettings(worker, "asana", tracker.projectKey(), {
+    todoStatus: tracker.statuses.todo,
+    inProgressStatus: tracker.statuses.inProgress,
+    prStatus: tracker.statuses.inProgress,
+  });
 }
 
 function workspaceToml(query: string): string {
@@ -290,7 +268,7 @@ test.skipIf(!existsSync(cliPath))(
       const decoyStamp = tracker.modifiedAt(decoy.key);
 
       await worker.prepare();
-      await commitAsanaSettings(worker, tracker);
+      writeAsanaSettings(worker, tracker);
       worker.start();
       await worker.waitForReady();
       await worker.waitForOutput(

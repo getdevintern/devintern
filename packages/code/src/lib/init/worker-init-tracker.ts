@@ -16,7 +16,6 @@ import {
   resolveLinearAuth,
   withoutOAuthSatisfiedKeys,
 } from "@devintern/task-trackers";
-import { findProjectRoot } from "@devintern/utils";
 
 import { TRACKER_CAPABILITIES } from "../trackers/capabilities";
 import { trackerRepoNotice } from "../trackers/github/tracker-repo-notice";
@@ -390,15 +389,6 @@ export async function defaultEnsureTracker(
     await ensureSavedCredential(tracker, { cwd, prompt, promptSecret, log }, { linear, jira });
     return tracker;
   };
-  // A legacy checkout `.env` is reused once; `add-repo` merges it into the
-  // workspace env in the next step.
-  const projectRoot = findProjectRoot({ startDir: cwd });
-  const legacyEnvPath = resolve(projectRoot, ".devintern-code", ".env");
-  if (existsSync(legacyEnvPath)) {
-    const env = applyEnvFile(legacyEnvPath);
-    return (env.TASK_TRACKER || process.env.TASK_TRACKER || "jira").toLowerCase();
-  }
-
   // An existing workspace that already names a tracker needs no setup.
   const sharedEnvPath = workspaceEnvPath(resolveWorkspaceDir());
   const shared = applyEnvFile(sharedEnvPath);

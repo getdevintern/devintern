@@ -167,7 +167,7 @@ Required variables (exact names open for review); see the shared rules in
 `127.0.0.1:0` and owns all issues, comments, labels, statuses, and custom fields
 in memory. `tests/local/tracker-jira-fake.test.ts` seeds an expected issue plus
 a decoy outside the selector, writes per-project Jira statuses into
-`.devintern-code/settings.json`, and runs the production Jira client through the
+`[trackers]` in `workspace.toml`, and runs the production Jira client through the
 built CLI for both explicit-key and `--query` selection. It reads state back
 through the fixture rather than CLI stdout.
 

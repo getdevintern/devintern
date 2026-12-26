@@ -5,7 +5,7 @@ description: "Fetch Jira Cloud issues, run the feasibility gate, implement with 
 section: "Automation"
 order: 4
 sidebarHidden: true
-dateModified: 2026-12-10
+dateModified: 2026-12-24
 tags: ["jira", "devintern/code", "integration", "jira cloud"]
 ---
 
@@ -69,7 +69,7 @@ Use an API token if you prefer one over OAuth, use `--no-relay`, or your relay h
 | `JIRA_BASE_URL`            | Yes      | Your site URL without a trailing slash, e.g. `https://your-org.atlassian.net`                |
 | `JIRA_EMAIL`               | Yes      | Email of the Atlassian account that owns the API token                                       |
 | `JIRA_API_TOKEN`           | Yes      | API token from [Atlassian API tokens](https://id.atlassian.com/manage-profile/security/api-tokens) |
-| `JIRA_DEFAULT_PROJECT_KEY` | No       | Default project key (e.g. `PROJ`); `devintern worker init` uses it to seed a routing rule     |
+| `JIRA_DEFAULT_PROJECT_KEY` | No       | Default project key (e.g. `PROJ`)     |
 
 ## Run a task
 

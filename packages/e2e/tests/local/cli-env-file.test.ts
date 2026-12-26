@@ -1,12 +1,13 @@
 import { expect, test } from "bun:test";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { command, checkedCommand, AGENT_TEST_TIMEOUT_MS } from "../../helpers/process";
 import { cliPath, FixtureWorkspace } from "../../helpers/fixture-workspace";
-import { buildTrackerSettings, TRACKER_UNRELATED_LABEL } from "../../helpers/tracker-scenario";
+import { TRACKER_UNRELATED_LABEL } from "../../helpers/tracker-scenario";
 import type { TrackerStatusSettings } from "../../helpers/tracker-scenario";
 import type { TrackerTicket } from "../../providers/tracker";
 import { FakeJiraTracker } from "../../providers/fake-jira";
+import { writeTrackerSettings } from "../../helpers/tracker-settings";
 
 interface JiraSeed {
   issue: TrackerTicket;
@@ -50,12 +51,7 @@ function writeJiraSettings(
   projectKey: string,
   statuses: Required<TrackerStatusSettings>,
 ): void {
-  const settingsDir = join(run.cwd, ".devintern-code");
-  mkdirSync(settingsDir, { recursive: true });
-  writeFileSync(
-    join(settingsDir, "settings.json"),
-    `${JSON.stringify(buildTrackerSettings("jira", projectKey, statuses), null, 2)}\n`,
-  );
+  writeTrackerSettings(run, "jira", projectKey, statuses);
 }
 
 /** Render a set of values in dotenv format. */
@@ -69,12 +65,10 @@ function writeEnvFile(path: string, values: Record<string, string>): void {
   writeFileSync(path, `${envLines(values)}\n`);
 }
 
-/** Write a project `.devintern-code/.env` pointing Jira at a closed port. */
+/** Write a project `.env` pointing Jira at a closed port. */
 function writeUnreachableProjectEnv(run: FixtureWorkspace, projectKey: string): void {
-  const configDir = join(run.cwd, ".devintern-code");
-  mkdirSync(configDir, { recursive: true });
   writeFileSync(
-    join(configDir, ".env"),
+    join(run.cwd, ".env"),
     `${envLines({
       TASK_TRACKER: "jira",
       JIRA_BASE_URL: UNREACHABLE_JIRA_URL,
@@ -127,6 +121,7 @@ function runJiraTask(
   options: {
     extraArgs?: string[];
     ambientTaskTracker?: string;
+    cwd?: string;
   } = {},
 ) {
   return command(
@@ -146,7 +141,7 @@ function runJiraTask(
       "--no-update",
       ...(options.extraArgs ?? []),
     ],
-    run.cwd,
+    options.cwd ?? run.cwd,
     {
       ...cliEnvironment(run, { ambientTaskTracker: options.ambientTaskTracker }),
       E2E_AGENT_MODE: "implement",
@@ -278,13 +273,16 @@ test.skipIf(!existsSync(cliPath))(
       const customEnv = join(run.root, "token-only.env");
       writeEnvFile(customEnv, { JIRA_API_TOKEN: tracker.environment().JIRA_API_TOKEN });
 
+      // Run below the project .env: the CLI's own search would find it in the
+      // parent, while Bun auto-loads a .env only from the working directory.
       const result = await runJiraTask(run, seed.issue.key, {
         extraArgs: ["--env-file", customEnv],
+        cwd: join(run.cwd, "src"),
       });
 
       expect(result.exitCode).not.toBe(0);
       // Validation fails for the omitted keys instead of silently borrowing
-      // them from .devintern-code/.env.
+      // them from the project .env.
       expect(result.stderr).toContain("Missing required JIRA environment variables");
       expect(result.stderr).toContain("JIRA_BASE_URL");
       expect(result.stderr).toContain("JIRA_EMAIL");
@@ -401,7 +399,7 @@ test.skipIf(!existsSync(cliPath))(
       const seed = await seedJiraScenario(tracker);
       const statuses = statusesFor(tracker);
       await prepareJiraWorkspace(run, tracker, seed, statuses);
-      expect(existsSync(join(run.cwd, ".devintern-code", ".env"))).toBe(false);
+      expect(existsSync(join(run.cwd, ".env"))).toBe(false);
 
       const customEnv = join(run.root, "custom-only.env");
       writeEnvFile(customEnv, tracker.environment());

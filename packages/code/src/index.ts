@@ -31,7 +31,6 @@ import {
 } from "./lib/trackers/capabilities";
 import { acquireRunLocks } from "./lib/cli/run-locks";
 import { applyManualWorkspaceRun, findWorkspaceRepoForCheckout } from "./lib/workspace/manual-run";
-import { moveLegacyCheckoutState } from "./lib/workspace/migrate-checkout";
 import { bootstrapCheckoutEnv, exposeProjectEnv } from "./lib/cli/checkout-env";
 import { Utils } from "./lib/utils";
 import { isAutomatedEnvironment } from "./lib/config/env-detector";
@@ -43,7 +42,6 @@ import {
   getLoadedEnvPath,
   loadEnvironment,
   loadSupabaseConfig,
-  migrateLegacyConfigDir,
   setEnvironmentEntryDir,
 } from "./lib/cli/bootstrap";
 import { isSubcommandCommand, createProgram } from "./lib/cli/program";
@@ -108,16 +106,12 @@ function buildCliRunProps(tracker: string): Record<string, AnalyticsPropValue | 
 // This process is a real command: it may write to the live state database.
 claimStateWrites();
 
-// `devintern mcp` speaks JSON-RPC on stdout, so it starts before the legacy
-// migration and the update check below, which can print. It never returns.
+// `devintern mcp` speaks JSON-RPC on stdout, so it starts before the
+// update check below, which can print. It never returns.
 if (process.argv[2] === "mcp") {
   const { runMcpCommand } = await import("./lib/mcp/cli");
   await runMcpCommand(process.argv.slice(3));
 }
-
-// Migrate legacy config directory on startup
-migrateLegacyConfigDir();
-moveLegacyCheckoutState();
 
 // Check npm for a newer global install before any real work. Local/monorepo
 // runs and --help/--version/--no-update are no-ops inside maybeOfferCliUpdate.
@@ -173,11 +167,10 @@ if (process.argv[2] === "init") {
   // key the explicit file omits (for example, a project-controlled
   // JIRA_BASE_URL paired with the user's real token).
   // A checkout of a registered workspace repo takes its env, state, and
-  // prompts from the workspace; its own `.devintern-code/.env` is skipped.
-  // First run of this release in a legacy checkout: move its settings first.
+  // prompts from the workspace.
   runContext.manualWorkspace = await bootstrapCheckoutEnv({
     envFile: findEnvFileArg(process.argv),
-    migrate: true,
+    ensureState: true,
   });
 }
 
