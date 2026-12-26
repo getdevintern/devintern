@@ -143,6 +143,47 @@ describe("dashboard automations (Run now)", () => {
     }
   });
 
+  test("disabled entries serve no next run, whether the stored time is past or future", () => {
+    const past = Date.now() - 86_400_000;
+    const future = Date.now() + 86_400_000;
+    const entry = { prompt: "", openPr: false, cron: "30 3 * * *" };
+    const data = new DashboardData({
+      dbPath,
+      workingDir: dir,
+      automationActions: {
+        list: () => [
+          { ...entry, id: "off-past", enabled: false, nextDueAt: past },
+          { ...entry, id: "off-future", enabled: false, nextDueAt: future },
+          { ...entry, id: "off-sweep", kind: "estimation", enabled: false, nextDueAt: past },
+          {
+            ...entry,
+            id: "off-running",
+            enabled: false,
+            nextDueAt: past,
+            activity: { state: "running", trigger: "manual", since: past },
+          },
+          { ...entry, id: "on-due", enabled: true, nextDueAt: past },
+        ],
+        trigger: async () => ({ ok: true }),
+      },
+    });
+    try {
+      const { automations } = handleAutomations(data).body as {
+        automations: DashboardAutomationView[];
+      };
+      expect(automations.map((item) => [item.id, item.nextDueAt])).toEqual([
+        ["off-past", undefined],
+        ["off-future", undefined],
+        ["off-sweep", undefined],
+        ["off-running", undefined],
+        ["on-due", past],
+      ]);
+      expect(automations[3]?.activity?.state).toBe("running");
+    } finally {
+      data.close();
+    }
+  });
+
   test("estimation and conflict jobs resolve their last run and in-progress guard via runFilter", async () => {
     const store = new RunStore(dbPath);
     // Same bare id as an automation run: only the estimate-origin run counts.

@@ -47,7 +47,7 @@ Prompt files keep `workspace.toml` short enough to read once you have more than 
 | Key                | Description                                                                                       |
 | ------------------ | ------------------------------------------------------------------------------------------------- |
 | `id`               | Stable, unique name. Required.                                                                    |
-| `enabled`          | `true` or `false`. Required. Disabled entries are validated but not scheduled.                    |
+| `enabled`          | `true` or `false`. Required. Disabled entries are validated but not scheduled and show no next run. |
 | `prompt_file`      | Markdown file holding what the agent should do. Relative paths start at the workspace home (`~/.devintern`); `~` is expanded. Set exactly one of `prompt_file` or `prompt`. |
 | `prompt`           | What the agent should do, inline. Use it for short prompts instead of `prompt_file`.              |
 | `cron`             | Five-field cron expression in the worker host's timezone. Set exactly one of `cron` or `interval`. |
