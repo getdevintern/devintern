@@ -175,7 +175,13 @@ describe("validateCatalog", () => {
       ]);
     }
     const suggested = validateCatalog(defaultCatalogDir()).packs.filter((pack) => pack.usefulWhen);
-    expect(suggested.map((pack) => pack.id)).toEqual(["dependency-security", "docs-drift"]);
+    expect(suggested.map((pack) => pack.id)).toEqual([
+      "ci-red-fixer",
+      "dependency-security",
+      "flaky-test-finder",
+      "docs-drift",
+      "review-lessons",
+    ]);
   });
 
   test("rejects an invalid schedule", () => {

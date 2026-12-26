@@ -18,6 +18,8 @@ export interface ReviewsClientConfig {
    */
   env?: Record<string, string | undefined>;
   appAuth?: GitHubAppAuth;
+  /** Repeats of a failed API request (default: those of `fetchWithRetry`). */
+  maxRetries?: number;
   /**
    * Authentication policy for GitHub API calls.
    *

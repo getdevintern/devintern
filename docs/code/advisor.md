@@ -19,12 +19,12 @@ Open **Overview** in the [dashboard](./dashboard.md): the **Advisor** section li
 
 When nothing is open, the section says which of these it is:
 
-| Message                                    | Meaning                                                                      |
-| ------------------------------------------ | ---------------------------------------------------------------------------- |
-| **No open problems in the last 30 days**   | The checks ran and nothing is open                                           |
-| **Not enough data yet**                    | No check has enough history; each one names what it still needs              |
-| **Not evaluated yet**                      | The worker has not recorded anything. Start it with `devintern worker`       |
-| **Could not load the advisor's findings**  | The workspace database could not be read; the reason is shown below          |
+| Message                                   | Meaning                                                                |
+| ----------------------------------------- | ---------------------------------------------------------------------- |
+| **No open problems in the last 30 days**  | The checks ran and nothing is open                                     |
+| **Not enough data yet**                   | No check has enough history; each one names what it still needs        |
+| **Not evaluated yet**                     | The worker has not recorded anything. Start it with `devintern worker` |
+| **Could not load the advisor's findings** | The workspace database could not be read; the reason is shown below    |
 
 **Skipped for now** lists single checks and scheduled jobs that need more data.
 
@@ -74,15 +74,15 @@ For problems with the setup itself, such as missing credentials, run [`devintern
 
 ## Opportunities
 
-An opportunity is something one of your repositories could gain from: a bundled [automation pack](./automation-packs.md), or a connection or schedule you have not set up. Each names what it is based on: files in the repository, or recorded runs and tasks. It is not a problem, so it is listed apart from the findings and never appears in the Inbox.
+An opportunity is something one of your repositories could gain from: a bundled [automation pack](./automation-packs.md), or a connection or schedule you have not set up. Each names what it is based on: files in the repository, its recent CI runs and reviews on GitHub or GitLab, or recorded runs and tasks. It is not a problem, so it is listed apart from the findings and never appears in the Inbox.
 
 In the dashboard, opportunities are under **Worth trying** on **Overview**, below the findings:
 
-| Button             | What it does                                                                                                                                          | [Access](./dashboard-access.md) |
-| ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------- |
+| Button             | What it does                                                                                                                                                               | [Access](./dashboard-access.md) |
+| ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------- |
 | **Add automation** | For a pack. Shows the prompt, schedule, and next run, and adds the automation when you confirm. See [Add from the dashboard](./automation-packs.md#add-from-the-dashboard) | `admin`                         |
-| **Discuss**        | Opens the [assistant](./dashboard.md#dashboard-assistant) with the opportunity quoted                                                                  | `admin`                         |
-| **Dismiss**        | Hides it for good, with a reason if you like. **Reopen** under **Dismissed** shows it again                                                           | `act`                           |
+| **Discuss**        | Opens the [assistant](./dashboard.md#dashboard-assistant) with the opportunity quoted                                                                                      | `admin`                         |
+| **Dismiss**        | Hides it for good, with a reason if you like. **Reopen** under **Dismissed** shows it again                                                                                | `act`                           |
 
 In the terminal, `devintern worker advise` lists them, with the command that adds a pack or a link to the guide for anything else:
 
@@ -99,20 +99,23 @@ Nothing is installed until you confirm it in the dashboard or run the `Add` comm
 
 ### Automation packs
 
-| Pack                  | Suggested when                                                                                                                                                                                                                                                              |
-| --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `dependency-security` | The repository root has a lockfile, and there is no Dependabot, Renovate, or similar configuration. Lockfiles of npm, pnpm, Yarn, Bun, uv, Poetry, Pipenv, PDM, Cargo, Go, Bundler, Composer, NuGet, Gradle, Mix, and Dart count                                             |
-| `docs-drift`          | `docs/`, `doc/`, or `documentation/` has at least 5 Markdown pages. READMEs, changelogs, and similar project files do not count, nor do folders of decision records, RFCs, or archives                                                                                       |
+| Pack                  | Suggested when                                                                                                                                                                                                                   | Read from      |
+| --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------- |
+| `dependency-security` | The repository root has a lockfile, and there is no Dependabot, Renovate, or similar configuration. Lockfiles of npm, pnpm, Yarn, Bun, uv, Poetry, Pipenv, PDM, Cargo, Go, Bundler, Composer, NuGet, Gradle, Mix, and Dart count | Files          |
+| `docs-drift`          | `docs/`, `doc/`, or `documentation/` has at least 5 Markdown pages. READMEs, changelogs, and similar project files do not count, nor do folders of decision records, RFCs, or archives                                           | Files          |
+| `ci-red-fixer`        | CI failed on at least 3 of the last 20 commits pushed to the default branch within 14 days. Cancelled and skipped runs do not count                                                                                              | GitHub, GitLab |
+| `flaky-test-finder`   | At least 3 of the last 100 successful workflow runs within 14 days failed at first and passed when re-run on the same commit                                                                                                     | GitHub only    |
+| `review-lessons`      | People left at least 20 comments on the code of 2 or more pull requests merged in the last 28 days. Bots and DevIntern's own comments do not count                                                                               | GitHub, GitLab |
 
-A pack's suggestion goes away once the pack is installed for that repository, enabled or not and under any id, or once the files no longer call for it.
+A pack's suggestion goes away once the pack is installed for that repository, enabled or not and under any id, or once its evidence is gone.
 
 ### Connections and schedules
 
-| Check                | Suggested when                                                                                                                                                                                                                                                             | Data it needs                                                                                                                                |
-| -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| `sentry-unmonitored` | A repository lists a Sentry SDK in its dependencies, and no [error monitor](./sentry-integration.md) covers it, enabled or not. JavaScript, Python, Ruby, Go, Rust, and PHP manifests count, in the root and in the folders under `apps/`, `packages/`, and `services/`       | A checkout of the repository                                                                                                                 |
-| `repeated-task`      | People queued the same task by hand at least 4 times in 60 days for one repository, so an [automation](./automations.md) could do it                                                                                                                                       | 4 such tasks                                                                                                                                 |
-| `quiet-repo`         | A repository had no runs in the last 30 days, while others did. Shown only when there is no pack to suggest for it. See [how to delegate tasks](./delegation.md)                                                                                                            | The repository registered for 14 days, the worker running on 7 days of the last 30, and 5 runs in other repositories in that time              |
+| Check                | Suggested when                                                                                                                                                                                                                                                          | Data it needs                                                                                                                     |
+| -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| `sentry-unmonitored` | A repository lists a Sentry SDK in its dependencies, and no [error monitor](./sentry-integration.md) covers it, enabled or not. JavaScript, Python, Ruby, Go, Rust, and PHP manifests count, in the root and in the folders under `apps/`, `packages/`, and `services/` | A checkout of the repository                                                                                                      |
+| `repeated-task`      | People queued the same task by hand at least 4 times in 60 days for one repository, so an [automation](./automations.md) could do it                                                                                                                                    | 4 such tasks                                                                                                                      |
+| `quiet-repo`         | A repository had no runs in the last 30 days, while others did. Shown only when there is no pack to suggest for it. See [how to delegate tasks](./delegation.md)                                                                                                        | The repository registered for 14 days, the worker running on 7 days of the last 30, and 5 runs in other repositories in that time |
 
 `repeated-task` compares whole titles, without dates, numbers, and ticket keys. A title with too few words left, such as "Fix bug 12", is never matched. These do not count:
 
@@ -127,7 +130,19 @@ The worker notes the days it runs and the tasks you queue from the version that 
 - At most 3 are shown at a time, one per repository before a second for any of them, and packs before the others. The rest are counted, and follow when you add or dismiss one.
 - Files listed in the root `.gitignore` do not count, and symlinks are not followed.
 - `manual_only` repositories get no suggestions.
-- The advisor reads the worker's own checkout of a repository. A repository has none until the worker has run an automation or a pull request job there, so a new one gets no suggestions at first.
+- Files are read from the worker's own checkout of a repository. A repository has none until the worker has run an automation or a pull request job there, so a new one gets no suggestions from its files at first.
+- `Needs` is left out once the worker has found `gh` or `glab` installed and signed in.
+
+### CI and review history
+
+The running worker looks each repository up on its code host at most once a day, starting a few minutes after it starts, with the [credentials](./configuration.md#github-authentication) its runs in that repository use. It stores the counts, never comment text. `devintern worker advise`, the dashboard, and MCP show the stored counts and do not contact the code host.
+
+- On GitHub, only GitHub Actions runs count, and the token or App needs **Actions** (read) and **Pull requests** (read).
+- GitLab needs [code host support](./gitlab-integration.md) turned on. `flaky-test-finder` is never suggested there, because GitLab lists retried jobs only one pipeline at a time.
+- Bitbucket has no suggestions from CI or reviews.
+- When the code host cannot be read, because of missing credentials, a rate limit, or an outage, nothing new is suggested, and what was already suggested stays. Check credentials with [`devintern worker doctor`](./worker-troubleshooting.md).
+
+### Dismiss an opportunity
 
 Dependabot security updates that are only switched on in the GitHub settings leave no file behind. If you use them, dismiss the suggestion:
 
