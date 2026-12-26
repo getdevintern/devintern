@@ -407,6 +407,32 @@ describe("KimiHarness", () => {
       "kimi-k2",
     ]);
   });
+
+  test("buildArgs for Kimi Code omits --print and --yolo", () => {
+    expect(
+      h.buildArgs(
+        { skipPermissions: true, model: "kimi-k2", structuredOutput: true },
+        { printFlag: false },
+      ),
+    ).toEqual(["--model", "kimi-k2", "--output-format", "stream-json"]);
+  });
+
+  test.skipIf(process.platform === "win32")("probe tells the two Kimi CLIs apart", () => {
+    const dir = mkdtempSync(join(tmpdir(), "kimi-probe-"));
+    try {
+      const cli = (name: string, body: string): string => {
+        const path = join(dir, name);
+        writeFileSync(path, `#!/bin/sh\n${body}\n`);
+        chmodSync(path, 0o755);
+        return path;
+      };
+      expect(h.probe(cli("legacy", "echo '--print --prompt'"))).toEqual({ printFlag: true });
+      expect(h.probe(cli("code", "echo '-p, --prompt [prompt]'"))).toEqual({ printFlag: false });
+      expect(h.probe(cli("broken", "exit 1"))).toEqual({});
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("MuseHarness", () => {

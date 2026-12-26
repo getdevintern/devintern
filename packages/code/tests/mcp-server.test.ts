@@ -97,6 +97,13 @@ function createFixtureWorkspace(): {
   runs.addStage(runId, "implementation", "succeeded", "agent ran", JSON.stringify({ turns: 3 }));
   runs.finishRun(runId, "succeeded");
   const failed = runs.createRun({ origin: "task", taskKey: "PROJ-1", repo: "web" });
+  runs.modelRouting.set(failed, {
+    rule: "trial",
+    model: "opus",
+    harness: "claude-code",
+    split: true,
+    weights: { opus: 1, sonnet: 1 },
+  });
   runs.finishRun(failed, "failed", "tests failed");
   runs.close();
 
@@ -232,6 +239,7 @@ describe("devintern mcp", () => {
         "clear_harness_limit",
         "delegate_task",
         "enqueue_plan",
+        "get_advisor_findings",
         "get_automation_prompt",
         "get_env_status",
         "get_overview",
@@ -277,6 +285,7 @@ describe("devintern mcp", () => {
     }
   });
 
+  // list_automations is the exception: mcp-prompt-preview.test.ts covers it.
   test("each read tool returns exactly the matching `worker ... --json` document", async () => {
     // Freeze the clock so time-derived fields agree between the two reads.
     setSystemTime(new Date());
@@ -312,8 +321,9 @@ describe("devintern mcp", () => {
           "runs",
           ["artifacts", String(runId), artifactId],
         ],
-        ["list_automations", {}, "automations", []],
         ["get_stats", { window: "7d" }, "stats", ["--window", "7d"]],
+        ["get_advisor_findings", {}, "advise", []],
+        ["get_advisor_findings", { all: true }, "advise", ["--all"]],
         ["list_agent_prs", {}, "prs", []],
         ["get_queue", {}, "queue", []],
         ["get_worker_status", {}, "status", []],
@@ -339,6 +349,11 @@ describe("devintern mcp", () => {
         const result = await call(client, tool, args);
         expect(result.isError, tool).toBeFalsy();
         expect(JSON.parse(textOf(result)), tool).toEqual(JSON.parse(stdout));
+        if (tool === "get_stats") {
+          expect(JSON.parse(stdout).stats.splitComparisons.rules).toMatchObject([
+            { rule: "trial", tooFewTasks: true, models: [{ model: "opus", withoutPr: 1 }, {}] },
+          ]);
+        }
         expect(JSON.parse(JSON.stringify(result.structuredContent)), tool).toEqual(
           JSON.parse(stdout),
         );
@@ -667,7 +682,7 @@ describe("devintern mcp over stdio", () => {
     const init = messages.find((message) => message.id === 1);
     expect(init?.result.serverInfo).toMatchObject({ name: "devintern" });
     const list = messages.find((message) => message.id === 2);
-    expect(list?.result.tools).toHaveLength(42);
+    expect(list?.result.tools).toHaveLength(43);
   });
 });
 

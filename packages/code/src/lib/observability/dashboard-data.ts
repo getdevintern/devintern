@@ -47,6 +47,9 @@ import {
   toAgentPrViews,
 } from "./dashboard-agent-prs";
 import type { AgentPrView } from "./dashboard-agent-prs";
+import { agentPrTitles } from "./agent-pr-titles";
+import { toRunPrView } from "./dashboard-run-pr";
+import type { RunPrView } from "./dashboard-run-pr";
 import { deriveTaskTitle } from "./task-title";
 import {
   createCachedWorkspaceSourcesLoader,
@@ -627,6 +630,24 @@ export class DashboardData {
       );
       return found ?? null;
     });
+  }
+
+  /** The registered agent PR a run is about; undefined when unknown or unreadable. */
+  getRunPr(run: Pick<RunRecord, "prUrl">): RunPrView | undefined {
+    const { prUrl } = run;
+    if (!prUrl) return undefined;
+    const pr = this.read(undefined, (stores) => stores.state.findAgentChangeRequestByUrl(prUrl));
+    if (!pr) return undefined;
+    const title = this.read(undefined, (stores) =>
+      agentPrTitles([pr], stores.runs, this.workspaceDir).get(pr.webUrl),
+    );
+    const listed = this.findAgentPr({
+      provider: pr.provider,
+      repo: pr.projectPath,
+      number: pr.changeNumber,
+      instance: pr.instanceUrl,
+    });
+    return toRunPrView(pr, { title, diffAvailable: listed !== null });
   }
 
   getCursors(): Cursor[] {

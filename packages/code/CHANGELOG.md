@@ -1,5 +1,40 @@
 # @devintern/code Changelog
 
+## [2.55.0] - 2026-12-25
+
+Model routing and workspace advice release: a worker can choose the implementation model from the predicted size and traits of a task and compare models on a fair split, `worker advise` reports recurring workspace problems, and pull request reviews get an answer to every comment. A blocked ad-hoc task can be answered when it is re-queued, and jobs wait instead of using up retries when the AI provider refuses the network.
+
+### Added
+
+- **Model routing**: `[[model_routing.rules]]` in `workspace.toml` choose the implementation model from the size and traits the feasibility check predicts, either fixed or from a weighted split. The choice is kept for the task's later runs and shown in the task log, `worker runs show`, and on the run page. Without rules nothing changes
+- **Compare models**: `devintern worker stats` (text and `--json`) and the dashboard Stats view show pull request outcomes per implementation harness and model (merged, CI fixes, feedback, tokens per merged PR), and compare the models of each routing split on the tasks the split assigned
+- **`devintern worker advise`**: finds recurring workspace problems, such as schedules that stopped running, automations that keep failing, and CI repairs that change nothing, and shows each with its numbers and a next step. Findings can be dismissed and reopened, and are also available from `GET /api/advisor` and the `get_advisor_findings` MCP tool
+- **Answers on pull request reviews**: the agent answers questions and explains declined suggestions on the pull or merge request, so every comment it handles gets a visible outcome
+- **Answer a blocked ad-hoc task**: `devintern worker add --resume <key> --message <text>`, or the reply field on the dashboard run page, sends the agent your answer with the re-queue
+- **Search runs**: the dashboard Runs page and `devintern worker runs --search <text>` find runs by ticket key, title, repository, automation, branch, or PR number. Dashboard rows show the task title
+- **More token usage**: tokens are recorded for Grok Build and OpenCode, and cache-write tokens for Claude Code and Codex are shown in `worker stats`, `worker runs show`, and the dashboard
+- **Pull request titles in the dashboard**: rows on the Pull requests page lead with what each PR is about
+- **Try mode explains its suggestions**: each suggested first task is listed with a reason and its files, the most useful first, with the elapsed time during the scan. The first PR is titled with the task title alone
+
+### Fixed
+
+- **Merging the PR closes the GitHub issue**: the PR body says `Closes #<issue>`, or `Part of #<issue>` for unfinished work, when the issue is in the PR's repository. GitLab merge requests do the same, and closing keywords copied from ticket titles no longer close unrelated issues
+- **Jobs wait when the AI provider refuses the network** (HTTP 403 in Claude Code): the job moves to the next harness or is deferred without using up a retry, and the reason says to check the VPN, proxy, or region
+- **CI repair re-runs the failed job once**: when the agent decides no code change is right, the worker re-runs the failed GitHub Actions jobs once per commit instead of asking the agent again, and hands the PR to a person if that is not possible. Re-running needs the optional **Actions: Write** permission
+- **`devintern init` continues an unfinished worker setup** instead of stopping at "This checkout is registered", and `worker doctor` names a missing ready-tasks query
+- **One prompt fewer in the worker wizard** (DEV-228): it goes straight to the sign-in address, where Enter skips, instead of asking whether to sign in first
+- **Kimi Code works**: `AGENT_HARNESS=kimi` builds the right flags for the newer Kimi Code as well as the older `kimi-cli`, and the sandbox grants access to `~/.kimi-code`
+- **Separate temp directory for each agent run**, removed when the run ends, so one run's cleanup no longer deletes another's scratch files
+- **Pre-push validation** no longer runs the hook again when the fix agent's own push already ran and passed it for that commit
+- **State database**: processes that open the same database at once no longer crash with "duplicate column name"
+- **Dashboard Inbox**: delegated-work rows show how many PRs merged, are open, or were closed instead of "N PRs open" forever, and long link lists are collapsed
+- **Dashboard plan notifications** open the plan in the dashboard you are using
+
+### Technical
+
+- Auto-merge split into focused modules (types, decision, CI gate, safety review, status) with no intended behavior change
+- Offline e2e coverage for the GitHub App in `webhook serve`, GitLab relay connection and artifact uploads, auto-merge gates, sign-in hand-off, conformance review, MCP task waiting, Bitbucket pull request diffs, and harness token usage; four worker tests no longer fail on a busy machine
+
 ## [2.54.0] - 2026-12-24
 
 Public repositories and agent usage release: a signed-in account can run the worker and `webhook serve` on public repositories without a paid plan, every agent step records its model, time and tokens, and `verify` and `auto-review` can use their own harness and model. A signed-out agent is reported at setup and no longer counts as a failed attempt at a ticket, and tasks the worker is holding are listed with the reason and can be cancelled immediately.

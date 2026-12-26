@@ -7,7 +7,14 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { AutomationActivity, AutomationDeferral } from "@/lib/api-automations";
-import type { AgentUsageBreakdown, PrOutcomes, RunActivity, StatsShipped } from "@/lib/api-stats";
+import type {
+  AgentUsageBreakdown,
+  AutomationStats,
+  PrOutcomes,
+  RunActivity,
+  SplitComparisons,
+  StatsShipped,
+} from "@/lib/api-stats";
 import { TASKS_URL } from "@/lib/api-create-task";
 import type { RunSuggestion } from "./api-suggestions";
 
@@ -72,6 +79,18 @@ export interface RunRecord {
   workStatus?: RunWorkStatus;
   /** Branch (`saved`) or worktree path (`kept`). */
   workRef?: string;
+  /** Model rule that chose the implementation model (absent when none did). */
+  modelRouting?: RunModelRouting;
+}
+
+/** The `[[model_routing.rules]]` entry that chose a run's implementation model. */
+export interface RunModelRouting {
+  rule: string;
+  model: string;
+  harness: string;
+  split: boolean;
+  /** Weights of the split when the model was chosen. */
+  weights?: Record<string, number>;
 }
 
 /**
@@ -162,6 +181,24 @@ export interface RunDetailResponse {
   suggestions?: RunSuggestion[];
   /** Newest later run at the same work (absent when there is none or from older servers). */
   newerAttempt?: NewerAttempt;
+  /** The agent PR this run is about (absent when unregistered or from older servers). */
+  pr?: RunPullRequest;
+}
+
+/** What became of a run's PR, from the server's local registry. */
+export interface RunPullRequest {
+  provider: string;
+  instanceUrl: string;
+  /** Project path on the code host. */
+  repo: string;
+  prNumber: number;
+  /** `closed` also covers PRs that left the open state for an unknown reason. */
+  state: "open" | "merged" | "closed";
+  /** Merge time (epoch ms), when recorded. */
+  mergedAt?: number;
+  title?: string;
+  /** Whether the dashboard's diff view can show this PR. */
+  diffAvailable: boolean;
 }
 
 /** The newest later run at the same work as the run being viewed. */
@@ -545,6 +582,8 @@ export interface StatsResponse {
     shipped?: StatsShipped; // Absent from older workers.
     agentUsage?: AgentUsageBreakdown; // Absent from older workers.
     prOutcomes?: PrOutcomes; // Absent from older workers.
+    splitComparisons?: SplitComparisons; // Absent when no routing split assigned a task.
+    automations?: AutomationStats[]; // Absent from older workers, and when none ran.
     medianDurationMs: number | null;
     byHarness: {
       harness: string;

@@ -462,6 +462,8 @@ describe("page chat turns", () => {
     const page = await tools("page");
     expect(page).toContain("propose_task");
     expect(page).toContain("propose_pr_feedback");
+    // Read-only: list_automations returns only a preview of each prompt.
+    expect(page).toContain("get_automation_prompt");
     for (const name of ["get_run", "read_run_log", "read_run_artifact", "list_agent_prs"]) {
       expect(page).toContain(name);
     }
@@ -469,7 +471,6 @@ describe("page chat turns", () => {
       "propose_workspace_change",
       "propose_run_automation",
       "propose_automation_prompt_change",
-      "get_automation_prompt",
       "validate_workspace_config",
       "get_workspace_config",
       "delegate_task",

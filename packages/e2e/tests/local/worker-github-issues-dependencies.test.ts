@@ -360,11 +360,11 @@ test.skipIf(!existsSync(cliPath))(
         github.writes().filter((request) => request.path.endsWith("/pulls")),
         s.detail(),
       ).toHaveLength(1);
-      // The implementation summary, then the PR link.
+      // Only the implementation summary: the PR body references the issue.
       const comments = github.issueComments(number).map((comment) => comment.body);
-      expect(comments, s.detail()).toHaveLength(2);
+      expect(comments, s.detail()).toHaveLength(1);
       expect(comments[0], s.detail()).toContain(IMPLEMENTATION_COMMENT_MARKER);
-      expect(comments[1], s.detail()).toContain(`https://github.com/${github.slug}/pull/1`);
+      expect(github.pulls[0]!.body, s.detail()).toContain(`Closes #${number}: `);
       expect(w.actionedTask("github", key), s.detail()).toMatchObject({
         transitioned: 1,
         transition_status: STATUS.review,

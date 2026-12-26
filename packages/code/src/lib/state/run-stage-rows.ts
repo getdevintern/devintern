@@ -74,3 +74,33 @@ export function replaceStageRows(db: Database, runId: number, row: StageRowInput
     insertRow(db, runId, { ...row, startedAt: row.startedAt ?? prior?.started ?? undefined });
   })();
 }
+
+/**
+ * Write a run's single terminal `outcome` stage, replacing any prior one.
+ *
+ * A run can be finished more than once: a retried base-sync, a late child
+ * process that outlived a reap, or a manual recovery. Replacing the outcome
+ * row instead of appending is what makes the write idempotent, so the
+ * recorded terminal state converges on exactly one outcome however a prior
+ * attempt was interrupted. Callers wrap this in the same transaction as the
+ * `runs` update so a crash between the two writes cannot leave a terminal run
+ * with a stale or missing outcome stage.
+ *
+ * @param db - Writable queue-database connection
+ * @param runId - Run id
+ * @param status - Terminal status
+ * @param reason - Optional human-readable reason
+ */
+export function replaceOutcomeStage(
+  db: Database,
+  runId: number,
+  status: string,
+  reason?: string,
+): void {
+  db.run(`DELETE FROM run_stages WHERE run_id = ? AND stage = 'outcome'`, [runId]);
+  db.run(
+    `INSERT INTO run_stages (run_id, stage, status, summary, detail, created_at)
+     VALUES (?, 'outcome', ?, ?, NULL, ?)`,
+    [runId, status, reason ?? null, Date.now()],
+  );
+}

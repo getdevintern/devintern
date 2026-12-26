@@ -13,7 +13,7 @@ import { createHash } from "node:crypto";
 
 import { decodeTaskThreadTarget } from "../notifications/task-thread-target";
 import type { TaskThreadHost, TaskThreadTarget } from "../notifications/task-thread-target";
-import { addColumn } from "./plan-supervision";
+import { addColumn } from "./sqlite";
 
 /** What a proposer said about reporting back: a thread to use, or an opt-out. */
 export interface PlanThreadChoice {

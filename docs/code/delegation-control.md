@@ -22,7 +22,7 @@ Commands run on the machine that runs the worker. Pass `--workspace /absolute/pa
 # Add a dependency, reword the brief, and pin the agent.
 devintern worker task update local-fix-checkout-retry \
   --after local-update-lockfile \
-  --body-file /tmp/revised-brief.md \
+  --body-file "${TMPDIR:-/tmp}/revised-brief.md" \
   --harness claude-code --json
 ```
 

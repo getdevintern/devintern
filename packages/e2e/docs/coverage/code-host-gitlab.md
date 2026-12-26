@@ -54,6 +54,30 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Missing: A worker restart after escalation. An explanation from an earlier attempt when the last one crashes.
 - Last reviewed: 2026-12-23
 
+### GitLab: pipeline artifacts in one managed MR note
+
+- Surface: External dependency: source control
+- Status: `default`
+- Evidence: `tests/local/worker-gitlab-artifact-note.test.ts` (`e2e-code-host-gitlab-artifact-note`), a real `devintern worker` whose `pipeline_file` plugin registers a text report and a PNG, against `helpers/fake-gitlab-forge.ts` with `providers/fake-gitlab-artifacts.ts`. The MR gets exactly one note, starting with the `devintern:artifacts:v1` marker, with the collapsed text, the image under an absolute URL on the forge's origin, and the private-project link-access notice. The upload was multipart with one `file` field, the file name, the media type and the exact PNG bytes. The token, plain or URL-encoded, is in no note, output, artifact or database.
+- Missing: Real GitLab: a fake cannot detect provider drift in the uploads or notes API. `link` presentation, `artifact:` references, the `code-host` uploader, an instance under a path prefix, a custom CA or proxy, and a failed note request.
+- Last reviewed: 2026-12-25
+
+### GitLab: a refused artifact upload stays advisory
+
+- Surface: External dependency: source control
+- Status: `default`
+- Evidence: `tests/local/worker-gitlab-artifact-note.test.ts` (`e2e-code-host-gitlab-artifact-upload-failure`). With uploads answering 413, then 403, the MR is created and the task ends `done`. The note keeps the inline text and says the image was captured locally and why its upload failed; `worker runs artifacts` reports the same reason. Each upload is tried once.
+- Missing: 401, 404 and 5xx answers, and a dropped connection. The instance's real size limit: the fake refuses by status, not by size.
+- Last reviewed: 2026-12-25
+
+### GitLab: a later artifact publication updates DevIntern's own MR note
+
+- Surface: External dependency: source control
+- Status: `default`
+- Evidence: `tests/local/worker-gitlab-artifact-note.test.ts` (`e2e-code-host-gitlab-artifact-note-update`). The first run is cancelled once its note is on the MR, then `worker add --resume` continues its branch and gets a 409 for the open MR. The second publication edits only DevIntern's note, with the new text, upload and access notice, and adds none. An older ordinary note and an older note with the same marker, both by other people, are unchanged.
+- Missing: An own note beyond the first page of 100. Observed (unconfirmed intent): resuming a task that _succeeded_ does not reach its open GitLab MR. `PRManager.getChangeRequestState` only supports GitHub, so the run starts an `-attempt-2` branch and opens a second MR with its own note, while `docs/code/delegation-runs.md` says a branch whose PR is still open keeps working on that PR.
+- Last reviewed: 2026-12-25
+
 ## Test notes
 
 ### `tests/local/worker-gitlab-ci-escalation.test.ts` (default offline suite)
@@ -61,6 +85,12 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 Proves what a GitLab MR gets when CI repair runs out of attempts: one note quoting the agent's explanation, nothing more for later events on the same head, and no assessment after a crashed attempt. `poll_interval` is an hour, so only relay envelopes start work. `E2E_CI_NO_CHANGE_FILE` supplies the agent's no-change answer and `E2E_FAIL_ONCE_FILE` the crash. Three tests, about 10 s.
 
 Run: `bun run --filter @getdevintern/code build`, then `bun test tests/local/worker-gitlab-ci-escalation.test.ts` from `packages/e2e`. Prerequisites: the built CLI and `git`; no credentials, network or container. The tests skip when the CLI is not built.
+
+### `tests/local/worker-gitlab-artifact-note.test.ts` (default offline suite)
+
+Proves what reviewers see on a GitLab MR when a pipeline publishes artifacts: one note with the text and the uploaded image, a stated reason when the upload is refused, and an update in place on a later publication. A small plugin step copies evidence files the test writes, with a random PNG per run. The update test has the fake store the first note without answering, so the cancel always lands right after it. A refusing recording proxy proves nothing else was contacted. Three tests, about 7 to 30 s depending on machine load.
+
+Run: `bun run --filter @getdevintern/code build`, then `bun test tests/local/worker-gitlab-artifact-note.test.ts` from `packages/e2e`. Prerequisites: the built CLI and `git`; no credentials, network or container. The tests skip when the CLI is not built.
 
 ### Local GitLab lifecycle
 

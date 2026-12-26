@@ -141,7 +141,8 @@ export interface InitTrial {
    * docs-only sample; `existing`: left by an earlier run and kept.
    */
   source: "agent" | "fallback" | "existing";
-  tasks: Array<{ key: string; title: string; path: string }>;
+  /** `summary` and `files` say why a new task matters; `existing` ones have neither. */
+  tasks: Array<{ key: string; title: string; path: string; summary?: string; files?: string[] }>;
 }
 
 /** The `[[repos]]` entry `--repo-from-cwd` registered. */

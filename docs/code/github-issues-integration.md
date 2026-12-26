@@ -5,7 +5,7 @@ description: "Fetch GitHub issues, track status labels, implement with your codi
 section: "Automation"
 order: 5
 sidebarHidden: true
-dateModified: 2026-12-24
+dateModified: 2026-12-25
 tags: ["github", "github-issues", "devintern/code", "integration"]
 ---
 
@@ -50,7 +50,17 @@ devintern --query "is:open label:bug" --create-pr
 
 Files uploaded to GitHub and embedded in the issue description or comments are downloaded for the agent; if a download fails, the agent gets the original link. Use `--skip-clarity-check` to skip the feasibility check and `--skip-comments` to skip comments and label changes. `--estimate` posts a comment only (GitHub has no estimate field); see [Story Points Estimation](./story-points-estimation.md).
 
-The pull request shows up on the issue: GitHub links it when its description references the issue (`#123`), otherwise DevIntern posts one comment with the link.
+## Merging closes the issue
+
+A pull request in the issue's own repository starts with `Closes #123`, so GitHub links it to the issue and closes the issue when the pull request is merged. The issue stays open when:
+
+| Case | What the description says |
+| --- | --- |
+| The run finished only part of the issue | `Part of #123`. Close the issue yourself when the rest is done |
+| The pull request is in another repository | `Task owner/repo#123`, and DevIntern comments on the issue with the link |
+| The pull request targets a branch other than the default one, for example a stacked pull request | `Closes #123`, which GitHub ignores until the pull request targets the default branch |
+
+To keep an issue open after a merge, remove the `Closes` line from the description first. To close issues when the pull request is opened instead, set `pr_status` to `closed` (see [Status mapping](#status-mapping)).
 
 ## Public repositories
 

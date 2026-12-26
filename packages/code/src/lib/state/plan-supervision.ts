@@ -18,6 +18,7 @@ import {
   requireNumber,
   requireString,
 } from "./row-parse";
+import { addColumn } from "./sqlite";
 
 export const QUESTION_STATUSES = ["open", "answered"] as const;
 export type QuestionStatus = (typeof QUESTION_STATUSES)[number];
@@ -126,19 +127,6 @@ export interface PlanSupervisionState {
   turnCount: number;
   /** How many of them a person started; those are not charged to the turn cap. */
   personTurnCount: number;
-}
-
-/** Add a column a database created by an older version lacks. */
-export function addColumn(db: Database, table: string, definition: string): void {
-  const name = definition.split(" ", 1)[0];
-  const columns = db.query(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
-  if (columns.some((column) => column.name === name)) return;
-  try {
-    db.run(`ALTER TABLE ${table} ADD COLUMN ${definition}`);
-  } catch (error) {
-    // Another process added it between the check and here.
-    if (!String(error).includes("duplicate column")) throw error;
-  }
 }
 
 /** Create the supervision tables. Safe to run concurrently and repeatedly. */

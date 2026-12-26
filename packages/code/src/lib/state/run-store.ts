@@ -17,6 +17,11 @@ import type { RunStats } from "./run-stats";
 import { configureSqliteConnection } from "./sqlite";
 import { cancelRunForTask } from "./run-cancel";
 import { recordPlanPrUpdate } from "./plan-task-events";
+import { RunModelRoutingTable } from "./run-model-routing";
+import { listSplitTasks } from "./run-model-splits";
+import type { SplitTask } from "./run-model-splits";
+import { readAutomationWork } from "./run-automation-work";
+import type { AutomationWork } from "./run-automation-work";
 import { RunAgentUsageTable } from "./run-agent-usage";
 import { queryAgentUsageBreakdown } from "./run-agent-usage-breakdown";
 import type { AgentUsageBreakdown, AgentUsageScope } from "./run-agent-usage-breakdown";
@@ -25,7 +30,7 @@ import { RunPrWorkReader } from "./run-pr-work";
 import { initRunsSchema } from "./run-schema";
 import { listShippedRunCandidates } from "./run-shipped";
 import type { ShippedRunCandidates } from "./run-shipped";
-import { appendStageRow, replaceStageRows } from "./run-stage-rows";
+import { appendStageRow, replaceOutcomeStage, replaceStageRows } from "./run-stage-rows";
 import { prepareQueueDbDirectory, resolveQueueDbPath } from "./webhook-queue";
 import { runOutputsDir } from "../workspace/paths";
 import { ingestRunOutputsFile, insertRunOutputs, listRunOutputs } from "./run-outputs";
@@ -120,6 +125,11 @@ export class RunStore {
   /** Model and token usage of each agent process of a run. */
   get agentUsage(): RunAgentUsageTable {
     return new RunAgentUsageTable(this.db);
+  }
+
+  /** Which rule chose each run's implementation model. */
+  get modelRouting(): RunModelRoutingTable {
+    return new RunModelRoutingTable(this.db);
   }
 
   /** Agent time and tokens by step, harness, and model. */
@@ -385,30 +395,6 @@ export class RunStore {
   }
 
   /**
-   * Write a run's single terminal `outcome` stage, replacing any prior one.
-   *
-   * A run can be finished more than once: a retried base-sync, a late child
-   * process that outlived a reap, or a manual recovery. Replacing the outcome
-   * row instead of appending is what makes the write idempotent, so the
-   * recorded terminal state converges on exactly one outcome however a prior
-   * attempt was interrupted. Callers wrap this in the same transaction as the
-   * `runs` update so a crash between the two writes cannot leave a terminal run
-   * with a stale or missing outcome stage.
-   *
-   * @param runId - Run id
-   * @param status - Terminal status
-   * @param reason - Optional human-readable reason
-   */
-  private replaceOutcomeStage(runId: number, status: StageStatus, reason?: string): void {
-    this.db.run(`DELETE FROM run_stages WHERE run_id = ? AND stage = 'outcome'`, [runId]);
-    this.db.run(
-      `INSERT INTO run_stages (run_id, stage, status, summary, detail, created_at)
-       VALUES (?, 'outcome', ?, ?, NULL, ?)`,
-      [runId, status, reason ?? null, Date.now()],
-    );
-  }
-
-  /**
    * Delete a run with its stages and agent usage. For runs opened only to show
    * work live that turned out to be no-ops (an auto-merge check whose PR was not
    * ready).
@@ -465,7 +451,7 @@ export class RunStore {
           runId,
         ],
       );
-      this.replaceOutcomeStage(runId, status, reason);
+      replaceOutcomeStage(this.db, runId, status, reason);
     })();
     // Best-effort and outside the transaction: never fails or rolls back the finish.
     notifyRunFinished(this.db, runId);
@@ -502,7 +488,7 @@ export class RunStore {
            WHERE id = ? AND status = 'deferred'`,
           [reason, Date.now(), latest.id],
         );
-        this.replaceOutcomeStage(latest.id, "abandoned", reason);
+        replaceOutcomeStage(this.db, latest.id, "abandoned", reason);
         return latest.id;
       })
       .immediate();
@@ -602,7 +588,7 @@ export class RunStore {
             [orphanReason, now, orphan.id],
           );
           if (result.changes === 1) {
-            this.replaceOutcomeStage(orphan.id, "failed", orphanReason);
+            replaceOutcomeStage(this.db, orphan.id, "failed", orphanReason);
             ids.push(orphan.id);
           }
         }
@@ -766,6 +752,16 @@ export class RunStore {
   /** Runs and agent work behind the PR outcomes by implementation model. */
   get prWork(): RunPrWorkReader {
     return new RunPrWorkReader(this.db);
+  }
+
+  /** Scheduled and manual runs of automations at or after `since`, with the tasks they delegated. */
+  automationWork(since: number): AutomationWork {
+    return readAutomationWork(this.db, since);
+  }
+
+  /** Tasks a split rule assigned a model to at or after `since` (epoch ms). */
+  listSplitTasks(since: number): SplitTask[] {
+    return listSplitTasks(this.db, since);
   }
 
   /**

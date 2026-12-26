@@ -195,3 +195,50 @@ test("rateCounts falls back to totals for older workers", () => {
     escalated: 4,
   });
 });
+
+test("By automation follows By harness, and is absent when the server sends no automations", () => {
+  const render = (overrides: Partial<Stats>) => {
+    const body = stats({
+      byHarness: [
+        {
+          harness: "claude-code",
+          runs: 9,
+          succeeded: 8,
+          failed: 1,
+          escalated: 0,
+          medianDurationMs: null,
+        },
+      ],
+      agentUsage: { calls: 0, callsWithTokens: 0, groups: [] },
+      ...overrides,
+    });
+    return renderToStaticMarkup(
+      createElement(StatsContent, {
+        data: { window: "7d", stats: body },
+        error: null,
+        stats: body,
+        hostZone: "UTC",
+        viewerZone: "UTC",
+        zone: "worker",
+        onZoneChange: () => {},
+        window: "7d",
+        onWindowChange: () => {},
+      }),
+    );
+  };
+  const automation = {
+    id: "docs-drift",
+    runs: 2,
+    failed: 0,
+    escalated: 0,
+    prs: 1,
+    mergedPrs: 1,
+    tasks: 2,
+    runMs: 60_000,
+  };
+  const html = render({ automations: [automation] });
+  const headings = [...html.matchAll(/<h2[^>]*>([^<]+)/g)].map(([, title]) => title);
+  expect(headings.indexOf("By automation")).toBe(headings.indexOf("By harness") + 1);
+  expect(html).toContain("docs-drift");
+  expect(render({})).not.toContain("By automation");
+});

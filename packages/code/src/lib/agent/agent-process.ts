@@ -189,6 +189,8 @@ export async function runAgentProcess(
       clearTimeout(timeout);
       idleWatch.dispose();
       stopQuotaWatch();
+      // A spawn failure may never emit `close`.
+      sandboxCleanup().catch(() => {});
       settle({ kind: "spawn_error", error });
     });
 

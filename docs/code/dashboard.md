@@ -4,7 +4,7 @@ sidebarLabel: "Dashboard"
 description: "Use when checking what the worker is doing, reading agent transcripts, diagnosing failed runs, retrying work, or delegating an ad-hoc task from the local dashboard."
 section: "Automation"
 order: 4
-dateModified: 2026-12-24
+dateModified: 2026-12-26
 ---
 
 # Worker Dashboard
@@ -15,11 +15,11 @@ The dashboard shows what the worker has been doing: current and past runs, agent
 | --------------- | -------------------------------------------------------------------------------------------------------------- |
 | **Overview**    | Worker health, active and queued work, recently finished tasks. The landing page.                              |
 | **Inbox**       | Notifications: what needs you, and what DevIntern changed outside itself. See [Inbox](#inbox).                 |
-| **Runs**        | Full run history, filterable by status, origin, and [outcome class](#why-a-run-did-not-succeed). Search finds runs by part of a ticket key, title, repository, automation id, or branch, or by PR number (`1222` or `#1222`). The search, filters, and page are part of the URL, so Back, reload, and bookmarks keep them. Open a run to follow its stages, read each agent transcript, open the task or PR, retry, or report a problem. The feasibility check also shows the predicted size of the change (small: up to 150 changed lines, medium: up to 900, large: more) with its reason, and traits such as `ux` or `security`; both are only recorded and do not affect the run. |
+| **Runs**        | Full run history, filterable by status, origin, and [outcome class](#why-a-run-did-not-succeed). Search finds runs by part of a ticket key, title, repository, automation id, or branch, or by PR number (`1222` or `#1222`). The search, filters, and page are part of the URL, so Back, reload, and bookmarks keep them. Open a run to follow its stages, read each agent transcript, open the task or PR, retry, or report a problem. A run about one of the agent's PRs also shows whether that PR is open, merged, or closed as of the worker's last check, and **View diff** opens [its changes](#read-a-pr-diff) for open and recently merged PRs. The feasibility check also shows the predicted size of the change (small: up to 150 changed lines, medium: up to 900, large: more) with its reason, and traits such as `ux` or `security`; both are only recorded and do not affect the run. |
 | **Automations** | Recurring automations, estimations, and scheduled jobs, with **Run now**.                                      |
 | **Pull requests** | The agent's PRs, grouped by repository and switchable between **Open** (awaiting review, oldest first) and **Merged** (up to the 50 most recently merged, newest first), each linked to its ticket. The repository with the first PR in that order is listed first. Merges are recorded when the worker sees them, so PRs merged before this feature and PRs closed without merging are not listed. **Last activity** shows the worker's latest run on each PR (such as an auto-merge escalation or a CI fix), with its status and reason, and links to that run. **Diff** opens the changes, description, and comments in place; see [Read a PR diff](#read-a-pr-diff). |
 | **Workspace**   | A read-only view of `workspace.toml`: routing, repositories, automations, credentials (key names only), and policy. |
-| **Stats**       | Success rates, durations, **PRs merged** (agent PRs whose merge time falls in the window), and **When runs happen**, a weekday × hour heatmap. Use it to move automations into quiet hours, or [share your results](#share-your-results). Success and escalation rates and the median duration exclude auto-merge decisions and runs interrupted by a worker stop or restart (the work resumes in a new run); each is shown on its own line. Also breaks down [agent time and tokens](#agent-time-and-tokens) and [PR outcomes by model](#pr-outcomes-by-model). |
+| **Stats**       | Success rates, durations, **PRs merged** (agent PRs whose merge time falls in the window), and **When runs happen**, a weekday × hour heatmap. Use it to move automations into quiet hours, or [share your results](#share-your-results). Success and escalation rates and the median duration exclude auto-merge decisions and runs interrupted by a worker stop or restart (the work resumes in a new run); each is shown on its own line. Also breaks down [what each automation delivers](#compare-automations), [agent time and tokens](#agent-time-and-tokens), [PR outcomes by model](#pr-outcomes-by-model), and the [models of a routing split](#compare-the-models-of-a-split). |
 
 ## Check worker health
 
@@ -105,10 +105,18 @@ A run of an [automation](./automations.md#suggestions-from-automation-runs) can 
 
 **Stats** and each run page break agent work down by step, harness, and model: number of calls, total time, and input, cached input, cache write, and output tokens, with the most agent time first. Use it to find the steps worth moving to another model.
 
-- Tokens are what the harness reported. Claude Code and Codex report them; calls to other harnesses show as unknown, not zero. A line such as "Tokens reported for 410 of 507 calls" says how much the numbers cover. Runs recorded by older versions have no calls to show.
-- **Cache write** is input written to the prompt cache, which can be a large part of a short session; Claude Code and recent Codex versions report it (Codex shows 0 when its model provider sends no count), and calls without the count show as unknown.
-- Harnesses count cached input differently, so compare tokens within one harness. Codex's input count includes cached input and cache writes; Claude Code's leaves both out.
+- Tokens are what the harness reported. Claude Code, Codex, Grok Build and OpenCode report them; calls to other harnesses show as unknown, not zero. A Grok Build run that was stopped before its turn ended reports no tokens. A line such as "Tokens reported for 410 of 507 calls" says how much the numbers cover. Runs recorded by older versions have no calls to show.
+- **Cache write** is input written to the prompt cache, which can be a large part of a short session. Claude Code, Codex, Grok Build and OpenCode report it; Codex shows 0 when its model provider sends no count, and calls without the count show as unknown.
+- Harnesses count cached input differently, so compare tokens within one harness. Codex's and Grok Build's input counts include cached input; Claude Code's and OpenCode's leave it out.
 - **Approved**, on **Verify** rows, is the share of verification passes that approved the work, so you can judge a model change. Passes without a verdict, or that cannot be matched to one model, are left out.
+
+## Compare automations
+
+**By automation**, on **Stats**, shows what each automation did in the selected window: its scheduled and manual runs (with how many failed or escalated), the PRs they opened and how many of those merged, the ad-hoc tasks they started, and their total run time, longest first. Use it to decide which automations are worth their agent time. An automation without PRs can still be useful, because some deliver tasks or reports.
+
+- Estimation sweeps, later runs on an automation's PR (CI fixes, conflicts, auto-merge), and runs interrupted by a worker stop are not counted.
+- Automations you removed from the config stay listed while they have runs in the window.
+- Select an automation to see its runs. **All runs** on an automation's own page opens the same list.
 
 ## PR outcomes by model
 
@@ -117,6 +125,15 @@ A run of an [automation](./automations.md#suggestions-from-automation-runs) can 
 - Models get different work, so pick a size (changed lines) and compare PRs of a similar size. The size is recorded when a PR is opened, and again when a GitHub PR merges. PRs from older versions have an unknown size.
 - PRs whose model was not recorded are listed under **unknown model**, never under another model.
 - **Average tokens per merged PR** covers every run on a PR, including runs a usage limit interrupted before it was opened, but not earlier failed attempts. It leaves out PRs where a call did not report its tokens. Compare it within one harness only.
+
+## Compare the models of a split
+
+PR outcomes also cover tasks you sent to a model on purpose, so a model that gets the hard work looks worse than it is. To compare models fairly, divide tasks between them with a [`split` rule](./agent-harness.md#choose-the-model-by-predicted-size-and-traits). **Stats** then shows a **Model split comparison** per rule, with only the tasks the split assigned in the window. It appears once a split has assigned a task, and a rule you removed keeps its recorded data.
+
+- A task counts once, for the model it was first assigned, however many runs it had. **Switched** is the number of tasks that another model or agent implemented in the end, for example after a failover.
+- Tasks that failed or opened no PR are counted under **No PR**.
+- **First verify approved**, **Verify rounds**, and **Implementation** (median agent time spent implementing a task) cover finished tasks. The PR figures and token averages mean the same as in [PR outcomes by model](#pr-outcomes-by-model).
+- With fewer than 30 finished tasks for any model of the rule, a note says there is too little data to compare. Another note says when the weights changed between the tasks.
 
 ## Retry a failed run
 
@@ -241,7 +258,8 @@ Every read-only dashboard view is also a `devintern worker` subcommand. These co
 | `devintern worker runs artifacts <id> [artifact-id]` | A run's artifacts, or one artifact's content               |
 | `devintern worker runs suggestions <id>`  | Follow-up suggestions an automation run reported, and what was done with each |
 | `devintern worker suggestions`            | Open follow-up suggestions of all runs (newest 50, with the total)    |
-| `devintern worker stats`                  | Success rates, durations, agent PRs merged in the window, the shipped total, activity by hour, [PR outcomes by model](#pr-outcomes-by-model), and [agent time and tokens](#agent-time-and-tokens) (`--window 7d\|30d\|90d\|all`, default `30d`; `--tz <zone>`). Rates and the median duration exclude auto-merge decisions and runs interrupted by a worker stop or restart, each shown on its own line |
+| `devintern worker stats`                  | Success rates, durations, agent PRs merged in the window, the shipped total, activity by hour, [PR outcomes by model](#pr-outcomes-by-model), the [models of a routing split](#compare-the-models-of-a-split), and [agent time and tokens](#agent-time-and-tokens) (`--window 7d\|30d\|90d\|all`, default `30d`; `--tz <zone>`). Rates and the median duration exclude auto-merge decisions and runs interrupted by a worker stop or restart, each shown on its own line |
+| `devintern worker advise`                 | Recurring problems the [advisor](./advisor.md) found, with numbers and next steps (`--all` adds dismissed and resolved ones) |
 | `devintern worker automations`            | Automations and estimation sweeps with next and last run. Read from `workspace.toml`, so it omits the **Conflicts** and **Auto-merge** entries a running worker's dashboard adds |
 | `devintern worker prs`                    | PRs and MRs opened by the agent: open (default) or recently merged (`--state open\|merged`; `--limit N`, 1..500, default 50) |
 | `devintern worker queue`                  | Queued work that has not started                                      |
@@ -257,7 +275,7 @@ With `--json`, a command prints exactly the body of the matching dashboard API r
 devintern worker stats --window 7d --json | jq '.stats.successRate'
 ```
 
-The commands use the workspace from `--workspace`, then `DEVINTERN_WORKSPACE_DIR`, then `~/.devintern`. They never modify the database. If it is missing, `worker queue` without `--json` explains that the worker has not started yet and exits `0`; `worker status` still answers without one, and `worker plans` lists no plans. Every other case — another command, an unreadable database (wrong permissions or a sandbox denial), or any `--json` invocation including `worker queue --json` — prints why and exits with code `1`. With `--json`, stdout then carries one `{ "error", "errorCode", "nextSteps" }` object instead of the document (see [error codes](./delegation-errors.md)). `--json` is the reliable way for scripts to tell a missing database from an empty queue.
+The commands use the workspace from `--workspace`, then `DEVINTERN_WORKSPACE_DIR`, then `~/.devintern`. They never modify the database, except `worker advise dismiss` and `worker advise reopen`, which save your decision. If it is missing, `worker queue` without `--json` explains that the worker has not started yet and exits `0`; `worker status` still answers without one, and `worker plans` lists no plans. Every other case — another command, an unreadable database (wrong permissions or a sandbox denial), or any `--json` invocation including `worker queue --json` — prints why and exits with code `1`. With `--json`, stdout then carries one `{ "error", "errorCode", "nextSteps" }` object instead of the document (see [error codes](./delegation-errors.md)). `--json` is the reliable way for scripts to tell a missing database from an empty queue.
 
 ## Local by design
 

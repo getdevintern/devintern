@@ -46,6 +46,7 @@ import {
   sendResponse,
   skipResponse,
 } from "./lib/webhook/runtime";
+import { isWorkerComment } from "./lib/review/mention-trigger";
 import type { WebhookDeliveryRef } from "./lib/webhook/runtime";
 import {
   processIssueCommentAsync,
@@ -283,6 +284,11 @@ async function handleIssueComment(
   if (!event.issue.pull_request) {
     console.log(`⏭️  Skipping comment on #${event.issue.number}: not on a pull request`);
     return skipResponse("Comment is not on a pull request", "not_a_pull_request");
+  }
+
+  if (isWorkerComment(event.comment.body)) {
+    console.log(`⏭️  Skipping comment on #${event.issue.number}: written by the worker itself`);
+    return skipResponse("Comment does not require processing", "written by the worker");
   }
 
   if (event.comment.user.type === "Bot") {

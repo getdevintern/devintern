@@ -101,7 +101,7 @@ export const ERROR_CODES = {
   },
   not_found: {
     meaning:
-      "No ad-hoc task, run, log, artifact, suggestion, plan, or plan question with that key or id.",
+      "No ad-hoc task, run, log, artifact, suggestion, plan, plan question, or advisor finding with that key or id.",
     nextStep:
       "List what exists with `devintern worker queue --json`, `devintern worker runs --json`, " +
       "or `devintern worker plans --json`; for a question, " +
@@ -109,6 +109,7 @@ export const ERROR_CODES = {
     steps: (ctx, { missing, planId }) => {
       if (missing === "question" && planId) return [listPlanQuestionsStep(ctx, planId)];
       if (missing === "plan") return [listPlansStep(ctx)];
+      if (missing === "finding") return [listFindingsStep(ctx)];
       return [missing === "run" ? listRunsStep(ctx) : listTasksStep(ctx)];
     },
   },
@@ -310,6 +311,14 @@ export function listSuggestionsStep(ctx: StepContext): NextStep {
   };
 }
 
+function listFindingsStep(ctx: StepContext): NextStep {
+  return {
+    id: "list-findings",
+    message: "List every advisor finding and its key.",
+    command: workerCommand(ctx, "advise --all --json"),
+  };
+}
+
 function listPlansStep(ctx: StepContext): NextStep {
   return {
     id: "list-plans",
@@ -382,7 +391,7 @@ export interface StepSubject {
   /** The plan the failure is about. */
   planId?: string;
   /** What was not found (`not_found`). */
-  missing?: "task" | "run" | "plan" | "question";
+  missing?: "task" | "run" | "plan" | "question" | "finding";
   /** The plan's state, not the input, caused the refusal; `draft_plan` when it needs enqueueing. */
   refusedBy?: "plan_state" | "draft_plan";
   /** The command that failed, for `--help` (`worker add`, `worker wait`, ...). */

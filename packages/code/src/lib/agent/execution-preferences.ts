@@ -55,6 +55,11 @@ export interface EffectiveExecutionPreferences {
   effort?: AgentEffort;
   /** True when effort was requested but the harness cannot apply it. */
   effortIgnored: boolean;
+  /**
+   * True when the task named a harness or model, even one that was ignored:
+   * model routing then leaves the task alone.
+   */
+  agentRequested: boolean;
   /** Human-readable lines describing the effective selection. */
   notes: string[];
 }
@@ -169,6 +174,7 @@ export function resolveExecutionPreferences(input: {
     agent: currentAgent,
     modelOverride: undefined,
     effortIgnored: false,
+    agentRequested: Boolean(preferences.harness ?? preferences.model),
     notes: [],
   };
 

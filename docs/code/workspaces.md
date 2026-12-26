@@ -4,7 +4,7 @@ sidebarLabel: "Multiple Repositories"
 description: "Use when one worker should serve several repositories or tracker teams: workspace.toml, routing rules, and isolated per-task worktrees."
 section: "Automation"
 order: 3
-dateModified: 2026-11-28
+dateModified: 2026-12-25
 ---
 
 # Workspaces (Multi-Repo Fleet)
@@ -89,6 +89,7 @@ Keys not shown here are documented on the page for their feature:
 | `[[teams]].dependency_mode`                                                                                                                                                                        | [Worker Daemon: Ticket dependencies](./worker.md#ticket-dependencies)                                |
 | `usage_limit_resume` (in `[defaults]`, `[[repos]]`, `[[teams]]`)                                                                                                                                   | [Agent Harness: Wait for the same agent instead](./agent-harness.md#wait-for-the-same-agent-instead) |
 | `harness_quota_reserve_percent` (in `[defaults]`)                                                                                                                                                  | [Agent Harness: Stop starting runs near a quota limit](./agent-harness.md#stop-starting-runs-near-a-quota-limit) |
+| `[[model_routing.rules]]` | [Agent Harness: Choose the model by predicted size and traits](./agent-harness.md#choose-the-model-by-predicted-size-and-traits) |
 | `pipeline_file`                                                                                                                                                                                    | [below](#pipelines-for-the-fleet-and-per-repository)                                                 |
 
 Notes on the keys above:
@@ -247,7 +248,7 @@ Other trackers have no repo-to-project mapping, so set per-repo keys such as `JI
 
 The worker reloads `workspace.toml` a moment after you save it. Work already running finishes with the old config. Send `SIGHUP` to force a reload. A broken edit is logged and the last valid config keeps running.
 
-Most settings apply on reload, including repos, routing rules, queries, team `repo`, automations, estimations, pipelines, concurrency, daily caps, PR follow-up settings, and [`[notifications]`](notifications.md). These need a restart:
+Most settings apply on reload, including repos, routing rules, model rules, queries, team `repo`, automations, estimations, pipelines, concurrency, daily caps, PR follow-up settings, and [`[notifications]`](notifications.md). These need a restart:
 
 - team `name`, `tracker`, `env_file`, and `[teams.env]`
 - `[[error_monitors]]`

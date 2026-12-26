@@ -12,9 +12,12 @@
  */
 
 import { existsSync, mkdirSync, writeFileSync } from "fs";
-import { basename, join } from "path";
+import { basename, dirname, join, resolve } from "path";
 
 import type { RunOutcomeHint } from "../worker/run-outcome-protocol";
+import { TRY_SAMPLE_MARKER } from "../task/try-task";
+import { oneLine, stripControls } from "./try-display";
+import type { TryTerminal } from "./try-display";
 import {
   SAMPLE_MARKDOWN_STEM,
   SAMPLE_TASK_BODY,
@@ -39,7 +42,7 @@ export const TRY_SCAN_TIMEOUT_MS = 180_000;
 /** One proposed task. */
 export interface TrySuggestion {
   title: string;
-  /** What to do and why it is worth doing. */
+  /** Why it is worth doing (the first sentence) and what to do. */
   summary: string;
   /** Files the change touches. */
   files: string[];
@@ -54,6 +57,10 @@ export interface TryTask {
   title: string;
   /** Absolute path of the task file. */
   path: string;
+  /** The suggestion's summary; absent for a file an earlier run left. */
+  summary?: string;
+  /** Files the change touches, when the suggestion named any. */
+  files?: string[];
 }
 
 /** What the foreground try run returns: its exit code and, when recorded, its outcome. */
@@ -81,6 +88,8 @@ export interface TryDeps {
   isAutomated?: () => boolean;
   /** Whether stdin and stdout are a terminal (default: the process's own). */
   isTty?: () => boolean;
+  /** Where to show the scan's elapsed time; undefined prints one plain line instead. */
+  terminal?: () => TryTerminal | undefined;
 }
 
 /**
@@ -99,6 +108,13 @@ export function tryTasksDir(workspaceDir: string, repoName: string): string {
   return join(workspaceDir, "try", repoName, "tasks");
 }
 
+/** Whether `dir` is a {@link tryTasksDir} of this workspace, for any of its repositories. */
+export function isTryTasksDir(workspaceDir: string, dir: string): boolean {
+  const path = resolve(dir);
+  const repoDir = dirname(path);
+  return basename(path) === "tasks" && dirname(repoDir) === resolve(workspaceDir, "try");
+}
+
 /** The prompt of the read-only scan. It asks for JSON only and forbids changes. */
 export function buildSuggestionPrompt(count: number = TRY_TASK_COUNT): string {
   return [
@@ -109,27 +125,36 @@ export function buildSuggestionPrompt(count: number = TRY_TASK_COUNT): string {
     "Good sources: a TODO or FIXME worth doing, a missing test for an untested function,",
     "a lint or type warning, a stale documentation reference.",
     "",
+    "List the task that is most useful to the maintainers first. Prefer a real defect or an untested",
+    "risky path over a typo or a wording change.",
+    "",
+    "The first sentence of each summary states the concrete problem and where it is; what to do about",
+    "it comes after.",
+    "",
     "This is a read-only analysis. Do not create, edit, or delete any file, do not run formatters,",
     "installers, or anything that writes to the repository or the network.",
     "",
     "Reply with one JSON object and nothing else:",
     "",
-    '{"tasks": [{"title": "short imperative title", "summary": "what to do and why it is worth doing",',
+    '{"tasks": [{"title": "short imperative title", "summary": "the problem and where it is, then what to do",',
     '"files": ["path/relative/to/repo"], "acceptance": ["observable check"]}]}',
   ].join("\n");
 }
 
 function stringList(value: unknown): string[] {
   return Array.isArray(value)
-    ? value.filter((item): item is string => typeof item === "string" && item.trim() !== "")
+    ? value
+        .filter((item): item is string => typeof item === "string")
+        .map(oneLine)
+        .filter(Boolean)
     : [];
 }
 
 function normalizeEntries(tasks: unknown[]): TrySuggestion[] {
   const suggestions: TrySuggestion[] = [];
   for (const entry of tasks as Array<Record<string, unknown>>) {
-    const title = typeof entry?.title === "string" ? entry.title.trim() : "";
-    const summary = typeof entry?.summary === "string" ? entry.summary.trim() : "";
+    const title = typeof entry?.title === "string" ? oneLine(entry.title) : "";
+    const summary = typeof entry?.summary === "string" ? stripControls(entry.summary).trim() : "";
     if (!title || !summary) continue;
     suggestions.push({
       title,
@@ -193,7 +218,7 @@ export function renderTryTaskFile(suggestion: TrySuggestion): string {
   const lines = [
     "---",
     "status: todo",
-    "sample: devintern-try",
+    `sample: ${TRY_SAMPLE_MARKER}`,
     "---",
     "",
     `# ${suggestion.title}`,
@@ -241,7 +266,13 @@ export function writeTryTasks(dir: string, suggestions: readonly TrySuggestion[]
     for (let attempt = 2; existsSync(join(dir, `${key}.md`)); attempt++) key = `${stem}-${attempt}`;
     const path = join(dir, `${key}.md`);
     writeFileSync(path, renderTryTaskFile(suggestion), { flag: "wx" });
-    written.push({ key, title: suggestion.title, path });
+    written.push({
+      key,
+      title: suggestion.title,
+      path,
+      summary: suggestion.summary,
+      ...(suggestion.files.length > 0 ? { files: suggestion.files } : {}),
+    });
   }
   return written;
 }
@@ -265,7 +296,7 @@ export async function suggestTasks(cwd: string, deps: TryDeps): Promise<TrySugge
   const fallback = (reason: string): TrySuggestions => ({
     source: "fallback",
     suggestions: [fallbackSuggestion()],
-    reason,
+    reason: oneLine(reason),
   });
   if (!deps.scan) return fallback("no agent available for the scan");
   let output: string;

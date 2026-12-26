@@ -4,6 +4,7 @@ import { AuthorLookupError } from "../src/lib/review/author-gate";
 import { classifyWebhookError } from "../src/lib/webhook/webhook-errors";
 import { forkHeadRepoName } from "../src/lib/review/fork-head";
 import { keepAuthorizedComments, refuseForkReview } from "../src/lib/webhook/review-guards";
+import { FEEDBACK_REPLY_MARKER } from "../src/lib/review/feedback-outcomes";
 import { noteAuthorMayTrigger } from "../src/lib/webhook/gitlab-webhook";
 import type { GitHubReviewsClient } from "../src/lib/code-host/github/reviews";
 import type { PullRequestReviewEvent } from "../src/types/github-webhooks";
@@ -125,6 +126,14 @@ describe("noteAuthorMayTrigger (GitLab)", () => {
   afterEach(() => {
     globalThis.fetch = realFetch;
     process.env = { ...saved };
+  });
+
+  test("the worker's own note starts nothing, whichever account posted it", async () => {
+    const payload = {
+      user: { id: 1, username: "d" },
+      object_attributes: { note: `No change made. Yes.\n\n${FEEDBACK_REPLY_MARKER}` },
+    };
+    expect(await noteAuthorMayTrigger(payload, target)).toBe(false);
   });
 
   test("a payload without an author id is ignored", async () => {

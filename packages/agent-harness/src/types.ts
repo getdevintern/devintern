@@ -286,6 +286,8 @@ export interface HarnessProbe {
   major?: number;
   /** Parsed minor version (e.g. `0` for `"2.0.23"`). */
   minor?: number;
+  /** Whether the CLI's help lists `--print` (Kimi: legacy `kimi-cli` only). */
+  printFlag?: boolean;
   /** Parsed patch version (e.g. `23` for `"2.0.23"`). */
   patch?: number;
 }

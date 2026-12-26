@@ -112,6 +112,29 @@ export async function pollCli<T>(
   }
 }
 
+/** Wait until the task has a run in progress. */
+export async function waitForRunningRun(worker: WorkerFixture, taskKey: string): Promise<void> {
+  await pollCli(worker, `${taskKey} to start`, async () =>
+    (await cliRuns(worker, taskKey)).some((run) => run.status === "in_progress") ? true : undefined,
+  );
+}
+
+/**
+ * Run independent read-only CLI calls a few at a time, results in input order.
+ * Small on purpose: the suite already runs its files in parallel.
+ */
+export async function inSmallGroups<T, R>(
+  items: readonly T[],
+  run: (item: T) => Promise<R>,
+  size = 4,
+): Promise<R[]> {
+  const results: R[] = [];
+  for (let start = 0; start < items.length; start += size) {
+    results.push(...(await Promise.all(items.slice(start, start + size).map(run))));
+  }
+  return results;
+}
+
 /** Wait until the task's latest run has finished and return every run. */
 export function waitForSettledRun(
   worker: WorkerFixture,
@@ -187,7 +210,16 @@ export interface CliOverview {
 export interface CliAgentUsage {
   calls: number;
   callsWithTokens: number;
-  groups: { step: string; harness: string; model?: string; calls: number; durationMs: number }[];
+  groups: {
+    step: string;
+    harness: string;
+    model?: string;
+    calls: number;
+    callsWithTokens: number;
+    durationMs: number;
+    /** Absent when no call reported tokens. */
+    usage?: Record<string, number>;
+  }[];
 }
 
 /** `worker stats --json` (`GET /api/stats`). */
@@ -212,6 +244,26 @@ export interface CliStats {
       groups: { harness: string; model?: string; prs: number }[];
       tokensPerMergedPr: { harness: string; mergedPrs: number }[];
     };
+    splitComparisons?: {
+      minFinishedTasks: number;
+      rules: {
+        rule: string;
+        weights: Record<string, number>[];
+        tooFewTasks: boolean;
+        models: { model: string; tasks: number; withPr: number }[];
+      }[];
+    };
+    /** Absent when no automation ran in the window. */
+    automations?: {
+      id: string;
+      runs: number;
+      failed: number;
+      escalated: number;
+      prs: number;
+      mergedPrs: number;
+      tasks: number;
+      runMs: number;
+    }[];
   } | null;
 }
 

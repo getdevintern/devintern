@@ -19,6 +19,7 @@ import { AutomationStateStore } from "../../../code/src/lib/automation/state";
 import { RunStore } from "../../../code/src/lib/state/run-recorder";
 import { WebhookQueue } from "../../../code/src/lib/state/webhook-queue";
 import { WorkerState } from "../../../code/src/lib/state/worker-state";
+import { seedOlderAutomationRuns } from "./seed-automation-runs";
 import { createRunDescriptions } from "./seed-descriptions";
 import { DELEGATED_RUN, DELEGATING_AUTOMATION, seedLineage } from "./seed-lineage";
 import {
@@ -28,6 +29,7 @@ import {
   featuredDelivery,
   featuredReviewDetail,
 } from "./seed-featured";
+import { MODEL_SPLIT_TOML, seedModelSplit } from "./seed-model-split";
 import { SHIPPED_AUTOMATION_RUNS, seedAutoMergeHold, seedAutoMerges } from "./seed-pr-activity";
 import { seedRetries } from "./seed-retries";
 import { seedUsage } from "./seed-usage";
@@ -173,7 +175,7 @@ query = "environment:production level:error"
 min_occurrences = 5
 max_per_tick = 3
 comment_on_action = true
-`;
+${MODEL_SPLIT_TOML}`;
 
 // Dummy values only: the dashboard shows variable names, never values.
 const WORKSPACE_ENV = `AGENT_HARNESS=claude-code,codex
@@ -968,6 +970,8 @@ for (const id of [
 }
 
 seedUsage({ db, store });
+seedModelSplit({ db, store, ago });
+seedOlderAutomationRuns({ db, store, ago });
 seedAutoMergeHold({ db, store, startedAt: ago(35) });
 // Auto-merge merged some agent PRs, and a few teammates' PRs (Stats "shipped").
 seedAutoMerges({ db, store, runs: RUNS, ago });

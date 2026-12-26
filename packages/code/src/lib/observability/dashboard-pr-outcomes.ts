@@ -36,14 +36,18 @@ export interface PrOutcomeCounts {
   timeToMerge: { prs: number; medianMs: number | null };
 }
 
+/** Outcomes of a set of PRs, and of those of each size. */
+export interface SizedPrOutcomes extends PrOutcomeCounts {
+  /** Sizes that occur, smallest first, unknown last. */
+  bySize: ({ size: PrSize } & PrOutcomeCounts)[];
+}
+
 /** PRs implemented by one harness and model. */
-export interface PrOutcomeGroup extends PrOutcomeCounts {
+export interface PrOutcomeGroup extends SizedPrOutcomes {
   /** `unknown` when no run could be tied to the PR. */
   harness: string;
   /** Absent when unknown; such PRs are never counted for a model. */
   model?: string;
-  /** Sizes that occur, smallest first, unknown last. */
-  bySize: ({ size: PrSize } & PrOutcomeCounts)[];
   /** PRs opened per week, without empty weeks. */
   perWeek: RunStatsWeek[];
 }
@@ -73,7 +77,7 @@ export interface PrOutcomes {
 }
 
 /** A PR with the runs that worked on it. */
-interface PrFacts {
+export interface PrFacts {
   pr: AgentPrStatsRow;
   /** The run that implemented the PR; absent when unknown. */
   implementation?: PrWorkRun;
@@ -92,7 +96,8 @@ const TOKEN_FIELDS = [
   "reasoningTokens",
 ] as const;
 
-function groupBy<T>(items: readonly T[], keyOf: (item: T) => string): Map<string, T[]> {
+/** Items by key, in order of first appearance. */
+export function groupBy<T>(items: readonly T[], keyOf: (item: T) => string): Map<string, T[]> {
   const groups = new Map<string, T[]>();
   for (const item of items) {
     const key = keyOf(item);
@@ -155,7 +160,7 @@ function openingRun(
   );
 }
 
-function implementCall(work: PrWork | undefined): PrWorkCall | undefined {
+export function implementCall(work: PrWork | undefined): PrWorkCall | undefined {
   // The last one left the code that was delivered.
   return work?.calls.filter((call) => call.step === "implement").at(-1);
 }
@@ -181,7 +186,8 @@ function withDeferredRuns(
   return chain;
 }
 
-function collectFacts(
+/** Tie each PR to the runs that worked on it, with what their agents did. */
+export function collectFacts(
   prs: readonly AgentPrStatsRow[],
   reader: Pick<RunPrWorkReader, "runs" | "work">,
 ): { facts: PrFacts[]; work: ReadonlyMap<number, PrWork> } {
@@ -270,16 +276,26 @@ function openedPerWeek(facts: readonly PrFacts[]): RunStatsWeek[] {
     .map(([weekStart, opened]) => ({ weekStart, count: opened.length }));
 }
 
-function groupOf(facts: readonly PrFacts[], work: ReadonlyMap<number, PrWork>): PrOutcomeGroup {
-  const [{ harness, model }] = facts;
+/** Count the outcomes of a set of PRs, in total and by size. */
+export function countBySize(
+  facts: readonly PrFacts[],
+  work: ReadonlyMap<number, PrWork>,
+): SizedPrOutcomes {
   return {
-    harness,
-    ...(model ? { model } : {}),
     ...countOutcomes(facts, work),
     bySize: PR_SIZES.flatMap((size) => {
       const sized = facts.filter(({ pr }) => prSize(pr.changedLines) === size);
       return sized.length > 0 ? [{ size, ...countOutcomes(sized, work) }] : [];
     }),
+  };
+}
+
+function groupOf(facts: readonly PrFacts[], work: ReadonlyMap<number, PrWork>): PrOutcomeGroup {
+  const [{ harness, model }] = facts;
+  return {
+    harness,
+    ...(model ? { model } : {}),
+    ...countBySize(facts, work),
     perWeek: openedPerWeek(facts),
   };
 }
@@ -300,7 +316,8 @@ function averageTokens(prCalls: readonly PrWorkCall[][]): AgentStreamUsage {
   );
 }
 
-function tokensPerMergedPr(
+/** Average the tokens of the merged ones among these PRs, by the harness that spent them. */
+export function tokensPerMergedPr(
   facts: readonly PrFacts[],
   work: ReadonlyMap<number, PrWork>,
 ): HarnessMergedPrTokens[] {

@@ -566,7 +566,7 @@ async function collectConfigScopedChecks(
   checks: ReadinessCheck[],
 ): Promise<void> {
   const { config, workspaceDir, processEnv, offline, timeoutMs, deps } = ctx;
-  checks.push(workSourcesCheck(config, ctx.manualOnlyRepos));
+  checks.push(workSourcesCheck(config, workspaceDir, ctx.manualOnlyRepos));
   checks.push(...automationPromptFileChecks(config.automations, workspaceDir));
   checks.push(...sentryCredentialChecks(config, workspaceDir));
   const sources = polledSources(config, workspaceDir, processEnv);

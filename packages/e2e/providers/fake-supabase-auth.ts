@@ -11,7 +11,9 @@
  * session exactly once, and only the new access token is accepted afterwards.
  * Any other refresh attempt is `invalid_grant`. The PKCE grant that finishes a
  * sign-in (`grant_type=pkce`) works for the one code armed with {@link
- * FakeSupabaseAuth.allowCodeExchange}. Pair it with
+ * FakeSupabaseAuth.allowCodeExchange}, and only with the verifier of its
+ * challenge when one was given. A sign-out (`POST /auth/v1/logout`) revokes the
+ * accepted access token. Pair it with
  * `helpers/supabase-redirect-preload.cjs`, which sends the CLI's hardcoded
  * Supabase origin here.
  *
@@ -27,7 +29,8 @@ export interface FakeSupabaseAuthRequest {
   path: string;
   /**
    * Whether `Authorization` was exactly `Bearer <accepted access token>`; for
-   * the refresh grant, whether the body held the unspent refresh token.
+   * the refresh grant, whether the body held the unspent refresh token; for
+   * the PKCE grant, whether the code and its verifier matched.
    */
   authorized: boolean;
 }
@@ -37,6 +40,14 @@ export interface FakeSupabaseRefresh {
   from: string;
   accessToken: string;
   refreshToken: string;
+}
+
+/** Optional parts of an armed PKCE exchange. */
+export interface FakeSupabaseCodeExchange {
+  /** `code_challenge` (S256) of the sign-in address the code belongs to. */
+  challenge?: string;
+  /** Refresh token of the new session. */
+  refreshToken?: string;
 }
 
 const USER = {
@@ -72,7 +83,8 @@ export class FakeSupabaseAuth {
 
   private server: ReturnType<typeof Bun.serve>;
   private refresh: FakeSupabaseRefresh | undefined;
-  private authCode: string | undefined;
+  private exchange: ({ code: string } & FakeSupabaseCodeExchange) | undefined;
+  private signedOut = false;
 
   constructor(private accessToken: string) {
     this.server = this.listen(0);
@@ -85,8 +97,8 @@ export class FakeSupabaseAuth {
   }
 
   /** Exchange `code` once for a session holding the accepted access token. */
-  allowCodeExchange(code: string): void {
-    this.authCode = code;
+  allowCodeExchange(code: string, options: FakeSupabaseCodeExchange = {}): void {
+    this.exchange = { code, ...options };
   }
 
   stop(): void {
@@ -128,8 +140,13 @@ export class FakeSupabaseAuth {
     ) {
       return this.handleCodeExchange(request, path);
     }
-    const authorized = request.headers.get("authorization") === `Bearer ${this.accessToken}`;
+    const authorized =
+      !this.signedOut && request.headers.get("authorization") === `Bearer ${this.accessToken}`;
     this.requests.push({ method: request.method, path, authorized });
+    if (request.method === "POST" && path === "/auth/v1/logout" && authorized) {
+      this.signedOut = true;
+      return new Response(null, { status: 204 });
+    }
     if (request.method !== "GET" || path !== "/auth/v1/user") {
       return Response.json({ code: 404, msg: "not found" }, { status: 404 });
     }
@@ -143,8 +160,17 @@ export class FakeSupabaseAuth {
   }
 
   private async handleCodeExchange(request: Request, path: string): Promise<Response> {
-    const body = (await request.json().catch(() => null)) as { auth_code?: unknown } | null;
-    const authorized = this.authCode !== undefined && body?.auth_code === this.authCode;
+    const body = (await request.json().catch(() => null)) as {
+      auth_code?: unknown;
+      code_verifier?: unknown;
+    } | null;
+    const { exchange } = this;
+    const authorized =
+      exchange !== undefined &&
+      body?.auth_code === exchange.code &&
+      (exchange.challenge === undefined ||
+        new Bun.CryptoHasher("sha256").update(String(body.code_verifier)).digest("base64url") ===
+          exchange.challenge);
     this.requests.push({ method: request.method, path, authorized });
     if (!authorized) {
       return Response.json(
@@ -152,8 +178,8 @@ export class FakeSupabaseAuth {
         { status: 400 },
       );
     }
-    this.authCode = undefined;
-    return this.session(this.accessToken, "e2e-session-refresh");
+    this.exchange = undefined;
+    return this.session(this.accessToken, exchange.refreshToken ?? "e2e-session-refresh");
   }
 
   private session(accessToken: string, refreshToken: string): Response {

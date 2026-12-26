@@ -1,11 +1,14 @@
 /**
- * GitHub read adapters for the @mention feeds wired in
- * `fleet-event-acquirers.ts`: the mention sweep's reviews feed and the relay
+ * GitHub read adapters for the feeds wired in `fleet-event-acquirers.ts`: the
+ * review poller's review list, the mention sweep's reviews feed and the relay
  * mention handlers.
  */
 import type { ReviewFeedGitHub } from "../acquirers/mention-sweep";
 import type { GitHubReviewsClient } from "../code-host/github/reviews";
 import type { RelayMentionGitHub, RelayMentionItem } from "../relay/mention-handlers";
+import type { ConditionalResult } from "../review/agent-pr-reconciler";
+
+const REVIEWS_PAGE_SIZE = 100;
 
 /** One submitted review as the mention feeds read it. */
 interface RawReview {
@@ -16,19 +19,35 @@ interface RawReview {
   html_url?: string;
 }
 
-/** List a PR's submitted reviews (first 100). */
+/**
+ * Read every submitted review of a PR, oldest first. The ETag covers the first
+ * page only, so it is returned only when that page is the whole list: with more
+ * reviews, a 304 for the first page would hide a new one on a later page.
+ */
+export async function fetchPrReviews<T>(
+  client: Pick<GitHubReviewsClient, "conditionalGet">,
+  slug: string,
+  prNumber: number,
+  etag?: string,
+): Promise<ConditionalResult<T[]>> {
+  const [owner, name] = slug.split("/") as [string, string];
+  const path = `/repos/${slug}/pulls/${prNumber}/reviews?per_page=${REVIEWS_PAGE_SIZE}`;
+  const first = await client.conditionalGet<T[]>(path, owner, name, etag);
+  if (!first.data || first.data.length < REVIEWS_PAGE_SIZE) return first;
+  const reviews = [...first.data];
+  for (let page = 2; ; page++) {
+    const { data } = await client.conditionalGet<T[]>(`${path}&page=${page}`, owner, name);
+    reviews.push(...(data ?? []));
+    if (!data || data.length < REVIEWS_PAGE_SIZE) return { data: reviews, notModified: false };
+  }
+}
+
 async function listPrReviews(
   client: GitHubReviewsClient,
   slug: string,
   prNumber: number,
 ): Promise<RawReview[]> {
-  const [owner, name] = slug.split("/") as [string, string];
-  const result = await client.conditionalGet<RawReview[]>(
-    `/repos/${slug}/pulls/${prNumber}/reviews?per_page=100`,
-    owner,
-    name,
-  );
-  return result.data ?? [];
+  return (await fetchPrReviews<RawReview>(client, slug, prNumber)).data ?? [];
 }
 
 /** GitHub reads for the mention sweep's reviews feed on one repository. */

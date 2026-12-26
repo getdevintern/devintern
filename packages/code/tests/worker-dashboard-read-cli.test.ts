@@ -40,6 +40,7 @@ import {
 } from "../src/lib/observability/dashboard-api";
 import type { ApiResponse } from "../src/lib/observability/dashboard-api";
 import { handleOverview } from "../src/lib/observability/dashboard-overview";
+import { handleAdvisor } from "../src/lib/observability/dashboard-advisor";
 import { DashboardPlans } from "../src/lib/observability/dashboard-plans";
 import { harnessLogFileName, harnessLogsDir } from "../src/lib/observability/harness-logs";
 import { handleQueuedWork } from "../src/lib/observability/queued-work";
@@ -283,6 +284,7 @@ describe("devintern worker read-only dashboard commands", () => {
           ["--window", "7d"],
           () => handleStats(data, new URLSearchParams({ window: "7d" })),
         ],
+        ["advise", [], () => handleAdvisor(data, new URLSearchParams())],
         ["automations", [], () => handleAutomations(data)],
         ["prs", [], () => handleAgentPrs(data)],
         ["queue", [], () => handleQueuedWork(data)],
@@ -657,6 +659,29 @@ describe("devintern worker read-only dashboard commands", () => {
     const none = show(verdict);
     expect(none.text).not.toContain("Size:");
     expect(none.text).not.toContain("Traits:");
+  });
+
+  test("runs show says which rule chose the model", () => {
+    const runs = new RunStore(dbPath);
+    const routed = runs.createRun({ origin: "task", taskKey: "PROJ-10", repo: "web" });
+    const plain = runs.createRun({ origin: "task", taskKey: "PROJ-11", repo: "web" });
+    const decision = {
+      rule: "sonnet-trial",
+      model: "sonnet",
+      harness: "claude-code",
+      split: true,
+      weights: { opus: 50, sonnet: 50 },
+    };
+    runs.modelRouting.set(routed, decision);
+    runs.close();
+    expect(run("runs", ["show", String(routed)]).stdout).toContain(
+      "Model:      sonnet (rule sonnet-trial, split)\n",
+    );
+    const document = (id: number) =>
+      JSON.parse(run("runs", ["show", String(id), "--json"]).stdout) as { run: object };
+    expect(document(routed).run).toMatchObject({ modelRouting: decision });
+    expect(run("runs", ["show", String(plain)]).stdout).not.toContain("Model:");
+    expect(document(plain).run).not.toHaveProperty("modelRouting");
   });
 
   test("runs show|logs|artifacts of an unknown run fail with not_found, with and without --json", () => {

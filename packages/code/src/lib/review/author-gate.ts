@@ -35,6 +35,16 @@ export function trustedBotAllowlist(): string[] {
     .filter(Boolean);
 }
 
+/**
+ * Whether feedback by `login` came from a bot account, including one that
+ * `GITHUB_TRUSTED_BOTS` lists without the `[bot]` suffix.
+ */
+export function isBotFeedbackAuthor(login: string): boolean {
+  if (isBotLogin(login)) return true;
+  const bare = normalizeBotLogin(login);
+  return trustedBotAllowlist().some((trusted) => normalizeBotLogin(trusted) === bare);
+}
+
 /** Feedback could not be attributed to an author with confidence; retry the run. */
 export class AuthorLookupError extends Error {
   constructor(login: string, label: string, cause: unknown) {

@@ -5,7 +5,7 @@ description: "Implement GitLab issues and experimentally create merge requests o
 section: "Automation"
 order: 6
 sidebarHidden: true
-dateModified: 2026-12-15
+dateModified: 2026-12-25
 tags: ["gitlab", "gitlab-self-hosted", "devintern/code", "integration"]
 ---
 
@@ -50,7 +50,7 @@ devintern --query "is:open label:bug assignee:@me" --create-pr
 
 Uploads linked by full URL on your GitLab instance (`https://.../uploads/...`) in the issue description or comments are downloaded for the agent. This needs GitLab 17.4 or later, and only uploads of the configured project are downloaded. Relative `/uploads/...` links are not downloaded. Use `--skip-clarity-check` to skip the feasibility check and `--skip-comments` to skip comments and label changes. `--estimate` posts a comment only; see [Story Points Estimation](./story-points-estimation.md).
 
-The merge or pull request shows up on the issue: GitLab links a merge request in the same project whose description references the issue (`#123`), otherwise DevIntern posts one comment with the link.
+A merge request in the issue's own project starts with `Closes #123`, so GitLab links it to the issue and closes the issue when it is merged into the default branch. If the run finished only part of the issue, it says `Part of #123` and the issue stays open. For a merge or pull request anywhere else, DevIntern comments on the issue with the link and the issue stays open.
 
 ## Status mapping
 
@@ -110,7 +110,7 @@ On a GitLab checkout, `devintern worker init` asks for a merge request token, un
 
 Other GitLab REST API v4 versions work best-effort with a compatibility warning. Scheduled conflict windows (`conflict_resolution = "scheduled"`) are not supported for GitLab yet.
 
-**Review feedback.** Run `devintern address-review <MR URL>` to address unresolved discussions and human notes (`--no-push` keeps the commit local; `--no-reply` skips replies). The worker also polls MRs that DevIntern created and addresses new unresolved discussions from members with Developer access or higher (webhook notes and polled notes alike; see [who can trigger a follow-up](./pr-follow-up.md#who-can-trigger-and-steer-a-follow-up)). Fork MRs and branches the token cannot push are refused.
+**Review feedback.** Run `devintern address-review <MR URL>` to address unresolved discussions and human notes (`--no-push` keeps the commit local; `--no-reply` skips replies). Each discussion gets [a reply with its outcome](./pr-follow-up.md#what-the-agent-answers). The worker also polls MRs that DevIntern created and addresses new unresolved discussions from members with Developer access or higher (webhook notes and polled notes alike; see [who can trigger a follow-up](./pr-follow-up.md#who-can-trigger-and-steer-a-follow-up)). Fork MRs and branches the token cannot push are refused.
 
 **Conflicts and CI.** In `auto` conflict mode the worker syncs a registered MR with its target branch when GitLab reports `conflict` or `need_rebase`; run `devintern resolve-conflicts <MR URL>` manually anytime. It never force-pushes. With `[workspace].ci_failure_fix = true`, the worker repairs required failed pipelines on registered MRs, within the `CI_FIX_MAX_ATTEMPTS` budget.
 
