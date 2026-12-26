@@ -23,7 +23,8 @@
  * {@link FakeGitlabForge.closeMergeRequest}); the MR read and list routes then
  * serve that state, and `merged_at` for a merge. With `artifacts` set
  * ({@link FakeGitlabArtifacts}) the project also accepts uploads and every held
- * MR serves a readable, editable note list. Requests no route serves get a 404
+ * MR serves a readable, editable note list. The default branch's push-pipeline
+ * history is always served, as an empty list. Requests no route serves get a 404
  * and are recorded in `unexpected`.
  */
 
@@ -406,6 +407,16 @@ export class FakeGitlabForge {
     if (ci && request.method === "GET") {
       const served = this.routeCi(ci, rest, url.searchParams);
       if (served) return served;
+    }
+    // The worker's advisor reads the default branch's push pipelines once it has
+    // been up for two minutes, which a test waiting on the clock can reach.
+    if (
+      request.method === "GET" &&
+      rest === "/pipelines" &&
+      url.searchParams.get("ref") === this.options.targetBranch &&
+      url.searchParams.get("source") === "push"
+    ) {
+      return json([]);
     }
     return this.notFound(request.method, `${url.pathname}${url.search}`);
   }
