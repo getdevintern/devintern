@@ -134,7 +134,7 @@ Because this hands teammates' code to the agent, each opted-in repo must set an 
 
 ## Auto-merging safe PRs
 
-Set `auto_merge = true` to have the worker merge its own PRs once they are green and safe, so small docs fixes do not wait in a review queue; [teammates' PRs](#auto-merging-teammates-prs) can opt in too. It is off by default and GitHub-only.
+Set `auto_merge = true` to have the worker merge its own PRs once they are green and safe, so small docs fixes do not wait in a review queue; [teammates' PRs](#auto-merging-teammates-prs) can opt in too. It is off by default and GitHub-only. The [advisor](./advisor.md#worker-features) suggests turning it on when your workspace's history supports it.
 
 ```toml
 [workspace]
