@@ -662,6 +662,10 @@ None.
 ## Verification
 Not run.
 <!-- devintern:summary:end -->`);
+  // Opt-in: the task with this stack token reports that it met only part of its goal.
+  if (process.env.E2E_AGENT_PARTIAL_STACK === stackFile) {
+    console.log('<!-- devintern:outcome status=partial reason="E2E left the docs unwritten" -->');
+  }
   process.exit(0);
 }
 /** Run one git step for a history rewrite, failing the agent run when it fails. */
