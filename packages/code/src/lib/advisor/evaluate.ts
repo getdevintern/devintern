@@ -11,6 +11,7 @@ import { existsSync } from "fs";
 
 import { configureSqliteConnection } from "../state/sqlite";
 import { assertStateDbWritable } from "../state/state-write-guard";
+import { readResults } from "./automation-results";
 import { findingSubject } from "./check";
 import type { AdvisorCheck, CheckResult } from "./check";
 import { ADVISOR_CHECKS } from "./checks/index";
@@ -220,7 +221,7 @@ function toPublic({ dismissedValue: _dismissedValue, ...finding }: StoredFinding
  * Evaluate now, read-only, with the stored state merged in. Without a worker
  * database only the opportunities are evaluated: they need no run history.
  *
- * @param options.all - Include dismissed, fixed and resolved findings and opportunities
+ * @param options.all - Include dismissed, fixed and resolved findings, opportunities and results
  * @throws When the database exists but cannot be read
  */
 export function readAdvisor(target: AdvisorTarget, options: { all?: boolean } = {}): AdvisorReport {
@@ -238,7 +239,8 @@ export function readAdvisor(target: AdvisorTarget, options: { all?: boolean } = 
     .filter((finding) => options.all || finding.status === "open")
     .map(toPublic);
   const opportunities = readOpportunities({ ...target, now }, options);
-  return { ...report, findings, skipped: evaluation.skipped, ...opportunities };
+  const results = readResults({ ...target, now }, options);
+  return { ...report, findings, skipped: evaluation.skipped, ...opportunities, ...results };
 }
 
 /**

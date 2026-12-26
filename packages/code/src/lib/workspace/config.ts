@@ -57,6 +57,7 @@ export type {
   AutoMergeSettings,
   ConflictResolutionMode,
   DashboardSettings,
+  DatadogErrorMonitorConfig,
   ErrorMonitorConfig,
   ErrorMonitorConfigBase,
   GitAuthorSetting,
