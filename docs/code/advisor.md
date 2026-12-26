@@ -1,7 +1,7 @@
 ---
 title: "Workspace Advisor"
 sidebarLabel: "Advisor"
-description: "Use when you want to know what keeps going wrong in a worker workspace (missed schedules, failing automations, repeated failures, wasted repair runs), which automations or connections are worth adding, or to dismiss an advisor finding or mark it as fixed in the dashboard or with `devintern worker advise`."
+description: "Use when you want to know what keeps going wrong in a worker workspace (missed schedules, failing automations, repeated failures, wasted repair runs), which automations or connections are worth adding, what the automations you added delivered, or to dismiss an advisor finding or mark it as fixed in the dashboard or with `devintern worker advise`."
 section: "Automation"
 order: 4.2
 dateModified: 2026-12-26
@@ -9,7 +9,7 @@ dateModified: 2026-12-26
 
 # Workspace Advisor
 
-The advisor looks through your workspace's recorded runs and schedules for problems that keep coming back, and shows each one with its numbers and a next step. It also suggests [automations and connections worth adding](#opportunities). It only reads and reports: it never changes your configuration by itself, starts a run, or calls an agent.
+The advisor looks through your workspace's recorded runs and schedules for problems that keep coming back, and shows each one with its numbers and a next step. It also suggests [automations and connections worth adding](#opportunities) and shows [what the automations you added delivered](#results-of-added-automations). It only reads and reports: it never changes your configuration by itself, starts a run, or calls an agent.
 
 The worker checks once a day and shortly after it starts. There is nothing to turn on.
 
@@ -38,13 +38,13 @@ The command checks again each time you run it, and works while the worker is sto
 
 | Option               | What it does                                                                 |
 | -------------------- | ---------------------------------------------------------------------------- |
-| `--all`              | Also list dismissed, fixed and resolved findings and opportunities           |
+| `--all`              | Also list dismissed, fixed and resolved findings, opportunities and results  |
 | `--json`             | Print the same body as `GET /api/advisor` on the [dashboard](./dashboard.md) |
 | `--workspace <path>` | Use another workspace                                                        |
 
 The command exits with `0` whether or not it finds something. It fails only when the workspace database cannot be read.
 
-Coding agents connected over [MCP](./agent-skills.md#use-devintern-from-your-coding-agent-mcp) can read the same findings and opportunities with `get_advisor_findings`.
+Coding agents connected over [MCP](./agent-skills.md#use-devintern-from-your-coding-agent-mcp) can read the same findings, opportunities and results with `get_advisor_findings`.
 
 ## What it checks
 
@@ -63,6 +63,12 @@ Checks look at the last 30 days unless the table says otherwise.
 A `recurring-failure` finding also names the most common cause when at least half of its runs share one, for example "9 of 10: no space left on device". Paths, ids, numbers, and URLs that differ between the runs are shown as `…`.
 
 A finding resolves by itself once its check no longer reports it, and opens again if the problem returns.
+
+### Pause an automation without results
+
+An open `automation-no-result` finding has a **Pause** button in the dashboard. Use it when the automation has nothing left to do; dismiss the finding when the automation is meant to stay quiet. After you confirm, it sets `enabled = false` for that automation in `workspace.toml` and changes nothing else in the file. The running worker applies it without a restart, a run in progress finishes, and the finding resolves. Pausing needs [`admin` access](./dashboard-access.md), and `devintern worker proposals list --all` shows who did it.
+
+To resume, set `enabled = true` again.
 
 For problems with the setup itself, such as missing credentials, run [`devintern worker doctor`](./worker-troubleshooting.md).
 
@@ -145,6 +151,22 @@ devintern worker advise dismiss pack:dependency-security:web-app
 ```
 
 A dismissed opportunity never returns by itself. `devintern worker advise --all` lists it, and `devintern worker advise reopen <key>` shows it again. Opportunities cannot be marked as fixed.
+
+## Results of added automations
+
+For each [automation pack](./automation-packs.md) you added in the last 60 days, the advisor shows what it has delivered since, once at least 2 of its runs have finished:
+
+```text
+📊 Docs drift on web-app: 3 PRs merged, 1 open, since 2 December
+   Key:  automation-result:docs-drift
+```
+
+In the dashboard these are under **Results of added automations** on **Overview**, below **Worth trying**, and link to the automation. `devintern worker advise` lists them too, and `--json` has them as `results`.
+
+- The 3 most recently added are shown. Dismiss one to see the next. A dismissed one does not return by itself.
+- Pull requests, merges, delegated tasks and runs are counted as on the **Stats** page ([By automation](./dashboard.md#compare-automations)). Runs from before you added the pack do not count.
+- An automation that led to no pull request or task says so, with its number of runs. That can be fine: many packs only act when there is something to fix.
+- The date comes from the comment that adding a pack writes above its entry in `workspace.toml`. Without that date, as for packs added with an older version, no result is shown.
 
 ## Dismiss a finding
 

@@ -258,6 +258,7 @@ const READ_TOOLS: ReadTool[] = [
       "evidence to find the cause, and get_stats for plain totals.",
       "opportunities are not problems: automations and connections a repository could gain from, with the evidence;",
       "moreOpportunities counts those over the limit. Only a person decides to act on one.",
+      "results counts what recently added automations delivered since addedAt; a quiet one can be healthy.",
     ].join(" "),
     input: {
       all: z
@@ -293,6 +294,18 @@ const READ_TOOLS: ReadTool[] = [
         )
         .optional(),
       moreOpportunities: z.number().optional(),
+      results: z
+        .array(
+          z.looseObject({
+            key: z.string(),
+            status: z.enum(["open", "dismissed"]),
+            automationId: z.string(),
+            title: z.string(),
+            detail: z.string(),
+            addedAt: z.number(),
+          }),
+        )
+        .optional(),
     }),
     query: (args) => ({ key: "advise", values: { all: args.all } }),
   }),

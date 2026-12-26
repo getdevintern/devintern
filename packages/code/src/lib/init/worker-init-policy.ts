@@ -176,8 +176,13 @@ export function describeCustomWorkerSettings(config: WorkspaceConfig): string | 
     const windows = schedule.active.map((window) => window.spec).join(",");
     parts.push(windows ? `active hours ${windows}` : "active hours limited");
   }
-  const monitors = config.errorMonitors.length;
-  if (monitors > 0) parts.push(monitors === 1 ? "1 Sentry monitor" : `${monitors} Sentry monitors`);
+  for (const [provider, name] of [
+    ["sentry", "Sentry"],
+    ["datadog", "Datadog"],
+  ]) {
+    const monitors = config.errorMonitors.filter((entry) => entry.provider === provider).length;
+    if (monitors > 0) parts.push(`${monitors} ${name} monitor${monitors === 1 ? "" : "s"}`);
+  }
   return parts.length > 0 ? parts.join(", ") : null;
 }
 

@@ -114,7 +114,7 @@ The first rule that matches decides. A rule matches when all of the matchers it 
 - A rule replaces `AGENT_MODEL` and `<HARNESS>_MODEL`. It does not apply to a task that names its own model or harness, in its [description](#per-task-overrides) or with [`worker task update`](./delegation-control.md).
 - A rule never changes the agent. When a run is on another agent, for example after a failover, the rule is not applied and the log says so. Set `harness` on rules for a repository with [its own agent](#per-repository-harness).
 - A task keeps its first choice in retries and later runs, even if you change the weights. It is chosen again only when the rule is gone or no longer lists that model.
-- Without a prediction no rule matches. That covers tasks run with `--skip-clarity-check`, automations, and Sentry fixes. Follow-up runs on a PR (CI fixes, review feedback, conflicts) and `devintern TASK-123` runs you start yourself don't use rules either.
+- Without a prediction no rule matches. That covers tasks run with `--skip-clarity-check`, automations, and Sentry and Datadog fixes. Follow-up runs on a PR (CI fixes, review feedback, conflicts) and `devintern TASK-123` runs you start yourself don't use rules either.
 
 The task log, `devintern worker runs show <id>`, and the run page name the rule that chose the model, for example `Model: sonnet (rule sonnet-trial, split)`.
 

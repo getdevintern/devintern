@@ -50,6 +50,7 @@
     "background-agent",
     "code-review",
     "sentry",
+    "datadog",
     "mcp",
     "devtools",
     "workflow",

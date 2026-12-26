@@ -19,7 +19,13 @@ import { AutomationStateStore } from "../../../code/src/lib/automation/state";
 import { RunStore } from "../../../code/src/lib/state/run-recorder";
 import { WebhookQueue } from "../../../code/src/lib/state/webhook-queue";
 import { WorkerState } from "../../../code/src/lib/state/worker-state";
-import { ADVISOR_RUNS, QUIET_AUTOMATION, QUIET_CRON, seedAdvisor } from "./seed-advisor";
+import {
+  ADVISOR_RUNS,
+  QUIET_AUTOMATION,
+  QUIET_CRON,
+  seedAdvisor,
+  withInstalledPack,
+} from "./seed-advisor";
 import { seedOlderAutomationRuns } from "./seed-automation-runs";
 import { createRunDescriptions } from "./seed-descriptions";
 import { DELEGATED_RUN, DELEGATING_AUTOMATION, seedLineage } from "./seed-lineage";
@@ -57,7 +63,7 @@ for (const entry of readdirSync(workspaceDir)) {
   rmSync(join(workspaceDir, entry), { recursive: true, force: true });
 }
 mkdirSync(join(workspaceDir, "state"), { recursive: true });
-writeFileSync(join(workspaceDir, "workspace.toml"), WORKSPACE_TOML);
+writeFileSync(join(workspaceDir, "workspace.toml"), withInstalledPack(WORKSPACE_TOML, ago));
 writeFileSync(join(workspaceDir, ".env"), WORKSPACE_ENV, { mode: 0o600 });
 
 // ---------------------------------------------------------------------------

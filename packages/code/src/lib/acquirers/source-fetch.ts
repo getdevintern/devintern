@@ -18,16 +18,19 @@ export class SourceFetchError extends Error {
   readonly status: SourceFetchFailureStatus;
   /** Provider-suggested wait before retrying (for example a `Retry-After`). */
   readonly retryAfterMs?: number;
+  /** Status of the response that failed; absent when none arrived. */
+  readonly httpStatus?: number;
 
   constructor(
     status: SourceFetchFailureStatus,
     message: string,
-    options: { retryAfterMs?: number } = {},
+    options: { retryAfterMs?: number; httpStatus?: number } = {},
   ) {
     super(message);
     this.name = "SourceFetchError";
     this.status = status;
     this.retryAfterMs = options.retryAfterMs;
+    this.httpStatus = options.httpStatus;
   }
 }
 

@@ -133,7 +133,7 @@ cliTest(
       worker.start();
       await worker.waitForReady();
       await worker.waitForOutput(
-        /automations-only mode: no tracker, Sentry, relay, or PR work/,
+        /automations-only mode: no tracker, error-monitor, relay, or PR work/,
         20_000,
         "the automations-only startup line",
       );

@@ -19,17 +19,13 @@ import type { CatalogPack, CatalogSchedule } from "../automation/catalog";
 import { nextScheduleOccurrence, parseCronOrIntervalSchedule } from "../automation/config";
 import { freePackAutomationId, installCatalogPack, packPromptText } from "../automation/install";
 import { acquireWorkspaceInitLock } from "../init/worker-init-fs";
-import { configWriteResult } from "../proposals/apply-config";
 import type { ReloadOutcome } from "../proposals/apply-config";
-import { writtenConfigPayload } from "../proposals/propose";
-import { ProposalStore } from "../state/proposals";
 import { workspaceConfigPath } from "../workspace/paths";
+import { followUp, INVALID_CONFIG_MESSAGE, reportConfigChange } from "./dashboard-config-change";
 import type { DashboardData } from "./dashboard-data";
 import { badRequest, conflict } from "./dashboard-responses";
 import type { ApiResponse } from "./dashboard-responses";
 
-/** Shorter than Bun's 10s idle timeout, so the answer always gets out. */
-const RELOAD_WAIT_MS = 6_000;
 const MAX_SCHEDULE_CHARS = 200;
 
 /** One pack of `GET /api/automation-packs`. */
@@ -145,12 +141,7 @@ function installLocked(
   try {
     const workspace = readPackWorkspace(workspaceDir);
     if (!workspace) {
-      // Not the parser's message: it can quote a line that holds a secret.
-      return {
-        failure: conflict(
-          "workspace.toml is missing or invalid; fix it first (`devintern worker doctor` names the problem)",
-        ),
-      };
+      return { failure: conflict(INVALID_CONFIG_MESSAGE) };
     }
     const installed = installedPackId(workspace, pack, repo);
     if (installed !== undefined) {
@@ -165,37 +156,6 @@ function installLocked(
     return { failure: installFailure(error) };
   } finally {
     lock.release();
-  }
-}
-
-/** Run a follow-up of a finished install; its failure must not report the install as failed. */
-function afterInstall(what: string, step: () => void): void {
-  try {
-    step();
-  } catch (error) {
-    console.warn(`⚠️  Could not ${what}: ${error instanceof Error ? error.message : error}`);
-  }
-}
-
-/**
- * Keep who changed `workspace.toml` and how, next to the config changes the
- * assistant proposed (`devintern worker proposals list`).
- */
-function recordChange(
-  dbPath: string,
-  change: { before: string; after: string; rationale: string; actor: string },
-  result: { summary: string; detail: Record<string, unknown> },
-): void {
-  const store = new ProposalStore(dbPath);
-  try {
-    const { id } = store.create({
-      kind: "workspace_config",
-      payload: writtenConfigPayload(change.before, change.after),
-      rationale: change.rationale,
-    });
-    if (store.claim(id)) store.markApplied(id, result, Date.now(), change.actor);
-  } finally {
-    store.close();
   }
 }
 
@@ -223,10 +183,9 @@ export async function handleAddAutomationPack(
   if ("error" in parsed) return badRequest(parsed.error);
 
   const { workspaceDir, queueDbPath } = data;
-  const hasDb = existsSync(queueDbPath);
-  if (hasDb) {
+  if (existsSync(queueDbPath)) {
     // Stored while still open, the opportunity is then listed as resolved instead of vanishing.
-    afterInstall("store the advisor's opportunities", () =>
+    followUp("store the advisor's opportunities", () =>
       storeOpportunities({ dbPath: queueDbPath, workspaceDir }),
     );
   }
@@ -236,23 +195,18 @@ export async function handleAddAutomationPack(
   const rationale = `Added automation "${automationId}" from pack "${packId}" for ${repo}`;
   console.log(`🧩 ${rationale} (${actor})`);
 
-  const { summary, hash, outcome } = await configWriteResult(workspaceDir, {
-    reloadWaitMs: RELOAD_WAIT_MS,
+  const { summary, reload } = await reportConfigChange(data, {
+    automationId,
+    before,
+    after,
+    rationale,
+    actor,
   });
-  if (hasDb) {
-    afterInstall("record the configuration change", () =>
-      recordChange(
-        queueDbPath,
-        { before, after, rationale, actor },
-        { summary, detail: { hash, automationId, ...outcome } },
-      ),
-    );
-  }
   const added: AddedAutomationResponse = {
     automationId,
     repo,
     nextRunAt: parsed.nextRunAt,
-    reload: outcome.reload,
+    reload,
     message: summary,
   };
   return { status: 201, body: added };

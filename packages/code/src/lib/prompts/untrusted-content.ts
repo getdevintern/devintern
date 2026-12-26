@@ -1,7 +1,7 @@
 /**
  * Centralized framing for external content embedded in agent prompts.
  *
- * Ticket bodies, Sentry issue text, PR review comments, CI logs, and merge
+ * Ticket bodies, error-monitor issue text, PR review comments, CI logs, and merge
  * conflict output all come from systems outside our control. A malicious or
  * accidental instruction inside that content could be followed by the agent
  * (prompt injection), so every insertion point must route the content through

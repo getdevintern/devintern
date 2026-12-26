@@ -142,13 +142,13 @@ If DevIntern is useful to you, [star the repo](https://github.com/getdevintern/d
 
 ## Drive development across projects
 
-One workspace brings your teams’ trackers, repositories, scheduled maintenance, and Sentry fixes together under a single worker. Start with one repository, then add projects as you grow.
+One workspace brings your teams’ trackers, repositories, scheduled maintenance, and Sentry and Datadog fixes together under a single worker. Start with one repository, then add projects as you grow.
 
 ![The dashboard's Workspace view: Jira, Linear, and GitHub Issues sources, scheduled automations, and a Sentry monitor routed to four repositories from one workspace.toml.](assets/readme/dashboard-workspace.png)
 
 <p align="center"><em>Work routing for an example workspace: three teams' trackers, scheduled automations, and a Sentry monitor feeding four repositories.</em></p>
 
-Choose each team’s ready queue and route work to the right repositories. Each repository keeps its agent and pipeline settings. Scheduled prompts handle recurring chores, and Sentry monitoring feeds qualifying errors into the same ticket-to-PR pipeline. Your team reviews the changes and decides what merges.
+Choose each team’s ready queue and route work to the right repositories. Each repository keeps its agent and pipeline settings. Scheduled prompts handle recurring chores, and Sentry and Datadog monitoring feeds qualifying errors into the same ticket-to-PR pipeline. Your team reviews the changes and decides what merges.
 
 [Configure your workspace](docs/code/workspaces.md) · [Set up automations](docs/code/worker.md)
 
@@ -174,7 +174,7 @@ Once it's running, the worker:
 - **Resolves merge conflicts itself** — merges the base branch tip into a lagging PR branch and asks the agent to fix conflicts semantically, never force-pushing over human work.
 - **Takes orders by @mention** — comment `@devintern address the review feedback` on _any_ PR in the repo and it handles it (only users with push access can direct the bot).
 - **Runs scheduled chores** — automations turn a cron schedule plus a prompt into the full ticket→PR pipeline, like dependency upgrades or flaky-test triage on Monday mornings. The prompt is the task: nothing needs to exist in your tracker.
-- **Fixes production errors from Sentry** — add a Sentry project during `worker init`, or run `worker connect sentry` for an existing workspace. The worker watches recurring error groups, turns valid ones into bugfix tasks, and ships the fix through the same pipeline as a reviewed pull request.
+- **Fixes production errors from Sentry and Datadog** — add a Sentry project during `worker init` or with `worker connect sentry`, or add a [Datadog service](https://devintern.com/docs/code/datadog-integration) to `workspace.toml`. The worker watches recurring error groups, turns valid ones into bugfix tasks, and ships the fix through the same pipeline as a reviewed pull request.
 - **Survives reality** — accepted work persists to a local SQLite queue across restarts, retries are capped, and rate limits pause rather than break runs.
 - **Shows its work** — every run is recorded stage-by-stage in a built-in dashboard at `http://localhost:4400`; routing rules and automations span a whole fleet of repositories from one `workspace.toml`.
 

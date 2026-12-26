@@ -106,7 +106,9 @@ function sentryRoutes(ctx: RouteContext): ExpectedRoute[] {
       name: `Sentry integration for "${installation.orgSlug}"`,
       connectArgs: `sentry --org ${shellQuote(installation.orgSlug)}`,
       polled: monitors.some(
-        (monitor) => monitor.organization.toLowerCase() === installation.orgSlug.toLowerCase(),
+        (monitor) =>
+          monitor.provider === "sentry" &&
+          monitor.organization.toLowerCase() === installation.orgSlug.toLowerCase(),
       ),
       // Installations are stored per workspace, so a source row of any team counts.
       ...appMatchers(
