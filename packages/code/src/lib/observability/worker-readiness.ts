@@ -74,6 +74,8 @@ import type { HarnessSignInContext } from "./harness-sign-in";
 import { notificationDoctorCheck } from "../notifications/delivery/doctor";
 import { gitCommitIdentityCheck } from "./git-identity-readiness";
 import { isAutomationsOnly } from "../workspace/worker-mode";
+import { datadogCredentialChecks } from "./datadog-credential-check";
+import type { SourceRequestTuning } from "../acquirers/source-request";
 import { sentryCredentialChecks } from "./sentry-credential-check";
 import { workSourcesCheck } from "./work-sources-readiness";
 import { relayReadinessCheck } from "./relay-readiness";
@@ -135,6 +137,8 @@ export interface WorkerDoctorDeps extends CiPermissionDoctorDeps {
   ) => Promise<ReadinessCheck>;
   /** Sandbox provider check over the composed workspace environment. */
   checkSandbox?: (env: Env) => Promise<ReadinessCheck>;
+  /** Transport of the Datadog token check (tests). */
+  datadogRequests?: SourceRequestTuning;
   /** Which identity the worker's commits will carry (see `git-identity-readiness.ts`). */
   checkGitIdentity?: (input: GitIdentityCheckInput) => Promise<ReadinessCheck>;
   /** True when the TCP port is already bound on the dashboard host. */
@@ -609,6 +613,7 @@ async function collectConfigScopedChecks(
   checks.push(workSourcesCheck(config, workspaceDir, ctx.manualOnlyRepos));
   checks.push(...automationPromptFileChecks(config.automations, workspaceDir));
   checks.push(...sentryCredentialChecks(config, workspaceDir));
+  checks.push(...(await datadogCredentialChecks(ctx)));
   const sources = polledSources(config, workspaceDir, processEnv);
 
   // 2. Tracker credentials per source

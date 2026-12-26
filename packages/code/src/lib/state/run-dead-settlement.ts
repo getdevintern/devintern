@@ -62,6 +62,10 @@ export function findRunForSpawn(
   if (selector.automationId) {
     clauses.push("automation_id = ?");
     params.push(selector.automationId);
+    if (selector.repo !== undefined && selector.prNumber === undefined) {
+      clauses.push("repo = ?");
+      params.push(selector.repo);
+    }
   }
   if (selector.taskKey) {
     clauses.push("task_key = ?");

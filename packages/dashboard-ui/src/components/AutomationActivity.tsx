@@ -23,6 +23,12 @@ export function visibleActivity(
   return activity;
 }
 
+const TRIGGER_LABELS = {
+  scheduled: "Scheduled run",
+  manual: "Run now",
+  trial: "Trial",
+} satisfies Record<NonNullable<AutomationSchedule["activity"]>["trigger"], string>;
+
 /** Pill plus elapsed time: "Waiting for a slot · 4m" or "Starting · 3s". */
 export function AutomationActivityStatus({
   activity,
@@ -32,7 +38,7 @@ export function AutomationActivityStatus({
   now?: number;
 }) {
   const waiting = activity.state === "waiting";
-  const trigger = activity.trigger === "manual" ? "Run now" : "Scheduled run";
+  const trigger = TRIGGER_LABELS[activity.trigger];
   const title = waiting
     ? `${trigger} ${activity.reason ?? "waiting for a free slot"}; it starts automatically when the slot frees`
     : `${trigger} started; its run appears once the task process records it`;

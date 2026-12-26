@@ -1,4 +1,5 @@
 import { writeFileSync } from "fs";
+import { isTrialRun } from "../automation/trial-env";
 import { dirname, join } from "path";
 import {
   buildHarnessInvocation,
@@ -72,6 +73,7 @@ import { rewordWipCommits } from "../task/wip-commit-message";
 import { confidentialPushHold } from "./confidential-push-hold";
 import { prepareArtifactPublication, recordArtifactPublication } from "./pr-artifacts";
 import { reportPipelineHalt } from "./pipeline-halt-report";
+import { finishTrialDelivery } from "./trial-delivery";
 import type { RunStackDeps } from "../dependencies/stack-run";
 import { recordDeliveredHead } from "./run-delivery-head";
 import { postDeliverySummary, willPostTicketComment } from "./run-delivery-summary-comment";
@@ -580,6 +582,7 @@ export async function publishImplementation(state: DeliveryState): Promise<TaskS
   const ctx = state.context;
   const { taskKey, taskSummary } = ctx;
   if (!(ctx.enableGit && taskKey && taskSummary)) return;
+  if (isTrialRun()) return finishTrialDelivery(state);
   if (ctx.createPr && ctx.task) {
     const held = await confidentialPushHold(ctx.task, state.output);
     if (held) {

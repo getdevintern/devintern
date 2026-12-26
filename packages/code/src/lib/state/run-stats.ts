@@ -9,6 +9,7 @@ import { computeRunActivity } from "./run-activity";
 import type { RunActivity } from "./run-activity";
 import type { RunOrigin, RunStatus } from "./run-recorder";
 import { median, weekStartIso } from "./run-stats-math";
+import { notTrialSql } from "./run-trial";
 
 export interface RunStatsWeek {
   /** ISO date (Monday, UTC) of the week's start. */
@@ -132,8 +133,9 @@ function harnessRows(harnesses: HarnessTally): RunStatsHarness[] {
  * Aggregate run statistics; see `RunStore.getStats`.
  *
  * Rates are computed over terminal runs only (in-progress and deferred runs
- * have no outcome yet). Durations use `finished_at - started_at` of succeeded
- * runs, a proxy for ticket-to-PR time.
+ * have no outcome yet). Automation trials are left out: they delivered nothing.
+ * Durations use `finished_at - started_at` of succeeded runs, a proxy for
+ * ticket-to-PR time.
  */
 export function queryRunStats(db: Database, windowMs: number | null, timeZone: string): RunStats {
   const now = Date.now();
@@ -141,7 +143,7 @@ export function queryRunStats(db: Database, windowMs: number | null, timeZone: s
   const rows = db
     .query(
       `SELECT origin, harness, status, pr_url, started_at, finished_at, clean_stop
-       FROM runs WHERE started_at >= ? ORDER BY started_at ASC`,
+       FROM runs WHERE started_at >= ? AND ${notTrialSql(db)} ORDER BY started_at ASC`,
     )
     .all(since) as {
     origin: RunOrigin;

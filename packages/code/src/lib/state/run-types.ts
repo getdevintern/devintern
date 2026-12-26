@@ -17,7 +17,7 @@ export interface DeadRunSelector {
   queueClaim?: string;
   /** Task key for task, automation, and local runs. */
   taskKey?: string;
-  /** PR coordinates for review, conflict, CI-fix, and auto-merge runs. */
+  /** PR coordinates for review, conflict, CI-fix, and auto-merge runs; also narrows `automationId`. */
   repo?: string;
   prNumber?: number;
   prUrl?: string;
@@ -116,6 +116,11 @@ export interface RunMeta {
   ownerPid?: number;
   /** Start time of the owning process, to detect a recycled pid. */
   ownerStartedAt?: number;
+  /**
+   * An automation trial: it published nothing, so it counts in no delivery or
+   * automation statistic. Absent on every other run.
+   */
+  trial?: true;
 }
 
 /** A push of a run's work branch. */
@@ -211,6 +216,8 @@ export interface RunFilter {
   origin?: RunOrigin;
   automationId?: string;
   outcomeClass?: RunOutcomeClass;
+  /** Only automation trials, or only other runs. */
+  trial?: boolean;
   /** Runs started from this dashboard proposal. */
   proposalId?: string;
   /**

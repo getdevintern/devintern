@@ -1,7 +1,7 @@
 /** `Sentry credentials` rows of `devintern worker doctor`, one per enabled monitor. */
 
 import { shellQuote, workspaceFlagFor } from "../account/worker-pilot";
-import type { ErrorMonitorConfig, WorkspaceConfig } from "../workspace/config";
+import type { SentryErrorMonitorConfig, WorkspaceConfig } from "../workspace/config";
 import { buildErrorMonitorEnv } from "../workspace/env";
 import { workspaceConfigPath } from "../workspace/paths";
 import { polledErrorMonitors } from "../workspace/worker-mode";
@@ -17,7 +17,11 @@ const ROW = { id: "sentry-credentials", label: "Sentry credentials" } as const;
  * sentry.io; a self-hosted Sentry only takes an auth token. It names the
  * monitor's project and repository, so no follow-up has to ask for them.
  */
-function authorizeStep(monitor: ErrorMonitorConfig, workspaceSuffix: string, reauth: boolean) {
+function authorizeStep(
+  monitor: SentryErrorMonitorConfig,
+  workspaceSuffix: string,
+  reauth: boolean,
+) {
   const cloud = isSentryCloudUrl(monitor.baseUrl);
   const baseUrl = monitor.baseUrl?.replace(/\/+$/, "");
   const url =
@@ -36,7 +40,7 @@ function authorizeStep(monitor: ErrorMonitorConfig, workspaceSuffix: string, rea
 }
 
 function monitorCheck(
-  monitor: ErrorMonitorConfig,
+  monitor: SentryErrorMonitorConfig,
   config: WorkspaceConfig,
   workspaceDir: string,
 ): ReadinessCheck {
@@ -85,6 +89,7 @@ export function sentryCredentialChecks(
 ): ReadinessCheck[] {
   // Only what the worker polls: automations-only mode has no error monitors.
   return polledErrorMonitors(config)
+    .filter((monitor) => monitor.provider === "sentry")
     .filter((monitor) => config.repos.some((repo) => repo.name === monitor.repo))
     .map((monitor) => monitorCheck(monitor, config, workspaceDir));
 }

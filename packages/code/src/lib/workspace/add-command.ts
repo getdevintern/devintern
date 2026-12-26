@@ -32,6 +32,7 @@ import { InjectedTaskStore } from "../state/injected-tasks";
 import type { InjectedTask } from "../state/injected-tasks";
 import { injectedTaskHasRun } from "./injected-task-runs";
 import { repoGitHubSlug } from "./env";
+import { isTrialRun, TRIAL_DELEGATION_REFUSAL } from "../automation/trial-env";
 import { enqueueInjectedTask, InjectedTaskDependencyError } from "./injected-enqueue";
 import { resolveDependencyMode } from "../dependencies/gate";
 import type { DependencyMode } from "../dependencies/gate";
@@ -627,6 +628,9 @@ async function resumeTask(
   ctx: TaskContext & { workerRunning: PidLiveness },
 ): Promise<number> {
   const { store, workerRunning } = ctx;
+  if (isTrialRun()) {
+    return ctx.fail({ code: "delegation_disabled", message: TRIAL_DELEGATION_REFUSAL });
+  }
   const task = store.getByTaskKey(taskKey);
   if (!task) {
     return ctx.fail({

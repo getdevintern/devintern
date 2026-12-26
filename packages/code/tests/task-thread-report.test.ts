@@ -987,8 +987,9 @@ describe("thread result message and delivery", () => {
     settleTask(env, taskKey, { status: "done" });
     // The CLI persists the message, then hangs past the timeout: it may have
     // been delivered, so retrying would post a duplicate.
+    // The timeout leaves a loaded machine time to write before the 5s hang.
     setMode(env.fakeDir, "send-mode", "write-then-slow");
-    const { reporter, warnings } = makeReporter(env, { maxAttempts: 3, cliTimeoutMs: 100 });
+    const { reporter, warnings } = makeReporter(env, { maxAttempts: 3, cliTimeoutMs: 2_000 });
     expect(await reporter.tick()).toMatchObject({
       discovered: 1,
       sent: 0,

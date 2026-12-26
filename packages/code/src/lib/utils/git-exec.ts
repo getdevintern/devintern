@@ -2,6 +2,7 @@ import { spawn, spawnSync } from "child_process";
 import { statSync } from "fs";
 import { lstat } from "fs/promises";
 import { join } from "path";
+import { isTrialRun } from "../automation/trial-env";
 import { refreshGitHubToken } from "../code-host/github/auth";
 import { isGitHubHttpsRemote, storedGitHubReauthError } from "../code-host/github/reauth-guard";
 import {
@@ -70,6 +71,9 @@ export async function executeGitCommand(
     ? await commitIdentityEnv(args, spawnCwd, callerEnv)
     : undefined;
   const baseEnv = identity ? { ...callerEnv, ...identity } : callerEnv;
+  if (gitSubcommand(args) === "push" && isTrialRun(baseEnv) && !args.includes("--dry-run")) {
+    return { success: false, output: "", error: "A trial run does not push." };
+  }
   if (isGitNetworkCommand(args)) {
     await refreshGitHubToken(baseEnv);
     const refused = reauthRefusal(args, spawnCwd, baseEnv);

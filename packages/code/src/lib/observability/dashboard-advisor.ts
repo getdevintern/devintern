@@ -2,12 +2,13 @@
  * The advisor over HTTP: `GET /api/advisor` (and `devintern worker advise
  * --json`), and the Dismiss / Mark as fixed / Reopen actions
  * (`POST /api/advisor/findings/:key/dismiss|fixed|reopen`). Dismiss and Reopen
- * take opportunity keys too and then answer `{ opportunity }`.
+ * take the keys of opportunities and results too and then answer
+ * `{ opportunity }` or `{ result }`.
  */
 
 import { existsSync } from "fs";
 
-import { isOpportunityKey, setAdvisorStatus } from "../advisor/change-status";
+import { advisorNoun, isOpportunityKey, setAdvisorStatus } from "../advisor/change-status";
 import { readAdvisor } from "../advisor/evaluate";
 import type { DashboardData } from "./dashboard-data";
 import { badRequest, conflict } from "./dashboard-responses";
@@ -69,7 +70,7 @@ export async function routeAdvisorWrite(
   const action = match[2];
   const parsed = action === "dismiss" ? parseReason(await readBody()) : {};
   if ("error" in parsed) return badRequest(parsed.error);
-  const noun = isOpportunityKey(key) ? "opportunity" : "finding";
+  const noun = advisorNoun(key);
   const notFound = { status: 404, body: { error: `no advisor ${noun} "${key}"` } };
   if (!existsSync(data.queueDbPath)) {
     // Opportunities are listed before the first start, but there is nowhere to store a decision.
@@ -91,7 +92,9 @@ export async function routeAdvisorWrite(
     }
     if (change.reason === "not_found") return notFound;
     return change.reason === "not_a_problem"
-      ? conflict(`"${key}" is an opportunity, not a problem to mark as fixed; dismiss it instead`)
+      ? conflict(
+          `"${key}" is ${noun === "result" ? "a" : "an"} ${noun}, not a problem to mark as fixed; dismiss it instead`,
+        )
       : conflict(`${noun} "${key}" is already resolved; there is nothing to change`);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);

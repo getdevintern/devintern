@@ -1,6 +1,6 @@
 # Auth, licensing, and observability e2e coverage
 
-Scope: Supabase `login`/`logout`/`whoami`, the automation license gate, Sentry error monitors, anonymous telemetry and update checks, and worker notification delivery (Slack, generic webhook).
+Scope: Supabase `login`/`logout`/`whoami`, the automation license gate, Sentry and Datadog error monitors, anonymous telemetry and update checks, and worker notification delivery (Slack, generic webhook).
 
 Status values are defined in the [coverage index](../coverage-matrix.md#status-legend).
 
@@ -222,6 +222,14 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Missing: The real `t3` CLI, so drift in its `thread show --json` shape or exit codes is not detected (the fake mirrors the shape the product parses). A failed task's report, a `show`/`send` that exits non-zero or times out (retry and backoff, at-most-once on a send timeout), an invalid thread id, and plan-proposal reports are covered only by unit tests (`packages/code/tests/task-thread-report.test.ts`). Observed: a `show` that exits non-zero is retried with a 30 s backoff rather than given up; only an archived thread or a document without `thread` is dropped at once.
 - Last reviewed: 2026-12-18
 
+### Datadog Error Tracking monitor: a polled issue becomes one pull request, once per regression
+
+- Surface: External dependency: Datadog Error Tracking
+- Status: `default`
+- Evidence: `tests/local/worker-datadog-monitor.test.ts` (`bun run --filter @devintern/e2e test`). The search reaches `api.datadoghq.eu` with the quoted service, the parenthesized `query`, a 7-day window, `persona: "ALL"`, and `states: ["OPEN"]`. The issue gets one run (`origin = error_monitor`, `tracker = datadog`) and one pull request titled with its short id; its details are read once. The task file has the framed error facts and stack frame, and neither the sample's raw `event` nor the token. A later `regressed_at` starts exactly one more run. The same file checks the `datadog-credentials` row of `worker doctor --json` for a working token, a 401, a 403, and an unreachable site.
+- Missing: A live Datadog account, so the real response shapes, search syntax, permissions, and rate limit headers are only modeled from Datadog's documentation. Source health transitions run through the same acquirer as Sentry and are not repeated here.
+- Last reviewed: 2026-12-26
+
 ### Sentry auto-fix from a deep workspace path gets a short task worktree name (gap `e2e-services-sentry-long-worktree-name`)
 
 - Surface: `devintern worker` surface
@@ -408,6 +416,13 @@ Priority numbers are the global ranking from the
 - How: `providers/fake-sentry.ts` (now with `updateIssue` for `substatus`/`lastSeen`, `addRegression` for the issue-details `activity` feed, and `issueDetailsRequestCount`) behind the monitor's `base_url`. The PR scenarios add `helpers/github-offline-worker.ts`, so only the GitHub API needs a fetch preload, and flip `FakeGitHubWorkerPulls.pullState` to close or merge the PR. A regression run's task key has one-second resolution, so consecutive regressions are dated in different seconds.
 - Run: `bun run --filter @devintern/e2e test`, or `bun test tests/local/worker-sentry-regression.test.ts` from `packages/e2e`.
 - Prerequisites: the built CLI (`bun run --filter @getdevintern/code build`); otherwise the file skips. `git` on `PATH`. No network or account. About 55 s for all four tests.
+
+### `tests/local/worker-datadog-monitor.test.ts`
+
+- Proves: a Datadog Error Tracking issue is polled, fixed in one pull request, and re-run once per regression, without leaking the token or raw event data; `worker doctor` tells token and network problems apart.
+- How: `helpers/github-offline-worker.ts` plus `providers/fake-datadog.ts`. `site` only accepts real Datadog sites, so `helpers/datadog-redirect-preload.cjs` sends `https://api.<site>` to the loopback fake.
+- Run: `bun run --filter @devintern/e2e test`, or `bun test tests/local/worker-datadog-monitor.test.ts` from `packages/e2e`.
+- Prerequisites: the built CLI (`bun run --filter @getdevintern/code build`); otherwise the file skips. `git` on `PATH`. No network or account.
 
 ### `tests/local/worker-sentry-long-worktree-name.test.ts`
 

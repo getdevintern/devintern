@@ -7,6 +7,7 @@
  */
 
 import { execFileSync } from "child_process";
+import { isTrialRun } from "../automation/trial-env";
 import { branchPushRefspec } from "../utils/branch-name";
 import { gitCredentialEnv, redactGitCredentials } from "../utils/git-credentials";
 import { hasStagedChanges, stageWorkTreeChanges } from "../utils/git-stage";
@@ -142,6 +143,7 @@ export function assertOnExpectedBranch(expectedBranch: string, workingDir: strin
  * @throws When `git push` fails
  */
 export function pushChanges(branch: string, workingDir: string, forceWithLease = false): void {
+  if (isTrialRun()) throw new Error("Failed to push changes: a trial run does not push.");
   // Never push the bare current HEAD; always target the explicit branch
   // ref (argv, no shell) so a drifted HEAD cannot publish a stray branch.
   // Without an explicit expected value, the lease is the remote-tracking ref.

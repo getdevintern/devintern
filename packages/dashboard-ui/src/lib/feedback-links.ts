@@ -8,7 +8,8 @@
  */
 
 export const ISSUES_URL = "https://github.com/getdevintern/devintern/issues";
-export const DOCS_URL = "https://devintern.com/docs/code";
+export const DOCS_ORIGIN = "https://devintern.com";
+export const DOCS_URL = `${DOCS_ORIGIN}/docs/code`;
 
 export type IssueTemplate = "feature_request.yml" | "bug_report.yml";
 

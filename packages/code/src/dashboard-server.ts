@@ -31,6 +31,11 @@ import {
   handleWorkerStatus,
 } from "./lib/observability/dashboard-api";
 import { handleAdvisor, routeAdvisorWrite } from "./lib/observability/dashboard-advisor";
+import { routePauseAutomation } from "./lib/observability/dashboard-automation-pause";
+import {
+  handleAddAutomationPack,
+  routeAutomationPackRead,
+} from "./lib/observability/dashboard-automation-packs";
 import { handleOverview } from "./lib/observability/dashboard-overview";
 import {
   DIFF_ROUTE_IDLE_TIMEOUT_SECONDS,
@@ -89,6 +94,7 @@ import {
   isTailscaleFunnelRequest,
 } from "./lib/observability/dashboard-access-identity";
 import type { DashboardTokenVerifier } from "./lib/observability/dashboard-access-identity";
+import { handleTryAutomation } from "./lib/observability/dashboard-automation-trial";
 
 export { isLoopbackDashboardHost };
 
@@ -281,6 +287,7 @@ async function runAutomationForProposal(
 
 /**
  * `GET /api/tasks/options`, `GET /api/tasks/:key`, `GET /api/suggestions`,
+ * `GET /api/advisor`, `GET /api/automation-packs[/next-run]`,
  * `GET /api/runs/:id/suggestions` and `GET /api/agent-prs/{diff,discussion}` (kept out of the server's route body).
  */
 async function readLeafRoute(
@@ -297,6 +304,8 @@ async function readLeafRoute(
       : handleAgentPrDiscussion(data, params);
   }
   if (pathname === "/api/advisor") return handleAdvisor(data, params);
+  const packs = routeAutomationPackRead(data, pathname, params);
+  if (packs) return packs;
   if (pathname === "/api/tasks/options") return handleTaskOptions();
   const detail = /^\/api\/tasks\/([^/]+)$/.exec(pathname);
   if (detail) return handleGetTask(data, detail[1]!);
@@ -363,6 +372,7 @@ export function startDashboardServer(
   const runRetryPattern = /^\/api\/runs\/([^/]+)\/retry$/;
   const runReportPreviewPattern = /^\/api\/runs\/([^/]+)\/report\/preview$/;
   const automationRunPattern = /^\/api\/automations\/([^/]+)\/run$/;
+  const automationTrialPattern = /^\/api\/automations\/([^/]+)\/trial$/;
   const taskCancelPattern = /^\/api\/tasks\/([^/]+)\/cancel$/;
   const taskResumePattern = /^\/api\/tasks\/([^/]+)\/resume$/;
   const taskDetailPattern = /^\/api\/tasks\/([^/]+)$/;
@@ -397,7 +407,7 @@ export function startDashboardServer(
         : explicitOrigins,
     );
 
-  /** Suggestion, advisor, assistant and plan POST routes, tried in that order. */
+  /** Suggestion, advisor, automation pack and pause, assistant and plan POST routes, tried in that order. */
   const routeFeatureWrite = async (
     request: Request,
     pathname: string,
@@ -406,6 +416,10 @@ export function startDashboardServer(
   ): Promise<ApiResponse | Response | null> =>
     routeRunSuggestions(data, "POST", pathname, actor) ??
     (await routeAdvisorWrite(data, pathname, () => readJsonBody(request))) ??
+    (pathname === "/api/automations"
+      ? await handleAddAutomationPack(data, await readJsonBody(request), actor)
+      : null) ??
+    (await routePauseAutomation(data, pathname, actor)) ??
     (await assistantRoutes.route(request, pathname, access)) ??
     (await plans.routeWrite(pathname, actor, () => readJsonBody(request)));
 
@@ -441,6 +455,11 @@ export function startDashboardServer(
     const automationRun = pathname.match(automationRunPattern);
     if (automationRun) {
       return handleRunAutomation(data, automationRun[1], options.automationDeps, actor);
+    }
+    const automationTrial = pathname.match(automationTrialPattern);
+    if (automationTrial) {
+      const body = await readJsonBody(request);
+      return handleTryAutomation(data, automationTrial[1]!, body, actor);
     }
     const harnessClear = pathname.match(harnessClearLimitPattern);
     if (harnessClear) {

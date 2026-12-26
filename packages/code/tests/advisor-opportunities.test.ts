@@ -16,7 +16,9 @@ import { dirname, join } from "path";
 import { startDashboardServer } from "../src/dashboard-server";
 import { readAdvisor, storeEvaluation } from "../src/lib/advisor/evaluate";
 import type { AdvisorTarget } from "../src/lib/advisor/evaluate";
-import { packIdsFromComments, packOpportunities } from "../src/lib/advisor/pack-opportunities";
+import { CheckoutFiles } from "../src/lib/advisor/checkout-files";
+import { packOpportunities, readPackWorkspace } from "../src/lib/advisor/pack-opportunities";
+import { packInstallsFromComments } from "../src/lib/automation/pack-comment";
 import { loadCatalogPack } from "../src/lib/automation/catalog";
 import { installCatalogPack } from "../src/lib/automation/install";
 import { runWorkerAdviseAction } from "../src/lib/worker/advise-command";
@@ -267,7 +269,7 @@ describe("installed packs", () => {
       "[[automations]]",
       'id = "c"',
     ].join("\n");
-    expect([...packIdsFromComments(text)]).toEqual([["a", "docs-drift"]]);
+    expect([...packInstallsFromComments(text)]).toEqual([["a", { packId: "docs-drift" }]]);
   });
 
   test("a manual_only repository gets none", () => {
@@ -455,29 +457,26 @@ test("without a worker database opportunities are listed, and it is not created"
   expect(existsSync(dbPath)).toBe(false);
 });
 
-test("packOpportunities reads the given checkouts, for every repository or only the named one", () => {
+test("packOpportunities reads the given files, for every repository or only the named one", () => {
   useWorkspace(toml("api", "web"));
   put("bun.lock", "x\n", checkout("api"));
   put("bun.lock");
   const own = mkdtempSync(join(tmpdir(), "advisor-own-"));
   try {
     putDocs(own);
+    const workspace = readPackWorkspace(fixture.workspaceDir);
+    if (!workspace) throw new Error("the workspace cannot be read");
+    const filesOf = (repo: string) => new CheckoutFiles(repo === "web" ? own : checkout(repo));
     const judge = (only?: string) => {
       const asked: string[] = [];
       const hostActivity = ({ name }: { name: string }) => void asked.push(name);
-      const checkouts = new Map([["web", own]]);
-      const evaluation =
-        only === undefined
-          ? packOpportunities(fixture.workspaceDir, hostActivity, checkouts)
-          : packOpportunities(fixture.workspaceDir, hostActivity, checkouts, only);
-      const unknownRepos = [...(evaluation?.unknownKeys ?? [])].map((key) => key.split(":")[2]);
+      const { drafts, unknownKeys } = packOpportunities(workspace, filesOf, hostActivity, only);
       return {
         asked,
-        drafts: evaluation?.drafts.map(({ key }) => key),
-        unknownRepos: [...new Set(unknownRepos)],
+        drafts: drafts.map(({ key }) => key),
+        unknownRepos: [...new Set([...unknownKeys].map((key) => key.split(":")[2]))],
       };
     };
-    // `api` is not in the map, so the worker's own checkout is read.
     expect(judge()).toEqual({
       asked: ["api", "web"],
       drafts: ["pack:dependency-security:api", DOCS],

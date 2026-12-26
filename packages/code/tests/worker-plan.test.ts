@@ -521,7 +521,7 @@ open_pr = false
     );
     for (const handler of [
       "tracker polling",
-      "Sentry monitors",
+      "error monitors",
       "estimations",
       "relay events",
       "PR creation",

@@ -30,7 +30,7 @@ import { effectiveRoutingRules, routeTask, routeTaskWithRules, toRoutableTask } 
 import type { RoutableTask } from "./router";
 import { modelRoutingEnvValue } from "./model-routing-env";
 import { MODEL_ROUTING_ENV } from "../agent/model-routing";
-import { RUN_ORIGIN_ENV } from "../observability/analytics";
+import { runOriginEnv } from "../task/run-identity";
 import { AUTOMATION_ID_ENV } from "../automation/acquirer";
 import { withoutPrFlags } from "../automation/config";
 import { isAutomationsOnly } from "./worker-mode";
@@ -220,7 +220,7 @@ export function repoTaskArgs(args: string[], repo: RepoConfig): string[] {
  * issue was already fixed, is not reproducible, or belongs to the
  * environment) is a legitimate outcome: without `--allow-no-changes` delivery
  * fails the run with "Implementation was not committed", and that failure is
- * reported back to the same Sentry issue, inflating it and feeding the next
+ * reported back to the same issue, inflating it and feeding the next
  * remediation attempt.
  */
 export function errorMonitorTaskArgs(config: WorkspaceConfig): string[] {
@@ -376,6 +376,8 @@ export type FleetExecutorOptions = {
   extraArgs?: string[] | (() => string[]);
   repo?: string;
   runOrigin?: "worker" | "error_monitor" | "local";
+  /** Provider an `error_monitor` run is recorded under. */
+  errorMonitorProvider?: string;
   source?: string;
   /**
    * Task reference passed to the CLI subprocess when it differs from the
@@ -625,7 +627,7 @@ function buildTaskChildEnv(
   return {
     ...env,
     [WORKER_REPORTS_DEFERRAL_ENV]: "1",
-    [RUN_ORIGIN_ENV]: options.runOrigin ?? "worker",
+    ...runOriginEnv(options.runOrigin ?? "worker", options.errorMonitorProvider),
     [QUEUE_CLAIM_ENV]: options.queueClaim,
     // Always set (possibly to undefined) so a value never leaks from the
     // worker's own environment into an unrouted or unstacked run.

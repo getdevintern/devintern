@@ -25,6 +25,7 @@ import {
 import { extname, join } from "path";
 
 import type { AgentSelection } from "../agent/selection";
+import { isTrialRun, TRIAL_DELEGATION_REFUSAL } from "../automation/trial-env";
 
 import type { TaskThreadTarget } from "../notifications/task-thread-target";
 import type { DependencyMode } from "../dependencies/gate";
@@ -260,7 +261,7 @@ export interface InjectedTaskRequest {
   attachments?: readonly InjectedAttachment[];
 }
 
-/** A rejected dependency declaration (unknown or cyclic). */
+/** A task that cannot be enqueued as declared: an unknown or cyclic dependency, or a trial run. */
 export class InjectedTaskDependencyError extends Error {
   constructor(message: string) {
     super(message);
@@ -442,6 +443,8 @@ export function enqueueInjectedTask(
   workspaceDir: string,
   request: InjectedTaskRequest,
 ): EnqueueInjectedTaskOutcome {
+  // Every way to delegate work ends here; an agent's shell inherits the marker.
+  if (isTrialRun()) throw new InjectedTaskDependencyError(TRIAL_DELEGATION_REFUSAL);
   if (request.idempotencyKey) {
     const existing = store.findActiveByIdempotencyKey(request.idempotencyKey);
     if (existing) return { task: existing, deduplicated: true, ignoredDependencies: [] };

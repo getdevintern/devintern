@@ -1,5 +1,5 @@
 /**
- * `devintern automations <list|show|add>` — work with the bundled automation
+ * `devintern automations <list|show|add|try>` — work with the bundled automation
  * catalog.
  *
  * `add` installs a pack by writing a `[[automations]]` entry into
@@ -14,6 +14,7 @@ import { loadCatalogPack, listCatalogPacks } from "./catalog";
 import type { CatalogPackSummary } from "./catalog";
 import { installCatalogPack } from "./install";
 import { formatSchedule } from "./schedule-text";
+import { runTry } from "./try-command";
 import { resolveWorkspaceDir, workspaceConfigPath } from "../workspace/paths";
 
 const HELP = `Usage: devintern automations <command> [options]
@@ -28,6 +29,11 @@ Commands:
   list                 List bundled packs (id, schedule, opens PR)
   show <pack>          Show a pack's prompt and settings
   add <pack>           Install a pack into workspace.toml
+  try <pack|automation>
+                       Run a pack or automation once without publishing
+                       anything: DevIntern does not push or open a pull
+                       request, and keeps the report and diff with the run.
+                       Needs the running worker; installs nothing
 
 Options for add:
   --workspace <path>   Path to workspace.toml (default: ~/.devintern/workspace.toml)
@@ -36,9 +42,14 @@ Options for add:
   --disabled           Install with enabled = false
   -h, --help           Display this help message
 
+Options for try:
+  --workspace <path>   Path to workspace.toml (default: ~/.devintern/workspace.toml)
+  --repo <name>        [[repos]] name to try a pack in (required in a multi-repo workspace)
+
 Examples:
   devintern automations list
   devintern automations show dependency-security
+  devintern automations try dependency-security --repo backend
   devintern automations add dependency-security --repo backend
   devintern automations add flaky-test-finder --id flaky-web --repo web
 `;
@@ -229,6 +240,11 @@ export async function runAutomationsCommand(args: string[]): Promise<never> {
   if (command === "list") return runList();
   if (command === "show") return runShow(rest);
   if (command === "add") return runAdd(rest);
+  if (command === "try") {
+    if (rest.includes("--help") || rest.includes("-h")) console.log(HELP);
+    else process.exit(await runTry(rest, workspacePathsFromFlags));
+    process.exit(0);
+  }
   console.error(`❌ Unknown automations command: ${command}`);
   console.error("   Run `devintern automations --help` for available commands.");
   process.exit(1);

@@ -84,7 +84,7 @@ test.skipIf(!builtCli)(
       expect(planAt).toBeLessThan(ready.stdout.indexOf("✅ Everything looks good"));
       for (const line of [
         "   Tracker: no tracker query",
-        "   Also: 1 automation enabled (0 with open_pr = true), no Sentry monitors, ad-hoc tasks from `devintern worker add`",
+        "   Also: 1 automation enabled (0 with open_pr = true), no error monitors, ad-hoc tasks from `devintern worker add`",
         '   Repo "fixture" (unrecognized host):',
         "     – no PRs: unrecognized code host",
         "   Agent: claude-code",

@@ -25,7 +25,7 @@ Use this when the user wants to limit what the worker does on its own: run only 
 
 ## Automations-only mode
 
-Choose `mode = "automations_only"` for a worker that should never act on trackers or PRs. Tracker polling, Sentry monitors, estimations, relay events, review feedback, @mentions, CI fixes, conflict resolution, base sync, auto-merge, and stacked-PR maintenance are all off, whatever credentials exist. Every `[[automations]]` entry must then have `open_pr = false`, or validation fails. `worker add` tasks commit to a local branch and never push; `--after` dependencies are rejected. `[defaults].tracker` is not required. `devintern worker init` does not write this key.
+Choose `mode = "automations_only"` for a worker that should never act on trackers or PRs. Tracker polling, Sentry and Datadog monitors, estimations, relay events, review feedback, @mentions, CI fixes, conflict resolution, base sync, auto-merge, and stacked-PR maintenance are all off, whatever credentials exist. Every `[[automations]]` entry must then have `open_pr = false`, or validation fails. `worker add` tasks commit to a local branch and never push; `--after` dependencies are rejected. `[defaults].tracker` is not required. `devintern worker init` does not write this key.
 
 ## Manual-only repositories
 

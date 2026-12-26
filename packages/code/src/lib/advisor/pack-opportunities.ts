@@ -10,17 +10,18 @@ import { join } from "path";
 import { validateCatalog } from "../automation/catalog";
 import type { CatalogPack } from "../automation/catalog";
 import {
-  INSTALLED_PACK_COMMENT,
+  freePackAutomationId,
   installedPromptMatches,
   packPromptText,
 } from "../automation/install";
-import { AUTOMATION_PROMPTS_DIR } from "../automation/prompt";
+import { packInstallsFromComments } from "../automation/pack-comment";
+import type { PackInstall } from "../automation/pack-comment";
 import { parseWorkspaceConfig } from "../workspace/config";
 import type { RepoConfig, WorkspaceConfig } from "../workspace/config-types";
 import { workerWorkspaceView } from "../workspace/manual-only";
 import { workspaceConfigPath, worktreesDir } from "../workspace/paths";
 import { BASE_WORKTREE_NAME, PR_JOB_WORKTREE_NAME } from "../workspace/repo-manager";
-import { CheckoutFiles } from "./checkout-files";
+import type { CheckoutFiles } from "./checkout-files";
 import type { HostActivity } from "./host-activity";
 import { hostRepository, repoHostEnv } from "./host-repository";
 import type { Env } from "./host-repository";
@@ -42,72 +43,56 @@ const TITLES: Record<string, (repo: string) => string> = {
  */
 const CHECKOUT_NAMES = [BASE_WORKTREE_NAME, PR_JOB_WORKTREE_NAME];
 
-interface PackWorkspace {
+export interface PackWorkspace {
   config: WorkspaceConfig;
   workspaceDir: string;
-  /** Automation id → pack id, from the comments `automations add` writes. */
-  installedFrom: ReadonlyMap<string, string>;
-}
-
-/**
- * Pack ids named by the comment directly above an `[[automations]]` entry, by
- * the entry's automation id. The TOML parser drops comments, so this reads the
- * text; a comment it cannot place is left out.
- */
-export function packIdsFromComments(toml: string): Map<string, string> {
-  const packs = new Map<string, string>();
-  let packId: string | undefined;
-  let inEntry = false;
-  for (const raw of toml.split("\n")) {
-    const line = raw.trim();
-    if (line.startsWith(INSTALLED_PACK_COMMENT)) {
-      packId = /^"([^"]+)"/.exec(line.slice(INSTALLED_PACK_COMMENT.length))?.[1];
-      inEntry = false;
-    } else if (packId === undefined || line === "" || line.startsWith("#")) {
-      continue;
-    } else if (!inEntry) {
-      inEntry = /^\[\[\s*automations\s*\]\]/.test(line);
-      if (!inEntry) packId = undefined;
-    } else {
-      const id = /^id\s*=\s*["']([^"']+)["']/.exec(line)?.[1];
-      if (id) packs.set(id, packId);
-      if (id || line.startsWith("[")) packId = undefined;
-    }
-  }
-  return packs;
+  /** By automation id, from the comments the pack installer writes. */
+  installedFrom: ReadonlyMap<string, PackInstall>;
 }
 
 /** The workspace as configured now; null when `workspace.toml` is missing or invalid. */
-function readPackWorkspace(workspaceDir: string): PackWorkspace | null {
+export function readPackWorkspace(workspaceDir: string): PackWorkspace | null {
   try {
     const path = workspaceConfigPath(workspaceDir);
     const text = readFileSync(path, "utf8");
     return {
       config: workerWorkspaceView(parseWorkspaceConfig(text, path)),
       workspaceDir,
-      installedFrom: packIdsFromComments(text),
+      installedFrom: packInstallsFromComments(text),
     };
   } catch {
     return null;
   }
 }
 
-/**
- * Whether `repo` already has the pack, enabled or not, under any id. An entry
- * without a `repo` counts for every repository.
- */
-function hasPack(workspace: PackWorkspace, pack: CatalogPack, repo: string): boolean {
+/** Entries that run in `repo`; one without a `repo` counts for every repository. */
+const entriesFor = ({ config }: PackWorkspace, repo: string) =>
+  config.automations.filter((entry) => entry.repo === undefined || entry.repo === repo);
+
+/** Id of the automation the pack was installed as for `repo`, enabled or not. */
+export function installedPackId(
+  workspace: PackWorkspace,
+  pack: CatalogPack,
+  repo: string,
+): string | undefined {
   const prompt = packPromptText(pack);
-  return workspace.config.automations.some(
+  return entriesFor(workspace, repo).find(
     (entry) =>
-      (entry.repo === undefined || entry.repo === repo) &&
-      (entry.id === pack.id ||
-        workspace.installedFrom.get(entry.id) === pack.id ||
-        installedPromptMatches(entry, prompt, workspace.workspaceDir)),
+      workspace.installedFrom.get(entry.id)?.packId === pack.id ||
+      installedPromptMatches(entry, prompt, workspace.workspaceDir),
+  )?.id;
+}
+
+/** Whether `repo` already has the pack under any id, or a hand-written automation with its id. */
+function hasPack(workspace: PackWorkspace, pack: CatalogPack, repo: string): boolean {
+  return (
+    entriesFor(workspace, repo).some((entry) => entry.id === pack.id) ||
+    installedPackId(workspace, pack, repo) !== undefined
   );
 }
 
-function checkoutOf(workspaceDir: string, repo: string): string | undefined {
+/** The worker's checkout of `repo`; undefined when there is none yet. */
+export function checkoutOf(workspaceDir: string, repo: string): string | undefined {
   return CHECKOUT_NAMES.map((name) => join(worktreesDir(workspaceDir), repo, name)).find((path) =>
     existsSync(path),
   );
@@ -117,7 +102,7 @@ function checkoutOf(workspaceDir: string, repo: string): string | undefined {
  * The packs read pull requests and CI with the code host's CLI. Named until the
  * worker has seen it installed and signed in.
  */
-function requirements(
+export function packRequirements(
   { config, workspaceDir }: PackWorkspace,
   repo: RepoConfig,
   cliReady: boolean | null = null,
@@ -138,7 +123,7 @@ function requirements(
   return undefined;
 }
 
-export interface PackEvaluation {
+interface PackEvaluation {
   /** Packs worth suggesting, by repository in configured order, then in catalog order. */
   drafts: OpportunityDraft[];
   /** Keys of packs it cannot be told for: stored opportunities keep their state. */
@@ -146,32 +131,26 @@ export interface PackEvaluation {
 }
 
 /**
- * Judge every pack for every repository. Null when the workspace configuration
- * cannot be read.
+ * Judge every pack for every repository.
  *
+ * @param filesOf - The files of a repository's checkout, when there is one
  * @param hostActivity - The numbers of a repository's code host
- * @param checkouts - Checkout to read by repository name, instead of the worker's own
  * @param only - Name of the one repository to judge
  */
 export function packOpportunities(
-  workspaceDir: string,
+  workspace: PackWorkspace,
+  filesOf: (repo: string) => CheckoutFiles | undefined,
   hostActivity: (repo: RepoConfig) => HostActivity | undefined,
-  checkouts: ReadonlyMap<string, string> = new Map(),
   only?: string,
-): PackEvaluation | null {
-  const workspace = readPackWorkspace(workspaceDir);
-  if (!workspace) return null;
+): PackEvaluation {
   const packs = validateCatalog().packs.filter((pack) => pack.usefulWhen !== undefined);
   const unknownKeys = new Set<string>();
   const repos = workspace.config.repos.filter(({ name }) => only === undefined || name === only);
   const drafts = repos.flatMap((repo) => {
-    const checkout = checkouts.get(repo.name) ?? checkoutOf(workspaceDir, repo.name);
+    const files = filesOf(repo.name);
     const host = hostActivity(repo);
-    const sources = {
-      ...(checkout === undefined ? {} : { files: new CheckoutFiles(checkout) }),
-      ...(host ? { host } : {}),
-    };
-    const requires = requirements(workspace, repo, host?.cliReady);
+    const sources = { ...(files ? { files } : {}), ...(host ? { host } : {}) };
+    const requires = packRequirements(workspace, repo, host?.cliReady);
     return packs.flatMap((pack): OpportunityDraft[] => {
       if (hasPack(workspace, pack, repo.name)) return [];
       const key = `pack:${pack.id}:${repo.name}`;
@@ -207,15 +186,10 @@ export function withAutomationIds(
 ): AdvisorOpportunity[] {
   const automations = readPackWorkspace(workspaceDir)?.config.automations ?? [];
   const taken = new Set(automations.map((entry) => entry.id));
-  const isFree = (id: string) =>
-    !taken.has(id) && !existsSync(join(workspaceDir, AUTOMATION_PROMPTS_DIR, `${id}.md`));
   return opportunities.map((opportunity) => {
     const { action } = opportunity;
     if (opportunity.status !== "open" || action.kind !== "add_pack") return opportunity;
-    let id = action.packId;
-    for (let n = 1; !isFree(id); n++) {
-      id = `${action.packId}-${opportunity.repo}${n === 1 ? "" : `-${n}`}`;
-    }
+    const id = freePackAutomationId(action.packId, opportunity.repo, taken, workspaceDir);
     taken.add(id);
     return id === action.packId
       ? opportunity

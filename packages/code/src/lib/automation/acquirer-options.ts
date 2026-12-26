@@ -1,9 +1,10 @@
 /** Construction options of the automation scheduler. */
 
 import type { RunOrigin } from "../state/run-recorder";
-import type { AutomationRunContext } from "./acquirer";
+import type { AutomationRunContext, AutomationTrigger } from "./acquirer";
 import type { SpawnedAutomationRun } from "./automation-process";
 import type { AutomationConfig } from "./config";
+import type { TrialRequest, TrialResolution } from "./trial";
 
 /** What an {@link AutomationAcquirer} is built from. */
 export interface AutomationAcquirerOptions {
@@ -27,7 +28,7 @@ export interface AutomationAcquirerOptions {
    */
   resolveContext: (
     automation: AutomationConfig,
-    trigger: "scheduled" | "manual",
+    trigger: AutomationTrigger,
   ) => Promise<AutomationRunContext | null>;
   /**
    * Whether the worker rejects new admissions right now. Due occurrences are
@@ -41,6 +42,13 @@ export interface AutomationAcquirerOptions {
     automation: AutomationConfig,
     context: AutomationRunContext,
   ) => SpawnedAutomationRun;
+  /** Test-only runner override for trials. */
+  spawnTrialRun?: (
+    automation: AutomationConfig,
+    context: AutomationRunContext,
+  ) => SpawnedAutomationRun;
+  /** Choose what a trial runs; without it only configured automations can be tried. */
+  resolveTrial?: (request: TrialRequest, automations: AutomationConfig[]) => TrialResolution;
   leaseMs?: number;
   heartbeatMs?: number;
   terminationGraceMs?: number;
