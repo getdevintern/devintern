@@ -1,7 +1,7 @@
 /**
  * Bundled automation packs that fit a repository: every signal of the pack's
- * `usefulWhen` holds in the repository's checkout, and the pack is not
- * installed there. Reads files only: no agent, no network, no git.
+ * `usefulWhen` holds for the repository, and the pack is not installed there.
+ * Reads files and stored numbers only: no agent, no network, no git.
  */
 
 import { existsSync, readFileSync } from "fs";
@@ -11,17 +11,20 @@ import { validateCatalog } from "../automation/catalog";
 import type { CatalogPack } from "../automation/catalog";
 import {
   freePackAutomationId,
-  INSTALLED_PACK_COMMENT,
   installedPromptMatches,
   packPromptText,
 } from "../automation/install";
-import { gitLabProjectFromRemote, gitHubSlugFromRemote } from "../workspace/env";
+import { packInstallsFromComments } from "../automation/pack-comment";
+import type { PackInstall } from "../automation/pack-comment";
 import { parseWorkspaceConfig } from "../workspace/config";
 import type { RepoConfig, WorkspaceConfig } from "../workspace/config-types";
 import { workerWorkspaceView } from "../workspace/manual-only";
 import { workspaceConfigPath, worktreesDir } from "../workspace/paths";
 import { BASE_WORKTREE_NAME, PR_JOB_WORKTREE_NAME } from "../workspace/repo-manager";
-import { CheckoutFiles } from "./checkout-files";
+import type { CheckoutFiles } from "./checkout-files";
+import type { HostActivity } from "./host-activity";
+import { hostRepository, repoHostEnv } from "./host-repository";
+import type { Env } from "./host-repository";
 import { signalEvidence } from "./signals";
 import type { AdvisorOpportunity, OpportunityDraft } from "./types";
 
@@ -29,6 +32,9 @@ import type { AdvisorOpportunity, OpportunityDraft } from "./types";
 const TITLES: Record<string, (repo: string) => string> = {
   "dependency-security": (repo) => `Keep ${repo}'s dependencies free of known vulnerabilities`,
   "docs-drift": (repo) => `Keep ${repo}'s documentation true as its code changes`,
+  "ci-red-fixer": (repo) => `Get ${repo}'s default branch green again when CI fails`,
+  "flaky-test-finder": (repo) => `Stabilize ${repo}'s flaky tests`,
+  "review-lessons": (repo) => `Turn ${repo}'s repeated review feedback into agent instructions`,
 };
 
 /**
@@ -40,36 +46,8 @@ const CHECKOUT_NAMES = [BASE_WORKTREE_NAME, PR_JOB_WORKTREE_NAME];
 export interface PackWorkspace {
   config: WorkspaceConfig;
   workspaceDir: string;
-  /** Automation id → pack id, from the comments `automations add` writes. */
-  installedFrom: ReadonlyMap<string, string>;
-}
-
-/**
- * Pack ids named by the comment directly above an `[[automations]]` entry, by
- * the entry's automation id. The TOML parser drops comments, so this reads the
- * text; a comment it cannot place is left out.
- */
-export function packIdsFromComments(toml: string): Map<string, string> {
-  const packs = new Map<string, string>();
-  let packId: string | undefined;
-  let inEntry = false;
-  for (const raw of toml.split("\n")) {
-    const line = raw.trim();
-    if (line.startsWith(INSTALLED_PACK_COMMENT)) {
-      packId = /^"([^"]+)"/.exec(line.slice(INSTALLED_PACK_COMMENT.length))?.[1];
-      inEntry = false;
-    } else if (packId === undefined || line === "" || line.startsWith("#")) {
-      continue;
-    } else if (!inEntry) {
-      inEntry = /^\[\[\s*automations\s*\]\]/.test(line);
-      if (!inEntry) packId = undefined;
-    } else {
-      const id = /^id\s*=\s*["']([^"']+)["']/.exec(line)?.[1];
-      if (id) packs.set(id, packId);
-      if (id || line.startsWith("[")) packId = undefined;
-    }
-  }
-  return packs;
+  /** By automation id, from the comments the pack installer writes. */
+  installedFrom: ReadonlyMap<string, PackInstall>;
 }
 
 /** The workspace as configured now; null when `workspace.toml` is missing or invalid. */
@@ -80,7 +58,7 @@ export function readPackWorkspace(workspaceDir: string): PackWorkspace | null {
     return {
       config: workerWorkspaceView(parseWorkspaceConfig(text, path)),
       workspaceDir,
-      installedFrom: packIdsFromComments(text),
+      installedFrom: packInstallsFromComments(text),
     };
   } catch {
     return null;
@@ -100,7 +78,7 @@ export function installedPackId(
   const prompt = packPromptText(pack);
   return entriesFor(workspace, repo).find(
     (entry) =>
-      workspace.installedFrom.get(entry.id) === pack.id ||
+      workspace.installedFrom.get(entry.id)?.packId === pack.id ||
       installedPromptMatches(entry, prompt, workspace.workspaceDir),
   )?.id;
 }
@@ -113,45 +91,78 @@ function hasPack(workspace: PackWorkspace, pack: CatalogPack, repo: string): boo
   );
 }
 
-function checkoutOf(workspaceDir: string, repo: string): string | undefined {
+/** The worker's checkout of `repo`; undefined when there is none yet. */
+export function checkoutOf(workspaceDir: string, repo: string): string | undefined {
   return CHECKOUT_NAMES.map((name) => join(worktreesDir(workspaceDir), repo, name)).find((path) =>
     existsSync(path),
   );
 }
 
-/** The packs read pull requests with the code host's CLI. */
-export function packRequirements(repo: RepoConfig): string[] | undefined {
-  if (gitHubSlugFromRemote(repo.remote)) return ["gh signed in on the worker host"];
-  const gitLabUrl = repo.env.GITLAB_CODE_HOST_URL ?? repo.env.GITLAB_BASE_URL;
-  if (gitLabProjectFromRemote(repo.remote, gitLabUrl)) return ["glab signed in on the worker host"];
+/**
+ * The packs read pull requests and CI with the code host's CLI. Named until the
+ * worker has seen it installed and signed in.
+ */
+export function packRequirements(
+  { config, workspaceDir }: PackWorkspace,
+  repo: RepoConfig,
+  cliReady: boolean | null = null,
+): string[] | undefined {
+  if (cliReady) return undefined;
+  let env: Env = repo.env;
+  try {
+    env = repoHostEnv(config, repo, workspaceDir);
+  } catch {
+    // An unreadable env file: the inline settings may still tell.
+  }
+  const host =
+    hostRepository(repo.remote, env) ??
+    // Only the GitLab tracker is configured; the repository may be on the same instance.
+    hostRepository(repo.remote, { GITLAB_CODE_HOST_URL: env.GITLAB_BASE_URL });
+  if (host?.provider === "github") return ["gh signed in on the worker host"];
+  if (host?.provider === "gitlab") return ["glab signed in on the worker host"];
   return undefined;
 }
 
+interface PackEvaluation {
+  /** Packs worth suggesting, by repository in configured order, then in catalog order. */
+  drafts: OpportunityDraft[];
+  /** Keys of packs it cannot be told for: stored opportunities keep their state. */
+  unknownKeys: Set<string>;
+}
+
 /**
- * Every pack worth suggesting, by repository in configured order, then in
- * catalog order. Null when the workspace configuration cannot be read.
+ * Judge every pack for every repository.
  *
- * @param checkouts - Checkout to read by repository name, instead of the worker's own
+ * @param filesOf - The files of a repository's checkout, when there is one
+ * @param hostActivity - The numbers of a repository's code host
+ * @param only - Name of the one repository to judge
  */
 export function packOpportunities(
-  workspaceDir: string,
-  checkouts: ReadonlyMap<string, string> = new Map(),
-): OpportunityDraft[] | null {
-  const workspace = readPackWorkspace(workspaceDir);
-  if (!workspace) return null;
+  workspace: PackWorkspace,
+  filesOf: (repo: string) => CheckoutFiles | undefined,
+  hostActivity: (repo: RepoConfig) => HostActivity | undefined,
+  only?: string,
+): PackEvaluation {
   const packs = validateCatalog().packs.filter((pack) => pack.usefulWhen !== undefined);
-  return workspace.config.repos.flatMap((repo) => {
-    const checkout = checkouts.get(repo.name) ?? checkoutOf(workspaceDir, repo.name);
-    if (checkout === undefined) return [];
-    const files = new CheckoutFiles(checkout);
-    const requires = packRequirements(repo);
+  const unknownKeys = new Set<string>();
+  const repos = workspace.config.repos.filter(({ name }) => only === undefined || name === only);
+  const drafts = repos.flatMap((repo) => {
+    const files = filesOf(repo.name);
+    const host = hostActivity(repo);
+    const sources = { ...(files ? { files } : {}), ...(host ? { host } : {}) };
+    const requires = packRequirements(workspace, repo, host?.cliReady);
     return packs.flatMap((pack): OpportunityDraft[] => {
       if (hasPack(workspace, pack, repo.name)) return [];
-      const evidence = (pack.usefulWhen ?? []).map((signal) => signalEvidence(signal, files));
+      const key = `pack:${pack.id}:${repo.name}`;
+      const evidence = (pack.usefulWhen ?? []).map((signal) => signalEvidence(signal, sources));
       if (evidence.length === 0 || evidence.includes(null)) return [];
+      if (evidence.includes(undefined)) {
+        unknownKeys.add(key);
+        return [];
+      }
       return [
         {
-          key: `pack:${pack.id}:${repo.name}`,
+          key,
           repo: repo.name,
           title: TITLES[pack.id]?.(repo.name) ?? `${pack.name} for ${repo.name}`,
           detail: `${repo.name} has ${evidence.join(", and ")}.`,
@@ -162,6 +173,7 @@ export function packOpportunities(
       ];
     });
   });
+  return { drafts, unknownKeys };
 }
 
 /**

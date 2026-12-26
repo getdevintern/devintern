@@ -410,7 +410,7 @@ connect` against a workspace bootstrapped with `worker scaffold` and
 loopback recorder, and every case asserts it received zero requests.
 
 - Unsupported targets, `--team` with `status`/`sentry`, `--repo` with a
-  non-Sentry target, `--disconnect` with a non-GitLab target, and a missing
+  target without error monitors, `--disconnect` with a non-GitLab target, and a missing
   `--workspace` each exit 1 with their exact error. `workspace.toml`, `.env`,
   and `env/` stay byte-identical. `--help` lists every target.
 - `connect sentry` with piped (non-TTY) stdin exits 1 and writes nothing.

@@ -4,7 +4,7 @@ sidebarLabel: "Quick Start"
 description: "Use when installing DevIntern Code for the first time: set up a worker that turns ready tracker tickets into pull requests, or run one task by hand."
 section: "Automation"
 order: 0
-dateModified: 2026-12-25
+dateModified: 2026-12-26
 tags: ["devintern/code", "quick start", "worker", "jira", "github", "cli"]
 ---
 
@@ -114,6 +114,8 @@ After "Try it on this repo first" you already watched a run, so the wizard skips
 | Any other tracker | An ad-hoc task queued with [`devintern worker add`](./delegation.md); no ticket                             |
 
 It then waits up to two minutes for the worker to start the task and prints the dashboard link to the run. Answer `n` and nothing is created. If your query selects on something setup cannot set (an assignee, a milestone), the wizard tells you to make the ticket match it yourself. `worker init --non-interactive` never creates a sample; it lists the command as the optional `try-first-task` next step, which `worker doctor --json` and `worker login --complete --json` also return once setup is ready. The sample is offered only while nothing matches your query: when tasks are already waiting, the worker starts on those instead.
+
+Last, once the worker is ready, the wizard suggests up to three [automation packs](./automation-packs.md) that fit this repository, each with the reason and its schedule: for example `dependency-security` when there is a lockfile and no Dependabot or Renovate configuration. Enter the numbers to add, or press Enter for none. It also prints the command that adds each one later. When nothing fits, it says nothing.
 
 To try your own ticket, make it match your query, for example by adding the `devintern` label to a GitHub issue. Within a minute or two the worker picks it up. Follow it in:
 

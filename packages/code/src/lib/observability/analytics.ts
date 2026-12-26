@@ -33,7 +33,7 @@ declare const __VERSION__: string;
 
 const DEFAULT_POSTHOG_HOST = "https://us.i.posthog.com";
 
-const CLI_VERSION = typeof __VERSION__ !== "undefined" ? __VERSION__ : "0.0.0";
+export const CLI_VERSION = typeof __VERSION__ !== "undefined" ? __VERSION__ : "0.0.0";
 
 export type AnalyticsPropValue = string | boolean | number;
 
@@ -55,6 +55,8 @@ export type AnalyticsEvent =
   | "worker_task_run"
   | "setup_step"
   | "setup_abandoned"
+  | "setup_suggestions_shown"
+  | "setup_pack_added"
   | "analytics_opt_out";
 
 export type WorkerTaskOutcome = "succeeded" | "failed" | "deferred" | "escalated" | "abandoned";
@@ -166,6 +168,10 @@ const ALLOWED_PROP_KEYS = new Set([
   "task_kind",
   "check_service",
   "error_code",
+  // Closing suggestions of `worker init`: ids of bundled packs, never user-chosen ids.
+  "pack_id",
+  "pack_ids",
+  "pack_count",
 ]);
 
 /** Doctor/init readiness check ids → allowlisted property names. */

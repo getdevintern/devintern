@@ -37,6 +37,7 @@ import {
 } from "./worker-connect-json";
 import type { ConnectJsonDocument, ConnectTargetJson } from "./worker-connect-json";
 import { WORKER_CONNECT_HELP } from "./worker-connect-help";
+import { runDatadogConnectTarget } from "./worker-connect-datadog";
 import { runGitHubConnectWithSignIn } from "./worker-connect-github";
 import {
   unverifiedWorkspaceRelayRepos,
@@ -45,6 +46,7 @@ import {
 } from "./worker-connect-repos";
 import { runSentryConnectTarget } from "./worker-connect-sentry";
 import { validateConnectArgs } from "./worker-connect-validation";
+import type { DatadogValidationOptions } from "./worker-datadog-setup";
 import type { SentrySetupPromptFn, SentryValidationOptions } from "./worker-sentry-setup";
 
 export { WORKER_CONNECT_TARGETS, parseConnectArgs } from "./worker-connect-args";
@@ -65,6 +67,7 @@ export interface WorkerConnectCommandDeps {
   cwd?: string;
   prompt?: SentrySetupPromptFn;
   validateSentry?: (options: SentryValidationOptions) => Promise<number>;
+  validateDatadog?: (options: DatadogValidationOptions) => Promise<number>;
   /** Opens the Sentry install or GitHub sign-in page (tests); defaults to the system browser when there is one. */
   openUrl?: (url: string) => Promise<void>;
   /** Delay between GitHub sign-in checks (tests). */
@@ -80,7 +83,7 @@ export interface WorkerConnectCommandDeps {
   writeStdout?: (text: string) => void;
   /** Where human text goes during a `--json` run (tests); defaults to stderr. */
   writeStderr?: (text: string) => void;
-  /** Credential environment for the non-interactive Sentry flow (tests); defaults to `process.env`. */
+  /** Credential environment for the Sentry and Datadog token flows (tests); defaults to `process.env`. */
   env?: Record<string, string | undefined>;
 }
 
@@ -493,8 +496,9 @@ async function runParsedConnect(
   if (parsed.target === "all") {
     return runAllConnectTargets(workspace, parsed, deps);
   }
-  if (parsed.target === "sentry") {
-    return runSentryConnectTarget({
+  if (parsed.target === "sentry" || parsed.target === "datadog") {
+    const run = parsed.target === "sentry" ? runSentryConnectTarget : runDatadogConnectTarget;
+    return run({
       config,
       workspaceDir,
       parsed,

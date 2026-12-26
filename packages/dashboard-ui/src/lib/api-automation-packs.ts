@@ -47,7 +47,7 @@ export interface AddedAutomation {
 
 export type ApiResult<T> = { ok: true; body: T } | { ok: false; error: string };
 
-async function request<T>(url: string, init?: RequestInit): Promise<ApiResult<T>> {
+export async function request<T>(url: string, init?: RequestInit): Promise<ApiResult<T>> {
   try {
     const response = await fetch(url, init);
     const body: unknown = await response.json().catch(() => null);

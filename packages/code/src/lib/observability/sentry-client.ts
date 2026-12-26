@@ -11,9 +11,9 @@ import type {
   ErrorMonitorProvider,
   IssueValidity,
 } from "../acquirers/error-monitor";
-import { errorMonitorTaskTitle } from "../acquirers/error-monitor-title";
-import { SourceFetchError } from "../acquirers/source-fetch";
-import { untrustedContentBlock } from "../prompts/untrusted-content";
+import { errorMonitorTaskMarkdown } from "../acquirers/error-monitor-task";
+import { isTimeoutError, SourceRequester } from "../acquirers/source-request";
+import type { SourceRequestTuning } from "../acquirers/source-request";
 
 export const DEFAULT_SENTRY_BASE_URL = "https://sentry.io";
 export const SENTRY_ACTION_SUCCEEDED_COMMENT =
@@ -26,56 +26,6 @@ export function sentryActionPrComment(prUrl: string): string {
 export const SENTRY_ACTION_FAILED_COMMENT =
   "🤖 DevIntern attempted automated remediation, but the run did not complete successfully. " +
   "The issue remains unresolved.";
-
-/** Extra attempts after the first for transient network/5xx failures. */
-const DEFAULT_MAX_TRANSIENT_RETRIES = 2;
-/**
- * Hard cap on a single HTTP request. A peer that accepts the connection but
- * never sends a response would otherwise leave the request, and with it the
- * whole poll tick, pending forever.
- */
-const DEFAULT_REQUEST_TIMEOUT_MS = 10_000;
-/**
- * Hard cap on the wall-clock time of one fetch, requests plus retry sleeps.
- * The sleep budget alone cannot bound a read because a single attempt can
- * consume an arbitrary amount of time before the response headers arrive.
- */
-const MAX_TOTAL_FETCH_DURATION_MS = 15_000;
-/**
- * Total time one fetch may spend sleeping between retries. The budget covers
- * the whole retry loop, not each sleep, so an upstream outage carrying a long
- * Retry-After cannot stall polling or delay worker startup. A server hint that
- * does not fit the remaining budget ends retries instead of being shortened,
- * because sending the next request before the hint expires would prolong
- * throttling.
- */
-export const MAX_TOTAL_RETRY_WAIT_MS = 4_000;
-const BASE_RETRY_DELAY_MS = 500;
-const MAX_RETRY_DELAY_MS = 2_000;
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-/** True when a fetch rejection was caused by our own abort timeout. */
-function isTimeoutError(error: unknown): boolean {
-  return error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError");
-}
-
-/** Render a failed attempt, naming a timeout instead of a bare abort. */
-function describeRequestFailure(error: unknown, url: string, timeoutMs: number): string {
-  if (isTimeoutError(error)) {
-    return `Sentry request timed out after ${timeoutMs}ms for ${url}`;
-  }
-  return `Sentry request failed for ${url}: ${(error as Error).message}`;
-}
-
-/** Exponential backoff with jitter, or the exact server hint when present. */
-function retryDelayMs(attempt: number, retryAfterMs?: number): number {
-  if (retryAfterMs !== undefined) return retryAfterMs;
-  const ceiling = Math.min(BASE_RETRY_DELAY_MS * 2 ** attempt, MAX_RETRY_DELAY_MS);
-  return ceiling + Math.random() * ceiling * 0.5;
-}
 
 /**
  * Split a Sentry search query on whitespace while keeping quoted phrases
@@ -158,7 +108,7 @@ export interface SentryIssue extends ErrorMonitorIssue {
   };
 }
 
-export interface SentryClientOptions {
+export interface SentryClientOptions extends SourceRequestTuning {
   /** An auth token, or a provider asked before every request (integration tokens expire). */
   authToken: string | (() => Promise<string>);
   organization: string;
@@ -166,15 +116,6 @@ export interface SentryClientOptions {
   project?: string;
   baseUrl?: string;
   query?: string;
-  fetchImpl?: typeof fetch;
-  /** Extra attempts after the first for transient failures (default 2). */
-  maxRetries?: number;
-  /** Hard per-request timeout in milliseconds (default 10s). */
-  requestTimeoutMs?: number;
-  /** Hard wall-clock cap for one fetch including retries (default 15s). */
-  maxTotalDurationMs?: number;
-  /** Sleep override so tests can avoid real backoff waits. */
-  sleepImpl?: (ms: number) => Promise<void>;
 }
 
 export class SentryClient implements ErrorMonitorProvider<SentryIssue> {
@@ -184,11 +125,7 @@ export class SentryClient implements ErrorMonitorProvider<SentryIssue> {
   readonly project?: string;
   private readonly baseUrl: string;
   private readonly query?: string;
-  private readonly fetchImpl: typeof fetch;
-  private readonly maxRetries: number;
-  private readonly requestTimeoutMs: number;
-  private readonly maxTotalDurationMs: number;
-  private readonly sleepImpl: (ms: number) => Promise<void>;
+  private readonly requester: SourceRequester;
   /**
    * Regression time per issue id, valid while `lastSeen` is unchanged: a
    * regression is caused by a new event, so a quiet issue needs no new read.
@@ -202,14 +139,12 @@ export class SentryClient implements ErrorMonitorProvider<SentryIssue> {
     this.project = options.project;
     this.baseUrl = (options.baseUrl || DEFAULT_SENTRY_BASE_URL).replace(/\/+$/, "");
     this.query = options.query;
-    this.fetchImpl = options.fetchImpl ?? fetch;
-    this.maxRetries = Math.max(0, options.maxRetries ?? DEFAULT_MAX_TRANSIENT_RETRIES);
-    this.requestTimeoutMs = Math.max(1, options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS);
-    this.maxTotalDurationMs = Math.max(
-      1,
-      options.maxTotalDurationMs ?? MAX_TOTAL_FETCH_DURATION_MS,
-    );
-    this.sleepImpl = options.sleepImpl ?? sleep;
+    this.requester = new SourceRequester({
+      ...options,
+      vendor: "Sentry",
+      authToken: this.authToken,
+      describeAuthFailure: (status) => `Sentry rejected the auth token (HTTP ${status})`,
+    });
   }
 
   /**
@@ -230,17 +165,7 @@ export class SentryClient implements ErrorMonitorProvider<SentryIssue> {
       : `/api/0/organizations/${encodeURIComponent(this.organization)}/issues/`;
     const url = `${this.baseUrl}${path}?${params.toString()}`;
 
-    const response = await this.requestWithRetry(url);
-
-    let body: Array<Record<string, unknown>>;
-    try {
-      body = (await response.json()) as Array<Record<string, unknown>>;
-    } catch (error) {
-      throw new SourceFetchError(
-        "unreadable",
-        `Sentry returned an unreadable response for ${url}: ${(error as Error).message}`,
-      );
-    }
+    const body = (await this.requester.requestJson(url)) as Array<Record<string, unknown>>;
     return body.map((raw) => {
       const id = String(raw.id);
       const shortId = String(raw.shortId ?? raw.id);
@@ -267,103 +192,6 @@ export class SentryClient implements ErrorMonitorProvider<SentryIssue> {
     });
   }
 
-  /**
-   * Send the issue request, retrying transient network/5xx failures a bounded
-   * number of times inside a single overall wait budget. Auth and rate-limit
-   * responses are classified immediately so the acquirer can keep its durable
-   * backoff behavior.
-   *
-   * Every attempt carries an abort timeout and the loop also has a wall-clock
-   * deadline, so a peer that accepts the connection and never responds cannot
-   * leave the tick (and the acquirer's `busy` flag) pending forever.
-   */
-  private async requestWithRetry(url: string): Promise<Response> {
-    const deadline = Date.now() + this.maxTotalDurationMs;
-    let spentWaitMs = 0;
-    /**
-     * Reserve the next sleep from the leftover budget. `undefined` means the
-     * budget is gone and retrying would only delay the failure. A server hint
-     * (`mustHonor`) that is longer than the remaining budget also returns
-     * `undefined`: sleeping only part of it would retry too early.
-     */
-    const takeWaitBudget = (candidate: number, mustHonor = false): number | undefined => {
-      const remaining = Math.min(MAX_TOTAL_RETRY_WAIT_MS - spentWaitMs, deadline - Date.now());
-      if (remaining <= 0) return undefined;
-      if (mustHonor && candidate > remaining) return undefined;
-      const wait = Math.min(candidate, remaining);
-      spentWaitMs += wait;
-      return wait;
-    };
-
-    for (let attempt = 0; ; attempt++) {
-      // Outside the request's try: a credential failure is already classified.
-      const token = await this.authToken();
-      const remainingMs = deadline - Date.now();
-      if (remainingMs <= 0) {
-        throw new SourceFetchError(
-          "unreadable",
-          `Sentry request timed out after ${this.maxTotalDurationMs}ms for ${url}`,
-        );
-      }
-      let response: Response;
-      try {
-        response = await this.fetchImpl(url, {
-          headers: {
-            Authorization: `Bearer ${token}`,
-            "Content-Type": "application/json",
-          },
-          signal: AbortSignal.timeout(Math.min(this.requestTimeoutMs, remainingMs)),
-        });
-      } catch (error) {
-        const wait = attempt >= this.maxRetries ? undefined : takeWaitBudget(retryDelayMs(attempt));
-        if (wait === undefined) {
-          throw new SourceFetchError(
-            "unreadable",
-            describeRequestFailure(error, url, this.requestTimeoutMs),
-          );
-        }
-        await this.sleepImpl(wait);
-        continue;
-      }
-
-      if (response.status === 401 || response.status === 403) {
-        throw new SourceFetchError(
-          "auth-failed",
-          `Sentry rejected the auth token (HTTP ${response.status})`,
-        );
-      }
-      if (response.status === 429) {
-        throw new SourceFetchError(
-          "rate-limited",
-          `Sentry rate-limited the request (HTTP 429) for ${url}`,
-          { retryAfterMs: parseRetryAfterMs(response) },
-        );
-      }
-      if (response.status >= 500 && response.status <= 599) {
-        const retryAfterMs = parseRetryAfterMs(response);
-        const wait =
-          attempt >= this.maxRetries
-            ? undefined
-            : takeWaitBudget(retryDelayMs(attempt, retryAfterMs), retryAfterMs !== undefined);
-        if (wait === undefined) {
-          throw new SourceFetchError(
-            "unreadable",
-            `Sentry API error (HTTP ${response.status}) for ${url}`,
-          );
-        }
-        await this.sleepImpl(wait);
-        continue;
-      }
-      if (!response.ok) {
-        throw new SourceFetchError(
-          "unreadable",
-          `Sentry API error (HTTP ${response.status}) for ${url}`,
-        );
-      }
-      return response;
-    }
-  }
-
   /** Shared-provider adapter entry point. */
   fetchIssues(): Promise<SentryIssue[]> {
     return this.fetchUnresolvedIssues();
@@ -384,7 +212,7 @@ export class SentryClient implements ErrorMonitorProvider<SentryIssue> {
     const url =
       `${this.baseUrl}/api/0/organizations/${encodeURIComponent(this.organization)}` +
       `/issues/${encodeURIComponent(issue.id)}/`;
-    const response = await this.requestWithRetry(url);
+    const response = await this.requester.request(url);
     const at = latestRegressionAt(await response.json());
     if (at !== null) this.regressions.set(issue.id, { lastSeen: issue.lastSeen, at });
     return at;
@@ -400,7 +228,7 @@ export class SentryClient implements ErrorMonitorProvider<SentryIssue> {
     const token = await this.authToken();
     let response: Response;
     try {
-      response = await this.fetchImpl(url, {
+      response = await this.requester.fetchImpl(url, {
         method: "POST",
         headers: {
           Authorization: `Bearer ${token}`,
@@ -409,12 +237,12 @@ export class SentryClient implements ErrorMonitorProvider<SentryIssue> {
         body: JSON.stringify({ text }),
         // The comment is posted from inside a poll tick, so it needs the same
         // bound as a read: a hung comment must not keep the tick busy forever.
-        signal: AbortSignal.timeout(this.requestTimeoutMs),
+        signal: AbortSignal.timeout(this.requester.requestTimeoutMs),
       });
     } catch (error) {
       if (isTimeoutError(error)) {
         throw new Error(
-          `Sentry comment request timed out after ${this.requestTimeoutMs}ms for ${url}`,
+          `Sentry comment request timed out after ${this.requester.requestTimeoutMs}ms for ${url}`,
         );
       }
       throw error;
@@ -455,44 +283,18 @@ export class SentryClient implements ErrorMonitorProvider<SentryIssue> {
     if (issue.metadata?.type) errorLines.push(`- **Exception type**: ${issue.metadata.type}`);
     if (issue.metadata?.value) errorLines.push(`- **Exception message**: ${issue.metadata.value}`);
     if (issue.metadata?.filename) errorLines.push(`- **File**: ${issue.metadata.filename}`);
-    return [
-      `# ${errorMonitorTaskTitle(issue.shortId, issue.title)}`,
-      "",
-      "## Error",
-      "",
-      untrustedContentBlock(errorLines.join("\n"), "sentry issue"),
-      "",
-      "## Task",
-      "",
-      ...(regressedAt === undefined
-        ? []
-        : [
-            `This issue was handled before, marked resolved, and regressed on ${new Date(regressedAt).toISOString()}.`,
-            "Check why any earlier fix did not hold before changing code.",
-            "",
-          ]),
-      "Reproduce the root cause of this error from the details above, implement the",
-      "minimal fix in this repository, and add or adjust tests covering the failure",
-      "path. Do not change unrelated behavior.",
-      "",
-      "Fix the cause, not the symptom. Do not catch and ignore the error, return a",
-      "default or empty value, or skip the failing step, unless the code clearly treats",
-      "that case as valid. If the error comes from invalid input or state (an unknown",
-      "ID or code, a missing record, a malformed value), validate where it enters and",
-      "reject it with a clear, specific error, so callers and users see what went wrong",
-      "and error reporting still works: replace the crash, not the failure. If the",
-      "correct behavior is a product decision the code does not settle, raise the",
-      "explicit error and say in your summary what a person should decide.",
-      "",
-      "In commit messages and your summary, do not put a closing keyword (fix, fixes,",
-      "close, resolve, and similar) in front of the Sentry ID: Sentry would mark the",
-      "issue resolved before the fix ships.",
-      "",
-      "If the issue is already fixed, cannot be reproduced from this repository, or",
-      "needs no code change, make no changes and explain why; the run is recorded as",
-      "a successful no-op.",
-      "",
-    ].join("\n");
+    return errorMonitorTaskMarkdown({
+      displayId: issue.shortId,
+      title: issue.title,
+      source: "sentry issue",
+      facts: errorLines,
+      regressedAt,
+      referenceNote: [
+        "In commit messages and your summary, do not put a closing keyword (fix, fixes,",
+        "close, resolve, and similar) in front of the Sentry ID: Sentry would mark the",
+        "issue resolved before the fix ships.",
+      ],
+    });
   }
 }
 
@@ -509,15 +311,4 @@ function latestRegressionAt(body: unknown): number | null {
     if (Number.isFinite(at) && (latest === null || at > latest)) latest = at;
   }
   return latest;
-}
-
-/** Interpret a `Retry-After` header as milliseconds, when the server sent one. */
-function parseRetryAfterMs(response: Response): number | undefined {
-  const header = response.headers.get("retry-after");
-  if (!header) return undefined;
-  const seconds = Number(header);
-  if (Number.isFinite(seconds) && seconds >= 0) return seconds * 1000;
-  const at = Date.parse(header);
-  if (Number.isFinite(at)) return Math.max(0, at - Date.now());
-  return undefined;
 }

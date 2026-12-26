@@ -1,15 +1,15 @@
 /**
  * `devintern worker advise dismiss|fixed|reopen <key>`: record a person's decision
- * about an advisor finding, or (dismiss and reopen) an opportunity. `advise` itself is a read command
+ * about an advisor finding, or (dismiss and reopen) an opportunity or a result. `advise` itself is a read command
  * (`dashboard-read-advisor.ts`).
  */
 
 import { parseArgs } from "util";
 
-import { isOpportunityKey, setAdvisorStatus } from "../advisor/change-status";
+import { advisorNoun, setAdvisorStatus } from "../advisor/change-status";
 import type { AdvisorStatusChange } from "../advisor/change-status";
 import type { FindingAction } from "../advisor/evaluate";
-import type { AdvisorFinding, AdvisorOpportunity } from "../advisor/types";
+import type { AdvisorFinding, AdvisorOpportunity, AutomationResult } from "../advisor/types";
 import { reportCommandFailure } from "../cli/command-failure";
 import type { CommandFailure } from "../cli/command-failure";
 import { writeStderr, writeStdout } from "../cli/stdio";
@@ -30,7 +30,8 @@ const HELP: Record<AdviseAction, string> = {
     "Usage: devintern worker advise dismiss <key> [--reason <text>] [--json] [--workspace <path>]",
     "",
     "Hide an advisor finding. It opens again when it gets 1.5 times worse (a share: or reaches",
-    "100%), or when the problem goes away and comes back. A dismissed opportunity never returns.",
+    "100%), or when the problem goes away and comes back. A dismissed opportunity or result of an",
+    "added automation never returns.",
     "`devintern worker advise` lists the keys.",
     "",
   ].join("\n"),
@@ -45,8 +46,8 @@ const HELP: Record<AdviseAction, string> = {
   reopen: [
     "Usage: devintern worker advise reopen <key> [--json] [--workspace <path>]",
     "",
-    "Show a dismissed advisor finding or opportunity again, or take back that a finding was marked",
-    "as fixed: all its runs count again. `devintern worker advise --all` lists the keys.",
+    "Show a dismissed advisor finding, opportunity or result again, or take back that a finding was",
+    "marked as fixed: all its runs count again. `devintern worker advise --all` lists the keys.",
     "",
   ].join("\n"),
 };
@@ -76,7 +77,10 @@ const FAILED_TO: Record<AdviseAction, string> = {
   reopen: "reopen the finding",
 };
 
-function successText({ key, status }: AdvisorFinding | AdvisorOpportunity): string {
+function successText({
+  key,
+  status,
+}: AdvisorFinding | AdvisorOpportunity | AutomationResult): string {
   if (status === "resolved") return `✅ ${key} is no longer reported, so it is now resolved.`;
   if (status === "fixed") {
     return `✅ ${key} is now marked as fixed. Only runs that start from now on count for it.`;
@@ -85,15 +89,15 @@ function successText({ key, status }: AdvisorFinding | AdvisorOpportunity): stri
 }
 
 function refusal(key: string, reason: "not_found" | "resolved" | "not_a_problem"): CommandFailure {
+  const noun = advisorNoun(key);
   if (reason === "not_a_problem") {
     return {
       code: "invalid_arguments",
-      message: `"${key}" is an opportunity, not a problem to mark as fixed`,
+      message: `"${key}" is ${noun === "result" ? "a" : "an"} ${noun}, not a problem to mark as fixed`,
       hints: [`   Hide it with \`devintern worker advise dismiss ${key}\`.`],
       subject: { command: "worker advise" },
     };
   }
-  const noun = isOpportunityKey(key) ? "opportunity" : "finding";
   return {
     code: "not_found",
     message:
@@ -161,7 +165,13 @@ export function runWorkerAdviseAction(
   }
   if (!change.ok) return fail(refusal(key, change.reason));
   const { ok: _ok, ...changed } = change;
-  const text = successText("finding" in changed ? changed.finding : changed.opportunity);
+  const item =
+    "finding" in changed
+      ? changed.finding
+      : "result" in changed
+        ? changed.result
+        : changed.opportunity;
+  const text = successText(item);
   sinks.log(sinks.json ? JSON.stringify(changed) : text);
   return 0;
 }

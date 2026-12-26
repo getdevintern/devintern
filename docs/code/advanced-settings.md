@@ -4,7 +4,7 @@ sidebarLabel: "Advanced Settings"
 description: "Use when tuning DevIntern Code run limits, the auto-review loop, logging, telemetry, the output directory, prompt overrides, tracker status settings, or checking setup with devintern doctor."
 section: "Automation Reference"
 order: 0.3
-dateModified: 2026-12-24
+dateModified: 2026-12-26
 ---
 
 # Advanced Settings
@@ -87,6 +87,7 @@ Files you want to keep and show in the dashboard are registered separately as ru
 | `setup_completed`, `worker_init_completed`                            | Setup finishes                                                                         |
 | `setup_failed`, `setup_declined`, `worker_init_failed`                | Setup stops on a problem or you decline to continue, with the last step reached        |
 | `setup_abandoned`                                                     | You leave setup with Ctrl+C or by closing input, with the last step reached            |
+| `setup_suggestions_shown`, `setup_pack_added`                         | The end of worker setup suggests bundled automations, and you add one. They carry only the ids of the bundled packs and their number |
 | `task_run`, `worker_task_run`                                         | A task run ends; they also say whether it opened a pull request                        |
 
 `DEVINTERN_TELEMETRY_DISABLED=1` turns all of these off.

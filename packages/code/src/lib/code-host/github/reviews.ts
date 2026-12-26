@@ -57,6 +57,7 @@ export class GitHubReviewsClient {
   private token?: string;
   private oauth?: ReviewsCredential["oauth"];
   private appAuth?: GitHubAppAuth;
+  private maxRetries?: number;
 
   /**
    * Create a GitHub reviews API client.
@@ -69,6 +70,7 @@ export class GitHubReviewsClient {
     this.token = token;
     this.oauth = oauth;
     this.appAuth = appAuth;
+    this.maxRetries = config.maxRetries;
   }
 
   /**
@@ -99,7 +101,7 @@ export class GitHubReviewsClient {
 
   /** `fetchWithRetry`, reporting a rejected token to the stored connection. */
   private async authorizedFetch(token: string, url: string, init: RequestInit): Promise<Response> {
-    const response = await Utils.fetchWithRetry(url, init);
+    const response = await Utils.fetchWithRetry(url, init, { maxRetries: this.maxRetries });
     if (response.status === 401) await this.oauth?.reportRejected(token);
     return response;
   }

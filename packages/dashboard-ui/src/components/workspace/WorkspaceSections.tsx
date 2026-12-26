@@ -39,6 +39,7 @@ import {
   describeRemote,
   formatSeconds,
   scheduleLabel,
+  monitorTarget,
   trackerLabel,
   workingHoursLabel,
 } from "@/components/workspace/workspace-model";
@@ -596,7 +597,7 @@ export function MonitorsTable({ monitors }: { monitors: WorkspaceErrorMonitorVie
         <TableHeader>
           <TableRow>
             <TableHead className="px-4">Monitor</TableHead>
-            <TableHead className="px-4">Project</TableHead>
+            <TableHead className="px-4">Watches</TableHead>
             <TableHead className="px-4">Repository</TableHead>
             <TableHead className="px-4">Cadence</TableHead>
             <TableHead className="px-4">Status</TableHead>
@@ -611,17 +612,17 @@ export function MonitorsTable({ monitors }: { monitors: WorkspaceErrorMonitorVie
                   <code className="font-mono text-xs text-subtle-foreground">{monitor.query}</code>
                 ) : null}
               </TableCell>
-              <TableCell className="px-4" data-label="Project">
+              <TableCell className="px-4" data-label="Watches">
                 <div>
                   <div>
                     {trackerLabel(monitor.provider)}{" "}
                     <span className="font-mono text-xs text-muted-foreground">
-                      {monitor.organization}/{monitor.project}
+                      {monitorTarget(monitor)}
                     </span>
                   </div>
-                  {monitor.baseUrl ? (
+                  {(monitor.baseUrl ?? monitor.site) ? (
                     <div className="font-mono text-xs text-subtle-foreground">
-                      {monitor.baseUrl}
+                      {monitor.baseUrl ?? monitor.site}
                     </div>
                   ) : null}
                 </div>

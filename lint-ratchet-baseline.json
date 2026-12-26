@@ -157,9 +157,6 @@
     "complexity": 1,
     "max-lines": 1
   },
-  "packages/code/src/lib/init/worker-sentry-noninteractive.ts": {
-    "complexity": 1
-  },
   "packages/code/src/lib/init/worker-sentry-setup.ts": {
     "complexity": 1
   },
@@ -317,9 +314,6 @@
   },
   "packages/code/src/lib/workspace/add-command.ts": {
     "complexity": 2
-  },
-  "packages/code/src/lib/workspace/config-error-monitors.ts": {
-    "complexity": 1
   },
   "packages/code/src/lib/workspace/config-teams-repos.ts": {
     "complexity": 1

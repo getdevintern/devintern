@@ -1,7 +1,7 @@
 /**
  * `[workspace].mode = "automations_only"`: the worker runs only scheduled
  * `[[automations]]` (all with `open_pr = false`) and `devintern worker add`
- * tasks, whatever credentials are present. Tracker polling, Sentry monitors,
+ * tasks, whatever credentials are present. Tracker polling, error monitors,
  * estimations, relay events, PR review / @mention handling, CI fixes,
  * conflict resolution, base sync, auto-merge, and stacked-PR maintenance are
  * off, and no task opens a PR.
@@ -26,7 +26,7 @@ export const AUTOMATIONS_ONLY_REASON = "automations-only mode";
 /** Handlers {@link isAutomationsOnly} turns off, in the order the doctor lists them. */
 export const AUTOMATIONS_ONLY_DISABLED_HANDLERS = [
   "tracker polling",
-  "Sentry monitors",
+  "error monitors",
   "estimations",
   "relay events",
   "PR creation",

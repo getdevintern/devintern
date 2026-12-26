@@ -51,7 +51,7 @@ Schedules use the worker host's timezone. The CI-based packs read run history th
 
 `review-lessons` counts only feedback from reviewers with write access to the repository, and it skips lessons that add undocumented commands, network calls, or secrets, or that loosen a check; it lists those in its report instead. Its pull requests edit the instruction files your coding agents follow. Keep those files under `CODEOWNERS` or on your auto-merge deny list so a human reviews every change to them.
 
-The [advisor](./advisor.md#opportunities) suggests `dependency-security` and `docs-drift` for the repositories whose files show a use for them.
+The [advisor](./advisor.md#opportunities) suggests `dependency-security`, `docs-drift`, `ci-red-fixer`, `flaky-test-finder`, and `review-lessons` for the repositories whose files, CI runs, or reviews show a use for them.
 
 ## `add` options
 
@@ -67,7 +67,7 @@ The [advisor](./advisor.md#opportunities) suggests `dependency-security` and `do
 The installed entry is an ordinary automation. Edit it in `workspace.toml` to change `cron` or add `harness`, `model`, and `effort` to [choose the agent](./automations.md#choosing-the-agent-per-schedule), and edit `~/.devintern/prompts/<id>.md` to tighten the prompt with project-specific commands.
 
 ```toml
-# Installed from automation pack "dependency-security" (version 1). ...
+# Installed from automation pack "dependency-security" (version 1). Added 2026-12-02T08:30:15Z. ...
 [[automations]]
 id = "dependency-security"
 enabled = true
@@ -77,6 +77,8 @@ open_pr = true
 allow_no_changes = true
 prompt_file = "prompts/dependency-security.md"
 ```
+
+Keep the comment above the entry: the [advisor](./advisor.md#results-of-added-automations) reads the pack and the date from it to show what the automation has delivered.
 
 Running `add` again for an unchanged entry does nothing. If the entry or its prompt file was edited, or a newer DevIntern release changed the pack (its version in the comment goes up), `add` refuses to overwrite it. It also never replaces an existing `prompts/<id>.md` with different content. Run `devintern automations show <pack>` to compare, then edit the entry by hand or install the new version under another `--id`. Packs installed before `prompt_file` existed keep their inline `prompt` and still count as unchanged.
 

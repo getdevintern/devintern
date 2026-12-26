@@ -440,7 +440,7 @@ export async function runWorkspaceWorker(options: RunWorkspaceWorkerOptions): Pr
   const queues = openWorkerQueues(runtime, workspaceDir);
   assertWorkspaceHasWork(config, queues.retryQueue, queues.injectedTasks, multiTeam, initialQuery);
   if (isAutomationsOnly(config)) {
-    console.log("🤖 [fleet] automations-only mode: no tracker, Sentry, relay, or PR work");
+    console.log("🤖 [fleet] automations-only mode: no tracker, error-monitor, relay, or PR work");
   }
 
   const state = openWorkspaceState(workspaceDir);

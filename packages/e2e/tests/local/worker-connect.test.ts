@@ -64,6 +64,7 @@ const WORKER_CONNECT_TARGETS = [
   "azure-devops",
   "jira",
   "sentry",
+  "datadog",
   "status",
 ];
 
@@ -322,7 +323,7 @@ const validationCases: Array<{
     name: "unsupported target",
     args: () => ["bogus"],
     error:
-      "Unsupported connect target 'bogus'. Available: github, gitlab, linear, asana, trello, azure-devops, jira, sentry, status.",
+      "Unsupported connect target 'bogus'. Available: github, gitlab, linear, asana, trello, azure-devops, jira, sentry, datadog, status.",
   },
   {
     name: "--team with status",
@@ -335,9 +336,9 @@ const validationCases: Array<{
     error: "--team is only valid for the GitHub and tracker connect targets.",
   },
   {
-    name: "--repo with a non-sentry target",
+    name: "--repo with a target that has no error monitors",
     args: () => ["github", "--repo", "acme-app"],
-    error: "--repo is only valid for Sentry connect.",
+    error: "--repo is only valid for Sentry and Datadog connect.",
   },
   {
     name: "--disconnect with a non-gitlab target",
@@ -345,9 +346,9 @@ const validationCases: Array<{
     error: "--disconnect is only valid for the GitLab and Jira connect targets.",
   },
   {
-    name: "--site with a non-jira target",
+    name: "--site with a target that has no site",
     args: () => ["linear", "--site", "acme.atlassian.net"],
-    error: "--site is only valid for the Jira connect target.",
+    error: "--site is only valid for the Jira and Datadog connect targets.",
   },
   {
     name: "--api-token with a non-jira target",

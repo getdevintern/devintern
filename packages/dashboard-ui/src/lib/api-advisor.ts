@@ -1,4 +1,4 @@
-/** The advisor: recurring problems in the recorded history, and automations worth trying. */
+/** The advisor: recurring problems in the recorded history, what is worth trying, and what added automations delivered. */
 
 export type AdvisorSeverity = "info" | "warning";
 const ADVISOR_STATUSES = ["open", "dismissed", "fixed", "resolved"] as const;
@@ -41,12 +41,12 @@ export interface AdvisorSkippedCheck {
 
 /** Something a repository could gain from. Not a problem: it has no severity. */
 export interface AdvisorOpportunity {
-  /** `pack:<packId>:<repo>` for a pack. */
+  /** `pack:<packId>:<repo>` for a pack, else `<check>:<subject>`. */
   key: string;
   status: "open" | "dismissed" | "resolved";
   repo: string;
   title: string;
-  /** Names the evidence in the repository. */
+  /** Names the evidence in the repository or in the recorded history. */
   detail: string;
   /** Newer servers may send other kinds; those get no button. */
   action: { kind: string; packId?: string };
@@ -67,6 +67,20 @@ export function addPackAction({
   return action.kind === "add_pack" && action.packId ? { packId: action.packId, repo } : null;
 }
 
+/** What an automation added from a pack delivered since `addedAt`. */
+export interface AutomationResult {
+  /** `automation-result:<automationId>`. */
+  key: string;
+  status: "open" | "dismissed";
+  automationId: string;
+  /** `Docs drift on web-app`. */
+  title: string;
+  /** `3 PRs merged, 1 open`. */
+  detail: string;
+  addedAt: number;
+  dismissedReason?: string;
+}
+
 /** `GET /api/advisor?all=true`. */
 export interface AdvisorResponse {
   evaluatedAt: number;
@@ -81,6 +95,8 @@ export interface AdvisorResponse {
   opportunities?: AdvisorOpportunity[];
   /** Open opportunities left out of the list. */
   moreOpportunities?: number;
+  /** A few open ones and every dismissed one; absent when they could not be counted. */
+  results?: AutomationResult[];
 }
 
 /** Findings of every status; the views filter, so they share one recording in the demo. */
@@ -89,7 +105,7 @@ export const ADVISOR_URL = "/api/advisor?all=true";
 /** Findings change slowly, and every read evaluates the checks. */
 export const ADVISOR_POLL_MS = 60_000;
 
-/** Dispatched after a finding or opportunity changed, so its lists reload at once. */
+/** Dispatched after anything the advisor lists changed, so its lists reload at once. */
 export const ADVISOR_CHANGED_EVENT = "devintern:advisor-changed";
 
 /** Longest dismissal reason the server accepts. */
@@ -97,11 +113,12 @@ export const MAX_DISMISS_REASON_CHARS = 500;
 
 export type AdvisorAction = "dismiss" | "fixed" | "reopen";
 
-/** The status in a `{ finding }` or `{ opportunity }` answer, or undefined when it has none. */
+/** The status in a `{ finding }`, `{ opportunity }` or `{ result }` answer, or undefined when it has none. */
 function answeredStatus(body: unknown): AdvisorStatus | undefined {
   if (typeof body !== "object" || body === null) return undefined;
-  const item =
-    "finding" in body ? body.finding : "opportunity" in body ? body.opportunity : undefined;
+  const item = Object.entries(body).find(([name]) =>
+    ["finding", "opportunity", "result"].includes(name),
+  )?.[1] as unknown;
   if (typeof item !== "object" || item === null || !("status" in item)) return undefined;
   const { status } = item;
   return ADVISOR_STATUSES.find((known) => known === status);
@@ -110,7 +127,7 @@ function answeredStatus(body: unknown): AdvisorStatus | undefined {
 /**
  * Dismiss a finding, mark it as fixed, or reopen it
  * (`POST /api/advisor/findings/:key/dismiss|fixed|reopen`). Dismiss and reopen
- * take an opportunity's key too.
+ * take the key of an opportunity or a result too.
  * `status` is what the finding became: a reopened one is `resolved` when its
  * check no longer reports it.
  */

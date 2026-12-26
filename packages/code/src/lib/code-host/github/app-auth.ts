@@ -7,6 +7,8 @@ import { Utils } from "../../utils";
 export interface GitHubAppConfig {
   appId: string;
   privateKey: string;
+  /** Repeats of a failed request (default: those of `fetchWithRetry`). */
+  maxRetries?: number;
 }
 
 interface InstallationToken {
@@ -81,6 +83,7 @@ export class GitHubAppAuth {
   private appId: string;
   private privateKey: string;
   private baseUrl: string;
+  private maxRetries?: number;
   private cache: InstallationCache = {};
   private appInfoCache?: GitHubAppInfo;
 
@@ -93,6 +96,7 @@ export class GitHubAppAuth {
   constructor(config: GitHubAppConfig, baseUrl = "https://api.github.com") {
     this.appId = config.appId;
     this.privateKey = config.privateKey;
+    this.maxRetries = config.maxRetries;
     this.baseUrl = baseUrl;
   }
 
@@ -100,22 +104,25 @@ export class GitHubAppAuth {
    * Load GitHub App configuration from environment variables.
    *
    * @param env - Environment to read (defaults to `process.env`)
+   * @param options - Settings that do not come from the environment; `quiet`
+   *   leaves out the message about an unreadable private key
    * @returns Configured auth instance, or `null` when env vars are missing
    */
   static fromEnvironment(
     env: Record<string, string | undefined> = process.env,
+    { quiet, ...options }: Pick<GitHubAppConfig, "maxRetries"> & { quiet?: boolean } = {},
   ): GitHubAppAuth | null {
     const appId = env.GITHUB_APP_ID;
     if (!appId) {
       return null;
     }
 
-    const privateKey = GitHubAppAuth.loadPrivateKey(env);
+    const privateKey = GitHubAppAuth.loadPrivateKey(env, quiet);
     if (!privateKey) {
       return null;
     }
 
-    return new GitHubAppAuth({ appId, privateKey });
+    return new GitHubAppAuth({ appId, privateKey, ...options });
   }
 
   /**
@@ -123,14 +130,18 @@ export class GitHubAppAuth {
    *
    * @returns PEM private key text, or `null` on failure
    */
-  private static loadPrivateKey(env: Record<string, string | undefined>): string | null {
+  private static loadPrivateKey(
+    env: Record<string, string | undefined>,
+    quiet = false,
+  ): string | null {
     // Try file path first
     const keyPath = env.GITHUB_APP_PRIVATE_KEY_PATH;
     if (keyPath) {
       try {
         return readFileSync(keyPath, "utf8");
       } catch (error) {
-        console.error(`Failed to read GitHub App private key from ${keyPath}: ${error}`);
+        if (!quiet)
+          console.error(`Failed to read GitHub App private key from ${keyPath}: ${error}`);
         return null;
       }
     }
@@ -141,7 +152,7 @@ export class GitHubAppAuth {
       try {
         return Buffer.from(keyBase64, "base64").toString("utf8");
       } catch (error) {
-        console.error(`Failed to decode GitHub App private key from base64: ${error}`);
+        if (!quiet) console.error(`Failed to decode GitHub App private key from base64: ${error}`);
         return null;
       }
     }
@@ -193,14 +204,16 @@ export class GitHubAppAuth {
    * @param path - API path below the base URL, starting with `/`
    */
   private requestAsApp(method: "GET" | "POST", path: string): Promise<Response> {
-    return Utils.fetchWithRetry(`${this.baseUrl}${path}`, {
-      method,
-      headers: {
-        Authorization: `Bearer ${this.generateJWT()}`,
-        Accept: "application/vnd.github.v3+json",
-        "User-Agent": "devintern",
-      },
-    });
+    const headers = {
+      Authorization: `Bearer ${this.generateJWT()}`,
+      Accept: "application/vnd.github.v3+json",
+      "User-Agent": "devintern",
+    };
+    return Utils.fetchWithRetry(
+      `${this.baseUrl}${path}`,
+      { method, headers },
+      { maxRetries: this.maxRetries },
+    );
   }
 
   /**
