@@ -42,6 +42,7 @@ import { workspaceHasGitHubAccess } from "./worker-init-activation";
 import { REAL_TRACKER_HINT } from "./worker-init-try";
 import { emptyOutcome } from "./worker-init-run";
 import type { PromptRun, WorkerInitDeps, WorkerInitResult } from "./worker-init-run";
+import { offerSuggestions } from "./worker-init-suggestions";
 import { runWorkerInitSteps } from "./worker-init-steps";
 
 export { renderLaunchdPlist, renderSystemdUnit } from "../worker/service";
@@ -269,6 +270,8 @@ export async function runWorkerInit(deps: WorkerInitDeps = {}): Promise<WorkerIn
       serviceInstall: outcome.service.serviceInstall,
       githubApp: outcome.githubApp,
     });
+    // After the completion event: leaving the suggestions is not an abandoned setup.
+    await offerSuggestions(run);
     return {
       ok: true,
       ready: outcome.blockers.length === 0,

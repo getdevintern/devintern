@@ -85,7 +85,9 @@ In the dashboard, opportunities are under **Worth trying** on **Overview**, belo
 | **Discuss**        | Opens the [assistant](./dashboard.md#dashboard-assistant) with the opportunity quoted                                                                                                  | `admin`                         |
 | **Dismiss**        | Hides it for good, with a reason if you like. **Reopen** under **Dismissed** shows it again                                                                                            | `act`                           |
 
-In the terminal, `devintern worker advise` lists them, with the command that adds a pack the lines to set for a worker feature, or a link to the guide for anything else:
+At the end of `devintern worker init`, the packs that fit the repository you set up are offered.
+
+In the terminal, `devintern worker advise` lists them, with the command that adds a pack, the lines to set for a worker feature, or a link to the guide for anything else:
 
 ```text
 💡 Keep web-app's dependencies free of known vulnerabilities
@@ -155,12 +157,12 @@ DevIntern commits with the git identity of the worker's host, which may be yours
 - What cannot be read never counts as gone: without a checkout, or with files that cannot be read, nothing new is suggested from them, and what was already suggested stays. This applies to each repository on its own: the suggestions of the others still go away once you act on them.
 - Files listed in the root `.gitignore` do not count, and symlinks are not followed.
 - `manual_only` repositories get no suggestions.
-- Files are read from the worker's own checkout of a repository. A repository has none until the worker has run an automation or a pull request job there, so a new one gets no suggestions from its files at first.
+- Files are read from the worker's own checkout of a repository. A repository has none until the worker has run an automation or a pull request job there, so a new one gets no suggestions from its files at first. `devintern worker init` reads the checkout you run it in instead.
 - `Needs` is left out once the worker has found `gh` or `glab` installed and signed in.
 
 ### CI, review, and pull request history
 
-The running worker looks each repository up on its code host at most once a day, starting a few minutes after it starts, with the [credentials](./configuration.md#github-authentication) its runs in that repository use. It stores counts, and times and results for DevIntern's own pull requests, never names or text. `devintern worker advise`, the dashboard, and MCP show the stored counts and do not contact the code host.
+The running worker looks each repository up on its code host at most once a day, starting a few minutes after it starts, with the [credentials](./configuration.md#github-authentication) its runs in that repository use. It stores counts, and times and results for DevIntern's own pull requests, never names or text. `devintern worker advise`, the dashboard, and MCP show the stored counts and do not contact the code host. `devintern worker init` looks the repository up once itself, for at most 10 seconds.
 
 - On GitHub, only GitHub Actions runs count, and the token or App needs **Actions** (read) and **Pull requests** (read). `feature:auto-merge` and `feature:ci-repair` also need **Contents** (read), **Commit statuses** (read), and for a GitHub App **Checks** (read).
 - GitLab needs [code host support](./gitlab-integration.md) turned on. `flaky-test-finder` is never suggested there, because GitLab lists retried jobs only one pipeline at a time.
