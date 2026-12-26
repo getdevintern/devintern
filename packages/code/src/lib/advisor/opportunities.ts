@@ -8,6 +8,7 @@ import { existsSync } from "fs";
 
 import { configureSqliteConnection } from "../state/sqlite";
 import { assertStateDbWritable } from "../state/state-write-guard";
+import type { RepoConfig } from "../workspace/config-types";
 import { readHostActivity } from "./host-store";
 import { withReadDb } from "./read-db";
 import { mergeOpportunities, selectShown } from "./opportunity-state";
@@ -16,7 +17,12 @@ import {
   readStoredOpportunities,
   writeOpportunities,
 } from "./opportunity-store";
-import { packOpportunities, withAutomationIds } from "./pack-opportunities";
+import {
+  packOpportunities,
+  packRequirements,
+  readPackWorkspace,
+  withAutomationIds,
+} from "./pack-opportunities";
 import type { PackEvaluation } from "./pack-opportunities";
 import type { AdvisorOpportunity, AdvisorReport } from "./types";
 
@@ -38,6 +44,32 @@ function evaluatePacks({ dbPath, workspaceDir, checkouts, now = Date.now() }: Op
   return withReadDb(dbPath, (db) =>
     packOpportunities(workspaceDir, (repo) => readHostActivity(db, repo, now), checkouts),
   );
+}
+
+/**
+ * The repositories packs can go to, with what a pack still needs there, as the
+ * opportunities name it. Null when the workspace configuration cannot be read.
+ */
+export function packRepositories({
+  dbPath,
+  workspaceDir,
+  now = Date.now(),
+}: OpportunityTarget): { name: string; requires?: string[] }[] | null {
+  const workspace = readPackWorkspace(workspaceDir);
+  if (!workspace) return null;
+  const cliReady = (repo: RepoConfig): boolean | null | undefined => {
+    if (!existsSync(dbPath)) return undefined;
+    try {
+      return withReadDb(dbPath, (db) => readHostActivity(db, repo, now))?.cliReady;
+    } catch {
+      // An unreadable database: name the requirement.
+      return undefined;
+    }
+  };
+  return workspace.config.repos.map((repo) => {
+    const requires = packRequirements(workspace, repo, cliReady(repo));
+    return { name: repo.name, ...(requires ? { requires } : {}) };
+  });
 }
 
 /**

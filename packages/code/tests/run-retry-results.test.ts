@@ -58,7 +58,7 @@ describe("retryResultFilter", () => {
         taskKey: "2026-08-31t21-00-00-845z",
         automationId: "weekly-cleanup",
       }),
-    ).toEqual({ automationId: "weekly-cleanup", origin: "manual" });
+    ).toEqual({ automationId: "weekly-cleanup", origin: "manual", trial: false });
   });
 
   test("runs with nothing to match on resolve no filter", () => {

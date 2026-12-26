@@ -9,7 +9,7 @@ dateModified: 2026-12-26
 
 # Workspace Advisor
 
-The advisor looks through your workspace's recorded runs and schedules for problems that keep coming back, and shows each one with its numbers and a next step. It also suggests [bundled automations that fit your repositories](#opportunities). It only reads and reports: it never changes your configuration, starts a run, or calls an agent.
+The advisor looks through your workspace's recorded runs and schedules for problems that keep coming back, and shows each one with its numbers and a next step. It also suggests [bundled automations that fit your repositories](#opportunities). It only reads and reports: it never changes your configuration by itself, starts a run, or calls an agent.
 
 The worker checks once a day and shortly after it starts. There is nothing to turn on.
 
@@ -68,7 +68,17 @@ For problems with the setup itself, such as missing credentials, run [`devintern
 
 ## Opportunities
 
-An opportunity is an [automation pack](./automation-packs.md) that would be useful in one of your repositories, judged by its files and by its recent CI runs and reviews on GitHub or GitLab. It is not a problem, so it is listed apart from the findings and never appears in the Inbox. Opportunities are shown by `devintern worker advise`, its `--json` output, and MCP; the dashboard does not show them yet.
+An opportunity is an [automation pack](./automation-packs.md) that would be useful in one of your repositories, judged by its files and by its recent CI runs and reviews on GitHub or GitLab. It is not a problem, so it is listed apart from the findings and never appears in the Inbox.
+
+In the dashboard, opportunities are under **Worth trying** on **Overview**, below the findings:
+
+| Button             | What it does                                                                                                                                          | [Access](./dashboard-access.md) |
+| ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------- |
+| **Add automation** | Shows the prompt, schedule, and next run, and adds the automation when you confirm. See [Add from the dashboard](./automation-packs.md#add-from-the-dashboard) | `admin`                         |
+| **Discuss**        | Opens the [assistant](./dashboard.md#dashboard-assistant) with the opportunity quoted                                                                  | `admin`                         |
+| **Dismiss**        | Hides it for good, with a reason if you like. **Reopen** under **Dismissed** shows it again                                                           | `act`                           |
+
+In the terminal, `devintern worker advise` lists them with the command that adds each one:
 
 ```text
 💡 Keep web-app's dependencies free of known vulnerabilities
@@ -79,7 +89,7 @@ An opportunity is an [automation pack](./automation-packs.md) that would be usef
    Key:  pack:dependency-security:web-app
 ```
 
-Nothing is installed until you run the `Add` command.
+Nothing is installed until you confirm it in the dashboard or run the `Add` command.
 
 | Pack | Suggested when | Read from |
 | --- | --- | --- |

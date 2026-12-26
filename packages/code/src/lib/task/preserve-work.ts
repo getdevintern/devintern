@@ -33,6 +33,7 @@
  * as the delivery commit skips them (`utils/git-stage.ts`).
  */
 
+import { isTrialRun } from "../automation/trial-env";
 import { isWorkerTaskProcess, runContext } from "../cli/context";
 import { isShuttingDown } from "../cli/shutdown-state";
 import type { Git } from "../dependencies/stack-git";
@@ -47,6 +48,7 @@ import { PRManager } from "../code-host/manager";
 import type { RepositoryVisibility } from "../code-host/shared";
 import { confidentialPushBlocker } from "./confidential";
 import { neutralizeTaskCommits } from "./confidential-commits";
+import { isSecretLikePath } from "./secret-paths";
 import { wipCommitMessage } from "./wip-commit-message";
 
 /** What {@link preserveUnfinishedWork} did. */
@@ -80,17 +82,6 @@ export interface PreserveWorkInput {
     /** Repository visibility; the branch is pushed only when `private`. */
     visibility: () => Promise<RepositoryVisibility | undefined>;
   };
-}
-
-/** Templates are committed on purpose; anything else under these names is a secret. */
-const ENV_TEMPLATE = /^\.env\.(example|sample|template|dist|defaults)$/i;
-const SECRET_FILE =
-  /^(\.env(\..*)?|.*\.(pem|key|p12|pfx|jks|keystore|kdbx)|id_(rsa|dsa|ecdsa|ed25519)|\.netrc|\.npmrc|\.pypirc|credentials(\.json)?|service-account.*\.json)$/i;
-
-/** Whether `path` (repo-relative) names a file that commonly holds credentials. */
-export function isSecretLikePath(path: string): boolean {
-  const name = path.split("/").pop() ?? path;
-  return SECRET_FILE.test(name) && !ENV_TEMPLATE.test(name);
 }
 
 /** `a, b, c (+N more)` for an outcome note. */
@@ -338,8 +329,10 @@ export async function finishUnfinishedRun(
 ): Promise<void> {
   let note: string | undefined;
   let work: RunWork | undefined;
-  // A stopped or interrupted run publishes nothing; its worktree is kept.
-  const preserve = !isShuttingDown() && runContext.options?.git && isWorkerTaskProcess();
+  // A stopped or interrupted run publishes nothing; its worktree is kept. A
+  // trial publishes nothing either: its diff is recorded with the run instead.
+  const preserve =
+    !isShuttingDown() && !isTrialRun() && runContext.options?.git && isWorkerTaskProcess();
   if (preserve && hasRunStage("implementation")) {
     try {
       const run = getActiveRunContext();

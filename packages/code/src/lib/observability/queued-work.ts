@@ -34,6 +34,7 @@ import { configureSqliteConnection } from "../state/sqlite";
 import { WebhookQueue } from "../state/webhook-queue";
 import type { WebhookEvent } from "../state/webhook-queue";
 import type { ApiResponse, DashboardData } from "./dashboard-api";
+import type { AutomationTrigger } from "../automation/acquirer";
 import type { DashboardAutomationView } from "./dashboard-automation-view";
 import type { JobKind, QueuedJobSnapshot, QueuedJobWaitReason } from "../worker/supervisor";
 import {
@@ -547,6 +548,12 @@ export function attachDependencyLinks(
   });
 }
 
+const ACTIVITY_LABELS: Record<AutomationTrigger, string> = {
+  scheduled: "schedule",
+  manual: "Run now",
+  trial: "Trial",
+};
+
 /**
  * Map an automation occurrence that holds its lease but has not been admitted
  * yet (no run row exists) to a queued item; `null` for anything else.
@@ -561,12 +568,9 @@ export function waitingAutomationToQueuedItem(
     kind: "automation",
     title: automation.title ?? automation.id,
     repo: automation.repo,
-    actor:
-      activity.trigger !== "manual"
-        ? "schedule"
-        : activity.actor
-          ? `Run now (${activity.actor})`
-          : "Run now",
+    actor: activity.actor
+      ? `${ACTIVITY_LABELS[activity.trigger]} (${activity.actor})`
+      : ACTIVITY_LABELS[activity.trigger],
     createdAt: activity.since,
     message: activity.reason,
     automationId: automation.id,

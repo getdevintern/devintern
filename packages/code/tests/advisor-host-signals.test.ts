@@ -8,7 +8,7 @@ import { readAdvisor, storeEvaluation } from "../src/lib/advisor/evaluate";
 import { lookupHostActivity } from "../src/lib/advisor/host-lookup";
 import { refreshHostActivity } from "../src/lib/advisor/host-refresh";
 import { startAdvisor } from "../src/lib/advisor/scheduler";
-import { setOpportunityStatus } from "../src/lib/advisor/opportunities";
+import { packRepositories, setOpportunityStatus } from "../src/lib/advisor/opportunities";
 import { runWorkerReadCommand } from "../src/lib/worker/dashboard-read-cli";
 import { AdvisorFixture, DAY, HOUR, NOW } from "./advisor-fixture";
 import {
@@ -470,6 +470,8 @@ test.each([
   await refresh();
   expect(read()[0]?.key).toBe(RED);
   expect(read()[0]?.requires).toEqual(requires);
+  // The dashboard's add dialog names the same requirement as the opportunity.
+  expect(packRepositories(fixture.target)?.[0]?.requires).toEqual(requires);
 });
 
 describe("requires on self-managed GitLab", () => {

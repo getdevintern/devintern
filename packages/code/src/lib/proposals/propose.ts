@@ -7,14 +7,14 @@
 import { createTwoFilesPatch } from "diff";
 
 import { loadWorkspaceAutomationActions } from "../automation/workspace-dashboard";
-import type { Proposal, ProposalStore } from "../state/proposals";
+import type { Proposal, ProposalStore, WorkspaceConfigProposalPayload } from "../state/proposals";
 import { loadWorkerWorkspaceConfig } from "../workspace/config";
 import { resolveCredentialTeam } from "../workspace/config-lookup";
 import { MAX_INJECTED_BODY_CHARS } from "../workspace/injected-enqueue";
 import { workspaceConfigPath } from "../workspace/paths";
 import { validateWorkspaceText } from "./validate-config";
 import type { WorkspaceConfigCounts } from "./validate-config";
-import { readWorkspaceText, SecretMap } from "./workspace-text";
+import { hashWorkspaceText, readWorkspaceText, SecretMap } from "./workspace-text";
 
 /** Where proposals are validated and stored. */
 export interface ProposalContext {
@@ -134,6 +134,19 @@ function redactedDiff(map: SecretMap, before: string, after: string): string {
     undefined,
     { context: 3 },
   );
+}
+
+/** The payload recording a change of `workspace.toml` that is already written. */
+export function writtenConfigPayload(
+  before: string,
+  after: string,
+): WorkspaceConfigProposalPayload {
+  const map = new SecretMap().learn(before).learn(after);
+  return {
+    baseHash: hashWorkspaceText(before),
+    text: after,
+    diff: redactedDiff(map, before, after),
+  };
 }
 
 /** `propose_workspace_change`: validate, then store a pending config proposal. */

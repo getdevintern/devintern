@@ -516,7 +516,7 @@ export class DashboardData {
       return [];
     }
     return statuses.map((status) => {
-      const filter = { ...scheduledJobRunFilter(status), limit: 1, offset: 0 };
+      const filter = { ...scheduledJobRunFilter(status), trial: false, limit: 1, offset: 0 };
       const lastRun = this.read(undefined, (stores) => stores.runs.listRuns(filter)[0]);
       return toAutomationView(status, lastRun);
     });

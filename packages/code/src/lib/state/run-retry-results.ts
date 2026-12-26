@@ -46,10 +46,10 @@ export interface RunRetryAuditEntryWithResult extends RunRetryAuditEntry {
  * of a run that is no longer retriable still resolves.
  */
 export function retryResultFilter(
-  run: Pick<RunRecord, "origin" | "taskKey" | "automationId">,
+  run: Pick<RunRecord, "origin" | "taskKey" | "automationId" | "trial">,
 ): RunFilter | null {
   if (run.origin !== "local" && run.automationId) {
-    return { automationId: run.automationId, origin: "manual" };
+    return { automationId: run.automationId, origin: "manual", trial: run.trial === true };
   }
   if (run.taskKey) {
     return { taskKey: run.taskKey };
@@ -138,7 +138,7 @@ export function attributeRetryResults(
  * @param listRuns - Reads runs matching a filter, most recent first
  */
 export function resolveRetryResults(
-  run: Pick<RunRecord, "id" | "origin" | "taskKey" | "automationId">,
+  run: Pick<RunRecord, "id" | "origin" | "taskKey" | "automationId" | "trial">,
   audit: RunRetryAuditEntry[],
   listRuns: (filter: RunFilter & { limit: number }) => RunRecord[],
 ): RunRetryAuditEntryWithResult[] {
