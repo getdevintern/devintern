@@ -1,12 +1,14 @@
 /**
  * The advisor over HTTP: `GET /api/advisor` (and `devintern worker advise
  * --json`), and the Dismiss / Mark as fixed / Reopen actions
- * (`POST /api/advisor/findings/:key/dismiss|fixed|reopen`).
+ * (`POST /api/advisor/findings/:key/dismiss|fixed|reopen`). Dismiss and Reopen
+ * take opportunity keys too and then answer `{ opportunity }`.
  */
 
 import { existsSync } from "fs";
 
-import { readAdvisor, setFindingStatus } from "../advisor/evaluate";
+import { isOpportunityKey, setAdvisorStatus } from "../advisor/change-status";
+import { readAdvisor } from "../advisor/evaluate";
 import type { DashboardData } from "./dashboard-data";
 import { badRequest, conflict } from "./dashboard-responses";
 import type { ApiResponse } from "./dashboard-responses";
@@ -14,7 +16,7 @@ import type { ApiResponse } from "./dashboard-responses";
 /**
  * Evaluate the advisor's checks now, read-only.
  *
- * @param params - `all` (`true` or `false`, default false): include dismissed, fixed and resolved findings
+ * @param params - `all` (`true` or `false`, default false): include dismissed, fixed and resolved ones
  */
 export function handleAdvisor(data: DashboardData, params: URLSearchParams): ApiResponse {
   const all = params.get("all") ?? "false";
@@ -67,22 +69,32 @@ export async function routeAdvisorWrite(
   const action = match[2];
   const parsed = action === "dismiss" ? parseReason(await readBody()) : {};
   if ("error" in parsed) return badRequest(parsed.error);
-  const notFound = { status: 404, body: { error: `no advisor finding "${key}"` } };
-  if (!existsSync(data.queueDbPath)) return notFound;
+  const noun = isOpportunityKey(key) ? "opportunity" : "finding";
+  const notFound = { status: 404, body: { error: `no advisor ${noun} "${key}"` } };
+  if (!existsSync(data.queueDbPath)) {
+    // Opportunities are listed before the first start, but there is nowhere to store a decision.
+    return isOpportunityKey(key)
+      ? conflict("there is no worker database yet; start the worker once, then try again")
+      : notFound;
+  }
   try {
-    const change = setFindingStatus(
+    const change = setAdvisorStatus(
       { dbPath: data.queueDbPath, workspaceDir: data.workspaceDir },
       key,
       action === "dismiss"
         ? { status: "dismissed", ...parsed }
         : { status: action === "fixed" ? "fixed" : "open" },
     );
-    if (change.ok) return { status: 200, body: { finding: change.finding } };
-    return change.reason === "not_found"
-      ? notFound
-      : conflict(`finding "${key}" is already resolved; there is nothing to change`);
+    if (change.ok) {
+      const { ok: _ok, ...body } = change;
+      return { status: 200, body };
+    }
+    if (change.reason === "not_found") return notFound;
+    return change.reason === "not_a_problem"
+      ? conflict(`"${key}" is an opportunity, not a problem to mark as fixed; dismiss it instead`)
+      : conflict(`${noun} "${key}" is already resolved; there is nothing to change`);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    return { status: 500, body: { error: `could not change the finding: ${message}` } };
+    return { status: 500, body: { error: `could not change the ${noun}: ${message}` } };
   }
 }

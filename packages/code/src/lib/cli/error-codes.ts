@@ -101,7 +101,7 @@ export const ERROR_CODES = {
   },
   not_found: {
     meaning:
-      "No ad-hoc task, run, log, artifact, suggestion, plan, plan question, or advisor finding with that key or id.",
+      "No ad-hoc task, run, log, artifact, suggestion, plan, plan question, or advisor finding or opportunity with that key or id.",
     nextStep:
       "List what exists with `devintern worker queue --json`, `devintern worker runs --json`, " +
       "or `devintern worker plans --json`; for a question, " +
@@ -314,7 +314,7 @@ export function listSuggestionsStep(ctx: StepContext): NextStep {
 function listFindingsStep(ctx: StepContext): NextStep {
   return {
     id: "list-findings",
-    message: "List every advisor finding and its key.",
+    message: "List every advisor finding and opportunity with its key.",
     command: workerCommand(ctx, "advise --all --json"),
   };
 }

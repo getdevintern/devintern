@@ -72,6 +72,43 @@ export interface SkippedCheck {
   reason: string;
 }
 
+export const OPPORTUNITY_STATUSES = ["open", "dismissed", "resolved"] as const;
+/** `resolved`: what it suggests is in place, or its evidence is gone. */
+export type OpportunityStatus = (typeof OPPORTUNITY_STATUSES)[number];
+
+/** What a person can do about an opportunity. Consumers show an unknown kind without a button. */
+export type OpportunityAction =
+  | {
+      kind: "add_pack";
+      packId: string;
+      /** Id to install the pack under, when its own is taken in this workspace. */
+      automationId?: string;
+    }
+  | { kind: "open_docs" };
+
+/** Something a repository could gain from, before the stored state is merged in. */
+export interface OpportunityDraft {
+  /** `pack:<packId>:<repo>` for a pack, stable between evaluations. */
+  key: string;
+  repo: string;
+  title: string;
+  /** Names the evidence in the repository. */
+  detail: string;
+  action: OpportunityAction;
+  /** What the worker host needs for it. */
+  requires?: string[];
+  docsPath?: string;
+}
+
+/** An opportunity with its state. Not a problem: it has no severity and raises no notice. */
+export interface AdvisorOpportunity extends OpportunityDraft {
+  status: OpportunityStatus;
+  firstSeenAt: number;
+  lastSeenAt: number;
+  /** Why it was dismissed, when the person gave a reason. */
+  dismissedReason?: string;
+}
+
 /** Body of `GET /api/advisor`. */
 export interface AdvisorReport {
   evaluatedAt: number;
@@ -80,8 +117,16 @@ export interface AdvisorReport {
   skipped: SkippedCheck[];
   /** Checks there are, so "every check was skipped" differs from "nothing found". */
   checkCount?: number;
-  /** Set when there is no worker database yet, so nothing was evaluated. */
+  /** Set when there is no worker database yet, so no check was evaluated. */
   notEvaluated?: true;
+  /**
+   * At most {@link MAX_SHOWN_OPPORTUNITIES} open ones; absent when they could
+   * not be evaluated.
+   */
+  opportunities?: AdvisorOpportunity[];
+  /** Open opportunities over that limit. */
+  moreOpportunities?: number;
 }
 
 export const MAX_EVIDENCE = 5;
+export const MAX_SHOWN_OPPORTUNITIES = 3;

@@ -189,7 +189,7 @@ const FULL_INSTRUCTIONS = [
   "Tools for inspecting and configuring a DevIntern worker workspace.",
   'Start with get_overview for "how is the worker doing?", then go narrower: get_queue (queue contents),',
   "get_worker_status (daemon health), get_stats (throughput and cost over time), get_env_status (missing",
-  "credentials), get_usage_status (agent rate limits), get_advisor_findings (recurring problems). Read other state with the list_/get_/read_ tools.",
+  "credentials), get_usage_status (agent rate limits), get_advisor_findings (recurring problems, automations that fit). Read other state with the list_/get_/read_ tools.",
   "Never edit files: to change workspace.toml, call",
   "get_workspace_config, edit the full text (keep __DEVINTERN_SECRET_<n>__ placeholders as they are),",
   "check it with validate_workspace_config, then call propose_workspace_change with the baseHash.",

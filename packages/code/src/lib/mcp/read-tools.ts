@@ -12,7 +12,7 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 
-import { ADVISOR_STATUSES } from "../advisor/types";
+import { ADVISOR_STATUSES, OPPORTUNITY_STATUSES } from "../advisor/types";
 import { RUN_ORIGINS, RUN_STATUSES } from "../observability/dashboard-run-filters";
 import { readWorkerDocument } from "../worker/dashboard-read-cli";
 import type { WorkerReadKey, WorkerReadValues } from "../worker/dashboard-read-cli";
@@ -256,12 +256,14 @@ const READ_TOOLS: ReadTool[] = [
       "status fixed means marked as fixed (fixedAt) with too few later runs (laterRuns) to tell.",
       "skipped names the checks, or single automations (key), that had too little data. It changes nothing: use get_run on the",
       "evidence to find the cause, and get_stats for plain totals.",
+      "opportunities are not problems: bundled automations that fit a repository, with the evidence;",
+      "moreOpportunities counts those over the limit. Only a person decides to install one.",
     ].join(" "),
     input: {
       all: z
         .boolean()
         .optional()
-        .describe("Also return dismissed, fixed and resolved findings (default: open ones only)"),
+        .describe("Also return dismissed, fixed and resolved ones (default: open only)"),
     },
     output: z.looseObject({
       evaluatedAt: z.number(),
@@ -278,6 +280,19 @@ const READ_TOOLS: ReadTool[] = [
       skipped: z.array(
         z.looseObject({ check: z.string(), key: z.string().optional(), reason: z.string() }),
       ),
+      opportunities: z
+        .array(
+          z.looseObject({
+            key: z.string(),
+            status: z.enum(OPPORTUNITY_STATUSES),
+            repo: z.string(),
+            title: z.string(),
+            detail: z.string(),
+            action: z.looseObject({ kind: z.string() }),
+          }),
+        )
+        .optional(),
+      moreOpportunities: z.number().optional(),
     }),
     query: (args) => ({ key: "advise", values: { all: args.all } }),
   }),

@@ -24,14 +24,13 @@ import type { AdvisorSchedule } from "./data";
 import { markFixed, markOpened, mergeFindings, withoutFix } from "./finding-state";
 import type { EvaluatedChecks, LaterRuns, StoredFinding } from "./finding-state";
 import { initAdvisorSchema, readStoredFindings, writeFindings } from "./finding-store";
+import { readOpportunities, storeOpportunities } from "./opportunities";
+import type { OpportunityTarget } from "./opportunities";
+import { withReadDb } from "./read-db";
 import type { AdvisorFinding, AdvisorReport, FindingDraft, SkippedCheck } from "./types";
 
 /** The workspace an evaluation reads. */
-export interface AdvisorTarget {
-  dbPath: string;
-  workspaceDir: string;
-  /** Evaluation time (tests). */
-  now?: number;
+export interface AdvisorTarget extends OpportunityTarget {
   /** Checks to run (tests). */
   checks?: readonly AdvisorCheck[];
 }
@@ -146,17 +145,6 @@ function runChecks(
   return evaluation;
 }
 
-/** Run `read` on a read-only connection. */
-function withReadDb<T>(dbPath: string, read: (db: Database) => T): T {
-  const db = new Database(dbPath, { readonly: true });
-  try {
-    configureSqliteConnection(db, { readonly: true });
-    return read(db);
-  } finally {
-    db.close();
-  }
-}
-
 interface FindingChange {
   /** Applied to the stored findings, before the evaluation is merged in. */
   before?: (finding: StoredFinding) => StoredFinding;
@@ -227,9 +215,10 @@ function toPublic({ dismissedValue: _dismissedValue, ...finding }: StoredFinding
 }
 
 /**
- * Evaluate now, read-only, with the stored state merged in.
+ * Evaluate now, read-only, with the stored state merged in. Without a worker
+ * database only the opportunities are evaluated: they need no run history.
  *
- * @param options.all - Include dismissed, fixed and resolved findings
+ * @param options.all - Include dismissed, fixed and resolved findings and opportunities
  * @throws When the database exists but cannot be read
  */
 export function readAdvisor(target: AdvisorTarget, options: { all?: boolean } = {}): AdvisorReport {
@@ -239,19 +228,22 @@ export function readAdvisor(target: AdvisorTarget, options: { all?: boolean } = 
   if (!existsSync(target.dbPath)) {
     const reason = "no worker database yet";
     const skipped = ADVISOR_CHECKS.map((check) => ({ check: check.id, reason }));
-    return { ...report, findings: [], skipped, notEvaluated: true };
+    const opportunities = readOpportunities({ ...target, now }, options);
+    return { ...report, findings: [], skipped, notEvaluated: true, ...opportunities };
   }
   const { evaluation, stored } = evaluate(target, now);
   const findings = sortFindings(mergeFindings(evaluation, stored, now))
     .filter((finding) => options.all || finding.status === "open")
     .map(toPublic);
-  return { ...report, findings, skipped: evaluation.skipped };
+  const opportunities = readOpportunities({ ...target, now }, options);
+  return { ...report, findings, skipped: evaluation.skipped, ...opportunities };
 }
 
-/** Evaluate and store the findings with their state (the worker's daily pass). */
+/** Evaluate and store findings and opportunities with their state (the worker's daily pass). */
 export function storeEvaluation(target: AdvisorTarget): void {
   const now = target.now ?? Date.now();
   updateFindings(target.dbPath, evaluate(target, now).evaluation, now);
+  storeOpportunities({ ...target, now });
 }
 
 /** Outcome of {@link setFindingStatus}. */

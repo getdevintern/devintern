@@ -1,7 +1,7 @@
 ---
 title: "Workspace Advisor"
 sidebarLabel: "Advisor"
-description: "Use when you want to know what keeps going wrong in a worker workspace (missed schedules, failing automations, repeated failures, wasted repair runs) or to dismiss an advisor finding or mark it as fixed in the dashboard or with `devintern worker advise`."
+description: "Use when you want to know what keeps going wrong in a worker workspace (missed schedules, failing automations, repeated failures, wasted repair runs), which bundled automations fit your repositories, or to dismiss an advisor finding or mark it as fixed in the dashboard or with `devintern worker advise`."
 section: "Automation"
 order: 4.2
 dateModified: 2026-12-26
@@ -9,7 +9,7 @@ dateModified: 2026-12-26
 
 # Workspace Advisor
 
-The advisor looks through your workspace's recorded runs and schedules for problems that keep coming back, and shows each one with its numbers and a next step. It only reads and reports: it never changes your configuration, starts a run, or calls an agent.
+The advisor looks through your workspace's recorded runs and schedules for problems that keep coming back, and shows each one with its numbers and a next step. It also suggests [bundled automations that fit your repositories](#opportunities). It only reads and reports: it never changes your configuration, starts a run, or calls an agent.
 
 The worker checks once a day and shortly after it starts. There is nothing to turn on.
 
@@ -38,13 +38,13 @@ The command checks again each time you run it, and works while the worker is sto
 
 | Option               | What it does                                                                 |
 | -------------------- | ---------------------------------------------------------------------------- |
-| `--all`              | Also list dismissed, fixed and resolved findings                             |
+| `--all`              | Also list dismissed, fixed and resolved findings and opportunities           |
 | `--json`             | Print the same body as `GET /api/advisor` on the [dashboard](./dashboard.md) |
 | `--workspace <path>` | Use another workspace                                                        |
 
 The command exits with `0` whether or not it finds something. It fails only when the workspace database cannot be read.
 
-Coding agents connected over [MCP](./agent-skills.md#use-devintern-from-your-coding-agent-mcp) can read the same findings with `get_advisor_findings`.
+Coding agents connected over [MCP](./agent-skills.md#use-devintern-from-your-coding-agent-mcp) can read the same findings and opportunities with `get_advisor_findings`.
 
 ## What it checks
 
@@ -65,6 +65,40 @@ A `recurring-failure` finding also names the most common cause when at least hal
 A finding resolves by itself once its check no longer reports it, and opens again if the problem returns.
 
 For problems with the setup itself, such as missing credentials, run [`devintern worker doctor`](./worker-troubleshooting.md).
+
+## Opportunities
+
+An opportunity is an [automation pack](./automation-packs.md) that would be useful in one of your repositories, judged by the files in it. It is not a problem, so it is listed apart from the findings and never appears in the Inbox. Opportunities are shown by `devintern worker advise`, its `--json` output, and MCP; the dashboard does not show them yet.
+
+```text
+💡 Keep web-app's dependencies free of known vulnerabilities
+   web-app has a bun.lock and no Dependabot or Renovate configuration.
+   Needs: gh signed in on the worker host
+   Add:  devintern automations add dependency-security --repo web-app
+   Docs: https://devintern.com/docs/code/automation-packs
+   Key:  pack:dependency-security:web-app
+```
+
+Nothing is installed until you run the `Add` command.
+
+| Pack                  | Suggested when                                                                                                                                                                                                                                                              |
+| --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `dependency-security` | The repository root has a lockfile, and there is no Dependabot, Renovate, or similar configuration. Lockfiles of npm, pnpm, Yarn, Bun, uv, Poetry, Pipenv, PDM, Cargo, Go, Bundler, Composer, NuGet, Gradle, Mix, and Dart count                                             |
+| `docs-drift`          | `docs/`, `doc/`, or `documentation/` has at least 5 Markdown pages. READMEs, changelogs, and similar project files do not count, nor do folders of decision records, RFCs, or archives                                                                                       |
+
+- At most 3 are shown at a time, one per repository before a second for any of them. The rest are counted, and follow when you add or dismiss one.
+- An opportunity goes away once the pack is installed for that repository, enabled or not and under any id, or once the files no longer call for it.
+- Files listed in the root `.gitignore` do not count, and symlinks are not followed.
+- `manual_only` repositories get no suggestions.
+- The advisor reads the worker's own checkout of a repository. A repository has none until the worker has run an automation or a pull request job there, so a new one gets no suggestions at first.
+
+Dependabot security updates that are only switched on in the GitHub settings leave no file behind. If you use them, dismiss the suggestion:
+
+```bash
+devintern worker advise dismiss pack:dependency-security:web-app
+```
+
+A dismissed opportunity never returns by itself. `devintern worker advise --all` lists it, and `devintern worker advise reopen <key>` shows it again. Opportunities cannot be marked as fixed.
 
 ## Dismiss a finding
 
