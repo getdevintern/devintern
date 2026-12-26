@@ -14,6 +14,7 @@ import { CircleCheck, Hourglass, MessageSquare, RefreshCcw } from "lucide-react"
 
 import { AddPackDialog } from "@/components/AddPackDialog";
 import type { PackTarget } from "@/components/AddPackDialog";
+import { EnableFeatureDialog } from "@/components/EnableFeatureDialog";
 import { AutomationResults } from "@/components/overview/AutomationResults";
 import { ADVISOR_SECTION_ID, consumeAdvisorFocus } from "@/components/overview/focus";
 import { Opportunities } from "@/components/overview/Opportunities";
@@ -472,6 +473,7 @@ export function AdvisorSection({ report, now }: { report: AdvisorResponse; now: 
   const [filter, setFilter] = useState<AdvisorFilter>("open");
   const [dismissing, setDismissing] = useState<AdvisorItem | null>(null);
   const [adding, setAdding] = useState<PackTarget | null>(null);
+  const [enabling, setEnabling] = useState<string | null>(null);
   const [pausing, setPausing] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -568,6 +570,7 @@ export function AdvisorSection({ report, now }: { report: AdvisorResponse; now: 
         more={moreOpportunities}
         busy={busy}
         onAdd={(opportunity) => setAdding(addPackAction(opportunity))}
+        onEnable={(opportunity) => setEnabling(opportunity.key)}
         onDismiss={(opportunity) => void change(opportunity, "dismiss")}
         onReopen={(opportunity) => void change(opportunity, "reopen")}
       />
@@ -599,6 +602,11 @@ export function AdvisorSection({ report, now }: { report: AdvisorResponse; now: 
         target={adding}
         returnFocusId={ADVISOR_SECTION_ID}
         onClose={() => setAdding(null)}
+      />
+      <EnableFeatureDialog
+        opportunityKey={enabling}
+        returnFocusId={ADVISOR_SECTION_ID}
+        onClose={() => setEnabling(null)}
       />
     </AdvisorFrame>
   );

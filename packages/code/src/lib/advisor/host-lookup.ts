@@ -6,6 +6,7 @@
 
 import { GitHubAppAuth } from "../code-host/github/app-auth";
 import { githubTokenEnv, hasGitHubCredential } from "../code-host/github/auth";
+import { readGitHubPullFacts } from "../code-host/github/pull-facts";
 import { createGitHubRepoHistory } from "../code-host/github/repo-history";
 import { GitHubReviewsClient } from "../code-host/github/reviews";
 import { GitLabApi } from "../code-host/gitlab/api";
@@ -19,6 +20,7 @@ import {
   MIN_REVIEWS,
   REVIEW_WINDOW_DAYS,
 } from "./host-activity";
+import type { AgentPullNumbers } from "./agent-pulls";
 import type { HostActivity } from "./host-activity";
 import { hostRepository } from "./host-repository";
 import type { Env } from "./host-repository";
@@ -37,28 +39,34 @@ export interface HostLookup {
   rateLimited: boolean;
 }
 
+/** What one repository is read with; `client` only on GitHub. */
+interface OpenHistory {
+  history: RepoHistory;
+  client?: GitHubReviewsClient;
+}
+
 /** Null without credentials for the host. */
 function openHistory(
   { provider, projectPath, instanceUrl }: CodeHostRepository,
   env: Env,
   signal: AbortSignal,
-): RepoHistory | null {
+): OpenHistory | null {
   if (provider === "github") {
     if (hasGitHubCredential(env)) {
       const client = new GitHubReviewsClient({ env, authMode: "token-only", ...NO_RETRY });
-      return createGitHubRepoHistory(client, projectPath, signal);
+      return { client, history: createGitHubRepoHistory(client, projectPath, signal) };
     }
     const appAuth = GitHubAppAuth.fromEnvironment(env, { ...NO_RETRY, quiet: true });
     if (!appAuth) return null;
     const client = new GitHubReviewsClient({ appAuth, authMode: "app-first", ...NO_RETRY });
-    return createGitHubRepoHistory(client, projectPath, signal);
+    return { client, history: createGitHubRepoHistory(client, projectPath, signal) };
   }
   if (provider !== "gitlab") return null;
   const config = resolveGitLabCodeHostConfig(instanceUrl, env);
   if (!config.ok) return null;
   const api = new GitLabApi(config);
   const request: GitLabApi["request"] = (path, init) => api.request(path, init, NO_RETRY);
-  return createGitLabRepoHistory({ request }, projectPath, signal);
+  return { history: createGitLabRepoHistory({ request }, projectPath, signal) };
 }
 
 /** `gh auth token` reads the local sign-in only; `glab` has no such command and asks its host. */
@@ -104,11 +112,17 @@ function untilAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
  *
  * @param env - Environment a run in the repository gets, with its credentials
  * @param options.signal - Gives up at once
+ * @param options.agentPulls - DevIntern's own pull requests to look up, on GitHub
  */
 export async function lookupHostActivity(
   remote: string,
   env: Env,
-  options: { signal?: AbortSignal; timeoutMs?: number; now?: number } = {},
+  options: {
+    signal?: AbortSignal;
+    timeoutMs?: number;
+    now?: number;
+    agentPulls?: AgentPullNumbers;
+  } = {},
 ): Promise<HostLookup> {
   const timeout = AbortSignal.timeout(options.timeoutMs ?? LOOKUP_TIMEOUT_MS);
   const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
@@ -118,29 +132,40 @@ export async function lookupHostActivity(
   const repository = hostRepository(remote, env);
   if (!repository) return { activity, rateLimited: false };
 
-  let history: RepoHistory | null = null;
+  let opened: OpenHistory | null = null;
   let rateLimited = false;
   const read = async <T>(work: () => Promise<T | null> | undefined): Promise<T | null> => {
     if (signal.aborted || rateLimited) return null;
     try {
       return await untilAborted(Promise.resolve(work() ?? null), signal);
     } catch (error) {
-      rateLimited = history?.isRateLimit(error) ?? false;
+      rateLimited = opened?.history.isRateLimit(error) ?? false;
       return null;
     }
   };
   activity.cliReady = await read(() => isCliReady(repository, env, signal));
   try {
-    history = openHistory(repository, env, signal);
+    opened = openHistory(repository, env, signal);
   } catch {
     // Unusable credentials or settings: `worker doctor` reports those.
   }
-  activity.ci = await read(() => history?.ciOnDefaultBranch(daysAgo(CI_WINDOW_DAYS)));
+  activity.ci = await read(() => opened?.history.ciOnDefaultBranch(daysAgo(CI_WINDOW_DAYS)));
   activity.passedOnRerun = await read(() =>
-    history?.passedOnRerun?.(daysAgo(CI_WINDOW_DAYS), MIN_PASSED_ON_RERUN),
+    opened?.history.passedOnRerun?.(daysAgo(CI_WINDOW_DAYS), MIN_PASSED_ON_RERUN),
   );
   activity.reviews = await read(() =>
-    history?.reviewComments(daysAgo(REVIEW_WINDOW_DAYS), MIN_REVIEWS),
+    opened?.history.reviewComments(daysAgo(REVIEW_WINDOW_DAYS), MIN_REVIEWS),
   );
+  const { client } = opened ?? {};
+  const { agentPulls } = options;
+  const pulls = await read(
+    () =>
+      client &&
+      agentPulls &&
+      readGitHubPullFacts(client, repository.projectPath, agentPulls.numbers, signal),
+  );
+  if (pulls && agentPulls) {
+    activity.pullRequests = { pulls, complete: agentPulls.complete };
+  }
   return { activity, rateLimited };
 }

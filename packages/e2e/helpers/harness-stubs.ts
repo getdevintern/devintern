@@ -310,7 +310,7 @@ function refuseAndExit(): string[] {
  * and that delegates to the fixture agent otherwise. With `partialWork` it
  * first appends {@link PARTIAL_EDIT} to the tracked `README.md`.
  */
-export function createRefusalStub(
+export function createProviderBlockedStub(
   dir: string,
   name: string,
   invocations: string,

@@ -10,7 +10,7 @@
 import { expect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { createRefusalStub } from "../../helpers/harness-stubs";
+import { createProviderBlockedStub, invocationCount } from "../../helpers/harness-stubs";
 import { cliPath, WorkerFixture } from "../../helpers/worker";
 
 const cliTest = test.skipIf(!existsSync(cliPath));
@@ -31,8 +31,11 @@ cliTest(
       writeFileSync(taskFile, "---\nstatus: todo\n---\n# Change the greeting\n\nDo it.\n");
 
       const invocations = join(worker.root, "blocked-agent-invocations.log");
-      const agent = createRefusalStub(worker.root, "blocked-agent.sh", invocations);
-      worker.env.AGENT_CLI_PATH = agent;
+      worker.env.AGENT_CLI_PATH = createProviderBlockedStub(
+        worker.root,
+        "blocked-agent.sh",
+        invocations,
+      );
       const diagnostics = () =>
         `${worker.tail()}\nruns: ${JSON.stringify(worker.runRecords(), null, 2)}`;
 
@@ -61,7 +64,7 @@ cliTest(
 
       // Several poll intervals later the agent has not been started again.
       await Bun.sleep(5_000);
-      expect(readFileSync(invocations, "utf8"), diagnostics()).toBe("invoked\n");
+      expect(invocationCount(invocations), diagnostics()).toBe(1);
       expect(worker.runRecords(), diagnostics()).toHaveLength(1);
       expect(worker.tail(), diagnostics()).not.toContain("Posted a failure comment");
     } finally {

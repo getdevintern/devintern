@@ -13,7 +13,7 @@ import { existsSync } from "node:fs";
 import {
   configureFailover,
   createQuotingStub,
-  createRefusalStub,
+  createProviderBlockedStub,
   invocationCount,
   PARTIAL_EDIT,
   settleInjectedTask,
@@ -35,7 +35,9 @@ cliTest(
       await worker.prepare();
       const stubs = configureFailover(worker, {
         primaryStub: ({ dir, invocations }) =>
-          createRefusalStub(dir, "claude-code-refused.sh", invocations, { partialWork: true }),
+          createProviderBlockedStub(dir, "claude-code-refused.sh", invocations, {
+            partialWork: true,
+          }),
       });
       const diagnostics = stubDiagnostics(worker, stubs, () => [
         `runs: ${JSON.stringify(worker.runRecords())}`,

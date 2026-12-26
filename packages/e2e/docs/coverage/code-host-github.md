@@ -67,8 +67,8 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Surface: External dependency: source control
 - Status: `default`
 - Evidence: `tests/local/worker-github-conflict.test.ts` (`bun run --filter @devintern/e2e test`), a real `devintern worker` against `providers/fake-github-worker-pulls.ts` with `deriveMergeability`, which computes `mergeable` / `mergeable_state` from the local bare remote (`dirty` when the PR head cannot merge into the base, `clean` otherwise). After PR #7 is open, the test pushes a conflicting commit to the base branch. `conflict_resolution = "auto"`: exactly one conflict-resolution agent run, a pushed head that descends from both the old head and the new base, the base branch untouched, no `--force` in the Git log, and no further run once the fake reports `clean`. `"disabled"`: the PR stays conflicting, no run, no push. `"scheduled"` with `conflict_resolution_cron`: no run while the window is closed (a cron for the next month); with `* * * * *` the window opens and exactly one run resolves it. `WORKER_BASE_SYNC_QUIET_SECONDS=1` shortens the quiet period. Base churn: a `post-receive` hook in the bare remote advances the base with another conflicting commit while the resolution is being pushed. One advance gives one `conflict_resolution` run with two agent turns, the "merging the new tip (round 2/3)" log line, a head containing both base commits that ends `clean`, no `--force`, and no further run. Three advances fail that run after round 3 as `environment` ("still conflicting after 3 merge rounds") with the "kept advancing" PR comment.
-- Missing: Real GitHub is not exercised: `mergeable` is computed lazily by GitHub and may be `null`/`unknown` after a push, which the fake never reports. Not covered: the `behind` state, an unchanged base that is still reported conflicting after the push (`landed-but-unconfirmed`), the later-poll retry after a `base-churn` failure, a failed or exhausted conflict run, fork PR heads, `conflict_resolution_interval`, the dashboard "open window now" action, and teammate (external) PRs. The scheduled-open case waits for a cron minute boundary (up to about a minute).
-- Last reviewed: 2026-12-07
+- Missing: Real GitHub is not exercised: `mergeable` is computed lazily by GitHub and may be `null`/`unknown` after a push, which the fake never reports. Not covered: the `behind` state, an unchanged base that is still reported conflicting after the push (`landed-but-unconfirmed`), the later-poll retry after a `base-churn` failure, a failed or exhausted conflict run, fork PR heads, `conflict_resolution_interval`, and the dashboard "open window now" action. The scheduled-open case waits for a cron minute boundary (up to about a minute).
+- Last reviewed: 2026-12-26
 
 ### GitHub: `@mention` handling (worker sweep on a human PR)
 
@@ -115,8 +115,8 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Surface: External dependency: source control
 - Status: `default`
 - Evidence: `tests/local/worker-github-auto-merge.test.ts` (`bun run --filter @devintern/e2e test`), a real `devintern worker` with `[workspace].auto_merge = true`, `auto_merge_review = false`, `auto_merge_safe_paths = ["src/**"]` and `WORKER_AUTO_MERGE_QUIET_SECONDS=1` against `providers/fake-github-worker-pulls.ts`. The worker opens PR #7; the watcher spawns `devintern auto-merge` and sends one `PUT .../merge` whose body carries the evaluated head `sha` and `merge_method: squash`, then applies `auto-merged`. Negative controls: a failing check run (`unstable`) and a deny-path hit send no merge and apply `needs-human-review` with a status comment (the deny comment names the path). Every case asserts the product called no route the fake does not serve.
-- Missing: The agent merge-safety review and recheck on push are covered by the three `e2e-code-host-github-auto-merge-agent-review-*` rows below. Still missing: `auto_merge_team_prs` and the retry itself after a failure or hold (the multi-minute backoff is asserted as "no second merge PUT", never waited out). GitHub's real responses are not exercised offline.
-- Last reviewed: 2026-12-22
+- Missing: The agent merge-safety review and recheck on push are covered by the three `e2e-code-host-github-auto-merge-agent-review-*` rows below. Still missing: the retry itself after a failure or hold (the multi-minute backoff is asserted as "no second merge PUT", never waited out). GitHub's real responses are not exercised offline.
+- Last reviewed: 2026-12-26
 
 ### GitHub: worker auto-merge records GitHub's merge rejection as the run's error (not 'task process died') and does not label the PR auto-merged
 
@@ -260,6 +260,33 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Missing: GitHub's real 3000-file limit (30 pages), which is simulated by a larger `changed_files`. A fake cannot detect a change in GitHub's real paging.
 - Last reviewed: 2026-12-25
 
+### GitHub: worker auto-merge covers teammates' PRs only where opted in (`auto_merge_team_prs`)
+
+- Gap: `e2e-code-host-github-auto-merge-team-prs`
+- Surface: External dependency: source control
+- Status: `default`
+- Evidence: `tests/local/worker-github-team-auto-merge.test.ts` (`bun run --filter @devintern/e2e test`), a real `devintern worker` with `auto_merge = true` and `auto_merge_review = false`, and a human's PR #7 on the loopback fake. Without the opt-in the worker never lists the repository's open PRs and never runs the merge gate; adding `auto_merge_team_prs = true` to the live config then merges the same `MEMBER` PR with one `PUT .../merge` carrying the evaluated head `sha`. With the opt-in on, a `CONTRIBUTOR` or `NONE` author, a draft, a fork head and a PR into a non-default branch each go through five open-PR sweeps without a merge-gate request, and the same PR by a `COLLABORATOR` is then merged once. With the agent review on (the default) and no `AGENT_SANDBOX`, the worker exits 1 and names the repository.
+- Missing: Live behavior is unproven: a fake cannot detect a change in GitHub's open-PR list, `author_association`, `draft` or fork fields. Not covered: `OWNER`, required approvals on a teammate's PR in a worker, the agent review of a teammate's PR in a sandbox, a reload refused for a missing sandbox, the refusal of `none` and `auto` with this setting, and more than 100 open PRs.
+- Last reviewed: 2026-12-26
+
+### GitHub: base sync resolves conflicts on teammates' PRs only where opted in (`sync_team_prs`)
+
+- Gap: `e2e-code-host-github-sync-team-prs`
+- Surface: External dependency: source control
+- Status: `default`
+- Evidence: `tests/local/worker-github-team-base-sync.test.ts` (`bun run --filter @devintern/e2e test`). With `sync_team_prs = true`, the worker exits 1 and names the repository when `AGENT_SANDBOX` is unset or `auto`. With `AGENT_SANDBOX=native`, a conflicting PR by a `CONTRIBUTOR` gets no agent run and no push over five sweeps; once its author is a `MEMBER`, one conflict run pushes one merge commit (parents: the teammate's head and the new base) without force, and that agent was started with the native sandbox settings file. A `CHANGES_REQUESTED` review with an inline comment then starts no run, reply or push, while the same comment with a bot mention does start one.
+- Missing: Live behavior is unproven: a fake cannot detect a change in GitHub's `author_association` or mergeability fields. The `native` provider hands its settings to the agent CLI, and the fake agent ignores them, so confinement of a teammate's code is not proven; on Linux the `bwrap` probe is answered by a stub. Not covered: `nono`, `docker` and `container`, the refusal of `none`, a reload refused for a missing sandbox, draft and fork heads, `conflict_resolution = "disabled"` or `"scheduled"` for teammates' PRs, a repository without the opt-in, and a PR that closes during its sync.
+- Last reviewed: 2026-12-26
+
+### GitHub: a PR is created with customer-owned GitHub App credentials and no `GITHUB_TOKEN`
+
+- Gap: `e2e-code-host-github-app-pr-create`
+- Surface: External dependency: source control
+- Status: `default`
+- Evidence: `tests/local/cli-create-pr-github-app.test.ts` (`bun run --filter @devintern/e2e test`), one-shot `devintern <task> --create-pr` against `providers/fake-github-app.ts`, which verifies each App JWT. With only `GITHUB_APP_ID` and `GITHUB_APP_PRIVATE_KEY_BASE64`, one `POST /pulls` carries an installation token, and the JWT reaches only App endpoints. With a token as well, the token creates the PR and no App endpoint is called. With an App that is not installed on the repository, the branch is pushed, no PR creation is attempted, and the output and the `failed` run record give the reason. No key, JWT, issued token or personal token appears in the output, raw or URL-encoded.
+- Missing: Live behavior is unproven: a fake cannot detect a change in GitHub's JWT or token-exchange rules, and the push goes to a local repository, so pushing with App credentials is not exercised. Not covered: `GITHUB_APP_PRIVATE_KEY_PATH`, an invalid key, an App without the pull request permission, and App-only worker runs. Observed (unconfirmed intent): when the App is not installed, the run prints "Run not delivered" and is recorded as `failed`, but the one-shot CLI exits 0; the test does not assert the exit code.
+- Last reviewed: 2026-12-26
+
 ## Backlog
 
 Priority numbers are the global ranking from the
@@ -359,3 +386,15 @@ Run: `bun run --filter @getdevintern/code build`, then `bun run --filter @devint
 Shares `helpers/github-auto-merge-scenario.ts` with `github-auto-merge.test.ts`: the same one-shot command, preload and per-test isolation, plus a refusing recording proxy for all other HTTP(S). Every PR changes only safe paths and is `clean`, so the gate under test alone decides. Each test asserts the merge `PUT` count and body, the exit code, no unexpected fake or proxy request, and no token in the output or in any file under the test directory. `providers/fake-github-pulls.ts` serves GraphQL only for scenarios that set `checkRunsForbidden` (`statusCheckRollup`, derived from the scenario's checks) or `reviewDecision`; otherwise `POST /graphql` counts as unexpected.
 
 Run: `bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test` (or `bun test tests/local/github-auto-merge-gates.test.ts` from `packages/e2e`). Prerequisites: none beyond the built CLI; the file skips when `packages/code/dist/index.js` is missing.
+
+### `tests/local/worker-github-team-auto-merge.test.ts` and `tests/local/worker-github-team-base-sync.test.ts` (default offline suite)
+
+A real worker with a PR that a human opened (`helpers/github-team-pr.ts`). The fake's `teamPr` option sets the PR's `author_association`, draft flag and the repository's default branch, and tests change it while the worker runs: each "nothing happens" phase waits for completed open-PR sweeps, and the same PR is then made eligible as the positive control. The first file proves that auto-merge covers only eligible PRs of opted-in repositories; the second proves the same for base sync, with no feedback runs. Both prove that the worker refuses to start without an explicit sandbox. The base-sync test uses the `native` provider, which passes sandbox settings to the agent CLI instead of wrapping it, so the fake agent runs under it on any host with a stubbed `bwrap`.
+
+Run: `bun run --filter @getdevintern/code build`, then `bun test tests/local/worker-github-team-auto-merge.test.ts` (about 45 s) or `bun test tests/local/worker-github-team-base-sync.test.ts` (about 20 s) from `packages/e2e`. Prerequisites: none beyond the built CLI; the files skip when `packages/code/dist/index.js` is missing.
+
+### `tests/local/cli-create-pr-github-app.test.ts` (default offline suite)
+
+Same wiring as `cli-create-pr-github.test.ts`, with a customer-owned App (a fresh RSA key per test). Three tests prove which credential creates the PR with the App alone, with a token beside it, and what is reported when the App is not installed on the repository.
+
+Run: `bun run --filter @getdevintern/code build`, then `bun test tests/local/cli-create-pr-github-app.test.ts` from `packages/e2e` (about 10 s). Prerequisites: none beyond the built CLI; the file skips when `packages/code/dist/index.js` is missing.

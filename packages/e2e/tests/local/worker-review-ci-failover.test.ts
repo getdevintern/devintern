@@ -23,7 +23,7 @@ import { cliPath } from "../../helpers/fixture-workspace";
 import { GitHubOfflineWorker } from "../../helpers/github-offline-worker";
 import {
   configureFailover,
-  createRefusalStub,
+  createProviderBlockedStub,
   createSwitchedLimitStub,
   invocationCount,
   stubDiagnostics,
@@ -62,7 +62,7 @@ async function openPrOnPrimary(
   const stubs = configureFailover(worker, {
     primaryStub: ({ dir, invocations, agentPath }) =>
       options.refusal
-        ? createRefusalStub(dir, "claude-code.sh", invocations, {
+        ? createProviderBlockedStub(dir, "claude-code.sh", invocations, {
             agentPath,
             flagFile: primaryLimit,
           })

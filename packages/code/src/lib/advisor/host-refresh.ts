@@ -7,6 +7,7 @@ import { assertStateDbWritable } from "../state/state-write-guard";
 import { loadWorkspaceConfig } from "../workspace/config";
 import { workerWorkspaceView } from "../workspace/manual-only";
 import { workspaceConfigPath } from "../workspace/paths";
+import { agentPullNumbers } from "./agent-pulls";
 import { lookupHostActivity } from "./host-lookup";
 import { hostRepository, repoHostEnv } from "./host-repository";
 import { initHostSchema, lastAttempt, writeHostActivity } from "./host-store";
@@ -57,8 +58,12 @@ export async function refreshHostActivity(
       const env = repoHostEnv(config, repo, workspaceDir);
       const host = hostRepository(repo.remote, env)?.instanceUrl;
       if (!host || limitedHosts.has(host)) continue;
-      withWriteDb(dbPath, (db) => writeHostActivity(db, repo, now));
-      const { activity, rateLimited } = await lookupHostActivity(repo.remote, env, { signal, now });
+      const agentPulls = withWriteDb(dbPath, (db) => {
+        writeHostActivity(db, repo, now);
+        return agentPullNumbers(db, repo.remote, now);
+      });
+      const options = { signal, now, agentPulls };
+      const { activity, rateLimited } = await lookupHostActivity(repo.remote, env, options);
       if (signal.aborted) break;
       if (rateLimited) limitedHosts.add(host);
       withWriteDb(dbPath, (db) => writeHostActivity(db, repo, now, activity));

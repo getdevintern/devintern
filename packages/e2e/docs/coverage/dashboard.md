@@ -154,8 +154,8 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Surface: `devintern worker` surface
 - Status: `default`
 - Evidence: `tests/local/dashboard-proposals.test.ts` (`bun run --filter @devintern/e2e test`)
-- Missing: Two applies at the same moment, a proposal linked to a run suggestion, the `read`/`act` access levels, and PR feedback and automation prompt proposals. Observed (unconfirmed intent): after an edited apply, `worker proposals show` still prints the proposed title and body in `details`, not the edited ones that were queued.
-- Last reviewed: 2026-12-24
+- Missing: Two applies at the same moment, a proposal linked to a run suggestion, and the `read`/`act` access levels. Observed (unconfirmed intent): after an edited apply, `worker proposals show` still prints the proposed title and body in `details`, not the edited ones that were queued.
+- Last reviewed: 2026-12-26
 
 ### e2e-dashboard-proposal-config-apply: apply a config proposal on a running worker, conflict after a hand edit
 
@@ -196,6 +196,22 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Evidence: `tests/local/dashboard-agent-pr-diff-bitbucket.test.ts` (third case: 401 and 404 on both endpoints in the dashboard's own words, a failing raw diff, failing comments that keep the description, and no `BITBUCKET_TOKEN`: `available: false` with the reason and no request to the host) (`bun run --filter @devintern/e2e test`)
 - Missing: Live Bitbucket: a fake cannot detect provider drift. 403, 429, malformed JSON, an unreachable host, and the 45 s read deadline.
 - Last reviewed: 2026-12-25
+
+### e2e-dashboard-proposal-pr-feedback: apply a PR change request on an open agent PR
+
+- Surface: `devintern worker` surface
+- Status: `default`
+- Evidence: `tests/local/dashboard-proposal-pr-feedback.test.ts` (`bun run --filter @devintern/e2e test`): the worker opens the PR, the edited request runs once, is pushed as a fast-forward and answered on the PR; the optional comment is posted first with the mention defused and starts nothing; merged, closed, non-agent PRs and `worker proposals apply` are refused.
+- Missing: Live GitHub: a fake cannot detect provider drift, and the comment is added to the fake's mention feed by hand. The proposal is made by the page chat's tools served from source over stdio, so the chat, its Unix socket bridge and the card are not driven. A retry reusing an already posted comment, a failed or deferred (usage limit) run, a worker restart before the run, a request with no code change from the first send, a GitHub App or relay setup, and the refusal after the worker has already recorded the closure.
+- Last reviewed: 2026-12-26
+
+### e2e-dashboard-proposal-automation-prompt: apply an automation prompt proposal
+
+- Surface: `devintern worker` surface
+- Status: `default`
+- Evidence: `tests/local/dashboard-proposal-automation-prompt.test.ts` (`bun run --filter @devintern/e2e test`): the prompt file is replaced and the next Run now sends the new text; a hand edit is a conflict; files outside `prompts/`, directly or through a symlink, are refused and unchanged.
+- Missing: A file shared by several automations, a `prompts/` directory that is itself a symlink, an automation repointed between propose and Apply, `worker proposals apply` for this kind, and the chat card. A scheduled (not manual) run after the change. A real agent is not run.
+- Last reviewed: 2026-12-26
 
 ## Backlog
 
@@ -639,3 +655,50 @@ cd packages/e2e && bun test tests/local/dashboard-proposals.test.ts
 
 Prerequisites: the built CLI only (the `dist/` skip guard is the only skip).
 The file takes about 11 s.
+
+### Assistant proposals: PR change requests
+
+Proves: **Send to DevIntern** acts once on DevIntern's own open PR, and posts
+only what the person chose.
+
+How: `ProposalWorker` with `wireGitHubWorker` and
+`FakeGitHubWorkerPulls`; one ad-hoc task makes the worker open PR #7.
+`propose_pr_feedback` is not a `devintern mcp` tool, only a page chat one, so
+`helpers/page-mcp-server.ts` feeds stdio into the product's MCP bridge from
+source. Apply goes through the built worker's dashboard. `E2E_AGENT_GATE`
+holds the follow-up run to show what is posted before it finishes, and
+`E2E_AGENT_PROMPT_FILE` shows the agent got the edited text.
+
+- First case: a 1s poll interval. After both sends, several mention sweep ticks
+  start no run; a real mention afterwards does, so the sweep was live.
+- Second case: a 3600s poll interval, so the worker does not record the closure
+  before Apply reads the PR. The same proposal is sent once the PR is open
+  again.
+
+```sh
+bun run --filter @getdevintern/code build
+cd packages/e2e && bun test tests/local/dashboard-proposal-pr-feedback.test.ts
+```
+
+Prerequisites: the built CLI and local bare Git remotes only (the `dist/` skip
+guard is the only skip). The file takes about 15 s.
+
+### Assistant proposals: automation prompts
+
+Proves: Apply writes only an automation's prompt file under `prompts/`, and
+only when it is still what the proposal was made against.
+
+How: `ProposalWorker` with three never-due automations: a file in `prompts/`,
+one outside it, and one reaching outside through a symlink. Proposals use
+`devintern mcp`; Apply and Run now use the dashboard API, and
+`E2E_AGENT_PROMPT_FILE` records the run's prompt. The last step swaps the
+proposed file for a symlink to an outside file with matching text, so only the
+location check can refuse it.
+
+```sh
+bun run --filter @getdevintern/code build
+cd packages/e2e && bun test tests/local/dashboard-proposal-automation-prompt.test.ts
+```
+
+Prerequisites: the built CLI only (the `dist/` skip guard is the only skip).
+The file takes about 2 s.
