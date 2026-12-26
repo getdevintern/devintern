@@ -12,6 +12,7 @@ import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 
 import { sweepStaleDevinternTempDirs } from "../src/lib/utils/temp-cleanup";
+import { checkoutHead, headMoveReport } from "./setup/checkout-head";
 import { GUARD_FILES } from "./setup/guard-files";
 import { mutatingServiceCalls, SERVICE_MANAGER_COMMANDS } from "./setup/service-stubs";
 import { normalizeTestArgs, parallelTestFlags } from "./setup/test-args";
@@ -169,6 +170,12 @@ const testArgs = normalizeTestArgs(process.argv.slice(2), process.cwd(), import.
 // runs everything in one process instead.
 const parallelFlags = parallelTestFlags(testArgs, process.env);
 
+// Tests must never move the HEAD of the checkout they run in. Git logs every
+// command the test child runs to this file, so a move can be told apart from a
+// commit someone else makes in the same checkout during the run.
+const gitTraceFile = join(queueDbTempDir, "git-trace.jsonl");
+const headBefore = checkoutHead(import.meta.dir);
+
 const command = ["bun", "test", "--timeout=30000", ...parallelFlags, ...GUARD_PRELOADS];
 const child = Bun.spawn([...command, ...testArgs], {
   cwd: import.meta.dir,
@@ -180,6 +187,8 @@ const child = Bun.spawn([...command, ...testArgs], {
     WEBHOOK_QUEUE_DB: join(queueDbTempDir, "queue.db"),
     DEVINTERN_WORKSPACE_DIR: join(queueDbTempDir, "workspace"),
     SENTRY_DISABLED: "1",
+    GIT_TRACE2_EVENT: gitTraceFile,
+    GIT_TRACE2_EVENT_BRIEF: "1",
     // Test dashboards never shell out to the developer's real `tailscale`.
     DASHBOARD_TAILSCALE_AUTODETECT: "0",
     // Code under test never opens the developer's real browser.
@@ -213,8 +222,10 @@ if (unexpectedLeftovers.length > 0) {
 }
 const calls = existsSync(serviceStubLog) ? readFileSync(serviceStubLog, "utf8") : "";
 const mutating = mutatingServiceCalls(calls);
+const headMove = await headMoveReport(headBefore, checkoutHead(import.meta.dir), gitTraceFile);
 rmSync(runTempRoot, { recursive: true, force: true });
 rmSync(queueDbTempDir, { recursive: true, force: true });
+if (headMove) console.error(`\n${headMove.message}`);
 if (mutating.length > 0) {
   console.error(
     "\n❌ Tests ran state-changing service-manager commands (stubbed, so nothing reached the real " +
@@ -223,5 +234,6 @@ if (mutating.length > 0) {
   );
   process.exit(exitCode === 0 ? 1 : exitCode);
 }
-const finalExitCode = exitCode === 0 && unexpectedLeftovers.length > 0 ? 1 : exitCode;
+const guardFailed = unexpectedLeftovers.length > 0 || headMove?.causedByTests === true;
+const finalExitCode = exitCode === 0 && guardFailed ? 1 : exitCode;
 process.exit(finalExitCode);
