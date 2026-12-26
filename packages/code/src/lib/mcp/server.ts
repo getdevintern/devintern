@@ -25,7 +25,7 @@ import { registerWorkspaceTools } from "./workspace-tools";
 const PAGE_INSTRUCTIONS = [
   "Tools for discussing one DevIntern run, pull request or automation from the dashboard.",
   "Read state with the list_/get_/read_ tools (get_run, read_run_log, read_run_artifact,",
-  "list_agent_prs, get_task). Propose follow-up work with propose_task, and ask DevIntern to change",
+  "list_agent_prs, get_automation_prompt, get_task). Propose follow-up work with propose_task, and ask DevIntern to change",
   "one of its open PRs with propose_pr_feedback. A person reviews and applies every proposal.",
   "Workspace configuration is not available here: the Workspace assistant changes it.",
 ].join(" ");

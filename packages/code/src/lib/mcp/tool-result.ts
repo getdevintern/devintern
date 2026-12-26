@@ -10,8 +10,8 @@ import { workspaceConfigPath } from "../workspace/paths";
 /**
  * Which tools the server exposes: `workspace` (every tool; `devintern mcp`
  * and the workspace assistant) or `page` (a dashboard chat about one run, PR
- * or automation: read tools, `get_task`, `propose_task` and
- * `propose_pr_feedback`; nothing that changes the config or acts directly).
+ * or automation: read tools, `get_automation_prompt`, `get_task`,
+ * `propose_task` and `propose_pr_feedback`; nothing that changes the config or acts directly).
  */
 export type McpToolProfile = "workspace" | "page";
 
