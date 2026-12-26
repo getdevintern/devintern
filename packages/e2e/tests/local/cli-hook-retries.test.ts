@@ -3,6 +3,14 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "
 import { join } from "node:path";
 import { maxTurnsValues, recordedArgv, writeArgvRecorder } from "../../helpers/argv-recorder";
 import { cliPath, FixtureWorkspace } from "../../helpers/fixture-workspace";
+import { GitHubStandaloneScenario } from "../../helpers/github-standalone-scenario";
+import {
+  agentInvocations,
+  BASE_BRANCH,
+  commitParents,
+  revParse,
+  showFile,
+} from "../../helpers/gitlab-webhook-scenario";
 import { checkedCommand, AGENT_TEST_TIMEOUT_MS } from "../../helpers/process";
 
 /** Dedicated fixture credential; it must never surface in hook logs. */
@@ -13,14 +21,35 @@ const HOOK_REJECTION = "E2E pre-commit hook rejected src/greeting.ts";
 
 type HookFix = "fix" | "fix-commit" | "noop" | "push";
 
+/** Marker token for one run; the fake agent plants it in its implementation edit. */
+function newHookMarker(): string {
+  return `E2EHOOKMARKER${crypto.randomUUID().replaceAll("-", "").toUpperCase()}`;
+}
+
+/**
+ * Install a real Git hook for a seeded fixture.
+ *
+ * The fixtures pin `core.hooksPath=/dev/null` through `GIT_CONFIG_*` so host
+ * hooks never run; this repoints that same entry at the scenario's own hooks
+ * directory after seeding, so only Git commands of the run go through the hook.
+ */
+function installHook(
+  fixture: { root: string; env: Record<string, string> },
+  hook: "pre-commit" | "pre-push",
+  body: string[],
+): void {
+  if (fixture.env.GIT_CONFIG_KEY_2 !== "core.hooksPath") {
+    throw new Error("Fixture no longer pins core.hooksPath in GIT_CONFIG_KEY_2");
+  }
+  const hooksDir = join(fixture.root, "hooks");
+  mkdirSync(hooksDir);
+  writeFileSync(join(hooksDir, hook), ["#!/bin/sh", ...body, ""].join("\n"), { mode: 0o755 });
+  fixture.env.GIT_CONFIG_VALUE_2 = hooksDir;
+}
+
 /**
  * Seed a local bare remote and install a real pre-commit hook that rejects any
  * commit whose staged `src/greeting.ts` still carries the scenario's marker.
- *
- * The fixture pins `core.hooksPath=/dev/null` through `GIT_CONFIG_*` so host
- * hooks never run; this repoints that same entry at the scenario's own hooks
- * directory after seeding, so only the production commit (and the fake
- * agent's own commit) go through the hook.
  *
  * @param run - Fixture workspace whose isolated environment is reused
  * @param hookFix - What the fake agent does on the hook-repair prompt
@@ -31,25 +60,13 @@ async function prepareHookedRemote(run: FixtureWorkspace, hookFix: HookFix): Pro
   await checkedCommand(["git", "init", "--bare", remote], run.root, run.env);
   await run.prepare(remote, FIXTURE_TOKEN, {});
 
-  const marker = `E2EHOOKMARKER${crypto.randomUUID().replaceAll("-", "").toUpperCase()}`;
-  const hooksDir = join(run.root, "hooks");
-  mkdirSync(hooksDir);
-  writeFileSync(
-    join(hooksDir, "pre-commit"),
-    [
-      "#!/bin/sh",
-      `if git show :src/greeting.ts | grep -q '${marker}'; then`,
-      `  echo '${HOOK_REJECTION}: remove the hook marker' >&2`,
-      "  exit 1",
-      "fi",
-      "",
-    ].join("\n"),
-    { mode: 0o755 },
-  );
-  if (run.env.GIT_CONFIG_KEY_2 !== "core.hooksPath") {
-    throw new Error("Fixture no longer pins core.hooksPath in GIT_CONFIG_KEY_2");
-  }
-  run.env.GIT_CONFIG_VALUE_2 = hooksDir;
+  const marker = newHookMarker();
+  installHook(run, "pre-commit", [
+    `if git show :src/greeting.ts | grep -q '${marker}'; then`,
+    `  echo '${HOOK_REJECTION}: remove the hook marker' >&2`,
+    "  exit 1",
+    "fi",
+  ]);
   run.env.E2E_HOOK_MARKER = marker;
   run.env.E2E_HOOK_FIX = hookFix;
   return marker;
@@ -258,6 +275,161 @@ test.skipIf(!existsSync(cliPath))(
   },
   AGENT_TEST_TIMEOUT_MS,
 );
+
+/** Heading that opens the bundled hook-fix prompt. */
+const HOOK_FIX_HEADING = "# Git Hook Error - Fix Required";
+
+/**
+ * Run a one-shot `--create-pr` task against the loopback GitHub fake with a
+ * `pre-push` hook, so "no pull request" is observable. The hook appends each
+ * verdict to a log and prints a random rejection line.
+ *
+ * @param s - Unopened scenario; the caller disposes it
+ * @param options.rejectWhen - Shell condition, given the marker and the verdict log, under which the hook rejects
+ */
+async function runWithPrePushHook(
+  s: GitHubStandaloneScenario,
+  options: {
+    rejectWhen: (marker: string, log: string) => string;
+    hookFix: HookFix;
+    hookRetries: number;
+  },
+) {
+  await s.open(undefined, { servePull: false });
+  const marker = newHookMarker();
+  const rejection = `E2E pre-push hook rejected the push ${crypto.randomUUID()}`;
+  const log = join(s.root, "pre-push.log");
+  writeFileSync(log, "");
+  installHook(s, "pre-push", [
+    `if ${options.rejectWhen(marker, log)}; then`,
+    `  echo reject >> '${log}'`,
+    `  echo '${rejection}' >&2`,
+    "  exit 1",
+    "fi",
+    `echo pass >> '${log}'`,
+  ]);
+  const key = "e2e-pre-push-hook";
+  const task = join(s.root, `${key}.md`);
+  writeFileSync(
+    task,
+    `---\nkey: ${key}\n---\n# Expand the greeting\n\nChange the greeting to Hello, world!\n`,
+  );
+  const promptFile = join(s.root, "agent-prompts.txt");
+  const args = ["--create-pr", "--skip-clarity-check", "--skip-comments", "--no-update"];
+  const result = await s.run([task, ...args, "--hook-retries", String(options.hookRetries)], {
+    E2E_AGENT_MODE: "implement",
+    E2E_AGENT_PROMPT_FILE: promptFile,
+    E2E_HOOK_MARKER: marker,
+    E2E_HOOK_FIX: options.hookFix,
+  });
+  expect(s.github.unexpectedRequests).toEqual([]);
+  expect(s.leaksToken(result)).toBe(false);
+  expect(s.filesContainingToken()).toEqual([]);
+  return {
+    result,
+    text: s.output(result),
+    marker,
+    rejection,
+    branch: `feature/${key}`,
+    verdicts: readFileSync(log, "utf8").trim().split("\n"),
+    prompts: readFileSync(promptFile, "utf8"),
+    modes: agentInvocations(s.invocationsPath).map((entry) => entry.mode),
+    pullsCreated: s.github.writes("POST", `/repos/${s.github.slug}/pulls`).length,
+  };
+}
+
+test.skipIf(!existsSync(cliPath))(
+  "a rejecting pre-push hook is repaired by one agent turn and the repaired commit is pushed",
+  async () => {
+    const s = new GitHubStandaloneScenario();
+    try {
+      const run = await runWithPrePushHook(s, {
+        rejectWhen: (marker) => `git show HEAD:src/greeting.ts | grep -q '${marker}'`,
+        hookFix: "fix",
+        hookRetries: 2,
+      });
+
+      expect(run.result.exitCode, run.text).toBe(0);
+      expect(run.modes).toEqual(["implement", "hook-fix"]);
+      // Only the repair turn got the hook's own output.
+      const [implementPrompt, ...hookPrompts] = run.prompts.split(HOOK_FIX_HEADING);
+      expect(implementPrompt).not.toContain(run.rejection);
+      expect(hookPrompts).toHaveLength(1);
+      expect(hookPrompts[0]).toContain(run.rejection);
+
+      // Rejected once; every later run, the real push included, passed.
+      expect(run.verdicts[0]).toBe("reject");
+      expect(run.verdicts.length).toBeGreaterThan(1);
+      expect(run.verdicts.slice(1)).not.toContain("reject");
+
+      // One commit on the base, holding the fix and never the marker.
+      const pushed = revParse(s.gitBin, s.remote, run.branch);
+      expect(commitParents(s.gitBin, s.remote, pushed)).toEqual([
+        revParse(s.gitBin, s.remote, BASE_BRANCH),
+      ]);
+      expect(showFile(s.gitBin, s.remote, run.branch, "src/greeting.ts")).toBe(
+        'export const greeting = "Hello, world!";\n',
+      );
+      expect(run.pullsCreated).toBe(1);
+    } finally {
+      s.dispose();
+    }
+  },
+  AGENT_TEST_TIMEOUT_MS,
+);
+
+for (const { name, hookRetries, rejectWhen, turns, message } of [
+  {
+    name: "that never passes fails at once with --hook-retries 0",
+    hookRetries: 0,
+    rejectWhen: () => "true",
+    turns: 0,
+    message: "Max retries (0) exceeded for pre-push hook fixes",
+  },
+  {
+    name: "that never passes gets one repair turn with --hook-retries 1",
+    hookRetries: 1,
+    rejectWhen: () => "true",
+    turns: 1,
+    message: "Could not fix pre-push hook errors automatically",
+  },
+  {
+    // Passing the check after each repair turn makes the run try again, so only
+    // the cap ends it: odd runs of the hook reject, even ones pass.
+    name: "that keeps failing after each repair stops at the --hook-retries cap",
+    hookRetries: 2,
+    rejectWhen: (_: string, log: string) => `[ $(( $(wc -l < '${log}') % 2 )) -eq 0 ]`,
+    turns: 2,
+    message: "Max retries (2) exceeded for pre-push hook fixes",
+  },
+]) {
+  test.skipIf(!existsSync(cliPath))(
+    `a pre-push hook ${name} and delivers nothing`,
+    async () => {
+      const s = new GitHubStandaloneScenario();
+      try {
+        const run = await runWithPrePushHook(s, { rejectWhen, hookFix: "noop", hookRetries });
+
+        expect(run.result.exitCode, run.text).not.toBe(0);
+        expect(run.text).toContain(message);
+        expect(run.text).toContain("Cannot proceed without passing pre-push hook validation");
+        expect(run.modes).toEqual(["implement", ...Array<string>(turns).fill("hook-fix")]);
+        expect(run.verdicts.at(-1)).toBe("reject");
+
+        // The work was committed locally, so the empty remote is the hook's doing.
+        expect(showFile(s.gitBin, join(s.seed, ".git"), run.branch, "src/greeting.ts")).toContain(
+          run.marker,
+        );
+        const heads = ["git", "ls-remote", s.remote, "refs/heads/feature/*"];
+        expect(await checkedCommand(heads, s.root, s.env)).toBe("");
+        expect(run.pullsCreated).toBe(0);
+      } finally {
+        s.dispose();
+      }
+    },
+    AGENT_TEST_TIMEOUT_MS,
+  );
+}
 
 /**
  * Put the argv recorder at the fixture's agent path (`bin/agent.ts`, which

@@ -12,7 +12,7 @@ import { dirname, join } from "node:path";
 import { chainPrPlan } from "../../helpers/github-plans";
 import type { GitHubPlanFixture } from "../../helpers/github-plans";
 import { notificationRows } from "../../helpers/notification-delivery";
-import { enqueuePlan, getPlan, proposePlan } from "../../helpers/plans";
+import { enqueuePlan, getPlan, getPlanTask, proposePlan } from "../../helpers/plans";
 import { eventsOf, supervisedPrTest, waitForShownPlan } from "../../helpers/supervised-pr-plans";
 import type { ShownPlan } from "../../helpers/supervised-pr-plans";
 import { supervisorEntries } from "../../helpers/supervisor-script";
@@ -121,7 +121,19 @@ async function expectReviewed(fixture: GitHubPlanFixture, reviewed: ReviewedPlan
     // The report was not written early: nothing happened to the plan after it.
     const settled = await getPlan(client, planId);
     expect(settled.events.map((e) => e.kind)).toEqual(plan.events.map((e) => e.kind));
-    expect(settled.tasks[0]!.conformance).toEqual(plan.tasks[0]!.conformance);
+    // Over MCP the plan only counts met items; the task on its own has the CLI's full verdict.
+    const { items, ...verdict } = plan.tasks[0]!.conformance as typeof GAPS;
+    const open = items.filter((item) => item.status !== "met");
+    expect(settled.tasks[0]!.conformance).toEqual({
+      ...verdict,
+      met: items.length - open.length,
+      items: open,
+    });
+    const single = await getPlanTask(client, planId, "a");
+    expect(single.tasks).toEqual(plan.tasks);
+    expect(single.events.filter((event) => event.kind === "conformance_verdict")).toEqual(
+      eventsOf(plan, "conformance_verdict"),
+    );
     expect(settled.report).toEqual(plan.report);
     expect(eventsOf(plan, "conformance_skipped")).toEqual([]);
   }

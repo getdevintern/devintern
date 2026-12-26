@@ -1,12 +1,14 @@
-import { afterEach, describe, expect, spyOn, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DeepSeekHarness } from "../src/harnesses/deepseek.js";
+import { KimiHarness } from "../src/harnesses/kimi.js";
 import { OpencodeHarness } from "../src/harnesses/opencode.js";
 import { HarnessUnavailableError } from "../src/errors.js";
 import {
   buildHarnessInvocation,
+  PROBE_TIMEOUT_MS,
   parseMajorVersion,
   parseVersion,
   probeCliVersion,
@@ -112,6 +114,12 @@ describe("readCliVersion", () => {
 });
 
 describe("OpencodeHarness.probe", () => {
+  test("reads a version printed before the CLI crashed", () => {
+    if (process.platform === "win32") return;
+    const cli = makeCli("echo 2.1.2; kill -KILL $$");
+    expect(new OpencodeHarness().probe(cli)).toEqual({ version: "2.1.2", major: 2 });
+  });
+
   test("resolves major 2 from a non-zero probe that printed the version", async () => {
     if (process.platform === "win32") return;
     const cli = makeCli('echo "opencode v2.1.2"; echo "EROFS opencode.log" >&2; exit 1');
@@ -320,5 +328,130 @@ describe("buildHarnessInvocation", () => {
     );
     expect(error).toBeInstanceOf(HarnessUnavailableError);
     expect((error as Error).message).toContain("did not report a DeepSeek Harness version");
+  });
+});
+
+describe.skipIf(process.platform === "win32")("slow and broken CLIs", () => {
+  const KIMI_CODE_HELP = "echo '-p, --prompt [prompt]'";
+  const cases = [
+    {
+      name: "Kimi Code",
+      harness: new KimiHarness(),
+      answer: KIMI_CODE_HELP,
+      detected: { printFlag: false },
+      args: [] as string[],
+      fallbackArgs: ["--print"],
+      fallback: "assuming legacy kimi-cli flags",
+    },
+    {
+      name: "opencode v2",
+      harness: new OpencodeHarness(),
+      answer: "echo 2.0.23",
+      detected: { version: "2.0.23", major: 2 },
+      args: ["run", "--standalone"],
+      fallbackArgs: ["run", "--print-logs", "--log-level", "ERROR"],
+      fallback: "assuming v1 flags",
+    },
+  ];
+
+  /** Fake CLI that logs each start and hangs while `<cli>.hang` exists. */
+  function makeTrackedCli(answer: string): { cli: string; hang: string; starts: () => number } {
+    const cli = makeCli(
+      `echo start >> "$0.starts"\nif [ -e "$0.hang" ]; then exec sleep 20; fi\n${answer}`,
+    );
+    return {
+      cli,
+      hang: `${cli}.hang`,
+      starts: () => readFileSync(`${cli}.starts`, "utf8").trim().split("\n").length,
+    };
+  }
+
+  let warn: ReturnType<typeof spyOn<typeof console, "warn">>;
+  beforeEach(() => {
+    warn = spyOn(console, "warn").mockImplementation(() => {});
+  });
+  afterEach(() => {
+    warn.mockRestore();
+  });
+
+  test("the default limit leaves room for a cold start on a loaded machine", () => {
+    expect(PROBE_TIMEOUT_MS).toBeGreaterThanOrEqual(10_000);
+    // The probe blocks the event loop, so it must not grow without thought.
+    expect(PROBE_TIMEOUT_MS).toBeLessThanOrEqual(15_000);
+  });
+
+  for (const c of cases) {
+    test(`${c.name}: a slow start within the limit is detected and probed once`, async () => {
+      const { cli, starts } = makeTrackedCli(`sleep 0.5\n${c.answer}`);
+      expect(await probeHarness(c.harness, cli)).toEqual(c.detected);
+      expect((await buildHarnessInvocation(c.harness, cli, {})).args).toEqual(c.args);
+      expect(starts()).toBe(1);
+      expect(warn).not.toHaveBeenCalled();
+    });
+
+    test(`${c.name}: a timed-out probe is repeated by the next invocation`, async () => {
+      const { cli, hang } = makeTrackedCli(c.answer);
+      writeFileSync(hang, "");
+      const first = await buildHarnessInvocation(c.harness, cli, {}, { timeoutMs: 200 });
+      expect(first.args).toEqual(c.fallbackArgs);
+      expect(warn).toHaveBeenCalledTimes(1);
+      const message = String(warn.mock.calls[0]?.[0]);
+      expect(message).toContain("(timed out after 0.2s)");
+      expect(message).toContain(c.fallback);
+
+      rmSync(hang);
+      expect((await buildHarnessInvocation(c.harness, cli, {})).args).toEqual(c.args);
+    });
+
+    test(`${c.name}: a broken CLI keeps the fallback and names the reason once`, async () => {
+      const { cli, starts } = makeTrackedCli("echo 'bad config' >&2; exit 3");
+      for (let i = 0; i < 2; i++) {
+        expect((await buildHarnessInvocation(c.harness, cli, {})).args).toEqual(c.fallbackArgs);
+      }
+      expect(starts()).toBe(2);
+      expect(warn).toHaveBeenCalledTimes(1);
+      const message = String(warn.mock.calls[0]?.[0]);
+      expect(message).toContain("(exit 3: bad config)");
+      expect(message).toContain(c.fallback);
+    });
+
+    test(`${c.name}: concurrent callers share one probe`, async () => {
+      const { cli, starts } = makeTrackedCli(c.answer);
+      const probes = await Promise.all([1, 2, 3].map(() => probeHarness(c.harness, cli)));
+      expect(probes).toEqual([c.detected, c.detected, c.detected]);
+      expect(starts()).toBe(1);
+    });
+  }
+
+  test("concurrent callers share an inconclusive probe too", async () => {
+    const { cli, starts } = makeTrackedCli("exit 1");
+    const harness = new KimiHarness();
+    expect(await Promise.all([1, 2].map(() => probeHarness(harness, cli)))).toEqual([{}, {}]);
+    expect(starts()).toBe(1);
+  });
+
+  test("version text without a version number is not cached", async () => {
+    const { cli, starts } = makeTrackedCli("echo starting");
+    const harness = new OpencodeHarness();
+    expect(await probeHarness(harness, cli)).toEqual({ version: "starting" });
+    expect(await probeHarness(harness, cli)).toEqual({ version: "starting" });
+    expect(starts()).toBe(2);
+  });
+
+  test("the Kimi warning names unrecognized help and spawn errors", () => {
+    const harness = new KimiHarness();
+    expect(harness.probe(makeCli("echo 'some other tool'"))).toEqual({});
+    expect(harness.probe("/nonexistent/kimi")).toEqual({});
+    expect(String(warn.mock.calls[0]?.[0])).toContain(
+      "(unrecognized help output: some other tool)",
+    );
+    expect(String(warn.mock.calls[1]?.[0])).toContain("ENOENT");
+  });
+
+  test("a CLI that ignores SIGTERM cannot outlive the limit", () => {
+    const cli = makeCli("trap '' TERM\ni=0\nwhile [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done");
+    const startedAt = Date.now();
+    expect(probeCliVersion(cli, { timeoutMs: 300 })).toEqual({ failure: "timed out after 0.3s" });
+    expect(Date.now() - startedAt).toBeLessThan(8_000);
   });
 });

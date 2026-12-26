@@ -572,12 +572,16 @@ if (mode === "auto-review-feedback") {
 }
 // Auto-review fixer turn: apply the suggested edit and leave the commit to the
 // production loop. Accept an already-fixed file so a later fix turn is a no-op.
+// `E2E_AUTO_REVIEW_FIX_NOTE` adds a comment line, so the fix is a change of its
+// own on top of a review run that already wrote the same greeting.
 if (mode === "auto-review-fix") {
   const fixedPath = "src/greeting.ts";
-  const fixed = 'export const greeting = "Hello, reviewer!";\n';
+  const note = process.env.E2E_AUTO_REVIEW_FIX_NOTE;
+  const greeted = 'export const greeting = "Hello, reviewer!";\n';
+  const fixed = note ? `${greeted}// ${note}\n` : greeted;
   const current = readFileSync(fixedPath, "utf8");
   if (current !== fixed) {
-    if (current !== 'export const greeting = "Hello, world!";\n') {
+    if (current !== greeted && current !== 'export const greeting = "Hello, world!";\n') {
       throw new Error("Unexpected fixture contents; refusing to edit this workspace");
     }
     writeFileSync(fixedPath, fixed);

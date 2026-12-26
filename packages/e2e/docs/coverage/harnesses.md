@@ -132,8 +132,8 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Surface: `devintern worker task update --harness` / external dependency: agent harness CLIs
 - Status: `default`
 - Evidence: `tests/local/worker-task-harness-pin.test.ts`. `bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test worker-task-harness-pin`.
-- Missing: The pin is set only with the CLI; the MCP `delegate_task` `harness` field, the dashboard, and plan tasks are not driven. `--effort` is not asserted, and later resumes of a pinned task are not covered.
-- Last reviewed: 2026-12-22
+- Missing: The pin is set only with the CLI; the MCP `delegate_task` `harness` field, the dashboard, and plan tasks are not driven. Later resumes of a pinned task are not covered.
+- Last reviewed: 2026-12-26
 
 ### Worker: a usage-limited pinned task waits and never falls back to the chain (offline)
 
@@ -197,6 +197,22 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Evidence: `tests/local/worker-harness-session-usage.test.ts`. `bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test worker-harness-session-usage`.
 - Missing: The stub writes the format the reader expects, so real format drift in the CLI is not detected. The default `~/.grok` and a run stopped before its turn ended (no `usage.json`) are not driven; the unusable record is a cut-off file.
 - Last reviewed: 2026-12-25
+
+### Worker: a harness refused by its provider's network (HTTP 403) hands the job to the next harness, for tasks and review runs
+
+- Surface: External dependency: agent harnesses and failover
+- Status: `default`
+- Evidence: `tests/local/worker-provider-network-block-failover.test.ts` (task failover with its work kept, cooldown skip, quoted refusal), `tests/local/worker-review-ci-failover.test.ts` (review run), `tests/local/worker-provider-network-block.test.ts` (polled Markdown task on a single harness). After `bun run --filter @getdevintern/code build`, run `bun run --filter @devintern/e2e test`.
+- Missing: The return to claude-code after the 5 minute cooldown (no override) and its doubling. CI repair, conflict resolution, automations, and pinned tasks under a block are not driven. The refusal is a fixture copy of Claude Code's output, so live behavior and text drift are unproven.
+- Last reviewed: 2026-12-26
+
+### `Execution preferences` in a task description select harness, model and effort for that task
+
+- Surface: External dependency: agent harnesses and failover
+- Status: `default`
+- Evidence: `tests/local/execution-preferences.test.ts`. After `bun run --filter @getdevintern/code build`, run `bun run --filter @devintern/e2e test`.
+- Missing: Only Markdown and ad-hoc task descriptions; block survival through other trackers' formatting is not driven. Only the claude-code and codex argv are checked, not invalid effort, harnesses without effort, or an uninstalled selected CLI. Real CLIs accepting these flags is unproven.
+- Last reviewed: 2026-12-26
 
 ## Backlog
 
@@ -597,3 +613,29 @@ is needed.
 bun run --filter @getdevintern/code build
 bun run --filter @devintern/e2e test worker-harness-session-usage
 ```
+
+### Provider network block failover
+
+`tests/local/worker-provider-network-block-failover.test.ts` runs the built
+worker on a `claude-code,codex` chain. It proves a task refused with HTTP 403 is
+recorded as deferred with its reason and succeeds on codex with the refused
+run's edit, that the next task does not start claude-code during the cooldown,
+and that a successful run quoting the refusal is not treated as blocked. A case
+in `tests/local/worker-review-ci-failover.test.ts` proves a refused review run
+continues on codex with one push and no "could not" comment. From
+`packages/e2e`, after building the CLI:
+`bun test tests/local/worker-provider-network-block-failover.test.ts` and
+`bun test tests/local/worker-review-ci-failover.test.ts`. Both harnesses are
+stubs; no agent CLI, account, or network access is needed.
+
+### Per-task execution preferences
+
+`tests/local/execution-preferences.test.ts` proves that the heading and
+`<!-- devintern -->` forms select codex, model, and effort in a one-shot run and
+record them on the run, that a task without a block uses the defaults, that an
+unknown harness or two different models fail before any agent starts, and that a
+worker ignores another harness and its model while applying effort and a model
+written without a harness. From `packages/e2e`, after building the CLI:
+`bun test tests/local/execution-preferences.test.ts`. Both harnesses are argv
+recorders around the fake agent; no agent CLI, account, or network access is
+needed.
