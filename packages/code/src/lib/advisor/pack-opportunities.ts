@@ -20,7 +20,7 @@ import type { RepoConfig, WorkspaceConfig } from "../workspace/config-types";
 import { workerWorkspaceView } from "../workspace/manual-only";
 import { workspaceConfigPath, worktreesDir } from "../workspace/paths";
 import { BASE_WORKTREE_NAME, PR_JOB_WORKTREE_NAME } from "../workspace/repo-manager";
-import { CheckoutFiles } from "./checkout-files";
+import type { CheckoutFiles } from "./checkout-files";
 import type { HostActivity } from "./host-activity";
 import { hostRepository, repoHostEnv } from "./host-repository";
 import type { Env } from "./host-repository";
@@ -118,7 +118,8 @@ function hasPack(workspace: PackWorkspace, pack: CatalogPack, repo: string): boo
   );
 }
 
-function checkoutOf(workspaceDir: string, repo: string): string | undefined {
+/** The worker's checkout of `repo`; undefined when there is none yet. */
+export function checkoutOf(workspaceDir: string, repo: string): string | undefined {
   return CHECKOUT_NAMES.map((name) => join(worktreesDir(workspaceDir), repo, name)).find((path) =>
     existsSync(path),
   );
@@ -149,7 +150,7 @@ export function packRequirements(
   return undefined;
 }
 
-export interface PackEvaluation {
+interface PackEvaluation {
   /** Packs worth suggesting, by repository in configured order, then in catalog order. */
   drafts: OpportunityDraft[];
   /** Keys of packs it cannot be told for: stored opportunities keep their state. */
@@ -157,28 +158,22 @@ export interface PackEvaluation {
 }
 
 /**
- * Judge every pack for every repository. Null when the workspace configuration
- * cannot be read.
+ * Judge every pack for every repository.
  *
+ * @param filesOf - The files of a repository's checkout, when there is one
  * @param hostActivity - The stored numbers of a repository's code host
- * @param checkouts - Checkout to read by repository name, instead of the worker's own
  */
 export function packOpportunities(
-  workspaceDir: string,
+  workspace: PackWorkspace,
+  filesOf: (repo: string) => CheckoutFiles | undefined,
   hostActivity: (repo: RepoConfig) => HostActivity | undefined,
-  checkouts: ReadonlyMap<string, string> = new Map(),
-): PackEvaluation | null {
-  const workspace = readPackWorkspace(workspaceDir);
-  if (!workspace) return null;
+): PackEvaluation {
   const packs = validateCatalog().packs.filter((pack) => pack.usefulWhen !== undefined);
   const unknownKeys = new Set<string>();
   const drafts = workspace.config.repos.flatMap((repo) => {
-    const checkout = checkouts.get(repo.name) ?? checkoutOf(workspaceDir, repo.name);
+    const files = filesOf(repo.name);
     const host = hostActivity(repo);
-    const sources = {
-      ...(checkout === undefined ? {} : { files: new CheckoutFiles(checkout) }),
-      ...(host ? { host } : {}),
-    };
+    const sources = { ...(files ? { files } : {}), ...(host ? { host } : {}) };
     const requires = packRequirements(workspace, repo, host?.cliReady);
     return packs.flatMap((pack): OpportunityDraft[] => {
       if (hasPack(workspace, pack, repo.name)) return [];

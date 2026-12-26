@@ -24,8 +24,10 @@ import type { AdvisorSchedule } from "./data";
 import { markFixed, markOpened, mergeFindings, withoutFix } from "./finding-state";
 import type { EvaluatedChecks, LaterRuns, StoredFinding } from "./finding-state";
 import { initAdvisorSchema, readStoredFindings, writeFindings } from "./finding-store";
+import { recordHistory } from "./history-store";
 import { readOpportunities, storeOpportunities } from "./opportunities";
 import type { OpportunityTarget } from "./opportunities";
+import { readPackWorkspace } from "./pack-opportunities";
 import { withReadDb } from "./read-db";
 import type { AdvisorFinding, AdvisorReport, FindingDraft, SkippedCheck } from "./types";
 
@@ -239,11 +241,23 @@ export function readAdvisor(target: AdvisorTarget, options: { all?: boolean } = 
   return { ...report, findings, skipped: evaluation.skipped, ...opportunities };
 }
 
-/** Evaluate and store findings and opportunities with their state (the worker's daily pass). */
+/**
+ * The worker's daily pass: evaluate and store findings and opportunities with
+ * their state, and note what later passes need to know about today.
+ */
 export function storeEvaluation(target: AdvisorTarget): void {
   const now = target.now ?? Date.now();
   updateFindings(target.dbPath, evaluate(target, now).evaluation, now);
   storeOpportunities({ ...target, now });
+  // Last, so a failure costs neither; every read evaluates again with it.
+  const workspace = readPackWorkspace(target.workspaceDir);
+  if (workspace) {
+    recordHistory(
+      target.dbPath,
+      workspace.config.repos.map((repo) => repo.name),
+      now,
+    );
+  }
 }
 
 /** Outcome of {@link setFindingStatus}. */

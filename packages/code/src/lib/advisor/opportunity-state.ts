@@ -3,18 +3,23 @@
 import { MAX_SHOWN_OPPORTUNITIES } from "./types";
 import type { AdvisorOpportunity, OpportunityDraft } from "./types";
 
+/** The check part of an opportunity's key; `pack` for a pack. */
+export function opportunityCheckId(key: string): string {
+  return key.slice(0, Math.max(0, key.indexOf(":")));
+}
+
 /**
  * Merge an evaluation into the stored opportunities. A dismissed one stays
  * dismissed for good, also while its evidence is gone; any other that is no
  * longer reported is resolved, and opens again when it returns.
  *
- * @param unknownKeys - Ones it cannot be told for: they stay as they are
+ * @param isUnknown - Whether it could not be told for a key: that one keeps its state
  */
 export function mergeOpportunities(
   drafts: readonly OpportunityDraft[],
   stored: readonly AdvisorOpportunity[],
   now: number,
-  unknownKeys: ReadonlySet<string> = new Set(),
+  isUnknown: (key: string) => boolean = () => false,
 ): AdvisorOpportunity[] {
   const priorByKey = new Map(stored.map((opportunity) => [opportunity.key, opportunity]));
   const reported = new Set(drafts.map((draft) => draft.key));
@@ -32,14 +37,19 @@ export function mergeOpportunities(
     ...stored
       .filter(({ key }) => !reported.has(key))
       .map((prior): AdvisorOpportunity =>
-        prior.status === "dismissed" || unknownKeys.has(prior.key)
+        prior.status === "dismissed" || isUnknown(prior.key)
           ? prior
           : { ...prior, status: "resolved" },
       ),
   ];
 }
 
-/** The open opportunities to show: one per repository first, then a second each. */
+const isPack = ({ key }: AdvisorOpportunity) => opportunityCheckId(key) === "pack";
+
+/**
+ * The open opportunities to show: one per repository first, then a second each,
+ * and packs before the others, also ones kept because they could not be judged.
+ */
 export function selectShown(opportunities: readonly AdvisorOpportunity[]): {
   shown: AdvisorOpportunity[];
   more: number;
@@ -47,6 +57,7 @@ export function selectShown(opportunities: readonly AdvisorOpportunity[]): {
   const perRepo = new Map<string, number>();
   const open = opportunities
     .filter((opportunity) => opportunity.status === "open")
+    .sort((a, b) => Number(isPack(b)) - Number(isPack(a)))
     .map((opportunity) => {
       const round = perRepo.get(opportunity.repo) ?? 0;
       perRepo.set(opportunity.repo, round + 1);
