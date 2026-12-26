@@ -6,7 +6,8 @@
  * the loopback GitHub PR fake, with the deterministic agent. The remote's HEAD
  * is `e2e-base` (not `main`), so the PR base shows how the target was resolved:
  * without `--pr-target-branch` it is the remote's default branch, even when the
- * checkout starts on another branch; with the flag it follows the flag.
+ * checkout starts on another branch; with the flag it follows the flag. A
+ * `Target branch:` line in the task description wins over both.
  */
 
 import { expect, test } from "bun:test";
@@ -17,6 +18,7 @@ import { join } from "node:path";
 import { cliPath } from "../../helpers/fixture-workspace";
 import { GitHubStandaloneScenario } from "../../helpers/github-standalone-scenario";
 import {
+  AGENT_BRANCH,
   BASE_BRANCH,
   commitParents,
   revParse,
@@ -142,3 +144,90 @@ cliTest(
   },
   AGENT_TEST_TIMEOUT_MS,
 );
+
+const MISSING_BRANCH = "e2e/no-such-branch";
+
+for (const { name, line, startBranch, flags, base } of [
+  {
+    name: "Target branch: sets the base branch and the PR target",
+    line: `Target branch: ${SECOND_BRANCH}`,
+    startBranch: BASE_BRANCH,
+    flags: [],
+    base: SECOND_BRANCH,
+  },
+  {
+    // The flag names a third branch, so neither it nor the default can pass.
+    name: "Target branch: wins over a different --pr-target-branch",
+    line: `Target branch: ${SECOND_BRANCH}`,
+    startBranch: BASE_BRANCH,
+    flags: ["--pr-target-branch", AGENT_BRANCH],
+    base: SECOND_BRANCH,
+  },
+  {
+    name: "Base branch: works like Target branch:",
+    line: `Base branch: ${SECOND_BRANCH}`,
+    startBranch: BASE_BRANCH,
+    flags: [],
+    base: SECOND_BRANCH,
+  },
+  {
+    name: "PR target: works like Target branch:",
+    line: `PR target: ${SECOND_BRANCH}`,
+    startBranch: BASE_BRANCH,
+    flags: [],
+    base: SECOND_BRANCH,
+  },
+  {
+    name: "Target branch: missing on the remote falls back to the default branch",
+    line: `Target branch: ${MISSING_BRANCH}`,
+    startBranch: SECOND_BRANCH,
+    flags: [],
+    base: BASE_BRANCH,
+  },
+]) {
+  cliTest(
+    `--create-pr (GitHub) ${name}`,
+    async () => {
+      const s = (scenario = new GitHubStandaloneScenario());
+      await s.open(undefined, { servePull: false });
+      await checkedCommand(["git", "checkout", startBranch], s.seed, s.env);
+      const baseHead = revParse(s.gitBin, s.remote, base);
+      const task = join(s.root, `${TASK_KEY}.md`);
+      writeFileSync(
+        task,
+        `---\nkey: ${TASK_KEY}\n---\n# Expand the greeting\n\nChange the greeting to Hello, world!\n\n${line}\n`,
+      );
+
+      const result = await s.run(
+        [
+          task,
+          "--create-pr",
+          ...flags,
+          "--skip-clarity-check",
+          "--skip-comments",
+          "--hook-retries",
+          "0",
+          "--no-update",
+        ],
+        { E2E_AGENT_MODE: "implement" },
+      );
+      expect(result.exitCode, s.output(result)).toBe(0);
+      const warning = `Target branch '${MISSING_BRANCH}' not found on remote, falling back to '${BASE_BRANCH}'`;
+      if (line.includes(MISSING_BRANCH)) expect(result.stdout).toContain(warning);
+      else expect(result.stdout).not.toContain("not found on remote");
+
+      expect(s.github.writes("POST", `/repos/${s.github.slug}/pulls`)).toHaveLength(1);
+      expect(s.github.created).toMatchObject({ head: FEATURE_BRANCH, base });
+      // Cut from the named branch, not only proposed into it.
+      const pushed = revParse(s.gitBin, s.remote, FEATURE_BRANCH);
+      expect(commitParents(s.gitBin, s.remote, pushed)).toEqual([baseHead]);
+      expect(showFile(s.gitBin, s.remote, FEATURE_BRANCH, "src/greeting.ts")).toBe(
+        'export const greeting = "Hello, world!";\n',
+      );
+      expect(s.github.unexpectedRequests).toEqual([]);
+      expect(s.leaksToken(result)).toBe(false);
+      expect(s.filesContainingToken()).toEqual([]);
+    },
+    AGENT_TEST_TIMEOUT_MS,
+  );
+}
