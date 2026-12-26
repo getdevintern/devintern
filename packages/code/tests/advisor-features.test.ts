@@ -464,6 +464,14 @@ describe("feature:pr-limit", () => {
     expect(keys()).toEqual([PR_LIMIT]);
   });
 
+  test("needs at least 10% more opened than merged or closed", () => {
+    many(100, () => ({ mergedAt: NOW - DAY, readyAt: NOW - 40 * DAY }));
+    open(109, 200);
+    expect(keys()).toEqual([]);
+    open(1, 400);
+    expect(keys()).toEqual([PR_LIMIT]);
+  });
+
   test("absent while any limit is set, 0 included, or one could not be enforced", () => {
     open(12);
     for (const limit of ["max_open_prs = 20\n", "max_open_prs = 0\n"]) {

@@ -15,18 +15,22 @@ const MAX_FILES = 100;
 /** 500 commits of the default branch; with more, reverts are unknown. */
 const MAX_HISTORY_PAGES = 5;
 
+// `totalCount` of `timelineItems` ignores `itemTypes`; only `filteredCount` counts the asked events.
 const PULL_FIELDS = `
   number title createdAt mergedAt baseRefName
   mergedBy { __typename login }
   mergeCommit { oid }
   requested: reviews(states: [CHANGES_REQUESTED], first: 1) { totalCount }
   dismissed: timelineItems(itemTypes: [REVIEW_DISMISSED_EVENT], first: 50) {
-    totalCount nodes { ... on ReviewDismissedEvent { previousReviewState } }
+    totalCount: filteredCount
+    nodes { ... on ReviewDismissedEvent { previousReviewState } }
   }
   ready: timelineItems(itemTypes: [READY_FOR_REVIEW_EVENT], last: 1) {
     nodes { ... on ReadyForReviewEvent { createdAt } }
   }
-  forced: timelineItems(itemTypes: [HEAD_REF_FORCE_PUSHED_EVENT], first: 1) { totalCount }
+  forced: timelineItems(itemTypes: [HEAD_REF_FORCE_PUSHED_EVENT], first: 1) {
+    totalCount: filteredCount
+  }
   files(first: ${MAX_FILES}) { totalCount nodes { path changeType } }
   commits(first: ${MAX_COMMITS}) {
     totalCount

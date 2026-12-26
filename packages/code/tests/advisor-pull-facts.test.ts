@@ -40,14 +40,29 @@ const pullNode = (number: number, changes: Record<string, unknown> = {}) => ({
   mergedBy: { __typename: "User", login: "dev" },
   mergeCommit: { oid: sha(1000 + number) },
   requested: { totalCount: 0 },
-  dismissed: { totalCount: 0, nodes: [] },
+  dismissed: { filteredCount: 0, nodes: [] },
   ready: { nodes: [] },
-  forced: { totalCount: 0 },
+  forced: { filteredCount: 0 },
   files: { totalCount: 1, nodes: [{ path: "docs/a.md", changeType: "MODIFIED" }] },
   commits: { totalCount: 1, nodes: [commitNode(number)] },
   head: { nodes: [{ commit: { statusCheckRollup: { contexts: { totalCount: 2 } } } }] },
   ...changes,
 });
+
+/**
+ * Answer the counts of `timelineItems` as GitHub does: `totalCount` counts every event of the pull
+ * request, whatever `itemTypes` asks for, and only `filteredCount` counts those.
+ */
+function withTimelineCounts(query: string, node: ReturnType<typeof pullNode>) {
+  const answer = (alias: "dismissed" | "forced") => {
+    const { filteredCount } = node[alias];
+    const filtered = new RegExp(
+      `${alias}: timelineItems\\([^)]*\\) {\\s*totalCount: filteredCount\\b`,
+    );
+    return { ...node[alias], totalCount: filtered.test(query) ? filteredCount : filteredCount + 8 };
+  };
+  return { ...node, dismissed: answer("dismissed"), forced: answer("forced") };
+}
 
 type HistoryNode = {
   oid: string;
@@ -63,7 +78,7 @@ const history = (nodes: HistoryNode[], hasNextPage = false) => ({
   },
 });
 
-let pulls: Map<number, unknown>;
+let pulls: Map<number, ReturnType<typeof pullNode> | null>;
 let branch: unknown;
 let queries: string[];
 let failure: Response | undefined;
@@ -88,7 +103,10 @@ beforeEach(() => {
     if (query.includes("defaultBranchRef")) return Response.json({ data: branch });
     const asked = [...query.matchAll(/(p\d+): pullRequest\(number: (\d+)\)/g)];
     const repository = Object.fromEntries(
-      asked.map(([, alias, number]) => [alias, pulls.get(Number(number)) ?? null]),
+      asked.map(([, alias, number]) => {
+        const node = pulls.get(Number(number));
+        return [alias, node ? withTimelineCounts(query, node) : null];
+      }),
     );
     return Response.json({ data: { repository } });
   }) as unknown as typeof fetch);
@@ -135,6 +153,12 @@ describe("reading from GitHub", () => {
     ]);
   });
 
+  test("other timeline events are neither a force push nor requested changes", async () => {
+    const [pull] = await facts(pullNode(1));
+    expect(queries[0]).toContain("forced: timelineItems");
+    expect(pull).toMatchObject({ rewritten: false, changesRequested: false });
+  });
+
   test.each<[string, Record<string, unknown>, Record<string, unknown>]>([
     ["marked ready", { ready: { nodes: [{ createdAt: iso(3) }] } }, { readyAt: NOW - 3 * DAY }],
     ["merged by a bot", { mergedBy: { __typename: "Bot", login: "x" } }, { mergedByPerson: false }],
@@ -142,15 +166,15 @@ describe("reading from GitHub", () => {
     ["changes requested", { requested: { totalCount: 1 } }, { changesRequested: true }],
     [
       "changes requested and dismissed",
-      { dismissed: { totalCount: 1, nodes: [{ previousReviewState: "CHANGES_REQUESTED" }] } },
+      { dismissed: { filteredCount: 1, nodes: [{ previousReviewState: "CHANGES_REQUESTED" }] } },
       { changesRequested: true },
     ],
     [
       "an approval dismissed",
-      { dismissed: { totalCount: 1, nodes: [{ previousReviewState: "APPROVED" }] } },
+      { dismissed: { filteredCount: 1, nodes: [{ previousReviewState: "APPROVED" }] } },
       { changesRequested: false },
     ],
-    ["force-pushed", { forced: { totalCount: 1 } }, { rewritten: true }],
+    ["force-pushed", { forced: { filteredCount: 1 } }, { rewritten: true }],
     [
       "no checks",
       { head: { nodes: [{ commit: { statusCheckRollup: null } }] } },

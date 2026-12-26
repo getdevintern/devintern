@@ -8,6 +8,12 @@ import type { OpportunityCheck } from "./check";
 
 /** Open pull requests of the worker in one repository. */
 export const MIN_OPEN = SUGGESTED_OPEN_PRS;
+/** How many percent more must be opened than closed: a busy repository that keeps up is healthy. */
+const MIN_GROWTH_PERCENT = 10;
+
+/** In whole numbers: `100 * 1.1` is more than 110. */
+const pilesUp = (opened: number, closed: number) =>
+  opened > closed && opened * 100 >= closed * (100 + MIN_GROWTH_PERCENT);
 
 export const prLimit: OpportunityCheck = {
   id: PR_LIMIT_ID,
@@ -32,7 +38,7 @@ export const prLimit: OpportunityCheck = {
       const closed = prs.filter(
         (pr) => pr.state === "closed" && (pr.mergedAt ?? pr.updatedAt) >= since,
       ).length;
-      if (open < MIN_OPEN || opened <= closed) return [];
+      if (open < MIN_OPEN || !pilesUp(opened, closed)) return [];
       const key = `${PR_LIMIT_ID}:${repo.name}`;
       return [
         {
