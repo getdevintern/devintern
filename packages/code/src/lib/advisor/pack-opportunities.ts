@@ -150,13 +150,14 @@ export interface PackEvaluation {
  * cannot be read.
  *
  * @param hostActivity - The numbers of a repository's code host
- * @param options.checkouts - Checkout to read by repository name, instead of the worker's own
- * @param options.repo - Judge this repository only
+ * @param checkouts - Checkout to read by repository name, instead of the worker's own
+ * @param only - Name of the one repository to judge
  */
 export function packOpportunities(
   workspaceDir: string,
   hostActivity: (repo: RepoConfig) => HostActivity | undefined,
-  { checkouts, repo: only }: { checkouts?: ReadonlyMap<string, string>; repo?: string } = {},
+  checkouts: ReadonlyMap<string, string> = new Map(),
+  only?: string,
 ): PackEvaluation | null {
   const workspace = readPackWorkspace(workspaceDir);
   if (!workspace) return null;
@@ -164,7 +165,7 @@ export function packOpportunities(
   const unknownKeys = new Set<string>();
   const repos = workspace.config.repos.filter(({ name }) => only === undefined || name === only);
   const drafts = repos.flatMap((repo) => {
-    const checkout = checkouts?.get(repo.name) ?? checkoutOf(workspaceDir, repo.name);
+    const checkout = checkouts.get(repo.name) ?? checkoutOf(workspaceDir, repo.name);
     const host = hostActivity(repo);
     const sources = {
       ...(checkout === undefined ? {} : { files: new CheckoutFiles(checkout) }),

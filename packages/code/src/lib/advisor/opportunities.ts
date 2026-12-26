@@ -55,14 +55,14 @@ function evaluatePacks(
   focus?: OpportunityFocus,
 ) {
   const live = focus?.hostActivity;
-  const options = { checkouts, repo: focus?.repo };
-  if (!existsSync(dbPath)) return packOpportunities(workspaceDir, () => live, options);
+  const only = focus?.repo;
+  if (!existsSync(dbPath)) return packOpportunities(workspaceDir, () => live, checkouts, only);
   return withReadDb(dbPath, (db) => {
     const activityOf = (repo: { name: string; remote: string }) => {
       const stored = readHostActivity(db, repo, now);
       return live ? withStored(live, stored) : stored;
     };
-    return packOpportunities(workspaceDir, activityOf, options);
+    return packOpportunities(workspaceDir, activityOf, checkouts, only);
   });
 }
 
