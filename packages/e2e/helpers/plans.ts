@@ -111,8 +111,18 @@ export async function enqueuePlan(client: McpStdioClient, planId: string): Promi
   return toolJson<EnqueuedPlan>(await client.callTool("enqueue_plan", { planId }));
 }
 
+/** `get_plan`: the whole plan with review text shortened. */
 export async function getPlan(client: McpStdioClient, planId: string): Promise<PlanDoc> {
   return toolJson<PlanDoc>(await client.callTool("get_plan", { planId }));
+}
+
+/** `get_plan` for one task: that task and its events, in full. */
+export async function getPlanTask(
+  client: McpStdioClient,
+  planId: string,
+  task: string,
+): Promise<Pick<PlanDoc, "id" | "status" | "tasks" | "events">> {
+  return toolJson(await client.callTool("get_plan", { planId, task }));
 }
 
 /** `wait_for_plan`, with a request deadline that outlasts the tool's own timeout. */

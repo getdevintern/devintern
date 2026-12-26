@@ -11,10 +11,11 @@ import { tmpdir } from "os";
 import { join } from "path";
 
 import { createDevinternMcpServer } from "../src/lib/mcp/server";
+import { PlanStore } from "../src/lib/state/plans";
 import { runWorkerReadCommand } from "../src/lib/worker/dashboard-read-cli";
 import { PLAN_ACTION_BY_OPERATION, runWorkerPlanAction } from "../src/lib/worker/plans-command";
 import type { PlanActionName } from "../src/lib/worker/plans-command";
-import { workspaceConfigPath } from "../src/lib/workspace/paths";
+import { workspaceConfigPath, workspaceDbPath } from "../src/lib/workspace/paths";
 
 setDefaultTimeout(30_000);
 
@@ -150,6 +151,37 @@ describe("plan operations on MCP and the CLI", () => {
     expect(cliListed.body).toEqual(listed.body);
     // And what each surface stored is the same plan.
     expect(comparable(cliShow(cliPlanId).body)).toEqual(comparable(cliShow(mcpPlanId).body));
+  });
+
+  test("get_plan shortens review text that `plans show --json` keeps in full", async () => {
+    const planId = String((await mcp("propose_plan", PLAN)).body.planId);
+    const tasks = (await mcp("enqueue_plan", { planId })).body.tasks as { taskKey: string }[];
+    const met = { requirement: "Retries", status: "met", evidence: "src/retry.ts" };
+    const missing = { requirement: "Tested", status: "missing", evidence: "no test file" };
+    const detail = { taskKey: tasks[0]!.taskKey, localId: "a", verdict: "gaps" };
+    const plans = new PlanStore(workspaceDbPath(dir));
+    plans.appendEvent(planId, "conformance_verdict", "conformance", {
+      ...detail,
+      items: [met, missing],
+    });
+    plans.close();
+
+    const shown = cliShow(planId).body;
+    const { shortened, ...got } = (await mcp("get_plan", { planId })).body;
+    expect(shortened).toContain("get_plan");
+    expect(shown.tasks[0].conformance.items).toEqual([met, missing]);
+    expect(shown.events.at(-1).detail.items).toEqual([met, missing]);
+
+    // Everything but the verdict's met items and the event's copy of them is the same.
+    const expected = structuredClone(shown);
+    Object.assign(expected.tasks[0].conformance, { met: 1, items: [missing] });
+    expected.events.at(-1).detail = { ...detail, met: 1, missing: 1, deviates: 0 };
+    expect(got).toEqual(expected);
+
+    // One task through MCP is the CLI's, unshortened.
+    const single = (await mcp("get_plan", { planId, task: "a" })).body;
+    expect(single.tasks).toEqual([shown.tasks[0]]);
+    expect(single.events).toEqual([shown.events.at(-1)]);
   });
 
   test("an unknown plan id fails with the same errorCode and nextSteps", async () => {

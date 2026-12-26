@@ -69,7 +69,7 @@ Each MCP tool has a command under `devintern worker plans`. Add `--json` for one
 | --- | --- | --- |
 | `propose_plan` | `propose --file <plan.json>` | Store a draft. |
 | `enqueue_plan` | `enqueue <planId>` | Queue its tasks. |
-| `get_plan` | `show <planId>` | The plan, its tasks with live status, results, PRs, and conformance verdicts, recent events, open questions, the final report once the plan ended, the supervisor's state (`supervisor.state`) and its instructions with replies. |
+| `get_plan` | `show <planId>` | The plan, its tasks with live status, results, PRs, and conformance verdicts, recent events, open questions, the final report once the plan ended, the supervisor's state (`supervisor.state`) and its instructions with replies. Over MCP the review text is shortened to fit in one tool result: `met` conformance items are only counted. Pass `task` with a localId to read one task in full; `show --json` always has the full plan. |
 | `list_plans` | (no subcommand) | Plans, newest first, optionally of one status (`draft`, `active`, `completed`, `cancelled`). |
 | `cancel_plan` | `cancel <planId> [--reason <text>]` | Withdraws pending tasks and leaves running ones alone; stop one with `cancel_task`. |
 | `pause_plan`, `resume_plan` | `pause <planId>`, `resume <planId>` | Stop and restart the supervisor (see below). |
