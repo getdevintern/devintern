@@ -4,7 +4,7 @@ sidebarLabel: "Worker MCP Servers"
 description: "Use when giving worker task runs extra context a ticket does not contain (designs, docs, error trackers, logs) through MCP servers declared once in workspace.toml, limiting each server to an allow-list of tools, or connecting a gateway such as Executor or Composio."
 section: "Automation Reference"
 order: 0.15
-dateModified: 2026-12-09
+dateModified: 2026-12-26
 ---
 
 # MCP Servers for Worker Runs
@@ -66,6 +66,7 @@ A server is left out of the run, with the reason in the worker log and in `devin
 Your own MCP servers stay available, with these limits:
 
 - **Claude Code.** A run with a `tools` list can no longer use `--dangerously-skip-permissions`, because that mode ignores allow rules. It runs in `dontAsk` mode with the built-in tools (shell, edit, write, web, subagents) pre-approved (a fixed list; a built-in tool added by a newer Claude Code release is denied until DevIntern lists it). Every other MCP tool is denied, **including your own MCP servers**. A run whose servers all set `allow_all_tools = true` keeps the unattended mode, and your servers keep working.
+- **Claude Code, protected paths.** A run with a `tools` list also cannot edit files that Claude Code protects: `.claude/`, `.git/`, `.husky/`, `.vscode/`, and files such as `.mcp.json`, `.npmrc` and `lefthook.yml` ([full list](https://code.claude.com/docs/en/permission-modes)). `dontAsk` mode denies the edit tools there, and allow rules do not change that. Simple shell writes (`>`, `tee`, `cp`, `mkdir`, `sed -i`) are denied too. Git commands, and scripts that write the file themselves, still work. For a repo whose tasks edit these files, leave the repo out of `repos`, or set `allow_all_tools = true` on every server that applies to it (only for servers without write tools), which keeps the unattended mode.
 - **Codex.** Your servers from `config.toml` keep loading next to the declared ones. A Codex that predates `enabled_tools` stops at startup with "unknown configuration field" instead of dropping the allow-list: upgrade Codex.
 
 ## Sandboxes
@@ -107,11 +108,21 @@ Ticket text, comments and fetched pages are untrusted input, and the agent acts 
 [mcp_servers.executor]
 command = "executor"
 args = ["mcp"]
-tools = ["search", "describe", "call"]
+tools = ["search", "describe", "call"]   # Executor 2.0 beta only
 repos = ["web"]
 ```
 
-Check the tool names on that page: they are listed there, and your Executor version may differ. `call` runs any tool of a connected account, so the allow-list cannot separate its reads from its writes. The account's own permissions do.
+These tool names are for the 2.0 beta (`executor@beta`, checked with 2.0.0-beta.112). The stable release (`executor@latest`, checked with 1.6.12) serves different tools, so with the names above the agent gets none. On stable, use this instead:
+
+```toml
+[mcp_servers.executor]
+command = "executor"
+args = ["mcp", "--mode", "passthrough"]   # stable only; the 2.0 beta has no --mode flag
+tools = ["integrations", "search", "invoke"]
+repos = ["web"]
+```
+
+`call` (beta) and `invoke` (stable) run any tool of a connected account, so the allow-list cannot separate reads from writes. The account's own permissions do. Neither variant was verified against a real connected account.
 
 ## Recipe: Composio (hosted)
 
@@ -119,16 +130,16 @@ Check the tool names on that page: they are listed there, and your Executor vers
 
 1. Create a Composio session that exposes only the tools you want, with MCP enabled. The `session.mcp.url`, the headers it returns, and the way to restrict tools are in [Composio's MCP sessions guide](https://docs.composio.dev/docs/sessions-via-mcp).
 2. Keep the API key in the workspace env (`COMPOSIO_API_KEY=…` in `~/.devintern/.env`), not in `workspace.toml`.
-3. Declare an HTTP-to-stdio bridge command pointed at the session URL. Composio's docs do not name a bridge. [`mcp-remote`](https://github.com/geelen/mcp-remote) is one open source option; its README covers the `--transport` and header options (including a header file, so the key stays out of the command line).
+3. Declare an HTTP-to-stdio bridge command pointed at the session URL. Composio's docs do not name a bridge. [`mcp-remote`](https://github.com/geelen/mcp-remote) is one open source option; its README covers the `--transport` and header options (including a header file, so the key stays out of the command line). Keep `--no-oauth`: without it, a rejected key (401) starts a browser sign-in, which hangs an unattended worker.
 
 ```toml
 [mcp_servers.composio]
 command = "npx"
-args = ["mcp-remote", "<session.mcp.url>", "--transport", "http-only", "--header-file", "/home/you/.devintern/composio-headers.txt"]
+args = ["-y", "mcp-remote", "<session.mcp.url>", "--transport", "http-only", "--no-oauth", "--header-file", "/home/you/.devintern/composio-headers.txt"]
 tools = ["GMAIL_FETCH_EMAILS"]
 ```
 
-List in `tools` the same tool names you exposed in the Composio session. Check the result with `devintern worker doctor`.
+List in `tools` the same tool names you exposed in the Composio session. Check the result with `devintern worker doctor`. The bridge was checked against a public HTTP MCP server, not against a Composio session.
 
 ## Troubleshooting
 
@@ -138,6 +149,7 @@ List in `tools` the same tool names you exposed in the Composio session. Check t
 | `worker doctor` reports an invalid table      | Fix the key it names; `env` takes variable names, and `tools` or `allow_all_tools` is required              |
 | The agent says a tool is denied               | The tool is not in `tools`. Add its exact name, as the server reports it                                    |
 | A Claude Code run lost access to your own MCP server | The run has a `tools` list, see [Harness support](#harness-support)                                  |
+| Claude Code is denied edits in `.claude/`, `.git/` or other protected paths | The run has a `tools` list, see [Harness support](#harness-support) |
 | The server cannot reach its API under `nono` | Add the host to `AGENT_SANDBOX_ALLOWED_DOMAINS`                                                             |
 
 See also: [Agent Harness](./agent-harness.md), [Workspaces](./workspaces.md), [Sandboxing the Agent](./sandboxing.md).

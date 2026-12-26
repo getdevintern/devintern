@@ -47,6 +47,17 @@
  * allow `"all"` keep the unattended mode. `keepUserMcpServers` drops
  * `--strict-mcp-config` so the user's servers still load.
  *
+ * Known limit of that `dontAsk` swap (verified with Claude Code 2.1.358,
+ * 2026-12): writes to Claude Code's protected paths (`.claude/`, `.git/`,
+ * `.husky/`, `lefthook.yml`, ...) are denied, though bypass mode allows them.
+ * This covers Write/Edit and the shell writes the CLI recognizes (redirects,
+ * `tee`, `cp`, `mkdir`, `sed -i`); git commands and scripts that write the
+ * file themselves still run. Nothing opens these paths in `dontAsk`: not
+ * `Edit(.claude/**)` rules (`--allowedTools` or `--settings`), `--add-dir`, a
+ * `PreToolUse` hook returning "allow" (runs, ignored) or a
+ * `PermissionRequest` hook (never fires). Allowing `"all"` on every server
+ * keeps bypass mode and the old behavior.
+ *
  * @see https://docs.anthropic.com/en/docs/claude-code/cli
  * @see https://code.claude.com/docs/en/permission-modes
  */
