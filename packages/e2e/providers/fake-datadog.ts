@@ -71,6 +71,10 @@ export class FakeDatadogServer {
   readonly detailsReads: string[] = [];
   /** Answer every request with this status, such as 401 or 403; undefined answers normally. */
   failWith: number | undefined;
+  /** Services whose search is refused with a 400. */
+  readonly failServices = new Set<string>();
+  /** Services without open issues. */
+  readonly silentServices = new Set<string>();
   readonly issue: FakeDatadogIssue;
   private readonly server: ReturnType<typeof Bun.serve>;
 
@@ -114,9 +118,12 @@ export class FakeDatadogServer {
       this.unexpectedRequests.push("invalid search body");
       return json({ errors: ["Bad Request"] }, 400);
     }
+    const service = /^service:"([^"]*)"/.exec(query)?.[1] ?? "";
+    if (this.failServices.has(service)) return json({ errors: ["Bad Request"] }, 400);
     const include = url.searchParams.get("include");
     const host = request.headers.get("x-e2e-original-host");
     this.searches.push({ host, include, query, from, to, persona, states });
+    if (this.silentServices.has(service)) return json({ data: [], included: [] });
     return json({
       data: [
         {

@@ -510,7 +510,7 @@ test("a monitor without a token fails naming the monitor and the variable", () =
     env: {},
   };
   expect(() => createErrorMonitorProvider(config, { DATADOG_ACCESS_TOKEN: " " }, "/x")).toThrow(
-    /"api-production" is missing DATADOG_ACCESS_TOKEN/,
+    /"api-production" is missing DATADOG_ACCESS_TOKEN. Run `devintern worker connect datadog`/,
   );
   expect(createErrorMonitorProvider(config, { DATADOG_ACCESS_TOKEN: "t" }, "/x").providerName).toBe(
     "datadog",

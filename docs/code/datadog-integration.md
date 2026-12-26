@@ -28,9 +28,42 @@ A service access token is the best fit, because it does not belong to a person:
 
 A personal access token with the same scope also works, but it always expires within a year.
 
-## Configuration
+## Setup
 
-Save the token in a file only you can read, such as `~/.devintern/env/datadog.env` with mode `0600`:
+```bash
+devintern worker connect datadog
+```
+
+The command asks for your Datadog site, the service, the repository that owns its code (when the workspace has several), an optional filter such as `env:production`, and the access token. It searches Datadog with them before it writes anything, and shows how many open issues matched in the last 7 days. Zero matches is only a warning, but check the service name: a mistyped one looks the same as a healthy service.
+
+The monitor is added to `workspace.toml` and the token is saved in an owner-only file. Restart a running worker afterwards. Run the command again for each further service.
+
+### Without a terminal
+
+Pass the settings as flags. The token comes from `DATADOG_ACCESS_TOKEN` in the environment or from a file passed with `--env-file`, never from a flag:
+
+```bash
+devintern worker connect datadog --service api,web --site datadoghq.eu --repo backend \
+  --query env:production --env-file ~/datadog.env --json
+```
+
+| Flag                | Default         | Description                                                                      |
+| ------------------- | --------------- | -------------------------------------------------------------------------------- |
+| `--service <name>`  | (required)      | Service to watch; repeat the flag or comma-separate for several                  |
+| `--site <site>`     | `datadoghq.com` | Your Datadog site, [listed below](#manual-configuration)                         |
+| `--repo <name>`     | only repo       | Repository that owns the code; required with several repositories, unless you run the command in a checkout of one |
+| `--query <filter>`  | none            | Extra Datadog search terms                                                       |
+| `--env-file <path>` | none            | File holding `DATADOG_ACCESS_TOKEN`. It must be mode `0600` or it is refused     |
+| `--yes`             | off             | Replace the stored token of a monitor that already exists                        |
+| `--json`            | off             | One JSON document on stdout. Implies no prompts                                  |
+
+With several services, no monitor is written if any check fails. An existing monitor for the same site, service, and repository is left alone unless you pass `--yes`, which replaces only its token. To change `query`, edit `workspace.toml`.
+
+With `--json`, a connected result lists each monitor as `{id, service, site, repo, envFile, action, openIssues}`, where `action` is `added`, `updated`, or `unchanged`, and puts the zero-match warning in `warnings`. Failures exit 1 and set `result` to `failure` with an `error` and a `code`: `missing_flags`, `missing_token`, `env_file_unreadable`, `invalid_datadog_site`, `invalid_datadog_service`, `invalid_datadog_query`, `repo_required`, `unknown_repo`, `monitor_exists`, `datadog_validation_failed`, `write_failed`, or `no_terminal`.
+
+## Manual configuration
+
+You can also write the monitor yourself. Save the token in a file only you can read, such as `~/.devintern/env/datadog.env` with mode `0600`:
 
 ```bash
 DATADOG_ACCESS_TOKEN=ddsat_...
@@ -89,8 +122,8 @@ A Datadog read that fails shows up under **Source health** in the [dashboard](./
 
 | Symptom                                                   | Fix                                                                                                   |
 | --------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
-| `Error monitor "<id>" is missing DATADOG_ACCESS_TOKEN`    | Add the token to the monitor's `env_file`, `[error_monitors.env]`, or the workspace `.env`.           |
-| `Datadog rejected the access token (HTTP 401)`            | The token is wrong, expired, or revoked, or belongs to another `site`. Create a new one and restart the worker. |
+| `Error monitor "<id>" is missing DATADOG_ACCESS_TOKEN`    | Run `devintern worker connect datadog`, or add the token to the monitor's `env_file`, `[error_monitors.env]`, or the workspace `.env`. |
+| `Datadog rejected the access token (HTTP 401)`            | The token is wrong, expired, or revoked, or belongs to another `site`. Create a new one, store it with `devintern worker connect datadog --service <name> --yes` (plus `--site` and `--repo` if you use them), and restart the worker. |
 | `no error_tracking_read permission (HTTP 403)`            | Add the `error_tracking_read` scope to the token in Datadog.                                          |
 | `Datadog API error (HTTP 400)`                            | Datadog refused the search. Check the syntax of `query`.                                              |
 | Doctor cannot reach `api.<site>`                          | Check `site` and the machine's firewall or proxy.                                                     |
