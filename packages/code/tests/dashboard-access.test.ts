@@ -54,6 +54,7 @@ const WRITE_ROUTES: Array<{ path: string; level: DashboardAccessLevel }> = [
   { path: "/api/advisor/opportunities/feature%3Aauto-merge/enable", level: "admin" },
   { path: "/api/automations/nightly/run", level: "act" },
   { path: "/api/automations", level: "admin" },
+  { path: "/api/automations/nightly/pause", level: "admin" },
   { path: "/api/runs/1/report/preview", level: "act" },
   { path: "/api/reports/preview", level: "act" },
   { path: "/api/reports", level: "act" },

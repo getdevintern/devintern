@@ -3,8 +3,9 @@
  * recorded history. Open findings are listed; dismissed and resolved ones are
  * behind the filter, and ones marked as fixed are listed with the dismissed
  * ones. Dismiss, Mark as fixed, Reopen and Discuss need `act`; callers below
- * it see the findings without buttons. Opportunities follow under their own
- * heading (see `Opportunities.tsx`).
+ * it see the findings without buttons. Pausing the automation of a finding
+ * needs `admin`. Opportunities and the results of added automations follow
+ * under their own headings (see `Opportunities.tsx`, `AutomationResults.tsx`).
  */
 
 import { useEffect, useRef, useState } from "react";
@@ -14,9 +15,11 @@ import { CircleCheck, Hourglass, MessageSquare, RefreshCcw } from "lucide-react"
 import { AddPackDialog } from "@/components/AddPackDialog";
 import type { PackTarget } from "@/components/AddPackDialog";
 import { EnableFeatureDialog } from "@/components/EnableFeatureDialog";
+import { AutomationResults } from "@/components/overview/AutomationResults";
 import { ADVISOR_SECTION_ID, consumeAdvisorFocus } from "@/components/overview/focus";
 import { Opportunities } from "@/components/overview/Opportunities";
 import { PANEL } from "@/components/overview/OverviewPanel";
+import { PauseAutomationDialog, pausedNotice } from "@/components/overview/PauseAutomationDialog";
 import { EmptyState, FilterGroup, StatusPill } from "@/components/shared";
 import { Button } from "@/components/ui/button";
 import {
@@ -48,10 +51,12 @@ import type {
   AdvisorResponse,
   AdvisorSkippedCheck,
   AdvisorStatus,
+  AutomationResult,
 } from "@/lib/api-advisor";
 import { openAssistant } from "@/lib/assistant-bus";
 import { isDemoMode } from "@/lib/demo";
 import { DOCS_ORIGIN } from "@/lib/feedback-links";
+import { pausableAutomation } from "@/lib/pause-automation";
 import { automationHash, runHash } from "@/lib/routes";
 import { cn, formatAge, formatAgo, formatTime } from "@/lib/utils";
 
@@ -156,6 +161,7 @@ function FindingRow({
   canChange,
   canDiscuss,
   onAction,
+  onPause,
 }: {
   finding: AdvisorFinding;
   now: number;
@@ -163,6 +169,8 @@ function FindingRow({
   canChange: boolean;
   canDiscuss: boolean;
   onAction: (action: AdvisorAction) => void;
+  /** Absent when the finding is about nothing this caller can pause. */
+  onPause?: () => void;
 }) {
   const subject = findingSubject(finding);
   const discussable = canDiscuss && subject !== null;
@@ -206,7 +214,7 @@ function FindingRow({
           </a>
         ) : null}
       </div>
-      {discussable || actions.length > 0 ? (
+      {discussable || onPause || actions.length > 0 ? (
         <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
           {discussable ? (
             <Button
@@ -220,6 +228,18 @@ function FindingRow({
             >
               <MessageSquare aria-hidden="true" />
               Discuss
+            </Button>
+          ) : null}
+          {onPause ? (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={busy}
+              aria-label={`Pause: ${finding.title}`}
+              onClick={onPause}
+            >
+              Pause
             </Button>
           ) : null}
           {actions.map((action) => (
@@ -241,8 +261,19 @@ function FindingRow({
   );
 }
 
-/** A finding or an opportunity: only a finding has a check. */
-type AdvisorItem = AdvisorFinding | AdvisorOpportunity;
+type AdvisorItem = AdvisorFinding | AdvisorOpportunity | AutomationResult;
+
+function nounOf(item: AdvisorItem | null): "finding" | "suggestion" | "result" {
+  if (!item || "check" in item) return "finding";
+  return "automationId" in item ? "result" : "suggestion";
+}
+
+/** What a dismissal means, after the item's title. */
+const DISMISSAL = {
+  finding: "is hidden until it gets much worse, or goes away and comes back.",
+  suggestion: "is not suggested again.",
+  result: "is not shown again.",
+};
 
 /** Ask for the optional reason, then dismiss. */
 function DismissDialog({
@@ -254,7 +285,7 @@ function DismissDialog({
   onClose: () => void;
   onDismissed: (item: AdvisorItem) => void;
 }) {
-  const noun = item && !("check" in item) ? "suggestion" : "finding";
+  const noun = nounOf(item);
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -297,11 +328,7 @@ function DismissDialog({
           <DialogHeader>
             <DialogTitle>Dismiss this {noun}?</DialogTitle>
             <DialogDescription>
-              “{item?.title}”{" "}
-              {noun === "finding"
-                ? "is hidden until it gets much worse, or goes away and comes back."
-                : "is not suggested again."}{" "}
-              You can reopen it under “Dismissed”.
+              “{item?.title}” {DISMISSAL[noun]} You can reopen it under “Dismissed”.
             </DialogDescription>
           </DialogHeader>
           <div className="grid gap-1.5">
@@ -447,18 +474,21 @@ export function AdvisorSection({ report, now }: { report: AdvisorResponse; now: 
   const [dismissing, setDismissing] = useState<AdvisorItem | null>(null);
   const [adding, setAdding] = useState<PackTarget | null>(null);
   const [enabling, setEnabling] = useState<string | null>(null);
+  const [pausing, setPausing] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const act = useAccessGate("act");
+  const canPause = useAccessGate("admin").allowed && !isDemoMode();
   const canDiscuss = usePageChatAllowed() && act.allowed;
   useEffect(() => consumeAdvisorFocus(), []);
 
-  const { findings, opportunities = [], moreOpportunities = 0 } = report;
+  const { findings, opportunities = [], moreOpportunities = 0, results = [] } = report;
   const count = (status: AdvisorFilter) =>
-    [...findings, ...opportunities].filter((item) => filterOf(item) === status).length;
+    [...findings, ...opportunities, ...results].filter((item) => filterOf(item) === status).length;
   const shown = findings.filter((finding) => filterOf(finding) === filter);
   const shownOpportunities = opportunities.filter(({ status }) => status === filter);
+  const shownResults = results.filter(({ status }) => status === filter);
   // Without anything behind it, the filter would only be noise.
   const filterable = filter !== "open" || count("dismissed") + count("resolved") > 0;
 
@@ -501,23 +531,35 @@ export function AdvisorSection({ report, now }: { report: AdvisorResponse; now: 
       {shown.length > 0 ? (
         <>
           <ul className={cn(PANEL, "divide-y divide-border")}>
-            {shown.map((finding) => (
-              <FindingRow
-                key={finding.key}
-                finding={finding}
-                now={now}
-                busy={busy}
-                canChange={act.allowed && !isDemoMode()}
-                canDiscuss={canDiscuss}
-                onAction={(action) => void change(finding, action)}
-              />
-            ))}
+            {shown.map((finding) => {
+              const pausable = canPause ? pausableAutomation(finding) : null;
+              return (
+                <FindingRow
+                  key={finding.key}
+                  finding={finding}
+                  now={now}
+                  busy={busy}
+                  canChange={act.allowed && !isDemoMode()}
+                  canDiscuss={canDiscuss}
+                  onAction={(action) => void change(finding, action)}
+                  onPause={
+                    pausable === null
+                      ? undefined
+                      : () => {
+                          setError(null);
+                          setNotice(null);
+                          setPausing(pausable);
+                        }
+                  }
+                />
+              );
+            })}
           </ul>
           {filter === "open" ? <SkippedChecks skipped={report.skipped} /> : null}
         </>
       ) : filter === "open" ? (
         <NothingOpen report={report} />
-      ) : shownOpportunities.length > 0 ? null : (
+      ) : shownOpportunities.length + shownResults.length > 0 ? null : (
         <p className={cn(PANEL, "px-4 py-3 text-xs text-muted-foreground")}>
           No {filter} findings.
         </p>
@@ -532,6 +574,12 @@ export function AdvisorSection({ report, now }: { report: AdvisorResponse; now: 
         onDismiss={(opportunity) => void change(opportunity, "dismiss")}
         onReopen={(opportunity) => void change(opportunity, "reopen")}
       />
+      <AutomationResults
+        results={shownResults}
+        busy={busy}
+        onDismiss={(result) => void change(result, "dismiss")}
+        onReopen={(result) => void change(result, "reopen")}
+      />
       {error ? (
         <p role="alert" className="text-xs text-danger">
           {error}
@@ -544,6 +592,11 @@ export function AdvisorSection({ report, now }: { report: AdvisorResponse; now: 
         item={dismissing}
         onClose={() => setDismissing(null)}
         onDismissed={({ title }) => setNotice(`Dismissed “${title}”.`)}
+      />
+      <PauseAutomationDialog
+        automationId={pausing}
+        onClose={() => setPausing(null)}
+        onPaused={(paused) => setNotice(pausedNotice(paused))}
       />
       <AddPackDialog
         target={adding}

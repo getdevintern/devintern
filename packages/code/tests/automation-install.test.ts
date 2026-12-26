@@ -85,9 +85,12 @@ describe("installCatalogPack", () => {
     installCatalogPack({
       workspaceDir,
       pack: fakePack({ prompt: 'Search "my-pack in:title".\n\nThen report.\n', version: 3 }),
+      now: Date.UTC(2026, 11, 2, 8, 30, 15, 250),
     });
     const text = readFileSync(workspaceConfigPath(workspaceDir), "utf8");
-    expect(text).toContain('# Installed from automation pack "fake-pack" (version 3).');
+    expect(text).toContain(
+      '# Installed from automation pack "fake-pack" (version 3). Added 2026-12-02T08:30:15Z. ',
+    );
     expect(text).toContain('prompt_file = "prompts/fake-pack.md"');
     expect(text).not.toContain("\nprompt = ");
     expect(text).toContain("allow_no_changes = true");

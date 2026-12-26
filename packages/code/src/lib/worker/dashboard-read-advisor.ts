@@ -7,6 +7,7 @@ import type {
   AdvisorFinding,
   AdvisorOpportunity,
   AdvisorReport,
+  AutomationResult,
   SkippedCheck,
 } from "../advisor/types";
 import { handleAdvisor } from "../observability/dashboard-advisor";
@@ -107,6 +108,29 @@ function opportunityBlock(report: AdvisorReport, workspaceFlag: string): string[
   ];
 }
 
+/** `📊 Docs drift on web-app: 3 PRs merged, 1 open, since 2 December`. */
+function resultLines(result: AutomationResult): string[] {
+  const { status, title, detail, addedAt, dismissedReason, key } = result;
+  const since = new Date(addedAt).toLocaleDateString("en-GB", { day: "numeric", month: "long" });
+  const open = status === "open";
+  return [
+    `${open ? "📊" : "🔕"} ${title}: ${detail}, since ${since}${open ? "" : ` (${status})`}`,
+    ...(dismissedReason ? [`   Dismissed: ${dismissedReason}`] : []),
+    `   Key:  ${key}`,
+  ];
+}
+
+/** What added automations delivered; empty when there is nothing to list. */
+function resultBlock({ results = [] }: AdvisorReport): string[] {
+  if (results.length === 0) return [];
+  return [
+    "",
+    "Results of automations added in the last 60 days.",
+    "",
+    ...results.flatMap(resultLines),
+  ];
+}
+
 /** @param workspaceFlag - `--workspace <path>` for printed commands, when not the default */
 export function renderAdvisor(report: AdvisorReport, workspaceFlag = ""): string {
   const open = report.findings.filter((finding) => finding.status === "open").length;
@@ -122,6 +146,7 @@ export function renderAdvisor(report: AdvisorReport, workspaceFlag = ""): string
         ]
       : []),
     ...opportunityBlock(report, workspaceFlag),
+    ...resultBlock(report),
     ...(report.skipped.length > 0
       ? ["", `Not enough data: ${report.skipped.map(skippedText).join(", ")}`]
       : []),
@@ -132,7 +157,7 @@ export const ADVISE_SPEC: CommandSpec = {
   usage: "advise [--all]",
   route: "GET /api/advisor",
   description:
-    "Recurring problems in how this workspace runs, found from its recorded history, and automations, connections and worker features worth trying.",
+    "Recurring problems in how this workspace runs, found from its recorded history, automations, connections and worker features worth trying, and what added automations delivered.",
   options: { all: { type: "boolean" } },
   optionHelp: ["  --all               Also list dismissed, fixed and resolved ones"],
   positionals: { min: 0, max: 0 },
@@ -146,9 +171,9 @@ export const ADVISE_SPEC: CommandSpec = {
 /** Extra help of `advise`: its subcommands that write. */
 export const ADVISE_SUBCOMMAND_HELP = [
   "",
-  "Subcommands that change the state of a finding or opportunity:",
+  "Subcommands that change the state of a finding, opportunity or result:",
   "  advise dismiss <key> [--reason <text>]  Hide a finding until it gets much worse or comes back,",
-  "                                          or an opportunity for good",
+  "                                          or anything else for good",
   "  advise fixed <key>                      Mark a finding as fixed: only later runs count for it",
   "  advise reopen <key>                     Show a dismissed or fixed one again",
 ];

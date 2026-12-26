@@ -48,7 +48,7 @@ export interface AddedAutomation {
 export type ApiResult<T> = { ok: true; body: T } | { ok: false; error: string };
 
 /** Fetch JSON; a failure is a result with the server's message. */
-export async function apiRequest<T>(url: string, init?: RequestInit): Promise<ApiResult<T>> {
+export async function request<T>(url: string, init?: RequestInit): Promise<ApiResult<T>> {
   try {
     const response = await fetch(url, init);
     const body: unknown = await response.json().catch(() => null);
@@ -63,11 +63,11 @@ export async function apiRequest<T>(url: string, init?: RequestInit): Promise<Ap
   }
 }
 
-export const fetchAutomationPacks = () => apiRequest<AutomationPacksResponse>(AUTOMATION_PACKS_URL);
+export const fetchAutomationPacks = () => request<AutomationPacksResponse>(AUTOMATION_PACKS_URL);
 
 /** When the worker would first run `schedule`, or why it is invalid. */
 export const fetchNextRun = (schedule: string) =>
-  apiRequest<NextRun>(`${AUTOMATION_PACKS_URL}/next-run?schedule=${encodeURIComponent(schedule)}`);
+  request<NextRun>(`${AUTOMATION_PACKS_URL}/next-run?schedule=${encodeURIComponent(schedule)}`);
 
 /** Add a pack to a repository (`admin`); the lists that show it reload at once. */
 export async function addAutomationPack(input: {
@@ -75,7 +75,7 @@ export async function addAutomationPack(input: {
   repo: string;
   schedule: string;
 }): Promise<ApiResult<AddedAutomation>> {
-  const result = await apiRequest<AddedAutomation>("/api/automations", {
+  const result = await request<AddedAutomation>("/api/automations", {
     method: "POST",
     credentials: "same-origin",
     headers: { "Content-Type": "application/json" },

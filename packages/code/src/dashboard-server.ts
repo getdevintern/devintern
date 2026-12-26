@@ -31,6 +31,7 @@ import {
   handleWorkerStatus,
 } from "./lib/observability/dashboard-api";
 import { handleAdvisor, routeAdvisorWrite } from "./lib/observability/dashboard-advisor";
+import { routePauseAutomation } from "./lib/observability/dashboard-automation-pause";
 import {
   routeOpportunityEnable,
   routeOpportunityChange,
@@ -413,7 +414,7 @@ export function startDashboardServer(
         : explicitOrigins,
     );
 
-  /** Suggestion, advisor, automation pack, assistant and plan POST routes, tried in that order. */
+  /** Suggestion, advisor, automation pack and pause, assistant and plan POST routes, tried in that order. */
   const routeFeatureWrite = async (
     request: Request,
     pathname: string,
@@ -426,6 +427,7 @@ export function startDashboardServer(
     (pathname === "/api/automations"
       ? await handleAddAutomationPack(data, await readJsonBody(request), actor)
       : null) ??
+    (await routePauseAutomation(data, pathname, actor)) ??
     (await assistantRoutes.route(request, pathname, access)) ??
     (await plans.routeWrite(pathname, actor, () => readJsonBody(request)));
 

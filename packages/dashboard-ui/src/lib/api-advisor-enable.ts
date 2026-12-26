@@ -1,7 +1,7 @@
 /** Enabling a feature the advisor suggests (see `dashboard-advisor-enable.ts` in `packages/code`). */
 
 import { ADVISOR_CHANGED_EVENT } from "./api-advisor";
-import { apiRequest } from "./api-automation-packs";
+import { request } from "./api-automation-packs";
 import type { ApiResult } from "./api-automation-packs";
 
 /** `GET /api/advisor/opportunities/:key/change` body. */
@@ -33,14 +33,14 @@ const urlOf = (key: string, action: "change" | "enable") =>
 
 /** The exact change enabling it makes, or why it cannot be enabled (`admin`). */
 export const fetchOpportunityChange = (key: string) =>
-  apiRequest<OpportunityChange>(urlOf(key, "change"));
+  request<OpportunityChange>(urlOf(key, "change"));
 
 /** Make the change that was shown (`admin`); refused when the file changed since. */
 export async function enableOpportunity({
   key,
   baseHash,
 }: OpportunityChange): Promise<ApiResult<EnabledOpportunity>> {
-  const result = await apiRequest<EnabledOpportunity>(urlOf(key, "enable"), {
+  const result = await request<EnabledOpportunity>(urlOf(key, "enable"), {
     method: "POST",
     credentials: "same-origin",
     headers: { "Content-Type": "application/json" },
