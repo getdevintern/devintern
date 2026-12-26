@@ -360,8 +360,17 @@ export interface SentryErrorMonitorConfig extends ErrorMonitorConfigBase {
   baseUrl?: string;
 }
 
+/** Datadog Error Tracking settings; a monitor watches one service. */
+export interface DatadogErrorMonitorConfig extends ErrorMonitorConfigBase {
+  provider: "datadog";
+  service: string;
+  site: import("../observability/datadog-query").DatadogSite;
+  /** Datadog monitors are read-only. */
+  commentOnAction: false;
+}
+
 /** Discriminated union extended by each supported monitoring adapter. */
-export type ErrorMonitorConfig = SentryErrorMonitorConfig;
+export type ErrorMonitorConfig = SentryErrorMonitorConfig | DatadogErrorMonitorConfig;
 
 /** One routing rule from a `[[routing.rules]]` entry. Set criteria are AND-ed; list values match any-of. */
 export interface RoutingRule {

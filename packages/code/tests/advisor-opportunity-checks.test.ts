@@ -15,7 +15,7 @@ import { setAdvisorStatus } from "../src/lib/advisor/change-status";
 import { readAdvisor, storeEvaluation } from "../src/lib/advisor/evaluate";
 import type { HostActivity } from "../src/lib/advisor/host-activity";
 import { initHostSchema, writeHostActivity } from "../src/lib/advisor/host-store";
-import { mergeOpportunities } from "../src/lib/advisor/opportunity-state";
+import { matchesUnknown, mergeOpportunities } from "../src/lib/advisor/opportunity-state";
 import { normalizeTaskTitle } from "../src/lib/advisor/opportunity-checks/repeated-task";
 import { InjectedTaskStore } from "../src/lib/state/injected-tasks";
 import { enqueuePlan } from "../src/lib/plans/enqueue-plan";
@@ -337,12 +337,8 @@ test("unknown keys match whole keys, and unknown checks the part before the colo
     }),
   );
   const unknown = { keys: new Set([RED, "repeated-task"]), checks: new Set(["quiet-repo", RED]) };
-  expect(mergeOpportunities([], stored, NOW, unknown).map(({ status }) => status)).toEqual([
-    "open",
-    "resolved",
-    "open",
-    "resolved",
-  ]);
+  const merged = mergeOpportunities([], stored, NOW, (key) => matchesUnknown(key, unknown));
+  expect(merged.map(({ status }) => status)).toEqual(["open", "resolved", "open", "resolved"]);
 });
 
 describe("repeated-task", () => {

@@ -15,8 +15,7 @@ import { CheckoutFiles } from "./checkout-files";
 import { AdvisorData } from "./data";
 import type { OpportunityContext } from "./opportunity-checks/check";
 import { OPPORTUNITY_CHECKS } from "./opportunity-checks/index";
-import { isUnknown, mergeOpportunities, selectShown } from "./opportunity-state";
-import type { UnknownOpportunities } from "./opportunity-state";
+import { matchesUnknown, mergeOpportunities, selectShown } from "./opportunity-state";
 import {
   initOpportunitySchema,
   readStoredOpportunities,
@@ -72,7 +71,8 @@ export function packRepositories({
 interface Evaluation {
   /** Packs first, then the checks in their own order. */
   drafts: OpportunityDraft[];
-  unknown: UnknownOpportunities;
+  /** Whether it could not be told for an opportunity: a stored one keeps its state. */
+  isUnknown: (key: string) => boolean;
   stored: AdvisorOpportunity[];
 }
 
@@ -81,45 +81,47 @@ interface Evaluation {
  * numbers, then the checks. Null when the workspace configuration cannot be read.
  */
 function evaluateOpportunities(target: OpportunityTarget): Evaluation | null {
-  const { dbPath, workspaceDir, checkouts, now = Date.now() } = target;
-  const evaluate = (db?: Database): Evaluation | null => {
-    const workspace = readPackWorkspace(workspaceDir);
-    const hostActivity = (repo: RepoConfig) => (db ? readHostActivity(db, repo, now) : undefined);
-    const packs = packOpportunities(workspaceDir, hostActivity, checkouts);
-    if (!workspace || !packs) return null;
+  const workspace = readPackWorkspace(target.workspaceDir);
+  if (!workspace) return null;
+  const now = target.now ?? Date.now();
+  const filesOf = (repo: string) => {
+    const checkout = target.checkouts?.get(repo) ?? checkoutOf(target.workspaceDir, repo);
+    return checkout === undefined ? undefined : new CheckoutFiles(checkout);
+  };
+  const evaluate = (db?: Database): Evaluation => {
     const stored = db ? readStoredOpportunities(db) : [];
-    const openUnknown = stored.filter(
+    const packs = packOpportunities(workspace, filesOf, (repo) =>
+      db ? readHostActivity(db, repo, now) : undefined,
+    );
+    // A pack that could not be judged is still suggested when it was before.
+    const keptPacks = stored.filter(
       ({ key, status }) => status === "open" && packs.unknownKeys.has(key),
     );
     const context: OpportunityContext = {
       workspace,
-      filesOf: (repo) => {
-        const checkout = checkouts?.get(repo) ?? checkoutOf(workspaceDir, repo);
-        return checkout === undefined ? undefined : new CheckoutFiles(checkout);
-      },
+      filesOf,
       ...(db ? { history: { db, data: new AdvisorData(db, now, null) } } : {}),
       now,
-      reposWithPack: new Set([...packs.drafts, ...openUnknown].map(({ repo }) => repo)),
+      reposWithPack: new Set([...packs.drafts, ...keptPacks].map(({ repo }) => repo)),
     };
-    const keys = new Set(packs.unknownKeys);
-    const checks = new Set<string>();
+    const unknown = { keys: new Set(packs.unknownKeys), checks: new Set<string>() };
     const others = OPPORTUNITY_CHECKS.flatMap((check) => {
       try {
         const { drafts, unknownKeys = [] } = check.run(context);
-        for (const key of unknownKeys) keys.add(key);
+        for (const key of unknownKeys) unknown.keys.add(key);
         return drafts;
       } catch {
-        checks.add(check.id);
+        unknown.checks.add(check.id);
         return [];
       }
     });
     return {
       drafts: [...packs.drafts, ...others],
-      unknown: { keys, checks },
+      isUnknown: (key) => matchesUnknown(key, unknown),
       stored,
     };
   };
-  return existsSync(dbPath) ? withReadDb(dbPath, evaluate) : evaluate();
+  return existsSync(target.dbPath) ? withReadDb(target.dbPath, evaluate) : evaluate();
 }
 
 /**
@@ -135,8 +137,8 @@ export function readOpportunities(
   try {
     const evaluation = evaluateOpportunities(target);
     if (!evaluation) return {};
-    const { drafts, stored, unknown } = evaluation;
-    const merged = mergeOpportunities(drafts, stored, target.now ?? Date.now(), unknown);
+    const { drafts, stored, isUnknown } = evaluation;
+    const merged = mergeOpportunities(drafts, stored, target.now ?? Date.now(), isUnknown);
     const { shown, more } = selectShown(merged);
     const closed = (["dismissed", "resolved"] as const).flatMap((status) =>
       merged.filter((opportunity) => opportunity.status === status),
@@ -156,7 +158,7 @@ export function readOpportunities(
 /** Merge an evaluation into the stored state in one write transaction and return the result. */
 function updateOpportunities(
   target: OpportunityTarget,
-  { drafts, unknown }: Evaluation,
+  { drafts, isUnknown }: Evaluation,
   change: (opportunity: AdvisorOpportunity) => AdvisorOpportunity = (same) => same,
 ): AdvisorOpportunity[] {
   const now = target.now ?? Date.now();
@@ -168,7 +170,7 @@ function updateOpportunities(
     return db
       .transaction(() => {
         const stored = readStoredOpportunities(db);
-        const merged = mergeOpportunities(drafts, stored, now, unknown).map(change);
+        const merged = mergeOpportunities(drafts, stored, now, isUnknown).map(change);
         writeOpportunities(db, merged, now);
         return merged;
       })
@@ -200,11 +202,11 @@ export function setOpportunityStatus(
   const evaluation = evaluateOpportunities(target);
   // An unreadable configuration must not resolve every stored opportunity.
   if (!evaluation) throw new Error("workspace.toml cannot be read");
-  const { drafts, stored, unknown } = evaluation;
-  const current = mergeOpportunities(drafts, stored, 0, unknown).find((item) => item.key === key);
+  const { drafts, stored, isUnknown } = evaluation;
+  const current = mergeOpportunities(drafts, stored, 0, isUnknown).find((item) => item.key === key);
   if (!current) return { ok: false, reason: "not_found" };
   if (current.status === "resolved") return { ok: false, reason: "resolved" };
-  const suggested = isUnknown(key, unknown) || drafts.some((draft) => draft.key === key);
+  const suggested = drafts.some((draft) => draft.key === key) || isUnknown(key);
   const updated = updateOpportunities(target, evaluation, (opportunity) => {
     if (opportunity.key !== key) return opportunity;
     const { dismissedReason: _reason, ...rest } = opportunity;

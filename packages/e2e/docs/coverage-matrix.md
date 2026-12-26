@@ -81,7 +81,7 @@ Runtime and services:
 - [coverage/sandbox.md](coverage/sandbox.md): sandbox providers, workspace grants, `--sandbox`, and `devintern sandbox`.
 - [coverage/harnesses.md](coverage/harnesses.md): harness invocation, the fake agent, and multi-harness failover.
 - [coverage/relay.md](coverage/relay.md): relay delivery, `task.changed`, and `worker connect` relay targets.
-- [coverage/services.md](coverage/services.md): auth, licensing, Sentry monitors, telemetry, and update checks.
+- [coverage/services.md](coverage/services.md): auth, licensing, Sentry and Datadog monitors, telemetry, and update checks.
 - [coverage/dashboard.md](coverage/dashboard.md): standalone and worker-embedded dashboard.
 - [coverage/webhook.md](coverage/webhook.md): `devintern webhook serve`.
 - [coverage/orchestrator.md](coverage/orchestrator.md): orchestrator plans, the plan supervisor, and the final report.

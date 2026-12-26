@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
-import { AutomationsTable } from "@/components/workspace/WorkspaceSections";
+import { AutomationsTable, MonitorsTable } from "@/components/workspace/WorkspaceSections";
 import type { WorkspaceAutomationView } from "@/lib/api-workspace";
 
 function automation(overrides: Partial<WorkspaceAutomationView> = {}): WorkspaceAutomationView {
@@ -54,4 +54,30 @@ test("a prompt_file that cannot be read shows its problem in the row", () => {
     }),
   ]);
   expect(html).toContain("prompt_file x does not exist");
+});
+
+test("a Datadog monitor row shows its service and site", () => {
+  const html = renderToStaticMarkup(
+    createElement(MonitorsTable, {
+      monitors: [
+        {
+          id: "api-production",
+          provider: "datadog",
+          enabled: true,
+          repo: "backend",
+          intervalSeconds: 60,
+          minOccurrences: 5,
+          maxIssuesPerTick: 3,
+          commentOnAction: false,
+          service: "api",
+          site: "datadoghq.eu",
+          envKeys: [],
+        },
+      ],
+    }),
+  );
+  expect(html).toContain("Datadog");
+  expect(html).toContain(">api<");
+  expect(html).toContain("datadoghq.eu");
+  expect(html).not.toContain("undefined");
 });

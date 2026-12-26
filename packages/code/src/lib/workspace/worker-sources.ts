@@ -208,6 +208,7 @@ export async function buildErrorMonitorAcquirers(
       {
         repo: repo.name,
         runOrigin: "error_monitor",
+        errorMonitorProvider: source.provider,
         source: `error_monitor:${source.id}`,
         extraArgs: () => errorMonitorTaskArgs(config),
         // One tick can start several fixes, so each is checked too.
@@ -242,13 +243,15 @@ export async function buildErrorMonitorAcquirers(
       },
     });
     acquirers.push(acquirer);
-    sentryTargets.push({
-      id: source.id,
-      organization: source.organization,
-      project: source.project,
-      baseUrl: source.baseUrl,
-      requestPoll: () => acquirer.requestPoll(),
-    });
+    if (source.provider === "sentry") {
+      sentryTargets.push({
+        id: source.id,
+        organization: source.organization,
+        project: source.project,
+        baseUrl: source.baseUrl,
+        requestPoll: () => acquirer.requestPoll(),
+      });
+    }
   }
   return { acquirers, sentryTargets };
 }

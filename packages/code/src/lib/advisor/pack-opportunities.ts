@@ -11,16 +11,17 @@ import { validateCatalog } from "../automation/catalog";
 import type { CatalogPack } from "../automation/catalog";
 import {
   freePackAutomationId,
-  INSTALLED_PACK_COMMENT,
   installedPromptMatches,
   packPromptText,
 } from "../automation/install";
+import { packInstallsFromComments } from "../automation/pack-comment";
+import type { PackInstall } from "../automation/pack-comment";
 import { parseWorkspaceConfig } from "../workspace/config";
 import type { RepoConfig, WorkspaceConfig } from "../workspace/config-types";
 import { workerWorkspaceView } from "../workspace/manual-only";
 import { workspaceConfigPath, worktreesDir } from "../workspace/paths";
 import { BASE_WORKTREE_NAME, PR_JOB_WORKTREE_NAME } from "../workspace/repo-manager";
-import { CheckoutFiles } from "./checkout-files";
+import type { CheckoutFiles } from "./checkout-files";
 import type { HostActivity } from "./host-activity";
 import { hostRepository, repoHostEnv } from "./host-repository";
 import type { Env } from "./host-repository";
@@ -45,36 +46,8 @@ const CHECKOUT_NAMES = [BASE_WORKTREE_NAME, PR_JOB_WORKTREE_NAME];
 export interface PackWorkspace {
   config: WorkspaceConfig;
   workspaceDir: string;
-  /** Automation id → pack id, from the comments `automations add` writes. */
-  installedFrom: ReadonlyMap<string, string>;
-}
-
-/**
- * Pack ids named by the comment directly above an `[[automations]]` entry, by
- * the entry's automation id. The TOML parser drops comments, so this reads the
- * text; a comment it cannot place is left out.
- */
-export function packIdsFromComments(toml: string): Map<string, string> {
-  const packs = new Map<string, string>();
-  let packId: string | undefined;
-  let inEntry = false;
-  for (const raw of toml.split("\n")) {
-    const line = raw.trim();
-    if (line.startsWith(INSTALLED_PACK_COMMENT)) {
-      packId = /^"([^"]+)"/.exec(line.slice(INSTALLED_PACK_COMMENT.length))?.[1];
-      inEntry = false;
-    } else if (packId === undefined || line === "" || line.startsWith("#")) {
-      continue;
-    } else if (!inEntry) {
-      inEntry = /^\[\[\s*automations\s*\]\]/.test(line);
-      if (!inEntry) packId = undefined;
-    } else {
-      const id = /^id\s*=\s*["']([^"']+)["']/.exec(line)?.[1];
-      if (id) packs.set(id, packId);
-      if (id || line.startsWith("[")) packId = undefined;
-    }
-  }
-  return packs;
+  /** By automation id, from the comments the pack installer writes. */
+  installedFrom: ReadonlyMap<string, PackInstall>;
 }
 
 /** The workspace as configured now; null when `workspace.toml` is missing or invalid. */
@@ -85,7 +58,7 @@ export function readPackWorkspace(workspaceDir: string): PackWorkspace | null {
     return {
       config: workerWorkspaceView(parseWorkspaceConfig(text, path)),
       workspaceDir,
-      installedFrom: packIdsFromComments(text),
+      installedFrom: packInstallsFromComments(text),
     };
   } catch {
     return null;
@@ -105,7 +78,7 @@ export function installedPackId(
   const prompt = packPromptText(pack);
   return entriesFor(workspace, repo).find(
     (entry) =>
-      workspace.installedFrom.get(entry.id) === pack.id ||
+      workspace.installedFrom.get(entry.id)?.packId === pack.id ||
       installedPromptMatches(entry, prompt, workspace.workspaceDir),
   )?.id;
 }
@@ -150,7 +123,7 @@ export function packRequirements(
   return undefined;
 }
 
-export interface PackEvaluation {
+interface PackEvaluation {
   /** Packs worth suggesting, by repository in configured order, then in catalog order. */
   drafts: OpportunityDraft[];
   /** Keys of packs it cannot be told for: stored opportunities keep their state. */
@@ -158,28 +131,22 @@ export interface PackEvaluation {
 }
 
 /**
- * Judge every pack for every repository. Null when the workspace configuration
- * cannot be read.
+ * Judge every pack for every repository.
  *
+ * @param filesOf - The files of a repository's checkout, when there is one
  * @param hostActivity - The stored numbers of a repository's code host
- * @param checkouts - Checkout to read by repository name, instead of the worker's own
  */
 export function packOpportunities(
-  workspaceDir: string,
+  workspace: PackWorkspace,
+  filesOf: (repo: string) => CheckoutFiles | undefined,
   hostActivity: (repo: RepoConfig) => HostActivity | undefined,
-  checkouts: ReadonlyMap<string, string> = new Map(),
-): PackEvaluation | null {
-  const workspace = readPackWorkspace(workspaceDir);
-  if (!workspace) return null;
+): PackEvaluation {
   const packs = validateCatalog().packs.filter((pack) => pack.usefulWhen !== undefined);
   const unknownKeys = new Set<string>();
   const drafts = workspace.config.repos.flatMap((repo) => {
-    const checkout = checkouts.get(repo.name) ?? checkoutOf(workspaceDir, repo.name);
+    const files = filesOf(repo.name);
     const host = hostActivity(repo);
-    const sources = {
-      ...(checkout === undefined ? {} : { files: new CheckoutFiles(checkout) }),
-      ...(host ? { host } : {}),
-    };
+    const sources = { ...(files ? { files } : {}), ...(host ? { host } : {}) };
     const requires = packRequirements(workspace, repo, host?.cliReady);
     return packs.flatMap((pack): OpportunityDraft[] => {
       if (hasPack(workspace, pack, repo.name)) return [];

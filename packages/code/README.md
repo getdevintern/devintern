@@ -13,7 +13,7 @@
 - **Your keys, your machines:** agents run locally on your model keys; your code never touches DevIntern servers
 - **The whole review loop:** ready tickets become PRs, and review feedback becomes commits on the same branch
 
-**The worker also:** posts questions on vague tickets instead of opening a wrong PR · reviews its own diff before you see it (optional) · resolves merge conflicts on its PRs · takes `@devintern` commands in PR comments · runs scheduled chores like dependency upgrades · turns recurring [Sentry](https://devintern.com/docs/code/sentry-integration) errors into bugfix PRs · works issues you [delegate to it in Linear](https://devintern.com/docs/code/linear-integration#delegate-an-issue-to-devintern) · runs multi-task [plans](https://devintern.com/docs/code/orchestrator) with a supervisor.
+**The worker also:** posts questions on vague tickets instead of opening a wrong PR · reviews its own diff before you see it (optional) · resolves merge conflicts on its PRs · takes `@devintern` commands in PR comments · runs scheduled chores like dependency upgrades · turns recurring [Sentry](https://devintern.com/docs/code/sentry-integration) and [Datadog](https://devintern.com/docs/code/datadog-integration) errors into bugfix PRs · works issues you [delegate to it in Linear](https://devintern.com/docs/code/linear-integration#delegate-an-issue-to-devintern) · runs multi-task [plans](https://devintern.com/docs/code/orchestrator) with a supervisor.
 
 **See it working:** the [live dashboard demo](https://devintern.com/demo/dashboard/) is a read-only snapshot of the worker that builds DevIntern itself, and its [pull requests](https://github.com/getdevintern/devintern/pulls?q=is%3Apr+label%3Adevintern-authored) are public.
 
@@ -76,6 +76,7 @@ Full docs: **[devintern.com/docs/code](https://devintern.com/docs/code/quick-sta
 - [Orchestrator plans](https://devintern.com/docs/code/orchestrator)
 - [Dashboard](https://devintern.com/docs/code/dashboard)
 - [Sentry integration](https://devintern.com/docs/code/sentry-integration)
+- [Datadog integration](https://devintern.com/docs/code/datadog-integration)
 - [GitHub integration](https://devintern.com/docs/code/github-integration)
 
 Source monorepo: [getdevintern/devintern](https://github.com/getdevintern/devintern)

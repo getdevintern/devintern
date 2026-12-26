@@ -101,15 +101,28 @@ export function listAgentPrStatsRows(db: Database, since: number): AgentPrStatsR
   });
 }
 
-/** Which of these PRs merged, by their web URL. A PR the registry does not hold is not in the result. */
-export function listMergedPrUrls(db: Database, urls: readonly string[]): Set<string> {
+/** How each of these PRs stands, by its web URL. A PR the registry does not hold is not in the result. */
+export function prOutcomesByUrl(
+  db: Database,
+  urls: readonly string[],
+): Map<string, AgentPrOutcome> {
   const rows = db
     .query("SELECT * FROM agent_prs WHERE web_url IN (SELECT value FROM json_each(?))")
     .all(JSON.stringify(urls)) as Record<string, unknown>[];
-  return new Set(
-    rows.flatMap((row) => {
+  return new Map(
+    rows.flatMap((row): [string, AgentPrOutcome][] => {
       const url = text(row.web_url);
-      return url && outcomeOf(row) === "merged" ? [url] : [];
+      return url ? [[url, outcomeOf(row)]] : [];
     }),
   );
+}
+
+/** Which of these PRs merged, by their web URL. */
+export function listMergedPrUrls(db: Database, urls: readonly string[]): Set<string> {
+  return mergedUrls(prOutcomesByUrl(db, urls));
+}
+
+/** The merged ones among {@link prOutcomesByUrl}. */
+export function mergedUrls(outcomes: ReadonlyMap<string, AgentPrOutcome>): Set<string> {
+  return new Set([...outcomes].flatMap(([url, outcome]) => (outcome === "merged" ? [url] : [])));
 }

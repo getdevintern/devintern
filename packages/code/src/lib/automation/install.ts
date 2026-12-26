@@ -16,14 +16,12 @@ import { workerWorkspaceView } from "../workspace/manual-only";
 import { workspaceConfigPath } from "../workspace/paths";
 import type { CatalogPack, CatalogSchedule } from "./catalog";
 import type { AutomationConfig } from "./config";
+import { packInstallComment } from "./pack-comment";
 import {
   AUTOMATION_PROMPTS_DIR,
   loadAutomationPrompt,
   resolveAutomationPromptPath,
 } from "./prompt";
-
-/** Starts the comment above an installed entry; the quoted pack id follows. */
-export const INSTALLED_PACK_COMMENT = "# Installed from automation pack ";
 
 export interface InstallCatalogPackOptions {
   workspaceDir: string;
@@ -46,6 +44,8 @@ export interface InstallCatalogPackOptions {
   schedule?: CatalogSchedule;
   /** Install disabled (`enabled = false`) so the schedule stays off. */
   disabled?: boolean;
+  /** Install time to record (tests). */
+  now?: number;
 }
 
 export interface InstallCatalogPackResult {
@@ -239,7 +239,7 @@ export function installCatalogPack(options: InstallCatalogPackOptions): InstallC
 
   const lines = [
     "",
-    `${INSTALLED_PACK_COMMENT}"${pack.id}" (version ${pack.version}). ${pack.description}`,
+    packInstallComment(pack, options.now ?? Date.now()),
     "[[automations]]",
     `id = ${tomlBasicString(id)}`,
     `enabled = ${options.disabled ? "false" : "true"}`,

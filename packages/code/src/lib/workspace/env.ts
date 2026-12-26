@@ -645,7 +645,7 @@ export function buildFleetEventEnv(
  * Compose credentials and task context for one error-monitor source.
  *
  * Precedence: process < workspace < repo < team < source env_file < source
- * inline env. Source-local layers let two Sentry projects use different auth
+ * inline env. Source-local layers let two monitors use different auth
  * tokens without leaking either token into another repository's runs.
  */
 export function buildErrorMonitorEnv(

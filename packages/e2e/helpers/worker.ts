@@ -144,6 +144,7 @@ const ACTIVE_HARNESS_KEY = "failover:active_harness";
 export interface WorkerRunRecord {
   id: number;
   origin: string;
+  tracker: string | null;
   automation_id: string | null;
   task_key: string | null;
   team: string | null;
@@ -801,7 +802,7 @@ export class WorkerFixture {
   /** Read run records, optionally scoped to one task key. */
   runRecords(taskKey?: string): WorkerRunRecord[] {
     const columns =
-      "id, origin, automation_id, task_key, team, harness, status, branch, repo, pr_url, outcome_reason, outcome_class, attempt, started_at, finished_at";
+      "id, origin, tracker, automation_id, task_key, team, harness, status, branch, repo, pr_url, outcome_reason, outcome_class, attempt, started_at, finished_at";
     return taskKey === undefined
       ? this.query<WorkerRunRecord>(`SELECT ${columns} FROM runs ORDER BY id`)
       : this.query<WorkerRunRecord>(`SELECT ${columns} FROM runs WHERE task_key = ? ORDER BY id`, [
