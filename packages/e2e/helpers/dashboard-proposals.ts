@@ -16,6 +16,8 @@ import { WorkerFixture } from "./worker";
 import type { WorkerFixtureOptions } from "./worker";
 import { singleJson } from "./worker-cli-state";
 
+const PAGE_MCP_SERVER = join(import.meta.dir, "page-mcp-server.ts");
+
 /** The workspace's one automation; it only runs when a test starts it. */
 export const PROPOSED_AUTOMATION_ID = "e2e-proposed-run";
 
@@ -48,6 +50,19 @@ export interface ConfigSyncView {
   config?: { workspace: { execution: { maxConcurrency: number } } };
 }
 
+export interface ProposalWorkerOptions extends WorkerFixtureOptions {
+  /**
+   * Change the prepared workspace before the daemon and MCP client start, for
+   * example with `wireGitHubWorker`.
+   */
+  afterPrepare?: (worker: WorkerFixture) => void;
+  /**
+   * Serve the tools of a dashboard page chat (`propose_pr_feedback` is only
+   * there) instead of those of `devintern mcp`.
+   */
+  pageChatTools?: boolean;
+}
+
 export class ProposalWorker {
   private readonly http: string[] = [];
   private readonly cli: string[] = [];
@@ -56,9 +71,10 @@ export class ProposalWorker {
   private constructor(
     readonly worker: WorkerFixture,
     readonly baseUrl: string,
+    private readonly options: ProposalWorkerOptions,
   ) {}
 
-  static async create(options: WorkerFixtureOptions = {}): Promise<ProposalWorker> {
+  static async create(options: ProposalWorkerOptions = {}): Promise<ProposalWorker> {
     const port = await freePort();
     const worker = new WorkerFixture({
       rootPrefix: "devintern-e2e-proposals-",
@@ -74,12 +90,14 @@ export class ProposalWorker {
       ...options,
       dashboard: { port },
     });
-    return new ProposalWorker(worker, dashboardBaseUrl("127.0.0.1", port));
+    const baseUrl = dashboardBaseUrl("127.0.0.1", port);
+    return new ProposalWorker(worker, baseUrl, options);
   }
 
   /** Prepare the workspace, start the daemon, and connect the MCP client. */
   async start(): Promise<void> {
     await this.worker.prepare();
+    this.options.afterPrepare?.(this.worker);
     this.worker.start();
     await this.worker.waitForReady();
     await waitForDashboardHealth(this.baseUrl, {
@@ -88,7 +106,13 @@ export class ProposalWorker {
       },
       describe: () => this.worker.tail(),
     });
-    this.client = new McpStdioClient(this.worker.workspaceDir, this.worker.env);
+    const { workspaceDir, env } = this.worker;
+    this.client = new McpStdioClient(
+      workspaceDir,
+      env,
+      workspaceDir,
+      this.options.pageChatTools ? [process.execPath, PAGE_MCP_SERVER, workspaceDir] : undefined,
+    );
     await this.client.initialize();
   }
 
