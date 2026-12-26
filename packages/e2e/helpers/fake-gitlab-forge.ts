@@ -23,9 +23,11 @@
  * {@link FakeGitlabForge.closeMergeRequest}); the MR read and list routes then
  * serve that state, and `merged_at` for a merge. With `artifacts` set
  * ({@link FakeGitlabArtifacts}) the project also accepts uploads and every held
- * MR serves a readable, editable note list. The default branch's push-pipeline
- * history is always served, as an empty list. Requests no route serves get a 404
- * and are recorded in `unexpected`.
+ * MR serves a readable, editable note list. A test can also set member access
+ * levels, add discussions by any author, set the project's visibility, fail
+ * either lookup, and record request bodies; all of that is off by default. The
+ * default branch's push-pipeline history is always served, as an empty list.
+ * Requests no route serves get a 404 and are recorded in `unexpected`.
  */
 
 import { spawnSync } from "node:child_process";
@@ -99,6 +101,13 @@ export interface FakeGitlabCiJob {
 
 /** Pipeline and job status {@link FakeGitlabForge.setCiStatus} can serve. */
 export type FakeGitlabCiStatus = "failed" | "running" | "success";
+
+/** One note of a discussion added with {@link FakeGitlabForge.addDiscussion}. */
+export interface FakeGitlabNote {
+  noteId: number;
+  body: string;
+  author: { id: number; username: string };
+}
 
 /** A reply the review run posted to a served discussion. */
 export interface FakeGitlabDiscussionReply {
@@ -195,6 +204,24 @@ export class FakeGitlabForge {
   private ciStatus: FakeGitlabCiStatus = "failed";
   private heldCreate?: HeldCreate;
   private failedLookupStatus?: number;
+  /**
+   * Access level served per user id from `members/all/:id`. An id that is not
+   * listed keeps the default: 40 for the `review` reviewer, 404 otherwise.
+   */
+  readonly memberLevels = new Map<number, number>();
+  /** Answer every member lookup with this status while set. */
+  failedMemberStatus?: number;
+  /** Served as the project's `visibility`; unset omits the field. */
+  visibility?: "public" | "internal" | "private";
+  /** Answer reads of the project itself with this status while set. */
+  failedProjectStatus?: number;
+  /** Set to an array to record the raw body of every write request. */
+  bodies?: string[];
+  private readonly addedDiscussions: Array<{
+    id: string;
+    createdAt: string;
+    notes: FakeGitlabNote[];
+  }> = [];
   /** Set to serve the dashboard's diff and discussion reads of a held MR. */
   reads?: FakeGitlabMrReads;
   /** Set to serve project uploads and MR note reads and edits; it then holds the notes. */
@@ -314,6 +341,13 @@ export class FakeGitlabForge {
     this.failedLookupStatus = status;
   }
 
+  /** Open one more unresolved discussion, dated now, on every held MR; returns its id. */
+  addDiscussion(...notes: FakeGitlabNote[]): string {
+    const id = crypto.randomUUID().replaceAll("-", "");
+    this.addedDiscussions.push({ id, createdAt: new Date().toISOString(), notes });
+    return id;
+  }
+
   stop(): void {
     this.releaseMergeRequestCreate();
     this.server.stop(true);
@@ -334,6 +368,10 @@ export class FakeGitlabForge {
     const url = new URL(request.url);
     const path = `${url.pathname}${url.search}`;
     this.requests.push({ method: request.method, path });
+
+    if (this.bodies && request.method !== "GET" && request.method !== "HEAD") {
+      this.bodies.push(await request.clone().text());
+    }
 
     const presented = request.headers.get("private-token");
     if (presented !== this.options.token) {
@@ -363,15 +401,24 @@ export class FakeGitlabForge {
 
   private async routeProject(request: Request, rest: string): Promise<Response> {
     if (rest === "" && request.method === "GET") {
+      if (this.failedProjectStatus !== undefined) {
+        return json({ message: "project lookup failed on purpose" }, this.failedProjectStatus);
+      }
       return json(this.project());
     }
 
     // Membership: the fixture reviewer is a Developer; everyone else is not a
-    // member. The worker only acts on notes from Developer-or-higher members.
+    // member, unless a test set levels. The worker only acts on notes from
+    // Developer-or-higher members.
     const member = rest.match(/^\/members\/all\/(\d+)$/);
     if (member?.[1] && request.method === "GET") {
-      return Number(member[1]) === REVIEWER_ID
-        ? json({ id: REVIEWER_ID, access_level: 40 })
+      if (this.failedMemberStatus !== undefined) {
+        return json({ message: "member lookup failed on purpose" }, this.failedMemberStatus);
+      }
+      const id = Number(member[1]);
+      const level = this.memberLevels.get(id) ?? (id === REVIEWER_ID ? 40 : undefined);
+      return level !== undefined
+        ? json({ id, access_level: level })
         : json({ message: "404 Not found" }, 404);
     }
 
@@ -439,7 +486,8 @@ export class FakeGitlabForge {
     const discussionId = reply?.[1] ? decodeURIComponent(reply[1]) : undefined;
     if (
       discussionId !== undefined &&
-      discussionId === this.options.review?.discussionId &&
+      (discussionId === this.options.review?.discussionId ||
+        this.addedDiscussions.some((entry) => entry.id === discussionId)) &&
       request.method === "POST"
     ) {
       return this.postDiscussionReply(request, discussionId);
@@ -587,8 +635,22 @@ export class FakeGitlabForge {
   }
 
   private discussions(): unknown[] {
+    const added = this.addedDiscussions.map((entry) => ({
+      id: entry.id,
+      individual_note: false,
+      notes: entry.notes.map((note) => ({
+        id: note.noteId,
+        body: note.body,
+        author: { ...note.author, state: "active" },
+        created_at: entry.createdAt,
+        system: false,
+        resolvable: true,
+        resolved: false,
+        position: null,
+      })),
+    }));
     const review = this.options.review;
-    if (!review) return [];
+    if (!review) return added;
     return [
       {
         id: review.discussionId,
@@ -618,6 +680,7 @@ export class FakeGitlabForge {
           })),
         ],
       },
+      ...added,
     ];
   }
 
@@ -652,6 +715,7 @@ export class FakeGitlabForge {
       default_branch: this.options.targetBranch,
       web_url: `${this.baseUrl}/${PROJECT_PATH}`,
       permissions: { project_access: { access_level: 40 }, group_access: null },
+      ...(this.visibility ? { visibility: this.visibility } : {}),
       ...this.artifacts?.media,
     };
   }

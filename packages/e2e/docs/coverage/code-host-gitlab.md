@@ -78,6 +78,22 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Missing: An own note beyond the first page of 100. Observed (unconfirmed intent): resuming a task that _succeeded_ does not reach its open GitLab MR. `PRManager.getChangeRequestState` only supports GitHub, so the run starts an `-attempt-2` branch and opens a second MR with its own note, while `docs/code/delegation-runs.md` says a branch whose PR is still open keeps working on that PR.
 - Last reviewed: 2026-12-25
 
+### GitLab: only Developer-or-higher members (and `GITLAB_REVIEWER_ALLOWLIST` names, when set) can start or feed a review run
+
+- Surface: External dependency: source control
+- Status: `default`
+- Evidence: `tests/local/worker-gitlab-review-access-gate.test.ts` (`e2e-code-host-gitlab-review-access-gate`, `bun run --filter @devintern/e2e test`), a real polling `devintern worker` on the MR it opened, against `helpers/fake-gitlab-forge.ts`. Notes by a Reporter (`access_level` 20) and a non-member (404) start no run, push nothing and post nothing, and the log names each author and "not a Developer-or-higher member". A Developer's note (30) then runs once; the prompt carries it, but neither outsider's note, nor a non-member's reply in the Developer's own thread. While the member lookup answers 500 nothing starts; after it recovers the note runs once. With `GITLAB_REVIEWER_ALLOWLIST` naming one Developer (in different case), another Developer starts nothing and the listed one does.
+- Missing: Real GitLab: a fake cannot detect provider drift in `members/all/:user_id` or its access levels, so live behavior is unproven. Relay and webhook triggers, `address-review`, access removed while a run is queued, a lookup that fails once a run has started, and bot accounts. Observed (unconfirmed intent): the allowlist only decides who starts a run. An unlisted Developer's open note still reaches the prompt of the run a listed one starts; `docs/code/gitlab-integration.md` only says "allowed to trigger", so the test does not assert either way. Also observed: a failed lookup is logged as "not a Developer-or-higher member", the same as a refusal.
+- Last reviewed: 2026-12-26
+
+### GitLab: a confidential tracker ticket is delivered as a neutral merge request
+
+- Surface: External dependency: source control
+- Status: `default`
+- Evidence: `tests/local/worker-gitlab-confidential.test.ts` (`e2e-code-host-gitlab-confidential-mr`, `bun run --filter @devintern/e2e test`), a real `devintern worker` polling `providers/fake-jira.ts` and delivering to `helpers/fake-gitlab-forge.ts`. A ticket labelled `Internal-Security`, with `CONFIDENTIAL_LABELS` listing `internal-security`, gives one commit `feat: implement <KEY>` and an MR titled `[<KEY>] Confidential change`. Unique markers from its title and description, one of them quoted in a commit the agent made itself, are in no request path or body sent to the forge, no commit message and no branch name. An ordinary ticket in the same workspace has its title in its commit and MR. A confidential run handed back as blocked is not pushed when the project's `visibility` is `public`, is missing, or its read answers 403 (the commit stays on the local branch); it is pushed with a neutral MR when `private`.
+- Missing: Real GitLab: a fake cannot detect provider drift in the project or MR payloads, so live behavior is unproven. `internal` projects, `CONFIDENTIAL_TITLE_TAGS` and run artifacts on GitLab, labels from trackers other than Jira, runs that fail instead of being handed back, and review replies on a confidential MR.
+- Last reviewed: 2026-12-26
+
 ## Test notes
 
 ### `tests/local/worker-gitlab-ci-escalation.test.ts` (default offline suite)
@@ -91,6 +107,18 @@ Run: `bun run --filter @getdevintern/code build`, then `bun test tests/local/wor
 Proves what reviewers see on a GitLab MR when a pipeline publishes artifacts: one note with the text and the uploaded image, a stated reason when the upload is refused, and an update in place on a later publication. A small plugin step copies evidence files the test writes, with a random PNG per run. The update test has the fake store the first note without answering, so the cancel always lands right after it. A refusing recording proxy proves nothing else was contacted. Three tests, about 7 to 30 s depending on machine load.
 
 Run: `bun run --filter @getdevintern/code build`, then `bun test tests/local/worker-gitlab-artifact-note.test.ts` from `packages/e2e`. Prerequisites: the built CLI and `git`; no credentials, network or container. The tests skip when the CLI is not built.
+
+### `tests/local/worker-gitlab-review-access-gate.test.ts` (default offline suite)
+
+Proves who can steer an agent run on a GitLab MR: outsiders start nothing and stay out of the prompt, a failing member lookup starts nothing until it recovers, and `GITLAB_REVIEWER_ALLOWLIST` narrows who starts a run. The worker opens the MR itself, so it is registered for polling the normal way. "Nothing started" is asserted after more polls of the MR's discussions, not after a sleep. Three tests, about 35 to 50 s.
+
+Run: `bun run --filter @getdevintern/code build`, then `bun test tests/local/worker-gitlab-review-access-gate.test.ts` from `packages/e2e`. Prerequisites: the built CLI and `git`; no credentials, network or container. The tests skip when the CLI is not built.
+
+### `tests/local/worker-gitlab-confidential.test.ts` (default offline suite)
+
+Proves that a Jira ticket marked confidential by a custom label keeps its title and description out of commits, branch names and everything sent to GitLab, and that a blocked confidential run is pushed only when GitLab reports the project as private. The fake forge records every write body for the search. Two tests, about 10 to 30 s.
+
+Run: `bun run --filter @getdevintern/code build`, then `bun test tests/local/worker-gitlab-confidential.test.ts` from `packages/e2e`. Prerequisites: the built CLI and `git`; no credentials, network or container. The tests skip when the CLI is not built.
 
 ### Local GitLab lifecycle
 
