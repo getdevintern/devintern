@@ -256,8 +256,8 @@ const READ_TOOLS: ReadTool[] = [
       "status fixed means marked as fixed (fixedAt) with too few later runs (laterRuns) to tell.",
       "skipped names the checks, or single automations (key), that had too little data. It changes nothing: use get_run on the",
       "evidence to find the cause, and get_stats for plain totals.",
-      "opportunities are not problems: bundled automations that fit a repository, with the evidence;",
-      "moreOpportunities counts those over the limit. Only a person decides to install one.",
+      "opportunities are not problems: automations and connections a repository could gain from, with the evidence;",
+      "moreOpportunities counts those over the limit. Only a person decides to act on one.",
       "results counts what recently added automations delivered since addedAt; a quiet one can be healthy.",
     ].join(" "),
     input: {

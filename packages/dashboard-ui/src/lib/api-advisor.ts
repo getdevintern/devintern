@@ -1,4 +1,4 @@
-/** The advisor: recurring problems in the recorded history, automations worth trying, and what added ones delivered. */
+/** The advisor: recurring problems in the recorded history, what is worth trying, and what added automations delivered. */
 
 export type AdvisorSeverity = "info" | "warning";
 const ADVISOR_STATUSES = ["open", "dismissed", "fixed", "resolved"] as const;
@@ -41,12 +41,12 @@ export interface AdvisorSkippedCheck {
 
 /** Something a repository could gain from. Not a problem: it has no severity. */
 export interface AdvisorOpportunity {
-  /** `pack:<packId>:<repo>` for a pack. */
+  /** `pack:<packId>:<repo>` for a pack, else `<check>:<subject>`. */
   key: string;
   status: "open" | "dismissed" | "resolved";
   repo: string;
   title: string;
-  /** Names the evidence in the repository. */
+  /** Names the evidence in the repository or in the recorded history. */
   detail: string;
   /** Newer servers may send other kinds; those get no button. */
   action: { kind: string; packId?: string };

@@ -88,11 +88,11 @@ export type OpportunityAction =
 
 /** Something a repository could gain from, before the stored state is merged in. */
 export interface OpportunityDraft {
-  /** `pack:<packId>:<repo>` for a pack, stable between evaluations. */
+  /** `pack:<packId>:<repo>` for a pack, else `<check>:<subject>`; stable between evaluations. */
   key: string;
   repo: string;
   title: string;
-  /** Names the evidence in the repository. */
+  /** Names the evidence: files of the repository, or recorded runs and tasks. */
   detail: string;
   action: OpportunityAction;
   /** What the worker host needs for it. */

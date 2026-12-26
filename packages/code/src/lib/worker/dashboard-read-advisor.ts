@@ -88,7 +88,7 @@ function opportunityBlock(report: AdvisorReport, workspaceFlag: string): string[
   const anyOpen = opportunities.some((opportunity) => opportunity.status === "open");
   return [
     "",
-    "Opportunities: automations that fit your repositories.",
+    "Opportunities: what this workspace could gain from.",
     ...opportunities.flatMap((opportunity) => opportunityLines(opportunity, workspaceFlag)),
     ...(moreOpportunities > 0
       ? ["", `${moreOpportunities} more: add or dismiss one of these to see the next.`]
@@ -146,7 +146,7 @@ export const ADVISE_SPEC: CommandSpec = {
   usage: "advise [--all]",
   route: "GET /api/advisor",
   description:
-    "Recurring problems in how this workspace runs, found from its recorded history, bundled automations that fit its repositories, and what added ones delivered.",
+    "Recurring problems in how this workspace runs, found from its recorded history, automations and connections worth trying, and what added automations delivered.",
   options: { all: { type: "boolean" } },
   optionHelp: ["  --all               Also list dismissed, fixed and resolved ones"],
   positionals: { min: 0, max: 0 },
