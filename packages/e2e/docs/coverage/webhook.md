@@ -204,6 +204,31 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Observed (unconfirmed intent): a review on a repository without the App is classified as transient, so its queue row stays `pending` after the error, unlike the 404 of an unknown PR, which settles. The tests do not pin this.
 - Last reviewed: 2026-12-25
 
+### `e2e-webhook-auto-review-before-push`: `WEBHOOK_AUTO_REVIEW=true` runs the self-review loop on a review fix before it is pushed
+
+- Surface: External dependency: source control / webhook delivery
+- Status: `default`
+- Evidence: `tests/local/webhook-auto-review.test.ts` (`bun run --filter @devintern/e2e test`)
+- Missing: Auto-review combined with Git hooks (the re-validation after the loop) or with a rewritten branch; the trigger phrases that start the loop alone; a loop that fails, hits a usage limit or is refused by the provider's network; the default cap of 2 and the deprecated `WEBHOOK_AUTO_REVIEW_MAX_ITERATIONS`; GitLab. Live behavior is unproven: the reviewer is a fixture with canned verdicts, so a real agent's review output and a real GitHub instance are not covered.
+- Last reviewed: 2026-12-26
+
+### `e2e-webhook-provider-network-block`: a review whose agent is refused by the provider's network (HTTP 403) moves to the next harness, or waits, and is not counted as failed
+
+- Surface: External dependency: agent CLI provider access / GitHub webhook delivery
+- Status: `default`
+- Evidence: `tests/local/webhook-provider-network-block.test.ts` (`bun run --filter @devintern/e2e test`)
+- Missing: Live behavior is unproven: a stub prints the refusal text and result event, so a change in Claude Code's wording or events goes unnoticed. Also the retry when the 5-minute cooldown ends, its doubling to 30 minutes, and the return to claude-code without a restart (no override shortens the cooldown); a refusal in a hook repair or auto-review turn; `issue_comment` and GitLab events.
+- Last reviewed: 2026-12-26
+
+### `e2e-webhook-github-ip-validation`: `WEBHOOK_VALIDATE_IP=true` refuses deliveries from outside GitHub's hook ranges
+
+- Surface: External dependency: source control / webhook delivery
+- Status: `default`
+- Evidence: `tests/local/webhook-ip-validation.test.ts` (`bun run --filter @devintern/e2e test`)
+- Missing: Whether the ranges are current: they are hard-coded in the product (IPv4 only), GitHub can change its published list, and an offline test cannot notice. Only 140.82.112.0/20 is exercised. Also `X-Real-IP`, a real reverse proxy, and GitLab deliveries.
+- Observed (unconfirmed intent): a request with neither `X-Forwarded-For` nor `X-Real-IP` has the address `unknown` and skips the check, although the docs say requests outside the ranges are rejected. The first `X-Forwarded-For` entry is trusted, so behind a proxy that appends to the header a sender can claim an address inside a range. The signature is still required in both cases. The tests do not pin this.
+- Last reviewed: 2026-12-26
+
 ## Backlog
 
 Priority numbers are the global ranking from the
@@ -590,3 +615,67 @@ and the base64 form), every JWT, the installation tokens, the personal token and
 the webhook secret are checked absent from server output and from every file under
 the scenario root; the only match allowed is the key file the test wrote. All
 other HTTP(S) goes to a refusing proxy, which must record nothing.
+
+### Self-review before the push
+
+`tests/local/webhook-auto-review.test.ts` uses the GitHub review scenario above.
+`E2E_AUTO_REVIEW_FIX_NOTE` makes the fixture agent's self-review fix add its own
+line, so the feedback fix and the self-review fix are separate commits. It needs
+only the built CLI:
+
+```sh
+bun run --filter @getdevintern/code build
+cd packages/e2e && bun test tests/local/webhook-auto-review.test.ts
+```
+
+- `WEBHOOK_AUTO_REVIEW=true`: the agent runs review feedback, self-review, fix,
+  self-review. The only push comes after the loop, and the new head is the
+  self-review fix on top of the feedback fix on top of the old head.
+- Setting off: only the feedback turn runs, and one commit is pushed.
+- `AUTO_REVIEW_ITERATIONS=1` with a reviewer that never approves: one fix cycle,
+  stop reason `cap`, and both fixes are still pushed once.
+
+Each case also checks one `hooray` reaction, one `succeeded` run, and that the
+token and webhook secret are absent from server output and from every file under
+the scenario root.
+
+### Refused provider network in webhook review runs
+
+`tests/local/webhook-provider-network-block.test.ts` uses the same scenario with
+a claude-code stub from `helpers/harness-stubs.ts` that ends with the refusal
+Claude Code reports (HTTP 403). It needs only the built CLI:
+
+```sh
+bun run --filter @getdevintern/code build
+cd packages/e2e && bun test tests/local/webhook-provider-network-block.test.ts
+```
+
+- `AGENT_HARNESS=claude-code,codex`: each harness starts once and codex finishes
+  the review with one push and one `hooray` reaction. The run history holds a
+  `deferred` and a `succeeded` run, `GET /health` shows no usage limit, and a
+  redelivery runs nothing.
+- claude-code alone: the log names the cause and a future retry time, the event
+  stays `pending` with no attempt used, nothing is pushed or written to GitHub,
+  `GET /health` answers 200, and a redelivery gets 409. The cooldown is not
+  waited out: the server is restarted with a working agent, recovers the event
+  and runs it once.
+
+### GitHub IP validation
+
+`tests/local/webhook-ip-validation.test.ts` sends signed deliveries with an
+`X-Forwarded-For` header. It needs only the built CLI:
+
+```sh
+bun run --filter @getdevintern/code build
+cd packages/e2e && bun test tests/local/webhook-ip-validation.test.ts
+```
+
+- Setting on: a review and a comment from a documentation address, and from the
+  first address after a listed range, get 403. The comment from inside the range
+  with a wrong signature gets 401. None of them adds a queue row or a GitHub
+  request. The same comment, signed, from inside the range is then accepted and
+  settles, which also shows no refused review was waiting in the queue.
+- Setting off: the outside address is accepted.
+
+The accepted deliveries are comments that do not mention the bot, so they settle
+without an agent run.

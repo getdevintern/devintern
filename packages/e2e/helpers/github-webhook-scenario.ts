@@ -228,11 +228,15 @@ export class GitHubWebhookScenario {
     };
   }
 
-  /** POST one signed delivery (or a custom-signed one) to `/webhooks/github`. */
+  /**
+   * POST one signed delivery to `/webhooks/github`. `headers` are added last,
+   * e.g. a proxy's client address or a wrong signature.
+   */
   async deliver(
     event: "pull_request_review" | "issue_comment" | "pull_request_review_comment",
     payload: unknown,
     deliveryId: string = randomUUID(),
+    headers: Record<string, string> = {},
   ): Promise<GitHubDelivery> {
     const body = JSON.stringify(payload);
     const signature = `sha256=${createHmac("sha256", this.webhookSecret).update(body).digest("hex")}`;
@@ -243,6 +247,7 @@ export class GitHubWebhookScenario {
         "x-github-event": event,
         "x-github-delivery": deliveryId,
         "x-hub-signature-256": signature,
+        ...headers,
       },
       body,
     });
