@@ -245,6 +245,18 @@ export function workspaceWorkerRestartStatusPath(
 }
 
 /**
+ * Cancellation marker for a restart request the worker already accepted (the
+ * config-change scheduler writes it when a restart-only edit is reverted while
+ * the worker is holding admissions). The watcher checks it in its idle wait
+ * loop, releases the hold, and deletes the marker.
+ */
+export function workspaceWorkerRestartCancelPath(
+  workspaceDir: string = resolveWorkspaceDir(),
+): string {
+  return join(workspaceDir, ".worker.restart-cancel.json");
+}
+
+/**
  * Mailbox for cross-process control requests (`worker cancel` on a running
  * task, `worker harness clear-limit`). Each request is one JSON file; the
  * running worker consumes it, writes a status file next to it, and removes the

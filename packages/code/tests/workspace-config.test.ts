@@ -1174,6 +1174,43 @@ remote = "git@github.com:acme/a.git"
   });
 });
 
+describe("parseWorkspaceConfig [worker] restart_on_config_change", () => {
+  test("defaults to enabled", () => {
+    expect(parseWorkspaceConfig(VALID_CONFIG).worker.restartOnConfigChange).toBe(true);
+  });
+
+  test("parses restart_on_config_change = false", () => {
+    const config = parseWorkspaceConfig(`
+[defaults]
+tracker = "jira"
+
+[worker]
+restart_on_config_change = false
+
+[[repos]]
+name = "backend"
+remote = "git@github.com:acme/a.git"
+`);
+    expect(config.worker.restartOnConfigChange).toBe(false);
+  });
+
+  test("rejects non-boolean restart_on_config_change values", () => {
+    expect(() =>
+      parseWorkspaceConfig(`
+[defaults]
+tracker = "jira"
+
+[worker]
+restart_on_config_change = "no"
+
+[[repos]]
+name = "backend"
+remote = "git@github.com:acme/a.git"
+`),
+    ).toThrow(/\[worker\]\.restart_on_config_change must be a boolean/);
+  });
+});
+
 describe("workspace paths", () => {
   let workspaceDir: string;
   let previousOverride: string | undefined;

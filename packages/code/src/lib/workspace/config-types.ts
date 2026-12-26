@@ -395,6 +395,11 @@ export interface WorkerSettings {
   schedule: WorkerScheduleConfig | null;
   /** Update a global CLI install while idle, then restart the worker. */
   autoUpdate: boolean;
+  /**
+   * Restart the worker when idle after a reload changes only startup-only
+   * settings (default true). Applies live.
+   */
+  restartOnConfigChange: boolean;
 }
 
 /** Dashboard access settings from the `[dashboard]` table. */

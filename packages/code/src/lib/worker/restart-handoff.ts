@@ -197,7 +197,7 @@ export interface IdleProgress {
   waitedMs: number;
 }
 
-export type IdleWaitResult = "idle" | "timeout" | "aborted";
+export type IdleWaitResult = "idle" | "timeout" | "aborted" | "cancelled";
 
 export interface IdleWaitOptions {
   /** How long to wait for running jobs before giving up. */
@@ -210,6 +210,8 @@ export interface IdleWaitOptions {
   onProgress?: (progress: IdleProgress) => void;
   /** A shutdown drain already started: stop waiting and leave admissions closed. */
   isShuttingDown?: () => boolean;
+  /** The accepted request was cancelled: stop waiting and release admissions. */
+  isCancelled?: () => boolean;
 }
 
 export interface WorkerRestartHandoffOptions {
@@ -297,6 +299,10 @@ export function createWorkerRestartHandoff(
       if (wait.isShuttingDown?.()) {
         emit(true);
         return "aborted";
+      }
+      if (wait.isCancelled?.()) {
+        emit(true);
+        return "cancelled";
       }
       if (supervisor.inFlightCount() === 0) {
         emit(true);

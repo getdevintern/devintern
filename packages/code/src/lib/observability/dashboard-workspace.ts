@@ -202,6 +202,7 @@ export interface WorkspaceConfigView {
   };
   worker: {
     autoUpdate: boolean;
+    restartOnConfigChange: boolean;
     /** Working windows; null when pickup is unrestricted. */
     schedule: WorkerScheduleConfig | null;
   };
@@ -329,7 +330,11 @@ export function toWorkspaceConfigView(
         ? scheduleView(config.workspace.conflictSchedule)
         : undefined,
     },
-    worker: { autoUpdate: config.worker.autoUpdate, schedule: config.worker.schedule },
+    worker: {
+      autoUpdate: config.worker.autoUpdate,
+      restartOnConfigChange: config.worker.restartOnConfigChange,
+      schedule: config.worker.schedule,
+    },
     defaults: { ...config.defaults },
     sharedEnv: describeEnvFile(workspaceEnvPath(workspaceDir), workspaceDir),
     teams: config.teams.map((team) => ({

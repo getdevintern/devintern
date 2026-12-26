@@ -14,7 +14,7 @@ export function workspaceConfig(overrides: Partial<WorkspaceConfigView> = {}): W
       conflictResolution: "scheduled",
       conflictSchedule: { cron: "0 4 * * *" },
     },
-    worker: { autoUpdate: true, schedule: null },
+    worker: { autoUpdate: true, restartOnConfigChange: true, schedule: null },
     defaults: {
       tracker: "jira",
       taskQuery: "project = DEV AND status = 'To Do'",

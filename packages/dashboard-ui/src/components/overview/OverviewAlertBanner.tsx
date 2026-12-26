@@ -283,7 +283,13 @@ export function OverviewAlertBanner({
         <AlertBanner
           tone="warning"
           icon={RefreshCw}
-          title={alert.state === "restarting" ? "Restarting the worker" : "Restart pending"}
+          title={
+            alert.state === "restarting"
+              ? "Restarting the worker"
+              : alert.reason
+                ? `Restart pending: ${alert.reason}`
+                : "Restart pending"
+          }
         >
           {alert.state === "restarting"
             ? "Running jobs finished; the worker is restarting on the current binary. Queued work resumes when it comes back."
