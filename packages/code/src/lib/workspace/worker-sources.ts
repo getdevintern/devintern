@@ -16,6 +16,7 @@ import type { WorkerState } from "../state/worker-state";
 import { createTaskActionedGate } from "../task/actioned-state";
 import type { SentryPollTarget } from "../relay/sentry-events";
 import { getWorkerFailover } from "../worker/failover";
+import { getOpenPrLimiter } from "../worker/open-pr-limit";
 import { isRepoHeld } from "../worker/repo-access";
 import type { PickupGate } from "../worker/schedule";
 import type { TaskSupervisor } from "../worker/supervisor";
@@ -37,6 +38,7 @@ import {
 } from "./fleet-executor";
 import type { FleetExecutorDeps, RepoManagerLike } from "./fleet-executor";
 import { InjectedTaskAcquirer, INJECTED_TASK_SOURCE } from "./injected-acquirer";
+import { opensPr } from "./open-pr-admission";
 import { workspaceDbPath } from "./paths";
 import { toRoutableTask } from "./router";
 import { remoteHead } from "./stacked-pr-acquirer";
@@ -208,6 +210,8 @@ export async function buildErrorMonitorAcquirers(
         runOrigin: "error_monitor",
         source: `error_monitor:${source.id}`,
         extraArgs: () => errorMonitorTaskArgs(config),
+        // One tick can start several fixes, so each is checked too.
+        holdAtOpenPrLimit: true,
       },
     );
     const acquirer = new ErrorMonitorAcquirer({
@@ -217,7 +221,10 @@ export async function buildErrorMonitorAcquirers(
       maxIssuesPerTick: source.maxIssuesPerTick,
       commentOnAction: source.commentOnAction,
       queue: state.queue,
-      isHeld: () => isRepoHeld(repo.name),
+      isHeld: () =>
+        isRepoHeld(repo.name) ||
+        (opensPr(errorMonitorTaskArgs(config)) &&
+          (getOpenPrLimiter()?.holdReason(repo.name) ?? null) !== null),
       provider,
       statusStore,
       verbose,

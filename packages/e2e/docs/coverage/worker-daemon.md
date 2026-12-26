@@ -142,6 +142,14 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Missing: Failover to another harness (unit tests only); tracker-polled tasks; the run page in a browser.
 - Last reviewed: 2026-12-25
 
+### `max_open_prs` holds new tickets until an open PR is merged
+
+- Surface: `devintern worker` surface
+- Status: `partial`
+- Evidence: `tests/local/worker-open-pr-limit.test.ts` (`bun run --filter @devintern/e2e test`). With `max_open_prs = 1` and one open PR, a second ready GitHub issue gets no run, no agent and no write over several polls; the log, `worker queue` (text and `--json`), `worker status` (text and `--json`) and `/api/queue` name the limit; an ad-hoc task still runs; merging the open PRs starts the untouched issue.
+- Missing: Sentry fixes, automations, two tickets in one poll, reloads, and Bitbucket (unit tests only); GitLab merge requests.
+- Last reviewed: 2026-12-25
+
 ### `max_runs_per_day` holds new jobs and a raised cap releases them
 
 - Surface: `devintern worker` surface
@@ -300,6 +308,12 @@ Run: `bun run --filter @devintern/e2e test` (needs `bun run --filter @getdevinte
 - Proves: `[workspace.execution] max_runs_per_day` holds new jobs, shows why (log, `worker status --json`, `/api/queue` for an automation), and releases them when the cap is raised on reload; the count survives a restart. `max_agent_minutes_per_day` holds and releases the same way from recorded run time since local midnight (`WorkerFixture.insertFinishedRuns`). That case pins the worker's `TZ` to a fixed-offset zone where it is about noon, so it does not depend on the host's time of day.
 - Run: `bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test` (or `bun test tests/local/worker-daily-cap.test.ts` from `packages/e2e`).
 - Prerequisites: the built CLI only. No network or credentials. About 30 s. The dashboard's automation run route answers only once the run is admitted, so the test leaves that request pending.
+
+### `tests/local/worker-open-pr-limit.test.ts`
+
+- Proves: `max_open_prs` holds a ready polled ticket without touching it, shows why, lets a person's task run, and starts the ticket once the worker sees the open PRs merged.
+- Run: `bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test` (or `bun test tests/local/worker-open-pr-limit.test.ts` from `packages/e2e`).
+- Prerequisites: the built CLI and `git`. No network or credentials. About 15 s.
 
 ### `tests/local/worker-host-admission.test.ts`
 

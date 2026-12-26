@@ -269,7 +269,7 @@ export class ErrorMonitorAcquirer<TIssue extends ErrorMonitorIssue> implements A
     );
   }
 
-  /** A tick is running, or the repository is held (needs a paid license). */
+  /** A tick is running, or the repository is held (needs a paid license, open PR limit). */
   private sitsOutTick(): boolean {
     return this.busy || (this.options.isHeld?.() ?? false);
   }

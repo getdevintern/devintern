@@ -28,6 +28,7 @@ import { ActiveWorkSection } from "@/components/overview/ActiveWorkSection";
 import { RepoSection } from "@/components/overview/RepoSection";
 import { HarnessSection } from "@/components/overview/HarnessSection";
 import { TrackerSection } from "@/components/overview/TrackerSection";
+import { AdvisorPanel } from "@/components/overview/AdvisorSection";
 import { SharePromptPanel } from "@/components/overview/SharePromptPanel";
 // oxlint-disable-next-line import/no-unassigned-import -- meter and chain styles
 import "./overview.css";
@@ -41,6 +42,7 @@ export function OverviewScreen({
   needsYou = null,
   waitingOnReview = null,
   sharePanel = null,
+  advisorPanel = null,
   now,
 }: {
   overview: OverviewResponse;
@@ -55,6 +57,8 @@ export function OverviewScreen({
   waitingOnReview?: NotificationListResponse | null;
   /** Share nudge (weekly card or milestone); leads the side column, renders nothing when idle. */
   sharePanel?: ReactNode;
+  /** The advisor's findings, under the work they are about. */
+  advisorPanel?: ReactNode;
   now: number;
 }) {
   const alerts = overviewAlerts(overview, now, workerInfo?.dailyCap);
@@ -99,6 +103,7 @@ export function OverviewScreen({
             stalled={overview.worker.status === "stopped" || overview.harnesses.allExhausted}
             configOk={configOk}
           />
+          {advisorPanel}
         </div>
         <div className="grid min-w-0 content-start gap-7 min-[900px]:max-[1179px]:grid-cols-2 min-[900px]:max-[1179px]:gap-x-6">
           {sharePanel ? (
@@ -205,6 +210,7 @@ export function OverviewView() {
       needsYou={needsYou}
       waitingOnReview={waitingOnReview}
       sharePanel={<SharePromptPanel week={weekStats} allTime={allTimeStats} now={now} />}
+      advisorPanel={<AdvisorPanel now={now} />}
       now={Math.max(now, data.generatedAt)}
     />
   );

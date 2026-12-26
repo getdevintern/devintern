@@ -225,6 +225,28 @@ max_agent_minutes_per_day = 480   # total run time per day, in minutes
 
 The day is the worker host's local calendar day, and the counts come from the run history, so a restart keeps them. Runs you start by hand with `devintern <TASK>` on this machine count too. When a cap is reached, new jobs wait until local midnight; running jobs are never stopped, so the minutes cap can be exceeded by the jobs already running when it is reached. Raising or removing a cap applies as soon as the worker reloads `workspace.toml`. `devintern worker status` and the dashboard header show today's usage, and the dashboard Overview shows a banner while a cap holds new work.
 
+### Open pull request limit
+
+Stops the worker from starting new work in a repository while enough of its pull requests are waiting for review. It is off by default. Set it for every repository, and override it per repository:
+
+```toml
+[defaults]
+max_open_prs = 3
+
+[[repos]]
+name = "backend"
+remote = "git@github.com:acme/backend.git"
+max_open_prs = 1    # replaces the default; 0 means no limit
+```
+
+- **What counts:** every open pull request DevIntern created in that repository, including those from tasks you added yourself, plus running tasks that may still open one. Your teammates' pull requests do not count.
+- **What waits:** new tracker tickets, Sentry fixes, and scheduled automations with `open_pr = true`. A waiting ticket is not commented on or moved, and starts by itself, usually within a few minutes and at most about 15, after a pull request is merged or closed. A waiting automation runs once, even if it missed several occurrences.
+- **What never waits:** review feedback, `@mentions`, CI fixes, conflict resolution, and auto-merge; a ticket that already has an open DevIntern pull request; automations without `open_pr = true`; and anything a person starts, such as `devintern worker add`, a retry, or **Run now**.
+
+`devintern worker queue` and the dashboard's **Queued** list show the waiting tickets with the reason, and `devintern worker status` shows each repository's count. A change applies as soon as the worker reloads `workspace.toml`.
+
+The limit works only where the worker can see pull requests close: GitHub repositories, and GitLab repositories with [GitLab code-host support](./gitlab-integration.md) set up. It is ignored for Bitbucket repositories, and for repositories without credentials for PR follow-up (a customer-owned GitHub App counts only when its credentials are in the workspace `.env`); `devintern worker doctor` lists them. If you add the first credentials for a code host while the worker is running, restart it.
+
 ## Environment
 
 Secrets live in one owner-only `~/.devintern/.env`: tracker credentials, `GITHUB_TOKEN`, and agent settings. Each repository can layer more on top, highest last:
@@ -248,7 +270,7 @@ Other trackers have no repo-to-project mapping, so set per-repo keys such as `JI
 
 The worker reloads `workspace.toml` a moment after you save it. Work already running finishes with the old config. Send `SIGHUP` to force a reload. A broken edit is logged and the last valid config keeps running.
 
-Most settings apply on reload, including repos, routing rules, model rules, queries, team `repo`, automations, estimations, pipelines, concurrency, daily caps, PR follow-up settings, and [`[notifications]`](notifications.md). These need a restart:
+Most settings apply on reload, including repos, routing rules, model rules, queries, team `repo`, automations, estimations, pipelines, concurrency, daily caps, the open pull request limit, PR follow-up settings, and [`[notifications]`](notifications.md). These need a restart:
 
 - team `name`, `tracker`, `env_file`, and `[teams.env]`
 - `[[error_monitors]]`

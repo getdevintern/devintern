@@ -1,10 +1,10 @@
 ---
 title: "Workspace Advisor"
 sidebarLabel: "Advisor"
-description: "Use when you want to know what keeps going wrong in a worker workspace (missed schedules, failing automations, repeated failures, wasted repair runs) or to dismiss an advisor finding with `devintern worker advise`."
+description: "Use when you want to know what keeps going wrong in a worker workspace (missed schedules, failing automations, repeated failures, wasted repair runs) or to dismiss an advisor finding in the dashboard or with `devintern worker advise`."
 section: "Automation"
 order: 4.2
-dateModified: 2026-12-25
+dateModified: 2026-12-26
 ---
 
 # Workspace Advisor
@@ -14,6 +14,21 @@ The advisor looks through your workspace's recorded runs and schedules for probl
 The worker checks once a day and shortly after it starts. There is nothing to turn on.
 
 ## See the findings
+
+Open **Overview** in the [dashboard](./dashboard.md): the **Advisor** section lists the open findings with their numbers, how long they have been open, and links to the runs or the automation behind them. A finding reads **New** until the worker's next daily check records it, and a problem that went away and came back counts from its return. **Dismissed** and **Resolved** findings are behind the filter. Open warnings also share one row in the [Inbox](./dashboard.md#inbox); the advisor sends no desktop, Slack, or webhook notification.
+
+When nothing is open, the section says which of these it is:
+
+| Message                                    | Meaning                                                                      |
+| ------------------------------------------ | ---------------------------------------------------------------------------- |
+| **No open problems in the last 30 days**   | The checks ran and nothing is open                                           |
+| **Not enough data yet**                    | No check has enough history; each one names what it still needs              |
+| **Not evaluated yet**                      | The worker has not recorded anything. Start it with `devintern worker`       |
+| **Could not load the advisor's findings**  | The workspace database could not be read; the reason is shown below          |
+
+**Skipped for now** lists single checks and scheduled jobs that need more data.
+
+From a terminal:
 
 ```bash
 devintern worker advise
@@ -35,15 +50,15 @@ Coding agents connected over [MCP](./agent-skills.md#use-devintern-from-your-cod
 
 Checks look at the last 30 days unless the table says otherwise.
 
-| Check                  | Reported when                                                                                                                                                                                         | Data it needs                             |
-| ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------- |
-| `schedule-missed`      | An enabled automation or estimation failed to start and has not succeeded since, or has not run for more than two of its intervals. Waiting for a usage limit or for a run still going does not count | A schedule known for two of its intervals |
-| `automation-failing`   | The last 3 runs of an automation failed, or at least half of 5 or more did                                                                                                                            | 3 runs of one automation                  |
-| `recurring-failure`    | 5 or more runs of 3 or more tasks failed at the same stage for the same kind of reason within 14 days. Usage limits, worker stops, and failures that a later run fixed do not count                   | 5 runs in 14 days                         |
-| `ci-fix-no-change`     | At least 25% of CI repair runs changed nothing                                                                                                                                                        | 10 CI repair runs                         |
-| `verify-loops`         | At least 25% of task runs needed 3 or more verify rounds                                                                                                                                              | 20 verified task runs                     |
-| `automation-no-result` | An automation's runs, successful or not, led to no PR, delegated task, or suggestion. For information only: a quiet maintenance job can be healthy                                                    | 8 finished runs and 2 hours of agent time |
-| `review-hold`          | Auto-merge held 10 or more PRs, and at least 40% of those it considered, for the same reason. For information only                                                                                    | 10 auto-merge decisions                   |
+| Check                  | Reported when                                                                                                                                                                                                                                 | Data it needs                             |
+| ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------- |
+| `schedule-missed`      | An enabled automation or estimation failed to start and has not succeeded since, or has not run for more than two of its intervals. Waiting for a usage limit or for a run still going does not count                                         | A schedule known for two of its intervals |
+| `automation-failing`   | The last 3 runs of an automation failed, or at least half of 5 or more did                                                                                                                                                                    | 3 runs of one automation                  |
+| `recurring-failure`    | 5 or more runs of 3 or more tasks failed at the same stage for the same kind of reason within 14 days. Usage limits, worker stops, CI repairs that changed nothing (see `ci-fix-no-change`), and failures that a later run fixed do not count | 5 runs in 14 days                         |
+| `ci-fix-no-change`     | At least 25% of CI repair runs changed nothing                                                                                                                                                                                                | 10 CI repair runs                         |
+| `verify-loops`         | At least 25% of task runs needed 3 or more verify rounds                                                                                                                                                                                      | 20 verified task runs                     |
+| `automation-no-result` | An automation's runs, successful or not, led to no PR, delegated task, or suggestion. For information only: a quiet maintenance job can be healthy                                                                                            | 8 finished runs and 2 hours of agent time |
+| `review-hold`          | Auto-merge held 10 or more PRs, and at least 40% of those it considered, for the same reason. For information only                                                                                                                            | 10 auto-merge decisions                   |
 
 A finding resolves by itself once its check no longer reports it, and opens again if the problem returns.
 
@@ -51,7 +66,9 @@ For problems with the setup itself, such as missing credentials, run [`devintern
 
 ## Dismiss a finding
 
-Each finding ends with its key. Dismiss the ones you accept:
+In the dashboard, choose **Dismiss** on a finding you accept, with a reason if you like, and **Reopen** under **Dismissed** to show it again. Both need [`act` access](./dashboard.md#access-the-dashboard-from-another-device). **Discuss** opens the [assistant](./dashboard.md#dashboard-assistant) with the finding quoted.
+
+In the terminal, each finding ends with its key:
 
 ```bash
 devintern worker advise dismiss automation-no-result:weekly-audit --reason "Quiet by design"

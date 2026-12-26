@@ -296,6 +296,62 @@ timezone = "Europe/Berlin"
     );
   });
 
+  test("states max_open_prs for the repositories that enforce it", () => {
+    const toml = `
+[defaults]
+tracker = "jira"
+task_query = "project = ABC"
+max_open_prs = 2
+
+[[repos]]
+name = "backend"
+remote = "https://github.com/acme/backend.git"
+
+[[repos]]
+name = "frontend"
+remote = "https://github.com/acme/frontend.git"
+max_open_prs = 0
+
+[[repos]]
+name = "legacy"
+remote = "https://bitbucket.org/acme/legacy.git"
+`;
+    const plan = deriveWorkerPlan(input(toml));
+    expect(plan.limits.openPrs).toEqual({ backend: 2 });
+    expect(renderWorkerPlan(plan).join("\n")).toContain(
+      "no daily cap; open pull requests: at most 2 in backend (then new tickets wait); usage",
+    );
+
+    const unlimited = deriveWorkerPlan(input(BASE));
+    expect("openPrs" in unlimited.limits).toBe(false);
+    expect(renderWorkerPlan(unlimited).join("\n")).not.toContain("open pull requests");
+  });
+
+  describe("max_open_prs without a GitHub token", () => {
+    const toml = `${BASE}max_open_prs = 2\n`;
+    const app = { GITHUB_APP_ID: "1", GITHUB_APP_PRIVATE_KEY_PATH: "/key.pem" };
+    const hosted = { usesHostedApp: true, routedSlugs: ["acme/api"] };
+    const openPrs = (overrides: Partial<WorkerPlanInput>) => {
+      const plan = deriveWorkerPlan(input(toml, overrides));
+      const listed = renderWorkerPlan(plan).join("\n").includes("open pull requests: at most 2");
+      expect(listed).toBe(plan.limits.openPrs !== undefined);
+      return plan.limits.openPrs;
+    };
+
+    test("is stated with a custom GitHub App and no relay", () => {
+      expect(openPrs({ env: app })).toEqual({ api: 2 });
+      // The App comes from the worker's environment, not the repository's.
+      expect(openPrs({ env: app, repoEnvs: { api: {} } })).toEqual({ api: 2 });
+    });
+
+    test("is left out where the worker ignores it", () => {
+      expect(openPrs({ env: {}, relay: hosted })).toBeUndefined();
+      expect(openPrs({ env: app, relay: hosted })).toBeUndefined();
+      expect(openPrs({ env: {}, repoEnvs: { api: app } })).toBeUndefined();
+      expect(openPrs({ env: {} })).toBeUndefined();
+    });
+  });
+
   test("text output stays compact and never prints secret values", () => {
     const plan = deriveWorkerPlan(
       input(BASE, {

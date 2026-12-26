@@ -290,6 +290,12 @@ describe("WorkerState", () => {
       ]);
     });
 
+    test("closeForeignAgentPrs ignores the case of a repository slug", () => {
+      state.recordAgentPr({ repo: "acme/widgets", prNumber: 1 });
+      expect(state.closeForeignAgentPrs(["Acme/Widgets"])).toEqual([]);
+      expect(state.listOpenAgentPrs()).toHaveLength(1);
+    });
+
     test("closeForeignAgentPrs is a no-op with an empty allowlist", () => {
       state.recordAgentPr({ repo: "danii1/devintern", prNumber: 199 });
       expect(state.closeForeignAgentPrs([])).toEqual([]);

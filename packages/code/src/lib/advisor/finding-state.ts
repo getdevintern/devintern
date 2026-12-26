@@ -31,7 +31,12 @@ function isMuchWorse(metric: AdvisorMetric, dismissedValue: number | undefined):
 }
 
 function seenAgain(draft: FindingDraft, prior: StoredFinding, now: number): StoredFinding {
-  const seen = { ...draft, firstSeenAt: prior.firstSeenAt, lastSeenAt: now };
+  const seen = {
+    ...draft,
+    firstSeenAt: prior.firstSeenAt,
+    ...(prior.openedAt === undefined ? {} : { openedAt: prior.openedAt }),
+    lastSeenAt: now,
+  };
   if (prior.status === "dismissed" && !isMuchWorse(draft.metric, prior.dismissedValue)) {
     return {
       ...seen,
@@ -52,13 +57,14 @@ function notSeen(prior: StoredFinding, evaluated: EvaluatedChecks): StoredFindin
   const tooLittleData =
     evaluated.skippedChecks.has(prior.check) || evaluated.unjudgedKeys.has(prior.key);
   if (prior.status === "dismissed" && tooLittleData) return prior;
-  const { dismissedValue: _value, dismissedReason: _reason, ...finding } = prior;
+  const { dismissedValue: _value, dismissedReason: _reason, openedAt: _opened, ...finding } = prior;
   return { ...finding, status: "resolved" };
 }
 
 /**
  * Merge an evaluation into the stored findings: a reported finding is open
  * unless it stays dismissed, and one its check no longer reports is resolved.
+ * One that just opened has no `openedAt`; {@link markOpened} sets it on storing.
  */
 export function mergeFindings(
   evaluated: EvaluatedChecks,
@@ -77,4 +83,13 @@ export function mergeFindings(
     if (!reported.has(finding.key)) merged.push(notSeen(finding, evaluated));
   }
   return merged;
+}
+
+/** Date the findings that opened with this evaluation. Only for ones being stored. */
+export function markOpened(findings: readonly StoredFinding[], now: number): StoredFinding[] {
+  return findings.map((finding) =>
+    finding.status === "open" && finding.openedAt === undefined
+      ? { ...finding, openedAt: now }
+      : finding,
+  );
 }

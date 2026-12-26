@@ -42,6 +42,7 @@ import {
   applyAgentPrFetch,
   classifyAgentPrState,
   backfillAgentPrCloseReasons,
+  isAllowedRepo,
   reconcileOpenAgentPrs,
 } from "../review/agent-pr-reconciler";
 import type { ConditionalResult, PolledPr } from "../review/agent-pr-reconciler";
@@ -491,7 +492,7 @@ export class ReviewPollingAcquirer implements Acquirer {
       for (const pr of watchedPrs) {
         // Defensive: rows registered mid-run for a foreign repo (or when
         // startup pruning could not run) are skipped, never acted on.
-        if (allowedRepos && allowedRepos.length > 0 && !allowedRepos.includes(pr.repo)) {
+        if (!isAllowedRepo(allowedRepos, pr.repo)) {
           continue;
         }
         if (this.options.isRepoHeld?.(pr.repo)) continue;

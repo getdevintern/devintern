@@ -49,6 +49,7 @@ import {
 } from "../account/worker-pilot";
 import { dashboardPortCheck } from "./dashboard-port-readiness";
 import type { DashboardPortDeps } from "./dashboard-port-readiness";
+import { openPrLimitChecks } from "./open-pr-limit-status";
 import { planCoverageChecks, withoutUncoveredRepos } from "./plan-coverage";
 import type { RepoCoverageProbes } from "./plan-coverage";
 import { entitlementCheck } from "./worker-entitlement";
@@ -743,6 +744,9 @@ export async function collectWorkerDoctorChecks(
       });
     }
   }
+
+  // 4a. `max_open_prs` on repositories where it cannot be enforced (local only)
+  if (config) checks.push(...openPrLimitChecks(config, workspaceDir));
 
   // 4b. Git commit identity (warning only; never throws)
   const identityInput = { config, workspaceDir, processEnv: workspaceEnv, offline };

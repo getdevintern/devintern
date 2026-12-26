@@ -4,12 +4,12 @@ sidebarLabel: "PR Follow-up"
 description: "Use when the worker should keep its pull requests moving: addressing review feedback, resolving merge conflicts, fixing CI, auto-merging safe PRs, and answering @mentions."
 section: "Automation"
 order: 2.2
-dateModified: 2026-11-27
+dateModified: 2026-12-25
 ---
 
 # PR Follow-up: Reviews, Conflicts, CI, and Auto-merge
 
-After the [worker](./worker.md) opens a pull request, it keeps watching it. This page covers what it does with the PRs it created, and with teammates' PRs when you opt in. Everything works by polling; the [relay](./relay.md) only makes it faster. GitHub is fully supported; GitLab support is noted per feature.
+After the [worker](./worker.md) opens a pull request, it keeps watching it. This page covers what it does with the PRs it created, and with teammates' PRs when you opt in. Everything works by polling; the [relay](./relay.md) only makes it faster. GitHub is fully supported; GitLab support is noted per feature. To pause new tickets while pull requests wait for review, set an [open pull request limit](./workspaces.md#open-pull-request-limit).
 
 | Feature                                                       | Default | Setting                                 |
 | ------------------------------------------------------------- | ------- | --------------------------------------- |

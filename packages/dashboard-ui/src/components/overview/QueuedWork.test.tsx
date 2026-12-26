@@ -126,6 +126,26 @@ test("shows which daily cap holds a PR job back", () => {
   expect(html).toContain("<dt>Daily cap</dt>");
 });
 
+test("shows that a ticket waits for an open pull request to be reviewed", () => {
+  const html = render({
+    items: [
+      {
+        id: "tracker::PROJ-42",
+        kind: "tracker",
+        title: "PROJ-42",
+        taskKey: "PROJ-42",
+        repo: "backend",
+        createdAt: NOW - 1_000,
+        waitingOn: "open-pr-limit",
+        blockReason: "Waiting for review: 2 of 2 DevIntern pull requests are open (max_open_prs)",
+      },
+    ],
+  });
+  expect(html).toContain("Waiting for review");
+  expect(html).toContain("<dt>Open pull requests</dt>");
+  expect(html).toContain("2 of 2 DevIntern pull requests are open (max_open_prs)");
+});
+
 test("renders nothing, and no Cancel control, when nothing is queued or cancelled", () => {
   expect(render({ items: [] })).toBe("");
 });
