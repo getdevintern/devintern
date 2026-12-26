@@ -8,6 +8,8 @@ import { existsSync } from "fs";
 
 import { configureSqliteConnection } from "../state/sqlite";
 import { assertStateDbWritable } from "../state/state-write-guard";
+import type { RepoConfig } from "../workspace/config-types";
+import { readHostActivity } from "./host-store";
 import { withLatestTrials } from "./latest-trials";
 import { withReadDb } from "./read-db";
 import { CheckoutFiles } from "./checkout-files";
@@ -23,6 +25,7 @@ import {
 import {
   checkoutOf,
   packOpportunities,
+  packRequirements,
   readPackWorkspace,
   withAutomationIds,
 } from "./pack-opportunities";
@@ -40,11 +43,37 @@ export interface OpportunityTarget {
   checkouts?: ReadonlyMap<string, string>;
 }
 
+/**
+ * The repositories packs can go to, with what a pack still needs there, as the
+ * opportunities name it. Null when the workspace configuration cannot be read.
+ */
+export function packRepositories({
+  dbPath,
+  workspaceDir,
+  now = Date.now(),
+}: OpportunityTarget): { name: string; requires?: string[] }[] | null {
+  const workspace = readPackWorkspace(workspaceDir);
+  if (!workspace) return null;
+  const cliReady = (repo: RepoConfig): boolean | null | undefined => {
+    if (!existsSync(dbPath)) return undefined;
+    try {
+      return withReadDb(dbPath, (db) => readHostActivity(db, repo, now))?.cliReady;
+    } catch {
+      // An unreadable database: name the requirement.
+      return undefined;
+    }
+  };
+  return workspace.config.repos.map((repo) => {
+    const requires = packRequirements(workspace, repo, cliReady(repo));
+    return { name: repo.name, ...(requires ? { requires } : {}) };
+  });
+}
+
 interface Evaluation {
   /** Packs first, then the checks in their own order. */
   drafts: OpportunityDraft[];
-  /** Checks that could not tell. */
-  unknownChecks: Set<string>;
+  /** Whether a pack, or the check of another opportunity, could not be judged. */
+  isUnknown: (key: string) => boolean;
   stored: AdvisorOpportunity[];
 }
 
@@ -62,14 +91,18 @@ function evaluateOpportunities(target: OpportunityTarget): Evaluation | null {
     const dismissed = new Set(
       stored.filter(({ status }) => status === "dismissed").map(({ key }) => key),
     );
-    const packs = packOpportunities(workspace, filesOf);
+    const { drafts: packs, unknownKeys } = packOpportunities(workspace, filesOf, (repo) =>
+      db ? readHostActivity(db, repo, now) : undefined,
+    );
+    // A pack that could not be judged is still suggested when it was before.
+    const keptPacks = stored.filter(({ key, status }) => status === "open" && unknownKeys.has(key));
     const context: OpportunityContext = {
       workspace,
       filesOf,
       ...(db ? { history: { db, data: new AdvisorData(db, now, null) } } : {}),
       now,
       reposWithPack: new Set(
-        packs.filter(({ key }) => !dismissed.has(key)).map(({ repo }) => repo),
+        [...packs, ...keptPacks].filter(({ key }) => !dismissed.has(key)).map(({ repo }) => repo),
       ),
     };
     const unknownChecks = new Set<string>();
@@ -81,7 +114,11 @@ function evaluateOpportunities(target: OpportunityTarget): Evaluation | null {
         return [];
       }
     });
-    return { drafts: [...packs, ...others], unknownChecks, stored };
+    return {
+      drafts: [...packs, ...others],
+      isUnknown: (key) => unknownKeys.has(key) || unknownChecks.has(opportunityCheckId(key)),
+      stored,
+    };
   };
   return existsSync(target.dbPath) ? withReadDb(target.dbPath, evaluate) : evaluate();
 }
@@ -99,8 +136,8 @@ export function readOpportunities(
   try {
     const evaluation = evaluateOpportunities(target);
     if (!evaluation) return {};
-    const { drafts, stored, unknownChecks } = evaluation;
-    const merged = mergeOpportunities(drafts, stored, target.now ?? Date.now(), unknownChecks);
+    const { drafts, stored, isUnknown } = evaluation;
+    const merged = mergeOpportunities(drafts, stored, target.now ?? Date.now(), isUnknown);
     const { shown, more } = selectShown(merged);
     const closed = (["dismissed", "resolved"] as const).flatMap((status) =>
       merged.filter((opportunity) => opportunity.status === status),
@@ -121,7 +158,7 @@ export function readOpportunities(
 /** Merge an evaluation into the stored state in one write transaction and return the result. */
 function updateOpportunities(
   target: OpportunityTarget,
-  { drafts, unknownChecks }: Evaluation,
+  { drafts, isUnknown }: Evaluation,
   change: (opportunity: AdvisorOpportunity) => AdvisorOpportunity = (same) => same,
 ): AdvisorOpportunity[] {
   const now = target.now ?? Date.now();
@@ -133,7 +170,7 @@ function updateOpportunities(
     return db
       .transaction(() => {
         const stored = readStoredOpportunities(db);
-        const merged = mergeOpportunities(drafts, stored, now, unknownChecks).map(change);
+        const merged = mergeOpportunities(drafts, stored, now, isUnknown).map(change);
         writeOpportunities(db, merged, now);
         return merged;
       })
@@ -165,14 +202,11 @@ export function setOpportunityStatus(
   const evaluation = evaluateOpportunities(target);
   // An unreadable configuration must not resolve every stored opportunity.
   if (!evaluation) throw new Error("workspace.toml cannot be read");
-  const { drafts, stored, unknownChecks } = evaluation;
-  const current = mergeOpportunities(drafts, stored, 0, unknownChecks).find(
-    (item) => item.key === key,
-  );
+  const { drafts, stored, isUnknown } = evaluation;
+  const current = mergeOpportunities(drafts, stored, 0, isUnknown).find((item) => item.key === key);
   if (!current) return { ok: false, reason: "not_found" };
   if (current.status === "resolved") return { ok: false, reason: "resolved" };
-  const suggested =
-    drafts.some((draft) => draft.key === key) || unknownChecks.has(opportunityCheckId(key));
+  const suggested = drafts.some((draft) => draft.key === key) || isUnknown(key);
   const updated = updateOpportunities(target, evaluation, (opportunity) => {
     if (opportunity.key !== key) return opportunity;
     const { dismissedReason: _reason, ...rest } = opportunity;

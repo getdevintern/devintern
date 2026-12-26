@@ -53,7 +53,7 @@ Schedules use the worker host's timezone. The CI-based packs read run history th
 
 `review-lessons` counts only feedback from reviewers with write access to the repository, and it skips lessons that add undocumented commands, network calls, or secrets, or that loosen a check; it lists those in its report instead. Its pull requests edit the instruction files your coding agents follow. Keep those files under `CODEOWNERS` or on your auto-merge deny list so a human reviews every change to them.
 
-The [advisor](./advisor.md#opportunities) suggests `dependency-security` and `docs-drift` for the repositories whose files show a use for them.
+The [advisor](./advisor.md#opportunities) suggests `dependency-security`, `docs-drift`, `ci-red-fixer`, `flaky-test-finder`, and `review-lessons` for the repositories whose files, CI runs, or reviews show a use for them.
 
 ## `add` options
 
