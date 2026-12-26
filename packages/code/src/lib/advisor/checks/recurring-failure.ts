@@ -1,9 +1,12 @@
 /**
  * The same kind of failure across several tasks. Left out: usage limits, clean
- * worker stops, runs whose work succeeded later, and auto-merge holds (a
- * decision, not a failure; see `review-hold`).
+ * worker stops, runs whose work succeeded later, auto-merge holds (a decision,
+ * not a failure; see `review-hold`), and CI repairs that changed nothing
+ * (`ci-fix-no-change` measures those). A group of only CI repairs is named as
+ * such, because they record the stage of the `address-review` command they reuse.
  */
 
+import { CI_FIX_NO_CHANGES_REASON } from "../../review/ci-fix-no-changes-error";
 import { findingSubject, runEvidence, sampleNeeded } from "../check";
 import type { AdvisorCheck } from "../check";
 import { isSettled } from "../data";
@@ -41,12 +44,18 @@ function workOf(run: AdvisorRun, task: string): string {
   return task.startsWith("pr:") ? `${run.origin}:${task}` : task;
 }
 
+/** The recorded reason can carry a `<stage>: ` prefix. */
+function isNoChangeCiRepair(run: AdvisorRun): boolean {
+  return run.origin === "ci_fix" && (run.reason?.includes(CI_FIX_NO_CHANGES_REASON) ?? false);
+}
+
 function countsAsFailure(run: AdvisorRun): boolean {
   return (
     run.status !== "succeeded" &&
     run.outcomeClass !== undefined &&
     run.failureStage !== undefined &&
     !(run.origin === "auto_merge" && run.outcomeClass === "review_hold") &&
+    !isNoChangeCiRepair(run) &&
     !USAGE_LIMIT.test(run.reason ?? "")
   );
 }
@@ -82,14 +91,15 @@ export const recurringFailure: AdvisorCheck = {
     for (const [subject, group] of groups) {
       if (group.runs.length < MIN_RUNS || group.tasks.size < MIN_TASKS) continue;
       const { outcomeClass, failureStage } = group.runs[0];
+      const ciRepairsOnly = group.runs.every((run) => run.origin === "ci_fix");
       findings.push({
         key: `${CHECK}:${subject}`,
         check: CHECK,
         severity: "warning",
-        title: `Runs keep ending at "${failureStage}"`,
+        title: ciRepairsOnly ? "CI repairs keep failing" : `Runs keep ending at "${failureStage}"`,
         detail:
-          `${group.runs.length} runs of ${group.tasks.size} tasks in ${WINDOW_DAYS} days ended ` +
-          `at stage "${failureStage}" (${outcomeClass}).`,
+          `${group.runs.length} ${ciRepairsOnly ? "CI repair runs" : "runs"} of ` +
+          `${group.tasks.size} tasks in ${WINDOW_DAYS} days ended at stage "${failureStage}" (${outcomeClass}).`,
         metric: {
           name: "recurringFailureRuns",
           value: group.runs.length,

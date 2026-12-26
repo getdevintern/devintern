@@ -476,6 +476,69 @@ describe("recurring-failure", () => {
     fixture.runs(6, (i) => failure(i, retro({ task_key: `retro-${i}` })));
     expect(fixture.keys(recurringFailure)).toEqual([]);
   });
+
+  describe("CI repairs", () => {
+    const CI_KEY = "recurring-failure:internal-address_review";
+    const repair = (n: number, seed: SeedRun = {}): SeedRun =>
+      failure(n, {
+        origin: "ci_fix",
+        outcome_class: "internal",
+        failure_stage: "address_review",
+        outcome_reason: "address_review: no space left on device",
+        ...seed,
+      });
+
+    test.each([CI_FIX_NO_CHANGES_REASON, `address_review: ${CI_FIX_NO_CHANGES_REASON}`])(
+      "leaves out no-change repairs: %s",
+      (outcome_reason) => {
+        fixture.runs(6, (i) => repair(i, { outcome_reason }));
+        expect(fixture.keys(recurringFailure)).toEqual([]);
+      },
+    );
+
+    test("no-change repairs do not help other failures reach a threshold", () => {
+      const unchanged = { outcome_reason: `address_review: ${CI_FIX_NO_CHANGES_REASON}` };
+      fixture.runs(4, (i) => repair(i));
+      fixture.runs(3, (i) => repair(i + 4, unchanged));
+      expect(fixture.keys(recurringFailure)).toEqual([]); // 4 runs of 4 tasks
+      fixture.run(repair(0));
+      expect(fixture.check(recurringFailure)).toMatchObject({
+        findings: [{ key: CI_KEY, metric: { value: 5, count: 5, total: 8 } }],
+      });
+      fixture.db.run(
+        "UPDATE runs SET task_key = 'T-0' WHERE task_key IN ('T-2', 'T-3') AND outcome_reason LIKE '%no space%'",
+      );
+      expect(fixture.keys(recurringFailure)).toEqual([]); // 5 runs of 2 tasks
+    });
+
+    test("names a group of only CI repairs, not a mixed or other one", () => {
+      fixture.runs(10, (i) => repair(i % 4));
+      expect(fixture.check(recurringFailure)).toMatchObject({
+        findings: [
+          {
+            key: CI_KEY,
+            title: "CI repairs keep failing",
+            detail:
+              '10 CI repair runs of 4 tasks in 14 days ended at stage "address_review" (internal).',
+          },
+        ],
+      });
+      const plain = (count: number) => ({
+        findings: [
+          {
+            key: CI_KEY,
+            title: 'Runs keep ending at "address_review"',
+            detail: `${count} runs of 4 tasks in 14 days ended at stage "address_review" (internal).`,
+          },
+        ],
+      });
+      fixture.run(repair(0, { origin: "pr_mention" }));
+      expect(fixture.check(recurringFailure)).toMatchObject(plain(11));
+      fixture.db.run("DELETE FROM runs WHERE origin = 'ci_fix'");
+      fixture.runs(9, (i) => repair(i % 4, { origin: "pr_mention" }));
+      expect(fixture.check(recurringFailure)).toMatchObject(plain(10));
+    });
+  });
 });
 
 describe("review-hold", () => {
