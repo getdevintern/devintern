@@ -8,6 +8,7 @@ import { existsSync } from "fs";
 
 import { configureSqliteConnection } from "../state/sqlite";
 import { assertStateDbWritable } from "../state/state-write-guard";
+import type { HostActivity } from "./host-activity";
 import type { RepoConfig } from "../workspace/config-types";
 import { readHostActivity } from "./host-store";
 import { withReadDb } from "./read-db";
@@ -15,7 +16,12 @@ import { CheckoutFiles } from "./checkout-files";
 import { AdvisorData } from "./data";
 import type { OpportunityContext } from "./opportunity-checks/check";
 import { OPPORTUNITY_CHECKS } from "./opportunity-checks/index";
-import { matchesUnknown, mergeOpportunities, selectShown } from "./opportunity-state";
+import {
+  matchesUnknown,
+  mergeOpportunities,
+  opportunityCheckId,
+  selectShown,
+} from "./opportunity-state";
 import {
   initOpportunitySchema,
   readStoredOpportunities,
@@ -28,6 +34,7 @@ import {
   readPackWorkspace,
   withAutomationIds,
 } from "./pack-opportunities";
+import type { PackWorkspace } from "./pack-opportunities";
 import type { AdvisorOpportunity, AdvisorReport, OpportunityDraft } from "./types";
 
 export interface OpportunityTarget {
@@ -40,6 +47,22 @@ export interface OpportunityTarget {
    * setup, which runs before the worker has cloned anything.
    */
   checkouts?: ReadonlyMap<string, string>;
+}
+
+/** One repository to judge alone, for packs only: setup offers nothing else. */
+export interface OpportunityFocus {
+  repo: string;
+  /** Numbers just looked up; what they leave unknown is taken from the stored ones. */
+  hostActivity?: HostActivity;
+}
+
+function withStored(live: HostActivity, stored: HostActivity | undefined): HostActivity {
+  return {
+    ci: live.ci ?? stored?.ci ?? null,
+    passedOnRerun: live.passedOnRerun ?? stored?.passedOnRerun ?? null,
+    reviews: live.reviews ?? stored?.reviews ?? null,
+    cliReady: live.cliReady ?? stored?.cliReady ?? null,
+  };
 }
 
 /**
@@ -76,11 +99,37 @@ interface Evaluation {
   stored: AdvisorOpportunity[];
 }
 
+/** Evaluate the packs of one repository; stored opportunities of anything else are left out. */
+function evaluateFocus(
+  workspace: PackWorkspace,
+  filesOf: OpportunityContext["filesOf"],
+  { repo: only, hostActivity: live }: OpportunityFocus,
+  now: number,
+  db?: Database,
+): Evaluation {
+  const activityOf = (repo: RepoConfig) => {
+    const stored = db ? readHostActivity(db, repo, now) : undefined;
+    return live ? withStored(live, stored) : stored;
+  };
+  const { drafts, unknownKeys } = packOpportunities(workspace, filesOf, activityOf, only);
+  return {
+    drafts,
+    isUnknown: (key) => unknownKeys.has(key),
+    stored: (db ? readStoredOpportunities(db) : []).filter(
+      ({ key, repo }) => repo === only && opportunityCheckId(key) === "pack",
+    ),
+  };
+}
+
 /**
  * Evaluate now, read-only: the packs by the checkouts and the stored code host
- * numbers, then the checks. Null when the workspace configuration cannot be read.
+ * numbers, then the checks. With a focus, only the packs of its repository. Null
+ * when the workspace configuration cannot be read.
  */
-function evaluateOpportunities(target: OpportunityTarget): Evaluation | null {
+function evaluateOpportunities(
+  target: OpportunityTarget,
+  focus?: OpportunityFocus,
+): Evaluation | null {
   const workspace = readPackWorkspace(target.workspaceDir);
   if (!workspace) return null;
   const now = target.now ?? Date.now();
@@ -89,6 +138,7 @@ function evaluateOpportunities(target: OpportunityTarget): Evaluation | null {
     return checkout === undefined ? undefined : new CheckoutFiles(checkout);
   };
   const evaluate = (db?: Database): Evaluation => {
+    if (focus) return evaluateFocus(workspace, filesOf, focus, now, db);
     const stored = db ? readStoredOpportunities(db) : [];
     const packs = packOpportunities(workspace, filesOf, (repo) =>
       db ? readHostActivity(db, repo, now) : undefined,
@@ -129,13 +179,14 @@ function evaluateOpportunities(target: OpportunityTarget): Evaluation | null {
  * never creates one. A failure leaves the fields out: it must not cost the findings.
  *
  * @param options.all - Include dismissed and resolved ones
+ * @param options.focus - Judge and list the packs of one repository only
  */
 export function readOpportunities(
   target: OpportunityTarget,
-  options: { all?: boolean } = {},
+  options: { all?: boolean; focus?: OpportunityFocus } = {},
 ): Pick<AdvisorReport, "opportunities" | "moreOpportunities"> {
   try {
-    const evaluation = evaluateOpportunities(target);
+    const evaluation = evaluateOpportunities(target, options.focus);
     if (!evaluation) return {};
     const { drafts, stored, isUnknown } = evaluation;
     const merged = mergeOpportunities(drafts, stored, target.now ?? Date.now(), isUnknown);

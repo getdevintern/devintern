@@ -451,6 +451,9 @@ describe("funnel property allowlist", () => {
         task_kind: "try",
         check_service: "ok",
         error_code: "query_rejected",
+        pack_id: "docs-drift",
+        pack_ids: "docs-drift",
+        pack_count: 1,
         repo: "acme/app",
         url: "https://example.com",
         email: "a@b.c",
@@ -468,6 +471,9 @@ describe("funnel property allowlist", () => {
       task_kind: "try",
       check_service: "ok",
       error_code: "query_rejected",
+      pack_id: "docs-drift",
+      pack_ids: "docs-drift",
+      pack_count: 1,
     });
   });
 });

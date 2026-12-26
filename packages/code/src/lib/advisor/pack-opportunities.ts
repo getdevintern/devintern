@@ -134,16 +134,19 @@ interface PackEvaluation {
  * Judge every pack for every repository.
  *
  * @param filesOf - The files of a repository's checkout, when there is one
- * @param hostActivity - The stored numbers of a repository's code host
+ * @param hostActivity - The numbers of a repository's code host
+ * @param only - Name of the one repository to judge
  */
 export function packOpportunities(
   workspace: PackWorkspace,
   filesOf: (repo: string) => CheckoutFiles | undefined,
   hostActivity: (repo: RepoConfig) => HostActivity | undefined,
+  only?: string,
 ): PackEvaluation {
   const packs = validateCatalog().packs.filter((pack) => pack.usefulWhen !== undefined);
   const unknownKeys = new Set<string>();
-  const drafts = workspace.config.repos.flatMap((repo) => {
+  const repos = workspace.config.repos.filter(({ name }) => only === undefined || name === only);
+  const drafts = repos.flatMap((repo) => {
     const files = filesOf(repo.name);
     const host = hostActivity(repo);
     const sources = { ...(files ? { files } : {}), ...(host ? { host } : {}) };

@@ -48,7 +48,7 @@ function openHistory(
       const client = new GitHubReviewsClient({ env, authMode: "token-only", ...NO_RETRY });
       return createGitHubRepoHistory(client, projectPath, signal);
     }
-    const appAuth = GitHubAppAuth.fromEnvironment(env, NO_RETRY);
+    const appAuth = GitHubAppAuth.fromEnvironment(env, { ...NO_RETRY, quiet: true });
     if (!appAuth) return null;
     const client = new GitHubReviewsClient({ appAuth, authMode: "app-first", ...NO_RETRY });
     return createGitHubRepoHistory(client, projectPath, signal);
@@ -72,7 +72,7 @@ async function isCliReady(
   const path = Bun.which(cli, { PATH: env.PATH ?? "" });
   if (!path) return false;
   // Runs get the stored GitHub connection as a token, which `gh` accepts.
-  const childEnv = provider === "github" ? await githubTokenEnv(env) : env;
+  const childEnv = provider === "github" ? await githubTokenEnv(env, { quiet: true }) : env;
   if (signal.aborted) return null;
   const args = provider === "github" ? ["auth", "token"] : ["auth", "status"];
   const child = Bun.spawn([path, ...args, "--hostname", new URL(instanceUrl).host], {
@@ -99,8 +99,8 @@ function untilAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
 }
 
 /**
- * Look one repository up, within a time limit. Never rejects: whatever cannot
- * be read is null in the result.
+ * Look one repository up, within a time limit. Never rejects or prints: whatever
+ * cannot be read is null in the result.
  *
  * @param env - Environment a run in the repository gets, with its credentials
  * @param options.signal - Gives up at once

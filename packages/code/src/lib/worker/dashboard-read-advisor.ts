@@ -1,7 +1,8 @@
 /** `devintern worker advise`: the read command's spec and its text output. */
 
 import { ADVISOR_CHECKS } from "../advisor/checks/index";
-import { shellQuote, workspaceFlagFor } from "../account/worker-pilot";
+import { workspaceFlagFor } from "../account/worker-pilot";
+import { addPackCommand } from "../advisor/pack-command";
 import type {
   AdvisorEvidence,
   AdvisorFinding,
@@ -54,16 +55,6 @@ function findingLines(finding: AdvisorFinding): string[] {
 
 /** `automation-failing (2 of 3 runs needed)`, or `automation-failing:retro (...)` for one subject. */
 const skippedText = ({ check, key, reason }: SkippedCheck) => `${key ?? check} (${reason})`;
-
-/** The command that installs a suggested pack, or null for an action without one. */
-function addPackCommand(
-  { action, repo }: AdvisorOpportunity,
-  workspaceFlag: string,
-): string | null {
-  if (action.kind !== "add_pack") return null;
-  const id = action.automationId ? ` --id ${shellQuote(action.automationId)}` : "";
-  return `devintern automations add ${shellQuote(action.packId)} --repo ${shellQuote(repo)}${id}${workspaceFlag}`;
-}
 
 function opportunityLines(opportunity: AdvisorOpportunity, workspaceFlag: string): string[] {
   const { status, title, detail, requires = [], dismissedReason, docsPath, key } = opportunity;
