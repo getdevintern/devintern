@@ -44,7 +44,8 @@
  *   omitted and the reason is logged once, rather than aborting the run.
  * - `--allow-unix-socket $SSH_AUTH_SOCK` so `git push` over ssh works.
  * - Domain allowlists map to repeated `--allow-domain` (nono's proxy filter);
- *   network is otherwise open by default.
+ *   network is otherwise open by default. With `blockLoopback`, the host's
+ *   proxy is chained behind that filter (see `nono-network.ts`).
  *
  * `AGENT_SANDBOX_NONO_PROFILE` still selects a nono profile (`--profile`);
  * the explicit grants compose on top of it.
@@ -81,6 +82,7 @@ import {
 } from "../harness-state.js";
 import { probeCommand, unsupportedPlatform } from "../probe.js";
 import type { SandboxDetection, SandboxPolicy, SandboxProvider, WrappedCommand } from "../types.js";
+import { nonoNetworkArgs } from "./nono-network.js";
 
 /**
  * Harness name → nono registry pack profile name (used when installed).
@@ -577,6 +579,8 @@ export class NonoSandboxProvider implements SandboxProvider {
   }
 
   wrapCommand(path: string, args: readonly string[], policy: SandboxPolicy): WrappedCommand {
+    // First, so an unusable proxy fails before any per-run directory exists.
+    const networkArgs = nonoNetworkArgs(policy);
     const harnessName = policy.harnessName ?? "claude-code";
     const { profile, cleanup } = selectNonoProfile(harnessName);
     const nonoArgs = profile ? ["run", "--profile", profile] : ["run"];
@@ -654,14 +658,7 @@ export class NonoSandboxProvider implements SandboxProvider {
       suffix.push("--allow-unix-socket", socket);
     }
 
-    // Network: open by default in nono; a policy allowlist maps to the proxy
-    // filter. (Programs that ignore proxy env vars lose connectivity when an
-    // allowlist is set.)
-    if (policy.network !== "open") {
-      for (const domain of policy.network.allowedDomains) {
-        suffix.push("--allow-domain", domain);
-      }
-    }
+    suffix.push(...networkArgs);
 
     const refined = preflightLandlockGrants(
       nonoArgs,

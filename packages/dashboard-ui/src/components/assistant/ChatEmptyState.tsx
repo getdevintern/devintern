@@ -37,8 +37,8 @@ export function ChatEmptyState({
           {context ? `Ask about ${contextLabel(context)}` : "Ask about this page"}
         </p>
         <p className="max-w-[34ch] text-xs text-muted-foreground">
-          The assistant reads the run, its logs and the pull request, and proposes tasks or PR
-          changes for you to send.
+          The assistant reads the run, its logs and the pull request, and proposes tasks, PR changes
+          or configuration changes for you to apply.
         </p>
       </ConversationEmptyState>
     );

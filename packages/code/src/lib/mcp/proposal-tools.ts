@@ -335,11 +335,14 @@ function registerProposePrFeedback(server: McpServer, ctx: McpContext): void {
 }
 
 /**
- * Register the proposal tools of the page-chat profile: tasks and PR feedback,
- * plus the read-only `get_automation_prompt`, since `list_automations` returns
- * only a preview of each prompt.
+ * Register the proposal tools of the page-chat profile: config changes (with
+ * validation), tasks and PR feedback, plus the read-only
+ * `get_automation_prompt`, since `list_automations` returns only a preview of
+ * each prompt.
  */
 export function registerPageProposalTools(server: McpServer, ctx: McpContext): void {
+  registerValidate(server, ctx);
+  registerProposeWorkspaceChange(server, ctx);
   registerGetAutomationPrompt(server, ctx);
   registerProposeTask(server, ctx);
   registerProposePrFeedback(server, ctx);
