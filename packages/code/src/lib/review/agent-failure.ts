@@ -27,6 +27,9 @@ export interface AgentRunResult {
 /** Longest output excerpt appended to a failure message (keeps events readable). */
 const AGENT_FAILURE_EXCERPT_MAX = 500;
 
+/** Introduces the agent's last output line in a failure message. */
+export const LAST_AGENT_OUTPUT_PREFIX = "Last agent output: ";
+
 /** Return the last non-empty output line, stripped of ANSI and bounded in size. */
 function lastMeaningfulOutputLine(output: string): string | undefined {
   // Split on raw line breaks first: `stripAnsi` deletes `\r`, so splitting after
@@ -67,7 +70,7 @@ export function describeAgentFailure(result: AgentRunResult): string {
   if (!lastLine || reason.toLowerCase().includes(lastLine.toLowerCase())) {
     return message;
   }
-  return `${message}\nLast agent output: ${lastLine}`;
+  return `${message}\n${LAST_AGENT_OUTPUT_PREFIX}${lastLine}`;
 }
 
 /** Validate the agent run outcome, throwing on max-turns or failure. */

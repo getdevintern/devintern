@@ -1,11 +1,14 @@
 import { afterEach, beforeEach, expect, setSystemTime, test } from "bun:test";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { existsSync, rmSync } from "fs";
 
 import { startDashboardServer } from "../src/dashboard-server";
+import { createDevinternMcpServer } from "../src/lib/mcp/server";
 import { runWorkerAdviseAction } from "../src/lib/worker/advise-command";
 import type { AdviseAction } from "../src/lib/worker/advise-command";
 import { runWorkerReadCommand } from "../src/lib/worker/dashboard-read-cli";
-import { ADVISOR_TOML, AdvisorFixture, NOW } from "./advisor-fixture";
+import { ADVISOR_TOML, AdvisorFixture, HOUR, NOW } from "./advisor-fixture";
 
 const KEY = "automation-failing:retro";
 let fixture: AdvisorFixture;
@@ -35,6 +38,23 @@ const act = (action: AdviseAction, ...args: string[]) =>
   capture((io) =>
     runWorkerAdviseAction(action, [...args, "--workspace", fixture.workspaceDir], io),
   );
+
+/** Every finding as the read-only MCP tool returns it. */
+async function callAdvisorTool(workspaceDir: string): Promise<unknown> {
+  const server = createDevinternMcpServer({ workspaceDir });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  const client = new Client({ name: "test", version: "1.0.0" });
+  await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+  try {
+    const result = await client.callTool({
+      name: "get_advisor_findings",
+      arguments: { all: true },
+    });
+    return result.structuredContent;
+  } finally {
+    await client.close();
+  }
+}
 
 test("--json prints the contract's document, the same as GET /api/advisor", async () => {
   const { code, stdout } = advise("--json");
@@ -126,6 +146,30 @@ test("dismiss hides a finding with its reason, reopen shows it again", () => {
   expect(advise().stdout).toContain("1 open finding");
 });
 
+test("fixed lists a finding with its date and later runs, until reopen takes it back", async () => {
+  expect(act("fixed", KEY).stdout).toContain(`${KEY} is now marked as fixed`);
+  expect(advise().stdout).toContain("No open findings");
+  const failed = { origin: "scheduled", automation_id: "retro", status: "failed" };
+  setSystemTime(new Date(NOW + 3 * HOUR));
+  fixture.run({ ...failed, ago: -HOUR });
+  const listed = advise("--all").stdout;
+  expect(listed).toContain('Automation "retro" keeps failing (fixed)');
+  expect(listed).toContain("Marked as fixed: 2026-11-20, 1 later run so far");
+  const document = JSON.parse(advise("--all", "--json").stdout);
+  expect(document.findings).toMatchObject([
+    { key: KEY, status: "fixed", fixedAt: NOW, laterRuns: 1 },
+  ]);
+  const mcp = await callAdvisorTool(fixture.workspaceDir);
+  expect(mcp).toMatchObject({ findings: [{ key: KEY, status: "fixed", laterRuns: 1 }] });
+
+  fixture.runs(2, { ...failed, ago: -2 * HOUR });
+  expect(advise().stdout).toContain("It came back after being marked as fixed on 2026-11-20");
+  const reopened = JSON.parse(act("reopen", KEY, "--json").stdout);
+  expect(reopened).toMatchObject({ finding: { status: "open", metric: { total: 6 } } });
+  expect(reopened.finding).not.toHaveProperty("fixedAt");
+  expect(JSON.parse(act("fixed", "nope:all", "--json").stdout).errorCode).toBe("not_found");
+});
+
 test("an unknown key and bad arguments fail with the shared error codes", () => {
   const unknown = act("dismiss", "nope:all", "--json");
   expect(unknown.code).toBe(1);
@@ -187,7 +231,14 @@ test("the dashboard dismisses with an optional reason and reopens, refusing unkn
     expect(withoutReason.status).toBe(200);
     expect(withoutReason.body.finding).not.toHaveProperty("dismissedReason");
 
-    for (const action of ["dismiss", "reopen"]) {
+    const fixed = await post(key, "fixed");
+    expect(fixed).toMatchObject({
+      status: 200,
+      body: { finding: { key: KEY, status: "fixed", fixedAt: NOW, laterRuns: 0 } },
+    });
+    expect((await post(key, "reopen")).body.finding).not.toHaveProperty("fixedAt");
+
+    for (const action of ["dismiss", "fixed", "reopen"]) {
       expect(await post("nope%3Aall", action)).toEqual({
         status: 404,
         body: { error: 'no advisor finding "nope:all"' },

@@ -1,7 +1,8 @@
 /**
  * `devintern worker advise` on a workspace with seeded history: the finding is
  * reported by the CLI and `GET /api/advisor`, dismissed, and stays dismissed
- * across a worker restart and with the worker stopped.
+ * across a worker restart and with the worker stopped. Marked as fixed, it is
+ * judged by later runs only.
  *
  * Production code: `packages/code/src/lib/advisor/` and
  * `packages/code/src/lib/worker/advise-command.ts`.
@@ -26,13 +27,13 @@ interface AdvisorBody {
   skipped: { check: string; reason: string }[];
 }
 
-/** Three failed runs of the automation in the last hours. */
-function seedFailedRuns(dbPath: string): void {
+/** Three failed runs of the automation in the last hours, or started at `at`. */
+function seedFailedRuns(dbPath: string, at?: number): void {
   const db = new Database(dbPath);
   try {
     db.run("PRAGMA busy_timeout = 5000");
     for (let i = 0; i < 3; i++) {
-      const startedAt = Date.now() - (3 - i) * 3_600_000;
+      const startedAt = at ?? Date.now() - (3 - i) * 3_600_000;
       db.run(
         `INSERT INTO runs (origin, automation_id, repo, status, outcome_reason, started_at, finished_at)
          VALUES ('scheduled', ?, 'fixture', 'failed', 'agent failed', ?, ?)`,
@@ -117,6 +118,26 @@ test.skipIf(!builtCli)(
       const reopened = await worker.runCli(["worker", "advise", "reopen", KEY, "--json"]);
       expect(singleJson(reopened)).toMatchObject({ finding: { key: KEY, status: "open" } });
       expect((await advise()).findings).toHaveLength(1);
+
+      const fixed = await worker.runCli(["worker", "advise", "fixed", KEY]);
+      expect(fixed.exitCode, fixed.stderr).toBe(0);
+      expect(fixed.stdout).toContain(`${KEY} is now marked as fixed`);
+      expect((await advise()).findings).toEqual([]);
+      const listed = await worker.runCli(["worker", "advise", "--all"]);
+      expect(listed.stdout).toContain("keeps failing (fixed)");
+      expect(listed.stdout).toMatch(/Marked as fixed: \d{4}-\d\d-\d\d, 0 later runs so far/);
+
+      seedFailedRuns(worker.dbPath, Date.now());
+      expect((await advise()).findings).toMatchObject([
+        { key: KEY, status: "open", metric: { value: 1, count: 3, total: 3 } },
+      ]);
+      const returned = await worker.runCli(["worker", "advise"]);
+      expect(returned.stdout).toContain("It came back after being marked as fixed on ");
+
+      const unmarked = await worker.runCli(["worker", "advise", "reopen", KEY, "--json"]);
+      expect(singleJson(unmarked)).toMatchObject({
+        finding: { status: "open", metric: { count: 6, total: 6 } },
+      });
     } finally {
       await worker.dispose();
     }

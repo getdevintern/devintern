@@ -6,7 +6,7 @@ import type { AdvisorCheck } from "../src/lib/advisor/check";
 import { readAdvisor, setFindingStatus, storeEvaluation } from "../src/lib/advisor/evaluate";
 import type { AdvisorTarget } from "../src/lib/advisor/evaluate";
 import { mergeFindings } from "../src/lib/advisor/finding-state";
-import type { StoredFinding } from "../src/lib/advisor/finding-state";
+import type { EvaluatedChecks, StoredFinding } from "../src/lib/advisor/finding-state";
 import { readStoredFindings } from "../src/lib/advisor/finding-store";
 import { startAdvisor } from "../src/lib/advisor/scheduler";
 import type { FindingDraft } from "../src/lib/advisor/types";
@@ -27,13 +27,15 @@ function draft(value: number, lowerIsBetter = true): FindingDraft {
 }
 
 const NONE: ReadonlySet<string> = new Set();
+const NO_MARKS: EvaluatedChecks["judgedAfter"] = new Map();
 const seen = (value: number, lowerIsBetter?: boolean) => ({
   drafts: [draft(value, lowerIsBetter)],
   unknownChecks: NONE,
   skippedChecks: NONE,
   unjudgedKeys: NONE,
+  judgedAfter: NO_MARKS,
 });
-const nothing = { drafts: [], unknownChecks: NONE, skippedChecks: NONE, unjudgedKeys: NONE };
+const nothing = { ...seen(0), drafts: [] };
 const DEMO: ReadonlySet<string> = new Set(["demo"]);
 
 function dismissed(value: number, lowerIsBetter = true): StoredFinding {
@@ -128,11 +130,13 @@ describe("advisor evaluation", () => {
   const demo: AdvisorCheck = {
     id: "demo",
     nextStep: () => "",
+    countRuns: () => 0,
     run: () => ({ findings: value === undefined ? [] : [draft(value)] }),
   };
   const broken: AdvisorCheck = {
     id: "broken",
     nextStep: () => "",
+    countRuns: () => 0,
     run: () => {
       throw new Error("boom");
     },

@@ -46,6 +46,16 @@ export const DISMISSED_FINDING = finding({
   dismissedReason: "Quiet by design",
 });
 
+export const FIXED_FINDING = finding({
+  key: "recurring-failure:internal-push",
+  check: "recurring-failure",
+  status: "fixed",
+  title: 'Runs keep ending at "push"',
+  openedAt: undefined,
+  fixedAt: NOW - 2 * DAY,
+  laterRuns: 3,
+});
+
 export const RESOLVED_FINDING = finding({
   key: "verify-loops:all",
   check: "verify-loops",

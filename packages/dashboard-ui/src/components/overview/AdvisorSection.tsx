@@ -1,8 +1,9 @@
 /**
  * "Advisor" on the Overview: recurring problems found in the workspace's
  * recorded history. Open findings are listed; dismissed and resolved ones are
- * behind the filter. Dismiss, Reopen and Discuss need `act`; callers below it
- * see the findings without buttons.
+ * behind the filter, and ones marked as fixed are listed with the dismissed
+ * ones. Dismiss, Mark as fixed, Reopen and Discuss need `act`; callers below
+ * it see the findings without buttons.
  */
 
 import { useEffect, useRef, useState } from "react";
@@ -34,6 +35,7 @@ import {
   setFindingStatus,
 } from "@/lib/api-advisor";
 import type {
+  AdvisorAction,
   AdvisorEvidence,
   AdvisorFinding,
   AdvisorResponse,
@@ -47,8 +49,10 @@ import { cn, formatAge, formatAgo, formatTime } from "@/lib/utils";
 
 const DOCS_ORIGIN = "https://devintern.com";
 
-const STATUSES: readonly AdvisorStatus[] = ["open", "dismissed", "resolved"];
-const STATUS_LABELS: Record<AdvisorStatus, string> = {
+/** Findings marked as fixed are listed under "Dismissed". */
+type AdvisorFilter = Exclude<AdvisorStatus, "fixed">;
+const FILTERS: readonly AdvisorFilter[] = ["open", "dismissed", "resolved"];
+const FILTER_LABELS: Record<AdvisorFilter, string> = {
   open: "Open",
   dismissed: "Dismissed",
   resolved: "Resolved",
@@ -110,26 +114,53 @@ function FindingAge({ finding, now }: { finding: AdvisorFinding; now: number }) 
   );
 }
 
+/** "Marked as fixed 2d ago · 3 later runs so far", while they are too few to tell. */
+function FixedNote({ finding, now }: { finding: AdvisorFinding; now: number }) {
+  const { status, fixedAt, laterRuns = 0 } = finding;
+  if (status !== "fixed" || fixedAt === undefined) return null;
+  return (
+    <p className="text-xs text-muted-foreground">
+      Marked as fixed{" "}
+      <time dateTime={new Date(fixedAt).toISOString()} className="tabular">
+        {formatTime(fixedAt)}
+      </time>{" "}
+      ({formatAgo(fixedAt, now)}) · {plural(laterRuns, "later run")} so far
+    </p>
+  );
+}
+
+/** What a person can do about a finding, most common first. */
+function actionsFor({ status, fixedAt }: AdvisorFinding): readonly AdvisorAction[] {
+  if (status === "open") return ["dismiss", "fixed"];
+  if (status === "dismissed") return ["reopen", "fixed"];
+  // A resolved finding has something to take back only when it was marked as fixed.
+  return status === "fixed" || fixedAt !== undefined ? ["reopen"] : [];
+}
+
+const ACTION_LABELS: Record<AdvisorAction, string> = {
+  dismiss: "Dismiss",
+  fixed: "Mark as fixed",
+  reopen: "Reopen",
+};
+
 function FindingRow({
   finding,
   now,
   busy,
   canChange,
   canDiscuss,
-  onDismiss,
-  onReopen,
+  onAction,
 }: {
   finding: AdvisorFinding;
   now: number;
   busy: boolean;
   canChange: boolean;
   canDiscuss: boolean;
-  onDismiss: () => void;
-  onReopen: () => void;
+  onAction: (action: AdvisorAction) => void;
 }) {
   const subject = findingSubject(finding);
   const discussable = canDiscuss && subject !== null;
-  const changeable = canChange && finding.status !== "resolved";
+  const actions = canChange ? actionsFor(finding) : [];
   return (
     <li className="grid min-w-0 gap-1.5 px-4 py-3" data-finding-key={finding.key}>
       <div className="flex items-start justify-between gap-3">
@@ -148,6 +179,7 @@ function FindingRow({
           Dismissed: {finding.dismissedReason}
         </p>
       ) : null}
+      <FixedNote finding={finding} now={now} />
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs [overflow-wrap:anywhere] text-subtle-foreground">
         <FindingAge finding={finding} now={now} />
         {finding.evidence.map((evidence) => (
@@ -168,7 +200,7 @@ function FindingRow({
           </a>
         ) : null}
       </div>
-      {discussable || changeable ? (
+      {discussable || actions.length > 0 ? (
         <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
           {discussable ? (
             <Button
@@ -184,18 +216,19 @@ function FindingRow({
               Discuss
             </Button>
           ) : null}
-          {changeable ? (
+          {actions.map((action) => (
             <Button
+              key={action}
               type="button"
               size="sm"
               variant="ghost"
               disabled={busy}
-              aria-label={`${finding.status === "open" ? "Dismiss" : "Reopen"}: ${finding.title}`}
-              onClick={finding.status === "open" ? onDismiss : onReopen}
+              aria-label={`${ACTION_LABELS[action]}: ${finding.title}`}
+              onClick={() => onAction(action)}
             >
-              {finding.status === "open" ? "Dismiss" : "Reopen"}
+              {ACTION_LABELS[action]}
             </Button>
-          ) : null}
+          ))}
         </div>
       ) : null}
     </li>
@@ -378,9 +411,23 @@ function NothingOpen({ report }: { report: AdvisorResponse }) {
   );
 }
 
+/** What marking as fixed or reopening did; `status` is what the finding became. */
+function changeNotice(
+  { title }: AdvisorFinding,
+  action: AdvisorAction,
+  status: AdvisorStatus | undefined,
+): string {
+  if (action === "fixed") {
+    return `Marked “${title}” as fixed. Until enough later runs show whether it is, it is listed under “Dismissed”.`;
+  }
+  return status === "resolved"
+    ? `“${title}” is no longer reported, so it is now resolved.`
+    : `Reopened “${title}”.`;
+}
+
 /** The section for one evaluation; separated from polling for tests. */
 export function AdvisorSection({ report, now }: { report: AdvisorResponse; now: number }) {
-  const [filter, setFilter] = useState<AdvisorStatus>("open");
+  const [filter, setFilter] = useState<AdvisorFilter>("open");
   const [dismissing, setDismissing] = useState<AdvisorFinding | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -389,27 +436,29 @@ export function AdvisorSection({ report, now }: { report: AdvisorResponse; now: 
   const canDiscuss = usePageChatAllowed() && act.allowed;
   useEffect(() => consumeAdvisorFocus(), []);
 
-  const withStatus = (status: AdvisorStatus) =>
-    report.findings.filter((finding) => finding.status === status);
+  const withStatus = (status: AdvisorFilter) =>
+    report.findings.filter(
+      (finding) => (finding.status === "fixed" ? "dismissed" : finding.status) === status,
+    );
   const shown = withStatus(filter);
   // Without anything behind it, the filter would only be noise.
   const filterable = filter !== "open" || shown.length < report.findings.length;
 
-  const reopen = async (finding: AdvisorFinding) => {
-    setBusy(true);
+  const change = async (finding: AdvisorFinding, action: AdvisorAction) => {
     setError(null);
     setNotice(null);
-    const result = await setFindingStatus(finding.key, "reopen");
+    if (action === "dismiss") {
+      setDismissing(finding);
+      return;
+    }
+    setBusy(true);
+    const result = await setFindingStatus(finding.key, action);
     setBusy(false);
     if (!result.ok) {
       setError(result.error);
       return;
     }
-    setNotice(
-      result.status === "resolved"
-        ? `“${finding.title}” is no longer reported, so it is now resolved.`
-        : `Reopened “${finding.title}”.`,
-    );
+    setNotice(changeNotice(finding, action, result.status));
     document.getElementById(ADVISOR_SECTION_ID)?.focus();
   };
 
@@ -419,14 +468,14 @@ export function AdvisorSection({ report, now }: { report: AdvisorResponse; now: 
         filterable ? (
           <FilterGroup
             label="Advisor findings"
-            options={STATUSES}
+            options={FILTERS}
             value={filter}
             onChange={(next) => {
               setFilter(next);
               setError(null);
               setNotice(null);
             }}
-            formatLabel={(status) => `${STATUS_LABELS[status]} (${withStatus(status).length})`}
+            formatLabel={(status) => `${FILTER_LABELS[status]} (${withStatus(status).length})`}
           />
         ) : null
       }
@@ -442,12 +491,7 @@ export function AdvisorSection({ report, now }: { report: AdvisorResponse; now: 
                 busy={busy}
                 canChange={act.allowed && !isDemoMode()}
                 canDiscuss={canDiscuss}
-                onDismiss={() => {
-                  setNotice(null);
-                  setError(null);
-                  setDismissing(finding);
-                }}
-                onReopen={() => void reopen(finding)}
+                onAction={(action) => void change(finding, action)}
               />
             ))}
           </ul>

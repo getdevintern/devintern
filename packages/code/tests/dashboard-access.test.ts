@@ -49,6 +49,7 @@ const WRITE_ROUTES: Array<{ path: string; level: DashboardAccessLevel }> = [
   { path: "/api/runs/1/suggestions/1-0/dismiss", level: "act" },
   { path: "/api/runs/1/suggestions/1-0/reopen", level: "act" },
   { path: "/api/advisor/findings/verify-loops%3Aall/dismiss", level: "act" },
+  { path: "/api/advisor/findings/verify-loops%3Aall/fixed", level: "act" },
   { path: "/api/advisor/findings/verify-loops%3Aall/reopen", level: "act" },
   { path: "/api/automations/nightly/run", level: "act" },
   { path: "/api/runs/1/report/preview", level: "act" },
