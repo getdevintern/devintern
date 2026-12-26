@@ -1,7 +1,8 @@
 /**
  * Read model of a plan: the plan, its tasks with live queue status, result and
  * dependency state, and recent events. Shared by the `get_plan`/`list_plans`
- * MCP tools and the dashboard's plan routes.
+ * MCP tools (`get_plan` shortens it, see `plan-digest.ts`), `worker plans show`
+ * and the dashboard's plan routes.
  */
 
 import { existsSync } from "fs";

@@ -11,7 +11,11 @@ import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 
 import { VERSION } from "../cli/bootstrap";
-import { readPlanView } from "../plans/plan-view";
+import {
+  PLAN_TASK_DESCRIPTION,
+  readPlanForAgent,
+  SHORTENED_PLAN_DESCRIPTION,
+} from "../plans/plan-digest";
 import { SUPERVISOR_TOOL_SCHEMAS } from "../plans/supervisor-tool-schemas";
 import type { SupervisorToolName } from "../plans/supervisor-tool-schemas";
 import type { SupervisorToolbox, ToolOutcome } from "../plans/supervisor-toolbox";
@@ -62,13 +66,15 @@ export function createSupervisorMcpServer(ctx: McpContext, toolbox: SupervisorTo
     "get_plan",
     {
       title: "Get plan",
-      description: "The plan you supervise: tasks with live status, results and recent events.",
-      inputSchema: {},
+      description:
+        "The plan you supervise: tasks with live status, results and recent events. " +
+        SHORTENED_PLAN_DESCRIPTION,
+      inputSchema: { task: z.string().optional().describe(PLAN_TASK_DESCRIPTION) },
       annotations: READ_ONLY,
     },
-    () => {
-      const view = readPlanView(ctx.workspaceDir, planId);
-      return view ? jsonResult(view) : toResult({ ok: false, error: `plan ${planId} not found` });
+    ({ task }) => {
+      const read = readPlanForAgent(ctx.workspaceDir, planId, task);
+      return read.ok ? jsonResult(read.document) : toResult(read);
     },
   );
   if (toolbox.readOnly) return server;
