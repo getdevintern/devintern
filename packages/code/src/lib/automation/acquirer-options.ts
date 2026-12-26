@@ -25,7 +25,10 @@ export interface AutomationAcquirerOptions {
    * {@link JobNotStartedError} means admission was refused (hold or shutdown):
    * a scheduled occurrence then becomes due again.
    */
-  resolveContext: (automation: AutomationConfig) => Promise<AutomationRunContext | null>;
+  resolveContext: (
+    automation: AutomationConfig,
+    trigger: "scheduled" | "manual",
+  ) => Promise<AutomationRunContext | null>;
   /**
    * Whether the worker rejects new admissions right now. Due occurrences are
    * not claimed while it does. Defaults to never.
@@ -57,7 +60,7 @@ export interface AutomationAcquirerOptions {
    * for unpinned entries, the pinned harness's own window otherwise.
    */
   harnessBlockedUntil?: (automation: AutomationConfig) => number | null;
-  /** `true` while the entry must not run (needs a paid license); it stays due. */
+  /** `true` while the entry must not run (needs a paid license, open PR limit); it stays due. */
   isHeld?: (automation: AutomationConfig) => boolean;
   /** Workspace home that relative `prompt_file` paths start at; defaults to the resolved one. */
   workspaceDir?: string;

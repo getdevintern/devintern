@@ -29,6 +29,7 @@ import { withAgentStartFailures } from "./agent-start-health";
 import { buildUsageStatus } from "./usage-status";
 import { readConfiguredHarnessQuotaReservePercent } from "../worker/harness-quota-config";
 import { withDailyCap } from "../worker/daily-cap";
+import { withOpenPrLimits } from "./open-pr-limit-status";
 import { resolveWorkerStatus } from "./dashboard-worker-status";
 import { DashboardData } from "./dashboard-data";
 import type { RunRetryInfo } from "./dashboard-data";
@@ -404,6 +405,8 @@ export function handleWorkerStatus(data: DashboardData, serverPid?: number): Api
       ...withAgentStartFailures(data.dbPath),
       // Additive, only when a per-day cap is configured: today's usage.
       ...withDailyCap(data.workspaceDir, data.dbPath),
+      // Additive, only when a repository has `max_open_prs`: open PRs against it.
+      ...withOpenPrLimits(data.workspaceDir, data.dbPath),
       // Additive, only when present: tasks waiting for a usage limit to reset.
       ...withUsageLimitWaits(data.queueDbPath, data.workspaceDir),
       // Additive: per-harness usage-limit state (including an unconfirmed short window).

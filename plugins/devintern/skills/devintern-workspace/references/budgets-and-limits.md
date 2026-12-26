@@ -1,10 +1,10 @@
 # Configure budgets, capacity, and agent limits
 
-Use this when the user wants to cap how much agent work the worker does, run jobs in parallel, protect the host's memory, or keep working when an agent hits its usage limit. User guides: [concurrency, memory, and daily cap](https://devintern.com/docs/code/workspaces#bounded-host-concurrency), [memory limits](https://devintern.com/docs/code/worker-service#memory-limits), and [harness failover](https://devintern.com/docs/code/agent-harness#failover-across-multiple-harnesses). In a source checkout, use `docs/code/workspaces.md`, `docs/code/worker.md`, `docs/code/agent-harness.md`, and `packages/code/src/lib/workspace/config-workspace-settings.ts`. Installed skills must work without that checkout.
+Use this when the user wants to cap how much agent work the worker does, hold new tickets while pull requests wait for review, run jobs in parallel, protect the host's memory, or keep working when an agent hits its usage limit. User guides: [concurrency, memory, and daily cap](https://devintern.com/docs/code/workspaces#bounded-host-concurrency), [memory limits](https://devintern.com/docs/code/worker-service#memory-limits), and [harness failover](https://devintern.com/docs/code/agent-harness#failover-across-multiple-harnesses). In a source checkout, use `docs/code/workspaces.md`, `docs/code/worker.md`, `docs/code/agent-harness.md`, and `packages/code/src/lib/workspace/config-workspace-settings.ts`. Installed skills must work without that checkout.
 
 ## Keys
 
-All of these live in `[workspace.execution]`.
+These live in `[workspace.execution]`; for `max_open_prs`, see below.
 
 | Key                         | Default                 | What it does                                                                                                                                  | Applies             |
 | --------------------------- | ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- | ------------------- |
@@ -19,6 +19,16 @@ All of these live in `[workspace.execution]`.
 | `job_memory_max_percent`    | half of `memory_max_percent`, below `memory_high_percent` | Per-job cap; a job over it is stopped alone. `0` turns it off. Cannot exceed `memory_max_percent`.        | worker restart      |
 
 The memory keys are Linux systemd only: a worker started by hand, macOS launchd, and runs with `AGENT_SANDBOX=docker` (the agent runs in a microVM outside the cgroup) are not bounded by them. The worker also pauses new jobs on its own when host memory runs low.
+
+### Open pull request limit
+
+`max_open_prs` goes in `[defaults]` (every repository) or `[[repos]]` (replaces the default). Unset or `0` means no limit. It applies on reload.
+
+- Counts open pull requests DevIntern created in the repository, plus running tasks that may still open one.
+- Holds new tracker tickets, Sentry fixes, and `[[automations]]` with `open_pr = true`. They start by themselves once a pull request is merged or closed.
+- Never holds follow-ups on existing pull requests, tickets that already have an open DevIntern pull request, or work a person starts (`worker add`, retries, "Run now").
+- Ignored where the worker cannot see pull requests close (Bitbucket, or no PR follow-up set up); `devintern worker doctor` warns about those repositories.
+- `devintern worker queue` lists held tickets (`waitingOn: "open-pr-limit"` in `--json`), and `devintern worker status` prints `Open pull requests:` (`openPrLimits` in `--json`).
 
 ## Safety notes
 
@@ -74,7 +84,7 @@ max_agent_minutes_per_day = 480
 
 ## Verify
 
-1. Run `devintern worker doctor`. Its "What this worker will do" section lists the daily caps, quiet hours, memory budget, and whether the memory budget is enforced. Doctor reads the file on disk.
+1. Run `devintern worker doctor`. Its "What this worker will do" section lists the daily caps, open pull request limits, quiet hours, memory budget, and whether the memory budget is enforced. Doctor reads the file on disk.
 2. For reload-applied keys, check `devintern worker logs --lines 50` for `🔄 [config] Reloaded …`. A `Failed to reload workspace config` line means the old values are still in effect.
 3. `devintern worker overview --json` shows `capacity.maxConcurrency`, per-repo limits, and the harness chain with each entry's state. `devintern worker status` shows today's daily-cap usage once a cap is set.
 4. For memory percentages, confirm the user ran `devintern worker service install`; for `job_memory_max_percent`, confirm a restart. The worker logs the effective per-job cap at startup.

@@ -387,7 +387,7 @@ export class AutomationAcquirer implements Acquirer {
         (preparationHeartbeat as { unref?: () => void }).unref?.();
         this.waiting.set(automation.id, { since: this.now(), trigger: "scheduled" });
         try {
-          context = await this.options.resolveContext(automation);
+          context = await this.options.resolveContext(automation, "scheduled");
         } finally {
           clearHeartbeatInterval(preparationHeartbeat);
           this.waiting.delete(automation.id);
@@ -673,7 +673,7 @@ export class AutomationAcquirer implements Acquirer {
       ...(options.actor ? { actor: options.actor } : {}),
     });
     try {
-      context = await this.options.resolveContext(automation);
+      context = await this.options.resolveContext(automation, "manual");
     } catch (error) {
       return {
         ok: false,
