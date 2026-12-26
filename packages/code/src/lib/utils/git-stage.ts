@@ -89,14 +89,23 @@ function listRealUntracked(dir: string): GitFailure | UntrackedListing {
  * elsewhere out of the commit and mis-match the root-relative placeholders.
  *
  * @param dir - Any directory inside the worktree
+ * @param snapshot - Stage into this copy of the index instead, leaving out the
+ *   new files `skip` matches; the worktree's own index is not touched
  * @returns `success: false` with the git error when a staging command fails
  */
-export function stageWorkTreeChanges(dir: string): { success: boolean; error?: string } {
+export function stageWorkTreeChanges(
+  dir: string,
+  snapshot?: { indexFile: string; skip: (path: string) => boolean },
+): { success: boolean; error?: string } {
   const listing = listRealUntracked(dir);
   if (!listing.success) return listing;
-  const { cwd, untracked } = listing;
+  const { cwd } = listing;
+  const untracked = snapshot
+    ? listing.untracked.filter((path) => !snapshot.skip(path))
+    : listing.untracked;
+  const env = snapshot ? { ...process.env, GIT_INDEX_FILE: snapshot.indexFile } : process.env;
 
-  const tracked = spawnSync("git", ["add", "-u"], { cwd, encoding: "utf8" });
+  const tracked = spawnSync("git", ["add", "-u"], { cwd, encoding: "utf8", env });
   if (tracked.status !== 0) {
     return { success: false, error: tracked.stderr || tracked.error?.message };
   }
@@ -114,6 +123,7 @@ export function stageWorkTreeChanges(dir: string): { success: boolean; error?: s
     {
       cwd,
       encoding: "utf8",
+      env,
       input: `${untracked.join("\0")}\0`,
     },
   );

@@ -6,6 +6,7 @@
 import type { Database } from "bun:sqlite";
 
 import { isPrRef } from "./pr-ref";
+import { notTrialSql } from "./run-trial";
 
 /** Raw rows behind the stats "shipped" metric; see {@linkcode listShippedRunCandidates}. */
 export interface ShippedRunCandidates {
@@ -42,7 +43,7 @@ export function listShippedRunCandidates(db: Database, since: number): ShippedRu
     .query(
       `SELECT started_at, pr_number, pr_url, outcome_reason FROM runs
        WHERE origin IN ('scheduled', 'manual') AND status = 'succeeded'
-         AND automation_id IS NOT NULL AND started_at >= ?`,
+         AND automation_id IS NOT NULL AND started_at >= ? AND ${notTrialSql(db)}`,
     )
     .all(since) as {
     started_at: number;

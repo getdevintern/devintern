@@ -2,8 +2,9 @@
  * Opportunities in `devintern worker advise`: a repository with a lockfile and
  * no update tool gets one suggestion from the CLI and `GET /api/advisor`, a
  * dismissal survives a worker restart, and running the printed command installs
- * the pack and ends the suggestion. The stored code host numbers suggest one
- * too, and reading them makes no network request.
+ * the pack and ends the suggestion. A Sentry SDK without a monitor, and a task
+ * queued by hand again and again, are suggested with a guide instead. The stored
+ * code host numbers suggest a pack too, and reading them makes no network request.
  *
  * Production code: `packages/code/src/lib/advisor/opportunities.ts`.
  */
@@ -108,6 +109,50 @@ test.skipIf(!builtCli)(
         'id = "dependency-security"',
       );
       expect((await advise()).opportunities).toEqual([]);
+
+      writeFileSync(
+        join(checkout, "package.json"),
+        JSON.stringify({ dependencies: { "@sentry/node": "^9.0.0" } }),
+      );
+      const addTask = async () => {
+        const task = await worker.runCli([
+          "worker",
+          "add",
+          "--repo",
+          "fixture",
+          "--title",
+          "Update the changelog",
+          "--body",
+          "Add the merged changes.",
+          "--json",
+        ]);
+        expect(task.exitCode, task.stderr).toBe(0);
+      };
+      for (let count = 0; count < 3; count++) await addTask();
+      const sentry = {
+        key: "sentry-unmonitored:fixture",
+        action: { kind: "open_docs" },
+        docsPath: "/docs/code/sentry-integration",
+      };
+      expect((await advise()).opportunities).toMatchObject([sentry]);
+      await addTask();
+      expect((await advise()).opportunities).toMatchObject([
+        sentry,
+        {
+          title: 'Run "Update the changelog" on a schedule',
+          action: { kind: "open_docs" },
+          docsPath: "/docs/code/automations",
+        },
+      ]);
+      const guides = (await worker.runCli(["worker", "advise"])).stdout;
+      expect(guides).toContain("Opportunities: what this workspace could gain from.");
+      expect(guides).toContain("Docs: https://devintern.com/docs/code/sentry-integration");
+      expect(guides).not.toContain("Add:  ");
+      const dismissal = ["worker", "advise", "dismiss", sentry.key, "--json"];
+      expect(singleJson(await worker.runCli(dismissal))).toMatchObject({
+        opportunity: { key: sentry.key, status: "dismissed" },
+      });
+      expect((await advise()).opportunities).toHaveLength(1);
     } finally {
       await worker.dispose();
     }

@@ -44,6 +44,8 @@ export interface RunRecord {
   id: number;
   origin: RunOrigin;
   automationId?: string;
+  /** Set for an automation trial: a run that published nothing. */
+  trial?: true;
   /** Page chat a PR feedback request was made in (`pr_mention` runs from the dashboard). */
   dashboardChatId?: string;
   dashboardProposalId?: string;

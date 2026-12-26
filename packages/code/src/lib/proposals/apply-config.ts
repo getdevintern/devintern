@@ -33,7 +33,7 @@ export interface ConfigApplyOptions {
   sleep?: (ms: number) => Promise<void>;
 }
 
-type ReloadOutcome =
+export type ReloadOutcome =
   | { reload: "applied" }
   | { reload: "rejected"; reason: string }
   | { reload: "restart_required"; reason: string }
@@ -84,18 +84,34 @@ function reloadSummary(outcome: ReloadOutcome): string {
 }
 
 /**
- * A rejection caused only by startup-only settings the proposal was known to
- * change: the file is fine, the worker needs a restart to use it.
+ * A rejection caused only by startup-only settings the change was known to
+ * touch: the file is fine, the worker needs a restart to use it.
  */
 function withRestartRequired(
   outcome: ReloadOutcome,
-  payload: WorkspaceConfigProposalPayload,
+  restartRequired: readonly string[],
 ): ReloadOutcome {
   if (outcome.reload !== "rejected") return outcome;
   const startupOnly =
-    payload.restartRequired?.includes(outcome.reason) ||
+    restartRequired.includes(outcome.reason) ||
     STARTUP_ONLY_SETTINGS.some((setting) => setting.message === outcome.reason);
   return startupOnly ? { reload: "restart_required", reason: outcome.reason } : outcome;
+}
+
+/**
+ * What the running worker made of the `workspace.toml` just written.
+ *
+ * @param restartRequired - Startup-only settings the change is known to touch
+ */
+export async function configWriteResult(
+  workspaceDir: string,
+  options: ConfigApplyOptions = {},
+  restartRequired: readonly string[] = [],
+): Promise<{ summary: string; hash: string; outcome: ReloadOutcome }> {
+  const hash = readWorkspaceText(workspaceConfigPath(workspaceDir))?.hash ?? "";
+  const reload = await waitForReload(workspaceDir, hash, options);
+  const outcome = withRestartRequired(reload, restartRequired);
+  return { summary: reloadSummary(outcome), hash, outcome };
 }
 
 /**
@@ -157,14 +173,10 @@ export async function applyWorkspaceConfigProposal(
   const configPath = workspaceConfigPath(workspaceDir);
   const step = writeIfUnchanged(workspaceDir, payload);
   if (!("written" in step)) return step;
-  const written = readWorkspaceText(configPath);
-  const hash = written?.hash ?? "";
-  const outcome = withRestartRequired(await waitForReload(workspaceDir, hash, options), payload);
-  return {
-    ok: true,
-    result: {
-      summary: reloadSummary(outcome),
-      detail: { configPath, hash, ...outcome },
-    },
-  };
+  const { summary, hash, outcome } = await configWriteResult(
+    workspaceDir,
+    options,
+    payload.restartRequired,
+  );
+  return { ok: true, result: { summary, detail: { configPath, hash, ...outcome } } };
 }

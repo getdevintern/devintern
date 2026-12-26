@@ -12,6 +12,7 @@
  */
 
 import { z } from "zod";
+import { isTrialRun, TRIAL_DELEGATION_REFUSAL } from "../automation/trial-env";
 
 import { PLAN_STATUSES } from "../state/plans";
 import { parseRunId, RUN_ID_ENV } from "../state/run-outputs";
@@ -118,6 +119,7 @@ const enqueueOperation = definePlanOperation({
   run: ({ planId, ...input }, { workspaceDir, env, enforcesDelegationPolicy }, fail) => {
     const refusal = enforcesDelegationPolicy ? directDelegationRefusal(workspaceDir) : undefined;
     if (refusal) return fail(refusal.code, refusal.message);
+    if (isTrialRun(env)) return fail("delegation_disabled", TRIAL_DELEGATION_REFUSAL);
     const runId = parseRunId(env[RUN_ID_ENV]);
     const thread = capturePlanThread(input, env);
     const outcome = enqueuePlan({

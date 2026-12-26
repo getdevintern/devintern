@@ -8,7 +8,7 @@ import { readAdvisor, storeEvaluation } from "../src/lib/advisor/evaluate";
 import { lookupHostActivity } from "../src/lib/advisor/host-lookup";
 import { refreshHostActivity } from "../src/lib/advisor/host-refresh";
 import { startAdvisor } from "../src/lib/advisor/scheduler";
-import { setOpportunityStatus } from "../src/lib/advisor/opportunities";
+import { packRepositories, setOpportunityStatus } from "../src/lib/advisor/opportunities";
 import { runWorkerReadCommand } from "../src/lib/worker/dashboard-read-cli";
 import { AdvisorFixture, DAY, HOUR, NOW } from "./advisor-fixture";
 import {
@@ -316,6 +316,22 @@ describe("unknown", () => {
     expect(read(NOW + 2 * DAY, true)).toMatchObject([{ key: RED, status: "resolved" }]);
   });
 
+  test("a pack kept while its host fails still comes before the checks and rules out quiet-repo", async () => {
+    useRepos(github(), github("api"));
+    routes = redRoutes(3);
+    for (let day = -14; day < 0; day++) await pass(day);
+    fixture.runs(5, { repo: "api", ago: DAY });
+    routes = [[/./, Response.json({ message: "x" }, { status: 502 })]];
+    await pass(0);
+    const checkout = join(fixture.workspaceDir, "worktrees", "web", "base");
+    mkdirSync(checkout, { recursive: true });
+    writeFileSync(join(checkout, "package.json"), '{"dependencies": {"@sentry/node": "9"}}');
+    expect(keys()).toEqual([RED, "sentry-unmonitored:web"]);
+    // Without the pack the repository counts as quiet.
+    setOpportunityStatus(fixture.target, RED, { status: "dismissed" });
+    expect(keys()).toEqual(["sentry-unmonitored:web", "quiet-repo:web"]);
+  });
+
   test("without credentials or on an unsupported host nothing is asked", async () => {
     useRepos(github("web", ""), repoToml("b", "https://bitbucket.org/acme/b.git", ""));
     await refresh();
@@ -470,6 +486,8 @@ test.each([
   await refresh();
   expect(read()[0]?.key).toBe(RED);
   expect(read()[0]?.requires).toEqual(requires);
+  // The dashboard's add dialog names the same requirement as the opportunity.
+  expect(packRepositories(fixture.target)?.[0]?.requires).toEqual(requires);
 });
 
 describe("requires on self-managed GitLab", () => {

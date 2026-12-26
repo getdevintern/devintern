@@ -154,8 +154,8 @@ export class RunStore {
     const result = this.db.run(
       `INSERT INTO runs (origin, task_key, tracker, team, harness, branch, repo, pr_number, pr_url,
        automation_id, ticket_key, ticket_url, queue_claim, status, started_at, attempt,
-       dashboard_chat_id, dashboard_proposal_id, dashboard_actor, owner_pid, owner_started_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'in_progress', ?, ?, ?, ?, ?, ?, ?)`,
+       dashboard_chat_id, dashboard_proposal_id, dashboard_actor, owner_pid, owner_started_at, trial)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'in_progress', ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         meta.origin,
         meta.taskKey ?? null,
@@ -177,6 +177,7 @@ export class RunStore {
         meta.dashboardActor ?? null,
         ownerPid,
         ownerStartedAt ?? null,
+        meta.trial ? 1 : 0,
       ],
     );
     return Number(result.lastInsertRowid);

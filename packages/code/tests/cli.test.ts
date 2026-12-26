@@ -394,8 +394,11 @@ describe.concurrent("CLI Argument Handling", () => {
     expect(result.stdout).toContain("Processing");
   });
 
-  test("should reject an invalid --auto-review-iterations value before any agent runs", async () => {
-    for (const value of ["abc", "0", "-1", "1.5"]) {
+  // One spawn per case: several in a row under one timeout run out of time on a
+  // loaded machine.
+  test.each(["abc", "0", "-1", "1.5"])(
+    "should reject an invalid --auto-review-iterations value before any agent runs: %s",
+    async (value) => {
       const result = await runCLI(["TEST-123", "--create-pr", "--auto-review-iterations", value]);
       const output = result.stdout + result.stderr;
       expect(result.exitCode).toBe(1);
@@ -404,8 +407,8 @@ describe.concurrent("CLI Argument Handling", () => {
       );
       expect(output).toContain(`(got "${value}")`);
       expect(output).not.toContain("Processing");
-    }
-  });
+    },
+  );
 
   test("should reject an invalid AUTO_REVIEW_ITERATIONS env var when auto-review is on", async () => {
     const result = await runCLI(["TEST-123", "--create-pr", "--auto-review"], {
