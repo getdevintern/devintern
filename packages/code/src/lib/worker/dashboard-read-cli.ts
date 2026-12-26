@@ -417,7 +417,7 @@ export const WORKER_READ_HELP_LINES = [
   "  logs                Recent worker log entries (--lines N, --level)",
   "  plans               Orchestrator plans (`plans show <id>` for one plan)",
   "  suggestions         Open follow-up suggestions of all runs",
-  "  advise              Recurring problems in how the workspace runs, and automations that fit it",
+  "  advise              Recurring problems in how the workspace runs, and what is worth trying",
   "                      (`advise dismiss|fixed|reopen <key>` changes the state of one)",
 ];
 
