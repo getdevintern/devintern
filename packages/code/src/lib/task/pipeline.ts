@@ -2,6 +2,7 @@
 // branch, execution preferences, and session pickup, then runs the ordered
 // steps (branch, prompt, feasibility, In Progress, implementation).
 import { readFileSync, unlinkSync, writeFileSync } from "fs";
+import { isTrialRun } from "../automation/trial-env";
 import { basename, join } from "path";
 import { resolveJiraSiteUrl } from "../trackers/jira/auth";
 import { UsageLimitError } from "@devintern/agent-harness";
@@ -60,6 +61,7 @@ import {
 import { commitIdentityReauthError } from "../utils/git-identity";
 import { ensureFeatureBranch, resolveEffectiveTargetBranch } from "./feature-branch";
 import { settleImplementationRun } from "./run-settlement";
+import { beginTrialCapture } from "./trial-result";
 import { displayTaskSummary, prepareTask } from "./task-preparation";
 import { materializeTaskPrompt } from "./task-prompt";
 
@@ -417,6 +419,7 @@ export const taskSteps: readonly TaskStep<TaskExecutionContext>[] = [
           context.pickup = { kind: "fresh", reason: "recorded branch could not be resumed" };
         }
       }
+      if (isTrialRun()) await beginTrialCapture(context.effectiveTargetBranch);
     },
   },
   {

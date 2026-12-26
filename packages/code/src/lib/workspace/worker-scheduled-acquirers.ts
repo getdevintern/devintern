@@ -8,10 +8,11 @@
 import { randomUUID } from "crypto";
 
 import { AutomationAcquirer } from "../automation/acquirer";
-import type { AutomationRunContext } from "../automation/acquirer";
+import type { AutomationRunContext, AutomationTrigger } from "../automation/acquirer";
 import { automationTaskArgs } from "../automation/config";
 import { EstimationAcquirer } from "../automation/estimation-acquirer";
 import type { AutomationConfig } from "../automation/config";
+import { resolveTrial } from "../automation/trial";
 import { getOpenPrLimiter } from "../worker/open-pr-limit";
 import { isRepoHeld } from "../worker/repo-access";
 import { JobNotStartedError } from "../worker/supervisor";
@@ -108,14 +109,15 @@ function isAtOpenPrLimit(repo: string | undefined, automation: AutomationConfig)
 
 /**
  * Count an `open_pr = true` run against its repository's `max_open_prs` from
- * admission until its context is released. "Run now" counts but is not held.
+ * admission until its context is released. "Run now" counts but is not held; a
+ * trial opens no pull request, so it does neither.
  */
 async function withOpenPrReservation(
-  run: { repo: string | undefined; automation: AutomationConfig; trigger: "scheduled" | "manual" },
+  run: { repo: string | undefined; automation: AutomationConfig; trigger: AutomationTrigger },
   resolveContext: () => Promise<AutomationRunContext | null>,
 ): Promise<AutomationRunContext | null> {
   const { repo, automation, trigger } = run;
-  if (!repo || !automation.openPr) return resolveContext();
+  if (!repo || !automation.openPr || trigger === "trial") return resolveContext();
   if (trigger === "scheduled" && isAtOpenPrLimit(repo, automation)) {
     throw new JobNotStartedError(`${repo} is at max_open_prs.`);
   }
@@ -175,6 +177,7 @@ export function buildScheduledAcquirers(options: {
       const repo = automationRepoName(config, automation);
       return isRepoHeld(repo) || isAtOpenPrLimit(repo, automation);
     },
+    resolveTrial: (request, entries) => resolveTrial(config, entries, request),
     harnessBlockedUntil: (automation) =>
       automationHarnessBlockedUntil(config, workspaceDir, automation),
     resolveContext: async (automation, trigger) => {

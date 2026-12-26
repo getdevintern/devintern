@@ -1,4 +1,5 @@
 import type { JiraIssue } from "../../types/jira";
+import { isTrialRun } from "../automation/trial-env";
 import type { Task } from "../../types/task-tracker";
 import { GitHubAppAuth } from "./github/app-auth";
 import { BitbucketPRClient } from "./bitbucket/pr-client";
@@ -133,6 +134,10 @@ export class PRManager {
       isCancelled?: () => boolean;
     } = {},
   ): Promise<PRResult> {
+    // The pipeline stops before this step; the check also covers other callers.
+    if (isTrialRun()) {
+      return { success: false, permanent: true, message: "A trial run opens no pull request." };
+    }
     const labels = options.labels ?? parsePrLabels(process.env.PR_LABELS);
     const targetBranchExplicit = options.targetBranchExplicit ?? true;
     const requestedTargetBranch = options.requestedTargetBranch;

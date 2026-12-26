@@ -156,7 +156,7 @@ For a problem that is not tied to one run, choose **Report a bug** at the bottom
 
 ## Run an automation now
 
-Open **Automations**, find the automation, and choose **Run now**. It runs through the same pipeline as a scheduled occurrence. Use this to test a new prompt or to run routine work early. Open an automation to read its prompt, schedule, next run, and recent runs.
+Open **Automations**, find the automation, and choose **Run now**. It runs through the same pipeline as a scheduled occurrence. Use it to run routine work early. To see a result without opening a pull request, [try the automation](./automations.md#trying-an-automation-first) instead. Open an automation to read its prompt, schedule, next run, and recent runs.
 
 An automation runs in its repository's base checkout, which only one job uses at a time. If the checkout is busy, the automation shows **Waiting for a slot** and starts on its own when the checkout is free.
 

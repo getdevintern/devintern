@@ -23,7 +23,8 @@ import { finishTaskRun } from "../state/task-run";
 import { Utils } from "../utils";
 import { hasUncommittedWork, uncommittedWorkPaths } from "../utils/git-stage";
 import { DEFERRED_KEEP_PREFIX, markWorktreeKept } from "../utils/worktree-keep";
-import { commitUnfinished, isSecretLikePath, listPaths, tail } from "./preserve-work";
+import { commitUnfinished, listPaths, tail } from "./preserve-work";
+import { isSecretLikePath } from "./secret-paths";
 
 /** What {@link preserveDeferredWork} did. */
 type DeferredWork =

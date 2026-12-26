@@ -83,6 +83,24 @@ function writtenThisAttempt(mtimeMs: number | undefined, sinceMs: number): boole
   return mtimeMs !== undefined && mtimeMs >= sinceMs - SUMMARY_MTIME_TOLERANCE_MS;
 }
 
+/** The summary file of the current attempt (see {@link readImplementationReport}), if any. */
+export function findImplementationReport(
+  taskDir: string,
+  sinceMs: number,
+): { incomplete: boolean; path?: string } {
+  const successPath = join(taskDir, "implementation-summary.md");
+  const incompletePath = join(taskDir, "implementation-summary-incomplete.md");
+  const successMtime = summaryMtime(successPath);
+  const incompleteMtime = summaryMtime(incompletePath);
+  const successFresh = writtenThisAttempt(successMtime, sinceMs);
+  const incompleteFresh = writtenThisAttempt(incompleteMtime, sinceMs);
+
+  const incomplete =
+    incompleteFresh && (!successFresh || (incompleteMtime ?? 0) >= (successMtime ?? 0));
+  const reportPath = incomplete ? incompletePath : successFresh ? successPath : undefined;
+  return { incomplete, ...(reportPath === undefined ? {} : { path: reportPath }) };
+}
+
 /**
  * Read the implementation report the agent wrote for the current attempt.
  *
@@ -98,16 +116,7 @@ function writtenThisAttempt(mtimeMs: number | undefined, sinceMs: number): boole
  * @param sinceMs - Epoch ms when this implementation attempt started
  */
 export function readImplementationReport(taskDir: string, sinceMs: number): ImplementationReport {
-  const successPath = join(taskDir, "implementation-summary.md");
-  const incompletePath = join(taskDir, "implementation-summary-incomplete.md");
-  const successMtime = summaryMtime(successPath);
-  const incompleteMtime = summaryMtime(incompletePath);
-  const successFresh = writtenThisAttempt(successMtime, sinceMs);
-  const incompleteFresh = writtenThisAttempt(incompleteMtime, sinceMs);
-
-  const incomplete =
-    incompleteFresh && (!successFresh || (incompleteMtime ?? 0) >= (successMtime ?? 0));
-  const reportPath = incomplete ? incompletePath : successFresh ? successPath : undefined;
+  const { incomplete, path: reportPath } = findImplementationReport(taskDir, sinceMs);
   if (reportPath === undefined) return { incomplete: false };
 
   try {

@@ -186,7 +186,7 @@ export const DASHBOARD_ROUTE_LEVELS: readonly DashboardRouteLevel[] = [
     pattern: /^\/api\/advisor\/findings\/[^/]+\/(dismiss|fixed|reopen)$/,
     level: "act",
   },
-  { method: "POST", pattern: /^\/api\/automations\/[^/]+\/run$/, level: "act" },
+  { method: "POST", pattern: /^\/api\/automations\/[^/]+\/(run|trial)$/, level: "act" },
   { method: "POST", pattern: /^\/api\/runs\/[^/]+\/report\/preview$/, level: "act" },
   { method: "POST", pattern: /^\/api\/reports(\/preview)?$/, level: "act" },
   // Plans: enqueueing a plan delegates its tasks and cancelling withdraws them,

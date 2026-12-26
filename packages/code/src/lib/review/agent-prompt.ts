@@ -1,6 +1,7 @@
 /** Runs one headless agent prompt of a delivery step and returns its output. */
 
 import { resolveExecutablePathWithRetry, UsageLimitError } from "@devintern/agent-harness";
+import { withTrialNotice } from "../automation/trial-env";
 import type { AgentEffort, AgentHarness } from "@devintern/agent-harness";
 
 import { agentTimeoutMinutes, runAgentProcess } from "../agent/agent-process";
@@ -71,7 +72,7 @@ async function spawnPrompt(input: {
   const { args: agentArgs, env: agentEnv } = await buildHeadlessAgentInvocation(
     harness,
     resolvedPath,
-    prompt,
+    withTrialNotice(prompt),
     {
       maxTurns: 500,
       skipPermissions: true,

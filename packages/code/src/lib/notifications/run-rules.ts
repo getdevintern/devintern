@@ -44,6 +44,7 @@ import { baseSyncExhaustedGroupKey } from "./base-sync";
 import { NotificationEmitter, safely } from "./emitter";
 import { hasTable } from "./store";
 import type { Notification, NotificationLink } from "./types";
+import { notTrialSql } from "../state/run-trial";
 
 /** Origins whose watchers retry on their own and escalate once their budget is spent. */
 const SELF_RETRYING_ORIGINS: ReadonlySet<string> = new Set([
@@ -101,6 +102,8 @@ export interface RunFacts {
   failureCause?: string;
   workStatus?: string;
   workRef?: string;
+  /** An automation trial. */
+  trial?: boolean;
 }
 
 function text(value: unknown): string | undefined {
@@ -137,6 +140,7 @@ export function toRunFacts(raw: unknown): RunFacts | null {
     failureCause: text(row.failure_cause),
     workStatus: text(row.work_status),
     workRef: text(row.work_ref),
+    trial: row.trial === 1,
   };
 }
 
@@ -414,7 +418,7 @@ function previousAutomationStatus(db: Database, run: RunFacts): string | undefin
   const row = db
     .query(
       `SELECT status FROM runs
-       WHERE automation_id = ? AND id != ?
+       WHERE automation_id = ? AND id != ? AND ${notTrialSql(db)}
          AND status IN ('succeeded', 'failed', 'escalated', 'abandoned')
          AND (started_at < ? OR (started_at = ? AND id < ?))
        ORDER BY started_at DESC, id DESC LIMIT 1`,
@@ -563,7 +567,7 @@ function latestSettledLike(db: Database, run: RunFacts): RunFacts | null {
     db
       .query(
         `SELECT * FROM runs
-         WHERE ${where} AND origin IN (${placeholders})
+         WHERE ${where} AND origin IN (${placeholders}) AND ${notTrialSql(db)}
            AND status IN ('succeeded', 'failed', 'escalated', 'abandoned')
          ORDER BY started_at DESC, id DESC LIMIT 1`,
       )
@@ -890,6 +894,8 @@ export function notifyRunFinished(
   safely("run-finish", () => {
     const run = readRun(db, runId);
     if (!run || run.status === "in_progress") return;
+    // Whoever started a trial reads its result; it says nothing about the schedule.
+    if (run.trial) return;
     const emitter = new NotificationEmitter(db, now);
     const devInternSide = isDevInternSide(run);
     if (devInternSide && run.outcomeClass === "internal") {
