@@ -4,6 +4,7 @@ import type { RepoConfig } from "../../workspace/config-types";
 import { ADVISOR_WINDOW_DAYS, DAY_MS } from "../data";
 import type { AdvisorRun } from "../data";
 import { HISTORY_DAYS, readWorkerDays } from "../history-store";
+import type { OpportunityDraft } from "../types";
 import type { OpportunityCheck } from "./check";
 
 const ID = "quiet-repo";
@@ -34,11 +35,11 @@ function mayBelongTo(run: AdvisorRun, repo: RepoConfig): boolean {
 export const quietRepo: OpportunityCheck = {
   id: ID,
   run: ({ workspace: { config }, history, now, reposWithPack }) => {
-    if (!history) return [];
+    if (!history) return { drafts: [] };
     history.data.requireColumns("runs", ["repo"]);
     const runs = history.data.runs();
     const windowStart = now - ADVISOR_WINDOW_DAYS * DAY_MS;
-    return config.repos.flatMap((repo) => {
+    const drafts = config.repos.flatMap((repo): OpportunityDraft[] => {
       if (reposWithPack.has(repo.name) || runs.some((run) => mayBelongTo(run, repo))) return [];
       const others = config.repos.filter((other) => other !== repo);
       // Runs of the worker: a manual one says nothing about it.
@@ -65,5 +66,6 @@ export const quietRepo: OpportunityCheck = {
         },
       ];
     });
+    return { drafts };
   },
 };

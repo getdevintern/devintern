@@ -1,10 +1,21 @@
 import { afterEach, beforeEach, describe, expect, setSystemTime, test } from "bun:test";
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "fs";
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "fs";
 import { tmpdir } from "os";
 import { dirname, join } from "path";
 
 import { setAdvisorStatus } from "../src/lib/advisor/change-status";
 import { readAdvisor, storeEvaluation } from "../src/lib/advisor/evaluate";
+import type { HostActivity } from "../src/lib/advisor/host-activity";
+import { initHostSchema, writeHostActivity } from "../src/lib/advisor/host-store";
+import { matchesUnknown, mergeOpportunities } from "../src/lib/advisor/opportunity-state";
 import { normalizeTaskTitle } from "../src/lib/advisor/opportunity-checks/repeated-task";
 import { InjectedTaskStore } from "../src/lib/state/injected-tasks";
 import { enqueuePlan } from "../src/lib/plans/enqueue-plan";
@@ -45,6 +56,24 @@ const configure = (text: string) =>
 const read = (all = false, now = NOW) =>
   readAdvisor({ ...fixture.target, now }, { all }).opportunities ?? [];
 const keys = (now = NOW) => read(false, now).map(({ key }) => key);
+
+const statusOf = (key: string, now = NOW) =>
+  read(true, now).find((opportunity) => opportunity.key === key)?.status;
+const checkoutDir = (repo = "web") => join(fixture.workspaceDir, "worktrees", repo, "base");
+
+const RED = "pack:ci-red-fixer:web";
+/** What the worker's daily lookup stores; null when the code host could not be read. */
+const storeCi = (failedCommits: number | null) => {
+  const activity: HostActivity = {
+    ci: failedCommits === null ? null : { failedCommits, commits: 12 },
+    passedOnRerun: null,
+    reviews: null,
+    cliReady: null,
+  };
+  initHostSchema(fixture.db);
+  const repo = { name: "web", remote: "https://github.com/acme/web.git" };
+  writeHostActivity(fixture.db, repo, NOW, activity);
+};
 
 test("a new workspace gets none of them", () => {
   storeEvaluation(fixture.target);
@@ -130,6 +159,186 @@ describe("sentry-unmonitored", () => {
     put("package.json", '{"dependencies": {"@sentry/node": "9"}}');
     expect(keys()).toEqual([]);
   });
+});
+
+describe("sentry-unmonitored when a repository cannot be judged", () => {
+  const KEY = "sentry-unmonitored:web";
+  const SDK = '{"dependencies": {"@sentry/node": "9"}}';
+  const PLAIN = '{"dependencies": {"react": "19"}}';
+  const monitor = (repo: string) =>
+    configure(
+      `[[error_monitors]]\nid = "${repo}"\nprovider = "sentry"\nrepo = "${repo}"\norganization = "acme"\nproject = "${repo}"`,
+    );
+  /** The status after another daily pass, which also stores it. */
+  const nextStatus = () => {
+    storeEvaluation(fixture.target);
+    return statusOf(KEY);
+  };
+  beforeEach(() => {
+    put("package.json", SDK);
+    put("package.json", PLAIN, "api");
+    storeEvaluation(fixture.target);
+    expect(statusOf(KEY)).toBe("open");
+  });
+
+  test("a missing checkout, or a file in its place, keeps it", () => {
+    rmSync(checkoutDir(), { recursive: true });
+    expect(nextStatus()).toBe("open");
+    writeFileSync(checkoutDir(), "not a directory");
+    expect(nextStatus()).toBe("open");
+    rmSync(checkoutDir());
+    put("package.json", PLAIN);
+    expect(nextStatus()).toBe("resolved");
+  });
+
+  test.each([
+    ["package.json", "{"],
+    ["package.json", `${PLAIN}${" ".repeat(1024 * 1024)}`],
+    ["pyproject.toml", "[project"],
+    ["Cargo.toml", "= 1"],
+    ["composer.json", "[]"],
+    ["packages/shop/package.json", "{"],
+  ])("%s that cannot be read or parsed keeps it, until it can", (path, content) => {
+    put("package.json", PLAIN);
+    put(path, content);
+    expect(nextStatus()).toBe("open");
+    rmSync(join(checkoutDir(), path));
+    expect(nextStatus()).toBe("resolved");
+  });
+
+  test("a symlink in place of a manifest or a folder of packages keeps it", () => {
+    put("package.json", PLAIN);
+    for (const path of ["pyproject.toml", "apps", "packages/shop"]) {
+      mkdirSync(join(checkoutDir(), "packages"), { recursive: true });
+      symlinkSync(tmpdir(), join(checkoutDir(), path));
+      expect(nextStatus()).toBe("open");
+      rmSync(join(checkoutDir(), path));
+    }
+    expect(nextStatus()).toBe("resolved");
+  });
+
+  test("more packages than are read keep it", () => {
+    put("package.json", PLAIN);
+    for (let i = 0; i <= 100; i++)
+      mkdirSync(join(checkoutDir(), "packages", `p${i}`), { recursive: true });
+    expect(nextStatus()).toBe("open");
+    rmSync(join(checkoutDir(), "packages", "p0"), { recursive: true });
+    expect(nextStatus()).toBe("resolved");
+  });
+
+  test("an unreadable manifest that git ignores says nothing", () => {
+    put("package.json", "{");
+    put(".gitignore", "package.json\n");
+    expect(nextStatus()).toBe("resolved");
+  });
+
+  test("another manifest that lists an SDK is enough", () => {
+    put("package.json", "{");
+    put("requirements.txt", "sentry-sdk\n");
+    expect(read()).toMatchObject([
+      { key: KEY, detail: expect.stringContaining("requirements.txt") },
+    ]);
+  });
+
+  test.each([
+    ["has no checkout", () => rmSync(checkoutDir("api"), { recursive: true })],
+    ["cannot be parsed", () => put("package.json", "{", "api")],
+  ])("a monitor resolves it while another repository %s", (_, breakApi) => {
+    breakApi();
+    expect(nextStatus()).toBe("open");
+    monitor("web");
+    expect(nextStatus()).toBe("resolved");
+  });
+
+  test("a monitor resolves it while its own manifest cannot be read", () => {
+    put("package.json", "{");
+    expect(nextStatus()).toBe("open");
+    monitor("web");
+    expect(nextStatus()).toBe("resolved");
+  });
+
+  test("dropping the SDK or the repository resolves it while another cannot be judged", () => {
+    rmSync(checkoutDir("api"), { recursive: true });
+    put("package.json", PLAIN);
+    expect(nextStatus()).toBe("resolved");
+    put("package.json", SDK);
+    expect(nextStatus()).toBe("open");
+    writeFileSync(join(fixture.workspaceDir, "workspace.toml"), toml("api"));
+    expect(nextStatus()).toBe("resolved");
+  });
+
+  test("only the repository that cannot be judged keeps its suggestion", () => {
+    const API = "sentry-unmonitored:api";
+    put("package.json", SDK, "api");
+    storeEvaluation(fixture.target);
+    rmSync(checkoutDir("api"), { recursive: true });
+    put("package.json", PLAIN);
+    expect(nextStatus()).toBe("resolved");
+    expect(statusOf(API)).toBe("open");
+  });
+
+  test("unknown opens nothing, neither a new one nor a resolved one", () => {
+    put("package.json", PLAIN);
+    expect(nextStatus()).toBe("resolved");
+    put("package.json", "{");
+    put("package.json", "{", "api");
+    expect(nextStatus()).toBe("resolved");
+    expect(keys()).toEqual([]);
+  });
+
+  test("a repository that can be read is still suggested next to one that cannot", () => {
+    rmSync(checkoutDir(), { recursive: true });
+    put("package.json", SDK, "api");
+    expect(keys().sort()).toEqual(["sentry-unmonitored:api", KEY]);
+  });
+
+  test("dismissing and reopening it works meanwhile", () => {
+    put("package.json", "{");
+    expect(setAdvisorStatus(fixture.target, KEY, { status: "dismissed" }).ok).toBe(true);
+    expect(nextStatus()).toBe("dismissed");
+    expect(setAdvisorStatus(fixture.target, KEY, { status: "open" })).toMatchObject({
+      opportunity: { status: "open" },
+    });
+  });
+});
+
+describe("packs from code host numbers", () => {
+  test("a repository without a checkout gets one", () => {
+    storeCi(3);
+    expect(existsSync(checkoutDir())).toBe(false);
+    expect(read()).toMatchObject([
+      { key: RED, status: "open", action: { kind: "add_pack", packId: "ci-red-fixer" } },
+    ]);
+  });
+
+  test("unknown evidence keeps it, and evidence that no longer holds resolves it", () => {
+    storeCi(3);
+    storeEvaluation(fixture.target);
+    storeCi(null);
+    storeEvaluation(fixture.target);
+    expect(statusOf(RED)).toBe("open");
+    storeCi(2);
+    storeEvaluation(fixture.target);
+    expect(statusOf(RED)).toBe("resolved");
+  });
+});
+
+test("unknown keys match whole keys, and unknown checks the part before the colon", () => {
+  const stored = [RED, "pack:ci-red-fixer:web-app", "quiet-repo:web", "repeated-task:web:1"].map(
+    (key) => ({
+      key,
+      status: "open" as const,
+      repo: "web",
+      title: key,
+      detail: key,
+      action: { kind: "open_docs" as const },
+      firstSeenAt: NOW,
+      lastSeenAt: NOW,
+    }),
+  );
+  const unknown = { keys: new Set([RED, "repeated-task"]), checks: new Set(["quiet-repo", RED]) };
+  const merged = mergeOpportunities([], stored, NOW, (key) => matchesUnknown(key, unknown));
+  expect(merged.map(({ status }) => status)).toEqual(["open", "resolved", "open", "resolved"]);
 });
 
 describe("repeated-task", () => {
@@ -367,6 +576,21 @@ describe("repeated-task", () => {
     expect(read()).toMatchObject([{ status: "open" }]);
   });
 
+  test("a check that throws keeps its own, while the others resolve theirs", () => {
+    queueThree();
+    queue("Update the changelog", DAY);
+    put("package.json", '{"dependencies": {"@sentry/node": "9"}}');
+    put("package.json", "{}", "api");
+    storeEvaluation(fixture.target);
+    expect(keys()).toHaveLength(2);
+    fixture.db.run("ALTER TABLE injected_tasks RENAME COLUMN depends_on TO old_depends_on");
+    put("package.json", "{}");
+    expect(read(true).map(({ key, status }) => [key.slice(0, key.indexOf(":")), status])).toEqual([
+      ["repeated-task", "open"],
+      ["sentry-unmonitored", "resolved"],
+    ]);
+  });
+
   test.each([
     ["Release notes for PROJ-12", "release notes for"],
     ["Triage flaky tests 3 Nov 2026", "triage flaky tests"],
@@ -443,13 +667,28 @@ describe("quiet-repo", () => {
     expect(keys()).toEqual([]);
   });
 
-  test("gives way to a pack for the repository, unless that was dismissed", () => {
+  test("gives way to a pack for the repository, also a dismissed one", () => {
     workerDays(14, 7);
     otherRuns();
+    expect(keys()).toEqual([KEY]);
     put("bun.lock", "x");
     const pack = "pack:dependency-security:web";
     expect(keys()).toEqual([pack]);
     expect(setAdvisorStatus(fixture.target, pack, { status: "dismissed" }).ok).toBe(true);
+    expect(keys()).toEqual([]);
+  });
+
+  test("gives way to an open pack that is unknown now, not to one that is resolved", () => {
+    workerDays(14, 7);
+    otherRuns();
+    // Unknown alone, without an open opportunity, hides nothing.
+    storeCi(null);
+    expect(keys()).toEqual([KEY]);
+    storeCi(3);
+    storeEvaluation(fixture.target);
+    storeCi(null);
+    expect(keys()).toEqual([RED]);
+    storeCi(0);
     expect(keys()).toEqual([KEY]);
   });
 });

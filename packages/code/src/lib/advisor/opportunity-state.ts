@@ -8,6 +8,18 @@ export function opportunityCheckId(key: string): string {
   return key.slice(0, Math.max(0, key.indexOf(":")));
 }
 
+/** What an evaluation could not tell: the stored opportunities it matches keep their state. */
+interface UnknownOpportunities {
+  /** Full opportunity keys, from the packs and the checks. */
+  keys: ReadonlySet<string>;
+  /** Ids of checks that threw, matched by {@link opportunityCheckId}. */
+  checks: ReadonlySet<string>;
+}
+
+export function matchesUnknown(key: string, { keys, checks }: UnknownOpportunities): boolean {
+  return keys.has(key) || checks.has(opportunityCheckId(key));
+}
+
 /**
  * Merge an evaluation into the stored opportunities. A dismissed one stays
  * dismissed for good, also while its evidence is gone; any other that is no

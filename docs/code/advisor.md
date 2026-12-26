@@ -109,7 +109,7 @@ Nothing is installed until you confirm it in the dashboard or run the `Add` comm
 | `flaky-test-finder`   | At least 3 of the last 100 successful workflow runs within 14 days failed at first and passed when re-run on the same commit                                                                                                     | GitHub only    |
 | `review-lessons`      | People left at least 20 comments on the code of 2 or more pull requests merged in the last 28 days. Bots and DevIntern's own comments do not count                                                                               | GitHub, GitLab |
 
-A pack's suggestion goes away once the pack is installed for that repository, enabled or not and under any id, or once its evidence is gone.
+A pack's suggestion goes away once the pack is installed for that repository, enabled or not and under any id, or once its evidence is gone. See [CI and review history](#ci-and-review-history) for how the code host is read.
 
 ### Connections and schedules
 
@@ -117,7 +117,7 @@ A pack's suggestion goes away once the pack is installed for that repository, en
 | -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
 | `sentry-unmonitored` | A repository lists a Sentry SDK in its dependencies, and no [error monitor](./sentry-integration.md) covers it, enabled or not. JavaScript, Python, Ruby, Go, Rust, and PHP manifests count, in the root and in the folders under `apps/`, `packages/`, and `services/` | A checkout of the repository                                                                                                      |
 | `repeated-task`      | People queued the same task by hand at least 4 times in 60 days for one repository, so an [automation](./automations.md) could do it                                                                                                                                    | 4 such tasks                                                                                                                      |
-| `quiet-repo`         | A repository had no runs in the last 30 days, while others did. Shown only when there is no pack to suggest for it. See [how to delegate tasks](./delegation.md)                                                                                                        | The repository registered for 14 days, the worker running on 7 days of the last 30, and 5 runs in other repositories in that time |
+| `quiet-repo`         | A repository had no runs in the last 30 days, while others did. Not shown while a pack is suggested for it, or after you dismissed one that still fits. See [how to delegate tasks](./delegation.md)                                                                    | The repository registered for 14 days, the worker running on 7 days of the last 30, and 5 runs in other repositories in that time |
 
 `repeated-task` compares whole titles, without dates, numbers, and ticket keys. A title with too few words left, such as "Fix bug 12", is never matched. These do not count:
 
@@ -130,6 +130,7 @@ The worker notes the days it runs and the tasks you queue from the version that 
 ### What is shown
 
 - At most 3 are shown at a time, one per repository before a second for any of them, and packs before the others. The rest are counted, and follow when you add or dismiss one.
+- What cannot be read never counts as gone: without a checkout, or with files that cannot be read, nothing new is suggested from them, and what was already suggested stays. This applies to each repository on its own: the suggestions of the others still go away once you act on them.
 - Files listed in the root `.gitignore` do not count, and symlinks are not followed.
 - `manual_only` repositories get no suggestions.
 - Files are read from the worker's own checkout of a repository. A repository has none until the worker has run an automation or a pull request job there, so a new one gets no suggestions from its files at first. `devintern worker init` reads the checkout you run it in instead.

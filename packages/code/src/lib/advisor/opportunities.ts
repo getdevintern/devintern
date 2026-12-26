@@ -16,7 +16,12 @@ import { CheckoutFiles } from "./checkout-files";
 import { AdvisorData } from "./data";
 import type { OpportunityContext } from "./opportunity-checks/check";
 import { OPPORTUNITY_CHECKS } from "./opportunity-checks/index";
-import { mergeOpportunities, opportunityCheckId, selectShown } from "./opportunity-state";
+import {
+  matchesUnknown,
+  mergeOpportunities,
+  opportunityCheckId,
+  selectShown,
+} from "./opportunity-state";
 import {
   initOpportunitySchema,
   readStoredOpportunities,
@@ -89,7 +94,7 @@ export function packRepositories({
 interface Evaluation {
   /** Packs first, then the checks in their own order. */
   drafts: OpportunityDraft[];
-  /** Whether a pack, or the check of another opportunity, could not be judged. */
+  /** Whether it could not be told for an opportunity: a stored one keeps its state. */
   isUnknown: (key: string) => boolean;
   stored: AdvisorOpportunity[];
 }
@@ -116,7 +121,11 @@ function evaluateFocus(
   };
 }
 
-/** Evaluate now, read-only; null when the workspace configuration cannot be read. */
+/**
+ * Evaluate now, read-only: the packs by the checkouts and the stored code host
+ * numbers, then the checks. With a focus, only the packs of its repository. Null
+ * when the workspace configuration cannot be read.
+ */
 function evaluateOpportunities(
   target: OpportunityTarget,
   focus?: OpportunityFocus,
@@ -131,35 +140,34 @@ function evaluateOpportunities(
   const evaluate = (db?: Database): Evaluation => {
     if (focus) return evaluateFocus(workspace, filesOf, focus, now, db);
     const stored = db ? readStoredOpportunities(db) : [];
-    const dismissed = new Set(
-      stored.filter(({ status }) => status === "dismissed").map(({ key }) => key),
-    );
-    const { drafts: packs, unknownKeys } = packOpportunities(workspace, filesOf, (repo) =>
+    const packs = packOpportunities(workspace, filesOf, (repo) =>
       db ? readHostActivity(db, repo, now) : undefined,
     );
     // A pack that could not be judged is still suggested when it was before.
-    const keptPacks = stored.filter(({ key, status }) => status === "open" && unknownKeys.has(key));
+    const keptPacks = stored.filter(
+      ({ key, status }) => status === "open" && packs.unknownKeys.has(key),
+    );
     const context: OpportunityContext = {
       workspace,
       filesOf,
       ...(db ? { history: { db, data: new AdvisorData(db, now, null) } } : {}),
       now,
-      reposWithPack: new Set(
-        [...packs, ...keptPacks].filter(({ key }) => !dismissed.has(key)).map(({ repo }) => repo),
-      ),
+      reposWithPack: new Set([...packs.drafts, ...keptPacks].map(({ repo }) => repo)),
     };
-    const unknownChecks = new Set<string>();
+    const unknown = { keys: new Set(packs.unknownKeys), checks: new Set<string>() };
     const others = OPPORTUNITY_CHECKS.flatMap((check) => {
       try {
-        return check.run(context);
+        const { drafts, unknownKeys = [] } = check.run(context);
+        for (const key of unknownKeys) unknown.keys.add(key);
+        return drafts;
       } catch {
-        unknownChecks.add(check.id);
+        unknown.checks.add(check.id);
         return [];
       }
     });
     return {
-      drafts: [...packs, ...others],
-      isUnknown: (key) => unknownKeys.has(key) || unknownChecks.has(opportunityCheckId(key)),
+      drafts: [...packs.drafts, ...others],
+      isUnknown: (key) => matchesUnknown(key, unknown),
       stored,
     };
   };
