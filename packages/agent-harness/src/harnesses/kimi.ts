@@ -17,9 +17,8 @@
  * @see https://moonshotai.github.io/kimi-code/en/reference/kimi-command
  */
 
-import { spawnSync } from "node:child_process";
-
 import { effectiveSkipPermissions, assertModeSupported } from "../modes.js";
+import { runCliProbe, summarizeFailure, warnProbeFallback } from "../probe.js";
 import type { AgentHarness, AgentRunOptions, HarnessProbe, HarnessProbeOptions } from "../types.js";
 
 export class KimiHarness implements AgentHarness {
@@ -46,17 +45,14 @@ export class KimiHarness implements AgentHarness {
    * @returns Whether `--print` exists, or `{}` when the help cannot be read.
    */
   probe(executablePath: string, options: HarnessProbeOptions = {}): HarnessProbe {
-    const result = spawnSync(executablePath, ["--help"], {
-      encoding: "utf8",
-      timeout: 5000,
-      stdio: ["ignore", "pipe", "pipe"],
-      env: options.env ?? process.env,
-    });
-    const help = `${result.stdout ?? ""}\n${result.stderr ?? ""}`;
+    const { stdout, stderr, failure } = runCliProbe(executablePath, ["--help"], options);
+    const help = `${stdout}\n${stderr}`;
     // Both CLIs list --prompt; without it this is not their help text.
-    if (result.status !== 0 || !help.includes("--prompt")) {
-      console.warn(
-        `⚠️  Could not read the help of ${executablePath}; assuming legacy kimi-cli flags`,
+    if (failure !== undefined || !help.includes("--prompt")) {
+      const text = summarizeFailure(help);
+      const reason = failure ?? (text ? `unrecognized help output: ${text}` : "empty output");
+      warnProbeFallback(
+        `⚠️  Could not read the help of ${executablePath} (${reason}); assuming legacy kimi-cli flags`,
       );
       return {};
     }
