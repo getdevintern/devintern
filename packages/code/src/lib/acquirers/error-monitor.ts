@@ -167,8 +167,9 @@ export function createErrorMonitorProvider(
       const accessToken = env.DATADOG_ACCESS_TOKEN?.trim();
       if (!accessToken) {
         throw new Error(
-          `Error monitor "${config.id}" is missing DATADOG_ACCESS_TOKEN. Add a Datadog access token ` +
-            "with error_tracking_read to the workspace, repo, team, or source env_file/env layer.",
+          `Error monitor "${config.id}" is missing DATADOG_ACCESS_TOKEN. Run ` +
+            "`devintern worker connect datadog`, or add a Datadog access token with " +
+            "error_tracking_read to the workspace, repo, team, or source env_file/env layer.",
         );
       }
       return new DatadogClient({
