@@ -3,8 +3,7 @@
  *
  * Provider adapters normalize their native issue shape through
  * {@link ErrorMonitorProvider}. The acquirer owns lifecycle, deduplication,
- * thresholds, and dispatch so future providers (for example Datadog) do not
- * need to duplicate worker behavior.
+ * thresholds, and dispatch so providers do not duplicate worker behavior.
  */
 
 import type { TaskExecutionResult } from "./task-polling";
@@ -12,6 +11,7 @@ import type { RunOutcomeHint } from "../worker/run-outcome-protocol";
 import type { WebhookQueue } from "../state/webhook-queue";
 import type { Acquirer } from "../../worker";
 import type { ErrorMonitorConfig } from "../workspace/config";
+import { DatadogClient } from "../observability/datadog-client";
 import { resolveSentryAuth, sentryOAuthTokenProvider } from "../observability/sentry-auth";
 import { SentryClient } from "../observability/sentry-client";
 import { IssueClaimer, pickupLabel } from "./error-monitor-claim";
@@ -40,7 +40,7 @@ export interface ErrorMonitorIssue {
   displayId: string;
   title: string;
   occurrenceCount: number;
-  /** Source project identifier (for example the Sentry slug) shown in pickup logs. */
+  /** Source project identifier (the Sentry slug or the Datadog service) shown in pickup logs. */
   projectSlug?: string;
 }
 
@@ -77,7 +77,12 @@ export interface ErrorMonitorProvider<TIssue extends ErrorMonitorIssue> {
   readonly providerName: string;
   fetchIssues(): Promise<TIssue[]>;
   validateIssue(issue: TIssue): IssueValidity;
-  buildTaskMarkdown(issue: TIssue, regressedAt?: number): string;
+  /**
+   * Called only for an issue about to be dispatched, so it may read more about
+   * it. Null means those details show it is not actionable: the claim is
+   * released, and {@link validateIssue} should reject the issue on later polls.
+   */
+  buildTaskMarkdown(issue: TIssue, regressedAt?: number): string | null | Promise<string | null>;
   /**
    * Optionally report when the issue last regressed (was resolved, then
    * unresolved again by a new event), in epoch ms; null when it is not
@@ -155,10 +160,25 @@ export function createErrorMonitorProvider(
         query: config.query,
       });
     }
+    case "datadog": {
+      const accessToken = env.DATADOG_ACCESS_TOKEN?.trim();
+      if (!accessToken) {
+        throw new Error(
+          `Error monitor "${config.id}" is missing DATADOG_ACCESS_TOKEN. Add a Datadog access token ` +
+            "with error_tracking_read to the workspace, repo, team, or source env_file/env layer.",
+        );
+      }
+      return new DatadogClient({
+        accessToken,
+        service: config.service,
+        site: config.site,
+        query: config.query,
+      });
+    }
   }
 }
 
-/** Shared polling acquirer for Sentry, Datadog, and future adapters. */
+/** Shared polling acquirer for every error-monitor provider. */
 export class ErrorMonitorAcquirer<TIssue extends ErrorMonitorIssue> implements Acquirer {
   readonly name: string;
   private readonly options: ErrorMonitorAcquirerOptions<TIssue> & {
@@ -284,7 +304,7 @@ export class ErrorMonitorAcquirer<TIssue extends ErrorMonitorIssue> implements A
     if (this.sitsOutTick()) return this.lastOutcome;
     this.busy = true;
 
-    const { queue, provider, minOccurrences, maxIssuesPerTick, verbose } = this.options;
+    const { queue, provider, maxIssuesPerTick, verbose } = this.options;
     const dedupeSource = this.name;
     try {
       const skip = this.retryWindowSkip();
@@ -305,29 +325,23 @@ export class ErrorMonitorAcquirer<TIssue extends ErrorMonitorIssue> implements A
       for (const issue of issues) {
         if (handled >= maxIssuesPerTick) break;
 
-        if (!Number.isFinite(issue.occurrenceCount) || issue.occurrenceCount < minOccurrences) {
-          if (verbose) {
-            console.log(
-              `   [${this.name}] skipping ${issue.displayId}: only ${issue.occurrenceCount} occurrence(s); need ${minOccurrences}`,
-            );
-          }
-          continue;
-        }
-        const validity = provider.validateIssue(issue);
-        if (!validity.valid) {
-          if (verbose) {
-            console.log(
-              `   [${this.name}] skipping ${issue.displayId}: ${validity.reason ?? "not actionable"}`,
-            );
-          }
-          continue;
-        }
+        if (!this.isEligible(issue)) continue;
 
         // Claim atomically before execution so competing watcher processes
         // cannot both submit the same issue. A capacity deferral is explicitly
         // unclaimed so it can run on a later tick.
         const claim = await this.claimer.claim(issue);
         if (!claim) continue;
+        const markdown = await provider.buildTaskMarkdown(issue, claim.regressedAt);
+        if (markdown === null) {
+          queue.unmarkProcessed(dedupeSource, claim.key);
+          // Counted, so one poll cannot read the details of every issue.
+          handled++;
+          if (verbose) {
+            console.log(`   [${this.name}] skipping ${issue.displayId}: details not actionable`);
+          }
+          continue;
+        }
         const projectLabel = issue.projectSlug ? `${issue.projectSlug} ` : "";
         console.log(
           `\n📌 [${this.name}] ${projectLabel}${issue.displayId} ` +
@@ -339,7 +353,7 @@ export class ErrorMonitorAcquirer<TIssue extends ErrorMonitorIssue> implements A
         let prUrl: string | undefined;
         const result = await this.options.executeTask(
           issue,
-          provider.buildTaskMarkdown(issue, claim.regressedAt),
+          markdown,
           (outcome) => {
             prUrl = outcome.status === "succeeded" ? outcome.prUrl : undefined;
           },
@@ -377,6 +391,21 @@ export class ErrorMonitorAcquirer<TIssue extends ErrorMonitorIssue> implements A
         this.requestPoll();
       }
     }
+  }
+
+  /** Whether the issue passes the occurrence threshold and the provider's own check. */
+  private isEligible(issue: TIssue): boolean {
+    const { provider, minOccurrences, verbose } = this.options;
+    let reason: string | undefined;
+    if (!Number.isFinite(issue.occurrenceCount) || issue.occurrenceCount < minOccurrences) {
+      reason = `only ${issue.occurrenceCount} occurrence(s); need ${minOccurrences}`;
+    } else {
+      const validity = provider.validateIssue(issue);
+      if (!validity.valid) reason = validity.reason ?? "not actionable";
+    }
+    if (reason === undefined) return true;
+    if (verbose) console.log(`   [${this.name}] skipping ${issue.displayId}: ${reason}`);
+    return false;
   }
 
   /** Outcome of a tick that failed after the issue list was read. */

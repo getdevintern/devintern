@@ -18,10 +18,10 @@
  *   GitLab has no @mention handling or auto-merge, and resolves conflicts
  *   only in `auto` mode (`workspace/gitlab-fleet-events.ts`).
  * - PR creation comes from `--create-pr` in `[defaults].worker_task_args`
- *   (tracker, Sentry, and ad-hoc tasks) or `open_pr = true` on an automation,
+ *   (tracker, error-monitor, and ad-hoc tasks) or `open_pr = true` on an automation,
  *   and the code-host client in `code-host/manager.ts`.
  * - `[workspace].mode = "automations_only"` (`isAutomationsOnly`) turns all
- *   of the above off, along with tracker polling, Sentry, estimations, and
+ *   of the above off, along with tracker polling, error monitors, estimations, and
  *   the relay ({@link AUTOMATIONS_ONLY_DISABLED_HANDLERS}).
  */
 
@@ -39,7 +39,7 @@ import { agentStartMaxAttempts } from "../agent/agent-start-failure";
 import { CREATE_PR_PATTERN } from "../automation/config";
 import { hasGitHubRelayRouting, loadRelayState } from "../relay/state";
 import { gitHubSlugFromRemote, parseWorkspaceConfig } from "../workspace/config";
-import type { RepoConfig, WorkspaceConfig } from "../workspace/config";
+import type { ErrorMonitorConfig, RepoConfig, WorkspaceConfig } from "../workspace/config";
 import { repoMaxOpenPrs } from "../workspace/config-open-pr-limit";
 import { resolveOpenPrScope } from "../workspace/open-pr-target";
 import { buildFleetEventEnv } from "../workspace/env";
@@ -130,9 +130,10 @@ export interface WorkerPlan {
     trackerSources: PlanTrackerSource[];
     automations: { total: number; enabled: number; openPr: number };
     sentryMonitors: { total: number; enabled: number };
+    datadogMonitors: { total: number; enabled: number };
     /** `devintern worker add` tasks are always accepted. */
     adHocTasks: true;
-    /** CLI flags tracker, Sentry, and ad-hoc tasks run with. */
+    /** CLI flags tracker, error-monitor, and ad-hoc tasks run with. */
     taskArgs: string[];
     pollIntervalSeconds: number;
   };
@@ -453,6 +454,11 @@ function openPrLimits(input: WorkerPlanInput): { openPrs?: Record<string, number
   return limits.length > 0 ? { openPrs: Object.fromEntries(limits) } : {};
 }
 
+function monitorCounts(config: WorkspaceConfig, provider: ErrorMonitorConfig["provider"]) {
+  const monitors = config.errorMonitors.filter((monitor) => monitor.provider === provider);
+  return { total: monitors.length, enabled: monitors.filter((m) => m.enabled).length };
+}
+
 /**
  * Derive the "What this worker will do" summary from the workspace config and
  * environment. Pure: no I/O, no network, never reads secret values.
@@ -473,10 +479,8 @@ export function deriveWorkerPlan(input: WorkerPlanInput): WorkerPlan {
         enabled: config.automations.filter((a) => a.enabled).length,
         openPr: config.automations.filter((a) => a.enabled && a.openPr).length,
       },
-      sentryMonitors: {
-        total: config.errorMonitors.length,
-        enabled: config.errorMonitors.filter((m) => m.enabled).length,
-      },
+      sentryMonitors: monitorCounts(config, "sentry"),
+      datadogMonitors: monitorCounts(config, "datadog"),
       adHocTasks: true,
       taskArgs,
       pollIntervalSeconds: config.defaults.pollIntervalSeconds,
@@ -650,12 +654,15 @@ export function renderWorkerPlan(plan: WorkerPlan): string[] {
   } else {
     const sources = work.trackerSources.map(describeSource);
     lines.push(`   Tracker: ${sources.length > 0 ? sources.join("; ") : "no tracker query"}`);
-    const sentry =
-      work.sentryMonitors.total === 0
-        ? "no Sentry monitors"
-        : `${count(work.sentryMonitors.enabled, "Sentry monitor")} enabled`;
+    const monitors = [
+      { name: "Sentry", ...work.sentryMonitors },
+      { name: "Datadog", ...work.datadogMonitors },
+    ]
+      .filter((provider) => provider.total > 0)
+      .map(({ name, enabled }) => `${count(enabled, `${name} monitor`)} enabled`);
+    const monitorText = monitors.length > 0 ? monitors.join(", ") : "no error monitors";
     lines.push(
-      `   Also: ${automations}, ${sentry}, ad-hoc tasks from \`devintern worker add\`; ${taskArgs}`,
+      `   Also: ${automations}, ${monitorText}, ad-hoc tasks from \`devintern worker add\`; ${taskArgs}`,
     );
   }
   for (const repo of plan.repos) {

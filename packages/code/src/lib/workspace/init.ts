@@ -135,7 +135,7 @@ poll_interval = 60
 # labels = ["frontend"]
 
 # Error-monitoring projects map explicitly to their owning repository. Add one
-# entry per Sentry project; source-local env files allow different tokens.
+# entry per Sentry project or Datadog service; source-local env files allow different tokens.
 # ----
 # [[error_monitors]]
 # id = "backend-production"
@@ -149,6 +149,15 @@ poll_interval = 60
 # max_per_tick = 3
 # comment_on_action = true      # best-effort Sentry comment after terminal runs
 # env_file = "env/sentry-backend.env" # contains SENTRY_AUTH_TOKEN
+# ----
+# [[error_monitors]]
+# id = "backend-datadog"
+# provider = "datadog"
+# repo = "backend"
+# service = "backend"
+# site = "datadoghq.com"
+# query = "env:production"
+# env_file = "env/datadog.env" # contains DATADOG_ACCESS_TOKEN
 
 # Recurring work is hot-reloaded: edits apply to the running worker without a
 # restart. Each occurrence runs the prompt through the normal task pipeline as

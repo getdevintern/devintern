@@ -86,6 +86,7 @@ export const CREDENTIAL_PATTERNS: readonly CredentialPattern[] = [
   token("atlassian token", "ATATT[A-Za-z0-9_=-]{20,}"),
   token("linear key", "lin_(?:api|oauth)_[A-Za-z0-9]{20,}"),
   token("sentry token", "sntry[su]_[A-Za-z0-9_=+/-]{20,}"),
+  token("datadog token", "dd[sp]at_[A-Za-z0-9_-]{20,}"),
   token("polar token", "polar_[a-z]{2,4}_[A-Za-z0-9]{20,}"),
   token("npm token", "npm_[A-Za-z0-9]{30,}"),
   token("google api key", "AIza[0-9A-Za-z_-]{35}(?![A-Za-z0-9_-])"),

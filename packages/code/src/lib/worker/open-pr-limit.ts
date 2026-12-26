@@ -7,7 +7,7 @@
  * Reserving is synchronous, so tickets admitted in one tick cannot overshoot.
  * A reservation whose PR is already registered is not counted a second time.
  *
- * Callers decide what is held: tracker tickets, Sentry fixes, and scheduled
+ * Callers decide what is held: tracker tickets, error-monitor fixes, and scheduled
  * `open_pr = true` automations ask first, everything else only reserves. A
  * registry or environment file that cannot be read never holds work.
  */

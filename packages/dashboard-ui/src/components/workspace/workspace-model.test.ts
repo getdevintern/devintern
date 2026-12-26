@@ -192,6 +192,29 @@ describe("buildWorkspaceFlow", () => {
     expect(monitor?.envMissing).toBe(true);
     expect(monitor?.note).toBe("project acme/web");
   });
+
+  test("a Datadog monitor names its service", () => {
+    const config = workspaceConfig({
+      errorMonitors: [
+        {
+          id: "api-production",
+          provider: "datadog",
+          enabled: true,
+          repo: "devintern",
+          intervalSeconds: 60,
+          minOccurrences: 5,
+          maxIssuesPerTick: 3,
+          commentOnAction: false,
+          service: "api",
+          site: "datadoghq.eu",
+          envKeys: [],
+        },
+      ],
+    });
+    const monitor = buildWorkspaceFlow(config).sources.find((s) => s.kind === "monitor");
+    expect(monitor?.badge).toBe("Datadog");
+    expect(monitor?.note).toBe("service api");
+  });
 });
 
 describe("labels", () => {

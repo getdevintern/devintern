@@ -25,7 +25,7 @@ The memory keys are Linux systemd only: a worker started by hand, macOS launchd,
 `max_open_prs` goes in `[defaults]` (every repository) or `[[repos]]` (replaces the default). Unset or `0` means no limit. It applies on reload.
 
 - Counts open pull requests DevIntern created in the repository, plus running tasks that may still open one.
-- Holds new tracker tickets, Sentry fixes, and `[[automations]]` with `open_pr = true`. They start by themselves once a pull request is merged or closed.
+- Holds new tracker tickets, Sentry and Datadog fixes, and `[[automations]]` with `open_pr = true`. They start by themselves once a pull request is merged or closed.
 - Never holds follow-ups on existing pull requests, tickets that already have an open DevIntern pull request, or work a person starts (`worker add`, retries, "Run now").
 - Ignored where the worker cannot see pull requests close (Bitbucket, or no PR follow-up set up); `devintern worker doctor` warns about those repositories.
 - `devintern worker queue` lists held tickets (`waitingOn: "open-pr-limit"` in `--json`), and `devintern worker status` prints `Open pull requests:` (`openPrLimits` in `--json`).

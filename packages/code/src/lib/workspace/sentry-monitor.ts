@@ -4,7 +4,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSy
 import { dirname, join } from "path";
 
 import { parseWorkspaceConfig } from "./config";
-import type { WorkspaceConfig } from "./config";
+import type { SentryErrorMonitorConfig, WorkspaceConfig } from "./config";
 import { tomlString } from "./init";
 import { workspaceConfigPath } from "./paths";
 
@@ -32,9 +32,9 @@ const normalizeSentryBaseUrl = (value?: string) =>
 export function findSentryErrorMonitor(
   config: WorkspaceConfig,
   input: Pick<SentryMonitorInput, "organization" | "project" | "repo" | "baseUrl">,
-): WorkspaceConfig["errorMonitors"][number] | undefined {
+): SentryErrorMonitorConfig | undefined {
   return config.errorMonitors.find(
-    (monitor) =>
+    (monitor): monitor is SentryErrorMonitorConfig =>
       monitor.provider === "sentry" &&
       monitor.organization === input.organization &&
       monitor.project === input.project &&

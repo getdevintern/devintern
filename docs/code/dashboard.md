@@ -31,7 +31,7 @@ The dashboard shows what the worker has been doing: current and past runs, agent
 - **Tracker sources**: when each team's tracker was last polled. A source that missed more than three poll intervals is flagged.
 - **Advisor**: recurring problems found in your run history, such as an automation that keeps failing, with links to the runs. Dismiss one, mark it as fixed, reopen it, or discuss it here. See [Workspace advisor](./advisor.md).
 - **Restart pending**: while `devintern worker restart --when-idle` waits for running jobs, a banner says how many jobs are finishing and that new work is held. Queued work resumes after the restart.
-- **Automation source health**: when an error monitor such as Sentry cannot be read, the header shows **N sources need attention** with a link to the details. See [Sentry integration](./sentry-integration.md#source-health-in-the-dashboard).
+- **Automation source health**: when an error monitor such as Sentry or Datadog cannot be read, the header shows **N sources need attention** with a link to the details. See [Sentry integration](./sentry-integration.md#source-health-in-the-dashboard).
 
 **Workspace** also says whether the running worker has applied the latest `workspace.toml`. A save that changes a [restart-only setting](./workspaces.md#editing-the-config-while-running) is rejected as a whole, and the page shows why.
 

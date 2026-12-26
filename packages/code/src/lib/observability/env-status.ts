@@ -218,9 +218,10 @@ function errorMonitorCredentials(
     const status = credential(
       "error_monitor",
       `${monitor.provider} monitor ${monitor.id}`,
-      ["SENTRY_AUTH_TOKEN"],
+      [monitor.provider === "datadog" ? "DATADOG_ACCESS_TOKEN" : "SENTRY_AUTH_TOKEN"],
       env,
     );
+    if (monitor.provider !== "sentry") return [status];
     // The Sentry integration stands in for the token.
     const auth = resolveSentryAuth(monitor, env, workspaceDir);
     if (auth?.kind !== "oauth") {

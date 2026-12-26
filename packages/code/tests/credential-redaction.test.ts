@@ -58,6 +58,8 @@ const SHAPES: Array<[shape: string, text: string, secret: string]> = [
   ["linear lin_oauth_", `lin_oauth_${r("m", 40)}`, `lin_oauth_${r("m", 40)}`],
   ["sentry sntrys_", `sntrys_eyJ${r("a", 40)}`, r("a", 40)],
   ["sentry sntryu_", `sntryu_${r("f", 64)}`, r("f", 64)],
+  ["datadog ddsat_", `ddsat_${r("a", 40)}`, r("a", 40)],
+  ["datadog ddpat_", `ddpat_${r("b", 40)}`, r("b", 40)],
   ["polar", `polar_oat_${r("p", 40)}`, `polar_oat_${r("p", 40)}`],
   ["npm", `npm_${r("n", 36)}`, `npm_${r("n", 36)}`],
   ["google api key", `AIza${r("g", 35)}`, `AIza${r("g", 35)}`],
