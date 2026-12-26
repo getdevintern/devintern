@@ -16,7 +16,7 @@ import { dirname, join } from "path";
 import { startDashboardServer } from "../src/dashboard-server";
 import { readAdvisor, storeEvaluation } from "../src/lib/advisor/evaluate";
 import type { AdvisorTarget } from "../src/lib/advisor/evaluate";
-import { packIdsFromComments } from "../src/lib/advisor/pack-opportunities";
+import { packInstallsFromComments } from "../src/lib/automation/pack-comment";
 import { loadCatalogPack } from "../src/lib/automation/catalog";
 import { installCatalogPack } from "../src/lib/automation/install";
 import { runWorkerAdviseAction } from "../src/lib/worker/advise-command";
@@ -267,7 +267,7 @@ describe("installed packs", () => {
       "[[automations]]",
       'id = "c"',
     ].join("\n");
-    expect([...packIdsFromComments(text)]).toEqual([["a", "docs-drift"]]);
+    expect([...packInstallsFromComments(text)]).toEqual([["a", { packId: "docs-drift" }]]);
   });
 
   test("a manual_only repository gets none", () => {

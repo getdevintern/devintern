@@ -93,7 +93,6 @@
   "types packages/code/src/lib/workspace/config.ts DashboardSettings",
   "types packages/code/src/lib/workspace/config.ts ErrorMonitorConfigBase",
   "types packages/code/src/lib/workspace/config.ts GitAuthorSetting",
-  "types packages/code/src/lib/workspace/config.ts SentryErrorMonitorConfig",
   "types packages/code/src/lib/workspace/config.ts WorkerSettings",
   "types packages/code/src/lib/workspace/config.ts WorkspaceDefaults",
   "types packages/code/src/lib/workspace/config.ts WorkspaceExecutionSettings",

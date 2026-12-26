@@ -1,7 +1,7 @@
 ---
 title: "Workspace Advisor"
 sidebarLabel: "Advisor"
-description: "Use when you want to know what keeps going wrong in a worker workspace (missed schedules, failing automations, repeated failures, wasted repair runs), which bundled automations fit your repositories, or to dismiss an advisor finding or mark it as fixed in the dashboard or with `devintern worker advise`."
+description: "Use when you want to know what keeps going wrong in a worker workspace (missed schedules, failing automations, repeated failures, wasted repair runs), which automations or connections are worth adding, what the automations you added delivered, or to dismiss an advisor finding or mark it as fixed in the dashboard or with `devintern worker advise`."
 section: "Automation"
 order: 4.2
 dateModified: 2026-12-26
@@ -9,7 +9,7 @@ dateModified: 2026-12-26
 
 # Workspace Advisor
 
-The advisor looks through your workspace's recorded runs and schedules for problems that keep coming back, and shows each one with its numbers and a next step. It also suggests [bundled automations that fit your repositories](#opportunities). It only reads and reports: it never changes your configuration by itself, starts a run, or calls an agent.
+The advisor looks through your workspace's recorded runs and schedules for problems that keep coming back, and shows each one with its numbers and a next step. It also suggests [automations and connections worth adding](#opportunities) and shows [what the automations you added delivered](#results-of-added-automations). It only reads and reports: it never changes your configuration by itself, starts a run, or calls an agent.
 
 The worker checks once a day and shortly after it starts. There is nothing to turn on.
 
@@ -38,13 +38,13 @@ The command checks again each time you run it, and works while the worker is sto
 
 | Option               | What it does                                                                 |
 | -------------------- | ---------------------------------------------------------------------------- |
-| `--all`              | Also list dismissed, fixed and resolved findings and opportunities           |
+| `--all`              | Also list dismissed, fixed and resolved findings, opportunities and results  |
 | `--json`             | Print the same body as `GET /api/advisor` on the [dashboard](./dashboard.md) |
 | `--workspace <path>` | Use another workspace                                                        |
 
 The command exits with `0` whether or not it finds something. It fails only when the workspace database cannot be read.
 
-Coding agents connected over [MCP](./agent-skills.md#use-devintern-from-your-coding-agent-mcp) can read the same findings and opportunities with `get_advisor_findings`.
+Coding agents connected over [MCP](./agent-skills.md#use-devintern-from-your-coding-agent-mcp) can read the same findings, opportunities and results with `get_advisor_findings`.
 
 ## What it checks
 
@@ -64,24 +64,30 @@ A `recurring-failure` finding also names the most common cause when at least hal
 
 A finding resolves by itself once its check no longer reports it, and opens again if the problem returns.
 
+### Pause an automation without results
+
+An open `automation-no-result` finding has a **Pause** button in the dashboard. Use it when the automation has nothing left to do; dismiss the finding when the automation is meant to stay quiet. After you confirm, it sets `enabled = false` for that automation in `workspace.toml` and changes nothing else in the file. The running worker applies it without a restart, a run in progress finishes, and the finding resolves. Pausing needs [`admin` access](./dashboard-access.md), and `devintern worker proposals list --all` shows who did it.
+
+To resume, set `enabled = true` again.
+
 For problems with the setup itself, such as missing credentials, run [`devintern worker doctor`](./worker-troubleshooting.md).
 
 ## Opportunities
 
-An opportunity is an [automation pack](./automation-packs.md) that would be useful in one of your repositories, judged by the files in it. It is not a problem, so it is listed apart from the findings and never appears in the Inbox.
+An opportunity is something one of your repositories could gain from: a bundled [automation pack](./automation-packs.md), or a connection or schedule you have not set up. Each names what it is based on: files in the repository, or recorded runs and tasks. It is not a problem, so it is listed apart from the findings and never appears in the Inbox.
 
 In the dashboard, opportunities are under **Worth trying** on **Overview**, below the findings:
 
 | Button             | What it does                                                                                                                                          | [Access](./dashboard-access.md) |
 | ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------- |
-| **Add automation** | Shows the prompt, schedule, and next run, and adds the automation when you confirm. See [Add from the dashboard](./automation-packs.md#add-from-the-dashboard) | `admin`                         |
-| **Try it once**    | Runs the automation once without opening a pull request, after you confirm. Offered in the **Add automation** dialog, or here if you cannot add automations. See [Trying an automation first](./automations.md#trying-an-automation-first) | `act` |
+| **Add automation** | For a pack. Shows the prompt, schedule, and next run, and adds the automation when you confirm. See [Add from the dashboard](./automation-packs.md#add-from-the-dashboard) | `admin`                         |
+| **Try it once**    | For a pack. Runs the automation once without opening a pull request, after you confirm. Offered in the **Add automation** dialog, or here if you cannot add automations. See [Trying an automation first](./automations.md#trying-an-automation-first) | `act` |
 | **Discuss**        | Opens the [assistant](./dashboard.md#dashboard-assistant) with the opportunity quoted                                                                  | `admin`                         |
 | **Dismiss**        | Hides it for good, with a reason if you like. **Reopen** under **Dismissed** shows it again                                                           | `act`                           |
 
 After a trial, the opportunity links to the latest one.
 
-In the terminal, `devintern worker advise` lists them with the command that adds each one:
+In the terminal, `devintern worker advise` lists them, with the command that adds a pack or a link to the guide for anything else:
 
 ```text
 💡 Keep web-app's dependencies free of known vulnerabilities
@@ -94,13 +100,34 @@ In the terminal, `devintern worker advise` lists them with the command that adds
 
 Nothing is installed until you confirm it in the dashboard or run the `Add` command.
 
+### Automation packs
+
 | Pack                  | Suggested when                                                                                                                                                                                                                                                              |
 | --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `dependency-security` | The repository root has a lockfile, and there is no Dependabot, Renovate, or similar configuration. Lockfiles of npm, pnpm, Yarn, Bun, uv, Poetry, Pipenv, PDM, Cargo, Go, Bundler, Composer, NuGet, Gradle, Mix, and Dart count                                             |
 | `docs-drift`          | `docs/`, `doc/`, or `documentation/` has at least 5 Markdown pages. READMEs, changelogs, and similar project files do not count, nor do folders of decision records, RFCs, or archives                                                                                       |
 
-- At most 3 are shown at a time, one per repository before a second for any of them. The rest are counted, and follow when you add or dismiss one.
-- An opportunity goes away once the pack is installed for that repository, enabled or not and under any id, or once the files no longer call for it.
+A pack's suggestion goes away once the pack is installed for that repository, enabled or not and under any id, or once the files no longer call for it.
+
+### Connections and schedules
+
+| Check                | Suggested when                                                                                                                                                                                                                                                             | Data it needs                                                                                                                                |
+| -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `sentry-unmonitored` | A repository lists a Sentry SDK in its dependencies, and no [error monitor](./sentry-integration.md) covers it, enabled or not. JavaScript, Python, Ruby, Go, Rust, and PHP manifests count, in the root and in the folders under `apps/`, `packages/`, and `services/`       | A checkout of the repository                                                                                                                 |
+| `repeated-task`      | People queued the same task by hand at least 4 times in 60 days for one repository, so an [automation](./automations.md) could do it                                                                                                                                       | 4 such tasks                                                                                                                                 |
+| `quiet-repo`         | A repository had no runs in the last 30 days, while others did. Shown only when there is no pack to suggest for it. See [how to delegate tasks](./delegation.md)                                                                                                            | The repository registered for 14 days, the worker running on 7 days of the last 30, and 5 runs in other repositories in that time              |
+
+`repeated-task` compares whole titles, without dates, numbers, and ticket keys. A title with too few words left, such as "Fix bug 12", is never matched. These do not count:
+
+- tasks from automations, plans, run suggestions, assistant proposals, or other runs, and tasks that wait for another one
+- tasks that failed or were cancelled, since queuing them again is a retry
+- numbered parts of one job: titles that differ only in a number or date, queued on the same day, count once
+
+The worker notes the days it runs and the tasks you queue from the version that added these checks on, so `quiet-repo` needs at least 14 days after an update.
+
+### What is shown
+
+- At most 3 are shown at a time, one per repository before a second for any of them, and packs before the others. The rest are counted, and follow when you add or dismiss one.
 - Files listed in the root `.gitignore` do not count, and symlinks are not followed.
 - `manual_only` repositories get no suggestions.
 - The advisor reads the worker's own checkout of a repository. A repository has none until the worker has run an automation or a pull request job there, so a new one gets no suggestions at first.
@@ -112,6 +139,22 @@ devintern worker advise dismiss pack:dependency-security:web-app
 ```
 
 A dismissed opportunity never returns by itself. `devintern worker advise --all` lists it, and `devintern worker advise reopen <key>` shows it again. Opportunities cannot be marked as fixed.
+
+## Results of added automations
+
+For each [automation pack](./automation-packs.md) you added in the last 60 days, the advisor shows what it has delivered since, once at least 2 of its runs have finished:
+
+```text
+📊 Docs drift on web-app: 3 PRs merged, 1 open, since 2 December
+   Key:  automation-result:docs-drift
+```
+
+In the dashboard these are under **Results of added automations** on **Overview**, below **Worth trying**, and link to the automation. `devintern worker advise` lists them too, and `--json` has them as `results`.
+
+- The 3 most recently added are shown. Dismiss one to see the next. A dismissed one does not return by itself.
+- Pull requests, merges, delegated tasks and runs are counted as on the **Stats** page ([By automation](./dashboard.md#compare-automations)). Runs from before you added the pack do not count.
+- An automation that led to no pull request or task says so, with its number of runs. That can be fine: many packs only act when there is something to fix.
+- The date comes from the comment that adding a pack writes above its entry in `workspace.toml`. Without that date, as for packs added with an older version, no result is shown.
 
 ## Dismiss a finding
 

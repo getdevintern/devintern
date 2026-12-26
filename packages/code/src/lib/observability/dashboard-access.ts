@@ -8,7 +8,7 @@
  *   resolve and mute notifications (a muted group stops desktop/Slack/webhook
  *   delivery for everyone, not just this inbox);
  * - `admin`: change the worker's configuration (assistant config proposals,
- *   adding an automation pack)
+ *   adding an automation pack, pausing an automation)
  *   and use the workspace assistant. Assistant chats about one run, PR or
  *   automation (page chats) need `admin` too, unless `page_chat_level = "act"`
  *   lowers them (checked per chat in the assistant routes).
@@ -188,8 +188,9 @@ export const DASHBOARD_ROUTE_LEVELS: readonly DashboardRouteLevel[] = [
     level: "act",
   },
   { method: "POST", pattern: /^\/api\/automations\/[^/]+\/(run|trial)$/, level: "act" },
-  // Adding an automation changes workspace.toml.
+  // Adding or pausing an automation changes workspace.toml.
   { method: "POST", pattern: /^\/api\/automations$/, level: "admin" },
+  { method: "POST", pattern: /^\/api\/automations\/[^/]+\/pause$/, level: "admin" },
   { method: "POST", pattern: /^\/api\/runs\/[^/]+\/report\/preview$/, level: "act" },
   { method: "POST", pattern: /^\/api\/reports(\/preview)?$/, level: "act" },
   // Plans: enqueueing a plan delegates its tasks and cancelling withdraws them,

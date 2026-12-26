@@ -11,6 +11,7 @@ import { existsSync } from "fs";
 
 import { configureSqliteConnection } from "../state/sqlite";
 import { assertStateDbWritable } from "../state/state-write-guard";
+import { readResults } from "./automation-results";
 import { findingSubject } from "./check";
 import type { AdvisorCheck, CheckResult } from "./check";
 import { ADVISOR_CHECKS } from "./checks/index";
@@ -24,8 +25,10 @@ import type { AdvisorSchedule } from "./data";
 import { markFixed, markOpened, mergeFindings, withoutFix } from "./finding-state";
 import type { EvaluatedChecks, LaterRuns, StoredFinding } from "./finding-state";
 import { initAdvisorSchema, readStoredFindings, writeFindings } from "./finding-store";
+import { recordHistory } from "./history-store";
 import { readOpportunities, storeOpportunities } from "./opportunities";
 import type { OpportunityTarget } from "./opportunities";
+import { readPackWorkspace } from "./pack-opportunities";
 import { withReadDb } from "./read-db";
 import type { AdvisorFinding, AdvisorReport, FindingDraft, SkippedCheck } from "./types";
 
@@ -218,7 +221,7 @@ function toPublic({ dismissedValue: _dismissedValue, ...finding }: StoredFinding
  * Evaluate now, read-only, with the stored state merged in. Without a worker
  * database only the opportunities are evaluated: they need no run history.
  *
- * @param options.all - Include dismissed, fixed and resolved findings and opportunities
+ * @param options.all - Include dismissed, fixed and resolved findings, opportunities and results
  * @throws When the database exists but cannot be read
  */
 export function readAdvisor(target: AdvisorTarget, options: { all?: boolean } = {}): AdvisorReport {
@@ -236,14 +239,27 @@ export function readAdvisor(target: AdvisorTarget, options: { all?: boolean } = 
     .filter((finding) => options.all || finding.status === "open")
     .map(toPublic);
   const opportunities = readOpportunities({ ...target, now }, options);
-  return { ...report, findings, skipped: evaluation.skipped, ...opportunities };
+  const results = readResults({ ...target, now }, options);
+  return { ...report, findings, skipped: evaluation.skipped, ...opportunities, ...results };
 }
 
-/** Evaluate and store findings and opportunities with their state (the worker's daily pass). */
+/**
+ * The worker's daily pass: evaluate and store findings and opportunities with
+ * their state, and note what later passes need to know about today.
+ */
 export function storeEvaluation(target: AdvisorTarget): void {
   const now = target.now ?? Date.now();
   updateFindings(target.dbPath, evaluate(target, now).evaluation, now);
   storeOpportunities({ ...target, now });
+  // Last, so a failure costs neither; every read evaluates again with it.
+  const workspace = readPackWorkspace(target.workspaceDir);
+  if (workspace) {
+    recordHistory(
+      target.dbPath,
+      workspace.config.repos.map((repo) => repo.name),
+      now,
+    );
+  }
 }
 
 /** Outcome of {@link setFindingStatus}. */

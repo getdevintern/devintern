@@ -13,6 +13,20 @@ import { RUN_ORIGIN_ENV } from "../observability/analytics";
 import type { RunOrigin } from "../state/run-recorder";
 import { WORKSPACE_REPO_ENV, WORKSPACE_TEAM_ENV } from "../workspace/env";
 
+/** Error-monitor provider behind an `error_monitor` run, recorded as its tracker. */
+const ERROR_MONITOR_PROVIDER_ENV = "DEVINTERN_ERROR_MONITOR_PROVIDER";
+
+/**
+ * Origin markers for a task subprocess. The provider is always set, possibly to
+ * undefined, so it never leaks in from the worker's own environment.
+ */
+export function runOriginEnv(origin: string, errorMonitorProvider?: string) {
+  return {
+    [RUN_ORIGIN_ENV]: origin,
+    [ERROR_MONITOR_PROVIDER_ENV]: errorMonitorProvider,
+  };
+}
+
 /** Fields a task subprocess contributes to its run record's scope. */
 export interface RunIdentity {
   origin: RunOrigin;
@@ -39,8 +53,8 @@ export function trialIdentity(
  * Resolve the run identity recorded for a task subprocess.
  *
  * Automation markers win over the task origin; without them an explicit
- * `error_monitor`/`local` origin maps to its own tracker (`sentry`/`local`)
- * rather than the ambient `TASK_TRACKER`.
+ * `error_monitor`/`local` origin maps to its own tracker (the monitor's
+ * provider/`local`) rather than the ambient `TASK_TRACKER`.
  */
 export function resolveRunIdentity(env: NodeJS.ProcessEnv = process.env): RunIdentity {
   const scheduledAutomationId = env.DEVINTERN_AUTOMATION_ID;
@@ -62,7 +76,11 @@ export function resolveRunIdentity(env: NodeJS.ProcessEnv = process.env): RunIde
     origin,
     // Tracker attribution follows the origin marker even when an automation
     // id wins the `origin` field, matching the pipeline's historical mapping.
-    tracker: isErrorMonitorRun ? "sentry" : isLocalInjectedRun ? "local" : trackerName,
+    tracker: isErrorMonitorRun
+      ? env[ERROR_MONITOR_PROVIDER_ENV] || "sentry"
+      : isLocalInjectedRun
+        ? "local"
+        : trackerName,
     team: env[WORKSPACE_TEAM_ENV],
     repo: env[WORKSPACE_REPO_ENV],
     ...(scheduledAutomationId ? { automationId: scheduledAutomationId } : {}),

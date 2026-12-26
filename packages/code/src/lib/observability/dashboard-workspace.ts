@@ -172,9 +172,13 @@ export interface WorkspaceErrorMonitorView {
   minOccurrences: number;
   maxIssuesPerTick: number;
   commentOnAction: boolean;
-  organization: string;
-  project: string;
+  /** Sentry monitors only, like `project` and `baseUrl`. */
+  organization?: string;
+  project?: string;
   baseUrl?: string;
+  /** Datadog monitors only, like `site`. */
+  service?: string;
+  site?: string;
   envFile?: WorkspaceEnvFileView;
   envKeys: string[];
 }
@@ -378,9 +382,13 @@ export function toWorkspaceConfigView(
       minOccurrences: monitor.minOccurrences,
       maxIssuesPerTick: monitor.maxIssuesPerTick,
       commentOnAction: monitor.commentOnAction,
-      organization: monitor.organization,
-      project: monitor.project,
-      baseUrl: monitor.baseUrl ? redactUrlCredentials(monitor.baseUrl) : undefined,
+      ...(monitor.provider === "sentry"
+        ? {
+            organization: monitor.organization,
+            project: monitor.project,
+            baseUrl: monitor.baseUrl ? redactUrlCredentials(monitor.baseUrl) : undefined,
+          }
+        : { service: monitor.service, site: monitor.site }),
       envFile: envFile(monitor.envFile),
       envKeys: sortedKeys(monitor.env),
     })),

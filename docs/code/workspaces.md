@@ -76,7 +76,7 @@ Keys not shown here are documented on the page for their feature:
 | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
 | `[[automations]]`                                                                                                                                                                                  | [Recurring Automations](./automations.md)                                                            |
 | `[[estimations]]`                                                                                                                                                                                  | [Story Points Estimation](./story-points-estimation.md#scheduled-estimation-with-the-worker)         |
-| `[[error_monitors]]`                                                                                                                                                                               | [Sentry Auto-fixes](./sentry-integration.md)                                                         |
+| `[[error_monitors]]`                                                                                                                                                                               | [Sentry Auto-fixes](./sentry-integration.md), [Datadog Auto-fixes](./datadog-integration.md)                                                         |
 | `[workspace].conflict_resolution*`, `auto_merge*`, `ci_failure_fix`; `[[repos]].sync_team_prs`, `auto_merge_team_prs`, `auto_merge_safe_paths`, `auto_merge_deny_paths`, `auto_merge_review_paths` | [PR Follow-up](./pr-follow-up.md)                                                                    |
 | `[worker.schedule]`, `[worker].auto_update`, `[workspace].dashboard_port`                                                                                                                          | [Worker Daemon](./worker.md)                                                                         |
 | `[dashboard].allowed_origins`, `tailscale_autodetect`                                                                                                                                              | [Dashboard](./dashboard-access.md#allowed-origins)                                                   |
@@ -109,7 +109,7 @@ mode = "automations_only"
 
 In this mode, whatever credentials are set (including `GITHUB_TOKEN` and a relay pairing):
 
-- Off: tracker polling, Sentry monitors, `[[estimations]]`, and relay events. `[defaults].tracker` is not required, and `task_query` or `[[teams]]` are ignored.
+- Off: tracker polling, Sentry and Datadog monitors, `[[estimations]]`, and relay events. `[defaults].tracker` is not required, and `task_query` or `[[teams]]` are ignored.
 - Off: PR review feedback, @mentions, CI fixes, conflict resolution, base sync, auto-merge, and stacked-PR maintenance, on GitHub and GitLab.
 - No task opens a PR. Every `[[automations]]` entry must have `open_pr = false`; one with `open_pr = true` fails config validation. PR flags in `[defaults].worker_task_args` (`--create-pr`, `--auto-review`) are dropped.
 - `devintern worker add` tasks still run, because each one is an explicit operator action. They commit to a local branch in their worktree and do not push or open a PR. Because no task opens a PR, `worker add --after` and `Depends on:` dependencies are rejected; enqueue a follow-up once the task it builds on has finished.
@@ -158,7 +158,7 @@ labels = ["web"]
 - A team with `repo` sends every task to that repository and ignores routing rules. It cannot also have team-scoped rules.
 - A team without `repo` uses rules that name it plus rules with no `team`. It needs at least one applicable rule in a multi-repo workspace.
 - Credentials layer as workspace `.env`, then the team's `env_file`, then `[teams.env]`. The shared `.env` can also hold team-specific values named `<TRACKER>_<TEAM>_<SETTING>`, for example `JIRA_PLATFORM_API_TOKEN`. The team name is uppercased, and characters other than letters and digits become `_`.
-- Once any team exists, `[defaults].task_query` is no longer polled on its own. A workspace with only automations, estimations, or Sentry monitors needs no task query at all.
+- Once any team exists, `[defaults].task_query` is no longer polled on its own. A workspace with only automations, estimations, or error monitors needs no task query at all.
 - Connect each team to the [relay](./relay.md) separately: `devintern worker connect jira --team platform`.
 
 ## Pipelines for the fleet and per repository
@@ -239,7 +239,7 @@ max_open_prs = 1    # replaces the default; 0 means no limit
 ```
 
 - **What counts:** every open pull request DevIntern created in that repository, including those from tasks you added yourself, plus running tasks that may still open one. Your teammates' pull requests do not count.
-- **What waits:** new tracker tickets, Sentry fixes, and scheduled automations with `open_pr = true`. A waiting ticket is not commented on or moved, and starts by itself, usually within a few minutes and at most about 15, after a pull request is merged or closed. A waiting automation runs once, even if it missed several occurrences.
+- **What waits:** new tracker tickets, Sentry and Datadog fixes, and scheduled automations with `open_pr = true`. A waiting ticket is not commented on or moved, and starts by itself, usually within a few minutes and at most about 15, after a pull request is merged or closed. A waiting automation runs once, even if it missed several occurrences.
 - **What never waits:** review feedback, `@mentions`, CI fixes, conflict resolution, and auto-merge; a ticket that already has an open DevIntern pull request; automations without `open_pr = true`; and anything a person starts, such as `devintern worker add`, a retry, or **Run now**.
 
 `devintern worker queue` and the dashboard's **Queued** list show the waiting tickets with the reason, and `devintern worker status` shows each repository's count. A change applies as soon as the worker reloads `workspace.toml`.

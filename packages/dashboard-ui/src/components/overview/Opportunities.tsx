@@ -1,8 +1,9 @@
 /**
- * "Worth trying" in the Overview's Advisor section: automations that fit a
- * repository. They are not problems, so they have no severity and no warning
- * color. Dismiss, Reopen and Try it once need `act`, Add automation (whose
- * dialog offers the trial too) needs `admin`, and Discuss opens a workspace chat, which needs `admin` too.
+ * "Worth trying" in the Overview's Advisor section: automations and
+ * connections a repository could gain from. They are not problems, so they have
+ * no severity and no warning color. Dismiss, Reopen and Try it once need `act`,
+ * Add automation (whose dialog offers the trial too) needs `admin`, and Discuss
+ * opens a workspace chat, which needs `admin` too.
  */
 
 import { FlaskConical, MessageSquare, Plus } from "lucide-react";

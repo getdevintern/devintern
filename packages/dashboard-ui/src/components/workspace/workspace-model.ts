@@ -11,6 +11,7 @@
 import type {
   WorkspaceConfigView,
   WorkspaceEnvFileView,
+  WorkspaceErrorMonitorView,
   WorkspaceRoutingRule,
   WorkspaceScheduleView,
 } from "@/lib/api-workspace";
@@ -75,11 +76,19 @@ const TRACKER_LABELS: Record<string, string> = {
   gitlab: "GitLab",
   markdown: "Markdown",
   sentry: "Sentry",
+  datadog: "Datadog",
 };
 
 /** Display name for a tracker or provider kind. */
 export function trackerLabel(kind: string): string {
   return TRACKER_LABELS[kind.toLowerCase()] ?? kind;
+}
+
+/** What a monitor watches: a Datadog service or a Sentry `organization/project`. */
+export function monitorTarget(monitor: WorkspaceErrorMonitorView): string {
+  return monitor.provider === "datadog"
+    ? (monitor.service ?? "")
+    : `${monitor.organization}/${monitor.project}`;
 }
 
 /** Human criteria of a routing rule: `project DEV`, `labels a, b`, `components api`. */
@@ -221,7 +230,10 @@ export function buildWorkspaceFlow(config: WorkspaceConfigView): WorkspaceFlow {
       title: monitor.id,
       badge: trackerLabel(monitor.provider),
       query: monitor.query,
-      note: `project ${monitor.organization}/${monitor.project}`,
+      note:
+        monitor.provider === "datadog"
+          ? `service ${monitorTarget(monitor)}`
+          : `project ${monitorTarget(monitor)}`,
       routes: [
         {
           kind: "fixed",
