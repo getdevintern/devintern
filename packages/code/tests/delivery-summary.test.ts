@@ -606,7 +606,14 @@ describe("a blocked outcome after auto-review", () => {
     // An uncommitted "still blocked" cannot replace the outcome, but it contradicts the "done".
     expect(settle([fix(done), fix({ fixOutcome: still, fixCommitted: false })])).toEqual(original);
     const partial = { status: "partial", reason: "docs are missing" } as const;
-    expect(settle([fix({ fixOutcome: partial, fixCommitted: true })])).toEqual(partial);
+    const committedPartial = fix({ fixOutcome: partial, fixCommitted: true });
+    expect(settle([committedPartial])).toEqual(partial);
+    // An uncommitted "partial" also contradicts a "done", but not a committed "partial".
+    const uncommittedPartial = fix({ fixOutcome: partial, fixCommitted: false });
+    expect(settle([fix(done), uncommittedPartial])).toEqual(original);
+    expect(settle([committedPartial, uncommittedPartial])).toEqual(partial);
+    // A committed "done" after it still counts.
+    expect(settle([uncommittedPartial, fix(done)])).toEqual({ status: "done" });
   });
 
   test("work outside the repository keeps the outcome at best partial", () => {

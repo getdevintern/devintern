@@ -63,9 +63,10 @@ export function fixPassOutcomeFields(
  * when the original stands.
  *
  * The latest report from a pass with committed changes wins. `noop` does not
- * answer whether the blocker is gone, so it is ignored. A later `blocked`
- * report without committed changes cannot replace the original, but it does
- * contradict an earlier `done`, so the original stands again.
+ * answer whether the blocker is gone, so it is ignored. A later report without
+ * committed changes cannot replace the original, but the original stands again
+ * when that report contradicts an earlier one: `blocked` contradicts any
+ * improvement, `partial` contradicts `done`.
  */
 export function reviewedOutcome(
   result: Pick<AutoReviewLoopResult, "history" | "stopReason">,
@@ -74,8 +75,14 @@ export function reviewedOutcome(
   let outcome: ImplementationOutcome | undefined;
   for (const { fixOutcome, fixCommitted } of result.history) {
     if (!fixOutcome || fixOutcome.status === "noop") continue;
-    if (fixCommitted) outcome = fixOutcome;
-    else if (fixOutcome.status === "blocked") outcome = undefined;
+    if (fixCommitted) {
+      outcome = fixOutcome;
+    } else if (
+      fixOutcome.status === "blocked" ||
+      (fixOutcome.status === "partial" && outcome?.status === "done")
+    ) {
+      outcome = undefined;
+    }
   }
   return outcome;
 }
