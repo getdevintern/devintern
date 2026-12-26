@@ -11,10 +11,11 @@ import { validateCatalog } from "../automation/catalog";
 import type { CatalogPack } from "../automation/catalog";
 import {
   freePackAutomationId,
-  INSTALLED_PACK_COMMENT,
   installedPromptMatches,
   packPromptText,
 } from "../automation/install";
+import { packInstallsFromComments } from "../automation/pack-comment";
+import type { PackInstall } from "../automation/pack-comment";
 import { gitLabProjectFromRemote, gitHubSlugFromRemote } from "../workspace/env";
 import { parseWorkspaceConfig } from "../workspace/config";
 import type { RepoConfig, WorkspaceConfig } from "../workspace/config-types";
@@ -40,36 +41,8 @@ const CHECKOUT_NAMES = [BASE_WORKTREE_NAME, PR_JOB_WORKTREE_NAME];
 export interface PackWorkspace {
   config: WorkspaceConfig;
   workspaceDir: string;
-  /** Automation id → pack id, from the comments `automations add` writes. */
-  installedFrom: ReadonlyMap<string, string>;
-}
-
-/**
- * Pack ids named by the comment directly above an `[[automations]]` entry, by
- * the entry's automation id. The TOML parser drops comments, so this reads the
- * text; a comment it cannot place is left out.
- */
-export function packIdsFromComments(toml: string): Map<string, string> {
-  const packs = new Map<string, string>();
-  let packId: string | undefined;
-  let inEntry = false;
-  for (const raw of toml.split("\n")) {
-    const line = raw.trim();
-    if (line.startsWith(INSTALLED_PACK_COMMENT)) {
-      packId = /^"([^"]+)"/.exec(line.slice(INSTALLED_PACK_COMMENT.length))?.[1];
-      inEntry = false;
-    } else if (packId === undefined || line === "" || line.startsWith("#")) {
-      continue;
-    } else if (!inEntry) {
-      inEntry = /^\[\[\s*automations\s*\]\]/.test(line);
-      if (!inEntry) packId = undefined;
-    } else {
-      const id = /^id\s*=\s*["']([^"']+)["']/.exec(line)?.[1];
-      if (id) packs.set(id, packId);
-      if (id || line.startsWith("[")) packId = undefined;
-    }
-  }
-  return packs;
+  /** By automation id, from the comments the pack installer writes. */
+  installedFrom: ReadonlyMap<string, PackInstall>;
 }
 
 /** The workspace as configured now; null when `workspace.toml` is missing or invalid. */
@@ -80,7 +53,7 @@ export function readPackWorkspace(workspaceDir: string): PackWorkspace | null {
     return {
       config: workerWorkspaceView(parseWorkspaceConfig(text, path)),
       workspaceDir,
-      installedFrom: packIdsFromComments(text),
+      installedFrom: packInstallsFromComments(text),
     };
   } catch {
     return null;
@@ -100,7 +73,7 @@ export function installedPackId(
   const prompt = packPromptText(pack);
   return entriesFor(workspace, repo).find(
     (entry) =>
-      workspace.installedFrom.get(entry.id) === pack.id ||
+      workspace.installedFrom.get(entry.id)?.packId === pack.id ||
       installedPromptMatches(entry, prompt, workspace.workspaceDir),
   )?.id;
 }

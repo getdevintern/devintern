@@ -109,6 +109,37 @@ export interface AdvisorOpportunity extends OpportunityDraft {
   dismissedReason?: string;
 }
 
+/**
+ * What an automation added from a pack delivered since then. Counts only, by
+ * the rules of the Statistics page. Neither a problem nor a suggestion.
+ */
+export interface AutomationResult {
+  /** `automation-result:<automationId>`. */
+  key: string;
+  status: "open" | "dismissed";
+  automationId: string;
+  packId: string;
+  repo?: string;
+  /** `Docs drift on web-app`. */
+  title: string;
+  /** `3 PRs merged, 1 open`. */
+  detail: string;
+  /** Install time; earlier runs do not count. */
+  addedAt: number;
+  runs: number;
+  /** Of `runs`, those that ended. */
+  finishedRuns: number;
+  failed: number;
+  /** Distinct PRs of the runs; some can be neither merged nor open. */
+  prs: number;
+  mergedPrs: number;
+  openPrs: number;
+  /** Ad-hoc tasks the runs delegated. */
+  tasks: number;
+  /** Why it was dismissed, when the person gave a reason. */
+  dismissedReason?: string;
+}
+
 /** Body of `GET /api/advisor`. */
 export interface AdvisorReport {
   evaluatedAt: number;
@@ -126,7 +157,13 @@ export interface AdvisorReport {
   opportunities?: AdvisorOpportunity[];
   /** Open opportunities over that limit. */
   moreOpportunities?: number;
+  /**
+   * At most {@link MAX_SHOWN_RESULTS} open ones, newest install first; absent
+   * when they could not be counted.
+   */
+  results?: AutomationResult[];
 }
 
 export const MAX_EVIDENCE = 5;
 export const MAX_SHOWN_OPPORTUNITIES = 3;
+export const MAX_SHOWN_RESULTS = 3;
