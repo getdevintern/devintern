@@ -7,8 +7,10 @@ import { setAdvisorStatus } from "../src/lib/advisor/change-status";
 import { readAdvisor, storeEvaluation } from "../src/lib/advisor/evaluate";
 import { normalizeTaskTitle } from "../src/lib/advisor/opportunity-checks/repeated-task";
 import { InjectedTaskStore } from "../src/lib/state/injected-tasks";
-import { initPlanSchema } from "../src/lib/state/plans";
+import { enqueuePlan } from "../src/lib/plans/enqueue-plan";
+import { initPlanSchema, PlanStore } from "../src/lib/state/plans";
 import { runWorkerReadCommand } from "../src/lib/worker/dashboard-read-cli";
+import { enqueueInjectedTask } from "../src/lib/workspace/injected-enqueue";
 import { AdvisorFixture, DAY, HOUR, NOW } from "./advisor-fixture";
 
 const toml = (...repos: string[]) =>
@@ -199,14 +201,20 @@ describe("repeated-task", () => {
     initPlanSchema(fixture.db);
     const exclude: ((taskKey: string) => void)[] = [
       (task_key) =>
-        void fixture.insert("plan_tasks", {
+        void fixture.insert("plan_events", {
           plan_id: "p",
-          local_id: "a",
-          position: 0,
-          title: "t",
-          brief: "b",
-          repo: "web",
-          task_key,
+          at: NOW - DAY,
+          kind: "enqueued",
+          actor: "local:add",
+          detail: JSON.stringify({ tasks: [{ localId: "a", taskKey: task_key }] }),
+        }),
+      (task_key) =>
+        void fixture.insert("plan_events", {
+          plan_id: "p",
+          at: NOW - DAY,
+          kind: "supervisor_add_task",
+          actor: "supervisor",
+          detail: JSON.stringify({ taskKey: task_key, localId: "b" }),
         }),
       (task_key) =>
         void fixture.insert("run_suggestions", {
@@ -216,6 +224,15 @@ describe("repeated-task", () => {
           title: "t",
           body: "b",
           task_key,
+          acted_at: NOW - DAY,
+        }),
+      (task_key) =>
+        void fixture.insert("run_outputs", {
+          run_id: 1,
+          kind: "injected_task",
+          ref_key: task_key,
+          data: "{}",
+          created_at: NOW - DAY,
         }),
       (task_key) => void fixture.run({ task_key, automation_id: "nightly" }),
     ];
@@ -255,6 +272,89 @@ describe("repeated-task", () => {
     expect(keys()).toHaveLength(1);
     // The oldest leaves the 60 days.
     expect(keys(NOW + 39 * DAY)).toEqual([]);
+  });
+
+  describe("with the keys the queue derives from titles, which it reuses after a prune", () => {
+    const RETENTION = 30 * DAY;
+    const TITLE = "Update the changelog";
+    let store: InjectedTaskStore;
+    beforeEach(() => {
+      store = new InjectedTaskStore(fixture.dbPath);
+    });
+    afterEach(() => store.close());
+
+    const settle = ({ id }: { id: number }) => {
+      expect(store.claimNext()?.id).toBe(id);
+      store.finish(id, "done");
+    };
+    const add = () => {
+      const { task } = enqueueInjectedTask(store, fixture.workspaceDir, {
+        repo: "web",
+        title: TITLE,
+        body: "",
+      });
+      settle(task);
+      return task.taskKey;
+    };
+    /** The worker's daily pass and prune, from day `from` up to and including day `to`. */
+    const workerRuns = (from: number, to: number) => {
+      for (let day = from; day <= to; day++) {
+        setSystemTime(new Date(NOW + day * DAY + HOUR));
+        storeEvaluation({ ...fixture.target, now: Date.now() });
+        store.pruneSettled(RETENTION);
+      }
+    };
+
+    test("one task every 15 days fires at the fourth", () => {
+      const taskKeys: string[] = [];
+      for (const day of [0, 15, 30, 45]) {
+        expect(keys(Date.now())).toEqual([]);
+        setSystemTime(new Date(NOW + day * DAY));
+        // The third takes the first one's key: that one was pruned on day 30.
+        if (day === 30) store.pruneSettled(RETENTION - HOUR);
+        taskKeys.push(add());
+        // Read live, before the worker notes it.
+        if (day === 45) expect(keys(Date.now())).toHaveLength(1);
+        workerRuns(day, day + 14);
+      }
+      expect(new Set(taskKeys).size).toBeLessThan(4);
+      expect(keys(Date.now())).toHaveLength(1);
+    });
+
+    test("a plan's task never counts, and a later task with its key does", () => {
+      const plans = new PlanStore(fixture.dbPath);
+      const plan = plans.create({
+        title: "Release",
+        goal: "Ship it",
+        contract: "",
+        createdBy: "local:add",
+        tasks: [{ localId: "a", title: TITLE, brief: "Do it.", repo: "web", dependsOn: [] }],
+      });
+      plans.close();
+      const enqueued = enqueuePlan({
+        workspaceDir: fixture.workspaceDir,
+        planId: plan.id,
+        actor: "local:add",
+      });
+      if (!enqueued.ok) throw new Error(enqueued.error);
+      const planKey = enqueued.tasks[0]!.taskKey;
+      settle(store.getByTaskKey(planKey)!);
+      // As when the queue releases the key: only the plan's own record is left.
+      fixture.db.run("UPDATE injected_tasks SET idempotency_key = NULL");
+      workerRuns(0, 31);
+
+      setSystemTime(new Date(NOW + 32 * DAY));
+      expect(add()).toBe(planKey);
+      for (const day of [33, 34]) {
+        setSystemTime(new Date(NOW + day * DAY));
+        add();
+      }
+      workerRuns(34, 34);
+      // The plan's task is within the 60 days, and would be the fourth.
+      expect(keys(Date.now())).toEqual([]);
+      add();
+      expect(keys(Date.now())).toHaveLength(1);
+    });
   });
 
   test("a database that predates the needed columns keeps the stored state", () => {
