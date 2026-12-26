@@ -9,6 +9,7 @@ import type { Database } from "bun:sqlite";
 import { optionalNumber, optionalString, parseRowObject, requireNumber } from "./row-parse";
 import type { RowRecord } from "./row-parse";
 import { cacheWriteSql } from "./run-agent-usage";
+import { notTrialSql } from "./run-trial";
 
 const CONTEXT = "pull request work";
 
@@ -101,6 +102,7 @@ export class RunPrWorkReader {
          FROM runs
          WHERE origin <> 'estimate'
            AND (pr_number IS NOT NULL OR pr_url IS NOT NULL OR task_key IS NOT NULL)
+           AND ${notTrialSql(this.db)}
          ORDER BY started_at, id`,
       )
       .all()

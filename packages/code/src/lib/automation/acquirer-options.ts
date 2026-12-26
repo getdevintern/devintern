@@ -1,9 +1,10 @@
 /** Construction options of the automation scheduler. */
 
 import type { RunOrigin } from "../state/run-recorder";
-import type { AutomationRunContext } from "./acquirer";
+import type { AutomationRunContext, AutomationTrigger } from "./acquirer";
 import type { SpawnedAutomationRun } from "./automation-process";
 import type { AutomationConfig } from "./config";
+import type { TrialRequest, TrialResolution } from "./trial";
 
 /** What an {@link AutomationAcquirer} is built from. */
 export interface AutomationAcquirerOptions {
@@ -25,7 +26,10 @@ export interface AutomationAcquirerOptions {
    * {@link JobNotStartedError} means admission was refused (hold or shutdown):
    * a scheduled occurrence then becomes due again.
    */
-  resolveContext: (automation: AutomationConfig) => Promise<AutomationRunContext | null>;
+  resolveContext: (
+    automation: AutomationConfig,
+    trigger: AutomationTrigger,
+  ) => Promise<AutomationRunContext | null>;
   /**
    * Whether the worker rejects new admissions right now. Due occurrences are
    * not claimed while it does. Defaults to never.
@@ -38,6 +42,13 @@ export interface AutomationAcquirerOptions {
     automation: AutomationConfig,
     context: AutomationRunContext,
   ) => SpawnedAutomationRun;
+  /** Test-only runner override for trials. */
+  spawnTrialRun?: (
+    automation: AutomationConfig,
+    context: AutomationRunContext,
+  ) => SpawnedAutomationRun;
+  /** Choose what a trial runs; without it only configured automations can be tried. */
+  resolveTrial?: (request: TrialRequest, automations: AutomationConfig[]) => TrialResolution;
   leaseMs?: number;
   heartbeatMs?: number;
   terminationGraceMs?: number;
@@ -57,7 +68,7 @@ export interface AutomationAcquirerOptions {
    * for unpinned entries, the pinned harness's own window otherwise.
    */
   harnessBlockedUntil?: (automation: AutomationConfig) => number | null;
-  /** `true` while the entry must not run (needs a paid license); it stays due. */
+  /** `true` while the entry must not run (needs a paid license, open PR limit); it stays due. */
   isHeld?: (automation: AutomationConfig) => boolean;
   /** Workspace home that relative `prompt_file` paths start at; defaults to the resolved one. */
   workspaceDir?: string;

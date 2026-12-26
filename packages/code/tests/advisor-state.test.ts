@@ -6,7 +6,7 @@ import type { AdvisorCheck } from "../src/lib/advisor/check";
 import { readAdvisor, setFindingStatus, storeEvaluation } from "../src/lib/advisor/evaluate";
 import type { AdvisorTarget } from "../src/lib/advisor/evaluate";
 import { mergeFindings } from "../src/lib/advisor/finding-state";
-import type { StoredFinding } from "../src/lib/advisor/finding-state";
+import type { EvaluatedChecks, StoredFinding } from "../src/lib/advisor/finding-state";
 import { readStoredFindings } from "../src/lib/advisor/finding-store";
 import { startAdvisor } from "../src/lib/advisor/scheduler";
 import type { FindingDraft } from "../src/lib/advisor/types";
@@ -27,13 +27,15 @@ function draft(value: number, lowerIsBetter = true): FindingDraft {
 }
 
 const NONE: ReadonlySet<string> = new Set();
+const NO_MARKS: EvaluatedChecks["judgedAfter"] = new Map();
 const seen = (value: number, lowerIsBetter?: boolean) => ({
   drafts: [draft(value, lowerIsBetter)],
   unknownChecks: NONE,
   skippedChecks: NONE,
   unjudgedKeys: NONE,
+  judgedAfter: NO_MARKS,
 });
-const nothing = { drafts: [], unknownChecks: NONE, skippedChecks: NONE, unjudgedKeys: NONE };
+const nothing = { ...seen(0), drafts: [] };
 const DEMO: ReadonlySet<string> = new Set(["demo"]);
 
 function dismissed(value: number, lowerIsBetter = true): StoredFinding {
@@ -128,11 +130,13 @@ describe("advisor evaluation", () => {
   const demo: AdvisorCheck = {
     id: "demo",
     nextStep: () => "",
+    countRuns: () => 0,
     run: () => ({ findings: value === undefined ? [] : [draft(value)] }),
   };
   const broken: AdvisorCheck = {
     id: "broken",
     nextStep: () => "",
+    countRuns: () => 0,
     run: () => {
       throw new Error("boom");
     },
@@ -159,6 +163,51 @@ describe("advisor evaluation", () => {
       { status: "open", firstSeenAt: NOW, lastSeenAt: NOW + 5 },
     ]);
     expect(readStoredFindings(fixture.db)).toMatchObject([{ lastSeenAt: NOW }]);
+  });
+
+  const DAY = 24 * HOUR;
+  const shown = (now: number) => readAdvisor(target(now), { all: true }).findings[0];
+
+  test("a finding is undated until its opening is stored, then keeps that date", () => {
+    for (const now of [NOW, NOW + 20 * HOUR]) {
+      expect(shown(now).status).toBe("open");
+      expect(shown(now)).not.toHaveProperty("openedAt");
+    }
+    storeEvaluation(target(NOW + DAY));
+    storeEvaluation(target(NOW + 2 * DAY));
+    expect(shown(NOW + 3 * DAY)).toMatchObject({ firstSeenAt: NOW + DAY, openedAt: NOW + DAY });
+  });
+
+  test("a resolved finding that returns is dated from its return", () => {
+    storeEvaluation(target());
+    value = undefined;
+    storeEvaluation(target(NOW + DAY));
+    expect(shown(NOW + DAY).status).toBe("resolved");
+    expect(shown(NOW + DAY)).not.toHaveProperty("openedAt");
+    value = 0.2;
+    expect(shown(NOW + 60 * DAY)).toMatchObject({ status: "open", firstSeenAt: NOW });
+    expect(shown(NOW + 60 * DAY)).not.toHaveProperty("openedAt");
+    storeEvaluation(target(NOW + 60 * DAY));
+    storeEvaluation(target(NOW + 61 * DAY));
+    expect(shown(NOW + 61 * DAY)).toMatchObject({ firstSeenAt: NOW, openedAt: NOW + 60 * DAY });
+  });
+
+  test("a dismissal keeps the opening date, unless reopening resolves the finding", () => {
+    setFindingStatus(target(), KEY, { status: "dismissed" });
+    expect(setFindingStatus(target(NOW + DAY), KEY, { status: "open" })).toMatchObject({
+      finding: { status: "open", openedAt: NOW },
+    });
+    setFindingStatus(target(NOW + DAY), KEY, { status: "dismissed" });
+    const skipping: AdvisorCheck = { ...demo, run: () => ({ skipped: "too little data" }) };
+    const change = setFindingStatus(target(NOW + DAY, [skipping]), KEY, { status: "open" });
+    expect(change).toMatchObject({ finding: { status: "resolved" } });
+    expect(change).not.toHaveProperty("finding.openedAt");
+  });
+
+  test("an open finding stored without an opening date counts from its first sighting", () => {
+    storeEvaluation(target());
+    fixture.db.run("UPDATE advisor_findings SET finding = json_remove(finding, '$.openedAt')");
+    expect(shown(NOW + DAY).openedAt).toBe(NOW);
   });
 
   test("dismisses a finding the worker has not stored yet, and reopens it", () => {

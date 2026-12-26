@@ -4,7 +4,7 @@ sidebarLabel: "Worker"
 description: "Use when running DevIntern as a long-running worker that picks up tracker tasks, handles PR reviews and CI failures, and runs as a service."
 section: "Automation"
 order: 2
-dateModified: 2026-12-08
+dateModified: 2026-12-25
 ---
 
 # Worker Daemon
@@ -66,7 +66,7 @@ After the checks, a **What this worker will do** section shows what the worker a
 | Also    | Automations (and how many have `open_pr = true`), Sentry monitors, ad-hoc tasks, and the flags tasks run with (`worker_task_args`)                                                                                                                                                                                                                                                                   |
 | Repo    | Whether it opens PRs (`--create-pr` in `worker_task_args`, or an automation with `open_pr = true`) and handles review feedback, @mentions, CI fixes (`ci_failure_fix`), conflicts (`conflict_resolution`), and auto-merge (`auto_merge`), with the reason when off. On GitHub all of these need a GitHub sign-in or `GITHUB_TOKEN` (a custom GitHub App also works without the relay); GitLab needs a code-host token and has no @mentions or auto-merge |
 | Agent   | The `AGENT_HARNESS` chain and the account each agent uses when it can tell: Codex ChatGPT login or API key (`~/.codex/auth.json`, `OPENAI_API_KEY`, `CODEX_API_KEY`); Claude Code subscription login, `CLAUDE_CODE_OAUTH_TOKEN`, or `ANTHROPIC_API_KEY` (use `claude setup-token` for a worker; see [Credentials for unattended workers](./agent-harness.md#credentials-for-unattended-workers)). Otherwise `unknown`                                                                                                                                                    |
-| Limits  | `max_concurrency`, `max_concurrency_per_repo`, the service memory budget and per-job cap (Linux), `AGENT_HARNESS_TIMEOUT_MINUTES`, `DEVINTERN_AGENT_START_MAX_ATTEMPTS`, quiet hours (`[worker.schedule]`), daily caps (`max_runs_per_day`, `max_agent_minutes_per_day`), and that agent usage limits are detected and waited out                                                                                                                                 |
+| Limits  | `max_concurrency`, `max_concurrency_per_repo`, the service memory budget and per-job cap (Linux), `AGENT_HARNESS_TIMEOUT_MINUTES`, `DEVINTERN_AGENT_START_MAX_ATTEMPTS`, quiet hours (`[worker.schedule]`), daily caps (`max_runs_per_day`, `max_agent_minutes_per_day`), the open pull request limit (`max_open_prs`) when set, and that agent usage limits are detected and waited out                                                                                                                                 |
 
 Turning PR creation off does not turn off @mentions: with `GITHUB_TOKEN` set, the worker still answers @mentions from users with push access on any pull request. A worker without GitHub credentials shows `no review, @mention, CI, conflict or auto-merge handling: no GITHUB_TOKEN` for each GitHub repository.
 

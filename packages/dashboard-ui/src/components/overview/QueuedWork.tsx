@@ -44,6 +44,7 @@ function usageLimitWaitText(wait: NonNullable<QueuedWorkItem["usageLimitWait"]>)
 /** Short reason of an item the worker's supervisor is holding back. */
 function waitingText(waitingOn: NonNullable<QueuedWorkItem["waitingOn"]>): string {
   if (waitingOn === "daily-cap") return "Daily cap reached";
+  if (waitingOn === "open-pr-limit") return "Waiting for review";
   if (waitingOn === "exclusive") return "Waiting for this PR";
   if (waitingOn === "memory") return "Waiting for free memory";
   if (waitingOn === "disk") return "Waiting for free disk space";
@@ -58,6 +59,7 @@ function messageLabel(item: QueuedWorkItem): string {
 
 function blockReasonLabel(waitingOn: QueuedWorkItem["waitingOn"]): string {
   if (waitingOn === "daily-cap") return "Daily cap";
+  if (waitingOn === "open-pr-limit") return "Open pull requests";
   return waitingOn === "disk" ? "Disk" : "Memory";
 }
 

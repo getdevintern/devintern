@@ -49,6 +49,10 @@ import { deferredSession } from "../state/agent-session-record";
 import { preserveDeadTaskWork, recordSetupFailedRun } from "./fleet-run-records";
 import { settleScheduleError, settleStoppedOrWaiting } from "./fleet-run-settlement";
 import type { TrackerDependencyGate } from "./tracker-dependency-gate";
+import { mergeAbortSignals } from "./merge-abort-signals";
+import { openPrAdmission } from "./open-pr-admission";
+import type { OpenPrAdmission } from "./open-pr-admission";
+import { getOpenPrLimiter } from "../worker/open-pr-limit";
 import type { AgentSelection } from "../agent/selection";
 import { claimTask, findTaskClaim, tasksClaimedElsewhere } from "./task-claims";
 import type { TaskClaim } from "./task-claims";
@@ -264,6 +268,7 @@ export function createWorkspaceTaskAcquirer(deps: WorkspaceTaskAcquirerDeps): Ta
   const execute = createGatedFleetTaskExecutor(deps, {
     source,
     dependencyGate: deps.dependencyGate,
+    holdAtOpenPrLimit: true,
   });
 
   // The acquirer's executeTask only receives the task key; remember each
@@ -309,6 +314,7 @@ export function createWorkspaceTaskAcquirer(deps: WorkspaceTaskAcquirerDeps): Ta
       const keys = new Set(tasks.map((task) => task.key));
       try {
         deps.onPolledTasks?.(keys);
+        getOpenPrLimiter()?.retainTickets(team?.name, keys);
         pruneUnpolledUsageLimitWaits(workspaceDbPath(deps.workspaceDir), {
           team: team?.name,
           keys,
@@ -426,6 +432,11 @@ export type FleetExecutorOptions = {
    */
   dependencyGate?: TrackerDependencyGate;
   /**
+   * Hold the run (`"waiting"`) while its repository is at `max_open_prs`. Set
+   * for work the worker finds by itself; work a person asked for only counts.
+   */
+  holdAtOpenPrLimit?: boolean;
+  /**
    * Harness/model/effort chosen for this one task (an ad-hoc task's advanced
    * options). A harness pins the child to that agent and opts it out of the
    * failover chain, like a pinned automation.
@@ -444,24 +455,6 @@ export type FleetExecutorOptions = {
    */
   isCancelled?: () => boolean;
 };
-
-/** Combine the supervisor's drain signal with a caller's cancellation signal. */
-function mergeAbortSignals(primary: AbortSignal, secondary?: AbortSignal): AbortSignal {
-  if (!secondary) return primary;
-  if (primary.aborted) return primary;
-  if (secondary.aborted) return secondary;
-  const controller = new AbortController();
-  const forward = (source: AbortSignal) => () => {
-    if (!controller.signal.aborted) controller.abort((source as { reason?: unknown }).reason);
-  };
-  const onPrimary = forward(primary);
-  const onSecondary = forward(secondary);
-  primary.addEventListener("abort", onPrimary, { once: true });
-  secondary.addEventListener("abort", onSecondary, { once: true });
-  // The combined signal never outlives the run; dropping listeners on abort is
-  // enough, and the pipeline's child close settles the job.
-  return controller.signal;
-}
 
 /**
  * Build the fleet execute step: route a task to its repo and run it in a
@@ -488,8 +481,7 @@ export function createFleetTaskExecutor(
   const execute = createGatedFleetTaskExecutor(deps, options);
   return async (taskKey, routable, onOutcome) => {
     const result = await execute(taskKey, routable, onOutcome);
-    // Only a dependency gate produces "waiting"; never report work that did
-    // not start as done.
+    // Only a gate produces "waiting"; never report work that did not start as done.
     return result === "waiting" ? "deferred" : result;
   };
 }
@@ -525,12 +517,21 @@ function currentTeam(config: WorkspaceConfig, team: TeamConfig | undefined) {
   return team ? (findTeam(config, team.name) ?? team) : undefined;
 }
 
-/** Report a run of a held repository (needs a paid license) as not started. */
-async function holdBack(repo: string, options: FleetExecutorOptions): Promise<boolean> {
-  if (await allowsRepo(repo)) return false;
-  options.onDeferred?.("repo_held", repo);
-  options.onNotAdmitted?.();
-  return true;
+/**
+ * Whether a run may not start in its repository now: it needs a paid license
+ * (reported as not started), or it is at `max_open_prs`.
+ */
+async function holdBack(
+  repo: string,
+  options: FleetExecutorOptions,
+  opensPrs: { admission: OpenPrAdmission; args: string[] },
+): Promise<boolean> {
+  if (!(await allowsRepo(repo))) {
+    options.onDeferred?.("repo_held", repo);
+    options.onNotAdmitted?.();
+    return true;
+  }
+  return opensPrs.admission.isHeld(repo, opensPrs.args);
 }
 
 /** Which repo a polled task belongs to, under its team's routing rules. */
@@ -841,7 +842,8 @@ async function runFleetTaskAttempt(input: {
 
 /**
  * {@link createFleetTaskExecutor} with an optional native-blocker gate
- * (`options.dependencyGate`): a held-back ticket resolves to `"waiting"`.
+ * (`options.dependencyGate`) and open pull request limit
+ * (`options.holdAtOpenPrLimit`): a held-back ticket resolves to `"waiting"`.
  * `onOutcome` receives the status a cleanly exited run recorded.
  *
  * A ticket another run already holds (see `task-claims.ts`) resolves to
@@ -873,6 +875,7 @@ export function createGatedFleetTaskExecutor(
     taskKey: string,
     routable: RoutableTask,
     claim: TaskClaim,
+    openPrs: OpenPrAdmission,
     onOutcome?: (outcome: RunOutcomeHint) => void,
   ): Promise<TaskPollOutcome> => {
     // Read per run: live config reloads must apply to subsequent work.
@@ -917,7 +920,9 @@ export function createGatedFleetTaskExecutor(
 
     // A held repository is not started at all: no claim on an agent, no git,
     // and no tracker side effect. The ticket is checked again on a later poll.
-    if (await holdBack(repo.name, options)) return "waiting";
+    if (await holdBack(repo.name, options, { admission: openPrs, args: extraArgs })) {
+      return "waiting";
+    }
 
     // Defer before touching git: when the whole harness chain is usage-limited
     // or cooling down, the CLI child would exit without starting work, yet the
@@ -939,6 +944,9 @@ export function createGatedFleetTaskExecutor(
       if (gate.kind !== "ready") return "waiting";
       stackedOn = gate.stackedOn;
     }
+    // Checked and taken in one step: another ticket may have been admitted
+    // while the gate above was reading the tracker.
+    if (!openPrs.reserve(repo.name, extraArgs)) return "waiting";
 
     try {
       return await supervisor.schedule({
@@ -972,15 +980,19 @@ export function createGatedFleetTaskExecutor(
   };
 
   return async (taskKey, routable, onOutcome) => {
-    const held = claimTask(workspaceDir, deps.team?.name, taskKey, sourceOf(deps.team));
+    const source = sourceOf(deps.team);
+    const held = claimTask(workspaceDir, deps.team?.name, taskKey, source);
     if (!held) {
       options.onDeferred?.("claimed");
       return "deferred";
     }
+    const openPrs = openPrAdmission({ taskKey, options, team: deps.team, config, source });
     try {
-      return await execute(taskKey, routable, held.claim, onOutcome);
+      return await execute(taskKey, routable, held.claim, openPrs, onOutcome);
     } finally {
+      // First: a claim that leaks defers every later run of the ticket.
       held.release();
+      openPrs.settle();
     }
   };
 }

@@ -628,6 +628,7 @@
   outline-offset: -2px;
 }
 
+#ov-advisor:focus-visible,
 #ov-harnesses:focus-visible {
   outline-offset: 6px;
 }
@@ -637,6 +638,7 @@
   animation: ov-reveal 1.5s ease-out;
 }
 
+#ov-advisor.ov-reveal,
 #ov-harnesses.ov-reveal {
   --ov-reveal-offset: 6px;
 }

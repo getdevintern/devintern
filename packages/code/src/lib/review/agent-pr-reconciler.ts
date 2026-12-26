@@ -259,6 +259,12 @@ export function agentPrStateCursorSource(repo: string, prNumber: number): string
   return `github:pr:${repo}#${prNumber}`;
 }
 
+/** Whether this worker manages `repo`; GitHub slugs ignore case, and no list allows all. */
+export function isAllowedRepo(allowedRepos: string[] | undefined, repo: string): boolean {
+  if (!allowedRepos || allowedRepos.length === 0) return true;
+  return allowedRepos.some((allowed) => allowed.toLowerCase() === repo.toLowerCase());
+}
+
 /** Stable map key for a PR (same shape as the poller's in-memory cache). */
 export function agentPrKey(repo: string, prNumber: number): string {
   return `${repo.toLowerCase()}#${prNumber}`;
@@ -343,7 +349,7 @@ export async function reconcileOpenAgentPrs(options: {
 
   const summary: AgentPrReconcileSummary = { checked: 0, failed: 0, closed: [] };
   for (const pr of watched) {
-    if (allowedRepos && allowedRepos.length > 0 && !allowedRepos.includes(pr.repo)) {
+    if (!isAllowedRepo(allowedRepos, pr.repo)) {
       continue;
     }
     summary.checked += 1;
@@ -392,7 +398,7 @@ export async function backfillAgentPrCloseReasons(options: {
   const { workerState, github, allowedRepos } = options;
   const rows = workerState
     .listAgentPrsMissingCloseReason()
-    .filter((pr) => !allowedRepos || allowedRepos.length === 0 || allowedRepos.includes(pr.repo))
+    .filter((pr) => isAllowedRepo(allowedRepos, pr.repo))
     .slice(0, options.limit ?? 200);
   let recorded = 0;
   for (const pr of rows) {

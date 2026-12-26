@@ -419,6 +419,14 @@ describe("verify-loops", () => {
       findings: [{ key: "verify-loops:all", metric: { value: 0.273, count: 6, total: 22 } }],
     });
   });
+
+  test("reports exactly a quarter of exactly twenty runs", () => {
+    verifiedRuns(5, 3);
+    verifiedRuns(15, 1);
+    expect(fixture.check(verifyLoops)).toMatchObject({
+      findings: [{ key: "verify-loops:all", metric: { value: 0.25, count: 5, total: 20 } }],
+    });
+  });
 });
 
 describe("recurring-failure", () => {
@@ -442,8 +450,30 @@ describe("recurring-failure", () => {
     expect(fixture.check(recurringFailure)).toMatchObject({
       findings: [{ key: KEY, metric: { value: 5, count: 5, total: 6 } }],
     });
-    fixture.db.run("UPDATE runs SET task_key = 'T-0' WHERE task_key IN ('T-2', 'T-3')");
+    fixture.db.run("UPDATE runs SET task_key = 'T-0' WHERE task_key = 'T-3'");
+    expect(fixture.check(recurringFailure)).toMatchObject({
+      findings: [
+        {
+          key: KEY,
+          detail: expect.stringContaining("5 runs of 3 tasks"),
+          metric: { value: 5, count: 5, total: 6 },
+        },
+      ],
+    });
+    fixture.db.run("UPDATE runs SET task_key = 'T-0' WHERE task_key = 'T-2'");
     expect(fixture.keys(recurringFailure)).toEqual([]);
+  });
+
+  test("names the cause most runs share, and none without one", () => {
+    const enospc = (i: number) =>
+      `push: ENOSPC: no space left on device, open '/tmp/worktree-${i}/task.md'`;
+    fixture.runs(10, (i) => failure(i, { outcome_reason: i === 4 ? "timed out" : enospc(i) }));
+    const detail = '10 runs of 10 tasks in 14 days ended at stage "push" (environment).';
+    expect(fixture.check(recurringFailure)).toMatchObject({
+      findings: [{ detail: `${detail} 9 of 10: no space left on device.` }],
+    });
+    fixture.db.run("UPDATE runs SET outcome_reason = NULL");
+    expect(fixture.check(recurringFailure)).toMatchObject({ findings: [{ detail }] });
   });
 
   test("needs five runs within fourteen days", () => {
@@ -475,6 +505,70 @@ describe("recurring-failure", () => {
   test("all runs of one automation are one task", () => {
     fixture.runs(6, (i) => failure(i, retro({ task_key: `retro-${i}` })));
     expect(fixture.keys(recurringFailure)).toEqual([]);
+  });
+
+  describe("CI repairs", () => {
+    const CI_KEY = "recurring-failure:internal-address_review";
+    const repair = (n: number, seed: SeedRun = {}): SeedRun =>
+      failure(n, {
+        origin: "ci_fix",
+        outcome_class: "internal",
+        failure_stage: "address_review",
+        outcome_reason: "address_review: no space left on device",
+        ...seed,
+      });
+
+    test.each([CI_FIX_NO_CHANGES_REASON, `address_review: ${CI_FIX_NO_CHANGES_REASON}`])(
+      "leaves out no-change repairs: %s",
+      (outcome_reason) => {
+        fixture.runs(6, (i) => repair(i, { outcome_reason }));
+        expect(fixture.keys(recurringFailure)).toEqual([]);
+      },
+    );
+
+    test("no-change repairs do not help other failures reach a threshold", () => {
+      const unchanged = { outcome_reason: `address_review: ${CI_FIX_NO_CHANGES_REASON}` };
+      fixture.runs(4, (i) => repair(i));
+      fixture.runs(3, (i) => repair(i + 4, unchanged));
+      expect(fixture.keys(recurringFailure)).toEqual([]); // 4 runs of 4 tasks
+      fixture.run(repair(0));
+      expect(fixture.check(recurringFailure)).toMatchObject({
+        findings: [{ key: CI_KEY, metric: { value: 5, count: 5, total: 8 } }],
+      });
+      fixture.db.run(
+        "UPDATE runs SET task_key = 'T-0' WHERE task_key IN ('T-2', 'T-3') AND outcome_reason LIKE '%no space%'",
+      );
+      expect(fixture.keys(recurringFailure)).toEqual([]); // 5 runs of 2 tasks
+    });
+
+    test("names a group of only CI repairs, not a mixed or other one", () => {
+      fixture.runs(10, (i) => repair(i % 4));
+      expect(fixture.check(recurringFailure)).toMatchObject({
+        findings: [
+          {
+            key: CI_KEY,
+            title: "CI repairs keep failing",
+            detail:
+              '10 CI repair runs of 4 tasks in 14 days ended at stage "address_review" (internal). ' +
+              "10 of 10: no space left on device.",
+          },
+        ],
+      });
+      const plain = (count: number) => ({
+        findings: [
+          {
+            key: CI_KEY,
+            title: 'Runs keep ending at "address_review"',
+            detail: `${count} runs of 4 tasks in 14 days ended at stage "address_review" (internal). ${count} of ${count}: no space left on device.`,
+          },
+        ],
+      });
+      fixture.run(repair(0, { origin: "pr_mention" }));
+      expect(fixture.check(recurringFailure)).toMatchObject(plain(11));
+      fixture.db.run("DELETE FROM runs WHERE origin = 'ci_fix'");
+      fixture.runs(9, (i) => repair(i % 4, { origin: "pr_mention" }));
+      expect(fixture.check(recurringFailure)).toMatchObject(plain(10));
+    });
   });
 });
 

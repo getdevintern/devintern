@@ -117,3 +117,19 @@ export function hasGitHubAppCredentials(
     env.GITHUB_APP_ID && (env.GITHUB_APP_PRIVATE_KEY_PATH || env.GITHUB_APP_PRIVATE_KEY_BASE64),
   );
 }
+
+/**
+ * Whether the worker's PR follow-ups authenticate as a customer-owned App.
+ * API clients load the App from the worker's own environment, so credentials
+ * in a repository's or team's env do not count.
+ *
+ * @param workerEnv - Environment of the worker process
+ * @param usesHostedApp - Whether the relay delivers GitHub events (follow-ups
+ *   then use tokens only)
+ */
+export function followUpsUseCustomGitHubApp(
+  workerEnv: Record<string, string | undefined>,
+  usesHostedApp: boolean,
+): boolean {
+  return !usesHostedApp && hasGitHubAppCredentials(workerEnv);
+}

@@ -24,6 +24,11 @@ export interface AdvisorCheck {
    */
   nextStep: (finding: AdvisorFinding) => string;
   run: (data: AdvisorData) => CheckResult;
+  /**
+   * Runs in `data` the check judges a finding by, before any threshold. Shown
+   * for a finding marked as fixed that still has too few later runs.
+   */
+  countRuns: (data: AdvisorData, subject: string) => number;
 }
 
 /** The subject part of a finding key. */

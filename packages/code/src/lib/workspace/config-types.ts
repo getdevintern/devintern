@@ -211,6 +211,8 @@ export interface WorkspaceDefaults {
    * `10`; `0` disables). Only harnesses that report quota are affected.
    */
   harnessQuotaReservePercent?: number;
+  /** `max_open_prs`: open DevIntern PRs per repository before new work waits; `0` or unset: no limit. */
+  maxOpenPrs?: number;
 }
 
 /**
@@ -279,6 +281,8 @@ export interface RepoConfig {
   pipelineFile?: string;
   /** Per-repo `usage_limit_resume`; wins over `[defaults]`. */
   usageLimitResume?: UsageLimitResume;
+  /** Per-repo `max_open_prs`; replaces the `[defaults]` value when set (`0`: no limit here). */
+  maxOpenPrs?: number;
   /** Per-repo `auto_merge_safe_paths`; replaces the workspace list when set. */
   autoMergeSafePaths?: string[];
   /** Per-repo `auto_merge_deny_paths`; replaces the workspace list when set. */

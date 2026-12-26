@@ -21,6 +21,8 @@ import type { OverviewResponse } from "../observability/dashboard-overview";
 import { renderAgentStartFailures } from "../observability/agent-start-health";
 import type { AgentStartFailureView } from "../observability/agent-start-health";
 import { queuedDependencyStatus } from "../observability/queued-work";
+import { openPrHoldLines, openPrLimitLines } from "../observability/open-pr-limit-status";
+import type { OpenPrLimitStatus } from "../observability/open-pr-limit-status";
 import { usageLimitWaitMessage } from "../state/usage-limit-waits";
 import type { OpenUsageLimitWait } from "../state/usage-limit-waits";
 import type { QueuedWorkResponse } from "../observability/queued-work";
@@ -61,7 +63,7 @@ export function renderRuns(body: { runs: RunRecord[]; total: number }): string {
   const rows = body.runs.map((run) => [
     String(run.id),
     run.status,
-    run.origin,
+    run.trial ? `${run.origin} (trial)` : run.origin,
     runSubject(run),
     run.repo ?? "-",
     formatTime(run.startedAt),
@@ -125,6 +127,7 @@ export function renderRunDetail(body: {
   const fields: [string, string | number | undefined][] = [
     ["Status", run.status],
     ["Origin", run.origin],
+    ["Trial", run.trial ? "yes (nothing was published)" : undefined],
     ["Task", run.taskKey],
     ["Automation", run.automationId],
     ["Attempt", run.attempt],
@@ -421,6 +424,7 @@ export function renderQueue(body: QueuedWorkResponse): string {
     item.usageLimitWait ? [{ taskKey: item.taskKey, ...item.usageLimitWait }] : [],
   );
   const cancelled = [
+    ...openPrHoldLines(body.items),
     ...usageLimitSection(waits),
     ...agentStartSection(body.agentStartFailures),
     ...renderCancelled(body),
@@ -492,6 +496,7 @@ export function renderStatus(body: {
   relay?: RelayWorkerView | null;
   agentStartFailures?: AgentStartFailureView[];
   dailyCap?: DailyCapStatus;
+  openPrLimits?: OpenPrLimitStatus[];
   usageLimitWaits?: OpenUsageLimitWait[];
   usage?: UsageStatus;
 }): string {
@@ -505,6 +510,7 @@ export function renderStatus(body: {
     `Retries:    ${queue.retries.pending} pending, ${queue.retries.running} running`,
     `Agent PRs:  ${body.agentPrs.open} open, ${body.agentPrs.closed} closed`,
     ...dailyCapLines(body.dailyCap),
+    ...openPrLimitLines(body.openPrLimits),
     ...usageLimitSection(body.usageLimitWaits ?? []),
     ...harnessUsageLines(body.usage),
     ...agentStartSection(body.agentStartFailures),

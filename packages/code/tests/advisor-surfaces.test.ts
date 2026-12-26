@@ -1,11 +1,14 @@
 import { afterEach, beforeEach, expect, setSystemTime, test } from "bun:test";
-import { rmSync } from "fs";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { existsSync, rmSync } from "fs";
 
 import { startDashboardServer } from "../src/dashboard-server";
+import { createDevinternMcpServer } from "../src/lib/mcp/server";
 import { runWorkerAdviseAction } from "../src/lib/worker/advise-command";
 import type { AdviseAction } from "../src/lib/worker/advise-command";
 import { runWorkerReadCommand } from "../src/lib/worker/dashboard-read-cli";
-import { ADVISOR_TOML, AdvisorFixture, NOW } from "./advisor-fixture";
+import { ADVISOR_TOML, AdvisorFixture, HOUR, NOW } from "./advisor-fixture";
 
 const KEY = "automation-failing:retro";
 let fixture: AdvisorFixture;
@@ -36,11 +39,29 @@ const act = (action: AdviseAction, ...args: string[]) =>
     runWorkerAdviseAction(action, [...args, "--workspace", fixture.workspaceDir], io),
   );
 
+/** Every finding as the read-only MCP tool returns it. */
+async function callAdvisorTool(workspaceDir: string): Promise<unknown> {
+  const server = createDevinternMcpServer({ workspaceDir });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  const client = new Client({ name: "test", version: "1.0.0" });
+  await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+  try {
+    const result = await client.callTool({
+      name: "get_advisor_findings",
+      arguments: { all: true },
+    });
+    return result.structuredContent;
+  } finally {
+    await client.close();
+  }
+}
+
 test("--json prints the contract's document, the same as GET /api/advisor", async () => {
   const { code, stdout } = advise("--json");
   expect(code).toBe(0);
   const body = JSON.parse(stdout);
-  expect(body).toMatchObject({ evaluatedAt: NOW, windowDays: 30 });
+  expect(body).toMatchObject({ evaluatedAt: NOW, windowDays: 30, checkCount: 7 });
+  expect(body).not.toHaveProperty("notEvaluated");
   expect(body.findings).toEqual([
     {
       key: KEY,
@@ -125,6 +146,30 @@ test("dismiss hides a finding with its reason, reopen shows it again", () => {
   expect(advise().stdout).toContain("1 open finding");
 });
 
+test("fixed lists a finding with its date and later runs, until reopen takes it back", async () => {
+  expect(act("fixed", KEY).stdout).toContain(`${KEY} is now marked as fixed`);
+  expect(advise().stdout).toContain("No open findings");
+  const failed = { origin: "scheduled", automation_id: "retro", status: "failed" };
+  setSystemTime(new Date(NOW + 3 * HOUR));
+  fixture.run({ ...failed, ago: -HOUR });
+  const listed = advise("--all").stdout;
+  expect(listed).toContain('Automation "retro" keeps failing (fixed)');
+  expect(listed).toContain("Marked as fixed: 2026-11-20, 1 later run so far");
+  const document = JSON.parse(advise("--all", "--json").stdout);
+  expect(document.findings).toMatchObject([
+    { key: KEY, status: "fixed", fixedAt: NOW, laterRuns: 1 },
+  ]);
+  const mcp = await callAdvisorTool(fixture.workspaceDir);
+  expect(mcp).toMatchObject({ findings: [{ key: KEY, status: "fixed", laterRuns: 1 }] });
+
+  fixture.runs(2, { ...failed, ago: -2 * HOUR });
+  expect(advise().stdout).toContain("It came back after being marked as fixed on 2026-11-20");
+  const reopened = JSON.parse(act("reopen", KEY, "--json").stdout);
+  expect(reopened).toMatchObject({ finding: { status: "open", metric: { total: 6 } } });
+  expect(reopened.finding).not.toHaveProperty("fixedAt");
+  expect(JSON.parse(act("fixed", "nope:all", "--json").stdout).errorCode).toBe("not_found");
+});
+
 test("an unknown key and bad arguments fail with the shared error codes", () => {
   const unknown = act("dismiss", "nope:all", "--json");
   expect(unknown.code).toBe(1);
@@ -147,4 +192,91 @@ test("no findings exits 0, unreadable data does not", () => {
   expect(missing.code).toBe(1);
   expect(JSON.parse(missing.stdout).errorCode).toBe("database_unavailable");
   expect(act("dismiss", KEY).code).toBe(1);
+});
+
+test("the dashboard dismisses with an optional reason and reopens, refusing unknown and resolved keys", async () => {
+  const server = startDashboardServer({
+    port: 0,
+    dbPath: fixture.dbPath,
+    queueDbPath: fixture.dbPath,
+    workspaceDir: fixture.workspaceDir,
+  });
+  const base = `http://127.0.0.1:${server.port}/api/advisor`;
+  const post = async (key: string, action: string, body: unknown = {}) => {
+    const response = await fetch(`${base}/findings/${key}/${action}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Origin: new URL(base).origin },
+      body: JSON.stringify(body),
+    });
+    const result = (await response.json()) as { finding?: object; error?: string };
+    return { status: response.status, body: result };
+  };
+  const key = encodeURIComponent(KEY);
+  try {
+    const dismissed = await post(key, "dismiss", { reason: "  Known flake " });
+    expect(dismissed).toMatchObject({
+      status: 200,
+      body: { finding: { key: KEY, status: "dismissed", dismissedReason: "Known flake" } },
+    });
+    expect(dismissed.body.finding).not.toHaveProperty("dismissedValue");
+    expect(await (await fetch(base)).json()).toMatchObject({ findings: [] });
+
+    const reopened = await post(key, "reopen");
+    expect(reopened).toMatchObject({
+      status: 200,
+      body: { finding: { key: KEY, status: "open" } },
+    });
+    expect(reopened.body.finding).not.toHaveProperty("dismissedReason");
+    const withoutReason = await post(key, "dismiss");
+    expect(withoutReason.status).toBe(200);
+    expect(withoutReason.body.finding).not.toHaveProperty("dismissedReason");
+
+    const fixed = await post(key, "fixed");
+    expect(fixed).toMatchObject({
+      status: 200,
+      body: { finding: { key: KEY, status: "fixed", fixedAt: NOW, laterRuns: 0 } },
+    });
+    expect((await post(key, "reopen")).body.finding).not.toHaveProperty("fixedAt");
+
+    for (const action of ["dismiss", "fixed", "reopen"]) {
+      expect(await post("nope%3Aall", action)).toEqual({
+        status: 404,
+        body: { error: 'no advisor finding "nope:all"' },
+      });
+      expect((await post("%E0%A4%A", action)).status).toBe(400);
+    }
+    expect((await post(key, "dismiss", { reason: 5 })).status).toBe(400);
+    expect((await post(key, "dismiss", { reason: "x".repeat(501) })).status).toBe(400);
+    expect((await post(key, "delete")).status).toBe(405);
+
+    // The problem is gone: reopening resolves it, and then there is nothing to change.
+    fixture.db.run("UPDATE runs SET status = 'succeeded'");
+    expect(await post(key, "reopen")).toMatchObject({ status: 409 });
+  } finally {
+    await server.stop(true);
+  }
+});
+
+test("a dashboard without a worker database says nothing was evaluated yet", async () => {
+  const dbPath = `${fixture.dbPath}.missing`;
+  const server = startDashboardServer({
+    port: 0,
+    dbPath,
+    queueDbPath: dbPath,
+    workspaceDir: fixture.workspaceDir,
+  });
+  const base = `http://127.0.0.1:${server.port}/api/advisor`;
+  try {
+    const body = (await (await fetch(base)).json()) as { skipped: unknown[] };
+    expect(body).toMatchObject({ findings: [], notEvaluated: true, checkCount: 7 });
+    expect(body.skipped).toHaveLength(7);
+    const dismiss = await fetch(`${base}/findings/${encodeURIComponent(KEY)}/dismiss`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Origin: new URL(base).origin },
+    });
+    expect(dismiss.status).toBe(404);
+    expect(existsSync(dbPath)).toBe(false);
+  } finally {
+    await server.stop(true);
+  }
 });

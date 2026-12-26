@@ -148,7 +148,7 @@ export async function buildGitLabFleetAcquirers(options: {
       return (
         remote?.provider === "gitlab" &&
         remote.instanceUrl === mr.instanceUrl &&
-        remote.projectPath === mr.projectPath
+        remote.projectPath.toLowerCase() === mr.projectPath.toLowerCase()
       );
     });
   const hasGitLabProfile = config.repos.some((repo) => {

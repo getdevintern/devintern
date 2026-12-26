@@ -8,9 +8,12 @@
 import { randomUUID } from "crypto";
 
 import { AutomationAcquirer } from "../automation/acquirer";
-import type { AutomationRunContext } from "../automation/acquirer";
+import type { AutomationRunContext, AutomationTrigger } from "../automation/acquirer";
 import { automationTaskArgs } from "../automation/config";
 import { EstimationAcquirer } from "../automation/estimation-acquirer";
+import type { AutomationConfig } from "../automation/config";
+import { resolveTrial } from "../automation/trial";
+import { getOpenPrLimiter } from "../worker/open-pr-limit";
 import { isRepoHeld } from "../worker/repo-access";
 import { JobNotStartedError } from "../worker/supervisor";
 import type { TaskSupervisor } from "../worker/supervisor";
@@ -90,6 +93,55 @@ export async function withSupervisorSlot(
   return admitted;
 }
 
+/** The repository an automation runs in: its own, or the only one there is. */
+function automationRepoName(
+  config: WorkspaceConfig,
+  automation: AutomationConfig,
+): string | undefined {
+  return automation.repo ?? (config.repos.length === 1 ? config.repos[0]?.name : undefined);
+}
+
+/** Whether `max_open_prs` holds a scheduled run that would open a pull request. */
+function isAtOpenPrLimit(repo: string | undefined, automation: AutomationConfig): boolean {
+  if (!repo || !automation.openPr) return false;
+  return (getOpenPrLimiter()?.holdReason(repo) ?? null) !== null;
+}
+
+/**
+ * Count an `open_pr = true` run against its repository's `max_open_prs` from
+ * admission until its context is released. "Run now" counts but is not held; a
+ * trial opens no pull request, so it does neither.
+ */
+async function withOpenPrReservation(
+  run: { repo: string | undefined; automation: AutomationConfig; trigger: AutomationTrigger },
+  resolveContext: () => Promise<AutomationRunContext | null>,
+): Promise<AutomationRunContext | null> {
+  const { repo, automation, trigger } = run;
+  if (!repo || !automation.openPr || trigger === "trial") return resolveContext();
+  if (trigger === "scheduled" && isAtOpenPrLimit(repo, automation)) {
+    throw new JobNotStartedError(`${repo} is at max_open_prs.`);
+  }
+  const releaseRoom = getOpenPrLimiter()?.reserve(repo, { kind: "automation" });
+  let context: AutomationRunContext | null = null;
+  try {
+    context = await resolveContext();
+  } finally {
+    if (!context) releaseRoom?.();
+  }
+  if (!context) return null;
+  const { release } = context;
+  return {
+    ...context,
+    release: async () => {
+      try {
+        await release();
+      } finally {
+        releaseRoom?.();
+      }
+    },
+  };
+}
+
 /** The worker's automation and estimation schedulers. */
 export interface ScheduledAcquirers {
   automations: AutomationAcquirer;
@@ -121,27 +173,30 @@ export function buildScheduledAcquirers(options: {
     // `worker_task_args` (`--create-pr --auto-review`) applies only when the
     // schedule opts in, and off/omitted runs get `--no-git` instead.
     automationArgs: (automation) => automationTaskArgs(automation, fleetTaskArgs(config)),
-    isHeld: (automation) =>
-      isRepoHeld(
-        automation.repo ?? (config.repos.length === 1 ? config.repos[0]?.name : undefined),
-      ),
+    isHeld: (automation) => {
+      const repo = automationRepoName(config, automation);
+      return isRepoHeld(repo) || isAtOpenPrLimit(repo, automation);
+    },
+    resolveTrial: (request, entries) => resolveTrial(config, entries, request),
     harnessBlockedUntil: (automation) =>
       automationHarnessBlockedUntil(config, workspaceDir, automation),
-    resolveContext: async (automation) => {
+    resolveContext: async (automation, trigger) => {
       const repo = automation.repo
         ? findRepo(config, automation.repo)
         : config.repos.length === 1
           ? config.repos[0]
           : undefined;
-      return withSupervisorSlot(
-        () => resolveWorkspaceAutomationContext(automation, config, workspaceDir, repoManager),
-        supervisor,
-        {
-          source: `automation:${automation.id}`,
-          kind: "automation",
-          repo: repo?.name,
-          checkoutClass: repo ? "shared_base" : "workspace",
-        },
+      return withOpenPrReservation({ repo: repo?.name, automation, trigger }, () =>
+        withSupervisorSlot(
+          () => resolveWorkspaceAutomationContext(automation, config, workspaceDir, repoManager),
+          supervisor,
+          {
+            source: `automation:${automation.id}`,
+            kind: "automation",
+            repo: repo?.name,
+            checkoutClass: repo ? "shared_base" : "workspace",
+          },
+        ),
       );
     },
   });

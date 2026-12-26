@@ -1,26 +1,38 @@
 /** `devintern worker advise`: the read command's spec and its text output. */
 
 import { ADVISOR_CHECKS } from "../advisor/checks/index";
+import { shellQuote, workspaceFlagFor } from "../account/worker-pilot";
 import type {
   AdvisorEvidence,
   AdvisorFinding,
+  AdvisorOpportunity,
   AdvisorReport,
   SkippedCheck,
 } from "../advisor/types";
 import { handleAdvisor } from "../observability/dashboard-advisor";
+import { workspaceConfigPath } from "../workspace/paths";
 import type { CommandSpec } from "./dashboard-read-cli";
 
 const DOCS_ORIGIN = "https://devintern.com";
 
 function iconOf({ status, severity }: AdvisorFinding): string {
   if (status === "dismissed") return "🔕";
-  if (status === "resolved") return "✅";
+  if (status === "resolved" || status === "fixed") return "✅";
   return severity === "warning" ? "⚠️ " : "ℹ️ ";
 }
 
 function evidenceLines(evidence: readonly AdvisorEvidence[]): string[] {
   const runs = evidence.flatMap((item) => ("runId" in item ? [`#${item.runId}`] : []));
   return runs.length > 0 ? [`   Runs: ${runs.join(", ")}`] : [];
+}
+
+/** `Marked as fixed: 2026-12-26, 2 later runs so far`. */
+function fixedLines({ status, fixedAt, laterRuns = 0 }: AdvisorFinding): string[] {
+  if (status !== "fixed" || fixedAt === undefined) return [];
+  const date = new Date(fixedAt).toISOString().slice(0, 10);
+  return [
+    `   Marked as fixed: ${date}, ${laterRuns} later run${laterRuns === 1 ? "" : "s"} so far`,
+  ];
 }
 
 function findingLines(finding: AdvisorFinding): string[] {
@@ -32,6 +44,7 @@ function findingLines(finding: AdvisorFinding): string[] {
     `   ${finding.detail}`,
     ...evidenceLines(finding.evidence),
     ...(finding.dismissedReason ? [`   Dismissed: ${finding.dismissedReason}`] : []),
+    ...fixedLines(finding),
     ...(open && nextStep ? [`   Next: ${nextStep}`] : []),
     ...(finding.docsPath ? [`   Docs: ${DOCS_ORIGIN}${finding.docsPath}`] : []),
     `   Key:  ${finding.key}`,
@@ -41,15 +54,63 @@ function findingLines(finding: AdvisorFinding): string[] {
 /** `automation-failing (2 of 3 runs needed)`, or `automation-failing:retro (...)` for one subject. */
 const skippedText = ({ check, key, reason }: SkippedCheck) => `${key ?? check} (${reason})`;
 
-export function renderAdvisor(report: AdvisorReport): string {
+/** The command that installs a suggested pack, or null for an action without one. */
+function addPackCommand(
+  { action, repo }: AdvisorOpportunity,
+  workspaceFlag: string,
+): string | null {
+  if (action.kind !== "add_pack") return null;
+  const id = action.automationId ? ` --id ${shellQuote(action.automationId)}` : "";
+  return `devintern automations add ${shellQuote(action.packId)} --repo ${shellQuote(repo)}${id}${workspaceFlag}`;
+}
+
+function opportunityLines(opportunity: AdvisorOpportunity, workspaceFlag: string): string[] {
+  const { status, title, detail, requires = [], dismissedReason, docsPath, key } = opportunity;
+  const open = status === "open";
+  const command = open ? addPackCommand(opportunity, workspaceFlag) : null;
+  return [
+    "",
+    `${open ? "💡" : status === "dismissed" ? "🔕" : "✅"} ${title}${open ? "" : ` (${status})`}`,
+    `   ${detail}`,
+    ...(dismissedReason ? [`   Dismissed: ${dismissedReason}`] : []),
+    ...(open && requires.length > 0 ? [`   Needs: ${requires.join(", ")}`] : []),
+    ...(command ? [`   Add:  ${command}`] : []),
+    ...(docsPath ? [`   Docs: ${DOCS_ORIGIN}${docsPath}`] : []),
+    `   Key:  ${key}`,
+  ];
+}
+
+/** The block after the findings; empty when there is nothing to list. */
+function opportunityBlock(report: AdvisorReport, workspaceFlag: string): string[] {
+  const { opportunities = [], moreOpportunities = 0 } = report;
+  if (opportunities.length === 0) return [];
+  const anyOpen = opportunities.some((opportunity) => opportunity.status === "open");
+  return [
+    "",
+    "Opportunities: automations that fit your repositories.",
+    ...opportunities.flatMap((opportunity) => opportunityLines(opportunity, workspaceFlag)),
+    ...(moreOpportunities > 0
+      ? ["", `${moreOpportunities} more: add or dismiss one of these to see the next.`]
+      : []),
+    ...(anyOpen ? ["", "Hide one for good with: devintern worker advise dismiss <key>"] : []),
+  ];
+}
+
+/** @param workspaceFlag - `--workspace <path>` for printed commands, when not the default */
+export function renderAdvisor(report: AdvisorReport, workspaceFlag = ""): string {
   const open = report.findings.filter((finding) => finding.status === "open").length;
   const counted = open === 1 ? "1 open finding" : `${open === 0 ? "No" : open} open findings`;
   return [
     `${counted} in the last ${report.windowDays} days.`,
     ...report.findings.flatMap(findingLines),
     ...(open > 0
-      ? ["", "Hide a finding with: devintern worker advise dismiss <key> [--reason <text>]"]
+      ? [
+          "",
+          "Hide a finding with: devintern worker advise dismiss <key> [--reason <text>]",
+          "After fixing one:    devintern worker advise fixed <key>",
+        ]
       : []),
+    ...opportunityBlock(report, workspaceFlag),
     ...(report.skipped.length > 0
       ? ["", `Not enough data: ${report.skipped.map(skippedText).join(", ")}`]
       : []),
@@ -59,20 +120,24 @@ export function renderAdvisor(report: AdvisorReport): string {
 export const ADVISE_SPEC: CommandSpec = {
   usage: "advise [--all]",
   route: "GET /api/advisor",
-  description: "Recurring problems in how this workspace runs, found from its recorded history.",
+  description:
+    "Recurring problems in how this workspace runs, found from its recorded history, and bundled automations that fit its repositories.",
   options: { all: { type: "boolean" } },
-  optionHelp: ["  --all               Also list dismissed and resolved findings"],
+  optionHelp: ["  --all               Also list dismissed, fixed and resolved ones"],
   positionals: { min: 0, max: 0 },
   run: (data, values) => ({
     response: handleAdvisor(data, new URLSearchParams(values.all ? { all: "true" } : {})),
-    render: renderAdvisor,
+    render: (report: AdvisorReport) =>
+      renderAdvisor(report, workspaceFlagFor(workspaceConfigPath(data.workspaceDir))),
   }),
 };
 
 /** Extra help of `advise`: its subcommands that write. */
 export const ADVISE_SUBCOMMAND_HELP = [
   "",
-  "Subcommands that change a finding's state:",
-  "  advise dismiss <key> [--reason <text>]  Hide a finding until it gets much worse or comes back",
-  "  advise reopen <key>                     Show a dismissed finding again",
+  "Subcommands that change the state of a finding or opportunity:",
+  "  advise dismiss <key> [--reason <text>]  Hide a finding until it gets much worse or comes back,",
+  "                                          or an opportunity for good",
+  "  advise fixed <key>                      Mark a finding as fixed: only later runs count for it",
+  "  advise reopen <key>                     Show a dismissed or fixed one again",
 ];

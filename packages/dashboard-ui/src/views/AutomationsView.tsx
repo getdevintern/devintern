@@ -4,6 +4,9 @@ import { consumeSourceHealthFocus, SOURCE_HEALTH_SECTION_ID } from "@/components
 import { formatClock, formatIn } from "@/components/overview/overview-model";
 import { Check, GitPullRequest, Play } from "lucide-react";
 
+import { AddPackDialog } from "@/components/AddPackDialog";
+import type { PackTarget } from "@/components/AddPackDialog";
+import { AUTOMATION_PACKS_ID, AutomationPackList } from "@/components/AutomationPackList";
 import {
   AutomationActivityStatus,
   AutomationDeferralStatus,
@@ -535,21 +538,17 @@ export function useRunNow(refresh: () => void) {
 export function AutomationsView({ onOpenRun }: { onOpenRun: (id: number) => void }) {
   const { data, error, refresh } = usePoll<AutomationsResponse>("/api/automations");
   const { busyId, startedId, feedback, runNow } = useRunNow(refresh);
+  const [adding, setAdding] = useState<PackTarget | null>(null);
 
   return (
-    <div className="space-y-4">
+    <div id={AUTOMATION_PACKS_ID} tabIndex={-1} className="space-y-4 outline-none">
       {feedback ? <RunFeedback {...feedback} /> : null}
 
       <SourceHealthPanel />
 
       {error ? <EmptyState title="Could not load automations" body={error} /> : null}
 
-      {data && data.automations.length === 0 ? (
-        <EmptyState
-          title="No scheduled jobs configured"
-          body='Add [[automations]] entries (a schedule plus a prompt) or [[estimations]] sweeps to workspace.toml, or set conflict_resolution = "scheduled". The worker reloads workspace changes automatically; "Run now" then appears here for instant validation.'
-        />
-      ) : null}
+      {data && data.automations.length === 0 ? <AutomationPackList onAdd={setAdding} /> : null}
 
       {data && data.automations.length > 0 ? (
         <AutomationsTable
@@ -560,6 +559,15 @@ export function AutomationsView({ onOpenRun }: { onOpenRun: (id: number) => void
           onOpenRun={onOpenRun}
         />
       ) : null}
+      {/* Outside the empty state, which goes away once the automation is listed. */}
+      <AddPackDialog
+        target={adding}
+        returnFocusId={AUTOMATION_PACKS_ID}
+        onClose={() => {
+          setAdding(null);
+          refresh();
+        }}
+      />
     </div>
   );
 }

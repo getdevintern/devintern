@@ -50,6 +50,7 @@ export const WORKER_INJECTED_ENV_VARS = [
   // Run markers (fleet-executor.ts, automation acquirers).
   "DEVINTERN_RUN_ORIGIN",
   "DEVINTERN_AUTOMATION_ID",
+  "DEVINTERN_AUTOMATION_TRIAL",
   "DEVINTERN_QUEUE_CLAIM",
   "DEVINTERN_STACKED_ON",
   "DEVINTERN_PICKUP_RUN_ID",

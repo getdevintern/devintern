@@ -44,6 +44,8 @@ export interface RunRecord {
   id: number;
   origin: RunOrigin;
   automationId?: string;
+  /** Set for an automation trial: a run that published nothing. */
+  trial?: true;
   /** Page chat a PR feedback request was made in (`pr_mention` runs from the dashboard). */
   dashboardChatId?: string;
   dashboardProposalId?: string;
@@ -784,8 +786,8 @@ export interface QueuedWorkItem {
   /** PR job: worker job kind (`conflict`, `auto_merge`, `review`, `ci_fix`). */
   jobKind?: string;
   /** PR job or held task: what the worker is waiting on before it starts. */
-  waitingOn?: "exclusive" | "repo" | "global" | "memory" | "disk" | "daily-cap";
-  /** PR job or held task: the worker's detailed memory, disk, or daily-cap reason. */
+  waitingOn?: "exclusive" | "repo" | "global" | "memory" | "disk" | "daily-cap" | "open-pr-limit";
+  /** The worker's detailed memory, disk, daily-cap, or open-pull-request-limit reason. */
   blockReason?: string;
   /** Ad-hoc / tracker: task keys this task depends on (tracker: its native blockers). */
   dependsOn?: string[];

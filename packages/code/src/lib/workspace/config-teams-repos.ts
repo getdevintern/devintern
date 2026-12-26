@@ -6,6 +6,7 @@ import { DEPENDENCY_MODES, isDependencyMode } from "../dependencies/gate";
 import type { DependencyMode } from "../dependencies/gate";
 import { readTeamPrFlags } from "./config-team-prs";
 import { repoAutoMergeReview } from "./config-auto-merge";
+import { optionalMaxOpenPrs } from "./config-open-pr-limit";
 import { readPrBodySettings } from "./config-pr";
 import type { PrBodySettings } from "./config-pr";
 import { readGitAuthor } from "./config-workspace-settings";
@@ -107,6 +108,7 @@ export function parseDefaultsSection(
         max: 100,
         message: "[defaults].harness_quota_reserve_percent must be an integer between 0 and 100.",
       }) ?? DEFAULT_HARNESS_QUOTA_RESERVE_PERCENT,
+    ...optionalMaxOpenPrs(defaultsTable, "[defaults]", errors),
   };
 }
 
@@ -222,6 +224,7 @@ export function parseReposSection(
       ...(gitAuthor ? { gitAuthor } : {}),
       pipelineFile: readString(table, "pipeline_file", label, errors),
       ...optionalUsageLimitResume(table, label, errors),
+      ...optionalMaxOpenPrs(table, label, errors),
       ...(table.auto_merge_safe_paths === undefined
         ? {}
         : { autoMergeSafePaths: readGlobList(table, "auto_merge_safe_paths", label, errors) }),

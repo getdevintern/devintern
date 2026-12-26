@@ -1,19 +1,34 @@
 ---
 title: "Workspace Advisor"
 sidebarLabel: "Advisor"
-description: "Use when you want to know what keeps going wrong in a worker workspace (missed schedules, failing automations, repeated failures, wasted repair runs) or to dismiss an advisor finding with `devintern worker advise`."
+description: "Use when you want to know what keeps going wrong in a worker workspace (missed schedules, failing automations, repeated failures, wasted repair runs), which bundled automations fit your repositories, or to dismiss an advisor finding or mark it as fixed in the dashboard or with `devintern worker advise`."
 section: "Automation"
 order: 4.2
-dateModified: 2026-12-25
+dateModified: 2026-12-26
 ---
 
 # Workspace Advisor
 
-The advisor looks through your workspace's recorded runs and schedules for problems that keep coming back, and shows each one with its numbers and a next step. It only reads and reports: it never changes your configuration, starts a run, or calls an agent.
+The advisor looks through your workspace's recorded runs and schedules for problems that keep coming back, and shows each one with its numbers and a next step. It also suggests [bundled automations that fit your repositories](#opportunities). It only reads and reports: it never changes your configuration by itself, starts a run, or calls an agent.
 
 The worker checks once a day and shortly after it starts. There is nothing to turn on.
 
 ## See the findings
+
+Open **Overview** in the [dashboard](./dashboard.md): the **Advisor** section lists the open findings with their numbers, how long they have been open, and links to the runs or the automation behind them. A finding reads **New** until the worker's next daily check records it, and a problem that went away and came back counts from its return. **Dismissed** and **Resolved** findings are behind the filter; ones [marked as fixed](#mark-a-finding-as-fixed) are listed under **Dismissed**. Open warnings also share one row in the [Inbox](./dashboard.md#inbox); the advisor sends no desktop, Slack, or webhook notification.
+
+When nothing is open, the section says which of these it is:
+
+| Message                                    | Meaning                                                                      |
+| ------------------------------------------ | ---------------------------------------------------------------------------- |
+| **No open problems in the last 30 days**   | The checks ran and nothing is open                                           |
+| **Not enough data yet**                    | No check has enough history; each one names what it still needs              |
+| **Not evaluated yet**                      | The worker has not recorded anything. Start it with `devintern worker`       |
+| **Could not load the advisor's findings**  | The workspace database could not be read; the reason is shown below          |
+
+**Skipped for now** lists single checks and scheduled jobs that need more data.
+
+From a terminal:
 
 ```bash
 devintern worker advise
@@ -23,35 +38,83 @@ The command checks again each time you run it, and works while the worker is sto
 
 | Option               | What it does                                                                 |
 | -------------------- | ---------------------------------------------------------------------------- |
-| `--all`              | Also list dismissed and resolved findings                                    |
+| `--all`              | Also list dismissed, fixed and resolved findings and opportunities           |
 | `--json`             | Print the same body as `GET /api/advisor` on the [dashboard](./dashboard.md) |
 | `--workspace <path>` | Use another workspace                                                        |
 
 The command exits with `0` whether or not it finds something. It fails only when the workspace database cannot be read.
 
-Coding agents connected over [MCP](./agent-skills.md#use-devintern-from-your-coding-agent-mcp) can read the same findings with `get_advisor_findings`.
+Coding agents connected over [MCP](./agent-skills.md#use-devintern-from-your-coding-agent-mcp) can read the same findings and opportunities with `get_advisor_findings`.
 
 ## What it checks
 
 Checks look at the last 30 days unless the table says otherwise.
 
-| Check                  | Reported when                                                                                                                                                                                         | Data it needs                             |
-| ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------- |
-| `schedule-missed`      | An enabled automation or estimation failed to start and has not succeeded since, or has not run for more than two of its intervals. Waiting for a usage limit or for a run still going does not count | A schedule known for two of its intervals |
-| `automation-failing`   | The last 3 runs of an automation failed, or at least half of 5 or more did                                                                                                                            | 3 runs of one automation                  |
-| `recurring-failure`    | 5 or more runs of 3 or more tasks failed at the same stage for the same kind of reason within 14 days. Usage limits, worker stops, and failures that a later run fixed do not count                   | 5 runs in 14 days                         |
-| `ci-fix-no-change`     | At least 25% of CI repair runs changed nothing                                                                                                                                                        | 10 CI repair runs                         |
-| `verify-loops`         | At least 25% of task runs needed 3 or more verify rounds                                                                                                                                              | 20 verified task runs                     |
-| `automation-no-result` | An automation's runs, successful or not, led to no PR, delegated task, or suggestion. For information only: a quiet maintenance job can be healthy                                                    | 8 finished runs and 2 hours of agent time |
-| `review-hold`          | Auto-merge held 10 or more PRs, and at least 40% of those it considered, for the same reason. For information only                                                                                    | 10 auto-merge decisions                   |
+| Check                  | Reported when                                                                                                                                                                                                                                 | Data it needs                             |
+| ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------- |
+| `schedule-missed`      | An enabled automation or estimation failed to start and has not succeeded since, or has not run for more than two of its intervals. Waiting for a usage limit or for a run still going does not count                                         | A schedule known for two of its intervals |
+| `automation-failing`   | The last 3 runs of an automation failed, or at least half of 5 or more did                                                                                                                                                                    | 3 runs of one automation                  |
+| `recurring-failure`    | 5 or more runs of 3 or more tasks failed at the same stage for the same kind of reason within 14 days. Usage limits, worker stops, CI repairs that changed nothing (see `ci-fix-no-change`), and failures that a later run fixed do not count | 5 runs in 14 days                         |
+| `ci-fix-no-change`     | At least 25% of CI repair runs changed nothing                                                                                                                                                                                                | 10 CI repair runs                         |
+| `verify-loops`         | At least 25% of task runs needed 3 or more verify rounds                                                                                                                                                                                      | 20 verified task runs                     |
+| `automation-no-result` | An automation's runs, successful or not, led to no PR, delegated task, or suggestion. For information only: a quiet maintenance job can be healthy                                                                                            | 8 finished runs and 2 hours of agent time |
+| `review-hold`          | Auto-merge held 10 or more PRs, and at least 40% of those it considered, for the same reason. For information only                                                                                                                            | 10 auto-merge decisions                   |
+
+A `recurring-failure` finding also names the most common cause when at least half of its runs share one, for example "9 of 10: no space left on device". Paths, ids, numbers, and URLs that differ between the runs are shown as `…`.
 
 A finding resolves by itself once its check no longer reports it, and opens again if the problem returns.
 
 For problems with the setup itself, such as missing credentials, run [`devintern worker doctor`](./worker-troubleshooting.md).
 
+## Opportunities
+
+An opportunity is an [automation pack](./automation-packs.md) that would be useful in one of your repositories, judged by the files in it. It is not a problem, so it is listed apart from the findings and never appears in the Inbox.
+
+In the dashboard, opportunities are under **Worth trying** on **Overview**, below the findings:
+
+| Button             | What it does                                                                                                                                          | [Access](./dashboard-access.md) |
+| ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------- |
+| **Add automation** | Shows the prompt, schedule, and next run, and adds the automation when you confirm. See [Add from the dashboard](./automation-packs.md#add-from-the-dashboard) | `admin`                         |
+| **Discuss**        | Opens the [assistant](./dashboard.md#dashboard-assistant) with the opportunity quoted                                                                  | `admin`                         |
+| **Dismiss**        | Hides it for good, with a reason if you like. **Reopen** under **Dismissed** shows it again                                                           | `act`                           |
+
+In the terminal, `devintern worker advise` lists them with the command that adds each one:
+
+```text
+💡 Keep web-app's dependencies free of known vulnerabilities
+   web-app has a bun.lock and no Dependabot or Renovate configuration.
+   Needs: gh signed in on the worker host
+   Add:  devintern automations add dependency-security --repo web-app
+   Docs: https://devintern.com/docs/code/automation-packs
+   Key:  pack:dependency-security:web-app
+```
+
+Nothing is installed until you confirm it in the dashboard or run the `Add` command.
+
+| Pack                  | Suggested when                                                                                                                                                                                                                                                              |
+| --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `dependency-security` | The repository root has a lockfile, and there is no Dependabot, Renovate, or similar configuration. Lockfiles of npm, pnpm, Yarn, Bun, uv, Poetry, Pipenv, PDM, Cargo, Go, Bundler, Composer, NuGet, Gradle, Mix, and Dart count                                             |
+| `docs-drift`          | `docs/`, `doc/`, or `documentation/` has at least 5 Markdown pages. READMEs, changelogs, and similar project files do not count, nor do folders of decision records, RFCs, or archives                                                                                       |
+
+- At most 3 are shown at a time, one per repository before a second for any of them. The rest are counted, and follow when you add or dismiss one.
+- An opportunity goes away once the pack is installed for that repository, enabled or not and under any id, or once the files no longer call for it.
+- Files listed in the root `.gitignore` do not count, and symlinks are not followed.
+- `manual_only` repositories get no suggestions.
+- The advisor reads the worker's own checkout of a repository. A repository has none until the worker has run an automation or a pull request job there, so a new one gets no suggestions at first.
+
+Dependabot security updates that are only switched on in the GitHub settings leave no file behind. If you use them, dismiss the suggestion:
+
+```bash
+devintern worker advise dismiss pack:dependency-security:web-app
+```
+
+A dismissed opportunity never returns by itself. `devintern worker advise --all` lists it, and `devintern worker advise reopen <key>` shows it again. Opportunities cannot be marked as fixed.
+
 ## Dismiss a finding
 
-Each finding ends with its key. Dismiss the ones you accept:
+In the dashboard, choose **Dismiss** on a finding you accept, with a reason if you like, and **Reopen** under **Dismissed** to show it again. Both need [`act` access](./dashboard.md#access-the-dashboard-from-another-device). **Discuss** opens the [assistant](./dashboard.md#dashboard-assistant) with the finding quoted.
+
+In the terminal, each finding ends with its key:
 
 ```bash
 devintern worker advise dismiss automation-no-result:weekly-audit --reason "Quiet by design"
@@ -67,3 +130,23 @@ To show it again yourself:
 ```bash
 devintern worker advise reopen automation-no-result:weekly-audit
 ```
+
+## Mark a finding as fixed
+
+When you have fixed the cause, choose **Mark as fixed** on the finding (it needs the same `act` access as **Dismiss**), or run:
+
+```bash
+devintern worker advise fixed ci-fix-no-change:all
+```
+
+From then on, only runs that start later count for this finding, with the check's usual thresholds. You do not have to wait until the old runs are out of the 30 days.
+
+| Later runs                             | What happens                                                                                                     |
+| -------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| Too few for the check                  | The finding has the status `fixed`. **Dismissed** and `--all` list it with the date and the number of later runs |
+| Enough, and the problem is gone        | It resolves, and the older runs cannot open it again                                                             |
+| Enough, and the problem is still there | It opens again and says that it came back after being marked as fixed                                            |
+
+`schedule-missed` needs time instead of runs: it is judged again once two intervals of the schedule have passed.
+
+**Reopen** (`devintern worker advise reopen <key>`) takes the mark back, so all runs count again.

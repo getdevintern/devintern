@@ -6,5 +6,6 @@
   "schedule": { "cron": "0 8 * * 1" },
   "openPr": true,
   "allowNoChanges": true,
+  "usefulWhen": ["lockfile-without-update-tool"],
   "prompt": "prompt.md"
 }

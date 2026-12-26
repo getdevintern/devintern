@@ -2,6 +2,7 @@
 
 // oxlint-disable-next-line import/no-unassigned-import -- must run before any other module reads process.env.
 import "./lib/cli/hide-autoloaded-env";
+import { isTrialRun } from "./lib/automation/trial-env";
 import { dirname } from "path";
 import { fileURLToPath } from "url";
 import { checkLicense } from "@devintern/license-check";
@@ -197,6 +198,8 @@ const options = isSubcommand ? ({} as ProgramOptions) : program.opts<ProgramOpti
 const taskKeys = isSubcommand ? [] : program.args;
 
 runContext.options = options;
+// A trial writes nothing to the tracker, whatever flags it was started with.
+if (isTrialRun()) options.skipComments = true;
 
 if (options.sandbox) {
   setSandboxOverride(options.sandbox);

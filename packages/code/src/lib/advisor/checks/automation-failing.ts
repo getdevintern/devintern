@@ -15,6 +15,7 @@ export const automationFailing: AdvisorCheck = {
   id: CHECK,
   nextStep: (finding) =>
     `Read why the runs failed: \`devintern worker runs --automation ${findingSubject(finding)} --status failed\`.`,
+  countRuns: (data, id) => data.automationRuns().get(id)?.filter(isSettled).length ?? 0,
   run(data) {
     const byAutomation = data.automationRuns();
     if (byAutomation.size === 0) return { skipped: "no enabled automations" };

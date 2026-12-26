@@ -10,6 +10,7 @@ import {
 import { AskButton, SubjectChats } from "@/components/assistant/AskAssistant";
 import { RunResult } from "@/components/RunResult";
 import { EmptyState, StatusBadge, StatusPill } from "@/components/shared";
+import { TrialBadge } from "@/components/TrialBadge";
 import { Button } from "@/components/ui/button";
 import { runMatchesFilter, scheduledJobRunsUrl, usePoll } from "@/lib/api";
 import type { AutomationSchedule, AutomationsResponse, RunRecord, RunsResponse } from "@/lib/api";
@@ -127,7 +128,8 @@ function RecentRuns({
                   <span>
                     {run.finishedAt ? formatDuration(run.finishedAt - run.startedAt) : "running"}
                   </span>
-                  {run.origin === "manual" ? (
+                  <TrialBadge run={run} />
+                  {run.origin === "manual" && !run.trial ? (
                     <span className="rounded-sm border border-border px-1 text-[0.6875rem] text-subtle-foreground">
                       {formatRunOrigin(run.origin)}
                     </span>

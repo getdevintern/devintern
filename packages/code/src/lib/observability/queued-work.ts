@@ -6,7 +6,8 @@
  * PR jobs (review replies, conflict resolution, CI fixes, auto-merge
  * checks) waiting in the worker's supervisor for a slot or for their PR,
  * claimed tasks the supervisor is still holding (daily cap, host memory or
- * disk, concurrency), and polled tracker tickets held back by their native blockers.
+ * disk, concurrency), and polled tracker tickets held back by their native
+ * blockers or by `max_open_prs`.
  *
  * Rows that are already running are deliberately left out: they own a run
  * row and show up under "Active work" instead. The exceptions are a claimed
@@ -22,6 +23,7 @@ import { existsSync } from "fs";
 import { resolve } from "path";
 
 import type { InjectedTask } from "../state/injected-tasks";
+import { readOpenPrHolds } from "../state/open-pr-holds";
 import { readTrackerDependencyWaits } from "../state/tracker-dependencies";
 import { listOpenUsageLimitWaits } from "../state/usage-limit-waits";
 import { readConfiguredHarnessQuotaReservePercent } from "../worker/harness-quota-config";
@@ -32,6 +34,7 @@ import { configureSqliteConnection } from "../state/sqlite";
 import { WebhookQueue } from "../state/webhook-queue";
 import type { WebhookEvent } from "../state/webhook-queue";
 import type { ApiResponse, DashboardData } from "./dashboard-api";
+import type { AutomationTrigger } from "../automation/acquirer";
 import type { DashboardAutomationView } from "./dashboard-automation-view";
 import type { JobKind, QueuedJobSnapshot, QueuedJobWaitReason } from "../worker/supervisor";
 import {
@@ -39,6 +42,7 @@ import {
   withHeldTasks,
   withSupervisorDailyCap,
 } from "./queued-supervisor-jobs";
+import { withOpenPrHolds } from "./open-pr-limit-status";
 import { deriveTaskTitle } from "./task-title";
 import { readAgentStartFailures } from "./agent-start-health";
 import type { AgentStartFailureView } from "./agent-start-health";
@@ -99,12 +103,13 @@ export interface QueuedWorkItem {
    * PR job, held task (and an automation held by the daily cap): what it waits on — `exclusive` (another job on the same PR is
    * running), `repo` (the repository's per-repo limit), `global` (the worker's
    * concurrency limit), `memory` (host memory pressure), `disk` (temp or workspace disk nearly full), or `daily-cap` (a
-   * per-day cap is reached).
+   * per-day cap is reached). Tracker ticket: `open-pr-limit` (its repository is at `max_open_prs`).
    */
-  waitingOn?: QueuedJobWaitReason;
+  waitingOn?: QueuedJobWaitReason | "open-pr-limit";
   /**
    * PR job or held task: when {@link waitingOn} is `memory` or `disk`, the host probe's detailed
-   * reason; when `daily-cap`, which cap is reached and when it resets.
+   * reason; when `daily-cap`, which cap is reached and when it resets;
+   * when `open-pr-limit`, how many pull requests are open.
    */
   blockReason?: string;
   /** Ad-hoc / tracker: task keys this task depends on (tracker: its native blockers). */
@@ -543,6 +548,12 @@ export function attachDependencyLinks(
   });
 }
 
+const ACTIVITY_LABELS: Record<AutomationTrigger, string> = {
+  scheduled: "schedule",
+  manual: "Run now",
+  trial: "Trial",
+};
+
 /**
  * Map an automation occurrence that holds its lease but has not been admitted
  * yet (no run row exists) to a queued item; `null` for anything else.
@@ -557,12 +568,9 @@ export function waitingAutomationToQueuedItem(
     kind: "automation",
     title: automation.title ?? automation.id,
     repo: automation.repo,
-    actor:
-      activity.trigger !== "manual"
-        ? "schedule"
-        : activity.actor
-          ? `Run now (${activity.actor})`
-          : "Run now",
+    actor: activity.actor
+      ? `${ACTIVITY_LABELS[activity.trigger]} (${activity.actor})`
+      : ACTIVITY_LABELS[activity.trigger],
     createdAt: activity.since,
     message: activity.reason,
     automationId: automation.id,
@@ -641,7 +649,7 @@ export function collectQueuedWork(sources: QueuedWorkSources): QueuedWorkRespons
   const tracker = readTrackerDependencyWaits(sources.queueDbPath, QUEUED_SOURCE_LIMIT).map(
     trackerWaitToQueuedItem,
   );
-  const listed = withUsageLimitWaits(
+  const waits = withUsageLimitWaits(
     [...adHoc, ...cancelling, ...retries, ...webhooks, ...automations, ...prJobs, ...tracker],
     listOpenUsageLimitWaits(
       sources.queueDbPath,
@@ -651,7 +659,11 @@ export function collectQueuedWork(sources: QueuedWorkSources): QueuedWorkRespons
         : undefined,
     ),
   );
-  const waitingTickets = listed.filter((item) => item.kind === "usage-limit").length;
+  const waitingTickets = waits.filter((item) => item.kind === "usage-limit").length;
+  const { items: listed, added: heldTickets } = withOpenPrHolds(
+    waits,
+    readOpenPrHolds(sources.queueDbPath).tickets.slice(0, QUEUED_SOURCE_LIMIT),
+  );
   const heldTasks = withHeldTasks(listed, supervisorJobs, () =>
     (sources.listRunning?.() ?? []).map(injectedTaskToQueuedItem),
   );
@@ -679,7 +691,8 @@ export function collectQueuedWork(sources: QueuedWorkSources): QueuedWorkRespons
         prJobs.length +
         heldTasks.uncounted +
         tracker.length +
-        waitingTickets,
+        waitingTickets +
+        heldTickets,
     ),
     cancelled,
     ...(agentStartFailures.length > 0 ? { agentStartFailures } : {}),
