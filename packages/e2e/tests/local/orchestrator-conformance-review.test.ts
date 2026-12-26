@@ -122,13 +122,19 @@ async function expectReviewed(fixture: GitHubPlanFixture, reviewed: ReviewedPlan
     const settled = await getPlan(client, planId);
     expect(settled.events.map((e) => e.kind)).toEqual(plan.events.map((e) => e.kind));
     // Over MCP the plan only counts met items; the task on its own has the CLI's full verdict.
-    const { items, ...verdict } = plan.tasks[0]!.conformance as typeof GAPS;
-    const open = items.filter((item) => item.status !== "met");
-    expect(settled.tasks[0]!.conformance).toEqual({
-      ...verdict,
-      met: items.length - open.length,
-      items: open,
-    });
+    const conformance = plan.tasks[0]!.conformance as typeof GAPS | undefined;
+    if (conformance) {
+      const { items, ...verdict } = conformance;
+      const open = items.filter((item) => item.status !== "met");
+      expect(settled.tasks[0]!.conformance).toEqual({
+        ...verdict,
+        met: items.length - open.length,
+        items: open,
+      });
+    } else {
+      // An unusable answer leaves no verdict, and the digest must not invent one.
+      expect(settled.tasks[0]).not.toHaveProperty("conformance");
+    }
     const single = await getPlanTask(client, planId, "a");
     expect(single.tasks).toEqual(plan.tasks);
     expect(single.events.filter((event) => event.kind === "conformance_verdict")).toEqual(
