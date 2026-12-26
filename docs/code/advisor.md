@@ -4,7 +4,7 @@ sidebarLabel: "Advisor"
 description: "Use when you want to know what keeps going wrong in a worker workspace (missed schedules, failing automations, repeated failures, wasted repair runs) or to dismiss an advisor finding in the dashboard or with `devintern worker advise`."
 section: "Automation"
 order: 4.2
-dateModified: 2026-12-25
+dateModified: 2026-12-26
 ---
 
 # Workspace Advisor
@@ -50,15 +50,15 @@ Coding agents connected over [MCP](./agent-skills.md#use-devintern-from-your-cod
 
 Checks look at the last 30 days unless the table says otherwise.
 
-| Check                  | Reported when                                                                                                                                                                                         | Data it needs                             |
-| ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------- |
-| `schedule-missed`      | An enabled automation or estimation failed to start and has not succeeded since, or has not run for more than two of its intervals. Waiting for a usage limit or for a run still going does not count | A schedule known for two of its intervals |
-| `automation-failing`   | The last 3 runs of an automation failed, or at least half of 5 or more did                                                                                                                            | 3 runs of one automation                  |
-| `recurring-failure`    | 5 or more runs of 3 or more tasks failed at the same stage for the same kind of reason within 14 days. Usage limits, worker stops, and failures that a later run fixed do not count                   | 5 runs in 14 days                         |
-| `ci-fix-no-change`     | At least 25% of CI repair runs changed nothing                                                                                                                                                        | 10 CI repair runs                         |
-| `verify-loops`         | At least 25% of task runs needed 3 or more verify rounds                                                                                                                                              | 20 verified task runs                     |
-| `automation-no-result` | An automation's runs, successful or not, led to no PR, delegated task, or suggestion. For information only: a quiet maintenance job can be healthy                                                    | 8 finished runs and 2 hours of agent time |
-| `review-hold`          | Auto-merge held 10 or more PRs, and at least 40% of those it considered, for the same reason. For information only                                                                                    | 10 auto-merge decisions                   |
+| Check                  | Reported when                                                                                                                                                                                                                                 | Data it needs                             |
+| ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------- |
+| `schedule-missed`      | An enabled automation or estimation failed to start and has not succeeded since, or has not run for more than two of its intervals. Waiting for a usage limit or for a run still going does not count                                         | A schedule known for two of its intervals |
+| `automation-failing`   | The last 3 runs of an automation failed, or at least half of 5 or more did                                                                                                                                                                    | 3 runs of one automation                  |
+| `recurring-failure`    | 5 or more runs of 3 or more tasks failed at the same stage for the same kind of reason within 14 days. Usage limits, worker stops, CI repairs that changed nothing (see `ci-fix-no-change`), and failures that a later run fixed do not count | 5 runs in 14 days                         |
+| `ci-fix-no-change`     | At least 25% of CI repair runs changed nothing                                                                                                                                                                                                | 10 CI repair runs                         |
+| `verify-loops`         | At least 25% of task runs needed 3 or more verify rounds                                                                                                                                                                                      | 20 verified task runs                     |
+| `automation-no-result` | An automation's runs, successful or not, led to no PR, delegated task, or suggestion. For information only: a quiet maintenance job can be healthy                                                                                            | 8 finished runs and 2 hours of agent time |
+| `review-hold`          | Auto-merge held 10 or more PRs, and at least 40% of those it considered, for the same reason. For information only                                                                                                                            | 10 auto-merge decisions                   |
 
 A finding resolves by itself once its check no longer reports it, and opens again if the problem returns.
 
