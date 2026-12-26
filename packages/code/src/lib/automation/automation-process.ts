@@ -12,6 +12,7 @@ import { join } from "path";
 
 import { runHarnessChain } from "../agent/run-harness-chain";
 import type { AutomationDeferral } from "./state";
+import { isTrialRun } from "./trial-env";
 import { RUN_ORIGIN_ENV } from "../observability/analytics";
 import type { RunOrigin } from "../state/run-recorder";
 import { pinnedHarnessChildEnv } from "../agent/selection";
@@ -23,6 +24,7 @@ import { PROVIDER_BLOCK_COOLDOWN_MS } from "../worker/failover-types";
 import { pinnedChildEnvWithHint } from "../worker/failover-run";
 import { harnessRoute } from "../worker/harness-route";
 import type { HarnessRoute } from "../worker/harness-route";
+import { WORKSPACE_REPO_ENV } from "../workspace/env";
 import { settleJobChildClose } from "../worker/dead-run";
 import { jobMemoryLimitReason, jobMemorySpawn } from "../worker/job-cgroup";
 import type { WorkerFailover } from "../worker/failover";
@@ -58,13 +60,23 @@ function settleAutomationChildClose(input: {
 }): void {
   if (input.terminating) return;
   const automationId = input.env.DEVINTERN_AUTOMATION_ID;
+  const repo = input.env[WORKSPACE_REPO_ENV];
   settleJobChildClose({
     env: input.env,
-    selector: automationId ? { automationId } : {},
+    // The repo tells a pack's trial in one repo from a run of its namesake in another.
+    selector: automationId
+      ? { automationId, ...(repo && childRunOrigin(input.env) !== "estimate" ? { repo } : {}) }
+      : {},
     // A child that fails before creating its run row must still leave a
     // failed run, or the occurrence vanishes from the run history.
     ...(automationId
-      ? { recordIfMissing: { origin: childRunOrigin(input.env), automationId } }
+      ? {
+          recordIfMissing: {
+            origin: childRunOrigin(input.env),
+            automationId,
+            ...(isTrialRun(input.env) ? { trial: true as const } : {}),
+          },
+        }
       : {}),
     spawnedAt: input.spawnedAt,
     memory: { exceeded: input.exceeded, ...(input.label ? { label: input.label } : {}) },

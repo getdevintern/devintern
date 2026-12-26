@@ -13,6 +13,7 @@ import type { CronOrIntervalSchedule } from "../automation/config";
 import { ESTIMATION_JOB_PREFIX } from "../automation/scheduled-jobs";
 import { START_FAILURE_STAGE } from "../automation/start-failure";
 import { RunPrWorkReader } from "../state/run-pr-work";
+import { notTrialSql } from "../state/run-trial";
 import { loadWorkspaceConfig } from "../workspace/config";
 import { workspaceConfigPath } from "../workspace/paths";
 import { scheduledEstimations } from "../workspace/worker-mode";
@@ -235,11 +236,14 @@ export class AdvisorData {
     return this.columns("runs").size > 0;
   }
 
-  /** Runs started within the last `days` (at most the advisor window), newest first. */
+  /** Runs started within the last `days` (at most the advisor window), newest first; no trials. */
   runs(days: number = ADVISOR_WINDOW_DAYS): readonly AdvisorRun[] {
     this.windowRuns ??= (
       this.db
-        .query(`SELECT ${this.runSelect()} FROM runs WHERE started_at >= ? ORDER BY id DESC`)
+        .query(
+          `SELECT ${this.runSelect()} FROM runs
+           WHERE started_at >= ? AND ${notTrialSql(this.db)} ORDER BY id DESC`,
+        )
         .all(this.now - ADVISOR_WINDOW_DAYS * DAY_MS) as Row[]
     )
       .flatMap((row) => toRun(row) ?? [])
@@ -292,7 +296,8 @@ export class AdvisorData {
    */
   scheduleHistory(schedule: AdvisorSchedule): { runs: AdvisorRun[]; firstStartedAt?: number } {
     this.requireColumns("runs", ["automation_id"]);
-    const where = `automation_id = ? AND origin ${schedule.kind === "estimation" ? "=" : "<>"} 'estimate'`;
+    const where = `automation_id = ? AND origin ${schedule.kind === "estimation" ? "=" : "<>"} 'estimate'
+      AND ${notTrialSql(this.db)}`;
     const runs = this.db
       .query(`SELECT ${this.runSelect()} FROM runs WHERE ${where} ORDER BY id DESC LIMIT ?`)
       .all(schedule.runKey, SCHEDULE_HISTORY_LIMIT) as Row[];

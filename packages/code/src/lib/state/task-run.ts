@@ -1,6 +1,8 @@
 import type { PrFailureCode } from "../code-host/shared";
 import { flushAnalytics, trackWorkerTaskRun } from "../observability/analytics";
 import { reportAgentSessionOutcome } from "../task/agent-session-report";
+import { recordTrialResult } from "../task/trial-result";
+import { isTrialRun } from "../automation/trial-env";
 import { endRun, getActiveRunContext, getActiveRunPrUrl, pendingRunFailure } from "./run-recorder";
 import type { RunOutcomeDetail, RunStatus } from "./run-recorder";
 import { describeRunFailure } from "./run-outcome";
@@ -42,6 +44,8 @@ export async function finishTaskRun(
   reason?: string,
   outcome: TaskRunOutcome = {},
 ): Promise<void> {
+  // While the run is open and its worktree still holds the work.
+  if (isTrialRun()) await recordTrialResult();
   const recorded = composeOutcomeReason(status, reason, outcome);
   const run = getActiveRunContext();
   const prUrl = getActiveRunPrUrl();

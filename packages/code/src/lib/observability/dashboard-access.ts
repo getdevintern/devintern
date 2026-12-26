@@ -187,7 +187,7 @@ export const DASHBOARD_ROUTE_LEVELS: readonly DashboardRouteLevel[] = [
     pattern: /^\/api\/advisor\/findings\/[^/]+\/(dismiss|fixed|reopen)$/,
     level: "act",
   },
-  { method: "POST", pattern: /^\/api\/automations\/[^/]+\/run$/, level: "act" },
+  { method: "POST", pattern: /^\/api\/automations\/[^/]+\/(run|trial)$/, level: "act" },
   // Adding an automation changes workspace.toml.
   { method: "POST", pattern: /^\/api\/automations$/, level: "admin" },
   { method: "POST", pattern: /^\/api\/runs\/[^/]+\/report\/preview$/, level: "act" },

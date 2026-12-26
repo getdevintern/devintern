@@ -14,8 +14,11 @@ An automation pack is a ready-made [recurring automation](./automations.md) for 
 ```bash
 devintern automations list
 devintern automations show dependency-security
+devintern automations try dependency-security --repo web-app
 devintern automations add dependency-security --repo web-app
 ```
+
+`try` runs the pack once and shows you the diff and report without pushing or installing anything. See [Trying an automation first](./automations.md#trying-an-automation-first).
 
 `add` writes the pack prompt to `~/.devintern/prompts/<id>.md` and appends one `[[automations]]` entry that points at it with `prompt_file`. A running worker picks it up without a restart.
 

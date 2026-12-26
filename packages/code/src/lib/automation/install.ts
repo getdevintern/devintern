@@ -11,7 +11,7 @@ import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "
 import { dirname, join } from "path";
 
 import { parseWorkspaceConfig } from "../workspace/config";
-import type { WorkspaceConfig } from "../workspace/config-types";
+import type { WorkspaceConfig } from "../workspace/config";
 import { workerWorkspaceView } from "../workspace/manual-only";
 import { workspaceConfigPath } from "../workspace/paths";
 import type { CatalogPack, CatalogSchedule } from "./catalog";
@@ -140,16 +140,20 @@ function schedulesEqual(a: CatalogPack["schedule"], b: CatalogPack["schedule"]):
 }
 
 /**
- * The repository a pack is installed for, or undefined when the entry needs
- * none because the workspace has at most one.
+ * The repo a pack runs in: the requested one, or the only choice there is.
+ *
+ * @returns The `[[repos]]` name to pin, or undefined when none needs naming
+ * @throws When the pack needs a `repo` in a workspace with several worker
+ *         repos, `repo` is unknown or `manual_only`, or every configured repo
+ *         is `manual_only`
  */
-function installTargetRepo(
+export function resolvePackRepo(
   config: WorkspaceConfig,
-  repo: string | undefined,
-  configPath: string,
+  requested: string | undefined,
+  configPath = "workspace.toml",
 ): string | undefined {
   // The worker never runs automations on manual_only repos (validation
-  // rejects them), so only worker repos are install targets, like `worker add`.
+  // rejects them), so only worker repos are targets, like `worker add`.
   const workerRepos = workerWorkspaceView(config).repos.map((entry) => entry.name);
   const manualRepos = config.repos.filter((entry) => entry.manualOnly).map((entry) => entry.name);
   if (manualRepos.length > 0 && workerRepos.length === 0) {
@@ -158,28 +162,28 @@ function installTargetRepo(
         "Run `devintern worker add-repo` inside a checkout first.",
     );
   }
-  if (repo) {
-    if (manualRepos.includes(repo)) {
+  if (requested) {
+    if (manualRepos.includes(requested)) {
       throw new Error(
-        `Repo "${repo}" is manual_only; the worker does not run automations there. ` +
+        `Repo "${requested}" is manual_only; the worker does not run automations there. ` +
           `Worker repos: ${workerRepos.join(", ")}.`,
       );
     }
-    if (!workerRepos.includes(repo)) {
+    if (!workerRepos.includes(requested)) {
       throw new Error(
-        `Repo "${repo}" does not match any [[repos]] name (${workerRepos.join(", ") || "none"}).`,
+        `Repo "${requested}" does not match any [[repos]] name (${workerRepos.join(", ") || "none"}).`,
       );
     }
-  } else if (workerRepos.length > 1) {
+    return requested;
+  }
+  if (workerRepos.length > 1) {
     throw new Error(
       `This workspace has multiple repositories; pass --repo <name> (${workerRepos.join(", ")}).`,
     );
-  } else if (manualRepos.length > 0) {
-    // Pin the single worker repo so the entry cannot be read as aimed at a
-    // manual-only checkout.
-    return workerRepos[0];
   }
-  return repo;
+  // Pin the single worker repo so the entry cannot be read as aimed at a
+  // manual-only checkout.
+  return manualRepos.length > 0 ? workerRepos[0] : undefined;
 }
 
 /**
@@ -231,7 +235,7 @@ export function installCatalogPack(options: InstallCatalogPackOptions): InstallC
     );
   }
 
-  const repo = installTargetRepo(config, options.repo, configPath);
+  const repo = resolvePackRepo(config, options.repo, configPath);
 
   const lines = [
     "",

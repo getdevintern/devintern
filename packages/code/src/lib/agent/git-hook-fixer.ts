@@ -5,6 +5,7 @@
  */
 
 import { existsSync } from "fs";
+import { isTrialRun } from "../automation/trial-env";
 import { resolveExecutablePathWithRetry, UsageLimitError } from "@devintern/agent-harness";
 import type { AgentHarness } from "@devintern/agent-harness";
 import { agentTimeoutMinutes, runAgentProcess } from "./agent-process";
@@ -88,7 +89,7 @@ async function readBranchBeforePush(
   options: HookFixOptions,
   cwd: string,
 ): Promise<BranchBeforePush | undefined> {
-  if (verifiesUnderLease(options.lease) || runContext.activeTaskContext?.confidential) {
+  if (verifiesUnderLease(options.lease) || hookFixPushHold()) {
     return undefined;
   }
   const branch = options.expectedBranch ?? (await Utils.getCurrentBranch(cwd));
@@ -286,6 +287,19 @@ export async function verifyPushHookFix(options?: {
   };
 }
 
+type PushHold = "confidential" | "trial";
+
+const PUSH_HOLD_NOTES: Record<PushHold, string> = {
+  confidential: "this task is confidential and the runner publishes the branch after verification",
+  trial: "this is a trial run and nothing is published",
+};
+
+/** Why a hook-fix agent of the current run must not push, if anything forbids it. */
+function hookFixPushHold(): PushHold | undefined {
+  if (isTrialRun()) return "trial";
+  return runContext.activeTaskContext?.confidential ? "confidential" : undefined;
+}
+
 /**
  * Builds the agent prompt for fixing a failed git hook.
  *
@@ -293,15 +307,15 @@ export async function verifyPushHookFix(options?: {
  * @param failure - Raw hook output, and the file holding it unabridged if saved
  * @param lease - Branch and commit a resumed run started from, when publish
  *   rewrites that already-published branch under an explicit lease
- * @param confidential - The task is confidential: the agent must not push, so
- *   the runner can rewrite commit messages before it publishes
+ * @param pushHold - Why the agent must not push: the task is confidential (the
+ *   runner rewrites commit messages before it publishes), or the run is a trial
  * @returns The prompt handed to the agent harness
  */
 export function buildGitHookFixPrompt(
   hookType: "commit" | "push",
   failure: { hookError: string; hookOutputPath?: string },
   lease?: PushFixLease,
-  confidential = false,
+  pushHold?: PushHold,
 ): string {
   // A resumed run's branch is published and was rewritten by the agent, so a
   // plain push is rejected as non-fast-forward. Probe with the same explicit
@@ -312,7 +326,7 @@ export function buildGitHookFixPrompt(
       ? `git push --force-with-lease=refs/heads/${lease.branch}:${lease.sha} origin HEAD:refs/heads/${lease.branch} --dry-run`
       : undefined;
 
-  const plainPush = confidential ? "git push origin HEAD --dry-run" : "git push origin HEAD";
+  const plainPush = pushHold ? "git push origin HEAD --dry-run" : "git push origin HEAD";
 
   const retryStep =
     hookType === "commit"
@@ -325,9 +339,8 @@ export function buildGitHookFixPrompt(
   if (leasedPush) {
     pushNote =
       "\n- Do not push: the runner publishes this rewritten branch under `--force-with-lease` after verification";
-  } else if (hookType === "push" && confidential) {
-    pushNote =
-      "\n- Do not push: this task is confidential and the runner publishes the branch after verification";
+  } else if (hookType === "push" && pushHold) {
+    pushNote = `\n- Do not push: ${PUSH_HOLD_NOTES[pushHold]}`;
   }
 
   return `# Git Hook Error - Fix Required
@@ -469,7 +482,7 @@ export async function runAgentHarnessToFixGitHook(
         hookType,
         { hookError, hookOutputPath },
         lease,
-        runContext.activeTaskContext?.confidential,
+        hookFixPushHold(),
       );
 
       const model = resolveAgentModel(harness.name);
