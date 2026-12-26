@@ -68,6 +68,17 @@ describe("readTrialDiff", () => {
     expect(describeTrialDiff(diff).title).toBe("Trial diff (3 files)");
   });
 
+  test("the format does not follow the person's git configuration", () => {
+    write("edited.txt", "after\n");
+    write("größe.txt", "x\n");
+    const plain = ok(readTrialDiff(repo, base)).text;
+    expect(plain).toContain("diff --git a/größe.txt b/größe.txt");
+    git("config", "diff.noprefix", "true");
+    git("config", "diff.mnemonicPrefix", "true");
+    git("config", "core.quotePath", "true");
+    expect(ok(readTrialDiff(repo, base)).text).toBe(plain);
+  });
+
   test("names credential files without their content and redacts known secrets", () => {
     write(".env", "API_KEY=do-not-show\n");
     write("config.txt", `token=${TOKEN}\n`);

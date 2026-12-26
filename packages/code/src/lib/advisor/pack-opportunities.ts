@@ -106,7 +106,7 @@ export function installedPackId(
 }
 
 /** Whether `repo` already has the pack under any id, or a hand-written automation with its id. */
-function hasPack(workspace: PackWorkspace, pack: CatalogPack, repo: string): boolean {
+export function hasPack(workspace: PackWorkspace, pack: CatalogPack, repo: string): boolean {
   return (
     entriesFor(workspace, repo).some((entry) => entry.id === pack.id) ||
     installedPackId(workspace, pack, repo) !== undefined

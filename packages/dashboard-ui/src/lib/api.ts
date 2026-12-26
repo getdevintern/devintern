@@ -16,6 +16,7 @@ import type {
   StatsShipped,
 } from "@/lib/api-stats";
 import { TASKS_URL } from "@/lib/api-create-task";
+import type { TriedPack } from "./api-automation-packs";
 import type { RunSuggestion } from "./api-suggestions";
 
 export type { RunActivity } from "@/lib/api-stats";
@@ -181,6 +182,8 @@ export interface RunDetailResponse {
   blocks?: TaskDependent[];
   /** Follow-ups the run's agent suggested (absent from older servers or when it gave none). */
   suggestions?: RunSuggestion[];
+  /** The pack this trial tried, while its repository does not have it. */
+  addPack?: TriedPack;
   /** Newest later run at the same work (absent when there is none or from older servers). */
   newerAttempt?: NewerAttempt;
   /** The agent PR this run is about (absent when unregistered or from older servers). */

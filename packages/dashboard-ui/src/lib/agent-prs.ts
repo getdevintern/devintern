@@ -33,7 +33,14 @@ export interface AgentPrsResponse {
 }
 
 /** Why a listed file has no patch. */
-export type PrDiffOmission = "binary" | "no-content" | "too-large" | "budget" | "unavailable";
+export type PrDiffOmission =
+  | "binary"
+  | "no-content"
+  | "too-large"
+  | "budget"
+  | "unavailable"
+  /** A trial's diff names such a file only. */
+  | "credentials";
 
 export interface PrDiffFile {
   path: string;

@@ -166,7 +166,7 @@ function beginTaskRun(workflowKey: string, markdownInput: boolean): void {
     // The harness that will implement this run (resolved at startup).
     harness: runContext.resolvedAgent.harness.name,
     ...(identity.automationId ? { automationId: identity.automationId } : {}),
-    ...(identity.trial ? { trial: identity.trial } : {}),
+    ...(identity.trial ? { trial: identity.trial, trialSchedule: identity.trialSchedule } : {}),
     // Ticket link for remote trackers only: markdown-file inputs and
     // materialized automation prompts have no tracker page, and deriving
     // URLs from their synthetic keys would point nowhere.

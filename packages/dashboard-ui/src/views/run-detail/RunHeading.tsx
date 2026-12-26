@@ -17,7 +17,7 @@ export function RunHeading({
   /** Settled ad-hoc task whose branch still has work to continue. */
   resumable?: { reason: string };
 }) {
-  const { run, pr } = data;
+  const { run, pr, addPack } = data;
   const work = runWorkLink(run);
   const rawTitle = runTitle(run) ?? pr?.title;
   // Automation runs title their prompt with the automation id, which the
@@ -25,7 +25,8 @@ export function RunHeading({
   const title =
     rawTitle && rawTitle.toLowerCase() !== work.label.toLowerCase() ? rawTitle : undefined;
   const automationLink =
-    run.automationId && work.label === run.automationId && !work.href
+    // `addPack`: a trial of a pack that is not installed has no automation to open.
+    run.automationId && work.label === run.automationId && !work.href && !addPack
       ? automationHash(run.automationId)
       : undefined;
   // The PR's state sits right after its number: in the heading, or in the label itself.

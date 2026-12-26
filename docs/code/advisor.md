@@ -75,8 +75,11 @@ In the dashboard, opportunities are under **Worth trying** on **Overview**, belo
 | Button             | What it does                                                                                                                                          | [Access](./dashboard-access.md) |
 | ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------- |
 | **Add automation** | Shows the prompt, schedule, and next run, and adds the automation when you confirm. See [Add from the dashboard](./automation-packs.md#add-from-the-dashboard) | `admin`                         |
+| **Try it once**    | Runs the automation once without opening a pull request, after you confirm. Offered in the **Add automation** dialog, or here if you cannot add automations. See [Trying an automation first](./automations.md#trying-an-automation-first) | `act` |
 | **Discuss**        | Opens the [assistant](./dashboard.md#dashboard-assistant) with the opportunity quoted                                                                  | `admin`                         |
 | **Dismiss**        | Hides it for good, with a reason if you like. **Reopen** under **Dismissed** shows it again                                                           | `act`                           |
+
+After a trial, the opportunity links to the latest one.
 
 In the terminal, `devintern worker advise` lists them with the command that adds each one:
 

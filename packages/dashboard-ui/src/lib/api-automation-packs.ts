@@ -26,6 +26,15 @@ export interface AutomationPacksResponse {
   packs: AutomationPack[];
   /** null when `workspace.toml` cannot be read. */
   repos: PackRepo[] | null;
+  /** Why this dashboard cannot start a trial; absent when it can. */
+  trialsUnavailable?: string;
+}
+
+/** What a trial tried, ready to be added (`addPack` of its run detail). */
+export interface TriedPack {
+  packId: string;
+  repo: string;
+  schedule: string;
 }
 
 /** `GET /api/automation-packs/next-run` body. */
@@ -45,9 +54,10 @@ export interface AddedAutomation {
   message: string;
 }
 
-export type ApiResult<T> = { ok: true; body: T } | { ok: false; error: string };
+export type ApiResult<T> = { ok: true; body: T } | { ok: false; error: string; unanswered?: true };
 
-async function request<T>(url: string, init?: RequestInit): Promise<ApiResult<T>> {
+/** Send one API request; `unanswered` is set when no response came. */
+export async function apiRequest<T>(url: string, init?: RequestInit): Promise<ApiResult<T>> {
   try {
     const response = await fetch(url, init);
     const body: unknown = await response.json().catch(() => null);
@@ -58,15 +68,16 @@ async function request<T>(url: string, init?: RequestInit): Promise<ApiResult<T>
         : `HTTP ${response.status}`;
     return { ok: false, error };
   } catch (cause) {
-    return { ok: false, error: cause instanceof Error ? cause.message : String(cause) };
+    const error = cause instanceof Error ? cause.message : String(cause);
+    return { ok: false, error, unanswered: true };
   }
 }
 
-export const fetchAutomationPacks = () => request<AutomationPacksResponse>(AUTOMATION_PACKS_URL);
+export const fetchAutomationPacks = () => apiRequest<AutomationPacksResponse>(AUTOMATION_PACKS_URL);
 
 /** When the worker would first run `schedule`, or why it is invalid. */
 export const fetchNextRun = (schedule: string) =>
-  request<NextRun>(`${AUTOMATION_PACKS_URL}/next-run?schedule=${encodeURIComponent(schedule)}`);
+  apiRequest<NextRun>(`${AUTOMATION_PACKS_URL}/next-run?schedule=${encodeURIComponent(schedule)}`);
 
 /** Add a pack to a repository (`admin`); the lists that show it reload at once. */
 export async function addAutomationPack(input: {
@@ -74,7 +85,7 @@ export async function addAutomationPack(input: {
   repo: string;
   schedule: string;
 }): Promise<ApiResult<AddedAutomation>> {
-  const result = await request<AddedAutomation>("/api/automations", {
+  const result = await apiRequest<AddedAutomation>("/api/automations", {
     method: "POST",
     credentials: "same-origin",
     headers: { "Content-Type": "application/json" },

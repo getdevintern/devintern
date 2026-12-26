@@ -115,6 +115,15 @@ const DOM_GLOBALS = [
   "cancelAnimationFrame",
   "localStorage",
   "navigator",
+  // The diff view renders into a custom element with its own styles.
+  "Document",
+  "customElements",
+  "ShadowRoot",
+  "CSSStyleSheet",
+  "SVGElement",
+  "HTMLStyleElement",
+  "HTMLTemplateElement",
+  "HTMLPreElement",
 ] as const;
 
 export interface FetchCall {

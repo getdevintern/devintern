@@ -30,6 +30,7 @@ import { buildUsageStatus } from "./usage-status";
 import { readConfiguredHarnessQuotaReservePercent } from "../worker/harness-quota-config";
 import { withDailyCap } from "../worker/daily-cap";
 import { withOpenPrLimits } from "./open-pr-limit-status";
+import { triedPack } from "./dashboard-automation-packs";
 import { resolveWorkerStatus } from "./dashboard-worker-status";
 import { DashboardData } from "./dashboard-data";
 import type { RunRetryInfo } from "./dashboard-data";
@@ -230,6 +231,7 @@ export function handleRunDetail(data: DashboardData, idParam: string): ApiRespon
   }
   const retry = data.retryInfoFor(detail.run);
   const pr = data.getRunPr(detail.run);
+  const addPack = triedPack(data.workspaceDir, detail.run);
   const newerAttempt = readNewerAttempt(data.dbPath, detail.run, retryRunIds(data, retry));
   return {
     status: 200,
@@ -245,6 +247,7 @@ export function handleRunDetail(data: DashboardData, idParam: string): ApiRespon
       suggestions: readRunSuggestions(data.dbPath, id),
       blocks: readTaskDependents(data.dbPath, data.queueDbPath, detail.run.taskKey),
       ...(newerAttempt ? { newerAttempt } : {}),
+      ...(addPack ? { addPack } : {}),
     },
   };
 }

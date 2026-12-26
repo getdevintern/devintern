@@ -8,6 +8,7 @@ import { existsSync } from "fs";
 
 import { configureSqliteConnection } from "../state/sqlite";
 import { assertStateDbWritable } from "../state/state-write-guard";
+import { withLatestTrials } from "./latest-trials";
 import { withReadDb } from "./read-db";
 import { mergeOpportunities, selectShown } from "./opportunity-state";
 import {
@@ -51,10 +52,11 @@ export function readOpportunities(
     const closed = (["dismissed", "resolved"] as const).flatMap((status) =>
       merged.filter((opportunity) => opportunity.status === status),
     );
+    const listed = options.all ? [...shown, ...closed] : shown;
     return {
-      opportunities: withAutomationIds(
-        options.all ? [...shown, ...closed] : shown,
-        target.workspaceDir,
+      opportunities: withLatestTrials(
+        withAutomationIds(listed, target.workspaceDir),
+        target.dbPath,
       ),
       moreOpportunities: more,
     };

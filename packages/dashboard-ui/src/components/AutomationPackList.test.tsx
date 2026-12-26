@@ -105,6 +105,10 @@ test("below admin the packs are readable and the buttons say why they are off", 
   const button = h.button(/^Add automation:/);
   expect(button?.disabled).toBe(true);
   expect(button?.title).toContain("[dashboard.access]");
+  // Trying one needs only `act`.
+  await h.click(h.button(/^Try it once: CI/));
+  await h.settle();
+  expect(h.body.querySelector('[role="dialog"]')?.textContent).toContain("Try “CI red fixer”");
 });
 
 test("without a repository nothing can be added", async () => {

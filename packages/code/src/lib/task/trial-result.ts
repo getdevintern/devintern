@@ -112,7 +112,21 @@ export function readTrialDiff(cwd: string, base: string, maxBytes?: number): Tri
     const diff = (args: string[]) =>
       spawnSync(
         "git",
-        ["diff", "--cached", "--no-color", "--no-ext-diff", "--no-textconv", ...args],
+        [
+          // The dashboard reads the paths back: keep a person's git config out of them.
+          "-c",
+          "core.quotePath=false",
+          "-c",
+          "diff.suppressBlankEmpty=false",
+          "diff",
+          "--src-prefix=a/",
+          "--dst-prefix=b/",
+          "--cached",
+          "--no-color",
+          "--no-ext-diff",
+          "--no-textconv",
+          ...args,
+        ],
         {
           cwd: root,
           encoding: "utf8",
@@ -160,7 +174,11 @@ function withheldNote(text: string, withheld: string[]): { text?: string } {
   return { text: `${lines.join("\n")}\n\n${text}` };
 }
 
-/** Title and file content of the diff artifact. */
+/**
+ * Title and file content of the diff artifact. The dashboard's run page parses
+ * the content (`packages/dashboard-ui/src/lib/trial-diff.ts`): change the
+ * sentences around the diff in both places.
+ */
 export function describeTrialDiff(diff: TrialDiff): { title: string; content: string } {
   if (!diff.ok) {
     const error = redactSecrets(diff.error);

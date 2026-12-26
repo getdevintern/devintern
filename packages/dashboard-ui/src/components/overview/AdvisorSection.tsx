@@ -524,6 +524,7 @@ export function AdvisorSection({ report, now }: { report: AdvisorResponse; now: 
         opportunities={shownOpportunities}
         status={filter}
         more={moreOpportunities}
+        now={now}
         busy={busy}
         onAdd={(opportunity) => setAdding(addPackAction(opportunity))}
         onDismiss={(opportunity) => void change(opportunity, "dismiss")}

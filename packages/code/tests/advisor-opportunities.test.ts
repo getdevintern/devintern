@@ -482,6 +482,20 @@ test("the dashboard dismisses and reopens an opportunity", async () => {
   }
 });
 
+test("an opportunity links to the latest trial in its repository", () => {
+  put("yarn.lock");
+  const trial = { automation_id: "dependency-security", repo: "web", origin: "manual", trial: 1 };
+  const latest = () => read().opportunities?.[0]?.latestTrial;
+  expect(latest()).toBeUndefined();
+  fixture.run({ ...trial, trial: 0 });
+  fixture.run({ ...trial, repo: "api" });
+  fixture.run({ ...trial, automation_id: "docs-drift" });
+  expect(latest()).toBeUndefined();
+  fixture.run({ ...trial, status: "failed", ago: 2 * HOUR });
+  const runId = fixture.run({ ...trial, status: "in_progress" });
+  expect(latest()).toEqual({ runId, status: "in_progress", startedAt: NOW - HOUR });
+});
+
 test("a broken opportunity table does not cost the findings", () => {
   put("bun.lock");
   const db = new Database(fixture.dbPath);

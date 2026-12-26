@@ -1,5 +1,7 @@
 /** The advisor: recurring problems in the recorded history, and automations worth trying. */
 
+import type { RunStatus } from "./api";
+
 export type AdvisorSeverity = "info" | "warning";
 const ADVISOR_STATUSES = ["open", "dismissed", "fixed", "resolved"] as const;
 /** `fixed`: marked as fixed, with too few later runs to tell. */
@@ -57,6 +59,8 @@ export interface AdvisorOpportunity {
   firstSeenAt: number;
   lastSeenAt: number;
   dismissedReason?: string;
+  /** Latest trial of the suggested pack in this repository. */
+  latestTrial?: { runId: number; status: RunStatus; startedAt: number };
 }
 
 /** The pack an opportunity offers to add, or null for any other action. */

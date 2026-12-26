@@ -93,7 +93,11 @@ import {
   isTailscaleFunnelRequest,
 } from "./lib/observability/dashboard-access-identity";
 import type { DashboardTokenVerifier } from "./lib/observability/dashboard-access-identity";
-import { handleTryAutomation } from "./lib/observability/dashboard-automation-trial";
+import {
+  allowSlowTrialStart,
+  automationTrialPattern,
+  handleTryAutomation,
+} from "./lib/observability/dashboard-automation-trial";
 
 export { isLoopbackDashboardHost };
 
@@ -371,7 +375,6 @@ export function startDashboardServer(
   const runRetryPattern = /^\/api\/runs\/([^/]+)\/retry$/;
   const runReportPreviewPattern = /^\/api\/runs\/([^/]+)\/report\/preview$/;
   const automationRunPattern = /^\/api\/automations\/([^/]+)\/run$/;
-  const automationTrialPattern = /^\/api\/automations\/([^/]+)\/trial$/;
   const taskCancelPattern = /^\/api\/tasks\/([^/]+)\/cancel$/;
   const taskResumePattern = /^\/api\/tasks\/([^/]+)\/resume$/;
   const taskDetailPattern = /^\/api\/tasks\/([^/]+)$/;
@@ -564,6 +567,7 @@ export function startDashboardServer(
         const auth = await gateApi(request, pathname);
         if (auth instanceof Response) return auth;
         if (request.method !== "GET") {
+          allowSlowTrialStart(request, pathname, bunServer);
           return toResponse(await routeWrite(request, pathname, auth));
         }
         if (pathname === "/api/health") {
