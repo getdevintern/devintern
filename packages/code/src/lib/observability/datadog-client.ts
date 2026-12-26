@@ -289,7 +289,12 @@ export class DatadogClient implements ErrorMonitorProvider<DatadogIssue> {
     return issue.regressedAt;
   }
 
-  /** Render the task, or null when nothing locates the error in the code. */
+  /**
+   * Render the task, or null when nothing locates the error in the code.
+   *
+   * @throws {SourceFetchError} `rate-limited`, so the acquirer waits instead of
+   *   running the issue without its stack trace
+   */
   async buildTaskMarkdown(issue: DatadogIssue, regressedAt?: number): Promise<string | null> {
     let frames: string[] = [];
     let recheckMs = UNLOCATED_RECHECK_MS;
@@ -299,6 +304,7 @@ export class DatadogClient implements ErrorMonitorProvider<DatadogIssue> {
         await this.requester.requestJson(`${this.baseUrl}/${id}?include=samples`),
       );
     } catch (error) {
+      if (error instanceof SourceFetchError && error.status === "rate-limited") throw error;
       recheckMs = FAILED_LOOKUP_RECHECK_MS;
       console.warn(
         `⚠️  could not read the stack trace of ${issue.displayId}: ${(error as Error).message}`,

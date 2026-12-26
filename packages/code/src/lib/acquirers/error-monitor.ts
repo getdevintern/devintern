@@ -15,6 +15,7 @@ import { DatadogClient } from "../observability/datadog-client";
 import { resolveSentryAuth, sentryOAuthTokenProvider } from "../observability/sentry-auth";
 import { SentryClient } from "../observability/sentry-client";
 import { IssueClaimer, pickupLabel } from "./error-monitor-claim";
+import type { ErrorMonitorClaim } from "./error-monitor-claim";
 import { SourceFetchError } from "./source-fetch";
 import type {
   SourceFetchFailureStatus,
@@ -81,6 +82,8 @@ export interface ErrorMonitorProvider<TIssue extends ErrorMonitorIssue> {
    * Called only for an issue about to be dispatched, so it may read more about
    * it. Null means those details show it is not actionable: the claim is
    * released, and {@link validateIssue} should reject the issue on later polls.
+   * A throw also releases the claim and ends the tick; throw a `rate-limited`
+   * {@link SourceFetchError} to have the provider's retry window waited out.
    */
   buildTaskMarkdown(issue: TIssue, regressedAt?: number): string | null | Promise<string | null>;
   /**
@@ -332,7 +335,7 @@ export class ErrorMonitorAcquirer<TIssue extends ErrorMonitorIssue> implements A
         // unclaimed so it can run on a later tick.
         const claim = await this.claimer.claim(issue);
         if (!claim) continue;
-        const markdown = await provider.buildTaskMarkdown(issue, claim.regressedAt);
+        const markdown = await this.claimedTaskMarkdown(issue, claim);
         if (markdown === null) {
           queue.unmarkProcessed(dedupeSource, claim.key);
           // Counted, so one poll cannot read the details of every issue.
@@ -393,6 +396,20 @@ export class ErrorMonitorAcquirer<TIssue extends ErrorMonitorIssue> implements A
     }
   }
 
+  /** Build the task of a claimed issue, releasing the claim when that throws. */
+  private async claimedTaskMarkdown(
+    issue: TIssue,
+    claim: ErrorMonitorClaim,
+  ): Promise<string | null> {
+    try {
+      return await this.options.provider.buildTaskMarkdown(issue, claim.regressedAt);
+    } catch (error) {
+      // No run started, so a later tick must be able to claim the issue again.
+      this.options.queue.unmarkProcessed(this.name, claim.key);
+      throw error;
+    }
+  }
+
   /** Whether the issue passes the occurrence threshold and the provider's own check. */
   private isEligible(issue: TIssue): boolean {
     const { provider, minOccurrences, verbose } = this.options;
@@ -410,7 +427,7 @@ export class ErrorMonitorAcquirer<TIssue extends ErrorMonitorIssue> implements A
 
   /** Outcome of a tick that failed after the issue list was read. */
   private processingFailure(error: unknown): SourceFetchOutcome<TIssue> {
-    // Throttled while checking for a regression: wait out the provider's retry
+    // Throttled while checking for a regression or reading issue details: wait out the provider's retry
     // window, like a throttled list read.
     if (error instanceof SourceFetchError && error.status === "rate-limited") {
       return this.recordReadFailure(error);

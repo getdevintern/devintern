@@ -362,11 +362,24 @@ describe("polling Datadog issues", () => {
       search: searchBody(),
       details: detailsBody([FRAME]),
       detailsReads: 0,
+      /** Set to answer the details read with a 429 carrying this `Retry-After`. */
+      detailsRetryAfter: null as string | null,
+      searches: 0,
       runs: [] as Array<number | undefined>,
+      markdowns: [] as string[],
     };
     const fetchImpl = (async (url: string | URL | Request) => {
-      if (String(url).includes("/search")) return Response.json(state.search);
+      if (String(url).includes("/search")) {
+        state.searches++;
+        return Response.json(state.search);
+      }
       state.detailsReads++;
+      if (state.detailsRetryAfter !== null) {
+        return new Response("{}", {
+          status: 429,
+          headers: { "retry-after": state.detailsRetryAfter },
+        });
+      }
       return Response.json(state.details);
     }) as typeof fetch;
     const provider = new DatadogClient({
@@ -380,8 +393,10 @@ describe("polling Datadog issues", () => {
       intervalSeconds: 60,
       queue,
       provider,
-      executeTask: async (_issue, _markdown, _onOutcome, regressedAt) => {
+      now: () => state.now,
+      executeTask: async (_issue, markdown, _onOutcome, regressedAt) => {
         state.runs.push(regressedAt);
+        state.markdowns.push(markdown);
         return true;
       },
     });
@@ -428,6 +443,55 @@ describe("polling Datadog issues", () => {
     state.details = detailsBody([FRAME]);
     await tick();
     expect(state.runs).toHaveLength(1);
+  });
+
+  test.each([
+    ["with a location", {}],
+    ["without a location", { file_path: "", function_name: "" }],
+  ])("a throttled details read of issues %s waits, then runs them", async (_name, attributes) => {
+    const { state, tick } = poller();
+    const otherId = "d2837b77-1f64-11ee-b338-da7ad0900003";
+    const [first, second] = [searchBody(attributes), searchBody(attributes, otherId)];
+    state.search = {
+      data: [...first.data, ...second.data],
+      included: [...first.included, ...second.included],
+    };
+    state.detailsRetryAfter = "120";
+
+    expect(await tick()).toMatchObject({ status: "rate-limited", retryAfterMs: 120_000 });
+    // The second issue's details are not requested inside the window.
+    expect(state.detailsReads).toBe(1);
+    expect(state.runs).toEqual([]);
+    expect(queue.hasProcessed("errors:datadog:api", ID)).toBe(false);
+    expect(queue.hasProcessed("errors:datadog:api", otherId)).toBe(false);
+
+    state.detailsRetryAfter = null;
+    state.now += 119_000;
+    expect(await tick()).toMatchObject({ status: "rate-limited", skipped: true });
+    expect(state.searches).toBe(1);
+
+    state.now += 1_000;
+    expect((await tick()).status).toBe("ok");
+    expect(state.markdowns).toHaveLength(2);
+    for (const markdown of state.markdowns) expect(markdown).toContain("Stack trace");
+  });
+
+  test("a throttled details read of a regression keeps the regression claimable", async () => {
+    const { state, tick } = poller();
+    await tick();
+    const regressedAt = Date.now() + 60_000;
+    state.search = searchBody({
+      regression: { regressed_at: new Date(regressedAt).toISOString() },
+    });
+    state.detailsRetryAfter = "120";
+    expect((await tick()).status).toBe("rate-limited");
+    expect(state.runs).toEqual([undefined]);
+
+    state.detailsRetryAfter = null;
+    state.now += 120_000;
+    await tick();
+    await tick();
+    expect(state.runs).toEqual([undefined, regressedAt]);
   });
 });
 
