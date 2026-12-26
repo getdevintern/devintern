@@ -12,6 +12,7 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 
+import { ADVISOR_STATUSES } from "../advisor/types";
 import { RUN_ORIGINS, RUN_STATUSES } from "../observability/dashboard-run-filters";
 import { readWorkerDocument } from "../worker/dashboard-read-cli";
 import type { WorkerReadKey, WorkerReadValues } from "../worker/dashboard-read-cli";
@@ -252,6 +253,7 @@ const READ_TOOLS: ReadTool[] = [
     description: [
       "What keeps going wrong in this workspace? Lists recurring problems found from recorded runs and",
       "schedules, each with its numbers and example runs, as `devintern worker advise --json`.",
+      "status fixed means marked as fixed (fixedAt) with too few later runs (laterRuns) to tell.",
       "skipped names the checks, or single automations (key), that had too little data. It changes nothing: use get_run on the",
       "evidence to find the cause, and get_stats for plain totals.",
     ].join(" "),
@@ -259,7 +261,7 @@ const READ_TOOLS: ReadTool[] = [
       all: z
         .boolean()
         .optional()
-        .describe("Also return dismissed and resolved findings (default: open ones only)"),
+        .describe("Also return dismissed, fixed and resolved findings (default: open ones only)"),
     },
     output: z.looseObject({
       evaluatedAt: z.number(),
@@ -268,7 +270,7 @@ const READ_TOOLS: ReadTool[] = [
         z.looseObject({
           key: z.string(),
           severity: z.enum(["info", "warning"]),
-          status: z.enum(["open", "dismissed", "resolved"]),
+          status: z.enum(ADVISOR_STATUSES),
           title: z.string(),
           detail: z.string(),
         }),

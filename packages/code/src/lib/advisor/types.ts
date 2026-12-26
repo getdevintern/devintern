@@ -6,7 +6,8 @@
 
 export type AdvisorSeverity = "info" | "warning";
 
-export const ADVISOR_STATUSES = ["open", "dismissed", "resolved"] as const;
+export const ADVISOR_STATUSES = ["open", "dismissed", "fixed", "resolved"] as const;
+/** `fixed`: marked as fixed, with too few later runs to tell. */
 export type AdvisorStatus = (typeof ADVISOR_STATUSES)[number];
 
 /** The number a finding is about. */
@@ -47,13 +48,20 @@ export interface AdvisorFinding extends FindingDraft {
   /**
    * Start of the current occurrence: when it was stored as new, or as returned
    * after being resolved. Kept through a dismissal, since the problem continues.
-   * Absent while resolved, and until a new opening is stored: a read-only
+   * Absent while resolved, and fixed, and until a new opening is stored: a read-only
    * evaluation cannot tell how long that has lasted.
    */
   openedAt?: number;
   lastSeenAt: number;
   /** Why it was dismissed, when the person gave a reason. */
   dismissedReason?: string;
+  /**
+   * When a person marked it as fixed. Whatever its status since, only runs that
+   * started later count for it. Reopening clears it.
+   */
+  fixedAt?: number;
+  /** Runs since `fixedAt` its check can judge by; only while the status is `fixed`. */
+  laterRuns?: number;
 }
 
 /** A check that could not judge the workspace, or one subject of it, and why. */

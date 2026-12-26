@@ -23,6 +23,7 @@ export const automationNoResult: AdvisorCheck = {
   nextStep: (finding) =>
     `Read a recent report of "${findingSubject(finding)}" (\`devintern worker runs show <id>\`); ` +
     "if it has nothing left to do, run it less often. If it is meant to stay quiet, dismiss this.",
+  countRuns: (data, id) => data.automationRuns().get(id)?.filter(isSettled).length ?? 0,
   run(data) {
     const byAutomation = data.automationRuns();
     if (byAutomation.size === 0) return { skipped: "no enabled automations" };

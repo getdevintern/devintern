@@ -17,8 +17,10 @@ import { onOpenAssistant } from "@/lib/assistant-bus";
 import type { AssistantOpenRequest } from "@/lib/assistant-bus";
 
 import {
+  DAY,
   DISMISSED_FINDING,
   finding,
+  FIXED_FINDING,
   INFO_FINDING,
   NOW,
   report,
@@ -113,7 +115,29 @@ describe("states", () => {
     expect(h.body.textContent).toContain("First seen 60d ago");
     await h.click(filterOption(h, "Resolved (1)"));
     expect(keys(h)).toEqual([RESOLVED_FINDING.key]);
-    expect(h.button(/^(Dismiss|Reopen):/)).toBeNull();
+    expect(h.button(/^(Dismiss|Mark as fixed|Reopen):/)).toBeNull();
+  });
+
+  test("a finding marked as fixed is listed with the dismissed ones", async () => {
+    const h = await mount(report({ findings: [...FINDINGS, FIXED_FINDING] }));
+    expect(keys(h)).not.toContain(FIXED_FINDING.key);
+    await h.click(filterOption(h, "Dismissed (2)"));
+    expect(keys(h)).toEqual([DISMISSED_FINDING.key, FIXED_FINDING.key]);
+    const text = row(h, FIXED_FINDING.key)?.textContent;
+    expect(text).toContain("Marked as fixed");
+    expect(text).toContain("(2d ago) · 3 later runs so far");
+    expect(row(h, DISMISSED_FINDING.key)?.textContent).not.toContain("later run");
+    const buttons = [...row(h, FIXED_FINDING.key)!.querySelectorAll("button")];
+    expect(buttons.map((el) => el.textContent?.trim())).toEqual(["Discuss", "Reopen"]);
+  });
+
+  test("a resolved finding can be reopened while older runs are kept out", async () => {
+    const h = await mount(
+      report({ findings: [{ ...RESOLVED_FINDING, fixedAt: NOW - 2 * DAY }, FIXED_FINDING] }),
+    );
+    await h.click(filterOption(h, "Resolved (1)"));
+    expect(h.button(/^Reopen:/)).not.toBeNull();
+    expect(h.body.textContent).not.toContain("later run");
   });
 
   test("nothing found is calm, and names what was skipped", async () => {
@@ -196,17 +220,17 @@ describe("access", () => {
     expect(row(h, DISMISSED_FINDING.key)?.querySelector("button")).toBeNull();
   });
 
-  test("act dismisses, and discusses only where page chats are open to it", async () => {
+  test("act dismisses and marks as fixed, and discusses only where page chats are open to it", async () => {
     const h = await mount(report({ findings: FINDINGS }), { me: remote("act") });
-    expect(labels(h)).toEqual(["Dismiss"]);
+    expect(labels(h)).toEqual(["Dismiss", "Mark as fixed"]);
     await h.close();
     const open = await mount(report({ findings: FINDINGS }), { me: remote("act", "act") });
-    expect(labels(open)).toEqual(["Discuss", "Dismiss"]);
+    expect(labels(open)).toEqual(["Discuss", "Dismiss", "Mark as fixed"]);
   });
 
   test("admin has every action", async () => {
     const h = await mount(report({ findings: FINDINGS }));
-    expect(labels(h)).toEqual(["Discuss", "Dismiss"]);
+    expect(labels(h)).toEqual(["Discuss", "Dismiss", "Mark as fixed"]);
   });
 });
 
@@ -251,6 +275,30 @@ describe("actions", () => {
     await h.click(h.button("Cancel"));
     expect(h.body.querySelector('[role="dialog"]')).toBeNull();
     expect(h.writes()).toHaveLength(1);
+  });
+
+  test("Mark as fixed posts at once, and says where the finding went", async () => {
+    let findings = [finding()];
+    const h = await mount(() => Response.json(report({ findings })), {
+      write: () => {
+        findings = [finding({ status: "fixed", fixedAt: NOW, laterRuns: 0 })];
+        return Response.json({ finding: findings[0] });
+      },
+    });
+    await h.click(h.button(/^Mark as fixed: CI repair/));
+    await h.settle();
+    expect(h.writes()).toEqual([
+      {
+        url: "/api/advisor/findings/ci-fix-no-change%3Aall/fixed",
+        method: "POST",
+        body: {},
+      },
+    ]);
+    expect(keys(h)).toEqual([]);
+    expect(filterOption(h, "Dismissed (1)")).toBeDefined();
+    const notice = h.body.querySelector('[role="status"]')?.textContent;
+    expect(notice).toContain("Marked “CI repair often changes nothing” as fixed.");
+    expect(h.window.document.activeElement?.id).toBe(ADVISOR_SECTION_ID);
   });
 
   test("Reopen posts at once and shows a refusal", async () => {

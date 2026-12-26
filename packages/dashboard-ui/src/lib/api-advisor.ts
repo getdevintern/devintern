@@ -1,7 +1,9 @@
 /** The advisor: recurring problems found in the workspace's recorded history. */
 
 export type AdvisorSeverity = "info" | "warning";
-export type AdvisorStatus = "open" | "dismissed" | "resolved";
+const ADVISOR_STATUSES = ["open", "dismissed", "fixed", "resolved"] as const;
+/** `fixed`: marked as fixed, with too few later runs to tell. */
+export type AdvisorStatus = (typeof ADVISOR_STATUSES)[number];
 
 /** A run or a scheduled job (by its dashboard id) that shows the problem. */
 export type AdvisorEvidence = { runId: number } | { automationId: string };
@@ -19,10 +21,14 @@ export interface AdvisorFinding {
   /** Path on devintern.com. */
   docsPath?: string;
   firstSeenAt: number;
-  /** When it last opened; absent while resolved, and until the worker stored a new opening. */
+  /** When it last opened; absent while resolved or fixed, and until the worker stored a new opening. */
   openedAt?: number;
   lastSeenAt: number;
   dismissedReason?: string;
+  /** When it was marked as fixed; since then only later runs count, whatever its status. */
+  fixedAt?: number;
+  /** Runs since `fixedAt`; only while the status is `fixed`. */
+  laterRuns?: number;
 }
 
 /** A check that could not judge the workspace, or one subject of it, and why. */
@@ -51,11 +57,13 @@ export const ADVISOR_URL = "/api/advisor?all=true";
 /** Findings change slowly, and every read evaluates the checks. */
 export const ADVISOR_POLL_MS = 60_000;
 
-/** Dispatched after a finding was dismissed or reopened, so its lists reload at once. */
+/** Dispatched after a finding was dismissed, marked as fixed or reopened, so its lists reload at once. */
 export const ADVISOR_CHANGED_EVENT = "devintern:advisor-changed";
 
 /** Longest dismissal reason the server accepts. */
 export const MAX_DISMISS_REASON_CHARS = 500;
+
+export type AdvisorAction = "dismiss" | "fixed" | "reopen";
 
 /** The finding's status in a `{ finding }` answer, or undefined when it has none. */
 function answeredStatus(body: unknown): AdvisorStatus | undefined {
@@ -63,17 +71,18 @@ function answeredStatus(body: unknown): AdvisorStatus | undefined {
   const { finding } = body;
   if (typeof finding !== "object" || finding === null || !("status" in finding)) return undefined;
   const { status } = finding;
-  return status === "open" || status === "dismissed" || status === "resolved" ? status : undefined;
+  return ADVISOR_STATUSES.find((known) => known === status);
 }
 
 /**
- * Dismiss or reopen a finding (`POST /api/advisor/findings/:key/dismiss|reopen`).
+ * Dismiss a finding, mark it as fixed, or reopen it
+ * (`POST /api/advisor/findings/:key/dismiss|fixed|reopen`).
  * `status` is what the finding became: a reopened one is `resolved` when its
  * check no longer reports it.
  */
 export async function setFindingStatus(
   key: string,
-  action: "dismiss" | "reopen",
+  action: AdvisorAction,
   reason = "",
 ): Promise<{ ok: true; status?: AdvisorStatus } | { ok: false; error: string }> {
   try {

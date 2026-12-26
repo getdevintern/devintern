@@ -1,5 +1,5 @@
 /**
- * `devintern worker advise dismiss|reopen <key>`: record a person's decision
+ * `devintern worker advise dismiss|fixed|reopen <key>`: record a person's decision
  * about an advisor finding. `advise` itself is a read command
  * (`dashboard-read-advisor.ts`).
  */
@@ -7,7 +7,8 @@
 import { parseArgs } from "util";
 
 import { setFindingStatus } from "../advisor/evaluate";
-import type { FindingStatusChange } from "../advisor/evaluate";
+import type { FindingAction, FindingStatusChange } from "../advisor/evaluate";
+import type { AdvisorFinding } from "../advisor/types";
 import { reportCommandFailure } from "../cli/command-failure";
 import type { CommandFailure } from "../cli/command-failure";
 import { writeStderr, writeStdout } from "../cli/stdio";
@@ -16,7 +17,7 @@ import { probeDatabase } from "./database-probe";
 import { resolveSelectedWorkspace } from "./dashboard-read-cli";
 import type { WorkerReadIo } from "./dashboard-read-cli";
 
-const ADVISE_ACTIONS = ["dismiss", "reopen"] as const;
+const ADVISE_ACTIONS = ["dismiss", "fixed", "reopen"] as const;
 export type AdviseAction = (typeof ADVISE_ACTIONS)[number];
 
 export function isAdviseAction(value: string | undefined): value is AdviseAction {
@@ -32,10 +33,19 @@ const HELP: Record<AdviseAction, string> = {
     "`devintern worker advise` lists the keys.",
     "",
   ].join("\n"),
+  fixed: [
+    "Usage: devintern worker advise fixed <key> [--json] [--workspace <path>]",
+    "",
+    "Mark an advisor finding as fixed. From now on it is judged only by runs that start later: it",
+    "opens again if they show the problem, and resolves if there are enough of them without it.",
+    "`devintern worker advise` lists the keys; `advise reopen <key>` takes the mark back.",
+    "",
+  ].join("\n"),
   reopen: [
     "Usage: devintern worker advise reopen <key> [--json] [--workspace <path>]",
     "",
-    "Show a dismissed advisor finding again. `devintern worker advise --all` lists the keys.",
+    "Show a dismissed advisor finding again, or take back that it was marked as fixed: all its",
+    "runs count again. `devintern worker advise --all` lists the keys.",
     "",
   ].join("\n"),
 };
@@ -52,6 +62,25 @@ function parseAdviseArgs(action: AdviseAction, args: string[]) {
     allowPositionals: true,
     strict: true,
   });
+}
+
+function findingAction(action: AdviseAction, reason: string): FindingAction {
+  if (action === "dismiss") return { status: "dismissed", ...(reason ? { reason } : {}) };
+  return { status: action === "fixed" ? "fixed" : "open" };
+}
+
+const FAILED_TO: Record<AdviseAction, string> = {
+  dismiss: "dismiss the finding",
+  fixed: "mark the finding as fixed",
+  reopen: "reopen the finding",
+};
+
+function successText({ key, status }: AdvisorFinding): string {
+  if (status === "resolved") return `✅ ${key} is no longer reported, so it is now resolved.`;
+  if (status === "fixed") {
+    return `✅ ${key} is now marked as fixed. Only runs that start from now on count for it.`;
+  }
+  return `✅ ${key} is now ${status}.`;
 }
 
 function refusal(key: string, reason: "not_found" | "resolved"): CommandFailure {
@@ -115,25 +144,13 @@ export function runWorkerAdviseAction(
   let change: FindingStatusChange;
   try {
     const reason = "reason" in values ? String(values.reason).trim() : "";
-    change = setFindingStatus(
-      { dbPath, workspaceDir },
-      key,
-      action === "dismiss"
-        ? { status: "dismissed", ...(reason ? { reason } : {}) }
-        : { status: "open" },
-    );
+    change = setFindingStatus({ dbPath, workspaceDir }, key, findingAction(action, reason));
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    return fail({ code: "write_failed", message: `could not ${action} the finding: ${message}` });
+    return fail({ code: "write_failed", message: `could not ${FAILED_TO[action]}: ${message}` });
   }
   if (!change.ok) return fail(refusal(key, change.reason));
   const { finding } = change;
-  sinks.log(
-    sinks.json
-      ? JSON.stringify({ finding })
-      : finding.status === "resolved"
-        ? `✅ ${key} is no longer reported, so it is now resolved.`
-        : `✅ ${key} is now ${finding.status}.`,
-  );
+  sinks.log(sinks.json ? JSON.stringify({ finding }) : successText(finding));
   return 0;
 }

@@ -1,7 +1,7 @@
 /**
  * Dismissing an advisor finding from the worker's dashboard: the finding is
  * listed, dismissed with a reason, hidden from the open list for the CLI too,
- * still dismissed after a worker restart, and reopened. No notification is
+ * still dismissed after a worker restart, reopened, and marked as fixed. No notification is
  * raised for it.
  *
  * Production code: `packages/code/src/lib/observability/dashboard-advisor.ts`
@@ -71,7 +71,7 @@ test.skipIf(!builtCli)(
       expect(response.status, worker.tail()).toBe(200);
       return (await response.json()) as AdvisorBody;
     };
-    const act = async (key: string, action: "dismiss" | "reopen", body: unknown = {}) => {
+    const act = async (key: string, action: "dismiss" | "fixed" | "reopen", body: unknown = {}) => {
       const response = await fetch(
         `${baseUrl}/api/advisor/findings/${encodeURIComponent(key)}/${action}`,
         {
@@ -117,6 +117,14 @@ test.skipIf(!builtCli)(
         body: { finding: { key: KEY, status: "open" } },
       });
       expect((await findings()).findings).toHaveLength(1);
+
+      expect(await act(KEY, "fixed")).toMatchObject({
+        status: 200,
+        body: { finding: { key: KEY, status: "fixed", laterRuns: 0 } },
+      });
+      expect((await findings()).findings).toEqual([]);
+      expect((await findings("?all=true")).findings).toMatchObject([{ key: KEY, status: "fixed" }]);
+      expect((await act("nope:all", "fixed")).status).toBe(404);
     } finally {
       await worker.dispose();
     }

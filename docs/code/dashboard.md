@@ -29,7 +29,7 @@ The dashboard shows what the worker has been doing: current and past runs, agent
 - **Active work**: runs in progress against `max_concurrency` and `max_concurrency_per_repo`. PR review, CI fix, and conflict runs count too. A repository can run one PR job on top of a full limit, and automations are outside the per-repo limit; both are listed next to the count, for example **8 / 8** and **+ 1 PR job**. **over capacity** means more jobs are recorded as running than the worker would start, usually runs left behind by a crash.
 - **Agent harnesses**: your `AGENT_HARNESS` failover chain, which one is active, and any usage-limit window with its end time. A first limit detected only from message text reads **limit unconfirmed** and is rechecked after about 10 minutes. After a limit ends, a harness reads **quota unconfirmed** until a run on it succeeds.
 - **Tracker sources**: when each team's tracker was last polled. A source that missed more than three poll intervals is flagged.
-- **Advisor**: recurring problems found in your run history, such as an automation that keeps failing, with links to the runs. Dismiss, reopen, or discuss one here. See [Workspace advisor](./advisor.md).
+- **Advisor**: recurring problems found in your run history, such as an automation that keeps failing, with links to the runs. Dismiss one, mark it as fixed, reopen it, or discuss it here. See [Workspace advisor](./advisor.md).
 - **Restart pending**: while `devintern worker restart --when-idle` waits for running jobs, a banner says how many jobs are finishing and that new work is held. Queued work resumes after the restart.
 - **Automation source health**: when an error monitor such as Sentry cannot be read, the header shows **N sources need attention** with a link to the details. See [Sentry integration](./sentry-integration.md#source-health-in-the-dashboard).
 
@@ -83,7 +83,7 @@ Repeats of the same event share one row with a count such as **×88**, and the r
 - **Resolve** closes a row you have dealt with. Rows also resolve on their own when the problem goes away, for example when a later run of the same task succeeds. Turn on **Show resolved** to see them again.
 - **Mute** hides this row and every future notification from the same cause, and stops their delivery to your notification channels. Use it for a known, noisy problem you do not want to hear about. Muted groups are listed at the bottom of the inbox with **Unmute**.
 
-Open warnings from the [advisor](./advisor.md) share one row in **Needs you** and **All**, which leads to the **Advisor** section on **Overview**. It is not a notification: it does not count as unread, and it goes away when the findings are dismissed or resolved.
+Open warnings from the [advisor](./advisor.md) share one row in **Needs you** and **All**, which leads to the **Advisor** section on **Overview**. It is not a notification: it does not count as unread, and it goes away when the findings are dismissed, marked as fixed, or resolved.
 
 To get these on your desktop, in Slack, or at a webhook without keeping the dashboard open, see [Notifications](notifications.md).
 
@@ -262,7 +262,7 @@ Every read-only dashboard view is also a `devintern worker` subcommand. These co
 | `devintern worker runs suggestions <id>`  | Follow-up suggestions an automation run reported, and what was done with each |
 | `devintern worker suggestions`            | Open follow-up suggestions of all runs (newest 50, with the total)    |
 | `devintern worker stats`                  | Success rates, durations, agent PRs merged in the window, the shipped total, activity by hour, [PR outcomes by model](#pr-outcomes-by-model), the [models of a routing split](#compare-the-models-of-a-split), and [agent time and tokens](#agent-time-and-tokens) (`--window 7d\|30d\|90d\|all`, default `30d`; `--tz <zone>`). Rates and the median duration exclude auto-merge decisions and runs interrupted by a worker stop or restart, each shown on its own line |
-| `devintern worker advise`                 | Recurring problems the [advisor](./advisor.md) found, with numbers and next steps (`--all` adds dismissed and resolved ones) |
+| `devintern worker advise`                 | Recurring problems the [advisor](./advisor.md) found, with numbers and next steps (`--all` adds dismissed, fixed and resolved ones) |
 | `devintern worker automations`            | Automations and estimation sweeps with next and last run. Read from `workspace.toml`, so it omits the **Conflicts** and **Auto-merge** entries a running worker's dashboard adds |
 | `devintern worker prs`                    | PRs and MRs opened by the agent: open (default) or recently merged (`--state open\|merged`; `--limit N`, 1..500, default 50) |
 | `devintern worker queue`                  | Queued work that has not started                                      |
@@ -278,7 +278,7 @@ With `--json`, a command prints exactly the body of the matching dashboard API r
 devintern worker stats --window 7d --json | jq '.stats.successRate'
 ```
 
-The commands use the workspace from `--workspace`, then `DEVINTERN_WORKSPACE_DIR`, then `~/.devintern`. They never modify the database, except `worker advise dismiss` and `worker advise reopen`, which save your decision. If it is missing, `worker queue` without `--json` explains that the worker has not started yet and exits `0`; `worker status` still answers without one, and `worker plans` lists no plans. Every other case — another command, an unreadable database (wrong permissions or a sandbox denial), or any `--json` invocation including `worker queue --json` — prints why and exits with code `1`. With `--json`, stdout then carries one `{ "error", "errorCode", "nextSteps" }` object instead of the document (see [error codes](./delegation-errors.md)). `--json` is the reliable way for scripts to tell a missing database from an empty queue.
+The commands use the workspace from `--workspace`, then `DEVINTERN_WORKSPACE_DIR`, then `~/.devintern`. They never modify the database, except `worker advise dismiss`, `worker advise fixed`, and `worker advise reopen`, which save your decision. If it is missing, `worker queue` without `--json` explains that the worker has not started yet and exits `0`; `worker status` still answers without one, and `worker plans` lists no plans. Every other case — another command, an unreadable database (wrong permissions or a sandbox denial), or any `--json` invocation including `worker queue --json` — prints why and exits with code `1`. With `--json`, stdout then carries one `{ "error", "errorCode", "nextSteps" }` object instead of the document (see [error codes](./delegation-errors.md)). `--json` is the reliable way for scripts to tell a missing database from an empty queue.
 
 ## Local by design
 

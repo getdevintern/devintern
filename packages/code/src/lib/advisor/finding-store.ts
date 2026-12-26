@@ -34,6 +34,8 @@ const FindingSchema = z.object({
   lastSeenAt: z.number(),
   dismissedReason: z.string().optional(),
   dismissedValue: z.number().optional(),
+  fixedAt: z.number().optional(),
+  laterRuns: z.number().optional(),
 });
 
 export function initAdvisorSchema(db: Database): void {
@@ -49,7 +51,8 @@ export function initAdvisorSchema(db: Database): void {
 
 /** Rows stored before `openedAt` existed: the first sighting is the best estimate. */
 function withOpenedAt(finding: StoredFinding): StoredFinding {
-  if (finding.status === "resolved" || finding.openedAt !== undefined) return finding;
+  const closed = finding.status === "resolved" || finding.status === "fixed";
+  if (closed || finding.openedAt !== undefined) return finding;
   return { ...finding, openedAt: finding.firstSeenAt };
 }
 
