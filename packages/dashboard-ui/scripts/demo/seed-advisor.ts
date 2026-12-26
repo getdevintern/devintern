@@ -3,8 +3,12 @@
  * open findings (CI repairs that change nothing, a failing automation), one
  * dismissed (a quiet nightly sweep), and one skipped check (`review-hold`: the
  * demo has too few auto-merge decisions). The findings come from the real
- * checks, evaluated as if on earlier days, so they have an age.
+ * checks, evaluated as if on earlier days, so they have an age. Two worker
+ * checkouts hold the files behind two opportunities ("Worth trying").
  */
+
+import { mkdirSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 
 import { setFindingStatus, storeEvaluation } from "../../../code/src/lib/advisor/evaluate";
 import { CI_FIX_NO_CHANGES_REASON } from "../../../code/src/lib/review/ci-fix-no-changes-error";
@@ -52,6 +56,14 @@ export const ADVISOR_RUNS = [
   }),
 ];
 
+/** Files that make a pack worth suggesting: a lockfile in `web`, documentation in `sdk`. */
+const CHECKOUT_FILES = [
+  "web/base/bun.lock",
+  ...["quickstart", "authentication", "pagination", "webhooks", "errors", "retries"].map(
+    (page) => `sdk/base/docs/${page}.md`,
+  ),
+];
+
 /** Store the findings as found six days ago, and dismiss the quiet sweep's. */
 export function seedAdvisor(input: {
   dbPath: string;
@@ -59,6 +71,11 @@ export function seedAdvisor(input: {
   ago: (minutes: number) => number;
 }): void {
   const target = { dbPath: input.dbPath, workspaceDir: input.workspaceDir };
+  for (const file of CHECKOUT_FILES) {
+    const path = join(input.workspaceDir, "worktrees", file);
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, "Demo checkout file.\n");
+  }
   storeEvaluation({ ...target, now: input.ago(6 * DAY) });
   const key = `automation-no-result:${QUIET_AUTOMATION}`;
   const change = setFindingStatus({ ...target, now: input.ago(5 * DAY) }, key, {
