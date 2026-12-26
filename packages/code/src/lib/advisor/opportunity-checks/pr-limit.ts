@@ -4,6 +4,7 @@ import { parseAgentPrRows } from "../../state/agent-pr-row";
 import { isPrOfTarget, openPrScope } from "../../workspace/open-pr-target";
 import { configChangeAction, PR_LIMIT_ID, SUGGESTED_OPEN_PRS } from "../config-change";
 import { ADVISOR_WINDOW_DAYS, DAY_MS } from "../data";
+import type { OpportunityDraft } from "../types";
 import type { OpportunityCheck } from "./check";
 
 /** Open pull requests of the worker in one repository. */
@@ -18,7 +19,7 @@ const pilesUp = (opened: number, closed: number) =>
 export const prLimit: OpportunityCheck = {
   id: PR_LIMIT_ID,
   run: ({ workspace: { config, workspaceDir }, history, now }) => {
-    if (!history || config.defaults.maxOpenPrs !== undefined) return [];
+    if (!history || config.defaults.maxOpenPrs !== undefined) return { drafts: [] };
     history.data.requireColumns("agent_prs", ["provider", "state", "created_at", "updated_at"]);
     const since = now - ADVISOR_WINDOW_DAYS * DAY_MS;
     const recent = parseAgentPrRows(
@@ -26,7 +27,7 @@ export const prLimit: OpportunityCheck = {
         .query("SELECT * FROM agent_prs WHERE state = 'open' OR updated_at >= ?")
         .all(since),
     );
-    return config.repos.flatMap((repo) => {
+    const drafts = config.repos.flatMap((repo): OpportunityDraft[] => {
       // Set to 0 it means "no limit", which someone decided.
       if (repo.maxOpenPrs !== undefined) return [];
       const scope = openPrScope(config, repo, workspaceDir);
@@ -53,5 +54,6 @@ export const prLimit: OpportunityCheck = {
         },
       ];
     });
+    return { drafts };
   },
 };

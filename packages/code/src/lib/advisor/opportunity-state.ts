@@ -8,6 +8,18 @@ export function isKeyOf(key: string, id: string): boolean {
   return key === id || key.startsWith(`${id}:`);
 }
 
+/** What an evaluation could not tell: the stored opportunities it matches keep their state. */
+interface UnknownOpportunities {
+  /** Full opportunity keys, from the packs and the checks. */
+  keys: ReadonlySet<string>;
+  /** Ids of checks that threw, matched by {@link isKeyOf}. */
+  checks: ReadonlySet<string>;
+}
+
+export function matchesUnknown(key: string, { keys, checks }: UnknownOpportunities): boolean {
+  return keys.has(key) || [...checks].some((id) => isKeyOf(key, id));
+}
+
 /**
  * Merge an evaluation into the stored opportunities. A dismissed one stays
  * dismissed for good, also while its evidence is gone; any other that is no

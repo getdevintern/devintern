@@ -99,12 +99,12 @@ export const autoMerge: OpportunityCheck = {
     const { config } = context.workspace;
     const { autoMerge: settings } = config.workspace;
     // Without the agent review nothing could merge under the suggested settings.
-    if (settings.enabled || !settings.review || isAutomationsOnly(config)) return [];
-    if (config.repos.length === 0 || isLooser(config)) return [];
+    if (settings.enabled || !settings.review || isAutomationsOnly(config)) return { drafts: [] };
+    if (config.repos.length === 0 || isLooser(config)) return { drafts: [] };
     const judged: RepoEvidence[] = [];
     for (const repo of config.repos) {
       const evidence = judgeRepo(repo, context);
-      if (!evidence) return [];
+      if (!evidence) return { drafts: [] };
       judged.push(evidence);
     }
     const names = judged.map(({ repo }) => repo);
@@ -112,18 +112,20 @@ export const autoMerge: OpportunityCheck = {
       ({ repo, merged, untouched, medianWait }) =>
         `${repo}: people merged ${merged.length} of DevIntern's pull requests, ${untouched} of them without requesting changes or adding commits, after a median wait of ${days(medianWait)}`,
     );
-    return [
-      {
-        key: AUTO_MERGE_KEY,
-        repo: names[0] ?? "",
-        title: "Let the worker merge its safe pull requests",
-        detail:
-          `In the last ${ADVISOR_WINDOW_DAYS} days, ${perRepo.join("; ")}. None was reverted.` +
-          docsSentence(judged.flatMap(({ merged }) => merged)) +
-          " Under the strict policy an agent reviews each pull request once CI has passed, which uses tokens, and only docs, tests, and changes that keep all behavior merge without you.",
-        action: configChangeAction(AUTO_MERGE_KEY, names),
-        docsPath: "/docs/code/pr-follow-up#auto-merging-safe-prs",
-      },
-    ];
+    return {
+      drafts: [
+        {
+          key: AUTO_MERGE_KEY,
+          repo: names[0] ?? "",
+          title: "Let the worker merge its safe pull requests",
+          detail:
+            `In the last ${ADVISOR_WINDOW_DAYS} days, ${perRepo.join("; ")}. None was reverted.` +
+            docsSentence(judged.flatMap(({ merged }) => merged)) +
+            " Under the strict policy an agent reviews each pull request once CI has passed, which uses tokens, and only docs, tests, and changes that keep all behavior merge without you.",
+          action: configChangeAction(AUTO_MERGE_KEY, names),
+          docsPath: "/docs/code/pr-follow-up#auto-merging-safe-prs",
+        },
+      ],
+    };
   },
 };

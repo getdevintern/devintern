@@ -43,7 +43,8 @@ export const ciRepair: OpportunityCheck = {
   run: (context) => {
     const { workspace, history, hostOf, now } = context;
     const { config } = workspace;
-    if (!history || config.workspace.ciFailureFix || isAutomationsOnly(config)) return [];
+    if (!history || config.workspace.ciFailureFix || isAutomationsOnly(config))
+      return { drafts: [] };
     const since = now - ADVISOR_WINDOW_DAYS * DAY_MS;
     const found = config.repos.flatMap((repo) => {
       const pulls = hostOf(repo)?.pullRequests?.pulls ?? [];
@@ -54,18 +55,20 @@ export const ciRepair: OpportunityCheck = {
       return count > 0 ? [{ repo: repo.name, count }] : [];
     });
     const total = found.reduce((sum, { count }) => sum + count, 0);
-    if (total < MIN_REPAIRED) return [];
-    return [
-      {
-        key: CI_REPAIR_KEY,
-        repo: found[0]?.repo ?? "",
-        title: "Let the worker repair failing CI on its pull requests",
-        detail:
-          `In the last ${ADVISOR_WINDOW_DAYS} days, ${total} of DevIntern's pull requests failed CI and passed only after a person pushed a commit (${found.map(({ repo, count }) => `${repo}: ${count}`).join(", ")}). ` +
-          "The worker can repair them itself. Each repair uses tokens and may push commits.",
-        action: configChangeAction(CI_REPAIR_KEY, repairableRepos(context)),
-        docsPath: "/docs/code/pr-follow-up#ci-failures-on-the-agents-prs",
-      },
-    ];
+    if (total < MIN_REPAIRED) return { drafts: [] };
+    return {
+      drafts: [
+        {
+          key: CI_REPAIR_KEY,
+          repo: found[0]?.repo ?? "",
+          title: "Let the worker repair failing CI on its pull requests",
+          detail:
+            `In the last ${ADVISOR_WINDOW_DAYS} days, ${total} of DevIntern's pull requests failed CI and passed only after a person pushed a commit (${found.map(({ repo, count }) => `${repo}: ${count}`).join(", ")}). ` +
+            "The worker can repair them itself. Each repair uses tokens and may push commits.",
+          action: configChangeAction(CI_REPAIR_KEY, repairableRepos(context)),
+          docsPath: "/docs/code/pr-follow-up#ci-failures-on-the-agents-prs",
+        },
+      ],
+    };
   },
 };
