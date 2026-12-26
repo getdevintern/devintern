@@ -46,6 +46,7 @@ export interface CliRun {
   id: number;
   taskKey?: string;
   status: string;
+  outcomeReason?: string;
   attempt?: number;
   startedAt: number;
   finishedAt?: number;
