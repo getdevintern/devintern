@@ -130,17 +130,32 @@ describe("diverged base branch", () => {
       expectNoLeftovers(worktree);
     });
 
-    test("falls back to the local base when the remote is unreachable", async () => {
+    /** Start a task branch with `origin` unreachable; returns its first commit. */
+    async function startOffline(key: string): Promise<string> {
       git(bare, "remote", "set-url", "origin", join(root, "gone"));
 
-      const result = await Utils.createFeatureBranch("W-2", "feature/base", {
+      const result = await Utils.createFeatureBranch(key, "feature/base", {
         cwd: worktree,
         startFromRemote: true,
       });
 
       expect(result.success).toBe(true);
-      expect(git(worktree, "rev-parse", "HEAD")).toBe(localHead);
       expectNoLeftovers(worktree);
+      return git(worktree, "rev-parse", "HEAD");
+    }
+
+    test("uses the last fetched remote base when the remote is unreachable", async () => {
+      const remoteHead = advanceRemote();
+      git(bare, "fetch", "-q", "origin");
+
+      expect(await startOffline("W-2")).toBe(remoteHead);
+      expect(git(bare, "rev-parse", "feature/base")).toBe(localHead);
+    });
+
+    test("falls back to the local base when there is no remote-tracking ref", async () => {
+      git(bare, "update-ref", "-d", "refs/remotes/origin/feature/base");
+
+      expect(await startOffline("W-3")).toBe(localHead);
     });
   });
 

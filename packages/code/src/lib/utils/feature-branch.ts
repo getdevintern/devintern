@@ -14,8 +14,9 @@ import { isPersistentBaseCheckout } from "./worktree-keep";
  * @param taskKey - JIRA issue key used in the branch name
  * @param baseBranch - Optional explicit base branch
  * @param options.startFromRemote - Set in worker checkouts: branch from what
- * `origin` has for the base, so commits the worker never pushed stay out. The
- * local base branch is used only when the fetch fails.
+ * `origin` has for the base, so commits the worker never pushed stay out. A
+ * failed fetch uses the last fetched `origin/<base>`; the local base branch is
+ * used only when there is no remote-tracking ref.
  */
 export async function createFeatureBranch(
   taskKey: string,
@@ -283,7 +284,7 @@ interface FeatureBase {
   targetBranch: string;
   /** The base is not checked out: branch from `origin/<target>` instead. */
   createFromRemote: boolean;
-  /** Exact commit to branch from, when a worker fetched it. */
+  /** Exact commit of `origin/<target>` to branch from, in a worker. */
   remoteCommit?: string;
 }
 
@@ -308,11 +309,20 @@ async function prepareFeatureBase(
     const tip = await Utils.fetchRemoteTip(targetBranch, { cwd });
     if (tip.success) return { targetBranch, createFromRemote: false, remoteCommit: tip.commit };
     console.log(`⚠️  Failed to fetch '${targetBranch}': ${tip.error}`);
+    // Not the local branch: in a bare clone it never advances past clone time.
+    const lastFetched = await Utils.executeGitCommand(
+      ["rev-parse", "--verify", "--quiet", `refs/remotes/origin/${targetBranch}^{commit}`],
+      gitOpts,
+    );
+    if (lastFetched.success) {
+      console.log(`   Continuing with the last fetched 'origin/${targetBranch}'...`);
+      return { targetBranch, createFromRemote: false, remoteCommit: lastFetched.output.trim() };
+    }
     console.log("   Continuing with local version of the branch...");
   }
 
   const base = await checkoutFeatureBase(targetBranch, baseBranch, cwd);
-  // A worker whose fetch failed keeps the local branch as it is.
+  // A worker with no remote-tracking ref keeps the local branch as it is.
   if (!("error" in base) && (base.createFromRemote || !options?.startFromRemote)) {
     await syncFeatureBaseBranch(base.targetBranch, base.createFromRemote, gitOpts);
   }

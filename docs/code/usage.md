@@ -114,7 +114,7 @@ Instead of `--pr-target-branch`, a task description can name its base branch on 
 
 When the local copy of the base branch differs from the remote, a new feature branch starts from:
 
-- **Worker tasks:** the remote base branch, so commits the worker never pushed are left out. The local branch is used if the fetch fails.
+- **Worker tasks:** the remote base branch, so commits the worker never pushed are left out. If the fetch fails, the last fetched copy of the remote branch is used, or the local branch if there is none.
 - **Your own checkout:** the local base branch with remote changes merged in. If they conflict or cannot be fetched, the local branch as it is.
 
 ### Per-Task Execution Preferences
