@@ -67,7 +67,7 @@ The [advisor](./advisor.md#opportunities) suggests `dependency-security` and `do
 The installed entry is an ordinary automation. Edit it in `workspace.toml` to change `cron` or add `harness`, `model`, and `effort` to [choose the agent](./automations.md#choosing-the-agent-per-schedule), and edit `~/.devintern/prompts/<id>.md` to tighten the prompt with project-specific commands.
 
 ```toml
-# Installed from automation pack "dependency-security" (version 1). ...
+# Installed from automation pack "dependency-security" (version 1). Added 2026-12-02T08:30:15Z. ...
 [[automations]]
 id = "dependency-security"
 enabled = true
@@ -77,6 +77,8 @@ open_pr = true
 allow_no_changes = true
 prompt_file = "prompts/dependency-security.md"
 ```
+
+Keep the comment above the entry: the [advisor](./advisor.md#results-of-added-automations) reads the pack and the date from it to show what the automation has delivered.
 
 Running `add` again for an unchanged entry does nothing. If the entry or its prompt file was edited, or a newer DevIntern release changed the pack (its version in the comment goes up), `add` refuses to overwrite it. It also never replaces an existing `prompts/<id>.md` with different content. Run `devintern automations show <pack>` to compare, then edit the entry by hand or install the new version under another `--id`. Packs installed before `prompt_file` existed keep their inline `prompt` and still count as unchanged.
 
