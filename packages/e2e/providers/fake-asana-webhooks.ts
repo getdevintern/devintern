@@ -16,6 +16,13 @@ export interface FakeAsanaWebhookRequest {
 export class FakeAsanaWebhooks {
   readonly requests: FakeAsanaWebhookRequest[] = [];
   private rejection: { status: number; message: string } | undefined;
+  /**
+   * Refuse a second webhook for the same resource and target. Asana's webhook
+   * docs do not describe this. A forum user reports a `Forbidden` error for it
+   * (2020), without a body, so the 403 and message text here are assumed:
+   * https://forum.asana.com/t/asana-forbidden-when-trying-to-create-a-new-webhook/102787
+   */
+  refuseDuplicates = false;
 
   constructor(
     private readonly projectGid: string,
@@ -42,6 +49,12 @@ export class FakeAsanaWebhooks {
     let failure = this.rejection;
     if (!failure && (resource !== this.projectGid || typeof target !== "string")) {
       failure = { status: 400, message: "resource or target is invalid" };
+    }
+    const exists = this.requests.some(
+      (made) => made.gid && made.resource === resource && made.target === target,
+    );
+    if (!failure && this.refuseDuplicates && exists) {
+      failure = { status: 403, message: "Duplicate webhook" };
     }
     if (!failure) {
       const secret = crypto.randomUUID();

@@ -125,6 +125,13 @@ export interface FakeRelayOptions {
   ) => { status?: number; body: unknown } | undefined;
   /** Accept `register-source` and serve its ingest URLs. Needs `accessToken`. */
   sources?: boolean;
+  /**
+   * Keep sources like the real relay: registering the same source and team
+   * again returns the same ingest URL, and every answer lists all sources
+   * registered so far. Off by default: each call gets a new URL and lists
+   * only itself.
+   */
+  persistentSources?: boolean;
 }
 
 /** One accepted `register-source` connect request. */
@@ -216,6 +223,7 @@ export class FakeRelay {
   private readonly capabilities: Record<string, boolean> | undefined;
   private readonly connectActions: FakeRelayOptions["connectActions"];
   private readonly sources: boolean;
+  private readonly persistentSources: boolean;
   private statusOverrides: Record<string, unknown> = {};
   private statusFailure: { status: number; error: string } | null = null;
   private registrationConflicts: FakeRelayOwnershipConflict[] = [];
@@ -230,6 +238,7 @@ export class FakeRelay {
     this.capabilities = options.capabilities;
     this.connectActions = options.connectActions;
     this.sources = options.sources ?? false;
+    this.persistentSources = options.persistentSources ?? false;
     this.server = Bun.serve({
       hostname: "127.0.0.1",
       port: 0,
@@ -555,7 +564,10 @@ export class FakeRelay {
     const source = text(body.source);
     const team = text(body.team);
     const workerId = text(body.workerId);
-    const ingestUrl = `${this.url}/ingest/${source}/${crypto.randomUUID()}`;
+    const known = this.persistentSources
+      ? this.sourceRegistrations.find((entry) => entry.source === source && entry.team === team)
+      : undefined;
+    const ingestUrl = known?.ingestUrl ?? `${this.url}/ingest/${source}/${crypto.randomUUID()}`;
     this.sourceRegistrations.push({ source, team, workerId, ingestUrl });
     if (typeof body.secret === "string") this.sourceSecrets.set(ingestUrl, body.secret);
     return {
@@ -563,18 +575,27 @@ export class FakeRelay {
         customerId: "e2e-customer",
         licenseSource: "e2e",
         ingestUrl,
-        registrations: [
-          {
-            kind: "source",
-            key: source,
-            ...(team ? { team } : {}),
-            createdAt: 0,
-            lastEventAt: null,
-            ...(workerId ? { ownerWorkerId: workerId } : {}),
-          },
-        ],
+        registrations: this.sourceRows({ source, team, workerId, ingestUrl }),
       },
     };
+  }
+
+  /** `registrations` rows answering one `register-source`. */
+  private sourceRows(latest: FakeRelaySourceRegistration): unknown[] {
+    const listed = new Map(
+      (this.persistentSources ? this.sourceRegistrations : [latest]).map((entry) => [
+        entry.ingestUrl,
+        entry,
+      ]),
+    );
+    return [...listed.values()].map(({ source, team, workerId }) => ({
+      kind: "source",
+      key: source,
+      ...(team ? { team } : {}),
+      createdAt: 0,
+      lastEventAt: null,
+      ...(workerId ? { ownerWorkerId: workerId } : {}),
+    }));
   }
 
   /** Trello probes with `HEAD`; Asana expects its `X-Hook-Secret` echoed. */

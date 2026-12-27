@@ -16,6 +16,13 @@ export interface FakeTrelloWebhookRequest {
 export class FakeTrelloWebhooks {
   readonly requests: FakeTrelloWebhookRequest[] = [];
   private rejection: { status: number; message: string } | undefined;
+  /**
+   * Refuse a second webhook for the same callback and model. Atlassian's REST
+   * and webhook docs do not describe this; the 400 and its text are what a user
+   * quoted from Trello (2020):
+   * https://community.n8n.io/t/workflow-started-by-a-trello-trigger-occasionally-fails-to-activate/825
+   */
+  refuseDuplicates = false;
 
   constructor(private readonly boardId: string) {}
 
@@ -29,6 +36,15 @@ export class FakeTrelloWebhooks {
     const { callbackURL, idModel } = await readForm(request);
     let failure = this.rejection;
     if (!failure && idModel !== this.boardId) failure = { status: 400, message: "invalid id" };
+    const exists = this.requests.some(
+      (made) => made.id && made.callbackURL === callbackURL && made.idModel === idModel,
+    );
+    if (!failure && this.refuseDuplicates && exists) {
+      failure = {
+        status: 400,
+        message: "A webhook with that callback, model, and token already exists",
+      };
+    }
     if (!failure) {
       const probe = await probeWebhookTarget(callbackURL ?? "", { method: "HEAD" });
       if (probe?.status !== 200) {
