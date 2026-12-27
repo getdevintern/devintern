@@ -1,7 +1,8 @@
 /**
  * `WEBHOOK_VALIDATE_IP` in `webhook serve`, offline.
  *
- * The client address comes from `X-Forwarded-For`, as behind a reverse proxy.
+ * The client address comes from `X-Forwarded-For`, as behind a reverse proxy,
+ * or without a header from the loopback socket.
  * Accepted cases use a PR comment that does not mention the bot: it is queued
  * and settles after a few reads, without an agent run.
  */
@@ -68,6 +69,14 @@ cliTest(
       }
       expect(s.server.stdout).toContain(`Request from non-GitHub IP: ${from["x-forwarded-for"]}`);
     }
+    const noHeader = await s.deliver("issue_comment", comment, commentId);
+    expect(noHeader.status, s.diagnostics()).toBe(403);
+    expect(noHeader.body.error).toBe("Request not from GitHub");
+    // The log can arrive on the pipe after the response.
+    await s.waitFor("the proxy hint", () =>
+      s.server.stdout.includes("the proxy must set X-Forwarded-For or X-Real-IP"),
+    );
+    expect(s.server.stdout).toContain("Request from non-GitHub IP: 127.0.0.1");
     const forged = await s.deliver("issue_comment", comment, commentId, {
       ...INSIDE,
       "x-hub-signature-256": `sha256=${"0".repeat(64)}`,
@@ -90,14 +99,16 @@ cliTest(
 );
 
 cliTest(
-  "e2e-webhook-github-ip-validation: without the setting an outside address is accepted",
+  "e2e-webhook-github-ip-validation: without the setting an outside or missing address is accepted",
   async () => {
     const s = await openScenario({});
     const comment = s.issueCommentPayload("Nice work, thanks.");
-    const accepted = await s.deliver("issue_comment", comment, randomUUID(), OUTSIDE);
-    expect(accepted.status, s.diagnostics()).toBe(200);
-    expect(accepted.body.message).toBe("Comment processing started");
-    await s.waitFor("the delivery to settle", () => s.deliverySettled(accepted.deliveryId));
+    for (const from of [OUTSIDE, {}]) {
+      const accepted = await s.deliver("issue_comment", comment, randomUUID(), from);
+      expect(accepted.status, s.diagnostics()).toBe(200);
+      expect(accepted.body.message).toBe("Comment processing started");
+      await s.waitFor("the delivery to settle", () => s.deliverySettled(accepted.deliveryId));
+    }
     expectNothingRan(s);
   },
   120_000,

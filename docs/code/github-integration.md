@@ -56,7 +56,7 @@ Then under **Webhooks**, set the URL to `https://<your-host>/webhooks/github`, t
 | `WEBHOOK_AUTO_REVIEW`                                             | `false`                     | Run the self-review loop after addressing feedback                |
 | `AUTO_REVIEW_ITERATIONS`                                          | `2`                         | Max review-fix cycles for the self-review loop                    |
 | `WEBHOOK_MAX_RETRIES`                                             | `3`                         | Retries per failed webhook job                                    |
-| `WEBHOOK_VALIDATE_IP`                                             | `false`                     | Reject requests outside GitHub's published hook IP ranges         |
+| `WEBHOOK_VALIDATE_IP`                                             | `false`                     | Reject requests outside GitHub's published hook IP ranges. [Needs a proxy that sets the client address](#validate-github-ip-addresses) |
 | `WEBHOOK_QUEUE_DB`                                                | `~/.devintern/state/queue.db` | Persistent job queue path                                         |
 | `WEBHOOK_DEBUG`                                                   | `false`                     | Verbose request and processing logs                               |
 
@@ -124,6 +124,18 @@ cloudflared tunnel run devintern-webhooks   # or: sudo cloudflared service insta
 
 The webhook URL is then `https://webhooks.yourdomain.com/webhooks/github`.
 
+### Validate GitHub IP addresses
+
+With `WEBHOOK_VALIDATE_IP=true`, the server takes the client address from the first `X-Forwarded-For` entry, then `X-Real-IP`, then the connection itself. Requests from any other address than GitHub's get a 403.
+
+The proxy must overwrite `X-Forwarded-For` with the real client address. If it appends to the header instead, a sender can put a GitHub address first and pass the check. If it sets neither header, every delivery comes from the proxy's own address and is refused. For nginx:
+
+```nginx
+proxy_set_header X-Forwarded-For $remote_addr;
+```
+
+Cloudflare appends to `X-Forwarded-For`, so behind a Cloudflare Tunnel restrict the addresses with a Cloudflare WAF rule instead. The webhook signature is checked in every case.
+
 ## Security checklist
 
 - [ ] `WEBHOOK_SECRET` is set and matches the App (unsigned or mis-signed requests are always rejected)
@@ -140,7 +152,7 @@ Check logs with `journalctl --user -u devintern-webhooks -f`, the health endpoin
 | Issue                      | Fix                                                                                                   |
 | -------------------------- | ----------------------------------------------------------------------------------------------------- |
 | 401 Unauthorized           | `WEBHOOK_SECRET` does not match the App's webhook secret                                               |
-| 403 Forbidden              | The sender is outside the IP allowlist, if enabled                                                     |
+| 403 Forbidden              | The sender is outside the IP allowlist, if enabled, or the proxy does not [send the client address](#validate-github-ip-addresses) |
 | 500 Internal Error         | Check the server logs for the stack trace                                                              |
 | Timeout                    | Make sure the agent CLI is installed and works for the service user                                    |
 | No webhook received        | Check the App's webhook URL and subscribed events                                                      |

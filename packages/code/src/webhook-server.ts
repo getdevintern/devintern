@@ -53,6 +53,8 @@ import {
   processIssueCommentWithPersistence,
   processReviewWithPersistence,
 } from "./lib/webhook/review-pipeline";
+import { isLocalAddress, resolveClientAddress } from "./lib/webhook/client-address";
+import type { ClientAddress } from "./lib/webhook/client-address";
 import { handleGitLabWebhook } from "./lib/webhook/gitlab-webhook";
 import { recoverQueuedEvents } from "./lib/webhook/recovery";
 import { startJobCgroups } from "./lib/worker/job-cgroup";
@@ -67,15 +69,15 @@ import { resolveWorkspaceDir, workspaceConfigPath } from "./lib/workspace/paths"
  *
  * @param request - Web API Request (POST with raw body)
  * @param config - Resolved server configuration
+ * @param client - Address the request came from
  */
-async function handleWebhook(request: Request, config: WebhookServerConfig): Promise<Response> {
+async function handleWebhook(
+  request: Request,
+  config: WebhookServerConfig,
+  client: ClientAddress,
+): Promise<Response> {
   const startTime = Date.now();
-
-  // Get client IP for rate limiting and logging
-  const clientIp =
-    request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ||
-    request.headers.get("x-real-ip") ||
-    "unknown";
+  const clientIp = client.ip;
 
   debugLog(config, `Incoming request from ${clientIp}`);
 
@@ -86,8 +88,8 @@ async function handleWebhook(request: Request, config: WebhookServerConfig): Pro
   }
 
   // IP validation (optional)
-  if (config.validateIp && clientIp !== "unknown" && !isGitHubIP(clientIp)) {
-    console.log(`⚠️  Request from non-GitHub IP: ${clientIp}`);
+  if (config.validateIp && !isGitHubIP(clientIp)) {
+    logRefusedAddress(client);
     return jsonResponse({ error: "Request not from GitHub" }, 403);
   }
 
@@ -177,6 +179,16 @@ async function handleWebhook(request: Request, config: WebhookServerConfig): Pro
   }
 
   return jsonResponse({ error: "Unhandled event type" }, 400);
+}
+
+/** Log a request refused by IP validation, and the likely proxy misconfiguration. */
+function logRefusedAddress({ ip, fromHeader }: ClientAddress): void {
+  console.log(`⚠️  Request from non-GitHub IP: ${ip}`);
+  if (!fromHeader && isLocalAddress(ip)) {
+    console.log(
+      "   The request had no client address header. With WEBHOOK_VALIDATE_IP=true, the proxy must set X-Forwarded-For or X-Real-IP.",
+    );
+  }
 }
 
 /** Validate and enqueue a `pull_request_review` event. */
@@ -376,6 +388,8 @@ export function createWebhookRequestListener(
       const url = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
       const path = url.pathname;
       const method = req.method || "GET";
+      // Read before the body: the address is gone once the peer disconnects.
+      const socketAddress = req.socket?.remoteAddress;
 
       // Health check endpoint
       if (path === "/health" && method === "GET") {
@@ -399,7 +413,11 @@ export function createWebhookRequestListener(
           headers,
           body,
         });
-        const response = await handleWebhook(request, config);
+        const response = await handleWebhook(
+          request,
+          config,
+          resolveClientAddress(headers, socketAddress),
+        );
         sendResponse(res, response);
         return;
       }
@@ -411,7 +429,11 @@ export function createWebhookRequestListener(
           if (value) headers.set(key, Array.isArray(value) ? value[0] : value);
         }
         const request = new Request(url.toString(), { method: "POST", headers, body });
-        const response = await handleGitLabWebhook(request, config);
+        const response = await handleGitLabWebhook(
+          request,
+          config,
+          resolveClientAddress(headers, socketAddress),
+        );
         sendResponse(res, response);
         return;
       }
