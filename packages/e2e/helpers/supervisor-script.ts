@@ -14,6 +14,11 @@ interface ScriptedTurn {
   calls: Array<{ tool: string; arguments?: Record<string, unknown> }>;
   /** The agent's closing text; a reviewer's answer. */
   reply: string;
+  /**
+   * The CLI stops at a usage limit: it prints this line on stderr and exits 1,
+   * making no calls.
+   */
+  usageLimit?: string;
 }
 
 /** Which turns of a script: the supervisor's, or the conformance reviewer's. */
@@ -22,6 +27,13 @@ export type ScriptedKind = "turns" | "reviews";
 export interface SupervisorScript {
   /** The first task run whose prompt carries this alphanumeric marker fails. */
   failOnceMarker?: string;
+  /** How many runs of the marked task fail; defaults to one. */
+  failures?: number;
+  /**
+   * Every failing run after the first waits for this file, so a test can let the
+   * turn that retried the task end before the task fails again.
+   */
+  failureGate?: string;
   /** One entry per supervisor turn, in order; a turn past the last one fails. */
   turns: ScriptedTurn[];
   /** The same for conformance reviews. */
@@ -39,9 +51,9 @@ const scriptPath = (worker: WorkerFixture) => join(worker.root, "supervisor-scri
 
 /**
  * Make the worker's agent the supervisor agent. Call after `prepare`, before
- * `start`. Supervisor turns ignore `AGENT_CLI_PATH`, so it is also installed as
- * `CLAUDE_CLI_PATH` and as `claude` first on `PATH`: an installed Claude Code
- * must never be reached.
+ * `start`. It is installed as `AGENT_CLI_PATH`, as `CLAUDE_CLI_PATH`, and as
+ * `claude` first on `PATH`: an installed Claude Code must never be reached,
+ * whichever of them a process consults.
  */
 export function installSupervisorAgent(worker: WorkerFixture, script: SupervisorScript): void {
   const bin = join(worker.root, "bin");
