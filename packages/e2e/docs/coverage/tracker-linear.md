@@ -175,6 +175,22 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Missing: Live Linear and relay; a merged or closed merge request; a pull request on a code host replies cannot be applied to (Bitbucket).
 - Last reviewed: 2026-12-22
 
+### Linear worker: a failed poll keeps the change (gap `e2e-tracker-linear-poll-errors`)
+
+- Surface: `devintern worker` surface
+- Status: `default`
+- Evidence: `tests/local/worker-linear-poll-errors.test.ts` (`bun test tests/local/worker-linear-poll-errors.test.ts`)
+- Missing: Live Linear error shapes (the fake models them, so provider drift goes undetected); a real HTTPS proxy refusing the tunnel; retry backoff and `Retry-After` waits (retries are off in the test).
+- Last reviewed: 2026-12-27
+
+### Linear worker: second page of a poll fails (gap `e2e-tracker-linear-partial-page-error`)
+
+- Surface: `devintern worker` surface
+- Status: `blocked`
+- Evidence: none. `LinearClient.searchIssues` (`packages/task-trackers/src/clients/linear.ts`) sends one `issues(filter, first: 50)` query without `after` or `pageInfo`, so a poll has no second page to fail.
+- Missing: Everything in the gap. Prerequisite: the product pages the issue search. Until then, a poll reads at most the first 50 matches.
+- Last reviewed: 2026-12-27
+
 ## Tracker plan status
 
 ### Linear
@@ -291,6 +307,31 @@ The fake runs with `clock: "wall"` so its `updatedAt` stamps fall inside the
 detector's real-time window. No prerequisites beyond the built CLI; the test
 skips when `packages/code/dist/index.js` is absent. Run it alone with
 `bun test tests/local/worker-linear-polling.test.ts` from `packages/e2e`.
+
+### Linear worker poll errors
+
+`tests/local/worker-linear-poll-errors.test.ts` runs the built
+`devintern worker` daemon against the Linear fake with
+`searchFailures.set(...)`, for four cases: an empty 403, HTTP 200 with
+`data: null` and GraphQL `errors`, `RATELIMITED` (HTTP 429), and
+`RATELIMITED` on the task query only, after the delta query has answered. Each
+case proves:
+
+- one ready issue runs before the failure (positive control);
+- an issue moved to `Todo` during the failure starts no run across three
+  further failed polls, the worker stays up, and its log gives the reason
+  without the API key;
+- the saved cursor does not move, and every delta query up to the first one
+  after recovery asks from it. The 15-minute lookback would otherwise hide a
+  wrongly advanced cursor;
+- after recovery the new issue runs once, the earlier one (which still matches
+  the query) does not run again, and the cursor advances.
+
+The daemon runs with `DEVINTERN_FETCH_MAX_RETRIES=0` and a refusing recording
+proxy that must see no request. Prerequisites: Git and a built CLI
+(`bun run --filter @getdevintern/code build`); the tests skip without it. Run
+with `bun test tests/local/worker-linear-poll-errors.test.ts` from
+`packages/e2e`.
 
 ### Linear `--estimate`
 
