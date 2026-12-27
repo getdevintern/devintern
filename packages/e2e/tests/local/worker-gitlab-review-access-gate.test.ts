@@ -8,7 +8,8 @@
  *
  * - a Reporter and a non-member: nothing starts, and their notes stay out of
  *   the prompt of the run a Developer starts later;
- * - a failing member lookup: nothing starts until it recovers;
+ * - a failing member lookup: nothing starts until it recovers, and the log
+ *   says that access could not be checked instead of calling it a refusal;
  * - `GITLAB_REVIEWER_ALLOWLIST`: only the listed Developer starts a run.
  *
  * Every registered-MR poll reads the MR's discussions once, so "nothing
@@ -237,8 +238,18 @@ cliTest(
             : undefined,
         60_000,
       );
+      await worker.waitForOutput(
+        new RegExp(
+          `could not check access for @${developer.author.username} on fixture/repo!1 ` +
+            String.raw`\(HTTP 500\); .*will try again on the next poll`,
+        ),
+        60_000,
+        "the failed lookup in the log",
+      );
       await s.morePolls(2);
       await s.expectUntouched();
+      expect(worker.logs.includes(REFUSAL), detail()).toBe(false);
+      expect(worker.logs.includes("member lookup failed on purpose"), detail()).toBe(false);
 
       forge.failedMemberStatus = undefined;
       expect(await s.expectOneRun([discussionId]), detail()).toContain(developer.marker);

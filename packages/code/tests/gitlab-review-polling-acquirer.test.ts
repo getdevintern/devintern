@@ -1,6 +1,7 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { GitLabReviewPollingAcquirer } from "../src/lib/acquirers/gitlab-review-polling";
 import type { GitLabPollingClient } from "../src/lib/acquirers/gitlab-review-polling";
+import { GitLabReviewsClient } from "../src/lib/code-host/gitlab/reviews";
 import type { GitLabPollingSnapshot } from "../src/lib/code-host/gitlab/reviews";
 import type { AgentPr } from "../src/lib/state/worker-state";
 
@@ -47,6 +48,8 @@ function harness(options: {
   rows?: AgentPr[];
   snapshot?: GitLabPollingSnapshot;
   access?: number | null;
+  /** Replaces `access`: the lookup itself, per author. */
+  lookup?: (userId: number) => Promise<number | null>;
   addressOutcome?: true | false | "deferred";
   now?: () => number;
   allowlist?: string[];
@@ -64,8 +67,9 @@ function harness(options: {
       if (options.fetchError) throw options.fetchError;
       return options.snapshot ?? snapshot();
     },
-    async getMemberAccessLevel() {
+    async getMemberAccessLevelOrThrow(_project, userId) {
       membershipCalls++;
+      if (options.lookup) return options.lookup(userId);
       return options.access === undefined ? 30 : options.access;
     },
   };
@@ -106,6 +110,46 @@ function harness(options: {
   };
 }
 
+const REFUSAL = "not a Developer-or-higher member";
+const LOOKUP_FAILED = "could not check access for";
+
+/** One poll's log lines, whatever console method wrote them. */
+async function tickLog(acquirer: GitLabReviewPollingAcquirer): Promise<string> {
+  const lines: string[] = [];
+  const record = (...args: unknown[]) => void lines.push(args.join(" "));
+  const spies = [
+    spyOn(console, "log").mockImplementation(record),
+    spyOn(console, "warn").mockImplementation(record),
+  ];
+  try {
+    await acquirer.tick();
+  } finally {
+    for (const spy of spies) spy.mockRestore();
+  }
+  return lines.join("\n");
+}
+
+/** The real client's lookup against a GitLab that gives `response`. */
+function lookupAnswering(response: () => Response) {
+  const client = new GitLabReviewsClient("secret-token", "https://gitlab.com", {
+    fetch: async () => response(),
+  });
+  return (userId: number) => client.getMemberAccessLevelOrThrow("42", userId);
+}
+
+function errorResponse(status: number): Response {
+  return Response.json({ message: "body detail" }, { status });
+}
+
+function note(noteId: number, userId: number, username: string) {
+  return {
+    discussionId: `discussion-${noteId}`,
+    noteId,
+    author: { id: userId, username, state: "active" },
+    createdAt: "2026-09-09T01:00:00Z",
+  };
+}
+
 describe("GitLabReviewPollingAcquirer", () => {
   test("addresses new unresolved feedback from a Developer and deduplicates it", async () => {
     const run = harness({ access: 30 });
@@ -136,6 +180,83 @@ describe("GitLabReviewPollingAcquirer", () => {
     await denied.acquirer.tick();
     expect(denied.addressCalls).toBe(0);
     expect(denied.membershipCalls).toBe(0);
+  });
+
+  test.each([
+    ["a non-member (404)", () => errorResponse(404)],
+    ["a Reporter", () => Response.json({ access_level: 20 })],
+  ])("logs %s as a refusal", async (_name, response) => {
+    const run = harness({ lookup: lookupAnswering(response) });
+    const log = await tickLog(run.acquirer);
+    expect(log).toContain(`ignoring note by @maintainer on acme/widgets!17: ${REFUSAL}`);
+    expect(log).not.toContain(LOOKUP_FAILED);
+    expect(run.addressCalls).toBe(0);
+    expect(run.processed.size).toBe(0);
+  });
+
+  test("logs a failed lookup as unchecked access and picks the note up after recovery", async () => {
+    let down = true;
+    const run = harness({
+      lookup: lookupAnswering(() =>
+        down ? errorResponse(500) : Response.json({ access_level: 30 }),
+      ),
+    });
+    const log = await tickLog(run.acquirer);
+    expect(log).toContain(`${LOOKUP_FAILED} @maintainer on acme/widgets!17 (HTTP 500)`);
+    expect(log).toContain("will try again on the next poll");
+    expect(log).not.toContain(REFUSAL);
+    expect(log).not.toContain("body detail");
+    expect(log).not.toContain("secret-token");
+    expect(run.addressCalls).toBe(0);
+    expect(run.processed.size).toBe(0);
+
+    down = false;
+    expect(await tickLog(run.acquirer)).not.toContain(LOOKUP_FAILED);
+    expect(run.addressCalls).toBe(1);
+    expect(run.processed.size).toBe(1);
+  });
+
+  test.each([
+    ["a token without access", new Error("GitLab API error (403): body detail"), "HTTP 403"],
+    ["a timeout", new DOMException("body detail", "TimeoutError"), "request timed out"],
+    [
+      "a refused connection",
+      Object.assign(new Error("body detail"), { code: "ConnectionRefused" }),
+      "ConnectionRefused",
+    ],
+    ["a network error without a code", new Error("fetch failed: body detail"), "network error"],
+    ["an unreadable response", new Error("body detail"), "unexpected error"],
+  ])("gives a short reason for %s", async (_name, error, reason) => {
+    const run = harness({ lookup: () => Promise.reject(error) });
+    const log = await tickLog(run.acquirer);
+    expect(log).toContain(`(${reason})`);
+    expect(log).not.toContain("body detail");
+    expect(run.closed).toEqual([]);
+  });
+
+  test("one author's failed lookup does not hold back another author or MR", async () => {
+    let down = true;
+    const run = harness({
+      rows: [registered(), registered({ changeNumber: 18, prNumber: 18 })],
+      snapshot: snapshot({ feedback: [note(101, 8, "unchecked"), note(102, 9, "developer")] }),
+      lookup: async (userId) => {
+        if (userId === 8 && down) throw new Error("GitLab API error (500): body detail");
+        return 30;
+      },
+    });
+    const log = await tickLog(run.acquirer);
+    expect(log).toContain(`${LOOKUP_FAILED} @unchecked on acme/widgets!17 (HTTP 500)`);
+    expect(log).toContain(`${LOOKUP_FAILED} @unchecked on acme/widgets!18 (HTTP 500)`);
+    expect(run.addressCalls).toBe(2);
+    expect([...run.processed].map((id) => id.split("!")[1])).toEqual([
+      "17:note:102",
+      "18:note:102",
+    ]);
+
+    down = false;
+    await tickLog(run.acquirer);
+    expect(run.addressCalls).toBe(4);
+    expect(run.processed.size).toBe(4);
   });
 
   test("ignores feedback predating registration", async () => {
@@ -194,7 +315,7 @@ describe("GitLabReviewPollingAcquirer", () => {
       },
       clientFor: () => ({
         getPollingSnapshot: async () => snapshot({ mergeability: "conflicts", feedback: [] }),
-        getMemberAccessLevel: async () => 30,
+        getMemberAccessLevelOrThrow: async () => 30,
       }),
       addressMr: async () => true,
       resolveMr: async (_mr, expected) => {
@@ -224,7 +345,7 @@ describe("GitLabReviewPollingAcquirer", () => {
           snapshotCalls++;
           return snapshot();
         },
-        getMemberAccessLevel: async () => 30,
+        getMemberAccessLevelOrThrow: async () => 30,
       }),
       addressMr: async () => true,
       allowed: (mr) => mr.projectPath === "acme/widgets",
