@@ -143,6 +143,8 @@ export interface SessionLogResult {
 export interface SessionLogObserver {
   /** A stderr chunk of the running process, unmodified. */
   stderr(text: string): void;
+  /** The session id, when the CLI's event stream names it instead of stderr. */
+  session?(id: string): void;
   /**
    * Read what the log holds now; undefined when it says nothing usable. The
    * result is final once the process has closed.

@@ -223,6 +223,11 @@ exits, through [`classifyHarnessLimit`](src/classify-limit.ts):
   decoded back into plain text. Codex keeps its plain output, and its events are
   read from the session log it writes under `$CODEX_HOME/sessions`, because
   `--json` leaves out much of what Codex prints.
+  Runs that stream events to a caller (dashboard assistant turns) already use the
+  event output, so [`collectStreamedRunEvents`](src/task-events/streamed-run.ts)
+  reads a copy of it: Claude Code's stream has the typed events, and Codex's
+  `--json` names the session whose log is read. Without a usable log, the
+  message of Codex's `turn.failed` decides, as text.
   `AGENT_HARNESS_PLAIN_OUTPUT=claude-code,codex` (or `all`) turns this off.
   Claude Code leaves some of its own stderr notices out in stream-json mode (such
   as a retired-model warning), so those do not appear in harness logs.

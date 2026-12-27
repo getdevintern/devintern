@@ -28,6 +28,8 @@ export interface ScriptedChatTurn {
   delegate?: string;
   /** Print this on stderr and exit 1, without an answer. */
   limit?: string;
+  /** Replay this recorded event output and exit with its code, without an answer. */
+  recorded?: { stdout: string; exitCode: number };
 }
 
 export type ChatScript = ScriptedChatTurn[];

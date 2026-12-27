@@ -25,6 +25,17 @@ async function start(script: ChatScript): Promise<AssistantChatFixture> {
   return fixture;
 }
 
+/** Claude Code's recorded `stream-json` output at a five-hour limit. */
+const recordedLimit = JSON.parse(
+  readFileSync(
+    join(
+      import.meta.dir,
+      "../../../agent-harness/tests/fixtures/usage-limits/claude-code/five-hour-limit-events.json",
+    ),
+    "utf8",
+  ),
+) as { stdout: string; exitCode: number; expect: { resetsAt: string } };
+
 const textOf = (message: StoredMessage) => message.parts.map((part) => part.text ?? "").join("");
 
 /** Poll until `check` holds, with a deadline. */
@@ -125,6 +136,7 @@ turns(
       // The plain line Claude Code writes without event output (a recorded fixture).
       { text: "", limit: "You've hit your 5-hour limit · resets 10:50pm (Asia/Ho_Chi_Minh)" },
       { text: "Limit cleared." },
+      { text: "", recorded: recordedLimit },
     ]);
 
     const running = await chat.send("chat-b", "Start something long.");
@@ -170,6 +182,17 @@ turns(
     expect((await chat.post("/api/harnesses/claude-code/clear-limit")).status).toBe(200);
     await (await chat.send("chat-c", "Are you there now?")).finish();
     expect(chat.entries("turn")).toHaveLength(4);
+
+    // The same limit as typed events: the pause ends at the reset the event names.
+    const typed = await (await chat.send("chat-c", "And now?")).finish();
+    const typedErrors = typed.filter((chunk) => chunk.type === "error");
+    expect(typedErrors).toHaveLength(1);
+    expect(typedErrors[0]!.errorText).toContain("The assistant is paused until");
+    const paused = await chat.json<{ limitedUntil: number }>("/api/assistant/status");
+    expect(paused.limitedUntil).toBe(Date.parse(recordedLimit.expect.resetsAt));
+    const again = await (await chat.send("chat-d", "Still there?")).finish();
+    expect(again.find((chunk) => chunk.type === "error")?.errorText).toContain("paused until");
+    expect(chat.entries("turn")).toHaveLength(5);
     await chat.assertContained();
   },
   120_000,

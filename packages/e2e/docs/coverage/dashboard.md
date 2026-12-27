@@ -225,8 +225,8 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 
 - Surface: `devintern worker` surface
 - Status: `default`
-- Evidence: `tests/local/dashboard-assistant-chat.test.ts` (second case: the harness process exits, the partial answer is kept, the next message resumes, the limit shows in the status API and `worker status --json`, a message in the window starts no harness) (`bun run --filter @devintern/e2e test`; needs a Unix socket, skips where refused)
-- Missing: Live provider limits. A harness that ignores SIGTERM, and dashboard shutdown during a turn. Observed (unconfirmed intent): a turn does not recognize the limit as Claude Code 2.1.351 reports it with `stream-json` output (`five-hour-limit-events.json` in `packages/agent-harness/tests/fixtures/usage-limits/claude-code`): the chat shows the CLI's own message, no pause is recorded, and `docs/code/dashboard-assistant.md#usage-limits` says it should be. The test uses the plain stderr line, which is recognized; not asserted.
+- Evidence: `tests/local/dashboard-assistant-chat.test.ts` (second case: the harness process exits, the partial answer is kept, the next message resumes, a limit on stderr and one in Claude Code's recorded `stream-json` events show in the status API, the first also in `worker status --json`, a message in the window starts no harness) (`bun run --filter @devintern/e2e test`; needs a Unix socket, skips where refused)
+- Missing: Live provider limits. A harness that ignores SIGTERM, and dashboard shutdown during a turn.
 - Last reviewed: 2026-12-27
 
 ### e2e-dashboard-assistant-attachments: a chat attachment reaches the turn and a delegated run
