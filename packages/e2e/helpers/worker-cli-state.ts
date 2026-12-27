@@ -292,6 +292,7 @@ export interface CliPrs {
 
 /** `worker logs --json` (`GET /api/logs`). */
 export interface CliLogs {
+  levelCounts: Record<"info" | "warn" | "error", number>;
   available: boolean;
   entries: Array<{ index: number; timestamp: number; level: string; message: string }>;
 }

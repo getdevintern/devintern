@@ -6,7 +6,7 @@ import { SearchField } from "@/components/SearchField";
 import { EmptyState, FilterGroup } from "@/components/shared";
 import { usePoll } from "@/lib/api";
 import type { LogSourceInfo, LogsResponse, WorkerLogLevel } from "@/lib/api";
-import { matchesQuery, severityCounts } from "@/lib/log-view";
+import { emptyLogsCopy, matchesQuery } from "@/lib/log-view";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
@@ -115,7 +115,8 @@ export function LogsView() {
   const [query, setQuery] = useState("");
   const [following, setFollowing] = useState(true);
 
-  const { data, error } = usePoll<LogsResponse>(`/api/logs?level=${encodeURIComponent(level)}`);
+  const url = `/api/logs?level=${encodeURIComponent(level)}`;
+  const { data, dataUrl, error } = usePoll<LogsResponse>(url);
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const followRef = useRef(following);
@@ -128,19 +129,9 @@ export function LogsView() {
       ),
     [data, query],
   );
-  // Counts come from the unfiltered window; while a level filter is active
-  // the other level's count is the last one seen under "all".
-  const windowCounts = useMemo(() => severityCounts(data?.entries ?? []), [data]);
-  const allCounts = useRef({ error: 0, warn: 0 });
-  if (data && level === "all") {
-    allCounts.current = windowCounts;
-  }
-  const counts = {
-    error: level === "warn" ? allCounts.current.error : windowCounts.error,
-    warn: level === "error" ? allCounts.current.warn : windowCounts.warn,
-  };
   const levelLabel = (option: LevelFilter): string => {
-    const count = option === "warn" || option === "error" ? counts[option] : 0;
+    // Counts cover everything the server read, so they hold across filters.
+    const count = option === "warn" || option === "error" ? (data?.levelCounts[option] ?? 0) : 0;
     return count > 0 ? `${LEVEL_LABELS[option]} ${count}` : LEVEL_LABELS[option];
   };
 
@@ -227,15 +218,9 @@ export function LogsView() {
 
       {data && !data.available ? <LogsUnavailable sources={data.sources} /> : null}
 
-      {data && data.available && visible.length === 0 ? (
-        <EmptyState
-          title={query ? "No matching entries" : "No log entries in this window"}
-          body={
-            query
-              ? "Try a different search, or switch the level filter back to all."
-              : "Log lines appear here as the worker runs."
-          }
-        />
+      {/* Not while the previous filter's answer is still on screen. */}
+      {data && data.available && dataUrl === url && visible.length === 0 ? (
+        <EmptyState {...emptyLogsCopy(level, query)} />
       ) : null}
 
       {data && data.available && visible.length > 0 ? (
