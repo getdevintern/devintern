@@ -378,6 +378,23 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Missing: the `Base branch:` and `PR target:` spellings and markdown-formatted lines; tracker tickets; a non-GitHub host; live GitHub behavior.
 - Last reviewed: 2026-12-26
 
+### `worker suggestions` and `worker add --suggestion <id>`: list, delegate once, retry, and refusals
+
+- Surface: `devintern worker` surface (with the embedded dashboard's `/api/suggestions`), gap `e2e-worker-commands-suggestions-cli`
+- Status: `default`
+- Evidence: `tests/local/worker-suggestions-cli.test.ts`. After an automation run that reported four suggestions, `worker suggestions` lists each with its kind, repository, automation, and title, and `--json` equals `GET /api/suggestions`. `worker add --suggestion <id> --idempotency-key <key> --json` queues one task for the suggestion's repository (not the run's), and the suggestion is `delegated` with that `taskKey` and gone from the open lists in the CLI and the dashboard API. While the task is active, the same key returns the same task with `deduplicated: true`; no key or another key is `conflict`. The task pushes to the right repository and its run links to the parent run; after it settles, the old key is `conflict` too. An unknown index or run (`not_found`), a `config` or `note` suggestion, a malformed id, `--resume` with `--suggestion`, and `--body` with `--body-file` (`invalid_arguments`), and a dismissed suggestion (`conflict`) each exit 1 with one JSON object, and leave the queue and the suggestions unchanged; the same arguments with a valid id are then accepted. The refusing proxy sees zero requests (`bun run --filter @getdevintern/code build`, then from `packages/e2e`: `bun test tests/local/worker-suggestions-cli.test.ts`)
+- Missing: more than 50 open suggestions; two concurrent `worker add` calls for one suggestion; `--parent-run` with `--suggestion`; a call from inside an agent run or its sandbox. The agent is a stub, so whether a live agent reports a valid suggestions block is unproven.
+- Last reviewed: 2026-12-27
+
+### `devintern automations add`: what it writes and what it refuses, with `automations list` and `show`
+
+- Surface: `devintern automations` surface, gap `e2e-worker-commands-automations-add-refusals`
+- Status: `default`
+- Evidence: `tests/local/automations-add.test.ts`. `add <pack>` appends one entry behind the untouched original text and writes `prompts/<id>.md`; repeating it changes nothing; `--id` and `--disabled` are honored. After an edit to `cron`, `enabled`, `open_pr`, or the prompt file, or with a hand-written `prompts/<id>.md`, `add` exits 1, names the reason and the way out, and both files stay byte-identical. With several repositories, a missing, unknown, or `manual_only` `--repo` is refused without writing, and so are an unknown pack and a second repository under the same id. `show` prints the schedule, flags, and prompt that were installed, and `list` names exactly the bundled packs with their schedules. The refusing proxy sees zero requests (`bun run --filter @getdevintern/code build`, then from `packages/e2e`: `bun test tests/local/automations-add.test.ts`)
+- Missing: `--workspace <path>`; an invalid `--id`; an entry with an inline `prompt` from an older release; a newer pack version; an unwritable workspace; a running worker picking up the CLI-added entry (`tests/local/dashboard-add-automation.test.ts` covers that for the dashboard). No live agent runs an installed prompt.
+- Observed (unconfirmed intent): `docs/code/automation-packs.md` says `add` refuses when the entry was edited, but after adding `model` or `harness` to the entry it exits 0 with "already installed; unchanged". The files stay untouched, which is all the test asserts for that case.
+- Last reviewed: 2026-12-27
+
 ## Backlog
 
 Priority numbers are the global ranking from the
@@ -878,4 +895,38 @@ token is random per run and must not appear in command output or the log tail.
 bun run --filter @getdevintern/code build
 # from packages/e2e
 bun test tests/local/worker-github-dependency-bases.test.ts
+```
+
+### Worker suggestions CLI (`worker suggestions`, `worker add --suggestion`)
+
+`tests/local/worker-suggestions-cli.test.ts` starts a worker with the embedded
+dashboard through `helpers/run-suggestions.ts`, whose stub agent ends its
+automation run with a suggestions block. Agents started after that run are held
+with `helpers/agent-gate.ts`, so the delegated task is still active when the
+idempotent retry runs. The first test lists, delegates, retries, and lets the
+task finish; the second goes through every refusal and ends with an accepted
+call as the positive control. The dashboard's own Delegate is covered by
+`tests/local/dashboard-run-suggestions.test.ts`. Prerequisite: the built CLI.
+No network or credentials are needed.
+
+```sh
+bun run --filter @getdevintern/code build
+# from packages/e2e
+bun test tests/local/worker-suggestions-cli.test.ts
+```
+
+### Automation packs CLI (`automations add`, `list`, `show`)
+
+`tests/local/automations-add.test.ts` runs the built CLI on a `WorkerFixture`
+workspace without starting a worker. Each refusal compares the exact bytes of
+`workspace.toml` and every file in `prompts/` before and after, and each test
+ends or continues with an accepted `add` as the positive control. Expected
+settings and prompts are read from the bundled catalog
+(`packages/code/dist/catalog`), so a changed pack does not need a test change.
+Prerequisite: the built CLI. No network or credentials are needed.
+
+```sh
+bun run --filter @getdevintern/code build
+# from packages/e2e
+bun test tests/local/automations-add.test.ts
 ```
