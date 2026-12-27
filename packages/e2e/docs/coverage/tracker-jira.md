@@ -123,7 +123,7 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Status: `default`
 - Evidence: `tests/local/tracker-jira-attachments.test.ts` ("built CLI downloads attached and embedded Jira files, keeping the credential off the media CDN"), `bun run --filter @devintern/e2e test`
 - Missing: Live Jira behavior is unproven: a fake cannot detect changes to Atlassian's URL forms, redirects, or rendered HTML. Redirect chains, the redirect limit, and files embedded in related issues are not exercised.
-- Observed (unconfirmed intent): the CLI prints only totals ("Downloading 4 direct attachments", "Downloaded 2 total attachments"). It never names a file that failed or says why, even with `--verbose`; the agent just gets the original URL. A file named `..` is requested but not saved. Two attachments with the same file name are saved to one path, so the later one overwrites the earlier and the prompt links both to it (seen in a manual run, not asserted).
+- Observed (unconfirmed intent): a file named `..` is requested but not saved; the CLI reports it as a failed download.
 - Last reviewed: 2026-12-27
 
 ### Jira: attachment URLs outside the site, or under another cloud ID, are refused
@@ -446,7 +446,9 @@ recording proxy must see no request.
   one embedded in a comment by its `/rest/api/2/` URL are saved. A redirect to
   the CDN is followed without the credential, `../../escape.txt` stays in the
   attachments directory, and a 404 or a file named `..` stops neither the other
-  downloads nor the run.
+  downloads nor the run. The CLI names each of those two once with the reason,
+  without `--verbose`. Two attached files and an embedded one, all called
+  `spec.pdf`, are saved as three files, each linked from the prompt.
 - Foreign host: an attached URL, an embedded URL, and one that hides the foreign
   host behind `site@host` are not requested, while a valid attachment is saved.
 - OAuth: a stored connection is the only credential. A site URL is fetched

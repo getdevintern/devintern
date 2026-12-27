@@ -12,7 +12,11 @@ import { transitionIssueStatus } from "../shared/issue-status-policy";
  * Estimation has no native field, so estimation runs in comment-only mode.
  */
 
-import { fetchWithPinnedAuth, GitHubClient } from "@devintern/task-trackers";
+import {
+  fetchWithPinnedAuth,
+  GitHubClient,
+  uniqueAttachmentTarget,
+} from "@devintern/task-trackers";
 import type {
   GitHubClientToken,
   GitHubIssue,
@@ -50,7 +54,7 @@ import type {
   ClarityAssessmentLike,
   EstimationResultLike,
 } from "../shared/markdown-comment-formatter";
-import { resolveAttachmentPath, uniqueAttachmentTarget } from "../shared/attachment-path";
+import { resolveAttachmentPath } from "../shared/attachment-path";
 import { mkdirSync, writeFileSync } from "fs";
 import path from "path";
 
