@@ -12,7 +12,7 @@
  */
 
 import { expect, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { FixtureWorkspace, cliPath } from "../../helpers/fixture-workspace";
 import type { CommandResult } from "../../helpers/process";
@@ -20,6 +20,7 @@ import { checkedCommand, AGENT_TEST_TIMEOUT_MS } from "../../helpers/process";
 import type { RecordingProxy } from "../../helpers/recording-proxy";
 import { proxyEnvironment, startRecordingProxy } from "../../helpers/recording-proxy";
 import { releaseAll } from "../../helpers/tracker-forge-pr";
+import { filesWithSecrets } from "../../helpers/secret-scan";
 import type { FakeLicenseServer, LicenseAnswer } from "../../providers/fake-license";
 import {
   SOLO_BENEFIT_ID,
@@ -66,19 +67,13 @@ function runCli(run: FixtureWorkspace, taskRef?: string): Promise<CommandResult>
   return run.runTask({ bunArgs: ["--preload", PRELOAD], taskRef });
 }
 
-function listFiles(root: string): string[] {
-  return readdirSync(root, { recursive: true, withFileTypes: true })
-    .filter((entry) => entry.isFile())
-    .map((entry) => join(entry.parentPath, entry.name));
-}
-
 /** The key, raw or URL-encoded, is in no output and in no file of the fixture. */
 function expectKeyNotLeaked(run: FixtureWorkspace, result: CommandResult): void {
   const forms = [LICENSE_KEY, encodeURIComponent(LICENSE_KEY)];
   const leaks = (text: string) => forms.some((form) => text.includes(form));
   // Booleans and paths only, so a failure cannot print the key.
   expect(leaks(`${result.stdout}\n${result.stderr}`)).toBe(false);
-  expect(listFiles(run.root).filter((path) => leaks(readFileSync(path, "latin1")))).toEqual([]);
+  expect(filesWithSecrets(run.root, [LICENSE_KEY])).toEqual([]);
 }
 
 /** Markdown task run against a local bare remote, gate enabled, services faked. */

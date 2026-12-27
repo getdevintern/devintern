@@ -29,8 +29,8 @@ import { expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
-import { join, relative } from "node:path";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { FakeGitlabForge } from "../../helpers/fake-gitlab-forge";
 import type { FakeGitlabCiFailure } from "../../helpers/fake-gitlab-forge";
 import { FakeRelay } from "../../helpers/fake-relay";
@@ -46,6 +46,7 @@ import type { RecordingProxy } from "../../helpers/recording-proxy";
 import { relayStatePath, writeRelayState } from "../../helpers/relay-state";
 import { cliPath, WorkerFixture } from "../../helpers/worker";
 import { randomToken } from "../../helpers/worker-doctor";
+import { filesWithSecrets, isGitStore } from "../../helpers/secret-scan";
 
 const cliTest = test.skipIf(!existsSync(cliPath));
 
@@ -384,25 +385,6 @@ function expectConflictResolvedOnce(harness: Harness, detail: string): void {
   expect(forge.authFailures, detail).toEqual([]);
 }
 
-/** Recursively list files under `dir`, skipping git object stores. */
-function listFiles(dir: string): string[] {
-  if (!existsSync(dir)) return [];
-  const files: string[] = [];
-  for (const entry of readdirSync(dir)) {
-    if (entry === ".git" || entry.endsWith(".git")) continue;
-    const path = join(dir, entry);
-    let stats;
-    try {
-      stats = statSync(path);
-    } catch {
-      continue;
-    }
-    if (stats.isDirectory()) files.push(...listFiles(path));
-    else if (stats.isFile()) files.push(path);
-  }
-  return files;
-}
-
 /**
  * No request left the machine, and no credential (raw or URL-encoded) reached
  * worker output, a forge note, or any file the run wrote. The seeded relay
@@ -421,15 +403,10 @@ function expectContained(harness: Harness): void {
       ).toBe(false);
     }
   }
-  const leaked = listFiles(worker.root)
-    .filter((path) => path !== pairing)
-    .filter((path) => {
-      const content = readFileSync(path).toString("latin1");
-      return secrets.some(
-        (secret) => content.includes(secret) || content.includes(encodeURIComponent(secret)),
-      );
-    })
-    .map((path) => relative(worker.root, path));
+  const leaked = filesWithSecrets(worker.root, secrets, {
+    skip: isGitStore,
+    exclude: (path) => path === pairing,
+  });
   expect(leaked, "run artifacts contain a credential").toEqual([]);
 }
 
