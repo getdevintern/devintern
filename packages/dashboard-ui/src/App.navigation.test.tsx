@@ -5,6 +5,9 @@ import { createRoot } from "react-dom/client";
 import type { Root } from "react-dom/client";
 
 import { App } from "@/App";
+import { HARNESS_SECTION_ID, queuedItemDomId } from "@/components/overview/focus";
+import type { QueuedWorkItem, QueuedWorkResponse, WorkerResponse } from "@/lib/api";
+import type { OverviewResponse } from "@/lib/api-overview";
 import { RESTORE_LIMIT_MS, ScrollMemory } from "@/lib/scroll-memory";
 
 /**
@@ -23,6 +26,7 @@ const DOM_GLOBALS = [
   "HTMLFormElement",
   "DocumentFragment",
   "MutationObserver",
+  "ResizeObserver",
   "getComputedStyle",
 ] as const;
 const GLOBALS = ["window", ...DOM_GLOBALS, "IS_REACT_ACT_ENVIRONMENT"] as const;
@@ -35,6 +39,8 @@ let maxScroll: number;
 let scrollY: number;
 let resizeCallbacks: Set<() => void>;
 let followingLink: boolean;
+/** API bodies by path; any other request gets a 404. */
+let responses: Record<string, unknown>;
 
 /** Change the page's height the way a browser does: cut the position, then notify. */
 function resizePage(max: number): void {
@@ -72,6 +78,7 @@ beforeEach(() => {
     },
     configurable: true,
   });
+  Object.defineProperty(dom, "ResizeObserver", { value: FakeResizeObserver, configurable: true });
   const values: Record<string, unknown> = { window: dom, IS_REACT_ACT_ENVIRONMENT: true };
   for (const name of DOM_GLOBALS) values[name] = (dom as unknown as Record<string, unknown>)[name];
   values.getComputedStyle = dom.getComputedStyle.bind(dom);
@@ -82,11 +89,11 @@ beforeEach(() => {
       writable: true,
     });
   }
-  Object.defineProperty(dom, "ResizeObserver", { value: FakeResizeObserver, configurable: true });
-  globalThis.fetch = (async (input: string | URL | Request) =>
-    String(input).startsWith("/api/runs?")
-      ? Response.json({ runs: [], total: 0 })
-      : new Response("{}", { status: 404 })) as typeof fetch;
+  responses = { "/api/runs": { runs: [], total: 0 } };
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    const body = responses[String(input).split("?")[0] ?? ""];
+    return body ? Response.json(body) : new Response("{}", { status: 404 });
+  }) as typeof fetch;
 });
 
 afterEach(async () => {
@@ -223,6 +230,131 @@ test("the browser title follows links, Back, and Forward", async () => {
   expect(dom.document.title).toBe("Run #162 · DevIntern");
   await link("#/no-such-page");
   expect(dom.document.title).toBe("Overview · DevIntern");
+});
+
+/** Where `scrollIntoView` puts the page: the position of the section a link asks for. */
+const SECTION_TOP = 2400;
+
+/** An Overview with a limited harness and a queued task that waits for another queued one. */
+function serveOverview(): void {
+  const now = Date.now();
+  const queued = (id: string, taskKey: string): QueuedWorkItem => ({
+    id,
+    kind: "ad-hoc",
+    title: taskKey,
+    taskKey,
+    createdAt: now,
+  });
+  const dependent: QueuedWorkItem = {
+    ...queued("ad-hoc:1", "local-dependent"),
+    dependsOn: ["local-dependency"],
+    dependencyState: "waiting",
+    dependencyLinks: [{ key: "local-dependency", status: "pending", queuedItemId: "ad-hoc:2" }],
+  };
+  responses["/api/queue"] = {
+    items: [dependent, queued("ad-hoc:2", "local-dependency")],
+    total: 2,
+  } satisfies QueuedWorkResponse;
+  responses["/api/overview"] = {
+    generatedAt: now,
+    worker: { status: "running", pid: 1 },
+    config: { status: "ok", path: "/w/workspace.toml" },
+    capacity: {
+      running: 0,
+      maxConcurrency: 1,
+      slotRuns: 0,
+      waiting: 0,
+      overCapacity: false,
+      perRepo: [],
+      unattributed: 0,
+      runs: [],
+    },
+    harnesses: {
+      source: "workspace_env",
+      entries: [
+        {
+          name: "codex",
+          priority: 0,
+          known: true,
+          active: false,
+          state: "limited",
+          limitedUntil: now + 3_600_000,
+        },
+        { name: "opencode", priority: 1, known: true, active: true, state: "healthy" },
+      ],
+      active: "opencode",
+      allExhausted: false,
+      stateAvailable: true,
+    },
+    trackers: { mode: "none", sources: [] },
+  } satisfies OverviewResponse;
+  responses["/api/worker"] = {
+    worker: { status: "running", pid: 1 },
+    queue: {
+      pending: 0,
+      processing: 0,
+      failed: 0,
+      injected: { pending: 2, running: 0 },
+      retries: { pending: 0, running: 0 },
+    },
+    agentPrs: { open: 0, closed: 0 },
+    schedule: null,
+    cursors: [],
+    dbPath: "/w/runs.db",
+    dbMissing: false,
+    queueDbPath: "/w/queue.db",
+    queueDbMissing: false,
+  } satisfies WorkerResponse;
+  Object.defineProperty(dom.HTMLElement.prototype, "scrollIntoView", {
+    value: () => {
+      scrollY = SECTION_TOP;
+    },
+    configurable: true,
+  });
+}
+
+/** Click a link, which must exist, the way a person does: its handler runs, then the hash changes. */
+const clickLink = (selector: string) =>
+  navigate(() => {
+    const anchor = dom.document.querySelector(selector);
+    if (!anchor) throw new Error(`No link matches ${selector}`);
+    followingLink = true;
+    (anchor as unknown as HTMLElement).click();
+  });
+
+test.each(["", "#/", "#/no-such-page"])(
+  "a dependency link on an Overview opened at '%s' lands on the queued row",
+  async (hash) => {
+    dom.happyDOM.setURL(`http://localhost:4400/${hash}`);
+    serveOverview();
+    await openApp();
+    scrollY = 446;
+    await clickLink('.aq-dep a[href="#/"]');
+    expect(dom.location.hash).toBe("#/");
+    expect(dom.document.activeElement?.id).toBe(queuedItemDomId("ad-hoc:2"));
+    expect(scrollY).toBe(SECTION_TOP);
+  },
+);
+
+test("Back from a section link on the bare URL returns to the position it left", async () => {
+  dom.happyDOM.setURL("http://localhost:4400/");
+  serveOverview();
+  await openApp();
+  await clickLink('.aq-dep a[href="#/"]');
+  scrollY = 3100;
+  await back();
+  expect(dom.location.hash).toBe("");
+  expect(scrollY).toBe(SECTION_TOP);
+});
+
+test("a section link followed from another page lands on the section", async () => {
+  serveOverview();
+  await openApp();
+  scrollY = 1200;
+  await clickLink('a.harness-pill[href="#/"]');
+  expect(dom.location.hash).toBe("#/");
+  expect(dom.document.activeElement?.id).toBe(HARNESS_SECTION_ID);
+  expect(scrollY).toBe(SECTION_TOP);
 });
 
 /** The store alone: `arrive` and `rendered` around a changed history state. */

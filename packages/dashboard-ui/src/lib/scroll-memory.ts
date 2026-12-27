@@ -9,6 +9,8 @@
 
 import { useCallback, useEffect, useLayoutEffect, useMemo } from "react";
 
+import { parseHash } from "@/lib/routes";
+
 /**
  * How long content may still arrive. Being tall enough is no sign that it has:
  * a loading placeholder can be as tall, and the data then moves everything.
@@ -26,6 +28,11 @@ function readKey(state: unknown): string | null {
   if (typeof state !== "object" || state === null || !(STATE_KEY in state)) return null;
   const key = state[STATE_KEY];
   return typeof key === "string" ? key : null;
+}
+
+/** Whether both hashes show the Overview, which has several: none at all, `#/`, and unknown ones. */
+function staysOnOverview(from: string, to: string): boolean {
+  return parseHash(from).view === "overview" && parseHash(to).view === "overview";
 }
 
 let keyCount = 0;
@@ -93,6 +100,11 @@ export class ScrollMemory {
     this.hold?.stop();
     this.current = key ?? newKey();
     this.stamp();
+    if (key === null && staysOnOverview(this.hash, window.location.hash)) {
+      // The Overview stays mounted, and the link may already have gone to one of its sections.
+      this.pending = null;
+      return;
+    }
     this.pending = this.positions.get(this.current) ?? 0;
   }
 
