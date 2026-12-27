@@ -9,6 +9,8 @@
  * Jira/Linear sign-in is offered, and the hosted relay's answer would otherwise
  * decide the outcome wherever it is reachable. A test that needs an answer sets
  * `WORKER_RELAY_URL` to a fake (`helpers/capabilities-relay.ts`).
+ * `DASHBOARD_PORT` is a reserved free port: the readiness checks warn when the
+ * dashboard port is taken, and anything on the host can hold the default 4400.
  *
  * PATH is built from scratch instead of inheriting the contributor's: a
  * `tools/` directory with only `git`, `which`, and `bun`, plus (optionally) a stub
@@ -31,6 +33,7 @@ import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { isolatedEnvironment } from "./environment";
 import { cliPath } from "./fixture-workspace";
+import { freePortSync } from "./free-port";
 import { checkedCommand, command } from "./process";
 import type { CommandResult } from "./process";
 
@@ -133,7 +136,12 @@ export class WorkerInitFixture {
     const base = isolatedEnvironment(this.root);
     // Init writes TASK_TRACKER itself; leave it unset so the flags decide.
     delete base.TASK_TRACKER;
-    this.env = { ...base, PATH: path.join(delimiter), WORKER_RELAY_URL: UNREACHABLE_RELAY_URL };
+    this.env = {
+      ...base,
+      PATH: path.join(delimiter),
+      WORKER_RELAY_URL: UNREACHABLE_RELAY_URL,
+      DASHBOARD_PORT: String(freePortSync()),
+    };
     this.workspaceDir = this.env.DEVINTERN_WORKSPACE_DIR!;
     this.configPath = join(this.workspaceDir, "workspace.toml");
     this.envPath = join(this.workspaceDir, ".env");

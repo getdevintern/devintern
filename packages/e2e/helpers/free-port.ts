@@ -45,15 +45,8 @@ function tryReserve(hostname: string, port: number): boolean {
   return true;
 }
 
-/**
- * Reserve a free port on a loopback host for a server under test. The same port
- * is never returned twice while this process lives. `range` narrows the choice
- * within {@link SERVER_PORTS}.
- */
-export async function freePort(
-  hostname = "127.0.0.1",
-  range: PortRange = SERVER_PORTS,
-): Promise<number> {
+/** {@link freePort} for callers that cannot await, such as a fixture constructor. */
+export function freePortSync(hostname = "127.0.0.1", range: PortRange = SERVER_PORTS): number {
   // A random start keeps parallel processes from contending for the same ports.
   const start = Math.floor(Math.random() * range.count);
   for (let step = 0; step < range.count; step++) {
@@ -63,4 +56,13 @@ export async function freePort(
   throw new Error(
     `no free port for ${hostname} in ${range.first}-${range.first + range.count - 1}`,
   );
+}
+
+/**
+ * Reserve a free port on a loopback host for a server under test. The same port
+ * is never returned twice while this process lives. `range` narrows the choice
+ * within {@link SERVER_PORTS}.
+ */
+export async function freePort(hostname?: string, range?: PortRange): Promise<number> {
+  return freePortSync(hostname, range);
 }
