@@ -641,6 +641,27 @@ if (mode === "hook-fix") {
   }
   process.exit(0);
 }
+// Opt-in: implement by writing only this new file, for tests that decide by which
+// path a pull request changes.
+const onlyFile = mode === "implement" ? process.env.E2E_AGENT_IMPLEMENT_FILE : undefined;
+if (onlyFile) {
+  writeFileSync(onlyFile, `Written by the E2E agent: ${onlyFile}\n`, { flag: "wx" });
+  console.log(`<!-- devintern:summary:start -->
+## Why
+The fixture needs ${onlyFile}.
+## What changed
+Added ${onlyFile}.
+## Scope
+One new file.
+## Tradeoffs
+None.
+## Blast Radius
+None.
+## Verification
+Not run.
+<!-- devintern:summary:end -->`);
+  process.exit(0);
+}
 // Stacked-dependency coverage: a task whose prompt carries `E2ESTACKFILE<TOKEN>`
 // (alphanumeric) writes its own `src/stack-<token>.ts` instead of editing the
 // greeting, so a task branched from another task's branch (which already
