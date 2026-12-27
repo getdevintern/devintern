@@ -158,8 +158,11 @@ if (Number.isFinite(delayMs) && delayMs > 0) {
 // running until the test creates this file, so no fixed delay has to outlast
 // the observation. The cap only stops an abandoned run from living forever; it
 // stays under the fixture's 3-minute agent timeout, so this error is the one shown.
+// `E2E_AGENT_GATE_MARKER` narrows the gate to prompts that contain it, so one
+// task can be held while others run.
 const gatePath = process.env.E2E_AGENT_GATE;
-if (gatePath) {
+const gateMarker = process.env.E2E_AGENT_GATE_MARKER;
+if (gatePath && (!gateMarker || agentInput.includes(gateMarker))) {
   const deadline = Date.now() + 170_000;
   while (!existsSync(gatePath)) {
     if (Date.now() >= deadline) throw new Error(`E2E_AGENT_GATE was never opened: ${gatePath}`);
