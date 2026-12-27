@@ -40,7 +40,7 @@ describe("worker log parsing", () => {
     expect(classifyLevel("err", "console.error output")).toBe("error");
     expect(classifyLevel("out", "polling jira")).toBe("info");
     expect(classifyLevel("out", "Error: request failed")).toBe("error");
-    expect(classifyLevel("out", "it ended with an error.")).toBe("error");
+    expect(classifyLevel("out", "it ended with an error.")).toBe("info");
     expect(classifyLevel("out", "[WARN] slow poll")).toBe("warn");
     expect(
       classifyLevel(
@@ -50,6 +50,43 @@ describe("worker log parsing", () => {
     ).toBe("info");
     expect(classifyLevel("out", "[error-monitor] polling sentry")).toBe("info");
     expect(classifyLevel("out", "editing src/error.ts and warn-banner.tsx")).toBe("info");
+  });
+
+  test("classifyLevel ignores severity words in free text", () => {
+    const merged =
+      "[auto-merge https://github.com/acme/api/pull/12] 🔀 Merged: agent review: " +
+      "Only the error text for blank-body HTTP failures changes";
+    expect(classifyLevel("out", merged)).toBe("info");
+    expect(
+      classifyLevel(
+        "out",
+        "🔀 [poll:auto-merge] acme/api#12 merged: agent review: ... and the unknown-task error.",
+      ),
+    ).toBe("info");
+    expect(
+      classifyLevel(
+        "out",
+        "📌 [errors:sentry:demo] demo DEMO-1M picked up (9 occurrences): Error: Linear API error (403):",
+      ),
+    ).toBe("info");
+    const unreadable =
+      "⚠️  [errors:sentry:demo] source is unreadable: Sentry API error (HTTP 500) for https://sentry.io/...";
+    expect(classifyLevel("out", unreadable)).toBe("warn");
+    expect(classifyLevel("err", unreadable)).toBe("warn");
+    const failed = "❌ Agent failed to complete successfully: exited with code 1";
+    expect(classifyLevel("out", failed)).toBe("error");
+    expect(classifyLevel("err", failed)).toBe("error");
+  });
+
+  test("classifyLevel reads a severity word that opens the message", () => {
+    expect(classifyLevel("out", "ERROR something")).toBe("error");
+    expect(classifyLevel("out", "[poll:jira] Error: request failed")).toBe("error");
+    expect(classifyLevel("out", "[ERROR] request failed")).toBe("error");
+    expect(classifyLevel("out", "2026-12-28T10:00:00Z Error: request failed")).toBe("error");
+    expect(classifyLevel("out", "2026-12-28T10:00:00Z [jira] Warning: slow")).toBe("warn");
+    expect(classifyLevel("err", "Warning: slow")).toBe("warn");
+    expect(classifyLevel("err", "retrying after a warning")).toBe("error");
+    expect(classifyLevel("out", "Errors: 0")).toBe("info");
   });
 
   test("extractTaskKey skips stop-listed prefixes", () => {
@@ -200,6 +237,30 @@ describe("worker log tailing", () => {
     expect(warns.entries.map((entry) => entry.message)).toEqual(["⚠️  warn one", "⚠️  warn two"]);
     const all = readWorkerLogs({ dirs: [dir], limit: 100 });
     expect(all.entries.length).toBe(5);
+  });
+
+  test("applies the level filter before the limit", () => {
+    writeFileSync(
+      join(dir, "worker.stdout.log"),
+      `❌ old failure\n${"polling\n".repeat(5)}`,
+      "utf8",
+    );
+    const errors = readWorkerLogs({ dirs: [dir], limit: 3, level: "error" });
+    expect(errors.entries.map((entry) => entry.message)).toEqual(["❌ old failure"]);
+    expect(errors.entries.map((entry) => entry.index)).toEqual([0]);
+    expect(errors.truncated).toBe(false);
+    expect(errors.levelCounts).toEqual({ info: 5, warn: 0, error: 1 });
+
+    const all = readWorkerLogs({ dirs: [dir], limit: 3 });
+    expect(all.truncated).toBe(true);
+    expect(all.levelCounts).toEqual(errors.levelCounts);
+  });
+
+  test("a level filter with more matches than the limit keeps the newest", () => {
+    writeFileSync(join(dir, "worker.stdout.log"), "❌ one\nok\n❌ two\n❌ three\n", "utf8");
+    const result = readWorkerLogs({ dirs: [dir], limit: 2, level: "error" });
+    expect(result.entries.map((entry) => entry.message)).toEqual(["❌ two", "❌ three"]);
+    expect(result.truncated).toBe(true);
   });
 
   test("interleaves streams round-robin when timestamps are absent", () => {

@@ -863,6 +863,8 @@ export interface LogsResponse {
   available: boolean;
   entries: LogEntry[];
   sources: LogSourceInfo[];
+  /** Entries per level in everything read, whatever the filter and limit. */
+  levelCounts: Record<WorkerLogLevel, number>;
   truncated: boolean;
 }
 

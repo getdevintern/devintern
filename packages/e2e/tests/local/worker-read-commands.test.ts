@@ -12,7 +12,7 @@
 
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { waitForDashboardHealth } from "../../helpers/dashboard";
 import { McpStdioClient, toolJson } from "../../helpers/mcp-client";
@@ -332,6 +332,24 @@ test.skipIf(!builtCli)(
       expect(
         logs.entries.some((entry) => entry.message.includes("Starting devintern worker")),
       ).toBe(true);
+
+      // The level filter applies before --lines: an error older than the newest
+      // lines is still returned.
+      appendFileSync(
+        join(worker.workspaceDir, "worker.stdout.log"),
+        `❌ e2e old failure\n${"e2e filler line\n".repeat(200)}`,
+      );
+      const newest = await cliLogs(worker, 5, "all");
+      expect(newest.entries.map((entry) => entry.message)).not.toContain("❌ e2e old failure");
+      const errors = await cliLogs(worker, 5, "error");
+      expect(errors.entries.at(-1)?.message).toBe("❌ e2e old failure");
+      expect(errors.levelCounts).toEqual(newest.levelCounts);
+      await expectParity(
+        worker,
+        baseUrl,
+        ["logs", "--lines", "5", "--level", "error"],
+        "/api/logs?limit=5&level=error",
+      );
 
       // An invalid --window fails the same way on both surfaces.
       const badWindow = await worker.runCli(["worker", "stats", "--window", "1y", "--json"]);
