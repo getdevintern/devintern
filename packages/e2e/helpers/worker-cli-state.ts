@@ -239,6 +239,8 @@ export interface CliStats {
       automationRuns: number;
       perWeek: { weekStart: string }[];
     };
+    /** Runs per local weekday (0 = Monday) and hour of the requested zone. */
+    activity?: { cells: { weekday: number; hour: number; busyMs: number }[] };
     agentUsage?: CliAgentUsage;
     prOutcomes?: {
       prs: number;
