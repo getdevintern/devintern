@@ -157,7 +157,9 @@ Two PRs can each match a loosely written contract and still disagree with each o
 
 ## Final report
 
-When a plan completes or is cancelled, DevIntern writes a markdown report once and stores it on the plan. It lists the goal; per task the outcome, what a `partial` task reported as missing, PR (merged or open), conformance verdict, and deviations; the contract changes made during the run; the supervisor's actions; open follow-ups (failed tasks, open questions, PRs still to merge); and the total time and number of runs. A plan that ended with failed or cancelled tasks is reported as blocked, and a cancelled plan is reported with its status and reason.
+When a plan completes or is cancelled, DevIntern writes a markdown report once and stores it on the plan. It lists the goal; per task the outcome, what a `partial` task reported as missing, PR (merged or open), conformance verdict, and deviations; the contract changes made during the run; the supervisor's actions; open follow-ups (failed tasks, unresolved review findings, open questions, PRs still to merge); and the total time and number of runs. A plan that ended with failed or cancelled tasks is reported as blocked, and a cancelled plan is reported with its status and reason.
+
+Review findings that were accepted, or that a delivered fix-up addressed, are not open follow-ups. The task keeps its verdict in the report, with a note such as `violates contract (findings addressed by fix-1)`.
 
 The report shows on the plan page, comes back from `get_plan`, and is sent as a `plan_report` [notification](notifications.md) to the inbox and any desktop, Slack, or webhook channel you configured.
 
