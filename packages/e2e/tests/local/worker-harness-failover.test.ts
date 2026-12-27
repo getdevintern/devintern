@@ -11,7 +11,12 @@
 
 import { expect, test } from "bun:test";
 import { existsSync } from "node:fs";
-import { configureFailover, invocationCount } from "../../helpers/harness-stubs";
+import {
+  configureFailover,
+  createArgvLimitOnceStub,
+  invocationCount,
+  recordedSpawnArgv,
+} from "../../helpers/harness-stubs";
 import { checkedCommand } from "../../helpers/process";
 import { cliPath, WorkerFixture } from "../../helpers/worker";
 
@@ -155,6 +160,62 @@ cliTest(
   },
   180_000,
 );
+
+for (const plain of [undefined, "claude-code"]) {
+  cliTest(
+    `e2e-harnesses-plain-output-limit: AGENT_HARNESS_PLAIN_OUTPUT=${plain ?? "(unset)"} ${
+      plain ? "drops" : "keeps"
+    } the structured flags, and a printed limit fails over`,
+    async () => {
+      const worker = new WorkerFixture();
+      try {
+        await worker.prepare();
+        let argvLog = "";
+        const stubs = configureFailover(worker, {
+          primaryStub: ({ dir, invocations, agentPath }) => {
+            argvLog = `${dir}/claude-code-argv.txt`;
+            return createArgvLimitOnceStub(
+              dir,
+              "claude-code-argv.sh",
+              invocations,
+              argvLog,
+              agentPath,
+            );
+          },
+        });
+        if (plain) worker.env.AGENT_HARNESS_PLAIN_OUTPUT = plain;
+        const task = await worker.addTask({
+          title: "Fail over on a printed limit",
+          body: "Change the greeting to Hello, world! and run bun test.",
+        });
+
+        worker.start();
+        await worker.waitForReady();
+        const { task: settled, runs } = await worker.waitForSettled(task.id);
+
+        expect(settled.status, worker.tail()).toBe("done");
+        expect(
+          runs.map((run) => run.status),
+          worker.tail(),
+        ).toEqual(["deferred", "succeeded"]);
+        expect(invocationCount(stubs.primaryInvocations), worker.tail()).toBe(1);
+        expect(invocationCount(stubs.fallbackInvocations), worker.tail()).toBe(1);
+        expect(worker.logs).toContain("claude-code hit a usage limit");
+        expect(worker.logs).toContain("failing over to codex");
+
+        const [argv = []] = recordedSpawnArgv(argvLog);
+        expect(argv).toContain("-p");
+        for (const flag of ["--output-format", "stream-json", "--verbose"]) {
+          if (plain) expect(argv).not.toContain(flag);
+          else expect(argv).toContain(flag);
+        }
+      } finally {
+        await worker.dispose();
+      }
+    },
+    180_000,
+  );
+}
 
 cliTest(
   "worker routes new runs to the fallback when the primary reports a nearly-full quota",

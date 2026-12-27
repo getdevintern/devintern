@@ -7,10 +7,13 @@
  * A prompt with `E2EBROKENRECORD` gets no usable record of its own: Codex
  * writes no log, OpenCode a message that is not JSON, Grok a cut-off file. The
  * decoys are written all the same.
+ *
+ * A `codex-script.json` next to the Codex stub ({@link CodexScript}) adds
+ * rate-limit windows to the run's own log, or ends its turn in a failure.
  */
 
 import { Database } from "bun:sqlite";
-import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 
 const args = process.argv.slice(2);
@@ -28,6 +31,25 @@ appendFileSync(
   `${JSON.stringify({ broken, HOME, CODEX_HOME, GROK_HOME, XDG_DATA_HOME })}\n`,
 );
 
+/** One `rate_limits` window of a `token_count` event; `resets_at` is in epoch seconds. */
+interface CodexRateWindow {
+  used_percent: number;
+  window_minutes: number;
+  resets_at: number;
+}
+
+export interface CodexScript {
+  rateLimits?: { primary?: CodexRateWindow; secondary?: CodexRateWindow };
+  /** Fails the turn: `printed` goes to stderr, the rest to the log; no agent runs. */
+  failure?: { printed: string; message: string; codex_error_info: string };
+}
+
+const scriptPath = join(import.meta.dir, "codex-script.json");
+const script: CodexScript =
+  harness === "codex" && existsSync(scriptPath)
+    ? (JSON.parse(readFileSync(scriptPath, "utf8")) as CodexScript)
+    : {};
+
 const HOUR_MS = 3_600_000;
 const ELSEWHERE = "/e2e/another-checkout";
 
@@ -41,7 +63,16 @@ function recordCodex(): void {
   const day = new Date().toISOString().slice(0, 10).split("-");
   const dir = join(storeRoot(CODEX_HOME, "CODEX_HOME"), "sessions", ...day);
   mkdirSync(dir, { recursive: true });
-  const log = (time: string, id: string, model: string, totals: number[][]): void => {
+  // Record shapes follow Codex 0.178, as parsed by agent-harness
+  // `src/task-events/codex.ts` and captured in its fixture
+  // `tests/fixtures/usage-limits/codex/usage-limit-session-log.json`.
+  const log = (
+    time: string,
+    id: string,
+    model: string,
+    totals: number[][],
+    own: CodexScript = {},
+  ): void => {
     const timestamp = new Date().toISOString();
     const event = (payload: object) => ({ timestamp, type: "event_msg", payload });
     const records = [
@@ -59,10 +90,21 @@ function recordCodex(): void {
               reasoning_output_tokens: reasoning,
             },
           },
-          rate_limits: null,
+          rate_limits: own.rateLimits ?? null,
         }),
       ),
-      event({ type: "task_complete", last_agent_message: "All done." }),
+      event(
+        own.failure
+          ? {
+              type: "task_complete",
+              last_agent_message: null,
+              error: {
+                message: own.failure.message,
+                codex_error_info: own.failure.codex_error_info,
+              },
+            }
+          : { type: "task_complete", last_agent_message: "All done." },
+      ),
     ];
     writeFileSync(
       join(dir, `rollout-${day.join("-")}T${time}-${id}.jsonl`),
@@ -77,10 +119,16 @@ function recordCodex(): void {
   log("23-59-59", crypto.randomUUID(), "decoy-model", decoy);
   if (!broken) {
     // A running total: the last one covers the run.
-    log("12-00-00", id, "gpt-e2e-codex", [
-      [2_000, 500, 100, 30, 10],
-      [48_210, 40_960, 300, 1_337, 512],
-    ]);
+    log(
+      "12-00-00",
+      id,
+      "gpt-e2e-codex",
+      [
+        [2_000, 500, 100, 30, 10],
+        [48_210, 40_960, 300, 1_337, 512],
+      ],
+      script,
+    );
   }
   process.stderr.write(`OpenAI Codex v0.178.0\n--------\nsession id: ${id}\n--------\n`);
 }
@@ -181,6 +229,11 @@ const recorders: Record<string, () => void> = {
 const record = recorders[harness];
 if (!record) throw new Error(`No session record for ${harness}`);
 record();
+
+if (script.failure) {
+  process.stderr.write(`${script.failure.printed}\n`);
+  process.exit(1);
+}
 
 const agent = Bun.spawn([process.execPath, join(import.meta.dir, "agent.ts"), ...args], {
   stdin: "inherit",
