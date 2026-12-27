@@ -122,5 +122,6 @@ story_points_field = "customfield_10016"
 | 401 error                                    | The token is invalid or revoked, or `JIRA_EMAIL` is not the token owner. Create a new token.                          |
 | 403 error                                    | Your account lacks permission on the project; ask a Jira admin for browse, comment, or transition rights.            |
 | Status transition failed (warning)           | The name in `[trackers]` does not match your workflow, or the transition is not allowed from the current status. The run continues. |
+| `Could not download attachment …` (warning)  | The run continues and the agent gets the original link instead of the file. For HTTP 403 or 404, check that the connected Jira account can open the attachment. |
 | JQL returns no issues                        | Test the query in Jira's issue search; quote values with spaces (`project = "My Project"`).                           |
 | Description formatting looks wrong           | Jira's rich text (ADF) is converted to Markdown; simplify unusual formatting in the issue.                            |

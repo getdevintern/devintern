@@ -12,6 +12,7 @@ import type { Database } from "bun:sqlite";
 import type { CronOrIntervalSchedule } from "../automation/config";
 import { ESTIMATION_JOB_PREFIX } from "../automation/scheduled-jobs";
 import { START_FAILURE_STAGE } from "../automation/start-failure";
+import { listMergedPrUrls } from "../state/agent-pr-stats";
 import { RunPrWorkReader } from "../state/run-pr-work";
 import { notTrialSql } from "../state/run-trial";
 import { loadWorkspaceConfig } from "../workspace/config";
@@ -84,6 +85,7 @@ export interface AdvisorRun {
   taskKey?: string;
   repo?: string;
   prNumber?: number;
+  prUrl?: string;
   hasPr: boolean;
   automationId?: string;
   reason?: string;
@@ -158,6 +160,7 @@ function toRun(row: Row): AdvisorRun | null {
     taskKey: text(row.task_key),
     repo: text(row.repo),
     prNumber: number(row.pr_number),
+    prUrl: text(row.pr_url),
     hasPr: number(row.pr_number) !== undefined || text(row.pr_url) !== undefined,
     automationId: text(row.automation_id),
     reason: text(row.outcome_reason),
@@ -308,6 +311,18 @@ export class AdvisorData {
       runs: runs.flatMap((row) => toRun(row) ?? []),
       firstStartedAt: number(first?.started_at),
     };
+  }
+
+  /**
+   * Which of these runs' PRs are recorded as merged, by web URL (it names the
+   * repository and the number). Empty when the database does not record PRs by URL.
+   */
+  mergedPrUrls(runs: readonly AdvisorRun[]): Set<string> {
+    if (!this.columns("agent_prs").has("web_url")) return new Set();
+    return listMergedPrUrls(
+      this.db,
+      runs.flatMap(({ prUrl }) => prUrl ?? []),
+    );
   }
 
   /** Verification rounds by run id; a run that reached no verdict has no entry. */

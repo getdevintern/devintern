@@ -1,11 +1,13 @@
 /**
  * The same kind of failure across several tasks. Left out: usage limits, clean
  * worker stops, runs whose work succeeded later, auto-merge holds (a decision,
- * not a failure; see `review-hold`), and CI repairs that changed nothing
- * (`ci-fix-no-change` measures those). A group of only CI repairs is named as
+ * not a failure; see `review-hold`), runs the agent reported as blocked whose
+ * PR merged anyway, and CI repairs that changed nothing (`ci-fix-no-change`
+ * measures those). A group of only CI repairs is named as
  * such, because they record the stage of the `address-review` command they reuse.
  */
 
+import { isBlockedOutcomeReason } from "../../agent/implementation-outcome";
 import { CI_FIX_NO_CHANGES_REASON } from "../../review/ci-fix-no-changes-error";
 import { findingSubject, runEvidence, sampleNeeded } from "../check";
 import type { AdvisorCheck } from "../check";
@@ -61,6 +63,10 @@ function countsAsFailure(run: AdvisorRun): boolean {
   );
 }
 
+function reportedBlocked(run: AdvisorRun): boolean {
+  return run.status === "escalated" && isBlockedOutcomeReason(run.reason);
+}
+
 const settledRuns = (data: AdvisorData) => data.runs(WINDOW_DAYS).filter(isSettled);
 
 export const recurringFailure: AdvisorCheck = {
@@ -78,6 +84,7 @@ export const recurringFailure: AdvisorCheck = {
     }
     const groups = new Map<string, { runs: AdvisorRun[]; tasks: Set<string> }>();
     const succeededLater = new Set<string>();
+    const mergedPrs = data.mergedPrUrls(runs.filter(reportedBlocked));
     // Newest first, so a success is seen before the failures it superseded.
     for (const run of runs) {
       const task = taskOf(run);
@@ -85,6 +92,7 @@ export const recurringFailure: AdvisorCheck = {
       const work = workOf(run, task);
       if (run.status === "succeeded") succeededLater.add(work);
       if (!countsAsFailure(run) || succeededLater.has(work)) continue;
+      if (reportedBlocked(run) && run.prUrl && mergedPrs.has(run.prUrl)) continue;
       const subject = `${run.outcomeClass}-${run.failureStage}`;
       const group = groups.get(subject) ?? { runs: [], tasks: new Set() };
       group.runs.push(run);

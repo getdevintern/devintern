@@ -27,7 +27,8 @@ export const PLAIN_OUTPUT_ENV = "AGENT_HARNESS_PLAIN_OUTPUT";
 /** How much of the CLI's own output is kept for limit classification. */
 const RAW_TAIL_CHARS = 64 * 1024;
 
-function tail(text: string, chunk: string): string {
+/** Append a chunk, keeping the end that limit classification reads. */
+export function tail(text: string, chunk: string): string {
   return (text + chunk).slice(-RAW_TAIL_CHARS);
 }
 
@@ -81,7 +82,7 @@ function parseJson(line: string): unknown {
 }
 
 /** Splits stdout into event lines (decoded) and anything else (passed through). */
-class StdoutRouter {
+export class StdoutRouter {
   private buffer = "";
   private passingLine = false;
   eventCount = 0;

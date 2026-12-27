@@ -343,6 +343,35 @@ describe("devintern worker read-only dashboard commands", () => {
     }
   });
 
+  test("automations shows no next due time for a disabled entry", () => {
+    writeFileSync(
+      join(workspaceDir, "workspace.toml"),
+      `${WORKSPACE_TOML}
+[[automations]]
+id = "switched-off"
+enabled = false
+cron = "30 3 * * *"
+repo = "web"
+prompt = "Sweep."
+`,
+    );
+    for (const stored of [Date.UTC(2020, 0, 15, 12), Date.UTC(2099, 0, 15, 12)]) {
+      const schedules = new AutomationStateStore(dbPath);
+      schedules.unregister("switched-off");
+      schedules.register({ id: "switched-off", cron: "30 3 * * *" } as AutomationConfig, stored);
+      schedules.close();
+
+      const { automations } = JSON.parse(run("automations", ["--json"]).stdout);
+      expect(automations[1]).toMatchObject({ id: "switched-off", enabled: false });
+      expect(automations[1]).not.toHaveProperty("nextDueAt");
+      const row = run("automations", [])
+        .stdout.split("\n")
+        .find((line) => line.startsWith("switched-off"));
+      // ID, KIND, ENABLED, SCHEDULE, REPO, NEXT DUE, LAST RUN
+      expect(row?.trim().split(/ {2,}/).slice(5)).toEqual(["-", "-"]);
+    }
+  });
+
   test("fixture data is actually served (not an empty fallback)", () => {
     const runs = JSON.parse(run("runs", ["--automation", "execution-retro", "--json"]).stdout);
     expect(runs.total).toBe(1);

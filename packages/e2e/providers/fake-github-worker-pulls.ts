@@ -101,6 +101,15 @@ export interface FakeFeedIssueComment {
   issue_url: string;
 }
 
+/** The fields that decide whether a teammate's PR is eligible for auto-merge and base sync. */
+export interface FakeTeamPr {
+  /** `author_association` of the PR's author. */
+  association: string;
+  draft?: boolean;
+  /** The repository's default branch (default: the PR's base branch). */
+  defaultBranch?: string;
+}
+
 /** Login of the human reviewer the tests act as; never the token's user. */
 export const FAKE_REVIEWER_LOGIN = "e2e-reviewer";
 
@@ -126,6 +135,11 @@ export class FakeGitHubWorkerPulls extends FakeGitHubPulls {
   headRepoFullName: string | undefined;
   /** Author the served PR reports (default: the token's user). */
   prAuthor: string | undefined;
+  /**
+   * Serve these fields, with the head repository, in the PR and in the open-PR
+   * list. Without it the list names an `OWNER` and the PR has no association.
+   */
+  teamPr: FakeTeamPr | undefined;
   /** Logins whose collaborator permission is `read` instead of `write`. */
   readOnlyLogins = new Set<string>();
   /** Logins whose permission lookup fails with this HTTP status (404, 502, …). */
@@ -421,7 +435,7 @@ export class FakeGitHubWorkerPulls extends FakeGitHubPulls {
     }
     return Response.json({
       full_name: this.slug,
-      default_branch: this.pr.baseRef,
+      default_branch: this.repoDefaultBranch,
       permissions: { admin: false, push: true, pull: true },
       ...(this.repoPrivate === undefined ? {} : { private: this.repoPrivate }),
     });
@@ -493,27 +507,34 @@ export class FakeGitHubWorkerPulls extends FakeGitHubPulls {
     if (request.method !== "GET" || rest !== `/pulls/${this.number}`) return undefined;
     if (!this.created || !this.pullOverridden()) return undefined;
     this.refreshFromRemote();
-    return this.overriddenPull();
+    return Response.json(this.overriddenPull());
   }
 
   private pullOverridden(): boolean {
     return (
       this.pullState !== "open" ||
       this.headRepoFullName !== undefined ||
-      this.prAuthor !== undefined
+      this.prAuthor !== undefined ||
+      this.teamPr !== undefined
     );
   }
 
-  /** The served PR with the mention-scenario overrides applied. */
-  private overriddenPull(): Response {
+  private get repoDefaultBranch(): string {
+    return this.teamPr?.defaultBranch ?? this.pr.baseRef;
+  }
+
+  /** The served PR with the mention-scenario and {@link teamPr} overrides applied. */
+  private overriddenPull(): Record<string, unknown> {
     const merged = this.merged || this.pullState === "merged";
-    return Response.json({
+    const team = this.teamPr;
+    return {
       number: this.number,
       title: "Human change",
       body: null,
       state: this.pullState === "open" && !merged ? "open" : "closed",
       merged,
-      draft: false,
+      draft: team?.draft ?? false,
+      ...(team ? { author_association: team.association } : {}),
       html_url: this.prUrl,
       user: { login: this.prAuthor ?? FAKE_GITHUB_LOGIN, type: "User" },
       maintainer_can_modify: false,
@@ -522,11 +543,15 @@ export class FakeGitHubWorkerPulls extends FakeGitHubPulls {
         sha: this.pr.headSha,
         repo: { full_name: this.headRepoFullName ?? this.slug },
       },
-      base: { ref: this.pr.baseRef, sha: this.pr.baseSha },
-      mergeable: true,
+      base: {
+        ref: this.pr.baseRef,
+        sha: this.pr.baseSha,
+        ...(team ? { repo: { full_name: this.slug, default_branch: this.repoDefaultBranch } } : {}),
+      },
+      mergeable: !(team && this.pr.mergeableState === "dirty"),
       mergeable_state: this.pr.mergeableState,
       changed_files: this.pr.files.length,
-    });
+    };
   }
 
   /** Status, workflow-run, job and log routes for SHAs the test marked failing. */
@@ -657,9 +682,8 @@ export class FakeGitHubWorkerPulls extends FakeGitHubPulls {
   private listPulls(url: URL): Response {
     const head = url.searchParams.get("head");
     const matches = !head || head.endsWith(`:${this.pr.headRef}`);
-    return Response.json(
-      matches && !this.merged && this.pullState === "open" ? [this.fullPull()] : [],
-    );
+    const pull = () => (this.teamPr ? this.overriddenPull() : this.fullPull());
+    return Response.json(matches && !this.merged && this.pullState === "open" ? [pull()] : []);
   }
 
   private fullPull(): Record<string, unknown> {

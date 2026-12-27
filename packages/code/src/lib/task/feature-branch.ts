@@ -2,7 +2,7 @@
 // the feature branch the agent commits to, resumed from a prior attempt when
 // session pickup found one.
 import { join } from "path";
-import { runContext } from "../cli/context";
+import { isWorkerTaskProcess, runContext } from "../cli/context";
 import { failureFromError } from "../state/run-outcome";
 import { recordRunBranch } from "../state/run-recorder";
 import { finishTaskRun } from "../state/task-run";
@@ -114,7 +114,9 @@ export async function ensureFeatureBranch(input: {
     }
 
     console.log("\n🌿 Creating feature branch...");
-    const branchResult = await Utils.createFeatureBranch(workflowKey, effectiveTargetBranch);
+    const branchResult = await Utils.createFeatureBranch(workflowKey, effectiveTargetBranch, {
+      startFromRemote: isWorkerTaskProcess(),
+    });
 
     if (branchResult.success) {
       console.log(`✅ ${branchResult.message}`);

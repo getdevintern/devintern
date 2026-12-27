@@ -507,6 +507,7 @@ export async function reviewImplementation(
       },
       skipPush: true,
       ...(ctx.operatorReply ? { operatorReply: ctx.operatorReply } : {}),
+      reportedBlocker: state.briefing.reportedBlocker(),
     });
     const summaryPath = join(taskDir, "auto-review-summary.json");
     writeFileSync(summaryPath, JSON.stringify(result, null, 2));
@@ -523,7 +524,7 @@ export async function reviewImplementation(
       unresolvedFindings: result.unresolved.length,
       openFindings: formatOpenReviewFindings(result),
     };
-    state.briefing.recordAutoReview(result.history);
+    state.briefing.recordAutoReview(result);
     console.log("\n🔍 Re-validating pre-push hook after auto-review improvements...");
     const postReview = await state.helpers.validatePrePushHook("post auto-review validation");
     if (!postReview.success) {
@@ -584,7 +585,10 @@ export async function publishImplementation(state: DeliveryState): Promise<TaskS
   if (!(ctx.enableGit && taskKey && taskSummary)) return;
   if (isTrialRun()) return finishTrialDelivery(state);
   if (ctx.createPr && ctx.task) {
-    const held = await confidentialPushHold(ctx.task, state.output);
+    // The briefing carries the final outcome: auto-review can have resolved a blocker.
+    const held =
+      isConfidentialTask(ctx.task) &&
+      (await confidentialPushHold(ctx.task, state.briefing.render(state.output)));
     if (held) {
       noteRunFailure({ outcomeClass: "agent", stage: "publish", cause: held });
       await reportPipelineHalt(state, held);

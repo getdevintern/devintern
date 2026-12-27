@@ -86,7 +86,7 @@ describe("GitLab close paths record merges for the dashboard Merged tab", () => 
         queue: { hasProcessed: () => false, markProcessed: () => {} },
         clientFor: () => ({
           getPollingSnapshot: async () => snapshot,
-          getMemberAccessLevel: async () => 30,
+          getMemberAccessLevelOrThrow: async () => 30,
         }),
         addressMr: async () => true,
       });

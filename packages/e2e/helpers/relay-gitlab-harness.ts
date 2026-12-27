@@ -12,8 +12,8 @@ import { expect } from "bun:test";
 import { Database } from "bun:sqlite";
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
-import { join, relative } from "node:path";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { FakeGitlabForge } from "./fake-gitlab-forge";
 import type { FakeGitlabCiFailure, FakeGitlabReviewDiscussion } from "./fake-gitlab-forge";
 import { FakeRelay } from "./fake-relay";
@@ -25,6 +25,7 @@ import { proxyEnvironment, startRecordingProxy } from "./recording-proxy";
 import type { RecordingProxy } from "./recording-proxy";
 import { relayStatePath, writeRelayState } from "./relay-state";
 import { WorkerFixture } from "./worker";
+import { filesWithSecrets, isGitStore } from "./secret-scan";
 
 export const PROJECT_PATH = "fixture/repo";
 export const AGENT_BRANCH = "devintern/e2e-1-greeting";
@@ -362,25 +363,6 @@ export function agentStartSince(worker: WorkerFixture, since: number): number | 
   return worker.agentTimeline().find((event) => event.event === "start" && event.at >= since)?.at;
 }
 
-/** Recursively list files under `dir`, skipping git object stores. */
-function listFiles(dir: string): string[] {
-  if (!existsSync(dir)) return [];
-  const files: string[] = [];
-  for (const entry of readdirSync(dir)) {
-    if (entry === ".git" || entry.endsWith(".git")) continue;
-    const path = join(dir, entry);
-    let stats;
-    try {
-      stats = statSync(path);
-    } catch {
-      continue;
-    }
-    if (stats.isDirectory()) files.push(...listFiles(path));
-    else if (stats.isFile()) files.push(path);
-  }
-  return files;
-}
-
 /**
  * Nothing left loopback (the egress proxy refused and recorded no request),
  * and neither token (raw or URL-encoded) reaches worker output, logs, or any
@@ -396,15 +378,10 @@ export function expectNoSecretLeaks(harness: Harness): void {
       expect(worker.logs.includes(form), "worker output contains a credential").toBe(false);
     }
   }
-  const leaked = listFiles(worker.root)
-    .filter((path) => path !== pairing)
-    .filter((path) => {
-      const content = readFileSync(path).toString("latin1");
-      return secrets.some(
-        (secret) => content.includes(secret) || content.includes(encodeURIComponent(secret)),
-      );
-    })
-    .map((path) => relative(worker.root, path));
+  const leaked = filesWithSecrets(worker.root, secrets, {
+    skip: isGitStore,
+    exclude: (path) => path === pairing,
+  });
   expect(leaked, "run artifacts contain a credential").toEqual([]);
 }
 

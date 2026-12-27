@@ -155,6 +155,8 @@ bun run test ./lock-manager.test.ts -t "acquire"   # other bun test flags pass t
 
 **Parallel runs:** the runner adds `--parallel`, so test files are spread over one worker process per CPU core (`bun run test --parallel=4` picks a count). To debug in a single process, set `DEVINTERN_TEST_SERIAL=1`. Files run in no fixed order and next to each other: keep ports, paths, and other shared resources unique per test, and do not rely on state left by another file.
 
+**Real checkout guard:** tests must never run history-changing git in the checkout they run in. Pass a temporary repository as `cwd`, or mock the call. Overriding `Utils.executeGitCommand` is not enough for modules that import `executeGitCommand` directly, such as `rewordCommitMessages` in `lib/utils/confidential-commits.ts`. The runner compares the checkout's HEAD before and after the run and logs the tests' git commands through `GIT_TRACE2_EVENT` (`tests/setup/checkout-head.ts`). If HEAD moved and a test ran a command in the checkout that can move it, the run fails and names both commits and the commands. A move by another process only prints a warning.
+
 ### Offline e2e tests (`packages/e2e/tests/local`)
 
 `packages/e2e/tests/local` runs the built CLI and asserts on its output: text next steps, hints, error and refusal messages, `--json` fields, exit codes, and dashboard API responses. It does not run in PR CI; it gates `@getdevintern/code` releases, so drift you leave there turns main red later. When a change alters any of that output:

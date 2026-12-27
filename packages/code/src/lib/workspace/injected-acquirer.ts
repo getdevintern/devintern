@@ -469,7 +469,7 @@ export class InjectedTaskAcquirer implements Acquirer {
     const { store } = this.options;
     for (const task of store.listPendingWithDependencies()) {
       const decision = this.evaluateGate(task);
-      if (decision.kind === "waiting" && decision.mergeStateLookups.length > 0) {
+      if (decision.kind !== "ready" && decision.mergeStateLookups.length > 0) {
         lookups.push(...this.startMergeStateLookups(task, decision));
       }
       if (decision.kind === "ready") {
@@ -483,8 +483,8 @@ export class InjectedTaskAcquirer implements Acquirer {
   }
 
   /**
-   * Start (without awaiting) code-host lookups for the dependency PRs the gate
-   * is waiting on. Answers land in {@link observedPrStates}, which the next
+   * Start (without awaiting) code-host lookups for the dependency PRs whose
+   * merge the gate needs. Answers land in {@link observedPrStates}, which the next
    * gate pass overlays; the caller must not await these inside the claim
    * section.
    *
@@ -493,7 +493,7 @@ export class InjectedTaskAcquirer implements Acquirer {
    */
   private startMergeStateLookups(
     task: InjectedTask,
-    decision: Extract<DependencyGateDecision, { kind: "waiting" }>,
+    decision: Exclude<DependencyGateDecision, { kind: "ready" }>,
   ): Promise<boolean>[] {
     const resolve = this.options.resolveMergeState;
     if (!resolve) return [];

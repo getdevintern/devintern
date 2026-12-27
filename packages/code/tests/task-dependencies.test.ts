@@ -201,6 +201,87 @@ describe("dependency gate", () => {
     });
   });
 
+  describe("a run whose agent reported blocked", () => {
+    const blockedWithPr = (state: "open" | "merged" | "closed" | "closed-unknown") => {
+      const facts = succeededWithPr("local-a", state);
+      return {
+        ...facts,
+        latestRun: { ...facts.latestRun, status: "escalated", agentBlocked: true },
+      } satisfies DependencyFacts;
+    };
+    const lookups = (facts: DependencyFacts[]) => {
+      const decision = evaluateDependencyGate("stacked", facts);
+      if (decision.kind !== "blocked") throw new Error("expected blocked");
+      return decision.mergeStateLookups.map(({ pr }) => pr.number);
+    };
+
+    test("its merged PR satisfies the dependency", () => {
+      for (const mode of ["merged", "stacked"] as const) {
+        expect(evaluateDependencyGate(mode, [blockedWithPr("merged")])).toMatchObject({
+          kind: "ready",
+          statuses: [{ state: "satisfied", via: "merged" }],
+        });
+      }
+    });
+
+    test("any other PR state blocks; a merge can still be looked up unless it closed", () => {
+      for (const state of ["open", "closed", "closed-unknown"] as const) {
+        const facts = blockedWithPr(state);
+        expect(evaluateDependencyGate("stacked", [facts])).toMatchObject({
+          kind: "blocked",
+          reason: "local-a escalated",
+        });
+        expect(lookups([facts])).toEqual(state === "closed" ? [] : [12]);
+      }
+      // The code host is not asked while another dependency is blocked for good.
+      const failed: DependencyFacts = { key: "local-b", work: "failed" };
+      expect(lookups([blockedWithPr("open"), failed])).toEqual([]);
+    });
+
+    test("failed, abandoned, and otherwise escalated runs stay blocked after a merge", () => {
+      for (const status of ["failed", "abandoned", "escalated"] as const) {
+        const facts = succeededWithPr("local-a", "merged");
+        facts.latestRun!.status = status;
+        expect(evaluateDependencyGate("merged", [facts])).toMatchObject({
+          kind: "blocked",
+          reason: `local-a ${status}`,
+          mergeStateLookups: [],
+        });
+      }
+    });
+
+    test("another attempt's or repository's merged PR does not count", () => {
+      const facts = blockedWithPr("merged");
+      const { prNumber: _none, ...withoutPr } = facts.latestRun;
+      const url = (repo: string) => `https://github.com/acme/${repo}/pull/12`;
+      for (const other of [
+        { ...facts, latestRun: withoutPr },
+        { ...facts, latestRun: { ...facts.latestRun, prNumber: 13 } },
+        {
+          ...facts,
+          latestRun: { ...facts.latestRun, prUrl: url("web") },
+          pr: { ...facts.pr!, url: url("api") },
+        },
+      ]) {
+        expect(evaluateDependencyGate("merged", [other]).kind).toBe("blocked");
+      }
+    });
+
+    test("a merge into a stack base or non-default branch is judged like a success", () => {
+      const merged = blockedWithPr("merged");
+      const stackBase = succeededWithPr("local-b", "open", 13);
+      expect(evaluateDependencyGate("merged", [{ ...merged, stackBase }])).toMatchObject({
+        kind: "waiting",
+        reason: "local-b PR #13 not merged",
+      });
+      const pr = { ...merged.pr!, mergedInto: "release", mergedIntoDefault: false };
+      expect(evaluateDependencyGate("merged", [{ ...merged, pr, stackBase }])).toMatchObject({
+        kind: "blocked",
+        reason: expect.stringContaining("neither the default branch"),
+      });
+    });
+  });
+
   test("a stack block holds only while the dependency's PR is open", () => {
     const stackBlocked = "blocked: local-a PR #1 closed without merging";
     expect(
@@ -454,6 +535,7 @@ describe("ad-hoc task dependencies", () => {
     taskKey: string,
     status: Exclude<RunStatus, "in_progress">,
     pr?: { number: number; branch?: string; unregistered?: boolean },
+    reason?: string,
   ): void {
     const runId = runs.createRun({ origin: "local", taskKey, repo: SLUG });
     if (pr) {
@@ -462,7 +544,7 @@ describe("ad-hoc task dependencies", () => {
       runs.setRunBranch(runId, branch);
       if (!pr.unregistered) prs.recordAgentPr({ repo: SLUG, prNumber: pr.number, branch, taskKey });
     }
-    runs.finishRun(runId, status);
+    runs.finishRun(runId, status, reason);
   }
 
   function acquirer(
@@ -710,6 +792,56 @@ describe("ad-hoc task dependencies", () => {
 
       await acquirer(executed).tick();
       expect(executed.map((task) => task.taskKey)).toEqual(["local-next"]);
+    });
+
+    test("a later merge of a blocked dependency's PR is noticed and unblocks the dependent", async () => {
+      add("Base");
+      const dependent = add("Next", { after: ["local-base"] });
+      settle("local-base", "done");
+      finishRun("local-base", "escalated", { number: 12 }, "blocked: the link check failed");
+
+      let now = 1_000_000;
+      let answer: "merged" | null = null;
+      const lookups: number[] = [];
+      const executed: InjectedTask[] = [];
+      const worker = acquirer(executed, {
+        now: () => now,
+        resolveMergeState: async ({ pr }) => {
+          lookups.push(pr.number);
+          return answer && { state: answer };
+        },
+      });
+      await worker.tick();
+      expect(store.getById(dependent.id)).toMatchObject({
+        dependencyState: "blocked",
+        dependencyReason: "local-base escalated",
+      });
+      answer = "merged";
+      now += MERGE_STATE_LOOKUP_COOLDOWN_MS;
+      await worker.tick();
+      expect(lookups).toEqual([12, 12]);
+      expect(executed.map((task) => task.taskKey)).toEqual(["local-next"]);
+    });
+
+    test("only the latest run's own merged PR unblocks a blocked dependency", () => {
+      add("Base");
+      const states = () => {
+        const facts = store.dependencyFacts(["local-base"]);
+        return evaluateDependencyGate("merged", facts).kind;
+      };
+      settle("local-base", "done");
+      finishRun("local-base", "escalated", { number: 12 }, "blocked: no network");
+      prs.markAgentPrClosed(SLUG, 12, "merged");
+      expect(states()).toBe("ready");
+      finishRun("local-base", "escalated", undefined, "blocked: no network");
+      expect(states()).toBe("blocked");
+      finishRun("local-base", "escalated", { number: 13 }, "blocked: no network");
+      expect(states()).toBe("blocked");
+      prs.markAgentPrClosed(SLUG, 13, "merged");
+      expect(states()).toBe("ready");
+      // Escalated for another reason.
+      raw.run("UPDATE runs SET outcome_reason = 'implementation incomplete'");
+      expect(states()).toBe("blocked");
     });
 
     test("asks the code host when a closed PR's merge state is unknown", async () => {

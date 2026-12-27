@@ -83,16 +83,16 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Surface: `devintern worker` surface
 - Status: `default`
 - Evidence: `tests/local/orchestrator-plan-pause-resume.test.ts` (`bun run --filter @devintern/e2e test`; single file: `bun test tests/local/orchestrator-plan-pause-resume.test.ts` from `packages/e2e`): `questions --json` lists the open rules question with its options; `answer --json` with an unknown question id fails with `not_found`, the real one succeeds as `answeredBy: "cli"`, and a second answer fails with `conflict`; the question leaves the open list, appears under `--status answered` with the answer, and its notification is resolved; `cancel --json` withdraws the pending dependent, which never ran
-- Missing: The supervisor turn an answer starts (Priority 21): the plan is paused while it is answered and cancelled right after. `--answer` acceptance of review gaps (Priority 22).
-- Last reviewed: 2026-12-22
+- Missing: The turn an answer starts is not exercised here (the plan is paused while it is answered and cancelled right after); see `e2e-orchestrator-supervisor-turn-cap`. `--answer` acceptance of review gaps (Priority 22).
+- Last reviewed: 2026-12-27
 
 ### e2e-orchestrator-supervisor-turn-retry: a failed task's supervisor turn retries it through the plan MCP tools
 
 - Surface: `devintern worker` surface
 - Status: `default`
 - Evidence: `tests/local/orchestrator-supervisor-turn.test.ts` (`bun run --filter @devintern/e2e test`; single file: `bun test tests/local/orchestrator-supervisor-turn.test.ts` from `packages/e2e`): the first run of `a` fails; the worker starts the harness CLI with its stream-json and `--mcp-config --strict-mcp-config` flags, and the scripted agent connects to the server in that file, lists the tools, reads the plan with `get_plan` (`a` failed, `b` pending) and calls `retry_task`. Exactly one turn, its retry and reason and closing text on the timeline, `a` failed then succeeded, `b` run afterwards, the rules question no longer open, a completed plan with one `plan_report` notification. A second scenario calls the refused `cancel_task` on `b`: `b` stays pending and unrun, and one supervisor question and one `action_refused` event are recorded. A third calls `ask_question` with a valid and an invalid recommendation: both questions are recorded, and the valid one shows in `plans show --json`, `plans questions`, and the notification body
-- Missing: `update_task` on a failure, `add_plan_dependency`, `add_plan_task`, `amend_contract`, turn caps, a failed or usage-limited turn, the turn after an answer, the Codex harness, and turns under a real sandbox (the workspace sets `[assistant] allow_unsandboxed = true`). Observed (unconfirmed intent): supervisor turns ignore `AGENT_CLI_PATH` (only `CLAUDE_CODE_CLI_PATH` or `CLAUDE_CLI_PATH` redirects them), so a worker whose task runs use `AGENT_CLI_PATH` starts the `claude` on `PATH` for its turns; `docs/code/agent-harness.md` says `AGENT_CLI_PATH` applies to the first harness of the chain
-- Last reviewed: 2026-12-23
+- Missing: A failed turn, the Codex harness, and turns under a real sandbox (the workspace sets `[assistant] allow_unsandboxed = true`). Turn caps, plan repairs, the turn after an answer, and a usage-limited turn have their own rows below.
+- Last reviewed: 2026-12-27
 
 ### e2e-orchestrator-instruct-supervisor: `worker plans instruct` starts a turn and stores its reply
 
@@ -131,8 +131,8 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Surface: `devintern worker` surface
 - Status: `default`
 - Evidence: `tests/local/orchestrator-conformance-review.test.ts` (`bun run --filter @devintern/e2e test`; single file: `bun test tests/local/orchestrator-conformance-review.test.ts` from `packages/e2e`): `conformance_review` is not set, so its default applies. A one-task plan opens a PR and the scripted reviewer answers `gaps` with one `met` and one `missing` item. One `conformance_verdict` event holds the verdict and items; exactly one supervisor turn follows (trigger `conformance_gaps`), its prompt names the PR and the unmet requirement, and it calls `accept_verdict` with a reason. The plan completes; the timeline, the task in `plans show --json` (verdict and `accepted` decision), and the report agree, and the report lists no unresolved finding. Still one review and one turn 12 s later
-- Missing: `violates_contract`, settling gaps with `add_plan_task`, `amend_contract` or a question (and `--answer` acceptance), turn caps, re-reviews, paired interface reviews, other harnesses, and turns under a real sandbox. The reviewer's judgment is scripted, and a fake `gh` cannot detect changes in the real CLI or GitHub
-- Last reviewed: 2026-12-25
+- Missing: Settling gaps with a question (and `--answer` acceptance), turn caps, a re-review after a follow-up task finishes, paired interface reviews, other harnesses, and turns under a real sandbox. The reviewer's judgment is scripted, and a fake `gh` cannot detect changes in the real CLI or GitHub
+- Last reviewed: 2026-12-26
 
 ### e2e-orchestrator-conformance-conforms: a `conforms` verdict is recorded and starts no turn
 
@@ -150,15 +150,63 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Missing: A review turn that fails or hits a usage limit, and the other schema refusals (unknown keys, a verdict that contradicts its items; unit tests only)
 - Last reviewed: 2026-12-25
 
+### e2e-orchestrator-fixup-task: a `violates_contract` verdict leads to one fix-up task that runs, opens its PR, and finishes the plan
+
+- Surface: `devintern worker` surface / `devintern mcp`
+- Status: `default`
+- Evidence: `tests/local/orchestrator-supervisor-repair.test.ts` (`bun run --filter @devintern/e2e test`; single file: `bun test tests/local/orchestrator-supervisor-repair.test.ts` from `packages/e2e`): with `max_added_tasks = 1`, the scripted reviewer answers `violates_contract` for `a`. Exactly one supervisor turn starts, its prompt names the broken rule, and it calls `add_plan_task` twice. The first adds `fix-1` once; it runs, commits its own file, and opens a PR stacked on `a`'s. The second is refused with a readable error that names the limit, adds no task or queue row, and records a question that keeps the plan `active` until `worker plans dismiss`. The timeline, `get_plan` (the `follow_up` decision on `a`), and the report name the fix-up and its reason; the report keeps `a`'s verdict, says its findings were addressed by `fix-1`, and lists none as unresolved; the plan completes and `a` is not reviewed again for its own fix
+- Missing: `add_plan_task` in a turn for a person's instruction (not capped), `max_added_tasks = 0`, a fix-up that fails, a re-review of other tasks after a fix-up finishes, and live behavior: the reviewer and supervisor are scripted and the fake `gh` and GitHub cannot detect provider or agent CLI drift
+- Last reviewed: 2026-12-26
+
+### e2e-orchestrator-amend-contract: `amend_contract` reaches pending tasks' briefs and re-reviews finished tasks whose PR is open
+
+- Surface: `devintern worker` surface
+- Status: `default`
+- Evidence: `tests/local/orchestrator-supervisor-repair.test.ts` (`bun run --filter @devintern/e2e test`; single file: `bun test tests/local/orchestrator-supervisor-repair.test.ts` from `packages/e2e`): `b` uses `dependencyMode: "merged"`, so it is pending while a `gaps` verdict on `a` starts a turn that calls `amend_contract`. `a`'s open PR is reviewed again with the new contract and not the old one; the `conforms` verdict replaces the old one, with `contract amended` as the reason on the timeline. After the PR is merged, `b`'s agent prompt carries the new contract once and not the old text. Three reviews and one turn in total, still 12 s after the report
+- Missing: A re-review that finds gaps, a task that started before the amendment (`skipped`), merged or closed PRs being skipped, `conformance_review = false`, and live agent or GitHub behavior (scripted agent, fake `gh` and GitHub)
+- Last reviewed: 2026-12-26
+
+### e2e-orchestrator-partial-with-pr: a task that reports `partial` and has a PR counts as delivered
+
+- Surface: `devintern worker` surface
+- Status: `default`
+- Evidence: `tests/local/orchestrator-supervisor-repair.test.ts` (`bun run --filter @devintern/e2e test`; single file: `bun test tests/local/orchestrator-supervisor-repair.test.ts` from `packages/e2e`): only `a` reports `partial` and it opens a PR; `b` runs stacked on it with no `dependents_blocked` event and no question. One supervisor turn (trigger `partial`) sees the caveat and accepts it, and the report lists the caveat under `a` only. `conformance_review` is off
+- Missing: A `merged` dependent waiting for the partial PR's merge, a partial PR closed unmerged, a turn that acts on the caveat instead of accepting it, and live agent behavior (the report is scripted)
+- Last reviewed: 2026-12-26
+
+### e2e-orchestrator-supervisor-turn-cap: past `max_turns_per_task` the supervisor asks, and an answer starts a turn
+
+- Surface: `devintern worker` supervisor
+- Status: `default`
+- Evidence: `tests/local/orchestrator-supervisor-limits.test.ts` (`bun run --filter @devintern/e2e test`; single file: `bun test tests/local/orchestrator-supervisor-limits.test.ts` from `packages/e2e`): with `max_turns_per_task = 1`, the first failure of a task starts a turn that retries it; the second starts none (still 12 s later), records one `supervisor_capped` event, and opens a rules question that names the limit. `worker plans answer` starts one more turn whose prompt holds the answer; it retries the task, the plan completes, and the counts stay at one charged turn and one person turn
+- Missing: The per-plan `max_supervisor_turns` cap (including `0`) and the 100 person-turn ceiling. The scripted agent cannot detect agent CLI drift, so live behavior is unproven. Observed (unconfirmed intent): when the retried task fails again with the same message while the turn that retried it is still running, the second failure is lost. Its trigger is deduplicated against the one that turn still holds, both are marked handled when the turn ends, and the plan completes with a failed task, no `supervisor_capped`, and no question (`addTrigger` in `state/plan-supervision.ts`). Reproduced with the built CLI; the test avoids it by holding the second failure until the turn has ended
+- Last reviewed: 2026-12-27
+
+### e2e-orchestrator-supervisor-plan-repair: a turn rewrites a pending brief and adds a dependency
+
+- Surface: `devintern worker` supervisor / plan MCP tools
+- Status: `default`
+- Evidence: `tests/local/orchestrator-supervisor-limits.test.ts` (`bun run --filter @devintern/e2e test`; single file: `bun test tests/local/orchestrator-supervisor-limits.test.ts` from `packages/e2e`): `a` fails once; `b` and `c` depend on it, with two agent slots. The turn rewrites `b`'s brief with `update_task` and makes `b` wait for `c`. A second `add_plan_dependency` that would make a cycle and an `update_task` on the already run `a` return errors, ask nothing, and change nothing. After `a` succeeds, `b` stays unrun for 12 s while `c` is held, then starts after `c` finished, with the new brief and not the old one
+- Missing: `update_task` on a running or succeeded task, and a dependency that the task's own dependency check refuses. The scripted agent cannot detect agent CLI drift, so live behavior is unproven
+- Last reviewed: 2026-12-27
+
+### e2e-orchestrator-supervisor-usage-limit: a usage-limited turn costs nothing and runs once after the limit
+
+- Surface: `devintern worker` supervisor
+- Status: `partial`
+- Evidence: `tests/local/orchestrator-supervisor-limits.test.ts` (`bun run --filter @devintern/e2e test`; single file: `bun test tests/local/orchestrator-supervisor-limits.test.ts` from `packages/e2e`): the first turn's CLI prints a usage-limit line on stderr and exits 1. The plan records `supervisor_waiting` from the turn and again from a later pass, shows `usage_limited`, spends no turn, and starts none for 12 s. After `worker harness clear-limit claude-code`, one turn handles the same failure and the plan completes with one charged turn
+- Missing: A window that expires by itself, Codex, and the limit form Claude Code emits in `stream-json` output. The fake cannot detect provider or agent CLI drift, so live behavior is unproven. Observed (unconfirmed intent): a supervisor turn does not detect that `stream-json` form. With the captured output `packages/agent-harness/tests/fixtures/usage-limits/claude-code/five-hour-limit-events.json` as the turn's stdout, the turn is counted, recorded as `supervisor_turn_done` with the limit message as its reason, no `supervisor_waiting` is recorded, and the person gets a "changed nothing" question. `assistant/harness-turn.ts` classifies the raw output as text instead of using the harness's event classifier. Reproduced with the built CLI; not asserted by a test
+- Last reviewed: 2026-12-27
+
 ## Backlog
 
 Priority numbers are the global ranking from the
 [index](../coverage-matrix.md#priority-backlog); lower runs first.
 
-- Priority 21: Supervisor turns (`gap`): added dependency or fix-up task, contract amendment, a brief rewrite after a failure, turn caps, and answering a question. Retry and a refused call are covered; the scriptable supervisor harness is `helpers/fake-supervisor-agent.ts`.
+- Priority 21: Supervisor turns (`gap`): the per-plan `max_supervisor_turns` cap. The per-task cap, an added dependency, a brief rewrite, answering a question, retry, a refused call, a fix-up task, and a contract amendment are covered; the scriptable supervisor harness is `helpers/fake-supervisor-agent.ts`.
 - ~~Priority 22: Conformance review (`gap`): verdicts and the follow-up turn need the scriptable supervisor harness plus a fake `gh pr diff`. The path where the diff cannot be read is covered by `e2e-orchestrator-conformance-diff-unreadable`; verdicts still need an agent turn.~~
 - Priority 23: Temporary-failure auto-retry (`gap`): backoff starts at one minute, so it needs a slow test or a clock control.
-- Priority 24: Usage-limit waits (`gap`) for plan tasks and the supervisor.
+- Priority 24: Usage-limit waits (`gap`) for plan tasks. A usage-limited supervisor turn is covered by `e2e-orchestrator-supervisor-usage-limit`.
 - ~~Priority 25: `pause_plan` and `resume_plan` (`gap`), including events handled after resume.~~
 - Priority 26: `instruct_plan_supervisor` (`gap`): the CLI reply and refusals are covered; the MCP tool itself is not.
 
@@ -220,6 +268,15 @@ bun run --filter @getdevintern/code build
 bun run --filter @devintern/e2e test
 ```
 
+### Orchestrator plan repair
+
+`tests/local/orchestrator-supervisor-repair.test.ts` holds three scenarios: a fix-up task added after a `violates_contract` verdict (with the added-task limit reached), a contract amendment with its re-review and the pending task's new prompt, and a `partial` result with a PR. It uses `helpers/supervised-pr-plans.ts` (shared with the conformance review tests): the pull request fixture with the scripted agent, a stub `gh pr diff`, and a refusing proxy. `E2E_AGENT_PARTIAL_STACK=<token>` makes `fake-agent.ts` report `partial` for that stack task only. The file takes about two minutes. It needs no credentials or network, but it must be able to listen on a Unix socket: where an agent sandbox refuses that, all three scenarios skip and say so (in CI they fail instead). They also skip when the CLI build is missing:
+
+```sh
+bun run --filter @getdevintern/code build
+bun run --filter @devintern/e2e test
+```
+
 ### Orchestrator dashboard Enqueue
 
 `tests/local/orchestrator-dashboard-enqueue.test.ts` holds one scenario on the plan fixture (`helpers/plans.ts`, no PRs) and a standalone `devintern dashboard` on a free loopback port. The plan is enqueued, paused and resumed before the worker starts, so no supervisor pass races the state checks. It needs no credentials or network and skips only when the CLI build is missing:
@@ -227,4 +284,13 @@ bun run --filter @devintern/e2e test
 ```sh
 bun run --filter @getdevintern/code build
 bun run --filter @devintern/e2e test
+```
+
+### Orchestrator supervisor limits and plan repairs
+
+`tests/local/orchestrator-supervisor-limits.test.ts` holds three scenarios: the per-task turn cap and the answer to its question, a turn that rewrites a pending brief and adds a dependency (with a refused cycle and a refused rewrite), and a turn stopped by a usage limit, ended with `worker harness clear-limit`. It uses the plan fixture (`helpers/plans.ts`, no PRs), the scripted agent (`helpers/fake-supervisor-agent.ts`: `failures` and `failureGate` fail the marked task more than once, `usageLimit` stops a turn), and a refusing proxy. `E2E_AGENT_GATE_MARKER` makes `fake-agent.ts` hold only the prompts that contain it. Each scenario includes a 12 s quiet period, and the file takes about two and a half minutes. It needs no credentials or network, but it must be able to listen on a Unix socket: where an agent sandbox refuses that, all three scenarios skip and say so (in CI they fail instead). They also skip when the CLI build is missing:
+
+```sh
+bun run --filter @getdevintern/code build
+cd packages/e2e && bun test tests/local/orchestrator-supervisor-limits.test.ts
 ```

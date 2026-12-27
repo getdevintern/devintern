@@ -412,29 +412,65 @@ writeFileSync(out, JSON.stringify({ startedAt, finishedAt: Date.now(), present, 
   test("of several processes racing for one lease, exactly one acquires it", async () => {
     const path = Utils.getReviewWorktreePath("feature/shared");
     const script = join(testDir, "acquire.ts");
+    // Each child reports READY, spins to the shared start time, and then stays
+    // alive until its stdin closes, so the winner holds the lease until every
+    // contender has tried, however slowly any of them started.
     writeFileSync(
       script,
       `import { acquireReviewWorktreeLease } from ${JSON.stringify(join(import.meta.dir, "../src/lib/utils/review-worktree-lease.ts"))};
-const [path, goAt] = process.argv.slice(2) as [string, string];
-while (Date.now() < Number(goAt)) {}
+const stdin = console[Symbol.asyncIterator]();
+console.log("READY");
+const goAt = Number((await stdin.next()).value);
+while (Date.now() < goAt) {}
 try {
-  acquireReviewWorktreeLease(path);
+  acquireReviewWorktreeLease(process.argv[2]!);
   console.log("ACQUIRED " + process.pid);
-  await Bun.sleep(1500);
 } catch (error) {
   console.log("REFUSED " + (error as Error).message);
 }
+await stdin.next();
 `,
     );
-    const goAt = String(Date.now() + 1500);
-    const children = Array.from({ length: 8 }, () =>
-      Bun.spawn(["bun", script, path, goAt], { env: process.env, stdout: "pipe", stderr: "pipe" }),
-    );
-    const outputs = await Promise.all(children.map((child) => new Response(child.stdout).text()));
-    const acquired = outputs.filter((out) => out.startsWith("ACQUIRED"));
-    const refused = outputs.filter((out) => out.includes("in use by another job"));
-    expect(acquired).toHaveLength(1);
-    expect(refused).toHaveLength(children.length - 1);
+    const children = Array.from({ length: 8 }, () => {
+      const proc = Bun.spawn(["bun", script, path], {
+        env: process.env,
+        stdin: "pipe",
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      const reader = proc.stdout.pipeThrough(new TextDecoderStream()).getReader();
+      let buffered = "";
+      const readLine = async (): Promise<string> => {
+        while (!buffered.includes("\n")) {
+          const { done, value } = await reader.read();
+          if (done)
+            throw new Error(`Child exited early: ${await new Response(proc.stderr).text()}`);
+          buffered += value;
+        }
+        const end = buffered.indexOf("\n");
+        const line = buffered.slice(0, end);
+        buffered = buffered.slice(end + 1);
+        return line;
+      };
+      return { proc, readLine };
+    });
+    try {
+      await Promise.all(children.map((child) => child.readLine()));
+      // Far enough ahead for every child to have read it before it arrives.
+      const goAt = Date.now() + 100;
+      for (const { proc } of children) {
+        proc.stdin.write(`${goAt}\n`);
+        proc.stdin.flush();
+      }
+      const outputs = await Promise.all(children.map((child) => child.readLine()));
+      const acquired = outputs.filter((out) => out.startsWith("ACQUIRED"));
+      const refused = outputs.filter((out) => out.includes("in use by another job"));
+      expect(acquired).toHaveLength(1);
+      expect(refused).toHaveLength(children.length - 1);
+    } finally {
+      for (const { proc } of children) proc.stdin.end();
+      await Promise.all(children.map((child) => child.proc.exited));
+    }
   }, 20_000);
 
   test("a lease left by a dead process is taken over atomically", () => {

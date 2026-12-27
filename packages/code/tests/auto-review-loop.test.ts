@@ -105,6 +105,7 @@ describe("runAutoReviewLoop", () => {
     deps: AutoReviewLoopDeps,
     maxIterations: number,
     minPriority: ReviewPriority = "medium",
+    reportedBlocker?: { reason?: string },
   ) =>
     runAutoReviewLoop(
       {
@@ -119,9 +120,75 @@ describe("runAutoReviewLoop", () => {
         workingDir: outputDir,
         outputDir,
         skipPush: true,
+        reportedBlocker,
       },
       deps,
     );
+
+  describe("with a blocker the implementation reported", () => {
+    const DONE = "Fixed.\n<!-- devintern:outcome status=done -->";
+
+    /** One fix, then an approval; the fix moves HEAD unless told otherwise. */
+    async function fixOnce(input: {
+      output?: string;
+      moveHead?: boolean;
+      commitFails?: boolean;
+      blocker?: { reason?: string };
+    }) {
+      const { deps } = fakeDeps([unapproved, approvedClean]);
+      const prompts: string[] = [];
+      let head = "before";
+      const { runAgentPrompt } = deps;
+      const result = await run(
+        {
+          ...deps,
+          runAgentPrompt: async (prompt, ...rest) => {
+            const output = await runAgentPrompt(prompt, ...rest);
+            if (output !== "applied") return output;
+            prompts.push(prompt);
+            if (input.moveHead !== false) head = "after";
+            return input.output ?? DONE;
+          },
+          commitChanges: () => {
+            if (input.commitFails) throw new Error("hook failed");
+          },
+          readHeadSha: () => head,
+        },
+        2,
+        "medium",
+        input.blocker,
+      );
+      expect(result.stopReason).toBe("approved");
+      return { prompt: prompts[0]!, fix: result.history[0]! };
+    }
+
+    const blocker = { reason: "the link check failed" };
+
+    test("tells the fix pass the reason and records its committed report", async () => {
+      const { prompt, fix } = await fixOnce({ blocker });
+      expect(prompt).toContain("## Reported blocker");
+      expect(prompt).toContain("the link check failed");
+      expect(fix).toMatchObject({ fixOutcome: { status: "done" }, fixCommitted: true });
+    });
+
+    test("a report without a commit is recorded as uncommitted", async () => {
+      expect((await fixOnce({ blocker, moveHead: false })).fix.fixCommitted).toBe(false);
+      expect((await fixOnce({ blocker, commitFails: true })).fix.fixCommitted).toBe(false);
+    });
+
+    test("a missing or invalid marker records no outcome", async () => {
+      for (const output of ["Fixed.", "<!-- devintern:outcome status=fixed -->"]) {
+        expect((await fixOnce({ blocker, output })).fix).not.toHaveProperty("fixOutcome");
+      }
+    });
+
+    test("without a blocker the prompt and history stay as they are", async () => {
+      const { prompt, fix } = await fixOnce({});
+      expect(prompt).not.toContain("Reported blocker");
+      expect(prompt).not.toContain("devintern:outcome");
+      expect(fix).not.toHaveProperty("fixOutcome");
+    });
+  });
 
   test("cap reached: N fix cycles, each followed by a review", async () => {
     const last = reviewWith(1, 20);

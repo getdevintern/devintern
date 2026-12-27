@@ -47,7 +47,7 @@ Prompt files keep `workspace.toml` short enough to read once you have more than 
 | Key                | Description                                                                                       |
 | ------------------ | ------------------------------------------------------------------------------------------------- |
 | `id`               | Stable, unique name. Required.                                                                    |
-| `enabled`          | `true` or `false`. Required. Disabled entries are validated but not scheduled.                    |
+| `enabled`          | `true` or `false`. Required. Disabled entries are validated but not scheduled and show no next run. |
 | `prompt_file`      | Markdown file holding what the agent should do. Relative paths start at the workspace home (`~/.devintern`); `~` is expanded. Set exactly one of `prompt_file` or `prompt`. |
 | `prompt`           | What the agent should do, inline. Use it for short prompts instead of `prompt_file`.              |
 | `cron`             | Five-field cron expression in the worker host's timezone. Set exactly one of `cron` or `interval`. |
@@ -141,6 +141,10 @@ An agent that stops cleanly has not necessarily succeeded. Every implementation 
 "Nothing to do" is not blocked: a `main-red-fixer` that finds main green reports `status=noop`. The built-in instruction tells the agent to always report an outcome when it changes no repository files: `status=noop` when there was nothing to do, and `status=done` when it met its goal outside the repository, such as filing a ticket. Both settle as `succeeded`; only `noop` runs are left out of the shipped count. A gate that already fails the same way on the base commit, in a way the change did not cause, is reported as `partial` unless making that gate pass is the task's goal. The agent confirms this by re-running the gate on the base revision. The run is recorded `succeeded` with a reason starting `partial: pre-existing on base:`, so you can find and review these runs. The dashboard shows such a run as complete, with the failing check on a separate "Known issue not caused by this change" line; a `partial` run that left part of the task undone is shown as "Partly done" in warning colors. Prompts can rely on the built-in instruction or name which failures count as blocked ("if the test gate fails, report the run as blocked").
 
 Escalated runs appear in the dashboard, the stats escalation rate, and `devintern report --last`. The next attempt is the next occurrence, **Run now**, or a dashboard retry. For tracker tasks, a blocked outcome changes only the run record: a PR the run already opened stays open, and a markdown task is not marked `Done`. Only a whole line in the final report counts; the reason is truncated to 300 characters.
+
+With `--auto-review`, a review fix can resolve what blocked the run. The fix pass is told the reason and reports whether it still applies. Its report replaces the blocked outcome, in the run record and the PR body, only when the pass committed its changes and the final review approved. Without such a report the run stays blocked, even if the review approved.
+
+If you merge the PR of a blocked run, the run keeps its status and reason, but [tasks that depend on it](./delegation-dependencies.md#waiting-and-blocked) can start and the [advisor](./advisor.md) does not count it as a recurring failure.
 
 ## Suggestions from automation runs
 

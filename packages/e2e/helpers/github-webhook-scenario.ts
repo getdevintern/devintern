@@ -28,6 +28,8 @@ import { GitHubStandaloneScenario } from "./github-standalone-scenario";
 import { AGENT_BRANCH, BASE_BRANCH } from "./gitlab-webhook-scenario";
 import { containsSecret } from "./notification-delivery";
 import { checkedCommand } from "./process";
+import { proxyEnvironment, startRecordingProxy } from "./recording-proxy";
+import type { RecordingProxy } from "./recording-proxy";
 import { WebhookServerFixture } from "./webhook-server";
 
 const WAIT_TIMEOUT_MS = 90_000;
@@ -48,11 +50,17 @@ export interface GitHubDelivery {
 }
 
 export interface GitHubReviewPayloadOptions {
-  state?: "changes_requested" | "approved" | "commented";
+  /** `dismissed` also sends GitHub's `dismissed` action instead of `submitted`. */
+  state?: "changes_requested" | "approved" | "commented" | "dismissed";
   body?: string;
   reviewId?: number;
   reviewerType?: "User" | "Bot";
   prNumber?: number;
+  /**
+   * State of the pull request (default `open`). GitHub leaves `merged` out of
+   * review payloads, so a merged PR is `closed` with a `merged_at`.
+   */
+  pullState?: "open" | "closed" | "merged";
 }
 
 export class GitHubWebhookScenario {
@@ -61,6 +69,7 @@ export class GitHubWebhookScenario {
   server!: WebhookServerFixture;
   gitLogPath = "";
   private omitEnv: readonly string[] = [];
+  private proxy: RecordingProxy | undefined;
 
   get github() {
     return this.standalone.github;
@@ -71,6 +80,8 @@ export class GitHubWebhookScenario {
    * `prBranch` serves PR #7 from a new branch at the agent branch's head
    * instead; `env` is added to the server environment and `omitEnv` removed
    * from it. `prepare` runs on the seeded checkout before the server starts.
+   * `recordEgress` sends non-loopback requests to a refusing proxy, see
+   * {@link egress}.
    */
   async open(
     options: {
@@ -78,6 +89,7 @@ export class GitHubWebhookScenario {
       env?: Record<string, string>;
       omitEnv?: readonly string[];
       prepare?: () => void;
+      recordEgress?: boolean;
     } = {},
   ): Promise<void> {
     const s = this.standalone;
@@ -90,6 +102,10 @@ export class GitHubWebhookScenario {
         s.env,
       );
       s.github.servePull(options.prBranch, BASE_BRANCH);
+    }
+    if (options.recordEgress) {
+      this.proxy = await startRecordingProxy();
+      Object.assign(s.env, proxyEnvironment(this.proxy.url));
     }
     Object.assign(s.env, options.env);
     this.omitEnv = options.omitEnv ?? [];
@@ -133,6 +149,12 @@ export class GitHubWebhookScenario {
     s.env.PATH = `${dir}${delimiter}${s.env.PATH}`;
   }
 
+  /** Hosts the server and its children tried to reach beyond loopback. */
+  egress(): string[] {
+    if (!this.proxy) throw new Error("open the scenario with recordEgress to observe egress");
+    return this.proxy.requests().map((request) => request.host);
+  }
+
   /** Every `git` argv line the server's children ran. */
   gitLines(): string[] {
     return existsSync(this.gitLogPath)
@@ -165,8 +187,9 @@ export class GitHubWebhookScenario {
       type: options.reviewerType ?? "User",
     };
     const reviewId = options.reviewId ?? 9001;
+    const pullState = options.pullState ?? "open";
     return {
-      action: "submitted",
+      action: options.state === "dismissed" ? "dismissed" : "submitted",
       review: {
         id: reviewId,
         user: reviewer,
@@ -180,8 +203,12 @@ export class GitHubWebhookScenario {
         number,
         title: "Update greeting",
         body: null,
-        state: "open",
-        merged: false,
+        ...(pullState === "open"
+          ? { state: "open", merged: false }
+          : {
+              state: "closed",
+              merged_at: pullState === "merged" ? new Date().toISOString() : null,
+            }),
         html_url: `https://github.com/${github.slug}/pull/${number}`,
         user: { login: FAKE_GITHUB_LOGIN, id: 1, avatar_url: "", type: "Bot" },
         head: { ref: github.pr.headRef, sha: github.pr.headSha, repo: repository },
@@ -228,11 +255,15 @@ export class GitHubWebhookScenario {
     };
   }
 
-  /** POST one signed delivery (or a custom-signed one) to `/webhooks/github`. */
+  /**
+   * POST one signed delivery to `/webhooks/github`. `headers` are added last,
+   * e.g. a proxy's client address or a wrong signature.
+   */
   async deliver(
     event: "pull_request_review" | "issue_comment" | "pull_request_review_comment",
     payload: unknown,
     deliveryId: string = randomUUID(),
+    headers: Record<string, string> = {},
   ): Promise<GitHubDelivery> {
     const body = JSON.stringify(payload);
     const signature = `sha256=${createHmac("sha256", this.webhookSecret).update(body).digest("hex")}`;
@@ -243,6 +274,7 @@ export class GitHubWebhookScenario {
         "x-github-event": event,
         "x-github-delivery": deliveryId,
         "x-hub-signature-256": signature,
+        ...headers,
       },
       body,
     });
@@ -362,6 +394,11 @@ export class GitHubWebhookScenario {
     const errors: unknown[] = [];
     try {
       await this.server?.dispose();
+    } catch (error) {
+      errors.push(error);
+    }
+    try {
+      await this.proxy?.close();
     } catch (error) {
       errors.push(error);
     }

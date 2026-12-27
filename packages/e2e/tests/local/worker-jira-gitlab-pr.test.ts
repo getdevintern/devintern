@@ -20,8 +20,8 @@
 
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
-import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { join, relative } from "node:path";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import {
   FAKE_GITLAB_PROJECT_PATH,
   FakeGitlabForge,
@@ -34,6 +34,7 @@ import type { RecordingProxy } from "../../helpers/recording-proxy";
 import { IMPLEMENTATION_COMMENT_MARKER } from "../../helpers/tracker-lifecycle";
 import { cliPath, WorkerFixture } from "../../helpers/worker";
 import { randomToken } from "../../helpers/worker-doctor";
+import { filesWithSecrets, isGitStore } from "../../helpers/secret-scan";
 import { FakeJiraTracker } from "../../providers/fake-jira";
 import { writeTrackerSettings } from "../../helpers/tracker-settings";
 
@@ -83,25 +84,6 @@ function agentPrs(dbPath: string): Array<{ provider: string; web_url: string; br
   } finally {
     db.close();
   }
-}
-
-/** Recursively list files under `dir`, skipping git object stores. */
-function listFiles(dir: string): string[] {
-  if (!existsSync(dir)) return [];
-  const files: string[] = [];
-  for (const entry of readdirSync(dir)) {
-    if (entry === ".git" || entry.endsWith(".git") || entry === "node_modules") continue;
-    const path = join(dir, entry);
-    let stats;
-    try {
-      stats = statSync(path);
-    } catch {
-      continue;
-    }
-    if (stats.isDirectory()) files.push(...listFiles(path));
-    else if (stats.isFile()) files.push(path);
-  }
-  return files;
 }
 
 /** Wait until the worker has evaluated the user query `ticks` more times. */
@@ -348,14 +330,9 @@ test.skipIf(!existsSync(cliPath))(
         ...f.mergeRequests.flatMap((entry) => [entry.title, entry.description]),
         ...f.notes,
       ];
-      const leakedFiles = listFiles(w.root)
-        .filter((path) => {
-          const content = readFileSync(path).toString("latin1");
-          return secrets.some(
-            (secret) => content.includes(secret) || content.includes(encodeURIComponent(secret)),
-          );
-        })
-        .map((path) => relative(w.root, path));
+      const leakedFiles = filesWithSecrets(w.root, secrets, {
+        skip: (name) => isGitStore(name) || name === "node_modules",
+      });
       for (const secret of secrets) {
         for (const form of [secret, encodeURIComponent(secret)]) {
           expect(w.logs.includes(form), "worker output contains a credential").toBe(false);

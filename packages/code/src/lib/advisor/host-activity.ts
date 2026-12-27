@@ -1,6 +1,8 @@
-/** What the code host says about a repository, as the advisor caches it. Numbers only. */
+/** What the code host says about a repository, as the advisor caches it. Numbers and flags only. */
 
 import { z } from "zod";
+
+import { PullHistorySchema } from "../code-host/pull-facts";
 
 /** Null: unknown, because of missing credentials, an unsupported host, or a failed request. */
 export const HostActivitySchema = z.object({
@@ -9,6 +11,8 @@ export const HostActivitySchema = z.object({
   reviews: z.object({ comments: z.number(), changes: z.number() }).nullable(),
   /** Whether the host's CLI is installed and signed in for runs in the repository. */
   cliReady: z.boolean().nullable(),
+  /** DevIntern's own recent pull requests; absent when they could not be read. GitHub only. */
+  pullRequests: PullHistorySchema.optional(),
 });
 
 export type HostActivity = z.infer<typeof HostActivitySchema>;

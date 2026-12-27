@@ -300,6 +300,7 @@ describe("tracker dependency gate", () => {
     taskKey: string,
     status: Exclude<RunStatus, "in_progress">,
     pr?: { number: number; repo?: string },
+    reason?: string,
   ): void {
     const repo = pr?.repo ?? "backend";
     const runId = runs.createRun({ origin: "task", taskKey, repo });
@@ -309,7 +310,7 @@ describe("tracker dependency gate", () => {
       runs.setRunBranch(runId, branch);
       prs.recordAgentPr({ repo: "acme/backend", prNumber: pr.number, branch, taskKey });
     }
-    runs.finishRun(runId, status);
+    runs.finishRun(runId, status, reason);
   }
 
   function gate(
@@ -667,6 +668,16 @@ describe("tracker dependency gate", () => {
     });
     expect(await check("PROJ-20", "backend")).toEqual({ kind: "ready" });
     expect(lookups).toEqual([{ repo: "backend", taskKey: "PROJ-12", number: 7 }]);
+  });
+
+  test("the code host's merge answer unblocks a ticket whose blocker reported blocked", async () => {
+    finishRun("PROJ-12", "escalated", { number: 7 }, "blocked: the link check failed");
+    const blockers = [{ key: "PROJ-12", done: false }];
+    expect(await gate(blockers, { resolveMergeState: async () => null })("T-1", "backend")).toEqual(
+      { kind: "blocked", reason: "PROJ-12 escalated" },
+    );
+    const merged = gate(blockers, { resolveMergeState: async () => ({ state: "merged" }) });
+    expect(await merged("T-1", "backend")).toEqual({ kind: "ready" });
   });
 
   test("a failed blocker blocks until the tracker reports it done", async () => {

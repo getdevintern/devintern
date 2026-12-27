@@ -229,6 +229,11 @@ class CodexSessionLogObserver implements SessionLogObserver {
     )?.[1];
   }
 
+  /** `codex exec --json` prints no startup header; `thread.started` has the id. */
+  session(id: string): void {
+    this.sessionId = id;
+  }
+
   read(): SessionLogResult | undefined {
     if (!this.sessionId) return undefined;
     const path = findSessionLog(

@@ -11,6 +11,7 @@
 
 import type { Database } from "bun:sqlite";
 
+import { isBlockedOutcomeReason } from "../agent/implementation-outcome";
 import type { RunStatus } from "../state/run-recorder";
 import { TRACKER_DEPENDENCIES_TABLE } from "../state/tracker-dependencies";
 import type { DependencyFacts, DependencyPr, DependencyWorkState } from "./gate";
@@ -41,6 +42,12 @@ function text(value: unknown): string | undefined {
 
 function integer(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+}
+
+/** A 0/1 column; anything else is unknown. */
+function flag(value: unknown): boolean | undefined {
+  if (value === 1) return true;
+  return value === 0 ? false : undefined;
 }
 
 function workState(status: unknown): DependencyWorkState {
@@ -120,6 +127,36 @@ function scopedPrRows(
   });
 }
 
+function toLatestRun(
+  status: RunStatus,
+  row: Record<string, unknown>,
+): NonNullable<DependencyFacts["latestRun"]> {
+  const agentBlocked = status === "escalated" && isBlockedOutcomeReason(text(row.outcome_reason));
+  return {
+    status,
+    prNumber: integer(row.pr_number),
+    prUrl: text(row.pr_url),
+    branch: text(row.branch),
+    prFailure: text(row.pr_failure),
+    ...(agentBlocked ? { agentBlocked } : {}),
+    repo: text(row.repo),
+  };
+}
+
+/**
+ * The registry row for the PR the latest run reported (by URL when it can: two
+ * repos can use the same number); without one, the newest PR recorded for the
+ * task.
+ */
+function latestPrRow(
+  rows: ReadonlyArray<Record<string, unknown>>,
+  latestRun: DependencyFacts["latestRun"],
+): Record<string, unknown> | undefined {
+  if (latestRun?.prNumber === undefined) return rows[0];
+  const numbered = rows.filter((row) => row.pr_number === latestRun.prNumber);
+  return numbered.find((row) => text(row.web_url) === latestRun.prUrl) ?? numbered[0];
+}
+
 function teamClause(scope: LocalFactsScope | undefined): {
   teamFilter: string;
   teamArgs: string[];
@@ -127,6 +164,40 @@ function teamClause(scope: LocalFactsScope | undefined): {
   return scope
     ? { teamFilter: " AND team = ?", teamArgs: [scope.team] }
     : { teamFilter: "", teamArgs: [] };
+}
+
+/** The latest run of each key. */
+function readLatestRuns(
+  db: Database,
+  keys: readonly string[],
+  scope: LocalFactsScope | undefined,
+): Map<string, NonNullable<DependencyFacts["latestRun"]>> {
+  const placeholders = keys.map(() => "?").join(", ");
+  const { teamFilter, teamArgs } = teamClause(scope);
+  const runs = new Map<string, NonNullable<DependencyFacts["latestRun"]>>();
+  // A scoped read of a DB whose runs predate the team column reads no runs.
+  if (hasTable(db, "runs") && (!scope || hasColumn(db, "runs", "team"))) {
+    const prFailureColumn = hasColumn(db, "runs", "pr_failure") ? ", pr_failure" : "";
+    const reasonColumn = hasColumn(db, "runs", "outcome_reason") ? ", outcome_reason" : "";
+    const repoColumn = hasColumn(db, "runs", "repo") ? ", repo" : "";
+    const rows = db
+      .query(
+        `SELECT task_key, status, pr_number, pr_url, branch${prFailureColumn}${reasonColumn}${repoColumn} FROM (
+           SELECT *, ROW_NUMBER() OVER (
+             PARTITION BY task_key ORDER BY started_at DESC, id DESC
+           ) AS rn
+           FROM runs WHERE task_key IN (${placeholders})${teamFilter}
+         ) WHERE rn = 1`,
+      )
+      .all(...keys, ...teamArgs) as Array<Record<string, unknown>>;
+    for (const row of rows) {
+      const key = text(row.task_key);
+      const status = RUN_STATUSES.find((candidate) => candidate === row.status);
+      if (!key || !status) continue;
+      runs.set(key, toLatestRun(status, row));
+    }
+  }
+  return runs;
 }
 
 function readFacts(
@@ -188,35 +259,7 @@ function readFacts(
     }
   }
 
-  const runs = new Map<string, NonNullable<DependencyFacts["latestRun"]>>();
-  // A scoped read of a DB whose runs predate the team column reads no runs.
-  if (hasTable(db, "runs") && (!scope || hasColumn(db, "runs", "team"))) {
-    const prFailureColumn = hasColumn(db, "runs", "pr_failure") ? ", pr_failure" : "";
-    const repoColumn = hasColumn(db, "runs", "repo") ? ", repo" : "";
-    const rows = db
-      .query(
-        `SELECT task_key, status, pr_number, pr_url, branch${prFailureColumn}${repoColumn} FROM (
-           SELECT *, ROW_NUMBER() OVER (
-             PARTITION BY task_key ORDER BY started_at DESC, id DESC
-           ) AS rn
-           FROM runs WHERE task_key IN (${placeholders})${teamFilter}
-         ) WHERE rn = 1`,
-      )
-      .all(...unique, ...teamArgs) as Array<Record<string, unknown>>;
-    for (const row of rows) {
-      const key = text(row.task_key);
-      const status = RUN_STATUSES.find((candidate) => candidate === row.status);
-      if (!key || !status) continue;
-      runs.set(key, {
-        status,
-        prNumber: integer(row.pr_number),
-        prUrl: text(row.pr_url),
-        branch: text(row.branch),
-        prFailure: text(row.pr_failure),
-        repo: text(row.repo),
-      });
-    }
-  }
+  const runs = readLatestRuns(db, unique, scope);
 
   const prs = new Map<string, Array<Record<string, unknown>>>();
   if (hasTable(db, "agent_prs")) {
@@ -245,13 +288,7 @@ function readFacts(
 
   return unique.map((key) => {
     const latestRun = runs.get(key);
-    // Prefer the registry row for the PR the latest run reported; else the
-    // newest PR recorded for the task.
-    const candidates = scopedPrRows(prs.get(key) ?? [], latestRun, scope);
-    const row =
-      (latestRun?.prNumber !== undefined
-        ? candidates.find((candidate) => candidate.pr_number === latestRun.prNumber)
-        : undefined) ?? (latestRun?.prNumber === undefined ? candidates[0] : undefined);
+    const row = latestPrRow(scopedPrRows(prs.get(key) ?? [], latestRun, scope), latestRun);
     const prNumber = row ? integer(row.pr_number) : undefined;
     const pr: DependencyPr | undefined =
       row && prNumber !== undefined
@@ -262,12 +299,7 @@ function readFacts(
             state: prState(row),
             mergedAt: integer(row.host_merged_at),
             mergedInto: text(row.merged_into),
-            mergedIntoDefault:
-              row.merged_into_default === 1
-                ? true
-                : row.merged_into_default === 0
-                  ? false
-                  : undefined,
+            mergedIntoDefault: flag(row.merged_into_default),
           }
         : undefined;
     const facts: DependencyFacts = { key, work: work.get(key) ?? "missing", latestRun, pr };

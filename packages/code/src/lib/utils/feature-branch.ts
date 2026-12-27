@@ -13,11 +13,15 @@ import { isPersistentBaseCheckout } from "./worktree-keep";
  *
  * @param taskKey - JIRA issue key used in the branch name
  * @param baseBranch - Optional explicit base branch
+ * @param options.startFromRemote - Set in worker checkouts: branch from what
+ * `origin` has for the base, so commits the worker never pushed stay out. A
+ * failed fetch uses the last fetched `origin/<base>`; the local base branch is
+ * used only when there is no remote-tracking ref.
  */
 export async function createFeatureBranch(
   taskKey: string,
   baseBranch?: string,
-  options?: { cwd?: string },
+  options?: { cwd?: string; startFromRemote?: boolean },
 ): Promise<{ success: boolean; branchName: string; message: string }> {
   const baseBranchName = `feature/${taskKey.toLowerCase()}`;
   let branchName = baseBranchName;
@@ -57,18 +61,15 @@ export async function createFeatureBranch(
 
     console.log("✅ Working directory cleaned");
 
-    // Switch to target branch first (or main/master if not specified)
-    const target = await resolveFeatureBaseBranch(baseBranch, cwd);
-    if ("error" in target) {
+    const base = await prepareFeatureBase(baseBranch, options);
+    if ("error" in base) {
       return {
         success: false,
         branchName,
-        message: target.error,
+        message: base.error,
       };
     }
-    const { targetBranch, createFromRemote } = target;
-
-    await syncFeatureBaseBranch(targetBranch, createFromRemote, gitOpts);
+    const { targetBranch } = base;
 
     // Find an available branch name by checking for existing branches.
     // Remote refs count as taken too: on a fresh clone, a previous attempt's
@@ -81,12 +82,7 @@ export async function createFeatureBranch(
     await cleanupWorktreeHoldingBranch(branchName, gitOpts);
 
     // Create and checkout new branch from target branch
-    const createResult = await createFeatureBranchRef(
-      branchName,
-      targetBranch,
-      createFromRemote,
-      gitOpts,
-    );
+    const createResult = await createFeatureBranchRef(branchName, base, gitOpts);
 
     if (createResult.success) {
       const message =
@@ -283,16 +279,63 @@ export async function collectLandedWork(
   }
 }
 
-/** Resolve and check out the base branch, tolerating worktree-locked branches. */
-async function resolveFeatureBaseBranch(
+/** Where a new feature branch starts. */
+interface FeatureBase {
+  targetBranch: string;
+  /** The base is not checked out: branch from `origin/<target>` instead. */
+  createFromRemote: boolean;
+  /** Exact commit of `origin/<target>` to branch from, in a worker. */
+  remoteCommit?: string;
+}
+
+/**
+ * Pick the base branch and bring it up to date. A worker checkout branches from
+ * the fetched remote commit without checking out or moving the local base.
+ */
+async function prepareFeatureBase(
   baseBranch: string | undefined,
-  cwd: string | undefined,
-): Promise<{ targetBranch: string; createFromRemote: boolean } | { error: string }> {
-  let targetBranch = baseBranch
+  options: { cwd?: string; startFromRemote?: boolean } | undefined,
+): Promise<FeatureBase | { error: string }> {
+  const cwd = options?.cwd;
+  const gitOpts = cwd ? { cwd } : undefined;
+  const targetBranch = baseBranch
     ? await Utils.resolveDefaultBranch(baseBranch, { cwd })
     : await Utils.getMainBranchName({ cwd });
   const invalid = branchNameError(targetBranch);
   if (invalid) return { error: `Invalid base branch name: ${invalid}` };
+
+  if (options?.startFromRemote) {
+    console.log(`📥 Fetching latest '${targetBranch}' from remote...`);
+    const tip = await Utils.fetchRemoteTip(targetBranch, { cwd });
+    if (tip.success) return { targetBranch, createFromRemote: false, remoteCommit: tip.commit };
+    console.log(`⚠️  Failed to fetch '${targetBranch}': ${tip.error}`);
+    // Not the local branch: in a bare clone it never advances past clone time.
+    const lastFetched = await Utils.executeGitCommand(
+      ["rev-parse", "--verify", "--quiet", `refs/remotes/origin/${targetBranch}^{commit}`],
+      gitOpts,
+    );
+    if (lastFetched.success) {
+      console.log(`   Continuing with the last fetched 'origin/${targetBranch}'...`);
+      return { targetBranch, createFromRemote: false, remoteCommit: lastFetched.output.trim() };
+    }
+    console.log("   Continuing with local version of the branch...");
+  }
+
+  const base = await checkoutFeatureBase(targetBranch, baseBranch, cwd);
+  // A worker with no remote-tracking ref keeps the local branch as it is.
+  if (!("error" in base) && (base.createFromRemote || !options?.startFromRemote)) {
+    await syncFeatureBaseBranch(base.targetBranch, base.createFromRemote, gitOpts);
+  }
+  return base;
+}
+
+/** Check out the base branch, tolerating worktree-locked branches. */
+async function checkoutFeatureBase(
+  resolvedBranch: string,
+  baseBranch: string | undefined,
+  cwd: string | undefined,
+): Promise<FeatureBase | { error: string }> {
+  let targetBranch = resolvedBranch;
   const currentBranch = await Utils.getCurrentBranch(cwd);
 
   // Track whether we should create branch from remote ref instead of local checkout
@@ -354,10 +397,7 @@ async function syncFeatureBaseBranch(
 
   // Ensure target branch is up to date with remote
   console.log(`📥 Pulling latest changes for target branch '${targetBranch}'...`);
-  const pullResult = await Utils.executeGitCommand(
-    ["pull", "origin", `refs/heads/${targetBranch}`],
-    gitOpts,
-  );
+  const pullResult = await Utils.pullWithoutLeftovers(targetBranch, gitOpts);
   if (!pullResult.success) {
     console.log(`⚠️  Failed to pull latest changes for '${targetBranch}': ${pullResult.error}`);
     console.log("   Continuing with local version of the branch...");
@@ -657,13 +697,12 @@ async function cleanupWorktreeHoldingBranch(
 /** Create `branchName` from the target ref, recovering from worktree conflicts. */
 async function createFeatureBranchRef(
   branchName: string,
-  targetBranch: string,
-  createFromRemote: boolean,
+  { targetBranch, createFromRemote, remoteCommit }: FeatureBase,
   gitOpts: GitOptions,
 ): Promise<GitCommandResult> {
   // When createFromRemote is true, we couldn't checkout targetBranch (worktree
   // conflict), so create from the remote or local reference instead.
-  const createFromRef = createFromRemote ? `origin/${targetBranch}` : undefined; // undefined means create from HEAD (current branch)
+  const createFromRef = remoteCommit ?? (createFromRemote ? `origin/${targetBranch}` : undefined); // undefined means create from HEAD (current branch)
 
   let createResult = await createBranchWithoutTracking(branchName, createFromRef, gitOpts);
 

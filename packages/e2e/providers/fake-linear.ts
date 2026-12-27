@@ -20,6 +20,8 @@ import { SearchRejections, linearAuthenticationError, linearValidationError } fr
 import { FakeLinearAgentSessions } from "./fake-linear-agent-sessions";
 import { applyAttachmentCreate } from "./fake-linear-attachments";
 import { asRecord, json } from "./fake-linear-json";
+import { FakeLinearSearchFailures, linearSearchFailure } from "./fake-linear-search-failure";
+import type { FakeLinearSearchFailure } from "./fake-linear-search-failure";
 import { FakeLinearWebhooks } from "./fake-linear-webhooks";
 import type { FakeLinearAttachment } from "./fake-linear-attachments";
 import {
@@ -149,6 +151,8 @@ export interface FakeLinearSearchRequest {
   receivedAt: number;
   /** Identifiers returned, in response order; empty for a rejected filter. */
   matched: string[];
+  /** Set when the request was answered with an injected failure. */
+  failure?: FakeLinearSearchFailure;
 }
 
 const FAKE_TEAM_ID = "fake-team-eng";
@@ -197,6 +201,8 @@ export class FakeLinearTracker implements TrackerFixture {
 
   /** Linear Agent API state: delegates, session activities, plans, URLs, and prompts. */
   readonly agentSessions = new FakeLinearAgentSessions();
+
+  readonly searchFailures = new FakeLinearSearchFailures();
 
   /** `webhookCreate` mutations received, with failure scripting. */
   readonly webhooks = new FakeLinearWebhooks();
@@ -810,6 +816,8 @@ export class FakeLinearTracker implements TrackerFixture {
       matched: [],
     };
     this.searchRequests.push(request);
+    request.failure = this.searchFailures.for(variables.filter);
+    if (request.failure) return linearSearchFailure(request.failure);
     const rejection = this.searchRejections.find(JSON.stringify(variables.filter) ?? "");
     if (rejection) return linearValidationError(rejection);
     const matcher = compileIssueFilter(variables.filter, this.filterContext());

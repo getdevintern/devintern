@@ -16,12 +16,7 @@ import { CheckoutFiles } from "./checkout-files";
 import { AdvisorData } from "./data";
 import type { OpportunityContext } from "./opportunity-checks/check";
 import { OPPORTUNITY_CHECKS } from "./opportunity-checks/index";
-import {
-  matchesUnknown,
-  mergeOpportunities,
-  opportunityCheckId,
-  selectShown,
-} from "./opportunity-state";
+import { isKeyOf, matchesUnknown, mergeOpportunities, selectShown } from "./opportunity-state";
 import {
   initOpportunitySchema,
   readStoredOpportunities,
@@ -116,7 +111,7 @@ function evaluateFocus(
     drafts,
     isUnknown: (key) => unknownKeys.has(key),
     stored: (db ? readStoredOpportunities(db) : []).filter(
-      ({ key, repo }) => repo === only && opportunityCheckId(key) === "pack",
+      ({ key, repo }) => repo === only && isKeyOf(key, "pack"),
     ),
   };
 }
@@ -140,9 +135,8 @@ function evaluateOpportunities(
   const evaluate = (db?: Database): Evaluation => {
     if (focus) return evaluateFocus(workspace, filesOf, focus, now, db);
     const stored = db ? readStoredOpportunities(db) : [];
-    const packs = packOpportunities(workspace, filesOf, (repo) =>
-      db ? readHostActivity(db, repo, now) : undefined,
-    );
+    const hostOf = (repo: RepoConfig) => (db ? readHostActivity(db, repo, now) : undefined);
+    const packs = packOpportunities(workspace, filesOf, hostOf);
     // A pack that could not be judged is still suggested when it was before.
     const keptPacks = stored.filter(
       ({ key, status }) => status === "open" && packs.unknownKeys.has(key),
@@ -150,6 +144,7 @@ function evaluateOpportunities(
     const context: OpportunityContext = {
       workspace,
       filesOf,
+      hostOf,
       ...(db ? { history: { db, data: new AdvisorData(db, now, null) } } : {}),
       now,
       reposWithPack: new Set([...packs.drafts, ...keptPacks].map(({ repo }) => repo)),
@@ -204,6 +199,24 @@ export function readOpportunities(
   } catch {
     return {};
   }
+}
+
+/**
+ * What an opportunity suggests right now, judged again from the stored data.
+ * Null when it is not open: dismissed, or its conditions do not hold any more.
+ *
+ * @throws When the workspace configuration or the database cannot be read
+ */
+export function openOpportunity(target: OpportunityTarget, key: string): AdvisorOpportunity | null {
+  const evaluation = evaluateOpportunities(target);
+  if (!evaluation) throw new Error("workspace.toml cannot be read");
+  const { drafts, stored } = evaluation;
+  // From the drafts alone: one it cannot tell about now is not open enough to act on.
+  if (!drafts.some((draft) => draft.key === key)) return null;
+  const found = mergeOpportunities(drafts, stored, target.now ?? Date.now()).find(
+    (opportunity) => opportunity.key === key,
+  );
+  return found?.status === "open" ? found : null;
 }
 
 /** Merge an evaluation into the stored state in one write transaction and return the result. */

@@ -107,8 +107,8 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Surface: External dependency: notifications (Slack incoming webhooks, generic JSON webhook)
 - Status: `default`
 - Evidence: `tests/local/worker-notification-timing.test.ts` (`bun run --filter @devintern/e2e test`). A real worker with `[notifications] timezone` set to a fixed-offset `Etc/GMT±N` zone near local noon (chosen from the current UTC hour, so the machine's TZ does not matter) and `digest_time` on both channels set to the first whole local minute at least 80 s ahead. The webhook sets `exclude_kinds = ["pr_opened"]`; Slack sets `kinds = ["pr_opened"]`. After the first delivery tick (which opens each channel's digest window, `last_digest_day` empty), a failed task raises `retries_exhausted` (high), a delegated follow-up raises `work_spawned` (normal), and MRs on the offline GitLab forge raise `pr_opened` (normal). Before `digest_time`: the webhook sends `retries_exhausted` immediately (one signed `event: "created"` message) and records `work_spawned` as `digest` and `pr_opened` as `skipped`; Slack sends nothing and records `pr_opened` as `digest`, the other two as `skipped`. At or after `digest_time` each channel gets exactly one digest: the webhook a signed JSON `type: "digest"` body (`source: "devintern"`, `version: 1`, `total: 1`, `countsByKind` `[{work_spawned: 1}]`, the item's run link, the inbox link, and a `since`..`until` window from the first tick to the digest time) with no `pr_opened` or `retries_exhausted`; Slack a `*DevIntern daily digest: 1 item*` text with `pr opened: 1`, the current `pr_opened` title and repo, and an "Open the inbox" link, without `work_spawned`. Three later ticks send no second digest, and both channels record today's local day in `last_digest_day`. No credential, forge token, or receiver URL appears in a body or the worker log, and nothing reaches the refusing proxy.
-- Missing: The next-day digest and a first tick after `digest_time` (digest deferred to tomorrow) need a clock override and are not driven; a digest send that fails and is retried 15 minutes later; a digest with more than five items (`…and N more`); the desktop channel's digest; review-hold `escalated` items routed to the digest; `weekly_recap`. No real Slack workspace renders the digest.
-- Last reviewed: 2026-12-01
+- Missing: The next-day digest and a first tick after `digest_time` (digest deferred to tomorrow) need a clock override and are not driven; the desktop channel's digest; review-hold `escalated` items routed to the digest. A digest over five items, a failed digest send, and `weekly_recap` have their own rows at the end of this section. No real Slack workspace renders the digest.
+- Last reviewed: 2026-12-27
 
 ### Notification rate limit: release of a held repeat (gap `e2e-services-notification-rate-limit-release`)
 
@@ -310,6 +310,38 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Missing: Expired and corrupt pending files, a rejected code exchange, and the 10-minute wait running out (unit only, `packages/auth/tests/pending-login.test.ts`). Observed (unconfirmed intent): from reading `packages/auth/src/index.ts`, not driven here: a pasted address that carries a provider error is not checked against the pending sign-in, so one from another sign-in deletes the waiting one.
 - Last reviewed: 2026-12-25
 
+### Pipeline artifacts uploaded with the built-in Files SDK uploader (S3-compatible endpoint) (gap `e2e-services-artifact-s3-upload`)
+
+- Surface: External dependency: relay, auth, licensing, and observability services
+- Status: `default`
+- Evidence: `tests/local/services-artifact-s3-upload.test.ts` (`bun run --filter @devintern/e2e test`). A real worker's `uploader: "files-sdk"` pipeline stores the exact PNG bytes as `image/png` under the configured key prefix, the MR note embeds the public URL and never the endpoint, and `worker runs artifacts <id> --json` reports the same URL. `PUT` and `HEAD` carry the configured access key id and region, not the ambient `AWS_ACCESS_KEY_ID` or `AWS_REGION` that the task process inherited. A 403 leaves the run succeeded with its MR, names `Access Denied` in the note, and keeps the artifact available locally. Without `DEVINTERN_ARTIFACT_BUCKET` the run fails naming the variable, with no agent invocation, push, MR, or bucket request. The secret access key is in no output, note, run record, or fixture file the test did not write it to.
+- Missing: Live S3 behavior is unproven: the fake cannot detect provider drift and parses only the `Credential` scope without verifying signatures, so which secret signed a request is not proven. R2 is uncovered, because its endpoint is always `https://<account>.r2.cloudflarestorage.com` and cannot point at a fake. Only an MR on a fake GitLab is driven, not a GitHub PR; `link` presentation, the other required settings, repository `env_file` overrides, and custom uploader modules are not. Observed (unconfirmed intent): with `AWS_SESSION_TOKEN` in the worker's environment, the built CLI sent it as `x-amz-security-token` to the configured endpoint with the artifact access key, although `docs/code/artifacts.md` says ambient AWS credentials are never used (real S3 would be expected to reject that pairing; not tried). The test sets no session-token decoy. The run record's `outcome_reason` for the missing setting can be truncated before the variable name; the worker log has it in full.
+- Last reviewed: 2026-12-26
+
+### Notification weekly recap: `weekly_recap` (gap `e2e-services-weekly-recap`)
+
+- Surface: External dependency: notifications (Slack incoming webhooks, generic JSON webhook)
+- Status: `default`
+- Evidence: `tests/local/worker-notification-recap.test.ts` (`bun run --filter @devintern/e2e test`). A real worker opens and auto-merges a PR on the loopback GitHub fake and finishes one automation run; a 2 h run inside the window and a 5 h run outside it are seeded. With the worker's clock at Monday 08:30 in `[notifications] timezone`, a whole delivery tick sends nothing. At 09:05 (no `digest_time`, so 09:00 applies) the signed webhook gets exactly one `type: "weekly_recap"` body. Its merged, auto-merged, teammate, and automation counts, agent time, offline time and share, and share link match `worker stats --window 7d --json` run at the same shifted time. The body holds no repository name, task key, title, branch, PR URL, or automation id. Ticks at 18:00 and after a restart send nothing more. Slack, configured without `weekly_recap`, gets none from the same ticks.
+- Missing: Live behavior is unproven: no real Slack workspace or webhook consumer is contacted, and a fake cannot detect provider drift. The clock is simulated, so a daemon that stays up across a real week, a DST zone, a recap at a channel's `digest_time`, a worker that is down all Monday, a non-zero `teamPrsAutoMerged`, and the desktop channel are not driven.
+- Last reviewed: 2026-12-27
+
+### Notification weekly recap: quiet week and failed send (gap `e2e-services-weekly-recap-quiet-and-failed`)
+
+- Surface: External dependency: notifications (Slack incoming webhooks, generic JSON webhook)
+- Status: `default`
+- Evidence: `tests/local/worker-notification-recap.test.ts` (`bun run --filter @devintern/e2e test`). Quiet week: with only a short run and an open PR, Monday's tick sends nothing on Slack or the webhook and records the week as handled; 2 h of agent time added for that morning, followed by a restart and a later tick, still sends nothing that day. The next Monday both channels get one recap of those 2 h, with the exact Slack text. Failed send: a webhook answering HTTP 500 is tried 3 times, the failure is logged, and the week stays open while Slack gets its recap. After the receiver recovers and the 15-minute retry delay passes, the webhook gets the recap once, and later ticks that day send nothing on either channel.
+- Missing: Live behavior is unproven (loopback receiver, simulated clock). A receiver that stays down until Tuesday, a restart between the failure and the retry, and unreadable stats are not driven.
+- Last reviewed: 2026-12-27
+
+### Notification daily digest: more items than listed, and a failed send (gap `e2e-services-digest-overflow-and-retry`)
+
+- Surface: External dependency: notifications (Slack incoming webhooks, generic JSON webhook)
+- Status: `default`
+- Evidence: `tests/local/worker-notification-digest-retry.test.ts` (`bun run --filter @devintern/e2e test`). Seven `work_spawned` items (tasks delegated with `worker add --parent-run`) are open at digest time. Slack's digest says 7 items, lists 5, and ends with `…and 2 more`. The webhook answers HTTP 500 to its 3 attempts; the failure is logged and its digest window stays open. An eighth item arrives during the outage. After recovery and the 15-minute retry delay the webhook gets one signed digest with the original `since`, `total: 8`, and the five newest items; later ticks send nothing more on either channel.
+- Missing: Live behavior is unproven (loopback receiver, simulated clock). The webhook body has no "more" text, only `total` next to at most five `top` items. A digest that fails until the next day and one with over 1,000 items are not driven.
+- Last reviewed: 2026-12-27
+
 ## Backlog
 
 Priority numbers are the global ranking from the
@@ -480,3 +512,24 @@ Priority numbers are the global ranking from the
 - How: the built CLI in a temporary workspace, with the session in `<workspace>/state/code/`. The test plays the browser: it reads the hand-off id from the address and arms `providers/fake-cli-auth.ts`, which answers "pending" once, hands the result out once, and rejects any other id, method, content type, or body. `providers/fake-supabase-auth.ts` accepts the code only with the verifier of the address's challenge (`allowCodeExchange`) and revokes the session on `/auth/v1/logout`. `BUN_OPTIONS` preloads the two redirect helpers; `helpers/recording-proxy.ts` must see no request. `DISPLAY` is set and `PATH` starts with fake `xdg-open` and `open` launchers that only leave a mark, so an attempted browser launch is harmless and fails the test.
 - Run: `bun run --filter @devintern/e2e test`, or `bun test tests/local/services-login-hand-off.test.ts` from `packages/e2e`.
 - Prerequisites: the built CLI (`bun run --filter @getdevintern/code build`); otherwise the file skips. No network or account. About 10 s, partly the product's 2 s poll interval.
+
+### `tests/local/services-artifact-s3-upload.test.ts`
+
+- Proves: the Files SDK uploader row above.
+- How: `WorkerFixture` with a fake GitLab forge (`providers/fake-gitlab-artifacts.ts` serves the notes) and `providers/fake-s3.ts`, a loopback bucket that records `PUT` and `HEAD`, can refuse with 403, and lists any other route. Storage settings are written to the fixture workspace's `.env`; decoy `AWS_*` values are in the daemon environment, and the evidence step (`helpers/artifact-evidence.ts`, shared with the GitLab artifact test) records that the task process saw them. `helpers/recording-proxy.ts` must see no request.
+- Run: `bun run --filter @devintern/e2e test`, or `bun test tests/local/services-artifact-s3-upload.test.ts` from `packages/e2e`.
+- Prerequisites: the built CLI (`bun run --filter @getdevintern/code build`); otherwise the file skips. `git` on `PATH`. No network, account, or bucket. About 7 s.
+
+### `tests/local/worker-notification-recap.test.ts`
+
+- Proves: the two weekly recap rows above.
+- How: `helpers/clocked-notify-worker.ts` runs `GitHubOfflineWorker` with both notification channels, a refusing recording proxy, and `helpers/shifted-clock-preload.cjs`, which shifts `Date` in the daemon only by an offset the test rewrites while it runs. Real runs finish at real time first. `upcomingMonday` picks a Monday 09:00 from 1 hour to 6.5 days ahead in one of three fixed-offset zones, so those runs stay in the window on any weekday and hour; `TZ` is pinned to UTC. "Nothing sent" is checked after a whole delivery tick at the new time, read from `notification_delivery_ticks`.
+- Run: `bun run --filter @devintern/e2e test`, or `bun test tests/local/worker-notification-recap.test.ts` from `packages/e2e`.
+- Prerequisites: the built CLI (`bun run --filter @getdevintern/code build`); otherwise the file skips. `git` on `PATH`. No network or account. About 2.5 minutes for its three tests.
+
+### `tests/local/worker-notification-digest-retry.test.ts`
+
+- Proves: the digest overflow and failed-send row above.
+- How: the same clocked worker, moved to `digest_time` (11 to 12 hours ahead) and then past the retry delay. The delegated tasks stay held by `E2E_AGENT_GATE`, so none settles and changes its item.
+- Run: `bun run --filter @devintern/e2e test`, or `bun test tests/local/worker-notification-digest-retry.test.ts` from `packages/e2e`.
+- Prerequisites: the built CLI (`bun run --filter @getdevintern/code build`); otherwise the file skips. `git` on `PATH`. No network or account. About 1 minute.

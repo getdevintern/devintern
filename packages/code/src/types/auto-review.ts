@@ -117,6 +117,12 @@ export interface AutoReviewLoopOptions {
   /** Replies from the operator (a trusted prompt section) reviews and fixes must respect. */
   operatorReply?: string;
 
+  /**
+   * Set when the implementation reported `blocked`: fix passes are told the
+   * reason and asked to report whether it still applies.
+   */
+  reportedBlocker?: { reason?: string };
+
   /** Capture freshly written outputs before a later iteration can overwrite them. */
   onArtifact?: (artifact: import("../lib/artifacts/types").ArtifactInput) => Promise<void>;
 }
@@ -173,5 +179,9 @@ export interface AutoReviewLoopResult {
     fixSummary?: string;
     /** A bounded tail of the fix pass's output when it reported no summary block */
     fixOutputTail?: string;
+    /** Outcome marker of the fix pass, recorded only when a blocker was reported */
+    fixOutcome?: import("../lib/agent/implementation-outcome").ImplementationOutcome;
+    /** Whether the pass that wrote `fixOutcome` had its changes committed */
+    fixCommitted?: boolean;
   }>;
 }

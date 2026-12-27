@@ -1,5 +1,6 @@
 /** Opening the assistant about an advisor finding or opportunity. */
 
+import { opportunityRepos } from "./api-advisor";
 import type { AdvisorFinding, AdvisorOpportunity } from "./api-advisor";
 import type { SubjectContext } from "./assistant-context";
 
@@ -37,13 +38,15 @@ export function findingQuote(finding: AdvisorFinding): string {
 }
 
 /** The opportunity quoted as Markdown, ready for the composer of a workspace chat. */
-export function opportunityQuote({ title, detail, repo, key }: AdvisorOpportunity): string {
+export function opportunityQuote(opportunity: AdvisorOpportunity): string {
+  const { title, detail, key } = opportunity;
+  const repos = opportunityRepos(opportunity);
   const quoted = [
     `**${oneLine(title)}**`,
     "",
     oneLine(detail),
     "",
-    `Repository: ${oneLine(repo)}`,
+    `${repos.length === 1 ? "Repository" : "Repositories"}: ${oneLine(repos.join(", "))}`,
     `Key: ${oneLine(key)}`,
   ]
     .map((line) => `> ${line}`.trimEnd())

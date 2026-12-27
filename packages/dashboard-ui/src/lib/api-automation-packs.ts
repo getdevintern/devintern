@@ -47,6 +47,7 @@ export interface AddedAutomation {
 
 export type ApiResult<T> = { ok: true; body: T } | { ok: false; error: string };
 
+/** Fetch JSON; a failure is a result with the server's message. */
 export async function request<T>(url: string, init?: RequestInit): Promise<ApiResult<T>> {
   try {
     const response = await fetch(url, init);

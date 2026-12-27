@@ -33,6 +33,10 @@ import {
 import { handleAdvisor, routeAdvisorWrite } from "./lib/observability/dashboard-advisor";
 import { routePauseAutomation } from "./lib/observability/dashboard-automation-pause";
 import {
+  routeOpportunityEnable,
+  routeOpportunityChange,
+} from "./lib/observability/dashboard-advisor-enable";
+import {
   handleAddAutomationPack,
   routeAutomationPackRead,
 } from "./lib/observability/dashboard-automation-packs";
@@ -287,7 +291,8 @@ async function runAutomationForProposal(
 
 /**
  * `GET /api/tasks/options`, `GET /api/tasks/:key`, `GET /api/suggestions`,
- * `GET /api/advisor`, `GET /api/automation-packs[/next-run]`,
+ * `GET /api/advisor`, `GET /api/advisor/opportunities/:key/change`,
+ * `GET /api/automation-packs[/next-run]`,
  * `GET /api/runs/:id/suggestions` and `GET /api/agent-prs/{diff,discussion}` (kept out of the server's route body).
  */
 async function readLeafRoute(
@@ -304,6 +309,8 @@ async function readLeafRoute(
       : handleAgentPrDiscussion(data, params);
   }
   if (pathname === "/api/advisor") return handleAdvisor(data, params);
+  const change = routeOpportunityChange(data, pathname);
+  if (change) return change;
   const packs = routeAutomationPackRead(data, pathname, params);
   if (packs) return packs;
   if (pathname === "/api/tasks/options") return handleTaskOptions();
@@ -416,6 +423,7 @@ export function startDashboardServer(
   ): Promise<ApiResponse | Response | null> =>
     routeRunSuggestions(data, "POST", pathname, actor) ??
     (await routeAdvisorWrite(data, pathname, () => readJsonBody(request))) ??
+    (await routeOpportunityEnable(data, pathname, () => readJsonBody(request), actor)) ??
     (pathname === "/api/automations"
       ? await handleAddAutomationPack(data, await readJsonBody(request), actor)
       : null) ??

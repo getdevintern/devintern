@@ -5,7 +5,7 @@ import { setFindingStatus } from "./evaluate";
 import type { AdvisorTarget, FindingAction } from "./evaluate";
 import { setOpportunityStatus } from "./opportunities";
 import { OPPORTUNITY_CHECKS } from "./opportunity-checks/index";
-import { opportunityCheckId } from "./opportunity-state";
+import { isKeyOf } from "./opportunity-state";
 import type { AdvisorFinding, AdvisorOpportunity, AutomationResult } from "./types";
 
 export type AdvisorStatusChange =
@@ -39,6 +39,5 @@ export function setAdvisorStatus(
 
 /** Whether `key` has the form of an opportunity's key. */
 export function isOpportunityKey(key: string): boolean {
-  const id = opportunityCheckId(key);
-  return id === "pack" || OPPORTUNITY_CHECKS.some((check) => check.id === id);
+  return isKeyOf(key, "pack") || OPPORTUNITY_CHECKS.some((check) => isKeyOf(key, check.id));
 }

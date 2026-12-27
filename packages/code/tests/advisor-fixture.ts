@@ -49,6 +49,7 @@ export interface SeedRun {
   task_key?: string;
   repo?: string;
   pr_number?: number;
+  pr_url?: string;
   automation_id?: string;
   outcome_reason?: string;
   outcome_class?: string;

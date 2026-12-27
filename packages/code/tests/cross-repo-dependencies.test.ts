@@ -59,6 +59,18 @@ describe("cross-repo gate", () => {
     }
   });
 
+  test("a blocked cross-repo dependency is satisfied by its merge, asked of its repo", () => {
+    const latestRun = { ...facts().latestRun!, status: "escalated", agentBlocked: true } as const;
+    const decision = evaluateDependencyGate("stacked", [facts({ latestRun })]);
+    if (decision.kind !== "blocked") throw new Error("expected blocked");
+    expect(decision.reason).toBe("lib:local-lib escalated");
+    expect(decision.mergeStateLookups).toEqual([
+      { key: "local-lib", repo: "lib", pr: expect.objectContaining({ number: 12 }) },
+    ]);
+    const pr = { ...facts().pr!, state: "merged" } as const;
+    expect(evaluateDependencyGate("stacked", [facts({ latestRun, pr })]).kind).toBe("ready");
+  });
+
   test("two repos' PRs with the same number are both waited on", () => {
     const decision = evaluateDependencyGate("merged", [
       facts(),

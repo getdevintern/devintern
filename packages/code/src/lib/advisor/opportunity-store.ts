@@ -18,6 +18,12 @@ const OpportunitySchema = z.object({
   action: z.discriminatedUnion("kind", [
     z.object({ kind: z.literal("add_pack"), packId: z.string() }),
     z.object({ kind: z.literal("open_docs") }),
+    z.object({
+      kind: z.literal("config_change"),
+      section: z.string(),
+      lines: z.array(z.string()),
+      repos: z.array(z.string()),
+    }),
   ]),
   requires: z.array(z.string()).optional(),
   docsPath: z.string().optional(),

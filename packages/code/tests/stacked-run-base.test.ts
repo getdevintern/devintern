@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { join } from "path";
 import { tmpdir } from "os";
@@ -30,7 +30,23 @@ import { resolveSessionPickup } from "../src/lib/state/session-pickup";
 import { preserveUnfinishedWork } from "../src/lib/task/preserve-work";
 import type { Git } from "../src/lib/dependencies/stack-git";
 import { Utils } from "../src/lib/utils";
+import type { RewordCommitsInput } from "../src/lib/utils/confidential-commits";
 import { worktreeKeepReason } from "../src/lib/utils/worktree-keep";
+
+// The delivery code rewords commits through a direct git import, so the `Utils`
+// overrides below do not redirect it: without this it runs in the real checkout.
+const realRewordCommits = { ...(await import("../src/lib/utils/confidential-commits")) };
+let rewordCwd: string | undefined;
+mock.module("../src/lib/utils/confidential-commits", () => ({
+  rewordCommitMessages: async (input: RewordCommitsInput) => {
+    const cwd = input.cwd ?? rewordCwd;
+    if (!cwd) throw new Error("rewordCommitMessages would run in the real checkout");
+    return realRewordCommits.rewordCommitMessages({ ...input, cwd });
+  },
+}));
+afterAll(() => {
+  mock.module("../src/lib/utils/confidential-commits", () => ({ ...realRewordCommits }));
+});
 
 const GIT_ENV = {
   GIT_AUTHOR_NAME: "Test",
@@ -346,6 +362,7 @@ describe("stacked run whose agent committed its own work before the base merged"
     fx = new Fixture();
     resetStackBaseRelease();
     // The delivery code runs git in process.cwd(); point it at the run clone.
+    rewordCwd = fx.run;
     Utils.executeGitCommand = (args, options) =>
       originals.executeGitCommand(args, {
         ...options,
@@ -359,6 +376,7 @@ describe("stacked run whose agent committed its own work before the base merged"
   });
   afterEach(() => {
     Object.assign(Utils, originals);
+    rewordCwd = undefined;
     runContext.options = savedOptions;
     fx.cleanup();
     resetStackBaseRelease();
@@ -444,6 +462,7 @@ describe("a run whose agent moved its branch onto another branch's commits", () 
     // The run started at feature/a with nothing done yet.
     git(fx.run, "checkout", "--quiet", "--", ".");
     git(fx.run, "reset", "--quiet", "--hard", fx.aHead);
+    rewordCwd = fx.run;
     Utils.executeGitCommand = (args, options) =>
       originals.executeGitCommand(args, {
         ...options,
@@ -458,6 +477,7 @@ describe("a run whose agent moved its branch onto another branch's commits", () 
   });
   afterEach(() => {
     Object.assign(Utils, originals);
+    rewordCwd = undefined;
     runContext.options = savedOptions;
     fx.cleanup();
   });

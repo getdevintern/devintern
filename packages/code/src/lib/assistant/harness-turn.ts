@@ -16,7 +16,8 @@
  */
 
 import {
-  classifyUsageLimitAtExit,
+  classifyHarnessLimit,
+  collectStreamedRunEvents,
   createAgentEventStream,
   createUsageLimitIdleWatch,
   reapTree,
@@ -32,6 +33,7 @@ import type {
   McpServerConfig,
   ResolvedSandbox,
   SandboxPolicy,
+  StreamedRunEvents,
 } from "@devintern/agent-harness";
 
 import { createHarnessLogSink } from "../observability/harness-logs";
@@ -341,12 +343,28 @@ async function launchTurn(
       }
     : built;
   let answered = false;
+  // A failed turn's error waits until the exit is judged: a usage limit is
+  // reported by the rejection instead.
+  let heldError: AgentStreamEvent | undefined;
   const events = createAgentEventStream(harness, {
     ...options,
     onEvent: (event) => {
+      if (event.type === "error") {
+        heldError = event;
+        return;
+      }
       if (event.type === "done") answered = true;
       spec.onEvent(event);
     },
+  });
+  // A page chat (open to `act`) must not inherit the workspace secrets the
+  // worker merged into process.env.
+  const env = spec.pageChat ? pageChatSpawnEnv(invocation.env) : harnessSpawnEnv(invocation.env);
+  const limitEvents = collectStreamedRunEvents(harness, {
+    args: invocation.args,
+    cwd: spec.cwd,
+    env: env ?? process.env,
+    now: Date.now,
   });
   let spawned: Awaited<ReturnType<typeof spawnAgent>>;
   try {
@@ -357,9 +375,7 @@ async function launchTurn(
         spawnOptions: {
           cwd: spec.cwd,
           stdio: HEADLESS_AGENT_STDIO,
-          // A page chat (open to `act`) must not inherit the workspace secrets
-          // the worker merged into process.env.
-          env: spec.pageChat ? pageChatSpawnEnv(invocation.env) : harnessSpawnEnv(invocation.env),
+          env,
         },
         sandbox,
         policy: { ...spec.policy, workingDir: spec.cwd },
@@ -380,6 +396,10 @@ async function launchTurn(
     child: spawned.child,
     harness,
     events,
+    limitEvents,
+    releaseError: () => {
+      if (heldError) spec.onEvent(heldError);
+    },
     answered: () => answered,
     timeoutMs: (deps.timeoutMs ?? timeoutMs)(),
     cleanup: () => {
@@ -394,6 +414,10 @@ interface TurnProcess {
   child: Awaited<ReturnType<typeof spawnAgent>>["child"];
   harness: AgentHarness;
   events: ReturnType<typeof createAgentEventStream>;
+  /** Typed events that decide whether the turn hit a usage limit. */
+  limitEvents: StreamedRunEvents;
+  /** Delivers the turn's `error` event, held back until it is known not to be a usage limit. */
+  releaseError: () => void;
   /** Whether the event stream has delivered the turn's result (`done`). */
   answered: () => boolean;
   timeoutMs: number;
@@ -439,10 +463,12 @@ function watchTurnProcess(turn: TurnProcess): RunningAssistantTurn {
     child.stdout?.on("data", (data: Buffer) => {
       stdout += data.toString();
       if (!killed) events.write(data);
+      turn.limitEvents.stdout(data);
       idleWatch.onOutput("stdout", stdout);
     });
     child.stderr?.on("data", (data: Buffer) => {
       stderr += data.toString();
+      turn.limitEvents.stderr(data);
       idleWatch.onOutput("stderr", stderr);
     });
     let spawnFailed = false;
@@ -457,6 +483,7 @@ function watchTurnProcess(turn: TurnProcess): RunningAssistantTurn {
     const settle = (code: number | null): void => {
       if (spawnFailed) return;
       if (timedOut) {
+        turn.releaseError();
         reject(
           new Error(`${harness.displayName} timed out after ${describeTimeout(turn.timeoutMs)}`),
         );
@@ -465,16 +492,18 @@ function watchTurnProcess(turn: TurnProcess): RunningAssistantTurn {
       // A turn that was stopped is not judged: its output is cut off.
       const usage = killed
         ? { limited: false as const }
-        : classifyUsageLimitAtExit({
+        : classifyHarnessLimit(harness, {
             exitCode: code,
             stdout,
             stderr,
+            events: turn.limitEvents.finish(),
             isComplete: () => turn.answered(),
           });
       if (usage.limited) {
         reject(new UsageLimitError(usage.resetsAt, usage.period, usage.source));
       } else {
         if (!killed) events.finish(code ?? 1, stderr);
+        turn.releaseError();
         resolve();
       }
     };

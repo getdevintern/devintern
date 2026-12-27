@@ -147,8 +147,8 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Surface: `devintern worker` surface
 - Status: `partial`
 - Evidence: `tests/local/worker-open-pr-limit.test.ts` (`bun run --filter @devintern/e2e test`). With `max_open_prs = 1` and one open PR, a second ready GitHub issue gets no run, no agent and no write over several polls; the log, `worker queue` (text and `--json`), `worker status` (text and `--json`) and `/api/queue` name the limit; an ad-hoc task still runs; merging the open PRs starts the untouched issue.
-- Missing: Sentry fixes, automations, two tickets in one poll, reloads, and Bitbucket (unit tests only); GitLab merge requests.
-- Last reviewed: 2026-12-25
+- Missing: Sentry and Datadog fixes, and Bitbucket (unit tests only).
+- Last reviewed: 2026-12-27
 
 ### `max_runs_per_day` holds new jobs and a raised cap releases them
 
@@ -183,6 +183,52 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Evidence: `tests/local/worker-automation-start-failure.test.ts` (`bun run --filter @devintern/e2e test`). With the remote restored, the catch-up succeeds and the cursor is back on the regular schedule. With the cause left in place (remote, or `prompt_file`), the catch-up records a second failed run, logs `not retried until the next scheduled occurrence`, and leaves no pending catch-up.
 - Missing: waiting out the real 5 minute delay (the test moves the durable cursor between a stop and a start).
 - Last reviewed: 2026-12-22
+
+### `max_open_prs` holds scheduled automations with `open_pr = true` and runs a held one once
+
+- Gap id: `e2e-worker-daemon-open-pr-limit-automations`
+- Surface: `devintern worker` surface
+- Status: `default`
+- Evidence: `tests/local/worker-open-pr-limit.test.ts` (`bun run --filter @devintern/e2e test`). At the limit, an `open_pr = true` automation that missed three occurrences starts no run, agent or PR and stays due, while an automation without `open_pr` runs twice, each time in a scheduler pass that checks the held one first. The dashboard's **Run now** starts it at the limit and leaves the held occurrence due. After the merge it runs once, the cursor moves one interval ahead, and it does not run again once its own PR is merged too.
+- Missing: waiting out real intervals (the test moves the durable cursors); GitLab and Bitbucket repositories; live GitHub behavior, which a fake cannot prove.
+- Observed (unconfirmed intent): `worker run-now` does not start automations, held or not; it only drains new tasks. The docs give **Run now** in the dashboard as the way to start one early, so the test uses that.
+- Last reviewed: 2026-12-26
+
+### `max_open_prs` lets only one of two tickets that become ready in the same poll start
+
+- Gap id: `e2e-worker-daemon-open-pr-limit-same-poll`
+- Surface: `devintern worker` surface
+- Status: `default`
+- Evidence: `tests/local/worker-open-pr-limit.test.ts` (`bun run --filter @devintern/e2e test`). Two GitHub issues are ready before the worker starts, no PR is open, and the first agent is held mid-run. The other issue gets no run, comment or label write over several polls, and `worker queue --json` names the limit with `0 of 1 ... and 1 started run may open another`. An ad-hoc task then runs beside the first one, so repository concurrency is not what holds the issue. One PR opens; after its merge the second issue runs.
+- Missing: two teams or trackers that share a repository; GitLab and Bitbucket repositories; live GitHub behavior, which a fake cannot prove.
+- Last reviewed: 2026-12-26
+
+### A changed `max_open_prs` applies on reload, and a repo's value replaces the default
+
+- Gap id: `e2e-worker-daemon-open-pr-limit-reload`
+- Surface: `devintern worker` surface
+- Status: `default`
+- Evidence: `tests/local/worker-open-pr-limit.test.ts` (`bun run --filter @devintern/e2e test`). While `[defaults] max_open_prs = 1` holds an issue, adding `max_open_prs = 0` to the `[[repos]]` entry starts it in the same worker process with the first PR still open. `worker status --json` lists the repository at 1 of 1 before the edit and has no `openPrLimits` after it, because `0` means no limit.
+- Missing: raising, lowering or adding a limit on reload; a non-zero repository value; live GitHub behavior, which a fake cannot prove. `worker status` reads `workspace.toml` itself, so the started ticket, not the status, proves the reload.
+- Last reviewed: 2026-12-26
+
+### A tracker search outage while polling loses no ticket
+
+- Gap id: `e2e-worker-daemon-tracker-search-outage`
+- Surface: `devintern worker` surface
+- Status: `default`
+- Evidence: `tests/local/worker-tracker-outage.test.ts` (`bun run --filter @devintern/e2e test`). After one Jira ticket ran, the search answers 503 and then 401 over several ticks, and a second ticket is created meanwhile. The worker stays up, logs `polling tick failed` with each status, keeps the poll cursor, and starts no run, agent or write, including after a restart during the outage. After recovery the second ticket runs exactly once and the first does not run again.
+- Missing: other trackers; outages of other Jira routes; network errors and timeouts; retries (the test sets `DEVINTERN_FETCH_MAX_RETRIES=0`); an outage longer than the change detector's lookback window. Live Jira behavior is unproven, since a fake cannot detect provider drift.
+- Last reviewed: 2026-12-27
+
+### `max_open_prs` on a GitLab repository releases on a merged or closed merge request
+
+- Gap id: `e2e-worker-daemon-open-pr-limit-gitlab`
+- Surface: `devintern worker` surface
+- Status: `default`
+- Evidence: `tests/local/worker-open-pr-limit-gitlab.test.ts` (`bun run --filter @devintern/e2e test`). With `max_open_prs = 1`, a polled Jira ticket opens a merge request and a second one gets no run, agent, comment or transition, with the limit as its reason in `worker queue --json`. Merging the first merge request in one case, and closing it unmerged in the other, releases the second, which runs once.
+- Missing: automations and same-poll tickets on GitLab; GitLab Issues as the tracker; relay-delivered close events. Live GitLab behavior is unproven, since a fake cannot detect provider drift.
+- Last reviewed: 2026-12-27
 
 ## Backlog
 
@@ -311,9 +357,12 @@ Run: `bun run --filter @devintern/e2e test` (needs `bun run --filter @getdevinte
 
 ### `tests/local/worker-open-pr-limit.test.ts`
 
-- Proves: `max_open_prs` holds a ready polled ticket without touching it, shows why, lets a person's task run, and starts the ticket once the worker sees the open PRs merged.
+- Proves: `max_open_prs` holds a ready polled ticket without touching it, shows why, lets a person's task run, and starts the ticket once the worker sees the open PRs merged. Three more tests cover the other cases:
+  - An `open_pr = true` automation is held, can be started with **Run now**, and catches up once after the merge. Its interval is 10 minutes, much longer than the test, so a second scheduled run could only be a replayed occurrence. The cursors are moved, not waited for.
+  - Of two issues ready in the same poll, one starts and the other waits for its PR. `helpers/agent-gate.ts` keeps the first run in progress meanwhile.
+  - `max_open_prs = 0` on the `[[repos]]` entry replaces the default on a live reload and starts the held issue.
 - Run: `bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test` (or `bun test tests/local/worker-open-pr-limit.test.ts` from `packages/e2e`).
-- Prerequisites: the built CLI and `git`. No network or credentials. About 15 s.
+- Prerequisites: the built CLI and `git`. No network or credentials. About 2 minutes for the four tests.
 
 ### `tests/local/worker-host-admission.test.ts`
 
@@ -327,3 +376,15 @@ Run: `bun run --filter @devintern/e2e test` (needs `bun run --filter @getdevinte
 - Proves: an automation occurrence that cannot start (unreachable remote, missing `prompt_file`) is recorded as a failed run and retried once: the catch-up succeeds when the cause is fixed, and a second failure waits for the next scheduled occurrence. The unreachable-remote and missing-file runs make no agent call.
 - Run: `bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test` (or `bun test tests/local/worker-automation-start-failure.test.ts` from `packages/e2e`).
 - Prerequisites: the built CLI and `git`. No network or credentials. About 15 s.
+
+### `tests/local/worker-tracker-outage.test.ts`
+
+- Proves: a tracker search outage (503, then 401) does not move the poll cursor or start work, the worker survives it and a restart, and a ticket created meanwhile runs exactly once after recovery. `FakeJiraTracker.failSearches(status)` makes the outage.
+- Run: `bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test` (or `bun test tests/local/worker-tracker-outage.test.ts` from `packages/e2e`).
+- Prerequisites: the built CLI and `git`. No network or credentials. About 15 s.
+
+### `tests/local/worker-open-pr-limit-gitlab.test.ts`
+
+- Proves: `max_open_prs` holds a polled ticket while a GitLab merge request is open, and releases it when the merge request is merged, or closed without merging. `poll_interval = 1` also drives the merge request poller, as in the GitHub test, so the release takes seconds.
+- Run: `bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test` (or `bun test tests/local/worker-open-pr-limit-gitlab.test.ts` from `packages/e2e`).
+- Prerequisites: the built CLI and `git`. No network or credentials. About 40 s for the two cases.

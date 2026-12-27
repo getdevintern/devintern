@@ -158,6 +158,54 @@ export async function fetchRemoteBranch(
 }
 
 /**
+ * Fetch `branch` and return the commit `origin` has for it, without touching
+ * any local branch.
+ */
+export async function fetchRemoteTip(
+  branch: string,
+  options?: { verbose?: boolean; cwd?: string },
+): Promise<{ success: true; commit: string } | { success: false; error?: string }> {
+  const fetch = await Utils.fetchRemoteBranch(branch, options);
+  if (!fetch.success) return { success: false, error: fetch.error };
+  const tip = await Utils.executeGitCommand(
+    ["rev-parse", "--verify", `refs/remotes/origin/${branch}^{commit}`],
+    options,
+  );
+  return tip.success
+    ? { success: true, commit: tip.output.trim() }
+    : { success: false, error: tip.error };
+}
+
+/**
+ * Pull `origin/<branch>` into the checked-out branch, merging when the two
+ * diverged. The explicit flags keep the host's `pull.rebase` and `pull.ff`
+ * from changing the outcome. A merge this pull started and could not finish is
+ * aborted, so the checkout stays clean at its local commits; one that was
+ * already in progress is left alone.
+ */
+export async function pullWithoutLeftovers(
+  branch: string,
+  options?: { verbose?: boolean; cwd?: string },
+): Promise<{ success: boolean; output: string; error?: string }> {
+  const merging = async () =>
+    (await Utils.executeGitCommand(["rev-parse", "--verify", "--quiet", "MERGE_HEAD"], options))
+      .success;
+  const mergingBefore = await merging();
+  const pull = await Utils.executeGitCommand(
+    ["pull", "--no-rebase", "--ff", "--no-edit", "origin", `refs/heads/${branch}`],
+    options,
+  );
+  if (!pull.success && !mergingBefore && (await merging())) {
+    const abort = await Utils.executeGitCommand(["merge", "--abort"], options);
+    if (!abort.success) {
+      console.warn(`⚠️  Could not abort the merge the pull started: ${abort.error}`);
+    }
+  }
+  // A conflicting merge reports on stdout, leaving stderr with the fetch notes.
+  return pull.success ? pull : { ...pull, error: [pull.error, pull.output].join("\n").trim() };
+}
+
+/**
  * Pull latest commits for a branch from `origin`.
  *
  * Resolves a missing preferred name to the repository default first so a
@@ -165,13 +213,15 @@ export async function fetchRemoteBranch(
  * Fetches the branch from `origin` when it is not available locally before checkout.
  *
  * @param branch - Branch to update
- * @param options - Verbose logging
+ * @param options - Verbose logging. `startFromRemote` (worker checkouts) only
+ * fetches and detaches at the remote tip, leaving local branches where they are.
  */
 export async function pullLatestChanges(
   branch: string,
   options?: {
     verbose?: boolean;
     cwd?: string;
+    startFromRemote?: boolean;
   },
 ): Promise<{ success: boolean; message: string }> {
   const verbose = options?.verbose ?? false;
@@ -203,6 +253,10 @@ export async function pullLatestChanges(
 
     const invalid = branchNameError(branch);
     if (invalid) return { success: false, message: `Invalid branch name: ${invalid}` };
+
+    if (options?.startFromRemote) {
+      return await detachAtRemoteTip(branch, { verbose, cwd });
+    }
 
     const currentBranch = await Utils.getCurrentBranch(cwd);
 
@@ -265,10 +319,7 @@ export async function pullLatestChanges(
     }
 
     // Pull latest changes
-    const pullResult = await Utils.executeGitCommand(["pull", "origin", `refs/heads/${branch}`], {
-      verbose,
-      cwd,
-    });
+    const pullResult = await pullWithoutLeftovers(branch, { verbose, cwd });
 
     if (pullResult.success) {
       return {
@@ -289,10 +340,26 @@ export async function pullLatestChanges(
   }
 }
 
+/** Put the checkout on what `origin` has for `branch`, on a detached HEAD. */
+async function detachAtRemoteTip(
+  branch: string,
+  options: { verbose?: boolean; cwd?: string },
+): Promise<{ success: boolean; message: string }> {
+  const tip = await fetchRemoteTip(branch, options);
+  const checkout = tip.success
+    ? await Utils.executeGitCommand(["checkout", "--detach", tip.commit], options)
+    : tip;
+  return checkout.success
+    ? { success: true, message: `Checked out the latest remote '${branch}'` }
+    : { success: false, message: `Failed to update to remote '${branch}': ${checkout.error}` };
+}
+
 Object.assign(Utils, {
   resolveDefaultBranch,
   getMainBranchName,
   getCachedDefaultBranch,
   fetchRemoteBranch,
+  fetchRemoteTip,
+  pullWithoutLeftovers,
   pullLatestChanges,
 });

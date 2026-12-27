@@ -29,9 +29,9 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Surface: External dependency: relay `register-source`, Trello webhooks
 - Status: `default`
 - Evidence: `tests/local/worker-connect-trackers.test.ts`; `bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test`. Text and `--json` success with a short board id, missing variables, and a 401 on webhook creation
-- Missing: the live Trello and relay contracts; `--team`; connecting a board that already has the webhook; an unknown board id; a callback URL that fails Trello's `HEAD` probe.
+- Missing: the live Trello and relay contracts; `--team`; an unknown board id; a callback URL that fails Trello's `HEAD` probe.
 - Observed (unconfirmed intent), asserted: when webhook creation fails, the relay source stays registered and stays in `relay.json`.
-- Last reviewed: 2026-12-15
+- Last reviewed: 2026-12-27
 
 ### `worker connect asana` (offline): relay source, then the project webhook with its handshake
 
@@ -39,9 +39,9 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Surface: External dependency: relay `register-source`, Asana webhooks (`X-Hook-Secret` handshake)
 - Status: `default`
 - Evidence: `tests/local/worker-connect-trackers.test.ts`; `bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test`. Text and `--json` success, missing variables, a 403 on webhook creation, and a relay that does not echo `X-Hook-Secret`
-- Missing: the live Asana and relay contracts (the fakes only model the handshake: the fake Asana posts a secret to the fake ingest route, which echoes it); `X-Hook-Signature` on later deliveries; `--team`; connecting a project that already has the webhook.
+- Missing: the live Asana and relay contracts (the fakes only model the handshake: the fake Asana posts a secret to the fake ingest route, which echoes it); `X-Hook-Signature` on later deliveries; `--team`.
 - Observed (unconfirmed intent), asserted: when webhook creation fails, the relay source stays registered and stays in `relay.json`.
-- Last reviewed: 2026-12-15
+- Last reviewed: 2026-12-27
 
 ### `worker connect azure-devops` (offline): relay source, then two service-hook subscriptions
 
@@ -145,10 +145,10 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Surface: External dependency: relay `register-source`, Linear GraphQL `webhookCreate`
 - Status: `default`
 - Evidence: `tests/local/worker-connect-trackers.test.ts`; `bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test`. Success: one `register-source` for `linear` with a generated 64-hex-character secret, then one `webhookCreate` with the returned ingest URL, that same secret, `allPublicTeams: true`, `resourceTypes: ["Issue"]`, and the API key as `Authorization`. Failures, each exit 1 with one error line and no stack trace: `LINEAR_API_KEY` unset, `webhookCreate.success: false`, a GraphQL `AUTHENTICATION_ERROR`, and an HTTP 401 for a wrong key. Neither the key nor the secret appears in output or fixture files.
-- Missing: the live Linear and relay contracts; `Linear-Signature` verification of later deliveries; `--team`; `--json`; connecting a workspace that already has the webhook; the automatic API-key fallback on a relay without Linear OAuth.
+- Missing: the live Linear and relay contracts; `Linear-Signature` verification of later deliveries; `--json`; connecting a workspace that already has the webhook; the automatic API-key fallback on a relay without Linear OAuth.
 - Observed (unconfirmed intent), asserted: when webhook creation fails (all three Linear failures above), the relay source stays registered with its secret and stays in `relay.json`.
 - Observed (unconfirmed intent), asserted: without `LINEAR_API_KEY` no source is registered, but the key is checked only after relay requests have been sent (`issue-token` and the worker registration).
-- Last reviewed: 2026-12-16
+- Last reviewed: 2026-12-27
 
 ### worker connect jira --api-token registers the relay source and prints the ingest-URL admin steps
 
@@ -253,6 +253,25 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Missing: the live contracts; `--disconnect` with nothing connected; a GitLab error other than 404 on delete; a relay that refuses the removal after the hook is gone; several projects.
 - Observed (unconfirmed intent), not asserted: after a successful `--disconnect` the last line still reads `All workspace GitLab projects are connected for relay delivery.`
 - Last reviewed: 2026-12-25
+
+### `worker connect --team` in a multi-team workspace (offline)
+
+- Gap id: `e2e-relay-connect-team`
+- Surface: External dependency: relay `register-source`, Linear webhooks, per-team credentials
+- Status: `default`
+- Evidence: `tests/local/worker-connect-team.test.ts`; `bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test`. Two Linear teams (`env_file` and namespaced `.env` keys): refusal without `--team`, each team's own key and connection, both owned in `worker status --json`; `--team` omitted with one Linear team
+- Missing: the live Linear and relay contracts; `--team` with trackers other than Linear and with OAuth sign-in (stored tokens per team); inline `[teams.env]` credentials; `--team` with `--json`; an unknown team or one that uses another tracker (validation is in `worker-connect.test.ts`); a relay without team-scoped registrations; whether a worker then receives each team's events through these connections.
+- Last reviewed: 2026-12-27
+
+### `worker connect trello` and `asana` a second time (offline)
+
+- Gap id: `e2e-relay-connect-existing-webhook`
+- Surface: External dependency: relay `register-source`, Trello and Asana webhooks
+- Status: `default`
+- Evidence: `tests/local/worker-connect-existing-webhook.test.ts`; `bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test`. The second run exits 1 with the tracker's refusal; the first webhook, the ingest URL, and `relay.json` sources are unchanged
+- Missing: the live contracts. Neither provider documents the duplicate case: Trello's 400 and text come from a user's quoted error, and Asana's 403 is reported in its forum without a body, so the fake's message text is assumed. Also the live relay returning the same ingest URL (modelled from "stable ingest URL" in the docs; if it returns a new URL, a second webhook would be created); Azure DevOps and Linear; `--json` and `--team` on the second run.
+- Observed (unconfirmed intent), asserted: connect does not look for an existing webhook, so running it again on a working setup exits 1 and reports a connect failure that does not say the connection already works.
+- Last reviewed: 2026-12-27
 
 ## Test notes
 
@@ -497,6 +516,32 @@ assertion does not print them.
 
 Prerequisite: the built CLI only. No account, Linear workspace, Jira site, or
 network access.
+
+```sh
+bun run --filter @getdevintern/code build
+bun run --filter @devintern/e2e test
+```
+
+### `worker connect --team` and a second connect (offline)
+
+Both reuse `helpers/connect-fixture.ts`. A tracker that sets
+`persistentSources` gets a relay that returns the same ingest URL for the same
+source and team and lists every registered source.
+
+- `tests/local/worker-connect-team.test.ts`: with two Linear teams,
+  `connect linear --api-key` without `--team` exits 1, names both, and sends
+  nothing to the relay or Linear. With `--team`, the webhook is created with
+  that team's key (never the other's or the shell's), only that team is
+  recorded, the files holding the configuration and keys are unchanged, and
+  after both connects `worker status --json` lists both as owned with no
+  conflicts. With one Linear team, `--team` can be left out.
+- `tests/local/worker-connect-existing-webhook.test.ts`: the same
+  `connect trello` or `connect asana` command twice. The fakes refuse the
+  duplicate (`refuseDuplicates`, off by default). The second run exits 1 with
+  that error and no success line; the first webhook remains, its ingest URL
+  still answers, and no credential is printed.
+
+Prerequisite: the built CLI only. No account or network access.
 
 ```sh
 bun run --filter @getdevintern/code build

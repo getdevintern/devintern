@@ -7,7 +7,11 @@
  * native `estimate` field.
  */
 
-import { fetchWithPinnedAuth, LinearClient } from "@devintern/task-trackers";
+import {
+  fetchWithPinnedAuth,
+  LinearClient,
+  uniqueAttachmentTarget,
+} from "@devintern/task-trackers";
 import type {
   LinearAgentActivityContent,
   LinearAgentExternalUrl,
@@ -41,7 +45,7 @@ import type {
   ClarityAssessmentLike,
   EstimationResultLike,
 } from "../shared/markdown-comment-formatter";
-import { resolveAttachmentPath, uniqueAttachmentTarget } from "../shared/attachment-path";
+import { resolveAttachmentPath } from "../shared/attachment-path";
 import { mkdirSync, writeFileSync } from "fs";
 import path from "path";
 

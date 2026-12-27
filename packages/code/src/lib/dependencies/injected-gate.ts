@@ -30,6 +30,7 @@ export function evaluateInjectedTaskGate(
       kind: "blocked",
       reason: `depends on ${task.dependsOn.join(", ")}, but ${dependenciesUnsupported}`,
       statuses: [],
+      mergeStateLookups: [],
     };
   }
   return evaluateDependencyGate(

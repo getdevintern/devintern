@@ -100,8 +100,8 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Surface: External dependency: source control / webhook delivery
 - Status: `default`
 - Evidence: `tests/local/webhook-github-review.test.ts` (`bun run --filter @devintern/e2e test`)
-- Missing: Review `commented` without an `@mention`, `dismissed` reviews and closed or merged PRs (payload-level skips not exercised); a `pull_request_review` from a reviewer without write access (the gate is shared and is covered through `issue_comment`, see `e2e-webhook-github-mention-write-access`); a real GitHub instance.
-- Last reviewed: 2026-12-22
+- Missing: A `pull_request_review` from a reviewer without write access (the gate is shared and is covered through `issue_comment`, see `e2e-webhook-github-mention-write-access`); a real GitHub instance.
+- Last reviewed: 2026-12-27
 
 ### webhook serve: a GitHub review run that rebases or amends the PR branch replaces it with a lease
 
@@ -141,8 +141,8 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Surface: External dependency: source control / webhook delivery
 - Status: `default`
 - Evidence: `tests/local/webhook-github-issue-comment.test.ts` (`bun run --filter @devintern/e2e test`)
-- Missing: A `pull_request_review` mention on a closed PR; a failed reply post or an unreadable PR state; a real GitHub instance.
-- Last reviewed: 2026-12-22
+- Missing: A failed reply post or an unreadable PR state; a real GitHub instance.
+- Last reviewed: 2026-12-27
 
 ### `e2e-webhook-github-crash-recovery`: a review delivery cut off by a server crash runs once after restart
 
@@ -165,9 +165,9 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Surface: External dependency: source control / webhook delivery
 - Status: `default`
 - Evidence: `tests/local/webhook-review-hooks.test.ts` (`bun run --filter @devintern/e2e test`)
-- Missing: A rejecting `pre-push` hook (local validation and the real push); a repair turn that commits itself; auto-review combined with hooks; a real GitHub instance.
+- Missing: A repair turn that commits itself; auto-review combined with hooks; a real GitHub instance.
 - Observed (unconfirmed intent): when the retry budget runs out, the run is recorded `failed` (stage `commit`) but the delivery is marked processed and the queue row removed, so redelivering it does not retry and nothing is posted to the PR.
-- Last reviewed: 2026-12-23
+- Last reviewed: 2026-12-27
 
 ### `e2e-webhook-usage-limit-failover-github`: a usage-limited GitHub review is finished once by the next harness
 
@@ -203,6 +203,56 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Missing: A real GitHub App: the endpoint shapes and JWT rules come from the product's schemas and GitHub's API docs, so a fake cannot detect provider drift. Also a token that expires mid-run, a suspended installation or missing App permissions, an unreadable or malformed key, `issue_comment` runs with an App, and Git push authentication (the push goes to a local bare remote; the docs require separate Git credentials).
 - Observed (unconfirmed intent): a review on a repository without the App is classified as transient, so its queue row stays `pending` after the error, unlike the 404 of an unknown PR, which settles. The tests do not pin this.
 - Last reviewed: 2026-12-25
+
+### `e2e-webhook-auto-review-before-push`: `WEBHOOK_AUTO_REVIEW=true` runs the self-review loop on a review fix before it is pushed
+
+- Surface: External dependency: source control / webhook delivery
+- Status: `default`
+- Evidence: `tests/local/webhook-auto-review.test.ts` (`bun run --filter @devintern/e2e test`)
+- Missing: Auto-review combined with Git hooks (the re-validation after the loop) or with a rewritten branch; the trigger phrases that start the loop alone; a loop that fails, hits a usage limit or is refused by the provider's network; the default cap of 2 and the deprecated `WEBHOOK_AUTO_REVIEW_MAX_ITERATIONS`; GitLab. Live behavior is unproven: the reviewer is a fixture with canned verdicts, so a real agent's review output and a real GitHub instance are not covered.
+- Last reviewed: 2026-12-26
+
+### `e2e-webhook-provider-network-block`: a review whose agent is refused by the provider's network (HTTP 403) moves to the next harness, or waits, and is not counted as failed
+
+- Surface: External dependency: agent CLI provider access / GitHub webhook delivery
+- Status: `default`
+- Evidence: `tests/local/webhook-provider-network-block.test.ts` (`bun run --filter @devintern/e2e test`)
+- Missing: Live behavior is unproven: a stub prints the refusal text and result event, so a change in Claude Code's wording or events goes unnoticed. Also the retry when the 5-minute cooldown ends, its doubling to 30 minutes, and the return to claude-code without a restart (no override shortens the cooldown); a refusal in a hook repair or auto-review turn; `issue_comment` and GitLab events.
+- Last reviewed: 2026-12-26
+
+### `e2e-webhook-github-ip-validation`: `WEBHOOK_VALIDATE_IP=true` refuses deliveries from outside GitHub's hook ranges
+
+- Surface: External dependency: source control / webhook delivery
+- Status: `default`
+- Evidence: `tests/local/webhook-ip-validation.test.ts` (`bun run --filter @devintern/e2e test`)
+- Missing: Whether the ranges are current: they are hard-coded in the product (IPv4 only), GitHub can change its published list, and an offline test cannot notice. Only 140.82.112.0/20 is exercised. Also `X-Real-IP`, a real reverse proxy, and GitLab deliveries.
+- Observed (unconfirmed intent): a request with neither `X-Forwarded-For` nor `X-Real-IP` has the address `unknown` and skips the check, although the docs say requests outside the ranges are rejected. The first `X-Forwarded-For` entry is trusted, so behind a proxy that appends to the header a sender can claim an address inside a range. The signature is still required in both cases. The tests do not pin this.
+- Last reviewed: 2026-12-26
+
+### `e2e-webhook-github-review-payload-skips`: comment reviews without a mention, dismissed reviews, and reviews on closed or merged PRs start nothing
+
+- Surface: External dependency: source control / webhook delivery
+- Status: `default`
+- Evidence: `tests/local/webhook-github-review-states.test.ts` (`cd packages/e2e && bun test tests/local/webhook-github-review-states.test.ts`)
+- Missing: Live behavior is unproven: the payloads are written by hand, so a change in the fields or values GitHub sends goes unnoticed. Also `edited` reviews, a review with an empty body, and a review whose PR closes after the delivery was sent.
+- Last reviewed: 2026-12-27
+
+### `e2e-webhook-github-closed-pr-review-mention`: a review that mentions the bot on a merged or closed PR gets one reply and no run
+
+- Surface: External dependency: source control / webhook delivery
+- Status: `default`
+- Evidence: `tests/local/webhook-github-review-states.test.ts` (`cd packages/e2e && bun test tests/local/webhook-github-review-states.test.ts`)
+- Missing: Live behavior is unproven (fake GitHub, hand-written payloads). A mention only in an inline comment of the review; a review by a user without push access (covered through `issue_comment`); a failed reply post.
+- Last reviewed: 2026-12-27
+
+### `e2e-webhook-review-pre-push-hook`: a webhook review run repairs a rejecting `pre-push` hook, or pushes nothing
+
+- Surface: External dependency: source control / webhook delivery
+- Status: `default`
+- Evidence: `tests/local/webhook-review-hooks.test.ts` (`cd packages/e2e && bun test tests/local/webhook-review-hooks.test.ts`)
+- Missing: Live behavior is unproven (local bare repository, stub agent). A repair turn that commits or pushes itself; a hook that keeps rejecting only the real push; a branch the agent rewrote; hooks combined with auto-review; GitLab reviews; server-side hooks.
+- Observed (unconfirmed intent): when the repair turn leaves its fix uncommitted, the run adds it with `git commit --amend --no-verify`, so a `pre-commit` hook does not see the repair, while `docs/code/usage.md` says of `--hook-retries` "never `--no-verify`". The pushes themselves always run the `pre-push` hook. A repair turn that does not fix the hook ends the run at once, with the rest of `HOOK_RETRIES` unused. A run that gives up is recorded `failed` (stage `publish`) and the delivery settles with nothing posted to the PR, so the reviewer is not told. The tests do not pin the amend.
+- Last reviewed: 2026-12-27
 
 ## Backlog
 
@@ -590,3 +640,105 @@ and the base64 form), every JWT, the installation tokens, the personal token and
 the webhook secret are checked absent from server output and from every file under
 the scenario root; the only match allowed is the key file the test wrote. All
 other HTTP(S) goes to a refusing proxy, which must record nothing.
+
+### Self-review before the push
+
+`tests/local/webhook-auto-review.test.ts` uses the GitHub review scenario above.
+`E2E_AUTO_REVIEW_FIX_NOTE` makes the fixture agent's self-review fix add its own
+line, so the feedback fix and the self-review fix are separate commits. It needs
+only the built CLI:
+
+```sh
+bun run --filter @getdevintern/code build
+cd packages/e2e && bun test tests/local/webhook-auto-review.test.ts
+```
+
+- `WEBHOOK_AUTO_REVIEW=true`: the agent runs review feedback, self-review, fix,
+  self-review. The only push comes after the loop, and the new head is the
+  self-review fix on top of the feedback fix on top of the old head.
+- Setting off: only the feedback turn runs, and one commit is pushed.
+- `AUTO_REVIEW_ITERATIONS=1` with a reviewer that never approves: one fix cycle,
+  stop reason `cap`, and both fixes are still pushed once.
+
+Each case also checks one `hooray` reaction, one `succeeded` run, and that the
+token and webhook secret are absent from server output and from every file under
+the scenario root.
+
+### Refused provider network in webhook review runs
+
+`tests/local/webhook-provider-network-block.test.ts` uses the same scenario with
+a claude-code stub from `helpers/harness-stubs.ts` that ends with the refusal
+Claude Code reports (HTTP 403). It needs only the built CLI:
+
+```sh
+bun run --filter @getdevintern/code build
+cd packages/e2e && bun test tests/local/webhook-provider-network-block.test.ts
+```
+
+- `AGENT_HARNESS=claude-code,codex`: each harness starts once and codex finishes
+  the review with one push and one `hooray` reaction. The run history holds a
+  `deferred` and a `succeeded` run, `GET /health` shows no usage limit, and a
+  redelivery runs nothing.
+- claude-code alone: the log names the cause and a future retry time, the event
+  stays `pending` with no attempt used, nothing is pushed or written to GitHub,
+  `GET /health` answers 200, and a redelivery gets 409. The cooldown is not
+  waited out: the server is restarted with a working agent, recovers the event
+  and runs it once.
+
+### GitHub IP validation
+
+`tests/local/webhook-ip-validation.test.ts` sends signed deliveries with an
+`X-Forwarded-For` header. It needs only the built CLI:
+
+```sh
+bun run --filter @getdevintern/code build
+cd packages/e2e && bun test tests/local/webhook-ip-validation.test.ts
+```
+
+- Setting on: a review and a comment from a documentation address, and from the
+  first address after a listed range, get 403. The comment from inside the range
+  with a wrong signature gets 401. None of them adds a queue row or a GitHub
+  request. The same comment, signed, from inside the range is then accepted and
+  settles, which also shows no refused review was waiting in the queue.
+- Setting off: the outside address is accepted.
+
+The accepted deliveries are comments that do not mention the bot, so they settle
+without an agent run.
+
+### GitHub review and pull request states
+
+`tests/local/webhook-github-review-states.test.ts` sends signed
+`pull_request_review` deliveries to one server per test. It needs only the built
+CLI:
+
+```sh
+bun run --filter @getdevintern/code build
+cd packages/e2e && bun test tests/local/webhook-github-review-states.test.ts
+```
+
+- Skips: a comment review without a mention, a dismissed review that does
+  mention the bot, and `changes_requested` reviews on a closed and a merged PR,
+  with and without an `@` for somebody else. Each is answered 200 and logs its
+  reason, with no agent run, push, comment or reaction. Those refused on the
+  payload also cause no GitHub request.
+- Closed-PR mention: a review that mentions the bot on a merged and on a closed
+  PR gets one comment naming the state, and a redelivery adds nothing. The same
+  mention sent as a PR comment is answered with identical text. No agent runs.
+
+Both tests end with a comment review that mentions the bot on the open PR, which
+runs once on the same server and pushes one commit. A refusing proxy records any
+request that leaves loopback; there must be none.
+
+### Pre-push hooks in webhook review runs
+
+`tests/local/webhook-review-hooks.test.ts` (see "Git hook repair in webhook
+review runs" above for the setup and commands) also installs a `pre-push` hook:
+
+- Repair: the hook rejects the agent's edit in the local validation, or only in
+  the real `git push`. The repair turn's prompt holds the hook's output, the hook
+  passes on the repaired commit, and one commit reaches the PR branch without a
+  `--no-verify` push. The comment gets its reaction.
+- Giving up: the repair turn changes nothing, or the hook fails again after each
+  repair until `HOOK_RETRIES` is used up. The PR branch does not move, the only
+  pushes are dry runs, nothing is written to GitHub, and the run is recorded
+  `failed`.

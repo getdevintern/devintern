@@ -172,6 +172,10 @@ deferrals, and cannot hit the deferral cap.
 A task is **blocked** when a dependency's task failed, its latest run is
 `failed`, `escalated`, or `abandoned`, its PR was closed without merging, or
 it pushed its branch but PR creation failed (`pushed but PR creation failed`).
+One exception: when the dependency's agent
+[reported its run as blocked](./automations.md#reporting-a-blocked-run) and you
+merge that run's PR anyway, the dependency counts as merged. For a GitHub repo
+the worker checks for that merge too.
 Blocked tasks stay pending too: re-queue the dependency
 (`devintern worker add --resume <dependencyKey>`), and once it satisfies the
 mode the dependent task starts.
