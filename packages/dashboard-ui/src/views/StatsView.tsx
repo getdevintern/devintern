@@ -577,7 +577,7 @@ export function StatsView({ share }: { share?: ShareLink }) {
     setShareLink(null);
     // Drop the query so a reload shows plain Stats; replaceState fires no hashchange.
     try {
-      globalThis.history?.replaceState(null, "", "#/stats");
+      globalThis.history?.replaceState(globalThis.history.state, "", "#/stats");
     } catch {
       // Cosmetic only.
     }
