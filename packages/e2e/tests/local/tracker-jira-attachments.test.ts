@@ -115,6 +115,7 @@ async function runIssue(
 
   const taskDir = join(run.env.DEVINTERN_OUTPUT_DIR!, key.toLowerCase());
   return {
+    output,
     prompt: readFileSync(promptFile, "utf8"),
     attachmentDir: join(taskDir, "attachments"),
   };
@@ -150,6 +151,8 @@ test.skipIf(!existsSync(cliPath))(
         embedded: randomBytes(),
         comment: randomBytes(),
         escape: randomBytes(),
+        sameName: randomBytes(),
+        sameNameEmbedded: randomBytes(),
       };
       const embedded = attachments.add({
         filename: "embedded.png",
@@ -162,10 +165,15 @@ test.skipIf(!existsSync(cliPath))(
         version: 2,
         content: { bytes: bytes.comment },
       });
+      const sameNameEmbedded = attachments.add({
+        filename: "spec.pdf",
+        content: { bytes: bytes.sameNameEmbedded },
+      });
       const { key: issueKey } = await createIssue(
         jira,
         // Jira renders site-relative links in descriptions.
         `![embedded](${new URL(embedded.url).pathname})`,
+        `![same name](${sameNameEmbedded.url})`,
       );
       await jira.addComment(issueKey, `![comment](${inComment.url})`);
 
@@ -187,6 +195,7 @@ test.skipIf(!existsSync(cliPath))(
           content: { bytes: bytes.escape },
         }),
         attachments.add({ issueKey, filename: "..", content: { bytes: randomBytes() } }),
+        attachments.add({ issueKey, filename: "spec.pdf", content: { bytes: bytes.sameName } }),
       ];
       other.file("/file/cdn-object", "CDN body");
 
@@ -194,6 +203,8 @@ test.skipIf(!existsSync(cliPath))(
 
       expectSaved(result, {
         "spec.pdf": bytes.spec,
+        "spec-2.pdf": bytes.sameName,
+        "spec-3.pdf": bytes.sameNameEmbedded,
         "from-cdn.txt": new TextEncoder().encode("CDN body"),
         ".._.._escape.txt": bytes.escape,
         "embedded.png": bytes.embedded,
@@ -202,12 +213,21 @@ test.skipIf(!existsSync(cliPath))(
       expect(filesUnder(run.root).filter((path) => path.includes("escape.txt"))).toHaveLength(1);
       // The agent keeps the original link to a file that could not be downloaded.
       expect(result.prompt).toContain(`](${missing.url})`);
+      // Without `--verbose`, each failure is named once with its reason.
+      const warnings = result.output
+        .split("\n")
+        .filter((line) => line.includes("Could not download"));
+      expect(warnings).toEqual([
+        expect.stringContaining("attachment missing.txt: HTTP 404"),
+        expect.stringContaining("attachment ..: "),
+      ]);
+      expect(result.output).not.toContain("token=signed");
 
       // The fake answers 401, not recorded here, unless the Basic credential is
       // the expected one. Attached files come first, the failing one included.
       expect(attachments.requests).toEqual([
         ...[missing, ...listed].map(({ url }) => new URL(url).pathname),
-        ...[embedded, inComment].flatMap(({ url }) => {
+        ...[embedded, sameNameEmbedded, inComment].flatMap(({ url }) => {
           const path = new URL(url).pathname;
           return [path.replace("/content/", "/"), path];
         }),
