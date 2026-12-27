@@ -15,6 +15,7 @@
  * logs them, and never makes outbound requests.
  */
 
+import { FakeJiraAttachments, renderEmbeddedAttachments } from "./fake-jira-attachments";
 import { FakeJiraRemoteLinks } from "./fake-jira-remote-links";
 import type { TrackerComment, TrackerFixture, TrackerTicket, TrackerTicketState } from "./tracker";
 
@@ -199,7 +200,8 @@ function escapeHtml(value: string): string {
 }
 
 function adfToHtml(node: AdfNode): string {
-  return `<p>${escapeHtml(adfToText(node)).replace(/\n/g, "<br>")}</p>`;
+  const text = escapeHtml(adfToText(node)).replace(/\n/g, "<br>");
+  return `<p>${renderEmbeddedAttachments(text)}</p>`;
 }
 
 /** Jira-shaped ticket fixture backed entirely by in-memory state. */
@@ -253,6 +255,7 @@ export class FakeJiraTracker implements TrackerFixture {
     (key) => this.issues.get(key),
     () => this.timestamp(),
   );
+  readonly attachments = new FakeJiraAttachments(() => this.baseUrl);
   private readonly wallClock: boolean;
 
   constructor(options: FakeJiraOptions = {}) {
@@ -267,7 +270,10 @@ export class FakeJiraTracker implements TrackerFixture {
       hostname: "127.0.0.1",
       port: 0,
       fetch: (request) =>
-        this.rejectUnauthorized(request) ?? this.remoteLinks.route(request) ?? this.handle(request),
+        this.rejectUnauthorized(request) ??
+        this.remoteLinks.route(request) ??
+        this.attachments.route(request) ??
+        this.handle(request),
     });
     this.baseUrl = `http://127.0.0.1:${this.server.port}`;
   }
@@ -760,6 +766,7 @@ export class FakeJiraTracker implements TrackerFixture {
         labels: [...issue.labels],
         components: [],
         fixVersions: [],
+        ...this.attachments.issueFields(issue.key),
       },
       renderedFields: { description: adfToHtml(issue.description) },
     };

@@ -116,6 +116,25 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Missing: Live Atlassian webhook expiry and refresh. The daily interval check, an already expired webhook's reconnect advice, HTTP 403 specifically (the test uses 500), and clearing `webhookError` on a later successful refresh are not exercised end to end.
 - Last reviewed: 2026-12-10
 
+### Jira: attached and embedded files are downloaded, with the credential kept off the media CDN
+
+- Gap id: `e2e-tracker-jira-attachment-download`
+- Surface: External dependency: Jira Cloud attachment content and metadata endpoints, and the media CDN they redirect to
+- Status: `default`
+- Evidence: `tests/local/tracker-jira-attachments.test.ts` ("built CLI downloads attached and embedded Jira files, keeping the credential off the media CDN"), `bun run --filter @devintern/e2e test`
+- Missing: Live Jira behavior is unproven: a fake cannot detect changes to Atlassian's URL forms, redirects, or rendered HTML. Redirect chains, the redirect limit, and files embedded in related issues are not exercised.
+- Observed (unconfirmed intent): the CLI prints only totals ("Downloading 4 direct attachments", "Downloaded 2 total attachments"). It never names a file that failed or says why, even with `--verbose`; the agent just gets the original URL. A file named `..` is requested but not saved. Two attachments with the same file name are saved to one path, so the later one overwrites the earlier and the prompt links both to it (seen in a manual run, not asserted).
+- Last reviewed: 2026-12-27
+
+### Jira: attachment URLs outside the site, or under another cloud ID, are refused
+
+- Gap id: `e2e-tracker-jira-attachment-foreign-host`
+- Surface: External dependencies: Jira Cloud attachment endpoints, Atlassian OAuth gateway
+- Status: `default`
+- Evidence: `tests/local/tracker-jira-attachments.test.ts` ("built CLI sends no request for Jira attachment URLs outside the site" and "built CLI with Jira OAuth downloads through its own cloud ID and refuses another one on the gateway"), `bun run --filter @devintern/e2e test`
+- Missing: Live gateway behavior is unproven, including which URL form Jira reports for attachments in OAuth mode. A redirect from the gateway to the media CDN, a foreign host in OAuth mode, and worker runs (same pipeline) are not exercised.
+- Last reviewed: 2026-12-27
+
 ## Tracker plan status
 
 ### Jira
@@ -221,6 +240,7 @@ Endpoints covered:
 - `PUT /rest/api/3/issue/{key}/comment/{id}` (ADF or text)
 - `GET` / `POST /rest/api/3/issue/{key}/transitions`
 - `PUT /rest/api/3/issue/{key}` (labels, description, and custom fields)
+- `GET /rest/api/{2,3}/attachment/{id}` and `.../attachment/content/{id}`, for attachments a test added
 
 Any other route returns a diagnostic 404 naming the method and path, and the
 test asserts no unexpected request occurred. The fake accepts any Basic-auth
@@ -405,6 +425,37 @@ relay, or credential is needed; the only skip is the built-CLI guard.
   returning 500, the worker logs it, records `webhookError`, keeps polling and
   runs an issue, and `worker doctor` warns about the webhook. Only the startup
   check is driven.
+
+```bash
+bun run --filter @getdevintern/code build
+bun run --filter @devintern/e2e test
+```
+
+### Jira attachments
+
+`tests/local/tracker-jira-attachments.test.ts` runs the built CLI once per test
+on an issue whose attachments come from `providers/fake-jira-attachments.ts`.
+The fake Jira requires a random API token and answers 401 to anything else. A
+second loopback host (`FakeUploadHost`) plays the media CDN or a foreign host
+and records whether a credential arrived. Each test checks the exact bytes
+saved, the local paths in the agent's prompt, and that no credential appears,
+raw, base64 or URL-encoded, in CLI output or in files the run wrote. A refusing
+recording proxy must see no request.
+
+- Download: attached files, one embedded in the description by relative URL, and
+  one embedded in a comment by its `/rest/api/2/` URL are saved. A redirect to
+  the CDN is followed without the credential, `../../escape.txt` stays in the
+  attachments directory, and a 404 or a file named `..` stops neither the other
+  downloads nor the run.
+- Foreign host: an attached URL, an embedded URL, and one that hides the foreign
+  host behind `site@host` are not requested, while a valid attachment is saved.
+- OAuth: a stored connection is the only credential. A site URL is fetched
+  through the gateway under this site's cloud ID with the bearer token. Gateway
+  URLs with another cloud ID, one that only shares its prefix, and one that
+  reaches it through `..` are refused.
+
+No Atlassian account or credential is needed; the only skip is the built-CLI
+guard.
 
 ```bash
 bun run --filter @getdevintern/code build
