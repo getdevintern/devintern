@@ -40,6 +40,11 @@ export class FakeBitbucket {
   readonly unexpectedRequests: FakeBitbucketRequest[] = [];
   /** When set, PR creation answers 400 with Bitbucket's error body carrying it. */
   rejectionMessage?: string;
+  /** Reject only this many more creations with {@link rejectionMessage}; unset, all of them. */
+  rejectionsLeft?: number;
+  /** Number each created pull request after the last one, not always {@link pullRequestId}. */
+  numberPullRequests = false;
+  private created = 0;
   /** Pull request reads to serve; unset, every read is an unexpected request. */
   reads?: FakeBitbucketPrReads;
   private readonly server: ReturnType<typeof Bun.serve>;
@@ -64,7 +69,11 @@ export class FakeBitbucket {
 
   /** `links.html.href` of the pull request this fake creates. */
   get pullRequestUrl(): string {
-    return `https://bitbucket.org/${this.workspace}/${this.repo}/pull-requests/${this.pullRequestId}`;
+    return this.webUrl(this.pullRequestId);
+  }
+
+  private webUrl(id: number): string {
+    return `https://bitbucket.org/${this.workspace}/${this.repo}/pull-requests/${id}`;
   }
 
   stop(): void {
@@ -105,12 +114,12 @@ export class FakeBitbucket {
       return failure(404, "Resource not found");
     }
     if (!entry.bearerMatched) return failure(401, "Access token is invalid");
-    if (this.rejectionMessage !== undefined) return failure(400, this.rejectionMessage);
-    return reply(201, {
-      type: "pullrequest",
-      id: this.pullRequestId,
-      links: { html: { href: this.pullRequestUrl } },
-    });
+    if (this.rejectionMessage !== undefined && this.rejectionsLeft !== 0) {
+      if (this.rejectionsLeft !== undefined) this.rejectionsLeft--;
+      return failure(400, this.rejectionMessage);
+    }
+    const id = this.pullRequestId + (this.numberPullRequests ? this.created++ : 0);
+    return reply(201, { type: "pullrequest", id, links: { html: { href: this.webUrl(id) } } });
   }
 }
 
