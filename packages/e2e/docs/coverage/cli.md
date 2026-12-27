@@ -238,6 +238,30 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Missing: A hook that passes the local validation and then rejects the real `git push`; hook managers such as lefthook or husky. Offline GitHub fake only, so live behavior is unproven. Observed (unconfirmed intent): when the hook still fails right after a repair turn, the run stops with `Could not fix pre-push hook errors automatically` and leaves the rest of the budget unused (one turn with `--hook-retries 3`, checked by hand), while the docs describe the flag as the number of repair attempts.
 - Last reviewed: 2026-12-26
 
+### `e2e-cli-prompt-overrides`
+
+- Surface: one-shot `devintern <task>`, prompt overrides (`~/.devintern/prompts/`, `~/.devintern/prompts/<repo>/`, `DEVINTERN_PROMPTS_DIR`)
+- Status: `default`
+- Evidence: `tests/local/cli-prompt-overrides.test.ts` (`cd packages/e2e && bun test tests/local/cli-prompt-overrides.test.ts`): in the prompt the agent received, a workspace `clarity.md` is used and another repository's is not, the per-repository one wins over it, and `DEVINTERN_PROMPTS_DIR` wins over both; a committed `.devintern-code/prompts/clarity.md` is reported and the bundled prompt is used; an unknown placeholder fails the run with a message that names it, before any agent starts
+- Missing: `estimation.md` (same loader); `review.md` and `fix.md` always coming from the bundled copy; worker tasks. Fake agent only, so how a live agent CLI receives the prompt is unproven.
+- Last reviewed: 2026-12-27
+
+### `e2e-cli-agent-timeout`
+
+- Surface: one-shot `devintern <task> --create-pr`, `AGENT_HARNESS_TIMEOUT_MINUTES`
+- Status: `default`
+- Evidence: `tests/local/cli-agent-timeout.test.ts` (`cd packages/e2e && bun test tests/local/cli-agent-timeout.test.ts`): an agent that hangs after editing a file and starting a child process is stopped at the limit with that child, whether both exit on SIGTERM or ignore it; the run is `failed` with the timeout as its reason, with no commit, remote branch or PR; the same setup delivers a PR when the agent finishes
+- Missing: The limit in clarity, estimation, review and hook-fix runs; sandboxed agents; worker tasks. The timer is fired by a preload, so the real minutes are not waited for. Stub agent and offline GitHub fake only, so how live agent CLIs react is unproven. Observed (unconfirmed intent, checked by hand): a child that ignores SIGTERM and does not share the agent's output streams keeps running after the CLI exits, because the SIGKILL step never runs; a child in its own session (`setsid`) that holds those streams keeps the CLI waiting past the limit.
+- Last reviewed: 2026-12-27
+
+### `e2e-cli-harness-transcripts`
+
+- Surface: agent transcripts in `~/.devintern/logs/harness/`, `DEVINTERN_HARNESS_LOGS`, `DEVINTERN_HARNESS_LOG_MAX_FILE_MB`, `DEVINTERN_HARNESS_LOG_MAX_FILES`
+- Status: `default`
+- Evidence: `tests/local/cli-harness-transcripts.test.ts` (`cd packages/e2e && bun test tests/local/cli-harness-transcripts.test.ts`): one run writes one `0600` transcript with the agent's stdout and stderr; `DEVINTERN_HARNESS_LOGS=0` writes none and leaves the output nowhere in the workspace home; output over 1 MB is cut at exactly that size and the exit code is still recorded; the file limit removes the oldest transcripts and keeps a non-`.log` file and a folder
+- Missing: `DEVINTERN_HARNESS_LOG_RETENTION_DAYS` and `DEVINTERN_HARNESS_LOG_MAX_TOTAL_MB`; transcripts of failed or timed-out runs; worker tasks. Stub agent with plain output only, so live CLI event output is unproven. Observed (unconfirmed intent): the file limit is applied before the run adds its own transcript, so a limit of 2 leaves 3; any `.log` file in the directory counts as a transcript and can be removed (both checked by hand, not asserted).
+- Last reviewed: 2026-12-27
+
 ## Backlog
 
 Priority numbers are the global ranking from the
@@ -407,4 +431,31 @@ The same file covers the base branch named in the task description. Each case wr
 ```sh
 bun run --filter @getdevintern/code build
 cd packages/e2e && bun test tests/local/cli-diverged-base.test.ts
+```
+
+### Prompt overrides
+
+`tests/local/cli-prompt-overrides.test.ts` runs a Markdown task with the clarity check on. Every override is the bundled `clarity.md` plus a marker for its location, and the fixture agent records the markers it received, so the expected list `[[marker], []]` shows which file the clarity prompt came from and that the implementation prompt had none. `workspace.toml` registers the checkout by `path`, which gives the run its repository name. The project-checkout case commits the file first, as a pull request would. Prerequisites: `git` and the built CLI.
+
+```sh
+bun run --filter @getdevintern/code build
+cd packages/e2e && bun test tests/local/cli-prompt-overrides.test.ts
+```
+
+### Agent timeout
+
+`tests/local/cli-agent-timeout.test.ts` uses the standalone GitHub fixture. A shell stub edits the greeting, starts a child on the same output streams, writes both process ids to a file and hangs. `helpers/agent-timeout-preload.cjs` makes the CLI's 7-minute agent timer fire once that file exists, so no test depends on how fast the agent starts. The case that ignores SIGTERM waits for the product's real 10-second step to SIGKILL. The last test keeps the preload and swaps in the fixture agent, which must produce a PR. Cleanup kills any recorded process that is still running. Prerequisites: `git`, `ps` and the built CLI.
+
+```sh
+bun run --filter @getdevintern/code build
+cd packages/e2e && bun test tests/local/cli-agent-timeout.test.ts
+```
+
+### Harness transcripts
+
+`tests/local/cli-harness-transcripts.test.ts` wraps the fixture agent so it first prints a random line on stderr, optional filler, and a random line on stdout. Each run must show that last line in the CLI output, so a missing transcript is not a silent agent. The size case prints 1.5 MB against a 1 MB limit. The file-limit case seeds four transcripts with older timestamps plus a text file and a folder; it does not assert the third-newest one, whose survival is the off-by-one noted in the coverage row. Prerequisites: `git` and the built CLI.
+
+```sh
+bun run --filter @getdevintern/code build
+cd packages/e2e && bun test tests/local/cli-harness-transcripts.test.ts
 ```

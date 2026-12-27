@@ -184,6 +184,8 @@ export class FixtureWorkspace {
       extraArgs?: string[];
       /** Bun runtime flags placed before the CLI path (e.g. `--preload`). */
       bunArgs?: string[];
+      /** Run the clarity check first; by default it is skipped. */
+      clarityCheck?: boolean;
     } = {},
   ) {
     // Estimation runs are detected from the bundled prompt, so leave the agent
@@ -201,7 +203,7 @@ export class FixtureWorkspace {
           : ["--query", options.query]),
         "--agent-path",
         join(this.root, "bin/agent.ts"),
-        "--skip-clarity-check",
+        ...(options.clarityCheck ? [] : ["--skip-clarity-check"]),
         ...(options.skipComments === false ? [] : ["--skip-comments"]),
         "--create-pr",
         ...(options.implicitTarget ? [] : ["--pr-target-branch", this.base]),
