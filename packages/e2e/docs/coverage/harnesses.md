@@ -214,6 +214,33 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Missing: Only Markdown and ad-hoc task descriptions; block survival through other trackers' formatting is not driven. Only the claude-code and codex argv are checked, not invalid effort, harnesses without effort, or an uninstalled selected CLI. Real CLIs accepting these flags is unproven.
 - Last reviewed: 2026-12-26
 
+### Worker: a Codex usage limit recorded only in its session log fails over until the log's reset time (offline)
+
+- Gap: `e2e-harnesses-codex-session-log-limit`
+- Surface: External dependency: agent harness CLIs (session files) / `worker status --json`
+- Status: `default`
+- Evidence: `tests/local/worker-harness-codex-limits.test.ts`. `bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test worker-harness-codex-limits`.
+- Missing: Live Codex behavior and log format drift are unproven (the stub writes the format the reader expects). Only `usage_limit_exceeded` with a used-up five-hour window; `usage_limit_reached`, status 429 with a window at 100%, and a used-up seven-day window are unit-tested only. A limit on a resumed session is not driven.
+- Last reviewed: 2026-12-27
+
+### Worker: a nearly used-up Codex quota from its session log keeps the next task off Codex, or makes it wait (offline)
+
+- Gap: `e2e-harnesses-codex-quota-reserve`
+- Surface: `harness_quota_reserve_percent`, `usage_limit_resume` / `worker status --json`, `worker queue`
+- Status: `default`
+- Evidence: `tests/local/worker-harness-codex-limits.test.ts` (default reserve, reserve `0`, and `wait`). `bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test worker-harness-codex-limits`.
+- Missing: Live Codex behavior and log format drift are unproven. The waiting task is released with `worker harness clear-limit`, not by its window ending. A custom non-zero reserve, a used-up seven-day window, a stale snapshot, and a restart with a stored snapshot are not driven.
+- Last reviewed: 2026-12-27
+
+### Worker: AGENT_HARNESS_PLAIN_OUTPUT drops the structured flags and a printed limit still fails over (offline)
+
+- Gap: `e2e-harnesses-plain-output-limit`
+- Surface: External dependency: agent harness CLIs (plain-text output)
+- Status: `default`
+- Evidence: `tests/local/worker-harness-failover.test.ts` (with the unset-variable control). `bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test worker-harness-failover`.
+- Missing: Only `claude-code` named in the variable; `all`, and `codex` (whose plain mode skips the session log, with no flags to drop) are not driven. The printed limit is a fixture copy, so live output and text drift are unproven.
+- Last reviewed: 2026-12-27
+
 ## Backlog
 
 Priority numbers are the global ranking from the
@@ -301,6 +328,42 @@ stub helpers are shared through `helpers/harness-stubs.ts`.
 ```sh
 bun run --filter @getdevintern/code build
 bun run --filter @devintern/e2e test
+```
+
+### Codex usage limits and quota from the session log
+
+`tests/local/worker-harness-codex-limits.test.ts` runs the worker with
+`AGENT_HARNESS=codex,claude-code`. Codex is
+`helpers/session-record-agent.ts`, which writes a rollout log under a fixture
+`CODEX_HOME` and reads optional rate-limit windows and a turn failure from
+`codex-script.json`; Claude Code delegates to the fake agent. Reset times are
+hours ahead, so no window ends during a test.
+
+- **Session-log limit.** The stub's printed error is not a usage limit to the
+  text detector (asserted), while its log records `usage_limit_exceeded` with
+  the five-hour window at 100%. The task settles on Claude Code with one
+  `succeeded` run, the limit ends exactly at `resets_at` in the queue DB and in
+  `worker status --json`, and a second task skips Codex with the quota reserve
+  off. Without the log the worker would still switch (as a failed start), so
+  the recorded limit and the second task are what prove the log was read.
+- **Quota reserve.** A successful run reports 95% of the five-hour window. The
+  next task runs on Claude Code by default and on Codex with a reserve of `0`.
+  With `usage_limit_resume = "wait"` it stays `pending`, `worker queue` shows
+  the wait, and clearing the limit runs it on Codex.
+
+Each worker is pointed at a recording proxy that must see no request. No
+credentials are used.
+
+`tests/local/worker-harness-failover.test.ts` also covers
+`AGENT_HARNESS_PLAIN_OUTPUT`: with `claude-code` listed, the recorded argv has
+no `--output-format stream-json --verbose`, and a printed limit fails over to
+codex; with the variable unset, the same stub receives those flags.
+
+Prerequisite: the built CLI (tests skip without it).
+
+```sh
+bun run --filter @getdevintern/code build
+bun run --filter @devintern/e2e test worker-harness-codex-limits worker-harness-failover
 ```
 
 ### Worker harness failback and restart restore
