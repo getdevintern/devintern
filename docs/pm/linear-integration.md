@@ -52,6 +52,8 @@ Linear has no Jira-style issue types, so that step is skipped. Press `Ctrl+P` to
 
 **"Linear API error (401)"**: the key is invalid or revoked. Paste the raw `lin_api_…` value, with no `Bearer` prefix or spaces.
 
+**"Linear API error (403): empty response body"**: a proxy or firewall probably blocked the request. Allow `api.linear.app` and check `HTTPS_PROXY`.
+
 **"No Linear teams found" / "Could not fetch teams"**: your account isn't in any team, or `api.linear.app` is unreachable. Ask an admin to add you to a team.
 
 **Issues land in the wrong team**: set `LINEAR_DEFAULT_TEAM_KEY`, or pick the team with `Ctrl+P`.

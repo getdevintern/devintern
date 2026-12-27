@@ -393,3 +393,51 @@ describe("LinearClient network failures (DEVINTERN-1E)", () => {
     expect(state.calls).toBe(1);
   });
 });
+
+describe("LinearClient HTTP errors (DEVINTERN-1M)", () => {
+  function failWith(status: number, body: string | null): Promise<unknown> {
+    const fetchImpl = (async () => new Response(body, { status })) as unknown as typeof fetch;
+    return new LinearClient({
+      apiKey: "key",
+      baseUrl: "https://api.linear.app/graphql",
+      fetchImpl,
+    })
+      .getTeams()
+      .then(
+        () => {
+          throw new Error("expected getTeams to reject");
+        },
+        (error: unknown) => error,
+      );
+  }
+
+  test.each([null, "", " \n"])(
+    "an empty 403 (%j) says a proxy or firewall probably blocked Linear",
+    async (body) => {
+      const error = await failWith(403, body);
+
+      expect(error).toMatchObject({
+        message:
+          "Linear API error (403): empty response body, so a proxy or firewall probably blocked " +
+          "the request before it reached Linear. Allow api.linear.app in your network settings " +
+          "and check HTTPS_PROXY",
+      });
+      // Still reported: an empty 403 is not proof that the environment is at fault.
+      expect(error).not.toHaveProperty("reportToErrorTracking");
+    },
+  );
+
+  test("a 403 that Linear explains keeps its body and does not blame the network", async () => {
+    const body = '{"errors":[{"message":"Forbidden"}]}';
+
+    expect(await failWith(403, body)).toMatchObject({
+      message: `Linear API error (403): ${body}`,
+    });
+  });
+
+  test("another empty error response is named without guessing the cause", async () => {
+    expect(await failWith(401, null)).toMatchObject({
+      message: "Linear API error (401): empty response body",
+    });
+  });
+});
