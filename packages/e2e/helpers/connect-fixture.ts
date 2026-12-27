@@ -38,6 +38,8 @@ export interface ConnectProvider {
   unexpectedRequests: string[];
   /** Relay answers to connect actions other than `issue-token` and `register-source`. */
   connectActions?: FakeRelayOptions["connectActions"];
+  /** See {@link FakeRelayOptions.persistentSources}. */
+  persistentSources?: boolean;
   stop(): void;
 }
 
@@ -48,18 +50,22 @@ export class ConnectFixture<T extends ConnectProvider> {
   private readonly refreshToken = `e2e-refresh-${crypto.randomUUID()}`;
   private readonly relayToken = `drt_e2e_${crypto.randomUUID().replaceAll("-", "")}`;
   private readonly auth = new FakeSupabaseAuth(this.accessToken);
-  readonly relay = new FakeRelay({
-    token: this.relayToken,
-    accessToken: this.accessToken,
-    sources: true,
-    connectActions: (action, body) => this.tracker.connectActions?.(action, body),
-  });
+  readonly relay: FakeRelay;
+  /** Files the test itself wrote tracker credentials to, such as a team `env_file`. */
+  readonly credentialFiles = new Set<string>();
   readonly workspaceDir: string;
   private readonly sessionPath: string;
   readonly env: Record<string, string>;
   private proxy: RecordingProxy | undefined;
 
   constructor(readonly tracker: T) {
+    this.relay = new FakeRelay({
+      token: this.relayToken,
+      accessToken: this.accessToken,
+      sources: true,
+      persistentSources: tracker.persistentSources,
+      connectActions: (action, body) => this.tracker.connectActions?.(action, body),
+    });
     const env = isolatedEnvironment(this.root);
     this.workspaceDir = env.DEVINTERN_WORKSPACE_DIR!;
     this.sessionPath = join(this.workspaceDir, "state", "code", ".auth-session.json");
@@ -91,7 +97,8 @@ export class ConnectFixture<T extends ConnectProvider> {
     );
   }
 
-  private run(args: string[]): Promise<CommandResult> {
+  /** Run the built CLI in the fixture's environment. */
+  run(args: string[]): Promise<CommandResult> {
     return command([process.execPath, cliPath, ...args], this.root, this.env);
   }
 
@@ -137,7 +144,11 @@ export class ConnectFixture<T extends ConnectProvider> {
     for (const entry of readdirSync(this.root, { recursive: true, encoding: "utf8" })) {
       const path = join(this.root, entry);
       if (!statSync(path).isFile()) continue;
-      const secrets = stores.has(path) ? trackerSecrets : allSecrets;
+      let secrets = stores.has(path) ? trackerSecrets : allSecrets;
+      // A file the test put tracker credentials in still must not hold session tokens.
+      if (this.credentialFiles.has(path)) {
+        secrets = secrets.filter((secret) => !trackerSecrets.includes(secret));
+      }
       texts.push([path, readFileSync(path, "utf8"), secrets]);
     }
     // Report only where a secret showed up, never the text that contains it.
