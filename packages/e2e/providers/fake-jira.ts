@@ -249,6 +249,7 @@ export class FakeJiraTracker implements TrackerFixture {
   private nextLinkId = 20_000;
   private readonly links: FakeJiraIssueLink[] = [];
   private failBlockerReadsValue = false;
+  private searchFailureStatus: number | undefined;
   private readonly rejectedSearches: Array<{ fragment: string; message: string }> = [];
   private now = Date.parse("2026-01-01T00:00:00.000Z");
   readonly remoteLinks = new FakeJiraRemoteLinks(
@@ -503,6 +504,10 @@ export class FakeJiraTracker implements TrackerFixture {
   private search(url: URL): Response {
     const jql = url.searchParams.get("jql") ?? "";
     this.searches.push(jql);
+    if (this.searchFailureStatus !== undefined) {
+      const message = "Fake Jira injected search failure";
+      return json({ errorMessages: [message] }, this.searchFailureStatus);
+    }
     const rejection = this.rejectedSearches.find((rule) => jql.includes(rule.fragment));
     if (rejection) {
       return json({ errorMessages: [rejection.message], warningMessages: [] }, 400);
@@ -598,6 +603,15 @@ export class FakeJiraTracker implements TrackerFixture {
     }
     issue.status = status;
     issue.updated = this.timestamp();
+  }
+
+  /**
+   * Answer every later `GET /rest/api/3/search/jql` with `status`, as during an
+   * outage (503) or after a token expired (401); `undefined` serves searches
+   * again. Failed searches are still recorded in {@link searches}.
+   */
+  failSearches(status: number | undefined): void {
+    this.searchFailureStatus = status;
   }
 
   /**
