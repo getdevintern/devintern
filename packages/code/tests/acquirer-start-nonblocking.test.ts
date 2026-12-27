@@ -243,7 +243,7 @@ const cases: Array<{ name: string; build: (gate: Gate) => StartableAcquirer }> =
             // rejection is caught rather than left unhandled.
             throw new Error("snapshot unavailable");
           },
-          getMemberAccessLevel: async () => 30,
+          getMemberAccessLevelOrThrow: async () => 30,
         }),
         addressMr: async () => true,
       }),

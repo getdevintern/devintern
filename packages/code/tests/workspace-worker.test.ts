@@ -1751,7 +1751,7 @@ GITLAB_CODE_HOST_PROXY = ""
         number: 17,
         webUrl: "https://gitlab.com/acme/widgets/-/merge_requests/17",
       });
-      spyOn(GitLabReviewsClient.prototype, "getMemberAccessLevel").mockResolvedValue(30);
+      spyOn(GitLabReviewsClient.prototype, "getMemberAccessLevelOrThrow").mockResolvedValue(30);
       const snapshot = spyOn(GitLabReviewsClient.prototype, "getPollingSnapshot").mockResolvedValue(
         {
           state: "opened",
