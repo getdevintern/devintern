@@ -213,6 +213,30 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Missing: A file shared by several automations, a `prompts/` directory that is itself a symlink, an automation repointed between propose and Apply, `worker proposals apply` for this kind, and the chat card. A scheduled (not manual) run after the change. A real agent is not run.
 - Last reviewed: 2026-12-26
 
+### e2e-dashboard-assistant-chat-turn: a chat turn over HTTP with a stub harness
+
+- Surface: `devintern worker` surface
+- Status: `default`
+- Evidence: `tests/local/dashboard-assistant-chat.test.ts` (first case: SSE stream to `[DONE]`, chats API, session resume in the stub's argv, reconnect mid-turn and 204 afterwards, a config proposal made over the turn's MCP bridge and applied) (`bun run --filter @devintern/e2e test`; needs a Unix socket, skips where refused)
+- Missing: Live Claude Code and Codex: a stub cannot detect CLI stream or resume drift. The AI SDK client reading the stream, a session that can no longer be resumed, `max_concurrent_turns`, page chats (nono or native sandbox only), browser rendering, and `auto_apply`.
+- Last reviewed: 2026-12-27
+
+### e2e-dashboard-assistant-stop-and-limit: stop a running turn, then hit a usage limit
+
+- Surface: `devintern worker` surface
+- Status: `default`
+- Evidence: `tests/local/dashboard-assistant-chat.test.ts` (second case: the harness process exits, the partial answer is kept, the next message resumes, the limit shows in the status API and `worker status --json`, a message in the window starts no harness) (`bun run --filter @devintern/e2e test`; needs a Unix socket, skips where refused)
+- Missing: Live provider limits. A harness that ignores SIGTERM, and dashboard shutdown during a turn. Observed (unconfirmed intent): a turn does not recognize the limit as Claude Code 2.1.351 reports it with `stream-json` output (`five-hour-limit-events.json` in `packages/agent-harness/tests/fixtures/usage-limits/claude-code`): the chat shows the CLI's own message, no pause is recorded, and `docs/code/dashboard-assistant.md#usage-limits` says it should be. The test uses the plain stderr line, which is recognized; not asserted.
+- Last reviewed: 2026-12-27
+
+### e2e-dashboard-assistant-attachments: a chat attachment reaches the turn and a delegated run
+
+- Surface: `devintern worker` surface
+- Status: `default`
+- Evidence: `tests/local/dashboard-assistant-chat.test.ts` (third case: the upload's path in the harness prompt, `delegate_task` from the chat gives the run its own readable copy, 11 files are a 400 with no harness) (`bun run --filter @devintern/e2e test`; needs a Unix socket, skips where refused)
+- Missing: Live agents. The size limits, binary files and pasted images, duplicate names, a proposed (not directly delegated) task that names a file, and browser upload.
+- Last reviewed: 2026-12-27
+
 ## Backlog
 
 Priority numbers are the global ranking from the
@@ -702,3 +726,28 @@ cd packages/e2e && bun test tests/local/dashboard-proposal-automation-prompt.tes
 
 Prerequisites: the built CLI only (the `dist/` skip guard is the only skip).
 The file takes about 2 s.
+
+### Assistant chat turns
+
+Proves: a chat message over HTTP runs the harness once and streams a reply that
+is stored; the next message resumes the session; a client can reconnect; stop,
+usage limits and attachments behave as `docs/code/dashboard-assistant.md` says.
+
+How: `helpers/assistant-chat.ts` starts a `WorkerFixture` with its embedded
+dashboard and `[assistant] allow_unsandboxed = true`, with
+`helpers/fake-chat-agent.ts` as `claude`. The stub prints stream-json lines,
+calls the turn's real `devintern mcp` tools, and hands task runs to
+`fake-agent.ts`. A gate file holds a turn open. Each case scans responses, CLI
+and worker output and the stub's prompts for a random `[repos.env]` secret, and
+requires that a refusing recording proxy saw only the test's control request.
+
+Run:
+
+```sh
+bun run --filter @getdevintern/code build
+cd packages/e2e && bun test tests/local/dashboard-assistant-chat.test.ts
+```
+
+Prerequisites: the built CLI, a local bare Git remote, and Unix sockets for the
+MCP bridge. Where the environment refuses them the three cases skip (in CI that
+is an error). A skip is not a pass.
