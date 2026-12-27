@@ -57,6 +57,10 @@ async function chatTurn(): Promise<void> {
   const turn = (JSON.parse(readFileSync(scriptPath, "utf8")) as ChatScript)[index];
   if (!turn) throw new Error(`no scripted chat turn #${index + 1}`);
   emit({ type: "system", subtype: "init", session_id: session });
+  if (turn.recorded) {
+    process.stdout.write(turn.recorded.stdout);
+    process.exit(turn.recorded.exitCode);
+  }
   if (turn.limit) {
     console.error(turn.limit);
     process.exit(1);
