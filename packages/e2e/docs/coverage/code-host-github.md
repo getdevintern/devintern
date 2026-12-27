@@ -212,8 +212,8 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Surface: External dependency: source control
 - Status: `default`
 - Evidence: `tests/local/worker-github-auto-merge-review.test.ts` (`bun run --filter @devintern/e2e test`). A real worker with `auto_merge_review = true` on a PR outside `auto_merge_safe_paths` runs one agent review whose prompt carries the PR diff, sends no merge while that review is held open, then sends one `PUT .../merge` with the evaluated head `sha` and the configured `rebase` method and applies `auto-merged`.
-- Missing: `auto_merge_review_paths`, `standard`/`relaxed`/`custom` policies, review instructions, the large-diff checkout review, `auto_merge_harness`, and the one-shot command. GitHub and a real agent CLI's final-answer format are not exercised offline.
-- Last reviewed: 2026-12-22
+- Missing: The rubric text of the `standard` and `relaxed` policies, inline `auto_merge_rules`, review instructions, the large-diff checkout review, `auto_merge_harness`, and the one-shot command. GitHub and a real agent CLI's final-answer format are not exercised offline.
+- Last reviewed: 2026-12-27
 
 ### GitHub: worker auto-merge holds a PR on an unsafe agent review verdict
 
@@ -221,8 +221,8 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Surface: External dependency: source control
 - Status: `default`
 - Evidence: `tests/local/worker-github-auto-merge-review.test.ts` (`bun run --filter @devintern/e2e test`). An unsafe verdict sends no merge, applies `needs-human-review`, and posts one status comment with the agent's reason and the `strict` policy name. After another commit on the PR branch, the default (`auto_merge_recheck_on_push = false`) starts no second review; with `true` the same push does (positive control), and the PR stays unmerged.
-- Missing: A policy change re-checking a decided PR, and a later commit that turns the verdict safe.
-- Last reviewed: 2026-12-22
+- Missing: A later commit that turns the verdict safe.
+- Last reviewed: 2026-12-27
 
 ### GitHub: worker auto-merge never merges without a valid agent verdict
 
@@ -286,6 +286,33 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Evidence: `tests/local/cli-create-pr-github-app.test.ts` (`bun run --filter @devintern/e2e test`), one-shot `devintern <task> --create-pr` against `providers/fake-github-app.ts`, which verifies each App JWT. With only `GITHUB_APP_ID` and `GITHUB_APP_PRIVATE_KEY_BASE64`, one `POST /pulls` carries an installation token, and the JWT reaches only App endpoints. With a token as well, the token creates the PR and no App endpoint is called. With an App that is not installed on the repository, the branch is pushed, no PR creation is attempted, and the output and the `failed` run record give the reason. No key, JWT, issued token or personal token appears in the output, raw or URL-encoded.
 - Missing: Live behavior is unproven: a fake cannot detect a change in GitHub's JWT or token-exchange rules, and the push goes to a local repository, so pushing with App credentials is not exercised. Not covered: `GITHUB_APP_PRIVATE_KEY_PATH`, an invalid key, an App without the pull request permission, and App-only worker runs. Observed (unconfirmed intent): when the App is not installed, the run prints "Run not delivered" and is recorded as `failed`, but the one-shot CLI exits 0; the test does not assert the exit code.
 - Last reviewed: 2026-12-26
+
+### GitHub: worker auto-merge reviews a safe path that is also a review path (`auto_merge_review_paths`)
+
+- Gap: `e2e-code-host-github-auto-merge-review-paths`
+- Surface: External dependency: source control
+- Status: `default`
+- Evidence: `tests/local/worker-github-auto-merge-policy.test.ts` (`bun run --filter @devintern/e2e test`). With `**/*.md` safe and `**/AGENTS.md` a review path, a worker PR that changes only `AGENTS.md` starts one reviewer run, whose prompt lists the file as always reviewed, and nothing merges while that run is held open. A `safe` verdict then sends one merge at the PR head. An `unsafe` verdict sends none, applies `needs-human-review`, and the status comment names the file and the setting. Positive control: a PR that changes only `NOTES.md` merges with no reviewer run.
+- Missing: Per-repo `auto_merge_review_paths`, a path that is also a deny path, a rename out of a review path, and a PR mixing review-path and other files. Live behavior is unproven: a fake cannot detect a change in GitHub's real file list, checks, comments or merge API, and the reviewer is a deterministic agent.
+- Last reviewed: 2026-12-27
+
+### GitHub: worker auto-merge with the `custom` policy and a rules file
+
+- Gap: `e2e-code-host-github-auto-merge-custom-rules`
+- Surface: External dependency: source control
+- Status: `default`
+- Evidence: `tests/local/worker-github-auto-merge-policy.test.ts` (`bun run --filter @devintern/e2e test`). With the rules file missing, and then empty, no reviewer starts, nothing merges, the PR gets `needs-human-review`, and its one status comment says which problem the file has. Once the file has text, the same PR gets one review whose prompt carries that text in the operator-rules block, and a `safe` verdict merges it. An `unsafe` verdict under valid rules holds the PR and the comment names `custom: merge-rules.md`.
+- Missing: Inline `auto_merge_rules`, per-repo rules, an unreadable or too long rules file, and whether a real agent applies the rules correctly. Live behavior is unproven: a fake cannot detect a change in GitHub's real file list, checks, comments or merge API, and the reviewer is a deterministic agent.
+- Last reviewed: 2026-12-27
+
+### GitHub: worker auto-merge reviews a held PR again after a policy or rules change
+
+- Gap: `e2e-code-host-github-auto-merge-recheck`
+- Surface: External dependency: source control
+- Status: `default`
+- Evidence: `tests/local/worker-github-auto-merge-policy.test.ts` (`bun run --filter @devintern/e2e test`). A PR held by an `unsafe` verdict gets exactly one more review after `auto_merge_policy` changes in `workspace.toml` (live reload, `strict` to `standard`) and after the text of the rules file changes; further polls and rewriting the file with the same text start none. With `auto_merge_recheck_on_push` unset, a new commit starts no review while the same worker polls on; with `true` the same commit starts one (positive control). The re-check reviews the new head and edits the same status comment.
+- Missing: Re-checks after a change to the safe, deny or review paths, `auto_merge_review`, `auto_merge_require_checks` or the review instructions; a re-check that turns the verdict safe; a worker restart between the hold and the change. Live behavior is unproven: a fake cannot detect a change in GitHub's real file list, checks, comments or merge API, and the reviewer is a deterministic agent.
+- Last reviewed: 2026-12-27
 
 ## Backlog
 
@@ -398,3 +425,9 @@ Run: `bun run --filter @getdevintern/code build`, then `bun test tests/local/wor
 Same wiring as `cli-create-pr-github.test.ts`, with a customer-owned App (a fresh RSA key per test). Three tests prove which credential creates the PR with the App alone, with a token beside it, and what is reported when the App is not installed on the repository.
 
 Run: `bun run --filter @getdevintern/code build`, then `bun test tests/local/cli-create-pr-github-app.test.ts` from `packages/e2e` (about 10 s). Prerequisites: none beyond the built CLI; the file skips when `packages/code/dist/index.js` is missing.
+
+### `tests/local/worker-github-auto-merge-policy.test.ts` (default offline suite)
+
+Same worker wiring as `worker-github-auto-merge-review.test.ts`, plus a refusing recording proxy for all other HTTP(S). The fake agent's opt-in `E2E_AGENT_IMPLEMENT_FILE` makes it write only the named file, so a test decides which path the PR changes; its recorded prompts show what the reviewer was told. Seven tests prove: a review path wins over a safe path (`safe` merges, `unsafe` holds), an unlisted safe path merges unreviewed, a missing or empty rules file holds the PR until it is fixed, each edit of the rules starts one review, and a new commit starts one only with `auto_merge_recheck_on_push = true` while a policy change always does. Each "no review" phase waits for further polls of the PR and is paired with a change or setting that does start one. Every test also asserts no unknown route, no other egress, and no token in the worker log or on disk.
+
+Run: `bun run --filter @getdevintern/code build`, then `bun test tests/local/worker-github-auto-merge-policy.test.ts` from `packages/e2e` (2 to 4 minutes). Prerequisites: none beyond the built CLI; the file skips when `packages/code/dist/index.js` is missing.
