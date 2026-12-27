@@ -1,5 +1,41 @@
 # @devintern/code Changelog
 
+## [2.56.0] - 2026-12-27
+
+Advisor and automations release: the advisor is in the dashboard, suggests automations, connections, and worker features that fit your workspace, and shows what the automations you added delivered. An automation can be tried without opening a pull request, Datadog errors can become fix PRs, and new work can pause while enough pull requests wait for review.
+
+### Added
+
+- **Advisor in the dashboard**: Overview lists open findings with their numbers and links to the runs behind them, where you can dismiss, reopen, or discuss them. Open warnings share one row in the Inbox
+- **Automation suggestions**: the advisor suggests bundled automations that fit a repository, based on its files and on its CI and review history on GitHub or GitLab. Add one from the dashboard under **Worth trying**, or with the command `devintern worker advise` prints
+- **Connection and feature suggestions**: the advisor points out a repository that uses Sentry without an error monitor, a task you keep queuing by hand, and a repository that gets no work. It suggests auto-merge, CI repair, and an open pull request limit when your pull request history supports them, and the dashboard shows the exact `workspace.toml` change before applying it
+- **Results of added automations**: Overview and `devintern worker advise` show what each recently added automation pack delivered, and an automation without results can be paused from its finding
+- **Mark a finding as fixed**: `devintern worker advise fixed <key>`, or **Mark as fixed** in the dashboard, judges the finding only by runs that start later. Recurring failures also name the cause the runs share
+- **Trial runs**: `devintern automations try <pack|automation>` runs a bundled or configured automation and keeps the diff and report on the run page. DevIntern does not push, open a pull request, or queue tasks for it
+- **Datadog error monitors**: `provider = "datadog"` in `[[error_monitors]]` polls Datadog Error Tracking and opens fix PRs. `devintern worker connect datadog` checks the settings with a real search and writes the monitor
+- **Open pull request limit**: `max_open_prs` in `[defaults]` or `[[repos]]` holds new tickets, error fixes, and scheduled automations that open pull requests while enough DevIntern pull requests are open. Follow-up on existing pull requests and work you start yourself continue. Off by default
+- **Automation suggestions at the end of worker setup**: the wizard lists up to three automations that fit the repository you just connected and asks which to add. Enter adds none
+- **Compare automations**: the dashboard Stats view shows runs, pull requests opened and merged, tasks started, and run time per automation
+- **Pull request on the run page**: follow-up runs show the pull request's title and state with a **View diff** button, and say so when it is already merged or closed
+
+### Fixed
+
+- **Outdated "blocked" outcomes**: an approved auto-review fix can replace the blocked outcome, and merging a blocked run's pull request releases the tasks that depend on it
+- **Stacked tasks start cleanly when the base branch diverged**: worker runs start from the commit on the remote, and a conflicting pull in your own checkout is aborted instead of leaving a merge half finished
+- **Slow agent CLI starts**: version checks wait up to 15 seconds, and one that times out is repeated on the next run instead of keeping flags the installed CLI rejects
+- **MCP results that were too large**: `list_automations` and `get_workspace_config` return a preview of each prompt, with the full text in `get_automation_prompt`, and `get_plan` shortens review verdicts and returns one task in full with `task`
+- **Advisor and CI repairs**: `recurring-failure` names CI repairs as such and leaves out repairs that made no changes
+- **Usage limits in dashboard chats**: a limit reported by Claude Code or Codex during an assistant or plan supervisor turn is recorded, so the chat shows the pause and the next message does not start another failing turn
+- **Jira attachments that share a name** are saved as separate files instead of overwriting each other, and a failed download is reported without `--verbose`
+- **Blocked Linear requests are explained**: an empty 403 says that a proxy or firewall probably blocked the request and which host to allow, instead of ending in a blank message
+- **Disabled automations** no longer show a next run or "Due now" in the dashboard, `devintern worker automations`, and MCP results
+- **Dashboard layout**: "Run now" stays visible on the Automations page at laptop widths, the **Enqueue task** button stays visible in the New task dialog at laptop and phone heights, and Trial badges and "Yesterday" times stay inside their columns on the Runs page
+
+### Technical
+
+- Offline e2e coverage for teammates' pull requests and GitHub App pull request creation, who may steer a run on a GitLab merge request, change requests from the dashboard, dependents of blocked runs, the self-review loop, `max_open_prs`, diverged base branches, pre-push hook repair, execution preferences in a ticket, provider network blocks, artifact uploads to S3-compatible storage, assistant chat turns, Jira attachments, relay team connections, weekly recap and digest delivery, Codex usage limits, auto-merge policies, tracker outages, and supervisor fix-up tasks and turn caps
+- Advisor thresholds tested at their exact boundaries, flaky and slow tests fixed, and the unit test run fails when a test moves the HEAD of the real checkout
+
 ## [2.55.0] - 2026-12-25
 
 Model routing and workspace advice release: a worker can choose the implementation model from the predicted size and traits of a task and compare models on a fair split, `worker advise` reports recurring workspace problems, and pull request reviews get an answer to every comment. A blocked ad-hoc task can be answered when it is re-queued, and jobs wait instead of using up retries when the AI provider refuses the network.
