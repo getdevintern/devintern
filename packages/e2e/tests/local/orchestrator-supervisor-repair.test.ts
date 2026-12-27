@@ -133,6 +133,10 @@ supervisedPrTest(
     expect(plan).toMatchObject({ status: "completed", report: { outcome: "completed" } });
     expect(plan.report!.markdown).toContain("### fix-1: Export stackName");
     expect(plan.report!.markdown).toContain(`add task fix-1: ${FIX_REASON}`);
+    expect(plan.report!.markdown).toContain(
+      "- Conformance: violates contract (findings addressed by fix-1)",
+    );
+    expect(plan.report!.markdown).not.toContain("unresolved conformance findings");
 
     await Bun.sleep(QUIET_MS);
     expect(supervisorEntries(worker, "turn")).toHaveLength(1);

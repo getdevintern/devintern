@@ -13,7 +13,9 @@ import type { PlanEvent, PlanReportOutcome } from "../state/plans";
 import { dashboardUrlFor } from "../worker/service-report";
 import { injectedRunScope } from "../workspace/injected-task-runs";
 import { workspaceDbPath } from "../workspace/paths";
+import { CONFORMANCE_VERDICT_EVENT, parseStoredVerdict } from "./conformance";
 import { parsePair } from "./interface-check";
+import { ACCEPT_VERDICT_EVENT } from "./plain-acceptance";
 import { notifyPlanReport } from "./plan-notifications";
 import { readPlanView } from "./plan-view";
 import type { PlanTaskView, PlanView } from "./plan-view";
@@ -124,6 +126,81 @@ function partialCaveat(view: PlanView, task: PlanTaskView): string | undefined {
   return latest?.kind === "needs_judgment" ? text(latest.detail.reason) : undefined;
 }
 
+/**
+ * Event id of the task's current verdict. Ids order events recorded in the same
+ * millisecond. A verdict that is not among the view's events counts as newer
+ * than all of them, so its findings stay listed.
+ */
+function verdictEventId(view: PlanView, task: PlanTaskView): number {
+  const verdict = view.events
+    .filter(
+      (event) =>
+        event.kind === CONFORMANCE_VERDICT_EVENT &&
+        event.detail.taskKey === task.taskKey &&
+        parseStoredVerdict(event) !== null,
+    )
+    .at(-1);
+  return verdict?.id ?? Infinity;
+}
+
+/** Whether the supervisor or a person accepted the task's current verdict. */
+function gapsAccepted(view: PlanView, task: PlanTaskView): boolean {
+  const since = verdictEventId(view, task);
+  return view.events.some(
+    (event) =>
+      (event.kind === "supervisor_accept_verdict" || event.kind === ACCEPT_VERDICT_EVENT) &&
+      event.detail.taskKey === task.taskKey &&
+      event.id > since,
+  );
+}
+
+/** Whether the task's current verdict has findings nobody accepted. */
+function hasUnacceptedFindings(view: PlanView, task: PlanTaskView): boolean {
+  return (
+    task.conformance !== undefined &&
+    task.conformance.verdict !== "conforms" &&
+    !gapsAccepted(view, task)
+  );
+}
+
+/**
+ * localIds of the delivered fix-ups that settle the task's findings; empty when
+ * they are still open. A fixed task is not reviewed again for its own fix, so
+ * its verdict alone cannot tell. Only fix-ups added after that verdict count,
+ * and the newest must hold: it replaces one that failed before it, and one that
+ * failed after a delivery means the work was not finished.
+ */
+function addressedBy(view: PlanView, task: PlanTaskView): string[] {
+  const since = task.conformance ? verdictEventId(view, task) : 0;
+  const attempts = (task.decisions ?? []).flatMap((decision) => {
+    if (decision.kind !== "follow_up" || decision.eventId <= since) return [];
+    const fix = view.tasks.find((entry) => entry.localId === decision.localId);
+    return [fix ? settledFix(view, fix) : []];
+  });
+  return attempts.at(-1)?.length ? [...new Set(attempts.flat())] : [];
+}
+
+/** The fix-up, with the fixes it needed itself, when together they hold; empty otherwise. */
+function settledFix(view: PlanView, fix: PlanTaskView): string[] {
+  const { prUrl, prState } = fix.result ?? {};
+  if (fix.status !== "done" || !prUrl || prState === "closed") {
+    // A fix-up that never got as far as a review can be replaced by a later one.
+    // The fix for a reviewed one's findings does not bring back its closed PR.
+    return fix.conformance ? [] : addressedBy(view, fix);
+  }
+  if (!hasUnacceptedFindings(view, fix)) return [fix.localId];
+  const fixes = addressedBy(view, fix);
+  return fixes.length > 0 ? [fix.localId, ...fixes] : [];
+}
+
+/** How the task's findings were settled, as a suffix to its verdict. */
+function findingsResolution(view: PlanView, task: PlanTaskView): string {
+  if (!task.conformance || task.conformance.verdict === "conforms") return "";
+  const fixes = addressedBy(view, task);
+  if (fixes.length > 0) return ` (findings addressed by ${fixes.join(", ")})`;
+  return gapsAccepted(view, task) ? " (accepted)" : "";
+}
+
 function taskSection(view: PlanView, task: PlanTaskView): string[] {
   const caveat = partialCaveat(view, task);
   const lines = [
@@ -138,7 +215,9 @@ function taskSection(view: PlanView, task: PlanTaskView): string[] {
     lines.push("- Conformance: not reviewed", ...interfaceLines(task));
     return lines;
   }
-  lines.push(`- Conformance: ${conformance.verdict.replace("_", " ")}`);
+  lines.push(
+    `- Conformance: ${conformance.verdict.replace("_", " ")}${findingsResolution(view, task)}`,
+  );
   for (const item of conformance.items.filter((entry) => entry.status !== "met")) {
     lines.push(
       `  - ${item.status}: ${item.requirement}${item.evidence ? ` (${item.evidence})` : ""}`,
@@ -165,16 +244,6 @@ function describeAction(event: PlanEvent): string {
     .replace(/_/g, " ")
     .trim();
   return `${stamp(event.at)} ${label}${subject ? ` ${subject}` : ""}${reason ? `: ${reason}` : ""}`;
-}
-
-/** Whether the supervisor accepted the verdict given at `since`. */
-function gapsAccepted(view: PlanView, taskKey: string | undefined, since: number): boolean {
-  return view.events.some(
-    (event) =>
-      event.kind === "supervisor_accept_verdict" &&
-      event.detail.taskKey === taskKey &&
-      event.at >= since,
-  );
 }
 
 /** One line per pair whose latest paired review is a mismatch nobody accepted. */
@@ -206,8 +275,8 @@ function followUps(view: PlanView): string[] {
     }
     if (
       task.conformance &&
-      task.conformance.verdict !== "conforms" &&
-      !gapsAccepted(view, task.taskKey, task.conformance.at)
+      hasUnacceptedFindings(view, task) &&
+      addressedBy(view, task).length === 0
     ) {
       lines.push(
         `${task.localId} has unresolved conformance findings (${task.conformance.verdict.replace("_", " ")})`,
