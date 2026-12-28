@@ -247,7 +247,7 @@ This shows existing run history while the worker is stopped. Only explicit actio
 | `--allow-origin <origin>`   |             | Trust an extra origin; repeatable. See [Allowed origins](./dashboard-access.md#allowed-origins).                |
 | `--no-tailscale-autodetect` |             | Do not trust Tailscale Serve origins automatically.                                        |
 
-Starting a standalone dashboard requires an active Worker Pilot or automation license. The dashboard inside the worker stays available when an expired Worker Pilot pauses new work.
+Starting a standalone dashboard requires an active Worker Pilot, an automation license, or a signed-in account on [Free for public repositories](./worker.md#free-for-public-repositories), whichever repositories the workspace contains. The dashboard inside the worker stays available when an expired Worker Pilot pauses new work.
 
 ## Read dashboard data from the command line
 
