@@ -146,7 +146,17 @@ export interface TaskTrackerClient {
   // Attachments
   // ------------------------------------------------------------------
 
-  /** Download all direct attachments on a task to a local directory. */
+  /**
+   * List the files attached to a task, for trackers whose task payload does not
+   * include them. Kept out of {@link getTask}, which the worker calls often.
+   */
+  listAttachments?(taskKey: string): Promise<FormattedTaskDetails["attachments"]>;
+
+  /**
+   * Download all direct attachments on a task to a local directory.
+   *
+   * @returns Map from each attachment's `content` to its local path.
+   */
   downloadAttachments(taskKey: string, outputDir: string): Promise<Map<string, string>>;
 
   /** Download attachments referenced by URLs embedded in HTML content. */

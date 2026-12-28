@@ -90,7 +90,12 @@ export interface AsanaStory {
 export interface AsanaAttachment {
   gid: string;
   name?: string;
+  /** Short-lived file URL; null when the hosting service offers none. */
   download_url?: string | null;
+  /** Stable link that needs a signed-in Asana session. */
+  permanent_url?: string | null;
+  /** Hosting service: `asana` for uploads, `external` for a plain link. */
+  resource_subtype?: string;
 }
 
 /** Production Asana REST API base URL. */
@@ -732,7 +737,7 @@ export class AsanaClient {
    */
   async getAttachments(taskGid: string): Promise<AsanaAttachment[]> {
     return this.request<AsanaAttachment[]>(
-      `/attachments?parent=${taskGid}&opt_fields=name,download_url`,
+      `/attachments?parent=${taskGid}&opt_fields=name,download_url,permanent_url,resource_subtype`,
     );
   }
 

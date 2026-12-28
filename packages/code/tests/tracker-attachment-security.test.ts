@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, readdirSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import path from "path";
-import { AzureDevOpsClient, JiraClient } from "@devintern/task-trackers";
+import { AzureDevOpsClient, JiraClient, TrelloClient } from "@devintern/task-trackers";
 import { AsanaTaskTrackerClient } from "../src/lib/trackers/asana/asana-task-tracker-client";
 import { GitHubTaskTrackerClient } from "../src/lib/trackers/github/github-task-tracker-client";
 import { GitLabTaskTrackerClient } from "../src/lib/trackers/gitlab/gitlab-task-tracker-client";
@@ -52,12 +52,47 @@ describe("attachment downloads keep credentials on the tracker's host", () => {
     mockFetch();
     const adapter = new TrelloTaskTrackerClient("k", "t");
     (adapter as unknown as { trelloClient: object }).trelloClient = {
-      getCardAttachments: async () => [{ name: "../../evil.sh", url: "https://files.example/x" }],
+      getCardAttachments: async () => [
+        { id: "1", name: "../../evil.sh", url: "https://files.example/x", isUpload: true },
+      ],
+      downloadAttachment: async () => new ArrayBuffer(1),
     };
 
     await adapter.downloadAttachments("abc12345", outputDir);
 
     expect(readdirSync(outputDir)).toEqual(["evil.sh"]);
+  });
+
+  test("Trello sends its credential only to the download endpoint on its own hosts", async () => {
+    mockFetch((url) =>
+      url.endsWith("/redirected.txt")
+        ? new Response(null, { status: 302, headers: { Location: "https://cdn.example/x" } })
+        : new Response("bytes"),
+    );
+    const client = new TrelloClient({ apiKey: "k", apiToken: "t" });
+    const download = "/1/cards/c1/attachments/a1/download";
+    const trusted = [
+      `https://trello.com${download}/a.txt`,
+      `https://api.trello.com${download}/redirected.txt`,
+    ];
+    const untrusted = [
+      `http://trello.com${download}/a.txt`,
+      `https://trello.com.attacker.example${download}/a.txt`,
+      `https://trello.com@attacker.example${download}/a.txt`,
+      `https://trello.com:8443${download}/a.txt`,
+      `https://trello.com${download}/../../../../members/me`,
+      "https://trello.com/c/abc12345",
+    ];
+
+    for (const url of [...trusted, ...untrusted]) await client.downloadAttachment(url);
+
+    const header = 'OAuth oauth_consumer_key="k", oauth_token="t"';
+    expect(calls.map((c) => c.headers.get("Authorization"))).toEqual([
+      header,
+      header,
+      null, // The redirect target.
+      ...untrusted.map(() => null),
+    ]);
   });
 
   test("GitLab keeps encoded traversal inside the output directory", async () => {

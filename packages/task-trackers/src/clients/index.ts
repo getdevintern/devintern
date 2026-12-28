@@ -92,6 +92,11 @@ export type {
   JiraTask,
 } from "./jira.ts";
 
+export {
+  attachmentFailureReason,
+  attachmentHttpError,
+  warnAttachmentFailed,
+} from "./attachment-failure.ts";
 export { uniqueAttachmentTarget } from "./attachment-target.ts";
 export { mimeTypeFromFilename } from "./mime.ts";
 export { fetchWithPinnedAuth } from "./fetch-with-pinned-auth.ts";
