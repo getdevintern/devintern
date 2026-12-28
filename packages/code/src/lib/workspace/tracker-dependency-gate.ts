@@ -23,8 +23,8 @@ import type {
   MergeStateAnswer,
   StackBase,
 } from "../dependencies/gate";
-import { readLocalDependencyFacts } from "../dependencies/local-facts";
 import { trackerBlockerFacts } from "../dependencies/tracker-facts";
+import { isUnresolvedBlocker, readBlockerLocalFacts } from "../dependencies/tracker-local-facts";
 import { TrackerDependencyStore } from "../state/tracker-dependencies";
 import { supportsDependencies } from "../trackers/capabilities";
 import type { TaskBlocker, TaskTrackerClient } from "../trackers/client";
@@ -34,7 +34,7 @@ import { repoGitHubSlug } from "./env";
 import type { WorkspaceConfig } from "./config";
 import { createDependencyMergeStateResolver } from "./dependency-merge-state";
 import type { UnknownMergeStateLookup } from "./injected-acquirer";
-import { MERGE_STATE_LOOKUP_COOLDOWN_MS, MERGE_STATE_LOOKUP_TIMEOUT_MS } from "./injected-acquirer";
+import { TrackerMergeStates } from "./tracker-merge-state";
 
 /**
  * The gate's answer for one ticket. A stacked verdict's base is passed to the
@@ -74,274 +74,52 @@ export interface TrackerDependencyGateOptions {
    * relies on the PR registry alone.
    */
   resolveMergeState?: (lookup: UnknownMergeStateLookup) => Promise<MergeStateAnswer | null>;
-  /** Per-lookup timeout (defaults to {@link MERGE_STATE_LOOKUP_TIMEOUT_MS}). */
+  /** Per-lookup timeout (defaults to `MERGE_STATE_LOOKUP_TIMEOUT_MS`). */
   lookupTimeoutMs?: number;
   /** Log prefix (`[fleet:platform]`). */
   scope?: string;
   now?: () => number;
 }
 
-/** Trackers whose task keys are unique only within one team's source. */
-const TEAM_SCOPED_KEY_TRACKERS = new Set(["github", "gitlab", "markdown"]);
-
-/** Prefix of generated ad-hoc task keys (`worker add`), unique per workspace. */
-const AD_HOC_KEY_PREFIX = "local-";
-
 /** How often an unchanged blocker-read failure is logged again. */
 const READ_ERROR_REWARN_MS = 10 * 60_000;
 
-/** A blocker the tracker could not find: reported with no done state. */
-const isUnresolvedBlocker = (blocker: TaskBlocker): boolean =>
-  blocker.status === "not found" && blocker.done === undefined;
-
-function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error(`timed out after ${ms}ms`)), ms);
-    timer.unref?.();
-  });
-  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+/** One ticket being gated, with the blockers its tracker reported. */
+interface GatedTicket {
+  taskKey: string;
+  /** Repo the ticket routed to. */
+  repo: string;
+  blockers: readonly TaskBlocker[];
+  /** Unique blocker keys. */
+  keys: string[];
+  mode: DependencyMode;
 }
 
-/** Build the gate for one polled tracker source. */
-export function createTrackerDependencyGate(
-  options: TrackerDependencyGateOptions,
-): TrackerDependencyGate {
-  const now = options.now ?? Date.now;
-  const scope = options.scope ?? "[fleet]";
-  const lastLookup = new Map<string, number>();
+/** Evaluates tickets of one polled source and persists each verdict. */
+class TrackerTicketGate {
+  private readonly now: () => number;
+  private readonly scope: string;
+  private readonly mergeStates: TrackerMergeStates;
   /** When a blocker-read failure was last logged, per ticket. */
-  const lastReadErrorWarning = new Map<string, number>();
-  /** Final PR states the code host reported, per `repo#number`. */
-  const observed = new Map<string, MergeStateAnswer>();
+  private readonly lastReadErrorWarning = new Map<string, number>();
   /** One connection per gate, opened on first use (not per evaluation). */
-  let store: TrackerDependencyStore | undefined;
-  const openStore = (): TrackerDependencyStore =>
-    (store ??= new TrackerDependencyStore(options.dbPath));
+  private store: TrackerDependencyStore | undefined;
 
-  const overlay = (facts: DependencyFacts, fallbackRepo: string): DependencyFacts => {
-    const repo = facts.latestRun?.repo ?? fallbackRepo;
-    const withBase = facts.stackBase
-      ? { ...facts, stackBase: overlay(facts.stackBase, repo) }
-      : facts;
-    const number = withBase.pr?.number ?? withBase.latestRun?.prNumber;
-    if (number === undefined) return withBase;
-    const answer = observed.get(`${repo}#${number}`);
-    if (!answer) return withBase;
-    // The registry wins once it has a settled row; a re-run supersedes a
-    // `closed` answer (the PR may be reopened).
-    if (withBase.pr && withBase.pr.state !== "open" && withBase.pr.state !== "closed-unknown") {
-      return withBase;
-    }
-    if (answer.state === "closed" && withBase.latestRun?.status === "in_progress") return withBase;
-    return {
-      ...withBase,
-      pr: {
-        number,
-        url: withBase.pr?.url ?? withBase.latestRun?.prUrl,
-        branch: withBase.pr?.branch ?? withBase.latestRun?.branch,
-        state: answer.state,
-        ...(answer.state === "merged"
-          ? {
-              mergedAt: answer.mergedAt ?? withBase.pr?.mergedAt,
-              mergedInto: answer.mergedInto ?? withBase.pr?.mergedInto,
-              mergedIntoDefault: answer.mergedIntoDefault ?? withBase.pr?.mergedIntoDefault,
-            }
-          : {}),
-      },
-    };
-  };
+  constructor(private readonly options: TrackerDependencyGateOptions) {
+    this.now = options.now ?? Date.now;
+    this.scope = options.scope ?? "[fleet]";
+    this.mergeStates = new TrackerMergeStates({
+      resolve: options.resolveMergeState,
+      timeoutMs: options.lookupTimeoutMs,
+      scope: this.scope,
+      now: this.now,
+    });
+  }
 
-  /** Ask the code host about the PRs an unmet decision names; true when any answered. */
-  const lookUp = async (
-    decision: Exclude<DependencyGateDecision, { kind: "ready" }>,
-    facts: readonly DependencyFacts[],
-    repo: string,
-  ): Promise<boolean> => {
-    const resolve = options.resolveMergeState;
-    if (!resolve) return false;
-    const answers = await Promise.all(
-      decision.mergeStateLookups.map(async ({ key, pr }) => {
-        const lookupRepo = facts.find((entry) => entry.key === key)?.latestRun?.repo ?? repo;
-        const lookupKey = `${lookupRepo}#${pr.number}`;
-        const last = lastLookup.get(lookupKey);
-        if (last !== undefined && now() - last < MERGE_STATE_LOOKUP_COOLDOWN_MS) return false;
-        lastLookup.set(lookupKey, now());
-        try {
-          const answer = await withTimeout(
-            resolve({ repo: lookupRepo, taskKey: key, pr }),
-            options.lookupTimeoutMs ?? MERGE_STATE_LOOKUP_TIMEOUT_MS,
-          );
-          if (!answer) return false;
-          observed.set(lookupKey, answer);
-          return true;
-        } catch (error) {
-          console.warn(
-            `⚠️  ${scope} could not check whether ${key} PR #${pr.number} merged: ` +
-              `${(error as Error).message}`,
-          );
-          return false;
-        }
-      }),
-    );
-    return answers.some(Boolean);
-  };
-
-  // GitHub and GitLab issues are keyed by their bare number, and markdown
-  // tasks by their file name, unique only within the team's repository,
-  // project, or tasks folder: another team's `12` is a different ticket, so
-  // only this team's runs count as handling a blocker locally. Jira, Linear,
-  // Azure DevOps, Asana, and Trello keys are workspace-wide, so a blocker
-  // another team implemented still counts.
-  const localScope =
-    TEAM_SCOPED_KEY_TRACKERS.has(options.tracker) && options.team !== undefined
-      ? { team: options.team }
-      : undefined;
-
-  /**
-   * Read local facts for the blockers. Ad-hoc `local-…` keys are generated
-   * unique per workspace (see deriveInjectedTaskKey) and their runs usually
-   * carry no team, so they are always read unscoped (which also consults
-   * `injected_tasks`). So is a key this tracker cannot find (`not found`, no
-   * done state): it is not one of this team's own tickets, but may be another
-   * tracker's key (a markdown ticket naming `PROJ-12`) whose only runs belong
-   * to the team that owns it. Only keys this tracker resolved are team-scoped.
-   */
-  const readLocalFacts = (
-    db: Parameters<typeof readLocalDependencyFacts>[0],
-    keys: string[],
-    unresolved: ReadonlySet<string>,
-  ) => {
-    if (!localScope) return readLocalDependencyFacts(db, keys, undefined);
-    const unscoped = keys.filter((key) => key.startsWith(AD_HOC_KEY_PREFIX) || unresolved.has(key));
-    const scoped = keys.filter((key) => !unscoped.includes(key));
-    return [
-      ...readLocalDependencyFacts(db, unscoped, undefined),
-      ...readLocalDependencyFacts(db, scoped, localScope),
-    ];
-  };
-
-  const evaluateTicket = async (taskKey: string, repo: string): Promise<TrackerGateOutcome> => {
-    let blockers: TaskBlocker[];
-    let readError: string | undefined;
+  /** The gate's entry point: never rejects. */
+  async run(taskKey: string, repo: string): Promise<TrackerGateOutcome> {
     try {
-      blockers = (await options.getBlockers(taskKey)).filter((blocker) => blocker.key !== taskKey);
-    } catch (error) {
-      // Fail closed: starting out of order is worse than one more poll.
-      blockers = [];
-      readError = `could not read ${taskKey}'s blockers from ${options.tracker}: ${(error as Error).message}`;
-    }
-
-    const store = openStore();
-    const keys = [...new Set(blockers.map((blocker) => blocker.key))];
-    const verdictBase = {
-      taskKey,
-      team: options.team,
-      tracker: options.tracker,
-      repo,
-      dependsOn: keys,
-      dependencyMode: options.mode(repo),
-    };
-    if (readError) {
-      const changed = store.record({ ...verdictBase, state: "waiting", reason: readError }, now());
-      // Repeat the warning at a bounded interval so a ticket the gate cannot
-      // read never stalls silently (the verdict row is also listed by
-      // `worker queue`).
-      const lastWarned = lastReadErrorWarning.get(taskKey);
-      if (changed || lastWarned === undefined || now() - lastWarned >= READ_ERROR_REWARN_MS) {
-        lastReadErrorWarning.set(taskKey, now());
-        console.warn(`⚠️  ${scope} ${taskKey} waiting: ${readError}`);
-      }
-      return { kind: "waiting", reason: readError };
-    }
-    if (keys.length === 0) {
-      // `stacked_on` is kept: an earlier stacked run's PR may still target
-      // that base (see TrackerDependencyStore.clear).
-      store.clear(taskKey, options.team);
-      return { kind: "ready" };
-    }
-
-    const unresolved = new Set(blockers.filter(isUnresolvedBlocker).map((blocker) => blocker.key));
-    const evaluate = (): { decision: DependencyGateDecision; facts: DependencyFacts[] } => {
-      const facts = trackerBlockerFacts(
-        blockers,
-        readLocalFacts(store.connection(), keys, unresolved),
-      ).map((entry) => overlay(entry, repo));
-      return { decision: evaluateDependencyGate(verdictBase.dependencyMode, facts), facts };
-    };
-    let { decision, facts } = evaluate();
-    if (decision.kind !== "ready" && decision.mergeStateLookups.length > 0) {
-      if (await lookUp(decision, facts, repo)) ({ decision, facts } = evaluate());
-    }
-
-    let outcome: TrackerGateOutcome =
-      decision.kind === "ready"
-        ? { kind: "ready", ...(decision.stackedOn ? { stackedOn: decision.stackedOn } : {}) }
-        : { kind: decision.kind, reason: decision.reason };
-    if (outcome.kind === "ready" && outcome.stackedOn) {
-      // A branch can only be stacked on within one repository.
-      const base = outcome.stackedOn;
-      const baseRepo = facts.find((entry) => entry.key === base.taskKey)?.latestRun?.repo;
-      if (baseRepo !== undefined && baseRepo !== repo) {
-        // Unstackable, so every blocker must merge: evaluate in merged mode,
-        // which also asks the code host about the base's possibly stale
-        // `open` PR row (same cooldown as any other lookup).
-        let merged = evaluateDependencyGate("merged", facts);
-        if (merged.kind !== "ready" && merged.mergeStateLookups.length > 0) {
-          if (await lookUp(merged, facts, repo)) {
-            ({ facts } = evaluate());
-            merged = evaluateDependencyGate("merged", facts);
-          }
-        }
-        outcome =
-          merged.kind === "ready"
-            ? { kind: "ready" }
-            : merged.kind === "blocked"
-              ? { kind: "blocked", reason: merged.reason }
-              : {
-                  kind: "waiting",
-                  reason:
-                    `${base.taskKey} PR #${base.prNumber} not merged (it is in repo ${baseRepo}, ` +
-                    `not ${repo}, so it cannot be stacked on)`,
-                };
-      }
-    }
-
-    const changed = store.record(
-      {
-        ...verdictBase,
-        state: outcome.kind === "ready" ? null : outcome.kind,
-        reason: outcome.kind === "ready" ? null : outcome.reason,
-      },
-      now(),
-    );
-    if (outcome.kind === "ready") {
-      // `stacked_on` is recorded by the task subprocess once its pipeline
-      // confirms the stack (see recordTrackerStackedOn): an explicit
-      // `Target branch:` or a base missing on the remote drops it.
-      if (changed) console.log(`✅ ${scope} ${taskKey} blockers satisfied (${keys.join(", ")})`);
-    } else if (changed) {
-      if (outcome.kind === "blocked") {
-        console.warn(`⛔ ${scope} ${taskKey} blocked: ${outcome.reason}`);
-      } else {
-        console.log(`⏳ ${scope} ${taskKey} waiting: ${outcome.reason}`);
-      }
-      // A blocker the tracker cannot find (a typo, a deleted card) waits until
-      // the description is edited; surface it so the stall is noticed.
-      const missing = blockers.filter(isUnresolvedBlocker).map((blocker) => blocker.key);
-      if (missing.length > 0) {
-        console.warn(
-          `⚠️  ${scope} ${taskKey} names blockers ${options.tracker} cannot find: ` +
-            `${missing.join(", ")} (fix the ticket's dependencies if they are not ad-hoc tasks)`,
-        );
-      }
-    }
-    return outcome;
-  };
-
-  const gate: TrackerDependencyGate = async (taskKey, repo) => {
-    try {
-      return await evaluateTicket(taskKey, repo);
+      return await this.evaluate(taskKey, repo);
     } catch (error) {
       // A state DB error (locked, corrupt, schema drift) must not reject: the
       // poller has already claimed the ticket's change, and a rejected run
@@ -349,17 +127,191 @@ export function createTrackerDependencyGate(
       // with a "waiting" verdict (not persisted: the DB is what failed) so the
       // poller re-admits the ticket next tick; reopen the connection then.
       const reason = `could not evaluate ${taskKey}'s blockers: ${(error as Error).message}`;
-      console.warn(`⚠️  ${scope} ${taskKey} waiting: ${reason}`);
-      try {
-        store?.close();
-      } catch {
-        // Already unusable; dropping the handle is enough.
-      }
-      store = undefined;
+      console.warn(`⚠️  ${this.scope} ${taskKey} waiting: ${reason}`);
+      this.dropStore();
       return { kind: "waiting", reason };
     }
-  };
-  gate.clearStaleWaits = (polledKeys) => openStore().clearWaitsExcept(options.team, polledKeys);
+  }
+
+  clearStaleWaits(polledKeys: ReadonlySet<string>): void {
+    this.openStore().clearWaitsExcept(this.options.team, polledKeys);
+  }
+
+  private openStore(): TrackerDependencyStore {
+    return (this.store ??= new TrackerDependencyStore(this.options.dbPath));
+  }
+
+  private dropStore(): void {
+    try {
+      this.store?.close();
+    } catch {
+      // Already unusable; dropping the handle is enough.
+    }
+    this.store = undefined;
+  }
+
+  private async evaluate(taskKey: string, repo: string): Promise<TrackerGateOutcome> {
+    let blockers: TaskBlocker[] = [];
+    let readError: string | undefined;
+    try {
+      const reported = await this.options.getBlockers(taskKey);
+      blockers = reported.filter((blocker) => blocker.key !== taskKey);
+    } catch (error) {
+      // Fail closed: starting out of order is worse than one more poll.
+      readError = `could not read ${taskKey}'s blockers from ${this.options.tracker}: ${(error as Error).message}`;
+    }
+
+    const store = this.openStore();
+    const keys = [...new Set(blockers.map((blocker) => blocker.key))];
+    const ticket = { taskKey, repo, blockers, keys, mode: this.options.mode(repo) };
+    if (readError) return this.holdUnreadable(store, ticket, readError);
+    if (keys.length === 0) {
+      // `stacked_on` is kept: an earlier stacked run's PR may still target
+      // that base (see TrackerDependencyStore.clear).
+      store.clear(taskKey, this.options.team);
+      return { kind: "ready" };
+    }
+
+    const outcome = await this.decide(store, ticket);
+    if (this.record(store, ticket, outcome)) this.logVerdict(ticket, outcome);
+    return outcome;
+  }
+
+  /** Hold back a ticket whose blockers the tracker did not return. */
+  private holdUnreadable(
+    store: TrackerDependencyStore,
+    ticket: GatedTicket,
+    reason: string,
+  ): TrackerGateOutcome {
+    const { taskKey } = ticket;
+    const outcome: TrackerGateOutcome = { kind: "waiting", reason };
+    const changed = this.record(store, ticket, outcome);
+    // Repeat the warning at a bounded interval so a ticket the gate cannot
+    // read never stalls silently (the verdict row is also listed by
+    // `worker queue`).
+    const lastWarned = this.lastReadErrorWarning.get(taskKey);
+    if (changed || lastWarned === undefined || this.now() - lastWarned >= READ_ERROR_REWARN_MS) {
+      this.lastReadErrorWarning.set(taskKey, this.now());
+      console.warn(`⚠️  ${this.scope} ${taskKey} waiting: ${reason}`);
+    }
+    return outcome;
+  }
+
+  private async decide(
+    store: TrackerDependencyStore,
+    ticket: GatedTicket,
+  ): Promise<TrackerGateOutcome> {
+    const { decision, facts } = await this.decideInMode(
+      store,
+      ticket,
+      ticket.mode,
+      this.readFacts(store, ticket),
+    );
+    if (decision.kind !== "ready") return { kind: decision.kind, reason: decision.reason };
+    const base = decision.stackedOn;
+    if (!base) return { kind: "ready" };
+    // A branch can only be stacked on within one repository.
+    const baseRepo = facts.find((entry) => entry.key === base.taskKey)?.latestRun?.repo;
+    if (baseRepo === undefined || baseRepo === ticket.repo) {
+      return { kind: "ready", stackedOn: base };
+    }
+    // Unstackable, so every blocker must merge: evaluate in merged mode,
+    // which also asks the code host about the base's possibly stale
+    // `open` PR row (same cooldown as any other lookup).
+    const { decision: merged } = await this.decideInMode(store, ticket, "merged", facts);
+    if (merged.kind === "ready") return { kind: "ready" };
+    if (merged.kind === "blocked") return { kind: "blocked", reason: merged.reason };
+    return {
+      kind: "waiting",
+      reason:
+        `${base.taskKey} PR #${base.prNumber} not merged (it is in repo ${baseRepo}, ` +
+        `not ${ticket.repo}, so it cannot be stacked on)`,
+    };
+  }
+
+  /**
+   * Evaluate the gate in one mode. When the code host settles a PR an unmet
+   * decision waits on, the facts are read again and the gate re-evaluated.
+   */
+  private async decideInMode(
+    store: TrackerDependencyStore,
+    ticket: GatedTicket,
+    mode: DependencyMode,
+    facts: DependencyFacts[],
+  ): Promise<{ decision: DependencyGateDecision; facts: DependencyFacts[] }> {
+    const decision = evaluateDependencyGate(mode, facts);
+    if (decision.kind === "ready" || decision.mergeStateLookups.length === 0) {
+      return { decision, facts };
+    }
+    if (!(await this.mergeStates.lookUp(decision, facts, ticket.repo))) return { decision, facts };
+    const updated = this.readFacts(store, ticket);
+    return { decision: evaluateDependencyGate(mode, updated), facts: updated };
+  }
+
+  /** The blockers' facts, with the code host's answers applied. */
+  private readFacts(store: TrackerDependencyStore, ticket: GatedTicket): DependencyFacts[] {
+    const local = readBlockerLocalFacts(store.connection(), this.options, ticket.blockers);
+    return trackerBlockerFacts(ticket.blockers, local).map((entry) =>
+      this.mergeStates.overlay(entry, ticket.repo),
+    );
+  }
+
+  /** Persist the verdict; true when it changed. */
+  private record(
+    store: TrackerDependencyStore,
+    ticket: GatedTicket,
+    outcome: TrackerGateOutcome,
+  ): boolean {
+    return store.record(
+      {
+        taskKey: ticket.taskKey,
+        team: this.options.team,
+        tracker: this.options.tracker,
+        repo: ticket.repo,
+        dependsOn: ticket.keys,
+        dependencyMode: ticket.mode,
+        state: outcome.kind === "ready" ? null : outcome.kind,
+        reason: outcome.kind === "ready" ? null : outcome.reason,
+      },
+      this.now(),
+    );
+  }
+
+  /** Log a changed verdict. */
+  private logVerdict(ticket: GatedTicket, outcome: TrackerGateOutcome): void {
+    const { scope } = this;
+    const { taskKey, blockers, keys } = ticket;
+    if (outcome.kind === "ready") {
+      // `stacked_on` is recorded by the task subprocess once its pipeline
+      // confirms the stack (see recordTrackerStackedOn): an explicit
+      // `Target branch:` or a base missing on the remote drops it.
+      console.log(`✅ ${scope} ${taskKey} blockers satisfied (${keys.join(", ")})`);
+      return;
+    }
+    if (outcome.kind === "blocked") {
+      console.warn(`⛔ ${scope} ${taskKey} blocked: ${outcome.reason}`);
+    } else {
+      console.log(`⏳ ${scope} ${taskKey} waiting: ${outcome.reason}`);
+    }
+    // A blocker the tracker cannot find (a typo, a deleted card) waits until
+    // the description is edited; surface it so the stall is noticed.
+    const missing = blockers.filter(isUnresolvedBlocker).map((blocker) => blocker.key);
+    if (missing.length > 0) {
+      console.warn(
+        `⚠️  ${scope} ${taskKey} names blockers ${this.options.tracker} cannot find: ` +
+          `${missing.join(", ")} (fix the ticket's dependencies if they are not ad-hoc tasks)`,
+      );
+    }
+  }
+}
+
+/** Build the gate for one polled tracker source. */
+export function createTrackerDependencyGate(
+  options: TrackerDependencyGateOptions,
+): TrackerDependencyGate {
+  const ticketGate = new TrackerTicketGate(options);
+  const gate: TrackerDependencyGate = (taskKey, repo) => ticketGate.run(taskKey, repo);
+  gate.clearStaleWaits = (polledKeys) => ticketGate.clearStaleWaits(polledKeys);
   return gate;
 }
 
