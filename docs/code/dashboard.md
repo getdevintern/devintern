@@ -49,9 +49,11 @@ Below the running rows:
 
 On **Pull requests**, choose **Diff** on an open or merged PR to read its changes without leaving the dashboard. Switch between **Unified** and **Split** (narrow screens always use unified). Big files, lockfiles, and test files (`*.test.*`, `*.spec.*`, or under `test/`, `tests/`, or `__tests__/`) start collapsed. It is read-only: comment, approve, and merge on the code host.
 
+The page opens with what the PR is about, whether it is open, merged, or closed, and the worker's latest activity on it with the full reason and a link to that run. When auto-merge left an open PR for a person, the reason is highlighted as what is waiting for you. A file path in the reason that is part of the diff opens that file. All of this comes from the worker's own records, so it shows even when the code host cannot be read. The title is left out when the worker does not know it.
+
 Tick **Viewed** on a file to collapse it and count it in the progress line. The mark stays in this browser only, is not synced with the code host, and is cleared when the file's diff changes. For a file shown without a diff (binary or too large), only a change in its status or line counts clears it. Only the lines near the screen are rendered, so the browser's find (Ctrl+F) does not reach the rest of a long diff.
 
-The PR's description and comments appear above the diff: conversation comments, review summaries (GitHub), and line comments with their file and line. GitLab system and internal notes are left out. Markdown is shown without raw HTML or images. If they cannot be read, the page says why and still shows the diff.
+The PR's description and comments appear above the diff: conversation comments, review summaries (GitHub), and line comments with their file and line. GitLab system and internal notes are left out. The description starts open. With more than two comments, the comments start collapsed under their count, which also says how many reviews requested changes. Markdown is shown without raw HTML or images. If they cannot be read, the page says why and still shows the diff.
 
 The worker reads all of this with the repository's own credentials:
 

@@ -444,6 +444,29 @@ export class WorkerState {
   }
 
   /**
+   * The change request with this identity, in any state, or undefined. Without
+   * an `instance` the most recently updated match wins.
+   */
+  findAgentChangeRequest(wanted: {
+    provider: string;
+    repo: string;
+    number: number;
+    instance: string | null;
+  }): AgentPr | undefined {
+    const rows = this.db
+      .query(
+        `SELECT * FROM agent_prs WHERE provider = ? AND change_number = ? ORDER BY updated_at DESC`,
+      )
+      .all(wanted.provider, wanted.number);
+    const repo = wanted.repo.toLowerCase();
+    return parseAgentPrRows(rows).find(
+      (pr) =>
+        pr.projectPath.toLowerCase() === repo &&
+        (wanted.instance === null || pr.instanceUrl === wanted.instance),
+    );
+  }
+
+  /**
    * List agent-created change requests the worker saw merged, most recently
    * merged first (dashboard history view). A readonly database that predates
    * the `merged_at` column has no recorded merges and returns an empty list.

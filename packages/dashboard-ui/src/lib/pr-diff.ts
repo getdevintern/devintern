@@ -61,3 +61,42 @@ export function diffTotals(files: readonly PrDiffFile[]): { additions: number; d
     { additions: 0, deletions: 0 },
   );
 }
+
+/** A piece of prose; `path` is set when the piece is exactly a file's path. */
+export interface PathSegment {
+  /** Offset in the whole text. */
+  start: number;
+  text: string;
+  path?: string;
+}
+
+/** Characters that continue a path, so a match next to one is only part of a name. */
+const PATH_CHAR = String.raw`\p{L}\p{N}_/\\@+~*\-`;
+
+/**
+ * Split `text` around the given paths where they stand on their own. A path
+ * inside a longer one (`src/a.ts` in `lib/src/a.ts` or `src/a.ts.bak`), or cut
+ * off by an ellipsis, is left as text. A trailing `.` or `:12` is fine.
+ */
+export function splitAtPaths(text: string, paths: readonly string[]): PathSegment[] {
+  const mentioned = paths.filter((path) => path !== "" && text.includes(path));
+  if (mentioned.length === 0) return [{ start: 0, text }];
+  const alternatives = mentioned
+    // Longest first, so a path with spaces wins over a file named like its end.
+    .sort((a, b) => b.length - a.length)
+    .map((path) => path.replace(/[\\^$.*+?()[\]{}|/]/g, String.raw`\$&`))
+    .join("|");
+  const pattern = new RegExp(
+    `(?<![${PATH_CHAR}.])(?:${alternatives})(?![${PATH_CHAR}…]|\\.[${PATH_CHAR}.])`,
+    "gu",
+  );
+  const segments: PathSegment[] = [];
+  let end = 0;
+  for (const match of text.matchAll(pattern)) {
+    if (match.index > end) segments.push({ start: end, text: text.slice(end, match.index) });
+    segments.push({ start: match.index, text: match[0], path: match[0] });
+    end = match.index + match[0].length;
+  }
+  if (end < text.length) segments.push({ start: end, text: text.slice(end) });
+  return segments;
+}

@@ -7,7 +7,8 @@ export type HostReadState<T> =
 
 /**
  * One read that waits on the code host, fetched once per visit (and on retry):
- * a diff or its comments are not worth polling.
+ * a diff or its comments are not worth polling. The diff page's local summary
+ * uses it too, to stay in step with them.
  */
 export function useHostRead<T>(url: string): { state: HostReadState<T>; retry: () => void } {
   const [state, setState] = useState<HostReadState<T>>({ status: "loading" });
