@@ -4,7 +4,9 @@ import {
   createAsanaChangeDetector,
   createChangeDetector,
   createTrelloChangeDetector,
+  DELTA_LOOKBACK_MS,
 } from "../src/lib/acquirers/change-detector";
+import type { DetectionResult } from "../src/lib/acquirers/change-detector";
 
 describe("createTrelloChangeDetector", () => {
   test("first run establishes the cursor at the newest action and drains", async () => {
@@ -15,7 +17,7 @@ describe("createTrelloChangeDetector", () => {
 
     const result = await detector.changesSince(null);
     expect(result.changed).toBe(true);
-    expect(result.nextCursor).toBe("action-3");
+    expect(JSON.parse(result.nextCursor!)).toMatchObject({ actionId: "action-3" });
   });
 
   test("first run on an empty board still drains with a null cursor", async () => {
@@ -46,7 +48,73 @@ describe("createTrelloChangeDetector", () => {
 
     const result = await detector.changesSince("action-3");
     expect(result.changed).toBe(true);
-    expect(result.nextCursor).toBe("action-5");
+    expect(JSON.parse(result.nextCursor!)).toMatchObject({ actionId: "action-5" });
+  });
+});
+
+describe("createTrelloChangeDetector rescan window", () => {
+  const POLL_MS = 1000;
+
+  /** A detector over a feed with one new action, then nothing. */
+  function quietAfterOneAction(pollIntervalMs = POLL_MS) {
+    const clock = { now: 0 };
+    const detector = createTrelloChangeDetector(
+      async (since) => (since === "action-1" ? [] : [{ id: "action-1" }]),
+      { now: () => clock.now, pollIntervalMs },
+    );
+    return { clock, detector };
+  }
+
+  /** Tick every `pollMs` until `until`; returns the ticks that asked for a search. */
+  async function searchTimes(pollMs: number, until: number) {
+    const { clock, detector } = quietAfterOneAction(pollMs);
+    let cursor: string | null = "action-0";
+    const times: number[] = [];
+    for (clock.now = 0; clock.now <= until; clock.now += pollMs) {
+      const result: DetectionResult = await detector.changesSince(cursor);
+      if (result.changed) times.push(clock.now);
+      cursor = result.nextCursor;
+    }
+    return { times, cursor };
+  }
+
+  test("backs off, searches once more at the end, and then goes quiet", async () => {
+    const { times, cursor } = await searchTimes(POLL_MS, 2 * DELTA_LOOKBACK_MS);
+    const seconds = times.map((time) => time / 1000);
+    expect(seconds).toEqual([0, 1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 812, 900]);
+    expect(cursor).toBe("action-1");
+  });
+
+  test("a slow cadence keeps the window open for three polls", async () => {
+    const poll = 10 * 60_000;
+    const { times, cursor } = await searchTimes(poll, 6 * poll);
+    expect(times).toEqual([0, poll, 2 * poll, 3 * poll]);
+    expect(cursor).toBe("action-1");
+  });
+
+  test("a new action restarts the window", async () => {
+    const clock = { now: 0 };
+    let actions = [{ id: "action-1" }];
+    const detector = createTrelloChangeDetector(async () => actions, { now: () => clock.now });
+    const first = await detector.changesSince("action-0");
+    clock.now = DELTA_LOOKBACK_MS - 1;
+    actions = [{ id: "action-2" }];
+    const second = await detector.changesSince(first.nextCursor);
+    expect(JSON.parse(second.nextCursor!)).toEqual({
+      actionId: "action-2",
+      openedAt: clock.now,
+      searchedAt: clock.now,
+    });
+  });
+
+  test("an unreadable cursor drains again instead of failing every tick", async () => {
+    const seen: (string | undefined)[] = [];
+    const detector = createTrelloChangeDetector(async (since) => {
+      seen.push(since);
+      return [];
+    });
+    expect(await detector.changesSince("{broken")).toEqual({ changed: true, nextCursor: null });
+    expect(seen).toEqual([undefined]);
   });
 });
 

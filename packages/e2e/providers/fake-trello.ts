@@ -29,6 +29,7 @@ import { SearchRejections, textResponse } from "./fake-auth";
 import { json, readForm } from "./fake-trello-http";
 import { FakeTrelloPollFailures } from "./fake-trello-poll-failures";
 import { parseTrelloSearch } from "./fake-trello-search";
+import { FakeTrelloSearchIndex } from "./fake-trello-search-index";
 import { FakeTrelloWebhooks } from "./fake-trello-webhooks";
 import type { TrackerComment, TrackerFixture, TrackerTicket, TrackerTicketState } from "./tracker";
 
@@ -174,6 +175,7 @@ export class FakeTrelloTracker implements TrackerFixture {
   /** The `query` of every `GET /1/search`, in order. */
   readonly searches: string[] = [];
   private readonly searchRejections = new SearchRejections();
+  readonly searchIndex = new FakeTrelloSearchIndex();
   /** Makes the board actions feed or the search answer an HTTP error; off by default. */
   readonly pollFailures = new FakeTrelloPollFailures();
   readonly webhooks: FakeTrelloWebhooks;
@@ -525,7 +527,8 @@ export class FakeTrelloTracker implements TrackerFixture {
     const rejection = this.searchRejections.find(query);
     if (rejection) return textResponse(rejection, 400);
     const boardId = url.searchParams.get("idBoards") ?? undefined;
-    const cards = this.matchingCards(query, boardId).map((card) => this.cardSummary(card));
+    const found = this.searchIndex.visible(this.matchingCards(query, boardId));
+    const cards = found.map((card) => this.cardSummary(card));
     return json({ cards });
   }
 

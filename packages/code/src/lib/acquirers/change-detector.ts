@@ -236,28 +236,81 @@ export function createAzureDevOpsChangeDetector(
   });
 }
 
+/** Longest gap between two searches inside a Trello rescan window. */
+export const TRELLO_RESCAN_MAX_GAP_MS = 5 * 60_000;
+
+/**
+ * Parsed Trello poll cursor. While a rescan window is open it is persisted as
+ * JSON; a quiet board keeps the bare action id.
+ */
+interface TrelloCursor {
+  /** Newest board action seen; the feed's `since`. */
+  actionId: string;
+  /** Open rescan window: when new actions were last seen and last searched for. */
+  window?: { openedAt: number; searchedAt: number };
+}
+
+/** Parse a persisted Trello cursor; null when it is unreadable. */
+function parseTrelloCursor(cursor: string): TrelloCursor | null {
+  if (!cursor.startsWith("{")) return { actionId: cursor };
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(cursor);
+  } catch {
+    return null;
+  }
+  const { actionId, openedAt, searchedAt } = parsed as Record<string, unknown>;
+  if (typeof actionId !== "string") return null;
+  if (typeof openedAt !== "number" || typeof searchedAt !== "number") return { actionId };
+  return { actionId, window: { openedAt, searchedAt } };
+}
+
+function openWindowCursor(actionId: string, openedAt: number, searchedAt: number): string {
+  return JSON.stringify({ actionId, openedAt, searchedAt });
+}
+
 /**
  * Trello: board actions feed. `since=<last action id>` returns only newer
  * actions (newest first) — a different API than card search, which is why
  * the acquirer re-evaluates the user's filter instead of composing queries.
  *
+ * The feed reports an action once, but card search can list the card later.
+ * New actions therefore open a rescan window of {@link deltaLookbackMs} in
+ * which the search is repeated: on the next tick, then with a doubling gap up
+ * to {@link TRELLO_RESCAN_MAX_GAP_MS}, and once more when the window ends. The
+ * window lives in the cursor, so it survives restarts, and because the
+ * acquirer keeps the cursor on a failed tick, a failed search stays owed.
+ *
  * @param getBoardActions - `TrelloClient.getBoardActions` bound to the board
  */
 export function createTrelloChangeDetector(
   getBoardActions: (since?: string) => Promise<Array<{ id: string }>>,
-  options: ChangeDetectorOptions = {},
+  options: ChangeDetectorOptions & { now?: () => number } = {},
 ): ChangeDetector {
   return {
     source: options.source ?? "trello",
     async changesSince(cursor: string | null): Promise<DetectionResult> {
-      const actions = await getBoardActions(cursor ?? undefined);
-      const newestActionId = actions[0]?.id ?? null;
+      const saved = cursor === null ? null : parseTrelloCursor(cursor);
+      const actions = await getBoardActions(saved?.actionId);
+      const newestActionId = actions[0]?.id;
+      const now = (options.now ?? Date.now)();
 
-      if (cursor === null) {
-        // First run: establish the cursor and drain the backlog.
-        return { changed: true, nextCursor: newestActionId };
+      // New actions (or a first run's backlog) start a fresh window.
+      if (newestActionId !== undefined) {
+        return { changed: true, nextCursor: openWindowCursor(newestActionId, now, now) };
       }
-      return { changed: actions.length > 0, nextCursor: newestActionId ?? cursor };
+      // No usable cursor and nothing on the board: drain the backlog.
+      if (!saved) return { changed: true, nextCursor: null };
+
+      const { actionId, window } = saved;
+      if (!window) return { changed: false, nextCursor: cursor };
+      if (now - window.openedAt >= deltaLookbackMs(currentPollMs(options))) {
+        // The last search; a bare id closes the window once it succeeds.
+        return { changed: true, nextCursor: actionId };
+      }
+      const gap = Math.min(window.searchedAt - window.openedAt, TRELLO_RESCAN_MAX_GAP_MS);
+      if (now - window.searchedAt < gap) return { changed: false, nextCursor: cursor };
+      return { changed: true, nextCursor: openWindowCursor(actionId, window.openedAt, now) };
     },
   };
 }
@@ -329,6 +382,7 @@ export function createChangeDetector(
       const client = new TrelloClient({ apiKey, apiToken });
       return createTrelloChangeDetector((since) => client.getBoardActions(boardId, { since }), {
         source: options.source ?? "trello",
+        pollIntervalMs: options.pollIntervalMs,
       });
     }
     case "asana": {
