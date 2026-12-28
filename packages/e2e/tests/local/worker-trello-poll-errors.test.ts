@@ -3,8 +3,10 @@
  *
  * A Trello poll tick reads `GET /1/boards/:id/actions?since=<last action id>`
  * and, when that feed is not empty, runs the task query through
- * `GET /1/search`. An action is reported once and there is no look-back window,
- * so a cursor that moved past a failed tick would skip the card for good.
+ * `GET /1/search`. An action is reported once, so a cursor that moved past a
+ * failed tick would skip the card for good. After new actions the search is
+ * repeated for a while (`worker-trello-search-lag.test.ts`); these tests close
+ * that window before an outage and after recovery.
  *
  * The built `devintern worker` handles one card, then one of the two requests
  * starts failing while a second card is created. The worker must stay up, log
@@ -25,6 +27,7 @@ import {
   tokenResidue,
   waitForPollTicks,
 } from "../../helpers/tracker-forge-pr";
+import { closeTrelloRescanWindow } from "../../helpers/trello-cursor";
 import { cliPath, WorkerFixture } from "../../helpers/worker";
 import { randomToken } from "../../helpers/worker-doctor";
 import { FakeTrelloTracker } from "../../providers/fake-trello";
@@ -110,11 +113,7 @@ async function pollThroughOutage(outage: (scenario: Outage) => Promise<void>): P
         90_000,
         `${key} to complete`,
       );
-      await w.waitFor(
-        "the cursor to reach the newest board action",
-        () => (w.pollCursor(SOURCE) === tracker.newestActionId() ? true : undefined),
-        20_000,
-      );
+      await closeTrelloRescanWindow(w, tracker.newestActionId());
     };
     const failedTicks = (status: number) =>
       countOccurrences(w.logs, `${TICK_FAILED} Trello API error (${status})`);
