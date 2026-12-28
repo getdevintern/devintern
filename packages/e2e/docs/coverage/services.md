@@ -186,9 +186,17 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 
 - Surface: External dependency: relay, auth, licensing, and observability services
 - Status: `default`
-- Evidence: `tests/local/services-worker-pilot-activation.test.ts` (`bun run --filter @devintern/e2e test`; gap `services-entitlement-mid-run-expiry`). A worker starts on a paid entitlement and runs a task; the fake then answers `entitled: false`. At the next access check the worker pauses (it does not exit): it logs `Automation access paused: This account has no automation license, and the license server did not grant a Worker Pilot (Subscription canceled).` and `In-flight work may finish; no new work will be acquired.` once, and removes the license cache. A task queued afterwards stays `pending` across two more daemon checks, with no task subprocess started, no agent run and no new branch. When the fake grants again, the next check logs `Automation access restored; worker acquisition resumed.` and that task runs. `helpers/fast-access-check-tick-preload.cjs` shortens the hourly check to 2 s.
+- Evidence: `tests/local/services-worker-pilot-activation.test.ts` (`bun run --filter @devintern/e2e test`; gap `services-entitlement-mid-run-expiry`). A worker starts on a paid entitlement and runs a task; the fake then answers `entitled: false`. At the next access check the worker pauses (it does not exit): it logs `Automation access paused: This account has no automation license, and the license server did not grant a Worker Pilot (Subscription canceled).` and `In-flight work may finish; no new work will be acquired.` once, and removes the license cache. A task queued afterwards stays `pending` across two more daemon checks, with no task subprocess started, no agent run and no new branch. When the fake grants again, the next check logs `Automation access restored; worker acquisition resumed.` and that task runs. `helpers/fast-access-check-tick-preload.cjs` shortens the hourly check to 2 s. The state database gets one `worker_access` notification (`The worker is not taking new work`) after a second denial, resolved when access returns.
 - Missing: A task already running when access is lost, the extra recheck 5 minutes after a retryable denial, a Worker Pilot ending mid-run (only a paid entitlement is withdrawn), and pausing sources other than the injected-task drain.
-- Last reviewed: 2026-12-12
+- Last reviewed: 2026-12-28
+
+### Signed-in worker: a Worker Pilot close to its end stores one notification
+
+- Surface: External dependency: relay, auth, licensing, and observability services
+- Status: `default`
+- Evidence: `tests/local/services-worker-pilot-activation.test.ts` (`bun run --filter @devintern/e2e test`). With an active Pilot ending in 48 hours, a real `devintern worker` runs a task, is restarted, and runs another. The state database holds exactly one unresolved `worker_access` notification, titled `Your Worker Pilot ends in 2 days (…)`.
+- Missing: Delivery of either access notice to a channel (only the default channel filters are unit-tested) and a Pilot entering its last 72 hours while the worker runs.
+- Last reviewed: 2026-12-28
 
 ### Sentry: a handled issue that regresses is picked up again, once per regression
 

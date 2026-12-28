@@ -732,7 +732,7 @@ async function runWorkerDaemon(args: string[]): Promise<void> {
       verbose,
       supabaseConfig,
       loginCommand,
-      trialAvailable: licenseResult.trialAvailable === true,
+      startupResult: licenseResult,
     });
   } catch (error) {
     await exitOnStartupError(error, loginCommand);
@@ -808,15 +808,17 @@ async function startWorkspaceDaemon(
     verbose: boolean;
     supabaseConfig: ReturnType<typeof loadSupabaseConfig>;
     loginCommand: string;
-    trialAvailable: boolean;
+    startupResult: Awaited<ReturnType<typeof checkLicense>>;
   },
 ): Promise<void> {
   const { workspacePath, verbose, supabaseConfig, loginCommand } = options;
+  let startupAccess = options.startupResult;
   await runWorkspaceWorker({
     workspacePath,
     verbose,
     cliVersion: VERSION,
-    beforeAcquirersStart: options.trialAvailable
+    startupAccess: () => startupAccess,
+    beforeAcquirersStart: options.startupResult.trialAvailable
       ? async () => {
           const activated = await activateWorkerTrial({
             productKey: "devintern/code",
@@ -824,6 +826,7 @@ async function startWorkspaceDaemon(
             loginCommand,
           });
           requireLicense(activated);
+          startupAccess = activated;
         }
       : undefined,
     accessCheck: async () => {

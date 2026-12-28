@@ -3,6 +3,7 @@ import {
   CircleAlert,
   FileText,
   Gauge,
+  Hourglass,
   GitMerge,
   GitPullRequest,
   MessageCircleQuestionMark,
@@ -37,6 +38,7 @@ export const KIND_META: Record<NotificationKind, KindMeta> = {
   plan_question: { label: "Plan question", icon: MessageCircleQuestionMark, tone: "attention" },
   plan_blocked: { label: "Plan blocked", icon: OctagonPause, tone: "danger" },
   plan_report: { label: "Plan report", icon: FileText, tone: "info" },
+  worker_access: { label: "Worker access", icon: Hourglass, tone: "attention" },
 };
 
 export const TONE_ICON_CLASS: Record<StatusTone, string> = {
