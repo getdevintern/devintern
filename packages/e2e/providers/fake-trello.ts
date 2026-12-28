@@ -27,6 +27,7 @@
 
 import { SearchRejections, textResponse } from "./fake-auth";
 import { json, readForm } from "./fake-trello-http";
+import { FakeTrelloPollFailures } from "./fake-trello-poll-failures";
 import { parseTrelloSearch } from "./fake-trello-search";
 import { FakeTrelloWebhooks } from "./fake-trello-webhooks";
 import type { TrackerComment, TrackerFixture, TrackerTicket, TrackerTicketState } from "./tracker";
@@ -173,6 +174,8 @@ export class FakeTrelloTracker implements TrackerFixture {
   /** The `query` of every `GET /1/search`, in order. */
   readonly searches: string[] = [];
   private readonly searchRejections = new SearchRejections();
+  /** Makes the board actions feed or the search answer an HTTP error; off by default. */
+  readonly pollFailures = new FakeTrelloPollFailures();
   readonly webhooks: FakeTrelloWebhooks;
   private readonly options: FakeTrelloOptions;
   /** `since`/`filter`/`limit` received by each board actions request, in order. */
@@ -517,6 +520,8 @@ export class FakeTrelloTracker implements TrackerFixture {
   private search(url: URL): Response {
     const query = url.searchParams.get("query") ?? "";
     this.searches.push(query);
+    const failure = this.pollFailures.respond("search");
+    if (failure) return failure;
     const rejection = this.searchRejections.find(query);
     if (rejection) return textResponse(rejection, 400);
     const boardId = url.searchParams.get("idBoards") ?? undefined;
@@ -581,6 +586,8 @@ export class FakeTrelloTracker implements TrackerFixture {
     const filter = url.searchParams.get("filter");
     const limitParam = url.searchParams.get("limit");
     this.boardActionRequests.push({ since, filter, limit: limitParam });
+    const failure = this.pollFailures.respond("feed");
+    if (failure) return failure;
 
     let newerThan: (action: FakeTrelloAction) => boolean = () => true;
     if (since !== null) {

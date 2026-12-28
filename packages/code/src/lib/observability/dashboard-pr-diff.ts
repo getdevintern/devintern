@@ -64,14 +64,15 @@ const HOST_NAMES: Record<CodeHostProvider, string> = {
 
 type Env = Record<string, string | undefined>;
 
-interface DiffQuery {
+/** The registry row a request names. */
+export interface AgentPrIdentity {
   provider: string;
   repo: string;
   number: number;
   instance: string | null;
 }
 
-function parseQuery(params: URLSearchParams): DiffQuery | null {
+export function parseAgentPrIdentity(params: URLSearchParams): AgentPrIdentity | null {
   const provider = params.get("provider");
   const repo = params.get("repo");
   const number = Number(params.get("number"));
@@ -220,7 +221,7 @@ async function handleAgentPrRead<T extends object>(
   params: URLSearchParams,
   shape: (result: T) => object,
 ): Promise<ApiResponse> {
-  const query = parseQuery(params);
+  const query = parseAgentPrIdentity(params);
   if (!query) return badRequest("provider, repo, and a positive number are required");
   const pr = data.findAgentPr(query);
   if (!pr) return { status: 404, body: { error: "no such agent PR" } };

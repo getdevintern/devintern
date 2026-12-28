@@ -81,17 +81,17 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 
 - Surface: External dependency: GitHub pull request reads
 - Status: `default`
-- Evidence: `tests/local/dashboard-agent-pr-diff-github.test.ts` (first case: a PR opened by a real worker run; two and three pages of files, patches and omission reasons, the 300-file cap, description, paginated conversation comments, review and line comments, the repo's own token; also the task title on `GET /api/agent-prs`) (`bun run --filter @devintern/e2e test`)
+- Evidence: `tests/local/dashboard-agent-pr-diff-github.test.ts` (first case: a PR opened by a real worker run; two and three pages of files, patches and omission reasons, the 300-file cap, description, paginated conversation comments, review and line comments, the repo's own token; also the task title on `GET /api/agent-prs`, and title, state and latest run on `/summary` without a host request) (`bun run --filter @devintern/e2e test`)
 - Missing: GitHub App credentials; the 2 MiB total patch budget and the description/comment size limits; the Diff view in the UI (only the HTTP API is driven); the worker-embedded dashboard (the worker is stopped so it does not act on the seeded reviews).
-- Last reviewed: 2026-12-12
+- Last reviewed: 2026-12-28
 
 ### GET /api/agent-prs/diff and /discussion: bad queries, unknown PRs, missing credentials, and host errors
 
 - Surface: External dependency: GitHub pull request reads
 - Status: `default`
-- Evidence: `tests/local/dashboard-agent-pr-diff-github.test.ts` (second case: 400s, 404s, rebound Host and cross-origin write refusals, host 500/403 and truncated JSON on `/files`, a failing comment list, no token or App; first case: a rejected token) (`bun run --filter @devintern/e2e test`)
+- Evidence: `tests/local/dashboard-agent-pr-diff-github.test.ts` (second case: 400s, 404s, rebound Host and cross-origin write refusals, host 500/403 and truncated JSON on `/files`, a failing comment list, no token or App, where `/summary` still answers; first case: a rejected token) (`bun run --filter @devintern/e2e test`)
 - Missing: A failing GitHub App token request, an unreachable host, the 45 s read deadline and the route's longer idle timeout, and a PR whose repo is no longer registered. Observed (unconfirmed intent): a GET with a foreign `Origin` and a loopback `Host` is answered (200, no CORS header, so a page cannot read it), although it makes the dashboard call the code host with the repo's token.
-- Last reviewed: 2026-12-12
+- Last reviewed: 2026-12-28
 
 ### GET /api/agent-prs/diff and /discussion for a GitLab agent MR
 
@@ -154,16 +154,16 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Surface: `devintern worker` surface
 - Status: `default`
 - Evidence: `tests/local/dashboard-proposals.test.ts` (`bun run --filter @devintern/e2e test`)
-- Missing: Two applies at the same moment, a proposal linked to a run suggestion, the `read`/`act` access levels, and PR feedback and automation prompt proposals. Observed (unconfirmed intent): after an edited apply, `worker proposals show` still prints the proposed title and body in `details`, not the edited ones that were queued.
-- Last reviewed: 2026-12-24
+- Missing: Two applies at the same moment, a proposal linked to a run suggestion, and the `read`/`act` access levels. Observed (unconfirmed intent): after an edited apply, `worker proposals show` still prints the proposed title and body in `details`, not the edited ones that were queued.
+- Last reviewed: 2026-12-26
 
 ### e2e-dashboard-proposal-config-apply: apply a config proposal on a running worker, conflict after a hand edit
 
 - Surface: `devintern worker` surface
 - Status: `default`
 - Evidence: `tests/local/dashboard-proposals.test.ts` (`bun run --filter @devintern/e2e test`)
-- Missing: A change the worker's reload rejects, a startup-only change (`restart_required`), and `[assistant] auto_apply`.
-- Last reviewed: 2026-12-24
+- Missing: A change the worker's reload rejects, and a startup-only change (`restart_required`). `[assistant] auto_apply` has its own rows below.
+- Last reviewed: 2026-12-28
 
 ### e2e-dashboard-proposal-run-automation: apply a proposed automation run
 
@@ -196,6 +196,70 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Evidence: `tests/local/dashboard-agent-pr-diff-bitbucket.test.ts` (third case: 401 and 404 on both endpoints in the dashboard's own words, a failing raw diff, failing comments that keep the description, and no `BITBUCKET_TOKEN`: `available: false` with the reason and no request to the host) (`bun run --filter @devintern/e2e test`)
 - Missing: Live Bitbucket: a fake cannot detect provider drift. 403, 429, malformed JSON, an unreachable host, and the 45 s read deadline.
 - Last reviewed: 2026-12-25
+
+### e2e-dashboard-proposal-pr-feedback: apply a PR change request on an open agent PR
+
+- Surface: `devintern worker` surface
+- Status: `default`
+- Evidence: `tests/local/dashboard-proposal-pr-feedback.test.ts` (`bun run --filter @devintern/e2e test`): the worker opens the PR, the edited request runs once, is pushed as a fast-forward and answered on the PR; the optional comment is posted first with the mention defused and starts nothing; merged, closed, non-agent PRs and `worker proposals apply` are refused.
+- Missing: Live GitHub: a fake cannot detect provider drift, and the comment is added to the fake's mention feed by hand. The proposal is made by the page chat's tools served from source over stdio, so the chat, its Unix socket bridge and the card are not driven. A retry reusing an already posted comment, a failed or deferred (usage limit) run, a worker restart before the run, a request with no code change from the first send, a GitHub App or relay setup, and the refusal after the worker has already recorded the closure.
+- Last reviewed: 2026-12-26
+
+### e2e-dashboard-proposal-automation-prompt: apply an automation prompt proposal
+
+- Surface: `devintern worker` surface
+- Status: `default`
+- Evidence: `tests/local/dashboard-proposal-automation-prompt.test.ts` (`bun run --filter @devintern/e2e test`): the prompt file is replaced and the next Run now sends the new text; a hand edit is a conflict; files outside `prompts/`, directly or through a symlink, are refused and unchanged.
+- Missing: A file shared by several automations, a `prompts/` directory that is itself a symlink, an automation repointed between propose and Apply, `worker proposals apply` for this kind, and the chat card. A scheduled (not manual) run after the change. A real agent is not run.
+- Last reviewed: 2026-12-26
+
+### e2e-dashboard-assistant-chat-turn: a chat turn over HTTP with a stub harness
+
+- Surface: `devintern worker` surface
+- Status: `default`
+- Evidence: `tests/local/dashboard-assistant-chat.test.ts` (first case: SSE stream to `[DONE]`, chats API, session resume in the stub's argv, reconnect mid-turn and 204 afterwards, a config proposal made over the turn's MCP bridge and applied) (`bun run --filter @devintern/e2e test`; needs a Unix socket, skips where refused)
+- Missing: Live Claude Code and Codex: a stub cannot detect CLI stream or resume drift. The AI SDK client reading the stream, a session that can no longer be resumed, `max_concurrent_turns`, page chats (nono or native sandbox only), and browser rendering. `auto_apply` has its own rows below.
+- Last reviewed: 2026-12-28
+
+### e2e-dashboard-assistant-stop-and-limit: stop a running turn, then hit a usage limit
+
+- Surface: `devintern worker` surface
+- Status: `default`
+- Evidence: `tests/local/dashboard-assistant-chat.test.ts` (second case: the harness process exits, the partial answer is kept, the next message resumes, a limit on stderr and one in Claude Code's recorded `stream-json` events show in the status API, the first also in `worker status --json`, a message in the window starts no harness) (`bun run --filter @devintern/e2e test`; needs a Unix socket, skips where refused)
+- Missing: Live provider limits. A harness that ignores SIGTERM, and dashboard shutdown during a turn.
+- Last reviewed: 2026-12-27
+
+### e2e-dashboard-assistant-attachments: a chat attachment reaches the turn and a delegated run
+
+- Surface: `devintern worker` surface
+- Status: `default`
+- Evidence: `tests/local/dashboard-assistant-chat.test.ts` (third case: the upload's path in the harness prompt, `delegate_task` from the chat gives the run its own readable copy, 11 files are a 400 with no harness) (`bun run --filter @devintern/e2e test`; needs a Unix socket, skips where refused)
+- Missing: Live agents. The size limits, binary files and pasted images, duplicate names, a proposed (not directly delegated) task that names a file, and browser upload.
+- Last reviewed: 2026-12-27
+
+### e2e-dashboard-auto-apply-allowed: an allowlisted change is applied without a click
+
+- Surface: `devintern worker` surface
+- Status: `default`
+- Evidence: `tests/local/dashboard-assistant-auto-apply.test.ts` (first case: `max_concurrency` proposed in a chat turn is written with the rest of the file unchanged, the stored card says it was applied automatically, `worker proposals show` names an auto-apply actor, the running worker confirms the new value, and Apply by hand afterwards does not write again) (`bun run --filter @devintern/e2e test`; needs a Unix socket, skips where refused)
+- Missing: Live Claude Code and Codex: a stub cannot detect drift in their stream or tool results. The other allowlisted settings (unit tests only), a conflict or a rejected reload during auto-apply, and browser rendering of the card.
+- Last reviewed: 2026-12-28
+
+### e2e-dashboard-auto-apply-held: a change outside the allowlist waits for a person
+
+- Surface: `devintern worker` surface
+- Status: `default`
+- Evidence: `tests/local/dashboard-assistant-auto-apply.test.ts` (second case: a `[repos.env]` secret, a remote, `auto_merge`, an `[assistant]` setting, and a mix of `max_concurrency` with `max_concurrency_per_repo` each leave the file untouched and the proposal pending; the card names the setting and no value; Apply over HTTP then works for the `[assistant]` one) (`bun run --filter @devintern/e2e test`; needs a Unix socket, skips where refused)
+- Missing: Live agents, as above. `[dashboard]`, `[notifications]`, paths and `pipeline_file` (unit tests only), more than five held settings, and applying the other held proposals by hand.
+- Last reviewed: 2026-12-28
+
+### e2e-dashboard-auto-apply-other-kinds: a proposed task waits for a person
+
+- Surface: `devintern worker` surface
+- Status: `default`
+- Evidence: `tests/local/dashboard-assistant-auto-apply.test.ts` (third case: two `propose_task` calls queue nothing although a config proposal between them is applied automatically; the one a person applies runs once and the other stays pending) (`bun run --filter @devintern/e2e test`; needs a Unix socket, skips where refused)
+- Missing: Live agents, as above. Automation run, automation prompt and PR change request proposals with `auto_apply` on.
+- Last reviewed: 2026-12-28
 
 ## Backlog
 
@@ -639,3 +703,104 @@ cd packages/e2e && bun test tests/local/dashboard-proposals.test.ts
 
 Prerequisites: the built CLI only (the `dist/` skip guard is the only skip).
 The file takes about 11 s.
+
+### Assistant proposals: PR change requests
+
+Proves: **Send to DevIntern** acts once on DevIntern's own open PR, and posts
+only what the person chose.
+
+How: `ProposalWorker` with `wireGitHubWorker` and
+`FakeGitHubWorkerPulls`; one ad-hoc task makes the worker open PR #7.
+`propose_pr_feedback` is not a `devintern mcp` tool, only a page chat one, so
+`helpers/page-mcp-server.ts` feeds stdio into the product's MCP bridge from
+source. Apply goes through the built worker's dashboard. `E2E_AGENT_GATE`
+holds the follow-up run to show what is posted before it finishes, and
+`E2E_AGENT_PROMPT_FILE` shows the agent got the edited text.
+
+- First case: a 1s poll interval. After both sends, several mention sweep ticks
+  start no run; a real mention afterwards does, so the sweep was live.
+- Second case: a 3600s poll interval, so the worker does not record the closure
+  before Apply reads the PR. The same proposal is sent once the PR is open
+  again.
+
+```sh
+bun run --filter @getdevintern/code build
+cd packages/e2e && bun test tests/local/dashboard-proposal-pr-feedback.test.ts
+```
+
+Prerequisites: the built CLI and local bare Git remotes only (the `dist/` skip
+guard is the only skip). The file takes about 15 s.
+
+### Assistant proposals: automation prompts
+
+Proves: Apply writes only an automation's prompt file under `prompts/`, and
+only when it is still what the proposal was made against.
+
+How: `ProposalWorker` with three never-due automations: a file in `prompts/`,
+one outside it, and one reaching outside through a symlink. Proposals use
+`devintern mcp`; Apply and Run now use the dashboard API, and
+`E2E_AGENT_PROMPT_FILE` records the run's prompt. The last step swaps the
+proposed file for a symlink to an outside file with matching text, so only the
+location check can refuse it.
+
+```sh
+bun run --filter @getdevintern/code build
+cd packages/e2e && bun test tests/local/dashboard-proposal-automation-prompt.test.ts
+```
+
+Prerequisites: the built CLI only (the `dist/` skip guard is the only skip).
+The file takes about 2 s.
+
+### Assistant chat turns
+
+Proves: a chat message over HTTP runs the harness once and streams a reply that
+is stored; the next message resumes the session; a client can reconnect; stop,
+usage limits and attachments behave as `docs/code/dashboard-assistant.md` says.
+
+How: `helpers/assistant-chat.ts` starts a `WorkerFixture` with its embedded
+dashboard and `[assistant] allow_unsandboxed = true`, with
+`helpers/fake-chat-agent.ts` as `claude`. The stub prints stream-json lines,
+calls the turn's real `devintern mcp` tools, and hands task runs to
+`fake-agent.ts`. A gate file holds a turn open. Each case scans responses, CLI
+and worker output and the stub's prompts for a random `[repos.env]` secret, and
+requires that a refusing recording proxy saw only the test's control request.
+
+Run:
+
+```sh
+bun run --filter @getdevintern/code build
+cd packages/e2e && bun test tests/local/dashboard-assistant-chat.test.ts
+```
+
+Prerequisites: the built CLI, a local bare Git remote, and Unix sockets for the
+MCP bridge. Where the environment refuses them the three cases skip (in CI that
+is an error). A skip is not a pass.
+
+### Assistant auto-apply
+
+Proves: with `[assistant] auto_apply = true`, only a change made up entirely of
+allowlisted settings is written without a person; every other proposal waits.
+
+How: `AssistantChatFixture` with `assistantToml: "auto_apply = true"`. The stub
+proposes through the turn's real `devintern mcp` tools (`proposeConfig`,
+`proposeTask`).
+
+- Allowed: after the automatic write the test puts the original text back, so a
+  second write would pass the conflict check and be seen.
+- Held: five proposals against one unchanged file, compared by content and
+  modification time. The new and the existing `[repos.env]` secret are random
+  and must not appear in the reply, the stored chat, the CLI or the worker's
+  output. Applying one by hand is the positive control.
+- Other kinds: the automatically applied config is the positive control that
+  auto-apply is on. The person's task is proposed last and runs to the end,
+  so the earlier one would have been queued by then.
+
+Run:
+
+```sh
+bun run --filter @getdevintern/code build
+cd packages/e2e && bun test --timeout 30000 tests/local/dashboard-assistant-auto-apply.test.ts
+```
+
+Prerequisites: as for the assistant chat turns above, including Unix sockets;
+where they are refused the three cases skip, and a skip is not a pass.

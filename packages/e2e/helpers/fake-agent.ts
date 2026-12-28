@@ -158,8 +158,11 @@ if (Number.isFinite(delayMs) && delayMs > 0) {
 // running until the test creates this file, so no fixed delay has to outlast
 // the observation. The cap only stops an abandoned run from living forever; it
 // stays under the fixture's 3-minute agent timeout, so this error is the one shown.
+// `E2E_AGENT_GATE_MARKER` narrows the gate to prompts that contain it, so one
+// task can be held while others run.
 const gatePath = process.env.E2E_AGENT_GATE;
-if (gatePath) {
+const gateMarker = process.env.E2E_AGENT_GATE_MARKER;
+if (gatePath && (!gateMarker || agentInput.includes(gateMarker))) {
   const deadline = Date.now() + 170_000;
   while (!existsSync(gatePath)) {
     if (Date.now() >= deadline) throw new Error(`E2E_AGENT_GATE was never opened: ${gatePath}`);
@@ -572,12 +575,16 @@ if (mode === "auto-review-feedback") {
 }
 // Auto-review fixer turn: apply the suggested edit and leave the commit to the
 // production loop. Accept an already-fixed file so a later fix turn is a no-op.
+// `E2E_AUTO_REVIEW_FIX_NOTE` adds a comment line, so the fix is a change of its
+// own on top of a review run that already wrote the same greeting.
 if (mode === "auto-review-fix") {
   const fixedPath = "src/greeting.ts";
-  const fixed = 'export const greeting = "Hello, reviewer!";\n';
+  const note = process.env.E2E_AUTO_REVIEW_FIX_NOTE;
+  const greeted = 'export const greeting = "Hello, reviewer!";\n';
+  const fixed = note ? `${greeted}// ${note}\n` : greeted;
   const current = readFileSync(fixedPath, "utf8");
   if (current !== fixed) {
-    if (current !== 'export const greeting = "Hello, world!";\n') {
+    if (current !== greeted && current !== 'export const greeting = "Hello, world!";\n') {
       throw new Error("Unexpected fixture contents; refusing to edit this workspace");
     }
     writeFileSync(fixedPath, fixed);
@@ -637,6 +644,27 @@ if (mode === "hook-fix") {
   }
   process.exit(0);
 }
+// Opt-in: implement by writing only this new file, for tests that decide by which
+// path a pull request changes.
+const onlyFile = mode === "implement" ? process.env.E2E_AGENT_IMPLEMENT_FILE : undefined;
+if (onlyFile) {
+  writeFileSync(onlyFile, `Written by the E2E agent: ${onlyFile}\n`, { flag: "wx" });
+  console.log(`<!-- devintern:summary:start -->
+## Why
+The fixture needs ${onlyFile}.
+## What changed
+Added ${onlyFile}.
+## Scope
+One new file.
+## Tradeoffs
+None.
+## Blast Radius
+None.
+## Verification
+Not run.
+<!-- devintern:summary:end -->`);
+  process.exit(0);
+}
 // Stacked-dependency coverage: a task whose prompt carries `E2ESTACKFILE<TOKEN>`
 // (alphanumeric) writes its own `src/stack-<token>.ts` instead of editing the
 // greeting, so a task branched from another task's branch (which already
@@ -662,6 +690,10 @@ None.
 ## Verification
 Not run.
 <!-- devintern:summary:end -->`);
+  // Opt-in: the task with this stack token reports that it met only part of its goal.
+  if (process.env.E2E_AGENT_PARTIAL_STACK === stackFile) {
+    console.log('<!-- devintern:outcome status=partial reason="E2E left the docs unwritten" -->');
+  }
   process.exit(0);
 }
 /** Run one git step for a history rewrite, failing the agent run when it fails. */
@@ -739,6 +771,19 @@ if (mode === "ci" && process.env.E2E_FAIL_CI === "1") {
   console.error("E2E deliberate CI repair failure");
   process.exit(19);
 }
+// Opt-in failure of the conflict turn, read from a file so a test can change a
+// running worker's agent: `unresolved` finishes normally but leaves the markers
+// and the unmerged index alone, `fail` stages a resolution and then exits
+// non-zero. A missing file, or any other content, resolves the conflict.
+const conflictOutcomeFile = process.env.E2E_AGENT_CONFLICT_OUTCOME_FILE;
+const conflictOutcome =
+  mode === "conflict" && conflictOutcomeFile && existsSync(conflictOutcomeFile)
+    ? readFileSync(conflictOutcomeFile, "utf8").trim()
+    : undefined;
+if (conflictOutcome === "unresolved") {
+  console.log("I could not decide between the two greetings.");
+  process.exit(0);
+}
 const replacement =
   mode === "review"
     ? 'export const greeting = "Hello, reviewer!";\n'
@@ -761,6 +806,10 @@ if (mode === "conflict") {
   if (add.exitCode !== 0) {
     throw new Error(add.stdout.toString() + add.stderr.toString());
   }
+}
+if (conflictOutcome === "fail") {
+  console.error("E2E deliberate conflict resolution failure");
+  process.exit(19);
 }
 if (mode === "fail") {
   console.error("E2E deliberate implementation failure after editing the fixture");

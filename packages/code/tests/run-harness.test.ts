@@ -31,6 +31,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { PassThrough } from "node:stream";
 import type { AgentHarness } from "@devintern/agent-harness";
+import type { RewordCommitsInput } from "../src/lib/utils/confidential-commits";
 import type { ReviewFeedback } from "../src/types/auto-review";
 import type { PipelineConfig } from "../src/types/settings";
 import { RUN_ORIGIN_ENV } from "../src/lib/observability/analytics";
@@ -53,6 +54,7 @@ const realModel = { ...(await import("../src/lib/agent/model")) };
 const realPlan = { ...(await import("../src/lib/agent/plan")) };
 const realSandbox = { ...(await import("../src/lib/agent/sandbox")) };
 const realUtilsPkg = { ...(await import("@devintern/utils")) };
+const realRewordCommits = { ...(await import("../src/lib/utils/confidential-commits")) };
 
 interface Scenario {
   stdout?: string;
@@ -108,6 +110,7 @@ let autoReviewCalls: number;
 let verifyVerdicts: ReviewFeedback[];
 let verifyCalls: number;
 let deliveryEvents: string[];
+let rewordCalls: RewordCommitsInput[];
 let agentPrompts: string[];
 let agentPromptLabels: Array<string | undefined>;
 interface CapturedAutoReviewOptions {
@@ -235,6 +238,16 @@ mock.module("../src/lib/utils", () => ({
     isProtectedBranch: async () => protectedBranch,
     remoteBranchExists: async () => true,
     getMainBranchName: async () => "main",
+  },
+}));
+
+// The rewording imports git directly instead of going through `Utils`, and the
+// harness passes it no `cwd`: unmocked, it rewrites this checkout's commits.
+// Both the confidential and the saved-WIP path end here.
+mock.module("../src/lib/utils/confidential-commits", () => ({
+  rewordCommitMessages: async (input: RewordCommitsInput) => {
+    rewordCalls.push(input);
+    return { success: true, rewritten: 0 };
   },
 }));
 
@@ -463,6 +476,7 @@ beforeEach(() => {
   verifyCalls = 0;
   agentPromptLabels = [];
   deliveryEvents = [];
+  rewordCalls = [];
   agentPrompts = [];
   autoReviewOptions = [];
   recordedStages = [];
@@ -507,6 +521,7 @@ afterAll(() => {
   else process.env[RUN_ORIGIN_ENV] = ambientRunOrigin;
   mock.module("@devintern/agent-harness", () => ({ ...realHarness }));
   mock.module("../src/lib/utils", () => ({ ...realUtils }));
+  mock.module("../src/lib/utils/confidential-commits", () => ({ ...realRewordCommits }));
   mock.module("../src/lib/code-host", () => ({ ...realCodeHost }));
   mock.module("../src/lib/config/output-dir", () => ({ ...realOutputDir }));
   mock.module("../src/lib/config/project-settings", () => ({ ...realProjectSettings }));
@@ -1822,6 +1837,8 @@ describe("runAgentHarness git delivery", () => {
       });
 
       expect(deliveryEvents).toEqual(events);
+      // An agent's own message is neutralized; nothing of the ticket is published.
+      expect(rewordCalls.some((call) => call.shouldReword("quotes the ticket"))).toBe(true);
       expect(prImplementationSummary !== undefined).toBe(fixOutcome !== undefined);
     });
   });

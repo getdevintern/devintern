@@ -28,6 +28,7 @@ import type {
   LinearAgentPrompt,
 } from "./linear-agent-session.ts";
 import { attachLinearPullRequest, createLinearAttachment } from "./linear-attachments.ts";
+import { describeEmptyLinearError, isLinearNotFoundError } from "./linear-errors.ts";
 import { mimeTypeFromFilename } from "./mime.ts";
 
 export interface LinearTeam {
@@ -119,11 +120,6 @@ const ISSUE_DETAIL_FIELDS = `
   labels { nodes { name } }
   attachments { nodes { id title url } }
 `;
-
-/** Linear returns this when `issue(id:)` cannot resolve a UUID or identifier. */
-function isLinearNotFoundError(error: unknown): boolean {
-  return error instanceof Error && /entity not found/i.test(error.message);
-}
 
 export class LinearClient {
   private auth: LinearClientAuth;
@@ -263,7 +259,10 @@ export class LinearClient {
 
     if (!response.ok) {
       const errorText = await response.text();
-      throw new Error(`Linear API error (${response.status}): ${errorText}`);
+      const detail = errorText.trim()
+        ? errorText
+        : describeEmptyLinearError(response.status, this.baseUrl);
+      throw new Error(`Linear API error (${response.status}): ${detail}`);
     }
 
     const json = (await response.json()) as {

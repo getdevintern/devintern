@@ -20,8 +20,9 @@
 
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { join, relative } from "node:path";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { DashboardFixture } from "../../helpers/dashboard";
 import {
   FAKE_GITLAB_PROJECT_PATH,
   FakeGitlabForge,
@@ -34,7 +35,9 @@ import type { RecordingProxy } from "../../helpers/recording-proxy";
 import { IMPLEMENTATION_COMMENT_MARKER } from "../../helpers/tracker-lifecycle";
 import { buildTrackerSettings } from "../../helpers/tracker-scenario";
 import { cliPath, WorkerFixture } from "../../helpers/worker";
+import { cliPrs } from "../../helpers/worker-cli-state";
 import { randomToken } from "../../helpers/worker-doctor";
+import { filesWithSecrets, isGitStore } from "../../helpers/secret-scan";
 import { FakeJiraTracker } from "../../providers/fake-jira";
 
 const SOURCE = "jira";
@@ -83,25 +86,6 @@ function agentPrs(dbPath: string): Array<{ provider: string; web_url: string; br
   } finally {
     db.close();
   }
-}
-
-/** Recursively list files under `dir`, skipping git object stores. */
-function listFiles(dir: string): string[] {
-  if (!existsSync(dir)) return [];
-  const files: string[] = [];
-  for (const entry of readdirSync(dir)) {
-    if (entry === ".git" || entry.endsWith(".git") || entry === "node_modules") continue;
-    const path = join(dir, entry);
-    let stats;
-    try {
-      stats = statSync(path);
-    } catch {
-      continue;
-    }
-    if (stats.isDirectory()) files.push(...listFiles(path));
-    else if (stats.isFile()) files.push(path);
-  }
-  return files;
 }
 
 /** Wait until the worker has evaluated the user query `ticks` more times. */
@@ -165,7 +149,8 @@ test.skipIf(!existsSync(cliPath))(
 
       const issue = await tracker.createTicket({
         title: "Expand the greeting",
-        body: `# Expand the greeting\n\nChange the greeting to Hello, world! and run bun test.\n\n${marker}\n`,
+        // Opens with a section heading: only the ticket's own title names the PR.
+        body: `## User Story\n\nChange the greeting to Hello, world! and run bun test.\n\n${marker}\n`,
       });
       const branch = `feature/${issue.key.toLowerCase()}`;
 
@@ -281,6 +266,20 @@ test.skipIf(!existsSync(cliPath))(
         { provider: "gitlab", web_url: mr.webUrl, branch },
       ]);
 
+      // The PR list names the MR by the ticket's title, in the CLI and the dashboard.
+      expect((await cliPrs(w)).prs, detail()).toEqual([
+        expect.objectContaining({ prUrl: mr.webUrl, title: "Expand the greeting" }),
+      ]);
+      const dashboard = await DashboardFixture.start(w);
+      try {
+        const response = await fetch(`${dashboard.baseUrl}/api/agent-prs`);
+        expect(await response.json(), detail()).toEqual({
+          prs: [expect.objectContaining({ prUrl: mr.webUrl, title: "Expand the greeting" })],
+        });
+      } finally {
+        await dashboard.stop();
+      }
+
       // The PR-created marker: verified, transitioned to the post-PR status.
       expect(w.actionedTask(SOURCE, issue.key), detail()).toMatchObject({
         verified: 1,
@@ -359,14 +358,9 @@ test.skipIf(!existsSync(cliPath))(
         ...f.mergeRequests.flatMap((entry) => [entry.title, entry.description]),
         ...f.notes,
       ];
-      const leakedFiles = listFiles(w.root)
-        .filter((path) => {
-          const content = readFileSync(path).toString("latin1");
-          return secrets.some(
-            (secret) => content.includes(secret) || content.includes(encodeURIComponent(secret)),
-          );
-        })
-        .map((path) => relative(w.root, path));
+      const leakedFiles = filesWithSecrets(w.root, secrets, {
+        skip: (name) => isGitStore(name) || name === "node_modules",
+      });
       for (const secret of secrets) {
         for (const form of [secret, encodeURIComponent(secret)]) {
           expect(w.logs.includes(form), "worker output contains a credential").toBe(false);

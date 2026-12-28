@@ -241,9 +241,10 @@ Under `--json`, a wait that did not succeed adds `errorCode` and `nextSteps`; se
   budget. Work done before a usage limit is kept; see
   [When a task hits a usage limit](./agent-harness.md#when-a-task-hits-a-usage-limit).
 - **Licensing.** Enqueuing automation work runs the same entitlement check as
-  the daemon (paid automation license, or the no-card Worker Pilot). The
-  dashboard's **New task** relies on the same check, which the dashboard runs
-  when it starts.
+  the daemon (paid automation license, the no-card Worker Pilot, or
+  [Free for public repositories](./worker.md#free-for-public-repositories)
+  when the target repository is public). The dashboard's **New task** relies on
+  the same check, which the dashboard runs when it starts.
 - **Quiet hours.** Injected tasks are operator-initiated, so they bypass
   [working windows](worker.md#working-windows-quiet-hours) like
   `devintern worker run-now`; no extra `run-now` is required.

@@ -1,4 +1,5 @@
 import { RenderBoundary } from "@/components/RenderBoundary";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import type { PrComment, PrDiscussionResponse } from "@/lib/agent-prs";
 import { MarkdownText } from "@/lib/markdown";
@@ -12,6 +13,9 @@ const REVIEW_LABELS: Record<NonNullable<PrComment["reviewState"]>, string> = {
   commented: "reviewed",
   dismissed: "review dismissed",
 };
+
+/** More comments than this start collapsed, so the changes stay near the top. */
+const OPEN_COMMENTS_LIMIT = 2;
 
 /** Text from the code host, as sanitized markdown (no raw HTML or images). */
 function Body({ text }: { text: string }) {
@@ -54,6 +58,9 @@ function Comment({ comment }: { comment: PrComment }) {
 
 function Discussion({ discussion }: { discussion: AvailableDiscussion }) {
   const { description, comments, errors } = discussion;
+  const changeRequests = comments.filter(
+    (comment) => comment.reviewState === "changes_requested",
+  ).length;
   return (
     <>
       {errors.length > 0 ? (
@@ -80,10 +87,19 @@ function Discussion({ discussion }: { discussion: AvailableDiscussion }) {
           </div>
         </details>
       )}
-      <details className="prd-panel" aria-label="Comments" open={comments.length > 0}>
+      <details
+        className="prd-panel"
+        aria-label="Comments"
+        open={comments.length > 0 && comments.length <= OPEN_COMMENTS_LIMIT}
+      >
         <summary>
           Comments ({comments.length}
           {discussion.commentsTruncated ? "+" : ""})
+          {changeRequests > 0 ? (
+            <Badge variant="warning" className="ml-2">
+              Changes requested: {changeRequests}
+            </Badge>
+          ) : null}
         </summary>
         <div className="prd-panel-body">
           {discussion.commentsTruncated ? (

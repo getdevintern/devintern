@@ -3,6 +3,7 @@ import { afterAllCleanup } from "../../helpers/cleanup-hooks";
 import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { FixtureWorkspace, cliPath } from "../../helpers/fixture-workspace";
+import { freePort } from "../../helpers/free-port";
 import { checkedCommand, command } from "../../helpers/process";
 import { PtySession, ptyAvailable } from "../../helpers/pty";
 import { ReportServerFixture } from "../../helpers/report-server";
@@ -628,7 +629,8 @@ describe.skipIf(!builtCli)("devintern report", () => {
     const result = await runReport(
       ["--title", "Worker idle", "--body", "Nothing is picked up.", "--no-logs", "--print"],
       30_000,
-      { DEVINTERN_WORKSPACE_DIR: workspaceDir },
+      // The readiness checks probe the dashboard port: never the default one.
+      { DEVINTERN_WORKSPACE_DIR: workspaceDir, DASHBOARD_PORT: String(await freePort()) },
     );
     expect(result.exitCode, `--print failed: ${result.stderr}`).toBe(0);
     const payload = parseJson<ReportPayload>(result.stdout);

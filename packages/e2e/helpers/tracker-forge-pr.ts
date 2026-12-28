@@ -10,8 +10,8 @@
  */
 
 import { Database } from "bun:sqlite";
-import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { join, relative } from "node:path";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import {
   FAKE_GITLAB_PROJECT_PATH,
   FakeGitlabForge,
@@ -19,6 +19,7 @@ import {
 } from "./fake-gitlab-forge";
 import type { ForgePushHold } from "./fake-gitlab-forge";
 import { checkedCommand } from "./process";
+import { filesWithSecrets, isGitStore } from "./secret-scan";
 import type { WorkerActionedTask, WorkerFixture } from "./worker";
 
 /** Replace every secret, raw and URL-encoded, with `[redacted]`. */
@@ -186,25 +187,6 @@ export async function waitForPollTicks<T>(
   );
 }
 
-/** Recursively list files under `dir`, skipping git object stores and node_modules. */
-export function listFiles(dir: string): string[] {
-  if (!existsSync(dir)) return [];
-  const files: string[] = [];
-  for (const entry of readdirSync(dir)) {
-    if (entry === ".git" || entry.endsWith(".git") || entry === "node_modules") continue;
-    const path = join(dir, entry);
-    let stats;
-    try {
-      stats = statSync(path);
-    } catch {
-      continue;
-    }
-    if (stats.isDirectory()) files.push(...listFiles(path));
-    else if (stats.isFile()) files.push(path);
-  }
-  return files;
-}
-
 /**
  * Where any secret, raw or URL-encoded, appears: `worker output`,
  * `posted body #<n>` (bodies sent to the fakes), or a fixture-relative file
@@ -222,9 +204,11 @@ export function tokenResidue(
   posted.forEach((body, index) => {
     if (leaks(body)) found.push(`posted body #${index}`);
   });
-  for (const path of listFiles(worker.root)) {
-    if (leaks(readFileSync(path).toString("latin1"))) found.push(relative(worker.root, path));
-  }
+  found.push(
+    ...filesWithSecrets(worker.root, secrets, {
+      skip: (name) => isGitStore(name) || name === "node_modules",
+    }),
+  );
   return found;
 }
 

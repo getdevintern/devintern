@@ -96,6 +96,9 @@ export function listFeedbackItems(feedback: ProcessedReviewFeedback): FeedbackIt
       body: feedback.reviewBody,
     });
   }
+  for (const { id, author, body } of feedback.otherReviewBodies ?? []) {
+    sources.push({ kind: "review_body", sourceId: id, author, body });
+  }
   for (const { id, reviewer, body } of feedback.comments) {
     sources.push({ kind: "review", sourceId: id, author: reviewer, body });
   }

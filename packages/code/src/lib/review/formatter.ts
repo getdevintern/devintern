@@ -6,6 +6,7 @@
 
 import { IMPLEMENTATION_SUMMARY_END, IMPLEMENTATION_SUMMARY_START } from "@devintern/agent-harness";
 import type {
+  ProcessedReviewBody,
   ProcessedReviewComment,
   ProcessedReviewFeedback,
   ThreadMessage,
@@ -71,6 +72,8 @@ export function formatReviewPrompt(feedback: ProcessedReviewFeedback): string {
     lines.push("");
   }
 
+  lines.push(...otherReviewBodyLines(feedback.otherReviewBodies ?? [], idLine));
+
   // Individual file comments
   if (feedback.comments.length > 0) {
     lines.push("## File-Specific Feedback");
@@ -130,6 +133,26 @@ export function formatReviewPrompt(feedback: ProcessedReviewFeedback): string {
   if (items.length > 0) lines.push("", feedbackOutcomeInstructions(items));
 
   return lines.join("\n");
+}
+
+/** Prompt section with the bodies of further reviews whose inline comments are addressed. */
+function otherReviewBodyLines(
+  bodies: readonly ProcessedReviewBody[],
+  idLine: (kind: AddressedCommentType, sourceId: number) => string,
+): string[] {
+  if (bodies.length === 0) return [];
+  return [
+    "## Other Overall Review Comments",
+    "",
+    ...bodies.flatMap(({ id, author, body }) => [
+      `By ${frameField(`@${author}`, "reviewer")}:`,
+      "",
+      idLine("review_body", id),
+      "",
+      untrustedContentBlock(body.trim(), "overall review comment"),
+      "",
+    ]),
+  ];
 }
 
 /**

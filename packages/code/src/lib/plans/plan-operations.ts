@@ -23,9 +23,10 @@ import { setPlanPaused } from "./plan-controls";
 import { ProposePlanInput } from "./plan-input";
 import { definePlanOperation, READS, WRITES } from "./plan-operation";
 import type { PlanOperation } from "./plan-operation";
+import { PLAN_TASK_DESCRIPTION, readPlanForAgent, SHORTENED_PLAN_DESCRIPTION } from "./plan-digest";
 import { PLAN_QUESTION_OPERATIONS } from "./plan-question-operations";
 import { capturePlanThread, PLAN_THREAD_INPUT } from "./plan-thread";
-import { listPlanSummaries, readPlanView } from "./plan-view";
+import { listPlanSummaries } from "./plan-view";
 import { proposePlan } from "./propose-plan";
 
 /** Audit identity of plan actions taken by the operator's own host or shell. */
@@ -159,17 +160,23 @@ const getOperation = definePlanOperation({
     "cancelled), waiting reason, result, PR, and dependency state, plus recent events (the " +
     "supervisor's actions carry their reasons), open questions for the person, each task's latest " +
     "conformance verdict, the final report once the plan ended, and whether the supervisor is paused. A plan completes once every task settled and nothing awaits " +
-    "an answer.",
-  inputShape: { planId: PlanId },
+    `an answer. ${SHORTENED_PLAN_DESCRIPTION}`,
+  inputShape: {
+    planId: PlanId,
+    task: z.string().min(1).max(200).optional().describe(PLAN_TASK_DESCRIPTION),
+  },
   output: z.looseObject({
     id: z.string(),
     status: z.string(),
     tasks: z.array(z.looseObject({})),
   }),
   hints: READS,
-  errorCodes: ["not_found"],
-  run: ({ planId }, { workspaceDir }, fail) =>
-    readPlanView(workspaceDir, planId) ?? fail("not_found", `plan ${planId} not found`),
+  errorCodes: ["not_found", "invalid_arguments"],
+  run: ({ planId, task }, { workspaceDir }, fail) => {
+    const read = readPlanForAgent(workspaceDir, planId, task);
+    if (read.ok) return read.document;
+    return fail(read.missing === "plan" ? "not_found" : "invalid_arguments", read.error);
+  },
 });
 
 const listOperation = definePlanOperation({

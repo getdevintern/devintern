@@ -99,8 +99,8 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Surface: `devintern worker` surface (external dependency: the GitHub PR API)
 - Status: `default`
 - Evidence: `tests/local/worker-github-stacked-dependencies.test.ts` ("--stack: …"), against the multi-PR fake `providers/fake-github-stacked-pulls.ts` and a local bare remote behind `https://github.com/e2e-org/fixture.git`; no `dependency_mode` is set. `worker add --after <A> --stack --json` reports `dependencyMode: "stacked"` and `dependsOn: [A]`. B starts once A's run succeeded while A's PR is still open; B's branch contains A's commit plus its own; B's PR is created with `base` = `feature/<A>`, and its body contains `Stacked on [#<A's PR>](…)` and ``(`feature/<A>`, task <A>)``. The fake's `unexpectedRequests` is empty (`bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test`)
-- Missing: a task with two unmerged dependencies (waits until at most one remains); an explicit `Target branch:` overriding the stacked base; a chain A → B → C; the stacked run's own base re-check when A merges or closes mid-run; live GitHub API drift.
-- Last reviewed: 2026-12-06
+- Missing: a task with two unmerged dependencies (waits until at most one remains); a chain A → B → C; the stacked run's own base re-check when A merges or closes mid-run; live GitHub API drift.
+- Last reviewed: 2026-12-26
 
 ### Stacked-PR maintainer: retarget and rebase after the base merges, rebase when the base moves, block when it closes
 
@@ -353,6 +353,47 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Evidence: `tests/local/mcp-worker-wait.test.ts` ("MCP-W4 …"), gap `e2e-worker-commands-mcp-update-task`. Changing title, body, harness, and model of a queued task returns `outcome: "updated"` with `editCount: 1`, and `worker task show --json` shows all four. An update with a stale `expectedEditCount` is an `isError` result with `conflict` and leaves `task show` identical. Once the worker has claimed the task (the edited harness's stub holds it), an update is refused with `not_pending` and `task show` is again identical; the released task finishes in one `succeeded` run. The agent's recorded input holds the edited title, body, and `--model`, and none of the original, stale, or late text (`bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test`)
 - Missing: `after`, `removeAfter`, `clearAfter`, `dependencyMode`, and `effort` through MCP; updating a settled task; invalid fields.
 - Last reviewed: 2026-12-25
+
+### `worker add --after`: merging the PR of a run its agent reported as blocked releases the dependent
+
+- Surface: `devintern worker` surface (external dependency: the GitHub PR API)
+- Status: `default`
+- Evidence: `tests/local/worker-github-dependency-bases.test.ts` ("merging the PR of a run its agent reported as blocked …"), against `providers/fake-github-stacked-pulls.ts`. A and X report `blocked` (`E2EOUTCOMEBLOCKED`), open their PRs, and end `escalated`; their `--after` dependents are `blocked` in `worker queue --json` with a reason naming the upstream and have no run. After X's PR is closed (the worker's PR registry records `closed`) and A's PR is merged on the fake, B runs without further commands, succeeds, and its branch contains A's merge commit. A keeps `escalated` and its `blocked: …` reason. X's dependent is still `blocked` with no run or PR. `unexpectedRequests` is empty (`bun run --filter @getdevintern/code build`, then from `packages/e2e`: `bun test tests/local/worker-github-dependency-bases.test.ts`)
+- Missing: the 5-minute GitHub merge lookup for a PR no review poller watches (here the poller sees the merge); a tracker ticket or cross-repo dependency; a blocked run that opened no PR; live GitHub behavior.
+- Last reviewed: 2026-12-26
+
+### `worker add --stack`: the dependent branches from what `origin` has for its base, not from the worker's local copy
+
+- Surface: `devintern worker` surface (Git remote)
+- Status: `default`
+- Evidence: `tests/local/worker-github-dependency-bases.test.ts` ("--stack: the dependent branches from origin's rewritten base …"). After A's PR opens, a separate clone amends A's commit and force-pushes; the worker's local `feature/<A>` still points at the old commit. B, enqueued afterwards, succeeds, its branch contains A's new head and not the old commit, carries one own commit, targets `feature/<A>`, and no `MERGE_HEAD` or rebase directory is left in the worker's repository (`bun run --filter @getdevintern/code build`, then from `packages/e2e`: `bun test tests/local/worker-github-dependency-bases.test.ts`)
+- Missing: a base branch whose fetch fails (last fetched copy or local branch); a local base with unpushed commits outside a stack; a manual (non-worker) checkout; a live host.
+- Last reviewed: 2026-12-26
+
+### `worker add --after --stack`: a `Target branch:` line overrides the stacked base
+
+- Surface: `devintern worker` surface (external dependency: the GitHub PR API)
+- Status: `default`
+- Evidence: `tests/local/worker-github-dependency-bases.test.ts` ("Target branch: overrides the stacked base …"). While A's PR is open, B with `Target branch: release` opens its PR into `release`, contains the `release` head and not A's commit, has no `Stacked on` note, and the log says the line wins over the stacked base. C names a branch the remote lacks: its PR goes to the default branch (not A's), without A's commit or a `Stacked on` note, and the log says `not found on remote, falling back` (`bun run --filter @getdevintern/code build`, then from `packages/e2e`: `bun test tests/local/worker-github-dependency-bases.test.ts`)
+- Missing: the `Base branch:` and `PR target:` spellings and markdown-formatted lines; tracker tickets; a non-GitHub host; live GitHub behavior.
+- Last reviewed: 2026-12-26
+
+### `worker suggestions` and `worker add --suggestion <id>`: list, delegate once, retry, and refusals
+
+- Surface: `devintern worker` surface (with the embedded dashboard's `/api/suggestions`), gap `e2e-worker-commands-suggestions-cli`
+- Status: `default`
+- Evidence: `tests/local/worker-suggestions-cli.test.ts`. After an automation run that reported four suggestions, `worker suggestions` lists each with its kind, repository, automation, and title, and `--json` equals `GET /api/suggestions`. `worker add --suggestion <id> --idempotency-key <key> --json` queues one task for the suggestion's repository (not the run's), and the suggestion is `delegated` with that `taskKey` and gone from the open lists in the CLI and the dashboard API. While the task is active, the same key returns the same task with `deduplicated: true`; no key or another key is `conflict`. The task pushes to the right repository and its run links to the parent run; after it settles, the old key is `conflict` too. An unknown index or run (`not_found`), a `config` or `note` suggestion, a malformed id, `--resume` with `--suggestion`, and `--body` with `--body-file` (`invalid_arguments`), and a dismissed suggestion (`conflict`) each exit 1 with one JSON object, and leave the queue and the suggestions unchanged; the same arguments with a valid id are then accepted. The refusing proxy sees zero requests (`bun run --filter @getdevintern/code build`, then from `packages/e2e`: `bun test tests/local/worker-suggestions-cli.test.ts`)
+- Missing: more than 50 open suggestions; two concurrent `worker add` calls for one suggestion; `--parent-run` with `--suggestion`; a call from inside an agent run or its sandbox. The agent is a stub, so whether a live agent reports a valid suggestions block is unproven.
+- Last reviewed: 2026-12-27
+
+### `devintern automations add`: what it writes and what it refuses, with `automations list` and `show`
+
+- Surface: `devintern automations` surface, gap `e2e-worker-commands-automations-add-refusals`
+- Status: `default`
+- Evidence: `tests/local/automations-add.test.ts`. `add <pack>` appends one entry behind the untouched original text and writes `prompts/<id>.md`; repeating it changes nothing; `--id` and `--disabled` are honored. After an edit to `cron`, `enabled`, `open_pr`, or the prompt file, or with a hand-written `prompts/<id>.md`, `add` exits 1, names the reason and the way out, and both files stay byte-identical. With several repositories, a missing, unknown, or `manual_only` `--repo` is refused without writing, and so are an unknown pack and a second repository under the same id. `show` prints the schedule, flags, and prompt that were installed, and `list` names exactly the bundled packs with their schedules. The refusing proxy sees zero requests (`bun run --filter @getdevintern/code build`, then from `packages/e2e`: `bun test tests/local/automations-add.test.ts`)
+- Missing: `--workspace <path>`; an invalid `--id`; an entry with an inline `prompt` from an older release; a newer pack version; an unwritable workspace; a running worker picking up the CLI-added entry (`tests/local/dashboard-add-automation.test.ts` covers that for the dashboard). No live agent runs an installed prompt.
+- Observed (unconfirmed intent): `docs/code/automation-packs.md` says `add` refuses when the entry was edited, but after adding `model` or `harness` to the entry it exits 0 with "already installed; unchanged". The files stay untouched, which is all the test asserts for that case.
+- Last reviewed: 2026-12-27
 
 ## Backlog
 
@@ -837,4 +878,55 @@ bun run --filter @devintern/e2e test
 # one file, from packages/e2e
 bun test tests/local/worker-doctor-trackers-github.test.ts
 bun test tests/local/worker-init-trackers-github.test.ts
+```
+
+### Worker GitHub dependency bases (blocked-then-merged, rewritten base, `Target branch:`)
+
+`tests/local/worker-github-dependency-bases.test.ts` shares its setup with the
+stacked dependency tests (`helpers/stacked-worker.ts`: the worker on the multi-PR
+fake, `worker add` with `E2ESTACKFILE<TOKEN>`, and Git handles on the local bare
+remote). It proves that merging an agent-blocked run's PR releases its dependent
+while closing one does not, that a stacked dependent follows a force-pushed base
+on the remote, and that a `Target branch:` line beats the stacked base.
+Prerequisite: the built CLI. No network or credentials are needed; the GitHub
+token is random per run and must not appear in command output or the log tail.
+
+```sh
+bun run --filter @getdevintern/code build
+# from packages/e2e
+bun test tests/local/worker-github-dependency-bases.test.ts
+```
+
+### Worker suggestions CLI (`worker suggestions`, `worker add --suggestion`)
+
+`tests/local/worker-suggestions-cli.test.ts` starts a worker with the embedded
+dashboard through `helpers/run-suggestions.ts`, whose stub agent ends its
+automation run with a suggestions block. Agents started after that run are held
+with `helpers/agent-gate.ts`, so the delegated task is still active when the
+idempotent retry runs. The first test lists, delegates, retries, and lets the
+task finish; the second goes through every refusal and ends with an accepted
+call as the positive control. The dashboard's own Delegate is covered by
+`tests/local/dashboard-run-suggestions.test.ts`. Prerequisite: the built CLI.
+No network or credentials are needed.
+
+```sh
+bun run --filter @getdevintern/code build
+# from packages/e2e
+bun test tests/local/worker-suggestions-cli.test.ts
+```
+
+### Automation packs CLI (`automations add`, `list`, `show`)
+
+`tests/local/automations-add.test.ts` runs the built CLI on a `WorkerFixture`
+workspace without starting a worker. Each refusal compares the exact bytes of
+`workspace.toml` and every file in `prompts/` before and after, and each test
+ends or continues with an accepted `add` as the positive control. Expected
+settings and prompts are read from the bundled catalog
+(`packages/code/dist/catalog`), so a changed pack does not need a test change.
+Prerequisite: the built CLI. No network or credentials are needed.
+
+```sh
+bun run --filter @getdevintern/code build
+# from packages/e2e
+bun test tests/local/automations-add.test.ts
 ```

@@ -1,7 +1,7 @@
-import { expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 
 import type { PrDiffFile } from "@/lib/agent-prs";
-import { BIG_FILE_LINES, OPEN_LINES_BUDGET, initiallyOpenFiles } from "@/lib/pr-diff";
+import { BIG_FILE_LINES, OPEN_LINES_BUDGET, initiallyOpenFiles, splitAtPaths } from "@/lib/pr-diff";
 
 function file(path: string, additions = 1, patch: string | undefined = "@@"): PrDiffFile {
   return { path, status: "modified", additions, deletions: 0, patch };
@@ -50,4 +50,52 @@ test("a test file without a patch stays open", () => {
     omitted: "binary",
   };
   expect(openPaths([binary])).toEqual([binary.path]);
+});
+
+describe("splitAtPaths", () => {
+  const linked = (text: string, paths: string[]): string[] =>
+    splitAtPaths(text, paths).flatMap((segment) => segment.path ?? []);
+
+  test.each([
+    "src/a.ts matches deny pattern src/**",
+    "bug in src/a.ts.",
+    "`src/a.ts`:12",
+    "(src/a.ts:12)",
+    "x,src/a.ts,y",
+    "changed: src/a.ts",
+  ])("links the exact path in %p", (text) => {
+    expect(linked(text, ["src/a.ts"])).toEqual(["src/a.ts"]);
+    expect(
+      splitAtPaths(text, ["src/a.ts"])
+        .map((segment) => segment.text)
+        .join(""),
+    ).toBe(text);
+  });
+
+  test.each([
+    "lib/src/a.ts",
+    "./src/a.ts",
+    "src/a.tsx",
+    "src/a.ts.bak",
+    "src/a.ts-old",
+    "src/a.ts/b",
+    "src/a.ts…",
+    "src/a.ts...",
+    "https://example.com/src/a.ts",
+    "a.ts",
+    "src/axts",
+    "SRC/A.TS",
+  ])("leaves %p as text", (text) => {
+    expect(splitAtPaths(text, ["src/a.ts"])).toEqual([{ start: 0, text }]);
+  });
+
+  test("prefers the longest path and handles special characters and repeats", () => {
+    const paths = ["b (1).ts", "my b (1).ts", "app/[id]/page.tsx", "$x.ts"];
+    expect(linked("my b (1).ts, app/[id]/page.tsx, $x.ts, $x.ts", paths)).toEqual([
+      "my b (1).ts",
+      "app/[id]/page.tsx",
+      "$x.ts",
+      "$x.ts",
+    ]);
+  });
 });

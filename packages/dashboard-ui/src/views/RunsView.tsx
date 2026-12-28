@@ -237,6 +237,13 @@ function formatFullTime(epochMs: number): string {
 /** Relative time for recent starts, clock time for yesterday, date beyond that. */
 export const formatStarted = formatPastTime;
 
+/**
+ * The column is too narrow for "Yesterday 11:59 PM" or a date on one line, so
+ * those break into two tight lines, no taller than the row's open button.
+ */
+const STARTED_CELL =
+  "whitespace-normal text-balance px-4 text-right leading-3.5 tabular-nums text-muted-foreground";
+
 const OUTCOME_TONE: Partial<Record<RunStatus, string>> = {
   failed: "text-danger",
   escalated: "text-attention",
@@ -485,7 +492,7 @@ export function RunsTable({
           <TableHeader>
             <TableRow>
               <TableHead className="px-4">Work</TableHead>
-              <TableHead className="px-4">Status</TableHead>
+              <TableHead className="px-2">Status</TableHead>
               <TableHead className="px-4">Outcome</TableHead>
               <TableHead className="px-4">Harness</TableHead>
               <TableHead className="px-4 text-right">Started</TableHead>
@@ -527,8 +534,8 @@ export function RunsTable({
                         ) : null}
                       </div>
                     </TableCell>
-                    <TableCell className="px-4 py-2.5">
-                      <div className="flex items-center gap-1.5">
+                    <TableCell className="px-2 py-2.5">
+                      <div className="flex flex-col items-start gap-1">
                         <StatusBadge status={run.status} />
                         <TrialBadge run={run} />
                       </div>
@@ -540,7 +547,7 @@ export function RunsTable({
                       {run.harness ?? "–"}
                     </TableCell>
                     <TableCell
-                      className="whitespace-nowrap px-4 py-2.5 text-right tabular-nums text-muted-foreground"
+                      className={cn(STARTED_CELL, "py-2.5")}
                       title={formatFullTime(run.startedAt)}
                     >
                       {formatStarted(run.startedAt, now)}
@@ -566,8 +573,8 @@ export function RunsTable({
                               <span>{attemptLabel(attempt)}</span>
                             </div>
                           </TableCell>
-                          <TableCell className="px-4 py-2">
-                            <div className="flex items-center gap-1.5">
+                          <TableCell className="px-2 py-2">
+                            <div className="flex flex-col items-start gap-1">
                               <StatusBadge status={attempt.status} />
                               <TrialBadge run={attempt} />
                             </div>
@@ -579,7 +586,7 @@ export function RunsTable({
                             {attempt.harness ?? "–"}
                           </TableCell>
                           <TableCell
-                            className="whitespace-nowrap px-4 py-2 text-right tabular-nums text-muted-foreground"
+                            className={cn(STARTED_CELL, "py-2")}
                             title={formatFullTime(attempt.startedAt)}
                           >
                             {formatStarted(attempt.startedAt, now)}

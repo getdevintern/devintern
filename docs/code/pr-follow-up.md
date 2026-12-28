@@ -25,7 +25,7 @@ All of these settings apply without a restart. A review-feedback run or resumed 
 
 ## Review feedback on the agent's PRs
 
-When someone requests changes or leaves new inline comments on a PR the worker created, the worker addresses the feedback automatically, before new task pickup. No mention is needed. Merged and closed PRs drop off the watch list within one poll. If a run fails after the agent opened a PR itself, the worker still labels and watches that PR. Only repositories listed in `workspace.toml` are watched: after you rename or transfer a repository, update its `[[repos]]` entry, or its open PRs are dropped from the watch list at the next startup.
+When someone requests changes or leaves new inline comments on a PR the worker created, the worker addresses the feedback automatically, before new task pickup. No mention is needed. On GitHub, comments in the PR conversation and reviews with only a body do need a [mention](#mention-the-bot-on-any-pr). Merged and closed PRs drop off the watch list within one poll. If a run fails after the agent opened a PR itself, the worker still labels and watches that PR. Only repositories listed in `workspace.toml` are watched: after you rename or transfer a repository, update its `[[repos]]` entry, or its open PRs are dropped from the watch list at the next startup.
 
 ### What the agent answers
 
@@ -38,14 +38,14 @@ Reviewers can ask questions as well as request changes. Every comment the agent 
 | Suggestion declined        | Reply with the reason                                                   |
 | More information is needed | Reply with the agent's question                                         |
 
-Inline comments are answered in their thread; on GitHub, everything else is answered in one PR comment that quotes what it replies to. To follow up, reply in the thread and, on GitHub, mention the bot. Threads are never resolved for you. Bot reviewers get no text replies, and on [confidential tasks](./configuration.md#confidential-tasks) the reply only points to the worker's dashboard. For a run without reactions and replies, use `devintern address-review <pr-url> --no-reply`.
+Inline comments are answered in their thread; on GitHub, everything else is answered in one PR comment that quotes what it replies to. To follow up on one of the agent's PRs, reply in the thread. On other GitHub PRs, also mention the bot. Threads are never resolved for you. Bot reviewers get no text replies, and on [confidential tasks](./configuration.md#confidential-tasks) the reply only points to the worker's dashboard. For a run without reactions and replies, use `devintern address-review <pr-url> --no-reply`.
 
 ### Who can trigger and steer a follow-up
 
 Only people with write access to the repository can start a follow-up run or supply feedback to one: GitHub `write`, `maintain`, or `admin`, and GitLab Developer or higher. Reviews and comments from anyone else (GitHub `read` or `triage`, GitLab Guest or Reporter) are ignored. The worker logs the author and the PR or MR, and posts no comment or reaction. Bot accounts are held to a stricter rule (see below).
 
 - Feedback is filtered the same way when a run loads it: an outsider's review or comment never reaches the agent, even when a maintainer started the run. Write access is checked when the run starts, so an author whose access was removed no longer counts.
-- If the permission check fails (for example a GitHub outage), nothing starts and the review is evaluated again on the next poll or webhook retry. A run that has already started and cannot verify an author fails and is retried, instead of continuing without that author's comments.
+- If the permission check fails (for example a GitHub outage), nothing starts, the worker logs that access could not be checked, and the review is evaluated again on the next poll or webhook retry. A run that has already started and cannot verify an author fails and is retried, instead of continuing without that author's comments.
 - **Bots.** Feedback from a GitHub App or other bot account is trusted only when it comes from the worker's own bot identity (including `GITHUB_BOT_ALIASES`) or from a login listed in `GITHUB_TRUSTED_BOTS` (comma-separated, for example `my-review-app[bot]`). Any other bot is ignored and logged like an outsider, so installing an App on the repository does not let it steer the agent. Names are matched without the `[bot]` suffix, but only accounts whose login ends in `[bot]` are treated as bots; any other account goes through the normal write-access check.
 - The threshold is not configurable.
 - **Fork PRs.** The agent only pushes to branches of the repository it works on, so it does not run on a PR whose branch lives in a fork. It logs the reason and, for a request from someone with write access, comments once on the PR.
@@ -273,7 +273,7 @@ A fine-grained token (or a customer-owned App) needs **Actions: Read** and **Com
 
 Teammates can direct the agent on any PR, including PRs a person opened, by mentioning the bot, for example `@devintern-ai add a test for the empty case`. In the standard setup the worker recognizes `@devintern-ai` through the relay and the central App; without the relay, configure a [customer-owned App](./configuration.md#advanced-customer-owned-github-app).
 
-The mention itself is the instruction: the agent works on what the comment asks, together with any open `changes_requested` review on the PR, then pushes to the PR branch and adds a 🎉 reaction to the comments it changed code for. You can also just ask, for example `@devintern-ai why is this cached?`: the agent [replies with the answer](#what-the-agent-answers) and pushes nothing. A mention works in a PR conversation comment, an inline review comment, or the body of a submitted review (for example `gh pr review --comment`). A review that does not mention the bot is not acted on unless the PR is the agent's own.
+The mention itself is the instruction: the agent works on what the comment asks, together with any open `changes_requested` review on the PR, then pushes to the PR branch and adds a 🎉 reaction to the comments it changed code for. You can also just ask, for example `@devintern-ai why is this cached?`: the agent [replies with the answer](#what-the-agent-answers) and pushes nothing. A mention works in a PR conversation comment, an inline review comment, or the body of a submitted review (for example `gh pr review --comment`). A review that does not mention the bot is not acted on, except for [feedback on the agent's own PRs](#review-feedback-on-the-agents-prs).
 
 - Only users with write, maintain, or admin access can direct the agent.
 - Comments posted by the bot or by the worker itself are never acted on.

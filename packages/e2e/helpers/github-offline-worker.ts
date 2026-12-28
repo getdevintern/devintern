@@ -22,6 +22,8 @@ export interface GitHubOfflineWorkerOptions {
   autoMergeToml?: string[];
   /** Other `[workspace]` keys, as TOML lines, e.g. `ci_failure_fix = true`. */
   workspaceToml?: string[];
+  /** `[[repos]]` keys of the fixture repository, as TOML lines, e.g. `sync_team_prs = true`. */
+  repoToml?: string[];
   /** Derive the PR's mergeability from the bare remote (conflict scenarios). */
   deriveMergeability?: boolean;
   /** Make the token's user a `Bot`, so the `@mention` sweep has a bot name to match. */
@@ -51,6 +53,7 @@ export class GitHubOfflineWorker {
         `poll_interval = ${options.pollIntervalSeconds ?? 1}`,
         options.workspaceTomlTables ?? "",
       ].join("\n"),
+      repoTomlExtra: options.repoToml && { fixture: options.repoToml.join("\n") },
       daemonBunArgs: options.daemonBunArgs,
     });
   }

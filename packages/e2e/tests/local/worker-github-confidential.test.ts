@@ -19,6 +19,7 @@ import { join } from "node:path";
 import { cliPath } from "../../helpers/fixture-workspace";
 import { GitHubOfflineWorker } from "../../helpers/github-offline-worker";
 import { checkedCommand } from "../../helpers/process";
+import { cliPrs } from "../../helpers/worker-cli-state";
 
 const cliTest = test.skipIf(!existsSync(cliPath));
 
@@ -319,6 +320,13 @@ cliTest(
     ).toEqual(keys.map((key) => `[${key}] Confidential change`));
     expect(JSON.stringify(pulls).toLowerCase()).not.toMatch(/e2etitle|leak/);
     expect(github.unexpectedRequests, detail()).toEqual([]);
+
+    // The agent PR list is as neutral. The fake answers every creation with one PR.
+    const { prs } = await cliPrs(worker);
+    expect(
+      prs.map((pr) => pr.title),
+      detail(),
+    ).toEqual(["Confidential change"]);
 
     // The rest only checks keys, so nothing else needs to run.
     await worker.stop();

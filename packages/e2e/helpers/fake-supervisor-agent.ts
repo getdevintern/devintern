@@ -8,7 +8,7 @@
  * it with `installSupervisorAgent`.
  */
 
-import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { McpStdioClient, toolText } from "./mcp-client";
 import { turnLogPath } from "./supervisor-script";
 import type { ScriptedKind, SupervisorLogEntry, SupervisorScript } from "./supervisor-script";
@@ -32,7 +32,7 @@ if (scriptPath && configPath && prompt.includes(SUPERVISOR_PROMPT)) {
 } else if (scriptPath && configPath && prompt.includes(REVIEWER_PROMPT)) {
   await scriptedTurn(scriptPath, configPath, "reviews");
 } else {
-  if (scriptPath) failOnce(scriptPath);
+  if (scriptPath) await failOnce(scriptPath);
   await import("./fake-agent");
 }
 
@@ -40,12 +40,24 @@ function readScript(path: string): SupervisorScript {
   return JSON.parse(readFileSync(path, "utf8")) as SupervisorScript;
 }
 
-/** The first run of the marked task fails for a reason no retry rule calls temporary. */
-function failOnce(path: string): void {
-  const marker = readScript(path).failOnceMarker;
+/**
+ * The first run of the marked task (or the first `failures` runs) fails for a
+ * reason no retry rule calls temporary.
+ */
+async function failOnce(path: string): Promise<void> {
+  const { failOnceMarker: marker, failures = 1, failureGate } = readScript(path);
   const sentinel = `${path}.failed`;
-  if (!marker || !prompt.includes(marker) || existsSync(sentinel)) return;
-  writeFileSync(sentinel, "failed once\n");
+  if (!marker || !prompt.includes(marker)) return;
+  const failed = existsSync(sentinel) ? readFileSync(sentinel, "utf8").split("\n").length - 1 : 0;
+  if (failed >= failures) return;
+  appendFileSync(sentinel, "failed\n");
+  // Under the fixture's 3-minute agent timeout, so this error is the one shown.
+  const deadline = Date.now() + 170_000;
+  while (failed > 0 && failureGate && !existsSync(failureGate)) {
+    if (Date.now() >= deadline)
+      throw new Error(`the failure gate was never opened: ${failureGate}`);
+    await Bun.sleep(50);
+  }
   console.log("E2E deliberate failure: the fixture cannot make this change.");
   process.exit(1);
 }
@@ -59,6 +71,10 @@ async function scriptedTurn(path: string, config: string, kind: ScriptedKind): P
   log({ kind: "turn", prompt, flags: argv.filter((arg) => arg !== prompt) });
   const turn = readScript(path)[kind]?.[index];
   if (!turn) throw new Error(`no scripted entry #${index + 1} in ${kind}`);
+  if (turn.usageLimit) {
+    console.error(turn.usageLimit);
+    process.exit(1);
+  }
   if (kind === "reviews") {
     const diff = /^The whole diff \(\d+ lines\) is in this file:\n(.+)$/m.exec(prompt)?.[1];
     if (!diff) throw new Error("the reviewer's prompt names no diff file");

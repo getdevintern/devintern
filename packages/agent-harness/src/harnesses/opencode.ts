@@ -40,7 +40,7 @@
 
 import { classifyOpencodeLimit } from "../classify-limit.js";
 import { effectiveSkipPermissions, isConstrainedMode, assertModeSupported } from "../modes.js";
-import { parseMajorVersion, probeCliVersion } from "../probe.js";
+import { parseMajorVersion, probeCliVersion, warnProbeFallback } from "../probe.js";
 import { opencodeTaskEvents } from "../task-events/opencode.js";
 import type { AgentHarness, AgentRunOptions, HarnessProbe, HarnessProbeOptions } from "../types.js";
 
@@ -85,7 +85,7 @@ export class OpencodeHarness implements AgentHarness {
     const major = output === undefined ? undefined : parseMajorVersion(output);
     if (output === undefined || major === undefined) {
       const reason = failure ?? `unrecognized version output: ${output}`;
-      console.warn(
+      warnProbeFallback(
         `⚠️  Could not determine opencode version from ${executablePath} (${reason}); assuming v1 flags`,
       );
       return output === undefined ? {} : { version: output };

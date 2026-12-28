@@ -5,22 +5,18 @@ import {
   ChevronDown,
   ChevronRight,
   CircleCheck,
-  CirclePause,
-  CircleX,
   Copy,
   ExternalLink,
   Info,
   OctagonAlert,
   RefreshCcw,
 } from "lucide-react";
-import type { LucideIcon } from "lucide-react";
 
 import { AgentUsageSection } from "@/components/AgentUsage";
 import { AskButton, SubjectChats } from "@/components/assistant/AskAssistant";
 import { openAssistant } from "@/lib/assistant-bus";
 import { RunResult } from "@/components/RunResult";
 import { EmptyState } from "@/components/shared";
-import type { StatusTone } from "@/components/shared";
 import { TaskMessages } from "@/components/TaskMessages";
 import { Button } from "@/components/ui/button";
 import { triggerRunRetry, usePoll } from "@/lib/api";
@@ -57,38 +53,12 @@ import {
   RetryFeedback,
 } from "./run-detail/RetryParts";
 import { RunHeading } from "./run-detail/RunHeading";
+import { ICON_TONES, PANEL_ICONS, PANEL_TONES } from "./run-detail/panel-tones";
 import { Timeline } from "./run-detail/Timeline";
 import { TrialDiffSection, TrialNotice, TrialReport } from "./run-detail/TrialResult";
 import { useRunTask } from "./run-detail/useRunTask";
 // oxlint-disable-next-line import/no-unassigned-import -- view styles
 import "./run-detail.css";
-
-const PANEL_TONES: Record<StatusTone, string> = {
-  success: "border-transparent",
-  warning: "border-warning-border bg-warning-subtle",
-  danger: "border-danger-border bg-danger-subtle",
-  info: "border-info-border bg-info-subtle",
-  attention: "border-attention-border bg-attention-subtle",
-  neutral: "border-border bg-card",
-};
-
-const ICON_TONES: Record<StatusTone, string> = {
-  success: "text-success",
-  warning: "text-warning",
-  danger: "text-danger",
-  info: "text-info",
-  attention: "text-attention",
-  neutral: "text-neutral",
-};
-
-const PANEL_ICONS: Record<StatusTone, LucideIcon> = {
-  success: CircleCheck,
-  warning: CirclePause,
-  danger: CircleX,
-  info: Info,
-  attention: OctagonAlert,
-  neutral: Info,
-};
 
 /** Whether the failure banner renders for this run (see `FailureBanner`). */
 function bannerShows(run: RunRecord): boolean {

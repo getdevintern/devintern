@@ -504,23 +504,10 @@ export class GitLabReviewsClient {
     return chunks.length > 0 ? chunks.join("\n\n") : null;
   }
 
-  /** Effective project membership for an actor; missing/inaccessible means unknown. */
-  async getMemberAccessLevel(project: string | number, userId: number): Promise<number | null> {
-    try {
-      const member = await this.requestJson(
-        `/projects/${encodeURIComponent(String(project))}/members/all/${userId}`,
-        memberSchema,
-      );
-      return member.access_level;
-    } catch {
-      return null;
-    }
-  }
-
   /**
-   * Like {@link getMemberAccessLevel}, but an API failure propagates so a
-   * trigger can fail closed and be evaluated again. `null` only means the user
-   * is not a member (404).
+   * Effective project access level of a user. `null` only means the user is not
+   * a member (404); any other API failure propagates so a trigger can fail
+   * closed and be evaluated again.
    */
   async getMemberAccessLevelOrThrow(
     project: string | number,

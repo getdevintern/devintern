@@ -1,7 +1,8 @@
 /** Poll only DevIntern-registered GitLab MRs for actionable discussions. */
 
 import { startFirstTickInBackground } from "./background-tick";
-import { captureError } from "@devintern/utils";
+import { isTimeoutError } from "./source-request";
+import { captureError, isRetryableNetworkError } from "@devintern/utils";
 import type { Acquirer } from "../../worker";
 import type { TaskExecutionResult } from "./task-polling";
 import type { AutomaticResolveResult } from "./review-polling";
@@ -11,7 +12,8 @@ import type { GitLabPollingSnapshot } from "../code-host/gitlab/reviews";
 
 export interface GitLabPollingClient {
   getPollingSnapshot(project: string | number, iid: number): Promise<GitLabPollingSnapshot>;
-  getMemberAccessLevel(project: string | number, userId: number): Promise<number | null>;
+  /** `null` means the user is not a member; a failed lookup rejects. */
+  getMemberAccessLevelOrThrow(project: string | number, userId: number): Promise<number | null>;
 }
 
 export interface GitLabReviewPollingOptions {
@@ -37,6 +39,20 @@ const RETRY_MAX_MS = 10 * 60_000;
 interface RetryState {
   attempts: number;
   nextAt: number;
+}
+
+/**
+ * Short reason for a failed member lookup. Never the error message itself: it
+ * can carry the response body.
+ */
+function lookupFailureReason(error: unknown): string {
+  if (!(error instanceof Error)) return "unexpected error";
+  const status = /^GitLab API error \((\d{3})\)/.exec(error.message)?.[1];
+  if (status) return `HTTP ${status}`;
+  if (isTimeoutError(error)) return "request timed out";
+  const { code } = error as NodeJS.ErrnoException;
+  if (typeof code === "string" && /^\w{1,64}$/.test(code)) return code;
+  return isRetryableNetworkError(error) ? "network error" : "unexpected error";
 }
 
 /** Registered-MR lifecycle and feedback poller; no project-wide discovery. */
@@ -247,14 +263,27 @@ export class GitLabReviewPollingAcquirer implements Acquirer {
         continue;
       }
       if (this.options.queue.hasProcessed(SOURCE, this.eventId(mr, feedback.noteId))) continue;
-      // Developer-or-higher only; an unknown level (lookup failed) is skipped
+      // Developer-or-higher only; a note whose author lookup failed is skipped
       // and evaluated again next cycle. One lookup per author per MR per cycle.
       let pending = levels.get(feedback.author.id);
       if (!pending) {
-        pending = client.getMemberAccessLevel(mr.projectId ?? mr.projectPath, feedback.author.id);
+        pending = client.getMemberAccessLevelOrThrow(
+          mr.projectId ?? mr.projectPath,
+          feedback.author.id,
+        );
         levels.set(feedback.author.id, pending);
       }
-      const accessLevel = await pending;
+      let accessLevel: number | null;
+      try {
+        accessLevel = await pending;
+      } catch (error) {
+        console.warn(
+          `⚠️  [${this.name}] could not check access for @${feedback.author.username} on ` +
+            `${mr.projectPath}!${mr.changeNumber} (${lookupFailureReason(error)}); ` +
+            "not starting a run for their note, will try again on the next poll",
+        );
+        continue;
+      }
       if (accessLevel === null || accessLevel < 30) {
         console.log(
           `⛔ [${this.name}] ignoring note by @${feedback.author.username} on ` +

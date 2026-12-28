@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useState } from "react";
 import {
   ArrowRight,
   Inbox,
@@ -36,6 +36,7 @@ import { PlansView } from "@/views/PlansView";
 import { AccessProvider, fetchAccessMe, useAccessGate } from "@/lib/access";
 import type { AccessMe } from "@/lib/access";
 import { demoCtaUrl, isDemoMode } from "@/lib/demo";
+import { documentTitle, pageTitles } from "@/lib/page-title";
 import {
   INBOX_HASH,
   parseHash,
@@ -47,6 +48,7 @@ import {
   runsHash,
 } from "@/lib/routes";
 import { centerHorizontally } from "@/lib/scroll";
+import { useScrollMemory } from "@/lib/scroll-memory";
 import type { PrDiffTarget, Route, RunsQuery } from "@/lib/routes";
 import { cn } from "@/lib/utils";
 
@@ -61,22 +63,6 @@ const sections = [
   { label: "Workspace", hash: "#/workspace", view: "workspace", icon: Settings2 },
   { label: "Logs", hash: "#/logs", view: "logs", icon: ScrollText },
 ] as const;
-
-const pageTitles: Record<Route["view"], string> = {
-  overview: "Overview",
-  runs: "Runs",
-  run: "Runs",
-  automations: "Automations",
-  automation: "Automations",
-  prs: "Pull requests",
-  "pr-diff": "Pull requests",
-  stats: "Statistics",
-  logs: "Worker logs",
-  workspace: "Workspace",
-  inbox: "Inbox",
-  plans: "Orchestrator",
-  plan: "Orchestrator",
-};
 
 // The diff viewer and its syntax highlighter load only when a diff is opened.
 const PrDiffView = lazy(() => import("@/views/PrDiffView"));
@@ -96,21 +82,21 @@ function PrDiffPage({ target }: { target: PrDiffTarget }) {
 
 /** Topbar title; detail pages link back to their list. */
 function PageTitle({ route }: { route: Route }) {
-  const crumb = (href: string, list: string, item: string) => (
+  const crumb = (href: string, item: string) => (
     <>
-      <a href={href}>{list}</a> <span>/ {item}</span>
+      <a href={href}>{pageTitles[route.view]}</a> <span>/ {item}</span>
     </>
   );
   return (
     <h1 className="dashboard-page-title">
       {route.view === "run"
-        ? crumb(RUNS_HASH, "Runs", `#${route.id}`)
+        ? crumb(RUNS_HASH, `#${route.id}`)
         : route.view === "pr-diff"
-          ? crumb("#/prs", "Pull requests", `#${route.target.number}`)
+          ? crumb("#/prs", `#${route.target.number}`)
           : route.view === "plan"
-            ? crumb(PLANS_HASH, "Orchestrator", route.id)
+            ? crumb(PLANS_HASH, route.id)
             : route.view === "automation"
-              ? crumb("#/automations", "Automations", route.id)
+              ? crumb("#/automations", route.id)
               : pageTitles[route.view]}
     </h1>
   );
@@ -120,7 +106,7 @@ function PageTitle({ route }: { route: Route }) {
 const currentHash = (): Route => {
   const redirect = redirectHash(window.location.hash);
   if (redirect !== null) {
-    window.history.replaceState(null, "", redirect);
+    window.history.replaceState(window.history.state, "", redirect);
     return parseHash(redirect);
   }
   return parseHash(window.location.hash);
@@ -160,19 +146,28 @@ function DashboardShell() {
   const [route, setRoute] = useState<Route>(currentHash);
   const [newTaskOpen, setNewTaskOpen] = useState(false);
   const newTask = useAccessGate("act");
+  const rememberScroll = useScrollMemory(route);
+
+  // Before paint, so the browser's history menu lists the page under its own title.
+  useLayoutEffect(() => {
+    document.title = documentTitle(route);
+  }, [route]);
 
   // Replace the entry so one Back leaves the list; replaceState fires no hashchange.
   const changeRunsQuery = useCallback((query: RunsQuery) => {
     const hash = runsHash(query);
-    window.history.replaceState(null, "", hash);
+    window.history.replaceState(window.history.state, "", hash);
     setRoute(parseHash(hash));
   }, []);
 
   useEffect(() => {
-    const onHashChange = () => setRoute(currentHash());
+    const onHashChange = () => {
+      rememberScroll();
+      setRoute(currentHash());
+    };
     window.addEventListener("hashchange", onHashChange);
     return () => window.removeEventListener("hashchange", onHashChange);
-  }, []);
+  }, [rememberScroll]);
 
   // Centre the active tab when the tab row scrolls (narrow screens) and show an
   // edge fade only on the side that still has hidden tabs.

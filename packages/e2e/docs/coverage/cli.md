@@ -107,8 +107,8 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Surface: `devintern` command surface
 - Status: `default`
 - Evidence: `tests/local/cli-hook-retries.test.ts` (`bun run --filter @devintern/e2e test`): real failing pre-commit hook; repaired retry, `Commit already completed during hook fix`, cap of 1, and 0 retries; a flaky pre-push hook whose repair agent pushes the commit is not run again
-- Missing: Push-side (pre-push) repair on a task run that changes code; webhook review loop. `address-review` hook repair is in the `e2e-cli-address-review-*` rows below (it takes its budget from `HOOK_RETRIES`, not this flag).
-- Last reviewed: 2026-12-24
+- Missing: webhook review loop. `address-review` hook repair is in the `e2e-cli-address-review-*` rows below (it takes its budget from `HOOK_RETRIES`, not this flag).
+- Last reviewed: 2026-12-26
 
 ### `--max-turns`
 
@@ -214,6 +214,54 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Missing: Budget exhaustion through repeated `pre-push` rejections. Observed (unconfirmed intent): a `pre-push` fix turn that changes nothing fails its `git push --dry-run` verification and stops after that one turn, leaving the rest of the budget unused (also asserted, with nothing delivered).
 - Last reviewed: 2026-12-22
 
+### `e2e-cli-diverged-base`
+
+- Surface: one-shot `devintern <task>` in a person's own checkout: a run whose local base branch differs from the remote starts from a clean, documented base
+- Status: `default`
+- Evidence: `tests/local/cli-diverged-base.test.ts` (`cd packages/e2e && bun test tests/local/cli-diverged-base.test.ts`): with one unpushed and one remote-only commit, the pushed task branch holds both plus the task's change, also under `pull.rebase=true` and `pull.ff=only`; when the two conflict, the run succeeds from the local base, which keeps the unpushed commit, with no merge state, unmerged entries or conflict markers left
+- Missing: A base that cannot be fetched; a base checked out in another worktree; conflicts under the hostile pull settings. Offline GitHub fake and local bare remote only, so live behavior is unproven. The worker side is another area.
+- Last reviewed: 2026-12-26
+
+### `e2e-cli-target-branch-line`
+
+- Surface: `Target branch:` in the task description sets the base branch and the PR target
+- Status: `default`
+- Evidence: `tests/local/cli-create-pr-github.test.ts` (`cd packages/e2e && bun test tests/local/cli-create-pr-github.test.ts`): the task branch is cut from the named branch and the PR targets it; the line wins over a different `--pr-target-branch`; `Base branch:` and `PR target:` work the same; a branch missing on the remote falls back to the default branch with a warning that names it
+- Missing: Tracker descriptions (Markdown tasks only); GitLab and Bitbucket; Markdown-decorated lines such as `**Target branch**:`. Offline GitHub fake only, so live behavior is unproven.
+- Last reviewed: 2026-12-26
+
+### `e2e-cli-pre-push-hook-repair`
+
+- Surface: one-shot `devintern <task> --create-pr`, real `pre-push` hook, `--hook-retries`
+- Status: `default`
+- Evidence: `tests/local/cli-hook-retries.test.ts` (`cd packages/e2e && bun test tests/local/cli-hook-retries.test.ts`): one rejection, one `hook-fix` turn whose prompt holds the hook's output, one repaired commit on the remote and one PR; a hook that keeps failing after each repair stops at a cap of 2, and one that never passes stops after 0 or 1 turns, all with a non-zero exit naming the pre-push hook, no remote branch and no PR
+- Missing: A hook that passes the local validation and then rejects the real `git push`; hook managers such as lefthook or husky. Offline GitHub fake only, so live behavior is unproven. Observed (unconfirmed intent): when the hook still fails right after a repair turn, the run stops with `Could not fix pre-push hook errors automatically` and leaves the rest of the budget unused (one turn with `--hook-retries 3`, checked by hand), while the docs describe the flag as the number of repair attempts.
+- Last reviewed: 2026-12-26
+
+### `e2e-cli-prompt-overrides`
+
+- Surface: one-shot `devintern <task>`, prompt overrides (`~/.devintern/prompts/`, `~/.devintern/prompts/<repo>/`, `DEVINTERN_PROMPTS_DIR`)
+- Status: `default`
+- Evidence: `tests/local/cli-prompt-overrides.test.ts` (`cd packages/e2e && bun test tests/local/cli-prompt-overrides.test.ts`): in the prompt the agent received, a workspace `clarity.md` is used and another repository's is not, the per-repository one wins over it, and `DEVINTERN_PROMPTS_DIR` wins over both; a committed `.devintern-code/prompts/clarity.md` is reported and the bundled prompt is used; an unknown placeholder fails the run with a message that names it, before any agent starts
+- Missing: `estimation.md` (same loader); `review.md` and `fix.md` always coming from the bundled copy; worker tasks. Fake agent only, so how a live agent CLI receives the prompt is unproven.
+- Last reviewed: 2026-12-27
+
+### `e2e-cli-agent-timeout`
+
+- Surface: one-shot `devintern <task> --create-pr`, `AGENT_HARNESS_TIMEOUT_MINUTES`
+- Status: `default`
+- Evidence: `tests/local/cli-agent-timeout.test.ts` (`cd packages/e2e && bun test tests/local/cli-agent-timeout.test.ts`): an agent that hangs after editing a file and starting a child process is stopped at the limit with that child, whether both exit on SIGTERM or ignore it; the run is `failed` with the timeout as its reason, with no commit, remote branch or PR; the same setup delivers a PR when the agent finishes
+- Missing: The limit in clarity, estimation, review and hook-fix runs; sandboxed agents; worker tasks. The timer is fired by a preload, so the real minutes are not waited for. Stub agent and offline GitHub fake only, so how live agent CLIs react is unproven. Observed (unconfirmed intent, checked by hand): a child that ignores SIGTERM and does not share the agent's output streams keeps running after the CLI exits, because the SIGKILL step never runs; a child in its own session (`setsid`) that holds those streams keeps the CLI waiting past the limit.
+- Last reviewed: 2026-12-27
+
+### `e2e-cli-harness-transcripts`
+
+- Surface: agent transcripts in `~/.devintern/logs/harness/`, `DEVINTERN_HARNESS_LOGS`, `DEVINTERN_HARNESS_LOG_MAX_FILE_MB`, `DEVINTERN_HARNESS_LOG_MAX_FILES`
+- Status: `default`
+- Evidence: `tests/local/cli-harness-transcripts.test.ts` (`cd packages/e2e && bun test tests/local/cli-harness-transcripts.test.ts`): one run writes one `0600` transcript with the agent's stdout and stderr; `DEVINTERN_HARNESS_LOGS=0` writes none and leaves the output nowhere in the workspace home; output over 1 MB is cut at exactly that size and the exit code is still recorded; the file limit removes the oldest transcripts and keeps a non-`.log` file and a folder
+- Missing: `DEVINTERN_HARNESS_LOG_RETENTION_DAYS` and `DEVINTERN_HARNESS_LOG_MAX_TOTAL_MB`; transcripts of failed or timed-out runs; worker tasks. Stub agent with plain output only, so live CLI event output is unproven. Observed (unconfirmed intent): the file limit is applied before the run adds its own transcript, so a limit of 2 leaves 3; any `.log` file in the directory counts as a transcript and can be removed (both checked by hand, not asserted).
+- Last reviewed: 2026-12-27
+
 ## Backlog
 
 Priority numbers are the global ranking from the
@@ -280,6 +328,18 @@ commit to a local bare remote and writes
 prints `Max retries (1) exceeded`, exits non-zero, and pushes nothing;
 `--hook-retries 0` fails without any repair turn; and an agent that commits
 during the fix is delivered without a duplicate commit.
+
+The `pre-push` scenarios run against the loopback GitHub fake
+(`GitHubStandaloneScenario`), so a created PR, or its absence, is observable.
+The hook logs each verdict and prints a random rejection line, which must reach
+the `hook-fix` prompt and not the implementation prompt. The product runs the
+hook locally before it pushes, so that validation is where the first rejection
+happens. One repair delivers one marker-free commit and one PR. For the cap, the
+hook rejects its odd runs only: each repair passes the product's check and the
+next validation fails again until `--hook-retries 2` is used up. Hooks that
+never pass run with 0 and 1 retries. Every failing case checks that the work was
+committed locally while the remote has no task branch and no PR was requested.
+Prerequisites: `git` and the built CLI.
 
 ```sh
 bun run --filter @getdevintern/code build
@@ -361,3 +421,41 @@ Both assert the fake saw no unexpected route and that the token is absent from o
 ### One-shot `--create-pr` (GitHub)
 
 `tests/local/cli-create-pr-github.test.ts` uses the same fixture with `servePull: false`, so the CLI creates the PR itself from a Markdown task. The remote's HEAD is `e2e-base`: without `--pr-target-branch` the run starts on another branch and the PR still targets `e2e-base`; with the flag it targets that branch. Both assert one `POST /pulls`, a pushed task branch whose parent is the base head, the PR URL on the run record, no unexpected route, and no token in output or fixture files. Run `bun run --filter @getdevintern/code build`, then `bun test tests/local/cli-create-pr-github.test.ts` from `packages/e2e`.
+
+The same file covers the base branch named in the task description. Each case writes one line (`Target branch:`, `Base branch:` or `PR target:`) into the Markdown task and checks both the PR base and the parent of the pushed commit. The precedence case passes `--pr-target-branch` with a third branch, so neither the flag nor the default could satisfy it. The missing-branch case starts on another branch and expects the default branch plus the warning.
+
+### Diverged base branch in a person's checkout
+
+`tests/local/cli-diverged-base.test.ts` uses the same fixture. It commits on the checkout's base without pushing, and pushes a different commit to the remote base from a second clone. With separate files, the local base must become a merge of the two and be the only parent of the pushed task commit. The case with `pull.rebase=true` and `pull.ff=only` sets them in a private `GIT_CONFIG_GLOBAL` file and first shows that a plain `git pull` refuses. With both commits editing `README.md`, the output must report the merge conflict, and then the local base, index, tree and Git state must be as before. Prerequisites: `git` and the built CLI.
+
+```sh
+bun run --filter @getdevintern/code build
+cd packages/e2e && bun test tests/local/cli-diverged-base.test.ts
+```
+
+### Prompt overrides
+
+`tests/local/cli-prompt-overrides.test.ts` runs a Markdown task with the clarity check on. Every override is the bundled `clarity.md` plus a marker for its location, and the fixture agent records the markers it received, so the expected list `[[marker], []]` shows which file the clarity prompt came from and that the implementation prompt had none. `workspace.toml` registers the checkout by `path`, which gives the run its repository name. The project-checkout case commits the file first, as a pull request would. Prerequisites: `git` and the built CLI.
+
+```sh
+bun run --filter @getdevintern/code build
+cd packages/e2e && bun test tests/local/cli-prompt-overrides.test.ts
+```
+
+### Agent timeout
+
+`tests/local/cli-agent-timeout.test.ts` uses the standalone GitHub fixture. A shell stub edits the greeting, starts a child on the same output streams, writes both process ids to a file and hangs. `helpers/agent-timeout-preload.cjs` makes the CLI's 7-minute agent timer fire once that file exists, so no test depends on how fast the agent starts. The case that ignores SIGTERM waits for the product's real 10-second step to SIGKILL. The last test keeps the preload and swaps in the fixture agent, which must produce a PR. Cleanup kills any recorded process that is still running. Prerequisites: `git`, `ps` and the built CLI.
+
+```sh
+bun run --filter @getdevintern/code build
+cd packages/e2e && bun test tests/local/cli-agent-timeout.test.ts
+```
+
+### Harness transcripts
+
+`tests/local/cli-harness-transcripts.test.ts` wraps the fixture agent so it first prints a random line on stderr, optional filler, and a random line on stdout. Each run must show that last line in the CLI output, so a missing transcript is not a silent agent. The size case prints 1.5 MB against a 1 MB limit. The file-limit case seeds four transcripts with older timestamps plus a text file and a folder; it does not assert the third-newest one, whose survival is the off-by-one noted in the coverage row. Prerequisites: `git` and the built CLI.
+
+```sh
+bun run --filter @getdevintern/code build
+cd packages/e2e && bun test tests/local/cli-harness-transcripts.test.ts
+```

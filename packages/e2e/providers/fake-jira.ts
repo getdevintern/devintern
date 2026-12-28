@@ -15,6 +15,7 @@
  * logs them, and never makes outbound requests.
  */
 
+import { FakeJiraAttachments, renderEmbeddedAttachments } from "./fake-jira-attachments";
 import { FakeJiraRemoteLinks } from "./fake-jira-remote-links";
 import type { TrackerComment, TrackerFixture, TrackerTicket, TrackerTicketState } from "./tracker";
 
@@ -199,7 +200,8 @@ function escapeHtml(value: string): string {
 }
 
 function adfToHtml(node: AdfNode): string {
-  return `<p>${escapeHtml(adfToText(node)).replace(/\n/g, "<br>")}</p>`;
+  const text = escapeHtml(adfToText(node)).replace(/\n/g, "<br>");
+  return `<p>${renderEmbeddedAttachments(text)}</p>`;
 }
 
 /** Jira-shaped ticket fixture backed entirely by in-memory state. */
@@ -247,12 +249,14 @@ export class FakeJiraTracker implements TrackerFixture {
   private nextLinkId = 20_000;
   private readonly links: FakeJiraIssueLink[] = [];
   private failBlockerReadsValue = false;
+  private searchFailureStatus: number | undefined;
   private readonly rejectedSearches: Array<{ fragment: string; message: string }> = [];
   private now = Date.parse("2026-01-01T00:00:00.000Z");
   readonly remoteLinks = new FakeJiraRemoteLinks(
     (key) => this.issues.get(key),
     () => this.timestamp(),
   );
+  readonly attachments = new FakeJiraAttachments(() => this.baseUrl);
   private readonly wallClock: boolean;
 
   constructor(options: FakeJiraOptions = {}) {
@@ -267,7 +271,10 @@ export class FakeJiraTracker implements TrackerFixture {
       hostname: "127.0.0.1",
       port: 0,
       fetch: (request) =>
-        this.rejectUnauthorized(request) ?? this.remoteLinks.route(request) ?? this.handle(request),
+        this.rejectUnauthorized(request) ??
+        this.remoteLinks.route(request) ??
+        this.attachments.route(request) ??
+        this.handle(request),
     });
     this.baseUrl = `http://127.0.0.1:${this.server.port}`;
   }
@@ -497,6 +504,10 @@ export class FakeJiraTracker implements TrackerFixture {
   private search(url: URL): Response {
     const jql = url.searchParams.get("jql") ?? "";
     this.searches.push(jql);
+    if (this.searchFailureStatus !== undefined) {
+      const message = "Fake Jira injected search failure";
+      return json({ errorMessages: [message] }, this.searchFailureStatus);
+    }
     const rejection = this.rejectedSearches.find((rule) => jql.includes(rule.fragment));
     if (rejection) {
       return json({ errorMessages: [rejection.message], warningMessages: [] }, 400);
@@ -592,6 +603,15 @@ export class FakeJiraTracker implements TrackerFixture {
     }
     issue.status = status;
     issue.updated = this.timestamp();
+  }
+
+  /**
+   * Answer every later `GET /rest/api/3/search/jql` with `status`, as during an
+   * outage (503) or after a token expired (401); `undefined` serves searches
+   * again. Failed searches are still recorded in {@link searches}.
+   */
+  failSearches(status: number | undefined): void {
+    this.searchFailureStatus = status;
   }
 
   /**
@@ -760,6 +780,7 @@ export class FakeJiraTracker implements TrackerFixture {
         labels: [...issue.labels],
         components: [],
         fixVersions: [],
+        ...this.attachments.issueFields(issue.key),
       },
       renderedFields: { description: adfToHtml(issue.description) },
     };

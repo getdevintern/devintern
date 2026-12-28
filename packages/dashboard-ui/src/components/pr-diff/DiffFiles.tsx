@@ -1,5 +1,5 @@
-import { useState, useSyncExternalStore } from "react";
-import type { ReactNode } from "react";
+import { useImperativeHandle, useState, useSyncExternalStore } from "react";
+import type { ReactNode, Ref } from "react";
 
 import { DiffFileSection, LineCounts } from "@/components/pr-diff/DiffFileSection";
 import type { DiffStyle } from "@/components/pr-diff/DiffFileSection";
@@ -23,12 +23,19 @@ function subscribeNarrow(onChange: () => void): () => void {
 
 const isNarrow = (): boolean => window.matchMedia(NARROW_QUERY).matches;
 
+/** What the rest of the page can ask of the file list. */
+export interface DiffFilesHandle {
+  /** Open the file with this path and scroll to it. */
+  reveal: (path: string) => void;
+}
+
 /** A file index, then one collapsible section per file. */
 export function DiffFiles({
   files,
   storageKey,
   link,
   notice,
+  ref,
 }: {
   files: readonly PrDiffFile[];
   /** Where this browser keeps the "Viewed" marks. */
@@ -37,6 +44,7 @@ export function DiffFiles({
   link?: ReactNode;
   /** What is missing from `files`. */
   notice?: ReactNode;
+  ref?: Ref<DiffFilesHandle>;
 }) {
   const [viewed, setViewed] = useState(() =>
     viewedPaths(files, readViewedMarks(storageKey, files)),
@@ -67,6 +75,16 @@ export function DiffFiles({
     setOpen((current) => new Set(current).add(path));
     document.getElementById(id)?.scrollIntoView({ block: "start" });
   };
+  useImperativeHandle(
+    ref,
+    () => ({
+      reveal: (path) => {
+        const index = files.findIndex((file) => file.path === path);
+        if (index !== -1) reveal(path, `prd-file-${index}`);
+      },
+    }),
+    [files],
+  );
 
   return (
     <>

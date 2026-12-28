@@ -9,7 +9,8 @@
 
 import { mkdirSync, readFileSync, writeFileSync } from "fs";
 import path from "path";
-import { fetchWithRetry } from "@devintern/utils";
+import { fetchWithRetry, redactText } from "@devintern/utils";
+import { uniqueAttachmentTarget } from "./attachment-target.ts";
 import type { JiraConnection } from "./jira-connection.ts";
 import { mimeTypeFromFilename } from "./mime.ts";
 
@@ -70,8 +71,50 @@ export async function uploadAttachment(
 }
 
 /**
+ * Attachment ids already reported as failed, per result map. A pasted image is
+ * usually both attached and embedded, so the two passes of a run, which share
+ * the map, try it twice.
+ */
+const reportedFailures = new WeakMap<ReadonlyMap<string, string>, Set<string>>();
+
+/**
+ * Text from Jira or an error, safe for one line of terminal output: no URLs
+ * (they may be signed), credentials or control characters.
+ */
+function printable(text: string): string {
+  return redactText(text.replace(/\bhttps?:\/\/[^\s"']+/gi, "[url]"))
+    .replace(/\p{C}+/gu, " ")
+    .trim()
+    .slice(0, 200);
+}
+
+function httpError(response: Response): Error {
+  return new Error(`HTTP ${response.status} ${response.statusText}`.trim());
+}
+
+function failureReason(error: unknown): string {
+  // The message quotes the URL, which for a redirect can be a signed path.
+  if ((error as { code?: unknown } | null)?.code === "ERR_INVALID_URL") return "invalid URL";
+  return printable(error instanceof Error ? error.message : String(error)) || "unknown error";
+}
+
+/** Print one warning per attachment that could not be downloaded in this run. */
+function warnDownloadFailed(
+  downloaded: ReadonlyMap<string, string>,
+  attachment: { id: string; filename?: string },
+  error: unknown,
+): void {
+  const reported = reportedFailures.get(downloaded) ?? new Set<string>();
+  if (reported.has(attachment.id)) return;
+  reportedFailures.set(downloaded, reported.add(attachment.id));
+  const name = printable(attachment.filename ?? "") || attachment.id;
+  console.warn(`⚠️  Could not download attachment ${name}: ${failureReason(error)}`);
+}
+
+/**
  * Download a JIRA attachment to a local directory.
  *
+ * @param downloaded - Attachments already saved in this run, whose files are kept
  * @returns Absolute path to the downloaded file
  * @throws When download or write fails
  */
@@ -79,41 +122,38 @@ export async function downloadAttachment(
   connection: JiraConnection,
   attachment: JiraAttachment,
   outputDir: string,
+  downloaded: ReadonlyMap<string, string> = new Map(),
 ): Promise<string> {
-  try {
-    if (connection.verbose) {
-      console.log(`📎 Downloading attachment: ${attachment.filename}...`);
-    }
-
-    mkdirSync(outputDir, { recursive: true });
-
-    // Sanitize filename to avoid path traversal and filesystem issues
-    const sanitizedFilename = attachment.filename.replace(/[^a-zA-Z0-9._-]/g, "_");
-    const localPath = path.join(outputDir, sanitizedFilename);
-
-    const response = await connection.fetchFromSite(attachment.content);
-
-    if (!response.ok) {
-      throw new Error(`Failed to download attachment: ${response.status} ${response.statusText}`);
-    }
-
-    const buffer = await response.arrayBuffer();
-    writeFileSync(localPath, Buffer.from(buffer));
-
-    if (connection.verbose) {
-      console.log(`✅ Downloaded attachment to: ${localPath}`);
-    }
-    return localPath;
-  } catch (error) {
-    if (connection.verbose) {
-      console.warn(`Failed to download attachment ${attachment.filename}: ${error}`);
-    }
-    throw error;
+  if (connection.verbose) {
+    console.log(`📎 Downloading attachment: ${attachment.filename}...`);
   }
+
+  mkdirSync(outputDir, { recursive: true });
+
+  // Sanitize filename to avoid path traversal and filesystem issues
+  const sanitizedFilename = attachment.filename.replace(/[^a-zA-Z0-9._-]/g, "_");
+  const { filePath: localPath } = uniqueAttachmentTarget(
+    { filename: sanitizedFilename, filePath: path.join(outputDir, sanitizedFilename) },
+    downloaded,
+  );
+
+  const response = await connection.fetchFromSite(attachment.content);
+
+  if (!response.ok) {
+    throw httpError(response);
+  }
+
+  const buffer = await response.arrayBuffer();
+  writeFileSync(localPath, Buffer.from(buffer));
+
+  if (connection.verbose) {
+    console.log(`✅ Downloaded attachment to: ${localPath}`);
+  }
+  return localPath;
 }
 
 /**
- * Download an issue's attachments, skipping any that fail.
+ * Download an issue's attachments, skipping any that fail with a warning.
  *
  * @param attachments - The issue's attachment metadata
  * @returns Map of JIRA content URL to local file path
@@ -139,12 +179,10 @@ export async function downloadAttachmentList(
 
   for (const attachment of attachments) {
     try {
-      const localPath = await downloadAttachment(connection, attachment, outputDir);
+      const localPath = await downloadAttachment(connection, attachment, outputDir, attachmentMap);
       attachmentMap.set(attachment.content, localPath);
     } catch (error) {
-      if (connection.verbose) {
-        console.warn(`Skipping attachment ${attachment.filename}: ${error}`);
-      }
+      warnDownloadFailed(attachmentMap, attachment, error);
     }
   }
 
@@ -183,47 +221,56 @@ function parseAttachmentMetadata(value: unknown): AttachmentMetadata {
   };
 }
 
+function attachmentIdFromUrl(url: string): string | undefined {
+  return url.match(/\/attachment\/content\/(\d+)/)?.[1];
+}
+
 /**
- * Download one embedded attachment URL, reading its metadata first for the
- * filename.
- *
- * @returns Local path, or `null` when the metadata request fails
+ * Download one embedded attachment URL into `downloaded`, reading its metadata
+ * first for the filename. A failure is reported and leaves the map unchanged.
  */
 async function downloadEmbeddedAttachment(
   connection: JiraConnection,
   url: string,
   outputDir: string,
-): Promise<string | null> {
-  const attachmentId = url.match(/\/attachment\/content\/(\d+)/)?.[1];
-  if (!attachmentId) return null;
+  downloaded: Map<string, string>,
+): Promise<void> {
+  const id = attachmentIdFromUrl(url);
+  if (!id) return;
 
-  const metadataResponse = await connection.fetchFromSite(url.replace("/content/", "/"));
-  if (!metadataResponse.ok) {
-    if (connection.verbose) {
-      console.warn(`Failed to fetch attachment metadata for ${attachmentId}`);
+  let filename: string | undefined;
+  try {
+    const metadataResponse = await connection.fetchFromSite(url.replace("/content/", "/"));
+    if (!metadataResponse.ok) throw httpError(metadataResponse);
+    const metadata = parseAttachmentMetadata(await metadataResponse.json());
+    filename = metadata.filename;
+
+    // The same attachment under another URL form (REST version, OAuth gateway).
+    // Checked only now: the metadata request proved that the URL is on the site.
+    const saved = [...downloaded].find(([other]) => attachmentIdFromUrl(other) === id)?.[1];
+    if (saved) {
+      downloaded.set(url, saved);
+      return;
     }
-    return null;
-  }
 
-  const metadata = parseAttachmentMetadata(await metadataResponse.json());
-  const localPath = await downloadAttachment(
-    connection,
-    {
-      id: attachmentId,
-      filename: metadata.filename || `attachment-${attachmentId}`,
-      content: url,
-      size: metadata.size || 0,
-      mimeType: metadata.mimeType || "application/octet-stream",
-      created: metadata.created || new Date().toISOString(),
-      author: metadata.author || { displayName: "Unknown" },
-    },
-    outputDir,
-  );
-
-  if (connection.verbose) {
-    console.log(`✅ Downloaded embedded attachment: ${metadata.filename}`);
+    const localPath = await downloadAttachment(
+      connection,
+      {
+        id,
+        filename: filename || `attachment-${id}`,
+        content: url,
+        size: metadata.size || 0,
+        mimeType: metadata.mimeType || "application/octet-stream",
+        created: metadata.created || new Date().toISOString(),
+        author: metadata.author || { displayName: "Unknown" },
+      },
+      outputDir,
+      downloaded,
+    );
+    downloaded.set(url, localPath);
+  } catch (error) {
+    warnDownloadFailed(downloaded, { id, filename }, error);
   }
-  return localPath;
 }
 
 /**
@@ -252,14 +299,7 @@ export async function downloadAttachmentsFromContent(
   for (const url of urls) {
     if (attachmentMap.has(url)) continue;
 
-    try {
-      const localPath = await downloadEmbeddedAttachment(connection, url, outputDir);
-      if (localPath) attachmentMap.set(url, localPath);
-    } catch (error) {
-      if (connection.verbose) {
-        console.warn(`Failed to download attachment from ${url}: ${error}`);
-      }
-    }
+    await downloadEmbeddedAttachment(connection, url, outputDir, attachmentMap);
   }
 
   return attachmentMap;

@@ -46,6 +46,7 @@ export interface CliRun {
   id: number;
   taskKey?: string;
   status: string;
+  outcomeReason?: string;
   attempt?: number;
   startedAt: number;
   finishedAt?: number;
@@ -238,6 +239,8 @@ export interface CliStats {
       automationRuns: number;
       perWeek: { weekStart: string }[];
     };
+    /** Runs per local weekday (0 = Monday) and hour of the requested zone. */
+    activity?: { cells: { weekday: number; hour: number; busyMs: number }[] };
     agentUsage?: CliAgentUsage;
     prOutcomes?: {
       prs: number;
@@ -282,6 +285,7 @@ export interface CliPrs {
     repo: string;
     prNumber: number;
     prUrl: string;
+    title?: string;
     taskKey?: string;
     latestRun?: { id: number; origin: string; status: string; outcomeReason?: string };
   }>;
@@ -289,6 +293,7 @@ export interface CliPrs {
 
 /** `worker logs --json` (`GET /api/logs`). */
 export interface CliLogs {
+  levelCounts: Record<"info" | "warn" | "error", number>;
   available: boolean;
   entries: Array<{ index: number; timestamp: number; level: string; message: string }>;
 }

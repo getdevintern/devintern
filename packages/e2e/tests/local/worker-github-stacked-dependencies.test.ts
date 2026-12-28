@@ -13,76 +13,24 @@
  */
 
 import { expect, test } from "bun:test";
-import { afterEachCleanup } from "../../helpers/cleanup-hooks";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { GitHubOfflineWorker } from "../../helpers/github-offline-worker";
+import { existsSync } from "node:fs";
 import { cliPath } from "../../helpers/fixture-workspace";
 import {
-  cliQueue,
-  cliRuns,
-  pollCli,
-  singleJson,
-  waitForSettledRun,
-} from "../../helpers/worker-cli-state";
-import type { CliQueuedItem } from "../../helpers/worker-cli-state";
-import { FakeGitHubStackedPulls } from "../../providers/fake-github-stacked-pulls";
+  addStackTask as add,
+  ownCommits,
+  pushCommit,
+  queuedItem as queued,
+  startStackedWorker,
+  registerCleanups,
+  waitForPr,
+} from "../../helpers/stacked-worker";
+import type { Started } from "../../helpers/stacked-worker";
+import { cliQueue, cliRuns, pollCli } from "../../helpers/worker-cli-state";
+import type { GitHubOfflineWorker } from "../../helpers/github-offline-worker";
 
 const cliTest = test.skipIf(!existsSync(cliPath));
-
-const cleanups: Array<{ label: string; run: () => Promise<void> | void }> = [];
-afterEachCleanup(async () => {
-  const residue: string[] = [];
-  for (const cleanup of cleanups.splice(0).reverse()) {
-    try {
-      await cleanup.run();
-    } catch (error) {
-      residue.push(`${cleanup.label}: ${(error as Error).message}`);
-    }
-  }
-  if (residue.length > 0) console.error(`Cleanup left residue:\n${residue.join("\n")}`);
-});
-
-interface AddJson {
-  taskKey: string;
-  dependsOn?: string[];
-  dependencyMode?: string;
-}
-
-/** A started worker on the stacked fake, with its diagnostics. */
-async function startWorker() {
-  const fixture = new GitHubOfflineWorker({
-    createFake: (bare, base) => new FakeGitHubStackedPulls(bare, base),
-    env: { WORKER_STACKED_PRS_INTERVAL_SECONDS: "5" },
-  });
-  cleanups.push({ label: "GitHub offline worker", run: () => fixture.dispose() });
-  await fixture.setup();
-  const { worker } = fixture;
-  const github = fixture.github as FakeGitHubStackedPulls;
-  const detail = () =>
-    `${worker.tail()}\nrequests: ${JSON.stringify(github.requests.slice(-30))}\nunexpected: ${JSON.stringify(github.unexpectedRequests)}`;
-  return { fixture, worker, github, detail };
-}
-
-type Started = Awaited<ReturnType<typeof startWorker>>;
-
-async function add(
-  { worker }: Started,
-  token: string,
-  extra: string[] = [],
-): Promise<AddJson & { json: string }> {
-  const result = await worker.runAdd([
-    "--title",
-    `Stack ${token.toLowerCase()}`,
-    "--body",
-    `Add a file for ${token.toLowerCase()}. E2ESTACKFILE${token}`,
-    ...extra,
-    "--json",
-  ]);
-  expect(result.exitCode, result.stderr).toBe(0);
-  return { ...singleJson<AddJson>(result), json: result.stdout };
-}
+const cleanups = registerCleanups();
+const startWorker = () => startStackedWorker(cleanups);
 
 /** Task A (queued before the worker starts), then B after it; start the worker. */
 async function queueChain(started: Started, bExtra: string[]) {
@@ -91,51 +39,6 @@ async function queueChain(started: Started, bExtra: string[]) {
   started.worker.start();
   await started.worker.waitForReady();
   return { a, b };
-}
-
-async function queued(worker: Started["worker"], key: string): Promise<CliQueuedItem | undefined> {
-  return (await cliQueue(worker)).items.find((item) => item.taskKey === key);
-}
-
-/** Wait for a task's run to succeed and for its PR to exist on the fake. */
-async function waitForPr(started: Started, key: string) {
-  const { worker, github, detail } = started;
-  const [run] = await waitForSettledRun(worker, key, 1, 120_000);
-  expect(run!.status, detail()).toBe("succeeded");
-  return await worker.waitFor(`PR for ${key}`, () => github.prForHead(`feature/${key}`), 30_000);
-}
-
-/** Push one more commit onto `branch` of the bare remote, the way a reviewer's fix would. */
-function pushCommit(started: Started, branch: string, file: string): string {
-  const dir = mkdtempSync(join(tmpdir(), "devintern-e2e-stack-push-"));
-  cleanups.push({
-    label: `push clone ${dir}`,
-    run: () => rmSync(dir, { recursive: true, force: true }),
-  });
-  const run = (...args: string[]) => {
-    const result = Bun.spawnSync(
-      ["git", "-c", "user.name=E2E Reviewer", "-c", "user.email=reviewer@example.com", ...args],
-      { cwd: dir, env: { PATH: process.env.PATH ?? "", HOME: dir, GIT_CONFIG_NOSYSTEM: "1" } },
-    );
-    if (result.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${result.stderr}`);
-    return result.stdout.toString().trim();
-  };
-  run("clone", "--quiet", "--branch", branch, started.worker.remote, ".");
-  run("commit", "--allow-empty", "-m", `review fix in ${file}`);
-  run("push", "--quiet", "origin", branch);
-  return run("rev-parse", "HEAD");
-}
-
-/** Commit subjects on `branch` that are not on `base`, in the bare remote. */
-function ownCommits(started: Started, branch: string, base: string): string[] {
-  const result = Bun.spawnSync([
-    "git",
-    `--git-dir=${started.worker.remote}`,
-    "log",
-    "--format=%s",
-    `refs/heads/${base}..refs/heads/${branch}`,
-  ]);
-  return result.stdout.toString().split("\n").filter(Boolean);
 }
 
 cliTest(

@@ -32,7 +32,10 @@ export interface DashboardAutomationView extends AgentSelection {
   promptError?: string;
   /** Whether occurrences open a pull request (opt-in; default off). */
   openPr: boolean;
-  /** Next scheduled occurrence (epoch ms), when the scheduler registered it. */
+  /**
+   * Next scheduled occurrence (epoch ms), when the scheduler registered it.
+   * Absent for disabled entries, which the worker never starts.
+   */
   nextDueAt?: number;
   /** Estimation sweeps: tracker query selecting the tickets to estimate. */
   query?: string;
@@ -75,7 +78,8 @@ export function toAutomationView(
     ...(status.promptError ? { promptError: status.promptError } : {}),
     openPr: status.openPr === true,
     ...pickAgentSelection(status),
-    nextDueAt: status.nextDueAt,
+    // A disabled entry keeps its stored time as the anchor for re-enabling.
+    nextDueAt: status.enabled ? status.nextDueAt : undefined,
     query: status.query,
     team: status.team,
     runFilter: scheduledJobRunFilter(status),

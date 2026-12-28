@@ -3,6 +3,7 @@ import type { ChangeRequestIdentity } from "../index";
 import type { ReviewAdapter } from "../review-provider";
 import { WorkerState } from "../../state/worker-state";
 import type {
+  ProcessedReviewBody,
   ProcessedReviewComment,
   ProcessedReviewFeedback,
   ProcessedConversationComment,
@@ -27,6 +28,12 @@ import { AuthorGate } from "../../review/author-gate";
 import { MENTION_KIND_LABEL, loadMention, mentionAuthorized } from "./mention-item";
 import type { FeedbackReview, MentionItem } from "./mention-item";
 import { hasGitHubCredential } from "./auth";
+import {
+  agentPrWatchedSince,
+  newAgentPrCommentIds,
+  otherAgentPrReviewBodies,
+  pendingAgentPrReview,
+} from "./agent-pr-feedback";
 import { postDashboardReply, settleGitHubFeedback } from "./feedback-settlement";
 import { attachThreads, isWorkerReplyReview, threadRootId } from "./review-threads";
 
@@ -137,7 +144,8 @@ async function keepAuthorized<T extends { user: { login: string } }>(
  * The mention that triggered the run (if any) and the review it acts on.
  * `null` when the mention is gone, written by the bot, or by an outsider.
  * The review is the mention's own review, else the newest changes_requested
- * (or, with no mention, commented) review by an authorized author.
+ * (or, with no mention, commented) review by an authorized author. `agentPrReviews`
+ * holds all authorized reviews when the PR is the worker's own.
  */
 async function resolveTriggers(
   client: GitHubReviewsClient,
@@ -148,24 +156,32 @@ async function resolveTriggers(
     prNumber: number;
     mention: CommentMentionTrigger | undefined;
     dashboard: boolean;
+    agentPr: boolean;
     botNames: string[];
     loadComments: () => Promise<RawReviewComment[]>;
   },
-): Promise<{ mentionItem: MentionItem | null; review: FeedbackReview | null } | null> {
+): Promise<{
+  mentionItem: MentionItem | null;
+  review: FeedbackReview | null;
+  agentPrReviews: RawReview[];
+} | null> {
   const { owner, repo, prNumber, mention, dashboard, botNames, loadComments } = pr;
   const mentionItem = mention
     ? await loadMention(client, { owner, repo, prNumber }, mention, botNames)
     : null;
   if (mention && !mentionItem) return null;
   if (mentionItem && !(await mentionAuthorized(gate, mentionItem))) return null;
-  if (mentionItem?.review) return { mentionItem, review: mentionItem.review };
+  if (mentionItem?.review) return { mentionItem, review: mentionItem.review, agentPrReviews: [] };
+  // Before the reviews: a review submitted in between would otherwise have its
+  // comments selected without the body that explains them.
+  if (pr.agentPr) await loadComments();
   const reviews = await fetchAuthorizedReviews(client, owner, repo, prNumber, gate);
   const changesRequestedOnly = Boolean(mentionItem) || dashboard;
   const review = getLatestFeedbackReview(
     changesRequestedOnly ? reviews : await withoutWorkerReplies(reviews, loadComments),
     changesRequestedOnly,
   );
-  return { mentionItem, review };
+  return { mentionItem, review, agentPrReviews: pr.agentPr ? reviews : [] };
 }
 
 /** Drop reviews that only wrap the worker's thread replies; they would hide a person's review. */
@@ -184,6 +200,8 @@ async function withoutWorkerReplies(
 export interface GitHubReviewAdapterOptions {
   /** The @mention that triggered this run; addressed as feedback itself. */
   mention?: MentionTrigger;
+  /** The PR is the worker's own: new inline comments need no @mention. */
+  agentPr?: boolean;
 }
 
 type RawReviewComment = Awaited<
@@ -192,13 +210,14 @@ type RawReviewComment = Awaited<
 
 /**
  * Pick the review comments this run addresses: the chosen review's own
- * threads, the mentioned comment, and any comment that @mentions the bot.
+ * threads, the explicitly requested comments (the mentioned one, or the new
+ * ones on the worker's own PR), and any comment that @mentions the bot.
  */
 function selectReviewComments(
   unaddressed: RawReviewComment[],
   all: RawReviewComment[],
   review: FeedbackReview | null,
-  mentionedCommentId: number | undefined,
+  requestedIds: ReadonlySet<number>,
   botNames: string[],
 ): ProcessedReviewComment[] {
   const reviewThreadRootIds = new Set(
@@ -207,7 +226,7 @@ function selectReviewComments(
   return unaddressed
     .filter((c) => {
       if (reviewThreadRootIds.has(threadRootId(c, all))) return true;
-      return c.id === mentionedCommentId || mentionsAnyBot(c.body, botNames);
+      return requestedIds.has(c.id) || mentionsAnyBot(c.body, botNames);
     })
     .map((c) => ({
       id: c.id,
@@ -257,6 +276,58 @@ function commentedReviewMentionsBot(
   );
   console.log(`   View PR: ${prUrl}`);
   return false;
+}
+
+/** The inline comment that @mentioned the bot, when that triggered the run. */
+function mentionedCommentIds(mentionItem: MentionItem | null): Set<number> {
+  const trigger = mentionItem?.trigger;
+  return new Set(trigger?.kind === "review_comment" ? [trigger.id] : []);
+}
+
+/**
+ * Apply the @mention rule for a `commented` review to what was collected.
+ *
+ * On the worker's own PR the inline comments stand on their own, but plain
+ * conversation comments and review bodies still need the mention.
+ *
+ * @returns The review and conversation comments in scope; `null` to skip the run
+ */
+function applyMentionGate(input: {
+  review: FeedbackReview | null;
+  triggered: boolean;
+  agentPr: boolean;
+  comments: ProcessedReviewComment[];
+  allComments: RawReviewComment[];
+  conversationComments: ProcessedConversationComment[];
+  bodyPending: boolean;
+  botNames: string[];
+  prUrl: string;
+  verbose: boolean;
+}): { review: FeedbackReview | null; conversationComments: ProcessedConversationComment[] } | null {
+  const { review, comments, botNames } = input;
+  const gated = review?.state === "COMMENTED" && !input.triggered;
+  const bodies = gated
+    ? [review.body, ...[...comments, ...input.conversationComments].map((c) => c.body)]
+    : [];
+  if (!input.agentPr) {
+    if (gated && !commentedReviewMentionsBot(bodies, botNames, input.prUrl, input.verbose)) {
+      return null;
+    }
+    return { review, conversationComments: input.conversationComments };
+  }
+  const actionable = !gated || bodies.some((body) => mentionsAnyBot(body, botNames));
+  const conversationComments = actionable ? input.conversationComments : [];
+  return {
+    conversationComments,
+    review: pendingAgentPrReview({
+      review,
+      bodyPending: input.bodyPending,
+      actionable,
+      comments,
+      allComments: input.allComments,
+      conversationComments: conversationComments.length,
+    }),
+  };
 }
 
 /** Log which review and/or mention drives this run. */
@@ -347,6 +418,7 @@ function buildFeedbackSelection(input: {
   comments: ProcessedReviewComment[];
   conversationComments: ProcessedConversationComment[];
   reviewBodyId: number | undefined;
+  otherReviewBodies: ProcessedReviewBody[];
 }): NonNullable<Awaited<ReturnType<ReviewAdapter["loadFeedback"]>>> {
   const { review, mentionItem, dashboard, comments } = input;
   // Not in `conversationComments`: that list is what gets reactions and
@@ -357,7 +429,7 @@ function buildFeedbackSelection(input: {
   const reviewer =
     review?.reviewer ??
     mentionItem?.author ??
-    (dashboard ? feedbackCallerLabel(dashboard.actor) : "unknown");
+    (dashboard ? feedbackCallerLabel(dashboard.actor) : (comments[0]?.reviewer ?? "unknown"));
   const feedback: ProcessedReviewFeedback = {
     prNumber: input.prNumber,
     prTitle: input.pr.title,
@@ -368,6 +440,7 @@ function buildFeedbackSelection(input: {
       "commented") as ProcessedReviewFeedback["reviewState"],
     reviewBody: review?.body ?? null,
     ...(input.reviewBodyId !== undefined ? { reviewBodyId: input.reviewBodyId } : {}),
+    otherReviewBodies: input.otherReviewBodies,
     comments,
     conversationComments: conversationComments.length > 0 ? conversationComments : undefined,
   };
@@ -411,6 +484,7 @@ export async function createGitHubReviewAdapter(
   const repoSlug = identity.projectPath;
   const prNumber = identity.number;
   const prUrl = identity.webUrl;
+  const agentPr = options.agentPr === true && !options.mention;
   // A dashboard request is the feedback itself (no GitHub comment to fetch).
   const dashboard = options.mention?.kind === "dashboard" ? options.mention : undefined;
   const mention = options.mention?.kind === "dashboard" ? undefined : options.mention;
@@ -452,11 +526,15 @@ export async function createGitHubReviewAdapter(
   let processedComments: ProcessedReviewComment[] = [];
   let processedConversationComments: ProcessedConversationComment[] = [];
   let reviewBodyId: number | undefined;
+  let otherReviewBodies: ProcessedReviewBody[] = [];
   const settle = async (resolution: FeedbackResolution): Promise<void> => {
     const feedback = {
       comments: processedComments,
       conversationComments: processedConversationComments,
-      reviewBodyIds: reviewBodyId === undefined ? [] : [reviewBodyId],
+      reviewBodyIds: [
+        ...(reviewBodyId === undefined ? [] : [reviewBodyId]),
+        ...otherReviewBodies.map((body) => body.id),
+      ],
     };
     const pullRequest = { owner, repo, prNumber };
     await settleGitHubFeedback(githubClient, pullRequest, feedback, resolution);
@@ -495,15 +573,16 @@ export async function createGitHubReviewAdapter(
         prNumber,
         mention,
         dashboard: Boolean(dashboard),
+        agentPr,
         botNames,
         loadComments,
       });
       if (!triggers) return null;
-      const { mentionItem, review } = triggers;
+      const { mentionItem, review, agentPrReviews } = triggers;
       // Something asked for this run (an @mention or a dashboard request).
       const triggered = Boolean(mentionItem ?? dashboard);
 
-      if (!review && !triggered) {
+      if (!review && !triggered && !agentPr) {
         console.log("✅ No pending changes_requested or commented reviews found.");
         return null;
       }
@@ -531,12 +610,20 @@ export async function createGitHubReviewAdapter(
       // Scope comments to this run: the chosen review's own threads plus explicit
       // @mentions of the bot. Feedback that was never asked for (a stray comment
       // from another review) stays unactioned until its author mentions the bot
-      // or submits their own actionable review.
+      // or submits their own actionable review. On the worker's own PR every
+      // new inline comment is asked for.
       processedComments = selectReviewComments(
         unaddressedComments,
         rawComments,
-        review,
-        mentionItem?.trigger.kind === "review_comment" ? mentionItem.trigger.id : undefined,
+        // Its inline comments are judged one by one there, not as a review.
+        agentPr && review?.state === "COMMENTED" ? null : review,
+        agentPr
+          ? newAgentPrCommentIds(
+              unaddressedComments,
+              agentPrWatchedSince(workerState, repoSlug, prNumber),
+              botNames,
+            )
+          : mentionedCommentIds(mentionItem),
         botNames,
       );
 
@@ -582,6 +669,13 @@ export async function createGitHubReviewAdapter(
         }));
       // The review's own body is feedback too, until it is addressed.
       reviewBodyId = pendingReviewBodyId(workerState, repoSlug, review);
+      otherReviewBodies = otherAgentPrReviewBodies({
+        reviews: agentPrReviews,
+        mainReview: review,
+        comments: processedComments,
+        allComments: rawComments,
+        isAddressed: (id) => workerState.isCommentAddressed(repoSlug, "review_body", id),
+      });
       workerState.close();
 
       const totalIssueComments = candidateIssueComments.length;
@@ -597,22 +691,21 @@ export async function createGitHubReviewAdapter(
       // identity is explicitly mentioned — in the review body itself or in one of
       // the comments beneath it. changes_requested reviews are always addressed.
       // A mention-triggered run was already gated on the mention by the worker.
-      if (
-        review?.state === "COMMENTED" &&
-        !triggered &&
-        !commentedReviewMentionsBot(
-          [
-            review.body,
-            ...processedComments.map((c) => c.body),
-            ...processedConversationComments.map((c) => c.body),
-          ],
-          botNames,
-          prUrl,
-          verbose,
-        )
-      ) {
-        return null;
-      }
+      const scope = applyMentionGate({
+        review,
+        triggered,
+        agentPr,
+        comments: processedComments,
+        allComments: rawComments,
+        conversationComments: processedConversationComments,
+        bodyPending: reviewBodyId !== undefined,
+        botNames,
+        prUrl,
+        verbose,
+      });
+      if (!scope) return null;
+      processedConversationComments = scope.conversationComments;
+      if (!scope.review) reviewBodyId = undefined;
 
       // If nothing remains (review comments, conversation comments, or a
       // mentioning review's body), we're done
@@ -634,12 +727,13 @@ export async function createGitHubReviewAdapter(
         pr,
         prNumber,
         repoSlug,
-        review,
+        review: scope.review,
         mentionItem,
         dashboard,
         comments: processedComments,
         conversationComments: processedConversationComments,
         reviewBodyId,
+        otherReviewBodies,
       });
     },
     async beforePush() {},

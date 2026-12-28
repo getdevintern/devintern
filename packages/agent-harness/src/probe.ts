@@ -5,7 +5,9 @@
  * v2 removed `--log-level`, `--dir`, and `--variant` and moved the working
  * directory to `$PWD`). Because users upgrade on their own schedule, we probe
  * the installed CLI once per executable and let a harness pick the right flags
- * for the version it finds, rather than assuming one version.
+ * for the version it finds, rather than assuming one version. Only a probe that
+ * got an answer is remembered; an inconclusive one is repeated for the next
+ * invocation.
  *
  * Probing is best-effort: a missing or unparseable version resolves to `{}`,
  * and a harness must then fall back to its baseline (oldest supported)
@@ -30,8 +32,25 @@ import type {
   HarnessProbeOptions,
 } from "./types.js";
 
-/** Probe cache keyed by `harness name` + executable path, so each CLI runs once. */
+/**
+ * Probes in flight or answered, keyed by `harness name` + executable path.
+ * Inconclusive probes are removed as soon as they settle.
+ */
 const probeCache = new Map<string, Promise<HarnessProbe>>();
+
+/** Fallback warnings already printed, so repeated probes do not repeat them. */
+const printedWarnings = new Set<string>();
+
+/**
+ * Longest a single probe process may run.
+ *
+ * A cold start on a loaded machine can take more than 5 seconds, and giving up
+ * early selects flags the CLI rejects. One longer attempt is used rather than a
+ * short one plus a retry: it has the same worst case, but does not throw away a
+ * start that is nearly done. The probe blocks the event loop, so the limit stays
+ * well below the length of an agent run; healthy CLIs answer in under a second.
+ */
+export const PROBE_TIMEOUT_MS = 15_000;
 
 /**
  * Parse the major version from a CLI version string.
@@ -94,7 +113,7 @@ const VERSION_LINE = /^(?:([\w.@/-]+)\s+)?v?\d+\.\d+(?:\.\d+)?(?:[-+][\w.-]+)?$/
 const MAX_FAILURE_REASON = 160;
 
 /** Collapse whitespace and cap a probe failure reason to one short line. */
-function summarizeFailure(text: string): string {
+export function summarizeFailure(text: string): string {
   const oneLine = text.replace(/\s+/g, " ").trim();
   return oneLine.length > MAX_FAILURE_REASON
     ? `${oneLine.slice(0, MAX_FAILURE_REASON - 1)}…`
@@ -122,11 +141,84 @@ function findVersionLine(text: string, programName?: string): string | undefined
     });
 }
 
+/** Outcome of one probe process. */
+export interface CliProbeRun {
+  stdout: string;
+  stderr: string;
+  /** Exit code, or `null` when the process was killed or never started. */
+  status: number | null;
+  /** Concise reason the process did not exit with code 0. */
+  failure?: string;
+}
+
+/**
+ * Run a CLI synchronously with a bounded duration and describe the outcome.
+ *
+ * Never throws. On timeout the process is killed with SIGKILL, because
+ * `spawnSync` keeps waiting for a CLI that ignores SIGTERM.
+ *
+ * @param executablePath - Resolved path/command of the CLI.
+ * @param args - Arguments, e.g. `["--help"]`.
+ * @param options - Optional spawn environment and time limit.
+ * @returns Trimmed output, the exit code, and a failure reason if any.
+ */
+export function runCliProbe(
+  executablePath: string,
+  args: string[],
+  options: HarnessProbeOptions = {},
+): CliProbeRun {
+  const timeout = options.timeoutMs ?? PROBE_TIMEOUT_MS;
+  try {
+    const result = spawnSync(executablePath, args, {
+      encoding: "utf8",
+      timeout,
+      killSignal: "SIGKILL",
+      stdio: ["ignore", "pipe", "pipe"],
+      env: options.env ?? process.env,
+    });
+    const stdout = (result.stdout ?? "").trim();
+    const stderr = (result.stderr ?? "").trim();
+    if (result.error) {
+      const timedOut = (result.error as NodeJS.ErrnoException).code === "ETIMEDOUT";
+      const failure = timedOut
+        ? `timed out after ${timeout / 1000}s`
+        : summarizeFailure(result.error.message);
+      return { stdout, stderr, status: null, failure };
+    }
+    if (result.status === 0) {
+      return { stdout, stderr, status: 0 };
+    }
+    const exit =
+      result.status === null ? `signal ${result.signal ?? "unknown"}` : `exit ${result.status}`;
+    const detail = stderr || stdout;
+    const failure = detail ? `${exit}: ${summarizeFailure(detail)}` : exit;
+    return { stdout, stderr, status: result.status, failure };
+  } catch (error) {
+    const failure = summarizeFailure(error instanceof Error ? error.message : String(error));
+    return { stdout: "", stderr: "", status: null, failure };
+  }
+}
+
+/**
+ * Warn that a harness falls back to its baseline flags.
+ *
+ * An inconclusive probe is repeated for every invocation, so the same message
+ * is printed only once per process; a different reason is printed again.
+ *
+ * @param message - Full warning text, including the reason.
+ */
+export function warnProbeFallback(message: string): void {
+  if (!printedWarnings.has(message)) {
+    printedWarnings.add(message);
+    console.warn(message);
+  }
+}
+
 /**
  * Run `<executable> --version` synchronously and describe the outcome.
  *
- * A zero exit returns the combined output. A non-zero exit still returns a
- * version when stdout/stderr contains a standalone version line (some CLIs
+ * A zero exit returns the combined output. A failed or timed-out run still
+ * returns a version when stdout/stderr contains a standalone version line (some CLIs
  * print the version and then fail on unrelated startup work, e.g. opening a
  * log file); that line must be a bare version or one prefixed by
  * `programName`, so error text like `Error 1.2` is not mistaken for a
@@ -144,35 +236,15 @@ export function probeCliVersion(
   options: HarnessProbeOptions = {},
   programName?: string,
 ): CliVersionProbeResult {
-  try {
-    const result = spawnSync(executablePath, ["--version"], {
-      encoding: "utf8",
-      timeout: 5000,
-      stdio: ["ignore", "pipe", "pipe"],
-      env: options.env ?? process.env,
-    });
-    if (result.error) {
-      return { failure: summarizeFailure(result.error.message) };
-    }
-    const stdout = (result.stdout ?? "").trim();
-    const stderr = (result.stderr ?? "").trim();
-    if (result.status === 0) {
-      // Keep the streams on separate lines: `1.2.3` + `4 plugins` must not
-      // fuse into `1.2.34 plugins`.
-      const output = [stdout, stderr].filter(Boolean).join("\n");
-      return output ? { output } : { failure: "empty output" };
-    }
-    const version = findVersionLine(stdout, programName) ?? findVersionLine(stderr, programName);
-    if (version) {
-      return { output: version };
-    }
-    const exit =
-      result.status === null ? `signal ${result.signal ?? "unknown"}` : `exit ${result.status}`;
-    const detail = stderr || stdout;
-    return { failure: detail ? `${exit}: ${summarizeFailure(detail)}` : exit };
-  } catch (error) {
-    return { failure: summarizeFailure(error instanceof Error ? error.message : String(error)) };
+  const { stdout, stderr, status, failure } = runCliProbe(executablePath, ["--version"], options);
+  if (status === 0) {
+    // Keep the streams on separate lines: `1.2.3` + `4 plugins` must not
+    // fuse into `1.2.34 plugins`.
+    const output = [stdout, stderr].filter(Boolean).join("\n");
+    return output ? { output } : { failure: "empty output" };
   }
+  const version = findVersionLine(stdout, programName) ?? findVersionLine(stderr, programName);
+  return version ? { output: version } : { failure };
 }
 
 /**
@@ -234,7 +306,21 @@ function executableExists(
 }
 
 /**
- * Probe a harness CLI once (cached per harness + executable path).
+ * Whether a probe determined anything a harness can choose flags from.
+ *
+ * Raw `version` text alone does not count: it is what remains when the output
+ * could not be parsed.
+ */
+function isConclusive({ version: _version, ...capabilities }: HarnessProbe): boolean {
+  return Object.values(capabilities).some((value) => value !== undefined);
+}
+
+/**
+ * Probe a harness CLI (cached per harness + executable path).
+ *
+ * Concurrent callers share one probe. An answer is kept for the life of the
+ * process; an inconclusive result (timeout, spawn error, unreadable output) goes
+ * to the callers already waiting, and the next call probes again.
  *
  * Harnesses without a {@link AgentHarness.probe} implementation resolve to `{}`
  * without any I/O. Probe failures are swallowed so a run is never aborted by an
@@ -269,7 +355,12 @@ export async function probeHarness(
   const key = `${harness.name}\0${command}`;
   let pending = probeCache.get(key);
   if (!pending) {
-    pending = run();
+    pending = run().then((probe) => {
+      if (!isConclusive(probe) && probeCache.get(key) === pending) {
+        probeCache.delete(key);
+      }
+      return probe;
+    });
     probeCache.set(key, pending);
   }
   return pending;
@@ -350,7 +441,8 @@ export async function buildHarnessInvocation(
   }
 }
 
-/** Clear the probe cache. Exposed for tests that swap CLI versions. */
+/** Clear the probe cache and printed warnings. Exposed for tests that swap CLI versions. */
 export function resetHarnessProbeCache(): void {
+  printedWarnings.clear();
   probeCache.clear();
 }

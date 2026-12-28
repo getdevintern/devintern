@@ -1,5 +1,5 @@
 /**
- * `GET /api/agent-prs/diff` and `/discussion` for a PR a real worker run opened
+ * `GET /api/agent-prs/diff`, `/discussion` and `/summary` for a PR a real worker run opened
  * on an offline GitHub (`lib/observability/dashboard-pr-diff.ts` and the
  * `code-host/github/pr-{diff,discussion}.ts` readers), through the built CLI's
  * standalone dashboard over the worker's database.
@@ -117,9 +117,20 @@ describe.skipIf(!existsSync(cliPath))("dashboard agent PR diff: GitHub", () => {
       expect(await listed.json()).toMatchObject({
         prs: [{ prUrl: PR_URL, title: "Expand the greeting" }],
       });
-      expect(github.requests).toEqual([]);
 
       const reader = new AgentPrReader(dashboard.baseUrl);
+      const summary = await reader.get("summary", QUERY);
+      expect(summary).toMatchObject({
+        status: 200,
+        body: {
+          prUrl: PR_URL,
+          state: "open",
+          title: "Expand the greeting",
+          latestRun: { origin: expect.any(String), status: "succeeded" },
+        },
+      });
+      expect(github.requests).toEqual([]);
+
       const diff = await reader.get("diff", QUERY);
       expect(diff.status, dashboard.stderr).toBe(200);
       expect(diff.body).toMatchObject({
@@ -225,7 +236,7 @@ describe.skipIf(!existsSync(cliPath))("dashboard agent PR diff: GitHub", () => {
         { ...QUERY, provider: "gitlab" },
         { ...QUERY, instance: "https://github.example.invalid" },
       ];
-      for (const view of ["diff", "discussion"] as const) {
+      for (const view of ["diff", "discussion", "summary"] as const) {
         for (const query of badQueries) {
           expect(await reader.get(view, query), JSON.stringify(query)).toMatchObject({
             status: 400,
@@ -317,6 +328,11 @@ describe.skipIf(!existsSync(cliPath))("dashboard agent PR diff: GitHub", () => {
           reason: NO_CREDENTIALS,
         });
       }
+      // What the page heads itself with needs no credentials.
+      expect(await anonymous.get("summary", QUERY)).toMatchObject({
+        status: 200,
+        body: { state: "open", title: "Expand the greeting" },
+      });
       expect(github.requests).toEqual([]);
 
       await dashboard.stop();
