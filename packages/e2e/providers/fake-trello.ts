@@ -26,6 +26,8 @@
  */
 
 import { SearchRejections, textResponse } from "./fake-auth";
+import { uploadedFile } from "./fake-trello-attachments";
+import type { FakeTrelloAttachment } from "./fake-trello-attachments";
 import { json, readForm } from "./fake-trello-http";
 import { FakeTrelloPollFailures } from "./fake-trello-poll-failures";
 import { parseTrelloSearch } from "./fake-trello-search";
@@ -114,16 +116,6 @@ interface FakeTrelloChecklist {
   cardId: string;
   name: string;
   items: FakeTrelloCheckItem[];
-}
-
-interface FakeTrelloAttachment {
-  id: string;
-  cardId: string;
-  name: string;
-  url: string;
-  mimeType: string;
-  bytes: number;
-  date: string;
 }
 
 /** Board lists the fake exposes; the list name is the card status. */
@@ -287,6 +279,11 @@ export class FakeTrelloTracker implements TrackerFixture {
   async addComment(ticketKey: string, body: string): Promise<string> {
     const card = this.requireCard(ticketKey);
     return this.addCommentAction(card, body).id;
+  }
+
+  /** Attach an uploaded file, as a member does on the card; `name` can differ after a rename. */
+  addUpload(ticketKey: string, url: string, name: string, fileName?: string): void {
+    this.attachments.push(uploadedFile(this.requireCard(ticketKey).id, url, name, fileName));
   }
 
   /** Archive a scenario-owned card; the containing board is never deleted. */
@@ -785,6 +782,7 @@ export class FakeTrelloTracker implements TrackerFixture {
       mimeType: "text/uri-list",
       bytes: 0,
       date: this.timestamp(),
+      isUpload: false,
     };
     this.attachments.push(attachment);
     this.recordCardAction(card, "addAttachmentToCard", {

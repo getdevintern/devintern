@@ -16,6 +16,8 @@
  *   - Create attachment: POST /1/cards/{id}/attachments
  */
 
+import { attachmentHttpError } from "./attachment-failure.ts";
+import { fetchWithPinnedAuth } from "./fetch-with-pinned-auth.ts";
 import type { PullRequestLink } from "./pull-request-link.ts";
 import { readFileSync } from "node:fs";
 import { basename } from "node:path";
@@ -91,6 +93,10 @@ export interface TrelloAttachment {
   mimeType: string;
   bytes: number;
   date: string;
+  /** Whether a file was uploaded, as opposed to a link that was attached. */
+  isUpload?: boolean;
+  /** Original name of an uploaded file; `name` can be edited on the card. */
+  fileName?: string;
 }
 
 export interface TrelloCheckItem {
@@ -111,6 +117,17 @@ export function parseTrelloCardReference(input: string): string {
     return urlMatch[1];
   }
   return trimmed;
+}
+
+/** Trello serves the same download path on both hosts and reports either one. */
+const DOWNLOAD_ORIGINS = new Set(["https://trello.com", "https://api.trello.com"]);
+
+/** Whether a URL is Trello's download endpoint for a file uploaded to a card. */
+function isTrelloDownloadUrl({ origin, pathname }: URL): boolean {
+  return (
+    DOWNLOAD_ORIGINS.has(origin) &&
+    /^\/1\/cards\/[^/]+\/attachments\/[^/]+\/download\/[^/]+$/.test(pathname)
+  );
 }
 
 export class TrelloClient {
@@ -509,6 +526,27 @@ export class TrelloClient {
   async getCardAttachments(cardId: string): Promise<TrelloAttachment[]> {
     const normalizedCardId = this.normalizeCardId(cardId);
     return this.request<TrelloAttachment[]>(`/cards/${normalizedCardId}/attachments`);
+  }
+
+  /**
+   * Download a file uploaded to a card. Trello's download endpoint answers 401
+   * to the `key`/`token` query parameters the rest of the API takes: it reads
+   * the credential only from an `Authorization` header, which is sent nowhere
+   * else, including the storage host a download may redirect to.
+   *
+   * @param url - `url` of an uploaded attachment.
+   * @throws When the download fails.
+   */
+  async downloadAttachment(url: string): Promise<ArrayBuffer> {
+    const response = await fetchWithPinnedAuth(
+      url,
+      {
+        Authorization: `OAuth oauth_consumer_key="${this.apiKey}", oauth_token="${this.apiToken}"`,
+      },
+      isTrelloDownloadUrl,
+    );
+    if (!response.ok) throw attachmentHttpError(response);
+    return response.arrayBuffer();
   }
 
   /**

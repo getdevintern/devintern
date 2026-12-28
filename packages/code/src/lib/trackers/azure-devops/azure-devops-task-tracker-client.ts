@@ -40,8 +40,7 @@ import type {
   ClarityAssessmentLike,
   EstimationResultLike,
 } from "../shared/markdown-comment-formatter";
-import { resolveAttachmentPath } from "../shared/attachment-path";
-import { mkdirSync, writeFileSync } from "fs";
+import { saveAttachments } from "../shared/save-attachments";
 import path from "path";
 
 /** State categories that mean a predecessor no longer blocks. */
@@ -71,6 +70,22 @@ export function parseAzureDevOpsWorkItemReference(value: string): string | null 
   if (bareMatch) return bareMatch[1];
 
   return null;
+}
+
+/** Files attached to a work item, from its `AttachedFile` relations. */
+function attachedFiles({ relations }: AzureDevOpsWorkItemDetail) {
+  return relations
+    .filter((relation) => relation.rel === "AttachedFile")
+    .map(({ url, attributes }) => {
+      const id = path.basename(url);
+      const { name, resourceSize } = attributes ?? {};
+      return {
+        id,
+        filename: typeof name === "string" && name ? name : id,
+        size: typeof resourceSize === "number" ? resourceSize : undefined,
+        content: url,
+      };
+    });
 }
 
 /** Strip HTML tags and decode common entities for plain-text extraction. */
@@ -315,7 +330,7 @@ export class AzureDevOpsTaskTrackerClient implements TaskTrackerClient {
       linkedResources,
       relatedIssues,
       comments,
-      attachments: [],
+      attachments: attachedFiles(task.raw as AzureDevOpsWorkItemDetail),
     };
   }
 
@@ -323,29 +338,18 @@ export class AzureDevOpsTaskTrackerClient implements TaskTrackerClient {
   // Attachments
   // ------------------------------------------------------------------
 
+  /** @returns Map of attachment URL to local file path. */
   async downloadAttachments(taskKey: string, outputDir: string): Promise<Map<string, string>> {
     const workItem = await this.azureClient.getWorkItemDetail(taskKey);
-    const result = new Map<string, string>();
-
-    for (const relation of workItem.relations) {
-      if (relation.rel !== "AttachedFile") continue;
-      try {
-        const target = resolveAttachmentPath(
-          outputDir,
-          relation.attributes?.name as string | undefined,
-          path.basename(new URL(relation.url).pathname),
-        );
-        if (!target) continue;
-        const buffer = await this.azureClient.downloadAttachment(relation.url);
-        mkdirSync(outputDir, { recursive: true });
-        writeFileSync(target.filePath, Buffer.from(buffer));
-        result.set(target.filename, target.filePath);
-      } catch {
-        // Skip attachments that fail to download
-      }
-    }
-
-    return result;
+    return saveAttachments(
+      attachedFiles(workItem).map(({ id, filename, content }) => ({
+        id,
+        link: content,
+        names: [filename, id],
+        read: () => this.azureClient.downloadAttachment(content),
+      })),
+      outputDir,
+    );
   }
 
   async downloadAttachmentsFromContent(

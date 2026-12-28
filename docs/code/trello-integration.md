@@ -10,7 +10,9 @@ dateModified: 2026-11-18
 
 # Implement Trello Cards with DevIntern Code
 
-DevIntern Code reads a Trello card (description, labels, comments), checks that it is clear enough to implement, moves it between lists, runs your coding agent, opens a pull request, and posts the result back on the card.
+DevIntern Code reads a Trello card (description, labels, attachments, comments), checks that it is clear enough to implement, moves it between lists, runs your coding agent, opens a pull request, and posts the result back on the card.
+
+Files uploaded to the card are downloaded for the agent. Attached links are not.
 
 ## Prerequisites
 
@@ -80,4 +82,5 @@ pr_status = "Review"
 | `Missing required Trello environment variables` | Set `TRELLO_API_KEY` and `TRELLO_API_TOKEN`.                                                            |
 | Card does not move between lists                | Check list names and that the `[trackers]` key is the board short ID. Do not pass `--skip-comments`. |
 | `List "Doing" not found on board`               | Fix the spelling; the error lists the board's lists.                                                    |
+| `Could not download attachment …` (warning) | The run continues and the agent gets the original link instead of the file. For HTTP 401 or 404, check that the token's member can open the card's files. |
 | `Could not initialize the trello change detector` | Set `TRELLO_DEFAULT_BOARD_ID` for the worker.                                                        |

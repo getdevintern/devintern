@@ -13,6 +13,8 @@ tags: ["asana", "devintern/code", "integration"]
 
 DevIntern Code reads an Asana task (notes, tags, attachments, comments), checks that it is clear enough to implement, moves it between project sections, runs your coding agent, opens a pull request, and posts the result back as a task comment.
 
+Files attached to the task are downloaded for the agent. Attached links are not, and neither are files on services that offer Asana no download, such as Box.
+
 ## Prerequisites
 
 - `@getdevintern/code` installed and a Git repository for your project
@@ -81,4 +83,5 @@ pr_status = "In Review"
 | `Cannot resolve a project for task`             | Add the task to a project or set `ASANA_DEFAULT_PROJECT_GID`.                      |
 | `Section "In Progress" not found in the project` | Fix the section name; the error lists available sections.                        |
 | `Asana task search requires a project`          | Pass `project:<gid>` in the query or set `ASANA_DEFAULT_PROJECT_GID`.              |
+| `Could not download attachment …` (warning) | The run continues and the agent gets the original link instead of the file. For HTTP 403 or 404, check that the token's account can open the file. |
 | Comment formatting lost                         | Rich text Asana rejects is posted as plain text instead.                           |

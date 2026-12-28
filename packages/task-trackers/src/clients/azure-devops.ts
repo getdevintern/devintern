@@ -11,6 +11,7 @@
  *   https://devblogs.microsoft.com/devops/markdown-support-arrives-for-work-items/
  */
 
+import { attachmentHttpError } from "./attachment-failure.ts";
 import { fetchWithPinnedAuth } from "./fetch-with-pinned-auth.ts";
 import type { PullRequestLink } from "./pull-request-link.ts";
 import { readFileSync } from "node:fs";
@@ -777,7 +778,7 @@ export class AzureDevOpsClient {
       isTrusted,
     );
     if (!response.ok) {
-      throw new Error(`Azure DevOps attachment download failed (${response.status})`);
+      throw attachmentHttpError(response);
     }
     return response.arrayBuffer();
   }

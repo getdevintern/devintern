@@ -58,8 +58,13 @@ describe("pull request link per tracker", () => {
       fetched.push(url);
       return url.includes("/attachments?")
         ? Response.json([
-            { name: "PR #163", url: PR_URL },
-            { name: "spec.txt", url: "https://files.example.com/spec.txt" },
+            { id: "1", name: "PR #163", url: PR_URL, isUpload: false },
+            {
+              id: "2",
+              name: "spec.txt",
+              url: "https://files.example.com/spec.txt",
+              isUpload: true,
+            },
           ])
         : new Response("spec");
     }) as typeof fetch;
