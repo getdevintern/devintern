@@ -81,6 +81,25 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Missing: Other transition failures (HTTP 403/5xx on `addTask`, timeouts); an unresolvable project for the task; a re-arm after a failed transition.
 - Last reviewed: 2026-11-29
 
+### Asana worker: a failed task listing after `GET /events` keeps the sync token (gap `e2e-tracker-asana-poll-evaluate-failure`)
+
+- Gap id: `e2e-tracker-asana-poll-evaluate-failure`
+- Surface: `devintern worker` surface: polling against external dependency: Asana Events API and project task listing
+- Status: `default`
+- Evidence: `tests/local/worker-asana-poll-errors.test.ts` (with and without a restart during the outage)
+- Missing: Live Asana. A fake cannot detect provider drift. Other listing failures (429, 401, timeouts, truncated pages, a failure on a later page); a sync token that expires during the outage.
+- Last reviewed: 2026-12-28
+
+### Asana worker: failing `GET /events` answers (500, 429, 401) keep the sync token (gap `e2e-tracker-asana-poll-events-failure`)
+
+- Gap id: `e2e-tracker-asana-poll-events-failure`
+- Surface: `devintern worker` surface: polling against external dependency: Asana Events API
+- Status: `default`
+- Evidence: `tests/local/worker-asana-poll-errors.test.ts`
+- Missing: Live Asana. A fake cannot detect provider drift, including real error bodies and rate-limit headers. Network errors and hung requests.
+- Observed (unconfirmed intent): from the client code, `AsanaClient.getEvents` does not read `Retry-After` and does not use `fetchWithRetry`, so a rate-limited worker asks again at its next poll interval. The test sends `Retry-After: 1` and asserts nothing about the delay.
+- Last reviewed: 2026-12-28
+
 ## Tracker plan status
 
 ### Asana
@@ -187,4 +206,19 @@ Prerequisites: none beyond the built CLI; the only skip is the built-CLI guard.
 bun run --filter @getdevintern/code build
 cd packages/e2e && bun test tests/local/worker-asana-gitlab-pr.test.ts
 bun run --filter @devintern/e2e test
+```
+
+### Worker Asana failed polls
+
+`tests/local/worker-asana-poll-errors.test.ts` starts the built `devintern worker` with `tracker = "asana"`, a `section:"To Do" <selector>` `task_query`, `poll_interval = 1`, and `DEVINTERN_FETCH_MAX_RETRIES=0`, behind a refusing recording proxy. Each test first lets a healthy poll run one task, which keeps matching the query. The fake's `failures.set` makes the events or project task route answer with a chosen status; failed calls are recorded in `syncRequests` and `failures.served`.
+
+- Listing 503 after a new task's event: every poll gets 200 with a rotated token, yet the next one presents the old token again, the stored cursor does not move, the failure is logged, and no agent runs. After recovery the new task runs exactly once. A second variant restarts the worker during the outage.
+- Events 500, 429 with `Retry-After`, and 401 in turn: the worker stays up, logs each status, keeps the cursor, lists no tasks, and starts nothing. A task created during the outage runs exactly once afterwards, and the handled task does not run again.
+- Hygiene: the token (raw or URL-encoded) is not in worker output or fixture files, the fake saw no unexpected or unauthorized request, and nothing reached the proxy.
+
+Prerequisites: none beyond the built CLI; the only skip is the built-CLI guard.
+
+```sh
+bun run --filter @getdevintern/code build
+cd packages/e2e && bun test --timeout 30000 tests/local/worker-asana-poll-errors.test.ts
 ```

@@ -10,8 +10,6 @@
  * errors carry only a status and our own wording.
  */
 
-import { GitHubReauthRequiredError } from "@devintern/task-trackers";
-
 import type { ChangeDiscussion } from "../code-host/change-discussion";
 import {
   ChangeDiffHostError,
@@ -21,10 +19,10 @@ import {
 import type { ChangeDiff } from "../code-host/change-diff";
 import { fetchBitbucketPrDiff } from "../code-host/bitbucket/pr-diff";
 import { fetchBitbucketPrDiscussion } from "../code-host/bitbucket/pr-discussion";
-import { GitHubAppAuth } from "../code-host/github/app-auth";
-import { resolveGitHubAuthForApi } from "../code-host/github/auth";
 import { fetchGitHubPrDiff } from "../code-host/github/pr-diff";
 import { fetchGitHubPrDiscussion } from "../code-host/github/pr-discussion";
+import { gitHubRepoToken } from "../code-host/github/repo-token";
+import type { Unavailable } from "../code-host/github/repo-token";
 import { fetchGitLabMrDiff } from "../code-host/gitlab/mr-diff";
 import { fetchGitLabMrDiscussion } from "../code-host/gitlab/mr-discussion";
 import { parseGitLabHostAliases, parseGitRemoteUrl } from "../code-host/provider";
@@ -64,14 +62,15 @@ const HOST_NAMES: Record<CodeHostProvider, string> = {
 
 type Env = Record<string, string | undefined>;
 
-interface DiffQuery {
+/** The registry row a request names. */
+export interface AgentPrIdentity {
   provider: string;
   repo: string;
   number: number;
   instance: string | null;
 }
 
-function parseQuery(params: URLSearchParams): DiffQuery | null {
+export function parseAgentPrIdentity(params: URLSearchParams): AgentPrIdentity | null {
   const provider = params.get("provider");
   const repo = params.get("repo");
   const number = Number(params.get("number"));
@@ -112,35 +111,6 @@ function repoCredentialEnv(workspaceDir: string, pr: AgentPr): Env {
   };
 }
 
-/** Why a PR's diff cannot be read, in words for the dashboard. */
-interface Unavailable {
-  reason: string;
-}
-
-/** `GITHUB_TOKEN`, else the stored OAuth connection, else the GitHub App. */
-async function githubToken(env: Env, repo: string): Promise<string | Unavailable> {
-  const auth = resolveGitHubAuthForApi(env);
-  if (auth?.kind === "token") return auth.token;
-  if (auth) {
-    try {
-      return await auth.getToken();
-    } catch (error) {
-      if (error instanceof GitHubReauthRequiredError) return { reason: error.message };
-      throw new ChangeDiffHostError("Could not get a GitHub token for this repository.");
-    }
-  }
-  const app = GitHubAppAuth.fromEnvironment(env);
-  const [owner, name] = repo.split("/");
-  if (!app || !owner || !name) {
-    return { reason: "No GitHub token or GitHub App is configured for this repository." };
-  }
-  try {
-    return await app.getTokenForRepository(owner, name);
-  } catch {
-    throw new ChangeDiffHostError("GitHub App authentication failed for this repository.");
-  }
-}
-
 /** The host reads one route needs; each gets that host's credentials. */
 interface HostReaders<T> {
   github: (...args: Parameters<typeof fetchGitHubPrDiff>) => Promise<T>;
@@ -167,7 +137,7 @@ async function readFromHost<T>(
   deadline: AbortSignal,
 ): Promise<T | Unavailable> {
   if (pr.provider === "github") {
-    const token = await githubToken(env, pr.projectPath);
+    const token = await gitHubRepoToken(env, pr.projectPath);
     if (typeof token !== "string") return token;
     return readers.github(token, pr.projectPath, pr.changeNumber, deadline);
   }
@@ -220,7 +190,7 @@ async function handleAgentPrRead<T extends object>(
   params: URLSearchParams,
   shape: (result: T) => object,
 ): Promise<ApiResponse> {
-  const query = parseQuery(params);
+  const query = parseAgentPrIdentity(params);
   if (!query) return badRequest("provider, repo, and a positive number are required");
   const pr = data.findAgentPr(query);
   if (!pr) return { status: 404, body: { error: "no such agent PR" } };

@@ -31,7 +31,7 @@ import type { HarnessLogContent } from "../observability/harness-logs";
 import { hourProfile, quietestWindow } from "../state/run-activity";
 import type { RunRecord, RunStageRecord } from "../state/run-recorder";
 import type { RunStats } from "../state/run-stats";
-import type { WorkerLogsResult } from "../observability/worker-logs";
+import type { WorkerLogLevel, WorkerLogsResult } from "../observability/worker-logs";
 import type { OpenRunSuggestions, StoredRunSuggestion } from "../state/run-suggestions";
 import type { AgentUsageBreakdown } from "../state/run-agent-usage-breakdown";
 import { summarizeStartupFailure } from "./lifecycle";
@@ -587,11 +587,28 @@ export function renderOverview(body: OverviewResponse): string {
   return lines.join("\n");
 }
 
+/** What an empty `worker logs` result is missing, by `--level` (same words as the dashboard). */
+const EMPTY_LOG_NOUNS: Record<WorkerLogLevel | "all", string> = {
+  all: "entries",
+  info: "info lines",
+  warn: "warnings",
+  error: "errors",
+};
+
 export function renderLogs(
   body: Omit<WorkerLogsResult, "entries"> & { entries: EnrichedLogEntry[] },
+  level: WorkerLogLevel | "all" = "all",
 ): string {
   if (!body.available) {
     return `No worker log files found (looked in: ${body.sources.map((source) => source.path).join(", ") || "-"}).`;
+  }
+  if (body.entries.length === 0) {
+    // An unreadable file must not pass for a log without errors.
+    const unreadable = body.sources.filter((source) => source.error);
+    return [
+      `No ${EMPTY_LOG_NOUNS[level]} in the recent log.`,
+      ...unreadable.map((source) => `Could not read ${source.path}: ${source.error}`),
+    ].join("\n");
   }
   const lines = body.entries.map((entry) => {
     const run = entry.runId === undefined ? "" : ` [run ${entry.runId}]`;

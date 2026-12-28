@@ -179,7 +179,7 @@ Limits:
 - Ticket keys are published as they are. In a markdown task file, set a neutral `key:`; otherwise the file name becomes the key and branch name.
 - Mark the task before its first run. Already pushed commits and branches are not rewritten, and an ad-hoc task keeps the key it was created with.
 - The agent is told not to push or open a PR itself, but this is an instruction, not an enforced block.
-- Ticket comments and the local dashboard still show the full details. If your tracker is public (such as issues on a public repository), the ticket itself is not hidden.
+- Ticket comments and the local dashboard's run pages still show the full details; its **Pull requests** list and `devintern worker prs` show `Confidential change` as the title. If your tracker is public (such as issues on a public repository), the ticket itself is not hidden.
 - Later PR review replies are written from the PR discussion and the code, and are not filtered.
 
 ## Agent harness

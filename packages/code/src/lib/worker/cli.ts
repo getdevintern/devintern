@@ -609,6 +609,7 @@ async function runWorkerDaemon(args: string[]): Promise<void> {
       console.log(
         "       devintern worker <runs|stats|automations|prs|queue|status|overview|logs|plans|suggestions|advise> [--json]",
       );
+      console.log("       devintern worker report [options]");
       console.log("");
       console.log("Run the devintern worker daemon. The worker acquires events (reviews on");
       console.log("the agent's PRs, ready tasks from your tracker) and executes them locally.");
@@ -652,6 +653,14 @@ async function runWorkerDaemon(args: string[]): Promise<void> {
       console.log("prints the matching /api response body):");
       const { WORKER_READ_HELP_LINES } = await import("./dashboard-read-cli");
       for (const line of WORKER_READ_HELP_LINES) console.log(line);
+      console.log("");
+      console.log("Delivery report (reads pull request titles from the code host):");
+      console.log(
+        "  report              What was delivered in one repository, as Markdown for a client",
+      );
+      console.log(
+        "                      or manager (`devintern report` files a bug report instead)",
+      );
       console.log("");
       console.log("Options:");
       console.log("  --workspace <path>  Use this workspace.toml (default: ~/.devintern/");
@@ -732,7 +741,7 @@ async function runWorkerDaemon(args: string[]): Promise<void> {
       verbose,
       supabaseConfig,
       loginCommand,
-      trialAvailable: licenseResult.trialAvailable === true,
+      startupResult: licenseResult,
     });
   } catch (error) {
     await exitOnStartupError(error, loginCommand);
@@ -808,15 +817,17 @@ async function startWorkspaceDaemon(
     verbose: boolean;
     supabaseConfig: ReturnType<typeof loadSupabaseConfig>;
     loginCommand: string;
-    trialAvailable: boolean;
+    startupResult: Awaited<ReturnType<typeof checkLicense>>;
   },
 ): Promise<void> {
   const { workspacePath, verbose, supabaseConfig, loginCommand } = options;
+  let startupAccess = options.startupResult;
   await runWorkspaceWorker({
     workspacePath,
     verbose,
     cliVersion: VERSION,
-    beforeAcquirersStart: options.trialAvailable
+    startupAccess: () => startupAccess,
+    beforeAcquirersStart: options.startupResult.trialAvailable
       ? async () => {
           const activated = await activateWorkerTrial({
             productKey: "devintern/code",
@@ -824,6 +835,7 @@ async function startWorkspaceDaemon(
             loginCommand,
           });
           requireLicense(activated);
+          startupAccess = activated;
         }
       : undefined,
     accessCheck: async () => {
@@ -860,6 +872,14 @@ async function runWorkerRestartSubcommand(args: string[]): Promise<never> {
   const exitCode = await runWorkerRestartCommand(args);
   await flushAnalytics();
   return exitAfterFlush(exitCode);
+}
+
+/** `devintern worker report` — what was delivered in one repository, as Markdown. */
+async function runWorkerReportSubcommand(args: string[]): Promise<never> {
+  // stdout carries only the document; route library chatter to stderr.
+  redirectConsoleToStderr(["log", "info", "debug"]);
+  const { runWorkerReport } = await import("./report-command");
+  return exitAfterFlush(await runWorkerReport(args));
 }
 
 /**
@@ -915,6 +935,7 @@ export async function runWorkerCli(args: string[]): Promise<void> {
   if (subcommand === "harness") return runWorkerHarnessSubcommand(rest);
   if (subcommand === "run-now") return runWorkerRunNowSubcommand(rest);
   if (subcommand === "restart") return runWorkerRestartSubcommand(rest);
+  if (subcommand === "report") return runWorkerReportSubcommand(rest);
   if (subcommand === "init") return runWorkerInitSubcommand(rest);
   if (subcommand === "login") return runWorkerLoginSubcommand(rest);
   if (subcommand === "doctor") return runWorkerDoctorSubcommand(rest);

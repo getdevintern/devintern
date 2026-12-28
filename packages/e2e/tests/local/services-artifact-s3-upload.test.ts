@@ -66,9 +66,17 @@ async function withScenario(
   const decoys = {
     AWS_ACCESS_KEY_ID: randomToken("E2EDECOYID"),
     AWS_SECRET_ACCESS_KEY: randomToken("E2EDECOYSECRET"),
+    AWS_SESSION_TOKEN: randomToken("E2EDECOYSESSION"),
+    S3_SESSION_TOKEN: randomToken("E2EDECOYS3SESSION"),
     AWS_REGION: "ap-south-1",
   };
-  const secrets = [token, secretAccessKey, decoys.AWS_SECRET_ACCESS_KEY];
+  const secrets = [
+    token,
+    secretAccessKey,
+    decoys.AWS_SECRET_ACCESS_KEY,
+    decoys.AWS_SESSION_TOKEN,
+    decoys.S3_SESSION_TOKEN,
+  ];
   const redacted = [...secrets, accessKeyId];
   const redact = (text: string) => redactSecrets(text, redacted);
   const gitlab = new FakeGitlabArtifacts({
@@ -251,7 +259,7 @@ cliTest(
       expect(
         s3.requests.map((r) => r.method),
         s.detail(),
-      ).toEqual(["PUT", "HEAD"]);
+      ).toEqual(["PUT"]);
       // The task process really did inherit the ambient AWS settings.
       const seen: unknown = JSON.parse(readFileSync(join(s.evidenceDir, "seen-env.json"), "utf8"));
       expect(Bun.deepEquals(seen, s.decoys), "decoys reached the task process").toBe(true);
@@ -259,7 +267,7 @@ cliTest(
       s3.refuseWith = 403;
       const refused = await deliver(s, "Refused upload");
       expect(
-        s3.requests.slice(2).map((r) => [r.method, r.key]),
+        s3.requests.slice(1).map((r) => [r.method, r.key]),
         s.detail(),
       ).toContainEqual(["PUT", refused.key]);
       expect([...s3.objects.keys()], s.detail()).toEqual([stored.key]);
@@ -277,6 +285,7 @@ cliTest(
         expect(request.credential.accessKeyId === s.accessKeyId, "signing access key id").toBe(
           true,
         );
+        expect(request.sessionToken === null, "no ambient session token").toBe(true);
         // Not the whole credential: a failed matcher would print the key id.
         const { region, service } = request.credential;
         expect({ region, service }, s.detail()).toEqual({ region: REGION, service: "s3" });

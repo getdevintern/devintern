@@ -24,6 +24,8 @@
 import type { TrackerComment, TrackerFixture, TrackerTicket, TrackerTicketState } from "./tracker";
 import { FakeAsanaDependencies } from "./fake-asana-dependencies";
 import type { FakeAsanaDependencyRequest } from "./fake-asana-dependencies";
+import { FakeAsanaFailures } from "./fake-asana-failures";
+import { htmlToPlainText, textToHtml } from "./fake-asana-html";
 import { parseOptFields, projectTaskPayload } from "./fake-asana-fields";
 import { asRecord, json, readJson } from "./fake-asana-http";
 import { FakeAsanaWebhooks } from "./fake-asana-webhooks";
@@ -130,11 +132,11 @@ export interface FakeAsanaSyncRequest {
   resource: string | null;
   /** `sync` query parameter, or null when the client sent none. */
   received: string | null;
-  /** 412 for a missing/unknown/expired token, 200 for a valid one. */
-  status: 200 | 412;
+  /** 412 for a missing/unknown/expired token, 200 for a valid one, or an injected error. */
+  status: number;
   /** Events returned on a 200 page (always 0 for a 412). */
   eventCount: number;
-  /** Fresh `sync` token the response carried. */
+  /** Fresh `sync` token the response carried; empty on an injected error. */
   issued: string;
   /** Whether the request's Bearer token matched the fake's issued token. */
   authorized: boolean;
@@ -149,56 +151,6 @@ const FAKE_ACCOUNT = { name: "E2E Asana User" } as const;
 const FAKE_USER_GID = "1100000000000001";
 
 const API_PREFIX = "/api/1.0";
-
-/** Escape text for the restricted HTML subset Asana rich text accepts. */
-function escapeHtml(value: string): string {
-  return value
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;");
-}
-
-/** Render plain text as Asana-style HTML notes. */
-function textToHtml(text: string): string {
-  return `<body>${escapeHtml(text).replace(/\n/g, "<br/>")}</body>`;
-}
-
-function decodeHtmlEntities(value: string): string {
-  return value
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
-    .replace(/&#x27;/g, "'")
-    .replace(/&nbsp;/g, " ")
-    .replace(/&amp;/g, "&");
-}
-
-/**
- * Convert stored Asana `html_text` back to readable plain text.
- *
- * Headings keep their `#` prefixes so the implementation summary asserts on
- * the same literal `## What changed` heading the markdown formatter emitted.
- */
-function htmlToPlainText(html: string): string {
-  const structured = html
-    .replace(/<br\s*\/?>/gi, "\n")
-    .replace(
-      /<h([1-6])[^>]*>([\s\S]*?)<\/h\1>/gi,
-      (_match, level: string, inner: string) => `\n${"#".repeat(Number(level))} ${inner}\n`,
-    )
-    .replace(/<li[^>]*>/gi, "\n- ")
-    .replace(/<\/li>/gi, "")
-    .replace(/<\/(p|div|ul|ol|blockquote|pre)>/gi, "\n")
-    .replace(/<[^>]+>/g, "");
-
-  return decodeHtmlEntities(structured)
-    .replace(/[ \t]+\n/g, "\n")
-    .replace(/\n{3,}/g, "\n\n")
-    .trim();
-}
 
 /** Parse the `--query` mini-syntax the fake's search endpoint supports. */
 function parseFakeAsanaQuery(query: string): FakeAsanaFilters {
@@ -268,6 +220,9 @@ export class FakeAsanaTracker implements TrackerFixture {
 
   /** Every project task listing (the worker's evaluate step and `--query` runs). */
   readonly projectTaskListings: string[] = [];
+
+  /** Error answers a test injects per route. */
+  readonly failures = new FakeAsanaFailures();
 
   /** Every accepted `POST /sections/{gid}/addTask`, oldest first, by section name. */
   readonly sectionMoves: Array<{ key: string; section: string }> = [];
@@ -631,6 +586,8 @@ export class FakeAsanaTracker implements TrackerFixture {
     if (projectGid !== this.projectGidValue) {
       return this.diagnostic(`Unknown fake Asana project: ${projectGid}`);
     }
+    const failed = this.failures.answer("projectTasks");
+    if (failed) return failed;
     this.projectTaskListings.push(projectGid);
     // Real `GET /projects/{gid}/tasks` only supports pagination/field params.
     // The product lists the full project and filters client-side.
@@ -819,6 +776,13 @@ export class FakeAsanaTracker implements TrackerFixture {
     const authorized = authorization === `Bearer ${this.apiToken}`;
     if (resource !== this.projectGidValue) {
       return this.diagnostic(`Unknown fake Asana events resource: ${resource ?? "(missing)"}`, 400);
+    }
+
+    const failed = this.failures.answer("events");
+    if (failed) {
+      const unserved = { status: failed.status, eventCount: 0, issued: "" };
+      this.syncRequests.push({ resource, received, authorized, ...unserved });
+      return failed;
     }
 
     const issued = this.issueSyncToken();

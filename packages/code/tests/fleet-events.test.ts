@@ -7,9 +7,9 @@ import { autoMergeCliArgs } from "../src/lib/acquirers/auto-merge-cli";
 import type { AutoMergePolicy } from "../src/lib/review/auto-merge";
 import { parseWorkspaceConfig } from "../src/lib/workspace/config";
 import type { RepoConfig } from "../src/lib/workspace/config";
-import type { MentionTrigger } from "../src/lib/review/mention-trigger";
+import { AGENT_PR_TRIGGER } from "../src/lib/review/mention-trigger";
+import type { FeedbackTrigger, MentionTrigger } from "../src/lib/review/mention-trigger";
 import {
-  coalescePrFeedbackRuns,
   createFleetAddressPr,
   createFleetCiFix,
   createFleetMentionHandler,
@@ -20,6 +20,7 @@ import {
   fleetGitHubSlugs,
   repoBySlug,
 } from "../src/lib/workspace/fleet-events";
+import { coalescePrFeedbackRuns } from "../src/lib/workspace/pr-feedback-runs";
 import { createFleetTaskExecutor } from "../src/lib/workspace/fleet-executor";
 import type { RepoManagerLike } from "../src/lib/workspace/fleet-executor";
 import { openWorkspaceState } from "../src/lib/workspace/state";
@@ -519,7 +520,7 @@ describe("fleet event handlers", () => {
     const firstRun = new Promise<void>((resolve) => {
       releaseFirst = resolve;
     });
-    const runs: Array<MentionTrigger | undefined> = [];
+    const runs: Array<FeedbackTrigger | undefined> = [];
     const addressPr = coalescePrFeedbackRuns(async (_slug, _pr, mention) => {
       runs.push(mention);
       if (runs.length === 1) await firstRun;
@@ -537,6 +538,33 @@ describe("fleet event handlers", () => {
     // The duplicate mention is collapsed; the plain rerun is satisfied by the
     // mention runs, which collect regular feedback too.
     expect(runs).toEqual([undefined, { kind: "issue_comment", id: 1 }, { kind: "review", id: 2 }]);
+  });
+
+  test("feedback on the worker's own PR keeps its follow-up behind a mention run", async () => {
+    const gate = Promise.withResolvers<void>();
+    const runs: Array<FeedbackTrigger | undefined> = [];
+    const outcomes = [true, true, "skipped"] as const;
+    const addressPr = coalescePrFeedbackRuns(async (_slug, _pr, trigger) => {
+      const outcome = outcomes[runs.length]!;
+      runs.push(trigger);
+      if (runs.length === 1) await gate.promise;
+      return outcome;
+    });
+    const mention = { kind: "issue_comment", id: 1 } as const;
+
+    const all = [
+      addressPr("acme/backend", 42, AGENT_PR_TRIGGER),
+      addressPr("acme/backend", 42, AGENT_PR_TRIGGER),
+      addressPr("acme/backend", 42, mention),
+      addressPr("acme/backend", 42, AGENT_PR_TRIGGER),
+    ];
+    gate.resolve();
+    // A last run that found nothing left does not hide the work before it.
+    expect(await Promise.all(all)).toEqual([true, true, true, true]);
+    expect(runs).toEqual([AGENT_PR_TRIGGER, mention, AGENT_PR_TRIGGER]);
+    // Nothing left at all is reported as such.
+    const skip = coalescePrFeedbackRuns(async () => "skipped");
+    expect(await skip("acme/backend", 42, AGENT_PR_TRIGGER)).toBe("skipped");
   });
 
   test("mention on a merged or closed PR replies once and starts no run", async () => {

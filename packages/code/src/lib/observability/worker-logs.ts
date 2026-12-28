@@ -67,6 +67,8 @@ export interface WorkerLogsResult {
   available: boolean;
   entries: LogEntry[];
   sources: LogSourceInfo[];
+  /** Entries per level in everything read, before the level filter and limit. */
+  levelCounts: Record<WorkerLogLevel, number>;
   /** True when entries exist beyond the byte window or the entry limit. */
   truncated: boolean;
 }
@@ -114,27 +116,36 @@ export function parseTimestampPrefix(line: string): { timestampMs: number; rest:
 }
 
 /**
- * Severity words, unless they are part of a path, file name, or identifier:
- * `error-fixes/…`, `[error-monitor]`, and `src/error.ts` appear in ordinary
- * progress lines.
+ * A severity word that opens the message, after an optional `[tag]`, or in
+ * brackets itself (`[WARN] slow poll`). Words later in the line are free text
+ * (review summaries, issue titles) and say nothing about the line's severity.
+ * `[error-monitor]` and `error-fixes/…` are names, not severities.
  */
-const ERROR_WORD = /(?<![\w./\\-])(?:FATAL|ERROR)(?![\w/\\-]|\.\w)/i;
-const WARN_WORD = /(?<![\w./\\-])WARN(?:ING)?(?![\w/\\-]|\.\w)/i;
+const SEVERITY_PREFIX = /^\s*(?:\[[^\]]*\]\s*)?\[?(FATAL|ERROR|WARN(?:ING)?)(?![\w/\\-]|\.\w)/i;
+
+/** A line shouted entirely in capitals (no lowercase letter) that names an error. */
+const SHOUTED_ERROR = /^[^a-z]*\b(?:FATAL|ERROR)\b[^a-z]*$/;
 
 /**
- * Classify a line's severity. Explicit markers win over the stream heuristic,
- * because the daemon writes warnings through console.error too. The line must
- * already be ANSI-stripped (see {@link stripAnsi}); callers pass the same
- * stripped line they keep as the message, so levels always match what renders.
+ * Classify a line's severity from its own marker and stream. Explicit markers
+ * win, because the daemon writes warnings through console.error too; then a
+ * leading severity word; then the stream. The line must already be
+ * ANSI-stripped (see {@link stripAnsi}); callers pass the same stripped line
+ * they keep as the message, so levels always match what renders.
  */
 export function classifyLevel(stream: LogStream, line: string): WorkerLogLevel {
-  if (line.includes("❌") || ERROR_WORD.test(line)) {
+  if (line.includes("❌")) {
     return "error";
   }
-  if (line.includes("⚠") || WARN_WORD.test(line)) {
+  if (line.includes("⚠")) {
     return "warn";
   }
-  return stream === "err" ? "error" : "info";
+  const message = parseTimestampPrefix(line)?.rest ?? line;
+  const word = SEVERITY_PREFIX.exec(message)?.[1];
+  if (word) {
+    return word.toUpperCase().startsWith("WARN") ? "warn" : "error";
+  }
+  return stream === "err" || SHOUTED_ERROR.test(message) ? "error" : "info";
 }
 
 /** Uppercase prefixes that look like ticket keys but never are. */
@@ -198,11 +209,13 @@ function parseSlice(content: string, stream: LogStream): RawEntry[] {
   const entries: RawEntry[] = [];
   for (const [seq, rawLine] of lines.entries()) {
     const line = stripAnsi(rawLine);
-    if (!line.trim()) {
+    const prefix = parseTimestampPrefix(line);
+    const message = prefix?.rest ?? line;
+    // The worker timestamps blank lines too, so check what follows the prefix.
+    if (!message.trim()) {
       continue;
     }
-    const prefix = parseTimestampPrefix(line);
-    const body = redactSecrets(prefix ? prefix.rest : line);
+    const body = redactSecrets(message);
     entries.push({
       timestamp: prefix?.timestampMs ?? null,
       level: classifyLevel(stream, line),
@@ -346,7 +359,8 @@ function mergeSlices(slices: RawEntry[][]): RawEntry[] {
 
 /**
  * Read the tail of each worker capture file across `dirs` and return the most
- * recent `limit` entries (level filtering applies within them), oldest first.
+ * recent `limit` entries of the requested level from what was read, oldest
+ * first.
  */
 export function readWorkerLogs(options: ReadWorkerLogsOptions = {}): WorkerLogsResult {
   const limit = options.limit ?? DEFAULT_LIMIT;
@@ -376,11 +390,15 @@ export function readWorkerLogs(options: ReadWorkerLogsOptions = {}): WorkerLogsR
   const available = sources.some((source) => source.exists);
   const merged = mergeSlices(slices);
 
-  const windowStart = Math.max(0, merged.length - limit);
-  const bounded = merged.slice(windowStart);
-  const filtered = level === "all" ? bounded : bounded.filter((entry) => entry.level === level);
+  const levelCounts: Record<WorkerLogLevel, number> = { info: 0, warn: 0, error: 0 };
+  for (const entry of merged) {
+    levelCounts[entry.level] += 1;
+  }
 
-  const entries: LogEntry[] = filtered.map((entry, index) => ({
+  const matching = level === "all" ? merged : merged.filter((entry) => entry.level === level);
+  const windowStart = Math.max(0, matching.length - limit);
+
+  const entries: LogEntry[] = matching.slice(windowStart).map((entry, index) => ({
     index,
     timestamp: entry.timestamp,
     level: entry.level,
@@ -393,6 +411,7 @@ export function readWorkerLogs(options: ReadWorkerLogsOptions = {}): WorkerLogsR
     available,
     entries,
     sources,
+    levelCounts,
     truncated: sources.some((source) => source.truncated) || windowStart > 0,
   };
 }

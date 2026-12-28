@@ -12,6 +12,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { isolatedEnvironment } from "../../helpers/environment";
 import { FAKE_RELAY_WORKER_ID, FakeRelay } from "../../helpers/fake-relay";
+import { freePort } from "../../helpers/free-port";
 import { cliPath, WorkerFixture } from "../../helpers/worker";
 import { command } from "../../helpers/process";
 import { proxyEnvironment, startRecordingProxy } from "../../helpers/recording-proxy";
@@ -170,6 +171,8 @@ test.skipIf(!existsSync(cliPath))(
           BUN_OPTIONS: `--preload ${SUPABASE_PRELOAD}`,
           // Doctor asks the agent for its sign-in: never the contributor's own CLI.
           CLAUDE_CODE_CLI_PATH: stubHarness(root, "claude"),
+          // Doctor probes the dashboard port: never the default one.
+          DASHBOARD_PORT: String(await freePort()),
         };
         const workspaceDir = env.DEVINTERN_WORKSPACE_DIR!;
         mkdirSync(workspaceDir, { recursive: true });

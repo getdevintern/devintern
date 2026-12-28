@@ -38,6 +38,19 @@ export interface DashboardFeedbackTrigger {
 
 export type MentionTrigger = CommentMentionTrigger | DashboardFeedbackTrigger;
 
+/**
+ * New feedback on a PR the worker created, seen by review polling or the relay.
+ * Nobody has to be mentioned there: every new inline comment is in scope.
+ */
+export interface AgentPrTrigger {
+  kind: "agent_pr";
+}
+
+export const AGENT_PR_TRIGGER: AgentPrTrigger = { kind: "agent_pr" };
+
+/** Why the worker starts a feedback run on a PR. */
+export type FeedbackTrigger = MentionTrigger | AgentPrTrigger;
+
 /** Env var carrying a {@link DashboardFeedbackTrigger} as JSON into the subprocess (never argv). */
 export const DASHBOARD_FEEDBACK_ENV = "DEVINTERN_DASHBOARD_FEEDBACK";
 

@@ -246,6 +246,36 @@ export async function enableWorktreeConfig(
   );
 }
 
+const AUTO_WORKTREE_PRUNE_KEY = "maintenance.worktree-prune.auto";
+
+/**
+ * Stop git's automatic maintenance from pruning worktrees in a shared clone.
+ *
+ * `git fetch` (and commit, merge, rebase) starts `git maintenance run --auto`
+ * as a detached process that outlives the command, so the repository's git
+ * metadata lock does not cover it. Its worktree-prune task deletes any
+ * `worktrees/<id>` without a `gitdir` file, whatever the expiry, which is
+ * what a concurrent `git worktree add` looks like before it has written its
+ * files; the add then fails with "could not open 'worktrees/<id>/locked'".
+ * DevIntern prunes under its own lock, so only this task is turned off and
+ * repacking keeps running. Git versions without the task ignore the setting.
+ *
+ * Best-effort: without it the clone still works, only the race remains. The
+ * write is skipped when the value is in place, for the reason given at
+ * {@link enableWorktreeConfig}.
+ */
+export async function disableAutoWorktreePrune(clonePath: string): Promise<void> {
+  const current = await Utils.executeGitCommand(
+    ["config", "--local", "--get", AUTO_WORKTREE_PRUNE_KEY],
+    { cwd: clonePath },
+  );
+  if (current.success && current.output.trim() === "0") return;
+  const set = await writeGitConfig(["config", "--local", AUTO_WORKTREE_PRUNE_KEY, "0"], clonePath);
+  if (!set.success) {
+    console.warn(`⚠️  Could not turn off automatic worktree pruning: ${set.error}`);
+  }
+}
+
 /**
  * What {@link setWorktreeGitIdentity} changed, so
  * {@link restoreWorktreeGitIdentity} undoes exactly that: same config scope,

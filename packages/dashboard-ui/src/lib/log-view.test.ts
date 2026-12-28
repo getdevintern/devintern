@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 
 import type { LogEntry } from "@/lib/api";
-import { matchesQuery, severityCounts } from "@/lib/log-view";
+import { emptyLogsCopy, matchesQuery } from "@/lib/log-view";
 
 function entry(partial: Partial<LogEntry>): LogEntry {
   return {
@@ -29,16 +29,10 @@ test("matchesQuery treats blank/whitespace queries as match-all", () => {
   expect(matchesQuery(line, "   ")).toBe(true);
 });
 
-test("severityCounts tallies errors and warnings only", () => {
-  const counts = severityCounts([
-    entry({ level: "error" }),
-    entry({ level: "warn" }),
-    entry({ level: "info" }),
-    entry({ level: "error" }),
-  ]);
-  expect(counts).toEqual({ error: 2, warn: 1 });
-});
-
-test("severityCounts of an empty window is zeroed", () => {
-  expect(severityCounts([])).toEqual({ error: 0, warn: 0 });
+test("emptyLogsCopy names the active level filter", () => {
+  expect(emptyLogsCopy("error", "").title).toBe("No errors in the recent log");
+  expect(emptyLogsCopy("warn", "").title).toBe("No warnings in the recent log");
+  expect(emptyLogsCopy("error", "push").title).toBe("No matching errors");
+  expect(emptyLogsCopy("all", "").title).toBe("No log entries in this window");
+  expect(emptyLogsCopy("all", "push").title).toBe("No matching entries");
 });

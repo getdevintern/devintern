@@ -26,6 +26,7 @@ import { createHash, randomUUID } from "crypto";
 import { Utils } from "../utils";
 import { withRepoGitLock } from "../utils/repo-git-lock";
 import { hasUncommittedWork } from "../utils/git-stage";
+import { disableAutoWorktreePrune } from "../utils/worktree-setup";
 import {
   clearWorktreeKept,
   isPersistentBaseCheckout,
@@ -211,6 +212,7 @@ export class RepoManager {
           `Failed to configure worktrees for repo "${repo.name}": ${worktreeConfig.error}`,
         );
       }
+      await disableAutoWorktreePrune(clonePath);
       return clonePath;
     }
 
@@ -242,6 +244,8 @@ export class RepoManager {
       );
     }
 
+    // Before the first fetch, which already starts automatic maintenance.
+    await disableAutoWorktreePrune(clonePath);
     await this.fetchUnlocked(repo.name, { runEnv });
 
     // origin/HEAD backs Utils.getMainBranchName; ignore failure (repos with

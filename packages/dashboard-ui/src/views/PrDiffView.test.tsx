@@ -7,7 +7,12 @@ import { createRoot } from "react-dom/client";
 import type { Root } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 
-import type { PrDiffFile, PrDiffResponse, PrDiscussionResponse } from "@/lib/agent-prs";
+import type {
+  AgentPrSummary,
+  PrDiffFile,
+  PrDiffResponse,
+  PrDiscussionResponse,
+} from "@/lib/agent-prs";
 import { BIG_FILE_LINES, initiallyOpenFiles } from "@/lib/pr-diff";
 import { parseHash, prDiffHash } from "@/lib/routes";
 import { readViewedMarks, viewedStorageKey } from "@/lib/viewed-files";
@@ -49,6 +54,7 @@ let root: Root;
 let container: HTMLElement;
 let requested: string[];
 let discussion: { status?: number; body: unknown };
+let summary: { status?: number; body: unknown };
 
 function read(extra: Partial<Extract<PrDiscussionResponse, { available: true }>> = {}) {
   return {
@@ -107,6 +113,7 @@ beforeEach(() => {
   root = createRoot(container);
   requested = [];
   discussion = { body: { available: false, prUrl: PR_URL, reason: "none" } };
+  summary = { status: 404, body: { error: "no such agent PR" } };
   localStorage.clear();
 });
 
@@ -129,6 +136,9 @@ async function render(...responses: Array<{ status?: number; body: unknown }>): 
   globalThis.fetch = (async (url: string) => {
     if (String(url).startsWith("/api/agent-prs/discussion")) {
       return new Response(JSON.stringify(discussion.body), { status: discussion.status ?? 200 });
+    }
+    if (String(url).startsWith("/api/agent-prs/summary")) {
+      return new Response(JSON.stringify(summary.body), { status: summary.status ?? 200 });
     }
     const next = responses[Math.min(requested.length, responses.length - 1)]!;
     requested.push(String(url));
@@ -418,4 +428,147 @@ test("parts that could not be read are named beside the ones that could", async 
   expect(text()).toContain("Reviews: GitHub answered 403.");
   expect(text()).toContain("Adds widgets.");
   expect(text()).toContain("No comments could be shown.");
+});
+
+const REASON = "src/billing/charges.ts matches deny pattern src/billing/**";
+const heading = () => container.querySelector("h2")?.textContent;
+const activity = () => container.querySelector('[aria-label="Latest worker activity"]');
+const prState = () => container.querySelector("[data-pr-state]")?.getAttribute("data-pr-state");
+const commentsPanel = () => container.querySelector('details[aria-label="Comments"]');
+
+function summarized(
+  extra: Partial<AgentPrSummary> = {},
+  run: Partial<NonNullable<AgentPrSummary["latestRun"]>> = {},
+): void {
+  summary = {
+    body: {
+      prUrl: PR_URL,
+      state: "open",
+      title: "Charge in the customer's currency",
+      latestRun: {
+        id: 31,
+        origin: "auto_merge",
+        status: "escalated",
+        outcomeReason: REASON,
+        startedAt: 1,
+        finishedAt: 2,
+        ...run,
+      },
+      ...extra,
+    } satisfies AgentPrSummary,
+  };
+}
+
+test("heads an escalated open PR with its title, state, and why it waits for a person", async () => {
+  summarized();
+  await render({ body: loaded([file()]) });
+
+  expect(heading()).toBe("Charge in the customer's currency");
+  expect(container.querySelector(".prd-name")?.textContent).toBe("acme/widgets #42");
+  expect(prState()).toBe("open");
+  expect(activity()?.hasAttribute("data-held")).toBe(true);
+  expect(activity()?.textContent).toContain("Waiting for you: auto-merge left this pull request");
+  expect(activity()?.textContent).toContain(REASON);
+  expect(activity()?.querySelector('a[href="#/runs/31"]')).toBeTruthy();
+  // The heading links to the host, so the toolbar does not repeat it.
+  expect(container.querySelectorAll(`a[href="${PR_URL}"]`)).toHaveLength(1);
+});
+
+test.each([
+  ["merged", {}],
+  ["closed", {}],
+  ["open", { origin: "ci_fix", status: "failed" }],
+] as const)("a %s PR's other activity asks for nothing", async (state, run) => {
+  summarized({ state, ...(state === "merged" ? { mergedAt: Date.now() - 7_200_000 } : {}) }, run);
+  await render({ body: loaded([file()]) });
+
+  expect(prState()).toBe(state);
+  expect(activity()?.hasAttribute("data-held")).toBe(false);
+  expect(text()).not.toContain("Waiting for you");
+  expect(activity()?.textContent).toContain(REASON);
+  if (state === "merged")
+    expect(container.querySelector(".prd-identity")?.textContent).toContain("2h ago");
+});
+
+test("without a known title or run the page keeps its plain heading and no empty box", async () => {
+  summarized({ title: undefined, latestRun: undefined });
+  await render({ body: loaded([file()]) });
+
+  expect(heading()).toBe("acme/widgets #42");
+  expect(prState()).toBe("open");
+  expect(activity()).toBeNull();
+});
+
+test("a summary that cannot be read leaves the plain heading and the diff", async () => {
+  await render({ body: loaded([file()]) });
+
+  expect(heading()).toBe("acme/widgets #42");
+  expect(prState()).toBeUndefined();
+  expect(activity()).toBeNull();
+  expect(container.querySelector(`.toolbar a[href="${PR_URL}"]`)).toBeTruthy();
+});
+
+test("the heading and reason show above an unavailable diff", async () => {
+  summarized();
+  await render({ body: { available: false, prUrl: PR_URL, reason: "No token configured." } });
+
+  expect(heading()).toBe("Charge in the customer's currency");
+  expect(text().indexOf(REASON)).toBeGreaterThan(-1);
+  expect(text().indexOf(REASON)).toBeLessThan(text().indexOf("Diff not available"));
+  expect(activity()?.querySelector("button")).toBeNull();
+});
+
+test("a path of this diff in the reason opens and scrolls to that file", async () => {
+  summarized({}, { outcomeReason: "See src/big.ts:12 and src/other.ts." });
+  await render({ body: loaded([file(), file({ path: "src/big.ts", additions: 5000 })]) });
+  const scrolled: string[] = [];
+  const target = document.getElementById("prd-file-1")!;
+  // Defined, not assigned: another test file may have made the prototype's read-only.
+  Object.defineProperty(target, "scrollIntoView", { value: () => scrolled.push(target.id) });
+  expect(expanded("src/big.ts")).toBe("false");
+  expect([...activity()!.querySelectorAll("button")].map((el) => el.textContent)).toEqual([
+    "src/big.ts",
+  ]);
+  expect(activity()?.textContent).toContain("See src/big.ts:12 and src/other.ts.");
+
+  await click(activity()!.querySelector("button"));
+  expect(expanded("src/big.ts")).toBe("true");
+  expect(scrolled).toEqual(["prd-file-1"]);
+});
+
+test("the reason is text, never HTML", async () => {
+  const outcomeReason = '<img src=x onerror="alert(1)"> [a](javascript:alert(1)) **b**';
+  summarized({}, { outcomeReason });
+  await render({ body: loaded([file()]) });
+
+  expect(activity()?.querySelector("img, strong, [onerror]")).toBeNull();
+  expect(activity()?.textContent).toContain(outcomeReason);
+});
+
+test("more than two comments start collapsed, with requested changes counted", async () => {
+  const comments = ["changes_requested", "commented", "changes_requested"].map(
+    (reviewState, index) => ({
+      id: String(index),
+      kind: "review" as const,
+      author: "bo",
+      createdAt: "2026-01-02",
+      body: "x",
+      reviewState: reviewState as "commented" | "changes_requested",
+    }),
+  );
+  discussion = { body: read({ comments }) };
+  await render({ body: loaded([file()]) });
+
+  expect(commentsPanel()?.hasAttribute("open")).toBe(false);
+  expect(commentsPanel()?.querySelector("summary")?.textContent).toBe(
+    "Comments (3)Changes requested: 2",
+  );
+  expect(container.querySelector('details[aria-label="Description"]')?.hasAttribute("open")).toBe(
+    true,
+  );
+
+  discussion = { body: read({ comments: comments.slice(1, 2) }) };
+  await remount([file()]);
+  expect(commentsPanel()?.hasAttribute("open")).toBe(true);
+  expect(commentsPanel()?.querySelector("summary")?.textContent).toBe("Comments (1)");
 });

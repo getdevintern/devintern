@@ -5,7 +5,7 @@ description: "Capture, inspect, and publish files produced by DevIntern pipeline
 section: "Automation"
 order: 6
 sidebarHidden: true
-dateModified: 2026-11-18
+dateModified: 2026-12-28
 ---
 
 # Pipeline artifacts
@@ -179,15 +179,33 @@ For other storage, point `uploader` at a module path or package name (resolved l
 
 ```ts
 import { Files } from "files-sdk";
-import { bunS3 } from "files-sdk/bun-s3";
+import { s3Fetch } from "files-sdk/s3-fetch";
 import { createFilesArtifactUploader } from "@getdevintern/code/pipeline";
 
+// Fail on a missing key: s3Fetch would otherwise use ambient AWS credentials.
+function required(name: string): string {
+  const value = process.env[name]?.trim();
+  if (!value) throw new Error(`Set ${name} for the artifact uploader`);
+  return value;
+}
+
 export default createFilesArtifactUploader({
-  files: new Files({ adapter: bunS3({ bucket: "review-artifacts" }) }),
+  files: new Files({
+    adapter: s3Fetch({
+      bucket: "review-artifacts",
+      endpoint: "https://storage.example.com",
+      region: "us-east-1",
+      accessKeyId: required("DEVINTERN_ARTIFACT_ACCESS_KEY_ID"),
+      secretAccessKey: required("DEVINTERN_ARTIFACT_SECRET_ACCESS_KEY"),
+      forcePathStyle: true,
+    }),
+  }),
   publicBaseUrl: "https://artifacts.example.com/",
   keyPrefix: "devintern/artifacts",
 });
 ```
+
+Avoid `bunS3` from `files-sdk/bun-s3`: it takes ambient AWS settings and sends the worker's `AWS_SESSION_TOKEN` or `S3_SESSION_TOKEN` to your storage endpoint even when you pass explicit keys.
 
 Add `files-sdk` to that project's dependencies (`bun add files-sdk`). The factory accepts `timeoutMs` (default `30000`, max `300000`). Return durable URLs: short-lived signed URLs stop working in existing comments.
 

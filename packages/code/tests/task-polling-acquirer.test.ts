@@ -3,7 +3,10 @@ import { existsSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync 
 import { join } from "path";
 import { tmpdir } from "os";
 
-import { createMarkdownChangeDetector } from "../src/lib/acquirers/change-detector";
+import {
+  createAsanaChangeDetector,
+  createMarkdownChangeDetector,
+} from "../src/lib/acquirers/change-detector";
 import { processedTaskId, TaskPollingAcquirer } from "../src/lib/acquirers/task-polling";
 import { runTaskViaCli } from "../src/lib/acquirers/run-task-cli";
 import type { ReadyTask, TaskExecutionResult } from "../src/lib/acquirers/task-polling";
@@ -697,6 +700,60 @@ describe("TaskPollingAcquirer", () => {
     expect(started).toEqual(["TASK-1", "TASK-1"]);
     expect(searchCalls).toBe(3);
     expect(workerState.getCursor("markdown")?.cursorValue).toBe("2");
+  });
+
+  test("an Asana change hidden by a second full sync during the first run is still picked up", async () => {
+    const started: string[] = [];
+    const tasks: ReadyTask[] = [{ key: "TASK-1", updated: "a" }];
+    const release = deferred();
+    const firstStarted = deferred();
+    // Events API semantics: a call without a token is a full sync whose token
+    // starts after every event so far, so those events never reach a page.
+    const events: string[] = [];
+    const pages: Array<{ sync: string | undefined; events: number }> = [];
+    const acquirer = new TaskPollingAcquirer({
+      trackerType: "asana",
+      query: "status=todo",
+      intervalSeconds: 60,
+      detector: createAsanaChangeDetector(async (sync) => {
+        const page = sync === undefined ? [] : events.slice(Number(sync));
+        pages.push({ sync, events: page.length });
+        return { events: page, sync: String(events.length), fullSync: sync === undefined };
+      }),
+      workerState,
+      queue,
+      searchTasks: async () => ({ tasks: [...tasks] }),
+      executeTask: async (key) => {
+        started.push(key);
+        if (key === "TASK-1") {
+          firstStarted.resolve();
+          await release.promise;
+        }
+        return true;
+      },
+    });
+
+    const firstTick = acquirer.tick();
+    await firstStarted.promise;
+
+    // The first tick has not saved its token yet, so this one syncs in full too.
+    tasks.push({ key: "TASK-2", updated: "a" });
+    events.push("TASK-2 added");
+    await acquirer.tick();
+    expect(started).toEqual(["TASK-1", "TASK-2"]);
+    expect(workerState.getCursor("asana")?.cursorValue).toBe("1");
+
+    // The settled first run must not put its older token back.
+    release.resolve();
+    await firstTick;
+    expect(workerState.getCursor("asana")?.cursorValue).toBe("1");
+    await acquirer.tick();
+    expect(started).toEqual(["TASK-1", "TASK-2"]);
+    expect(pages).toEqual([
+      { sync: undefined, events: 0 },
+      { sync: undefined, events: 0 },
+      { sync: "1", events: 0 },
+    ]);
   });
 
   test("a rejected sibling does not suppress the deferred cursor rollback", async () => {

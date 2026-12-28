@@ -67,7 +67,7 @@ function answerApplies(facts: DependencyFacts, observed: MergeStateAnswer): bool
 }
 
 /** The dependency's PR with the code host's final state. */
-function observedPr(
+export function observedPr(
   facts: DependencyFacts,
   number: number,
   observed: MergeStateAnswer,

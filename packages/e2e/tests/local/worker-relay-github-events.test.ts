@@ -58,7 +58,10 @@ const redacted = (body: () => Promise<void>) => () =>
   });
 
 /** Fake relay plus offline GitHub worker, paired but not yet started. */
-async function openRelayFixture(options: { botUser?: boolean } = {}) {
+async function openRelayFixture({
+  env,
+  ...options
+}: { botUser?: boolean; env?: Record<string, string> } = {}) {
   const relayToken = `drt_e2e${randomBytes(12).toString("hex")}`;
   addSecret(relayToken);
   const relay = new FakeRelay({ token: relayToken });
@@ -66,7 +69,7 @@ async function openRelayFixture(options: { botUser?: boolean } = {}) {
   const fixture = new GitHubOfflineWorker({
     ...options,
     pollIntervalSeconds: POLL_INTERVAL_SECONDS,
-    env: { WORKER_RELAY_URL: relay.url },
+    env: { WORKER_RELAY_URL: relay.url, ...env },
   });
   cleanups.push({ label: "GitHub offline worker", run: () => fixture.dispose() });
   await fixture.setup();
@@ -271,4 +274,50 @@ cliTest(
     fixtureParts.expectHealthy();
   }),
   240_000,
+);
+
+cliTest(
+  "relayed single inline comments on the worker's own PR need no mention; its own reply runs nothing",
+  redacted(async () => {
+    const { fixture, worker, github, relay, detail, reviewRuns, pushes, settled, expectHealthy } =
+      await openRelayFixture({ env: { GITHUB_BOT_ALIASES: "e2e-app" } });
+    const { branch } = await fixture.openAgentPr();
+    const headBefore = fixture.remoteSha(branch)!;
+    const deliver = (ts: string) =>
+      relay.publishPullRequestEvent({
+        eventType: "pr.review_submitted",
+        repo: github.slug,
+        pr: github.number,
+        deliveryId: crypto.randomUUID(),
+        ts,
+      });
+    const single = (body: string) => {
+      const review = github.addReview("COMMENTED", "");
+      return { review, comment: github.addReviewComment(body, "src/greeting.ts", review) };
+    };
+
+    const question = single("E2E_REVIEW_QUESTION: why this greeting?");
+    const change = single("E2E_REVIEW_GREETING: greet the reviewer here.");
+    await settled(deliver(change.review.submitted_at));
+
+    const headAfter = fixture.remoteSha(branch)!;
+    expect(headAfter, detail()).not.toBe(headBefore);
+    await expectFastForward(worker.remote, headBefore, headAfter, pushes(branch));
+    expect(reviewRuns(), detail()).toBe(1);
+    expect(
+      github.reactions.map((r) => r.commentId),
+      detail(),
+    ).toEqual([change.comment.id]);
+    expect(github.workerReplies().length, detail()).toBe(1);
+    expect(github.reviewComments.at(-1)?.in_reply_to_id, detail()).toBe(question.comment.id);
+
+    // GitHub reports the worker's thread reply as a submitted review too.
+    await settled(deliver(github.reviews.at(-1)!.submitted_at));
+    expect(worker.logs, detail()).toContain(`${github.slug}#7 skipped; nothing to address`);
+    expect(reviewRuns(), detail()).toBe(1);
+    expect(github.workerReplies().length, detail()).toBe(1);
+    expect(fixture.remoteSha(branch)).toBe(headAfter);
+    expectHealthy();
+  }),
+  180_000,
 );

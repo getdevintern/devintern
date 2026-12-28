@@ -67,6 +67,9 @@ import { buildStackedPrAcquirer, createStackedBaseChecker } from "./stacked-pr-a
 import { createInjectedStartupRecovery } from "./injected-recovery";
 import { createIdleWorkerAutoUpdater } from "./worker-auto-update";
 import { PlanSupervisor } from "../plans/plan-supervisor";
+import { createAccessEvents } from "../notifications/access-events";
+import { hostTimeZone } from "../state/run-activity";
+import type { AccessCheckResult } from "../worker/startup";
 import { setPlanSupervisor } from "../plans/plan-supervisor-registry";
 import type { TrackerDependencyGate } from "./tracker-dependency-gate";
 import { buildFleetEvents } from "./fleet-event-acquirers";
@@ -113,7 +116,9 @@ export interface RunWorkspaceWorkerOptions {
   /** Activate an eligible Worker Pilot after validation, before sources acquire work. */
   beforeAcquirersStart?: () => Promise<void>;
   /** Revalidate paid or trial automation access while the daemon remains alive. */
-  accessCheck?: () => Promise<{ valid: boolean; message: string; retryable?: boolean }>;
+  accessCheck?: () => Promise<AccessCheckResult>;
+  /** The license result the daemon started with (the Pilot activation's, if one ran). */
+  startupAccess?: () => AccessCheckResult;
 }
 
 /** Shared durable queues the dashboard and `worker add` write into. */
@@ -454,6 +459,11 @@ export async function runWorkspaceWorker(options: RunWorkspaceWorkerOptions): Pr
     () => config.defaults.harnessQuotaReservePercent ?? DEFAULT_HARNESS_QUOTA_RESERVE_PERCENT,
   );
   const repoManager = new RepoManager(workspaceDir);
+  const observeAccess = createAccessEvents({
+    dbPath: state.dbPath,
+    meta: state.workerState,
+    timeZone: () => config.notifications?.timezone ?? hostTimeZone(),
+  });
   const supervisor = gateSupervisor(createWorkerSupervisor(runtime, config, state.dbPath));
   const openPrLimiter = createOpenPrLimiter(runtime, config, workspaceDir, state.workerState);
   // Before anything polls, so held repositories are never picked up.
@@ -557,6 +567,7 @@ export async function runWorkspaceWorker(options: RunWorkspaceWorkerOptions): Pr
       logDir: workspaceDir,
       beforeAcquirersStart: injectedStartup.hook,
       accessCheck: options.accessCheck,
+      onAccessResult: observeAccess,
       // Retries stop before the drain so one cannot take the successor's port.
       beginShutdown: () => (dashboard.suspendRetries(), supervisor.drain()),
       // Every stop hook runs once, in reverse registration order, before
@@ -568,6 +579,8 @@ export async function runWorkspaceWorker(options: RunWorkspaceWorkerOptions): Pr
         reloader.markLockHeld();
         openPrLimiter.start();
         notificationDelivery.start();
+        // The first recheck is an hour away: a Pilot may already be near its end.
+        observeAccess(options.startupAccess?.());
         taskThreadReporter.start();
         startPlanSupervisor(runtime, config, workspaceDir);
         runtime.onStop("advisor", startAdvisor({ workspaceDir, dbPath: state.dbPath }));

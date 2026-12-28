@@ -18,6 +18,8 @@ interface FakeS3Request {
   method: "PUT" | "HEAD";
   key: string;
   credential: FakeS3Credential;
+  /** The `x-amz-security-token` header. */
+  sessionToken: string | null;
   contentType: string | null;
   /** The request body; empty for `HEAD`. */
   bytes: Uint8Array;
@@ -68,6 +70,7 @@ export class FakeS3 {
       method,
       key,
       credential: { accessKeyId: scope[1]!, region: scope[2]!, service: scope[3]! },
+      sessionToken: request.headers.get("x-amz-security-token"),
       contentType,
       bytes,
     });

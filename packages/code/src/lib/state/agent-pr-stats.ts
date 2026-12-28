@@ -2,6 +2,9 @@
 
 import type { Database } from "bun:sqlite";
 
+import type { ChangeRequestIdentity } from "../code-host/index";
+import { parseAgentPrRows } from "./agent-pr-row";
+import type { AgentPr } from "./agent-pr-row";
 import { isPrRef } from "./pr-ref";
 import { readColumnNames } from "./worker-state-schema";
 
@@ -28,6 +31,12 @@ export interface AgentPrStatsRow {
   /** Lines added plus removed; absent when never recorded. */
   changedLines?: number;
 }
+
+/** What names one repository in the registry. */
+export type RepositoryIdentity = Pick<
+  ChangeRequestIdentity,
+  "provider" | "instanceUrl" | "projectPath"
+>;
 
 /** Largest value `Date` accepts. */
 const MAX_EPOCH_MS = 8.64e15;
@@ -99,6 +108,53 @@ export function listAgentPrStatsRows(db: Database, since: number): AgentPrStatsR
       },
     ];
   });
+}
+
+/** One repository's agent PRs, split by how they stand. Each list is oldest first. */
+export interface RepositoryPrs {
+  /** Merged in the period, by the host's merge time when known, else when first seen merged. */
+  merged: AgentPr[];
+  /** Closed without merging in the period, by when the worker recorded it. */
+  closed: AgentPr[];
+  /** Open now, whatever the period. */
+  open: AgentPr[];
+  /** Closed PRs that may belong to the period: how or when they closed was never recorded. */
+  unknown: number;
+}
+
+/**
+ * See `WorkerState.listRepositoryPrs`.
+ *
+ * @param inPeriod - Whether a time (epoch ms) lies in the period
+ */
+export function listRepositoryPrs(
+  db: Database,
+  { provider, instanceUrl, projectPath }: RepositoryIdentity,
+  inPeriod: (time: number) => boolean,
+): RepositoryPrs {
+  const result: RepositoryPrs = { merged: [], closed: [], open: [], unknown: 0 };
+  // `repo` equals the project path, and is the only name a legacy registry has.
+  const rows = db
+    .query("SELECT * FROM agent_prs WHERE lower(repo) = lower(?) ORDER BY created_at, pr_number")
+    .all(projectPath);
+  for (const pr of parseAgentPrRows(rows)) {
+    if (pr.provider !== provider || pr.instanceUrl !== instanceUrl) continue;
+    // Only GitHub ignores case in project paths.
+    if (provider !== "github" && pr.projectPath !== projectPath) continue;
+    const within = (time: number) => isTime(time) && inPeriod(time);
+    if (pr.state === "open") {
+      result.open.push(pr);
+    } else if (pr.mergedAt !== undefined) {
+      if (within(pr.mergedAt)) result.merged.push(pr);
+    } else if (pr.closeReason === "closed") {
+      if (within(pr.updatedAt)) result.closed.push(pr);
+    } else if (within(pr.updatedAt)) {
+      result.unknown++;
+    }
+  }
+  result.merged.sort((a, b) => (a.mergedAt ?? 0) - (b.mergedAt ?? 0));
+  result.closed.sort((a, b) => a.updatedAt - b.updatedAt);
+  return result;
 }
 
 /** How each of these PRs stands, by its web URL. A PR the registry does not hold is not in the result. */

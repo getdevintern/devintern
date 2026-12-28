@@ -74,6 +74,8 @@ async function chatTurn(): Promise<void> {
     }
   }
   if (turn.proposeConfig) await proposeConfig(turn.proposeConfig);
+  const task = turn.proposeTask;
+  if (task) await withMcp((call) => call("propose_task", task));
   if (turn.delegate) {
     const body = `Change the greeting to Hello, world! as ${upload} describes, then run bun test.`;
     await withMcp((call) =>

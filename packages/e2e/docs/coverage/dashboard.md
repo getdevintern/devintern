@@ -81,17 +81,17 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 
 - Surface: External dependency: GitHub pull request reads
 - Status: `default`
-- Evidence: `tests/local/dashboard-agent-pr-diff-github.test.ts` (first case: a PR opened by a real worker run; two and three pages of files, patches and omission reasons, the 300-file cap, description, paginated conversation comments, review and line comments, the repo's own token; also the task title on `GET /api/agent-prs`) (`bun run --filter @devintern/e2e test`)
+- Evidence: `tests/local/dashboard-agent-pr-diff-github.test.ts` (first case: a PR opened by a real worker run; two and three pages of files, patches and omission reasons, the 300-file cap, description, paginated conversation comments, review and line comments, the repo's own token; also the task title on `GET /api/agent-prs`, and title, state and latest run on `/summary` without a host request) (`bun run --filter @devintern/e2e test`)
 - Missing: GitHub App credentials; the 2 MiB total patch budget and the description/comment size limits; the Diff view in the UI (only the HTTP API is driven); the worker-embedded dashboard (the worker is stopped so it does not act on the seeded reviews).
-- Last reviewed: 2026-12-12
+- Last reviewed: 2026-12-28
 
 ### GET /api/agent-prs/diff and /discussion: bad queries, unknown PRs, missing credentials, and host errors
 
 - Surface: External dependency: GitHub pull request reads
 - Status: `default`
-- Evidence: `tests/local/dashboard-agent-pr-diff-github.test.ts` (second case: 400s, 404s, rebound Host and cross-origin write refusals, host 500/403 and truncated JSON on `/files`, a failing comment list, no token or App; first case: a rejected token) (`bun run --filter @devintern/e2e test`)
+- Evidence: `tests/local/dashboard-agent-pr-diff-github.test.ts` (second case: 400s, 404s, rebound Host and cross-origin write refusals, host 500/403 and truncated JSON on `/files`, a failing comment list, no token or App, where `/summary` still answers; first case: a rejected token) (`bun run --filter @devintern/e2e test`)
 - Missing: A failing GitHub App token request, an unreachable host, the 45 s read deadline and the route's longer idle timeout, and a PR whose repo is no longer registered. Observed (unconfirmed intent): a GET with a foreign `Origin` and a loopback `Host` is answered (200, no CORS header, so a page cannot read it), although it makes the dashboard call the code host with the repo's token.
-- Last reviewed: 2026-12-12
+- Last reviewed: 2026-12-28
 
 ### GET /api/agent-prs/diff and /discussion for a GitLab agent MR
 
@@ -162,8 +162,8 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Surface: `devintern worker` surface
 - Status: `default`
 - Evidence: `tests/local/dashboard-proposals.test.ts` (`bun run --filter @devintern/e2e test`)
-- Missing: A change the worker's reload rejects, a startup-only change (`restart_required`), and `[assistant] auto_apply`.
-- Last reviewed: 2026-12-24
+- Missing: A change the worker's reload rejects, and a startup-only change (`restart_required`). `[assistant] auto_apply` has its own rows below.
+- Last reviewed: 2026-12-28
 
 ### e2e-dashboard-proposal-run-automation: apply a proposed automation run
 
@@ -218,8 +218,8 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Surface: `devintern worker` surface
 - Status: `default`
 - Evidence: `tests/local/dashboard-assistant-chat.test.ts` (first case: SSE stream to `[DONE]`, chats API, session resume in the stub's argv, reconnect mid-turn and 204 afterwards, a config proposal made over the turn's MCP bridge and applied) (`bun run --filter @devintern/e2e test`; needs a Unix socket, skips where refused)
-- Missing: Live Claude Code and Codex: a stub cannot detect CLI stream or resume drift. The AI SDK client reading the stream, a session that can no longer be resumed, `max_concurrent_turns`, page chats (nono or native sandbox only), browser rendering, and `auto_apply`.
-- Last reviewed: 2026-12-27
+- Missing: Live Claude Code and Codex: a stub cannot detect CLI stream or resume drift. The AI SDK client reading the stream, a session that can no longer be resumed, `max_concurrent_turns`, page chats (nono or native sandbox only), and browser rendering. `auto_apply` has its own rows below.
+- Last reviewed: 2026-12-28
 
 ### e2e-dashboard-assistant-stop-and-limit: stop a running turn, then hit a usage limit
 
@@ -236,6 +236,30 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Evidence: `tests/local/dashboard-assistant-chat.test.ts` (third case: the upload's path in the harness prompt, `delegate_task` from the chat gives the run its own readable copy, 11 files are a 400 with no harness) (`bun run --filter @devintern/e2e test`; needs a Unix socket, skips where refused)
 - Missing: Live agents. The size limits, binary files and pasted images, duplicate names, a proposed (not directly delegated) task that names a file, and browser upload.
 - Last reviewed: 2026-12-27
+
+### e2e-dashboard-auto-apply-allowed: an allowlisted change is applied without a click
+
+- Surface: `devintern worker` surface
+- Status: `default`
+- Evidence: `tests/local/dashboard-assistant-auto-apply.test.ts` (first case: `max_concurrency` proposed in a chat turn is written with the rest of the file unchanged, the stored card says it was applied automatically, `worker proposals show` names an auto-apply actor, the running worker confirms the new value, and Apply by hand afterwards does not write again) (`bun run --filter @devintern/e2e test`; needs a Unix socket, skips where refused)
+- Missing: Live Claude Code and Codex: a stub cannot detect drift in their stream or tool results. The other allowlisted settings (unit tests only), a conflict or a rejected reload during auto-apply, and browser rendering of the card.
+- Last reviewed: 2026-12-28
+
+### e2e-dashboard-auto-apply-held: a change outside the allowlist waits for a person
+
+- Surface: `devintern worker` surface
+- Status: `default`
+- Evidence: `tests/local/dashboard-assistant-auto-apply.test.ts` (second case: a `[repos.env]` secret, a remote, `auto_merge`, an `[assistant]` setting, and a mix of `max_concurrency` with `max_concurrency_per_repo` each leave the file untouched and the proposal pending; the card names the setting and no value; Apply over HTTP then works for the `[assistant]` one) (`bun run --filter @devintern/e2e test`; needs a Unix socket, skips where refused)
+- Missing: Live agents, as above. `[dashboard]`, `[notifications]`, paths and `pipeline_file` (unit tests only), more than five held settings, and applying the other held proposals by hand.
+- Last reviewed: 2026-12-28
+
+### e2e-dashboard-auto-apply-other-kinds: a proposed task waits for a person
+
+- Surface: `devintern worker` surface
+- Status: `default`
+- Evidence: `tests/local/dashboard-assistant-auto-apply.test.ts` (third case: two `propose_task` calls queue nothing although a config proposal between them is applied automatically; the one a person applies runs once and the other stays pending) (`bun run --filter @devintern/e2e test`; needs a Unix socket, skips where refused)
+- Missing: Live agents, as above. Automation run, automation prompt and PR change request proposals with `auto_apply` on.
+- Last reviewed: 2026-12-28
 
 ## Backlog
 
@@ -751,3 +775,32 @@ cd packages/e2e && bun test tests/local/dashboard-assistant-chat.test.ts
 Prerequisites: the built CLI, a local bare Git remote, and Unix sockets for the
 MCP bridge. Where the environment refuses them the three cases skip (in CI that
 is an error). A skip is not a pass.
+
+### Assistant auto-apply
+
+Proves: with `[assistant] auto_apply = true`, only a change made up entirely of
+allowlisted settings is written without a person; every other proposal waits.
+
+How: `AssistantChatFixture` with `assistantToml: "auto_apply = true"`. The stub
+proposes through the turn's real `devintern mcp` tools (`proposeConfig`,
+`proposeTask`).
+
+- Allowed: after the automatic write the test puts the original text back, so a
+  second write would pass the conflict check and be seen.
+- Held: five proposals against one unchanged file, compared by content and
+  modification time. The new and the existing `[repos.env]` secret are random
+  and must not appear in the reply, the stored chat, the CLI or the worker's
+  output. Applying one by hand is the positive control.
+- Other kinds: the automatically applied config is the positive control that
+  auto-apply is on. The person's task is proposed last and runs to the end,
+  so the earlier one would have been queued by then.
+
+Run:
+
+```sh
+bun run --filter @getdevintern/code build
+cd packages/e2e && bun test --timeout 30000 tests/local/dashboard-assistant-auto-apply.test.ts
+```
+
+Prerequisites: as for the assistant chat turns above, including Unix sockets;
+where they are refused the three cases skip, and a skip is not a pass.

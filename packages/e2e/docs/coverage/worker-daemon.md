@@ -147,16 +147,16 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Surface: `devintern worker` surface
 - Status: `partial`
 - Evidence: `tests/local/worker-open-pr-limit.test.ts` (`bun run --filter @devintern/e2e test`). With `max_open_prs = 1` and one open PR, a second ready GitHub issue gets no run, no agent and no write over several polls; the log, `worker queue` (text and `--json`), `worker status` (text and `--json`) and `/api/queue` name the limit; an ad-hoc task still runs; merging the open PRs starts the untouched issue.
-- Missing: Sentry and Datadog fixes, and Bitbucket (unit tests only).
-- Last reviewed: 2026-12-27
+- Missing: Datadog fixes, and Bitbucket (unit tests only). Sentry fixes have their own row, `e2e-worker-daemon-open-pr-limit-sentry`.
+- Last reviewed: 2026-12-28
 
 ### `max_runs_per_day` holds new jobs and a raised cap releases them
 
 - Surface: `devintern worker` surface
 - Status: `partial`
 - Evidence: `tests/local/worker-daily-cap.test.ts` (`bun run --filter @devintern/e2e test`). With `max_runs_per_day = 1` the first injected task runs; the second is held (no run record, one agent invocation over a quiet period), the log shows `pausing new jobs: daily cap reached: 1/1 runs (max_runs_per_day)`, and `worker status --json` reports `dailyCap.runs` 1, and `GET /api/queue` lists it once with `waitingOn: "daily-cap"` and the cap reason in `blockReason`. Raising the cap in `workspace.toml` without a restart logs `no jobs are waiting on the daily cap any more` and the task settles `done` (`runs` 2) and leaves the queue list. A scheduled automation triggered through the dashboard is held too: `GET /api/queue` lists it with `waitingOn: "daily-cap"` and the cap reason in `blockReason`, no run is recorded, and after a worker restart the count is still 1. `e2e-worker-daemon-daily-agent-minutes-cap`: with `max_agent_minutes_per_day = 60` and no history a task runs; after run records inserted while the worker is stopped (10 hours before local midnight, 40 minutes across it of which 10 are after, 50 minutes today) a new task is held with no run record and no further agent call, the log and `GET /api/queue` give `60/60 agent minutes (max_agent_minutes_per_day)`, and `worker status --json` reports `agentMinutes` 60, the limit, and `reached`. Raising the cap to 120 without a restart runs it once.
-- Missing: the reset at local midnight; the elapsed time of a still-running job counting toward the minutes cap. Observed: cancelling a held task takes effect only once it is admitted (it stays `running` with `cancelling` until then). A run near local midnight can see the count reset.
-- Last reviewed: 2026-12-23
+- Missing: PR jobs and estimations held by a cap. The reset at local midnight and a still-running job have their own rows, `e2e-worker-daemon-daily-cap-midnight-reset` and `e2e-worker-daemon-minutes-cap-running-job`. Observed: cancelling a held task takes effect only once it is admitted (it stays `running` with `cancelling` until then). A run near local midnight can see the count reset.
+- Last reviewed: 2026-12-28
 
 ### Host memory and disk admission hold new jobs
 
@@ -229,6 +229,31 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Evidence: `tests/local/worker-open-pr-limit-gitlab.test.ts` (`bun run --filter @devintern/e2e test`). With `max_open_prs = 1`, a polled Jira ticket opens a merge request and a second one gets no run, agent, comment or transition, with the limit as its reason in `worker queue --json`. Merging the first merge request in one case, and closing it unmerged in the other, releases the second, which runs once.
 - Missing: automations and same-poll tickets on GitLab; GitLab Issues as the tracker; relay-delivered close events. Live GitLab behavior is unproven, since a fake cannot detect provider drift.
 - Last reviewed: 2026-12-27
+
+### `e2e-worker-daemon-daily-cap-midnight-reset`: a held job starts by itself after local midnight
+
+- Surface: `devintern worker` surface
+- Status: `default`
+- Evidence: `tests/local/worker-daily-cap-clock.test.ts` (`bun run --filter @devintern/e2e test`), once with `max_runs_per_day = 1` and once with `max_agent_minutes_per_day = 60`. A second ad-hoc task is held with the documented reason in the log, `GET /api/queue` and `worker status --json`. With the daemon's clock at 23:55 local time, three more admission re-checks release nothing. At 00:01 the task runs once in the same worker process, the log says once that no jobs wait on the cap any more, and `worker status` counts 0.
+- Missing: a real midnight and a daylight-saving change (the clock is moved, in a fixed-offset zone); automations and PR jobs held over midnight. Task processes keep real time, so their run records stay on the day before; the new day's own count is not tested.
+- Last reviewed: 2026-12-28
+
+### `e2e-worker-daemon-minutes-cap-running-job`: a running job uses up `max_agent_minutes_per_day`
+
+- Surface: `devintern worker` surface
+- Status: `default`
+- Evidence: `tests/local/worker-daily-cap-clock.test.ts` (`bun run --filter @devintern/e2e test`). With a cap of 30 minutes, two slots and one agent held open, a second task runs beside it 20 minutes in. 31 minutes in, a third task does not start over three more admission re-checks; the log, `GET /api/queue` and `worker status --json` name the minutes cap. The running job keeps its process, its only agent finishes, and it settles `done`. The third task starts only after that.
+- Missing: a job that really runs that long. The finished job's record has its real length, so the test cannot show the cap still holding after a long job ends.
+- Last reviewed: 2026-12-28
+
+### `e2e-worker-daemon-open-pr-limit-sentry`: `max_open_prs` holds a Sentry fix until the open PR is merged
+
+- Surface: `devintern worker` surface
+- Status: `default`
+- Evidence: `tests/local/worker-open-pr-limit-sentry.test.ts` (`bun run --filter @devintern/e2e test`). With `max_open_prs = 1` and a task's PR open, an eligible Sentry issue gets no run, agent, PR or comment over several polls, before and after a worker restart, and has no `processed_events` claim. `worker status --json` shows the repository holding at 1 of 1. After the merge the fix runs once, opens its PR and comments once. Once that PR is merged too, further Sentry polls start nothing.
+- Missing: Datadog fixes (same code path, unit tests only); GitLab repositories; relayed Sentry events; several issues in one poll. A fake cannot detect a change in Sentry's or GitHub's real API.
+- Observed (unconfirmed intent): at the limit the worker does not read Sentry at all, and the held fix is not in `worker queue`. The docs promise the queue entry for tickets only.
+- Last reviewed: 2026-12-28
 
 ## Backlog
 
@@ -388,3 +413,15 @@ Run: `bun run --filter @devintern/e2e test` (needs `bun run --filter @getdevinte
 - Proves: `max_open_prs` holds a polled ticket while a GitLab merge request is open, and releases it when the merge request is merged, or closed without merging. `poll_interval = 1` also drives the merge request poller, as in the GitHub test, so the release takes seconds.
 - Run: `bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test` (or `bun test tests/local/worker-open-pr-limit-gitlab.test.ts` from `packages/e2e`).
 - Prerequisites: the built CLI and `git`. No network or credentials. About 40 s for the two cases.
+
+### `tests/local/worker-daily-cap-clock.test.ts`
+
+- Proves: a job held by either daily cap starts by itself once the worker's clock passes local midnight, and not at 23:55; a job that is still running counts toward the minutes cap, holds the next job while a slot is free, and is not interrupted. `helpers/clocked-cap-worker.ts` moves only the daemon's clock and pins `TZ` to a zone where it is about noon. `helpers/admission-recheck-preload.cjs` shortens the daemon's 15 s re-check of held jobs to 1 s and records each one, so "still held" is counted, not slept.
+- Run: `bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test` (or `bun test --timeout 30000 tests/local/worker-daily-cap-clock.test.ts` from `packages/e2e`).
+- Prerequisites: the built CLI and `git`. No network or credentials. About 30 s for the three cases.
+
+### `tests/local/worker-open-pr-limit-sentry.test.ts`
+
+- Proves: `max_open_prs` holds an eligible Sentry issue without claiming it, across a restart, and its fix runs once after the open PR is merged. The issue crosses `min_occurrences` only once that PR is open, so it cannot run first. The polls counted during the hold are the worker's reads of the open PR, because the monitor does not read Sentry at the limit.
+- Run: `bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test` (or `bun test --timeout 30000 tests/local/worker-open-pr-limit-sentry.test.ts` from `packages/e2e`).
+- Prerequisites: the built CLI and `git`. No network or credentials. About 20 s.

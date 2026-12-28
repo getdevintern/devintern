@@ -74,6 +74,9 @@ describe("feature branch creation under config lock contention", () => {
     // and a detached task worktree.
     git(root, "clone", "-q", "--bare", upstream, bare);
     git(bare, "config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*");
+    // Detached maintenance after a fetch could prune a worktree while it is added.
+    git(bare, "config", "maintenance.auto", "false");
+    git(bare, "config", "gc.auto", "0");
     git(bare, "fetch", "-q", "origin");
     git(bare, "worktree", "add", "-q", join(root, "main-wt"), "main");
     git(bare, "worktree", "add", "-q", "--detach", worktree, "origin/main");

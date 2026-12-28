@@ -36,6 +36,43 @@ export function filesArtifactStorageConfig(env: Record<string, string | undefine
   };
 }
 
+/**
+ * Files SDK client that signs only with the configured artifact credentials.
+ *
+ * Not `files-sdk/bun-s3`: Bun's native S3Client adds the session token from the
+ * process's startup environment (`AWS_SESSION_TOKEN`, `S3_SESSION_TOKEN`) even
+ * when given explicit keys, and offers no way to turn that off. It also takes a
+ * missing endpoint from the environment, so the AWS one is spelled out here.
+ */
+async function openArtifactStorage(
+  config: ReturnType<typeof filesArtifactStorageConfig>,
+): Promise<import("files-sdk").Files> {
+  const [{ Files }, { s3Fetch }] = await Promise.all([
+    import("files-sdk"),
+    import("files-sdk/s3-fetch"),
+  ]);
+  const configured = config.endpoint ?? `https://s3.${config.region}.amazonaws.com`;
+  const endpoint = new URL(configured.includes("://") ? configured : `https://${configured}`);
+  // s3Fetch drops the endpoint's path (such as Supabase's `/storage/v1/s3`). With
+  // path-style addressing the bucket is just the first path segment, so address
+  // `/<endpoint path>/<bucket>/<key>` as first segment plus key prefix.
+  const [root = config.bucket, ...prefix] = [
+    ...endpoint.pathname.split("/").filter(Boolean).map(decodeURIComponent),
+    config.bucket,
+  ];
+  return new Files({
+    adapter: s3Fetch({
+      bucket: root,
+      endpoint: endpoint.origin,
+      region: config.region,
+      accessKeyId: config.accessKeyId,
+      secretAccessKey: config.secretAccessKey,
+      forcePathStyle: true,
+    }),
+    prefix: prefix.join("/"),
+  });
+}
+
 /** Built-in R2/S3 target, validated before implementation and connected lazily. */
 export function loadFilesArtifactUploader(env: Record<string, string | undefined> = process.env): {
   id: string;
@@ -61,18 +98,7 @@ export function loadFilesArtifactUploader(env: Record<string, string | undefined
     keyPrefix: config.keyPrefix,
     files: {
       async upload(...args: unknown[]) {
-        storage ??= Promise.all([import("files-sdk"), import("files-sdk/bun-s3")]).then(
-          ([{ Files }, { bunS3 }]) =>
-            new Files({
-              adapter: bunS3({
-                bucket: config.bucket,
-                endpoint: config.endpoint,
-                region: config.region,
-                accessKeyId: config.accessKeyId,
-                secretAccessKey: config.secretAccessKey,
-              }),
-            }),
-        );
+        storage ??= openArtifactStorage(config);
         const files = await storage;
         // Preserve Files SDK's overloaded API on this lazy forwarding facade.
         return Reflect.apply(files.upload, files, args);

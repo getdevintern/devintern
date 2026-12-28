@@ -1,5 +1,5 @@
 /**
- * Reads of the dashboard's `GET /api/agent-prs/diff` and `/discussion`, shared
+ * Reads of the dashboard's `GET /api/agent-prs/{diff,discussion,summary}`, shared
  * by the GitHub and GitLab suites. Every response body is kept, so a test can
  * prove at the end that no credential or upstream text ever reached a browser.
  */
@@ -18,7 +18,7 @@ export class AgentPrReader {
   constructor(private readonly baseUrl: string) {}
 
   async get(
-    view: "diff" | "discussion",
+    view: "diff" | "discussion" | "summary",
     query: Record<string, string>,
     init: RequestInit = {},
   ): Promise<AgentPrRead> {

@@ -70,7 +70,7 @@ afterEachCleanup(async () => {
 });
 
 /** Apply the golden path's "test-only workspace settings" step to workspace.toml. */
-function applyGoldenPathSettings(path: string, slug: string, dashboardPort: number): void {
+function applyGoldenPathSettings(path: string, slug: string): void {
   let toml = readFileSync(path, "utf8");
   toml = toml
     .replace(
@@ -81,8 +81,6 @@ function applyGoldenPathSettings(path: string, slug: string, dashboardPort: numb
   toml = /^default_branch = /m.test(toml)
     ? toml.replace(/^default_branch = .*$/m, `default_branch = "${BASE}"`)
     : toml.replace(/^(remote = .*)$/m, `$1\ndefault_branch = "${BASE}"`);
-  // Parallel suites must not share the dashboard's default port.
-  toml = toml.replace(/^port = \d+$/m, `port = ${dashboardPort}`);
   toml += [
     "",
     `[trackers.github.projects."${slug}"]`,
@@ -141,6 +139,9 @@ test("a worker set up by `worker init --tracker github` picks up a labelled issu
     BUN_OPTIONS: `--preload ${PRELOAD}`,
     E2E_GITHUB_API_URL: github.url,
     NO_PROXY: "127.0.0.1,localhost,::1",
+    // For init's readiness checks and the worker's own dashboard: parallel
+    // suites must not share the default port.
+    DASHBOARD_PORT: String(await freePort()),
   });
 
   const seed = join(root, "seed");
@@ -229,7 +230,7 @@ test("a worker set up by `worker init --tracker github` picks up a labelled issu
   const workspaceToml = join(home, ".devintern", "workspace.toml");
   expect(report.filesWritten, initDetail).toContain(workspaceToml);
 
-  applyGoldenPathSettings(workspaceToml, github.slug, await freePort());
+  applyGoldenPathSettings(workspaceToml, github.slug);
 
   // init's own dry-run query searched already; count only the worker's.
   const searchesBefore = github.searches(`label:${TRIGGER_LABEL}`).length;

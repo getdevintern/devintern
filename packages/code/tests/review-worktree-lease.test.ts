@@ -105,6 +105,10 @@ describe("review worktree leases and parallel setup", () => {
     mkdirSync(join(workspaceDir, "repos"), { recursive: true });
     git(testDir, "clone", "--bare", origin, bare);
     git(bare, "config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*");
+    // The fetch would start detached maintenance, whose worktree prune can
+    // delete `worktrees/base` while the `worktree add` below is creating it.
+    git(bare, "config", "maintenance.auto", "false");
+    git(bare, "config", "gc.auto", "0");
     git(bare, "fetch", "origin");
     base = join(workspaceDir, "worktrees", "web", "base");
     git(bare, "worktree", "add", "--detach", base, "origin/main");

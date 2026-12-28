@@ -14,7 +14,8 @@
  */
 
 import { expect, test } from "bun:test";
-import { existsSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { cliPath, WorkerFixture } from "../../helpers/worker";
 import { FakeAsanaTracker } from "../../providers/fake-asana";
 import type { FakeAsanaSyncRequest } from "../../providers/fake-asana";
@@ -269,6 +270,8 @@ test.skipIf(!existsSync(cliPath))(
 
       await worker.prepare();
       writeAsanaSettings(worker, tracker);
+      const agentGate = join(worker.root, "agent-gate");
+      worker.env.E2E_AGENT_GATE = agentGate;
       worker.start();
       await worker.waitForReady();
       await worker.waitForOutput(
@@ -291,6 +294,20 @@ test.skipIf(!existsSync(cliPath))(
         status: 412,
         authorized: true,
       });
+      // The first tick saves its token only once its run settles, so the next
+      // tick also sends none and gets a second 412. If that tick falls between
+      // the run's last write and the run settling, the 412's full sync covers
+      // the writes, its token starts after them, and no event page ever carries
+      // them. Hold the agent until the worker polls with a saved token, so the
+      // implementation comment always lands after one.
+      await waitForSyncRequest(
+        worker,
+        tracker,
+        "the worker to poll with a saved sync token",
+        handshake.index + 1,
+        (request) => request.status === 200,
+      );
+      writeFileSync(agentGate, "");
       const first = await waitForSettledRun(worker, eligible.key);
       let detail = diagnostics(worker, tracker, "first run");
       expect(first.status, detail).toBe("succeeded");
