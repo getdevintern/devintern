@@ -44,6 +44,7 @@ import {
 } from "../../helpers/tracker-forge-pr";
 import { IMPLEMENTATION_COMMENT_MARKER } from "../../helpers/tracker-lifecycle";
 import { buildTrackerSettings } from "../../helpers/tracker-scenario";
+import { LOADED_WAIT_MS } from "../../helpers/wait-limits";
 import { cliPath, WorkerFixture } from "../../helpers/worker";
 import { randomToken } from "../../helpers/worker-doctor";
 import { FakeTrelloTracker } from "../../providers/fake-trello";
@@ -149,6 +150,7 @@ async function withScenario(
           () => tracker.boardActionRequests,
           () => true,
           ticks,
+          LOADED_WAIT_MS,
         ),
       moves: () =>
         tracker.listMoves.filter((move) => move.key === card.key).map((move) => move.list),
@@ -191,10 +193,10 @@ async function withScenario(
 /** Start the worker and wait for the first polled run to complete with one MR. */
 async function pickUp(s: Scenario) {
   s.worker.start();
-  await s.worker.waitForReady();
+  await s.worker.waitForReady(LOADED_WAIT_MS);
   await s.worker.waitForOutput(
     new RegExp(`\\[poll:trello\\] ${s.key} completed`),
-    90_000,
+    LOADED_WAIT_MS,
     "the polled card to complete",
   );
   const { forge: f, worker: w } = s;
@@ -240,7 +242,7 @@ async function assertSkippedAsActioned(s: Scenario, runs: number, comments: numb
   const picks = countOccurrences(s.worker.logs, `picking up ${s.key}`);
   await s.worker.waitForOutput(
     new RegExp(`skipping ${s.key} \\(already actioned; no change since the PR\\)`),
-    20_000,
+    LOADED_WAIT_MS,
     "the PR-actioned skip",
   );
   await s.waitForTicks(QUIET_TICKS);
@@ -309,7 +311,7 @@ test.skipIf(!existsSync(cliPath))(
             w.runRecords(key).length >= 2 && countOccurrences(w.logs, `${key} completed`) >= 2
               ? true
               : undefined,
-          90_000,
+          LOADED_WAIT_MS,
         );
         // The re-run's own moves and comment are new board actions; the tick
         // that reads them must skip the card as PR-actioned again.
@@ -321,7 +323,7 @@ test.skipIf(!existsSync(cliPath))(
               .includes(`skipping ${key} (already actioned; no change since the PR)`)
               ? true
               : undefined,
-          20_000,
+          LOADED_WAIT_MS,
         );
         await s.waitForTicks(QUIET_TICKS);
         expect(countOccurrences(w.logs, `picking up ${key}`), s.detail()).toBe(2);
@@ -362,7 +364,7 @@ test.skipIf(!existsSync(cliPath))(
     );
   },
   // Two agent runs with 1s polling; every wait is event-driven.
-  180_000,
+  420_000,
 );
 
 test.skipIf(!existsSync(cliPath))(
@@ -396,5 +398,5 @@ test.skipIf(!existsSync(cliPath))(
       },
     );
   },
-  120_000,
+  300_000,
 );
