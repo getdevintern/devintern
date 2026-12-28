@@ -23,6 +23,8 @@ import { Utils } from "../utils";
 import { findRemoteRefSha } from "../utils/git-remote-branch";
 import type { AgentUsageStep } from "../state/run-agent-usage";
 import { runAgentHarnessToFixGitHook } from "./git-hook-fixer";
+import type { HookFailure } from "./git-hook-fixer";
+import { retryThroughGitHook } from "./git-hook-retry";
 import { logHookErrorToFile } from "./plan";
 import type { VerifyConfig } from "./verify";
 import type { ResolvedPipelineStep } from "../task/pipeline-config";
@@ -272,128 +274,95 @@ export function createGitHelpers(ctx: FinalizeContext) {
     recordRunPush(push);
     return push;
   };
+  const repairPushHook = (logLabel: string) => async (failure: HookFailure, turn: number) => {
+    // The fix agent is told to re-run `git push`, so it can publish.
+    await recordPushIntent();
+    const outcome = await runAgentHarnessToFixGitHook("push", harness, executablePath, maxTurns, {
+      ...failure,
+      ...publishTarget(),
+    });
+    const fixed = outcome !== false && typeof outcome !== "object";
+    logHookErrorToFile(taskKey ?? "unknown", logLabel, turn, failure.hookError, fixed);
+    return outcome;
+  };
   const validatePrePushHook = async (phase: string) => {
-    let attempt = 0;
-    while (attempt <= hookRetries) {
-      attempt++;
-      const hookResult = await Utils.runPrePushHookLocally({
-        verbose: runContext.options.verbose,
-      });
-      if (hookResult.success) {
-        if (attempt === 1) {
-          console.log(`✅ ${hookResult.message}`);
-        } else {
-          console.log(`✅ Pre-push hook passed after ${attempt} attempt(s)`);
-        }
-        return { success: true, result: hookResult };
-      }
-      if (hookResult.hookError && attempt <= hookRetries) {
+    const verdict = await retryThroughGitHook({
+      retries: hookRetries,
+      run: () => Utils.runPrePushHookLocally({ verbose: runContext.options.verbose }),
+      fix: repairPushHook("push-local-validation"),
+      completedByFix: async (outcome) => outcome === "published",
+      lines: {
+        hookFailed: `Pre-push hook failed during ${phase}`,
+        retrying: `Retrying local hook validation after ${harness?.displayName} fixed the issues...`,
+        alreadyCompleted: `Skipping the pre-push hook re-run: ${harness?.displayName} pushed this commit and the hook passed`,
+        unfixable: "Could not fix pre-push hook errors automatically",
+        budget: "pre-push hook fixes",
+      },
+    });
+    switch (verdict.kind) {
+      case "passed":
         console.log(
-          `\n⚠️  Pre-push hook failed during ${phase} (attempt ${attempt}/${hookRetries + 1})`,
+          verdict.attempts === 1
+            ? `✅ ${verdict.result.message}`
+            : `✅ Pre-push hook passed after ${verdict.attempts} attempt(s)`,
         );
-        const target = publishTarget();
-        // The fix agent is told to re-run `git push`, so it can publish.
-        await recordPushIntent();
-        const fixed = await runAgentHarnessToFixGitHook("push", harness, executablePath, maxTurns, {
-          hookError: hookResult.hookError,
-          expectedBranch: target.expectedBranch,
-          lease: target.lease,
-        });
-        logHookErrorToFile(
-          taskKey ?? "unknown",
-          "push-local-validation",
-          attempt,
-          hookResult.hookError,
-          fixed !== false,
-        );
-        if (fixed === "published") {
-          console.log(
-            `✅ Skipping the pre-push hook re-run: ${harness.displayName} pushed this commit and the hook passed`,
-          );
-          return { success: true, result: hookResult };
-        }
-        if (fixed) {
-          console.log(
-            `\n🔄 Retrying local hook validation after ${harness.displayName} fixed the issues...`,
-          );
-          continue;
-        } else {
-          console.log("\n❌ Could not fix pre-push hook errors automatically");
-          return { success: false, result: hookResult };
-        }
-      } else {
-        if (attempt > hookRetries) {
-          console.log(`\n❌ Max retries (${hookRetries}) exceeded for pre-push hook fixes`);
-        }
-        console.log(`⚠️  ${hookResult.message}`);
-        return { success: false, result: hookResult };
-      }
+        return { success: true, result: verdict.result };
+      case "completed_by_fix":
+        return { success: true, result: { message: "Pre-push hook passed" } };
+      case "failed":
+        console.log(`⚠️  ${verdict.result.message}`);
+        return { success: false, result: verdict.result };
+      case "gave_up":
+        return { success: false, result: verdict.result ?? { message: "Max retries exceeded" } };
     }
-    return {
-      success: false,
-      result: { message: "Max retries exceeded" },
-    };
   };
 
-  const pushWithHookRetry = async () => {
-    console.log("\n📤 Pushing branch to remote...");
-    let attempt = 0;
-    while (attempt <= hookRetries) {
-      attempt++;
-      // Before every attempt: a hook fix may have added commits of its own.
-      if (taskKey && isConfidentialTask(task)) {
-        const neutral = await neutralizeTaskCommits({ taskKey, baseBranch: ctx.prTargetBranch });
-        if (!neutral.success) return { success: false, result: { message: neutral.error } };
-      }
-      // Stays unconfirmed through a hook fix, whose agent may push an amended commit.
-      const intent = await recordPushIntent();
-      const pushResult = await Utils.pushCurrentBranch({
-        verbose: runContext.options.verbose,
-        ...publishTarget(),
-      });
-      if (pushResult.success) {
-        if (intent) recordRunPush({ ...intent, confirmed: true });
-        console.log(`✅ ${pushResult.message}`);
-        return { success: true, result: pushResult };
-      }
-      if (pushResult.hookError && attempt <= hookRetries) {
-        console.log(
-          `\n⚠️  Git pre-push hook failed during push (attempt ${attempt}/${hookRetries + 1})`,
-        );
-        const target = publishTarget();
-        const fixed = await runAgentHarnessToFixGitHook("push", harness, executablePath, maxTurns, {
-          hookError: pushResult.hookError,
-          expectedBranch: target.expectedBranch,
-          lease: target.lease,
-        });
-        logHookErrorToFile(
-          taskKey ?? "unknown",
-          "push",
-          attempt,
-          pushResult.hookError,
-          fixed !== false,
-        );
-        if (fixed) {
-          console.log(
-            `\n🔄 Retrying push after ${harness.displayName} fixed and amended the commit...`,
-          );
-          continue;
-        } else {
-          console.log("\n❌ Could not fix git pre-push hook errors automatically");
-          return { success: false, result: pushResult };
-        }
-      } else {
-        if (attempt > hookRetries) {
-          console.log(`\n❌ Max retries (${hookRetries}) exceeded for git hook fixes`);
-        }
-        console.log(`⚠️  ${pushResult.message}`);
-        return { success: false, result: pushResult };
-      }
+  type PushResult = Awaited<ReturnType<typeof Utils.pushCurrentBranch>>;
+
+  const pushOnce = async (): Promise<PushResult> => {
+    // Before every attempt: a hook fix may have added commits of its own.
+    if (taskKey && isConfidentialTask(task)) {
+      const neutral = await neutralizeTaskCommits({ taskKey, baseBranch: ctx.prTargetBranch });
+      if (!neutral.success) return { success: false, message: neutral.error };
     }
-    return {
-      success: false,
-      result: { message: "Max retries exceeded" },
-    };
+    // Stays unconfirmed through a hook fix, whose agent may push an amended commit.
+    const intent = await recordPushIntent();
+    const pushed = await Utils.pushCurrentBranch({
+      verbose: runContext.options.verbose,
+      ...publishTarget(),
+    });
+    if (pushed.success && intent) recordRunPush({ ...intent, confirmed: true });
+    return pushed;
+  };
+
+  const pushWithHookRetry = async (): Promise<{
+    success: boolean;
+    result: Partial<PushResult>;
+  }> => {
+    console.log("\n📤 Pushing branch to remote...");
+    const verdict = await retryThroughGitHook({
+      retries: hookRetries,
+      run: pushOnce,
+      fix: repairPushHook("push"),
+      lines: {
+        hookFailed: "Git pre-push hook failed during push",
+        retrying: `Retrying push after ${harness?.displayName} fixed and amended the commit...`,
+        unfixable: "Could not fix git pre-push hook errors automatically",
+        budget: "git hook fixes",
+      },
+    });
+    switch (verdict.kind) {
+      case "passed":
+        console.log(`✅ ${verdict.result.message}`);
+        return { success: true, result: verdict.result };
+      case "completed_by_fix":
+        return { success: true, result: {} };
+      case "failed":
+        console.log(`⚠️  ${verdict.result.message}`);
+        return { success: false, result: verdict.result };
+      case "gave_up":
+        return { success: false, result: verdict.result ?? { message: "Max retries exceeded" } };
+    }
   };
 
   // A PR failure on a supported code host tells the tracker so a person can

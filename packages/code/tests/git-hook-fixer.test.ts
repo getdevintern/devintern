@@ -3,11 +3,8 @@ import { execSync } from "child_process";
 import { chmodSync, existsSync, mkdirSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
-import {
-  buildGitHookFixPrompt,
-  isCommitAlreadyComplete,
-  verifyPushHookFix,
-} from "../src/lib/agent/git-hook-fixer";
+import { buildGitHookFixPrompt, isCommitAlreadyComplete } from "../src/lib/agent/git-hook-fixer";
+import { verifyPushHookFix } from "../src/lib/agent/push-hook-verify";
 import { HOOK_ERROR_EXCERPT_BUDGET, hookErrorExcerpt } from "../src/lib/review/hook-output-excerpt";
 import { Utils } from "../src/lib/utils";
 

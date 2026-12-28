@@ -3,6 +3,9 @@
  * a fixer, and run it again until it passes or the retry budget is spent.
  */
 
+import type { HookFailure, HookFixOutcome } from "./git-hook-fixer";
+import { NOTHING_CHANGED } from "./repair-fingerprint";
+
 interface GitHookResult {
   success: boolean;
   /** Present when a git hook rejected the operation, which a fixer can act on. */
@@ -14,10 +17,15 @@ interface GitHookOperation<R extends GitHookResult> {
   /** Fix runs allowed. The operation itself runs at most `retries + 1` times. */
   retries: number;
   run: () => Promise<R>;
-  /** Repair what the hook rejected, given its output. False means give up. */
-  fix: (hookError: string) => Promise<boolean>;
+  /**
+   * Repair what the hook rejected; `turn` counts fix runs from 1. A fix that
+   * ends `stillFailing` is followed by another one for the newer failure,
+   * without running the operation in between: the hook has just rejected it,
+   * and the repair may not even be committed yet.
+   */
+  fix: (failure: HookFailure, turn: number) => Promise<HookFixOutcome>;
   /** True when the fix run already did the operation, so it must not run again. */
-  completedByFix?: () => Promise<boolean>;
+  completedByFix?: (outcome: HookFixOutcome) => Promise<boolean>;
   /** Console wording of this operation. */
   lines: {
     /** `⚠️  <hookFailed> (attempt n/m)` */
@@ -32,14 +40,14 @@ interface GitHookOperation<R extends GitHookResult> {
 
 /**
  * How the operation ended. `failed` carries the last result (not a hook
- * failure, or no retries left); `gave_up` means the fixer could not repair it,
- * or `retries` allowed no attempt at all.
+ * failure, or no retries left); `gave_up` means the fixer could not repair it
+ * (`result` is the failure it was given), or `retries` allowed no attempt at all.
  */
 type GitHookVerdict<R> =
   | { kind: "passed"; result: R; attempts: number }
   | { kind: "completed_by_fix" }
   | { kind: "failed"; result: R }
-  | { kind: "gave_up" };
+  | { kind: "gave_up"; result?: R };
 
 /**
  * Run `operation`, repairing hook failures. Errors thrown by any callback (such
@@ -52,26 +60,47 @@ export async function retryThroughGitHook<R extends GitHookResult>(
   operation: GitHookOperation<R>,
 ): Promise<GitHookVerdict<R>> {
   const { retries, lines } = operation;
-  let attempt = 0;
+  const outOfBudget = () =>
+    console.log(`\n❌ Max retries (${retries}) exceeded for ${lines.budget}`);
+  let turns = 0;
+  let outcome: HookFixOutcome | undefined;
 
-  while (attempt <= retries) {
-    attempt++;
+  while (turns <= retries) {
     const result = await operation.run();
-    if (result.success) return { kind: "passed", result, attempts: attempt };
+    if (result.success) return { kind: "passed", result, attempts: turns + 1 };
 
-    if (!result.hookError || attempt > retries) {
-      if (attempt > retries) {
-        console.log(`\n❌ Max retries (${retries}) exceeded for ${lines.budget}`);
-      }
+    if (!result.hookError || turns >= retries) {
+      if (turns >= retries) outOfBudget();
       return { kind: "failed", result };
     }
-
-    console.log(`\n⚠️  ${lines.hookFailed} (attempt ${attempt}/${retries + 1})`);
-    if (!(await operation.fix(result.hookError))) {
-      console.log(`\n❌ ${lines.unfixable}`);
-      break;
+    if (outcome === "unchanged") {
+      console.log(`\n❌ ${NOTHING_CHANGED}`);
+      console.log(`❌ ${lines.unfixable}`);
+      return { kind: "gave_up", result };
     }
-    if (await operation.completedByFix?.()) {
+
+    let failure: HookFailure | undefined = { hookError: result.hookError };
+    while (failure) {
+      if (turns >= retries) {
+        outOfBudget();
+        const hook = failure.repairRejectedBy ?? "pre-push";
+        const message = `the ${hook} hook still rejects the last repair`;
+        return { kind: "failed", result: { ...result, hookError: failure.hookError, message } };
+      }
+      turns++;
+      const what = failure.repairRejectedBy
+        ? `The ${failure.repairRejectedBy} hook rejected the repair`
+        : lines.hookFailed;
+      console.log(`\n⚠️  ${what} (attempt ${turns}/${retries + 1})`);
+      outcome = await operation.fix(failure, turns);
+      if (outcome === false) {
+        console.log(`\n❌ ${lines.unfixable}`);
+        return { kind: "gave_up", result };
+      }
+      failure = typeof outcome === "object" ? outcome.stillFailing : undefined;
+    }
+
+    if (outcome !== undefined && (await operation.completedByFix?.(outcome))) {
       console.log(`✅ ${lines.alreadyCompleted}`);
       return { kind: "completed_by_fix" };
     }

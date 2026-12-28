@@ -53,7 +53,8 @@ import { restoreWorktreeGitIdentity, setWorktreeGitIdentity } from "../utils/wor
 import type { GitIdentityRestore } from "../utils/worktree-setup";
 import { isCommitAlreadyComplete, runAgentHarnessToFixGitHook } from "../agent/git-hook-fixer";
 import { withAgentGitHubToken } from "../code-host/github/auth";
-import type { PushFixLease } from "../agent/git-hook-fixer";
+import { retryThroughGitHook } from "../agent/git-hook-retry";
+import type { PushFixLease } from "../agent/push-hook-verify";
 import { readPublishedBranch } from "../agent/run-harness-git";
 import { pullRequestStep, trackAgentUsage } from "../agent/agent-usage";
 import { trackHarnessQuota } from "../worker/quota-report";
@@ -543,70 +544,49 @@ export async function pushWithHookRetry(params: {
   /** PR branch and commit recorded before the agent ran, so a rebase can be published. */
   lease?: PushFixLease;
 }): Promise<void> {
-  let pushAttempt = 0;
-  let pushSuccess = false;
+  const verdict = await retryThroughGitHook({
+    retries: params.hookRetries,
+    run: () =>
+      Utils.pushCurrentBranch({
+        verbose: params.verbose,
+        cwd: params.workDir,
+        expectedBranch: params.prBranch,
+        lease: params.lease,
+      }),
+    fix: (failure) =>
+      runAgentHarnessToFixGitHook("push", params.harness, params.executablePath, params.maxTurns, {
+        ...failure,
+        cwd: params.workDir,
+        expectedBranch: params.prBranch,
+        lease: params.lease,
+      }),
+    lines: {
+      hookFailed: "Git pre-push hook failed",
+      retrying: `Retrying push after ${params.harness.displayName} fixed and amended the commit...`,
+      unfixable: "Could not fix git pre-push hook errors automatically",
+      budget: "git hook fixes",
+    },
+  });
 
-  while (pushAttempt <= params.hookRetries && !pushSuccess) {
-    pushAttempt++;
-    const pushResult = await Utils.pushCurrentBranch({
-      verbose: params.verbose,
-      cwd: params.workDir,
-      expectedBranch: params.prBranch,
-      lease: params.lease,
-    });
-
-    if (pushResult.success) {
-      console.log("✅ Changes pushed successfully");
-      pushSuccess = true;
-      break;
-    }
-
-    if (pushResult.hookError && pushAttempt <= params.hookRetries) {
-      console.log(
-        `\n⚠️  Git pre-push hook failed (attempt ${pushAttempt}/${params.hookRetries + 1})`,
-      );
-      const fixed = await runAgentHarnessToFixGitHook(
-        "push",
-        params.harness,
-        params.executablePath,
-        params.maxTurns,
-        {
-          hookError: pushResult.hookError,
-          cwd: params.workDir,
-          expectedBranch: params.prBranch,
-          lease: params.lease,
-        },
-      );
-      if (fixed) {
-        console.log(
-          `\n🔄 Retrying push after ${params.harness.displayName} fixed and amended the commit...`,
-        );
-        continue;
-      }
-      console.log("\n❌ Could not fix git pre-push hook errors automatically");
-      break;
-    }
-
-    if (pushAttempt > params.hookRetries) {
-      console.log(`\n❌ Max retries (${params.hookRetries}) exceeded for git hook fixes`);
-    }
-    console.error(`\n❌ Failed to push changes: ${pushResult.message}`);
-    const error = new Error(`Push failed: ${pushResult.message}`);
-    // A server-side refusal (token scope, branch protection) is the setup.
-    if (pushResult.remoteRejection) {
-      throw tagOutcomeClass(error, "environment", { definite: true });
-    }
-    // `hookError` is set for every push failure but divergence; only a repo
-    // with a pre-push hook can have had the hook (the agent's work) reject it.
-    if (pushResult.hookError && (await Utils.hasPrePushHook(params.workDir))) {
-      throw tagOutcomeClass(error, "agent", { definite: true });
-    }
-    throw error;
+  if (verdict.kind === "passed") {
+    console.log("✅ Changes pushed successfully");
+    return;
   }
+  if (verdict.kind !== "failed") throw new Error("Failed to push changes after retries");
 
-  if (!pushSuccess) {
-    throw new Error("Failed to push changes after retries");
+  const { result } = verdict;
+  console.error(`\n❌ Failed to push changes: ${result.message}`);
+  const error = new Error(`Push failed: ${result.message}`);
+  // A server-side refusal (token scope, branch protection) is the setup.
+  if (result.remoteRejection) {
+    throw tagOutcomeClass(error, "environment", { definite: true });
   }
+  // `hookError` is set for every push failure but divergence; only a repo
+  // with a pre-push hook can have had the hook (the agent's work) reject it.
+  if (result.hookError && (await Utils.hasPrePushHook(params.workDir))) {
+    throw tagOutcomeClass(error, "agent", { definite: true });
+  }
+  throw error;
 }
 
 /** Remove untracked files left behind by linters/tools/agent. */
