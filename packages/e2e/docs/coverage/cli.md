@@ -250,9 +250,9 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 
 - Surface: one-shot `devintern <task> --create-pr`, `AGENT_HARNESS_TIMEOUT_MINUTES`
 - Status: `default`
-- Evidence: `tests/local/cli-agent-timeout.test.ts` (`cd packages/e2e && bun test tests/local/cli-agent-timeout.test.ts`): an agent that hangs after editing a file and starting a child process is stopped at the limit with that child, whether both exit on SIGTERM or ignore it; the run is `failed` with the timeout as its reason, with no commit, remote branch or PR; the same setup delivers a PR when the agent finishes
-- Missing: The limit in clarity, estimation, review and hook-fix runs; sandboxed agents; worker tasks. The timer is fired by a preload, so the real minutes are not waited for. Stub agent and offline GitHub fake only, so how live agent CLIs react is unproven. Observed (unconfirmed intent, checked by hand): a child that ignores SIGTERM and does not share the agent's output streams keeps running after the CLI exits, because the SIGKILL step never runs; a child in its own session (`setsid`) that holds those streams keeps the CLI waiting past the limit.
-- Last reviewed: 2026-12-27
+- Evidence: `tests/local/cli-agent-timeout.test.ts` (`cd packages/e2e && bun test tests/local/cli-agent-timeout.test.ts`): an agent that hangs after editing a file and starting a child process is stopped at the limit with that child, whether both exit on SIGTERM, both ignore it, or only the child does (on its own output), and neither runs once the CLI has exited; the run is `failed` with the timeout as its reason, with no commit, remote branch or PR; the same setup delivers a PR when the agent finishes
+- Missing: The limit in clarity, estimation, review and hook-fix runs; sandboxed agents; worker tasks. The timer is fired by a preload, so the real minutes are not waited for. Stub agent and offline GitHub fake only, so how live agent CLIs react is unproven. Observed (unconfirmed intent, checked by hand): a child in its own session (`setsid`) that holds those streams keeps the CLI waiting past the limit.
+- Last reviewed: 2026-12-28
 
 ### `e2e-cli-harness-transcripts`
 
@@ -444,7 +444,7 @@ cd packages/e2e && bun test tests/local/cli-prompt-overrides.test.ts
 
 ### Agent timeout
 
-`tests/local/cli-agent-timeout.test.ts` uses the standalone GitHub fixture. A shell stub edits the greeting, starts a child on the same output streams, writes both process ids to a file and hangs. `helpers/agent-timeout-preload.cjs` makes the CLI's 7-minute agent timer fire once that file exists, so no test depends on how fast the agent starts. The case that ignores SIGTERM waits for the product's real 10-second step to SIGKILL. The last test keeps the preload and swaps in the fixture agent, which must produce a PR. Cleanup kills any recorded process that is still running. Prerequisites: `git`, `ps` and the built CLI.
+`tests/local/cli-agent-timeout.test.ts` uses the standalone GitHub fixture. A shell stub edits the greeting, starts a child (on the same output streams, except in the case where only the child ignores SIGTERM), writes both process ids to a file and hangs. `helpers/agent-timeout-preload.cjs` makes the CLI's 7-minute agent timer fire once that file exists, so no test depends on how fast the agent starts. The cases that ignore SIGTERM wait for the product's real 10-second step to SIGKILL. The last test keeps the preload and swaps in the fixture agent, which must produce a PR. Cleanup kills any recorded process that is still running. Prerequisites: `git`, `ps` and the built CLI.
 
 ```sh
 bun run --filter @getdevintern/code build

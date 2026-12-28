@@ -2,8 +2,8 @@ import {
   classifyHarnessLimit,
   createUsageLimitIdleWatch,
   finalLines,
-  reapTree,
   spawnAgent,
+  stopTree,
   withoutSandboxReport,
 } from "@devintern/agent-harness";
 import { shouldEchoAgentOutput } from "../observability/child-output";
@@ -104,8 +104,10 @@ export function agentTimeoutMinutes(): number {
  *
  * Owns the lifecycle every agent run shares: capture stdout/stderr, classify an
  * account usage limit once the process has exited (a harness that hangs after
- * one is stopped when it goes silent), kill it on the timeout (SIGTERM, then
- * SIGKILL after 10 s), and release the sandbox when it closes. Never rejects for a process outcome; callers map the returned
+ * one is stopped when it goes silent), kill it on the timeout, and release the
+ * sandbox when it closes. A stopped run (timeout or silent limit) settles once
+ * its process group is empty: SIGTERM, then SIGKILL after 10 s for what is left
+ * ({@link stopTree}). Never rejects for a process outcome; callers map the returned
  * {@link AgentProcessExit} to their own errors or results.
  *
  * @param spawnOptions - Passed to `spawnAgent`, with a stored GitHub
@@ -147,11 +149,9 @@ export async function runAgentProcess(
         arrivals.find((at) => at.stdoutLength >= offset)?.stderrLength ?? stderr.length,
       );
     let timedOut = false;
-    const idleWatch = createUsageLimitIdleWatch(
-      harness,
-      () => reapTree(child, "SIGTERM"),
-      options.idleTimers,
-    );
+    let stopping: Promise<void> | undefined;
+    const stop = (): Promise<void> => (stopping = stopTree(child));
+    const idleWatch = createUsageLimitIdleWatch(harness, () => void stop(), options.idleTimers);
 
     const timeout = setTimeout(
       () => {
@@ -159,13 +159,8 @@ export async function runAgentProcess(
         console.error(
           `\n⏰ ${harness.displayName} ${activity} timed out after ${timeoutMinutes} minutes, killing...`,
         );
-        reapTree(child, "SIGTERM");
-        setTimeout(() => {
-          if (!child.killed) {
-            reapTree(child, "SIGKILL");
-          }
-          sandboxCleanup().catch(() => {});
-        }, 10_000);
+        // Cleanup also covers a run whose output streams never close.
+        void stop().then(() => sandboxCleanup().catch(() => {}));
       },
       timeoutMinutes * 60 * 1000,
     );
@@ -194,9 +189,7 @@ export async function runAgentProcess(
       settle({ kind: "spawn_error", error });
     });
 
-    child.on("close", (code: number | null) => {
-      clearTimeout(timeout);
-      idleWatch.dispose();
+    const onClosed = (code: number | null): void => {
       sandboxCleanup().catch(() => {});
       stopQuotaWatch();
       const snapshot = run?.quota();
@@ -238,6 +231,14 @@ export async function runAgentProcess(
         return;
       }
       settle({ kind: "exited", code, stdout, stderr, ...quota, ...(events ? { events } : {}) });
+    };
+
+    child.on("close", (code: number | null) => {
+      clearTimeout(timeout);
+      idleWatch.dispose();
+      // A stopped run can close while a child of the agent is still running.
+      if (stopping) void stopping.then(() => onClosed(code));
+      else onClosed(code);
     });
   });
 }

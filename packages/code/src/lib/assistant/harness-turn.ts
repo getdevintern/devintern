@@ -20,7 +20,7 @@ import {
   collectStreamedRunEvents,
   createAgentEventStream,
   createUsageLimitIdleWatch,
-  reapTree,
+  stopTree,
   resolveExecutablePathWithRetry,
   spawnAgent,
   UsageLimitError,
@@ -435,13 +435,14 @@ function describeTimeout(ms: number): string {
 function watchTurnProcess(turn: TurnProcess): RunningAssistantTurn {
   const { child, harness, events } = turn;
   let killed = false;
+  let stopping: Promise<void> | undefined;
+  const stop = (): void => {
+    stopping = stopTree(child, KILL_GRACE_MS);
+  };
   const kill = (): void => {
     if (killed) return;
     killed = true;
-    reapTree(child, "SIGTERM");
-    setTimeout(() => {
-      if (child.exitCode === null && child.signalCode === null) reapTree(child, "SIGKILL");
-    }, KILL_GRACE_MS).unref();
+    stop();
   };
   let cleaned = false;
   const cleanupOnce = (): void => {
@@ -454,7 +455,7 @@ function watchTurnProcess(turn: TurnProcess): RunningAssistantTurn {
     let stdout = "";
     let stderr = "";
     let timedOut = false;
-    const idleWatch = createUsageLimitIdleWatch(harness, () => reapTree(child, "SIGTERM"));
+    const idleWatch = createUsageLimitIdleWatch(harness, stop);
     const timer = setTimeout(() => {
       timedOut = true;
       kill();
@@ -513,7 +514,9 @@ function watchTurnProcess(turn: TurnProcess): RunningAssistantTurn {
       cleanupOnce();
       // Bun emits `close` before `error` when the spawn itself fails: let a
       // pending `error` settle the turn with the real cause.
-      setImmediate(() => settle(code));
+      const finish = (): void => void setImmediate(() => settle(code));
+      if (stopping) void stopping.then(finish);
+      else finish();
     });
   });
   return { done, kill };
