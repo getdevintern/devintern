@@ -63,7 +63,11 @@ export function perChangeCursorSources(change: {
   return kinds.map((kind) => `${change.provider}:${kind}:${subject}`);
 }
 
-/** Delete the cursor rows of the given sources; returns the number deleted. */
+/**
+ * Delete the cursor rows of the given sources.
+ *
+ * @returns Number of cursor rows deleted
+ */
 export function deleteCursorSources(db: Database, sources: string[]): number {
   let deleted = 0;
   // Chunk to stay well under SQLite's bound-parameter limit.
@@ -75,7 +79,12 @@ export function deleteCursorSources(db: Database, sources: string[]): number {
   return deleted;
 }
 
-/** Delete per-change cursors whose `agent_prs` rows are all closed; returns the number deleted. */
+/**
+ * Delete the per-change poll cursors of change requests whose `agent_prs` row
+ * is closed, keeping any cursor an open row still uses.
+ *
+ * @returns Number of cursor rows deleted
+ */
 export function pruneClosedChangeRequestCursors(db: Database): number {
   const rows = db
     .query(`SELECT provider, instance_url, project_path, change_number, state FROM agent_prs`)

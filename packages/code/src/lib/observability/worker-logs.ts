@@ -209,11 +209,13 @@ function parseSlice(content: string, stream: LogStream): RawEntry[] {
   const entries: RawEntry[] = [];
   for (const [seq, rawLine] of lines.entries()) {
     const line = stripAnsi(rawLine);
-    if (!line.trim()) {
+    const prefix = parseTimestampPrefix(line);
+    const message = prefix?.rest ?? line;
+    // The worker timestamps blank lines too, so check what follows the prefix.
+    if (!message.trim()) {
       continue;
     }
-    const prefix = parseTimestampPrefix(line);
-    const body = redactSecrets(prefix ? prefix.rest : line);
+    const body = redactSecrets(message);
     entries.push({
       timestamp: prefix?.timestampMs ?? null,
       level: classifyLevel(stream, line),
