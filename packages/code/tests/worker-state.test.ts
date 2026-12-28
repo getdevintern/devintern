@@ -6,7 +6,8 @@ import { tmpdir } from "os";
 
 import { WebhookQueue } from "../src/lib/state/webhook-queue";
 import { RowParseError } from "../src/lib/state/row-parse";
-import { WorkerState, parseGitHubPrUrl, recordAgentPrFromUrl } from "../src/lib/state/worker-state";
+import { recordAgentPrFromUrl } from "../src/lib/state/record-agent-pr";
+import { WorkerState, parseGitHubPrUrl } from "../src/lib/state/worker-state";
 
 /** Insert a row directly, bypassing the store, to simulate corrupted state. */
 function insertRawRow(dbPath: string, sql: string): void {

@@ -28,8 +28,8 @@ mock.module("@devintern/agent-harness", () => ({
       },
     };
   },
-  reapTree: (_child: unknown, signal: string) => {
-    signals.push(signal);
+  stopTree: async () => {
+    signals.push("stop");
   },
 }));
 
@@ -291,7 +291,7 @@ describe("runAgentProcess", () => {
       clock.advance(59_999);
       expect(signals).toEqual([]);
       clock.advance(1);
-      expect(signals).toEqual(["SIGTERM"]);
+      expect(signals).toEqual(["stop"]);
       child.emit("close", null);
       const exit = await pending;
       expect(exit.kind).toBe("usage_limited");
@@ -325,7 +325,7 @@ describe("runAgentProcess", () => {
   test("a timeout wins over a usage limit in the output", async () => {
     const exit = await run(async (c) => {
       await Bun.sleep(30);
-      expect(signals).toEqual(["SIGTERM"]);
+      expect(signals).toEqual(["stop"]);
       c.stdout.emit("data", Buffer.from("rate limit"));
       c.emit("close", null);
     }, 0.0001);

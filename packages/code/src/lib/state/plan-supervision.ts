@@ -199,6 +199,7 @@ export function initSupervisionSchema(db: Database): void {
   addColumn(db, "plan_questions", "blocks_dependents INTEGER NOT NULL DEFAULT 0");
   addColumn(db, "plan_triggers", "recheck TEXT");
   addColumn(db, "plan_triggers", "pair TEXT");
+  addColumn(db, "plan_triggers", "claimed_at INTEGER");
   db.run("CREATE INDEX IF NOT EXISTS idx_plan_instructions_plan ON plan_instructions(plan_id, id)");
   db.run("CREATE INDEX IF NOT EXISTS idx_plan_questions_plan ON plan_questions(plan_id, status)");
   db.run("CREATE INDEX IF NOT EXISTS idx_plan_triggers_plan ON plan_triggers(plan_id, handled_at)");
@@ -535,9 +536,10 @@ export class PlanSupervisionStore {
   }
 
   /**
-   * Ask for a supervisor turn or a review. An identical unhandled trigger is not
-   * repeated, unless `replace` is set: then the new one takes its place, because
-   * the old one may belong to a review that is already running on older commits.
+   * Ask for a supervisor turn or a review. An identical trigger that no turn has
+   * claimed yet is not repeated; next to a claimed one the new trigger is kept,
+   * because it reports something the running turn did not see. With `replace`
+   * the new one takes the place of any unhandled one, claimed or not.
    */
   addTrigger(
     input: {
@@ -553,14 +555,16 @@ export class PlanSupervisionStore {
   ): void {
     const db = this.write();
     const existing = db
-      .query<{ id: number }, [string, string, string, string]>(
-        `SELECT id FROM plan_triggers
+      .query<{ id: number; claimed_at: number | null }, [string, string, string, string]>(
+        `SELECT id, claimed_at FROM plan_triggers
          WHERE plan_id = ? AND kind = ? AND COALESCE(task_key, '') = ? AND detail = ?
            AND handled_at IS NULL`,
       )
-      .get(input.planId, input.kind, input.taskKey ?? "", input.detail);
-    if (existing && !input.replace) return;
-    if (existing) db.run("DELETE FROM plan_triggers WHERE id = ?", [existing.id]);
+      .all(input.planId, input.kind, input.taskKey ?? "", input.detail);
+    if (!input.replace && existing.some((row) => row.claimed_at === null)) return;
+    if (input.replace) {
+      for (const { id } of existing) db.run("DELETE FROM plan_triggers WHERE id = ?", [id]);
+    }
     db.run(
       `INSERT INTO plan_triggers (plan_id, kind, task_key, detail, recheck, pair, created_at)
        VALUES (?, ?, ?, ?, ?, ?, ?)`,
@@ -659,6 +663,15 @@ export class PlanSupervisionStore {
     return (rows ?? []).map(parseTriggerRow);
   }
 
+  /** Note that a running turn has taken these triggers; {@link clearTurnRunning} lets go. */
+  claimTriggers(ids: readonly number[], now: number = Date.now()): void {
+    if (ids.length === 0) return;
+    this.write().run(
+      `UPDATE plan_triggers SET claimed_at = ? WHERE id IN (${ids.map(() => "?").join(", ")})`,
+      [now, ...ids],
+    );
+  }
+
   /** Mark triggers handled by a turn (or dropped by a cap). */
   markTriggersHandled(ids: readonly number[], now: number = Date.now()): void {
     if (ids.length === 0) return;
@@ -720,11 +733,29 @@ export class PlanSupervisionStore {
     );
   }
 
-  /** Note that the plan's turn ended; without a plan id, that no turn runs anywhere (worker start). */
+  /**
+   * Note that the plan's turn ended; without a plan id, that no turn runs
+   * anywhere (worker start, also after a crash). Triggers the turn claimed but
+   * did not handle are pending again, merged with identical newer ones.
+   */
   clearTurnRunning(planId?: string): void {
     const db = this.write();
-    if (planId === undefined) db.run("DELETE FROM plan_turns_running");
-    else db.run("DELETE FROM plan_turns_running WHERE plan_id = ?", [planId]);
+    const plan = planId ?? null;
+    db.transaction(() => {
+      db.run("DELETE FROM plan_turns_running WHERE ?1 IS NULL OR plan_id = ?1", [plan]);
+      db.run(
+        `DELETE FROM plan_triggers AS old
+         WHERE (?1 IS NULL OR plan_id = ?1) AND claimed_at IS NOT NULL AND handled_at IS NULL
+           AND EXISTS (
+             SELECT 1 FROM plan_triggers newer
+             WHERE newer.id > old.id AND newer.handled_at IS NULL AND newer.plan_id = old.plan_id
+               AND newer.kind = old.kind AND newer.detail = old.detail
+               AND COALESCE(newer.task_key, '') = COALESCE(old.task_key, '')
+           )`,
+        [plan],
+      );
+      db.run("UPDATE plan_triggers SET claimed_at = NULL WHERE ?1 IS NULL OR plan_id = ?1", [plan]);
+    })();
   }
 
   /** The turn running on the plan, if any. */

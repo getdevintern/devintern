@@ -18,7 +18,7 @@ import type { MarkdownTaskRaw } from "../trackers/markdown/markdown-task-tracker
 import { TASK_SKIP_EXIT_CODE, isWorkerChild } from "../worker/usage-limit-protocol";
 import { QUEUE_CLAIM_ENV } from "../workspace/queue-failure-reason";
 import { reportAgentSessionRunStarted } from "./agent-session-report";
-import { isConfidentialTask } from "./confidential";
+import { isConfidentialTask, storedTicketTitle } from "./confidential";
 import { writeRunOutcomeHint } from "../worker/run-outcome-protocol";
 import { resolveTriggerLabels } from "./trigger-labels";
 import { resolveRunIdentity } from "./run-identity";
@@ -122,9 +122,11 @@ export async function prepareTask(input: {
     applyStackedOnSection(taskDetails, descriptionText);
   }
 
-  // Snapshot the ticket's description as markdown for the run record so the
-  // dashboard shows what was asked even if the ticket changes or is deleted.
+  // Snapshot the ticket's title and its description as markdown for the run
+  // record so the dashboard shows what was asked even if the ticket changes or
+  // is deleted.
   recordRunTicket({
+    title: storedTicketTitle(task, markdownInput),
     description: TaskFormatter.buildTaskDescriptionMarkdown(taskDetails),
   });
   return {

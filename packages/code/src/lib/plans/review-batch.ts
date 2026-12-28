@@ -78,6 +78,8 @@ export async function runPlanReviews(run: ReviewRun): Promise<void> {
   const queue = new InjectedTaskStore(dbPath);
   try {
     for (const trigger of run.triggers) {
+      // One at a time: a review not started yet still covers an identical request.
+      plans.supervision().claimTriggers([trigger.id], run.now());
       if ((await reviewSafely(run, { plans, queue, dbPath }, trigger)) === "stop") {
         if (!run.signal.aborted) noteWaiting(run, plans);
         return;

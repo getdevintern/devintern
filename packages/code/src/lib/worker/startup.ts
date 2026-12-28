@@ -11,6 +11,7 @@
  * `worker status` and `worker service` read.
  */
 
+import type { LicenseCheckResult } from "@devintern/license-check";
 import { writeWorkerLifecycle } from "./lifecycle";
 
 /** `EX_CONFIG` from sysexits.h: a configuration error a restart cannot fix. */
@@ -21,6 +22,10 @@ const MESSAGE_LINES = 8;
 
 /** Delay before rechecking automation access after a retryable denial. */
 export const ACCESS_RETRY_DELAY_MS = 5 * 60 * 1000;
+
+/** What a running worker reads from an automation access check. */
+export type AccessCheckResult = Pick<LicenseCheckResult, "valid" | "message" | "retryable"> &
+  Partial<Pick<LicenseCheckResult, "source" | "trialEndsAt" | "trialAvailable">>;
 
 type Env = Record<string, string | undefined>;
 

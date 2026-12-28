@@ -23,7 +23,7 @@ export interface RunPrView {
   diffAvailable: boolean;
 }
 
-function prState(pr: AgentPr): RunPrView["state"] {
+export function prState(pr: AgentPr): RunPrView["state"] {
   if (pr.state === "open") return "open";
   return pr.closeReason === "merged" || pr.mergedAt !== undefined ? "merged" : "closed";
 }

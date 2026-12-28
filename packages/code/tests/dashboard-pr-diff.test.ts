@@ -21,6 +21,8 @@ import type {
   AgentPrDiffResponse,
   AgentPrDiscussionResponse,
 } from "../src/lib/observability/dashboard-pr-diff";
+import type { AgentPrSummary } from "../src/lib/observability/dashboard-agent-pr-summary";
+import { RunStore } from "../src/lib/state/run-recorder";
 import { WorkerState } from "../src/lib/state/worker-state";
 
 const GITHUB_TOKEN = "ghp_secretRepoToken";
@@ -650,5 +652,101 @@ describe("GET /api/agent-prs/discussion", () => {
 
     writeFileSync(join(dir, "workspace.toml"), "");
     expect((await getDiscussion(GITHUB_QUERY)).body).toMatchObject({ available: false });
+  });
+});
+
+describe("GET /api/agent-prs/summary", () => {
+  const PR_URL = "https://github.com/acme/backend/7";
+  const IDENTITY = {
+    provider: "github",
+    instanceUrl: "https://github.com",
+    projectPath: "acme/backend",
+    number: 7,
+    webUrl: PR_URL,
+  } as const;
+
+  async function getSummary(query: string) {
+    const response = await fetch(`http://127.0.0.1:${server.port}/api/agent-prs/summary?${query}`);
+    return {
+      status: response.status,
+      body: (await response.json()) as AgentPrSummary & { error?: string },
+    };
+  }
+
+  function recordRuns(): number {
+    const store = new RunStore(join(dir, "queue.db"));
+    const pr = { prNumber: 7, prUrl: PR_URL, repo: "acme/backend" };
+    const task = store.createRun({ origin: "task", taskKey: "DEV-1", ...pr });
+    store.setRunTicket(task, {
+      description: "# Charge in the customer's currency\n\nDetails.",
+    });
+    store.finishRun(task, "succeeded");
+    const hold = store.createRun({ origin: "auto_merge", ...pr });
+    store.finishRun(hold, "escalated", "src/a.ts matches deny pattern src/**");
+    store.close();
+    return hold;
+  }
+
+  function close(reason?: "merged"): void {
+    const state = new WorkerState(join(dir, "queue.db"));
+    state.markAgentChangeRequestClosed(IDENTITY, reason);
+    state.close();
+  }
+
+  test("serves title, state, and latest run without a token or a host request", async () => {
+    writeFileSync(join(dir, "workspace.toml"), "");
+    const hold = recordRuns();
+
+    const { status, body } = await getSummary(GITHUB_QUERY);
+
+    expect(status).toBe(200);
+    expect(body).toEqual({
+      prUrl: PR_URL,
+      state: "open",
+      title: "Charge in the customer's currency",
+      latestRun: {
+        id: hold,
+        origin: "auto_merge",
+        status: "escalated",
+        outcomeReason: "src/a.ts matches deny pattern src/**",
+        startedAt: expect.any(Number),
+        finishedAt: expect.any(Number),
+      },
+    });
+    expect(hostRequests).toEqual([]);
+  });
+
+  test("leaves out an unknown title and run", async () => {
+    expect((await getSummary(GITHUB_QUERY)).body).toEqual({ prUrl: PR_URL, state: "open" });
+  });
+
+  test("tells merged from closed, also for PRs the diff route does not list", async () => {
+    close();
+    expect((await getSummary(GITHUB_QUERY)).body).toEqual({ prUrl: PR_URL, state: "closed" });
+    expect((await getDiff(GITHUB_QUERY)).status).toBe(404);
+
+    register("github", "acme/backend", 10);
+    const state = new WorkerState(join(dir, "queue.db"));
+    state.markAgentChangeRequestClosed(
+      { ...IDENTITY, number: 10, webUrl: "https://github.com/acme/backend/10" },
+      "merged",
+    );
+    state.close();
+    expect((await getSummary("provider=github&repo=ACME/backend&number=10")).body).toMatchObject({
+      state: "merged",
+      mergedAt: expect.any(Number),
+    });
+  });
+
+  test("refuses bad queries, unknown PRs, and callers without read access", async () => {
+    expect((await getSummary("provider=github&number=7")).status).toBe(400);
+    expect((await getSummary("provider=github&repo=acme/backend&number=99")).status).toBe(404);
+    expect((await getSummary(`${GITHUB_QUERY}&instance=https://other.example`)).status).toBe(404);
+    anonymousRead = false;
+    const refused = await realFetch(
+      `http://127.0.0.1:${server.port}/api/agent-prs/summary?${GITHUB_QUERY}`,
+      { headers: { host: "dash.example" } },
+    );
+    expect(refused.status).toBe(403);
   });
 });

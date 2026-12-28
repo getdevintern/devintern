@@ -27,7 +27,13 @@ const FOLLOW_UP_ORIGINS: ReadonlySet<RunOrigin> = new Set([
 ]);
 
 /** The PR's state; `named` adds its number where the heading is not the PR itself. */
-export function PrStateLabel({ pr, named }: { pr: RunPullRequest; named: boolean }) {
+export function PrStateLabel({
+  pr,
+  named,
+}: {
+  pr: Pick<RunPullRequest, "state" | "prNumber">;
+  named: boolean;
+}) {
   const { label, tone, icon: Icon } = PR_STATES[pr.state];
   return (
     <span data-pr-state={pr.state} className="inline-flex items-center gap-1.5">

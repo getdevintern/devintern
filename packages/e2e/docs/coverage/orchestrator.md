@@ -179,7 +179,7 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Surface: `devintern worker` supervisor
 - Status: `default`
 - Evidence: `tests/local/orchestrator-supervisor-limits.test.ts` (`bun run --filter @devintern/e2e test`; single file: `bun test tests/local/orchestrator-supervisor-limits.test.ts` from `packages/e2e`): with `max_turns_per_task = 1`, the first failure of a task starts a turn that retries it; the second starts none (still 12 s later), records one `supervisor_capped` event, and opens a rules question that names the limit. `worker plans answer` starts one more turn whose prompt holds the answer; it retries the task, the plan completes, and the counts stay at one charged turn and one person turn
-- Missing: The per-plan `max_supervisor_turns` cap (including `0`) and the 100 person-turn ceiling. The scripted agent cannot detect agent CLI drift, so live behavior is unproven. Observed (unconfirmed intent): when the retried task fails again with the same message while the turn that retried it is still running, the second failure is lost. Its trigger is deduplicated against the one that turn still holds, both are marked handled when the turn ends, and the plan completes with a failed task, no `supervisor_capped`, and no question (`addTrigger` in `state/plan-supervision.ts`). Reproduced with the built CLI; the test avoids it by holding the second failure until the turn has ended
+- Missing: The per-plan `max_supervisor_turns` cap (including `0`) and the 100 person-turn ceiling. The scripted agent cannot detect agent CLI drift, so live behavior is unproven. A second failure with the same message that arrives while the retrying turn still runs is covered by unit tests only (`packages/code/tests/plan-supervisor.test.ts`); the e2e test holds the second failure until the turn has ended
 - Last reviewed: 2026-12-27
 
 ### e2e-orchestrator-supervisor-plan-repair: a turn rewrites a pending brief and adds a dependency
@@ -198,14 +198,38 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Missing: A window that expires by itself, Codex, and the limit form Claude Code emits in `stream-json` output. The fake cannot detect provider or agent CLI drift, so live behavior is unproven. Observed (unconfirmed intent): a supervisor turn does not detect that `stream-json` form. With the captured output `packages/agent-harness/tests/fixtures/usage-limits/claude-code/five-hour-limit-events.json` as the turn's stdout, the turn is counted, recorded as `supervisor_turn_done` with the limit message as its reason, no `supervisor_waiting` is recorded, and the person gets a "changed nothing" question. `assistant/harness-turn.ts` classifies the raw output as text instead of using the harness's event classifier. Reproduced with the built CLI; not asserted by a test
 - Last reviewed: 2026-12-27
 
+### e2e-orchestrator-temporary-failure-retry: a 503 is retried after its wait, without a turn or a question
+
+- Surface: `devintern worker` surface
+- Status: `default`
+- Evidence: `tests/local/orchestrator-auto-retry.test.ts`: the agent stops on `API Error: 503 Service Unavailable`; one `retry_scheduled` event with that reason and `retry 1 of 3 in 60s`; no `needs_judgment`, turn, or question; another queued task runs while the retried one stays pending, also 20 s before the wait ends; past it the task runs once more and succeeds, its dependent runs, and the completed plan's report names the retry
+- Missing: The other temporary causes (network errors, a harness that will not start, a worker restart) and the growing wait of later retries. The failure is a fake agent's output, so a change in how a real provider or CLI words a 5xx is not detected.
+- Last reviewed: 2026-12-28
+
+### e2e-orchestrator-auto-retry-limit: `max_auto_retries` stops retrying and hands the failure to a turn
+
+- Surface: `devintern worker` surface
+- Status: `default`
+- Evidence: `tests/local/orchestrator-auto-retry.test.ts`, once with `1` and once with `0`: exactly that many retries of a cause that persists (none later, with the clock an hour ahead), the dependent blocked and never run, and one turn whose briefing says the automatic retries are used up. Skips where Unix sockets are refused
+- Missing: Larger limits. A fake agent cannot detect provider drift. Not yet seen passing as a whole: written where Unix sockets are refused, so only the steps before the turn's reply were run (on 2026-12-28); the briefing assertions have not run.
+- Last reviewed: 2026-12-28
+
+### e2e-orchestrator-max-supervisor-turns: past the per-plan cap the supervisor asks instead of acting
+
+- Surface: `devintern worker` surface / `devintern worker plans`
+- Status: `default`
+- Evidence: `tests/local/orchestrator-plan-turn-cap.test.ts`. With `0`: a real failure, an answer, and `worker plans instruct` each start no turn and record a question naming the limit; charged and person turns stay 0. With `1`: the first failing task uses the turn, the second asks, and the answer's turn retries it and counts as a person turn, not a charged one (skips where Unix sockets are refused)
+- Missing: The default limit sized to the plan and the 100 uncharged-turn ceiling. A fake agent cannot detect provider drift. The `1` scenario is not yet seen passing as a whole: written where Unix sockets are refused, so its steps after the first turn's reply that need that turn or the answer's turn have not all run. Observed (unconfirmed intent): with `0`, answering the cap's question only records the same kind of question again. The settings table says `0` makes the supervisor always ask, but "Questions" says an answer goes to the next supervisor turn, which starts right away.
+- Last reviewed: 2026-12-28
+
 ## Backlog
 
 Priority numbers are the global ranking from the
 [index](../coverage-matrix.md#priority-backlog); lower runs first.
 
-- Priority 21: Supervisor turns (`gap`): the per-plan `max_supervisor_turns` cap. The per-task cap, an added dependency, a brief rewrite, answering a question, retry, a refused call, a fix-up task, and a contract amendment are covered; the scriptable supervisor harness is `helpers/fake-supervisor-agent.ts`.
+- ~~Priority 21: Supervisor turns (`gap`): the per-plan `max_supervisor_turns` cap, covered by `e2e-orchestrator-max-supervisor-turns`. The per-task cap, an added dependency, a brief rewrite, answering a question, retry, a refused call, a fix-up task, and a contract amendment are covered; the scriptable supervisor harness is `helpers/fake-supervisor-agent.ts`.~~
 - ~~Priority 22: Conformance review (`gap`): verdicts and the follow-up turn need the scriptable supervisor harness plus a fake `gh pr diff`. The path where the diff cannot be read is covered by `e2e-orchestrator-conformance-diff-unreadable`; verdicts still need an agent turn.~~
-- Priority 23: Temporary-failure auto-retry (`gap`): backoff starts at one minute, so it needs a slow test or a clock control.
+- ~~Priority 23: Temporary-failure auto-retry (`gap`): backoff starts at one minute, so it needs a slow test or a clock control. Covered by `e2e-orchestrator-temporary-failure-retry` and `e2e-orchestrator-auto-retry-limit`.~~
 - Priority 24: Usage-limit waits (`gap`) for plan tasks. A usage-limited supervisor turn is covered by `e2e-orchestrator-supervisor-usage-limit`.
 - ~~Priority 25: `pause_plan` and `resume_plan` (`gap`), including events handled after resume.~~
 - Priority 26: `instruct_plan_supervisor` (`gap`): the CLI reply and refusals are covered; the MCP tool itself is not.
@@ -293,4 +317,13 @@ bun run --filter @devintern/e2e test
 ```sh
 bun run --filter @getdevintern/code build
 cd packages/e2e && bun test tests/local/orchestrator-supervisor-limits.test.ts
+```
+
+### Orchestrator automatic retries and the per-plan turn cap
+
+`tests/local/orchestrator-auto-retry.test.ts` (a 503 retried after its wait; `max_auto_retries` of 1 and 0) and `tests/local/orchestrator-plan-turn-cap.test.ts` (`max_supervisor_turns` of 0 and 1) use `helpers/supervised-local-plans.ts`: the plan fixture (no PRs), the scripted agent (`failureMessage` sets what a failing run prints), and a refusing proxy. `installShiftedClock` moves the clock of the worker, its task processes and later CLI commands through `shifted-clock-preload.cjs`. No credentials or network are needed, and these plans hold no tracker or forge tokens. The two tests that start no turn (the 503 retry and the cap of 0) run anywhere; the other three also need to listen on a Unix socket and skip where a sandbox refuses it. All skip when the CLI build is missing:
+
+```sh
+bun run --filter @getdevintern/code build
+cd packages/e2e && bun test --timeout 30000 tests/local/orchestrator-auto-retry.test.ts tests/local/orchestrator-plan-turn-cap.test.ts
 ```

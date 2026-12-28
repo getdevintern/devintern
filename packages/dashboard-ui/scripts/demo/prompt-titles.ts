@@ -1,6 +1,6 @@
 /**
- * Recover tracker ticket titles from what a run saved. `runs` stores only the
- * description body; the title survives in the "Task Overview" block of the
+ * Recover tracker ticket titles from what a run saved. Runs older than
+ * `runs.task_title` stored only the description body; the title survives in the "Task Overview" block of the
  * agent prompt (`- **Key**:` then `- **Summary**:`), which ends up in prompt
  * artifacts and harness transcripts.
  */

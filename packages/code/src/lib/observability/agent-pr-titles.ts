@@ -1,6 +1,7 @@
 /**
  * Titles for the dashboard's agent PR list: what each PR is about, taken from
- * the description of the task that produced it. Reads the run history only;
+ * the task that produced it: the ticket title stored with its run, or one
+ * derived from the task's description. Reads the run history only;
  * the code host is never asked.
  */
 
@@ -8,6 +9,7 @@ import { parseGitRemoteUrl } from "../code-host/provider";
 import type { DescribedRun } from "../state/run-lookups";
 import type { RunStore } from "../state/run-store";
 import type { AgentPr } from "../state/worker-state";
+import { CONFIDENTIAL_SUMMARY, isConfidentialTitle } from "../task/confidential";
 import { loadWorkspaceConfig } from "../workspace/config";
 import type { RepoConfig } from "../workspace/config";
 import { remoteParseOptions, sameRemoteProject } from "../workspace/manual-run";
@@ -15,15 +17,18 @@ import { workspaceConfigPath } from "../workspace/paths";
 import { deriveTaskTitle } from "./task-title";
 
 /**
- * Section headings many descriptions open with. Tracker tickets are stored
- * without their summary, so such a heading is all there is to derive a title
- * from; it names no PR, so none is shown.
+ * Section headings many descriptions open with. Older runs of tracker tickets
+ * were stored without the ticket's title, so such a heading is all there is to
+ * derive one from; it names no PR, so none is shown.
  */
 const SECTION_HEADING =
   /^(?:summary|description|overview|background|context|problem(?: statement)?|issue|goals?|objective|motivation|task|user story|steps to reproduce|acceptance criteria)[\s:.]*$/i;
 
 function runTitle(run: DescribedRun): string | undefined {
+  if (run.title) return run.title;
   const title = deriveTaskTitle(run.description);
+  // Runs older than the stored title kept a tagged one in their description.
+  if (isConfidentialTitle(title)) return CONFIDENTIAL_SUMMARY;
   return title && !SECTION_HEADING.test(title) ? title : undefined;
 }
 
@@ -73,9 +78,10 @@ function inSameRepo(run: DescribedRun, pr: AgentPr, matchesRepo: RepoMatcher): b
 }
 
 /**
- * Derive a title for each PR, by PR web URL; PRs without a known one are left
+ * Find a title for each PR, by PR web URL; PRs without a known one are left
  * out. Runs recorded on the PR's own URL win (the registered task's first),
- * then runs of its task key in the same repository.
+ * then runs of its task key in the same repository. A PR with any confidential
+ * run gets the neutral title, even if the ticket was only marked later.
  *
  * @param prs - Registry rows
  * @param runs - Run store to look the PRs up in (one query for all)
@@ -102,13 +108,13 @@ export function agentPrTitles(
         (run) => pr.taskKey && run.taskKey === pr.taskKey && run.prUrl !== pr.webUrl,
       ),
     ];
-    for (const run of candidates) {
+    const known = candidates.flatMap((run) => {
       const title = runTitle(run);
-      if (!title) continue;
-      if (run.prUrl !== pr.webUrl && !inSameRepo(run, pr, matchesRepo)) continue;
-      titles.set(pr.webUrl, title);
-      break;
-    }
+      if (!title) return [];
+      return run.prUrl === pr.webUrl || inSameRepo(run, pr, matchesRepo) ? [title] : [];
+    });
+    const title = known.includes(CONFIDENTIAL_SUMMARY) ? CONFIDENTIAL_SUMMARY : known[0];
+    if (title) titles.set(pr.webUrl, title);
   }
   return titles;
 }
