@@ -40,8 +40,18 @@ import {
   parseAgentPrRows,
 } from "./agent-pr-row";
 import type { AgentPr, AgentPrCloseReason, AgentPrMergeDetails } from "./agent-pr-row";
-import { listAgentPrStatsRows, listMergedAgentPrMerges, listMergedPrUrls } from "./agent-pr-stats";
-import type { AgentPrStatsRow, MergedAgentPr } from "./agent-pr-stats";
+import {
+  listAgentPrStatsRows,
+  listMergedAgentPrMerges,
+  listMergedPrUrls,
+  listRepositoryPrs,
+} from "./agent-pr-stats";
+import type {
+  AgentPrStatsRow,
+  MergedAgentPr,
+  RepositoryIdentity,
+  RepositoryPrs,
+} from "./agent-pr-stats";
 import { parseCursorRow, perChangeCursorSources } from "./poll-cursors";
 import type { Cursor } from "./poll-cursors";
 import { initWorkerStateSchema, readColumnNames } from "./worker-state-schema";
@@ -484,6 +494,14 @@ export class WorkerState {
   /** Agent PRs opened at or after `since`, for the outcomes by implementation model. */
   listAgentPrStatsRows(since: number): AgentPrStatsRow[] {
     return listAgentPrStatsRows(this.db, since);
+  }
+
+  /** One repository's agent PRs merged or closed in a period, and those open now. */
+  listRepositoryPrs(
+    repository: RepositoryIdentity,
+    inPeriod: (time: number) => boolean,
+  ): RepositoryPrs {
+    return listRepositoryPrs(this.db, repository, inPeriod);
   }
 
   /** Which of these agent PRs merged, by web URL. */

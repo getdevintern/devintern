@@ -47,7 +47,15 @@ export interface ChangeDiff {
 }
 
 /** A code host request that failed; the message is safe to show to a browser. */
-export class ChangeDiffHostError extends Error {}
+export class ChangeDiffHostError extends Error {
+  /** @param status - HTTP status, when the host answered */
+  constructor(
+    message: string,
+    readonly status?: number,
+  ) {
+    super(message);
+  }
+}
 
 function hostStatusHint(status: number): string {
   if (status === 401) return "the configured token was rejected";
@@ -78,7 +86,10 @@ export async function requestHost(
   }
   if (response.ok) return response;
   const hint = hostStatusHint(response.status);
-  throw new ChangeDiffHostError(`${host} answered ${response.status}${hint ? `: ${hint}` : ""}.`);
+  throw new ChangeDiffHostError(
+    `${host} answered ${response.status}${hint ? `: ${hint}` : ""}.`,
+    response.status,
+  );
 }
 
 /** Count added and removed lines in the hunks of a patch. */
