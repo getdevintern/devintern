@@ -82,7 +82,7 @@ Installing a skill gives your agent instructions. It does not install DevIntern,
 
 - **Setup:** the setup skill helps check or install Bun, Git, DevIntern Code, and your chosen coding agent. You still need to authorize source-control, tracker, and agent access on the worker host. See the [quick start](quick-start.md) and [relay guide](relay.md).
 - **Workspace configuration:** an existing workspace is required. The skill preserves existing settings and checks whether a change needs a live reload or restart. See [workspaces](workspaces.md).
-- **Delegation:** the target repository must be in the workspace, and the worker needs automation access (Worker Pilot or a paid license). Check that your CLI supports `devintern worker add --help`. See [Delegate Tasks to the Worker](delegation.md).
+- **Delegation:** the target repository must be in the workspace, and the worker needs automation access (Worker Pilot, a paid license, or [Free for public repositories](./worker.md#free-for-public-repositories) when the target repository is public). Check that your CLI supports `devintern worker add --help`. See [Delegate Tasks to the Worker](delegation.md).
 - **Bug reports:** check that your CLI supports `devintern report --help`. Anonymous reports need a contact email. The skill previews the redacted payload and asks before submitting. See [reporting bugs](reporting-bugs.md).
 
 The skills operate DevIntern Code. DevIntern PM and PM Desktop setup use their own [quick start](../pm/quick-start.md).
