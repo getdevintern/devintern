@@ -8,6 +8,7 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { delimiter, join, resolve } from "node:path";
 import { dashboardBaseUrl, dashboardWriteHeaders, waitForDashboardHealth } from "./dashboard";
+import type { ConfigSyncView, ProposalView } from "./dashboard-proposals";
 import { proxyEnvironment, startRecordingProxy } from "./recording-proxy";
 import type { RecordingProxy } from "./recording-proxy";
 import { UNSANDBOXED_ASSISTANT_TOML } from "./supervisor-script";
@@ -24,6 +25,8 @@ export interface ScriptedChatTurn {
   rest?: string;
   /** Propose this one replacement in workspace.toml through MCP. */
   proposeConfig?: [string, string];
+  /** Propose this task through MCP (`propose_task`); a person has to apply it. */
+  proposeTask?: { repo: string; title: string; body: string };
   /** Delegate a task for this repo that names the attached file. */
   delegate?: string;
   /** Print this on stderr and exit 1, without an answer. */
@@ -57,7 +60,21 @@ export interface StreamChunk {
 /** A stored message as `GET /api/assistant/chats/:id` returns it. */
 export interface StoredMessage {
   role: string;
-  parts: Array<{ type: string; text?: string; url?: string; input?: { proposalId?: string } }>;
+  parts: StoredPart[];
+}
+
+interface StoredPart {
+  type: string;
+  text?: string;
+  url?: string;
+  input?: { proposalId?: string };
+  /** A tool part's result; on a proposal card, the outcome it shows. */
+  output?: unknown;
+}
+
+export interface AssistantChatOptions {
+  /** Extra lines for the `[assistant]` table, such as `auto_apply = true`. */
+  assistantToml?: string;
 }
 
 /** An open SSE response, read on demand. */
@@ -126,13 +143,18 @@ export class AssistantChatFixture {
   ) {}
 
   /** Start the worker; on failure everything already created is removed. */
-  static async start(script: ChatScript): Promise<AssistantChatFixture> {
+  static async start(
+    script: ChatScript,
+    options: AssistantChatOptions = {},
+  ): Promise<AssistantChatFixture> {
     const port = await freePort();
     const secretToml = "[repos.env]\nE2E_API_TOKEN = ";
     const worker = new WorkerFixture({
       rootPrefix: "devintern-e2e-chat-",
       dashboard: { port },
-      workspaceTomlExtra: UNSANDBOXED_ASSISTANT_TOML,
+      workspaceTomlExtra: [UNSANDBOXED_ASSISTANT_TOML, options.assistantToml ?? ""]
+        .filter(Boolean)
+        .join("\n"),
       // A worker with no configured work refuses to start; this one is never due.
       automations: [{ id: "e2e-never", cron: "0 0 1 1 *", prompt: "Never due.", openPr: false }],
     });
@@ -179,6 +201,10 @@ export class AssistantChatFixture {
 
   get workspaceToml(): string {
     return readFileSync(join(this.worker.workspaceDir, "workspace.toml"), "utf8");
+  }
+
+  set workspaceToml(text: string) {
+    writeFileSync(join(this.worker.workspaceDir, "workspace.toml"), text);
   }
 
   entries<K extends ChatAgentEntry["kind"]>(kind: K) {
@@ -244,6 +270,34 @@ export class AssistantChatFixture {
     return chat.messages;
   }
 
+  /** The proposal card in the chat's latest reply, as stored. */
+  async latestCard(chatId: string): Promise<{ id: string; type: string; output: unknown }> {
+    const card = (await this.messages(chatId)).at(-1)?.parts.find((part) => part.input?.proposalId);
+    if (!card) throw new Error(`the latest reply in ${chatId} has no proposal card`);
+    return { id: card.input!.proposalId!, type: card.type, output: card.output };
+  }
+
+  /** `devintern worker proposals show <id> --json`. */
+  async proposal(id: string): Promise<ProposalView> {
+    return JSON.parse(await this.cli(["worker", "proposals", "show", id, "--json"]));
+  }
+
+  /** Poll `GET /api/workspace` until the worker confirms a config applied after `after`. */
+  async waitForAppliedConfig(after = 0): Promise<{ appliedAt: number; maxConcurrency?: number }> {
+    const deadline = Date.now() + 30_000;
+    for (;;) {
+      const view = await this.json<ConfigSyncView>("/api/workspace");
+      const appliedAt = view.appliedConfig?.appliedAt ?? 0;
+      if (view.configSync === "applied" && appliedAt > after) {
+        return { appliedAt, maxConcurrency: view.config?.workspace.execution.maxConcurrency };
+      }
+      if (Date.now() > deadline) {
+        throw new Error(`no applied config; last configSync=${view.configSync}`);
+      }
+      await Bun.sleep(100);
+    }
+  }
+
   async cli(args: string[]): Promise<string> {
     const result = await this.worker.runCli(args);
     this.responses.push(result.stdout, result.stderr);
@@ -251,12 +305,17 @@ export class AssistantChatFixture {
     return result.stdout;
   }
 
-  /** No response or output holds the credential, and nothing tried to leave the machine. */
-  async assertContained(): Promise<void> {
+  /** No response or output so far holds the credential; the error never prints it. */
+  assertNoLeak(): void {
     const output = [...this.responses, this.worker.logs, JSON.stringify(this.entries("turn"))];
     for (const form of [this.secret, encodeURIComponent(this.secret)]) {
       if (output.some((text) => text.includes(form))) throw new Error("the credential leaked");
     }
+  }
+
+  /** No response or output holds the credential, and nothing tried to leave the machine. */
+  async assertContained(): Promise<void> {
+    this.assertNoLeak();
     // Positive control: the proxy does record what reaches it.
     await fetch("http://control.e2e.invalid/", { proxy: this.proxy!.url });
     const hosts = this.proxy!.requests().map((request) => request.host);
