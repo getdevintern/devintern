@@ -67,7 +67,7 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Surface: External dependency: notifications (Slack incoming webhooks, generic JSON webhook)
 - Status: `default`
 - Evidence: `tests/local/worker-notification-delivery.test.ts` (`bun run --filter @devintern/e2e test`). A real worker with `[notifications.slack]` and `[notifications.webhook]` (`url_env`, `secret_env`) reads both endpoint URLs and the signing secret only from the workspace `.env` and posts to a loopback receiver. A failed ad-hoc task (fake agent exits non-zero) raises one high-severity `retries_exhausted` notification. The webhook gets exactly one JSON `POST` with the documented payload (`source: "devintern"`, `version: 1`, `type: "notification"`, `event: "created"`, the notification's `kind`, `severity`, `repo`, `title`, `groupKey`, and `dashboardUrl` = `<dashboard_url>/#/runs/<id>`) and `X-DevIntern-Signature: sha256=<HMAC-SHA256 of the raw body>`. Slack gets one JSON `POST` with the title, repo, and an "Open in dashboard" link under `dashboard_url`. A later tick does not resend. Re-running the same task (`worker add --resume`) folds into the same group (count 2), and within the default 60-minute `rate_limit_minutes` nothing more is sent on either channel. A new group still reaches Slack while the webhook answers HTTP 500: the webhook is tried 3 times (one try plus two retries) and given up, the Slack send is not delayed by those retries, the worker logs `webhook delivery of notification #<id> failed: webhook answered HTTP 500`, and the run outcome is unchanged. Neither body nor the worker log contains the dummy Slack token path, the signing secret, their URL-encoded forms, or the receiver URL.
-- Missing: The desktop channel (`notify-send`/`osascript` on a real notification daemon) and an inline webhook `url`. Filters, `digest_time` digests, the rate-limit release of a held repeat, resolve messages, and `worker doctor --test-notifications` have their own rows below. `retries_exhausted`, `work_spawned`, and `source_unhealthy` (see the Sentry source health rows below) are driven end to end; `escalated` and `internal_error` are unit-tested only. No real Slack workspace is contacted, so Slack's acceptance of the body and its HTTP semantics are not proven.
+- Missing: The desktop channel (`notify-send`/`osascript` on a real notification daemon) and an inline webhook `url`. Filters, `digest_time` digests, the rate-limit release of a held repeat, resolve messages, and `worker doctor --test-notifications` have their own rows below. `retries_exhausted`, `work_spawned`, and `source_unhealthy` (see the Sentry source health rows below) are driven end to end; `escalated`, `internal_error`, and `automation_broke` have their own rows at the end of this section. No real Slack workspace is contacted, so Slack's acceptance of the body and its HTTP semantics are not proven.
 - Last reviewed: 2026-12-01
 
 ### Notification test messages: `devintern worker doctor --test-notifications`
@@ -342,6 +342,30 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Missing: Live behavior is unproven (loopback receiver, simulated clock). The webhook body has no "more" text, only `total` next to at most five `top` items. A digest that fails until the next day and one with over 1,000 items are not driven.
 - Last reviewed: 2026-12-27
 
+### Notification `escalated`: a handed-back task, and its resolve on Slack (gap `e2e-services-notification-escalated`)
+
+- Surface: External dependency: notifications (Slack incoming webhooks, generic JSON webhook)
+- Status: `default`
+- Evidence: `tests/local/worker-notification-failure-kinds.test.ts` (`bun run --filter @devintern/e2e test`). The fake agent hands an ad-hoc task back as incomplete (run `escalated`, class `agent`). Slack, with the documented `kinds = ["internal_error", "escalated"]`, gets one message with the title and the reason, which names the pushed branch and the `devintern worker add --resume <key>` command. The webhook, with no filter, gets one signed `event: "created"` of kind `escalated`, severity `high`, whose body holds the reason, `Work saved on branch feature/<key>` (the branch is on the remote), and the `devintern worker add --resume <key> --message "<your reply>"` hint. Following the hint makes the task succeed and resolves the row: Slack (`notify_resolved = true`) gets one `Resolved: <title>`, the webhook gets nothing. Later ticks send nothing more. Slack shows the first body line only, so its hint mentions `--message` without the full example that the webhook body carries.
+- Missing: Escalations that are review holds, alone or in a digest; a run whose work was kept in a worktree or discarded; a hand-back through `status=blocked` or open questions. The receiver is a loopback fake, so a change in Slack's webhook format or in a customer's consumer is not detected.
+- Last reviewed: 2026-12-28
+
+### Notification `internal_error`: a failed DevIntern step, its repeat, and the credential contrast (gap `e2e-services-notification-internal-error`)
+
+- Surface: External dependency: notifications (Slack incoming webhooks, generic JSON webhook)
+- Status: `default`
+- Evidence: `tests/local/worker-notification-failure-kinds.test.ts` (`bun run --filter @devintern/e2e test`). GitHub answers the PR creation with a plain 500 after the push (`DEVINTERN_FETCH_MAX_RETRIES=0`). The run is `failed`, class `internal`, and raises only `internal_error` (`Likely DevIntern bug: publish failed`): one Slack message (the documented `kinds` filter) and one signed webhook `POST`, with no `retries_exhausted` or `escalated` on the unfiltered webhook. A second task failing the same way joins the row (`count` 2, `(×2)`), and the default rate limit holds its message on both channels. The same step answered 401 `Bad credentials` is class `environment` and raises only `source_unhealthy`; the `internal_error` row is unchanged and Slack gets nothing.
+- Missing: Other internal steps (verify, worktree setup, a crash), a network-level failure of the publish step, and the resolve of a row that spans several tasks. The fake's 500 and 401 bodies are not checked against real GitHub, and no real Slack workspace is contacted.
+- Last reviewed: 2026-12-28
+
+### Notification `automation_broke`: first failure after a success, once, until it recovers (gap `e2e-services-notification-automation-broke`)
+
+- Surface: External dependency: notifications (Slack incoming webhooks, generic JSON webhook)
+- Status: `default`
+- Evidence: `tests/local/worker-notification-failure-kinds.test.ts` (`bun run --filter @devintern/e2e test`). One automation runs four times: success, failure, failure, success. The first failure raises one `automation_broke` (severity `high`, a link to the failed run), delivered once to Slack and once, signed, to the webhook. The second failure raises nothing. The next success resolves the row, and the webhook (`notify_resolved = true`) gets one `resolved` event; Slack gets none.
+- Missing: An automation whose run escalates instead of failing, a failure of class `internal` (which raises `internal_error` too), and a failure after a trial run. Runs are made due through the stored schedule cursor and a restart, not by a real cron boundary or **Run now**. A loopback receiver cannot detect provider drift.
+- Last reviewed: 2026-12-28
+
 ## Backlog
 
 Priority numbers are the global ranking from the
@@ -533,3 +557,10 @@ Priority numbers are the global ranking from the
 - How: the same clocked worker, moved to `digest_time` (11 to 12 hours ahead) and then past the retry delay. The delegated tasks stay held by `E2E_AGENT_GATE`, so none settles and changes its item.
 - Run: `bun run --filter @devintern/e2e test`, or `bun test tests/local/worker-notification-digest-retry.test.ts` from `packages/e2e`.
 - Prerequisites: the built CLI (`bun run --filter @getdevintern/code build`); otherwise the file skips. `git` on `PATH`. No network or account. About 1 minute.
+
+### `tests/local/worker-notification-failure-kinds.test.ts`
+
+- Proves: the `escalated`, `internal_error`, and `automation_broke` rows above, one test each.
+- How: `helpers/clocked-notify-worker.ts` with its clock left at real time, for the offline GitHub, both channels, and the refusing recording proxy. Each test starts after a finished run and a delivery tick. The hand-back uses `E2E_INCOMPLETE_PROMPT_MARKER`, dropped at a restart so the re-queued task succeeds; the publish failure uses the fake's `createResponse`; the automation is made due at each restart and failed with `E2E_FAIL_ONCE_FILE`. "Nothing more was sent" is checked after two further whole delivery ticks. Every test ends with no unexpected GitHub request, no egress, and no credential outside the workspace `.env`.
+- Run: `bun run --filter @devintern/e2e test`, or `bun test --timeout 30000 ./tests/local/worker-notification-failure-kinds.test.ts` from `packages/e2e`.
+- Prerequisites: the built CLI (`bun run --filter @getdevintern/code build`); otherwise the file skips. `git` on `PATH`. No network or account. About 2 minutes for its three tests.
