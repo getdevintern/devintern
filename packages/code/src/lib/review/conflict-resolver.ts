@@ -6,7 +6,8 @@
  * (`mergeable_state: "dirty"`), the worker merges the base branch into the PR
  * branch inside the review worktree. A clean merge is committed and pushed
  * directly; a conflicted merge hands the conflicted files to the agent to
- * resolve, then verifies nothing is left unmerged before pushing.
+ * resolve, then verifies nothing is left unmerged and no conflict markers remain
+ * before pushing.
  *
  * Landing the fix is verified, not assumed: after a successful push the PR is
  * re-fetched (bounded window) to confirm GitHub sees the merge commit and no
@@ -40,7 +41,8 @@
  * and no cleanup runs. Adding a handler would need guards before those steps.
  *
  * This module orchestrates the attempts; the steps live in
- * `conflict-merge.ts` (merge and agent resolution), `conflict-push.ts`
+ * `conflict-merge.ts` (merge and agent resolution), `conflict-markers.ts`
+ * (leftover marker check), `conflict-push.ts`
  * (push, hook fixes, verification), `conflict-dependencies.ts` (reinstalls),
  * `conflict-prompts.ts`, and `conflict-comments.ts`.
  */
