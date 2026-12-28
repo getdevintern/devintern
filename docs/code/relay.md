@@ -4,7 +4,7 @@ sidebarLabel: "Relay & Connections"
 description: "Use when the worker should receive PR and tracker events in seconds through the DevIntern relay instead of polling or self-hosted webhooks."
 section: "Automation"
 order: 5
-dateModified: 2026-12-16
+dateModified: 2026-12-28
 ---
 
 # Relay (Instant Events)
@@ -46,6 +46,19 @@ For trackers, set the tracker credentials (see the table below), then run `devin
 | `devintern worker connect datadog`             | Add Datadog services as auto-fix monitors with an access token. Polls only; the relay is not used. See [Datadog Auto-fixes](./datadog-integration.md#setup) |
 | `devintern worker connect status`              | Show relay status and repositories still awaiting verification            |
 | `devintern worker connect <target> --takeover` | Move registrations another worker on your account serves to this worker. See [Multiple workers](#multiple-workers-on-one-account) |
+
+## Connecting a tracker again
+
+Running `devintern worker connect` again for `linear --api-key`, `asana`, `trello`, or `azure-devops` is safe. It looks for a webhook that already delivers to this workspace's relay URL before creating one:
+
+| The tracker has | What `connect` does |
+| --------------- | ------------------- |
+| No webhook for the URL | Creates it (`registered`) |
+| A working webhook | Keeps it (`already registered`). For Linear it also renews the signing secret |
+| A disabled webhook, or only one of the two Azure DevOps service hooks | Turns it back on, replaces it, or adds the missing one (`repaired`) |
+| Several webhooks for the URL, for example from an older CLI | Keeps one and lists the others, so you can delete them. It never deletes a working webhook |
+
+Webhooks for another board or project, such as one you connected before changing `TRELLO_DEFAULT_BOARD_ID`, are left alone. Trello and Asana only show webhooks created with the same API token, so delete the old webhook yourself when you change tokens.
 
 ## Pairing GitHub without a terminal
 
@@ -167,6 +180,8 @@ Without `--offline`, a paired workspace also gets a **Relay routes** row, which 
 | `--status` fails with "session expired or invalid" (`relay_unauthorized`) | Sign in again with `devintern worker login <method> --no-wait`, then re-run `--status`. The pending pairing is kept |
 | `--status` fails with "relay unavailable" (`relay_unavailable`) | The relay returned a server error or rate limit. Retry in a few minutes; polling keeps working meanwhile |
 | `connect` reports `registration_owned_by_other_worker` (a failure, or a warning on a connected GitHub result), or doctor says a repository "is served by worker ..." | Another worker on your account owns it. Stop that worker or leave it be, or run the connect command again with `--takeover` to move it here. See [Multiple workers](#multiple-workers-on-one-account) |
+| `connect` lists "Duplicates that deliver to the same URL" | Delete the listed webhooks where the message says. See [Connecting a tracker again](#connecting-a-tracker-again) |
+| Asana events still do not arrive after `connect asana` says "already registered" | Delete that webhook (`DELETE /webhooks/<gid>` in the Asana API) and run `connect asana` again to create a new one |
 | Worker log: "Another worker on this account uses per-worker relay routing" | This worker's CLI predates relay identities. Upgrade it and restart the worker |
 
 ## Availability

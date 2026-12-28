@@ -47,6 +47,7 @@ export type {
 
 export { PR_LINK_COMMENT_MARKER } from "./pull-request-link.ts";
 export type { PullRequestLink } from "./pull-request-link.ts";
+export type { WebhookSync } from "./webhook-sync.ts";
 
 export type {
   LinearAgentActivityContent,

@@ -49,7 +49,7 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Surface: External dependency: relay `register-source`, Azure DevOps service-hooks subscriptions
 - Status: `default`
 - Evidence: `tests/local/worker-connect-trackers.test.ts`; `bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test`. Text and `--json` success, missing variables, and a 403 on the second subscription
-- Missing: the live Azure DevOps and relay contracts; `--team`; running connect again (existing subscriptions).
+- Missing: the live Azure DevOps and relay contracts; `--team`.
 - Observed (unconfirmed intent), asserted: when the second subscription fails, the first one remains in Azure DevOps (its id is not printed) and the relay source stays registered.
 - Observed (unconfirmed intent), from the code: connect builds its client without `AZURE_DEVOPS_BASE_URL`, so the fake opt-in that other Azure DevOps commands honor does not apply; the test redirects `https://dev.azure.com` with a Bun preload instead.
 - Last reviewed: 2026-12-15
@@ -144,8 +144,8 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Gap id: `e2e-relay-worker-connect-linear-api-key`
 - Surface: External dependency: relay `register-source`, Linear GraphQL `webhookCreate`
 - Status: `default`
-- Evidence: `tests/local/worker-connect-trackers.test.ts`; `bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test`. Success: one `register-source` for `linear` with a generated 64-hex-character secret, then one `webhookCreate` with the returned ingest URL, that same secret, `allPublicTeams: true`, `resourceTypes: ["Issue"]`, and the API key as `Authorization`. Failures, each exit 1 with one error line and no stack trace: `LINEAR_API_KEY` unset, `webhookCreate.success: false`, a GraphQL `AUTHENTICATION_ERROR`, and an HTTP 401 for a wrong key. Neither the key nor the secret appears in output or fixture files.
-- Missing: the live Linear and relay contracts; `Linear-Signature` verification of later deliveries; `--json`; connecting a workspace that already has the webhook; the automatic API-key fallback on a relay without Linear OAuth.
+- Evidence: `tests/local/worker-connect-trackers.test.ts`; `bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test`. Success: one `register-source` for `linear` with a generated 64-hex-character secret, then a webhook lookup and one `webhookCreate` with the returned ingest URL, that same secret, `allPublicTeams: true`, `resourceTypes: ["Issue"]`, and the API key as `Authorization`. Failures, each exit 1 with one error line and no stack trace: `LINEAR_API_KEY` unset, `webhookCreate.success: false`, a GraphQL `AUTHENTICATION_ERROR`, and an HTTP 401 for a wrong key. Neither the key nor the secret appears in output or fixture files.
+- Missing: the live Linear and relay contracts; `Linear-Signature` verification of later deliveries; `--json`; the automatic API-key fallback on a relay without Linear OAuth.
 - Observed (unconfirmed intent), asserted: when webhook creation fails (all three Linear failures above), the relay source stays registered with its secret and stays in `relay.json`.
 - Observed (unconfirmed intent), asserted: without `LINEAR_API_KEY` no source is registered, but the key is checked only after relay requests have been sent (`issue-token` and the worker registration).
 - Last reviewed: 2026-12-27
@@ -263,15 +263,14 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Missing: the live Linear and relay contracts; `--team` with trackers other than Linear and with OAuth sign-in (stored tokens per team); inline `[teams.env]` credentials; `--team` with `--json`; an unknown team or one that uses another tracker (validation is in `worker-connect.test.ts`); a relay without team-scoped registrations; whether a worker then receives each team's events through these connections.
 - Last reviewed: 2026-12-27
 
-### `worker connect trello` and `asana` a second time (offline)
+### `worker connect` on a tracker that already has the webhook (offline)
 
 - Gap id: `e2e-relay-connect-existing-webhook`
-- Surface: External dependency: relay `register-source`, Trello and Asana webhooks
+- Surface: External dependency: relay `register-source`; Trello, Asana, and Linear webhooks; Azure DevOps service hooks
 - Status: `default`
-- Evidence: `tests/local/worker-connect-existing-webhook.test.ts`; `bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test`. The second run exits 1 with the tracker's refusal; the first webhook, the ingest URL, and `relay.json` sources are unchanged
-- Missing: the live contracts. Neither provider documents the duplicate case: Trello's 400 and text come from a user's quoted error, and Asana's 403 is reported in its forum without a body, so the fake's message text is assumed. Also the live relay returning the same ingest URL (modelled from "stable ingest URL" in the docs; if it returns a new URL, a second webhook would be created); Azure DevOps and Linear; `--json` and `--team` on the second run.
-- Observed (unconfirmed intent), asserted: connect does not look for an existing webhook, so running it again on a working setup exits 1 and reports a connect failure that does not say the connection already works.
-- Last reviewed: 2026-12-27
+- Evidence: `tests/local/worker-connect-existing-webhook.test.ts`; `bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test`. For `trello`, `asana`, `linear --api-key`, and `azure-devops`: a second run exits 0, says "already registered", and creates nothing; a disabled webhook is repaired; an extra webhook for the same URL is named and kept. Linear's webhook always ends up with the secret the relay was last given. Azure DevOps after a half-failed run gets only the missing subscription. Paging, filtering by project and URL, and failed lookups are unit-tested in `packages/task-trackers/ensure-webhooks.test.ts`
+- Missing: the live contracts. Undocumented by the providers and assumed: Trello's `active=true` re-enabling a webhook it disabled. Also assumed: the live relay returns the same ingest URL for a source, replaces Linear's secret, and keeps Asana's handshake secret when the source is registered again. `--json` and `--team` on the second run; a webhook created with another Trello or Asana token.
+- Last reviewed: 2026-12-28
 
 ## Test notes
 
@@ -477,7 +476,7 @@ accepts `register-source`, returns a per-registration ingest URL plus a
 routes: `providers/fake-trello-webhooks.ts` probes the callback with `HEAD`,
 `fake-asana-webhooks.ts` posts `X-Hook-Secret` and requires the echo (both
 through `fake-webhook-probe.ts`, loopback targets only), and
-`fake-azure-devops-hooks.ts` takes the project lookup and subscription posts.
+`fake-azure-devops-hooks.ts` serves the project lookup and subscriptions.
 `helpers/azure-devops-redirect-preload.cjs` sends `https://dev.azure.com` to the
 Azure DevOps fake. For each tracker the test proves:
 
@@ -538,10 +537,11 @@ source and team and lists every registered source.
   after both connects `worker status --json` lists both as owned with no
   conflicts. With one Linear team, `--team` can be left out.
 - `tests/local/worker-connect-existing-webhook.test.ts`: the same
-  `connect trello` or `connect asana` command twice. The fakes refuse the
-  duplicate (`refuseDuplicates`, off by default). The second run exits 1 with
-  that error and no success line; the first webhook remains, its ingest URL
-  still answers, and no credential is printed.
+  `connect trello`, `asana`, `linear --api-key`, or `azure-devops` command
+  repeated. The Trello and Asana fakes refuse a duplicate (`refuseDuplicates`,
+  off by default). The second run exits 0 and keeps the webhook, whose ingest
+  URL still answers; a disabled one is repaired; an added duplicate is named
+  and kept; no credential is printed.
 
 Prerequisite: the built CLI only. No account or network access.
 
