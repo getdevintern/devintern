@@ -249,34 +249,37 @@ test.skipIf(!existsSync(cliPath))(
 );
 
 test.skipIf(!existsSync(cliPath))(
-  "Bitbucket worker: an API 400 on every attempt stops after three runs",
+  "Bitbucket worker: after an API 400 the ticket runs once and is not re-run",
   () =>
     withWorker({ bitbucketToken: true }, async (s) => {
       s.bitbucket.rejectionMessage = REJECTION;
       await s.start();
       const ticket = await s.ticket("Expand the greeting");
-      // Observed (unconfirmed intent): the docs say a validation error is not
-      // retried, but the worker re-runs a Bitbucket 400 like a temporary one.
-      await s.settled(ticket.key, 3);
+      await s.settled(ticket.key);
       await s.quietTicks();
 
-      expect(s.worker.agentInvocations(), s.detail()).toHaveLength(3);
-      await expectUndelivered(s, ticket, 3, API_FAILURE);
-      // Every attempt leaves its own pushed branch behind.
-      const branches = [ticket.branch, `${ticket.branch}-attempt-2`, `${ticket.branch}-attempt-3`];
-      expect(await s.worker.remoteBranches(), s.detail()).toEqual(expect.arrayContaining(branches));
-      expect(s.bitbucket.requests, s.detail()).toMatchObject(
-        branches.map((name) => ({ body: { source: { branch: { name } } } })),
-      );
-      expect(s.bitbucket.requests, s.detail()).toMatchObject(
-        Array.from({ length: 3 }, () => ({ method: "POST", path: PR_ROUTE, status: 400 })),
-      );
-      const comments = await failureComments(s, ticket.key);
-      expect(comments, s.detail()).toHaveLength(3);
-      expect(comments[2], s.detail()).toContain("This was the last of 3 attempts");
-      expect(s.worker.logs, s.detail()).toContain(
-        `PR creation for ${ticket.key} failed 3 times in a row`,
-      );
+      // A validation error needs a person, so there is no second attempt.
+      expect(s.worker.agentInvocations(), s.detail()).toHaveLength(1);
+      await expectUndelivered(s, ticket, 1, API_FAILURE);
+      const branches = await s.worker.remoteBranches();
+      expect(
+        branches.filter((name) => name.startsWith(ticket.branch)),
+        s.detail(),
+      ).toEqual([ticket.branch]);
+      expect(s.bitbucket.requests, s.detail()).toMatchObject([
+        {
+          method: "POST",
+          path: PR_ROUTE,
+          status: 400,
+          body: { source: { branch: { name: ticket.branch } } },
+        },
+      ]);
+      expect(await failureComments(s, ticket.key), s.detail()).toEqual([
+        expect.stringContaining("the worker will not run this ticket again until it changes"),
+      ]);
+      expect(actionedMarker(s.worker, "linear", ticket.key), s.detail()).toMatchObject({
+        transitioned: 0,
+      });
       expect(s.worker.logs, s.detail()).toContain(`skipping ${ticket.key} (already actioned`);
     }),
   TEST_TIMEOUT_MS,
@@ -288,7 +291,10 @@ test.skipIf(!existsSync(cliPath))(
     withWorker({ bitbucketToken: true }, async (s) => {
       const { bitbucket, tracker, worker: w } = s;
       bitbucket.rejectionMessage = REJECTION;
+      bitbucket.rejectionStatus = 503;
       bitbucket.rejectionsLeft = 1;
+      // Without in-request retries, the one 503 fails the whole first run.
+      w.env.DEVINTERN_FETCH_MAX_RETRIES = "0";
       await s.start();
       const ticket = await s.ticket("Expand the greeting");
       await s.settled(ticket.key, 2);
@@ -299,7 +305,7 @@ test.skipIf(!existsSync(cliPath))(
       const retryBranch = `${ticket.branch}-attempt-2`;
       expect(await w.remoteBranches(), s.detail()).toContain(ticket.branch);
       expect(bitbucket.requests, s.detail()).toMatchObject([
-        { status: 400 },
+        { status: 503 },
         { status: 201, body: { source: { branch: { name: retryBranch } } } },
       ]);
       expect(await reportedRuns(s, ticket.key), s.detail()).toMatchObject([
