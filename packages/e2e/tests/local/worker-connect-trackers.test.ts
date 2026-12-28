@@ -61,6 +61,7 @@ function trello(): Tracker & { fake: FakeTrelloTracker } {
     expectCreated(relay, ingestUrl) {
       expect(fake.requests).toEqual([
         { method: "GET", path: `/boards/${shortId}`, credentialsMatched: true },
+        { method: "GET", path: "/tokens/<token>/webhooks", credentialsMatched: true },
         { method: "POST", path: "/webhooks", credentialsMatched: true },
       ]);
       const [webhook] = fake.webhooks.requests;
@@ -87,7 +88,6 @@ function asana(): Tracker & { fake: FakeAsanaTracker } {
   const apiToken = `e2e-asana-token/${crypto.randomUUID()}+=`;
   const fake = new FakeAsanaTracker({ apiToken });
   const project = fake.projectKey();
-  const request = `POST /api/1.0/webhooks`;
   return {
     fake,
     env: fake.environment(),
@@ -95,7 +95,13 @@ function asana(): Tracker & { fake: FakeAsanaTracker } {
     unexpectedRequests: fake.unexpectedRequests,
     requestCount: () => fake.requests.length,
     expectCreated(relay, ingestUrl) {
-      expect(fake.requests).toEqual([request]);
+      expect(fake.requests).toEqual([
+        `GET /api/1.0/projects/${project}?opt_fields=workspace.gid`,
+        expect.stringMatching(
+          new RegExp(`^GET /api/1\\.0/webhooks\\?workspace=\\d+&resource=${project}&limit=100$`),
+        ),
+        "POST /api/1.0/webhooks",
+      ]);
       const [webhook] = fake.webhooks.requests;
       expect(fake.webhooks.requests).toEqual([
         { resource: project, target: ingestUrl, status: 201, gid: webhook!.gid! },
@@ -352,9 +358,9 @@ function expectLinearSource(fixture: ConnectFixture<Tracker>, tracker: LinearTra
   return { ingestUrl, secret };
 }
 
-/** The single mutation carried the expected input, the relay's secret, and the API key. */
+/** After the lookup, the single mutation carried the expected input, the relay's secret, and the API key. */
 function expectWebhookCreate(tracker: LinearTracker, ingestUrl: string, secret: string): void {
-  expect(tracker.fake.operations).toEqual(["CreateWebhook"]);
+  expect(tracker.fake.operations).toEqual(["Webhooks", "CreateWebhook"]);
   expect(tracker.fake.unauthorizedRequests).toBe(0);
   const { requests } = tracker.fake.webhooks;
   expect(requests).toHaveLength(1);
@@ -457,7 +463,7 @@ cliTest(
       const body = await linearAuthenticationError().text();
       expectSingleFailureLine(result, `❌ Linear connect failed: Linear API error (401): ${body}`);
       expectLinearSource(fixture, tracker);
-      // The mutation is sent once; the fake refuses the key before reading it.
+      // The webhook lookup is refused, so no mutation follows.
       expect(tracker.fake.unauthorizedRequests).toBe(1);
       expect(tracker.fake.webhooks.requests).toEqual([]);
       expect(fixture.storedSources()).toEqual([{ source: "linear" }]);

@@ -16,7 +16,9 @@ import type { PullRequestLink } from "./pull-request-link.ts";
 import { readFileSync } from "node:fs";
 import { basename } from "node:path";
 import { markdownToHtmlDescription } from "@devintern/text-formatter";
+import { ensureAzureDevOpsWebhooks } from "./azure-devops-webhooks.ts";
 import { mimeTypeFromFilename } from "./mime.ts";
+import type { WebhookSync } from "./webhook-sync.ts";
 import {
   parseComments,
   parseCreatedCommentId,
@@ -148,7 +150,7 @@ export class AzureDevOpsClient {
    * @param method - HTTP method (default `GET`).
    * @param body - Optional request body (JSON or patch document).
    * @param contentType - Request content type (default `application/json`).
-   * @returns Parsed JSON response body.
+   * @returns Parsed JSON response body, or `undefined` for a `DELETE`.
    * @throws When the response status is not OK.
    */
   private async request(
@@ -179,46 +181,32 @@ export class AzureDevOpsClient {
       throw new Error(`Azure DevOps API error (${response.status}): ${errorText}`);
     }
 
-    return response.json();
+    // A delete answers with an empty body.
+    return method === "DELETE" ? undefined : response.json();
   }
 
   /**
-   * Register Service Hook web-hook subscriptions for work item events.
-   *
-   * Creates one subscription each for `workitem.created` and
-   * `workitem.updated`, scoped to the configured project and pointing at the
-   * target URL. Service Hooks carry no signature; the target URL itself must
-   * be unguessable.
+   * Make sure a project's work item created and updated events are delivered
+   * to a URL. Service Hooks carry no signature; the URL itself must be
+   * unguessable.
    *
    * @param targetUrl - Webhook target URL (e.g. a relay ingest URL).
    * @param project - Optional project name override.
-   * @returns Ids of the created subscriptions.
-   * @throws When the Azure DevOps API request fails.
+   * @throws When an Azure DevOps API request fails.
    */
-  async createWorkItemWebhooks(targetUrl: string, project?: string): Promise<{ ids: string[] }> {
+  async ensureWorkItemWebhooks(targetUrl: string, project?: string): Promise<WebhookSync> {
     const targetProject = project || this.defaultProject;
     const projectId = parseResourceId(
       await this.request(
         `${this.baseUrl}/_apis/projects/${encodeURIComponent(targetProject)}?api-version=7.0`,
       ),
     );
-
-    const ids: string[] = [];
-    for (const eventType of ["workitem.created", "workitem.updated"]) {
-      const subscriptionId = parseResourceId(
-        await this.request(`${this.baseUrl}/_apis/hooks/subscriptions?api-version=7.0`, "POST", {
-          publisherId: "tfs",
-          eventType,
-          resourceVersion: "1.0",
-          consumerId: "webHooks",
-          consumerActionId: "httpRequest",
-          publisherInputs: { projectId },
-          consumerInputs: { url: targetUrl },
-        }),
-      );
-      if (subscriptionId) ids.push(subscriptionId);
-    }
-    return { ids };
+    if (!projectId) throw new Error(`Azure DevOps returned no id for project ${targetProject}`);
+    return ensureAzureDevOpsWebhooks(
+      (path, method, body) => this.request(`${this.baseUrl}${path}`, method, body),
+      projectId,
+      targetUrl,
+    );
   }
 
   /**

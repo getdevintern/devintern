@@ -21,6 +21,8 @@ import { readFileSync } from "node:fs";
 import { basename } from "node:path";
 import { fetchWithRetry } from "@devintern/utils";
 import { mimeTypeFromFilename } from "./mime.ts";
+import { ensureTrelloWebhook } from "./trello-webhooks.ts";
+import type { WebhookSync } from "./webhook-sync.ts";
 
 export interface TrelloBoard {
   id: string;
@@ -190,23 +192,17 @@ export class TrelloClient {
   }
 
   /**
-   * Register a webhook on a model (typically a board).
+   * Make sure a model's (typically a board's) events are delivered to a URL.
    *
-   * Trello probes the callback URL with HEAD during creation; the target
-   * must answer 200 for the webhook to be accepted.
+   * Trello probes the callback URL with HEAD when a webhook is created; the
+   * target must answer 200 for it to be accepted.
    *
    * @param callbackUrl - Webhook target URL (e.g. a relay ingest URL).
-   * @param idModel - Board (or other model) id to watch.
-   * @returns The created webhook id.
-   * @throws When the Trello API request or callback probe fails.
+   * @param idModel - Full (24-character) id of the board or other model.
+   * @throws When a Trello API request or the callback probe fails.
    */
-  async createWebhook(callbackUrl: string, idModel: string): Promise<{ id: string }> {
-    const data = await this.request<{ id: string }>("/webhooks", "POST", {
-      callbackURL: callbackUrl,
-      idModel,
-      description: "DevIntern relay",
-    });
-    return { id: data.id };
+  async ensureWebhook(callbackUrl: string, idModel: string): Promise<WebhookSync> {
+    return ensureTrelloWebhook(this.request.bind(this), this.apiToken, callbackUrl, idModel);
   }
 
   private normalizeCardId(cardIdOrShortLink: string): string {

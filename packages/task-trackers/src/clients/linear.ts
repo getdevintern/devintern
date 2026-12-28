@@ -29,7 +29,9 @@ import type {
 } from "./linear-agent-session.ts";
 import { attachLinearPullRequest, createLinearAttachment } from "./linear-attachments.ts";
 import { describeEmptyLinearError, isLinearNotFoundError } from "./linear-errors.ts";
+import { ensureLinearWebhook } from "./linear-webhooks.ts";
 import { mimeTypeFromFilename } from "./mime.ts";
+import type { WebhookSync } from "./webhook-sync.ts";
 
 export interface LinearTeam {
   id: string;
@@ -208,26 +210,15 @@ export class LinearClient {
   }
 
   /**
-   * Register a webhook for Issue events across all public teams.
+   * Make sure Issue events of all public teams are delivered to a URL.
    *
    * @param url - Webhook target URL (e.g. a relay ingest URL).
-   * @param secret - Signing secret Linear uses for the `linear-signature` header.
-   * @returns The created webhook id.
-   * @throws When the API rejects the webhook (e.g. duplicate URL).
+   * @param secret - Signing secret Linear uses for the `linear-signature`
+   *   header. A webhook that already exists for `url` is switched to it.
+   * @throws When Linear rejects the lookup, the webhook, or its update.
    */
-  async createWebhook(url: string, secret: string): Promise<{ id: string }> {
-    const data = await this.request<{
-      webhookCreate: { success: boolean; webhook: { id: string } | null };
-    }>(
-      `mutation CreateWebhook($input: WebhookCreateInput!) {
-        webhookCreate(input: $input) { success webhook { id } }
-      }`,
-      { input: { url, secret, allPublicTeams: true, resourceTypes: ["Issue"] } },
-    );
-    if (!data.webhookCreate.success || !data.webhookCreate.webhook) {
-      throw new Error("Linear webhook creation did not succeed");
-    }
-    return { id: data.webhookCreate.webhook.id };
+  async ensureWebhook(url: string, secret: string): Promise<WebhookSync> {
+    return ensureLinearWebhook(this.request.bind(this), url, secret);
   }
 
   /**

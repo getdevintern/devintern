@@ -421,9 +421,12 @@ export class FakeTrelloTracker implements TrackerFixture {
   private async handle(request: Request): Promise<Response> {
     const url = new URL(request.url);
     // The product's default base URL ends in `/1`; the fixture base does not.
-    const path = decodeURIComponent(url.pathname).replace(/^\/1(?=\/|$)/, "");
-    const method = request.method.toUpperCase();
     const { TRELLO_API_KEY: key, TRELLO_API_TOKEN: token } = this.environment();
+    // A token in the path (`/tokens/{token}/webhooks`) is not recorded.
+    const path = decodeURIComponent(url.pathname)
+      .replace(/^\/1(?=\/|$)/, "")
+      .replace(`/tokens/${token}/`, "/tokens/<token>/");
+    const method = request.method.toUpperCase();
     const credentialsMatched =
       url.searchParams.get("key") === key && url.searchParams.get("token") === token;
     this.requests.push({ method, path, credentialsMatched });
@@ -462,6 +465,7 @@ export class FakeTrelloTracker implements TrackerFixture {
       ]);
     }
     if (path === "/search") return this.search(url);
+    if (path === "/tokens/<token>/webhooks") return this.webhooks.list();
     const boardMatch = path.match(/^\/boards\/([^/]+)$/);
     if (boardMatch?.[1]) return this.getBoard(boardMatch[1]);
 
@@ -513,6 +517,8 @@ export class FakeTrelloTracker implements TrackerFixture {
   private routePut(path: string, request: Request): Promise<Response> | undefined {
     const cardMatch = path.match(/^\/cards\/([^/]+)$/);
     if (cardMatch?.[1]) return this.updateCard(cardMatch[1], request);
+    const webhookMatch = path.match(/^\/webhooks\/([^/]+)$/);
+    if (webhookMatch?.[1]) return this.webhooks.update(webhookMatch[1], request);
 
     return undefined;
   }

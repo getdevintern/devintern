@@ -3,7 +3,9 @@ import type { PullRequestLink } from "./pull-request-link.ts";
 import { readFileSync } from "node:fs";
 import { basename } from "node:path";
 import { markdownToAsanaHtmlNotes } from "@devintern/text-formatter";
+import { ensureAsanaWebhook } from "./asana-webhooks.ts";
 import { mimeTypeFromFilename } from "./mime.ts";
+import type { WebhookSync } from "./webhook-sync.ts";
 
 /**
  * Asana REST API client
@@ -350,21 +352,21 @@ export class AsanaClient {
   }
 
   /**
-   * Register a webhook on a resource (project) targeting a URL.
+   * Make sure a project's events are delivered to a URL.
    *
-   * Asana performs its `X-Hook-Secret` handshake against the target during
-   * this call; the target must echo the header for creation to succeed.
+   * Asana performs its `X-Hook-Secret` handshake against the target when a
+   * webhook is created; the target must echo the header for it to succeed.
    *
-   * @param resourceGid - Project (or other resource) GID to watch.
+   * @param projectGid - Project GID to watch.
    * @param targetUrl - Webhook target URL (e.g. a relay ingest URL).
-   * @returns The created webhook GID.
-   * @throws When the Asana API request or handshake fails.
+   * @throws When an Asana API request or the handshake fails.
    */
-  async createWebhook(resourceGid: string, targetUrl: string): Promise<{ gid: string }> {
-    const data = await this.request<{ gid: string }>("/webhooks", "POST", {
-      data: { resource: resourceGid, target: targetUrl },
-    });
-    return { gid: data.gid };
+  async ensureWebhook(projectGid: string, targetUrl: string): Promise<WebhookSync> {
+    const api = {
+      request: this.request.bind(this),
+      requestPage: this.requestPage.bind(this),
+    };
+    return ensureAsanaWebhook(api, projectGid, targetUrl);
   }
 
   /**
