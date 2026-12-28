@@ -17,7 +17,7 @@ import type { ChangeRequestIdentity } from "../code-host/provider";
 import { PRManager } from "../code-host/manager";
 import { parsePrLabels } from "../code-host/shared";
 import { escapeRegExp } from "../report/redact";
-import { recordAgentPrFromUrl } from "../state/worker-state";
+import { recordAgentPrFromUrl } from "../state/record-agent-pr";
 import { reportAgentSessionPullRequest } from "../task/agent-session-report";
 import { linkPullRequestToTask } from "../task/link-pull-request";
 import type { TaskTrackerClient } from "../trackers/client";

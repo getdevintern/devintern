@@ -9,6 +9,7 @@
  */
 
 import { expect, test } from "bun:test";
+import { Database } from "bun:sqlite";
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { cliPath } from "../../helpers/fixture-workspace";
@@ -20,10 +21,11 @@ import {
   expectWorkerRefusesToStart,
   expectWorkerRunsTask,
   newSession,
+  pilot,
   refusal,
   withSignedInWorker,
 } from "../../helpers/signed-in-worker";
-import type { Session } from "../../helpers/signed-in-worker";
+import type { Session, SignedIn } from "../../helpers/signed-in-worker";
 import type { EntitlementAnswer, FakeLicenseServer } from "../../providers/fake-license";
 
 const cliTest = test.skipIf(!existsSync(cliPath));
@@ -39,6 +41,21 @@ const FAST_ACCESS_CHECK = [
   "--preload",
   resolve(import.meta.dir, "../../helpers/fast-access-check-tick-preload.cjs"),
 ];
+
+/** The stored `worker_access` notifications, oldest first. */
+function accessNotices({ worker }: SignedIn): Array<{ title: string; resolved: boolean }> {
+  const db = new Database(worker.dbPath, { readonly: true });
+  try {
+    return db
+      .query<{ title: string; resolved_at: number | null }, []>(
+        "SELECT title, resolved_at FROM notifications WHERE kind = 'worker_access' ORDER BY id",
+      )
+      .all()
+      .map((row) => ({ title: row.title, resolved: row.resolved_at !== null }));
+  } finally {
+    db.close();
+  }
+}
 
 /** `METHOD path status` per license request, in arrival order. */
 function routes(license: FakeLicenseServer): string[] {
@@ -80,6 +97,29 @@ cliTest(
       ]);
     }),
   90_000,
+);
+
+cliTest(
+  "a Worker Pilot close to its end stores one notification, also across a restart",
+  () =>
+    withSignedInWorker(async (context) => {
+      const { worker, license, session } = context;
+      const endsAt = new Date(Date.now() + 48 * HOUR_MS).toISOString();
+      license.answerCheck(session.accessToken, pilot(endsAt));
+
+      for (const title of ["First Pilot task", "Task after a restart"]) {
+        const task = await enqueue(worker, title);
+        worker.start();
+        await worker.waitForReady();
+        await worker.waitForSettled(task.id, 60_000);
+        await worker.stop();
+      }
+
+      expect(accessNotices(context)).toEqual([
+        { title: expect.stringMatching(/^Your Worker Pilot ends in 2 days \(/), resolved: false },
+      ]);
+    }),
+  180_000,
 );
 
 cliTest.each([
@@ -169,6 +209,15 @@ cliTest(
             "and the license server did not grant a Worker Pilot (Subscription canceled).",
         );
         expect(existsSync(cachePath)).toBe(false);
+        // This denial is retryable, so the notice waits for the next check to deny too.
+        await worker.waitFor(
+          "the paused notice",
+          () => (accessNotices(context).length > 0 ? true : undefined),
+          20_000,
+        );
+        expect(accessNotices(context)).toEqual([
+          { title: "The worker is not taking new work", resolved: false },
+        ]);
 
         const agentRuns = worker.agentInvocations().length;
         const branches = await worker.remoteBranches();
@@ -197,6 +246,9 @@ cliTest(
           "access restored",
         );
         const { runs } = await worker.waitForSettled(after.id, 60_000);
+        expect(accessNotices(context)).toEqual([
+          { title: "The worker is not taking new work", resolved: true },
+        ]);
         expect(await worker.remoteBranches()).toContain(runs.at(-1)!.branch!);
         expect(worker.agentInvocations()).toHaveLength(agentRuns + 1);
         await worker.stop();
