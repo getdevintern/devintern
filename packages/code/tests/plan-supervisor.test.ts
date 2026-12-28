@@ -892,6 +892,128 @@ describe("limits", () => {
     expect(peak).toBe(1);
   });
 
+  const retryApi = (toolbox: SupervisorToolbox) => {
+    toolbox.call("retry_task", { task: "api", reason: "try again" });
+  };
+
+  /** A turn that retries the task and ends only when released. */
+  function gatedSupervisor() {
+    const gate = Promise.withResolvers<void>();
+    const harness = makeSupervisor(undefined, {
+      launcher: async (spec) => {
+        harness.turns.push(spec);
+        retryApi(spec.toolbox);
+        return { done: gate.promise, kill: () => {} };
+      },
+    });
+    return { ...harness, release: gate.resolve, fail: gate.reject };
+  }
+
+  const pending = (planId: string) =>
+    withPlans((plans) => plans.supervision().pendingTriggers(planId));
+
+  /** The task fails, its turn retries it, and it fails the same way before the turn ends. */
+  async function failTwiceDuringTurn(supervisor: PlanSupervisor, turns: SupervisorTurnSpec[]) {
+    settle("failed", "typecheck failed");
+    await supervisor.tick();
+    while (turns.length === 0) await Bun.sleep(5);
+    settle("failed", "typecheck failed");
+    await supervisor.tick();
+  }
+
+  test("the same failure during a running turn is handled by the next one", async () => {
+    const { planId } = enqueueDefaultPlan();
+    const { supervisor, turns, release } = gatedSupervisor();
+    await failTwiceDuringTurn(supervisor, turns);
+    const [first, second] = pending(planId);
+    expect(second).toMatchObject({ kind: first!.kind, detail: first!.detail });
+    release();
+    await supervisor.idle();
+    expect(pending(planId).map((trigger) => trigger.id)).toEqual([second!.id]);
+    await supervisor.tick();
+    await supervisor.idle();
+    expect(turns).toHaveLength(2);
+    expect(pending(planId)).toEqual([]);
+  });
+
+  test("past a cap of one turn per task, that failure is asked about", async () => {
+    const { planId, api } = enqueueDefaultPlan();
+    const { supervisor, turns, release, completed, opts } = gatedSupervisor();
+    opts.settings = settings({ maxTurnsPerTask: 1 });
+    await failTwiceDuringTurn(supervisor, turns);
+    release();
+    await supervisor.idle();
+    await supervisor.tick();
+    await supervisor.idle();
+    expect(turns).toHaveLength(1);
+    expect(kinds(planId)).toContain("supervisor_capped");
+    expect(
+      readPlanView(dir, planId)!.questions.some(
+        (q) => q.taskKey === api && q.question.includes("limit of 1 supervisor turns"),
+      ),
+    ).toBe(true);
+    expect(completed).toEqual([]);
+    expect(readPlanView(dir, planId)!.status).toBe("active");
+  });
+
+  test.each([
+    ["a usage limit", new UsageLimitError("in 1 hour", "daily")],
+    ["a worker stop", undefined],
+  ])("after %s the old trigger and its newer twin are one", async (_name, error) => {
+    const { planId } = enqueueDefaultPlan();
+    const { supervisor, turns, release, fail } = gatedSupervisor();
+    await failTwiceDuringTurn(supervisor, turns);
+    const newer = pending(planId)[1]!.id;
+    if (error) fail(error);
+    else {
+      supervisor.stop();
+      release();
+    }
+    await supervisor.idle();
+    expect(pending(planId).map((trigger) => trigger.id)).toEqual([newer]);
+  });
+
+  test("identical triggers merge until a turn claims one; a crash lets the claim go", async () => {
+    const { planId } = enqueueDefaultPlan();
+    const add = () =>
+      withPlans((plans) =>
+        plans.supervision().addTrigger({ planId, kind: "failure", detail: "boom" }),
+      );
+    const claim = () =>
+      withPlans((plans) =>
+        plans.supervision().claimTriggers(pending(planId).map((trigger) => trigger.id)),
+      );
+    add();
+    add();
+    expect(pending(planId)).toHaveLength(1);
+    // The worker dies with the claim in place; a new one starts.
+    claim();
+    add();
+    add();
+    expect(pending(planId)).toHaveLength(2);
+    limits["claude-code"] = NOW + 3_600_000;
+    const { supervisor } = makeSupervisor();
+    supervisor.start(3_600_000);
+    supervisor.stop();
+    expect(pending(planId)).toHaveLength(1);
+    add();
+    expect(pending(planId)).toHaveLength(1);
+  });
+
+  test("replace takes the place of a claimed trigger too", () => {
+    const { planId } = enqueueDefaultPlan();
+    withPlans((plans) => {
+      const supervision = plans.supervision();
+      const input = { planId, kind: "interface_review", detail: "Compare", replace: true };
+      supervision.addTrigger(input);
+      const old = supervision.pendingTriggers(planId)[0]!.id;
+      supervision.claimTriggers([old]);
+      supervision.addTrigger(input);
+      expect(supervision.pendingTriggers(planId).map((trigger) => trigger.id)).not.toContain(old);
+      expect(supervision.pendingTriggers(planId)).toHaveLength(1);
+    });
+  });
+
   test("an answer is handed to the next turn, which starts right away", async () => {
     const { planId } = enqueueDefaultPlan();
     const { supervisor, turns } = makeSupervisor();
