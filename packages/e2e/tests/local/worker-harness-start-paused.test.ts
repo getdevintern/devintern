@@ -13,19 +13,25 @@ import { existsSync } from "node:fs";
 import {
   configureFailover,
   invocationCount,
+  rescheduleWhileStopped,
   settleInjectedTask as settle,
   stubDiagnostics,
 } from "../../helpers/harness-stubs";
+import { LOADED_WAIT_MS } from "../../helpers/wait-limits";
 import { cliPath, WorkerFixture } from "../../helpers/worker";
 
 const cliTest = test.skipIf(!existsSync(cliPath));
 
+/** Window of the first limit: must not expire before the worker is restarted. */
+const PAUSE_RESET = "resets in 30 minutes";
+
 /**
- * Window for the start-paused restart: long enough to outlive a stop, an
- * enqueue, and a restart (a few seconds even under a parallel suite), short
- * enough that the test then waits for it instead of faking the clock.
+ * Window the restarted worker finds, set just before it starts and then waited
+ * out in real time. Only the startup has to fit in it, so it is several times
+ * the first startup, which was measured under the same load.
  */
-const PAUSE_RESET = "resets in 15 seconds";
+const restartWindowMs = (firstStartupMs: number) =>
+  Math.min(Math.max(20_000, 4 * firstStartupMs), 120_000);
 
 cliTest(
   "a worker restarted while every harness is still usage-limited starts paused and resumes on the primary",
@@ -46,23 +52,32 @@ cliTest(
         body: "Change the greeting to Hello, world! and run bun test.",
       });
 
+      const startedAt = Date.now();
       worker.start();
-      await worker.waitForReady();
-      await worker.waitForOutput(/All harnesses in the chain are usage-limited/);
-      const windows = await worker.waitFor("both windows and the deferred row", () => {
-        const limits = worker.rateLimits();
-        return (limits["claude-code"] ?? 0) > Date.now() &&
-          (limits.codex ?? 0) > Date.now() &&
-          worker.injectedTask(first.id)?.status === "pending"
-          ? limits
-          : undefined;
-      });
-      const primaryUntil = windows["claude-code"]!;
-      expect(windows.codex, diagnostics()).toBeGreaterThan(primaryUntil);
+      await worker.waitForReady(LOADED_WAIT_MS);
+      const firstStartupMs = Date.now() - startedAt;
+      await worker.waitForOutput(
+        /All harnesses in the chain are usage-limited/,
+        LOADED_WAIT_MS,
+        "the exhausted chain",
+      );
+      const recorded = await worker.waitFor(
+        "both windows and the deferred row",
+        () => {
+          const limits = worker.rateLimits();
+          return (limits["claude-code"] ?? 0) > Date.now() &&
+            (limits.codex ?? 0) > Date.now() &&
+            worker.injectedTask(first.id)?.status === "pending"
+            ? limits
+            : undefined;
+        },
+        LOADED_WAIT_MS,
+      );
+      const recordedUntil = recorded["claude-code"]!;
+      expect(recorded.codex, diagnostics()).toBeGreaterThan(recordedUntil);
       const firstRuns = worker.runRecords(first.task_key).map((run) => run.status);
       expect(firstRuns, diagnostics()).toEqual(["deferred", "deferred"]);
-      const firstDeferral = worker.injectedDeferral(first.id);
-      expect(firstDeferral?.defer_count, diagnostics()).toBe(1);
+      expect(worker.injectedDeferral(first.id)?.defer_count, diagnostics()).toBe(1);
       await worker.stop();
 
       // Enqueue while the worker is down: `worker add --json` reports the
@@ -78,19 +93,33 @@ cliTest(
       ]);
       expect(added.exitCode, added.stderr).toBe(0);
       const parsed = JSON.parse(added.stdout.trim()) as { id: number; harnessPausedUntil?: string };
-      const pausedUntil = new Date(primaryUntil).toISOString();
-      expect(parsed.harnessPausedUntil, added.stdout).toBe(pausedUntil);
-      expect(added.stderr).toContain(`is usage-limited until ${pausedUntil}`);
+      const reportedUntil = new Date(recordedUntil).toISOString();
+      expect(parsed.harnessPausedUntil, added.stdout).toBe(reportedUntil);
+      expect(added.stderr).toContain(`is usage-limited until ${reportedUntil}`);
       const second = worker.injectedTask(parsed.id);
       expect(second?.status).toBe("pending");
 
+      // Bring the primary's window close enough to wait out, and hold the first
+      // task's backoff well past it so only the second task runs at the resume.
+      const primaryUntil = Date.now() + restartWindowMs(firstStartupMs);
+      rescheduleWhileStopped(worker, {
+        harness: "claude-code",
+        limitedUntil: primaryUntil,
+        taskId: first.id,
+        notBefore: Date.now() + 30 * 60_000,
+      });
+      const windows = worker.rateLimits();
+      const firstDeferral = worker.injectedDeferral(first.id);
+      const pausedUntil = new Date(primaryUntil).toISOString();
+
       worker.start();
-      await worker.waitForReady();
+      // Limited to the window itself: a restart that misses it never pauses.
       await worker.waitForOutput(
         /no fallback harness is available\. Deferring new agent work until /,
-        20_000,
-        "the start-paused log line",
+        primaryUntil - Date.now(),
+        "the start-paused log line inside the primary's window",
       );
+      await worker.waitForReady(LOADED_WAIT_MS);
       expect(worker.logs, diagnostics()).toContain(`Deferring new agent work until ${pausedUntil}`);
       expect(Date.now(), "the restart must finish inside the primary's window").toBeLessThan(
         primaryUntil,
@@ -99,14 +128,28 @@ cliTest(
       // While paused nothing is spawned, claimed, recorded, or charged to the
       // deferral budget. Poll until just before the window ends.
       while (Date.now() < primaryUntil - 500) {
-        expect(worker.running, diagnostics()).toBe(true);
-        expect(invocationCount(stubs.primaryInvocations), diagnostics()).toBe(1);
-        expect(invocationCount(stubs.fallbackInvocations), diagnostics()).toBe(1);
-        expect(worker.injectedTask(first.id)?.status, diagnostics()).toBe("pending");
-        expect(worker.injectedTask(parsed.id)?.status, diagnostics()).toBe("pending");
-        expect(worker.injectedDeferral(first.id), diagnostics()).toEqual(firstDeferral);
-        expect(worker.injectedDeferral(parsed.id)?.defer_count, diagnostics()).toBe(0);
-        expect(worker.runRecords(), diagnostics()).toHaveLength(2);
+        const seen = {
+          running: worker.running,
+          primary: invocationCount(stubs.primaryInvocations),
+          fallback: invocationCount(stubs.fallbackInvocations),
+          first: worker.injectedTask(first.id)?.status,
+          second: worker.injectedTask(parsed.id)?.status,
+          firstDeferral: worker.injectedDeferral(first.id),
+          secondDeferrals: worker.injectedDeferral(parsed.id)?.defer_count,
+          runs: worker.runRecords().length,
+        };
+        // A stalled test process can read past the window, after the resume.
+        if (Date.now() >= primaryUntil) break;
+        expect(seen, diagnostics()).toEqual({
+          running: true,
+          primary: 1,
+          fallback: 1,
+          first: "pending",
+          second: "pending",
+          firstDeferral,
+          secondDeferrals: 0,
+          runs: 2,
+        });
         await Bun.sleep(250);
       }
       // The restart recorded no fresh limit: it paused on the restored windows.
@@ -120,10 +163,12 @@ cliTest(
       // highest-priority harness.
       await worker.waitForOutput(
         /Usage-limit windows elapsed — resuming agent work/,
-        20_000,
+        LOADED_WAIT_MS,
         "the resume log line",
       );
-      expect(await settle(worker, second!, diagnostics), diagnostics()).toEqual(["succeeded"]);
+      expect(await settle(worker, second!, diagnostics, LOADED_WAIT_MS), diagnostics()).toEqual([
+        "succeeded",
+      ]);
       expect(invocationCount(stubs.primaryInvocations), diagnostics()).toBe(2);
       expect(invocationCount(stubs.fallbackInvocations), diagnostics()).toBe(1);
       expect(worker.agentInvocations(), diagnostics()).toEqual([{ mode: "implement" }]);
@@ -144,6 +189,6 @@ cliTest(
       await worker.dispose();
     }
   },
-  // prepare + two (20s readiness + 30s stop) + 15s window + 20s resume + 45s settle.
-  220_000,
+  // prepare, then readiness, the restart window, resume and settle under load.
+  420_000,
 );

@@ -988,14 +988,11 @@ export class FakeTrelloTracker implements TrackerFixture {
   }
 }
 
-function listRef(list: FakeTrelloList | undefined): Record<string, string> | undefined {
-  return list ? { id: list.id, name: list.name } : undefined;
-}
+const listRef = (list: FakeTrelloList | undefined): Record<string, string> | undefined =>
+  list ? { id: list.id, name: list.name } : undefined;
 
-function cardNotFound(cardId: string): Response {
-  return json({ error: `Fake Trello card not found: ${cardId}` }, 404);
-}
+const cardNotFound = (cardId: string): Response =>
+  json({ error: `Fake Trello card not found: ${cardId}` }, 404);
 
-function boardNotFound(boardId: string): Response {
-  return json({ error: `Fake Trello board not found: ${boardId}` }, 404);
-}
+const boardNotFound = (boardId: string): Response =>
+  json({ error: `Fake Trello board not found: ${boardId}` }, 404);
