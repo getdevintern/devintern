@@ -40,8 +40,10 @@ import type {
 } from "../review/dashboard-feedback";
 import type { TaskSupervisor } from "../worker/supervisor";
 import { MAX_CONCURRENCY_PER_REPO_ENV } from "../utils/review-worktree";
-import { isBotAuthored, mentionTriggerKey } from "../review/mention-trigger";
+import { isBotAuthored } from "../review/mention-trigger";
 import type { MentionKind, MentionTrigger } from "../review/mention-trigger";
+import { coalescePrFeedbackRuns } from "./pr-feedback-runs";
+import type { AddressPr } from "./pr-feedback-runs";
 import { closedPrState, replyToClosedPrMention } from "../review/closed-pr-mention";
 import type { PrStateFields } from "../review/closed-pr-mention";
 
@@ -120,6 +122,8 @@ export interface FleetEventDeps {
       signal?: AbortSignal;
       /** The @mention that triggered the run, addressed as feedback itself. */
       mention?: MentionTrigger;
+      /** The PR is the worker's own: new inline comments need no mention. */
+      agentPr?: boolean;
     },
   ) => Promise<TaskExecutionResult>;
   /** CI-fix runner (injected for tests; defaults to the CLI subprocess). */
@@ -141,85 +145,6 @@ export interface FleetEventDeps {
   verbose?: boolean;
   /** Shared workspace admission supervisor. */
   supervisor?: TaskSupervisor;
-}
-
-/** Address a PR's feedback; `mention` is the @mention that triggered the run, if any. */
-export type AddressPr = (
-  slug: string,
-  prNumber: number,
-  mention?: MentionTrigger,
-) => Promise<TaskExecutionResult>;
-
-/**
- * Serialize feedback handling per PR and collapse events received while a run
- * is active into one follow-up reconciliation. Relay, review polling, and
- * mention sweeping can all observe the same GitHub action; the follow-up run
- * re-fetches feedback after the active run has persisted its addressed marks.
- *
- * A `false` outcome from any run wins (a run did not complete cleanly);
- * otherwise the last outcome is reported, so a follow-up run that succeeded
- * clears an earlier `"deferred"`. A `"skipped"` outcome (retry gate) passes
- * through like any other non-failure.
- *
- * Mentions are never collapsed away: each distinct @mention that arrives
- * while a run is active gets its own follow-up run (a mention run also
- * collects the PR's regular review feedback, so it satisfies a plain rerun).
- */
-export function coalescePrFeedbackRuns(addressPr: AddressPr): AddressPr {
-  const active = new Map<
-    string,
-    {
-      rerunRequested: boolean;
-      pendingMentions: MentionTrigger[];
-      seenMentions: Set<string>;
-      promise: Promise<TaskExecutionResult>;
-    }
-  >();
-
-  return async (slug, prNumber, mention) => {
-    const key = `${slug.toLowerCase()}#${prNumber}`;
-    const existing = active.get(key);
-    if (existing) {
-      if (mention) {
-        const mentionKey = mentionTriggerKey(mention);
-        if (!existing.seenMentions.has(mentionKey)) {
-          existing.seenMentions.add(mentionKey);
-          existing.pendingMentions.push(mention);
-        }
-      } else {
-        existing.rerunRequested = true;
-      }
-      return existing.promise;
-    }
-
-    const state = {
-      rerunRequested: false,
-      pendingMentions: [] as MentionTrigger[],
-      seenMentions: new Set<string>(mention ? [mentionTriggerKey(mention)] : []),
-      promise: Promise.resolve(false as TaskExecutionResult),
-    };
-    state.promise = (async () => {
-      try {
-        let ok: TaskExecutionResult = true;
-        let next: MentionTrigger | undefined = mention;
-        do {
-          state.rerunRequested = false;
-          const outcome = await addressPr(slug, prNumber, next);
-          if (outcome === false || ok === false) {
-            ok = false;
-          } else {
-            ok = outcome;
-          }
-          next = state.pendingMentions.shift();
-        } while (next || state.rerunRequested);
-        return ok;
-      } finally {
-        active.delete(key);
-      }
-    })();
-    active.set(key, state);
-    return state.promise;
-  };
 }
 
 /**
@@ -257,7 +182,7 @@ export function createFleetAddressPr(deps: FleetEventDeps): AddressPr {
   const { config, workspaceDir } = deps;
   const runReview = deps.runReview ?? runAddressReviewViaCli;
 
-  return async (slug, prNumber, mention) => {
+  return async (slug, prNumber, trigger) => {
     const repo = repoBySlug(config, slug);
     if (!repo) {
       console.warn(
@@ -271,7 +196,7 @@ export function createFleetAddressPr(deps: FleetEventDeps): AddressPr {
         cwd: base,
         env: prJobEnv(config, buildFleetEventEnv(config, repo, workspaceDir)),
         signal,
-        ...(mention ? { mention } : {}),
+        ...(trigger?.kind === "agent_pr" ? { agentPr: true } : trigger && { mention: trigger }),
       });
     };
     try {

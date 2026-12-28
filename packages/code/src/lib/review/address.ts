@@ -71,6 +71,15 @@ export interface AddressReviewOptions {
    * GitHub only; typed feedback also applies to GitLab MRs.
    */
   mention?: MentionTrigger;
+  /** Internal worker mode: the PR is the worker's own (GitHub only). */
+  agentPr?: boolean;
+}
+
+/** How an `address-review` call ended, when it did not throw. */
+export interface AddressReviewResult {
+  /** False when there was no feedback to address, so no agent was started. */
+  selected: boolean;
+  provider: ReviewIdentity["provider"];
 }
 
 function readCiFeedbackFile(filePath: string): CiFailureFeedback {
@@ -737,12 +746,13 @@ function endInterruptedRun(error: unknown): void {
  *
  * @param prUrl - Full GitHub pull request or GitLab merge-request URL
  * @param options - Control push, comment marking, and verbosity
+ * @returns Whether any feedback was selected
  * @throws When the PR is not open, worktree setup fails, or agent/commit/push fails
  */
 export async function addressReview(
   prUrl: string,
   options: AddressReviewOptions = {},
-): Promise<void> {
+): Promise<AddressReviewResult> {
   const { noPush = false, noReply = false, verbose = false } = options;
 
   console.log("🔍 Parsing PR URL...");
@@ -756,7 +766,10 @@ export async function addressReview(
   if (options.mention && options.mention.kind !== "dashboard" && identity.provider !== "github") {
     console.warn("⚠️  --mention applies to GitHub PRs only; ignoring it.");
   }
-  const adapter = await createReviewAdapter(identity, verbose, { mention: options.mention });
+  const adapter = await createReviewAdapter(identity, verbose, {
+    mention: options.mention,
+    agentPr: options.agentPr,
+  });
   const { change: pr, gitAuthor } = adapter;
   console.log(`   Title: ${pr.title}`);
   console.log(`   Branch: ${pr.head.ref}`);
@@ -768,7 +781,8 @@ export async function addressReview(
     : undefined;
 
   const prepared = await prepareReviewPrompt(adapter, pr, repoSlug, prUrl, prNumber, ciFeedback);
-  if (!prepared) return;
+  const { provider } = identity;
+  if (!prepared) return { selected: false, provider };
   const { prompt, commitSummary, feedback } = prepared;
 
   // Fork PRs: the worktree below fetches and pushes `origin/<head ref>`, i.e. a
@@ -789,7 +803,7 @@ export async function addressReview(
       )
       .catch(() => {});
     endRun("failed", reason, { failure: { outcomeClass: "review_hold", stage: "fork_pr" } });
-    return;
+    return { selected: true, provider };
   }
 
   // Prepare the review worktree
@@ -856,7 +870,7 @@ export async function addressReview(
         headSha: pr.head.sha,
         answer: agentResult.stdout,
       });
-      return;
+      return { selected: true, provider };
     }
 
     // Get hook retries configuration
@@ -917,7 +931,7 @@ export async function addressReview(
     await acknowledgeIfRequested(adapter, resolution, noReply, noPush, agentResult.output);
     logReviewSuccess(identity, prNumber, prUrl, ciFeedback);
     endRun("succeeded", recordFeedbackOutcomes(resolution));
-    return;
+    return { selected: true, provider };
   } catch (error) {
     endInterruptedRun(error);
     throw error;

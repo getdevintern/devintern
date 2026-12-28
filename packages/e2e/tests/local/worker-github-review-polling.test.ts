@@ -8,7 +8,8 @@
  * then acts as a human reviewer: a `CHANGES_REQUESTED` review with an inline
  * comment. The worker's review poller must run the agent in review mode,
  * fast-forward the PR branch, reply on the comment thread, and not repeat any
- * of that on later polls. Every scenario also asserts the product called no
+ * of that on later polls. Single inline comments by the token's own user, with
+ * no review and no mention, must do the same. Every scenario also asserts the product called no
  * route the fake does not serve.
  */
 
@@ -59,8 +60,8 @@ cliTest(
     expect(worker.agentInvocations()).toEqual([{ mode: "implement" }]);
     const headBefore = fixture.remoteSha(branch)!;
 
-    // The bot's own comment is not feedback; a human review is.
-    github.addReviewComment("Looks fine, I'll leave this one.", "src/greeting.ts");
+    // The worker's own comment, under the token user's account, is not feedback; a human review is.
+    github.addReviewComment("Answered. <!-- devintern:reply -->", "src/greeting.ts");
     github.reviewComments[0]!.user.login = FAKE_GITHUB_LOGIN;
     const review = github.addReview("CHANGES_REQUESTED", "Please greet the reviewer instead.");
     const comment = github.addReviewComment(
@@ -116,4 +117,99 @@ cliTest(
     expect(worker.running, detail()).toBe(true);
   },
   180_000,
+);
+
+/** Open the worker's PR; the token user has no bot identity, so nobody can be mentioned. */
+async function openPr() {
+  const fixture = new GitHubOfflineWorker();
+  cleanups.push({ label: "GitHub offline worker", run: () => fixture.dispose() });
+  await fixture.setup();
+  const { branch, detail } = await fixture.openAgentPr();
+  const { worker, github } = fixture;
+  const reviewRuns = () => worker.agentInvocations().filter((i) => i.mode === "review").length;
+  /** GitHub's "Add single comment" by the PR's own author. */
+  const singleComment = (body: string, login = FAKE_GITHUB_LOGIN) => {
+    const review = github.addReview("COMMENTED", "", { login, type: "User" });
+    return github.addReviewComment(body, "src/greeting.ts", review);
+  };
+  /** The worker's replies; its account also wrote the top-level comments here. */
+  const threadReplies = () => github.reviewComments.filter((c) => c.in_reply_to_id !== undefined);
+  /** Polls that start after now and finish: a poll awaits its run before the next read. */
+  const morePolls = async (count = 4) => {
+    const target = github.reviewListStatuses().length + count;
+    await worker.waitFor(
+      `${count} more review polls`,
+      () => (github.reviewListStatuses().length >= target ? true : undefined),
+      60_000,
+    );
+  };
+  return {
+    fixture,
+    worker,
+    github,
+    branch,
+    detail,
+    reviewRuns,
+    singleComment,
+    threadReplies,
+    morePolls,
+  };
+}
+
+cliTest(
+  "a single inline comment without a mention is addressed once; an outsider's starts nothing",
+  async () => {
+    const s = await openPr();
+    const { fixture, worker, github, branch, detail } = s;
+    const headBefore = fixture.remoteSha(branch)!;
+
+    github.readOnlyLogins.add("e2e-outsider");
+    s.singleComment("E2E_REVIEW_GREETING: from an outsider.", "e2e-outsider");
+    await worker.waitForOutput(/by @e2e-outsider: no write access/, 60_000, "the author gate");
+    await s.morePolls();
+    expect(s.reviewRuns(), detail()).toBe(0);
+
+    const comment = s.singleComment("E2E_REVIEW_GREETING: greet the reviewer here.");
+    const headAfter = await fixture.waitForBranchHead(branch, headBefore, 90_000);
+    await Bun.$`git --git-dir=${worker.remote} merge-base --is-ancestor ${headBefore} ${headAfter}`.quiet();
+    await worker.waitForOutput(/#7 feedback addressed/, 30_000, "the settled run");
+    await s.morePolls();
+    expect(s.reviewRuns(), detail()).toBe(1);
+    expect(
+      github.reactions.map((r) => r.commentId),
+      detail(),
+    ).toEqual([comment.id]);
+    expect(s.threadReplies(), detail()).toEqual([]);
+    expect(fixture.remoteSha(branch)).toBe(headAfter);
+    expect(github.unexpectedRequests, detail()).toEqual([]);
+  },
+  240_000,
+);
+
+cliTest(
+  "two single comments get their own outcomes in one run, and the worker's reply starts none",
+  async () => {
+    const s = await openPr();
+    const { fixture, worker, github, branch, detail } = s;
+    const headBefore = fixture.remoteSha(branch)!;
+
+    // Added in one tick, so no poll sees only the first.
+    const question = s.singleComment("E2E_REVIEW_QUESTION: why this greeting?");
+    const change = s.singleComment("E2E_REVIEW_GREETING: greet the reviewer here.");
+    const headAfter = await fixture.waitForBranchHead(branch, headBefore, 90_000);
+    await worker.waitForOutput(/#7 feedback addressed/, 30_000, "the settled run");
+    await s.morePolls();
+    expect(s.reviewRuns(), detail()).toBe(1);
+    expect(
+      github.reactions.map((r) => r.commentId),
+      detail(),
+    ).toEqual([change.id]);
+    const replies = s.threadReplies();
+    expect(replies.length, detail()).toBe(1);
+    expect(JSON.stringify(replies[0]), detail()).toContain("E2E answer");
+    expect(replies[0]?.in_reply_to_id, detail()).toBe(question.id);
+    expect(fixture.remoteSha(branch)).toBe(headAfter);
+    expect(github.unexpectedRequests, detail()).toEqual([]);
+  },
+  240_000,
 );

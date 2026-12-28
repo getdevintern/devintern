@@ -8,7 +8,9 @@ import {
   exitIfWorkerProviderBlocked,
   exitIfWorkerUsageLimit,
   PR_HEAD_MOVED_EXIT_CODE,
+  isWorkerChild,
   PrHeadMovedError,
+  TASK_SKIP_EXIT_CODE,
   WORKTREE_BUSY_EXIT_CODE,
   WorktreeBusyError,
 } from "../worker/usage-limit-protocol";
@@ -85,7 +87,7 @@ export function shouldClearBaseSyncExhaustion(
 export async function runAddressReviewCommand(args: string[]): Promise<void> {
   const parsed = parseAddressReviewArgs(args);
   if (!parsed) return;
-  const { prUrl, noPush, noReply, verbose, ciFeedbackPath, expectedHeadSha, mention } = parsed;
+  const { prUrl, ...options } = parsed;
 
   if (!prUrl) {
     console.error("❌ Error: PR URL is required");
@@ -98,14 +100,12 @@ export async function runAddressReviewCommand(args: string[]): Promise<void> {
   try {
     await loadReviewEnvironment(prUrl);
     const { addressReview } = await import("./address");
-    await addressReview(prUrl, {
-      noPush,
-      noReply,
-      verbose,
-      ciFeedbackPath,
-      expectedHeadSha,
-      mention,
-    });
+    const { selected, provider } = await addressReview(prUrl, options);
+    // Tell the worker that no agent ran. Not for GitLab: its poller settles its
+    // notes on a clean exit and retries a skipped run. Manual runs exit 0.
+    if (!selected && provider === "github" && isWorkerChild()) {
+      process.exitCode = TASK_SKIP_EXIT_CODE;
+    }
   } catch (error) {
     if (exitIfWorkerUsageLimit(error) || exitIfWorkerProviderBlocked(error)) {
       return;

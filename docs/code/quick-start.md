@@ -123,7 +123,7 @@ To try your own ticket, make it match your query, for example by adding the `dev
 - `devintern worker runs` for the run list, and `devintern worker logs --level warn` for problems
 - `devintern worker prs` for the pull requests it opened
 
-The run checks the ticket is clear enough, implements it, and opens a PR. Review the PR and leave comments; the worker pushes follow-up commits to the same branch. A ticket that is too vague gets questions on the tracker instead of a PR.
+The run checks the ticket is clear enough, implements it, and opens a PR. Review the PR and leave inline comments on the diff; the worker pushes follow-up commits to the same branch. A ticket that is too vague gets questions on the tracker instead of a PR.
 
 Nothing picked up after a few minutes? Run `devintern doctor` in the checkout (in a worker repository it runs the `devintern worker doctor` checks) and see [Worker Troubleshooting](./worker-troubleshooting.md).
 
