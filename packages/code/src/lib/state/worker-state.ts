@@ -530,7 +530,8 @@ export class WorkerState {
    * Fill in how an already-closed agent PR closed (see
    * {@link listAgentPrsMissingCloseReason}). Unlike {@link markAgentPrClosed}
    * it has no close side effects, and a merge without a worker-seen time takes
-   * the host's merge time rather than now.
+   * the host's merge time rather than now. `updated_at` stays, because it says
+   * when the row closed.
    *
    * @returns Whether a row was updated
    */
@@ -543,7 +544,7 @@ export class WorkerState {
     const [hostMergedAt, mergedInto, mergedIntoDefault, changedLines] = mergeDetailParams(merge);
     return (
       this.db.run(
-        `UPDATE agent_prs SET close_reason = ?, updated_at = ?,
+        `UPDATE agent_prs SET close_reason = ?,
            merged_at = CASE WHEN ? = 'merged' THEN COALESCE(merged_at, ?) ELSE merged_at END,
            host_merged_at = COALESCE(?, host_merged_at),
            merged_into = COALESCE(?, merged_into),
@@ -553,7 +554,6 @@ export class WorkerState {
            AND state = 'closed' AND close_reason IS NULL`,
         [
           reason,
-          Date.now(),
           reason,
           hostMergedAt,
           hostMergedAt,

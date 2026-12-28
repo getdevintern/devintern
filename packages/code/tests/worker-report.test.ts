@@ -9,6 +9,7 @@ import { join } from "path";
 import { readChangeTexts } from "../src/lib/code-host/change-texts";
 import { buildPrBody } from "../src/lib/code-host/pr-body";
 import type { ChangeRequestIdentity } from "../src/lib/code-host/provider";
+import { backfillAgentPrCloseReasons } from "../src/lib/review/agent-pr-reconciler";
 import { RunStore } from "../src/lib/state/run-recorder";
 import { WorkerState } from "../src/lib/state/worker-state";
 import { runWorkerReport } from "../src/lib/worker/report-command";
@@ -339,6 +340,44 @@ Pull requests opened by DevIntern in Acme/storefront, Dec 1 to Dec 31, 2026 (Eur
     const { stdout, stderr } = await run(...december);
     expect(stdout).toStartWith("DevIntern has no pull requests to report");
     expect(stderr).toContain("1 closed pull request is left out");
+  });
+
+  test("a closed PR keeps the date it was first seen closed, until it is reopened", async () => {
+    seed([
+      { number: 1, gone: "2026-06-03T10:00:00Z" },
+      { number: 2, closed: "2026-06-04T10:00:00Z" },
+      { number: 3, closed: "2026-06-05T10:00:00Z" },
+      { number: 4, closed: "2026-06-06T10:00:00Z" },
+    ]);
+    const identity = (number: number) => ({
+      ...GITHUB,
+      projectPath: "acme/storefront",
+      number,
+      webUrl: `https://github.com/acme/storefront/pull/${number}`,
+    });
+    const state = new WorkerState(workspaceDbPath(dir));
+    const recorded = await backfillAgentPrCloseReasons({
+      workerState: state,
+      github: {
+        fetchPr: async () => ({
+          notModified: false,
+          data: { state: "closed", merged: false },
+        }),
+      },
+    });
+    expect(recorded).toBe(1);
+    state.markAgentPrClosed("acme/storefront", 2, "closed");
+    state.markAgentChangeRequestClosed(identity(3), "closed");
+    state.recordAgentChangeRequest(identity(4), {});
+    state.markAgentChangeRequestClosed(identity(4), "closed");
+    state.close();
+
+    const closedNumbers = async (month: string) => {
+      const { stdout } = await run("--repo", "web", "--offline", "--month", month);
+      return [...stdout.matchAll(/\[#(\d+)\]/g)].map((match) => Number(match[1]));
+    };
+    expect(await closedNumbers("2026-06")).toEqual([1, 2, 3]);
+    expect(await closedNumbers("2026-12")).toEqual([4]);
   });
 
   test("--output refuses to overwrite without --force", async () => {
