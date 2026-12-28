@@ -67,8 +67,8 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Surface: External dependency: source control
 - Status: `default`
 - Evidence: `tests/local/worker-github-conflict.test.ts` (`bun run --filter @devintern/e2e test`), a real `devintern worker` against `providers/fake-github-worker-pulls.ts` with `deriveMergeability`, which computes `mergeable` / `mergeable_state` from the local bare remote (`dirty` when the PR head cannot merge into the base, `clean` otherwise). After PR #7 is open, the test pushes a conflicting commit to the base branch. `conflict_resolution = "auto"`: exactly one conflict-resolution agent run, a pushed head that descends from both the old head and the new base, the base branch untouched, no `--force` in the Git log, and no further run once the fake reports `clean`. `"disabled"`: the PR stays conflicting, no run, no push. `"scheduled"` with `conflict_resolution_cron`: no run while the window is closed (a cron for the next month); with `* * * * *` the window opens and exactly one run resolves it. `WORKER_BASE_SYNC_QUIET_SECONDS=1` shortens the quiet period. Base churn: a `post-receive` hook in the bare remote advances the base with another conflicting commit while the resolution is being pushed. One advance gives one `conflict_resolution` run with two agent turns, the "merging the new tip (round 2/3)" log line, a head containing both base commits that ends `clean`, no `--force`, and no further run. Three advances fail that run after round 3 as `environment` ("still conflicting after 3 merge rounds") with the "kept advancing" PR comment.
-- Missing: Real GitHub is not exercised: `mergeable` is computed lazily by GitHub and may be `null`/`unknown` after a push, which the fake never reports. Not covered: the `behind` state, an unchanged base that is still reported conflicting after the push (`landed-but-unconfirmed`), the later-poll retry after a `base-churn` failure, a failed or exhausted conflict run, fork PR heads, `conflict_resolution_interval`, and the dashboard "open window now" action. The scheduled-open case waits for a cron minute boundary (up to about a minute).
-- Last reviewed: 2026-12-26
+- Missing: Real GitHub is not exercised. Failed and exhausted runs and an `unknown` mergeable state have their own `e2e-code-host-github-conflict-*` rows below. Not covered: the `behind` state, an unchanged base that is still reported conflicting after the push (`landed-but-unconfirmed`), the later-poll retry after a `base-churn` failure, fork PR heads, `conflict_resolution_interval`, and the dashboard "open window now" action. The scheduled-open case waits for a cron minute boundary (up to about a minute).
+- Last reviewed: 2026-12-28
 
 ### GitHub: `@mention` handling (worker sweep on a human PR)
 
@@ -314,6 +314,33 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Missing: Re-checks after a change to the safe, deny or review paths, `auto_merge_review`, `auto_merge_require_checks` or the review instructions; a re-check that turns the verdict safe; a worker restart between the hold and the change. Live behavior is unproven: a fake cannot detect a change in GitHub's real file list, checks, comments or merge API, and the reviewer is a deterministic agent.
 - Last reviewed: 2026-12-27
 
+### GitHub: a conflict the agent does not resolve pushes nothing and is reported on the PR
+
+- Gap: `e2e-code-host-github-conflict-unresolved`
+- Surface: External dependency: source control
+- Status: `default`
+- Evidence: `tests/local/worker-github-conflict-failure.test.ts` (`bun run --filter @devintern/e2e test`), a real `devintern worker` in `auto` mode, once with an agent that finishes but leaves the unmerged file and its markers alone, and once with an agent that stages a resolution and then exits non-zero. In both cases the remote PR branch keeps its head, no commit on any ref of the remote (or in the log of accepted pushes) contains a conflict marker, nothing is force-pushed, no `MERGE_HEAD` is left in the workspace (one is there while the agent runs), and the run is recorded `failed` with class `agent` and the reason. The PR gets one comment with that reason and "manual resolution needed", without the token or a local path. The next attempt on the same head, with an agent that resolves, succeeds.
+- Missing: Observed (unconfirmed intent, likely a product bug): the worker decides "unresolved" only from Git's unmerged index entries. An agent that runs `git add` on a file that still has `<<<<<<<` markers and exits 0 gets that file committed and pushed, the run is recorded `succeeded`, and the PR comment says the conflicts were resolved (seen with a one-off probe on 2026-12-28, not pinned by a test). Not covered: failures of the merge commit or push hooks, a dependency reinstall failure, a timed-out resolver, and a failure comment that GitHub rejects. Live behavior is unproven: a fake cannot detect a change in GitHub's real mergeability, comment or ref answers, and the agent is deterministic.
+- Last reviewed: 2026-12-28
+
+### GitHub: failed conflict attempts back off, stop at the budget, and restart on a new PR commit
+
+- Gap: `e2e-code-host-github-conflict-retry-and-give-up`
+- Surface: External dependency: source control
+- Status: `default`
+- Evidence: `tests/local/worker-github-conflict-failure.test.ts` (`bun run --filter @devintern/e2e test`), with `WEBHOOK_MAX_RETRIES=2` and a daemon clock the test moves. After the first failure, four more poll ticks of the conflicting PR inside the 30 s backoff start nothing; once the clock is past it, the second attempt runs. Then twelve poll ticks five hours later, with the base unmoved, start none: two agent runs, two `failed` run records (attempts 1 and 2), nothing pushed. A person's commit on the PR branch starts a new attempt 1, which resolves the conflict with one push; later polls start nothing.
+- Missing: Observed (unconfirmed intent): every failed attempt posts its own comment, so the same text appears once per attempt (twice here, three times with the default budget), and no comment says that the worker has stopped trying. Not covered: the doubling of the backoff after the second failure, the extra attempt after the base moves on (at least 3 hours later), exhaustion through worker restarts, and a worker restart between attempts. Live behavior is unproven: a fake cannot detect a change in GitHub's real mergeability, comment or ref answers, and the agent is deterministic.
+- Last reviewed: 2026-12-28
+
+### GitHub: conflict resolution waits while mergeability is `unknown`
+
+- Gap: `e2e-code-host-github-conflict-mergeable-unknown`
+- Surface: External dependency: source control
+- Status: `default`
+- Evidence: `tests/local/worker-github-conflict-failure.test.ts` (`bun run --filter @devintern/e2e test`). The base gets a conflicting commit while the fake answers `mergeable: null` / `mergeable_state: "unknown"` (`mergeabilityPending`). Over six poll ticks no agent run, run record, queued base-sync event, comment or push appears. When the same head then reports `dirty`, exactly one resolution runs and pushes, and later polls start nothing.
+- Missing: `unknown` between detecting a conflict and starting its run, `unknown` during the check after the push, and `unknown` on a PR whose attempts are used up. How long GitHub really stays `unknown` is not exercised. Live behavior is unproven: a fake cannot detect a change in GitHub's real mergeability, comment or ref answers, and the agent is deterministic.
+- Last reviewed: 2026-12-28
+
 ## Backlog
 
 Priority numbers are the global ranking from the
@@ -431,3 +458,9 @@ Run: `bun run --filter @getdevintern/code build`, then `bun test tests/local/cli
 Same worker wiring as `worker-github-auto-merge-review.test.ts`, plus a refusing recording proxy for all other HTTP(S). The fake agent's opt-in `E2E_AGENT_IMPLEMENT_FILE` makes it write only the named file, so a test decides which path the PR changes; its recorded prompts show what the reviewer was told. Seven tests prove: a review path wins over a safe path (`safe` merges, `unsafe` holds), an unlisted safe path merges unreviewed, a missing or empty rules file holds the PR until it is fixed, each edit of the rules starts one review, and a new commit starts one only with `auto_merge_recheck_on_push = true` while a policy change always does. Each "no review" phase waits for further polls of the PR and is paired with a change or setting that does start one. Every test also asserts no unknown route, no other egress, and no token in the worker log or on disk.
 
 Run: `bun run --filter @getdevintern/code build`, then `bun test tests/local/worker-github-auto-merge-policy.test.ts` from `packages/e2e` (2 to 4 minutes). Prerequisites: none beyond the built CLI; the file skips when `packages/code/dist/index.js` is missing.
+
+### `tests/local/worker-github-conflict-failure.test.ts` (default offline suite)
+
+Same worker wiring as `worker-github-conflict.test.ts`, through `helpers/github-conflict-failure.ts`. Four tests prove: an agent that leaves the conflict, or crashes after staging a resolution, changes nothing on the PR but a comment (two tests); the retry backoff, the attempt budget and the fresh start on a new commit; and the wait while mergeability is `unknown`. `E2E_AGENT_CONFLICT_OUTCOME_FILE` names a file (`unresolved` or `fail`; missing resolves) that `helpers/fake-agent.ts` reads on each conflict turn, so a test can change the agent of a running worker. `helpers/shifted-clock-preload.cjs` moves only the daemon's clock, and holds it inside the backoff while polls are counted, so a slow machine cannot let the backoff run out. A `post-receive` hook in the bare remote logs every accepted push. Every test also asserts no unknown route, no other egress (refusing proxy), and no token in the worker log, in posted bodies or on disk.
+
+Run: `bun run --filter @getdevintern/code build`, then `bun test --timeout 30000 tests/local/worker-github-conflict-failure.test.ts` from `packages/e2e` (about 1 minute). Prerequisites: none beyond the built CLI and Git 2.38+; the file skips when `packages/code/dist/index.js` is missing.

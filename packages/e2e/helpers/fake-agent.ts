@@ -771,6 +771,19 @@ if (mode === "ci" && process.env.E2E_FAIL_CI === "1") {
   console.error("E2E deliberate CI repair failure");
   process.exit(19);
 }
+// Opt-in failure of the conflict turn, read from a file so a test can change a
+// running worker's agent: `unresolved` finishes normally but leaves the markers
+// and the unmerged index alone, `fail` stages a resolution and then exits
+// non-zero. A missing file, or any other content, resolves the conflict.
+const conflictOutcomeFile = process.env.E2E_AGENT_CONFLICT_OUTCOME_FILE;
+const conflictOutcome =
+  mode === "conflict" && conflictOutcomeFile && existsSync(conflictOutcomeFile)
+    ? readFileSync(conflictOutcomeFile, "utf8").trim()
+    : undefined;
+if (conflictOutcome === "unresolved") {
+  console.log("I could not decide between the two greetings.");
+  process.exit(0);
+}
 const replacement =
   mode === "review"
     ? 'export const greeting = "Hello, reviewer!";\n'
@@ -793,6 +806,10 @@ if (mode === "conflict") {
   if (add.exitCode !== 0) {
     throw new Error(add.stdout.toString() + add.stderr.toString());
   }
+}
+if (conflictOutcome === "fail") {
+  console.error("E2E deliberate conflict resolution failure");
+  process.exit(19);
 }
 if (mode === "fail") {
   console.error("E2E deliberate implementation failure after editing the fixture");
