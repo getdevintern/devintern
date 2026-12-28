@@ -102,7 +102,7 @@ The banner also shows the work status: **Work saved on branch** (a retry continu
 
 ## Suggestions and follow-ups
 
-A run of an [automation](./automations.md#suggestions-from-automation-runs) can list follow-up suggestions. The run page shows them as cards you can **Delegate**, **Discuss** with the assistant, or **Dismiss**. Tasks created from the run, whether from a card, an assistant proposal, or by the agent itself, are listed under **Follow-ups** with their status and PR link, and each of those runs shows "Sourced from run #N". Delegating and dismissing need `act` access.
+A run of an [automation](./automations.md#suggestions-from-automation-runs) can list follow-up suggestions. The run page shows them as cards you can **Delegate**, **Discuss** with the assistant, or **Dismiss**, and the **Inbox** lists the open ones of all runs with the same actions. Tasks created from the run, whether from a card, an assistant proposal, or by the agent itself, are listed under **Follow-ups** with their status and PR link, and each of those runs shows "Sourced from run #N". Delegating and dismissing need `act` access.
 
 ## Agent time and tokens
 
