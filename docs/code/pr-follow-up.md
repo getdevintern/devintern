@@ -54,7 +54,7 @@ If you run a worker on a public repository, upgrade to a release with this check
 
 ## Merge conflicts on the agent's PRs
 
-When one of the agent's PRs falls behind its base branch, the worker merges the base into the PR branch. If that conflicts, the agent resolves the conflicted files, checking for semantic breakage as well as conflict markers. The result is pushed as a normal merge commit and a comment on the PR reports what happened. If the merge changes a lockfile, dependencies are reinstalled before hooks and the push. Stacked PRs benefit most, since merging one PR often moves the next one's base.
+When one of the agent's PRs falls behind its base branch, the worker merges the base into the PR branch. If that conflicts, the agent resolves the conflicted files, checking for semantic breakage as well as conflict markers. The result is pushed as a normal merge commit and a comment on the PR reports what happened. If a resolved file still has conflict markers, nothing is pushed and the attempt counts as failed. If the merge changes a lockfile, dependencies are reinstalled before hooks and the push. Stacked PRs benefit most, since merging one PR often moves the next one's base.
 
 The worker waits until the PR head has been quiet for a short period before acting, and retries failed attempts with backoff. New commits on the PR start a fresh attempt. To resolve one PR on demand at any time:
 
