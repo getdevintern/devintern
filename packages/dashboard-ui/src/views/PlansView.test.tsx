@@ -83,19 +83,52 @@ function plan(overrides: Partial<PlanView> = {}): PlanView {
   };
 }
 
-test("the list shows title, status, progress and age, linked to the plan page", () => {
-  const html = renderToStaticMarkup(
-    createElement(PlansTable, {
-      plans: [summary(), summary({ id: "plan_2", title: "Docs", status: "completed" })],
-      now: NOW,
-    }),
-  );
-  expect(html).toContain("Checkout retries");
-  expect(html).toContain('href="#/plans/plan_1"');
-  expect(html).toContain("3/7 done");
-  expect(html).toContain("active");
-  expect(html).toContain("completed");
-  expect(html).toContain("2h ago");
+/** Both layouts of the list; CSS shows one at a time. */
+function renderList(plans: PlanSummary[]): { table: string; cards: string } {
+  const html = renderToStaticMarkup(createElement(PlansTable, { plans, now: NOW }));
+  const split = html.indexOf("<ul");
+  expect(split).toBeGreaterThan(0);
+  return { table: html.slice(0, split), cards: html.slice(split) };
+}
+
+test("both list layouts show title, status, progress and age, linked to the plan page", () => {
+  const { table, cards } = renderList([
+    summary(),
+    summary({ id: "plan_2", title: "Docs", status: "completed" }),
+  ]);
+  for (const layout of [table, cards]) {
+    expect(layout).toContain('href="#/plans/plan_1"');
+    expect(layout).toContain("Checkout retries</a>");
+    expect(layout).toContain('href="#/plans/plan_2"');
+    expect(layout).toContain("3/7 done");
+    expect(layout).toContain("active");
+    expect(layout).toContain("completed");
+    expect(layout).toContain("2h ago");
+    // Idle supervisor, no open questions.
+    expect(layout).not.toContain("supervisor-badge");
+    expect(layout).not.toContain("question");
+  }
+});
+
+test("both list layouts flag a plan that waits for an answer", () => {
+  const { table, cards } = renderList([
+    summary({ supervisorState: "waiting_for_answer", openQuestions: 1 }),
+  ]);
+  for (const layout of [table, cards]) {
+    expect(layout).toContain('href="#/plans/plan_1"');
+    expect(layout).toContain("active");
+    expect(layout).toContain('data-state="waiting_for_answer"');
+    expect(layout).toContain("waiting for you");
+    expect(layout).toMatch(/1 question</);
+    expect(layout).toContain("3/7 done");
+    expect(layout).toContain("2h ago");
+  }
+});
+
+test("only one list layout is displayed at any width", () => {
+  const { table, cards } = renderList([summary()]);
+  expect(table).toMatch(/^<div><div class="hidden [^"]*md:block"><table/);
+  expect(cards).toMatch(/^<ul class="[^"]*md:hidden"/);
 });
 
 test("the plan page shows goal, collapsible contract, tasks, warnings and timeline", () => {
