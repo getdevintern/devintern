@@ -81,17 +81,17 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 
 - Surface: External dependency: GitHub pull request reads
 - Status: `default`
-- Evidence: `tests/local/dashboard-agent-pr-diff-github.test.ts` (first case: a PR opened by a real worker run; two and three pages of files, patches and omission reasons, the 300-file cap, description, paginated conversation comments, review and line comments, the repo's own token; also the task title on `GET /api/agent-prs`) (`bun run --filter @devintern/e2e test`)
+- Evidence: `tests/local/dashboard-agent-pr-diff-github.test.ts` (first case: a PR opened by a real worker run; two and three pages of files, patches and omission reasons, the 300-file cap, description, paginated conversation comments, review and line comments, the repo's own token; also the task title on `GET /api/agent-prs`, and title, state and latest run on `/summary` without a host request) (`bun run --filter @devintern/e2e test`)
 - Missing: GitHub App credentials; the 2 MiB total patch budget and the description/comment size limits; the Diff view in the UI (only the HTTP API is driven); the worker-embedded dashboard (the worker is stopped so it does not act on the seeded reviews).
-- Last reviewed: 2026-12-12
+- Last reviewed: 2026-12-28
 
 ### GET /api/agent-prs/diff and /discussion: bad queries, unknown PRs, missing credentials, and host errors
 
 - Surface: External dependency: GitHub pull request reads
 - Status: `default`
-- Evidence: `tests/local/dashboard-agent-pr-diff-github.test.ts` (second case: 400s, 404s, rebound Host and cross-origin write refusals, host 500/403 and truncated JSON on `/files`, a failing comment list, no token or App; first case: a rejected token) (`bun run --filter @devintern/e2e test`)
+- Evidence: `tests/local/dashboard-agent-pr-diff-github.test.ts` (second case: 400s, 404s, rebound Host and cross-origin write refusals, host 500/403 and truncated JSON on `/files`, a failing comment list, no token or App, where `/summary` still answers; first case: a rejected token) (`bun run --filter @devintern/e2e test`)
 - Missing: A failing GitHub App token request, an unreachable host, the 45 s read deadline and the route's longer idle timeout, and a PR whose repo is no longer registered. Observed (unconfirmed intent): a GET with a foreign `Origin` and a loopback `Host` is answered (200, no CORS header, so a page cannot read it), although it makes the dashboard call the code host with the repo's token.
-- Last reviewed: 2026-12-12
+- Last reviewed: 2026-12-28
 
 ### GET /api/agent-prs/diff and /discussion for a GitLab agent MR
 
