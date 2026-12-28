@@ -3,6 +3,71 @@
   min-width: 0;
 }
 
+/* What the PR is about, its state, and the worker's latest activity. */
+.prd-header {
+  margin-bottom: 12px;
+  overflow-wrap: anywhere;
+}
+
+.prd-title {
+  max-width: 72ch;
+  margin-bottom: 4px;
+  font-size: 1.25rem;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  line-height: 1.35;
+}
+
+.prd-identity,
+.prd-activity-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  font-size: 0.8125rem;
+}
+
+.prd-name {
+  min-width: 0;
+}
+
+.prd-activity {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin-top: 12px;
+  padding: 12px 16px;
+  border-width: 1px;
+  border-style: solid;
+  border-radius: 8px;
+}
+
+.prd-activity-meta {
+  color: var(--muted-foreground);
+}
+
+.prd-reason {
+  max-width: 80ch;
+  font-size: 0.875rem;
+  line-height: 1.5;
+  white-space: pre-line;
+}
+
+.prd-reason-path {
+  display: inline;
+  border-radius: 4px;
+  color: var(--primary);
+  font-weight: 500;
+  overflow-wrap: anywhere;
+  text-align: left;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.prd-reason-path:hover {
+  color: var(--foreground);
+}
+
 .prd-notice {
   margin-bottom: 12px;
   padding: 8px 12px;

@@ -12,11 +12,7 @@
 import { Database } from "bun:sqlite";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import {
-  FAKE_GITLAB_PROJECT_PATH,
-  FakeGitlabForge,
-  installForgeGitRewrite,
-} from "./fake-gitlab-forge";
+import { FakeGitlabForge, installForgeGitRewrite } from "./fake-gitlab-forge";
 import type { ForgePushHold } from "./fake-gitlab-forge";
 import { checkedCommand } from "./process";
 import { filesWithSecrets, isGitStore } from "./secret-scan";
@@ -61,6 +57,10 @@ export interface ForgeRemoteOptions {
   codeHostToken?: boolean;
   /** Hold each worker `git push` after it landed; see {@link ForgePushHold}. */
   holdPush?: ForgePushHold;
+  /** Passed to the forge; see {@link FakeGitlabForgeOptions}. */
+  projectPath?: string;
+  pathPrefix?: string;
+  decoyProjectPaths?: string[];
 }
 
 /**
@@ -84,10 +84,13 @@ export async function startForgeRemote(
     targetBranch: worker.baseBranch,
     token: options.token,
     mergeRequestCreation: { labels: options.labels ?? [] },
+    projectPath: options.projectPath,
+    pathPrefix: options.pathPrefix,
+    decoyProjectPaths: options.decoyProjectPaths,
   });
   try {
     const instanceUrl = options.instanceUrl?.(forge) ?? forge.baseUrl;
-    const remoteUrl = `${instanceUrl}/${FAKE_GITLAB_PROJECT_PATH}.git`;
+    const remoteUrl = `${instanceUrl}/${forge.projectPath}.git`;
     Object.assign(worker.env, {
       DEVINTERN_EXPERIMENTAL_GITLAB_CODE_HOST: "true",
       GITLAB_CODE_HOST_URL: instanceUrl,

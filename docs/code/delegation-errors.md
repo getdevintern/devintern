@@ -19,7 +19,7 @@ When a delegation, queue, or [read](./dashboard.md#read-dashboard-data-from-the-
 
 A command with no failure object of its own prints `{ "error": "...", "errorCode": "...", "nextSteps": [...] }`. Human-readable lines still go to stderr.
 
-This applies to `worker add`, `worker wait`, `worker task show|update`, `worker cancel`, `worker harness clear-limit`, every [read command](./dashboard.md#read-dashboard-data-from-the-command-line) (such as `worker overview`, `worker queue`, and `worker runs`), and the [`worker plans` actions](orchestrator.md#follow-and-cancel). A task that ran and failed, was cancelled, or was still running when the wait timed out also carries `errorCode` and `nextSteps`.
+This applies to `worker add`, `worker wait`, `worker task show|update`, `worker cancel`, `worker harness clear-limit`, every [read command](./dashboard.md#read-dashboard-data-from-the-command-line) (such as `worker overview`, `worker queue`, and `worker runs`), [`worker report`](./delivery-report.md), and the [`worker plans` actions](orchestrator.md#follow-and-cancel). A task that ran and failed, was cancelled, or was still running when the wait timed out also carries `errorCode` and `nextSteps`.
 
 ```json
 {

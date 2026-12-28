@@ -4,7 +4,7 @@ sidebarLabel: "Dashboard"
 description: "Use when checking what the worker is doing, reading agent transcripts, diagnosing failed runs, retrying work, or delegating an ad-hoc task from the local dashboard."
 section: "Automation"
 order: 4
-dateModified: 2026-12-26
+dateModified: 2026-12-28
 ---
 
 # Worker Dashboard
@@ -17,7 +17,7 @@ The dashboard shows what the worker has been doing: current and past runs, agent
 | **Inbox**       | Notifications: what needs you, and what DevIntern changed outside itself. See [Inbox](#inbox).                 |
 | **Runs**        | Full run history, filterable by status, origin, and [outcome class](#why-a-run-did-not-succeed). Search finds runs by part of a ticket key, title, repository, automation id, or branch, or by PR number (`1222` or `#1222`). The search, filters, and page are part of the URL, so Back, reload, and bookmarks keep them. Open a run to follow its stages, read each agent transcript, open the task or PR, retry, or report a problem. A run about one of the agent's PRs also shows whether that PR is open, merged, or closed as of the worker's last check, and **View diff** opens [its changes](#read-a-pr-diff) for open and recently merged PRs. The feasibility check also shows the predicted size of the change (small: up to 150 changed lines, medium: up to 900, large: more) with its reason, and traits such as `ux` or `security`; both are only recorded and do not affect the run. |
 | **Automations** | Recurring automations, estimations, and scheduled jobs, with **Run now**. Without any, it offers the bundled [automation packs](./automation-packs.md#add-from-the-dashboard). |
-| **Pull requests** | The agent's PRs, grouped by repository and switchable between **Open** (awaiting review, oldest first) and **Merged** (up to the 50 most recently merged, newest first), each linked to its ticket. The repository with the first PR in that order is listed first. Merges are recorded when the worker sees them, so PRs merged before this feature and PRs closed without merging are not listed. **Last activity** shows the worker's latest run on each PR (such as an auto-merge escalation or a CI fix), with its status and reason, and links to that run. **Diff** opens the changes, description, and comments in place; see [Read a PR diff](#read-a-pr-diff). |
+| **Pull requests** | The agent's PRs, grouped by repository and switchable between **Open** (awaiting review, oldest first) and **Merged** (up to the 50 most recently merged, newest first), each with its task's title and linked to its ticket. The repository with the first PR in that order is listed first. Merges are recorded when the worker sees them, so PRs merged before this feature and PRs closed without merging are not listed. **Last activity** shows the worker's latest run on each PR (such as an auto-merge escalation or a CI fix), with its status and reason, and links to that run. **Diff** opens the changes, description, and comments in place; see [Read a PR diff](#read-a-pr-diff). |
 | **Workspace**   | A read-only view of `workspace.toml`: routing, repositories, automations, credentials (key names only), and policy. |
 | **Stats**       | Success rates, durations, **PRs merged** (agent PRs whose merge time falls in the window), and **When runs happen**, a weekday × hour heatmap. Use it to move automations into quiet hours, or [share your results](#share-your-results). Success and escalation rates and the median duration exclude auto-merge decisions and runs interrupted by a worker stop or restart (the work resumes in a new run); each is shown on its own line. Also breaks down [what each automation delivers](#compare-automations), [agent time and tokens](#agent-time-and-tokens), [PR outcomes by model](#pr-outcomes-by-model), and the [models of a routing split](#compare-the-models-of-a-split). |
 
@@ -49,9 +49,11 @@ Below the running rows:
 
 On **Pull requests**, choose **Diff** on an open or merged PR to read its changes without leaving the dashboard. Switch between **Unified** and **Split** (narrow screens always use unified). Big files, lockfiles, and test files (`*.test.*`, `*.spec.*`, or under `test/`, `tests/`, or `__tests__/`) start collapsed. It is read-only: comment, approve, and merge on the code host.
 
+The page opens with what the PR is about, whether it is open, merged, or closed, and the worker's latest activity on it with the full reason and a link to that run. When auto-merge left an open PR for a person, the reason is highlighted as what is waiting for you. A file path in the reason that is part of the diff opens that file. All of this comes from the worker's own records, so it shows even when the code host cannot be read. The title is left out when the worker does not know it.
+
 Tick **Viewed** on a file to collapse it and count it in the progress line. The mark stays in this browser only, is not synced with the code host, and is cleared when the file's diff changes. For a file shown without a diff (binary or too large), only a change in its status or line counts clears it. Only the lines near the screen are rendered, so the browser's find (Ctrl+F) does not reach the rest of a long diff.
 
-The PR's description and comments appear above the diff: conversation comments, review summaries (GitHub), and line comments with their file and line. GitLab system and internal notes are left out. Markdown is shown without raw HTML or images. If they cannot be read, the page says why and still shows the diff.
+The PR's description and comments appear above the diff: conversation comments, review summaries (GitHub), and line comments with their file and line. GitLab system and internal notes are left out. The description starts open. With more than two comments, the comments start collapsed under their count, which also says how many reviews requested changes. Markdown is shown without raw HTML or images. If they cannot be read, the page says why and still shows the diff.
 
 The worker reads all of this with the repository's own credentials:
 
@@ -102,7 +104,7 @@ The banner also shows the work status: **Work saved on branch** (a retry continu
 
 ## Suggestions and follow-ups
 
-A run of an [automation](./automations.md#suggestions-from-automation-runs) can list follow-up suggestions. The run page shows them as cards you can **Delegate**, **Discuss** with the assistant, or **Dismiss**. Tasks created from the run, whether from a card, an assistant proposal, or by the agent itself, are listed under **Follow-ups** with their status and PR link, and each of those runs shows "Sourced from run #N". Delegating and dismissing need `act` access.
+A run of an [automation](./automations.md#suggestions-from-automation-runs) can list follow-up suggestions. The run page shows them as cards you can **Delegate**, **Discuss** with the assistant, or **Dismiss**, and the **Inbox** lists the open ones of all runs with the same actions. Tasks created from the run, whether from a card, an assistant proposal, or by the agent itself, are listed under **Follow-ups** with their status and PR link, and each of those runs shows "Sourced from run #N". Delegating and dismissing need `act` access.
 
 ## Agent time and tokens
 
@@ -206,7 +208,7 @@ The response matches `devintern worker add --json`: `{ id, taskKey, repo, status
 - **Shipped**: how many agent PRs merged, and how many merged on their own once checks passed, plus teammates' PRs DevIntern auto-merged and automations it ran.
 - **Agent time**: total agent hours, split into time while you were offline and time during your working hours. Set your working hours in the dialog; the browser remembers them.
 
-The dialog opens on whichever card tells the stronger story. Untick **Breakdown** or **Agent time** to leave those details off. The card shows totals only, never repository, ticket, or team names.
+The dialog opens on whichever card tells the stronger story. Untick **Breakdown** or **Agent time** to leave those details off. The card shows totals only, never repository, ticket, or team names. To show a client or manager the work itself, use the [delivery report](./delivery-report.md).
 
 | Button | What it does |
 | --- | --- |
@@ -271,6 +273,7 @@ Every read-only dashboard view is also a `devintern worker` subcommand. These co
 | `devintern worker logs`                   | Recent worker log entries (`--lines N`, default 500; `--level`)       |
 | `devintern worker plans`                  | [Orchestrator](./orchestrator.md) plans, newest first (up to 100), with progress and open questions (`--status draft\|active\|completed\|cancelled`) |
 | `devintern worker plans show <id>`        | One plan's goal, tasks with status, run and PR, dependencies, and open questions. The contract and timeline are shortened; `--json` has them in full |
+| `devintern worker report`                | What was delivered in one repository, as a [document for a client or manager](./delivery-report.md). Unlike the others, it asks the code host for pull request titles (`--offline` skips that), and its `--json` matches no dashboard route |
 
 With `--json`, a command prints exactly the body of the matching dashboard API route (for example `worker runs` matches `GET /api/runs`), so scripts that used `curl` can switch unchanged. `worker status --json` and `worker overview --json` also add `schema` (`devintern.worker-status`, `devintern.worker-overview`), `version` (1), and `result` (the worker's liveness, `worker.status`: for example `running` or `stopped`) in front of the body:
 

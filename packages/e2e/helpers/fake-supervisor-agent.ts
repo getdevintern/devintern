@@ -41,11 +41,12 @@ function readScript(path: string): SupervisorScript {
 }
 
 /**
- * The first run of the marked task (or the first `failures` runs) fails for a
- * reason no retry rule calls temporary.
+ * The first run of the marked task (or the first `failures` runs) fails, by
+ * default for a reason no retry rule calls temporary.
  */
 async function failOnce(path: string): Promise<void> {
-  const { failOnceMarker: marker, failures = 1, failureGate } = readScript(path);
+  const script = readScript(path);
+  const { failOnceMarker: marker, failures = 1, failureGate } = script;
   const sentinel = `${path}.failed`;
   if (!marker || !prompt.includes(marker)) return;
   const failed = existsSync(sentinel) ? readFileSync(sentinel, "utf8").split("\n").length - 1 : 0;
@@ -58,7 +59,9 @@ async function failOnce(path: string): Promise<void> {
       throw new Error(`the failure gate was never opened: ${failureGate}`);
     await Bun.sleep(50);
   }
-  console.log("E2E deliberate failure: the fixture cannot make this change.");
+  console.log(
+    script.failureMessage ?? "E2E deliberate failure: the fixture cannot make this change.",
+  );
   process.exit(1);
 }
 
