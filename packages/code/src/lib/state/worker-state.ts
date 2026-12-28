@@ -18,6 +18,8 @@
  */
 
 import { Database } from "bun:sqlite";
+import { isCommentAddressed, markCommentsAddressed } from "./addressed-comments";
+import type { AddressedCommentType } from "./addressed-comments";
 import { parseChangeRequestUrl } from "../code-host/index";
 import type { ChangeRequestIdentity } from "../code-host/index";
 import { configureSqliteConnection } from "./sqlite";
@@ -62,19 +64,13 @@ export type {
   AgentPrMergeDetails,
   AgentPrState,
 } from "./agent-pr-row";
+export type { AddressedCommentType } from "./addressed-comments";
 export type { ActionedTask } from "./actioned-task-row";
 export type { Cursor } from "./poll-cursors";
 export { perChangeCursorSources } from "./poll-cursors";
 
 /** `worker_meta` key holding the epoch ms of the last executed task drain. */
 export const TASK_POLL_LAST_DRAIN_KEY = "task-poll:last-drain-at";
-
-/**
- * `review` = inline review comment, `conversation` = PR issue comment,
- * `review_body` = a review's own body (addressed when the review @mentioned
- * the bot).
- */
-export type AddressedCommentType = "review" | "conversation" | "review_body";
 
 /**
  * Parse an `owner/repo` slug and PR number from a GitHub PR URL.
@@ -904,13 +900,7 @@ export class WorkerState {
    * @param commentId - GitHub comment id
    */
   isCommentAddressed(repo: string, commentType: AddressedCommentType, commentId: number): boolean {
-    return (
-      this.db
-        .query(
-          `SELECT 1 FROM addressed_comments WHERE repo = ? AND comment_type = ? AND comment_id = ?`,
-        )
-        .get(repo, commentType, commentId) !== null
-    );
+    return isCommentAddressed(this.db, repo, commentType, commentId);
   }
 
   /**
@@ -921,11 +911,7 @@ export class WorkerState {
    * @param commentId - GitHub comment id
    */
   markCommentAddressed(repo: string, commentType: AddressedCommentType, commentId: number): void {
-    this.db.run(
-      `INSERT OR IGNORE INTO addressed_comments (repo, comment_type, comment_id, addressed_at)
-       VALUES (?, ?, ?, ?)`,
-      [repo, commentType, commentId, Date.now()],
-    );
+    markCommentsAddressed(this.db, repo, commentType, [commentId]);
   }
 
   /**
@@ -940,17 +926,7 @@ export class WorkerState {
     commentType: AddressedCommentType,
     commentIds: number[],
   ): void {
-    if (commentIds.length === 0) return;
-    const now = Date.now();
-    this.db.transaction(() => {
-      for (const commentId of commentIds) {
-        this.db.run(
-          `INSERT OR IGNORE INTO addressed_comments (repo, comment_type, comment_id, addressed_at)
-           VALUES (?, ?, ?, ?)`,
-          [repo, commentType, commentId, now],
-        );
-      }
-    })();
+    markCommentsAddressed(this.db, repo, commentType, commentIds);
   }
 
   /** Close the underlying SQLite connection. */

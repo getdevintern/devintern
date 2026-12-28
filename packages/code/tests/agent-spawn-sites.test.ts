@@ -50,8 +50,8 @@ mock.module("@devintern/agent-harness", () => ({
   },
   detectMaxTurnsReached: (stdout: string) => stdout.includes("max turns"),
   findMaxTurnsReachedLine: () => undefined,
-  reapTree: (_child: unknown, signal: string) => {
-    signals.push(signal);
+  stopTree: async () => {
+    signals.push("stop");
   },
   spawnAgent: async () => {
     if (spawnFailure) throw spawnFailure;
@@ -159,7 +159,7 @@ describe("clarity check", () => {
   test("rejects on timeout, even with a usage limit in the output", async () => {
     timesOut();
     await expect(clarity()).rejects.toThrow("Fake clarity check timed out after 0 minutes");
-    expect(signals).toContain("SIGTERM");
+    expect(signals).toContain("stop");
   });
 
   test("rejects with UsageLimitError without killing the exited process", async () => {

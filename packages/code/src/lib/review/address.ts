@@ -14,7 +14,7 @@ import {
   createUsageLimitIdleWatch,
   resolveHarness,
   spawnAgent,
-  reapTree,
+  stopTree,
   resolveExecutablePathWithRetry,
   UsageLimitError,
 } from "@devintern/agent-harness";
@@ -205,7 +205,9 @@ export async function runAgent(
         },
       );
       const stopQuotaWatch = trackHarnessQuota(harness, run);
-      const idleWatch = createUsageLimitIdleWatch(harness, () => reapTree(agent, "SIGTERM"));
+      let stopping: Promise<void> | undefined;
+      const stop = (): Promise<void> => (stopping = stopTree(agent));
+      const idleWatch = createUsageLimitIdleWatch(harness, () => void stop());
 
       const timeout = setTimeout(
         () => {
@@ -213,13 +215,7 @@ export async function runAgent(
           console.error(
             `\n⏰ ${harness.displayName} process timed out after ${timeoutMinutes} minutes, killing...`,
           );
-          reapTree(agent, "SIGTERM");
-          setTimeout(() => {
-            if (!agent.killed) {
-              reapTree(agent, "SIGKILL");
-            }
-            sandboxCleanup().catch(() => {});
-          }, 10_000);
+          void stop().then(() => sandboxCleanup().catch(() => {}));
         },
         timeoutMinutes * 60 * 1000,
       );
@@ -255,9 +251,7 @@ export async function runAgent(
         });
       });
 
-      agent.on("close", (code: number | null) => {
-        clearTimeout(timeout);
-        idleWatch.dispose();
+      const onClosed = (code: number | null): void => {
         stopQuotaWatch();
         sandboxCleanup().catch(() => {});
         const events = run?.events();
@@ -295,6 +289,12 @@ export async function runAgent(
           maxTurnsReached,
           ...(failureReason ? { failureReason } : {}),
         });
+      };
+      agent.on("close", (code: number | null) => {
+        clearTimeout(timeout);
+        idleWatch.dispose();
+        if (stopping) void stopping.then(() => onClosed(code));
+        else onClosed(code);
       });
     })().catch((error) => {
       if (error instanceof UsageLimitError) {

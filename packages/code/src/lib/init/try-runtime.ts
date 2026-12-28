@@ -21,7 +21,7 @@ import { join } from "path";
 
 import {
   isModeSupported,
-  reapTree,
+  stopTree,
   resolveExecutablePathStrict,
   resolveHarness,
   spawnAgent,
@@ -77,15 +77,17 @@ export async function runReadOnlyScan(input: {
   child.stdout?.on("data", (chunk: Buffer) => (stdout += chunk.toString()));
   child.stderr?.on("data", (chunk: Buffer) => (stderr += chunk.toString()));
   let timedOut = false;
+  let stopping: Promise<void> | undefined;
   const timer = setTimeout(() => {
     timedOut = true;
-    reapTree(child, "SIGTERM");
+    stopping = stopTree(child);
   }, input.timeoutMs);
   const code = await new Promise<number | null>((resolve, reject) => {
     child.on("error", reject);
     child.on("close", resolve);
-  }).finally(() => {
+  }).finally(async () => {
     clearTimeout(timer);
+    await stopping;
     cleanup().catch(() => {});
   });
   if (timedOut) throw new Error(`the scan took longer than ${Math.round(input.timeoutMs / 1000)}s`);

@@ -25,12 +25,12 @@ const TASK_BRANCH = `feature/${TASK_KEY}`;
 const LIMIT = "timed out after 7 minutes";
 const PARTIAL = 'export const greeting = "Hello, partial";\n';
 
-/** Edits the greeting, starts a child on the same output streams, and hangs. */
-const hangingAgent = (onTerm: string) => `#!/bin/sh
+/** Edits the greeting, starts a child (on the same output streams by default), and hangs. */
+const hangingAgent = (onTerm: string, child = "sh -c 'while :; do sleep 1; done'") => `#!/bin/sh
 [ "$1" = auth ] && exit 0
 ${onTerm}
 printf '%s\\n' '${PARTIAL.trim()}' > src/greeting.ts
-sh -c 'while :; do sleep 1; done' &
+${child} &
 echo "$$ $!" > "$E2E_AGENT_TIMEOUT_WHEN.tmp"
 mv "$E2E_AGENT_TIMEOUT_WHEN.tmp" "$E2E_AGENT_TIMEOUT_WHEN"
 while :; do sleep 1; done
@@ -106,20 +106,23 @@ async function runWithLimit(agentScript?: string) {
   return { s, result, runs, git, remoteBranch: await git("ls-remote", "origin", TASK_BRANCH) };
 }
 
-for (const { name, onTerm } of [
-  { name: "that exits on SIGTERM", onTerm: "" },
-  { name: "that ignores SIGTERM", onTerm: "trap '' TERM" },
+for (const { name, agent } of [
+  { name: "that exits on SIGTERM", agent: hangingAgent("") },
+  { name: "that ignores SIGTERM", agent: hangingAgent("trap '' TERM") },
+  {
+    name: "whose child alone ignores SIGTERM on its own output",
+    agent: hangingAgent("", `sh -c 'trap "" TERM; while :; do sleep 1; done' >/dev/null 2>&1`),
+  },
 ]) {
   cliTest(
     `a hung agent ${name} is stopped with its child at the limit and nothing is delivered`,
     async () => {
-      const { s, result, runs, git, remoteBranch } = await runWithLimit(hangingAgent(onTerm));
+      const { s, result, runs, git, remoteBranch } = await runWithLimit(agent);
       expect(result.exitCode, s.output(result)).not.toBe(0);
       expect(result.stdout + result.stderr).toContain(LIMIT);
 
+      // Checked as soon as the CLI has exited: nothing is left to stop later.
       expect(pids).toHaveLength(2);
-      const deadline = Date.now() + 30_000;
-      while (pids.some(isRunning) && Date.now() < deadline) await Bun.sleep(100);
       expect(pids.filter(isRunning)).toEqual([]);
 
       expect(runs).toEqual([
