@@ -63,6 +63,30 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Missing: Other transition failures (permission errors, transient HTTP 5xx from the card move); an edit re-arming the card after a failed transition.
 - Last reviewed: 2026-11-29
 
+### Trello worker: a failing card search keeps the cursor, also across a restart (gap `e2e-tracker-trello-poll-search-failure`)
+
+- Surface: `devintern worker` surface; External dependency: Trello API (`GET /1/search`)
+- Status: `default`
+- Evidence: `tests/local/worker-trello-poll-errors.test.ts` (`bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test`)
+- Missing: A failure on the card detail read that follows a successful search; network errors and timeouts instead of an HTTP status; the default retry budget (the test sets `DEVINTERN_FETCH_MAX_RETRIES=0`). The error is injected by a fake, which cannot detect a change in Trello's real error responses.
+- Last reviewed: 2026-12-28
+
+### Trello worker: a failing board actions feed (500, 429, 401) keeps the cursor (gap `e2e-tracker-trello-poll-feed-failure`)
+
+- Surface: `devintern worker` surface; External dependency: Trello API (`GET /1/boards/{id}/actions`)
+- Status: `default`
+- Evidence: `tests/local/worker-trello-poll-errors.test.ts` (`bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test`)
+- Missing: Trello's real rate-limit body and `Retry-After` handling (the fake sends neither, and retries are off); a feed that already fails on the first, null-cursor poll. A fake cannot detect a change in Trello's real error responses.
+- Last reviewed: 2026-12-28
+
+### Trello worker: a search index that lags behind the board actions feed loses the card (gap `e2e-tracker-trello-search-index-lag`)
+
+- Surface: `devintern worker` surface; External dependency: Trello API (search indexing)
+- Status: `blocked`
+- Evidence: No committed test. Reproduced on 2026-12-28 at 796d53f0 with a throwaway test on the built worker and the Trello fake: with `poll_interval = 1` and a caught-up cursor, a new ready card was added to the feed while `/1/search` answered 200 without it. The next tick searched once, found nothing new, and saved the new action id as its cursor. All later ticks got an empty feed and never searched again: the search listed the card again, but 12 further polls, a worker restart and 4 more polls started no run. Only a new action on the card ran it.
+- Missing: Prerequisite: the worker re-evaluates after an empty search. This is a product bug: `createTrelloChangeDetector` (`packages/code/src/lib/acquirers/change-detector.ts`) has no counterpart to the `DELTA_LOOKBACK_MS` overlap of the query-based trackers, so one search that misses the card is enough to skip it silently. The test should then hide a card from the fake's search for a few polls, show it again without a board action, and expect exactly one run. How long real Trello's index lags is unproven.
+- Last reviewed: 2026-12-28
+
 ## Tracker plan status
 
 ### Trello
@@ -255,4 +279,33 @@ bun run --filter @getdevintern/code build
 bun run --filter @devintern/e2e test
 # or only this suite, from packages/e2e:
 bun test tests/local/worker-trello-gitlab-pr.test.ts
+```
+
+### Worker Trello polling through failed polls
+
+`tests/local/worker-trello-poll-errors.test.ts` runs the real `devintern worker`
+with a one-second `poll_interval` against the Trello fake, which can fail the
+board actions feed or the card search with an HTTP status (`pollFailures`,
+`providers/fake-trello-poll-failures.ts`). Both tests let the worker handle one
+card, then create a second ready card during the failure.
+
+- Card search: `/1/search` answers 503, before and after a worker restart.
+- Board actions feed: it answers 500, 429 and 401 in turn, and the worker never
+  searches meanwhile.
+
+Both prove that the worker stays up, logs each failed tick, keeps its saved
+cursor, repeats the old `since` value, and starts no agent. After recovery the
+second card runs exactly once without another board action, and the first card
+does not run again. The key and token travel in the URL, so the tests also check
+that neither, raw or URL-encoded, reaches the worker output or a file in the
+fixture. A refusing recording proxy proves that nothing else was contacted.
+
+Prerequisites: none beyond the built CLI. The tests skip only when
+`packages/code/dist` is absent.
+
+```bash
+bun run --filter @getdevintern/code build
+bun run --filter @devintern/e2e test
+# or only this suite, from packages/e2e:
+bun test --timeout 30000 tests/local/worker-trello-poll-errors.test.ts
 ```
