@@ -27,7 +27,9 @@
  * levels, add discussions by any author, set the project's visibility, fail
  * either lookup, and record request bodies; all of that is off by default. The
  * default branch's push-pipeline history is always served, as an empty list.
- * Requests no route serves get a 404 and are recorded in `unexpected`.
+ * The project path and an instance path prefix (`https://host/gitlab`) can be
+ * set; with a prefix, nothing outside it is served. Requests no route serves get
+ * a 404 and are recorded in `unexpected`.
  */
 
 import { spawnSync } from "node:child_process";
@@ -36,12 +38,17 @@ import { delimiter, join } from "node:path";
 import type { FakeGitlabArtifacts } from "../providers/fake-gitlab-artifacts";
 import { serveMrRead } from "../providers/fake-gitlab-mr-reads";
 import type { FakeGitlabMrReads } from "../providers/fake-gitlab-mr-reads";
+import {
+  DECOY_PROJECT_ID,
+  decoyProject,
+  FAKE_GITLAB_PROJECT_PATH,
+  routeProject,
+} from "./fake-gitlab-routes";
 
 export const FAKE_GITLAB_TOKEN = "e2e-local-forge-token";
 
 const PROJECT_ID = 1;
-export const FAKE_GITLAB_PROJECT_PATH = "fixture/repo";
-const PROJECT_PATH = FAKE_GITLAB_PROJECT_PATH;
+export { FAKE_GITLAB_PROJECT_PATH };
 const USER_ID = 7;
 const REVIEWER_ID = 42;
 /** Inside the product's validated GitLab release, so no version warning. */
@@ -180,6 +187,15 @@ export interface FakeGitlabForgeOptions {
    * start and `POST merge_requests` stays unserved (404).
    */
   mergeRequestCreation?: FakeGitlabMergeRequestCreation;
+  /** Full path of the project; any depth. Defaults to {@link FAKE_GITLAB_PROJECT_PATH}. */
+  projectPath?: string;
+  /** Path the instance is installed under, such as `/gitlab`. Defaults to the server root. */
+  pathPrefix?: string;
+  /**
+   * Other projects on the instance. A read of one succeeds, so a client that
+   * truncates the path finds it; every such request lands in `decoyRequests`.
+   */
+  decoyProjectPaths?: string[];
 }
 
 /** Minimal local GitLab API bound to `127.0.0.1`. */
@@ -189,6 +205,10 @@ export class FakeGitlabForge {
   readonly authFailures: string[] = [];
   /** Replies posted to the `review` discussion, in order. */
   readonly discussionReplies: FakeGitlabDiscussionReply[] = [];
+  /** Requests addressed to one of `decoyProjectPaths` or the decoy project id. */
+  readonly decoyRequests: ForgeRequest[] = [];
+  readonly projectPath: string;
+  private readonly pathPrefix: string;
   /** Requests that matched no served route (answered 404). */
   readonly unexpected: ForgeRequest[] = [];
   /**
@@ -229,6 +249,8 @@ export class FakeGitlabForge {
 
   constructor(options: FakeGitlabForgeOptions) {
     this.options = { token: FAKE_GITLAB_TOKEN, ...options };
+    this.projectPath = options.projectPath ?? FAKE_GITLAB_PROJECT_PATH;
+    this.pathPrefix = options.pathPrefix ?? "";
     this.server = Bun.serve({
       hostname: "127.0.0.1",
       port: 0,
@@ -239,7 +261,7 @@ export class FakeGitlabForge {
       this.server.stop(true);
       throw new Error("Fake GitLab forge did not receive a loopback port");
     }
-    this.baseUrl = `http://127.0.0.1:${port}`;
+    this.baseUrl = `http://127.0.0.1:${port}${this.pathPrefix}`;
     this.mergeRequestUrl = this.webUrlFor(1);
     if (!options.mergeRequestCreation) {
       this.mergeRequests.push({
@@ -258,7 +280,7 @@ export class FakeGitlabForge {
 
   /** Browser URL of MR `iid` in the fixture project. */
   webUrlFor(iid: number): string {
-    return `${this.baseUrl}/${PROJECT_PATH}/-/merge_requests/${iid}`;
+    return `${this.baseUrl}/${this.projectPath}/-/merge_requests/${iid}`;
   }
 
   /** Non-GET calls, which is where a merge, close, or note would show up. */
@@ -368,6 +390,10 @@ export class FakeGitlabForge {
     const url = new URL(request.url);
     const path = `${url.pathname}${url.search}`;
     this.requests.push({ method: request.method, path });
+    if (this.pathPrefix && !url.pathname.startsWith(`${this.pathPrefix}/`)) {
+      return this.notFound(request.method, path);
+    }
+    const pathname = url.pathname.slice(this.pathPrefix.length);
 
     if (this.bodies && request.method !== "GET" && request.method !== "HEAD") {
       this.bodies.push(await request.clone().text());
@@ -379,18 +405,23 @@ export class FakeGitlabForge {
       return json({ message: "unauthorized" }, 401);
     }
 
-    if (url.pathname === "/api/v4/user" && request.method === "GET") {
+    if (pathname === "/api/v4/user" && request.method === "GET") {
       return json({ id: USER_ID, username: "e2e-bot", state: "active" });
     }
     if (
-      url.pathname === "/api/v4/version" &&
+      pathname === "/api/v4/version" &&
       request.method === "GET" &&
       this.options.mergeRequestCreation
     ) {
       return json({ version: FAKE_GITLAB_VERSION, revision: "e2e" });
     }
 
-    const routed = routeProject(url.pathname);
+    const decoy = decoyProject(pathname, this.options.decoyProjectPaths);
+    if (decoy !== undefined) {
+      this.decoyRequests.push({ method: request.method, path });
+      return json({ ...this.project(), id: DECOY_PROJECT_ID, path_with_namespace: decoy });
+    }
+    const routed = routeProject(pathname, this.projectPath, PROJECT_ID);
     if (!routed) return this.notFound(request.method, path);
     try {
       return await this.routeProject(request, routed.rest);
@@ -601,7 +632,7 @@ export class FakeGitlabForge {
           sha: ci.sha,
           ref: this.options.sourceBranch,
           status: this.ciStatus,
-          web_url: `${this.baseUrl}/${PROJECT_PATH}/-/pipelines/${ci.pipelineId}`,
+          web_url: `${this.baseUrl}/${this.projectPath}/-/pipelines/${ci.pipelineId}`,
         },
       ]);
     }
@@ -616,7 +647,7 @@ export class FakeGitlabForge {
           name: job.name,
           status: job.status,
           allow_failure: job.allowFailure === true,
-          web_url: `${this.baseUrl}/${PROJECT_PATH}/-/jobs/${job.id}`,
+          web_url: `${this.baseUrl}/${this.projectPath}/-/jobs/${job.id}`,
         })),
       );
     }
@@ -708,12 +739,13 @@ export class FakeGitlabForge {
     return json({ id: this.notes.length, body });
   }
 
-  private project(): unknown {
+  private project(): object {
     return {
       id: PROJECT_ID,
-      path_with_namespace: PROJECT_PATH,
+      path_with_namespace: this.projectPath,
       default_branch: this.options.targetBranch,
-      web_url: `${this.baseUrl}/${PROJECT_PATH}`,
+      web_url: `${this.baseUrl}/${this.projectPath}`,
+      http_url_to_repo: `${this.baseUrl}/${this.projectPath}.git`,
       permissions: { project_access: { access_level: 40 }, group_access: null },
       ...(this.visibility ? { visibility: this.visibility } : {}),
       ...this.artifacts?.media,
@@ -824,26 +856,6 @@ export class FakeGitlabForge {
     const detail = (result.stderr || result.stdout || result.error?.message || "no output").trim();
     throw new Error(`fixture git merge-tree failed (${result.status ?? "signal"}): ${detail}`);
   }
-}
-
-/**
- * Split `/api/v4/projects/<id-or-path>/...` for the fixture project.
- *
- * Bun may leave `%2F` encoded or decode it to a slash. Both forms map to
- * project id `1` or path `fixture/repo`.
- */
-function routeProject(pathname: string): { rest: string } | null {
-  const marker = "/api/v4/projects/";
-  if (!pathname.startsWith(marker)) return null;
-  const remainder = pathname.slice(marker.length);
-  const prefixes = ["1", "fixture%2Frepo", "fixture/repo"];
-  for (const prefix of prefixes) {
-    if (remainder === prefix) return { rest: "" };
-    if (remainder.startsWith(`${prefix}/`)) {
-      return { rest: remainder.slice(prefix.length) };
-    }
-  }
-  return null;
 }
 
 /** Parse a JSON request body; anything else reads as an empty object. */

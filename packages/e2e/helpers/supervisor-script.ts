@@ -29,6 +29,8 @@ export interface SupervisorScript {
   failOnceMarker?: string;
   /** How many runs of the marked task fail; defaults to one. */
   failures?: number;
+  /** What a failing run prints before it exits; the default is no temporary cause. */
+  failureMessage?: string;
   /**
    * Every failing run after the first waits for this file, so a test can let the
    * turn that retried the task end before the task fails again.

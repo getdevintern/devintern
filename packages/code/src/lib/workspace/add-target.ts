@@ -91,10 +91,11 @@ function capitalize(text: string): string {
  * call cannot be repeated as a command (`args` undefined): the hints still
  * list the valid names.
  */
-function repoSteps(
+export function repoSteps(
   args: readonly string[] | undefined,
   names: readonly string[],
   requested?: string,
+  command: string = ADD_COMMAND,
 ): NextStep[] {
   if (!args) return [];
   const ordered = requested ? byClosestMatch(requested, names) : [...names];
@@ -104,7 +105,7 @@ function repoSteps(
       index === 0 && requested
         ? `Retry with "${name}", the closest worker repo (valid: ${names.join(", ")}).`
         : `Retry for repo "${name}".`,
-    command: commandWithFlag(ADD_COMMAND, args, "--repo", name),
+    command: commandWithFlag(command, args, "--repo", name),
   }));
 }
 

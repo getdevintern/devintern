@@ -41,6 +41,7 @@ import {
   routeAutomationPackRead,
 } from "./lib/observability/dashboard-automation-packs";
 import { handleOverview } from "./lib/observability/dashboard-overview";
+import { handleAgentPrSummary } from "./lib/observability/dashboard-agent-pr-summary";
 import {
   DIFF_ROUTE_IDLE_TIMEOUT_SECONDS,
   handleAgentPrDiff,
@@ -293,7 +294,7 @@ async function runAutomationForProposal(
  * `GET /api/tasks/options`, `GET /api/tasks/:key`, `GET /api/suggestions`,
  * `GET /api/advisor`, `GET /api/advisor/opportunities/:key/change`,
  * `GET /api/automation-packs[/next-run]`,
- * `GET /api/runs/:id/suggestions` and `GET /api/agent-prs/{diff,discussion}` (kept out of the server's route body).
+ * `GET /api/runs/:id/suggestions` and `GET /api/agent-prs/{diff,discussion,summary}` (kept out of the server's route body).
  */
 async function readLeafRoute(
   data: DashboardData,
@@ -308,6 +309,7 @@ async function readLeafRoute(
       ? handleAgentPrDiff(data, params)
       : handleAgentPrDiscussion(data, params);
   }
+  if (pathname === "/api/agent-prs/summary") return handleAgentPrSummary(data, params);
   if (pathname === "/api/advisor") return handleAdvisor(data, params);
   const change = routeOpportunityChange(data, pathname);
   if (change) return change;

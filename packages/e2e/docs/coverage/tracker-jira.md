@@ -341,7 +341,9 @@ It proves:
    `pr_labels` entry is skipped with a warning). The branch tip has the agent's
    change. Jira sees the transitions In Progress, then In Review, and one
    implementation comment. The run record's `pr_url` and the `agent_prs` row are
-   the MR URL. The actioned marker is the PR-created one (`transitioned = 1`,
+   the MR URL. `worker prs --json` and `GET /api/agent-prs` title it with the
+   ticket's title although the description opens with a section heading. The
+   actioned marker is the PR-created one (`transitioned = 1`,
    `transition_status = In Review`), not the no-PR one.
 2. PR-actioned dedupe. Later ticks log
    `skipping <key> (already actioned; no change since the PR)`. There is no

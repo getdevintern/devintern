@@ -94,6 +94,14 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Missing: Real GitLab: a fake cannot detect provider drift in the project or MR payloads, so live behavior is unproven. `internal` projects, `CONFIDENTIAL_TITLE_TAGS` and run artifacts on GitLab, labels from trackers other than Jira, runs that fail instead of being handed back, and review replies on a confidential MR.
 - Last reviewed: 2026-12-26
 
+### GitLab: nested subgroups, and an instance under a path prefix
+
+- Surface: External dependency: source control
+- Status: `default`
+- Evidence: `tests/local/worker-gitlab-subgroup-path-prefix.test.ts` (`e2e-code-host-gitlab-subgroup-path-prefix`, `bun run --filter @devintern/e2e test`), a real `devintern worker` against `helpers/fake-gitlab-forge.ts` serving `acme/platform/web/app`, at the server root and under `/gitlab`. An injected task pushes its branch and opens one MR; the run record, `agent_prs` (URL, instance URL, project path) and `worker prs --json` hold the full URL. Every API request is under the instance's `api/v4/`, for the numeric id or the fully encoded path, and a decoy `acme/web/app` on the same instance gets none. The fake serves nothing outside its prefix, a refusing proxy sees no other host, and the token, plain or URL-encoded, is in no output, posted body or stored file. Under `/gitlab`, a Developer's discussion starts one review run that pushes to the same branch and replies in that discussion; after the MR is merged the worker stops reading it, while it polls a second MR.
+- Missing: Real GitLab: a fake cannot detect provider drift in project, MR or discussion payloads, or in how a relative-URL install reports them, so live behavior is unproven. SSH remotes and `GITLAB_CODE_HOST_ALIASES`, CI repair, conflict resolution, artifacts, `address-review` and relay or webhook triggers on a nested or prefixed project. A token leak to another loopback port would not be seen by the proxy.
+- Last reviewed: 2026-12-28
+
 ## Test notes
 
 ### `tests/local/worker-gitlab-ci-escalation.test.ts` (default offline suite)
@@ -119,6 +127,12 @@ Run: `bun run --filter @getdevintern/code build`, then `bun test tests/local/wor
 Proves that a Jira ticket marked confidential by a custom label keeps its title and description out of commits, branch names and everything sent to GitLab, and that a blocked confidential run is pushed only when GitLab reports the project as private. The fake forge records every write body for the search. Two tests, about 10 to 30 s.
 
 Run: `bun run --filter @getdevintern/code build`, then `bun test tests/local/worker-gitlab-confidential.test.ts` from `packages/e2e`. Prerequisites: the built CLI and `git`; no credentials, network or container. The tests skip when the CLI is not built.
+
+### `tests/local/worker-gitlab-subgroup-path-prefix.test.ts` (default offline suite)
+
+Proves that a project three subgroups deep is delivered to the right project and recorded under its full MR URL, also when the instance is installed under a path, and that review follow-up and unwatching work there. The forge's `projectPath`, `pathPrefix` and `decoyProjectPaths` options default to the old `fixture/repo` at the server root. "Stopped watching" is asserted while a second MR's discussions are being polled, not after a sleep. Two tests, about 13 s.
+
+Run: `bun run --filter @getdevintern/code build`, then `bun test --timeout 30000 tests/local/worker-gitlab-subgroup-path-prefix.test.ts` from `packages/e2e`. Prerequisites: the built CLI and `git`; no credentials, network or container. The tests skip when the CLI is not built.
 
 ### Local GitLab lifecycle
 

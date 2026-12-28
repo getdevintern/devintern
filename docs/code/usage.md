@@ -65,6 +65,7 @@ The agent harness, model, and reasoning effort are set in your environment, not 
 | `devintern init`                         | Set up this repository: choose a worker (runs `worker init`) or manual runs (`--yes` for a template). |
 | `devintern doctor`                       | Check runtime, git, agent CLI, tracker credentials, sign-in, and license (worker checks in a worker repository). |
 | `devintern worker`                       | Run the workspace worker. See [Worker](./worker.md).                          |
+| `devintern worker report`                | List what was delivered in one repository, for a client or manager. See [Delivery Report](./delivery-report.md). |
 | `devintern dashboard`                    | Open run history without the worker. See [Dashboard](./dashboard.md).          |
 | `devintern address-review`               | Address review feedback on an existing pull request.                          |
 | `devintern resolve-conflicts`            | Merge a PR's base branch into it and resolve conflicts.                       |

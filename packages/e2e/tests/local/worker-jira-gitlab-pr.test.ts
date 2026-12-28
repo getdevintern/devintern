@@ -22,6 +22,7 @@ import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { DashboardFixture } from "../../helpers/dashboard";
 import {
   FAKE_GITLAB_PROJECT_PATH,
   FakeGitlabForge,
@@ -34,6 +35,7 @@ import type { RecordingProxy } from "../../helpers/recording-proxy";
 import { IMPLEMENTATION_COMMENT_MARKER } from "../../helpers/tracker-lifecycle";
 import { buildTrackerSettings } from "../../helpers/tracker-scenario";
 import { cliPath, WorkerFixture } from "../../helpers/worker";
+import { cliPrs } from "../../helpers/worker-cli-state";
 import { randomToken } from "../../helpers/worker-doctor";
 import { filesWithSecrets, isGitStore } from "../../helpers/secret-scan";
 import { FakeJiraTracker } from "../../providers/fake-jira";
@@ -147,7 +149,8 @@ test.skipIf(!existsSync(cliPath))(
 
       const issue = await tracker.createTicket({
         title: "Expand the greeting",
-        body: `# Expand the greeting\n\nChange the greeting to Hello, world! and run bun test.\n\n${marker}\n`,
+        // Opens with a section heading: only the ticket's own title names the PR.
+        body: `## User Story\n\nChange the greeting to Hello, world! and run bun test.\n\n${marker}\n`,
       });
       const branch = `feature/${issue.key.toLowerCase()}`;
 
@@ -262,6 +265,20 @@ test.skipIf(!existsSync(cliPath))(
       expect(agentPrs(w.dbPath), detail()).toEqual([
         { provider: "gitlab", web_url: mr.webUrl, branch },
       ]);
+
+      // The PR list names the MR by the ticket's title, in the CLI and the dashboard.
+      expect((await cliPrs(w)).prs, detail()).toEqual([
+        expect.objectContaining({ prUrl: mr.webUrl, title: "Expand the greeting" }),
+      ]);
+      const dashboard = await DashboardFixture.start(w);
+      try {
+        const response = await fetch(`${dashboard.baseUrl}/api/agent-prs`);
+        expect(await response.json(), detail()).toEqual({
+          prs: [expect.objectContaining({ prUrl: mr.webUrl, title: "Expand the greeting" })],
+        });
+      } finally {
+        await dashboard.stop();
+      }
 
       // The PR-created marker: verified, transitioned to the post-PR status.
       expect(w.actionedTask(SOURCE, issue.key), detail()).toMatchObject({
