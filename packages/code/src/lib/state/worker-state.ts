@@ -40,8 +40,18 @@ import {
   parseAgentPrRows,
 } from "./agent-pr-row";
 import type { AgentPr, AgentPrCloseReason, AgentPrMergeDetails } from "./agent-pr-row";
-import { listAgentPrStatsRows, listMergedAgentPrMerges, listMergedPrUrls } from "./agent-pr-stats";
-import type { AgentPrStatsRow, MergedAgentPr } from "./agent-pr-stats";
+import {
+  listAgentPrStatsRows,
+  listMergedAgentPrMerges,
+  listMergedPrUrls,
+  listRepositoryPrs,
+} from "./agent-pr-stats";
+import type {
+  AgentPrStatsRow,
+  MergedAgentPr,
+  RepositoryIdentity,
+  RepositoryPrs,
+} from "./agent-pr-stats";
 import { parseCursorRow, perChangeCursorSources } from "./poll-cursors";
 import type { Cursor } from "./poll-cursors";
 import { initWorkerStateSchema, readColumnNames } from "./worker-state-schema";
@@ -509,6 +519,14 @@ export class WorkerState {
     return listAgentPrStatsRows(this.db, since);
   }
 
+  /** One repository's agent PRs merged or closed in a period, and those open now. */
+  listRepositoryPrs(
+    repository: RepositoryIdentity,
+    inPeriod: (time: number) => boolean,
+  ): RepositoryPrs {
+    return listRepositoryPrs(this.db, repository, inPeriod);
+  }
+
   /** Which of these agent PRs merged, by web URL. */
   listMergedPrUrls(urls: readonly string[]): Set<string> {
     return listMergedPrUrls(this.db, urls);
@@ -535,7 +553,8 @@ export class WorkerState {
    * Fill in how an already-closed agent PR closed (see
    * {@link listAgentPrsMissingCloseReason}). Unlike {@link markAgentPrClosed}
    * it has no close side effects, and a merge without a worker-seen time takes
-   * the host's merge time rather than now.
+   * the host's merge time rather than now. `updated_at` stays, because it says
+   * when the row closed.
    *
    * @returns Whether a row was updated
    */
@@ -548,7 +567,7 @@ export class WorkerState {
     const [hostMergedAt, mergedInto, mergedIntoDefault, changedLines] = mergeDetailParams(merge);
     return (
       this.db.run(
-        `UPDATE agent_prs SET close_reason = ?, updated_at = ?,
+        `UPDATE agent_prs SET close_reason = ?,
            merged_at = CASE WHEN ? = 'merged' THEN COALESCE(merged_at, ?) ELSE merged_at END,
            host_merged_at = COALESCE(?, host_merged_at),
            merged_into = COALESCE(?, merged_into),
@@ -558,7 +577,6 @@ export class WorkerState {
            AND state = 'closed' AND close_reason IS NULL`,
         [
           reason,
-          Date.now(),
           reason,
           hostMergedAt,
           hostMergedAt,
