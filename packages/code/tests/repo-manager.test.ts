@@ -82,6 +82,22 @@ describe("RepoManager", () => {
     expect(git(clonePath, "rev-parse origin/main")).toBe(git(originDir, "rev-parse main"));
   });
 
+  test("maintenance after a fetch leaves a half-created worktree registration alone", async () => {
+    const clonePath = await manager.ensureBareClone(repo);
+    // A clone made before the setting existed gets it on its next use.
+    git(clonePath, "config --unset maintenance.worktree-prune.auto");
+    await manager.ensureBareClone(repo);
+    // Run the maintenance inside the fetch instead of detached from it.
+    git(clonePath, "config maintenance.autoDetach false");
+    // What `git worktree add` has on disk before it writes its files.
+    const unfinished = join(clonePath, "worktrees", "unfinished");
+    mkdirSync(unfinished, { recursive: true });
+
+    await manager.fetch(repo.name);
+
+    expect(existsSync(unfinished)).toBe(true);
+  });
+
   test("ensureBareClone applies a changed remote URL to an existing clone", async () => {
     const clonePath = await manager.ensureBareClone(repo);
     const nextOrigin = join(rootDir, "next-origin");

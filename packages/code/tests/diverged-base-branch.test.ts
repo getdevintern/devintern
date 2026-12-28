@@ -90,6 +90,9 @@ describe("diverged base branch", () => {
       git(root, "clone", "-q", "--bare", upstream, bare);
       identify(bare);
       git(bare, "config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*");
+      // Detached maintenance after a fetch could prune a worktree while it is added.
+      git(bare, "config", "maintenance.auto", "false");
+      git(bare, "config", "gc.auto", "0");
       git(bare, "config", "pull.rebase", "true");
       git(bare, "fetch", "-q", "origin");
 
