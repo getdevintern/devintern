@@ -25,6 +25,7 @@ import { buildTicketUrl } from "../task/ticket-url";
 import { prepareQueueDbDirectory, resolveQueueDbPath } from "./webhook-queue";
 import { notifyPrOpened } from "../notifications/event-rules";
 import { isPrRef } from "./pr-ref";
+import { deleteCursorSources, pruneClosedChangeCursors } from "./poll-cursor-cleanup";
 import { parseRunId, RUN_ID_ENV } from "./run-outputs";
 import { abandonDeferredPrRuns, abandonDeferredRunsOnClosedPrs } from "./deferred-pr-runs";
 import { parseRowObject, requireNumber, requireString } from "./row-parse";
@@ -174,7 +175,7 @@ export class WorkerState {
     projectPath: string;
     number: number;
   }): number {
-    return this.deleteCursorSources(perChangeCursorSources(change));
+    return deleteCursorSources(this.db, perChangeCursorSources(change));
   }
 
   /**
@@ -200,44 +201,7 @@ export class WorkerState {
    * @returns Number of cursor rows deleted
    */
   pruneClosedChangeRequestCursors(): number {
-    const rows = this.db
-      .query(`SELECT provider, instance_url, project_path, change_number, state FROM agent_prs`)
-      .all();
-    const closed = new Set<string>();
-    const open = new Set<string>();
-    for (const row of rows) {
-      let sources: string[];
-      let state: unknown;
-      try {
-        const record = parseRowObject(row, "agent_prs cursor sweep row");
-        state = record.state;
-        sources = perChangeCursorSources({
-          provider: requireString(record, "provider", "agent_prs cursor sweep row"),
-          instanceUrl: requireString(record, "instance_url", "agent_prs cursor sweep row"),
-          projectPath: requireString(record, "project_path", "agent_prs cursor sweep row"),
-          number: requireNumber(record, "change_number", "agent_prs cursor sweep row"),
-        });
-      } catch {
-        continue;
-      }
-      for (const source of sources) (state === "closed" ? closed : open).add(source);
-    }
-    // Never drop a key an open row still uses, whatever the other rows say.
-    return this.deleteCursorSources([...closed].filter((source) => !open.has(source)));
-  }
-
-  private deleteCursorSources(sources: string[]): number {
-    let deleted = 0;
-    // Chunk to stay well under SQLite's bound-parameter limit.
-    for (let i = 0; i < sources.length; i += 500) {
-      const chunk = sources.slice(i, i + 500);
-      const placeholders = chunk.map(() => "?").join(", ");
-      deleted += this.db.run(
-        `DELETE FROM cursors WHERE source IN (${placeholders})`,
-        chunk,
-      ).changes;
-    }
-    return deleted;
+    return pruneClosedChangeCursors(this.db);
   }
 
   /**
