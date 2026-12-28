@@ -42,6 +42,8 @@
  *   (their skip cache is read-only here, so they would re-exec the unchanged
  *   binary forever). When the cache cannot be created safely the overlay is
  *   omitted and the reason is logged once, rather than aborting the run.
+ * - `npm_config_cache` points at a cache under the same rules, because the
+ *   default `~/.npm` is read-only and every registry fetch would fail (EROFS).
  * - `--allow-unix-socket $SSH_AUTH_SOCK` so `git push` over ssh works.
  * - Domain allowlists map to repeated `--allow-domain` (nono's proxy filter);
  *   network is otherwise open by default.
@@ -74,6 +76,8 @@ import { findInPath } from "../../resolver.js";
 import { chromiumSandboxEnv } from "../browser-env.js";
 import { bunSandboxOverlay, trySandboxBunEnv } from "../bun-env.js";
 import type { BunSandboxEnv } from "../bun-env.js";
+import { npmSandboxOverlay, trySandboxNpmEnv } from "../npm-env.js";
+import type { NpmSandboxEnv } from "../npm-env.js";
 import {
   ensureHarnessStateDir,
   harnessStateAbsolutePaths,
@@ -342,25 +346,24 @@ function flattenGrants(grants: readonly NonoGrant[]): string[] {
 }
 
 /**
- * Compute the Bun env overlay against the grants the child will actually run
- * with, and against the env it will actually be spawned with.
+ * Compute the Bun and npm env overlays against the grants the child will
+ * actually run with, and against the env it will actually be spawned with.
  *
  * Only directory `--allow` grants confer write access; a top-level `$HOME`
  * entry is `--read`, which is the case that used to slip through a
  * host-writability check.
  */
-function bunEnvForGrants(
+function cacheEnvForGrants(
   bun: BunSandboxEnv | undefined,
+  npm: NpmSandboxEnv | undefined,
   grants: readonly NonoGrant[],
   childEnv: NodeJS.ProcessEnv,
 ): Record<string, string> | undefined {
-  if (!bun) return undefined;
-  const overlay = bunSandboxOverlay(
-    bun,
-    grants.filter((grant) => grant.flag === "--allow").map((grant) => grant.path),
-    childEnv,
+  const writable = grants.filter((grant) => grant.flag === "--allow").map((grant) => grant.path);
+  return mergeEnv(
+    bun && bunSandboxOverlay(bun, writable, childEnv).env,
+    npm && npmSandboxOverlay(npm, writable, childEnv).env,
   );
-  return Object.keys(overlay.env).length > 0 ? overlay.env : undefined;
 }
 
 /**
@@ -496,12 +499,12 @@ function preflightLandlockGrants(
  * run the working directory read-only plus the temp directory.
  *
  * @param policy - The run's sandbox policy.
- * @param bunCache - Bun's per-workspace cache, when the overlay applies.
+ * @param caches - Per-workspace package caches (Bun, npm) that could be created.
  */
-function workingGrants(policy: SandboxPolicy, bunCache: string | undefined): NonoGrant[] {
+function workingGrants(policy: SandboxPolicy, caches: readonly string[]): NonoGrant[] {
   const writable = policy.readOnlyWorkingDir
     ? readOnlyRunWritable(policy.workingDir)
-    : new Set([policy.workingDir, ...policy.writablePaths, ...(bunCache ? [bunCache] : [])]);
+    : new Set([policy.workingDir, ...policy.writablePaths, ...caches]);
   const grants: NonoGrant[] = [...writable].flatMap((path) => {
     const grant = grantForPath(path, "--allow");
     return grant ? [grant] : [];
@@ -592,11 +595,14 @@ export class NonoSandboxProvider implements SandboxProvider {
     // one-time warning from the shared helper); it must not prevent the agent
     // from starting.
     const bun = trySandboxBunEnv(undefined, policy.workingDir);
+    // Same for npm, whose default cache (~/.npm) is read-only as well.
+    const npm = trySandboxNpmEnv(undefined, policy.workingDir);
+    const caches = [bun, npm].flatMap((cache) => (cache ? [cache.writablePath] : []));
 
     // Read+write: the policy's writable set. A read-only run keeps only the
     // temp directory (unless it contains the working directory); the working
     // directory itself is readable, not writable.
-    grants.push(...workingGrants(policy, bun?.writablePath));
+    grants.push(...workingGrants(policy, caches));
 
     // Browser launch support: --no-sandbox Chromium and agent-browser's socket.
     const browser = browserOverlay(policy);
@@ -670,7 +676,7 @@ export class NonoSandboxProvider implements SandboxProvider {
         : grants,
       suffix,
     );
-    const bunEnv = bunEnvForGrants(bun, refined, policy.env ?? process.env);
+    const cacheEnv = cacheEnvForGrants(bun, npm, refined, policy.env ?? process.env);
     const browserDir = browser.dir;
     const runCleanup =
       cleanup || browserDir
@@ -682,7 +688,7 @@ export class NonoSandboxProvider implements SandboxProvider {
     return {
       path: "nono",
       args: [...nonoArgs, ...flattenGrants(refined), ...suffix, "--", path, ...args],
-      env: mergeEnv(bunEnv, browser.env),
+      env: mergeEnv(cacheEnv, browser.env),
       ...(runCleanup ? { cleanup: runCleanup } : {}),
     };
   }
