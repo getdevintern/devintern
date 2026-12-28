@@ -68,6 +68,7 @@ import type {
 
 /** Cap persisted ticket descriptions so a huge ticket cannot bloat the DB. */
 const MAX_DESCRIPTION_LENGTH = 20_000;
+const MAX_TITLE_LENGTH = 1_000;
 
 /** Log a recording failure without ever propagating it into the pipeline. */
 export function warnRunRecordingFailure(action: string, error: unknown): void {
@@ -360,19 +361,25 @@ export class RunStore {
    * cannot erase metadata recorded at run start.
    *
    * @param runId - Run id
-   * @param ticket - Ticket key, web URL, and/or markdown description
+   * @param ticket - Ticket key, web URL, title, and/or markdown description. A
+   *   confidential task's title must already be neutral (`storedTicketTitle`).
    */
-  setRunTicket(runId: number, ticket: { key?: string; url?: string; description?: string }): void {
+  setRunTicket(
+    runId: number,
+    ticket: { key?: string; url?: string; title?: string; description?: string },
+  ): void {
     const description = ticket.description?.trim() ? ticket.description : null;
     this.db.run(
       `UPDATE runs SET
          ticket_key = COALESCE(?, ticket_key),
          ticket_url = COALESCE(?, ticket_url),
+         task_title = COALESCE(?, task_title),
          task_description = COALESCE(?, task_description)
        WHERE id = ?`,
       [
         ticket.key ?? null,
         ticket.url ?? null,
+        ticket.title?.trim().slice(0, MAX_TITLE_LENGTH) || null,
         description?.slice(0, MAX_DESCRIPTION_LENGTH) ?? null,
         runId,
       ],
@@ -716,7 +723,7 @@ export class RunStore {
     return latestRunBy(this.db, column, values);
   }
 
-  /** Runs with a task description on any of these PR URLs or task keys, latest first. */
+  /** Runs with a task title or description on any of these PR URLs or task keys, latest first. */
   describedRuns(wanted: { prUrls: string[]; taskKeys: string[] }): DescribedRun[] {
     return listDescribedRuns(this.db, wanted);
   }

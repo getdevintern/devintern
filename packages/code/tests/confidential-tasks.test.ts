@@ -7,7 +7,7 @@ import { confidentialPushHold } from "../src/lib/agent/confidential-push-hold";
 import { buildGitHookFixPrompt } from "../src/lib/agent/git-hook-fixer";
 import { PRManager } from "../src/lib/code-host";
 import { InjectedTaskStore } from "../src/lib/state/injected-tasks";
-import { isConfidentialTask } from "../src/lib/task/confidential";
+import { isConfidentialTask, storedTicketTitle } from "../src/lib/task/confidential";
 import { preserveUnfinishedWork } from "../src/lib/task/preserve-work";
 import { Utils } from "../src/lib/utils";
 import { worktreeKeepReason } from "../src/lib/utils/worktree-keep";
@@ -50,6 +50,17 @@ describe("confidential signal", () => {
     expect(isConfidentialTask(task({ labels: ["Embargo"] }), env)).toBe(true);
     expect(isConfidentialTask(confidentialTask(), env)).toBe(false);
     expect(isConfidentialTask(task({ summary: "[Security] x" }), env)).toBe(false);
+  });
+
+  test("the title stored with a run is neutral when confidential, and left out for markdown", () => {
+    expect(storedTicketTitle(task(), false, {})).toBe(SECRET);
+    expect(storedTicketTitle(task(), true, {})).toBeUndefined();
+    for (const markdown of [false, true]) {
+      expect(storedTicketTitle(confidentialTask(), markdown, {})).toBe("Confidential change");
+      expect(storedTicketTitle(task({ summary: `[Security] ${SECRET}` }), markdown, {})).toBe(
+        "Confidential change",
+      );
+    }
   });
 
   test("an ad-hoc task key, which names the branch, drops a confidential title", () => {

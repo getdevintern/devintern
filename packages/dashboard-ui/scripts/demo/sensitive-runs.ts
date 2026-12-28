@@ -16,19 +16,24 @@
  * about: its idempotency key starts with `bug-report-`, or its description links
  * to `/admin/reports/<id>`.
  *
- * `runs` has no title column, so titles come from the description (frontmatter
- * `title:`, headings, first line), `injected_tasks.title`, the tickets recorded
- * in `run_outputs`, stage summaries, and artifact titles. A tracker ticket's
- * title is only in its saved prompts and transcripts (`prompt-titles.ts`). A
- * run that saved neither may have no recoverable title, so its tag cannot be
- * checked: it is excluded too, unless the operator reviewed it
- * (`--include-untitled`).
+ * A run of a confidential task is sensitive as well: it stores a neutral title in
+ * place of the ticket's (`storedTicketTitle`).
+ *
+ * Titles come from `runs.task_title` (tracker tickets), the description
+ * (frontmatter `title:`, headings, first line), `injected_tasks.title`, the
+ * tickets recorded in `run_outputs`, stage summaries, and artifact titles. For a
+ * run older than `task_title`, a tracker ticket's title is only in its saved
+ * prompts and transcripts (`prompt-titles.ts`). A run that saved neither may have
+ * no recoverable title, so its tag cannot be checked: it is excluded too, unless
+ * the operator reviewed it (`--include-untitled`).
  *
  * Sensitivity spreads to runs with the same task key or pull request in the
  * same repository, and to runs an excluded run delegated or filed.
  */
 
 import type { Database } from "bun:sqlite";
+
+import { CONFIDENTIAL_SUMMARY } from "../../../code/src/lib/task/confidential";
 
 export function isSecurityAutomation(id: unknown): boolean {
   return /security/i.test(String(id ?? ""));
@@ -181,8 +186,10 @@ interface Run {
   prUrl: string;
   automationId: string;
   description: string;
-  /** Ticket titles recovered from the run's saved prompts and transcripts. */
-  promptTitles: string[];
+  /** Whether the run stored the neutral title of a confidential task. */
+  confidential: boolean;
+  /** Ticket titles: the stored one, and those in the run's saved prompts and transcripts. */
+  ticketTitles: string[];
   /**
    * Stage summaries and detail titles, the outcome reason, and artifact titles:
    * checked for the tag. Only tagged ones are specific enough to search for.
@@ -270,6 +277,8 @@ function readRuns(
   return rows(db, "runs").map((row) => {
     const repo = canonicalRepo(text(row.repo));
     const prUrl = text(row.pr_url);
+    const storedTitle = text(row.task_title);
+    const confidential = storedTitle === CONFIDENTIAL_SUMMARY;
     return {
       id: Number(row.id),
       repo,
@@ -281,7 +290,12 @@ function readRuns(
       prUrl,
       automationId: text(row.automation_id),
       description: text(row.task_description),
-      promptTitles: promptTitles.get(Number(row.id)) ?? [],
+      confidential,
+      // The neutral title names no ticket, so it is not one to search output for.
+      ticketTitles: [
+        ...(storedTitle && !confidential ? [storedTitle] : []),
+        ...(promptTitles.get(Number(row.id)) ?? []),
+      ],
       labels: [...(labels.get(row.id) ?? []), text(row.outcome_reason)],
       prTitles: prTitles.get(row.id) ?? [],
       headings: artifactHeadings.get(Number(row.id)) ?? [],
@@ -297,20 +311,21 @@ const isSensitiveTicket = (ticket: Ticket): boolean =>
 /** Text of a run recorded as, or read as, a title of its task or pull request. */
 const titleLines = (run: Run): string[] => [
   ...descriptionTitles(run.description).headings,
-  ...run.promptTitles,
+  ...run.ticketTitles,
   ...run.prTitles,
 ];
 
 /** Every line of a run that may carry the tag. */
 const taggableLines = (run: Run): string[] => [
   ...descriptionTitles(run.description).headings,
-  ...run.promptTitles,
+  ...run.ticketTitles,
   ...run.labels,
   ...run.headings,
 ];
 
 function isSensitiveRun(run: Run): boolean {
   return (
+    run.confidential ||
     isSecurityAutomation(run.automationId) ||
     titleLines(run).some(securityTitleTag) ||
     taggableLines(run).some(securityTag) ||
@@ -332,7 +347,7 @@ function runTitles(run: Run, boilerplate: ReadonlySet<string>): Title[] {
     : [];
   const description = descriptionTitles(run.description).titles;
   const recorded = [
-    ...run.promptTitles,
+    ...run.ticketTitles,
     ...run.prTitles,
     ...description.filter((title) => title.explicit).map((title) => title.text),
   ];
@@ -340,7 +355,7 @@ function runTitles(run: Run, boilerplate: ReadonlySet<string>): Title[] {
     .flatMap((value) => value.split("\n"))
     .filter(isTaggedTitleLine);
   return [
-    ...[...run.promptTitles, ...run.prTitles].map((title) => ({ text: title, explicit: true })),
+    ...[...run.ticketTitles, ...run.prTitles].map((title) => ({ text: title, explicit: true })),
     ...description,
     ...[...recorded, ...taggedLines].flatMap(taggedTitles),
     ...findings.map((heading) => ({ text: headingText(heading), explicit: false })),
@@ -481,7 +496,7 @@ function findUntitledRuns(
   const titled = runs.filter(
     (run) =>
       reviewed.has(run.id) ||
-      run.promptTitles.length > 0 ||
+      run.ticketTitles.length > 0 ||
       descriptionTitles(run.description).titles.some((title) => title.explicit),
   );
   const titledKeys = new Set(titled.flatMap((run) => run.keys.map((key) => id(run.repo, key))));
