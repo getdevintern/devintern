@@ -336,10 +336,6 @@
   "packages/code/src/lib/workspace/injected-recovery.ts": {
     "max-depth": 1
   },
-  "packages/code/src/lib/workspace/tracker-dependency-gate.ts": {
-    "complexity": 2,
-    "max-lines-per-function": 1
-  },
   "packages/code/src/lib/workspace/worker-auto-update.ts": {
     "max-lines-per-function": 1
   },
