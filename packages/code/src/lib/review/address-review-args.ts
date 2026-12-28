@@ -18,6 +18,8 @@ interface AddressReviewCommandArgs {
   expectedHeadSha?: string;
   /** Worker-internal: the @mention comment or review that triggered this run. */
   mention?: MentionTrigger;
+  /** Worker-internal: the PR is the worker's own, so inline comments need no mention. */
+  agentPr: boolean;
 }
 
 function printAddressReviewHelp(): void {
@@ -71,7 +73,12 @@ function takeMention(value: string): MentionTrigger | undefined {
 
 /** Parse `devintern address-review` flags; `undefined` on a usage error (exit code set). */
 export function parseAddressReviewArgs(args: string[]): AddressReviewCommandArgs | undefined {
-  const parsed: AddressReviewCommandArgs = { noPush: false, noReply: false, verbose: false };
+  const parsed: AddressReviewCommandArgs = {
+    noPush: false,
+    noReply: false,
+    verbose: false,
+    agentPr: false,
+  };
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
     if (arg === "--no-push") {
@@ -80,6 +87,8 @@ export function parseAddressReviewArgs(args: string[]): AddressReviewCommandArgs
       parsed.noReply = true;
     } else if (arg === "-v" || arg === "--verbose") {
       parsed.verbose = true;
+    } else if (arg === "--agent-pr") {
+      parsed.agentPr = true;
     } else if (arg === "--mention") {
       parsed.mention = takeMention(args[++i] ?? "");
       if (!parsed.mention) return undefined;

@@ -5,7 +5,8 @@ import { parseEnvInteger } from "../config/env-integer";
 import { RunStore } from "../state/run-recorder";
 import { settleInProgressCiFixRun } from "../state/orphaned-follow-ups";
 import type { SentryPollTarget } from "../relay/sentry-events";
-import type { TaskExecutionResult } from "../acquirers/task-polling";
+import type { AddressPr } from "./pr-feedback-runs";
+import { AGENT_PR_TRIGGER } from "../review/mention-trigger";
 import type {
   ConflictWindowStatus,
   ConflictWindowTriggerOutcome,
@@ -439,7 +440,6 @@ async function buildPrAndRelayAcquirers(options: FleetEventAcquirerOptions): Pro
     createFleetAddressPr,
     createFleetAutoMerge,
     createFleetCiFix,
-    coalescePrFeedbackRuns,
     createFleetResolveConflicts,
     createFleetMentionHandler,
     createDashboardFeedbackDispatcher,
@@ -447,6 +447,7 @@ async function buildPrAndRelayAcquirers(options: FleetEventAcquirerOptions): Pro
     createFleetTaskEvaluator,
     fleetGitHubSlugs,
   } = await import("./fleet-events");
+  const { coalescePrFeedbackRuns } = await import("./pr-feedback-runs");
 
   const { RELAY_BOT_LOGIN } = await import("../relay/connect");
   const { relayState, relayUrl, usesHostedApp } = await resolveFleetGitHubHosting(workspaceDir);
@@ -481,7 +482,7 @@ async function buildPrAndRelayAcquirers(options: FleetEventAcquirerOptions): Pro
   const slugs = fleetGitHubSlugs(config);
   const hasGitHubCreds = hasFleetGitHubCredentials(config, workspaceDir, slugs, usesHostedApp);
   let githubFor: ((slug: string) => FleetGitHubClient) | undefined;
-  let addressPr: ((repo: string, prNumber: number) => Promise<TaskExecutionResult>) | undefined;
+  let addressPr: AddressPr | undefined;
   let handleMention: import("./fleet-events").FleetMentionHandler | undefined;
 
   // Built whenever credentials exist — even with zero GitHub repos today —
@@ -580,7 +581,7 @@ async function buildPrAndRelayAcquirers(options: FleetEventAcquirerOptions): Pro
           }
         },
       },
-      addressPr: fleetAddressPr,
+      addressPr: (repo, n) => fleetAddressPr(repo, n, AGENT_PR_TRIGGER),
       resolveConflicts,
       conflictSchedule: config.workspace.conflictSchedule,
       conflictResolution: config.workspace.conflictResolution,
@@ -798,7 +799,7 @@ async function buildPrAndRelayAcquirers(options: FleetEventAcquirerOptions): Pro
             state.workerState.listOpenAgentPrs(repo).some((pr) => pr.prNumber === prNumber),
           handlers: skipHeldRelayEvents(config, {
             addressPr: async (repo, prNumber) => {
-              if (addressPr) return addressPr(repo, prNumber);
+              if (addressPr) return addressPr(repo, prNumber, AGENT_PR_TRIGGER);
               // No GitHub credentials → review envelopes cannot be acted on.
               console.warn(
                 `⚠️  [relay] review feedback on ${repo}#${prNumber} cannot be addressed: ` +

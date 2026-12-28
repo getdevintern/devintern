@@ -204,9 +204,19 @@ export interface ProcessedReviewFeedback {
    * handled under. Without it the body is only context for the agent.
    */
   reviewBodyId?: number;
+  /** Unaddressed bodies of further reviews that own some of `comments`. */
+  otherReviewBodies?: ProcessedReviewBody[];
   comments: ProcessedReviewComment[];
   conversationComments?: ProcessedConversationComment[];
   installationId?: number;
+}
+
+/** The overall comment of one review. */
+export interface ProcessedReviewBody {
+  /** Id of the review. */
+  id: number;
+  author: string;
+  body: string;
 }
 
 export interface ProcessedReviewComment {

@@ -142,7 +142,9 @@ export async function serializePrRun<T>(
  * @param opts - Working directory and environment for the subprocess;
  *               the workspace worker runs from the repo's base worktree with
  *               per-repo env; direct callers inherit both. `mention` is the
- *               @mention that triggered the run, addressed as feedback itself.
+ *               @mention that triggered the run, addressed as feedback itself;
+ *               `agentPr` marks a PR the worker created, where new inline
+ *               comments need no mention.
  */
 export function runAddressReviewViaCli(
   repo: string,
@@ -152,13 +154,16 @@ export function runAddressReviewViaCli(
     env?: Record<string, string | undefined>;
     signal?: AbortSignal;
     mention?: MentionTrigger;
+    agentPr?: boolean;
     entrypoint?: string;
     outputStdio?: "inherit" | "ignore";
   } = {},
 ): Promise<TaskExecutionResult> {
-  const { mention, ...rest } = opts;
+  const { mention, agentPr, ...rest } = opts;
+  const run = withMention(rest, mention);
+  if (agentPr) run.extraArgs.push("--agent-pr");
   return serializePrRun(repo, prNumber, () =>
-    runSubcommandViaCli("address-review", repo, prNumber, withMention(rest, mention)),
+    runSubcommandViaCli("address-review", repo, prNumber, run),
   );
 }
 

@@ -17,7 +17,7 @@ import {
 import type { DashboardFeedbackTrigger } from "../src/lib/review/mention-trigger";
 import { RunStore } from "../src/lib/state/run-recorder";
 import { createDashboardFeedbackDispatcher } from "../src/lib/workspace/fleet-events";
-import type { AddressPr } from "../src/lib/workspace/fleet-events";
+import type { AddressPr } from "../src/lib/workspace/pr-feedback-runs";
 
 const TRIGGER: DashboardFeedbackTrigger = {
   kind: "dashboard",
