@@ -48,6 +48,7 @@ const realAutoReview = { ...(await import("../src/lib/review/auto-review-loop"))
 const realRetryState = { ...(await import("../src/lib/state/retry-state")) };
 const realRunRecorder = { ...(await import("../src/lib/state/run-recorder")) };
 const realWorkerState = { ...(await import("../src/lib/state/worker-state")) };
+const realRecordAgentPr = { ...(await import("../src/lib/state/record-agent-pr")) };
 const realImplComment = { ...(await import("../src/lib/task/implementation-comment")) };
 const realGitHookFixer = { ...(await import("../src/lib/agent/git-hook-fixer")) };
 const realModel = { ...(await import("../src/lib/agent/model")) };
@@ -374,6 +375,8 @@ mock.module("../src/lib/state/run-recorder", () => ({
 mock.module("../src/lib/state/worker-state", () => ({
   ...realWorkerState,
   parseGitHubPrUrl: () => ({ repo: "o/r", prNumber: 1 }),
+}));
+mock.module("../src/lib/state/record-agent-pr", () => ({
   recordAgentPrFromUrl: () => {},
 }));
 mock.module("../src/lib/task/implementation-comment", () => ({
@@ -529,6 +532,7 @@ afterAll(() => {
   mock.module("../src/lib/state/retry-state", () => ({ ...realRetryState }));
   mock.module("../src/lib/state/run-recorder", () => ({ ...realRunRecorder }));
   mock.module("../src/lib/state/worker-state", () => ({ ...realWorkerState }));
+  mock.module("../src/lib/state/record-agent-pr", () => ({ ...realRecordAgentPr }));
   mock.module("../src/lib/task/implementation-comment", () => ({ ...realImplComment }));
   mock.module("../src/lib/agent/git-hook-fixer", () => ({ ...realGitHookFixer }));
   mock.module("../src/lib/agent/model", () => ({ ...realModel }));
