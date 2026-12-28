@@ -52,7 +52,7 @@ import { RunStore } from "../src/lib/state/run-recorder";
 import { ScheduledRetryStore } from "../src/lib/state/run-retry";
 import { WorkerState } from "../src/lib/state/worker-state";
 import { flagNamedMessage, runWorkerReadCommand } from "../src/lib/worker/dashboard-read-cli";
-import { renderStats } from "../src/lib/worker/dashboard-read-render";
+import { renderLogs, renderStats } from "../src/lib/worker/dashboard-read-render";
 import type { WorkerReadCommand } from "../src/lib/worker/dashboard-read-cli";
 import { workspaceDbPath, workspaceStateDir } from "../src/lib/workspace/paths";
 
@@ -418,6 +418,41 @@ prompt = "Sweep."
     expect(merged.stdout).toContain("MERGED");
     expect(merged.stdout).toContain("PROJ-0");
     expect(run("prs", ["--state", "closed"]).code).not.toBe(0);
+  });
+
+  test("logs says so when nothing matches the level; --json keeps its shape", () => {
+    expect(run("logs", ["--level", "error"])).toEqual({
+      code: 0,
+      stdout: "No errors in the recent log.\n",
+      stderr: "",
+    });
+    expect(run("logs", ["--level", "warn"]).stdout).toBe("No warnings in the recent log.\n");
+    expect(JSON.parse(run("logs", ["--level", "error", "--json"]).stdout)).toMatchObject({
+      available: true,
+      entries: [],
+      levelCounts: { error: 0 },
+    });
+  });
+
+  test("an empty log result names files that could not be read", () => {
+    const source = {
+      stream: "err" as const,
+      exists: true,
+      totalBytes: 10,
+      readBytes: 0,
+      truncated: false,
+    };
+    const body = {
+      available: true,
+      entries: [],
+      levelCounts: { info: 0, warn: 0, error: 0 },
+      truncated: false,
+      sources: [{ ...source, path: "/w/worker.stderr.log", error: "EACCES" }],
+    };
+    expect(renderLogs(body, "error")).toBe(
+      "No errors in the recent log.\nCould not read /w/worker.stderr.log: EACCES",
+    );
+    expect(renderLogs({ ...body, sources: [] })).toBe("No entries in the recent log.");
   });
 
   test("status says unknown when the worker lock is from another PID namespace", () => {

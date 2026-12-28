@@ -1,8 +1,4 @@
-/**
- * The `addressed_comments` table: PR feedback comments this worker has already
- * addressed. Split out of `worker-state.ts` (the store), which exposes these as
- * methods.
- */
+/** The `addressed_comments` rows: PR feedback comments this worker already handled. */
 
 import type { Database } from "bun:sqlite";
 
@@ -13,11 +9,8 @@ import type { Database } from "bun:sqlite";
  */
 export type AddressedCommentType = "review" | "conversation" | "review_body";
 
-const INSERT_ADDRESSED_COMMENT = `INSERT OR IGNORE INTO addressed_comments (repo, comment_type, comment_id, addressed_at)
-   VALUES (?, ?, ?, ?)`;
-
-/** Whether a PR feedback comment was already addressed by this worker. */
-export function isCommentAddressed(
+/** Whether a PR feedback comment has an addressed row. */
+export function hasAddressedComment(
   db: Database,
   repo: string,
   commentType: AddressedCommentType,
@@ -33,17 +26,21 @@ export function isCommentAddressed(
 }
 
 /** Record PR feedback comments as addressed (idempotent, single transaction). */
-export function markCommentsAddressed(
+export function insertAddressedComments(
   db: Database,
   repo: string,
   commentType: AddressedCommentType,
-  commentIds: readonly number[],
+  commentIds: number[],
 ): void {
   if (commentIds.length === 0) return;
   const now = Date.now();
   db.transaction(() => {
     for (const commentId of commentIds) {
-      db.run(INSERT_ADDRESSED_COMMENT, [repo, commentType, commentId, now]);
+      db.run(
+        `INSERT OR IGNORE INTO addressed_comments (repo, comment_type, comment_id, addressed_at)
+         VALUES (?, ?, ?, ?)`,
+        [repo, commentType, commentId, now],
+      );
     }
   })();
 }
