@@ -23,6 +23,7 @@ const CAUSE_PATTERNS = [
   /^\s*\(fail\)/,
   /^\s*[✗✘✖×⨯]\s/,
   /^\s*(--- FAIL:|FAIL(ED)?\s)/,
+  /^test .+ \.\.\. FAILED$/, // cargo
   // Compiler and linter diagnostics.
   /\berror TS\d+/,
   /^error(\[\w+\])?:/i,
@@ -41,7 +42,21 @@ const GENERIC_PATTERNS = [
   /^\s*(Found )?[1-9]\d* (fail|failed|failing|failures?|errors?)\b/i,
   /^Found .*\b[1-9]\d* errors?\b/i,
   /^Failed:\s/,
+  // ESLint's total, and cargo's closing lines.
+  /^\s*[✗✘✖×⨯]\s+# problems/,
+  /^error: (test|doctest|test run) failed\b/,
+  /^error: (\d+ targets? failed|aborting due to|could not compile)\b/,
+  // An ESLint row whose file is unknown.
+  /^#:# error /,
 ];
+
+/**
+ * Lines that need the line above them to identify a failure: an ESLint row
+ * (`  3:5  error  message  rule`) its file, a rustc position (`  --> a.rs:3:5`)
+ * its error message.
+ */
+const ESLINT_ROW = /^\s+\d+:\d+(?=\s+error\s)/;
+const RUSTC_POSITION = /^\s+-->\s/;
 
 /** Mask timestamps, positions, durations, temp paths and ids; keep the message. */
 function maskLine(line: string): string {
@@ -61,17 +76,38 @@ function maskLine(line: string): string {
       .replace(/\b\d+(\.\d+)?\s?(ms|s|m)\b/g, "<time>")
       // Warnings do not fail a job, but totals count them on the same line.
       .replace(/\b\d+ warnings?\b/gi, "# warnings")
+      .replace(/\b\d+ problems?(?= \()/g, "# problems")
       .trimEnd()
   );
+}
+
+/** The file or error message that indented lines after `line` belong to. */
+function headingAfter(line: string, heading: string | undefined): string | undefined {
+  if (/^\s+\S/.test(line)) return heading;
+  return /^error\b|^\S.*\.\w+$/.test(line) ? line : undefined;
+}
+
+/** The cause a line states, if any; an indented diagnostic includes its heading. */
+function causeOf(line: string, heading: string | undefined): string | undefined {
+  if (ESLINT_ROW.test(line)) {
+    const row = line.replace(ESLINT_ROW, "#:#").replace(/\s+/g, " ");
+    return heading ? `${heading} ${row}` : row;
+  }
+  if (heading?.startsWith("error") && RUSTC_POSITION.test(line)) {
+    return `${heading} ${line.trim()}`;
+  }
+  return CAUSE_PATTERNS.some((pattern) => pattern.test(line)) ? line : undefined;
 }
 
 /** How often each cause line occurs in a job log. */
 function causeLines(log: string): Map<string, number> {
   const counts = new Map<string, number>();
+  let heading: string | undefined;
   for (const raw of stripAnsi(log).split(/\r?\n/)) {
     const line = maskLine(raw);
-    if (!CAUSE_PATTERNS.some((pattern) => pattern.test(line))) continue;
-    counts.set(line, (counts.get(line) ?? 0) + 1);
+    heading = headingAfter(line, heading);
+    const cause = causeOf(line, heading);
+    if (cause !== undefined) counts.set(cause, (counts.get(cause) ?? 0) + 1);
   }
   return counts;
 }

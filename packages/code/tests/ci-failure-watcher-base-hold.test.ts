@@ -222,6 +222,16 @@ describe("CI repair while the base branch is failing", () => {
     expect(state()).toMatchObject({ consecutiveFailures: 1, baseHold: undefined });
   });
 
+  test("another ESLint error with the same total is the PR's own failure", async () => {
+    const eslint = (file: string, rule: string) =>
+      `/work/${file}\n  3:5  error  Nope  ${rule}\n\n✖ 1 problem (1 error, 0 warnings)`;
+    jobLogs.set(101, eslint("b.ts", "no-explicit-any"));
+    jobLogs.set(901, eslint("a.ts", "no-unused-vars"));
+    await watcher().tick();
+    expect(repairs).toEqual([42]);
+    expect(holdLines()).toEqual([]);
+  });
+
   test("a provider without a base lookup (GitLab) repairs as before", async () => {
     await watcher(3, false).tick();
     expect(repairs).toEqual([42]);
