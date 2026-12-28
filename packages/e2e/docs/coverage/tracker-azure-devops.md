@@ -80,6 +80,14 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Missing: Live project; other rejection causes (permissions 403, transient 5xx).
 - Last reviewed: 2026-11-29
 
+### Azure DevOps: `AttachedFile` relations download, with the PAT kept on the organization's hosts
+
+- Surface: External dependency: Azure DevOps work item attachments
+- Status: `default`
+- Evidence: `tests/local/tracker-azure-devops-attachments.test.ts`, `bun run --filter @devintern/e2e test`
+- Missing: Live attachment responses, and images embedded in descriptions and comments, which are not downloaded.
+- Last reviewed: 2026-12-28
+
 ## Tracker plan status
 
 ### Azure DevOps
@@ -288,3 +296,11 @@ needed.
 # from packages/e2e
 bun test tests/local/worker-azure-devops-gitlab-pr.test.ts
 ```
+
+### Azure DevOps attachments
+
+`tests/local/tracker-azure-devops-attachments.test.ts` runs the built CLI once through `helpers/attachment-run.ts`, which routes
+the download hosts to two loopback `FakeUploadHost`s and checks that no
+credential is printed or saved. The run uses the production `https://dev.azure.com` root. Attachments are fetched with the PAT, a redirect to another host without it, and a relation on a foreign host is refused with no request. The refusal and a 404 are each warned about and keep the original link in the prompt. A `Hyperlink` relation is ignored. Two files called `spec.txt` are both
+kept, `../../escape.txt` stays in the attachment directory, and the prompt links
+every saved file. It skips when `packages/code/dist/index.js` is absent.

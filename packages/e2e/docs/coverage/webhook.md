@@ -250,9 +250,9 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Surface: External dependency: source control / webhook delivery
 - Status: `default`
 - Evidence: `tests/local/webhook-review-hooks.test.ts` (`cd packages/e2e && bun test tests/local/webhook-review-hooks.test.ts`)
-- Missing: Live behavior is unproven (local bare repository, stub agent). A repair turn that commits or pushes itself; a hook that keeps rejecting only the real push; a branch the agent rewrote; hooks combined with auto-review; GitLab reviews; server-side hooks.
-- Observed (unconfirmed intent): when the repair turn leaves its fix uncommitted, the run adds it with `git commit --amend --no-verify`, so a `pre-commit` hook does not see the repair, while `docs/code/usage.md` says of `--hook-retries` "never `--no-verify`". The pushes themselves always run the `pre-push` hook. A repair turn that does not fix the hook ends the run at once, with the rest of `HOOK_RETRIES` unused. A run that gives up is recorded `failed` (stage `publish`) and the delivery settles with nothing posted to the PR, so the reviewer is not told. The tests do not pin the amend.
-- Last reviewed: 2026-12-27
+- Missing: Live behavior is unproven (local bare repository, stub agent). A repair turn that commits or pushes itself; a repair that `pre-commit` rejects (unit-tested only); a hook that keeps rejecting only the real push; a branch the agent rewrote; hooks combined with auto-review; GitLab reviews; server-side hooks.
+- Observed (unconfirmed intent): a run that gives up is recorded `failed` (stage `publish`) and the delivery settles with nothing posted to the PR, so the reviewer is not told.
+- Last reviewed: 2026-12-28
 
 ## Backlog
 
@@ -736,9 +736,10 @@ review runs" above for the setup and commands) also installs a `pre-push` hook:
 
 - Repair: the hook rejects the agent's edit in the local validation, or only in
   the real `git push`. The repair turn's prompt holds the hook's output, the hook
-  passes on the repaired commit, and one commit reaches the PR branch without a
-  `--no-verify` push. The comment gets its reaction.
-- Giving up: the repair turn changes nothing, or the hook fails again after each
-  repair until `HOOK_RETRIES` is used up. The PR branch does not move, the only
+  passes on the repaired commit, and one commit reaches the PR branch. No Git
+  command uses `--no-verify`, including the one that commits the repair. The
+  comment gets its reaction.
+- Giving up: a repair turn changes nothing (repair stops after it), or each turn
+  changes something and the hook still fails until `HOOK_RETRIES` is used up. The PR branch does not move, the only
   pushes are dry runs, nothing is written to GitHub, and the run is recorded
   `failed`.

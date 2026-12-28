@@ -596,13 +596,19 @@ describe("connect linear on a relay without Linear sign-in", () => {
   beforeEach(() => {
     delete process.env.LINEAR_API_KEY;
     webhooks = [];
-    // The webhook is created with the global fetch.
+    // The webhook is looked up and created with the global fetch.
     spies.push(
       spyOn(globalThis, "fetch").mockImplementation((async (
         _input: unknown,
         init?: RequestInit,
       ) => {
-        webhooks.push(String(init?.body));
+        const body = String(init?.body);
+        if (body.includes("query Webhooks")) {
+          return Response.json({
+            data: { webhooks: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } } },
+          });
+        }
+        webhooks.push(body);
         return Response.json({
           data: { webhookCreate: { success: true, webhook: { id: "wh-1" } } },
         });

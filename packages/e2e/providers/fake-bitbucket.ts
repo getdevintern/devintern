@@ -38,8 +38,10 @@ export class FakeBitbucket {
   token = `bb_e2e+/=${crypto.randomUUID().replace(/-/g, "")}`;
   readonly requests: FakeBitbucketRequest[] = [];
   readonly unexpectedRequests: FakeBitbucketRequest[] = [];
-  /** When set, PR creation answers 400 with Bitbucket's error body carrying it. */
+  /** When set, PR creation is rejected with Bitbucket's error body carrying it. */
   rejectionMessage?: string;
+  /** HTTP status of those rejections. */
+  rejectionStatus = 400;
   /** Reject only this many more creations with {@link rejectionMessage}; unset, all of them. */
   rejectionsLeft?: number;
   /** Number each created pull request after the last one, not always {@link pullRequestId}. */
@@ -116,7 +118,7 @@ export class FakeBitbucket {
     if (!entry.bearerMatched) return failure(401, "Access token is invalid");
     if (this.rejectionMessage !== undefined && this.rejectionsLeft !== 0) {
       if (this.rejectionsLeft !== undefined) this.rejectionsLeft--;
-      return failure(400, this.rejectionMessage);
+      return failure(this.rejectionStatus, this.rejectionMessage);
     }
     const id = this.pullRequestId + (this.numberPullRequests ? this.created++ : 0);
     return reply(201, { type: "pullrequest", id, links: { html: { href: this.webUrl(id) } } });

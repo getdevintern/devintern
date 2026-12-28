@@ -42,7 +42,7 @@ afterEachCleanup(() => {
  * the marker and logs every verdict. `run` executes `address-review` with the
  * agent planting the marker in its review edit.
  */
-async function openWithHook(hook: HookName, hookFix: "fix" | "noop", hookRetries: number) {
+async function openWithHook(hook: HookName, hookFix: "fix" | "noop" | "edit", hookRetries: number) {
   scenario = new GitHubStandaloneScenario();
   const s = scenario;
   await s.open();
@@ -189,7 +189,25 @@ cliTest(
 );
 
 cliTest(
-  "address-review gives up on a pre-push hook the fix turn did not repair",
+  "address-review uses the whole budget on a pre-push hook no fix turn repairs",
+  async () => {
+    const run = await openWithHook("pre-push", "edit", 2);
+    const result = await run.run();
+    const output = run.s.output(result);
+
+    expect(result.exitCode, output).not.toBe(0);
+    expect(result.stdout).toContain("Git pre-push hook failed (attempt 2/3)");
+    expect(result.stdout).toContain("Max retries (2) exceeded for git hook fixes");
+    expect(run.agentModes()).toEqual(["review", "hook-fix", "hook-fix"]);
+    expect(run.verdicts()).toEqual(["reject", "reject", "reject"]);
+    expectNothingDelivered(run);
+    expect(run.s.leaksToken(result)).toBe(false);
+  },
+  AGENT_TEST_TIMEOUT_MS,
+);
+
+cliTest(
+  "address-review gives up on a pre-push hook after a fix turn that changes nothing",
   async () => {
     const run = await openWithHook("pre-push", "noop", 2);
     const result = await run.run();
@@ -197,7 +215,7 @@ cliTest(
 
     expect(result.exitCode, output).not.toBe(0);
     expect(result.stdout).toContain("Could not fix git pre-push hook errors automatically");
-    // The failed verification ends the loop, leaving the rest of the budget unused.
+    expect(result.stdout).toContain("The repair turn changed no files or commits");
     expect(run.agentModes()).toEqual(["review", "hook-fix"]);
     expect(run.verdicts()).toEqual(["reject", "reject"]);
     expectNothingDelivered(run);

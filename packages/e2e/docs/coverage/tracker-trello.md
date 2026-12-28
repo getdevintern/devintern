@@ -79,12 +79,20 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Missing: Trello's real rate-limit body and `Retry-After` handling (the fake sends neither, and retries are off); a feed that already fails on the first, null-cursor poll. A fake cannot detect a change in Trello's real error responses.
 - Last reviewed: 2026-12-28
 
-### Trello worker: a search index that lags behind the board actions feed loses the card (gap `e2e-tracker-trello-search-index-lag`)
+### Trello worker: a card search lists after its board action still runs once
 
 - Surface: `devintern worker` surface; External dependency: Trello API (search indexing)
-- Status: `blocked`
-- Evidence: No committed test. Reproduced on 2026-12-28 at 796d53f0 with a throwaway test on the built worker and the Trello fake: with `poll_interval = 1` and a caught-up cursor, a new ready card was added to the feed while `/1/search` answered 200 without it. The next tick searched once, found nothing new, and saved the new action id as its cursor. All later ticks got an empty feed and never searched again: the search listed the card again, but 12 further polls, a worker restart and 4 more polls started no run. Only a new action on the card ran it.
-- Missing: Prerequisite: the worker re-evaluates after an empty search. This is a product bug: `createTrelloChangeDetector` (`packages/code/src/lib/acquirers/change-detector.ts`) has no counterpart to the `DELTA_LOOKBACK_MS` overlap of the query-based trackers, so one search that misses the card is enough to skip it silently. The test should then hide a card from the fake's search for a few polls, show it again without a board action, and expect exactly one run. How long real Trello's index lags is unproven.
+- Status: `default`
+- Evidence: `tests/local/worker-trello-search-lag.test.ts`: the fake's search omits a new card while the board feed reports it; the worker keeps searching, survives a restart, runs the card exactly once, and goes back to feed requests only after its rescan window ends (the test ages the persisted window instead of waiting 15 minutes).
+- Missing: How long real Trello's index lags is unproven; the window length is not measured against it.
+- Last reviewed: 2026-12-28
+
+### Trello: card uploads download with the `Authorization: OAuth` header, sent only to Trello's download endpoint
+
+- Surface: External dependency: Trello attachment download endpoint
+- Status: `default`
+- Evidence: `tests/local/tracker-trello-attachments.test.ts`, `bun run --filter @devintern/e2e test`
+- Missing: A live download with a valid credential, and whether Trello redirects to storage. Checked by hand on 2026-12-28 with dummy credentials: `trello.com` and `api.trello.com` answer 401 `unauthorized permission requested` to query credentials and `invalid key` to the header.
 - Last reviewed: 2026-12-28
 
 ## Tracker plan status
@@ -309,3 +317,11 @@ bun run --filter @devintern/e2e test
 # or only this suite, from packages/e2e:
 bun test --timeout 30000 tests/local/worker-trello-poll-errors.test.ts
 ```
+
+### Trello attachments
+
+`tests/local/tracker-trello-attachments.test.ts` runs the built CLI once through `helpers/attachment-run.ts`, which routes
+the download hosts to two loopback `FakeUploadHost`s and checks that no
+credential is printed or saved. Uploads on `trello.com` and `api.trello.com` are fetched with the header; a redirect target, an upload on a storage host, and another path on `trello.com` are fetched without it. A renamed upload keeps its original file name on disk. A 404 and a 401 are each warned about. An attached link is ignored. Two files called `spec.txt` are both
+kept, `../../escape.txt` stays in the attachment directory, and the prompt links
+every saved file. It skips when `packages/code/dist/index.js` is absent.

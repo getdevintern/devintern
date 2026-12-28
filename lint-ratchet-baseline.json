@@ -51,9 +51,6 @@
   "packages/code/src/lib/agent/execution-preferences.ts": {
     "complexity": 1
   },
-  "packages/code/src/lib/agent/git-hook-fixer.ts": {
-    "complexity": 1
-  },
   "packages/code/src/lib/agent/harness-startup.ts": {
     "complexity": 1
   },

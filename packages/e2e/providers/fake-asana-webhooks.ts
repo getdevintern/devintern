@@ -1,4 +1,4 @@
-/** `POST /webhooks` of the Asana fake. */
+/** Webhook routes of the Asana fake: create, list, delete, and the project lookup. */
 
 import { asRecord, json, readJson } from "./fake-asana-http";
 import { rejectWrongAsanaToken } from "./fake-auth";
@@ -13,8 +13,22 @@ export interface FakeAsanaWebhookRequest {
   gid?: string;
 }
 
+/** A webhook the fake holds. */
+export interface FakeAsanaWebhook {
+  gid: string;
+  resource: { gid: string };
+  target: string;
+  active: boolean;
+}
+
+const API = "/api/1.0";
+const WORKSPACE_GID = "1200000000000001";
+
 export class FakeAsanaWebhooks {
+  /** Creations received, refused ones included. */
   readonly requests: FakeAsanaWebhookRequest[] = [];
+  /** Webhooks of the token; a test may add to them or deactivate one. */
+  readonly live: FakeAsanaWebhook[] = [];
   private rejection: { status: number; message: string } | undefined;
   /**
    * Refuse a second webhook for the same resource and target. Asana's webhook
@@ -34,12 +48,44 @@ export class FakeAsanaWebhooks {
     this.rejection = { status, message };
   }
 
-  /** The response for a webhook creation, or undefined for any other request. */
+  /** The response for a webhook request, or undefined for any other request. */
   route(request: Request): Promise<Response> | Response | undefined {
-    if (request.method !== "POST" || new URL(request.url).pathname !== "/api/1.0/webhooks") {
-      return undefined;
+    const url = new URL(request.url);
+    const answer = this.handler(request, url);
+    return answer && (rejectWrongAsanaToken(request, this.apiToken, () => {}) ?? answer());
+  }
+
+  private handler(
+    request: Request,
+    { pathname, searchParams }: URL,
+  ): (() => Promise<Response> | Response) | undefined {
+    if (pathname === `${API}/webhooks`) {
+      if (request.method === "POST") return () => this.create(request);
+      if (request.method === "GET") return () => this.list(searchParams);
     }
-    return rejectWrongAsanaToken(request, this.apiToken, () => {}) ?? this.create(request);
+    const gid = pathname.match(/^\/api\/1\.0\/webhooks\/([^/]+)$/)?.[1];
+    if (gid && request.method === "DELETE") return () => this.remove(gid);
+    if (request.method === "GET" && pathname === `${API}/projects/${this.projectGid}`) {
+      return () => json({ data: { gid: this.projectGid, workspace: { gid: WORKSPACE_GID } } });
+    }
+    return undefined;
+  }
+
+  /** Like Asana: `workspace` is required, `resource` narrows the list. */
+  private list(params: URLSearchParams): Response {
+    if (params.get("workspace") !== WORKSPACE_GID) {
+      return json({ errors: [{ message: "workspace: Missing input" }] }, 400);
+    }
+    const resource = params.get("resource");
+    const data = this.live.filter((webhook) => !resource || webhook.resource.gid === resource);
+    return json({ data, next_page: null });
+  }
+
+  private remove(gid: string): Response {
+    const index = this.live.findIndex((webhook) => webhook.gid === gid);
+    if (index === -1) return json({ errors: [{ message: "webhook: Not Found" }] }, 404);
+    this.live.splice(index, 1);
+    return json({ data: {} });
   }
 
   /** Like Asana: succeeds only once the target echoes a fresh `X-Hook-Secret`. */
@@ -50,8 +96,8 @@ export class FakeAsanaWebhooks {
     if (!failure && (resource !== this.projectGid || typeof target !== "string")) {
       failure = { status: 400, message: "resource or target is invalid" };
     }
-    const exists = this.requests.some(
-      (made) => made.gid && made.resource === resource && made.target === target,
+    const exists = this.live.some(
+      (made) => made.resource.gid === resource && made.target === target,
     );
     if (!failure && this.refuseDuplicates && exists) {
       failure = { status: 403, message: "Duplicate webhook" };
@@ -69,7 +115,14 @@ export class FakeAsanaWebhooks {
     const status = failure?.status ?? 201;
     const gid = failure ? undefined : String(1_700_000_000_000_000 + this.requests.length);
     this.requests.push({ resource, target, status, ...(gid ? { gid } : {}) });
-    if (failure) return json({ errors: [{ message: failure.message }] }, status);
-    return json({ data: { gid, resource: { gid: resource }, target, active: true } }, status);
+    if (failure || !gid) return json({ errors: [{ message: failure?.message }] }, status);
+    const webhook = {
+      gid,
+      resource: { gid: this.projectGid },
+      target: String(target),
+      active: true,
+    };
+    this.live.push(webhook);
+    return json({ data: webhook }, status);
   }
 }

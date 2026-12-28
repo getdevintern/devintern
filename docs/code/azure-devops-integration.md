@@ -13,6 +13,8 @@ tags: ["azure-devops", "devintern/code", "integration"]
 
 DevIntern Code reads an Azure DevOps work item (description, tags, attachments, comments, and linked parent/child/related items), checks that it is clear enough to implement, moves it through workflow states, runs your coding agent, opens a pull request, and posts the result back on the work item. HTML descriptions are converted to Markdown for the agent, and comments are posted back as HTML.
 
+Files on the work item's **Attachments** tab are downloaded for the agent. Images pasted into the description or a comment stay links.
+
 ## Prerequisites
 
 - `@getdevintern/code` installed and a Git repository for your project
@@ -78,4 +80,5 @@ pr_status = "Resolved"
 | ----------------------------------------------------- | --------------------------------------------------------------------------------------- |
 | `Missing required Azure DevOps environment variables` | Set `AZURE_DEVOPS_ORG`, `AZURE_DEVOPS_PAT`, and `AZURE_DEVOPS_PROJECT`.                  |
 | `Failed to move work item ... to state`               | States differ per process template and work item type; match them exactly in `[trackers]`. |
+| `Could not download attachment …` (warning) | The run continues and the agent gets the original link instead of the file. For HTTP 403 or 404, check that the PAT's owner can open the file. |
 | 401 or 403 errors                                     | The PAT expired or lacks the Work Items (Read and write) scope for this organization.    |

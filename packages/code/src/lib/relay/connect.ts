@@ -57,6 +57,7 @@ import { connectLinearOAuth } from "./linear-connect";
 import { linearApiKeyFallback, startsUnavailableLinearOAuth } from "./linear-fallback";
 import type { JiraTargetDeps } from "./jira-connect";
 import type { LinearTargetDeps } from "./linear-connect";
+import { reportWebhookSync } from "./webhook-report";
 
 export {
   DEFAULT_RELAY_URL,
@@ -648,8 +649,12 @@ async function connectLinearTarget(ctx: TrackerConnectContext): Promise<number> 
     const secret = generateWebhookSecret();
     const { ingestUrl } = await registerRelaySource({ source: "linear", secret, ...connectOpts });
     const { LinearClient } = await import("@devintern/task-trackers");
-    const webhook = await new LinearClient({ apiKey }).createWebhook(ingestUrl, secret);
-    console.log(`✅ Linear webhook registered (${webhook.id}); Issue events now relay instantly.`);
+    const sync = await new LinearClient({ apiKey }).ensureWebhook(ingestUrl, secret);
+    reportWebhookSync(sync, {
+      subject: "Linear webhook",
+      events: "Issue events",
+      removal: "in Linear: Settings > API > Webhooks",
+    });
     console.log("   Undo in Linear: Settings > API > Webhooks.");
     return 0;
   } catch (error) {
@@ -671,11 +676,13 @@ async function connectAsanaTarget(ctx: TrackerConnectContext): Promise<number> {
     const { ingestUrl } = await registerRelaySource({ source: "asana", ...connectOpts });
     const { AsanaClient } = await import("@devintern/task-trackers");
     // Asana handshakes with the relay during creation (X-Hook-Secret).
-    const webhook = await new AsanaClient({ apiToken }).createWebhook(projectGid, ingestUrl);
-    console.log(
-      `✅ Asana webhook registered (${webhook.gid}); task events on project ${projectGid} now relay instantly.`,
-    );
-    console.log("   Undo via the Asana API: DELETE /webhooks/" + webhook.gid);
+    const sync = await new AsanaClient({ apiToken }).ensureWebhook(projectGid, ingestUrl);
+    reportWebhookSync(sync, {
+      subject: "Asana webhook",
+      events: `task events on project ${projectGid}`,
+      removal: "via the Asana API: DELETE /webhooks/<gid>",
+    });
+    console.log(`   Undo via the Asana API: DELETE /webhooks/${sync.ids.join(", ")}`);
     return 0;
   } catch (error) {
     return trackerFailure(ctx, "asana", "Asana", error);
@@ -698,10 +705,12 @@ async function connectTrelloTarget(ctx: TrackerConnectContext): Promise<number> 
     const { TrelloClient } = await import("@devintern/task-trackers");
     const trello = new TrelloClient({ apiKey, apiToken });
     // Webhooks need the 24-character id; TRELLO_DEFAULT_BOARD_ID may be the short URL id.
-    const webhook = await trello.createWebhook(ingestUrl, await trello.resolveBoardId(boardId));
-    console.log(
-      `✅ Trello webhook registered (${webhook.id}); card events on board ${boardId} now relay instantly.`,
-    );
+    const sync = await trello.ensureWebhook(ingestUrl, await trello.resolveBoardId(boardId));
+    reportWebhookSync(sync, {
+      subject: "Trello webhook",
+      events: `card events on board ${boardId}`,
+      removal: "via the Trello API: DELETE /1/webhooks/<id>",
+    });
     console.log("   Delivery auth relies on the private ingest URL; keep it secret.");
     return 0;
   } catch (error) {
@@ -724,10 +733,11 @@ async function connectAzureDevOpsTarget(ctx: TrackerConnectContext): Promise<num
     const { ingestUrl } = await registerRelaySource({ source: "azure-devops", ...connectOpts });
     const { AzureDevOpsClient } = await import("@devintern/task-trackers");
     const client = new AzureDevOpsClient({ organization, pat, defaultProject: project });
-    const { ids } = await client.createWorkItemWebhooks(ingestUrl);
-    console.log(
-      `✅ Azure DevOps service hooks registered (${ids.join(", ")}); work item events on ${project} now relay instantly.`,
-    );
+    reportWebhookSync(await client.ensureWorkItemWebhooks(ingestUrl), {
+      subject: "Azure DevOps service hooks",
+      events: `work item events on ${project}`,
+      removal: "in Azure DevOps: Project settings > Service hooks",
+    });
     console.log("   Undo in Azure DevOps: Project settings > Service hooks.");
     return 0;
   } catch (error) {

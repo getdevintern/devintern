@@ -26,9 +26,12 @@
  */
 
 import { SearchRejections, textResponse } from "./fake-auth";
+import { uploadedFile } from "./fake-trello-attachments";
+import type { FakeTrelloAttachment } from "./fake-trello-attachments";
 import { json, readForm } from "./fake-trello-http";
 import { FakeTrelloPollFailures } from "./fake-trello-poll-failures";
 import { parseTrelloSearch } from "./fake-trello-search";
+import { FakeTrelloSearchIndex } from "./fake-trello-search-index";
 import { FakeTrelloWebhooks } from "./fake-trello-webhooks";
 import type { TrackerComment, TrackerFixture, TrackerTicket, TrackerTicketState } from "./tracker";
 
@@ -116,16 +119,6 @@ interface FakeTrelloChecklist {
   items: FakeTrelloCheckItem[];
 }
 
-interface FakeTrelloAttachment {
-  id: string;
-  cardId: string;
-  name: string;
-  url: string;
-  mimeType: string;
-  bytes: number;
-  date: string;
-}
-
 /** Board lists the fake exposes; the list name is the card status. */
 export interface FakeTrelloStatuses {
   todo: string;
@@ -174,6 +167,7 @@ export class FakeTrelloTracker implements TrackerFixture {
   /** The `query` of every `GET /1/search`, in order. */
   readonly searches: string[] = [];
   private readonly searchRejections = new SearchRejections();
+  readonly searchIndex = new FakeTrelloSearchIndex();
   /** Makes the board actions feed or the search answer an HTTP error; off by default. */
   readonly pollFailures = new FakeTrelloPollFailures();
   readonly webhooks: FakeTrelloWebhooks;
@@ -287,6 +281,11 @@ export class FakeTrelloTracker implements TrackerFixture {
   async addComment(ticketKey: string, body: string): Promise<string> {
     const card = this.requireCard(ticketKey);
     return this.addCommentAction(card, body).id;
+  }
+
+  /** Attach an uploaded file, as a member does on the card; `name` can differ after a rename. */
+  addUpload(ticketKey: string, url: string, name: string, fileName?: string): void {
+    this.attachments.push(uploadedFile(this.requireCard(ticketKey).id, url, name, fileName));
   }
 
   /** Archive a scenario-owned card; the containing board is never deleted. */
@@ -421,9 +420,12 @@ export class FakeTrelloTracker implements TrackerFixture {
   private async handle(request: Request): Promise<Response> {
     const url = new URL(request.url);
     // The product's default base URL ends in `/1`; the fixture base does not.
-    const path = decodeURIComponent(url.pathname).replace(/^\/1(?=\/|$)/, "");
-    const method = request.method.toUpperCase();
     const { TRELLO_API_KEY: key, TRELLO_API_TOKEN: token } = this.environment();
+    // A token in the path (`/tokens/{token}/webhooks`) is not recorded.
+    const path = decodeURIComponent(url.pathname)
+      .replace(/^\/1(?=\/|$)/, "")
+      .replace(`/tokens/${token}/`, "/tokens/<token>/");
+    const method = request.method.toUpperCase();
     const credentialsMatched =
       url.searchParams.get("key") === key && url.searchParams.get("token") === token;
     this.requests.push({ method, path, credentialsMatched });
@@ -462,6 +464,7 @@ export class FakeTrelloTracker implements TrackerFixture {
       ]);
     }
     if (path === "/search") return this.search(url);
+    if (path === "/tokens/<token>/webhooks") return this.webhooks.list();
     const boardMatch = path.match(/^\/boards\/([^/]+)$/);
     if (boardMatch?.[1]) return this.getBoard(boardMatch[1]);
 
@@ -513,6 +516,8 @@ export class FakeTrelloTracker implements TrackerFixture {
   private routePut(path: string, request: Request): Promise<Response> | undefined {
     const cardMatch = path.match(/^\/cards\/([^/]+)$/);
     if (cardMatch?.[1]) return this.updateCard(cardMatch[1], request);
+    const webhookMatch = path.match(/^\/webhooks\/([^/]+)$/);
+    if (webhookMatch?.[1]) return this.webhooks.update(webhookMatch[1], request);
 
     return undefined;
   }
@@ -525,7 +530,8 @@ export class FakeTrelloTracker implements TrackerFixture {
     const rejection = this.searchRejections.find(query);
     if (rejection) return textResponse(rejection, 400);
     const boardId = url.searchParams.get("idBoards") ?? undefined;
-    const cards = this.matchingCards(query, boardId).map((card) => this.cardSummary(card));
+    const found = this.searchIndex.visible(this.matchingCards(query, boardId));
+    const cards = found.map((card) => this.cardSummary(card));
     return json({ cards });
   }
 
@@ -785,6 +791,7 @@ export class FakeTrelloTracker implements TrackerFixture {
       mimeType: "text/uri-list",
       bytes: 0,
       date: this.timestamp(),
+      isUpload: false,
     };
     this.attachments.push(attachment);
     this.recordCardAction(card, "addAttachmentToCard", {
@@ -988,7 +995,6 @@ function listRef(list: FakeTrelloList | undefined): Record<string, string> | und
 function cardNotFound(cardId: string): Response {
   return json({ error: `Fake Trello card not found: ${cardId}` }, 404);
 }
-
 function boardNotFound(boardId: string): Response {
   return json({ error: `Fake Trello board not found: ${boardId}` }, 404);
 }

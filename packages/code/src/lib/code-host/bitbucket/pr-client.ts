@@ -91,8 +91,15 @@ export class BitbucketPRClient extends PRClient {
 
       if (!response.ok) {
         const errorMessage = await errorMessageOf(response);
+        // 400/404/422 are validation errors (no commits between branches, bad
+        // destination, unknown repo) that a re-run cannot fix. Bitbucket Cloud
+        // documents only 400 and 401 for this request; 404 and 422 follow the
+        // GitHub client. 401/403/429/5xx stay retryable: they cover expired
+        // tokens and rate limits.
+        const permanent = [400, 404, 422].includes(response.status);
         return {
           success: false,
+          ...(permanent ? { permanent: true } : {}),
           message: `Bitbucket PR creation failed: ${errorMessage || response.statusText}`,
         };
       }

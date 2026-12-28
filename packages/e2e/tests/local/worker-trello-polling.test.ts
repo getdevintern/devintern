@@ -5,8 +5,9 @@
  * (packages/code/src/lib/acquirers/change-detector.ts) reads
  * `GET /1/boards/:id/actions`, starting with a null cursor (drain the backlog)
  * and then passing `since=<newest action id>`. Only when that feed is
- * non-empty does `TaskPollingAcquirer.tick` (task-polling.ts) re-run the
- * configured `task_query` through `/1/search` and dedupe by
+ * non-empty, or a rescan window it opened is still running, does
+ * `TaskPollingAcquirer.tick` (task-polling.ts) re-run the configured
+ * `task_query` through `/1/search` and dedupe by
  * `task:<key>:<updated>`. The fake Trello server records every board actions
  * request, so the test asserts the real cursor sequence instead of log text.
  */
@@ -16,6 +17,7 @@ import { existsSync } from "node:fs";
 import { throwCleanupFailures } from "../../helpers/cleanup";
 import type { CleanupFailure } from "../../helpers/cleanup";
 import { IMPLEMENTATION_COMMENT_MARKER } from "../../helpers/tracker-lifecycle";
+import { closeTrelloRescanWindow } from "../../helpers/trello-cursor";
 import { cliPath, WorkerFixture } from "../../helpers/worker";
 import type { WorkerRunRecord } from "../../helpers/worker";
 import { FakeTrelloTracker } from "../../providers/fake-trello";
@@ -113,8 +115,7 @@ function settledRuns(worker: WorkerFixture, key: string, count: number) {
 }
 
 /**
- * Wait until the detector holds the newest board action as its cursor, then
- * watch {@link QUIET_TICKS} more ticks and prove none of them evaluated or ran.
+ * Close the rescan window on the newest board action, then watch {@link QUIET_TICKS} more ticks and prove none of them evaluated or ran.
  */
 async function assertQuietTicks(
   worker: WorkerFixture,
@@ -124,6 +125,8 @@ async function assertQuietTicks(
 ): Promise<void> {
   const newest = tracker.newestActionId();
   expect(newest, diagnostics(worker, tracker)).toBeDefined();
+  // New actions keep the worker searching for a while; end that window first.
+  await closeTrelloRescanWindow(worker, newest);
   const caughtUpAt = await worker.waitFor(
     `the detector cursor to reach action ${newest}`,
     () => {

@@ -125,7 +125,10 @@ export class PlanSupervisor {
     void this.tick();
   }
 
-  /** A turn marker left by a worker that died mid-turn would show a turn that is not running. */
+  /**
+   * A worker that died mid-turn left a marker (it would show a turn that is not
+   * running) and claims on triggers.
+   */
   private clearLeftoverTurns(): void {
     const plans = new PlanStore(workspaceDbPath(this.options.workspaceDir));
     try {
@@ -371,6 +374,10 @@ export class PlanSupervisor {
             tasks: context.plans.tasks(plan.id),
           });
     this.setTurnRunning(plan.id, label);
+    supervision.claimTriggers(
+      runnable.map((trigger) => trigger.id),
+      this.now(),
+    );
     const turn = (async () => {
       try {
         if (reviews.length > 0) await this.executeReviews(plan, reviews, selection);

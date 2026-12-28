@@ -10,7 +10,7 @@ import { afterEach, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
-import { spawnReapable, reapTree } from "../src/process-reaper.js";
+import { spawnReapable, reapTree, stopTree } from "../src/process-reaper.js";
 
 const tmpDirs: string[] = [];
 
@@ -101,3 +101,45 @@ test("reapTree kills a still-running child and its children together", async () 
   expect(await waitFor(() => !isAlive(child.pid!))).toBe(true);
   expect(await waitFor(() => !isAlive(grandchildPid))).toBe(true);
 });
+
+/** A leader and one child, each optionally ignoring SIGTERM. Resolves once both are set up. */
+async function spawnPair(leaderTrap: string, childTrap: string) {
+  const dir = mkdtempSync(join(tmpdir(), "reaper-"));
+  tmpDirs.push(dir);
+  const pidFile = join(dir, "child.pid");
+  const child = spawnReapable(
+    "sh",
+    [
+      "-c",
+      `${leaderTrap}
+sh -c '${childTrap} echo $$ > "${pidFile}.tmp"; mv "${pidFile}.tmp" "${pidFile}"; while :; do sleep 0.1; done' &
+while :; do sleep 0.1; done`,
+    ],
+    { stdio: "ignore" },
+  );
+  expect(await waitFor(() => existsSync(pidFile))).toBe(true);
+  return { child, pids: [child.pid!, parseInt(readFileSync(pidFile, "utf8"), 10)] };
+}
+
+const IGNORE = 'trap "" TERM;';
+
+test("stopTree returns as soon as a group that exits on SIGTERM is empty", async () => {
+  const { child, pids } = await spawnPair("", "");
+  const startedAt = Date.now();
+  await stopTree(child, 30_000);
+  expect(Date.now() - startedAt).toBeLessThan(5_000);
+  expect(pids.filter(isAlive)).toEqual([]);
+});
+
+for (const { name, leader } of [
+  { name: "a child that ignores SIGTERM after its leader exits", leader: "" },
+  { name: "a group that ignores SIGTERM", leader: IGNORE },
+]) {
+  test(`stopTree kills ${name}`, async () => {
+    const { child, pids } = await spawnPair(leader, IGNORE);
+    const startedAt = Date.now();
+    await stopTree(child, 300);
+    expect(Date.now() - startedAt).toBeGreaterThanOrEqual(300);
+    expect(pids.filter(isAlive)).toEqual([]);
+  });
+}

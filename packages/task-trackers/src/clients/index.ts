@@ -47,6 +47,7 @@ export type {
 
 export { PR_LINK_COMMENT_MARKER } from "./pull-request-link.ts";
 export type { PullRequestLink } from "./pull-request-link.ts";
+export type { WebhookSync } from "./webhook-sync.ts";
 
 export type {
   LinearAgentActivityContent,
@@ -92,6 +93,11 @@ export type {
   JiraTask,
 } from "./jira.ts";
 
+export {
+  attachmentFailureReason,
+  attachmentHttpError,
+  warnAttachmentFailed,
+} from "./attachment-failure.ts";
 export { uniqueAttachmentTarget } from "./attachment-target.ts";
 export { mimeTypeFromFilename } from "./mime.ts";
 export { fetchWithPinnedAuth } from "./fetch-with-pinned-auth.ts";

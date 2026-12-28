@@ -11,7 +11,8 @@
  * so the entire group can be torn down at once with {@link reapTree}. Every live
  * group is also tracked module-side and SIGTERM'd when the parent process exits,
  * so a normal finish, Ctrl-C, `systemctl stop`, or a closed terminal all clean
- * up whatever the agent left running.
+ * up whatever the agent left running. A caller that stops a run early uses
+ * {@link stopTree}, which waits for the group and escalates to SIGKILL.
  *
  * Portable across Linux and macOS — `detached` issues `setsid(2)` on both. The
  * one gap is a grandchild that calls `setsid()` itself (true daemonization): it
@@ -25,6 +26,18 @@ import type { ChildProcess, SpawnOptions } from "child_process";
 /** PGIDs of process groups spawned via {@link spawnReapable} that are still alive. */
 const trackedGroups = new Set<number>();
 let handlersInstalled = false;
+
+/** Default wait between SIGTERM and SIGKILL in {@link stopTree}. */
+const STOP_GRACE_MS = 10_000;
+/** How long {@link stopTree} waits for the kernel to clear a killed group. */
+const KILL_WAIT_MS = 1_000;
+const STOP_POLL_MS = 50;
+
+/** Groups {@link stopTree} is still waiting on. */
+const stoppingGroups = new Set<number>();
+const stops = new WeakMap<ChildProcess, Promise<void>>();
+/** Children whose group was seen empty, so its id may since have been reused. */
+const emptiedGroups = new WeakSet<ChildProcess>();
 
 /** SIGNAL every tracked, still-running group. Best-effort: a missing group is fine. */
 function reapAllGroups(signal: NodeJS.Signals): void {
@@ -58,7 +71,17 @@ function installExitHandlers(): void {
   if (handlersInstalled) return;
   handlersInstalled = true;
 
-  process.on("exit", () => reapAllGroups("SIGTERM"));
+  process.on("exit", () => {
+    reapAllGroups("SIGTERM");
+    // Exiting in the middle of a stop: there is no later chance to escalate.
+    for (const pgid of stoppingGroups) {
+      try {
+        process.kill(-pgid, "SIGKILL");
+      } catch {
+        // Group already empty.
+      }
+    }
+  });
   process.on("SIGHUP", () => {
     if (process.listenerCount("SIGHUP") > 1) return;
     reapAllGroups("SIGTERM");
@@ -102,8 +125,9 @@ export function spawnReapable(
       // orphans between restarts, since its own "exit" handler never fires.
       try {
         process.kill(-pgid, "SIGTERM");
-      } catch {
+      } catch (error) {
         // Group already empty; nothing left to sweep.
+        if ((error as NodeJS.ErrnoException).code === "ESRCH") emptiedGroups.add(child);
       }
     });
   }
@@ -134,4 +158,56 @@ export function reapTree(child: ChildProcess, signal: NodeJS.Signals = "SIGTERM"
       // Already dead.
     }
   }
+}
+
+/** Whether the group has no process left. `EPERM` means one we may not signal. */
+function isGroupEmpty(pgid: number): boolean {
+  try {
+    process.kill(-pgid, 0);
+    return false;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== "EPERM";
+  }
+}
+
+/** Poll until the group is empty; false when it still has a process after `ms`. */
+async function waitForEmptyGroup(pgid: number, ms: number): Promise<boolean> {
+  const deadline = Date.now() + ms;
+  while (!isGroupEmpty(pgid)) {
+    if (Date.now() >= deadline) return false;
+    await new Promise((resolve) => setTimeout(resolve, STOP_POLL_MS));
+  }
+  return true;
+}
+
+async function terminateGroup(child: ChildProcess, graceMs: number): Promise<void> {
+  const pgid = child.pid;
+  if (pgid === undefined || emptiedGroups.has(child)) return;
+  reapTree(child, "SIGTERM");
+  stoppingGroups.add(pgid);
+  try {
+    if (await waitForEmptyGroup(pgid, graceMs)) return;
+    reapTree(child, "SIGKILL");
+    await waitForEmptyGroup(pgid, KILL_WAIT_MS);
+  } finally {
+    // Never signalled again: an empty group's id can be reused.
+    stoppingGroups.delete(pgid);
+  }
+}
+
+/**
+ * Stop a process group spawned via {@link spawnReapable}: SIGTERM, wait up to
+ * `graceMs` for every member to exit, then SIGKILL whatever is left.
+ *
+ * Resolves as soon as the group is empty, so await it before reporting a run as
+ * stopped: the leader exiting does not mean its children did. Further calls for
+ * the same child return the first stop and send no further signals.
+ *
+ * @param child - A child returned by {@link spawnReapable}.
+ * @param graceMs - How long SIGTERM may take (default 10 s).
+ */
+export function stopTree(child: ChildProcess, graceMs: number = STOP_GRACE_MS): Promise<void> {
+  const stop = stops.get(child) ?? terminateGroup(child, graceMs);
+  stops.set(child, stop);
+  return stop;
 }

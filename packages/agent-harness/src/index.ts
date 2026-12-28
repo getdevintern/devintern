@@ -154,7 +154,7 @@ export { runAgentBun } from "./runners/bun.js";
 export { runAgentNode, type NodeRunnerOptions } from "./runners/node.js";
 
 // Process-group reaper (prevents orphaned dev servers / watchers)
-export { spawnReapable, reapTree } from "./process-reaper.js";
+export { spawnReapable, reapTree, stopTree } from "./process-reaper.js";
 
 // Sandbox providers (opt-in OS-level isolation for the agent subprocess)
 export type {

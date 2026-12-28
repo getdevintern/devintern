@@ -55,6 +55,7 @@ async function expectResolved(s: GitHubConflictFailure, head: string, base: stri
 
 for (const { outcome, reason } of [
   { outcome: "unresolved", reason: "agent left unresolved conflicts" },
+  { outcome: "staged-markers", reason: "agent left conflict markers in src/greeting.ts" },
   { outcome: "fail", reason: "agent run failed" },
 ] as const) {
   cliTest(
