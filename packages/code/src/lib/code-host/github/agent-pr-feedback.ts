@@ -3,10 +3,10 @@
  * bot there, so every new inline comment counts, whichever review GitHub filed
  * it under ("Add single comment" makes one `COMMENTED` review per comment).
  */
-import { isBotAuthored } from "../../review/mention-trigger";
+import { isBotAuthored, isWorkerComment } from "../../review/mention-trigger";
 import type { WorkerState } from "../../state/worker-state";
 import type { FeedbackReview } from "./mention-item";
-import type { ProcessedReviewComment } from "../../../types/github-webhooks";
+import type { ProcessedReviewBody, ProcessedReviewComment } from "../../../types/github-webhooks";
 
 /** When the worker started watching its PR, in whole seconds like GitHub's timestamps. */
 export function agentPrWatchedSince(
@@ -75,4 +75,40 @@ export function pendingAgentPrReview(input: {
     (input.actionable && bodyPending);
   if (!pending) return null;
   return bodyPending ? review : { ...review, body: null };
+}
+
+/**
+ * Unaddressed bodies of the reviews that own a selected comment, next to the
+ * run's main review. The comments get marked as addressed, so a body left out
+ * here would never reach the agent.
+ *
+ * @param input.reviews - Reviews by authors who may steer the agent
+ */
+export function otherAgentPrReviewBodies(input: {
+  reviews: ReadonlyArray<{ id: number; body: string | null; user: { login: string } }>;
+  mainReview: FeedbackReview | null;
+  comments: readonly ProcessedReviewComment[];
+  allComments: ReadonlyArray<{ id: number; pull_request_review_id?: number }>;
+  isAddressed: (reviewId: number) => boolean;
+}): ProcessedReviewBody[] {
+  const selected = new Set(input.comments.map((comment) => comment.id));
+  const owners = new Set(
+    input.allComments
+      .filter((comment) => selected.has(comment.id))
+      .map((comment) => comment.pull_request_review_id),
+  );
+  const bodies = input.reviews.flatMap(({ id, body, user }) =>
+    body?.trim() &&
+    id !== input.mainReview?.reviewId &&
+    owners.has(id) &&
+    !isWorkerComment(body) &&
+    !input.isAddressed(id)
+      ? [{ id, author: user.login, body }]
+      : [],
+  );
+  if (bodies.length > 0) {
+    const authors = [...new Set(bodies.map(({ author }) => `@${author}`))].join(", ");
+    console.log(`   Including ${bodies.length} more review body(ies) from ${authors}`);
+  }
+  return bodies;
 }

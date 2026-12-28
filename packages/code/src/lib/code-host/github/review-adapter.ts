@@ -3,6 +3,7 @@ import type { ChangeRequestIdentity } from "../index";
 import type { ReviewAdapter } from "../review-provider";
 import { WorkerState } from "../../state/worker-state";
 import type {
+  ProcessedReviewBody,
   ProcessedReviewComment,
   ProcessedReviewFeedback,
   ProcessedConversationComment,
@@ -30,6 +31,7 @@ import { hasGitHubCredential } from "./auth";
 import {
   agentPrWatchedSince,
   newAgentPrCommentIds,
+  otherAgentPrReviewBodies,
   pendingAgentPrReview,
 } from "./agent-pr-feedback";
 import { postDashboardReply, settleGitHubFeedback } from "./feedback-settlement";
@@ -142,7 +144,8 @@ async function keepAuthorized<T extends { user: { login: string } }>(
  * The mention that triggered the run (if any) and the review it acts on.
  * `null` when the mention is gone, written by the bot, or by an outsider.
  * The review is the mention's own review, else the newest changes_requested
- * (or, with no mention, commented) review by an authorized author.
+ * (or, with no mention, commented) review by an authorized author. `agentPrReviews`
+ * holds all authorized reviews when the PR is the worker's own.
  */
 async function resolveTriggers(
   client: GitHubReviewsClient,
@@ -153,24 +156,32 @@ async function resolveTriggers(
     prNumber: number;
     mention: CommentMentionTrigger | undefined;
     dashboard: boolean;
+    agentPr: boolean;
     botNames: string[];
     loadComments: () => Promise<RawReviewComment[]>;
   },
-): Promise<{ mentionItem: MentionItem | null; review: FeedbackReview | null } | null> {
+): Promise<{
+  mentionItem: MentionItem | null;
+  review: FeedbackReview | null;
+  agentPrReviews: RawReview[];
+} | null> {
   const { owner, repo, prNumber, mention, dashboard, botNames, loadComments } = pr;
   const mentionItem = mention
     ? await loadMention(client, { owner, repo, prNumber }, mention, botNames)
     : null;
   if (mention && !mentionItem) return null;
   if (mentionItem && !(await mentionAuthorized(gate, mentionItem))) return null;
-  if (mentionItem?.review) return { mentionItem, review: mentionItem.review };
+  if (mentionItem?.review) return { mentionItem, review: mentionItem.review, agentPrReviews: [] };
+  // Before the reviews: a review submitted in between would otherwise have its
+  // comments selected without the body that explains them.
+  if (pr.agentPr) await loadComments();
   const reviews = await fetchAuthorizedReviews(client, owner, repo, prNumber, gate);
   const changesRequestedOnly = Boolean(mentionItem) || dashboard;
   const review = getLatestFeedbackReview(
     changesRequestedOnly ? reviews : await withoutWorkerReplies(reviews, loadComments),
     changesRequestedOnly,
   );
-  return { mentionItem, review };
+  return { mentionItem, review, agentPrReviews: pr.agentPr ? reviews : [] };
 }
 
 /** Drop reviews that only wrap the worker's thread replies; they would hide a person's review. */
@@ -407,6 +418,7 @@ function buildFeedbackSelection(input: {
   comments: ProcessedReviewComment[];
   conversationComments: ProcessedConversationComment[];
   reviewBodyId: number | undefined;
+  otherReviewBodies: ProcessedReviewBody[];
 }): NonNullable<Awaited<ReturnType<ReviewAdapter["loadFeedback"]>>> {
   const { review, mentionItem, dashboard, comments } = input;
   // Not in `conversationComments`: that list is what gets reactions and
@@ -428,6 +440,7 @@ function buildFeedbackSelection(input: {
       "commented") as ProcessedReviewFeedback["reviewState"],
     reviewBody: review?.body ?? null,
     ...(input.reviewBodyId !== undefined ? { reviewBodyId: input.reviewBodyId } : {}),
+    otherReviewBodies: input.otherReviewBodies,
     comments,
     conversationComments: conversationComments.length > 0 ? conversationComments : undefined,
   };
@@ -513,11 +526,15 @@ export async function createGitHubReviewAdapter(
   let processedComments: ProcessedReviewComment[] = [];
   let processedConversationComments: ProcessedConversationComment[] = [];
   let reviewBodyId: number | undefined;
+  let otherReviewBodies: ProcessedReviewBody[] = [];
   const settle = async (resolution: FeedbackResolution): Promise<void> => {
     const feedback = {
       comments: processedComments,
       conversationComments: processedConversationComments,
-      reviewBodyIds: reviewBodyId === undefined ? [] : [reviewBodyId],
+      reviewBodyIds: [
+        ...(reviewBodyId === undefined ? [] : [reviewBodyId]),
+        ...otherReviewBodies.map((body) => body.id),
+      ],
     };
     const pullRequest = { owner, repo, prNumber };
     await settleGitHubFeedback(githubClient, pullRequest, feedback, resolution);
@@ -556,11 +573,12 @@ export async function createGitHubReviewAdapter(
         prNumber,
         mention,
         dashboard: Boolean(dashboard),
+        agentPr,
         botNames,
         loadComments,
       });
       if (!triggers) return null;
-      const { mentionItem, review } = triggers;
+      const { mentionItem, review, agentPrReviews } = triggers;
       // Something asked for this run (an @mention or a dashboard request).
       const triggered = Boolean(mentionItem ?? dashboard);
 
@@ -651,6 +669,13 @@ export async function createGitHubReviewAdapter(
         }));
       // The review's own body is feedback too, until it is addressed.
       reviewBodyId = pendingReviewBodyId(workerState, repoSlug, review);
+      otherReviewBodies = otherAgentPrReviewBodies({
+        reviews: agentPrReviews,
+        mainReview: review,
+        comments: processedComments,
+        allComments: rawComments,
+        isAddressed: (id) => workerState.isCommentAddressed(repoSlug, "review_body", id),
+      });
       workerState.close();
 
       const totalIssueComments = candidateIssueComments.length;
@@ -708,6 +733,7 @@ export async function createGitHubReviewAdapter(
         comments: processedComments,
         conversationComments: processedConversationComments,
         reviewBodyId,
+        otherReviewBodies,
       });
     },
     async beforePush() {},

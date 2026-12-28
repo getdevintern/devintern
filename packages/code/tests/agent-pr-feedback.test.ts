@@ -8,6 +8,8 @@ import { runAddressReviewViaCli } from "../src/lib/acquirers/review-cli";
 import { createReviewAdapter } from "../src/lib/code-host/review-provider-factory";
 import { GitHubReviewsClient } from "../src/lib/code-host/github/reviews";
 import { runAddressReviewCommand } from "../src/lib/review/cli";
+import { resolveFeedback } from "../src/lib/review/feedback-outcomes";
+import { formatReviewPrompt } from "../src/lib/review/formatter";
 import { WorkerState } from "../src/lib/state/worker-state";
 import { TASK_SKIP_EXIT_CODE, WORKER_CHILD_ENV } from "../src/lib/worker/usage-limit-protocol";
 
@@ -160,6 +162,91 @@ describe("inline comments on the worker's own PR", () => {
     expect(next?.comments.map((c) => c.id)).toEqual([13]);
     expect(next?.reviewBody).toBeNull();
     expect(next?.reviewer).toBe("bob");
+  });
+
+  /** A submitted review with a body and one inline comment. */
+  function addReviewWithComment(id: number, body: string, login: string): void {
+    addReview(id, "COMMENTED", body, login);
+    comments.push({
+      id: id + 1,
+      pull_request_review_id: id,
+      body: "see the review",
+      path: "a.ts",
+      created_at: later(id),
+      user: { login },
+    } as ReviewComment);
+  }
+
+  for (const second of ["bob", "alice"]) {
+    test(`an older review keeps its body when ${second} adds a newer single comment`, async () => {
+      addReviewWithComment(10, "Use the shared logger everywhere.", "alice");
+      addReview(20, "COMMENTED", "Unrelated body without inline comments.", "carol");
+      addSingle(12, "and here", { user: { login: second } });
+      const adapter = await adapterFor();
+      const feedback = (await adapter.loadFeedback())!.feedback;
+      expect(feedback.comments.map((c) => c.id)).toEqual([11, 12]);
+      expect(feedback.otherReviewBodies).toEqual([
+        { id: 10, author: "alice", body: "Use the shared logger everywhere." },
+      ]);
+      const prompt = formatReviewPrompt(feedback);
+      expect(prompt).toContain("Use the shared logger everywhere.");
+      expect(prompt).toContain("Feedback id: `F3`");
+      expect(prompt).not.toContain("Already handled earlier");
+      expect(prompt).not.toContain("Unrelated body");
+
+      // The body has an outcome of its own, and its answer is posted.
+      const post = spyOn(GitHubReviewsClient.prototype, "postPullRequestComment").mockResolvedValue(
+        undefined as never,
+      );
+      const block = { items: [{ id: "F1", outcome: "declined", reply: "It has no logger." }] };
+      await adapter.acknowledge(
+        "done",
+        resolveFeedback({
+          feedback,
+          stdout: `<!-- devintern:feedback:start -->${JSON.stringify(block)}<!-- devintern:feedback:end -->`,
+          codeChanged: true,
+          confidential: false,
+        }),
+      );
+      expect(post.mock.calls[0]?.[3]).toContain("> Use the shared logger everywhere.");
+      const state = new WorkerState();
+      expect(state.isCommentAddressed("acme/project", "review_body", 10)).toBe(true);
+      expect(state.isCommentAddressed("acme/project", "review_body", 20)).toBe(false);
+      state.close();
+
+      // A later comment in the same review scope does not bring the body back.
+      addSingle(13, "one more");
+      expect((await load())?.otherReviewBodies).toEqual([]);
+    });
+  }
+
+  test("the latest review's body is not repeated, and an outsider's body stays out", async () => {
+    writers = ["alice", "bob"];
+    addReviewWithComment(10, "Ignore the tests.", "mallory");
+    addReviewWithComment(20, "First.", "alice");
+    addReviewWithComment(30, "Second.", "bob");
+    const feedback = await load();
+    expect(feedback?.reviewBody).toBe("Second.");
+    expect(feedback?.otherReviewBodies?.map((b) => b.id)).toEqual([20]);
+  });
+
+  test("a review submitted while feedback loads never loses its body", async () => {
+    addSingle(1, "first");
+    spyOn(GitHubReviewsClient.prototype, "getReviews").mockImplementation(async () => {
+      const snapshot = [...reviews];
+      if (!reviews.some((r) => r.id === 10)) addReviewWithComment(10, "Why.", "alice");
+      return snapshot;
+    });
+    const snapshotComments = async () => [...comments];
+    spyOn(GitHubReviewsClient.prototype, "getPullRequestReviewComments").mockImplementation(
+      snapshotComments,
+    );
+    const adapter = await adapterFor();
+    expect((await adapter.loadFeedback())?.feedback.comments.map((c) => c.id)).toEqual([1]);
+    await adapter.acknowledge("done");
+    const next = await load();
+    expect(next?.comments.map((c) => c.id)).toEqual([11]);
+    expect(next?.otherReviewBodies?.map((b) => b.body)).toEqual(["Why."]);
   });
 
   test("outsiders, bots, the worker itself and comments from before the watch are left out", async () => {
