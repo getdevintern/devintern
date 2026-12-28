@@ -135,6 +135,7 @@ const DOM_GLOBALS = [
   "MutationObserver",
   "NodeFilter",
   "Element",
+  "HTMLFormElement",
   "HTMLInputElement",
   "DocumentFragment",
   "Event",

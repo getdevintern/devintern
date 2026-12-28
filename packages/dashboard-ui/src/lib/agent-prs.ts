@@ -32,6 +32,18 @@ export interface AgentPrsResponse {
   prs: AgentPrRecord[];
 }
 
+/** Wire type of `GET /api/agent-prs/summary` (local state, never the code host). */
+export interface AgentPrSummary {
+  prUrl: string;
+  state: "open" | "merged" | "closed";
+  /** Merge time (epoch ms), when recorded. */
+  mergedAt?: number;
+  /** What the PR is about, from the task that produced it; absent when unknown. */
+  title?: string;
+  /** Latest run on this PR; absent when no run recorded its URL. */
+  latestRun?: AgentPrLatestRun;
+}
+
 /** Why a listed file has no patch. */
 export type PrDiffOmission = "binary" | "no-content" | "too-large" | "budget" | "unavailable";
 

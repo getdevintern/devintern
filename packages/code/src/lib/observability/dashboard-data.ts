@@ -48,7 +48,10 @@ import {
 } from "./dashboard-agent-prs";
 import type { AgentPrView } from "./dashboard-agent-prs";
 import { agentPrTitles } from "./agent-pr-titles";
-import { toRunPrView } from "./dashboard-run-pr";
+import { toAgentPrSummary } from "./dashboard-agent-pr-summary";
+import type { AgentPrSummary } from "./dashboard-agent-pr-summary";
+import type { AgentPrIdentity } from "./dashboard-pr-diff";
+import { prState, toRunPrView } from "./dashboard-run-pr";
 import type { RunPrView } from "./dashboard-run-pr";
 import { deriveTaskTitle } from "./task-title";
 import {
@@ -609,12 +612,7 @@ export class DashboardData {
    * One listed (open or merged) PR by its identity, or null. `instance` is only needed when
    * two code hosts hold the same project path and number.
    */
-  findAgentPr(wanted: {
-    provider: string;
-    repo: string;
-    number: number;
-    instance: string | null;
-  }): AgentPr | null {
+  findAgentPr(wanted: AgentPrIdentity): AgentPr | null {
     const repo = wanted.repo.toLowerCase();
     return this.read(null, (stores) => {
       const listed = [
@@ -629,6 +627,22 @@ export class DashboardData {
           (wanted.instance === null || pr.instanceUrl === wanted.instance),
       );
       return found ?? null;
+    });
+  }
+
+  /**
+   * Title, state, and latest run of one registered PR, or null when unknown.
+   * Unlike {@link findAgentPr} this also covers PRs closed without merging, so
+   * an open diff page can say so.
+   */
+  getAgentPrSummary(wanted: AgentPrIdentity): AgentPrSummary | null {
+    const pr =
+      this.findAgentPr(wanted) ??
+      this.read(null, (stores) => stores.state.findAgentChangeRequest(wanted) ?? null);
+    if (!pr) return null;
+    return this.read(null, (stores) => {
+      const [view] = toAgentPrViews([pr], stores.runs, this.workspaceDir);
+      return view ? toAgentPrSummary(view, prState(pr)) : null;
     });
   }
 

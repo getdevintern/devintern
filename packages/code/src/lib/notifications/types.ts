@@ -21,6 +21,7 @@ export const NOTIFICATION_KINDS = [
   "plan_question",
   "plan_blocked",
   "plan_report",
+  "worker_access",
 ] as const;
 
 export type NotificationKind = (typeof NOTIFICATION_KINDS)[number];

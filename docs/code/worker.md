@@ -4,7 +4,7 @@ sidebarLabel: "Worker"
 description: "Use when running DevIntern as a long-running worker that picks up tracker tasks, handles PR reviews and CI failures, and runs as a service."
 section: "Automation"
 order: 2
-dateModified: 2026-12-25
+dateModified: 2026-12-28
 ---
 
 # Worker Daemon
@@ -163,6 +163,8 @@ The worker serves the [dashboard](./dashboard.md) on `http://localhost:4400`. Se
 ## Worker Pilot and licenses
 
 The **Worker Pilot** gives a signed-in user 14 days of unattended use with no task-count limit and no card required. The 14 days start when the worker first starts with a valid workspace, not when you sign in. Run `devintern worker login github` (or `google`, `x`, `email`), then `devintern worker`. On a host without a terminal, see [Signing in without a terminal](./worker-setup.md#signing-in-without-a-terminal). `worker doctor` shows the Pilot's end date.
+
+The worker tells you through [notifications](notifications.md) when a running Pilot has 72 hours or less left, with the PRs merged and agent time of the last 14 days, and when it stops taking new work because access was lost. Both show in the dashboard Inbox under **Needs you**.
 
 When nobody is signed in, the worker refuses to start with `Sign in to start your free 14-day Worker Pilot: devintern worker login`. `worker doctor` and `worker service status` show the same text. Run that command: it asks how to sign in and opens your browser.
 

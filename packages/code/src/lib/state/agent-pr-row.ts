@@ -67,6 +67,7 @@ export interface AgentPr {
    */
   mergedAt?: number;
   createdAt: number;
+  /** Last change while open; once closed, when the worker first saw it closed (epoch ms). */
   updatedAt: number;
 }
 
@@ -101,10 +102,13 @@ export function mergeDetailParams(merge: AgentPrMergeDetails): Array<number | st
 
 /**
  * `SET` assignments that close an `agent_prs` row, keeping an earlier close
- * reason and merge facts when the caller cannot supply them. Bind
+ * reason and merge facts when the caller cannot supply them. A row that is
+ * already closed keeps its `updated_at`: on a closed row that is when the
+ * worker first saw it closed, which reports read as the close date. Bind
  * {@link agentPrCloseParams} first, then the `WHERE` parameters.
  */
-export const AGENT_PR_CLOSE_ASSIGNMENTS = `state = 'closed', updated_at = ?,
+export const AGENT_PR_CLOSE_ASSIGNMENTS = `state = 'closed',
+         updated_at = CASE WHEN state = 'closed' THEN updated_at ELSE ? END,
          close_reason = COALESCE(?, close_reason),
          merged_at = CASE WHEN ? = 'merged' THEN COALESCE(merged_at, ?) ELSE merged_at END,
          host_merged_at = COALESCE(?, host_merged_at),

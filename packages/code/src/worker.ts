@@ -19,6 +19,7 @@ import {
   exitWorkerStartupPermanently,
   markWorkerStarted,
 } from "./lib/worker/startup";
+import type { AccessCheckResult } from "./lib/worker/startup";
 import { acknowledgeWorkerHandover } from "./lib/worker/handover";
 import { initSentryOnce } from "./lib/observability/sentry-init";
 import { startWorkerCapture } from "./lib/observability/worker-capture";
@@ -40,7 +41,9 @@ export interface WorkerOptions {
   /** Runs after workspace validation and lock acquisition, before any source can acquire work. */
   beforeAcquirersStart?: () => Promise<void> | void;
   /** Periodically revalidate automation access; invalid access pauses all sources. */
-  accessCheck?: () => Promise<{ valid: boolean; message: string; retryable?: boolean }>;
+  accessCheck?: () => Promise<AccessCheckResult>;
+  /** Told every access check result; must not throw. */
+  onAccessResult?: (result: AccessCheckResult) => void;
   /** Automation access recheck cadence (defaults to one hour). */
   accessCheckIntervalMs?: number;
   /**
@@ -105,7 +108,8 @@ export interface WorkerAccessMonitor {
  */
 export function startWorkerAccessMonitor(options: {
   acquirers: Acquirer[];
-  check: () => Promise<{ valid: boolean; message: string; retryable?: boolean }>;
+  check: () => Promise<AccessCheckResult>;
+  onResult?: (result: AccessCheckResult) => void;
   intervalMs?: number;
   setInterval?: typeof setInterval;
   clearInterval?: typeof clearInterval;
@@ -128,6 +132,7 @@ export function startWorkerAccessMonitor(options: {
     checking = true;
     try {
       const result = await options.check();
+      options.onResult?.(result);
       if (!result.valid && !paused) {
         paused = true;
         console.warn(`⚠️  Automation access paused: ${result.message}`);
@@ -405,6 +410,7 @@ export async function startWorker(
     ? startWorkerAccessMonitor({
         acquirers,
         check: options.accessCheck,
+        onResult: options.onAccessResult,
         intervalMs: options.accessCheckIntervalMs,
       })
     : null;
