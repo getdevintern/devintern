@@ -1,8 +1,31 @@
 /** The `ci_fix_state` row: a PR's CI autofix retry budget and re-run marker. */
 
 import type { Database } from "bun:sqlite";
+import { z } from "zod";
 
-import { optionalString, parseRowObject, requireNonNegativeInteger } from "./row-parse";
+import {
+  optionalString,
+  parseRowObject,
+  requireNonNegativeInteger,
+  RowParseError,
+} from "./row-parse";
+
+/** Why a PR's CI repair waits for its base branch (stored as JSON). */
+const baseHoldSchema = z.object({
+  /** PR head the hold applies to. */
+  headSha: z.string(),
+  /** Checks seen failing on the base for the same reason; empty while only waiting. */
+  checks: z.array(z.string()),
+  /** When the base was first seen failing (ms); kept while the head moves. */
+  since: z.number().optional(),
+  /** Base commit last seen with the failure. */
+  baseSha: z.string().optional(),
+  /** When the wait for a missing base result started (ms). */
+  waitingSince: z.number().optional(),
+  /** When the recovered base was asked to be merged into the PR (ms). */
+  mergeRequestedAt: z.number().optional(),
+});
+export type CiBaseHoldState = z.infer<typeof baseHoldSchema>;
 
 /** Consecutive CI-fix bookkeeping for one agent-created PR. */
 export interface CiFixState {
@@ -16,6 +39,23 @@ export interface CiFixState {
   rerunSha?: string;
   /** The provider accepted the re-run; false when a restart cut the request off. */
   rerunAccepted?: boolean;
+  /** Set while the repair waits for the PR's base branch. */
+  baseHold?: CiBaseHoldState;
+}
+
+function parseBaseHold(text: string | undefined): CiBaseHoldState | undefined {
+  if (text === undefined) return undefined;
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    value = undefined;
+  }
+  const parsed = baseHoldSchema.safeParse(value);
+  if (!parsed.success) {
+    throw new RowParseError("ci_fix_state row", 'column "base_hold" is not a valid base hold');
+  }
+  return parsed.data;
 }
 
 /**
@@ -27,7 +67,8 @@ export interface CiFixState {
 export function readCiFixState(db: Database, repo: string, prNumber: number): CiFixState {
   const row = db
     .query(
-      `SELECT consecutive_failures, escalated_sha, rerun_sha, rerun_accepted FROM ci_fix_state
+      `SELECT consecutive_failures, escalated_sha, rerun_sha, rerun_accepted, base_hold
+       FROM ci_fix_state
        WHERE repo = ? AND pr_number = ?`,
     )
     .get(repo, prNumber);
@@ -45,6 +86,7 @@ export function readCiFixState(db: Database, repo: string, prNumber: number): Ci
     rerunSha: optionalString(record, "rerun_sha", "ci_fix_state row"),
     rerunAccepted:
       requireNonNegativeInteger(record, "rerun_accepted", "ci_fix_state row") !== 0 || undefined,
+    baseHold: parseBaseHold(optionalString(record, "base_hold", "ci_fix_state row")),
   };
 }
 
@@ -57,13 +99,15 @@ export function writeCiFixState(
 ): void {
   db.run(
     `INSERT INTO ci_fix_state
-       (repo, pr_number, consecutive_failures, escalated_sha, rerun_sha, rerun_accepted, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?)
+       (repo, pr_number, consecutive_failures, escalated_sha, rerun_sha, rerun_accepted, base_hold,
+        updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(repo, pr_number) DO UPDATE SET
        consecutive_failures = excluded.consecutive_failures,
        escalated_sha = excluded.escalated_sha,
        rerun_sha = excluded.rerun_sha,
        rerun_accepted = excluded.rerun_accepted,
+       base_hold = excluded.base_hold,
        updated_at = excluded.updated_at`,
     [
       repo,
@@ -72,6 +116,7 @@ export function writeCiFixState(
       state.escalatedSha ?? null,
       state.rerunSha ?? null,
       state.rerunAccepted ? 1 : 0,
+      state.baseHold ? JSON.stringify(state.baseHold) : null,
       Date.now(),
     ],
   );

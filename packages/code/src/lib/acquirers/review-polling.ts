@@ -194,6 +194,8 @@ export interface ReviewPollingAcquirerOptions {
    * tests). Omit to disable automatic conflict resolution.
    */
   resolveConflicts?: ResolveConflicts;
+  /** See {@link BaseSyncScheduler}: PR heads that want their base merged in. */
+  baseMergeRequested?: (repo: string, prNumber: number, headSha: string) => boolean;
   /** Stable-head window before execution (default 30 seconds). */
   quietPeriodSeconds?: number;
   /**

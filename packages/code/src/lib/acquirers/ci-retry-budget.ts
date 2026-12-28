@@ -53,14 +53,18 @@ export class CiRetryBudget {
       this.workerState.setCiFixState(repo, prNumber, { consecutiveFailures: 0 });
       return;
     }
-    if (state.consecutiveFailures > 0 || state.escalatedSha) {
+    const spent = state.consecutiveFailures > 0 || state.escalatedSha !== undefined;
+    if (spent) {
       console.log(
         `💚 [${this.label}] ${this.describe(repo, prNumber)}: CI passed; resetting CI fix counter`,
       );
+    }
+    if (spent || state.baseHold) {
       this.workerState.setCiFixState(repo, prNumber, {
         ...state,
         consecutiveFailures: 0,
         escalatedSha: undefined,
+        baseHold: undefined,
       });
     }
   }

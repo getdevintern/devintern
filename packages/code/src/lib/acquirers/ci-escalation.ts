@@ -52,17 +52,45 @@ function formatComment(params: CiEscalation): string {
 
 /** Post the give-up comment; a failed post is logged, never thrown. */
 export async function postCiEscalation(params: CiEscalation): Promise<void> {
-  const body = formatComment(params);
+  await post(params, formatComment(params), `after ${params.attempts} failed attempt(s)`);
+}
+
+interface BaseFailureEscalation extends Pick<
+  CiEscalation,
+  "source" | "change" | "failureNames" | "postComment"
+> {
+  /** The failing base branch, and the commit last seen with the failure. */
+  baseRef: string;
+  baseSha?: string;
+  /** How long the repair waited for the base branch. */
+  heldHours: number;
+}
+
+/** Hand over a PR whose base branch kept failing; no repair was the PR's to make. */
+export async function postBaseFailureEscalation(params: BaseFailureEscalation): Promise<void> {
+  const { baseRef, baseSha, heldHours } = params;
+  const names = params.failureNames.map((name) => `- ${name}`).join("\n");
+  const commit = baseSha ? ` (last seen at ${baseSha.slice(0, 7)})` : "";
+  const body =
+    `⚠️ The base branch \`${baseRef}\` is failing${commit}, and this PR fails the same ` +
+    `check(s) for the same reason:\n\n${names}\n\n` +
+    `I waited ${heldHours} hours for \`${baseRef}\` to be fixed and did not change this PR, ` +
+    `because the failure does not come from it. Fix \`${baseRef}\`, then update this branch ` +
+    "(or push a new commit) and I will take another look.";
+  await post(params, body, `because the base branch ${baseRef} keeps failing`);
+}
+
+async function post(
+  { source, change, postComment }: Pick<CiEscalation, "source" | "change" | "postComment">,
+  body: string,
+  reason: string,
+): Promise<void> {
   try {
-    await params.postComment(body);
-    console.log(
-      `📣 [${params.source}] ${params.change}: posted escalation comment after ` +
-        `${params.attempts} failed attempt(s)`,
-    );
+    await postComment(body);
+    console.log(`📣 [${source}] ${change}: posted escalation comment ${reason}`);
   } catch (error) {
     console.warn(
-      `⚠️  [${params.source}] could not post escalation comment on ${params.change}: ` +
-        `${(error as Error).message}`,
+      `⚠️  [${source}] could not post escalation comment on ${change}: ${(error as Error).message}`,
     );
   }
 }

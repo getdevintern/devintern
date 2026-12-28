@@ -1,5 +1,7 @@
 import { AUTOMATIONS_ONLY_REASON, isAutomationsOnly } from "./worker-mode";
 import { createGitHubCiProvider } from "../code-host/github/ci-provider";
+import { createBaseBranchCiReader } from "../code-host/github/base-branch-ci";
+import { isBaseMergeRequested } from "../acquirers/ci-base-hold";
 import { rerunFailedWorkflowJobs } from "../code-host/github/rerun-jobs";
 import { parseEnvInteger } from "../config/env-integer";
 import { RunStore } from "../state/run-recorder";
@@ -285,6 +287,7 @@ function buildFleetCiProvider(
     },
     rerunFailedJobs: (repo, runId) =>
       rerunFailedWorkflowJobs(gh(repo), ownerOf(repo), nameOf(repo), runId),
+    baseBranch: createBaseBranchCiReader(gh, branchHeadShaFetcher(gh, isGitHubNotFound)),
     postComment: (repo, n, body) =>
       gh(repo).postPullRequestComment(ownerOf(repo), nameOf(repo), n, body),
   });
@@ -583,6 +586,8 @@ async function buildPrAndRelayAcquirers(options: FleetEventAcquirerOptions): Pro
       },
       addressPr: (repo, n) => fleetAddressPr(repo, n, AGENT_PR_TRIGGER),
       resolveConflicts,
+      baseMergeRequested: (repo, n, headSha) =>
+        isBaseMergeRequested(state.workerState, repo, n, headSha),
       conflictSchedule: config.workspace.conflictSchedule,
       conflictResolution: config.workspace.conflictResolution,
       quietPeriodSeconds: parseEnvInteger("WORKER_BASE_SYNC_QUIET_SECONDS", 30, { min: 0 }),
@@ -616,6 +621,8 @@ async function buildPrAndRelayAcquirers(options: FleetEventAcquirerOptions): Pro
       queue: state.queue,
       provider: buildFleetCiProvider(gh, ownerOf, nameOf, isGitHubNotFound),
       fixPr,
+      // Base sync, which does the merge, is off in `disabled` mode.
+      canMergeBase: () => config.workspace.conflictResolution !== "disabled",
       admissionsBlocked: () => options.supervisor?.admissionsBlocked() ?? false,
       settleCiFixRun: (repo, prNumber) => {
         settleInProgressCiFixRun(runStore, repo, prNumber, CI_FIX_INCOMPLETE_REASON);

@@ -12,6 +12,11 @@ const LOG_MAX_CHARS = 16_000;
 /** ANSI escape sequences (colors/cursor control) polluting CI logs. */
 const ANSI_PATTERN = /\x1b\[[0-9;?]*[A-Za-z]|\x1b\][0-9;]*[A-Za-z]/g;
 
+/** Remove terminal escape sequences from a raw CI log. */
+export function stripAnsi(raw: string): string {
+  return raw.replace(ANSI_PATTERN, "");
+}
+
 /**
  * Strip ANSI codes and reduce raw CI logs to the failure-relevant lines.
  *
@@ -48,7 +53,7 @@ export function truncateCiLogs(
   const contextLines = options.contextLines ?? LOG_CONTEXT_LINES;
   const maxChars = options.maxChars ?? LOG_MAX_CHARS;
 
-  const clean = raw.replace(ANSI_PATTERN, "").replace(/\r\n/g, "\n");
+  const clean = stripAnsi(raw).replace(/\r\n/g, "\n");
   const lines = clean.split("\n");
 
   const errorPattern =
