@@ -19,6 +19,8 @@ export interface CiChange {
   /** Lines the change adds plus removes, when the host reports it. */
   changedLines?: number;
   headSha?: string;
+  /** Branch the change merges into, when the host reports it. */
+  baseRef?: string;
   headRepository?: string;
 }
 export interface CiFailure {
@@ -36,6 +38,32 @@ export interface CiObservation {
   state: CiAggregateState;
   failures: CiFailure[];
 }
+/** Latest result of one check on the tip of a base branch. */
+export interface BaseCheck {
+  /** Same name as the {@link CiFailure} of that check on a PR. */
+  name: string;
+  state: "failure" | "pending" | "success";
+  workflowRunId: number;
+  runAttempt?: number;
+}
+export interface BaseBranchCi {
+  /** Tip of the branch the checks belong to. */
+  sha: string;
+  /** Checks with a result or a running job; others are left out. */
+  checks: BaseCheck[];
+}
+/** Raw log of one failed job. */
+export interface CiJobLog {
+  name: string;
+  log: string;
+}
+/** Reads a base branch's CI, to recognize failures a PR inherited from it. */
+export interface BaseBranchCiReader {
+  /** Null when the branch cannot be read. */
+  fetchCi(repo: string, branch: string): Promise<BaseBranchCi | null>;
+  /** Logs of every failed job of a run; null unless all of them are readable. */
+  fetchFailedJobLogs(repo: string, workflowRunId: number): Promise<CiJobLog[] | null>;
+}
 export interface CiProvider {
   fetchChange(repo: string, number: number, etag?: string): Promise<CiConditionalResult<CiChange>>;
   streams: Array<{
@@ -50,5 +78,7 @@ export interface CiProvider {
   fetchFailingJobLogs(repo: string, sha: string): Promise<string | null>;
   /** Re-run a workflow run's failed jobs; absent when the provider has no such call. */
   rerunFailedJobs?(repo: string, workflowRunId: number): Promise<void>;
+  /** Absent when the provider cannot compare with the base branch (GitLab). */
+  baseBranch?: BaseBranchCiReader;
   postComment(repo: string, number: number, body: string): Promise<void>;
 }
