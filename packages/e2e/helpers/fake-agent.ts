@@ -606,7 +606,8 @@ if (mode === "auto-review-fix") {
 // the fixture's pre-commit hook rejects. `E2E_HOOK_FIX` picks the outcome:
 // `fix` removes the marker and leaves the commit to the production retry,
 // `fix-commit` also commits itself (through the hook), and `noop` (default)
-// leaves the marker in place so every retry fails the hook again. `push` changes
+// leaves the marker in place so every retry fails the hook again. `edit` also
+// leaves it, but changes another file each turn. `push` changes
 // nothing and pushes HEAD, as an agent does after an intermittent pre-push failure.
 // `E2E_HOOK_FIX_GREETING` overrides the greeting a fix restores.
 if (mode === "hook-fix") {
@@ -632,6 +633,9 @@ if (mode === "hook-fix") {
       }
     }
     console.log("Removed the hook marker from src/greeting.ts.");
+  } else if (behavior === "edit") {
+    writeFileSync("hook-attempt.txt", `${crypto.randomUUID()}\n`);
+    console.log("Changed hook-attempt.txt; the hook marker is still there.");
   } else if (behavior === "push") {
     const push = Bun.spawnSync(["git", "push", "origin", "HEAD"], {
       stdout: "pipe",

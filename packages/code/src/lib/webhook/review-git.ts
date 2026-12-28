@@ -13,7 +13,8 @@ import { ensureWorkerFailover } from "../worker/failover";
 import { WorktreeBusyError } from "../worker/usage-limit-protocol";
 import { setWorktreeGitIdentity } from "../utils/worktree-setup";
 import { isCommitAlreadyComplete, runAgentHarnessToFixGitHook } from "../agent/git-hook-fixer";
-import type { HookFixOutcome, PushFixLease } from "../agent/git-hook-fixer";
+import type { HookFailure, HookFixOutcome } from "../agent/git-hook-fixer";
+import type { PushFixLease } from "../agent/push-hook-verify";
 import { retryThroughGitHook } from "../agent/git-hook-retry";
 import { runAutoReviewLoop } from "../review/auto-review-loop";
 import { processReviewComment } from "../code-host/github/webhook";
@@ -173,7 +174,7 @@ export async function restoreReviewBranch(ctx: ReviewGitContext): Promise<boolea
 function fixReviewHook(
   ctx: ReviewGitContext,
   hookType: "commit" | "push",
-  options: { hookError: string; lease?: PushFixLease },
+  options: HookFailure & { lease?: PushFixLease },
 ): Promise<HookFixOutcome> {
   return runAgentHarnessToFixGitHook(hookType, ctx.harness, ctx.executablePath, ctx.maxTurns, {
     cwd: ctx.worktreePath,
@@ -192,7 +193,7 @@ export async function commitUncommittedReviewChanges(ctx: ReviewGitContext): Pro
         author: ctx.gitAuthor,
         cwd: ctx.worktreePath,
       }),
-    fix: async (hookError) => (await fixReviewHook(ctx, "commit", { hookError })) !== false,
+    fix: (failure) => fixReviewHook(ctx, "commit", failure),
     completedByFix: () => isCommitAlreadyComplete(ctx.worktreePath),
     lines: {
       hookFailed: "Git pre-commit hook failed",
@@ -223,16 +224,11 @@ export async function validateLocalPrePushHook(
   phase: string,
   ctx: ReviewGitContext,
 ): Promise<boolean> {
-  let published = false;
   const verdict = await retryThroughGitHook({
     retries: ctx.hookRetries,
     run: () => Utils.runPrePushHookLocally({ verbose: ctx.config.debug, cwd: ctx.worktreePath }),
-    fix: async (hookError) => {
-      const outcome = await fixReviewHook(ctx, "push", { hookError, lease: ctx.lease });
-      published = outcome === "published";
-      return outcome !== false;
-    },
-    completedByFix: async () => published,
+    fix: (failure) => fixReviewHook(ctx, "push", { ...failure, lease: ctx.lease }),
+    completedByFix: async (outcome) => outcome === "published",
     lines: {
       alreadyCompleted: `Skipping the pre-push hook re-run: ${ctx.harness.displayName} pushed this commit and the hook passed`,
       hookFailed: `Pre-push hook failed during ${phase}`,
@@ -354,8 +350,7 @@ export async function pushReviewedChanges(
         expectedBranch: ctx.branch,
         lease: ctx.lease,
       }),
-    fix: async (hookError) =>
-      (await fixReviewHook(ctx, "push", { hookError, lease: ctx.lease })) !== false,
+    fix: (failure) => fixReviewHook(ctx, "push", { ...failure, lease: ctx.lease }),
     lines: {
       hookFailed: "Git pre-push hook failed during actual push",
       retrying: `Retrying push after ${ctx.harness.displayName} fixed and amended the commit...`,

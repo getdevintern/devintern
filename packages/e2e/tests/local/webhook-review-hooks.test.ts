@@ -48,7 +48,7 @@ interface HookCase {
 
 /** Open a PR with a rejecting hook, deliver one review and wait for it to settle. */
 async function reviewWithHook(
-  hookFix: "fix" | "noop",
+  hookFix: "fix" | "noop" | "edit",
   hookRetries: number,
   hook: HookCase = { name: "pre-commit" },
 ) {
@@ -234,7 +234,7 @@ for (const { name, hook, failure, verdicts, pushes } of [
         'export const greeting = "Hello, reviewer!";\n',
       );
       expect(run.publishes(), s.diagnostics()).toHaveLength(pushes);
-      expect(s.pushLines().filter((line) => line.includes("--no-verify"))).toEqual([]);
+      expect(s.gitLines().filter((line) => line.includes("--no-verify"))).toEqual([]);
       expect(s.github.reactions).toEqual([
         { kind: "pulls", commentId: run.commentId, content: "hooray" },
       ]);
@@ -247,13 +247,22 @@ for (const { name, hook, failure, verdicts, pushes } of [
   );
 }
 
-for (const { name, hook, repairs, verdicts, message } of [
+for (const { name, hook, hookFix, repairs, verdicts, message } of [
   {
-    name: "that the repair turn does not fix",
+    name: "that a repair turn leaves as it was",
     hook: { name: "pre-push" },
+    hookFix: "noop",
     repairs: 1,
     verdicts: ["reject", "reject"],
-    message: "Could not fix pre-push hook errors automatically",
+    message: "The repair turn changed no files or commits",
+  },
+  {
+    name: "that no repair turn fixes, up to HOOK_RETRIES,",
+    hook: { name: "pre-push" },
+    hookFix: "edit",
+    repairs: 2,
+    verdicts: ["reject", "reject", "reject"],
+    message: "Max retries (2) exceeded for pre-push hook fixes",
   },
   {
     // Passing the check after each repair makes the run validate again, so only
@@ -263,6 +272,7 @@ for (const { name, hook, repairs, verdicts, message } of [
       name: "pre-push",
       rejectWhen: (_, log) => `[ $(( $(wc -l < "${log}") % 2 )) -eq 0 ]`,
     },
+    hookFix: "edit",
     repairs: 2,
     verdicts: ["reject", "pass", "reject", "pass", "reject"],
     message: "Max retries (2) exceeded for pre-push hook fixes",
@@ -270,6 +280,7 @@ for (const { name, hook, repairs, verdicts, message } of [
 ] satisfies Array<{
   name: string;
   hook: HookCase;
+  hookFix: "noop" | "edit";
   repairs: number;
   verdicts: string[];
   message: string;
@@ -277,7 +288,7 @@ for (const { name, hook, repairs, verdicts, message } of [
   cliTest(
     `a webhook review with a pre-push hook ${name} pushes nothing and is not addressed`,
     async () => {
-      const run = await reviewWithHook("noop", 2, hook);
+      const run = await reviewWithHook(hookFix, 2, hook);
       const { s } = run;
 
       expect(s.server.stdout, s.diagnostics()).toContain(message);

@@ -19,7 +19,7 @@ const FIXTURE_TOKEN = "e2e-hook-retries-fixture-token";
 /** The hook's recognizable rejection line, printed to stderr. */
 const HOOK_REJECTION = "E2E pre-commit hook rejected src/greeting.ts";
 
-type HookFix = "fix" | "fix-commit" | "noop" | "push";
+type HookFix = "fix" | "fix-commit" | "noop" | "edit" | "push";
 
 /** Marker token for one run; the fake agent plants it in its implementation edit. */
 function newHookMarker(): string {
@@ -378,37 +378,55 @@ test.skipIf(!existsSync(cliPath))(
   AGENT_TEST_TIMEOUT_MS,
 );
 
-for (const { name, hookRetries, rejectWhen, turns, message } of [
+for (const { name, hookRetries, hookFix, rejectWhen, turns, message } of [
   {
     name: "that never passes fails at once with --hook-retries 0",
     hookRetries: 0,
+    hookFix: "noop",
     rejectWhen: () => "true",
     turns: 0,
     message: "Max retries (0) exceeded for pre-push hook fixes",
   },
   {
-    name: "that never passes gets one repair turn with --hook-retries 1",
-    hookRetries: 1,
+    name: "that never passes uses the whole --hook-retries budget",
+    hookRetries: 3,
+    hookFix: "edit",
+    rejectWhen: () => "true",
+    turns: 3,
+    message: "Max retries (3) exceeded for pre-push hook fixes",
+  },
+  {
+    name: "stops repair after a turn that changes nothing",
+    hookRetries: 3,
+    hookFix: "noop",
     rejectWhen: () => "true",
     turns: 1,
-    message: "Could not fix pre-push hook errors automatically",
+    message: "The repair turn changed no files or commits",
   },
   {
     // Passing the check after each repair turn makes the run try again, so only
     // the cap ends it: odd runs of the hook reject, even ones pass.
     name: "that keeps failing after each repair stops at the --hook-retries cap",
     hookRetries: 2,
+    hookFix: "edit",
     rejectWhen: (_: string, log: string) => `[ $(( $(wc -l < '${log}') % 2 )) -eq 0 ]`,
     turns: 2,
     message: "Max retries (2) exceeded for pre-push hook fixes",
   },
-]) {
+] satisfies Array<{
+  name: string;
+  hookRetries: number;
+  hookFix: HookFix;
+  rejectWhen: (marker: string, log: string) => string;
+  turns: number;
+  message: string;
+}>) {
   test.skipIf(!existsSync(cliPath))(
     `a pre-push hook ${name} and delivers nothing`,
     async () => {
       const s = new GitHubStandaloneScenario();
       try {
-        const run = await runWithPrePushHook(s, { rejectWhen, hookFix: "noop", hookRetries });
+        const run = await runWithPrePushHook(s, { rejectWhen, hookFix, hookRetries });
 
         expect(run.result.exitCode, run.text).not.toBe(0);
         expect(run.text).toContain(message);
