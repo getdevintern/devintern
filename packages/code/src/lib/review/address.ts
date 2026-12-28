@@ -464,8 +464,8 @@ export function leftoverToCommit(
   return { kind: "hidden", paths: hidden.paths };
 }
 
-/** Commit uncommitted agent changes, retrying through fixable git-hook failures. */
-async function commitWithHookRetry(params: {
+/** Commit uncommitted agent changes, letting the agent repair a failing hook. Exported for tests. */
+export async function commitWithHookRetry(params: {
   workDir: string;
   prNumber: number;
   commitSummary: string;
@@ -477,58 +477,53 @@ async function commitWithHookRetry(params: {
   maxTurns: number;
   prBranch: string;
 }): Promise<void> {
-  let commitAttempt = 0;
-  let commitSuccess = false;
-
-  while (commitAttempt <= params.hookRetries && !commitSuccess) {
-    commitAttempt++;
-    const commitResult = await Utils.commitChanges(`PR-${params.prNumber}`, params.commitSummary, {
-      verbose: params.verbose,
-      author: params.gitAuthor,
-      cwd: params.workDir,
-    });
-
-    if (commitResult.success) {
-      console.log("✅ Changes committed successfully");
-      commitSuccess = true;
-      break;
-    }
-
-    if (commitResult.hookError && commitAttempt <= params.hookRetries) {
-      console.log(`\n⚠️  Git hook failed (attempt ${commitAttempt}/${params.hookRetries + 1})`);
-      const fixed = await runAgentHarnessToFixGitHook(
+  const verdict = await retryThroughGitHook({
+    retries: params.hookRetries,
+    run: () =>
+      Utils.commitChanges(`PR-${params.prNumber}`, params.commitSummary, {
+        verbose: params.verbose,
+        author: params.gitAuthor,
+        cwd: params.workDir,
+      }),
+    fix: (failure) =>
+      runAgentHarnessToFixGitHook(
         "commit",
         params.harness,
         params.executablePath,
         params.maxTurns,
-        { hookError: commitResult.hookError, cwd: params.workDir, expectedBranch: params.prBranch },
-      );
-      if (fixed) {
-        if (await isCommitAlreadyComplete(params.workDir)) {
-          console.log("✅ Commit already completed during hook fix");
-          commitSuccess = true;
-          break;
-        }
-        console.log(`\n🔄 Retrying commit after ${params.harness.displayName} fixed the issues...`);
-        continue;
-      }
-      console.log("\n❌ Could not fix git hook errors automatically");
-      break;
-    }
+        {
+          ...failure,
+          cwd: params.workDir,
+          expectedBranch: params.prBranch,
+        },
+      ),
+    completedByFix: () => isCommitAlreadyComplete(params.workDir),
+    lines: {
+      hookFailed: "Git hook failed",
+      retrying: `Retrying commit after ${params.harness.displayName} fixed the issues...`,
+      alreadyCompleted: "Commit already completed during hook fix",
+      unfixable: "Could not fix git hook errors automatically",
+      budget: "git hook fixes",
+    },
+  });
 
-    if (commitAttempt > params.hookRetries) {
-      console.log(`\n❌ Max retries (${params.hookRetries}) exceeded for git hook fixes`);
+  switch (verdict.kind) {
+    case "passed":
+      console.log("✅ Changes committed successfully");
+      return;
+    case "completed_by_fix":
+      return;
+    case "gave_up":
+      throw tagOutcomeClass(new Error("Failed to commit changes after retries"), "agent");
+    case "failed": {
+      const { result } = verdict;
+      console.error(`\n❌ Failed to commit changes: ${result.message}`);
+      // A commit only fails on a hook (lint, tests) or the agent's tree; the
+      // hook output must not read as an environment problem.
+      throw tagOutcomeClass(new Error(`Commit failed: ${result.message}`), "agent", {
+        definite: result.hookError !== undefined,
+      });
     }
-    console.error(`\n❌ Failed to commit changes: ${commitResult.message}`);
-    // A commit only fails on a hook (lint, tests) or the agent's tree; the
-    // hook output must not read as an environment problem.
-    throw tagOutcomeClass(new Error(`Commit failed: ${commitResult.message}`), "agent", {
-      definite: commitResult.hookError !== undefined,
-    });
-  }
-
-  if (!commitSuccess) {
-    throw tagOutcomeClass(new Error("Failed to commit changes after retries"), "agent");
   }
 }
 
