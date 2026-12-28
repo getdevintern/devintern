@@ -285,6 +285,7 @@ export interface CliPrs {
     repo: string;
     prNumber: number;
     prUrl: string;
+    title?: string;
     taskKey?: string;
     latestRun?: { id: number; origin: string; status: string; outcomeReason?: string };
   }>;

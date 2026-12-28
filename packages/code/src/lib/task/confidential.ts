@@ -61,6 +61,21 @@ export function isConfidentialTask(
 }
 
 /**
+ * The title to store with a task's run, or `undefined` to have it derived from
+ * the description. A confidential task stores {@link CONFIDENTIAL_SUMMARY}, so
+ * no list falls back to its description; a markdown or ad-hoc task carries its
+ * own title in the description.
+ */
+export function storedTicketTitle(
+  task: ConfidentialSignals,
+  markdownInput: boolean,
+  env: NodeJS.ProcessEnv = process.env,
+): string | undefined {
+  if (isConfidentialTask(task, env)) return CONFIDENTIAL_SUMMARY;
+  return markdownInput ? undefined : (task.summary ?? task.fields?.summary);
+}
+
+/**
  * Whether a pull or merge request belongs to a confidential task. Only the
  * published title and body are known here: DevIntern writes neutral ones for
  * such a task, and either is enough.

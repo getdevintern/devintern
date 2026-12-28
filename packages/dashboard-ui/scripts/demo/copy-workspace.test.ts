@@ -19,6 +19,7 @@ import { AutomationStateStore } from "../../../code/src/lib/automation/state";
 import { DashboardData, handleAgentPrs } from "../../../code/src/lib/observability/dashboard-api";
 import { initInjectedTaskSchema } from "../../../code/src/lib/state/injected-tasks-schema";
 import { RunStore } from "../../../code/src/lib/state/run-recorder";
+import { CONFIDENTIAL_SUMMARY } from "../../../code/src/lib/task/confidential";
 import { TaskFormatter } from "../../../code/src/lib/task/formatter";
 import { WorkerState } from "../../../code/src/lib/state/worker-state";
 import { createScrubber, scrubJson } from "./scrub";
@@ -44,6 +45,7 @@ interface FixtureRun {
   automation?: string;
   pr?: number;
   status?: string;
+  title?: string;
   description?: string;
   stageSummary?: string;
 }
@@ -135,6 +137,13 @@ const COMMIT_AND_REPORT: FixtureRun[] = [
 ];
 SENSITIVE.push(...COMMIT_AND_REPORT);
 
+/** Titles stored with the run; no other record names these tasks. */
+const STORED_TITLE: FixtureRun[] = [
+  { id: 70, key: "local-70", title: CONFIDENTIAL_SUMMARY },
+  { id: 71, key: "local-71", title: "[Security] Cache poisoning in proxy" },
+];
+SENSITIVE.push(...STORED_TITLE);
+
 /** No ticket title anywhere, so the tag cannot be checked. */
 const UNTITLED: FixtureRun[] = [
   { id: 50, key: "PROJ-50", pr: 500 },
@@ -172,6 +181,13 @@ const ORDINARY: FixtureRun[] = [
     key: "PROJ-72",
     description: "# fix(ui): Align the security: label",
     stageSummary: "Security: no findings\n  - security: ok",
+  },
+  // Exported because its stored title could be checked.
+  {
+    id: 33,
+    key: "local-33",
+    title: "Group the settings",
+    stageSummary: "Confidential change policy documented",
   },
 ];
 
@@ -227,8 +243,8 @@ function addRun(db: Database, run: FixtureRun, secret: string): void {
   const repo = run.repo ?? "app";
   db.run(
     `INSERT INTO runs (id, origin, task_key, ticket_key, repo, automation_id, pr_number, pr_url,
-       status, task_description, started_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       status, task_title, task_description, started_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       run.id,
       run.origin ?? "task",
@@ -239,6 +255,7 @@ function addRun(db: Database, run: FixtureRun, secret: string): void {
       run.pr ?? null,
       run.pr ? `https://github.com/acme/${repo.replace("acme/", "")}/pull/${run.pr}` : null,
       run.status ?? "succeeded",
+      run.title ?? null,
       run.description ?? null,
       run.id,
     ],
@@ -504,6 +521,8 @@ describe("copy-workspace security exclusions", () => {
     ["private report link in the queued task body", 67],
     ["follow-up on the PR of a private report task", 68],
     ["task delegated by a private report run", 69],
+    ["neutral stored title of a confidential task", 70],
+    ["[Security] tag in the stored ticket title", 71],
   ])("excludes: %s", (_rule, id) => {
     expect(result.code).toBe(0);
     expect(exportedRunIds(result.to)).not.toContain(id);
@@ -514,6 +533,8 @@ describe("copy-workspace security exclusions", () => {
     const output = everything(result.to);
     for (const id of ORDINARY_IDS.filter((id) => id !== 24))
       expect(output).toContain(`PLAIN${id}X`);
+    // The neutral title of an excluded run is not searched for.
+    expect(output).toContain("Confidential change policy documented");
     expect(output).toContain("PROJ-30 https://github.com/acme/app/pull/300");
     const db = new Database(join(result.to, "state", "queue.db"), { readonly: true });
     expect(db.query("SELECT pr_number FROM agent_prs ORDER BY pr_number").all()).toEqual([

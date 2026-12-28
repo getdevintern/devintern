@@ -25,12 +25,13 @@ import { buildTicketUrl } from "../task/ticket-url";
 import { prepareQueueDbDirectory, resolveQueueDbPath } from "./webhook-queue";
 import { notifyPrOpened } from "../notifications/event-rules";
 import { isPrRef } from "./pr-ref";
-import { deleteCursorSources, pruneClosedChangeCursors } from "./poll-cursor-cleanup";
 import { parseRunId, RUN_ID_ENV } from "./run-outputs";
 import { abandonDeferredPrRuns, abandonDeferredRunsOnClosedPrs } from "./deferred-pr-runs";
 import { parseRowObject, requireNumber, requireString } from "./row-parse";
 import { readCiFixState, writeCiFixState } from "./ci-fix-state";
 import type { CiFixState } from "./ci-fix-state";
+import { hasAddressedComment, insertAddressedComments } from "./addressed-comments";
+import type { AddressedCommentType } from "./addressed-comments";
 import { parseActionedTaskRow } from "./actioned-task-row";
 import type { ActionedTask } from "./actioned-task-row";
 import { settleClosedAgentPr } from "./agent-pr-close-effects";
@@ -41,9 +42,24 @@ import {
   parseAgentPrRows,
 } from "./agent-pr-row";
 import type { AgentPr, AgentPrCloseReason, AgentPrMergeDetails } from "./agent-pr-row";
-import { listAgentPrStatsRows, listMergedAgentPrMerges, listMergedPrUrls } from "./agent-pr-stats";
-import type { AgentPrStatsRow, MergedAgentPr } from "./agent-pr-stats";
-import { parseCursorRow, perChangeCursorSources } from "./poll-cursors";
+import {
+  listAgentPrStatsRows,
+  listMergedAgentPrMerges,
+  listMergedPrUrls,
+  listRepositoryPrs,
+} from "./agent-pr-stats";
+import type {
+  AgentPrStatsRow,
+  MergedAgentPr,
+  RepositoryIdentity,
+  RepositoryPrs,
+} from "./agent-pr-stats";
+import {
+  deleteCursorSources,
+  parseCursorRow,
+  perChangeCursorSources,
+  pruneClosedChangeRequestCursors,
+} from "./poll-cursors";
 import type { Cursor } from "./poll-cursors";
 import { initWorkerStateSchema, readColumnNames } from "./worker-state-schema";
 
@@ -53,19 +69,13 @@ export type {
   AgentPrMergeDetails,
   AgentPrState,
 } from "./agent-pr-row";
+export type { AddressedCommentType } from "./addressed-comments";
 export type { ActionedTask } from "./actioned-task-row";
 export type { Cursor } from "./poll-cursors";
 export { perChangeCursorSources } from "./poll-cursors";
 
 /** `worker_meta` key holding the epoch ms of the last executed task drain. */
 export const TASK_POLL_LAST_DRAIN_KEY = "task-poll:last-drain-at";
-
-/**
- * `review` = inline review comment, `conversation` = PR issue comment,
- * `review_body` = a review's own body (addressed when the review @mentioned
- * the bot).
- */
-export type AddressedCommentType = "review" | "conversation" | "review_body";
 
 /**
  * Parse an `owner/repo` slug and PR number from a GitHub PR URL.
@@ -201,7 +211,7 @@ export class WorkerState {
    * @returns Number of cursor rows deleted
    */
   pruneClosedChangeRequestCursors(): number {
-    return pruneClosedChangeCursors(this.db);
+    return pruneClosedChangeRequestCursors(this.db);
   }
 
   /**
@@ -408,6 +418,29 @@ export class WorkerState {
   }
 
   /**
+   * The change request with this identity, in any state, or undefined. Without
+   * an `instance` the most recently updated match wins.
+   */
+  findAgentChangeRequest(wanted: {
+    provider: string;
+    repo: string;
+    number: number;
+    instance: string | null;
+  }): AgentPr | undefined {
+    const rows = this.db
+      .query(
+        `SELECT * FROM agent_prs WHERE provider = ? AND change_number = ? ORDER BY updated_at DESC`,
+      )
+      .all(wanted.provider, wanted.number);
+    const repo = wanted.repo.toLowerCase();
+    return parseAgentPrRows(rows).find(
+      (pr) =>
+        pr.projectPath.toLowerCase() === repo &&
+        (wanted.instance === null || pr.instanceUrl === wanted.instance),
+    );
+  }
+
+  /**
    * List agent-created change requests the worker saw merged, most recently
    * merged first (dashboard history view). A readonly database that predates
    * the `merged_at` column has no recorded merges and returns an empty list.
@@ -450,6 +483,14 @@ export class WorkerState {
     return listAgentPrStatsRows(this.db, since);
   }
 
+  /** One repository's agent PRs merged or closed in a period, and those open now. */
+  listRepositoryPrs(
+    repository: RepositoryIdentity,
+    inPeriod: (time: number) => boolean,
+  ): RepositoryPrs {
+    return listRepositoryPrs(this.db, repository, inPeriod);
+  }
+
   /** Which of these agent PRs merged, by web URL. */
   listMergedPrUrls(urls: readonly string[]): Set<string> {
     return listMergedPrUrls(this.db, urls);
@@ -476,7 +517,8 @@ export class WorkerState {
    * Fill in how an already-closed agent PR closed (see
    * {@link listAgentPrsMissingCloseReason}). Unlike {@link markAgentPrClosed}
    * it has no close side effects, and a merge without a worker-seen time takes
-   * the host's merge time rather than now.
+   * the host's merge time rather than now. `updated_at` stays, because it says
+   * when the row closed.
    *
    * @returns Whether a row was updated
    */
@@ -489,7 +531,7 @@ export class WorkerState {
     const [hostMergedAt, mergedInto, mergedIntoDefault, changedLines] = mergeDetailParams(merge);
     return (
       this.db.run(
-        `UPDATE agent_prs SET close_reason = ?, updated_at = ?,
+        `UPDATE agent_prs SET close_reason = ?,
            merged_at = CASE WHEN ? = 'merged' THEN COALESCE(merged_at, ?) ELSE merged_at END,
            host_merged_at = COALESCE(?, host_merged_at),
            merged_into = COALESCE(?, merged_into),
@@ -499,7 +541,6 @@ export class WorkerState {
            AND state = 'closed' AND close_reason IS NULL`,
         [
           reason,
-          Date.now(),
           reason,
           hostMergedAt,
           hostMergedAt,
@@ -827,13 +868,7 @@ export class WorkerState {
    * @param commentId - GitHub comment id
    */
   isCommentAddressed(repo: string, commentType: AddressedCommentType, commentId: number): boolean {
-    return (
-      this.db
-        .query(
-          `SELECT 1 FROM addressed_comments WHERE repo = ? AND comment_type = ? AND comment_id = ?`,
-        )
-        .get(repo, commentType, commentId) !== null
-    );
+    return hasAddressedComment(this.db, repo, commentType, commentId);
   }
 
   /**
@@ -844,11 +879,7 @@ export class WorkerState {
    * @param commentId - GitHub comment id
    */
   markCommentAddressed(repo: string, commentType: AddressedCommentType, commentId: number): void {
-    this.db.run(
-      `INSERT OR IGNORE INTO addressed_comments (repo, comment_type, comment_id, addressed_at)
-       VALUES (?, ?, ?, ?)`,
-      [repo, commentType, commentId, Date.now()],
-    );
+    insertAddressedComments(this.db, repo, commentType, [commentId]);
   }
 
   /**
@@ -863,17 +894,7 @@ export class WorkerState {
     commentType: AddressedCommentType,
     commentIds: number[],
   ): void {
-    if (commentIds.length === 0) return;
-    const now = Date.now();
-    this.db.transaction(() => {
-      for (const commentId of commentIds) {
-        this.db.run(
-          `INSERT OR IGNORE INTO addressed_comments (repo, comment_type, comment_id, addressed_at)
-           VALUES (?, ?, ?, ?)`,
-          [repo, commentType, commentId, now],
-        );
-      }
-    })();
+    insertAddressedComments(this.db, repo, commentType, commentIds);
   }
 
   /** Close the underlying SQLite connection. */

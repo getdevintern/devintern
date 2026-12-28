@@ -469,14 +469,15 @@ export function recordRunModelRouting(decision: RunModelRouting): boolean {
 
 /**
  * Attach the originating tracker ticket to the current run (no-op when no run
- * is active). Used to snapshot the ticket's description once task details are
- * formatted, preserving what was asked even if the ticket changes later.
+ * is active). Used to snapshot the ticket's title and description once task
+ * details are formatted, preserving what was asked even if the ticket changes later.
  *
- * @param ticket - Ticket key, web URL, and/or markdown description
+ * @param ticket - Ticket key, web URL, title, and/or markdown description
  */
 export function recordRunTicket(ticket: {
   key?: string;
   url?: string;
+  title?: string;
   description?: string;
 }): void {
   if (currentStore === null || currentRunId === null) {
