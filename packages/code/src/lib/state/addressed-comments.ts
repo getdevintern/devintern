@@ -1,7 +1,4 @@
-/**
- * The `addressed_comments` table: PR feedback comments this worker has already
- * addressed.
- */
+/** The `addressed_comments` rows: PR feedback comments this worker already handled. */
 
 import type { Database } from "bun:sqlite";
 
@@ -12,8 +9,8 @@ import type { Database } from "bun:sqlite";
  */
 export type AddressedCommentType = "review" | "conversation" | "review_body";
 
-/** Whether a PR feedback comment was already addressed. */
-export function isCommentAddressed(
+/** Whether a PR feedback comment has an addressed row. */
+export function hasAddressedComment(
   db: Database,
   repo: string,
   commentType: AddressedCommentType,
@@ -29,7 +26,7 @@ export function isCommentAddressed(
 }
 
 /** Record PR feedback comments as addressed (idempotent, single transaction). */
-export function markCommentsAddressed(
+export function insertAddressedComments(
   db: Database,
   repo: string,
   commentType: AddressedCommentType,
