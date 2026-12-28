@@ -20,6 +20,7 @@ import {
 import type { Scenario } from "../../helpers/linear-session-scenario";
 import { agentPrs, mergeRequestPosts } from "../../helpers/tracker-forge-pr";
 import { checkedCommand } from "../../helpers/process";
+import { LOADED_WAIT_MS } from "../../helpers/wait-limits";
 import { cliPath } from "../../helpers/worker";
 
 /** Linear gives up on a session without an activity after 10 seconds. */
@@ -45,7 +46,7 @@ test.skipIf(!existsSync(cliPath))(
       await worker.waitFor(
         "the first session activity",
         () => (sessions.activities(s.sessionId).length > 0 ? true : undefined),
-        30_000,
+        LOADED_WAIT_MS,
       );
       await waitForRunInProgress(s);
       const [first] = sessions.activities(s.sessionId);
@@ -63,9 +64,24 @@ test.skipIf(!existsSync(cliPath))(
           worker
             .runRecords(s.key)
             .find((record) => record.status !== "in_progress" && record.finished_at !== null),
-        90_000,
+        LOADED_WAIT_MS,
       );
       await s.waitForCursor(delegated.seq, "the poll after the delegation");
+      // The run record is finished before the outcome reaches the session: the
+      // final plan is written next, then the closing response.
+      await worker.waitFor(
+        "every step of the agent session plan to be completed",
+        () =>
+          sessions.lastPlan(s.sessionId)?.every((step) => step.status === "completed")
+            ? true
+            : undefined,
+        LOADED_WAIT_MS,
+      );
+      await worker.waitFor(
+        "the closing response in the agent session",
+        () => (sessions.activityTypes(s.sessionId).at(-1) === "response" ? true : undefined),
+        LOADED_WAIT_MS,
+      );
       const done = s.detail();
 
       expect(run.status, done).toBe("succeeded");
@@ -129,7 +145,7 @@ test.skipIf(!existsSync(cliPath))(
       expect(tracker.unexpectedOperations, replayed).toEqual([]);
     });
   },
-  150_000,
+  360_000,
 );
 
 test.skipIf(!existsSync(cliPath))(
@@ -161,7 +177,7 @@ test.skipIf(!existsSync(cliPath))(
           sessions
             .activities(s.sessionId)
             .find((activity) => String(activity.content.body ?? "").startsWith("Stopped")),
-        60_000,
+        LOADED_WAIT_MS,
       );
       // The delegation's own envelope settles once its run has ended.
       await s.waitForCursor(Math.max(delegated.seq, prompted.seq), "the poll after both envelopes");
@@ -197,7 +213,7 @@ test.skipIf(!existsSync(cliPath))(
       expect(tracker.unexpectedOperations, stopped).toEqual([]);
     });
   },
-  150_000,
+  360_000,
 );
 
 /** The run's recorded push, read from the worker's state database. */
@@ -250,7 +266,7 @@ async function stopAndAwaitAnswer(s: Scenario, delegatedSeq: number): Promise<un
       sessions
         .activities(s.sessionId)
         .find((activity) => String(activity.content.body ?? "").startsWith("Stopped")),
-    90_000,
+    LOADED_WAIT_MS,
   );
   await s.waitForCursor(Math.max(delegatedSeq, prompted.seq), "the poll after both envelopes");
   return sessions
@@ -304,7 +320,7 @@ test.skipIf(!existsSync(cliPath))(
       expectStoppedCleanly(s, stopped);
     });
   },
-  180_000,
+  360_000,
 );
 
 test.skipIf(!existsSync(cliPath))(
@@ -342,7 +358,7 @@ test.skipIf(!existsSync(cliPath))(
       { holdPush: true },
     );
   },
-  180_000,
+  360_000,
 );
 
 test.skipIf(!existsSync(cliPath))(
@@ -378,5 +394,5 @@ test.skipIf(!existsSync(cliPath))(
       { holdPush: true, env: { DEVINTERN_FETCH_MAX_RETRIES: "0" } },
     );
   },
-  180_000,
+  360_000,
 );

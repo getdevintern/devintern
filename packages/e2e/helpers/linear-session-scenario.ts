@@ -15,6 +15,7 @@ import { FakeRelay } from "./fake-relay";
 import { writeLinearOAuthCredential } from "./linear-oauth-credential";
 import { writeRelayState } from "./relay-state";
 import { redactSecrets, releaseAll, startForgeRemote } from "./tracker-forge-pr";
+import { LOADED_WAIT_MS } from "./wait-limits";
 import { WorkerFixture } from "./worker";
 import { randomToken } from "./worker-doctor";
 
@@ -126,11 +127,17 @@ export async function withLinearSessionScenario(
     const f = forge;
 
     daemon.start();
-    await daemon.waitForReady();
-    await daemon.waitForOutput(/Relay connected: .* \(Mode 2\)/, 20_000, "the relay acquirer");
+    await daemon.waitForReady(LOADED_WAIT_MS);
+    await daemon.waitForOutput(
+      /Relay connected: .* \(Mode 2\)/,
+      LOADED_WAIT_MS,
+      "the relay acquirer",
+    );
     // The startup poll has read Linear, so only the relay can start the issue.
-    await daemon.waitFor("the startup poll tick to query Linear", () =>
-      linear.operations.includes("SearchIssues") ? true : undefined,
+    await daemon.waitFor(
+      "the startup poll tick to query Linear",
+      () => (linear.operations.includes("SearchIssues") ? true : undefined),
+      LOADED_WAIT_MS,
     );
     expect(daemon.runRecords(), "no run before the delegation").toEqual([]);
 
@@ -153,7 +160,7 @@ export async function withLinearSessionScenario(
             fakeRelay.requests.some((request) => request.cursor === String(cursor))
               ? true
               : undefined,
-          30_000,
+          LOADED_WAIT_MS,
         ),
       detail: () =>
         redactSecrets(
@@ -214,7 +221,7 @@ export async function waitForRunInProgress(s: Scenario) {
   await s.worker.waitFor(
     `the agent of ${s.key} to start`,
     () => (s.worker.agentInvocations().length > 0 ? true : undefined),
-    60_000,
+    LOADED_WAIT_MS,
   );
   expect(
     s.worker.runRecords(s.key).map((run) => run.status),

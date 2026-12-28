@@ -8,6 +8,7 @@
  * call, or network access is involved.
  */
 
+import { Database } from "bun:sqlite";
 import { expect } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -584,8 +585,9 @@ export async function settleInjectedTask(
   worker: WorkerFixture,
   task: WorkerInjectedTask,
   diagnostics: () => string,
+  timeoutMs?: number,
 ): Promise<string[]> {
-  const { task: settled, runs } = await worker.waitForSettled(task.id);
+  const { task: settled, runs } = await worker.waitForSettled(task.id, timeoutMs);
   const detail = () =>
     [
       `injected task #${task.id} (${task.task_key}) settled as "${settled.status}": ${
@@ -613,4 +615,33 @@ export function stubDiagnostics(
       `active harness: ${worker.activeHarness() ?? "unset"}`,
       worker.tail(),
     ].join("\n");
+}
+
+/**
+ * Move the deadlines a restarted worker reads: a harness's persisted
+ * usage-limit window, and one queued task's deferral backoff. Stop the worker
+ * first; a running one holds the window in memory.
+ */
+export function rescheduleWhileStopped(
+  worker: WorkerFixture,
+  deadlines: { harness: string; limitedUntil: number; taskId: number; notBefore: number },
+): void {
+  if (worker.running) throw new Error("Cannot reschedule while the worker is running");
+  const db = new Database(worker.dbPath);
+  try {
+    db.run("PRAGMA busy_timeout = 5000");
+    const window = db.run("UPDATE webhook_meta SET value = ? WHERE key = ?", [
+      String(deadlines.limitedUntil),
+      `rate_limit:${deadlines.harness}`,
+    ]);
+    const task = db.run("UPDATE injected_tasks SET not_before = ? WHERE id = ?", [
+      deadlines.notBefore,
+      deadlines.taskId,
+    ]);
+    if (window.changes !== 1 || task.changes !== 1) {
+      throw new Error(`No persisted window or queued task to reschedule in ${worker.dbPath}`);
+    }
+  } finally {
+    db.close();
+  }
 }
