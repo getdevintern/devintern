@@ -127,6 +127,11 @@ export class FakeGitHubWorkerPulls extends FakeGitHubPulls {
   reactions: FakeReaction[] = [];
   /** Derive `mergeable` / `mergeable_state` from the bare remote on every request. */
   deriveMergeability = false;
+  /**
+   * With {@link deriveMergeability}: GitHub is still computing the verdict, so
+   * the PR reports `mergeable: null` / `mergeable_state: "unknown"`.
+   */
+  mergeabilityPending = false;
   /** PR conversation comments served by the repo-wide `issues/comments?since=` feed. */
   feedIssueComments: FakeFeedIssueComment[] = [];
   /** State the served PR reports (`"closed"` and `"merged"` both serve `state: "closed"`; merged sets `merged`). */
@@ -404,9 +409,24 @@ export class FakeGitHubWorkerPulls extends FakeGitHubPulls {
     return next ? Response.json(next.body, { status: next.status }) : undefined;
   }
 
-  /** `GET pulls/:n` answers that replace the base fake's JSON. */
+  /** `GET pulls/:n` answers that replace the base fake's JSON, and the PR's base branch tip. */
   private pullReadRoute(request: Request, rest: string): Response | undefined {
-    return this.diffRoute(request, rest) ?? this.overriddenPullRoute(request, rest);
+    return (
+      this.diffRoute(request, rest) ??
+      this.overriddenPullRoute(request, rest) ??
+      this.baseTipRoute(request, rest)
+    );
+  }
+
+  /** `GET git/ref/heads/<base>`: read once a base sync has used up its attempts. */
+  private baseTipRoute(request: Request, rest: string): Response | undefined {
+    const ref = `heads/${this.pr.baseRef}`;
+    if (!this.created || request.method !== "GET" || rest !== `/git/ref/${ref}`) return undefined;
+    this.refreshFromRemote();
+    return Response.json({
+      ref: `refs/${ref}`,
+      object: { type: "commit", sha: this.pr.baseSha },
+    });
   }
 
   /** `GET pulls/:n` asking for the diff media type, served from the bare remote. */
@@ -750,7 +770,9 @@ export class FakeGitHubWorkerPulls extends FakeGitHubPulls {
     this.pr.files = git("diff", "--name-only", `${this.pr.baseSha}...${this.pr.headSha}`)
       .split("\n")
       .filter(Boolean);
-    if (this.deriveMergeability) {
+    if (this.deriveMergeability && this.mergeabilityPending) {
+      this.pr.mergeableState = "unknown";
+    } else if (this.deriveMergeability) {
       // `merge-tree --write-tree` exits 1 when the merge has conflicts.
       const merge = Bun.spawnSync([
         "git",
