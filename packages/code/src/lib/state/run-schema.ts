@@ -37,6 +37,7 @@ export function initRunsSchema(db: Database): void {
       automation_id TEXT,
       ticket_key TEXT,
       ticket_url TEXT,
+      task_title TEXT,
       task_description TEXT,
       queue_claim TEXT,
       clean_stop INTEGER NOT NULL DEFAULT 0,
@@ -98,6 +99,9 @@ export function initRunsSchema(db: Database): void {
     "owner_started_at INTEGER",
     // 1 for an automation trial (`automation/trial-env.ts`): it published nothing.
     "trial INTEGER NOT NULL DEFAULT 0",
+    // The tracker's ticket title; neutral for a confidential task, null when
+    // the title is in the description (`storedTicketTitle`).
+    "task_title TEXT",
   ]);
   // Not unique: one queue claim can produce several runs when the worker changes harnesses.
   db.run("CREATE INDEX IF NOT EXISTS idx_runs_queue_claim ON runs(queue_claim)");

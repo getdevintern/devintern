@@ -22,8 +22,8 @@
  * Security-sensitive runs are always left out, with their stages, artifacts,
  * transcripts, and pull requests: runs of an automation whose id contains
  * `security`, tasks tagged `[Security]` or prefixed `fix(security):` or
- * `security:` in a title (tracker ticket titles are read from saved prompts and
- * transcripts), descriptions marked as a security issue (such as a `Security:`
+ * `security:` in a title (for older runs, tracker ticket titles are read from saved
+ * prompts and transcripts), confidential tasks, descriptions marked as a security issue (such as a `Security:`
  * or `Security report: yes` line, a `Vulnerability` heading, or a `Severity:`
  * line with security wording), tasks created from a private bug report, and
  * whatever `--exclude-run <id>` or `--exclude-task <key>` names. So are related

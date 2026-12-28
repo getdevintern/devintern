@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { Database } from "bun:sqlite";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
@@ -8,6 +9,7 @@ import type { AgentPrView } from "../src/lib/observability/dashboard-agent-prs";
 import { RunStore } from "../src/lib/state/run-recorder";
 import type { RunMeta } from "../src/lib/state/run-recorder";
 import { WorkerState } from "../src/lib/state/worker-state";
+import { storedTicketTitle } from "../src/lib/task/confidential";
 
 const REPO = "acme/web";
 const url = (number: number, repo = REPO): string => `https://github.com/${repo}/pull/${number}`;
@@ -34,9 +36,9 @@ describe("agent PR titles", () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
-  function addRun(meta: Partial<RunMeta>, description?: string): number {
+  function addRun(meta: Partial<RunMeta>, description?: string, title?: string): number {
     const id = runs.createRun({ origin: "task", ...meta });
-    if (description !== undefined) runs.setRunTicket(id, { description });
+    runs.setRunTicket(id, { description, title });
     runs.finishRun(id, "succeeded");
     return id;
   }
@@ -76,6 +78,46 @@ describe("agent PR titles", () => {
     expect(prs.get(url(1))?.title).toBe("Fix the login");
     expect(prs.get(url(2))?.title).toBe("Add retries");
     expect(prs.get(url(3))?.title).toBe("Update the dependencies");
+  });
+
+  test("a stored ticket title wins over the description, or stands in for a missing one", () => {
+    addRun(
+      { taskKey: "DEV-1", prUrl: url(1) },
+      "## User Story\n\nAs a user, I want exports.",
+      " Export runs as `CSV_V2` ",
+    );
+    addRun({ taskKey: "DEV-2", prUrl: url(2) }, undefined, "Overview");
+    for (const number of [1, 2]) {
+      state.recordAgentPr({ repo: REPO, prNumber: number, taskKey: `DEV-${number}` });
+    }
+    const prs = list();
+    expect(prs.get(url(1))?.title).toBe("Export runs as `CSV_V2`");
+    expect(prs.get(url(2))?.title).toBe("Overview");
+  });
+
+  test("a confidential ticket shows the neutral title, never its own or its description", () => {
+    const title = storedTicketTitle({ summary: "Rotate the key", labels: ["confidential"] }, false);
+    addRun({ taskKey: "DEV-1", repo: REPO, prUrl: url(1) }, "Leaked key in the logs", title);
+    // Marked only after its first run opened the PR.
+    addRun({ taskKey: "DEV-2", repo: REPO, prUrl: url(2) }, "Body", "Rotate the token");
+    addRun({ taskKey: "DEV-2", repo: REPO }, "Body", title);
+    // An older ad-hoc run, whose title is only in its description.
+    addRun({ taskKey: "local-task", prUrl: url(3) }, "---\ntitle: '[Security] Leak'\n---\n");
+    state.recordAgentPr({ repo: REPO, prNumber: 1, taskKey: "DEV-1" });
+    state.recordAgentPr({ repo: REPO, prNumber: 2, taskKey: "DEV-2" });
+    state.recordAgentPr({ repo: REPO, prNumber: 3, taskKey: "local-task" });
+
+    const prs = [...list().values()];
+    expect(prs.map((pr) => pr.title)).toEqual(Array(3).fill("Confidential change"));
+  });
+
+  test("a database without the title column still derives titles", () => {
+    addRun({ taskKey: "DEV-1", prUrl: url(1) }, "# Fix the login");
+    state.recordAgentPr({ repo: REPO, prNumber: 1, taskKey: "DEV-1" });
+    const db = new Database(join(dir, "state", "queue.db"));
+    db.run("ALTER TABLE runs DROP COLUMN task_title");
+    db.close();
+    expect(list().get(url(1))?.title).toBe("Fix the login");
   });
 
   test("a later auto-merge run without a description keeps the title, open and merged", () => {
