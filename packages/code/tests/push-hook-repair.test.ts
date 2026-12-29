@@ -30,6 +30,7 @@ import { pushReviewedChanges, validateLocalPrePushHook } from "../src/lib/webhoo
 import type { ReviewGitContext } from "../src/lib/webhook/review-git";
 
 const gitHookFixer = await import("../src/lib/agent/git-hook-fixer");
+const agentProcess = await import("../src/lib/agent/agent-process");
 const plan = await import("../src/lib/agent/plan");
 
 const harness = getHarness("claude-code")!;
@@ -182,6 +183,82 @@ describe("an uncommitted repair", () => {
     expect(await validate()).toBe(true);
     expect(git(work, "show HEAD:fix.txt")).toBe("formatted");
     expect(git(work, "status --porcelain")).toBe("");
+  });
+});
+
+describe("a repair committed by a turn that then failed", () => {
+  const commit = (file: string) =>
+    `echo x > ${file}; git add ${file}; git commit -q --amend --no-edit`;
+
+  test.each([
+    ["with turns left", 3],
+    ["on the last turn", 1],
+  ])("is accepted when the hook passes, %s", async (_name, retries) => {
+    hook("pre-push", requires("fix.txt"));
+    agent(`${commit("fix.txt")}; exit 1`);
+
+    expect(await validate(retries)).toBe(true);
+    expect(agentRuns()).toBe(1);
+    // The first validation, the check of the commit, and the repeated validation.
+    expect(lines("pre-push-runs")).toHaveLength(3);
+    expect(output()).toContain("committed its work before it failed");
+  });
+
+  test("is accepted after a timeout", async () => {
+    hook("pre-push", requires("fix.txt"));
+    agent(commit("fix.txt"));
+    const { runAgentProcess } = agentProcess;
+    restores.push(
+      spyOn(agentProcess, "runAgentProcess").mockImplementation(async (...args) => {
+        await runAgentProcess(...args);
+        return { kind: "timed_out", timeoutMinutes: 1, stdout: "", stderr: "" };
+      }),
+    );
+
+    expect(await validate(1)).toBe(true);
+    expect(agentRuns()).toBe(1);
+    expect(output()).toContain("timed out after 1 minutes");
+  });
+
+  test("continues with the new hook output when the hook still fails", async () => {
+    hook("pre-push", requires("one.txt"), requires("two.txt"));
+    agent(`${commit("one.txt")}; exit 1`, commit("two.txt"));
+
+    expect(await validate(3)).toBe(true);
+    expect(agentRuns()).toBe(2);
+    expect(prompt(2)).toContain("two.txt is missing");
+    expect(prompt(2)).not.toContain("one.txt is missing");
+  });
+
+  test("is not checked while other work is uncommitted, and that work is left alone", async () => {
+    hook("pre-push", requires("fix.txt"));
+    hook("pre-commit", "exit 0");
+    agent(`${commit("fix.txt")}; echo more > left.txt; exit 1`);
+
+    expect(await validate(1)).toBe(false);
+    expect(agentRuns()).toBe(1);
+    expect(lines("pre-push-runs")).toHaveLength(1);
+    expect(lines("pre-commit-runs")).toHaveLength(1);
+    expect(git(work, "status --porcelain")).toBe("?? left.txt");
+  });
+
+  test("does not count when its push bypassed the hook", async () => {
+    hook("pre-push", "echo never; exit 1");
+    agent(`${commit("fix.txt")}; git push -q --no-verify origin HEAD; exit 1`);
+
+    expect(await validate(1)).toBe(false);
+    expect(agentRuns()).toBe(1);
+    // The bypassing push skips the check, so the validation itself runs again.
+    expect(lines("pre-push-runs")).toHaveLength(2);
+  });
+
+  test("is not published from another branch", async () => {
+    hook("pre-push", requires("fix.txt"));
+    agent(`git checkout -q -b stray; ${commit("fix.txt")}; exit 1`);
+
+    expect(await validate()).toBe(false);
+    expect(agentRuns()).toBe(1);
+    expect(output()).toContain("worktree HEAD is on 'stray' but expected 'feature/dev-1'");
   });
 });
 

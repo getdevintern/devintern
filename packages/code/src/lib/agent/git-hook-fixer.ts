@@ -136,6 +136,21 @@ async function agentPublishedHead(
   return false;
 }
 
+async function readHead(cwd: string): Promise<string | undefined> {
+  const head = await Utils.executeGitCommand(["rev-parse", "HEAD"], { cwd });
+  return head.success ? head.output.trim() || undefined : undefined;
+}
+
+/**
+ * Whether a turn that began at `headBefore` left all of its work in a commit:
+ * HEAD changed and nothing is uncommitted. `false` when git cannot tell.
+ */
+async function turnCommittedItsWork(headBefore: string | undefined, cwd: string): Promise<boolean> {
+  if (headBefore === undefined) return false;
+  const head = await readHead(cwd);
+  return head !== undefined && head !== headBefore && (await isCommitAlreadyComplete(cwd));
+}
+
 type PushHold = "confidential" | "trial";
 
 const PUSH_HOLD_NOTES: Record<PushHold, string> = {
@@ -332,6 +347,7 @@ export async function runAgentHarnessToFixGitHook(
   try {
     if (hookType === "push") before = await readBranchBeforePush(options, workingDir);
     const stateBefore = hookType === "push" ? repairFingerprint(workingDir) : undefined;
+    const headBefore = hookType === "push" ? await readHead(workingDir) : undefined;
 
     console.log(`\n🔧 Attempting to fix git hook errors with ${harness.displayName}...`);
 
@@ -395,13 +411,15 @@ export async function runAgentHarnessToFixGitHook(
     if (hookType === "commit") {
       return ended === "finished" && (await verifyCommitHookFix(harness, workingDir));
     }
-    const output = exit.kind === "exited" ? `${exit.stdout}\n${exit.stderr}` : "";
+    // A timed-out turn is checked for a hook bypass too: its commit may count.
+    const output = exit.kind === "spawn_error" ? "" : `${exit.stdout}\n${exit.stderr}`;
     return await settlePushFix({
       harness,
       workingDir,
       options,
       before,
       stateBefore,
+      headBefore,
       ended,
       output,
     });
@@ -487,6 +505,8 @@ async function settlePushFix(turn: {
   before: BranchBeforePush | undefined;
   /** {@link repairFingerprint} from before the turn. */
   stateBefore: string | undefined;
+  /** HEAD from before the turn. */
+  headBefore: string | undefined;
   ended: "finished" | "failed";
   /** Everything the agent printed. */
   output: string;
@@ -506,13 +526,19 @@ async function settlePushFix(turn: {
   };
 
   if (stopped()) return false;
-  if (turn.ended === "failed") {
+  if (turn.ended === "finished") {
+    console.log(`\n🔍 ${harness.displayName} completed - verifying the fix actually worked...`);
+  } else if (await turnCommittedItsWork(turn.headBefore, workingDir)) {
+    // The commit may be the whole fix, and a hook run is cheaper than a turn.
+    console.log(
+      `\n🔍 ${harness.displayName} committed its work before it failed - verifying the commit...`,
+    );
+  } else {
     // An unfinished repair is not committed; the next turn continues from it.
     const { hookError, repairRejectedBy } = options;
     return stillFailing({ hookError, repairRejectedBy });
   }
 
-  console.log(`\n🔍 ${harness.displayName} completed - verifying the fix actually worked...`);
   const verification = await verifyPushHookFix({
     cwd: workingDir,
     expectedBranch: options.expectedBranch,
