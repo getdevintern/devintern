@@ -18,7 +18,7 @@ import { isDemoMode } from "@/lib/demo";
 import { Markdown } from "@/lib/markdown";
 import { runsHash } from "@/lib/routes";
 import { formatRunOrigin } from "@/lib/run-origin";
-import { outcomeReasonText } from "@/lib/run-outcome";
+import { runResultText } from "@/lib/run-outcome";
 import {
   jobKind,
   jobKindLabel,
@@ -68,6 +68,23 @@ function CopyPromptButton({ text }: { text: string }) {
     >
       {copied ? <Check className="text-success" /> : <Copy />} {copied ? "Copied" : "Copy"}
     </Button>
+  );
+}
+
+/** PR link and result text of a recent run; nothing when it has neither. */
+function RecentRunResult({ run }: { run: RunRecord }) {
+  const text = runResultText(run);
+  const hasPr = run.prNumber !== undefined || Boolean(run.prUrl);
+  if (!text && !hasPr) return null;
+  return (
+    <span className="ad-run-detail min-w-0 truncate text-xs text-muted-foreground" title={text}>
+      {hasPr ? (
+        <span className="mr-2">
+          <RunResult run={run} />
+        </span>
+      ) : null}
+      {text}
+    </span>
   );
 }
 
@@ -135,19 +152,7 @@ function RecentRuns({
                     </span>
                   ) : null}
                 </span>
-                {run.outcomeReason || run.prNumber !== undefined || run.prUrl ? (
-                  <span
-                    className="ad-run-detail min-w-0 truncate text-xs text-muted-foreground"
-                    title={outcomeReasonText(run)}
-                  >
-                    {run.prNumber !== undefined || run.prUrl ? (
-                      <span className="mr-2">
-                        <RunResult run={run} />
-                      </span>
-                    ) : null}
-                    {outcomeReasonText(run)}
-                  </span>
-                ) : null}
+                <RecentRunResult run={run} />
               </a>
             ))}
           </div>

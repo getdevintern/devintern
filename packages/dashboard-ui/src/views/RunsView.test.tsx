@@ -282,3 +282,78 @@ test("a search result names a match its row does not show", () => {
   expect(html("login")).toContain(">Branch feature/dev-7-login<");
   for (const shown of ["DEV-7", "sso", "#12"]) expect(html(shown)).not.toContain(">Branch ");
 });
+
+/** The Outcome cell text: title of each rendered copy (table, then phone list). */
+function outcomeTitles(overrides: Partial<RunRecord>): (string | undefined)[] {
+  const html = renderToStaticMarkup(
+    createElement(RunsTable, { runs: [run(overrides)], onOpenRun: () => {} }),
+  );
+  return [...html.matchAll(/<span class="min-w-0 text-\[0\.8125rem\][^>]*title="([^"]*)"/g)].map(
+    (match) => match[1],
+  );
+}
+
+test.each<[string, NonNullable<RunRecord["delivered"]>]>([
+  ["Started 10 tasks", { tasks: 10 }],
+  ["Started 1 task", { tasks: 1 }],
+  ["Filed 3 tickets", { tickets: 3 }],
+  ["Filed 1 ticket", { tickets: 1 }],
+  ["1 suggestion", { suggestions: 1 }],
+  ["Started 2 tasks, 1 suggestion", { tasks: 2, suggestions: 1 }],
+  ["Started 1 task, filed 2 tickets, 3 suggestions", { tasks: 1, tickets: 2, suggestions: 3 }],
+])("a succeeded run without a PR says %p", (text, delivered) => {
+  expect(outcomeTitles({ delivered, outcomeReason: "noop: main is green" })).toEqual([text, text]);
+});
+
+test("a succeeded run that delivered nothing shows its reason, else the dash", () => {
+  const reason = "Nothing to change: Main is green in CI";
+  expect(outcomeTitles({ outcomeReason: "noop: main is green in CI" })).toEqual([reason, reason]);
+  expect(outcomeTitles({})).toEqual([]);
+  const html = renderToStaticMarkup(
+    createElement(RunsTable, { runs: [run()], onOpenRun: () => {} }),
+  );
+  expect(html).toContain(">–</span>");
+});
+
+test("the outcome is cut to one line in the table and to two on phones", () => {
+  const html = renderToStaticMarkup(
+    createElement(RunsTable, { runs: [run({ delivered: { tasks: 2 } })], onOpenRun: () => {} }),
+  );
+  const classes = [...html.matchAll(/class="([^"]*)" title="Started 2 tasks"/g)].map((m) => m[1]);
+  expect(classes).toHaveLength(2);
+  expect(classes[0]).toContain("truncate");
+  expect(classes[1]).toContain("line-clamp-2");
+});
+
+test("a partly done run keeps that text first", () => {
+  const [text] = outcomeTitles({
+    outcomeReason: "partial: two files are left",
+    delivered: { tasks: 2 },
+  });
+  expect(text).toBe("Partly done: Two files are left · Started 2 tasks");
+});
+
+test("a run with a PR keeps its link and adds only what it delivered", () => {
+  const pr = { prNumber: 9, prUrl: "https://github.com/acme/widgets/pull/9" };
+  expect(outcomeTitles({ ...pr, outcomeReason: "Opened a PR" })).toEqual([]);
+  const overrides = { ...pr, delivered: { tasks: 2 } };
+  expect(outcomeTitles(overrides)).toEqual(["Started 2 tasks", "Started 2 tasks"]);
+  const html = renderToStaticMarkup(
+    createElement(RunsTable, { runs: [run(overrides)], onOpenRun: () => {} }),
+  );
+  expect(html).toContain(`href="${pr.prUrl}"`);
+});
+
+test("a trial and an unsuccessful run do not say what they delivered", () => {
+  const delivered = { suggestions: 2 };
+  expect(outcomeTitles({ trial: true, delivered })).toEqual([]);
+  expect(outcomeTitles({ trial: true, delivered, outcomeReason: "Read 3 files" })[0]).toBe(
+    "Read 3 files",
+  );
+  for (const status of ["failed", "escalated", "deferred"] as const) {
+    expect(outcomeTitles({ status, delivered, outcomeReason: "Stopped" })[0]).toBe("Stopped");
+  }
+  expect(outcomeTitles({ status: "in_progress", step: "verify", delivered })[0]).toBe(
+    "Step: verify",
+  );
+});
