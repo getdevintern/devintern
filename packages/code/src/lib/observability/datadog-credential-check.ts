@@ -5,10 +5,12 @@ import { SourceFetchError } from "../acquirers/source-fetch";
 import type { SourceRequestTuning } from "../acquirers/source-request";
 import type { DatadogErrorMonitorConfig, WorkspaceConfig } from "../workspace/config";
 import { buildErrorMonitorEnv } from "../workspace/env";
+import { hasSavedMonitorToken } from "../workspace/error-monitor-file";
 import { workspaceConfigPath } from "../workspace/paths";
 import { polledErrorMonitors } from "../workspace/worker-mode";
 import { DATADOG_WINDOW_DAYS, DatadogClient } from "./datadog-client";
 import type { ReadinessCheck } from "./readiness";
+import { shellOnlyTokenCheck } from "./shell-only-token";
 
 const ROW = { id: "datadog-credentials", label: "Datadog credentials" } as const;
 
@@ -131,14 +133,41 @@ async function monitorCheck(
   }
 }
 
+/** The token check, plus a warning when the token is usable but not saved anywhere. */
+async function monitorChecks(
+  monitor: DatadogErrorMonitorConfig,
+  ctx: DatadogCheckContext,
+): Promise<ReadinessCheck[]> {
+  const { config, workspaceDir } = ctx;
+  const check = await monitorCheck(monitor, ctx);
+  // A failure comes first: its own hint says how to fix the token.
+  if (
+    check.status === "fail" ||
+    hasSavedMonitorToken(config, monitor, "DATADOG_ACCESS_TOKEN", workspaceDir)
+  ) {
+    return [check];
+  }
+  const workspaceSuffix = workspaceFlagFor(workspaceConfigPath(workspaceDir));
+  return [
+    check,
+    shellOnlyTokenCheck({
+      row: ROW,
+      monitorId: monitor.id,
+      key: "DATADOG_ACCESS_TOKEN",
+      saveCommand: datadogConnectCommand(monitor, "--yes", workspaceSuffix),
+    }),
+  ];
+}
+
 /** Check each enabled Datadog monitor's token with the search the worker polls with. */
-export function datadogCredentialChecks(ctx: DatadogCheckContext): Promise<ReadinessCheck[]> {
+export async function datadogCredentialChecks(ctx: DatadogCheckContext): Promise<ReadinessCheck[]> {
   const { config } = ctx;
-  return Promise.all(
+  const checks = await Promise.all(
     // Only what the worker polls: automations-only mode has no error monitors.
     polledErrorMonitors(config)
       .filter((monitor) => monitor.provider === "datadog")
       .filter((monitor) => config.repos.some((repo) => repo.name === monitor.repo))
-      .map((monitor) => monitorCheck(monitor, ctx)),
+      .map((monitor) => monitorChecks(monitor, ctx)),
   );
+  return checks.flat();
 }

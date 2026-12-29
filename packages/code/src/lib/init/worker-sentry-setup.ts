@@ -6,10 +6,19 @@ import { join } from "path";
 import { parseEnvContent } from "@devintern/task-trackers";
 
 import { resolveWizardPrompts } from "../cli/prompt-session";
+import { resolveSentryAuth } from "../observability/sentry-auth";
 import { DEFAULT_SENTRY_BASE_URL, SentryClient } from "../observability/sentry-client";
+import { sentryStoreTokenCommand } from "../observability/sentry-credential-check";
 import { loadWorkspaceConfig } from "../workspace/config";
-import { refreshSentryMonitorToken, writeSentryErrorMonitor } from "../workspace/sentry-monitor";
+import type { SentryErrorMonitorConfig } from "../workspace/config";
+import { hasSavedMonitorToken } from "../workspace/error-monitor-file";
+import {
+  findSentryErrorMonitor,
+  refreshSentryMonitorToken,
+  writeSentryErrorMonitor,
+} from "../workspace/sentry-monitor";
 import { workspaceConfigPath, workspaceEnvPath } from "../workspace/paths";
+import { splitListFlag } from "./worker-token-monitors";
 
 export type SentrySetupPromptFn = (question: string) => Promise<string>;
 export type SentrySetupLogFn = (message: string) => void;
@@ -34,8 +43,6 @@ export interface WorkerSentrySetupOptions {
 
 export interface WorkerSentrySetupResult {
   ok: boolean;
-  added?: boolean;
-  id?: string;
 }
 
 export async function defaultValidateSentry(options: SentryValidationOptions): Promise<number> {
@@ -47,28 +54,105 @@ function logStoredToken(workspaceDir: string, envFile: string, log: SentrySetupL
   log(`🔐 Stored its token in ${join(workspaceDir, envFile)} (mode 0600).`);
 }
 
-/** Save the token for an existing monitor that has no env file; false when it cannot be. */
+/** Say that a monitor with a saved token was left alone, and how to replace that token. */
+function reportConfigured(
+  monitor: SentryErrorMonitorConfig,
+  workspaceDir: string,
+  log: SentrySetupLogFn,
+): void {
+  log(`   Sentry monitor "${monitor.id}" is already configured; no duplicate added.`);
+  log(
+    monitor.env?.SENTRY_AUTH_TOKEN
+      ? "   Its SENTRY_AUTH_TOKEN is set inline. To replace it, edit the " +
+          `[[error_monitors]] entry "${monitor.id}" in workspace.toml.`
+      : "   It keeps its saved token. To replace it, set SENTRY_AUTH_TOKEN and run: " +
+          sentryStoreTokenCommand(monitor, workspaceDir),
+  );
+}
+
+/** Save the token for an existing monitor that has none; false when it cannot be. */
 function storeToken(
   workspaceDir: string,
-  id: string,
+  monitor: SentryErrorMonitorConfig,
   authToken: string,
   log: SentrySetupLogFn,
 ): boolean {
-  const { errorMonitors } = loadWorkspaceConfig(workspaceConfigPath(workspaceDir));
-  const monitor = errorMonitors.find((entry) => entry.id === id)!;
+  const usedIntegration = resolveSentryAuth(monitor, {}, workspaceDir) !== null;
   const envFile = refreshSentryMonitorToken(workspaceDir, monitor, authToken);
   if (!envFile) {
     log(
-      `⚠️  The token was not saved: monitor "${id}" sets SENTRY_AUTH_TOKEN inline. ` +
+      `⚠️  The token was not saved: monitor "${monitor.id}" sets SENTRY_AUTH_TOKEN inline. ` +
         "Edit [[error_monitors]] in workspace.toml.",
     );
     return false;
   }
+  log(`   Sentry monitor "${monitor.id}" had no saved token.`);
   logStoredToken(workspaceDir, envFile, log);
+  if (usedIntegration) {
+    log(`   Monitor "${monitor.id}" now uses this token instead of the Sentry integration.`);
+  }
   return true;
 }
 
-/** Validate and add one Sentry error monitor to an existing workspace. */
+interface SentryAnswers {
+  authToken: string;
+  organization: string;
+  projects: string[];
+  repo: string;
+  baseUrl: string;
+  query?: string;
+}
+
+/** Check every project; false, after saying which one failed, when any does. */
+async function validateProjects(
+  { authToken, organization, projects, baseUrl, query }: SentryAnswers,
+  validate: (options: SentryValidationOptions) => Promise<number>,
+  log: SentrySetupLogFn,
+): Promise<boolean> {
+  for (const project of projects) {
+    const subject = projects.length > 1 ? `${organization}/${project}: ` : "";
+    try {
+      const issueCount = await validate({ authToken, organization, project, baseUrl, query });
+      log(`✅ Sentry access works: ${subject}${issueCount} unresolved issue(s) currently match.`);
+    } catch (error) {
+      const reason = (error as Error).message.split(authToken).join("***");
+      log(`⚠️  Sentry setup skipped: ${subject}${reason}`);
+      log("   No monitor or credential file was written.");
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Add a monitor per project, or store the token for an existing monitor that
+ * has none; false when a token could not be stored.
+ */
+function writeProjects(
+  workspaceDir: string,
+  { projects, ...answers }: SentryAnswers,
+  log: SentrySetupLogFn,
+): boolean {
+  const config = loadWorkspaceConfig(workspaceConfigPath(workspaceDir));
+  let ok = true;
+  for (const project of projects) {
+    const existing = findSentryErrorMonitor(config, { ...answers, project });
+    if (existing) {
+      if (hasSavedMonitorToken(config, existing, "SENTRY_AUTH_TOKEN", workspaceDir)) {
+        reportConfigured(existing, workspaceDir, log);
+      } else if (!storeToken(workspaceDir, existing, answers.authToken, log)) {
+        ok = false;
+      }
+      continue;
+    }
+    const { id, envFile } = writeSentryErrorMonitor(workspaceDir, { ...answers, project });
+    log(`💾 Added [[error_monitors]] "${id}" to workspace.toml.`);
+    if (envFile) logStoredToken(workspaceDir, envFile, log);
+  }
+  return ok;
+}
+
+/** Validate and add Sentry error monitors, one per project, to an existing workspace. */
 export async function runWorkerSentrySetup(
   options: WorkerSentrySetupOptions,
 ): Promise<WorkerSentrySetupResult> {
@@ -96,12 +180,14 @@ export async function runWorkerSentrySetup(
     const baseUrl =
       (await prompt(`Sentry URL [${DEFAULT_SENTRY_BASE_URL}]: `)).trim() || DEFAULT_SENTRY_BASE_URL;
     const organization = (await prompt("Sentry organization slug: ")).trim();
-    const project = (await prompt("Sentry project slug: ")).trim();
+    const projects = splitListFlag([
+      await prompt("Sentry project slug (separate several with commas): "),
+    ]);
     const sentryQuery = (
       await prompt("Sentry search filter (optional, e.g. environment:production): ")
     ).trim();
 
-    if (!organization || !project) {
+    if (!organization || projects.length === 0) {
       log("⚠️  Sentry setup skipped: organization and project slugs are required.");
       return { ok: false };
     }
@@ -120,38 +206,20 @@ export async function runWorkerSentrySetup(
       return { ok: false };
     }
 
+    const answers: SentryAnswers = {
+      authToken,
+      organization,
+      projects,
+      repo: repoName,
+      baseUrl,
+      query: sentryQuery || undefined,
+    };
+    const validate = options.validateSentry ?? defaultValidateSentry;
+    if (!(await validateProjects(answers, validate, log))) return { ok: false };
     try {
-      const issueCount = await (options.validateSentry ?? defaultValidateSentry)({
-        authToken,
-        organization,
-        project,
-        baseUrl,
-        query: sentryQuery || undefined,
-      });
-      log(`✅ Sentry access works: ${issueCount} unresolved issue(s) currently match.`);
-
-      const monitor = writeSentryErrorMonitor(options.workspaceDir, {
-        authToken,
-        organization,
-        project,
-        repo: repoName,
-        baseUrl,
-        query: sentryQuery || undefined,
-      });
-      if (monitor.added) {
-        log(`💾 Added [[error_monitors]] "${monitor.id}" to workspace.toml.`);
-        if (monitor.envFile) logStoredToken(options.workspaceDir, monitor.envFile, log);
-      } else {
-        log(`   Sentry monitor "${monitor.id}" is already configured; no duplicate added.`);
-        // Without an env file the token just entered would be dropped.
-        if (!monitor.envFile && !storeToken(options.workspaceDir, monitor.id, authToken, log)) {
-          return { ok: false };
-        }
-      }
-      return { ok: true, added: monitor.added, id: monitor.id };
+      return { ok: writeProjects(options.workspaceDir, answers, log) };
     } catch (error) {
-      log(`⚠️  Sentry setup skipped: ${(error as Error).message}`);
-      log("   No monitor or credential file was written.");
+      log(`⚠️  Sentry setup did not finish: ${(error as Error).message}`);
       return { ok: false };
     }
   } finally {

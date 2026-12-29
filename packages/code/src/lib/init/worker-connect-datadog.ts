@@ -18,7 +18,7 @@ import type { DatadogSite } from "../observability/datadog-query";
 import type { DatadogErrorMonitorConfig } from "../workspace/config";
 import { findDatadogErrorMonitor } from "../workspace/datadog-monitor";
 import type { DatadogMonitorTarget } from "../workspace/datadog-monitor";
-import { buildErrorMonitorEnv } from "../workspace/env";
+import { hasSavedMonitorToken } from "../workspace/error-monitor-file";
 import type { ParsedConnectArgs } from "./worker-connect";
 import { failMonitorConnect, resolveMonitorRepo } from "./worker-connect-monitor";
 import type { MonitorConnectContext } from "./worker-connect-monitor";
@@ -130,21 +130,6 @@ async function askToken(
   return (await promptSecret("Datadog access token (input hidden): ")).trim();
 }
 
-/**
- * Whether the monitor already gets a token from a saved env layer. One that only
- * this shell exports does not count: a worker started elsewhere never sees it.
- */
-function hasSavedToken(
-  { config, workspaceDir }: MonitorConnectContext,
-  monitor: DatadogErrorMonitorConfig,
-): boolean {
-  const repo = config.repos.find((entry) => entry.name === monitor.repo);
-  const team = config.teams.find((entry) => entry.name === monitor.team);
-  if (!repo) return false;
-  const env = buildErrorMonitorEnv(monitor, repo, team, workspaceDir, { processEnv: {} });
-  return Boolean(env.DATADOG_ACCESS_TOKEN?.trim());
-}
-
 /** Say that a monitor was left alone, and how to replace its token. */
 function reportConfigured(monitor: DatadogErrorMonitorConfig, workspaceSuffix: string): void {
   console.log(`   Datadog monitor "${monitor.id}" is already configured; it was left alone.`);
@@ -200,7 +185,10 @@ async function connectInteractively(context: MonitorConnectContext): Promise<num
     let refreshes = false;
     for (const service of target.services) {
       const existing = findDatadogErrorMonitor(config, { ...target, service });
-      if (existing && hasSavedToken(context, existing)) {
+      if (
+        existing &&
+        hasSavedMonitorToken(config, existing, "DATADOG_ACCESS_TOKEN", workspaceDir)
+      ) {
         reportConfigured(existing, context.workspaceSuffix);
         continue;
       }
