@@ -26,7 +26,11 @@
 
 import { AdmissionHoldNotice } from "./admission-hold-notice";
 import { startFirstTickInBackground } from "./background-tick";
+import { PendingRescans } from "./pending-rescans";
 import type { TaskExecutionResult } from "./run-task-cli";
+import { logTaskPollEvaluation } from "./task-poll-evaluation";
+import type { TaskPollEvaluation } from "./task-poll-evaluation";
+import { WaitingRechecks } from "./waiting-recheck";
 import { runCompletionMessage } from "../worker/run-outcome-protocol";
 import type { RunOutcomeHint } from "../worker/run-outcome-protocol";
 
@@ -39,6 +43,7 @@ import type { Acquirer } from "../../worker";
 import { harnessBlockedReason } from "../worker/harness-block";
 
 export type { TaskExecutionResult } from "./run-task-cli";
+export { WAITING_RECHECK_MAX_MS, waitingRecheckDelayMs } from "./waiting-recheck";
 
 export interface ReadyTask {
   key: string;
@@ -60,27 +65,6 @@ export function processedTaskId(task: ReadyTask): string {
 
 function hasUpdateStamp(task: ReadyTask): boolean {
   return Boolean(task.updated?.trim());
-}
-
-/** Parse a persisted `[key, externalId]` list, ignoring anything malformed. */
-function parsePendingRescans(raw: string | null): Array<[string, string]> {
-  if (!raw) return [];
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    return [];
-  }
-  if (!Array.isArray(parsed)) return [];
-  const result: Array<[string, string]> = [];
-  for (const entry of parsed as unknown[]) {
-    if (!Array.isArray(entry)) continue;
-    const [key, externalId] = entry as unknown[];
-    if (typeof key === "string" && typeof externalId === "string") {
-      result.push([key, externalId]);
-    }
-  }
-  return result;
 }
 
 export interface TaskPollingAcquirerOptions {
@@ -162,17 +146,17 @@ const EMPTY_KEYS: ReadonlySet<string> = new Set();
  */
 export const POLL_STALL_NOTICE_MS = 60_000;
 
-/** Longest gap between re-checks of a ticket its blockers keep holding back. */
-export const WAITING_RECHECK_MAX_MS = 15 * 60_000;
-
-/**
- * Delay before re-checking a ticket the gate held back `waits` times in a row
- * with the same update stamp: the next poll after the first wait, then one
- * interval, doubling up to {@link WAITING_RECHECK_MAX_MS}.
- */
-export function waitingRecheckDelayMs(waits: number, intervalSeconds: number): number {
-  if (waits <= 1) return 0;
-  return Math.min(intervalSeconds * 1000 * 2 ** (waits - 2), WAITING_RECHECK_MAX_MS);
+/** What one tick's executions and cursor bookkeeping share. */
+interface PollBatch {
+  executions: Promise<void>[];
+  /** A claimed task was deferred: it never started. */
+  deferred: boolean;
+  /** Detection, evaluation, or claiming failed partway. */
+  evaluateFailed: boolean;
+  /** Cursor when the tick began. */
+  cursorBefore: string | null;
+  /** Cursor detection reported. */
+  nextCursor: string | null;
 }
 
 /**
@@ -190,24 +174,12 @@ export class TaskPollingAcquirer implements Acquirer {
   /** Task keys with an execution in flight, to avoid running one key twice at once. */
   private readonly inFlightKeys = new Set<string>();
   /**
-   * Tasks that must be re-admitted once their run settles, keyed to the newest
-   * unclaimed `(key, stamp)` id. Covers both a task edited mid-run and a
-   * deferred task whose claim was released. The cursor advances past the change
-   * so ticks do not re-query the tracker while the in-flight run is still
-   * going; the map is persisted to `worker_meta` so a crash before the run
-   * settles still replays the re-admission on restart.
+   * Tasks that must be re-admitted once their run settles. Covers both a task
+   * edited mid-run and a deferred task whose claim was released.
    */
-  private readonly pendingRescans = new Map<string, string>();
-  /**
-   * Keys the dependency gate held back on their last pickup, with the stamp it
-   * saw, how many times in a row, and when the next re-check is due. Without
-   * the backoff every waiting ticket would force a tracker search plus one
-   * blocker read per tick. A new stamp (the ticket changed) re-checks at once.
-   */
-  private readonly waitingKeys = new Map<
-    string,
-    { externalId: string; waits: number; nextCheckAt: number }
-  >();
+  private readonly pendingRescans: PendingRescans;
+  /** Tickets the dependency gate held back on their last pickup. */
+  private readonly waitingRechecks = new WaitingRechecks();
   private readonly gateErrors = new Set<string>();
   /** Resume time of the harness-chain pause last logged, so it is logged once. */
   private pausedUntil: number | undefined;
@@ -218,6 +190,11 @@ export class TaskPollingAcquirer implements Acquirer {
   constructor(options: TaskPollingAcquirerOptions) {
     this.options = options;
     this.name = `poll:${options.trackerType}`;
+    this.pendingRescans = new PendingRescans(
+      options.detector.source,
+      options.workerState,
+      (operation, fallback) => this.scheduleGuard(operation, fallback),
+    );
     this.admissionHold = new AdmissionHoldNotice(options.admissionsBlocked, {
       held:
         `⏸️  [${this.name}] pickup paused: the worker is not starting new work ` +
@@ -302,180 +279,16 @@ export class TaskPollingAcquirer implements Acquirer {
     this.busySince = this.now();
     this.stallNoticed = false;
 
-    const { detector, workerState, queue, searchTasks, executeTask, verbose } = this.options;
-    const executions: Promise<void>[] = [];
-    let tickDeferred = false;
-    let evaluateFailed = false;
-    let cursorBefore: string | null = null;
-    let nextCursor: string | null = null;
+    const batch: PollBatch = {
+      executions: [],
+      deferred: false,
+      evaluateFailed: false,
+      cursorBefore: null,
+      nextCursor: null,
+    };
+    await this.detectAndClaim(query, batch);
 
-    try {
-      // Replay any pending re-admissions persisted before a restart before
-      // deciding whether this tick has work to evaluate.
-      this.loadPendingRescans(detector.source);
-      cursorBefore = workerState.getCursor(detector.source)?.cursorValue ?? null;
-      const detection = await detector.changesSince(cursorBefore);
-      nextCursor = detection.nextCursor;
-      // A task edited mid-run or deferred keeps a pending stamp. Re-evaluate
-      // once its run has settled — not on every tick — so the cursor can
-      // advance while the potentially many-minute agent run is still in flight.
-      const heldAtStart = this.heldKeys();
-      const hasReadyPending = [...this.pendingRescans.keys()].some((key) =>
-        this.pendingReady(key, this.now(), heldAtStart),
-      );
-
-      if (detection.changed || hasReadyPending) {
-        const { tasks } = await searchTasks(query);
-        const skipped: string[] = [];
-        const actionedSkips: string[] = [];
-        const heldSkips: string[] = [];
-        const missingStamp: string[] = [];
-        /** Keys left unclaimed this tick (see holdUnclaimed): kept pending. */
-        const backedOff = new Set<string>();
-        let pickedUp = 0;
-
-        // Snapshot the held keys before the actioned gate and again after it.
-        // A held run records its actioned marker before its hold clears, so a
-        // key that was held when the gate began may have been judged against
-        // the pre-run marker; skipping it is the only safe answer. A hold that
-        // starts while the gate is reading is caught by the second snapshot.
-        const heldBefore = this.heldKeys();
-        // Resolve the actioned gate for every candidate before claiming any:
-        // batching keeps the async tracker reads out of the per-task claim loop
-        // so releasing the busy gate is not delayed by an in-flight execution
-        // starting mid-loop (see the pending-rescan timing the tests pin).
-        const actionedKeys = await this.resolveActionedKeys(tasks);
-        const held = new Set([...heldBefore, ...this.heldKeys()]);
-
-        for (const task of tasks) {
-          if (!hasUpdateStamp(task)) {
-            missingStamp.push(task.key);
-          }
-          if (held.has(task.key)) {
-            // Another acquirer (a scheduled dashboard retry) owns the ticket.
-            // Keep the stamp pending so a genuine edit made meanwhile is
-            // re-evaluated once the hold clears, instead of being dropped.
-            heldSkips.push(task.key);
-            this.rememberPendingRescan(detector.source, task.key, processedTaskId(task));
-            continue;
-          }
-          // Already actioned (a PR exists) and unchanged: keep it out of the
-          // sweep even though the query still matches, until a human changes it.
-          if (actionedKeys.has(task.key)) {
-            actionedSkips.push(task.key);
-            continue;
-          }
-          const externalId = processedTaskId(task);
-          if (queue.hasProcessed(detector.source, externalId)) {
-            skipped.push(task.key);
-            continue;
-          }
-          if (this.holdUnclaimed(detector.source, task.key, externalId)) {
-            backedOff.add(task.key);
-            continue;
-          }
-          // This stamp is being admitted now: drop any pending marker for it.
-          this.forgetPendingRescan(detector.source, task.key);
-          // Mark before executing: a persistently failing task must not loop
-          // every tick. It re-enters when the ticket is updated again (new
-          // stamp), and the pipeline's own incomplete-attempt check guards
-          // the retry. An empty stamp is also sticky — tracker search must
-          // return `updated` or a later edit cannot retrigger this task.
-          queue.markProcessed(detector.source, externalId);
-
-          pickedUp++;
-          // A ticket the dependency gate keeps holding back is re-checked every
-          // tick; announce only its first pickup (the gate logs verdict changes).
-          if (!this.waitingKeys.has(task.key)) {
-            console.log(`\n📌 [${this.name}] picking up ${task.key}`);
-          }
-          this.inFlightKeys.add(task.key);
-          executions.push(
-            (async () => {
-              try {
-                let recorded: RunOutcomeHint | undefined;
-                const result = await executeTask(task.key, (outcome) => {
-                  recorded = outcome;
-                });
-                this.trackWaiting(task.key, externalId, result === "waiting", this.now());
-                if (result === "deferred") {
-                  // The task never started. Release the provisional claim and
-                  // track the key explicitly so the same tracker change is
-                  // re-evaluated on the next tick even when an overlapping tick
-                  // already advanced the cursor past it (the best-effort
-                  // rollback below is not always possible). Other tasks
-                  // completed in this tick stay deduped.
-                  queue.unmarkProcessed(detector.source, externalId);
-                  this.rememberPendingRescan(detector.source, task.key, externalId);
-                  tickDeferred = true;
-                  console.log(`⏳ [${this.name}] ${task.key} deferred; will retry next poll`);
-                } else if (result === "waiting") {
-                  // Held back by its blockers (the gate logged why). Unlike a
-                  // deferral the cursor stays put: nothing about the ticket
-                  // changed, so only this key is re-admitted on the next tick,
-                  // which re-runs the gate.
-                  queue.unmarkProcessed(detector.source, externalId);
-                  this.rememberPendingRescan(detector.source, task.key, externalId);
-                } else if (result === "skipped") {
-                  // The retry gate skipped an unchanged incomplete ticket. This
-                  // is not a run: report it as skipped, and keep the dedupe
-                  // claim so it stays out of the sweep until the ticket changes.
-                  const why =
-                    recorded?.reason ?? "previous attempt reported incomplete; ticket unchanged";
-                  console.log(`⏭️  [${this.name}] ${task.key} skipped (${why})`);
-                } else {
-                  console.log(
-                    runCompletionMessage(this.name, result === true, recorded, `${task.key} `),
-                  );
-                }
-              } finally {
-                this.inFlightKeys.delete(task.key);
-              }
-            })(),
-          );
-        }
-
-        this.logEvaluate(
-          tasks.length,
-          { skipped, actionedSkips, heldSkips, missingStamp },
-          pickedUp,
-          verbose,
-        );
-        // Remember that a drain ran so working-window catch-up can tell an
-        // elapsed-but-idle window apart from one that was already served.
-        this.scheduleGuard(
-          () => workerState.setMeta(TASK_POLL_LAST_DRAIN_KEY, String(Date.now())),
-          undefined,
-        );
-        this.logCapacity(pickedUp, verbose);
-        // A pending stamp that is neither still in flight nor returned by
-        // search is no longer eligible; drop it so it cannot force future
-        // re-evaluations forever.
-        let droppedPending = false;
-        for (const key of Array.from(this.pendingRescans.keys())) {
-          if (!this.keepPending(key, backedOff, held)) {
-            this.pendingRescans.delete(key);
-            droppedPending = true;
-          }
-        }
-        if (droppedPending) {
-          this.persistPendingRescans(detector.source);
-        }
-        this.pruneWaiting(tasks);
-      }
-    } catch (error) {
-      // Detection, evaluation, or claim failed partway: do not advance the
-      // cursor, or the detected change would be silently consumed and its
-      // tasks skipped until the ticket is edited again.
-      evaluateFailed = true;
-      console.warn(`⚠️  [${this.name}] polling tick failed: ${(error as Error).message}`);
-    } finally {
-      // Release the polling gate before awaiting the batch: polling must keep
-      // picking up newly available tasks while these executions run.
-      this.busy = false;
-    }
-
-    const outcomes = await Promise.allSettled(executions);
+    const outcomes = await Promise.allSettled(batch.executions);
     const rejected = outcomes.find(
       (outcome): outcome is PromiseRejectedResult => outcome.status === "rejected",
     );
@@ -483,48 +296,234 @@ export class TaskPollingAcquirer implements Acquirer {
       console.warn(`⚠️  [${this.name}] polling tick failed: ${(rejected.reason as Error).message}`);
     }
 
-    if (evaluateFailed) {
-      // Leave the cursor untouched so the next tick re-detects the same change
-      // instead of skipping its tasks.
+    // After a failed evaluation, leave the cursor untouched so the next tick
+    // re-detects the same change instead of skipping its tasks.
+    if (batch.evaluateFailed) return;
+    if (batch.deferred) {
+      this.rollBackCursor(batch);
       return;
     }
+    if (!rejected) this.advanceCursor(batch);
+  }
 
-    if (tickDeferred) {
-      // A deferred task never started. Roll the cursor back to where this tick
-      // began so the change is re-detected next tick; dedupe keeps completed
-      // siblings from re-running. Deleting the row is only correct when there
-      // was no prior cursor — otherwise a sync-token tracker would be forced
-      // into a full resync, and an overlapping tick's progress would be lost.
-      if (cursorBefore === null) {
-        this.scheduleGuard(() => workerState.clearCursor(detector.source), undefined);
+  /**
+   * The busy phase of a tick: detect a change, evaluate the query, and claim
+   * and start the ready tasks into `batch`. Releases the busy gate itself, as
+   * soon as the last task is claimed.
+   */
+  private async detectAndClaim(query: string, batch: PollBatch): Promise<void> {
+    const { detector, workerState, searchTasks } = this.options;
+    try {
+      // Replay any pending re-admissions persisted before a restart before
+      // deciding whether this tick has work to evaluate.
+      this.pendingRescans.load();
+      batch.cursorBefore = workerState.getCursor(detector.source)?.cursorValue ?? null;
+      const detection = await detector.changesSince(batch.cursorBefore);
+      batch.nextCursor = detection.nextCursor;
+      // A task edited mid-run or deferred keeps a pending stamp. Re-evaluate
+      // once its run has settled — not on every tick — so the cursor can
+      // advance while the potentially many-minute agent run is still in flight.
+      const heldAtStart = this.heldKeys();
+      const hasReadyPending = this.pendingRescans
+        .keys()
+        .some((key) => this.pendingReady(key, this.now(), heldAtStart));
+      if (!detection.changed && !hasReadyPending) return;
+
+      const { tasks } = await searchTasks(query);
+      // Snapshot the held keys before the actioned gate and again after it.
+      // A held run records its actioned marker before its hold clears, so a
+      // key that was held when the gate began may have been judged against
+      // the pre-run marker; skipping it is the only safe answer. A hold that
+      // starts while the gate is reading is caught by the second snapshot.
+      const heldBefore = this.heldKeys();
+      // Resolve the actioned gate for every candidate before claiming any:
+      // batching keeps the async tracker reads out of the per-task claim loop
+      // so releasing the busy gate is not delayed by an in-flight execution
+      // starting mid-loop (see the pending-rescan timing the tests pin).
+      const actionedKeys = await this.resolveActionedKeys(tasks);
+      const held = new Set([...heldBefore, ...this.heldKeys()]);
+      this.claimReadyTasks(tasks, actionedKeys, held, batch);
+    } catch (error) {
+      // Detection, evaluation, or claim failed partway: do not advance the
+      // cursor, or the detected change would be silently consumed and its
+      // tasks skipped until the ticket is edited again.
+      batch.evaluateFailed = true;
+      console.warn(`⚠️  [${this.name}] polling tick failed: ${(error as Error).message}`);
+    } finally {
+      // Release the polling gate before awaiting the batch: polling must keep
+      // picking up newly available tasks while these executions run.
+      this.busy = false;
+    }
+  }
+
+  /**
+   * Claim and start every matched task nothing holds back, then log the
+   * evaluation and drop bookkeeping for tasks the search no longer returns.
+   * Synchronous on purpose: the claim loop must not yield mid-batch.
+   */
+  private claimReadyTasks(
+    tasks: readonly ReadyTask[],
+    actionedKeys: ReadonlySet<string>,
+    held: ReadonlySet<string>,
+    batch: PollBatch,
+  ): void {
+    const { detector, workerState, queue, verbose } = this.options;
+    const evaluation: TaskPollEvaluation = {
+      matched: tasks.length,
+      pickedUp: 0,
+      skipped: [],
+      actionedSkips: [],
+      heldSkips: [],
+      missingStamp: [],
+    };
+    /** Keys left unclaimed this tick (see holdUnclaimed): kept pending. */
+    const backedOff = new Set<string>();
+
+    for (const task of tasks) {
+      const externalId = processedTaskId(task);
+      if (!hasUpdateStamp(task)) {
+        evaluation.missingStamp.push(task.key);
+      }
+      if (held.has(task.key)) {
+        // Another acquirer (a scheduled dashboard retry) owns the ticket.
+        // Keep the stamp pending so a genuine edit made meanwhile is
+        // re-evaluated once the hold clears, instead of being dropped.
+        evaluation.heldSkips.push(task.key);
+        this.pendingRescans.remember(task.key, externalId);
+        continue;
+      }
+      // Already actioned (a PR exists) and unchanged: keep it out of the
+      // sweep even though the query still matches, until a human changes it.
+      if (actionedKeys.has(task.key)) {
+        evaluation.actionedSkips.push(task.key);
+        continue;
+      }
+      if (queue.hasProcessed(detector.source, externalId)) {
+        evaluation.skipped.push(task.key);
+        continue;
+      }
+      if (this.holdUnclaimed(task.key, externalId)) {
+        backedOff.add(task.key);
+        continue;
+      }
+      // This stamp is being admitted now: drop any pending marker for it.
+      this.pendingRescans.forget(task.key);
+      // Mark before executing: a persistently failing task must not loop
+      // every tick. It re-enters when the ticket is updated again (new
+      // stamp), and the pipeline's own incomplete-attempt check guards
+      // the retry. An empty stamp is also sticky — tracker search must
+      // return `updated` or a later edit cannot retrigger this task.
+      queue.markProcessed(detector.source, externalId);
+
+      evaluation.pickedUp++;
+      // A ticket the dependency gate keeps holding back is re-checked every
+      // tick; announce only its first pickup (the gate logs verdict changes).
+      if (!this.waitingRechecks.has(task.key)) {
+        console.log(`\n📌 [${this.name}] picking up ${task.key}`);
+      }
+      this.inFlightKeys.add(task.key);
+      batch.executions.push(this.runClaimedTask(task.key, externalId, batch));
+    }
+
+    logTaskPollEvaluation(this.name, evaluation, verbose);
+    // Remember that a drain ran so working-window catch-up can tell an
+    // elapsed-but-idle window apart from one that was already served.
+    this.scheduleGuard(
+      () => workerState.setMeta(TASK_POLL_LAST_DRAIN_KEY, String(Date.now())),
+      undefined,
+    );
+    this.logCapacity(evaluation.pickedUp, verbose);
+    // A pending stamp that is neither still in flight nor returned by
+    // search is no longer eligible; drop it so it cannot force future
+    // re-evaluations forever.
+    this.pendingRescans.prune(
+      (key) => this.inFlightKeys.has(key) || backedOff.has(key) || held.has(key),
+    );
+    // A held-back ticket the search no longer returns starts afresh.
+    const returned = new Set(tasks.map((task) => task.key));
+    this.waitingRechecks.prune((key) => returned.has(key) || this.inFlightKeys.has(key));
+  }
+
+  /**
+   * Execute one claimed task and settle its claim: a task that never started
+   * is unclaimed and kept pending; any other outcome keeps the dedupe claim.
+   */
+  private async runClaimedTask(key: string, externalId: string, batch: PollBatch): Promise<void> {
+    const { detector, queue, executeTask } = this.options;
+    try {
+      let recorded: RunOutcomeHint | undefined;
+      const result = await executeTask(key, (outcome) => {
+        recorded = outcome;
+      });
+      if (result === "waiting") {
+        // Held back by its blockers (the gate logged why). Unlike a deferral
+        // the cursor stays put: nothing about the ticket changed, so only this
+        // key is re-admitted on the next tick, which re-runs the gate.
+        this.waitingRechecks.recordWait(key, externalId, this.now(), this.options.intervalSeconds);
+        queue.unmarkProcessed(detector.source, externalId);
+        this.pendingRescans.remember(key, externalId);
+        return;
+      }
+      this.waitingRechecks.clear(key);
+      if (result === "deferred") {
+        // The task never started. Release the provisional claim and track the
+        // key explicitly so the same tracker change is re-evaluated on the next
+        // tick even when an overlapping tick already advanced the cursor past
+        // it (the best-effort rollback in rollBackCursor is not always
+        // possible). Other tasks completed in this tick stay deduped.
+        queue.unmarkProcessed(detector.source, externalId);
+        this.pendingRescans.remember(key, externalId);
+        batch.deferred = true;
+        console.log(`⏳ [${this.name}] ${key} deferred; will retry next poll`);
+      } else if (result === "skipped") {
+        // The retry gate skipped an unchanged incomplete ticket. This is not a
+        // run: report it as skipped, and keep the dedupe claim so it stays out
+        // of the sweep until the ticket changes.
+        const why = recorded?.reason ?? "previous attempt reported incomplete; ticket unchanged";
+        console.log(`⏭️  [${this.name}] ${key} skipped (${why})`);
       } else {
-        const current = this.scheduleGuard(
-          () => workerState.getCursor(detector.source)?.cursorValue ?? null,
-          null,
-        );
-        if (current === nextCursor) {
-          this.scheduleGuard(() => workerState.setCursor(detector.source, cursorBefore), undefined);
-        }
+        console.log(runCompletionMessage(this.name, result === true, recorded, `${key} `));
       }
+    } finally {
+      this.inFlightKeys.delete(key);
+    }
+  }
+
+  /**
+   * A deferred task never started. Roll the cursor back to where this tick
+   * began so the change is re-detected next tick; dedupe keeps completed
+   * siblings from re-running. Deleting the row is only correct when there
+   * was no prior cursor — otherwise a sync-token tracker would be forced
+   * into a full resync, and an overlapping tick's progress would be lost.
+   */
+  private rollBackCursor({ cursorBefore, nextCursor }: PollBatch): void {
+    const { detector, workerState } = this.options;
+    if (cursorBefore === null) {
+      this.scheduleGuard(() => workerState.clearCursor(detector.source), undefined);
       return;
     }
+    this.replaceCursor(nextCursor, cursorBefore);
+  }
 
-    if (rejected) {
-      return;
-    }
+  /** Move the cursor past the change this tick served. */
+  private advanceCursor({ cursorBefore, nextCursor }: PollBatch): void {
+    if (nextCursor === null || nextCursor === cursorBefore) return;
+    this.replaceCursor(cursorBefore, nextCursor);
+  }
 
-    const finalCursor = nextCursor;
-    if (finalCursor !== null && finalCursor !== cursorBefore) {
-      // Compare-and-set: overlapping ticks must not regress a newer cursor.
-      // Both the read and the write go through the guard: a bookkeeping failure
-      // must degrade to a warning, never crash the fire-and-forget tick.
-      const current = this.scheduleGuard(
-        () => workerState.getCursor(detector.source)?.cursorValue ?? null,
-        null,
-      );
-      if (current === cursorBefore) {
-        this.scheduleGuard(() => workerState.setCursor(detector.source, finalCursor), undefined);
-      }
+  /**
+   * Compare-and-set: overlapping ticks must not regress a newer cursor.
+   * Both the read and the write go through the guard: a bookkeeping failure
+   * must degrade to a warning, never crash the fire-and-forget tick.
+   */
+  private replaceCursor(expected: string | null, value: string): void {
+    const { detector, workerState } = this.options;
+    const current = this.scheduleGuard(
+      () => workerState.getCursor(detector.source)?.cursorValue ?? null,
+      null,
+    );
+    if (current === expected) {
+      this.scheduleGuard(() => workerState.setCursor(detector.source, value), undefined);
     }
   }
 
@@ -600,7 +599,7 @@ export class TaskPollingAcquirer implements Acquirer {
     if (until !== undefined && until > Date.now()) {
       if (this.pausedUntil !== until) {
         this.pausedUntil = until;
-        this.loadPendingRescans(this.options.detector.source);
+        this.pendingRescans.load();
         const waiting = this.pendingRescans.size;
         const waitingNote = waiting > 0 ? `; ${waiting} task(s) waiting` : "";
         console.log(
@@ -623,14 +622,14 @@ export class TaskPollingAcquirer implements Acquirer {
   }
 
   /** Whether a ready task must stay unclaimed for a later tick. */
-  private holdUnclaimed(source: string, key: string, externalId: string): boolean {
-    if (this.waitingNotDue(key, externalId, this.now())) return true;
+  private holdUnclaimed(key: string, externalId: string): boolean {
+    if (this.waitingRechecks.notDue(key, externalId, this.now())) return true;
     if (this.inFlightKeys.has(key)) {
       // The same task is still running (it was edited mid-run). Advance the
       // cursor past the edit instead of holding it, and persist the unclaimed
       // stamp so the settled run (or a restart) re-admits it exactly once,
       // rather than running one task twice concurrently.
-      this.rememberPendingRescan(source, key, externalId);
+      this.pendingRescans.remember(key, externalId);
       return true;
     }
     if (!this.taskHarnessBlocked(key)) {
@@ -641,7 +640,7 @@ export class TaskPollingAcquirer implements Acquirer {
       this.harnessHeldKeys.add(key);
       console.log(`⏳ [${this.name}] ${key} waits for its agent harness to be available`);
     }
-    this.rememberPendingRescan(source, key, externalId);
+    this.pendingRescans.remember(key, externalId);
     return true;
   }
 
@@ -662,101 +661,14 @@ export class TaskPollingAcquirer implements Acquirer {
     return (
       !this.inFlightKeys.has(key) &&
       !held.has(key) &&
-      !this.waitingNotDue(key, undefined, now) &&
+      !this.waitingRechecks.notDue(key, undefined, now) &&
       !this.taskHarnessBlocked(key)
     );
-  }
-
-  /** Whether a pending re-admission must survive this tick's prune. */
-  private keepPending(
-    key: string,
-    backedOff: ReadonlySet<string>,
-    held: ReadonlySet<string>,
-  ): boolean {
-    return this.inFlightKeys.has(key) || backedOff.has(key) || held.has(key);
-  }
-
-  /** Record a pickup's gate outcome for the waiting re-check backoff. */
-  private trackWaiting(key: string, externalId: string, waiting: boolean, now: number): void {
-    if (!waiting) {
-      this.waitingKeys.delete(key);
-      return;
-    }
-    const previous = this.waitingKeys.get(key);
-    const waits = previous?.externalId === externalId ? previous.waits + 1 : 1;
-    this.waitingKeys.set(key, {
-      externalId,
-      waits,
-      nextCheckAt: now + waitingRecheckDelayMs(waits, this.options.intervalSeconds),
-    });
-  }
-
-  /** A held-back ticket the search no longer returns starts afresh. */
-  private pruneWaiting(tasks: readonly ReadyTask[]): void {
-    const returned = new Set(tasks.map((task) => task.key));
-    for (const key of Array.from(this.waitingKeys.keys())) {
-      if (!returned.has(key) && !this.inFlightKeys.has(key)) this.waitingKeys.delete(key);
-    }
-  }
-
-  /**
-   * Whether a held-back key's re-check backoff has not elapsed yet. With an
-   * `externalId`, a different stamp (the ticket changed) is always due.
-   */
-  private waitingNotDue(key: string, externalId: string | undefined, now: number): boolean {
-    const waiting = this.waitingKeys.get(key);
-    if (!waiting) return false;
-    if (externalId !== undefined && waiting.externalId !== externalId) return false;
-    return now < waiting.nextCheckAt;
   }
 
   private resolveQuery(): string | undefined {
     const raw = this.options.query;
     return typeof raw === "function" ? raw() : raw;
-  }
-
-  /** `worker_meta` key holding one source's durable pending re-admissions. */
-  private pendingRescansKey(source: string): string {
-    return `task-poll:pending-rescans:${source}`;
-  }
-
-  /**
-   * Merge persisted pending re-admissions into the in-memory map. Runs at the
-   * start of every tick: a restart loses the map but not the advanced cursor,
-   * so without this an edit that landed while a run was in flight would be
-   * silently dropped.
-   */
-  private loadPendingRescans(source: string): void {
-    const raw = this.scheduleGuard(
-      () => this.options.workerState.getMeta(this.pendingRescansKey(source)),
-      null,
-    );
-    for (const [key, externalId] of parsePendingRescans(raw)) {
-      if (!this.pendingRescans.has(key)) {
-        this.pendingRescans.set(key, externalId);
-      }
-    }
-  }
-
-  /** Remember one unclaimed stamp and persist it for replay after a restart. */
-  private rememberPendingRescan(source: string, key: string, externalId: string): void {
-    this.pendingRescans.set(key, externalId);
-    this.persistPendingRescans(source);
-  }
-
-  /** Drop a pending re-admission and persist the removal. */
-  private forgetPendingRescan(source: string, key: string): void {
-    if (!this.pendingRescans.delete(key)) return;
-    this.persistPendingRescans(source);
-  }
-
-  /** Write the whole map through to `worker_meta`; failures degrade to a warning. */
-  private persistPendingRescans(source: string): void {
-    const serialized = JSON.stringify([...this.pendingRescans.entries()]);
-    this.scheduleGuard(
-      () => this.options.workerState.setMeta(this.pendingRescansKey(source), serialized),
-      undefined,
-    );
   }
 
   /**
@@ -787,60 +699,5 @@ export class TaskPollingAcquirer implements Acquirer {
     console.log(
       `   [${this.name}] ${snapshot.inFlight} in flight, ${snapshot.available} slot(s) available`,
     );
-  }
-
-  /**
-   * Always-on skip/stamp diagnosis. Silent skips made "ticket matches query
-   * but was never picked up" undebuggable from the worker log.
-   */
-  private logEvaluate(
-    matched: number,
-    skips: {
-      skipped: string[];
-      actionedSkips: string[];
-      heldSkips: string[];
-      missingStamp: string[];
-    },
-    pickedUp: number,
-    verbose?: boolean,
-  ): void {
-    const { skipped, actionedSkips, heldSkips, missingStamp } = skips;
-    if (verbose) {
-      const skipNote = skipped.length > 0 ? ` (${skipped.length} already processed)` : "";
-      console.log(`   [${this.name}] change detected; ${matched} task(s) match query${skipNote}`);
-    }
-
-    // Always log when every match was skipped — that is the "why didn't it
-    // pick up KEY?" case. Mixed pickup/skip stays verbose-only to avoid noise.
-    if (skipped.length > 0 && (pickedUp === 0 || verbose)) {
-      console.log(
-        `⏭️  [${this.name}] skipping ${skipped.join(", ")} (already processed at this update)`,
-      );
-    }
-
-    // An actioned-but-unchanged ticket still matching the query is the exact
-    // duplicate-PR hazard this gate prevents; always say why it was skipped.
-    if (actionedSkips.length > 0) {
-      console.log(
-        `⏭️  [${this.name}] skipping ${actionedSkips.join(", ")} (already actioned; no change since the PR)`,
-      );
-    }
-
-    // A held ticket is owned by a scheduled dashboard retry; starting it here
-    // would be a duplicate run of the same ticket.
-    if (heldSkips.length > 0) {
-      console.log(
-        `⏭️  [${this.name}] skipping ${heldSkips.join(", ")} (another run or a scheduled retry owns it; re-checking once it settles)`,
-      );
-    }
-
-    if (missingStamp.length > 0) {
-      const names = missingStamp.join(", ");
-      const singular = missingStamp.length === 1;
-      console.warn(
-        `⚠️  [${this.name}] ${names} ${singular ? "has" : "have"} no update stamp from the tracker. ` +
-          `Editing ${singular ? "that ticket" : "those tickets"} will not retrigger polling until search returns \`updated\`.`,
-      );
-    }
   }
 }
