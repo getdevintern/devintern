@@ -19,6 +19,7 @@
  * keep `bun install` failing exactly as it did under nono before that fix.
  * Scoping the root per workspace and appending the bin directory keeps planted
  * launchers from shadowing system tools or leaking across repositories.
+ * `npm_config_cache` gets the same treatment, because `~/.npm` is read-only too.
  *
  * Antigravity (the Gemini CLI successor) is deliberately not wired: its
  * `--sandbox` confines shell commands only (agent file tools bypass it),
@@ -47,8 +48,9 @@ import { mkdtempSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import { applyCodexNetworkArgs } from "../../harnesses/codex.js";
-import { bunSandboxOverlay, isPathWithin, trySandboxBunEnv } from "../bun-env.js";
-import type { BunSandboxOverlay } from "../bun-env.js";
+import { bunSandboxOverlay, trySandboxBunEnv } from "../bun-env.js";
+import { npmSandboxOverlay, trySandboxNpmEnv } from "../npm-env.js";
+import { isPathWithin } from "../workspace-cache.js";
 import { chromiumSandboxEnv } from "../browser-env.js";
 import { defaultBwrapProbeDeps, probeNativeHarnesses } from "../bwrap-probe.js";
 import type { BwrapProbeDeps } from "../bwrap-probe.js";
@@ -199,11 +201,8 @@ export class NativeSandboxProvider implements SandboxProvider {
     policy: SandboxPolicy,
   ): WrappedCommand {
     const sshAgentSocket = process.env.SSH_AUTH_SOCK;
-    const overlay = this.bunOverlay(policy);
-    const allowWrite = [...policy.writablePaths];
-    if (overlay?.usesCache && !isPathWithin(overlay.writablePath, allowWrite)) {
-      allowWrite.push(overlay.writablePath);
-    }
+    const caches = this.cacheOverlay(policy);
+    const allowWrite = [...policy.writablePaths, ...caches.writablePaths];
     const fileRules = claudeFileToolPermissions(policy);
     const denyRead = policy.denyReadPaths ?? [];
     const settings = {
@@ -234,7 +233,7 @@ export class NativeSandboxProvider implements SandboxProvider {
     // Chromium cannot build its own sandbox inside this one on Linux and
     // aborts at launch; point browser tools at a --no-sandbox launch.
     const browserEnv = chromiumSandboxEnv(settingsDir, policy.env ?? process.env);
-    const env = overlay?.env || browserEnv ? { ...overlay?.env, ...browserEnv } : undefined;
+    const env = { ...caches.env, ...browserEnv };
 
     return {
       path,
@@ -259,11 +258,8 @@ export class NativeSandboxProvider implements SandboxProvider {
       outArgs.unshift("--sandbox", "workspace-write");
     }
     const configuredArgs = applyCodexNetworkArgs(outArgs, policy.network);
-    const overlay = this.bunOverlay(policy);
-    const writable = [...policy.writablePaths];
-    if (overlay?.usesCache && !isPathWithin(overlay.writablePath, writable)) {
-      writable.push(overlay.writablePath);
-    }
+    const caches = this.cacheOverlay(policy);
+    const writable = [...policy.writablePaths, ...caches.writablePaths];
     const extraRoots = writable.filter((p) => p !== policy.workingDir);
     if (extraRoots.length > 0) {
       configuredArgs.push(
@@ -271,20 +267,36 @@ export class NativeSandboxProvider implements SandboxProvider {
         `sandbox_workspace_write.writable_roots=${JSON.stringify(extraRoots)}`,
       );
     }
-    return { path, args: configuredArgs, env: overlay?.env };
+    return { path, args: configuredArgs, env: caches.env };
   }
 
   /**
-   * Adapt the child env (and report the root to grant) for Bun installs.
+   * Adapt the child env (and report the roots to grant) for package installs.
    *
    * Auto mode selects this provider for claude-code and codex, so the writable
-   * Bun root has to be applied here too: without it `bun install` inside the
-   * harness's own sandbox still hits the read-only `~/.bun`. The shared helper
-   * keeps this aligned with nono instead of re-implementing the overlay.
+   * Bun and npm caches have to be applied here too: without them `bun install`
+   * and `npm install` inside the harness's own sandbox still hit the read-only
+   * `~/.bun` and `~/.npm`. The shared helpers keep this aligned with nono.
    */
-  private bunOverlay(policy: SandboxPolicy): BunSandboxOverlay | undefined {
+  private cacheOverlay(policy: SandboxPolicy): {
+    env: Record<string, string>;
+    writablePaths: string[];
+  } {
+    const childEnv = policy.env ?? process.env;
     const bun = trySandboxBunEnv(undefined, policy.workingDir);
-    if (!bun) return undefined;
-    return bunSandboxOverlay(bun, policy.writablePaths, policy.env ?? process.env);
+    const npm = trySandboxNpmEnv(undefined, policy.workingDir);
+    const overlays = [
+      ...(bun ? [bunSandboxOverlay(bun, policy.writablePaths, childEnv)] : []),
+      ...(npm ? [npmSandboxOverlay(npm, policy.writablePaths, childEnv)] : []),
+    ];
+    return {
+      env: Object.assign({}, ...overlays.map((overlay) => overlay.env)) as Record<string, string>,
+      writablePaths: overlays
+        .filter(
+          (overlay) =>
+            overlay.usesCache && !isPathWithin(overlay.writablePath, policy.writablePaths),
+        )
+        .map((overlay) => overlay.writablePath),
+    };
   }
 }

@@ -7,7 +7,7 @@ import { spawnSync } from "child_process";
 import { mkdtempSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import { join, resolve } from "path";
-import { copyGitIndex, stageWorkTreeChanges } from "../utils/git-stage";
+import { copyIndexForSnapshot, stageWorkTreeChanges } from "../utils/git-stage";
 
 /** Why repair stops after a turn that left the same fingerprint. */
 export const NOTHING_CHANGED =
@@ -36,7 +36,7 @@ export function repairFingerprint(cwd: string): string | undefined {
 
     scratch = mkdtempSync(join(tmpdir(), "devintern-repair-"));
     const indexFile = join(scratch, "index");
-    copyGitIndex(resolve(cwd, index), indexFile);
+    copyIndexForSnapshot(resolve(cwd, index), indexFile);
     if (!stageWorkTreeChanges(cwd, { indexFile, skip: () => false }).success) return undefined;
     const tree = git(["write-tree"], { ...process.env, GIT_INDEX_FILE: indexFile });
     return tree === undefined ? undefined : `${tree}\n${head}`;

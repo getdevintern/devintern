@@ -416,21 +416,24 @@ describe("repairFingerprint", () => {
     expect(repairFingerprint(work)).not.toBe(clean);
   });
 
-  test("sees a same-size edit made in the same second as the last index write", () => {
-    // Git compares such a file's content only while the index is no newer than
-    // the file. Pin the times, so the edit is invisible to a plain stat check.
+  test("sees a same-size edit made in the second the index was written", () => {
+    // Timestamps are pinned so the race does not depend on the clock. ctime
+    // cannot be pinned, so git is told to ignore it.
     const second = new Date("2020-01-01T00:00:00Z");
     const file = join(work, "code.txt");
     git(work, "config core.trustctime false");
-    writeFileSync(file, "try 1\n");
     utimesSync(file, second, second);
-    git(work, "commit -q -a -m try");
+    git(work, "update-index --refresh");
     utimesSync(join(work, ".git/index"), second, second);
+    const index = readFileSync(join(work, ".git/index"));
     const before = repairFingerprint(work);
+    expect(repairFingerprint(work)).toBe(before);
 
-    writeFileSync(file, "try 2\n");
+    writeFileSync(file, "WORK\n");
     utimesSync(file, second, second);
+
     expect(repairFingerprint(work)).not.toBe(before);
+    expect(readFileSync(join(work, ".git/index"))).toEqual(index);
   });
 
   test("is undefined outside a repository", () => {

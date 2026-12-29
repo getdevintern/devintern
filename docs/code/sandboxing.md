@@ -51,6 +51,7 @@ By default the agent can **write** to:
 
 - the project working directory, the task output directory, and the system temp directory
 - the Playwright and Puppeteer browser caches
+- a private npm cache for the project (`~/.cache/devintern/npm`; your own `~/.npm` stays read-only)
 - the harness's own state directories (`~/.claude`, `~/.codex`, `~/.config/opencode`, `~/.grok`, …)
 - in workspace runs, the workspace `injected/`, `state/`, and `automations/` directories, which `devintern worker add` and automation cursors need
 

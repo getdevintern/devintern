@@ -17,7 +17,7 @@ import { taskOutputDir } from "../config/output-dir";
 import { redactSecrets, stripAnsi } from "../observability/worker-logs";
 import { getActiveRunContext } from "../state/run-recorder";
 import { Utils } from "../utils";
-import { copyGitIndex, stageWorkTreeChanges } from "../utils/git-stage";
+import { copyIndexForSnapshot, stageWorkTreeChanges } from "../utils/git-stage";
 import { writeSecretFile } from "../utils/secret-file";
 import { WORKSPACE_REPO_ENV } from "../workspace/env";
 import { isSecretLikePath } from "./secret-paths";
@@ -99,7 +99,7 @@ export function readTrialDiff(cwd: string, base: string, maxBytes?: number): Tri
     });
     if (located.status !== 0) return { ok: false, error: located.stderr.trim() };
     const [root = cwd, index = ""] = located.stdout.trim().split("\n");
-    copyGitIndex(resolve(cwd, index), indexFile);
+    copyIndexForSnapshot(resolve(cwd, index), indexFile);
 
     const skipped = new Set<string>();
     const staged = stageWorkTreeChanges(root, {

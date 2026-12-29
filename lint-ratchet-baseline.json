@@ -261,7 +261,7 @@
     "max-params": 1
   },
   "packages/code/src/lib/webhook/gitlab-webhook.ts": {
-    "complexity": 2
+    "complexity": 1
   },
   "packages/code/src/lib/webhook/review-pipeline.ts": {
     "complexity": 1,

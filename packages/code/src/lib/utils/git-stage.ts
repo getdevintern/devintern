@@ -74,19 +74,23 @@ function listRealUntracked(dir: string): GitFailure | UntrackedListing {
 }
 
 /**
- * Copy a worktree's index for a {@link stageWorkTreeChanges} snapshot. Does
- * nothing when the worktree has no index yet.
+ * Copy a git index to stage into as a snapshot, keeping its modification time.
+ * Git re-reads the content of a file modified no earlier than the index was
+ * written, since an edit of the same size would otherwise go unnoticed. A copy
+ * stamped with the current time loses that protection.
  *
- * Git re-reads a file whose stat data looks unchanged only when the file is at
- * least as new as the index. A copy with a fresh time would hide a same-size
- * edit made right after the last index write, so the copy keeps the original's
- * time, rounded down to err towards re-reading.
+ * The time is rounded down to a whole second: `utimes` cannot keep every
+ * nanosecond, and an older index only makes git compare more files by content.
+ *
+ * @param source - The index to copy; nothing is copied when it does not exist
+ * @param target - Where to put the copy
  */
-export function copyGitIndex(source: string, target: string): void {
+export function copyIndexForSnapshot(source: string, target: string): void {
   if (!existsSync(source)) return;
-  const written = Math.floor(statSync(source).mtimeMs / 1000);
+  // Read the time first: if git rewrites the index in between, it errs old.
+  const seconds = Number(statSync(source, { bigint: true }).mtimeNs / 1_000_000_000n);
   copyFileSync(source, target);
-  utimesSync(target, written, written);
+  utimesSync(target, seconds, seconds);
 }
 
 /**
@@ -105,7 +109,8 @@ export function copyGitIndex(source: string, target: string): void {
  * elsewhere out of the commit and mis-match the root-relative placeholders.
  *
  * @param dir - Any directory inside the worktree
- * @param snapshot - Stage into this {@link copyGitIndex} copy instead, leaving out the
+ * @param snapshot - Stage into this copy of the index (made with
+ *   {@link copyIndexForSnapshot}) instead, leaving out the
  *   new files `skip` matches; the worktree's own index is not touched
  * @returns `success: false` with the git error when a staging command fails
  */

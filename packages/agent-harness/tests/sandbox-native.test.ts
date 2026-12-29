@@ -4,10 +4,10 @@ import { homedir, tmpdir } from "os";
 import { delimiter, dirname, join } from "path";
 import { MuseHarness } from "../src/harnesses/muse.js";
 import { buildPromptArgs, MAX_PROMPT_ARG_BYTES } from "../src/prompt-args.js";
-import { resetBunEnvWarning } from "../src/sandbox/bun-env.js";
 import { NativeSandboxProvider } from "../src/sandbox/providers/native.js";
 import { refineGrantsAgainstDenies } from "../src/sandbox/providers/nono.js";
 import { museCredentialPath } from "../src/sandbox/harness-state.js";
+import { resetCacheWarnings } from "../src/sandbox/workspace-cache.js";
 import { applyNestingGuard, museCredentialGuard } from "../src/spawn-agent.js";
 import type { SandboxPolicy } from "../src/sandbox/types.js";
 
@@ -183,19 +183,25 @@ describe("NativeSandboxProvider", () => {
     expect(wrapped.env?.DEVPM_NO_UPDATE).toBe("1");
   });
 
-  test("claude-code: keeps a configured Bun root the policy grants write access to", () => {
+  test("claude-code: keeps configured Bun and npm roots the policy grants write access to", () => {
     const root = mkdtempSync(join(tmpdir(), "native-bun-configured-"));
     const install = join(root, "bun");
     const temp = join(root, "bun-tmp");
     try {
       const wrapped = new NativeSandboxProvider().wrapCommand("/usr/bin/claude", [], {
         ...policy({ writablePaths: [root] }),
-        env: { BUN_INSTALL: install, BUN_TMPDIR: temp, PATH: process.env.PATH },
+        env: {
+          BUN_INSTALL: install,
+          BUN_TMPDIR: temp,
+          npm_config_cache: join(root, "npm"),
+          PATH: process.env.PATH,
+        },
       });
       expect(wrapped.env?.BUN_INSTALL).toBeUndefined();
       expect(wrapped.env?.BUN_TMPDIR).toBeUndefined();
       expect(wrapped.env?.PATH).toBeUndefined();
-      // The provider must not grant a cache it does not use.
+      expect(wrapped.env?.npm_config_cache).toBeUndefined();
+      // The provider must not grant caches it does not use.
       const settings = JSON.parse(readFileSync(wrapped.args[1] as string, "utf8"));
       expect(settings.sandbox.filesystem.allowWrite).toEqual([root]);
     } finally {
@@ -203,7 +209,7 @@ describe("NativeSandboxProvider", () => {
     }
   });
 
-  test("claude-code: warns once when the Bun cache cannot be created", () => {
+  test("claude-code: warns once per tool when the caches cannot be created", () => {
     const fakeUid = 999_999_999;
     const realGetuid = process.getuid;
     const home = mkdtempSync(join(tmpdir(), "native-bun-fail-home-"));
@@ -211,7 +217,7 @@ describe("NativeSandboxProvider", () => {
     const warnings: string[] = [];
     const originalWarn = console.warn;
     process.env.HOME = home;
-    resetBunEnvWarning();
+    resetCacheWarnings();
     console.warn = (...args: unknown[]) => {
       warnings.push(args.map(String).join(" "));
     };
@@ -223,10 +229,11 @@ describe("NativeSandboxProvider", () => {
       process.getuid = realGetuid;
       process.env.HOME = originalHome;
       console.warn = originalWarn;
-      resetBunEnvWarning();
+      resetCacheWarnings();
       rmSync(home, { recursive: true, force: true });
     }
     expect(warnings.filter((w) => w.includes("Bun cache unavailable"))).toHaveLength(1);
+    expect(warnings.filter((w) => w.includes("npm cache unavailable"))).toHaveLength(1);
   });
 
   test("claude-code: ssh-agent socket is allowed through when present", () => {
