@@ -10,6 +10,9 @@ import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { InjectedTaskStore } from "../../../code/src/lib/state/injected-tasks";
+import { RunStore } from "../../../code/src/lib/state/run-recorder";
+import type { RunMeta } from "../../../code/src/lib/state/run-recorder";
 import { WorkerState } from "../../../code/src/lib/state/worker-state";
 import { githubFakeEnvironment } from "../../helpers/github-fake-env";
 import { cliPath, WorkerFixture } from "../../helpers/worker";
@@ -24,7 +27,52 @@ const TITLES: Record<number, { title: string; body: string }> = {
     body: "Task SEC-2 is confidential, so its title, description, and implementation summary are not included here. See the ticket for details.",
   },
   3: { title: "Waiting change", body: "" },
+  4: { title: "[WEB-4] Faster search", body: "" },
+  5: { title: "[acme-errors-web-1a] Handle an empty cart", body: "" },
+  6: { title: "[2026-02-03t04-30-28-024z] Repair a flaky test", body: "" },
+  7: { title: "[local-bump-packages] Bump packages", body: "" },
+  8: { title: "[local-export-orders] Export orders", body: "" },
 };
+
+/** The runs that opened the PRs; an automation queued 7 by itself, and a person chose 8. */
+function seedRuns(dbPath: string): void {
+  const runs = new RunStore(dbPath);
+  const opened = (number: number, meta: RunMeta) => {
+    const id = runs.createRun({ repo: "web", ...meta });
+    runs.setRunPr(id, {
+      prNumber: number,
+      url: `https://github.com/acme/storefront/pull/${number}`,
+    });
+    runs.finishRun(id, "succeeded");
+    return id;
+  };
+  runs.setRunTicket(opened(2, { origin: "task", taskKey: "SEC-2" }), { description: SECRET });
+  opened(4, { origin: "task", taskKey: "WEB-4" });
+  opened(5, { origin: "error_monitor", taskKey: "acme-errors-web-1a" });
+  const parentRunId = opened(6, {
+    origin: "scheduled",
+    taskKey: "2026-02-03t04-30-28-024z",
+    automationId: "nightly-chores",
+  });
+  const tasks = new InjectedTaskStore(dbPath);
+  for (const [number, taskKey, actor] of [
+    [7, "local-bump-packages", "local:add"],
+    [8, "local-export-orders", "dashboard:local"],
+  ] as const) {
+    tasks.enqueue({
+      taskKey,
+      repo: "web",
+      title: taskKey,
+      body: "",
+      taskFile: "",
+      actor,
+      parentRunId,
+    });
+    opened(number, { origin: "local", taskKey });
+  }
+  tasks.close();
+  runs.close();
+}
 
 function seed(worker: WorkerFixture): void {
   mkdirSync(join(worker.workspaceDir, "state"), { recursive: true });
@@ -65,11 +113,13 @@ remote = "https://github.com/acme/api.git"
   add("acme/storefront", 1, "WEB-1", "2026-01-31T22:30:00Z");
   add("acme/storefront", 2, "SEC-2", "2026-01-10T12:00:00Z");
   add("acme/storefront", 3, null, null);
+  add("acme/storefront", 4, "WEB-4", "2026-02-02T12:00:00Z");
+  add("acme/storefront", 5, "acme-errors-web-1a", "2026-02-03T12:00:00Z");
+  add("acme/storefront", 6, "2026-02-03t04-30-28-024z", "2026-02-04T12:00:00Z");
+  add("acme/storefront", 7, "local-bump-packages", "2026-02-05T12:00:00Z");
+  add("acme/storefront", 8, "local-export-orders", "2026-02-06T12:00:00Z");
   add("acme/api", 9, "API-9", "2026-01-10T12:00:00Z");
-  db.run(
-    `CREATE TABLE IF NOT EXISTS runs (id INTEGER PRIMARY KEY, task_key TEXT, description TEXT)`,
-  );
-  db.run(`INSERT INTO runs (task_key, description) VALUES ('SEC-2', ?)`, [SECRET]);
+  seedRuns(worker.dbPath);
   // One file, so an unchanged database is an unchanged file.
   db.run("PRAGMA wal_checkpoint(TRUNCATE)");
   db.close();
@@ -139,6 +189,53 @@ Pull requests opened by DevIntern in acme/storefront, Jan 1 to Jan 31, 2026 (Eur
         version: 1,
         counts: { merged: 1, waiting: null, closed: 0 },
         merged: [{ number: 2, ticket: null }],
+      });
+
+      const february = ["--repo", "web", "--month", "2026-02", "--tz", "UTC"];
+      expect(await report(...february)).toEqual({
+        exitCode: 0,
+        stderr: "",
+        stdout: `# web: delivered in February 2026
+
+2 pull requests merged for requested work, for 1 ticket. 1 fixed an error found by monitoring. 2 were scheduled maintenance.
+
+## Requested work
+
+| Date | Change | Ticket | Pull request |
+| --- | --- | --- | --- |
+| Feb 2 | Faster search | WEB-4 | [#4](https://github.com/acme/storefront/pull/4) |
+| Feb 6 | Export orders |  | [#8](https://github.com/acme/storefront/pull/8) |
+
+## Error fixes
+
+| Date | Change | Pull request |
+| --- | --- | --- |
+| Feb 3 | Handle an empty cart | [#5](https://github.com/acme/storefront/pull/5) |
+
+## Scheduled maintenance
+
+| Date | Change | Pull request |
+| --- | --- | --- |
+| Feb 4 | Repair a flaky test | [#6](https://github.com/acme/storefront/pull/6) |
+| Feb 5 | Bump packages | [#7](https://github.com/acme/storefront/pull/7) |
+
+Pull requests opened by DevIntern in acme/storefront, Feb 1 to Feb 28, 2026 (UTC).
+`,
+      });
+      expect(singleJson(await report(...february, "--json"))).toMatchObject({
+        version: 1,
+        counts: {
+          merged: 5,
+          mergedByKind: { requested: 2, error_fix: 1, maintenance: 2 },
+          tickets: 1,
+        },
+        merged: [
+          { number: 4, kind: "requested", ticket: { key: "WEB-4" } },
+          { number: 5, kind: "error_fix", ticket: null },
+          { number: 6, kind: "maintenance", ticket: null },
+          { number: 7, kind: "maintenance", ticket: null },
+          { number: 8, kind: "requested", ticket: null },
+        ],
       });
 
       const recent = await report("--repo", "web", "--since", "2026-01-01", "--json");
