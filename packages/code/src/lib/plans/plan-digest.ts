@@ -20,6 +20,7 @@ const MAX_EVENT_TEXT_CHARS = 2_000;
 
 /** What a shortened plan says about itself, one note per kind of shortening. */
 const NOTES = {
+  briefs: "the `brief` of a draft's tasks is left out",
   met: "conformance items with status `met` are counted in `met`, not listed",
   pairs: "an interface mismatch lists its items under one of its two tasks (`itemsUnder`)",
   verdicts: "verdict events carry counts instead of items",
@@ -32,7 +33,7 @@ type Note = keyof typeof NOTES;
 export const SHORTENED_PLAN_DESCRIPTION =
   "Review text is shortened, and `shortened` says how: `met` conformance items are only counted " +
   "(all others are listed with their evidence) and verdict events carry counts. Pass `task` (a " +
-  "localId) to get that one task and its recent events in full instead of the whole plan.";
+  "localId) to get that one task and its recent events in full (on a draft, with its brief) instead of the whole plan.";
 
 /** Description of the `task` argument. */
 export const PLAN_TASK_DESCRIPTION =
@@ -75,9 +76,11 @@ function shortenInterface(
 function shortenTasks(tasks: readonly PlanTaskView[], notes: Set<Note>) {
   const listed = new Set<string>();
   return tasks.map((task) => {
-    const { conformance, interfaces } = task;
+    const { brief, ...rest } = task;
+    const { conformance, interfaces } = rest;
+    if (brief !== undefined) notes.add("briefs");
     const short = {
-      ...task,
+      ...rest,
       ...(conformance ? { conformance: shortenConformance(conformance, notes) } : {}),
       ...(interfaces
         ? { interfaces: interfaces.map((review) => shortenInterface(review, listed, notes)) }

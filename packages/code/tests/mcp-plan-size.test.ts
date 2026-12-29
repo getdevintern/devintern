@@ -214,6 +214,38 @@ describe.each(SURFACES)("%s get_plan", (_name, createServer, planArgs) => {
     );
   });
 
+  test("a draft leaves its briefs out of the whole plan and returns one with `task`", async () => {
+    const brief = (index: number) => `Do part ${index}.\n\n${text("detail", 8_000)}`;
+    const draft = proposePlan(
+      dir,
+      {
+        title: "Big draft",
+        goal: "Ship it",
+        contract: "Keep it small.",
+        tasks: Array.from({ length: TASKS }, (_, index) => ({
+          localId: `t${index}`,
+          title: `Task ${index}`,
+          brief: brief(index),
+          repo: "backend",
+        })),
+      },
+      "cli",
+    );
+    if (!draft.ok) throw new Error(draft.errors.join("; "));
+    planId = draft.plan.id;
+    expect(JSON.stringify(readPlanView(dir, planId)!).length).toBeGreaterThan(MAX_RESULT_CHARS);
+
+    const result = await getPlan();
+    expect(result.content[0]!.text.length).toBeLessThan(MAX_RESULT_CHARS / 4);
+    const whole = parse(result);
+    expect(whole.shortened).toContain("`brief`");
+    expect(whole.tasks).toHaveLength(TASKS);
+    for (const task of whole.tasks) expect(task).not.toHaveProperty("brief");
+
+    const one = parse(await getPlan({ task: "t3" }));
+    expect(one.tasks.map((task) => task.brief)).toEqual([brief(3)]);
+  });
+
   test("an unknown task is an error that names the plan's tasks", async () => {
     const result = await getPlan({ task: "nope" });
     expect(result.isError).toBe(true);

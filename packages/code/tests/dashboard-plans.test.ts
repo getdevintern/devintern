@@ -104,6 +104,22 @@ describe("plan routes", () => {
     expect(detail.tasks.map((task) => task.status)).toEqual(["pending", "pending"]);
   });
 
+  test("a task's brief is in the response only while the plan is a draft", async () => {
+    const tasksOf = async (id: string) =>
+      ((await (await fetch(`${base}/api/plans/${id}`)).json()) as { tasks: { brief?: string }[] })
+        .tasks;
+    const enqueued = proposed();
+    expect((await tasksOf(enqueued)).map((task) => task.brief)).toEqual([BRIEF, BRIEF]);
+    await post(`/api/plans/${enqueued}/enqueue`);
+    const cancelled = proposed();
+    await post(`/api/plans/${cancelled}/cancel`);
+    for (const id of [enqueued, cancelled]) {
+      const tasks = await tasksOf(id);
+      expect(tasks).toHaveLength(2);
+      for (const task of tasks) expect(task).not.toHaveProperty("brief");
+    }
+  });
+
   test("cancels a plan and refuses to enqueue a cancelled one", async () => {
     const id = proposed();
     const cancelled = await post(`/api/plans/${id}/cancel`, { reason: "changed my mind" });
