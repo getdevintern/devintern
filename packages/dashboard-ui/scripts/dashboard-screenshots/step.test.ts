@@ -1,11 +1,12 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 
 import type { ArtifactInput } from "../../../code/src/lib/artifacts/types";
 import type { PipelineContext } from "../../../code/src/lib/task/pipeline-registry";
 import type { TaskStepResult } from "../../../code/src/lib/task/step-runner";
+import type { DemoRequest } from "./demo";
 import { changedFiles, createDashboardScreenshotsStep } from "./step";
 import type { StepRuntime } from "./step";
 
@@ -37,6 +38,7 @@ async function runStep(options: {
   broken?: string[];
   config?: Record<string, unknown>;
   runtime?: Partial<StepRuntime>;
+  context?: Partial<Pick<PipelineContext, "pipelineDir" | "outputDir">>;
 }): Promise<Outcome> {
   const { turns = [], broken = [] } = options;
   const prompts: string[] = [];
@@ -58,6 +60,7 @@ async function runStep(options: {
   const context = {
     taskContent: "Task body",
     workingDir: dir,
+    pipelineDir: null,
     outputDir: join(dir, "out"),
     getDiff: () => options.diff ?? DIFF,
     artifacts: {
@@ -74,6 +77,7 @@ async function runStep(options: {
       if (turn && path) writeFileSync(JSON.parse(path) as string, turn);
       return "";
     },
+    ...options.context,
   } as unknown as PipelineContext;
   const result = (await step.run(context)) as TaskStepResult;
   return { result, prompts, captured, artifacts };
@@ -186,6 +190,94 @@ test("prompts are file-only and frame external content as untrusted", async () =
     expect(prompt).toContain("runs.all.json");
     expect(prompt).not.toMatch(/127\.0\.0\.1|curl|--headless/);
   }
+});
+
+/** Write `prompts/x.md` under `base` and return its text. */
+function writePrompt(base: string, text: string): string {
+  mkdirSync(join(base, "prompts"), { recursive: true });
+  writeFileSync(join(base, "prompts/x.md"), text);
+  return text;
+}
+
+test("a relative promptFile is read next to the pipeline file, not from the worktree", async () => {
+  const pipelineDir = join(dir, "pipelines");
+  const wanted = writePrompt(pipelineDir, "PIPELINE_MARKER");
+  const unwanted = writePrompt(dir, "WORKTREE_MARKER");
+  const { result, prompts } = await runStep({
+    turns: [shots("#/a"), null],
+    config: { promptFile: "./prompts/x.md" },
+    context: { pipelineDir },
+  });
+  expect(result.kind).toBe("continue");
+  expect(prompts[0]).toContain(wanted);
+  expect(prompts[0]).not.toContain(unwanted);
+});
+
+test("a relative promptFile is read from the worktree without a pipeline file", async () => {
+  const wanted = writePrompt(dir, "WORKTREE_MARKER");
+  const { prompts } = await runStep({
+    turns: [shots("#/a"), null],
+    config: { promptFile: "./prompts/x.md" },
+    context: { pipelineDir: null },
+  });
+  expect(prompts[0]).toContain(wanted);
+});
+
+test("an absolute promptFile is read as written", async () => {
+  const wanted = writePrompt(dir, "ABSOLUTE_MARKER");
+  const { prompts } = await runStep({
+    turns: [shots("#/a"), null],
+    config: { promptFile: join(dir, "prompts/x.md") },
+    context: { pipelineDir: join(dir, "pipelines") },
+  });
+  expect(prompts[0]).toContain(wanted);
+});
+
+test("a missing promptFile is reported, without falling back to the worktree", async () => {
+  const pipelineDir = join(dir, "pipelines");
+  const unwanted = writePrompt(dir, "WORKTREE_MARKER");
+  const missing = join(pipelineDir, "prompts/x.md");
+  for (const [turns, published] of [
+    [[shots("#/a"), null], 1],
+    [[shots("#/a"), shots()], 0],
+    [[shots()], 0],
+  ] as Array<[Turn[], number]>) {
+    const { result, prompts, artifacts } = await runStep({
+      turns,
+      config: { promptFile: "./prompts/x.md" },
+      context: { pipelineDir },
+    });
+    expect(result).toMatchObject({
+      kind: "warn",
+      reason: expect.stringContaining(missing),
+      data: { problems: [expect.stringContaining(missing)] },
+    });
+    expect(prompts[0]).not.toContain(unwanted);
+    expect(artifacts).toHaveLength(published);
+  }
+});
+
+test("a relative outputDir becomes absolute for processes in another directory", async () => {
+  let request: DemoRequest | undefined;
+  const { result, artifacts } = await runStep({
+    turns: [shots("#/a"), null],
+    context: { outputDir: "./out" },
+    runtime: {
+      startDemo: async (received, resources) => {
+        request = received;
+        const cwd = join(dir, "packages/dashboard-ui");
+        mkdirSync(cwd, { recursive: true });
+        const log = join(received.stepDir, "server.log");
+        await resources.spawn(["echo", "up"], { cwd, log }).exited;
+        return { baseUrl: "http://127.0.0.1:1", dataDir: join(received.stepDir, "demo-data") };
+      },
+    },
+  });
+  expect(result.kind).toBe("continue");
+  const stepDir = request?.stepDir ?? "";
+  expect(stepDir.startsWith(join(dir, "out/"))).toBe(true);
+  expect(readFileSync(join(stepDir, "server.log"), "utf8")).toBe("up\n");
+  expect(artifacts[0]?.path.startsWith(stepDir)).toBe(true);
 });
 
 test("processes and temp directories are gone after an error", async () => {

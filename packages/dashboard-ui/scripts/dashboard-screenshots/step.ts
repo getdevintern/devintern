@@ -19,8 +19,9 @@
  *
  * Options: `paths` (prefixes that trigger the step), `maxShots` (1 to 8, default
  * 4), `keyPrefix` (default `dashboard-screenshot`), `promptFile` (extra
- * instructions; absolute or relative to the task worktree) and `chromium` (path
- * to the browser). Needs bubblewrap and Chromium or Chrome.
+ * instructions; absolute or relative to the pipeline file, or to the task
+ * worktree when no pipeline file declared the step) and `chromium` (path to the
+ * browser). Needs bubblewrap and Chromium or Chrome.
  *
  * When the diff touches the dashboard, the step builds it from the task
  * worktree and serves the seeded demo workspace. The agent runs in a sandbox
@@ -34,7 +35,7 @@
  */
 
 import { existsSync, mkdirSync, mkdtempSync, readFileSync } from "node:fs";
-import { isAbsolute, join } from "node:path";
+import { join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 
 import type { PipelineContext, StepDefinition } from "../../../code/src/lib/task/pipeline-registry";
@@ -127,10 +128,18 @@ function findChromium(configured?: string): string {
   return found;
 }
 
-function readPromptFile(promptFile: string | undefined, workingDir: string): string {
-  if (!promptFile) return "";
-  const path = isAbsolute(promptFile) ? promptFile : join(workingDir, promptFile);
-  return existsSync(path) ? readFileSync(path, "utf8") : "";
+/** The extra instructions, or why the configured file could not be read. */
+function readPromptFile(
+  promptFile: string | undefined,
+  context: PipelineContext,
+): { extra: string; problems: string[] } {
+  if (!promptFile) return { extra: "", problems: [] };
+  const path = resolve(context.pipelineDir ?? context.workingDir, promptFile);
+  try {
+    return { extra: readFileSync(path, "utf8"), problems: [] };
+  } catch (error) {
+    return { extra: "", problems: [`cannot read promptFile ${path}: ${errorText(error)}`] };
+  }
 }
 
 function errorText(error: unknown): string {
@@ -263,8 +272,11 @@ async function takeScreenshots(
   resources: StepResources,
 ): Promise<TaskStepResult> {
   const chromium = runtime.findChromium(options.chromium);
-  mkdirSync(context.outputDir, { recursive: true });
-  const stepDir = mkdtempSync(join(context.outputDir, `${NAME}-`));
+  const prompt = readPromptFile(options.promptFile, context);
+  // Relative when DEVINTERN_OUTPUT_DIR is; the demo's processes run in another directory.
+  const outputDir = resolve(context.workingDir, context.outputDir);
+  mkdirSync(outputDir, { recursive: true });
+  const stepDir = mkdtempSync(join(outputDir, `${NAME}-`));
   const demo = await runtime.startDemo({ workingDir: context.workingDir, stepDir }, resources);
   const run = new ScreenshotRun(
     context,
@@ -275,7 +287,7 @@ async function takeScreenshots(
       relevant,
       dataDir: demo.dataDir,
       maxShots: options.maxShots,
-      extra: readPromptFile(options.promptFile, context.workingDir),
+      extra: prompt.extra,
     },
     (shot, path) => runtime.captureShot({ chromium, baseUrl: demo.baseUrl, shot, path }, resources),
   );
@@ -285,13 +297,14 @@ async function takeScreenshots(
     const why = [plan.notes, ...plan.rejected].filter(Boolean).join("; ") || "empty plan";
     return {
       kind: "warn",
-      reason: `${NAME}: no screenshot taken: ${why}.`,
-      data: { relevant, notes: plan.notes },
+      reason: `${NAME}: no screenshot taken: ${[why, ...prompt.problems].join("; ")}.`,
+      data: { relevant, notes: plan.notes, problems: [...plan.rejected, ...prompt.problems] },
     };
   }
   const final = await run.captureAndReview(plan);
   const registered = await run.register(final.results);
-  const problems = [...final.problems, ...registered.problems];
+  const shotProblems = [...final.problems, ...registered.problems];
+  const problems = [...shotProblems, ...prompt.problems];
   const data = {
     relevant,
     notes: final.notes,
@@ -300,8 +313,13 @@ async function takeScreenshots(
     problems,
   };
   if (registered.shots.length === 0) {
-    const why = [...problems, final.notes].filter(Boolean).join("; ") || "the review dropped them";
-    return { kind: "warn", reason: `${NAME}: no screenshot published: ${why}.`, data };
+    const why =
+      [...shotProblems, final.notes].filter(Boolean).join("; ") || "the review dropped them";
+    return {
+      kind: "warn",
+      reason: `${NAME}: no screenshot published: ${[why, ...prompt.problems].join("; ")}.`,
+      data,
+    };
   }
   return problems.length > 0
     ? { kind: "warn", reason: `${NAME}: ${problems.join("; ")}.`, data }
