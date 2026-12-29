@@ -858,9 +858,12 @@ export class FakeAsanaTracker implements TrackerFixture {
       const section = this.sectionName(task.section_gid).toLowerCase();
       if (section !== filters.sectionName.toLowerCase()) return false;
     }
-    if (filters.assignee && filters.assignee !== "me") {
+    if (filters.assignee) {
       const name = task.assignee?.name?.toLowerCase() ?? "";
-      if (!name.includes(filters.assignee.toLowerCase())) return false;
+      const wanted = filters.assignee.toLowerCase();
+      const matches =
+        wanted === "me" ? name === FAKE_ACCOUNT.name.toLowerCase() : name.includes(wanted);
+      if (!matches) return false;
     }
     if (filters.text && !task.name.toLowerCase().includes(filters.text.toLowerCase())) {
       return false;

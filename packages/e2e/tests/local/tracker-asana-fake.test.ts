@@ -187,6 +187,7 @@ const PRODUCT_TASK_DETAIL_FIELDS = [
   "html_notes",
   "completed",
   "permalink_url",
+  "assignee.gid",
   "assignee.name",
   "created_at",
   "modified_at",

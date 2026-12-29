@@ -253,6 +253,35 @@ describe("AsanaClient.searchTasks", () => {
     expect(result.tasks.map((t) => t.gid)).toEqual(["2"]);
   });
 
+  const assigned = [
+    { ...tasks[0], gid: "10", assignee: { gid: "u-me", name: "Ada" } },
+    { ...tasks[0], gid: "11", assignee: { gid: "u-other", name: "Ada" } },
+    { ...tasks[0], gid: "12", assignee: null },
+  ];
+
+  test("assignee:me keeps only the token owner's tasks", async () => {
+    const calls = mockFetch((req) => ({
+      json: req.url.includes("/users/me") ? { gid: "u-me" } : assigned,
+    }));
+
+    for (const query of ["assignee:me", "assignee:Me"]) {
+      const result = await makeClient().searchTasks({
+        ...parseAsanaTaskFilters(query),
+        projectGid: "12345",
+      });
+      expect(result.tasks.map((t) => t.gid)).toEqual(["10"]);
+    }
+    expect(calls.some((call) => call.url.includes("assignee.gid"))).toBe(true);
+  });
+
+  test("assignee:me fails when the token owner cannot be resolved", async () => {
+    mockFetch((req) => (req.url.includes("/users/me") ? { json: {} } : { json: assigned }));
+
+    await expect(makeClient().searchTasks({ projectGid: "12345", assignee: "me" })).rejects.toThrow(
+      "Cannot resolve assignee:me",
+    );
+  });
+
   test("throws without a project gid", async () => {
     await expect(makeClient().searchTasks({})).rejects.toThrow(
       "Asana task search requires a project",
