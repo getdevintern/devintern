@@ -4,7 +4,7 @@ sidebarLabel: "Datadog Auto-fixes"
 description: "Turn Datadog Error Tracking issues into repo-routed fixes from the workspace worker"
 section: "Automation Reference"
 order: 3.1
-dateModified: 2026-12-26
+dateModified: 2026-12-29
 ---
 
 # Datadog Auto-fixes
@@ -34,9 +34,11 @@ A personal access token with the same scope also works, but it always expires wi
 devintern worker connect datadog
 ```
 
-The command asks for your Datadog site, the service, the repository that owns its code (when the workspace has several), an optional filter such as `env:production`, and the access token. It searches Datadog with them before it writes anything, and shows how many open issues matched in the last 7 days. Zero matches is only a warning, but check the service name: a mistyped one looks the same as a healthy service.
+The command asks for your Datadog site, one or more services separated by commas, the repository that owns their code (when the workspace has several), an optional filter such as `env:production`, and the access token. It searches Datadog with them before it writes anything, and shows how many open issues of each service matched in the last 7 days. Zero matches is only a warning, but check the service name: a mistyped one looks the same as a healthy service.
 
-The monitor is added to `workspace.toml` and the token is saved in an owner-only file. Restart a running worker afterwards. Run the command again for each further service.
+Each service gets its own monitor in `workspace.toml`, and the token is saved in owner-only files. Restart a running worker afterwards.
+
+A service whose monitor already has a saved token is left alone, and the command shows how to replace that token. A token that is only exported in your shell does not count as saved, so the command stores it for the monitor. A token set in `[error_monitors.env]` must be edited in `workspace.toml`.
 
 ### Without a terminal
 

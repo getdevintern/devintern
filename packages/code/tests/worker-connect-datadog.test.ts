@@ -85,7 +85,8 @@ beforeEach(() => {
 
 afterEach(() => {
   Object.assign(console, saved);
-  if (savedToken !== undefined) process.env.DATADOG_ACCESS_TOKEN = savedToken;
+  if (savedToken === undefined) delete process.env.DATADOG_ACCESS_TOKEN;
+  else process.env.DATADOG_ACCESS_TOKEN = savedToken;
   rmSync(workspaceDir, { recursive: true, force: true });
 });
 
@@ -349,6 +350,118 @@ describe("connect datadog at a terminal", () => {
     expect(monitors()).toHaveLength(1);
     expect((monitors()[0] as DatadogErrorMonitorConfig).envFile).toBe("env/prod.env");
     expect(readFileSync(tokenFile("prod.env"), "utf8")).toBe(`DATADOG_ACCESS_TOKEN=${TOKEN}\n`);
+  });
+
+  test("a token that only the shell exports is stored for an existing monitor", async () => {
+    writeConfig(["api"], monitorToml("prod"));
+    process.env.DATADOG_ACCESS_TOKEN = TOKEN;
+    const { prompt } = answers("", "web", "");
+
+    expect(await connect([], { prompt })).toBe(0);
+    expect(monitors()).toHaveLength(1);
+    expect(monitors()[0]?.envFile).toBe("env/prod.env");
+    expect(readFileSync(tokenFile("prod.env"), "utf8")).toBe(`DATADOG_ACCESS_TOKEN=${TOKEN}\n`);
+    const output = logs.join("\n");
+    expect(output).not.toContain("already configured");
+    expect(output).not.toContain(TOKEN);
+  });
+
+  const inlineLayer = `env = { DATADOG_ACCESS_TOKEN = "${ROTATED}" }\n`;
+  const fileLayer = 'env_file = "layer.env"\n';
+  const team = '\n[[teams]]\nname = "core"\ntracker = "linear"\ntask_query = "x"\n';
+
+  test.each([
+    ["workspace", "", undefined],
+    ["repo file", fileLayer, undefined],
+    ["repo inline", inlineLayer, undefined],
+    ["team file", "", fileLayer],
+    ["team inline", "", inlineLayer],
+  ])(
+    "a token in the %s layer counts as configured",
+    async (layer: string, repoLayer: string, teamLayer: string | undefined) => {
+      writeConfig(
+        ["api"],
+        repoLayer +
+          (teamLayer ? team + teamLayer : "") +
+          monitorToml("prod", ...(teamLayer ? ['team = "core"'] : [])),
+      );
+      if (!repoLayer.includes("env = ") && !teamLayer?.includes("env = ")) {
+        writeFileSync(
+          join(workspaceDir, layer === "workspace" ? ".env" : "layer.env"),
+          `DATADOG_ACCESS_TOKEN=${ROTATED}\n`,
+        );
+      }
+      const before = configText();
+      const { prompt } = answers("", "web", "");
+
+      expect(await connect([], { prompt })).toBe(0);
+      const output = logs.join("\n");
+      expect(output).toContain('"prod" is already configured');
+      expect(output).toContain("connect datadog --yes");
+      expect(output).not.toContain(ROTATED);
+      expect(searches).toEqual([]);
+      expect(configText()).toBe(before);
+    },
+  );
+
+  test("an inline token has to be edited in workspace.toml, not replaced with --yes", async () => {
+    writeConfig(["api"], monitorToml("prod", `env = { DATADOG_ACCESS_TOKEN = "${ROTATED}" }`));
+    const before = configText();
+    const { prompt } = answers("", "web", "");
+
+    expect(await connect([], { prompt })).toBe(0);
+    const output = logs.join("\n");
+    expect(output).toContain('"prod" is already configured');
+    expect(output).toContain("set inline");
+    expect(output).toContain("[[error_monitors]]");
+    expect(output).toContain("workspace.toml");
+    expect(output).not.toContain("--yes");
+    expect(output).not.toContain(ROTATED);
+    expect(configText()).toBe(before);
+  });
+
+  test("several services separated by commas become one monitor each", async () => {
+    const { asked, prompt } = answers(
+      "",
+      " , ",
+      'web,we"b',
+      "web, worker,,web",
+      "env:production",
+      TOKEN,
+    );
+
+    expect(await connect([], { prompt, env: {} })).toBe(0);
+    expect(asked[1]).toContain("commas");
+    expect(asked.filter((question) => question === asked[1])).toHaveLength(3);
+    expect(searches.map(({ service, query }) => [service, query])).toEqual([
+      ["web", "env:production"],
+      ["worker", "env:production"],
+    ]);
+    expect(monitors().map((monitor) => monitor.id)).toEqual(["datadog-web", "datadog-worker"]);
+  });
+
+  test("only the services without a configured monitor are set up", async () => {
+    writeConfig(
+      ["api"],
+      monitorToml("prod", 'env_file = "env/prod.env"') +
+        monitorToml("bare").replace('"web"', '"worker"'),
+    );
+    mkdirSync(join(workspaceDir, "env"));
+    writeFileSync(tokenFile("prod.env"), "DATADOG_ACCESS_TOKEN=old\n");
+    const { prompt } = answers("", "web,worker,billing", "", TOKEN);
+
+    expect(await connect([], { prompt, env: {} })).toBe(0);
+    expect(searches.map(({ service }) => service)).toEqual(["worker", "billing"]);
+    expect(monitors().map(({ id, envFile }) => [id, envFile])).toEqual([
+      ["prod", "env/prod.env"],
+      ["bare", "env/bare.env"],
+      ["datadog-billing", "env/datadog-billing.env"],
+    ]);
+    expect(readFileSync(tokenFile("prod.env"), "utf8")).toBe("DATADOG_ACCESS_TOKEN=old\n");
+    const output = logs.join("\n");
+    expect(output).toContain('"prod" is already configured; it was left alone');
+    expect(output).toContain('"bare" updated');
+    expect(output).toContain('"datadog-billing" added');
   });
 
   test("an unknown --repo fails before any question", async () => {
