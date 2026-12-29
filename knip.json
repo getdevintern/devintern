@@ -51,7 +51,11 @@
       "ignoreDependencies": ["@getdevintern/code"]
     },
     "packages/dashboard-ui": {
-      "entry": ["scripts/demo/*.ts", "src/lib/diff-highlighter/*.ts"],
+      "entry": [
+        "scripts/demo/*.ts",
+        "scripts/dashboard-screenshots/step.ts",
+        "src/lib/diff-highlighter/*.ts"
+      ],
       "ignore": ["src/components/ui/**"],
       "ignoreDependencies": ["zod"]
     },
