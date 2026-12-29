@@ -102,7 +102,21 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Missing: Real GitLab: a fake cannot detect provider drift in project, MR or discussion payloads, or in how a relative-URL install reports them, so live behavior is unproven. SSH remotes and `GITLAB_CODE_HOST_ALIASES`, CI repair, conflict resolution, artifacts, `address-review` and relay or webhook triggers on a nested or prefixed project. A token leak to another loopback port would not be seen by the proxy.
 - Last reviewed: 2026-12-28
 
+### GitLab worker: a rejected merge request runs the ticket once
+
+- Surface: External dependency: source control
+- Status: `default`
+- Evidence: `tests/local/worker-gitlab-mr-rejected.test.ts` (`e2e-code-host-gitlab-mr-rejected`, `bun run --filter @devintern/e2e test`), a real polling `devintern worker` against `providers/fake-linear.ts` and `helpers/fake-gitlab-forge.ts` answering the create with 400. One agent run and one `POST merge_requests`; the branch is pushed, the run is `failed` with GitLab's message, the ticket comment says the worker will not run it again, and later polls skip it as actioned. Status classification (404, 422, the retryable statuses, network errors and the pre-creation failures) is covered by `packages/code/tests/gitlab-mr-client.test.ts`.
+- Missing: Real GitLab: a fake cannot detect provider drift in which status a rejection uses, so live behavior is unproven. A retryable failure followed by a successful attempt on GitLab.
+- Last reviewed: 2026-12-29
+
 ## Test notes
+
+### `tests/local/worker-gitlab-mr-rejected.test.ts` (default offline suite)
+
+Proves that a merge request GitLab rejects as invalid costs one agent run, not three. The forge's `mergeRequestCreation.rejection` option refuses the create. "Not re-run" is asserted after more polls of the task query, not after a sleep. One test.
+
+Run: `bun run --filter @getdevintern/code build`, then `bun test tests/local/worker-gitlab-mr-rejected.test.ts` from `packages/e2e`. Prerequisites: the built CLI and `git`; no credentials, network or container. The test skips when the CLI is not built.
 
 ### `tests/local/worker-gitlab-ci-escalation.test.ts` (default offline suite)
 
