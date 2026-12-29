@@ -9,6 +9,9 @@
  * `unexpectedRequests`; a write to an issue would land there. It binds
  * `127.0.0.1:0` and never makes outbound requests. Received tokens are
  * compared, never logged.
+ *
+ * The details route alone can be held open (`holdDetails`) or fail
+ * (`detailsFailure`); both are off by default, and the read is recorded first.
  */
 
 export interface FakeDatadogFrame {
@@ -71,12 +74,17 @@ export class FakeDatadogServer {
   readonly detailsReads: string[] = [];
   /** Answer every request with this status, such as 401 or 403; undefined answers normally. */
   failWith: number | undefined;
+  /** Answer only details reads with this error; undefined answers normally. */
+  detailsFailure: { status: number; retryAfterSeconds?: number } | undefined;
+  /** `Date.now()` at the arrival of every request, whatever its route or answer. */
+  readonly requestTimes: number[] = [];
   /** Services whose search is refused with a 400. */
   readonly failServices = new Set<string>();
   /** Services without open issues. */
   readonly silentServices = new Set<string>();
   readonly issue: FakeDatadogIssue;
   private readonly server: ReturnType<typeof Bun.serve>;
+  private detailsGate: ReturnType<typeof Promise.withResolvers<void>> | undefined;
 
   constructor(
     private readonly options: { expectedToken: string; issue?: Partial<FakeDatadogIssue> },
@@ -94,11 +102,24 @@ export class FakeDatadogServer {
     return `http://127.0.0.1:${this.server.port}`;
   }
 
+  /** Leave details reads unanswered until {@link releaseDetails}. */
+  holdDetails(): void {
+    this.detailsGate ??= Promise.withResolvers<void>();
+  }
+
+  /** Answer every held details read, and later ones at once. */
+  releaseDetails(): void {
+    this.detailsGate?.resolve();
+    this.detailsGate = undefined;
+  }
+
   async cleanup(): Promise<void> {
+    this.releaseDetails();
     await this.server.stop(true);
   }
 
   private async handle(request: Request): Promise<Response> {
+    this.requestTimes.push(Date.now());
     const url = new URL(request.url);
     const route = `${request.method} ${url.pathname}`;
     if (this.failWith !== undefined) return json({ errors: ["Forced failure"] }, this.failWith);
@@ -137,8 +158,17 @@ export class FakeDatadogServer {
     });
   }
 
-  private details(url: URL): Response {
+  private async details(url: URL): Promise<Response> {
     this.detailsReads.push(this.issue.id);
+    await this.detailsGate?.promise;
+    if (this.detailsFailure) {
+      const { status, retryAfterSeconds } = this.detailsFailure;
+      const response = json({ errors: ["Forced failure"] }, status);
+      if (retryAfterSeconds !== undefined) {
+        response.headers.set("retry-after", String(retryAfterSeconds));
+      }
+      return response;
+    }
     const sample = (id: string, biases: string[], frames: FakeDatadogFrame[]) => ({
       id,
       type: "error_tracking_issue_sample",

@@ -9,44 +9,23 @@
 
 import { expect, test } from "bun:test";
 import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
+import {
+  DISPLAY_ID,
+  TASK_KEY,
+  datadogMonitorWaits,
+  setupDatadogMonitor,
+} from "../../helpers/datadog-monitor-worker";
 import { GitHubOfflineWorker } from "../../helpers/github-offline-worker";
 import { cliPath } from "../../helpers/worker";
 import { FakeDatadogServer } from "../../providers/fake-datadog";
 
-const PRELOAD = resolve(import.meta.dir, "../../helpers/datadog-redirect-preload.cjs");
 /**
  * Nothing listens on port 1. A stopped fake's port is no substitute: the OS can
  * hand it to another test's fake, which then answers the request.
  */
 const UNREACHABLE_API_URL = "http://127.0.0.1:1";
-const DISPLAY_ID = "datadog-c1726a66-1f64";
-const TASK_KEY = `errors-${DISPLAY_ID}`;
 const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
-
-const MONITOR = `
-[[error_monitors]]
-id = "errors"
-provider = "datadog"
-repo = "fixture"
-service = "e2e-service"
-site = "datadoghq.eu"
-query = "env:production OR env:staging"
-poll_interval = 1
-min_occurrences = 1
-max_per_tick = 1
-`;
-
-async function setup(offline: GitHubOfflineWorker, datadog: FakeDatadogServer, token: string) {
-  await offline.setup();
-  const { worker } = offline;
-  const path = join(worker.workspaceDir, "workspace.toml");
-  writeFileSync(path, `${readFileSync(path, "utf8")}\n${MONITOR}`);
-  worker.env.DATADOG_ACCESS_TOKEN = token;
-  worker.env.E2E_DATADOG_API_URL = datadog.url;
-  worker.env.BUN_OPTIONS = `${worker.env.BUN_OPTIONS ?? ""} --preload=${PRELOAD}`.trim();
-  return worker;
-}
 
 test.skipIf(!existsSync(cliPath))(
   "the worker turns one fake Datadog issue into a pull request, once per regression",
@@ -64,38 +43,11 @@ test.skipIf(!existsSync(cliPath))(
     });
     const offline = new GitHubOfflineWorker();
     try {
-      const worker = await setup(offline, datadog, token);
+      const worker = await setupDatadogMonitor(offline, datadog, token);
       worker.env.E2E_EXPECT_DESCRIPTION_MARKER = marker;
       worker.start();
       await worker.waitForReady();
-      const diagnostics = () =>
-        [
-          `runs: ${JSON.stringify(worker.runRecords())}`,
-          `searches: ${datadog.searches.length}, details: ${datadog.detailsReads.length}`,
-          `unexpected requests: ${JSON.stringify(datadog.unexpectedRequests)}`,
-          worker.tail(),
-        ]
-          .join("\n")
-          .replaceAll(token, "[REDACTED]");
-      const settledRuns = (count: number) =>
-        worker.waitFor(
-          `${count} settled run(s)`,
-          () => {
-            const runs = worker.runRecords();
-            return runs.length >= count && runs.every((run) => run.status !== "in_progress")
-              ? runs
-              : undefined;
-          },
-          60_000,
-        );
-      const morePolls = async () => {
-        const before = datadog.searches.length;
-        await worker.waitFor(
-          "two more polls",
-          () => (datadog.searches.length >= before + 2 ? true : undefined),
-          20_000,
-        );
-      };
+      const { diagnostics, settledRuns, morePolls } = datadogMonitorWaits(worker, datadog, [token]);
 
       const [run] = await settledRuns(1);
       expect(run, diagnostics()).toMatchObject({
@@ -165,7 +117,7 @@ test.skipIf(!existsSync(cliPath))(
     const datadog = new FakeDatadogServer({ expectedToken: token });
     const offline = new GitHubOfflineWorker();
     try {
-      const worker = await setup(offline, datadog, token);
+      const worker = await setupDatadogMonitor(offline, datadog, token);
       const doctorRows = async (env: Record<string, string> = {}) => {
         const child = Bun.spawn([process.execPath, cliPath, "worker", "doctor", "--json"], {
           cwd: worker.workspaceDir,
@@ -182,7 +134,7 @@ test.skipIf(!existsSync(cliPath))(
       };
       const doctorRow = async (env?: Record<string, string>) => (await doctorRows(env))[0];
 
-      // `setup` puts the token in the process environment only.
+      // `setupDatadogMonitor` puts the token in the process environment only.
       const [, warning, ...others] = await doctorRows();
       expect(others).toEqual([]);
       expect(warning).toMatchObject({
