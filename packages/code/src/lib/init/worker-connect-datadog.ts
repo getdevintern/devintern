@@ -15,6 +15,7 @@ import {
   isDatadogSite,
 } from "../observability/datadog-query";
 import type { DatadogSite } from "../observability/datadog-query";
+import type { DatadogErrorMonitorConfig } from "../workspace/config";
 import { findDatadogErrorMonitor } from "../workspace/datadog-monitor";
 import type { DatadogMonitorTarget } from "../workspace/datadog-monitor";
 import { buildErrorMonitorEnv } from "../workspace/env";
@@ -56,12 +57,14 @@ async function askUntilValid<T>(
   }
 }
 
-/** Ask what to watch: site, service, repository, and an optional filter. */
+type DatadogAnswers = Omit<DatadogMonitorTarget, "service"> & { services: string[] };
+
+/** Ask what to watch: site, services, repository, and an optional filter. */
 async function askTarget(
   prompt: PromptFn,
   repoNames: string[],
   knownRepo: string | undefined,
-): Promise<DatadogMonitorTarget> {
+): Promise<DatadogAnswers> {
   console.log("   Datadog sites (the address you open Datadog at, without app.):");
   DATADOG_SITES.forEach((site, index) => console.log(`   ${index + 1}. ${site}`));
   const site = await askUntilValid<DatadogSite>(
@@ -75,18 +78,23 @@ async function askTarget(
         : { problem: "Pick one of the listed sites." };
     },
   );
-  const service = await askUntilValid<string>(
+  const services = await askUntilValid<string[]>(
     prompt,
-    "Datadog service, exactly as Datadog shows it: ",
+    "Datadog service, exactly as Datadog shows it (separate several with commas): ",
     (answer) => {
-      const problem = answer ? datadogServiceProblem(answer) : "is required";
-      return problem ? { problem: `The service ${problem}.` } : { value: answer };
+      const names = splitListFlag([answer]);
+      const problem =
+        names.length === 0
+          ? "is required"
+          : names.map(datadogServiceProblem).find((found) => found !== undefined);
+      return problem ? { problem: `The service ${problem}.` } : { value: names };
     },
   );
   let repo = knownRepo ?? (repoNames.length === 1 ? repoNames[0] : undefined);
   if (!repo) {
     console.log(`   Workspace repositories: ${repoNames.join(", ")}`);
-    repo = await askUntilValid<string>(prompt, "Repository for this Datadog service: ", (answer) =>
+    const subject = services.length > 1 ? "these Datadog services" : "this Datadog service";
+    repo = await askUntilValid<string>(prompt, `Repository for ${subject}: `, (answer) =>
       repoNames.includes(answer)
         ? { value: answer }
         : { problem: "Pick one of the workspace repositories." },
@@ -100,7 +108,7 @@ async function askTarget(
       return problem ? { problem: `The filter ${problem}.` } : { value: answer || undefined };
     },
   );
-  return { site, service, repo, query };
+  return { site, services, repo, query };
 }
 
 /** The access token from the environment, or typed without echo. */
@@ -122,17 +130,34 @@ async function askToken(
   return (await promptSecret("Datadog access token (input hidden): ")).trim();
 }
 
-/** Whether the monitor already gets a token from any of its env layers. */
-function hasToken(
+/**
+ * Whether the monitor already gets a token from a saved env layer. One that only
+ * this shell exports does not count: a worker started elsewhere never sees it.
+ */
+function hasSavedToken(
   { config, workspaceDir }: MonitorConnectContext,
-  monitor: NonNullable<ReturnType<typeof findDatadogErrorMonitor>>,
+  monitor: DatadogErrorMonitorConfig,
 ): boolean {
   const repo = config.repos.find((entry) => entry.name === monitor.repo);
   const team = config.teams.find((entry) => entry.name === monitor.team);
   if (!repo) return false;
-  return Boolean(
-    buildErrorMonitorEnv(monitor, repo, team, workspaceDir).DATADOG_ACCESS_TOKEN?.trim(),
-  );
+  const env = buildErrorMonitorEnv(monitor, repo, team, workspaceDir, { processEnv: {} });
+  return Boolean(env.DATADOG_ACCESS_TOKEN?.trim());
+}
+
+/** Say that a monitor was left alone, and how to replace its token. */
+function reportConfigured(monitor: DatadogErrorMonitorConfig, workspaceSuffix: string): void {
+  console.log(`   Datadog monitor "${monitor.id}" is already configured; it was left alone.`);
+  // `--yes` never replaces an inline token.
+  if (monitor.env?.DATADOG_ACCESS_TOKEN) {
+    console.log(
+      "   Its DATADOG_ACCESS_TOKEN is set inline. To replace it, edit the " +
+        `[[error_monitors]] entry "${monitor.id}" in workspace.toml.`,
+    );
+    return;
+  }
+  const command = datadogConnectCommand(monitor, "--yes", workspaceSuffix);
+  console.log(`   To replace its token, set DATADOG_ACCESS_TOKEN and run: ${command}`);
 }
 
 /** Print what was set up and record it for `--json`. */
@@ -171,12 +196,20 @@ async function connectInteractively(context: MonitorConnectContext): Promise<num
   try {
     const repoNames = config.repos.map((repo) => repo.name);
     const target = await askTarget(prompt, repoNames, await resolveMonitorRepo(context));
-    const existing = findDatadogErrorMonitor(config, target);
-    if (existing && hasToken(context, existing)) {
-      const command = datadogConnectCommand(existing, "--yes", context.workspaceSuffix);
-      console.log(`   Datadog monitor "${existing.id}" is already configured; it was left alone.`);
-      console.log(`   To replace its token, set DATADOG_ACCESS_TOKEN and run: ${command}`);
-      return 0;
+    const pending: string[] = [];
+    let refreshes = false;
+    for (const service of target.services) {
+      const existing = findDatadogErrorMonitor(config, { ...target, service });
+      if (existing && hasSavedToken(context, existing)) {
+        reportConfigured(existing, context.workspaceSuffix);
+        continue;
+      }
+      pending.push(service);
+      refreshes ||= existing !== undefined;
+    }
+    if (pending.length === 0) return 0;
+    if (pending.length < target.services.length) {
+      console.log(`   Still to set up: ${pending.join(", ")}.`);
     }
     const token = await askToken(promptSecret, target.site, deps.env ?? process.env);
     return report(
@@ -185,10 +218,10 @@ async function connectInteractively(context: MonitorConnectContext): Promise<num
         workspaceDir,
         repoName: target.repo,
         site: target.site,
-        services: [target.service],
+        services: pending,
         query: target.query,
-        // An existing monitor gets here only when it has no token to replace.
-        yes: existing !== undefined,
+        // An existing monitor gets here only when it has no saved token to replace.
+        yes: refreshes,
         readToken: () =>
           token
             ? { key: "DATADOG_ACCESS_TOKEN", value: token }

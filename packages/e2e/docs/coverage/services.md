@@ -238,13 +238,13 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Missing: A live Datadog account, so the real response shapes, search syntax, permissions, and rate limit headers are only modeled from Datadog's documentation. Source health transitions run through the same acquirer as Sentry and are not repeated here.
 - Last reviewed: 2026-12-26
 
-### `worker connect datadog` without a terminal
+### `worker connect datadog` with flags and at a terminal
 
 - Surface: `devintern worker` surface
 - Status: `default`
-- Evidence: `tests/local/worker-connect-datadog.test.ts` (`bun run --filter @devintern/e2e test`). A working token writes one monitor and a mode-`0600` token file, a second run is refused with `monitor_exists`, and `--yes` replaces only the token. A 401, a 403, and one failing service among several leave `workspace.toml` and `env/` unchanged. A service without open issues is added with a warning. No output holds the token.
-- Missing: The prompts are covered by unit tests only (`packages/code/tests/worker-connect-datadog.test.ts`).
-- Last reviewed: 2026-12-26
+- Evidence: `tests/local/worker-connect-datadog.test.ts` (`bun run --filter @devintern/e2e test`). A working token writes one monitor and a mode-`0600` token file, a second run is refused with `monitor_exists`, and `--yes` replaces only the token. A 401, a 403, and one failing service among several leave `workspace.toml` and `env/` unchanged. A service without open issues is added with a warning. On a pseudo-terminal, comma-separated services get one monitor each, a token that only the shell exports is saved for a monitor without one, and a monitor with an inline token is left alone. No output holds the token.
+- Missing: Rejected prompt answers and the hidden token prompt are covered by unit tests only (`packages/code/tests/worker-connect-datadog.test.ts`).
+- Last reviewed: 2026-12-29
 
 ### Sentry auto-fix from a deep workspace path gets a short task worktree name (gap `e2e-services-sentry-long-worktree-name`)
 
